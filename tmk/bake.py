@@ -73,7 +73,8 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 def template_key():
     """Content hash of everything the template schedule depends on: the template
-    program and the graph / scheduler / weight-builder sources."""
+    program, this module (template + expansion logic) and the graph / scheduler /
+    weight-builder sources."""
     import hashlib
 
     import transformer_vm
@@ -83,6 +84,8 @@ def template_key():
     for rel in ("wasm/interpreter.py", "scheduler/milp.py", "model/weights.py", "graph/core.py"):
         with open(os.path.join(pkg, rel), "rb") as f:
             h.update(rel.encode() + f.read())
+    with open(os.path.abspath(__file__), "rb") as f:
+        h.update(b"tmk/bake.py" + f.read())
     return h.hexdigest()[:16]
 
 

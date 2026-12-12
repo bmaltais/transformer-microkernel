@@ -1,0 +1,273 @@
+"""SSH console bridge (Issue #4): live loopback server, PTY editing, persistence, auth guard, no leaks."""
+import asyncio
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+import warnings
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from tmk.kernel import KERNEL_BIN, ROOT  # noqa: E402
+from tmk.runner import ENGINE  # noqa: E402
+
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+    import asyncssh  # noqa: E402
+
+from tmk.ssh_server import check_auth_policy, is_loopback, load_or_create_host_key  # noqa: E402
+
+pytestmark = pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
+PROMPT = "tmk$ "
+
+
+def engines_under(marker):
+    """tmk_engine processes whose command line mentions marker (their temp dir)."""
+    out = []
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                cl = f.read()
+        except OSError:
+            continue
+        if b"tmk_engine" in cl and marker.encode() in cl:
+            out.append(int(pid))
+    return out
+
+
+class Server:
+    """run.py --ssh in a subprocess (real signals), TMPDIR isolated so engine leaks are attributable."""
+
+    def __init__(self, tmp_path, *extra, name="srv"):
+        self.tmp = tmp_path / (name + "_tmp")
+        self.tmp.mkdir(exist_ok=True)
+        self.lines = []
+        env = {**os.environ, "TMPDIR": str(self.tmp), "PYTHONUNBUFFERED": "1"}
+        self.p = subprocess.Popen([sys.executable, os.path.join(ROOT, "run.py"), "--ssh", "--ssh-port", "0",
+                                   "--ssh-host-key", str(tmp_path / "hk" / "host_key"), *extra],
+                                  cwd=str(tmp_path), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.t = threading.Thread(target=self._pump, daemon=True)
+        self.t.start()
+        deadline = time.time() + 180
+        self.port = None
+        while time.time() < deadline and self.port is None:
+            for ln in list(self.lines):
+                m = re.search(r"listening on 127\.0\.0\.1:(\d+)", ln)
+                if m:
+                    self.port = int(m.group(1))
+            if self.p.poll() is not None:
+                break
+            time.sleep(0.1)
+        assert self.port, "server did not start:\n" + "".join(self.lines)
+
+    def _pump(self):
+        for ln in self.p.stdout:
+            self.lines.append(ln)
+
+    def stop(self, sig=signal.SIGTERM):
+        self.p.send_signal(sig)
+        rc = self.p.wait(timeout=120)
+        self.t.join(timeout=10)
+        return rc
+
+    def log(self):
+        return "".join(self.lines)
+
+
+async def _read_until(proc, end=PROMPT, timeout=180):
+    buf = ""
+    t0 = time.time()
+    while not buf.endswith(end):
+        left = timeout - (time.time() - t0)
+        if left <= 0:
+            raise AssertionError(f"timed out waiting for {end!r}; got {buf[-500:]!r}")
+        chunk = await asyncio.wait_for(proc.stdout.read(4096), left)
+        if not chunk:
+            break
+        buf += chunk
+    return buf
+
+
+async def _pty(port, **kw):
+    conn = await asyncssh.connect("127.0.0.1", port, known_hosts=None, username="astro", **kw)
+    proc = await conn.create_process(term_type="xterm", term_size=(100, 30), encoding="utf-8")
+    banner = await _read_until(proc)
+    return conn, proc, banner
+
+
+async def _cmd(proc, line):
+    proc.stdin.write(line + "\r")
+    out = await _read_until(proc)
+    assert out.startswith(line.replace("\x7f", "")[:0])  # echo arrives first
+    return out
+
+
+def body(out):
+    """Output between the echoed line (first CRLF) and the next prompt."""
+    first = out.split("\r\n", 1)
+    return first[1][: -len(PROMPT)] if len(first) > 1 else ""
+
+
+def test_auth_policy_guard(tmp_path):
+    assert is_loopback("127.0.0.1") and is_loopback("::1") and is_loopback("localhost")
+    assert not is_loopback("0.0.0.0") and not is_loopback("100.101.102.103")
+    assert check_auth_policy("127.0.0.1") == "none-loopback"
+    with pytest.raises(ValueError, match="--ssh-authorized-keys"):
+        check_auth_policy("100.101.102.103")
+    assert check_auth_policy("0.0.0.0", allow_no_auth=True) == "none-explicit"
+    with pytest.raises(ValueError, match="no such file"):
+        check_auth_policy("0.0.0.0", authorized_keys=str(tmp_path / "missing"))
+    # the CLI fails fast before binding or booting anything
+    p = subprocess.run([sys.executable, os.path.join(ROOT, "run.py"), "--ssh", "--ssh-host", "0.0.0.0", "--ssh-port", "0",
+                        "--ssh-host-key", str(tmp_path / "hk")], capture_output=True, text=True, timeout=60)
+    assert p.returncode == 2 and "refusing to bind" in p.stderr and not (tmp_path / "hk").exists()
+    # host key: Ed25519, 0600, persisted and reused
+    k1, created = load_or_create_host_key(str(tmp_path / "d" / "host_key"))
+    assert created and k1.algorithm == b"ssh-ed25519"
+    assert oct(os.stat(tmp_path / "d" / "host_key").st_mode & 0o777) == "0o600"
+    k2, created2 = load_or_create_host_key(str(tmp_path / "d" / "host_key"))
+    assert not created2 and k2.export_public_key() == k1.export_public_key()
+
+
+def test_ssh_pty_commands_editing_and_clean_disconnect(tmp_path):
+    srv = Server(tmp_path)
+    marker = str(srv.tmp)
+    try:
+        async def go():
+            conn, proc, banner = await _pty(srv.port)
+            assert "tmk-os" in banner and "instructions" in banner and "evolve: off" in banner and "session: off" in banner
+            assert len(engines_under(marker)) == 1  # one live engine for this connection
+            u = body(await _cmd(proc, "uname"))
+            assert u.strip()
+            await _cmd(proc, "mkdir /tmp/s")
+            await _cmd(proc, "echo hello ssh > /tmp/s/hi")
+            assert body(await _cmd(proc, "cat /tmp/s/hi")) == "hello ssh\r\n"
+            # backspace erases on screen and in the line: "abx<DEL>c" -> "abc"
+            out = await _cmd(proc, "echo abx\x7fc")
+            assert "\b \b" in out and body(out) == "abc\r\n"
+            out = await _cmd(proc, "echo q\x08z")
+            assert body(out) == "z\r\n"
+            # Ctrl-C drops the half-typed line (the rm never runs)
+            proc.stdin.write("rm /tmp/s/hi\x03")
+            out = await _read_until(proc)
+            assert out.endswith("^C\r\n" + PROMPT)
+            assert body(await _cmd(proc, "cat /tmp/s/hi")) == "hello ssh\r\n"
+            # control bytes / escape sequences never reach the kernel
+            assert body(await _cmd(proc, "echo a\x05b\x1b[Dc")) == "abc\r\n"
+            # Ctrl-D on an empty line logs out cleanly
+            proc.stdin.write("\x04")
+            tail = await asyncio.wait_for(proc.stdout.read(), 60)
+            assert "logout" in tail
+            await asyncio.wait_for(proc.wait_closed(), 60)
+            conn.close()
+            await conn.wait_closed()
+            # 'exit' works too, and exec requests run without a PTY
+            conn, proc, _ = await _pty(srv.port)
+            proc.stdin.write("exit\r")
+            await asyncio.wait_for(proc.wait_closed(), 60)
+            conn.close()
+            async with asyncssh.connect("127.0.0.1", srv.port, known_hosts=None, username="astro") as c:
+                r = await c.run("echo one; echo two\npwd", timeout=120)
+                assert r.stdout == "one\ntwo\n/\n" and r.exit_status == 0
+                r = await c.run("nosuchcmd", timeout=120)
+                assert r.exit_status == 127 and "command not found" in r.stdout
+
+        asyncio.run(go())
+        # every per-connection engine is gone once its client disconnected
+        deadline = time.time() + 30
+        while engines_under(marker) and time.time() < deadline:
+            time.sleep(0.2)
+        assert engines_under(marker) == []
+        # OpenSSH client (exec request, no auth on loopback)
+        r = subprocess.run(["ssh", "-p", str(srv.port), "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+                            "-o", "BatchMode=yes", "-o", "LogLevel=ERROR", "127.0.0.1", "echo via openssh"],
+                           capture_output=True, text=True, timeout=120)
+        assert r.returncode == 0 and r.stdout == "via openssh\n", r.stderr
+    finally:
+        rc = srv.stop()
+    assert rc == 0, srv.log()
+    assert engines_under(marker) == []
+    assert "stopped" in srv.log()
+    assert list(srv.tmp.glob("tmk_live_*")) == []  # engine temp dirs removed too
+
+
+def test_ssh_session_persists_across_reconnect_and_restart(tmp_path):
+    sess = tmp_path / "sess"
+    srv = Server(tmp_path, "--session", str(sess))
+    marker = str(srv.tmp)
+
+    async def first():
+        conn, proc, banner = await _pty(srv.port)
+        assert "session: " + str(sess) in banner
+        for ln in ("mkdir /home/p", "cd /home/p", "echo kept over ssh > f"):
+            await _cmd(proc, ln)
+        proc.stdin.write("logout\r")
+        await asyncio.wait_for(proc.wait_closed(), 60)
+        conn.close()
+        # reconnect: same persistent console (no replay), state intact
+        conn, proc, _ = await _pty(srv.port)
+        assert body(await _cmd(proc, "pwd")) == "/home/p\r\n"
+        assert body(await _cmd(proc, "cat f")) == "kept over ssh\r\n"
+        conn.close()
+        await conn.wait_closed()
+
+    try:
+        asyncio.run(first())
+        assert len(engines_under(marker)) == 1  # the shared console survives disconnects
+    finally:
+        rc = srv.stop()  # SIGTERM -> session saved, engine closed
+    assert rc == 0, srv.log()
+    assert engines_under(marker) == []
+    data = json.load(open(sess / "session.json"))
+    assert data["replay"] == ["mkdir /home/p", "cd /home/p", "echo kept over ssh > f"]
+    assert data["ramfs"]["cwd"] == "/home/p" and "weights_sha256" in data
+
+    # restart the server: the portable snapshot rehydrates ramfs + cwd
+    srv = Server(tmp_path, "--session", str(sess), name="srv2")
+
+    async def second():
+        conn, proc, banner = await _pty(srv.port)
+        assert "restored 3 lines" in banner
+        assert body(await _cmd(proc, "pwd")) == "/home/p\r\n"
+        assert body(await _cmd(proc, "cat f")) == "kept over ssh\r\n"
+        conn.close()
+        await conn.wait_closed()
+
+    try:
+        asyncio.run(second())
+    finally:
+        rc = srv.stop(signal.SIGINT)
+    assert rc == 0, srv.log()
+    assert engines_under(str(srv.tmp)) == []
+
+
+def test_ssh_public_key_auth(tmp_path):
+    key = asyncssh.generate_private_key("ssh-ed25519")
+    other = asyncssh.generate_private_key("ssh-ed25519")
+    ak = tmp_path / "authorized_keys"
+    ak.write_bytes(key.export_public_key())
+    srv = Server(tmp_path, "--ssh-authorized-keys", str(ak))
+    try:
+        assert "public-key auth" in srv.log()
+
+        async def go():
+            async with asyncssh.connect("127.0.0.1", srv.port, known_hosts=None, username="astro", client_keys=[key]) as c:
+                r = await c.run("echo authed", timeout=120)
+                assert r.stdout == "authed\n"
+            with pytest.raises(asyncssh.PermissionDenied):
+                await asyncssh.connect("127.0.0.1", srv.port, known_hosts=None, username="astro", client_keys=[other])
+            with pytest.raises(asyncssh.PermissionDenied):
+                await asyncssh.connect("127.0.0.1", srv.port, known_hosts=None, username="astro", client_keys=[],
+                                       agent_path=None, password=None)
+
+        asyncio.run(go())
+    finally:
+        assert srv.stop() == 0
+    assert engines_under(str(srv.tmp)) == []

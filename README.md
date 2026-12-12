@@ -130,7 +130,8 @@ manifest line.
 - **hot-swap**: KV/hull state encodes the old program's cursor and memory layout, so it can't move
   to new weights. The swap boots the new weights and injects the portable replay log once.
 - **proposers**: `mock` (deterministic, offline, used by the tests), `broken` (sabotaged, shows
-  rejection) and `cmd` (pipes a prompt into `--proposer-cmd`, `$TMK_PROPOSER_CMD` or `claude -p`).
+  rejection), `loop` (never halts, shows the gate timeout), `cmd` (pipes a prompt into
+  `--proposer-cmd`, `$TMK_PROPOSER_CMD` or `claude -p`), `openai` and `queue` (see below).
 - **log**: `build-out/evolution.jsonl` gets one line per attempt: timestamp, action, tool_name,
   instruction_count, nonzero_weights, token_delta, pass, reason, timings, worker and generation.
 
@@ -154,6 +155,76 @@ manifest line.
 
 See [ROADMAP.md](ROADMAP.md) for the phases. Run `bench/phase_bench.py --phase <tag>` to append a
 record to `bench/results.jsonl`.
+
+## Multi-protocol proposers (`--proposer openai | queue`)
+
+**`openai`**: any OpenAI-compatible `/v1/chat/completions` server, over stdlib `urllib` (no extra
+dependency). The base URL may end in `/`, `/v1` or the full `/chat/completions` path.
+`--proposer-api-key-env` names the env var that holds the key; omit it for local servers. The key
+is only sent in the `Authorization` header and never appears in errors or `evolution.jsonl`.
+Failures (HTTP errors, timeouts, bad JSON, no C block) are logged as rejected attempts.
+
+```bash
+# local llama-server / vLLM on the 3090 or GX10 over Tailscale (no key)
+uv run python run.py -i --evolve --proposer openai     --proposer-url http://gx10-f5f4.taild10b64.ts.net:8080 --proposer-model qwen2.5-coder
+# Ollama (OpenAI-compatible endpoint under /v1)
+uv run python run.py -i --evolve --proposer openai --proposer-url http://127.0.0.1:11434/v1 --proposer-model qwen2.5-coder
+# xAI Grok API
+export XAI_API_KEY=...   # never logged
+uv run python run.py -i --evolve --proposer openai --proposer-url https://api.x.ai/v1     --proposer-model grok-code-fast-1 --proposer-api-key-env XAI_API_KEY --proposer-timeout 180
+```
+
+`$TMK_PROPOSER_URL` and `$TMK_PROPOSER_MODEL` stand in for the flags.
+
+**`queue`**: an async file queue, so Grok Bot or any other agent, webhook daemon or human can be
+the proposer.
+
+```bash
+uv run python run.py -i --evolve --evolve-workers 1 --proposer queue --proposer-dir .tmk_proposer     --proposer-timeout 900 [--proposer-webhook https://example/hook]
+```
+
+- Each request is written atomically to `<dir>/inbox/<id>.request.json`. It holds `id`, `action`
+  (`grow` or `optimize`), `tool_name`, the full `prompt`, `current_source` (for optimize) and
+  `respond_to` paths.
+- The agent answers with `<dir>/outbox/<id>.response.json`, containing `{"source"|"content": C or
+  a fenced C block, "cases": [{"script", "expected_tail"}], "error": optional refusal}`, or with a
+  plain `<dir>/outbox/<id>.c`. Write the answer atomically (temp file + rename).
+- Answered responses move to `<dir>/done/`. On timeout the request is removed and the attempt is
+  logged as rejected.
+- `--proposer-webhook` gets a best-effort POST `{"event": "tmk.proposal_request", "id", "action",
+  "tool_name", "request_path", "response_paths"}`. A failed webhook is non-fatal.
+- Supplied `cases` are added to the default gate cases; they never replace them.
+
+## SSH console (`--ssh`, Issue #4)
+
+```bash
+# local: 127.0.0.1:2222, dev login without auth (a warning is printed at startup)
+uv run python run.py --ssh
+ssh -p 2222 127.0.0.1          # any user name; host key is .tmk_ssh/host_key (Ed25519, 0600, generated once)
+
+# persistent + evolving console reachable over Tailscale (public-key auth required off loopback)
+uv run python run.py --ssh --ssh-host "$(tailscale ip -4)" --ssh-authorized-keys ~/.ssh/authorized_keys     --session --evolve --evolve-workers 2
+ssh -p 2222 <this-host>.ts.net
+
+ssh -p 2222 127.0.0.1 'mkdir /tmp/x; echo hi > /tmp/x/f; cat /tmp/x/f'   # exec, no PTY (exit 127 if a command is missing)
+```
+
+- **Auth:** a non-loopback `--ssh-host` (`0.0.0.0`, a `100.x` Tailscale IP, ...) refuses to start
+  without `--ssh-authorized-keys FILE`, unless you pass `--ssh-allow-no-auth` explicitly (unsafe).
+  Password auth is off.
+- **Other flags:** `--ssh-port 0` picks a free port. `--ssh-host-key PATH` moves the host key.
+- **PTY line editor:** Backspace/DEL erases, Ctrl-C drops the line, Ctrl-U clears it, Ctrl-L
+  redraws, and Ctrl-D on an empty line, `exit` or `logout` disconnects. Arrow-key escape sequences
+  are ignored. Output uses CRLF, and every line goes through `sanitize()`.
+- **Welcome banner:** version, generation, baked instruction count, evolve/session status and a
+  help hint.
+- **Plain mode:** every connection gets its own live engine, closed on disconnect.
+- **`--session` / `--evolve`:** one shared persistent console. All connections attach to it, and
+  commands are serialized. State survives disconnects, `session.json` is saved after
+  state-changing commands, and a restarted server rehydrates from it. Separate consoles would race
+  on the same session file and on kernel/builtins promotion.
+- **SIGINT / SIGTERM:** stops accepting, closes clients, lets running commands finish, saves the
+  session and closes every `tmk_engine`.
 
 ## Cross-session persistence (`--session [DIR]`, default `.tmk_session`)
 
@@ -228,8 +299,11 @@ tmk/kernel.py            compile kernel, reference trace, wasmtime run, prompt t
 tmk/bake.py              template-MILP Futamura baking (O(N))
 tmk/runner.py            engine driver, '&' job planner, bit-exact verification
 engine/tmk_engine.cpp    sparse C++ engine with --threads / --jobs
+tmk/console.py           Console: LiveShell / EvolvingShell (+ --session) behind one interface
+tmk/ssh_server.py        SSH console bridge (asyncssh)
+tmk/evolve.py            evolver, gate, ledger, workers, proposers (mock/cmd/openai/queue)
 run.py                   CLI
-tests/test_bit_exact.py  pytest suite
+tests/                   pytest suite (bit-exact, interactive, evolve, session, ssh, proposers)
 scripts/bench.py         benchmarks -> bench_results.json
 bench/phase_bench.py     longitudinal phase benchmark -> bench/results.jsonl
 examples/parallel.sh     parallel job demo

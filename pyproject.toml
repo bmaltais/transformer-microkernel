@@ -12,6 +12,7 @@ dependencies = [
     "pulp>=3.3.0,<4",
     "highspy>=1.13.1,<1.14",
     "pytest>=8.0",
+    "asyncssh>=2.14",
 ]
 
 [tool.uv.sources]

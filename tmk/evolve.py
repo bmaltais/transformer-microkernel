@@ -171,6 +171,47 @@ Here is an existing builtin for style:
 """.replace("```", FENCE)
 
 
+class ProposerError(RuntimeError):
+    """A proposer failed in a way worth logging (message is already secret-free)."""
+
+
+def build_prompt(action, name, current_source=None):
+    """The prompt every LLM-backed proposer (cmd / openai / queue) sends."""
+    with open(os.path.join(ROOT, "kernel", "builtins", "wc.c")) as f:
+        example = f.read()
+    extra = ""
+    if action == "optimize":
+        extra = ("Rewrite this existing version so it produces byte-identical output but executes "
+                 "fewer WASM instructions (fewer syscalls, fewer loops):\n" + FENCE + "c\n" + (current_source or "") + "\n" + FENCE)
+    return PROMPT.format(name=name, action="new command" if action == "grow" else "optimize", extra=extra, example=example)
+
+
+_C_BLOCK = re.compile(FENCE + r"(?:c|C|c\+\+|cpp)?[ \t]*\n(.*?)" + FENCE, re.S)
+
+
+def extract_c(text, name):
+    """C source of cmd_<name> from an LLM answer: the first fenced block that defines it
+    (or the bare text when it has no fence). None if cmd_<name> is absent."""
+    if not isinstance(text, str):
+        return None
+    blocks = _C_BLOCK.findall(text)
+    for b in blocks or [text]:
+        if f"cmd_{name}" in b:
+            return b.strip("\n") + "\n"
+    return None
+
+
+def _cases(extra):
+    """default_cases + proposer-supplied cases ({"script": str, "expected_tail": str|None})."""
+    cases = []
+    for c in extra or []:
+        if isinstance(c, dict) and isinstance(c.get("script"), str) and c["script"].strip():
+            exp = c.get("expected_tail")
+            cases.append({"script": c["script"] if c["script"].endswith("\n") else c["script"] + "\n",
+                          "expected_tail": exp if isinstance(exp, str) else None})
+    return cases
+
+
 class CommandProposer:
     """Real LLM proposer: pipes PROMPT into a shell command (default 'claude -p',
     or $TMK_PROPOSER_CMD / --proposer-cmd) and takes the first fenced c block."""
@@ -182,13 +223,7 @@ class CommandProposer:
     def propose(self, action, name, current_source=None):
         if not valid_name(name):
             return None
-        with open(os.path.join(ROOT, "kernel", "builtins", "wc.c")) as f:
-            example = f.read()
-        extra = ""
-        if action == "optimize":
-            extra = ("Rewrite this existing version so it produces byte-identical output but executes "
-                     "fewer WASM instructions (fewer syscalls, fewer loops):\n" + FENCE + "c\n" + (current_source or "") + "\n" + FENCE)
-        prompt = PROMPT.format(name=name, action="new command" if action == "grow" else "optimize", extra=extra, example=example)
+        prompt = build_prompt(action, name, current_source)
         try:  # own process group, so a timeout kills the whole CLI tree
             p = subprocess.Popen(shlex.split(self.cmd), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE, text=True, start_new_session=True)
@@ -201,10 +236,189 @@ class CommandProposer:
             return None
         if p.returncode != 0:
             return None
-        m = re.search(FENCE + r"c\s*\n(.*?)" + FENCE, out, re.S)
-        if not m or f"cmd_{name}" not in m.group(1):
+        src = extract_c(out if FENCE in out else "", name)
+        if src is None:
             return None
-        return Proposal(name, _HDR.format(n=name, p="cmd") + m.group(1), default_cases(name))
+        return Proposal(name, _HDR.format(n=name, p="cmd") + src, default_cases(name))
+
+
+def chat_completions_url(base):
+    """<base>/v1/chat/completions, tolerating a trailing slash, a base that already
+    ends in /v1 (or any /vN), or a full .../chat/completions URL."""
+    b = (base or "").strip().rstrip("/")
+    if b.endswith("/chat/completions"):
+        return b
+    if re.search(r"/v\d+$", b):
+        return b + "/chat/completions"
+    return b + "/v1/chat/completions"
+
+
+class OpenAIProposer:
+    """OpenAI-compatible /v1/chat/completions over stdlib urllib (llama-server, vLLM,
+    Ollama, xAI, OpenAI, ...). The API key is read from the env var named by
+    api_key_env at call time and is never put in errors, logs or evolution.jsonl."""
+
+    def __init__(self, url, model, api_key_env=None, timeout=120.0, temperature=0.0, max_tokens=2048):
+        if not url or not model:
+            raise ValueError("openai proposer needs a base URL and a model")
+        self.url, self.model = chat_completions_url(url), model
+        self.api_key_env, self.timeout = api_key_env, float(timeout)
+        self.temperature, self.max_tokens = temperature, max_tokens
+        self.name = "openai"
+
+    def _key(self):
+        return os.environ.get(self.api_key_env) if self.api_key_env else None
+
+    def _redact(self, msg, key):
+        msg = str(msg)
+        if key:
+            msg = msg.replace(key, "***")
+        return msg[:300]
+
+    def propose(self, action, name, current_source=None):
+        import socket
+        import urllib.error
+        import urllib.request
+
+        if not valid_name(name):
+            return None
+        key = self._key()
+        body = json.dumps({
+            "model": self.model, "temperature": self.temperature, "max_tokens": self.max_tokens,
+            "messages": [
+                {"role": "system", "content": "You are an expert C programmer writing tiny freestanding kernel builtins."},
+                {"role": "user", "content": build_prompt(action, name, current_source)},
+            ],
+        }).encode()
+        headers = {"Content-Type": "application/json", "Accept": "application/json", "User-Agent": "tmk-evolve/0.1"}
+        if key:
+            headers["Authorization"] = "Bearer " + key
+        req = urllib.request.Request(self.url, data=body, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                raw = resp.read()
+        except urllib.error.HTTPError as e:
+            raise ProposerError(f"openai: HTTP {e.code} from {self.url}") from None
+        except (TimeoutError, socket.timeout):
+            raise ProposerError(f"openai: timed out after {self.timeout:g}s ({self.url})") from None
+        except urllib.error.URLError as e:
+            reason = e.reason
+            if isinstance(reason, (TimeoutError, socket.timeout)):
+                raise ProposerError(f"openai: timed out after {self.timeout:g}s ({self.url})") from None
+            raise ProposerError(self._redact(f"openai: cannot reach {self.url}: {reason}", key)) from None
+        except OSError as e:
+            raise ProposerError(self._redact(f"openai: network error: {e.__class__.__name__}", key)) from None
+        try:
+            content = json.loads(raw)["choices"][0]["message"]["content"]
+        except (ValueError, KeyError, IndexError, TypeError):
+            raise ProposerError("openai: response is not a chat completion") from None
+        src = extract_c(content if FENCE in (content or "") else "", name)
+        if src is None:
+            raise ProposerError(f"openai: answer has no fenced C block defining cmd_{name}")
+        return Proposal(name, _HDR.format(n=name, p="openai") + src, default_cases(name))
+
+
+class QueueProposer:
+    """Async file-queue bridge: any external agent (Grok Bot, a webhook daemon, a human)
+    can act as the proposer.
+
+      request : <dir>/inbox/<id>.request.json  (written atomically: temp + os.replace)
+      answer  : <dir>/outbox/<id>.response.json  {"source"|"content": C or a fenced C block,
+                                                  "cases": [{"script", "expected_tail"}], "error"}
+                or <dir>/outbox/<id>.c
+    An optional webhook gets a best-effort JSON POST per request. On timeout the request
+    is removed from the inbox and a ProposerError is raised (logged as a failed attempt)."""
+
+    def __init__(self, qdir, timeout=600.0, webhook=None, poll=0.2):
+        if not qdir:
+            raise ValueError("queue proposer needs a directory")
+        self.dir, self.timeout, self.webhook, self.poll = os.path.abspath(qdir), float(timeout), webhook, poll
+        self.inbox, self.outbox = os.path.join(self.dir, "inbox"), os.path.join(self.dir, "outbox")
+        self.done = os.path.join(self.dir, "done")
+        for d in (self.inbox, self.outbox, self.done):
+            os.makedirs(d, exist_ok=True)
+        self.name = "queue"
+        self.last_webhook = None  # {"ok": bool, "status"/"error": ...}
+
+    def _notify(self, req, path):
+        import urllib.request
+
+        if not self.webhook:
+            return
+        body = json.dumps({"event": "tmk.proposal_request", "id": req["id"], "action": req["action"],
+                           "tool_name": req["tool_name"], "request_path": path,
+                           "response_paths": req["respond_to"]}).encode()
+        try:
+            r = urllib.request.Request(self.webhook, data=body, headers={"Content-Type": "application/json"}, method="POST")
+            with urllib.request.urlopen(r, timeout=min(10.0, self.timeout)) as resp:
+                self.last_webhook = {"ok": True, "status": resp.status}
+        except Exception as e:  # noqa: BLE001  (non-fatal: the file queue is the source of truth)
+            self.last_webhook = {"ok": False, "error": e.__class__.__name__}
+            print(f"[tmk] queue proposer: webhook notification failed ({e.__class__.__name__}); waiting on the file queue",
+                  file=sys.stderr)
+
+    def _read_answer(self, rid, name):
+        jp, cp = os.path.join(self.outbox, rid + ".response.json"), os.path.join(self.outbox, rid + ".c")
+        if os.path.exists(jp):
+            try:
+                with open(jp) as f:
+                    ans = json.load(f)
+            except ValueError:
+                return None, None  # still being written (responders should write atomically too)
+            if not isinstance(ans, dict):
+                raise ProposerError("queue: response is not a JSON object")
+            if ans.get("error"):
+                raise ProposerError(f"queue: responder declined: {str(ans['error'])[:200]}")
+            src = extract_c(ans.get("source") or ans.get("content"), name)
+            if src is None:
+                raise ProposerError(f"queue: response has no C source defining cmd_{name}")
+            return (src, _cases(ans.get("cases"))), jp
+        if os.path.exists(cp):
+            with open(cp) as f:
+                src = extract_c(f.read(), name)
+            if src is None:
+                raise ProposerError(f"queue: {rid}.c does not define cmd_{name}")
+            return (src, []), cp
+        return None, None
+
+    def propose(self, action, name, current_source=None):
+        import uuid
+
+        if not valid_name(name):
+            return None
+        rid = f"{time.strftime('%Y%m%dT%H%M%S')}-{action}-{name}-{uuid.uuid4().hex[:8]}"
+        req = {"id": rid, "version": 1, "action": action, "tool_name": name, "created_at": _now(),
+               "timeout_s": self.timeout, "prompt": build_prompt(action, name, current_source),
+               "current_source": current_source,
+               "respond_to": {"json": os.path.join(self.outbox, rid + ".response.json"),
+                              "c": os.path.join(self.outbox, rid + ".c")},
+               "response_format": {"source": f"C source defining static int cmd_{name}(void) (a fenced block is fine)",
+                                   "cases": "optional list of {script, expected_tail}", "error": "optional refusal"}}
+        path = os.path.join(self.inbox, rid + ".request.json")
+        tmp = os.path.join(self.inbox, "." + rid + ".request.json.tmp")
+        with open(tmp, "w") as f:
+            json.dump(req, f, indent=1)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+        try:
+            self._notify(req, path)
+            deadline = time.time() + self.timeout
+            while True:
+                got, ans_path = self._read_answer(rid, name)
+                if got is not None:
+                    src, extra = got
+                    os.replace(ans_path, os.path.join(self.done, os.path.basename(ans_path)))
+                    return Proposal(name, _HDR.format(n=name, p="queue") + src, default_cases(name) + extra)
+                if time.time() >= deadline:
+                    raise ProposerError(f"queue: no answer for {rid} within {self.timeout:g}s")
+                time.sleep(self.poll)
+        finally:  # answered, failed or timed out: the request never lingers in the inbox
+            for p in (path, tmp):
+                try:
+                    os.remove(p)
+                except FileNotFoundError:
+                    pass
 
 
 def _kill_group(p):
@@ -220,10 +434,22 @@ def _kill_group(p):
         pass
 
 
-def make_proposer(kind="mock", cmd=None):
+PROPOSERS = ("mock", "deterministic", "broken", "loop", "cmd", "openai", "queue")
+
+
+def make_proposer(kind="mock", cmd=None, url=None, model=None, api_key_env=None, timeout=None, queue_dir=None, webhook=None):
+    """Proposer factory. openai: url/model default to $TMK_PROPOSER_URL / $TMK_PROPOSER_MODEL;
+    queue: dir defaults to $TMK_PROPOSER_DIR."""
     if kind in ("mock", "deterministic", "broken", "loop"):
         return MockProposer({"broken": "broken", "loop": "loop"}.get(kind, "mock"))
-    return CommandProposer(cmd)
+    if kind == "cmd":
+        return CommandProposer(cmd, timeout=timeout or 300)
+    if kind == "openai":
+        return OpenAIProposer(url or os.environ.get("TMK_PROPOSER_URL"), model or os.environ.get("TMK_PROPOSER_MODEL"),
+                              api_key_env=api_key_env, timeout=timeout or 120)
+    if kind == "queue":
+        return QueueProposer(queue_dir or os.environ.get("TMK_PROPOSER_DIR"), timeout=timeout or 600, webhook=webhook)
+    raise ValueError(f"unknown proposer {kind!r}")
 
 
 # ------------------------------------------------------------------ live kernel state
@@ -346,6 +572,14 @@ class Evolver:
                 return rec.split("\n", 1)[1]
         return None
 
+    def _snapshot(self, base, sb, rec):
+        os.makedirs(base)
+        with self.lock:  # consistent snapshot of the live artifacts this candidate is judged against
+            rec["base_generation"] = self.live.generation
+            for ext in ("wasm", "txt", "bin"):
+                shutil.copy(self.live.path(ext), os.path.join(base, "microkernel." + ext))
+            shutil.copytree(self.live.builtins, sb)
+
     def evaluate(self, action, name, worker="fg"):
         """Propose -> stage -> build -> gate. Returns (record, staging dir); no promotion."""
         t_start = time.time()
@@ -365,18 +599,21 @@ class Evolver:
                 cur_src = f.read()
         stage = tempfile.mkdtemp(prefix=f"tmk_stage_{name}_")
         base = os.path.join(stage, "base")
-        os.makedirs(base)
-        with self.lock:  # consistent snapshot of the live artifacts this candidate is judged against
-            rec["base_generation"] = self.live.generation
-            for ext in ("wasm", "txt", "bin"):
-                shutil.copy(self.live.path(ext), os.path.join(base, "microkernel." + ext))
-            sb = os.path.join(stage, "builtins")
-            shutil.copytree(self.live.builtins, sb)
-        prop = self.proposer.propose(action, name, cur_src)
-        if prop is None:
-            rec["reason"] = "proposer returned nothing"
-            return rec, stage
+        sb = os.path.join(stage, "builtins")
         try:
+            self._snapshot(base, sb, rec)
+        except BaseException:
+            shutil.rmtree(stage, ignore_errors=True)
+            raise
+        try:
+            try:  # inside the try: a raising proposer still gets its staging dir removed by attempt()
+                prop = self.proposer.propose(action, name, cur_src)
+            except ProposerError as e:
+                rec["reason"] = f"proposer error: {e}"[:400]
+                return rec, stage
+            if prop is None:
+                rec["reason"] = "proposer returned nothing"
+                return rec, stage
             with open(os.path.join(sb, name + ".c"), "w") as f:
                 f.write(prop.source)
             if action == "grow":
@@ -723,8 +960,8 @@ class EvolvingShell:
     def _drop_from_replay(self, line):
         if self.session is not None:
             self.session.drop_from_replay(line)
-        elif line in self.replay_log:
-            self.replay_log.remove(line)
+        else:
+            self.replay_log[:] = self._without(self.replay_log, [line])
 
     def _persist(self, line, step, miss, final=False):
         from .session import changes_state
@@ -743,8 +980,20 @@ class EvolvingShell:
                 step["session_save_seconds"] = round(step_t, 4)
 
     # ---------------------------------------------------------------- hot swap
-    def hot_swap(self):
-        """Boot the newest weights, inject the replay log, then retire the old engine.
+    @staticmethod
+    def _without(lines, skip):
+        """lines minus one (the latest) occurrence of each line in skip."""
+        out = list(lines)
+        for ln in skip:
+            for k in range(len(out) - 1, -1, -1):
+                if out[k] == ln:
+                    del out[k]
+                    break
+        return out
+
+    def hot_swap(self, skip=()):
+        """Boot the newest weights, inject the replay log (minus skip: lines the caller
+        re-runs itself on the new weights), then retire the old engine.
         On any failure the new engine is killed and the old session stays live."""
         t0 = time.time()
         new = None
@@ -752,7 +1001,7 @@ class EvolvingShell:
             with self.ev.lock:  # artifacts are consistent while we start the new engine
                 gen = self.live.generation
                 new = self._LS(self.live.path("bin"), self.live.path("txt"), threads=self.threads)
-            hist = self._replay()
+            hist = self._without(self._replay(), skip)
             replay = 0
             for ln in hist:
                 replay += new.run(ln)["generated_tokens"]
@@ -794,10 +1043,11 @@ class EvolvingShell:
         Lines whose command is still missing (another tool was promoted first) stay queued."""
         notes = []
         if self.live.generation != self.gen:
-            rerun, self.pending_rerun = self.pending_rerun, []
-            for ln in rerun:  # the not-found runs are dropped from the replay
+            rerun = list(self.pending_rerun)
+            sw = self.hot_swap(skip=rerun)  # raises -> pending reruns + replay stay untouched
+            self.pending_rerun = []
+            for ln in rerun:  # only now: the not-found runs are dropped from the replay
                 self._drop_from_replay(ln)
-            sw = self.hot_swap()
             self._log_swap(sw)
             notes.append({"hot_swap": sw})
             for ln in rerun:
@@ -831,8 +1081,8 @@ class EvolvingShell:
                 recs.append(rec)
                 grown.append(rec["pass"])
             if grown and all(grown):
-                self._drop_from_replay(line)  # replayed by the re-run below, not by the swap
-                sw = self.hot_swap()
+                sw = self.hot_swap(skip=[line])  # re-run below, not by the swap
+                self._drop_from_replay(line)  # only after the swap succeeded
                 for rec in recs:
                     rec["hotswap_s"] = sw["seconds"]
                     rec["total_s"] = round(rec.get("total_s", 0) + sw["seconds"], 3)

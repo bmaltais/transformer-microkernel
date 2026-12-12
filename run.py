@@ -7,11 +7,15 @@
   uv run python run.py --interactive                       # live persistent shell
   uv run python run.py --interactive --evolve              # + self-growing/optimizing (mock proposer)
   uv run python run.py --interactive --evolve --proposer cmd --proposer-cmd "claude -p" --evolve-workers 2
+  uv run python run.py --interactive --evolve --proposer openai --proposer-url http://127.0.0.1:8080 --proposer-model qwen
+  uv run python run.py --ssh                               # SSH console on 127.0.0.1:2222 (ssh -p 2222 127.0.0.1)
 """
 import argparse
 import json
+import os
 import sys
 
+from tmk.evolve import PROPOSERS
 from tmk.runner import run_script, verify
 from tmk.scripts import DEMO
 
@@ -19,53 +23,15 @@ from tmk.scripts import DEMO
 def interactive(a):
     """Live persistent shell. Reads lines from a TTY or a pipe; meta commands:
     :stats  :ledger  :optimize NAME  :wait (block until background workers are idle)  :quit"""
-    import os
     import time
 
-    from tmk.shell import LiveShell, clean, missing_commands, sanitize, strip_echo
+    from tmk.console import Console
+    from tmk.shell import clean, sanitize, strip_echo
 
     tty = sys.stdin.isatty()
-    if a.evolve:
-        from tmk.evolve import EvolvingShell, LiveKernel, make_proposer
-        from tmk.kernel import BUILD, ROOT
-
-        live = LiveKernel(os.path.join(ROOT, "kernel"), BUILD)
-        store = None
-        if a.session:
-            from tmk.session import SessionStore
-
-            store = SessionStore(a.session)
-        sh = EvolvingShell(live, make_proposer(a.proposer, a.proposer_cmd), a.evolve_log, workers=a.evolve_workers,
-                           threads=a.threads, hot_threshold=a.hot_threshold, min_gain=a.min_gain, cooldown=a.cooldown, session=store)
-        if sh.restored:
-            print(f"[session restored from {a.session}: {sh.restored}]", file=sys.stderr)
-        live_sh = lambda: sh.sh  # noqa: E731
-    else:
-        sh = LiveShell(threads=a.threads)
-        if a.session:
-            from tmk.kernel import KERNEL_BIN, KERNEL_TXT
-            from tmk.session import SessionStore, rehydrate
-
-            store = SessionStore(a.session)
-            print(f"[session restored from {a.session}: {rehydrate(sh, store)}]", file=sys.stderr)
-            _run, _close = sh.run, sh.close
-
-            def run_p(line):
-                st = _run(line)
-                if store.record(line, missing=tuple(missing_commands(st["stdout"]))):
-                    store.save()
-                return st
-
-            def close_p():
-                try:
-                    store.save(KERNEL_BIN, ramfs=True, program=KERNEL_TXT)
-                finally:
-                    fin = _close()
-                return fin
-
-            sh.run, sh.close = run_p, close_p
-        live_sh = lambda: sh  # noqa: E731
-    boot = live_sh().boot
+    con = Console(a)
+    sh = con.sh
+    boot = con.boot
     print(f"[tmk live shell: booted in {boot['wall_seconds']:.2f}s, {boot['segment_generated']} tokens; state persists across commands]", file=sys.stderr)
     while True:
         if tty:
@@ -75,7 +41,7 @@ def interactive(a):
         if not line:
             break
         line = sanitize(line.rstrip("\n"))  # no NUL / 0x04 / 0x05 / CR reaches the kernel
-        if line.strip() in (":quit", ":q", "exit"):
+        if line.strip() in (":quit", ":q", "exit", "logout"):
             break
         if line.startswith(":"):
             cmd = line[1:].split()
@@ -88,11 +54,11 @@ def interactive(a):
                 for n in sh.poll():
                     print(json.dumps({k: (v if k != "rerun" else v["stdout"]) for k, v in n.items()}), file=sys.stderr)
             else:
-                st = live_sh().steps[-1] if live_sh().steps else {}
+                st = con.live_shell.steps[-1] if con.live_shell.steps else {}
                 print(json.dumps({k: v for k, v in st.items() if k != "stdout"}), file=sys.stderr)
             continue
         t0 = time.time()
-        st = sh.run(line)
+        st = con.run(line)
         for n in st.get("notes", []):
             if "evolve" in n:
                 e = n["evolve"]
@@ -105,7 +71,7 @@ def interactive(a):
         sys.stdout.flush()
         if a.verbose or tty:
             print(f"[{st['generated_tokens']} tokens, {st['engine_seconds']:.2f}s engine, {time.time() - t0:.2f}s wall{', re-run on grown weights' if st.get('rerun') else ''}]", file=sys.stderr)
-    fin = sh.close()
+    fin = con.close()
     print(f"[session closed: {fin.get('generated')} tokens generated in total]", file=sys.stderr)
 
 
@@ -123,8 +89,17 @@ def main():
     ap.add_argument("--interactive", "-i", action="store_true", help="live persistent shell (wait_input, no replay)")
     ap.add_argument("--verbose", action="store_true", help="per-command token/latency stats on stderr")
     ap.add_argument("--evolve", action="store_true", help="with --interactive: grow missing commands, optimize hot ones")
-    ap.add_argument("--proposer", default="mock", choices=["mock", "deterministic", "broken", "loop", "cmd"], help="candidate source")
+    ap.add_argument("--proposer", default="mock", choices=list(PROPOSERS), help="candidate source")
     ap.add_argument("--proposer-cmd", default=None, help="LLM command for --proposer cmd (default $TMK_PROPOSER_CMD or 'claude -p')")
+    ap.add_argument("--proposer-url", default=os.environ.get("TMK_PROPOSER_URL"),
+                    help="--proposer openai: base URL of an OpenAI-compatible server ($TMK_PROPOSER_URL)")
+    ap.add_argument("--proposer-model", default=os.environ.get("TMK_PROPOSER_MODEL"), help="--proposer openai: model ($TMK_PROPOSER_MODEL)")
+    ap.add_argument("--proposer-api-key-env", default=None,
+                    help="--proposer openai: NAME of the env var holding the API key (e.g. XAI_API_KEY); omit for local servers")
+    ap.add_argument("--proposer-dir", default=os.environ.get("TMK_PROPOSER_DIR"), help="--proposer queue: queue dir ($TMK_PROPOSER_DIR)")
+    ap.add_argument("--proposer-webhook", default=None, help="--proposer queue: URL to POST a notification per request")
+    ap.add_argument("--proposer-timeout", type=float, default=None,
+                    help="seconds to wait for a proposal (default cmd 300, openai 120, queue 600)")
     ap.add_argument("--evolve-workers", type=int, default=0, help="background evolution workers (0 = foreground)")
     ap.add_argument("--evolve-log", default="build-out/evolution.jsonl")
     ap.add_argument("--hot-threshold", type=int, default=3, help="uses before a command counts as hot")
@@ -132,9 +107,25 @@ def main():
     ap.add_argument("--session", nargs="?", const=".tmk_session", default=None,
                     help="persist ramfs/cwd/history/ledger across restarts + weight upgrades (default dir .tmk_session)")
     ap.add_argument("--cooldown", type=float, default=60.0, help="seconds before a command is retried after an attempt")
+    ap.add_argument("--ssh", action="store_true", help="serve the live shell over SSH (see --ssh-*)")
+    ap.add_argument("--ssh-host", default="127.0.0.1", help="bind address (127.0.0.1, a Tailscale 100.x IP, 0.0.0.0, ...)")
+    ap.add_argument("--ssh-port", type=int, default=2222, help="port (0 = pick a free one)")
+    ap.add_argument("--ssh-authorized-keys", default=None, help="authorized_keys file (required off loopback)")
+    ap.add_argument("--ssh-allow-no-auth", action="store_true", help="allow a non-loopback bind without authentication (unsafe)")
+    ap.add_argument("--ssh-host-key", default=os.path.join(".tmk_ssh", "host_key"), help="Ed25519 host key (generated if missing)")
     a = ap.parse_args()
     if not (0.0 < a.min_gain < 1.0):
         ap.error("--min-gain must be strictly between 0 and 1")
+    if a.proposer_timeout is not None and a.proposer_timeout <= 0:
+        ap.error("--proposer-timeout must be > 0")
+    if a.evolve and a.proposer == "openai" and not (a.proposer_url and a.proposer_model):
+        ap.error("--proposer openai needs --proposer-url and --proposer-model (or $TMK_PROPOSER_URL / $TMK_PROPOSER_MODEL)")
+    if a.evolve and a.proposer == "queue" and not a.proposer_dir:
+        ap.error("--proposer queue needs --proposer-dir (or $TMK_PROPOSER_DIR)")
+    if a.ssh:
+        from tmk.ssh_server import main_ssh
+
+        sys.exit(main_ssh(a))
     if a.interactive:
         return interactive(a)
     script = DEMO if a.demo else (open(a.file).read() if a.file else a.script)
