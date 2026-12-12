@@ -105,8 +105,11 @@ class LiveShell:
             try:
                 return self.run(line)
             finally:
-                if self.halted is None:
-                    self.set_limit(0, 0)
+                if self.halted is None and self.p.poll() is None:
+                    try:
+                        self.set_limit(0, 0)
+                    except (BrokenPipeError, OSError, RuntimeError, ValueError):
+                        pass   # never mask the real exception of the line itself
         t0 = time.time()
         self.p.stdin.write(line.encode("utf-8") + b"\n")
         self.p.stdin.flush()

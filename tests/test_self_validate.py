@@ -11,7 +11,7 @@ from tmk import splice as S  # noqa: E402
 from tmk.evolve import EvolvingShell, LiveKernel, make_proposer  # noqa: E402
 from tmk.kernel import BUILD, KERNEL_BIN, ksyms_path  # noqa: E402
 from tmk.runner import ENGINE  # noqa: E402
-from tmk.selfcheck import POST_EXPECT, POST_LINE, post_ok, post_source_expect  # noqa: E402
+from tmk.selfcheck import post_expected, post_line, post_ok  # noqa: E402
 from tmk.shell import LiveShell, strip_echo  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
@@ -46,10 +46,15 @@ def _splice_raw(sh, live, lines, gen):
 
 
 def test_post_builtin_checksum_matches_python_port():
-    assert post_source_expect() == POST_EXPECT
     with LiveShell() as sh:
         st = sh.run("post")
-        assert strip_echo(st["stdout"]) == POST_LINE and post_ok(st["stdout"])
+        assert strip_echo(st["stdout"]) == post_line(0) and post_ok(st["stdout"])
+        outs = {}
+        for seed in (1, 17, 2024, 4095):           # B1: host nonce folded into the checksum
+            st = sh.run("post %d" % seed)
+            assert strip_echo(st["stdout"]) == post_line(seed) and post_ok(st["stdout"], seed), (seed, st["stdout"])
+            outs[seed] = post_expected(seed)
+        assert len(set(outs.values())) == 4 and not post_ok(st["stdout"], 17)
 
 
 def test_watchdog_aborts_infinite_loop_and_restores_state_exactly():
@@ -82,7 +87,10 @@ def test_post_failure_after_live_splice_rolls_back_atomically(monkeypatch):
     sh.run("echo z > /tmp/z")
     ok = sh.splice_tool("hi", "hi\n")
     assert ok["pass"] and ok["post"]["ok"], ok
-    monkeypatch.setattr(SC, "POST_LINE", "POST OK ffff\n")      # simulate a precision/splice defect
+    monkeypatch.setattr(SC, "post_line", lambda seed=0: "POST ffff\n")   # simulate a precision/splice defect
+    bad = sh.splice_tool("yo", "yo\n")
+    assert not bad["pass"] and "POST" in bad["reason"]                  # the engine gate (POST on the staged weights) catches it
+    sh.ev.oracle = "reference"                                           # skip the engine gate: the live POST must catch it
     bad = sh.splice_tool("yo", "yo\n")
     assert not bad["pass"] and "POST" in bad["reason"] and bad["rollback"]["ok"]
     assert live.generation == 1                                  # artifacts untouched
@@ -199,4 +207,84 @@ def test_zero_oracle_splice_gates_run_in_the_engine(monkeypatch):
     assert yo["pass"] and yo["oracle"] == "self", yo
     out = [strip_echo(sh.run(x)["stdout"]) for x in ("hi", "yo", "cat /tmp/pw")]
     assert out == ["hi\n", "Y\n", "w\n"] and "command not found" in strip_echo(sh.run("spin")["stdout"])
+    sh.close()
+
+
+def test_b1_post_is_reserved_nonce_and_hash_pinned():
+    from tmk.evolve import Ledger
+
+    live, tmp = live_copy()
+    sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9)
+    for action in ("grow", "optimize"):
+        rec = sh.ev.attempt(action, "post")
+        assert not rec["pass"] and "reserved" in rec["reason"], rec
+    assert "reserved" in sh.splice_tool("post", "POST 19e5\n")["reason"]
+    src = [".tool post", "i32.const 0", "return"]
+    sh.run('echo "%s" > /tmp/p.s' % src[0])
+    for x in src[1:]:
+        sh.run('echo "%s" >> /tmp/p.s' % x)
+    st = sh.run("tas /tmp/p.s")
+    assert st["tas"]["pass"] is False and "reserved" in st["tas"]["reason"], st.get("tas")
+    lg = Ledger(hot_threshold=1)
+    lg.record("post", 10**6)
+    lg.record("post", 10**6)
+    assert "post" not in lg.u and lg.next_task() is None                # never an auto-optimize target
+    with open(os.path.join(live.builtins, "post.c"), "a") as f:          # hollowed / modified self-test source
+        f.write("/* hollow */\n")
+    rec = sh.ev.attempt("grow", "rev")
+    assert not rec["pass"] and "post.c hash mismatch" in rec["reason"], rec
+    sh.close()
+
+
+def test_m1_passing_post_is_restored_out_of_the_kv_context():
+    live, tmp = live_copy()
+    sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9)
+    c0 = sh.run("pwd")["context_tokens"]
+    p = sh.run_post()
+    assert p["ok"] and p["restored"] and p["tokens"] > 10_000, p
+    st = sh.run("pwd")
+    assert st["context_tokens"] == c0 + st["generated_tokens"]          # the POST tokens left the engine
+    sh.close()
+
+
+def test_b2_m4_revert_is_generation_keyed_guarded_and_logged(monkeypatch):
+    from tmk.evolve import PostFailure
+
+    live, tmp = live_copy()
+    sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9)
+    ev = sh.ev
+    with ev.lock:                                   # two promotions: slots keyed by target generation 1 and 2
+        ev._backup("rev", "grow"); live.generation = 1
+        ev._backup("uniq", "grow"); live.generation = 2
+    assert ev.revert(1, 0)[0] is None                # a later promotion sits on top: refused, nothing restored
+    assert ev.revert(2, 0)[0] is None                # slot describes 1 -> 2, not 0 -> 2
+    sh.gen = 1
+    monkeypatch.setattr(EvolvingShell, "hot_swap", lambda self, skip=(), check_post=False: (_ for _ in ()).throw(PostFailure("forced", 2)))
+    notes = sh.poll()                                # background promotion (rec=None) fails its live POST -> revert
+    info = notes[0]["post_revert"]
+    assert info["reverted"] and info["tool_name"] == "uniq" and live.generation == 3 and sh.gen == 3, info
+    assert sh.ledger.u["uniq"].failures == 1        # background revert recorded in the ledger
+    assert not os.path.exists(ev._slot(2)) and os.path.exists(ev._slot(1))
+    ev.drop_slots(3)                                 # M4 cleanup after a successful swap
+    assert not os.path.exists(ev._slot(1))
+    live.generation = 4                              # promotion without a slot: poll must not raise
+    notes = sh.poll()
+    assert notes[0]["post_revert"]["reverted"] is False and sh.gen == 3 and live.generation == 4
+    log = [__import__("json").loads(x) for x in open(os.path.join(tmp, "evo.jsonl"))]
+    assert [r["action"] for r in log if r["action"] == "revert"] == ["revert", "revert"]
+    sh.close()
+
+
+def test_m3_engine_gate_catches_a_ramfs_corrupting_tas_tool():
+    live, tmp = live_copy()
+    sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9)
+    src = [".tool mk", "call tmk_wbuf", "local.set 1", "local.get 1", "i32.const 47", "i32.store8 0", "local.get 1",
+           "i32.const 122", "i32.store8 1", "i32.const 2", "i32.const 0", "call tmk_wfs_open", "drop", "i32.const 0", "return"]
+    sh.run('echo "%s" > /tmp/m.s' % src[0])
+    for x in src[1:]:
+        sh.run('echo "%s" >> /tmp/m.s' % x)
+    st = sh.run("tas /tmp/m.s")
+    rec = st["tas"]
+    assert rec["pass"] is False and "probe differs" in rec["reason"], rec    # creates /z behind the kernel's back
+    assert "command not found" in strip_echo(sh.run("mk")["stdout"]) and "z" not in strip_echo(sh.run("ls /")["stdout"]).split()
     sh.close()

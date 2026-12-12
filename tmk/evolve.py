@@ -623,7 +623,7 @@ class GateTimeout(RuntimeError):
 
 
 class PostFailure(RuntimeError):
-    """The in-weights POST failed on freshly promoted weights (the promotion is reverted)."""
+    """The in-weights POST failed on freshly promoted weights (the promotion is reverted). args = (why, target_gen)."""
 
 
 def _now():
@@ -676,6 +676,14 @@ class Evolver:
         if not valid_name(name):  # before any temp dir / process
             rec["reason"] = "invalid command name"
             return rec, None
+        from .selfcheck import RESERVED, post_source_ok
+
+        if name in RESERVED:   # B1: the self-test can never be grown / optimized over
+            rec["reason"] = f"reserved command name '{name}' (self-test)"
+            return rec, None
+        if os.path.exists(os.path.join(self.live.builtins, "post.c")) and not post_source_ok(self.live.builtins):
+            rec["reason"] = "post.c hash mismatch: the live self-test source is not the pinned post.c"
+            return rec, None
         cur_src = None
         cur_path = os.path.join(self.live.builtins, name + ".c")
         if action == "optimize":
@@ -706,6 +714,11 @@ class Evolver:
             if action == "grow":
                 with open(os.path.join(sb, "builtins.txt"), "a") as f:
                     f.write(name + "\n")
+            from .selfcheck import post_source_ok
+
+            if os.path.exists(os.path.join(sb, "post.c")) and not post_source_ok(sb):
+                rec["reason"] = "post.c hash mismatch in the candidate builtins"
+                return rec, stage
             try:
                 st = build_candidate(self.live.kernel_dir, sb, stage)
             except Exception as e:  # noqa: BLE001
@@ -824,7 +837,10 @@ class Evolver:
         t0 = time.time()
         rec["oracle"] = "self"
         try:
-            cand = run_batch(cbin, ctxt, scripts + ["post\n"], inputs + [None], max_gen=self.gate_max_gen, timeout=self.gate_timeout)
+            from .selfcheck import nonce, post_cmd
+
+            seed = nonce()
+            cand = run_batch(cbin, ctxt, scripts + [post_cmd(seed) + "\n"], inputs + [None], max_gen=self.gate_max_gen, timeout=self.gate_timeout)
             base = run_batch(bbin, btxt, scripts, inputs, max_gen=self.gate_max_gen, timeout=self.gate_timeout)
         except GateTimeout as e:
             rec["reason"] = f"gate timeout: {e}"
@@ -833,7 +849,7 @@ class Evolver:
             if not r["halted"]:
                 rec["reason"] = f"did not halt within {self.gate_max_gen} tokens (session {i}; watchdog {r.get('aborted')})"
                 return rec, stage
-        if not post_ok(cand[-1]["stdout"]):
+        if not post_ok(cand[-1]["stdout"], seed):
             rec["reason"] = "in-weights POST failed on the candidate"
             return rec, stage
         rec["post_tokens"] = cand[-1]["generated_tokens"]
@@ -896,7 +912,7 @@ class Evolver:
                 rec["reason"] = f"stale: built on generation {rec['base_generation']}, live is {self.live.generation}"
                 return False
             name = rec["tool_name"]
-            self._backup(name)   # rollback slot: the previous artifacts + builtin sources (post-promotion POST failure)
+            self._backup(name, rec["action"])   # rollback slot: the previous artifacts + builtin sources (post-promotion POST failure)
             tmp = os.path.join(self.live.builtins, f".{name}.c.tmp")
             with open(tmp, "w") as f:
                 f.write(rec["_source"])
@@ -916,8 +932,12 @@ class Evolver:
             rec["generation"] = self.live.generation
             return True
 
-    def _backup(self, name):
-        slot = os.path.join(self.live.out_dir, ".rollback")
+    def _slot(self, target_gen):
+        return os.path.join(self.live.out_dir, ".rollback", str(target_gen))
+
+    def _backup(self, name, action="grow"):
+        """Rollback slot keyed by the TARGET generation (the one this promotion creates); caller holds self.lock."""
+        slot = self._slot(self.live.generation + 1)
         shutil.rmtree(slot, ignore_errors=True)
         os.makedirs(slot)
         files = {}
@@ -931,15 +951,32 @@ class Evolver:
             if files[src]:
                 shutil.copy(src, files[src])
         with open(os.path.join(slot, "manifest.json"), "w") as f:
-            json.dump({"files": files, "generation": self.live.generation}, f)
+            json.dump({"files": files, "generation": self.live.generation, "target": self.live.generation + 1,
+                       "tool_name": name, "action": action}, f)
 
-    def revert(self):
-        """Restore the rollback slot written by the last promote() (atomic per file); bumps the generation so
-        candidates built on the bad generation are stale. Returns the new generation."""
-        slot = os.path.join(self.live.out_dir, ".rollback")
+    def drop_slots(self, upto_gen):
+        """M4: remove rollback slots of generations <= upto_gen (their promotion passed the live POST)."""
+        root = os.path.join(self.live.out_dir, ".rollback")
+        for d in os.listdir(root) if os.path.isdir(root) else []:
+            if d.isdigit() and int(d) <= upto_gen:
+                shutil.rmtree(os.path.join(root, d), ignore_errors=True)
+
+    def revert(self, target_gen, prev_gen):
+        """Undo the promotion that created target_gen (live POST failed on it). Guarded under self.lock: the slot must
+        exist, describe prev_gen -> target_gen, and the live generation must still be target_gen (no later
+        promotion/splice on top). Restores every file atomically, bumps the generation (stale candidates) and returns
+        (new_generation, manifest), or (None, reason) when the guard refuses."""
+        slot = self._slot(target_gen)
         with self.lock:
-            with open(os.path.join(slot, "manifest.json")) as f:
-                man = json.load(f)
+            try:
+                with open(os.path.join(slot, "manifest.json")) as f:
+                    man = json.load(f)
+            except (OSError, ValueError):
+                return None, f"no rollback slot for generation {target_gen}"
+            if man.get("generation") != prev_gen or man.get("target") != target_gen:
+                return None, f"rollback slot mismatch (slot {man.get('generation')}->{man.get('target')}, want {prev_gen}->{target_gen})"
+            if self.live.generation != target_gen:
+                return None, f"live generation {self.live.generation} moved past {target_gen}; not reverting"
             for dst, src in man["files"].items():
                 if src is None:
                     if os.path.exists(dst):
@@ -949,7 +986,7 @@ class Evolver:
                 os.replace(dst + ".rb.tmp", dst)
             self.live.generation += 1
             shutil.rmtree(slot, ignore_errors=True)
-            return self.live.generation
+            return self.live.generation, man
 
     def log(self, rec):
         rec = {k: v for k, v in rec.items() if not k.startswith("_")}
@@ -1002,7 +1039,9 @@ class Ledger:
         self.optimizable = lambda name: True  # EvolvingShell: only commands with a kernel/builtins/<name>.c
 
     def record(self, name, tokens, missing=False):
-        if not valid_name(name):
+        from .selfcheck import RESERVED
+
+        if not valid_name(name) or name in RESERVED:   # B1: post never feeds auto-optimize
             return
         with self.lock:
             u = self.u.setdefault(name, Usage())
@@ -1233,7 +1272,7 @@ class EvolvingShell:
             if check_post and self.post_check:   # POST on the promoted weights before the old engine is retired
                 post = self.run_post(new)
                 if not post["ok"]:
-                    raise PostFailure(post["why"])
+                    raise PostFailure(post["why"], gen)
         except BaseException:
             if new is not None:
                 new.kill()
@@ -1276,7 +1315,7 @@ class EvolvingShell:
             rerun = list(self.pending_rerun)
             sw = self._swap_checked(skip=rerun)  # raises -> pending reruns + replay stay untouched
             if sw is None:
-                notes.append({"post_revert": self.live.generation})
+                notes.append({"post_revert": getattr(self, "last_revert", None)})
                 return notes
             self.pending_rerun = []
             for ln in rerun:  # only now: the not-found runs are dropped from the replay
@@ -1400,16 +1439,34 @@ class EvolvingShell:
         """Hot-swap onto promoted weights + live POST. On a POST failure the promotion is reverted (previous
         artifacts + builtin sources restored) and the old engine, which never left the old weights, stays live.
         Returns the swap dict, or None after a revert."""
+        prev = self.gen
         try:
-            return self.hot_swap(skip=skip, check_post=True)
+            sw = self.hot_swap(skip=skip, check_post=True)
         except PostFailure as e:
-            self.gen = self.ev.revert()
+            why, target = e.args
+            new_gen, man = self.ev.revert(target, prev)
+            info = {"timestamp": _now(), "action": "revert", "pass": False, "target_generation": target,
+                    "reason": f"post-promotion POST failed: {why}"}
+            if new_gen is not None:
+                # the restored files are byte-identical to the weights the old engine (still live) runs
+                self.gen = new_gen
+                info.update(reverted=True, generation=new_gen, tool_name=man.get("tool_name"))
+                name, action = man.get("tool_name"), man.get("action", "grow")
+            else:   # guard refused: engine stays on its old weights, self.gen is not advanced
+                info.update(reverted=False, revert_error=man)
+                name, action = (rec or {}).get("tool_name"), (rec or {}).get("action", "grow")
+            if name and (rec is None or rec.get("tool_name") == name):   # background reverts get a ledger failure too
+                self.ledger.finish(name, action, {"pass": False})
             if rec is not None:
-                self.ledger.finish(rec["tool_name"], rec["action"], {"pass": False})
                 rec["pass"] = False
-                rec["reverted"] = True
-                rec["reason"] = f"post-promotion POST failed: {e}"
+                rec["reverted"] = info["reverted"]
+                rec["reason"] = info["reason"]
+            else:
+                self.ev.log(info)
+            self.last_revert = info
             return None
+        self.ev.drop_slots(sw["generation"])
+        return sw
 
     def _attempt_and_swap(self, action, name):
         rec = self.ev.attempt(action, name, log=False)
@@ -1434,6 +1491,13 @@ class EvolvingShell:
         Replacing / optimizing existing code still goes through evaluate() + hot_swap()."""
         from . import splice as S
 
+        from .selfcheck import RESERVED
+
+        if name in RESERVED:
+            rec = {"timestamp": _now(), "action": "splice", "tool_name": name, "pass": False,
+                   "reason": f"reserved command name '{name}' (self-test)"}
+            self.ev.log(rec)
+            return rec
         text = sanitize_text(text)
 
         def build(prog, ks):
@@ -1466,6 +1530,13 @@ class EvolvingShell:
             rec = {"timestamp": _now(), "action": "tas", "pass": False, "reason": str(e)}
             self.ev.log(rec)
             return rec
+        from .selfcheck import RESERVED
+
+        if fr["name"] in RESERVED:
+            rec = {"timestamp": _now(), "action": "tas", "tool_name": fr["name"], "pass": False,
+                   "reason": f"reserved command name '{fr['name']}' (self-test)"}
+            self.ev.log(rec)
+            return rec
 
         def build(prog, ks):
             return frame_program(prog, ks, fr)
@@ -1480,16 +1551,26 @@ class EvolvingShell:
         """In-weights POST on the live engine under the C++ watchdog. The turn is not part of history/replay."""
         from .selfcheck import post_ok
 
+        from .selfcheck import nonce, post_cmd
+
         sh = sh or self.sh
         t0 = time.time()
-        st = sh.run("post", max_tokens=self.post_max_tokens, timeout_ms=self.post_timeout_ms)
-        if st.get("aborted"):
-            return {"ok": False, "why": "watchdog " + st["aborted"], "tokens": 0, "seconds": round(time.time() - t0, 3)}
-        sh.history.pop()
-        sh.steps.pop()
-        ok = post_ok(st["stdout"])
-        return {"ok": ok, "why": "" if ok else "checksum mismatch: " + repr(st["stdout"][-40:]), "tokens": st["generated_tokens"],
-                "seconds": round(time.time() - t0, 3), "restore_needed": not ok}
+        seed = nonce()
+        try:
+            st = sh.run(post_cmd(seed), max_tokens=self.post_max_tokens, timeout_ms=self.post_timeout_ms)
+            if st.get("aborted"):
+                return {"ok": False, "why": "watchdog " + st["aborted"], "tokens": 0, "seconds": round(time.time() - t0, 3),
+                        "seed": seed}
+            sh.history.pop()
+            sh.steps.pop()
+            ok = post_ok(st["stdout"], seed)
+            # M1: the POST turn always leaves the engine: its KV/hull tokens (and pid counter) are restored away
+            rs = sh.restore()
+        except Exception as ex:  # noqa: BLE001  (engine died / protocol error = failed POST, never a crash)
+            return {"ok": False, "why": f"error: {ex!r}"[:200], "tokens": 0, "seconds": round(time.time() - t0, 3), "seed": seed}
+        return {"ok": ok and bool(rs.get("ok")), "why": "" if ok else "checksum mismatch: " + repr(st["stdout"][-40:]),
+                "tokens": st["generated_tokens"], "seconds": round(time.time() - t0, 3), "seed": seed,
+                "restored": bool(rs.get("ok")), "restore_needed": False}
 
     SPLICE_GATE_TOKENS = 2_000_000
 
@@ -1503,17 +1584,37 @@ class EvolvingShell:
             return False
         return check(out)
 
-    def _engine_gate(self, binp, txt, script, check):
-        """Batch run of the staged spliced weights (cold boot + the tool's case). None = pass, else the reason."""
+    def _engine_gate(self, binp, txt, script, check, probe=True):
+        """Batch run of the staged spliced weights under the watchdog: cold boot + the tool's case, then (M3) the
+        ramfs probe and 'post <nonce>'. The probe must match the current live weights running the same script (a tool
+        that corrupts kernel memory / the ramfs is caught); POST must match post_expected(nonce).
+        None = pass, else the reason."""
+        from .selfcheck import nonce, post_cmd, post_ok
+
+        seed = nonce()
+        full = script + RAMFS_PROBE + post_cmd(seed) + "\n"
+        budget = self.SPLICE_GATE_TOKENS + self.post_max_tokens
         try:
-            r = run_batch(binp, txt, [script], max_gen=self.SPLICE_GATE_TOKENS, timeout=min(self.ev.gate_timeout, 300.0))[0]
+            jobs = [(binp, txt)] + ([(self.live.path("bin"), self.live.path("txt"))] if probe else [])
+            res = [run_batch(b, t, [full], max_gen=budget, timeout=min(self.ev.gate_timeout, 300.0))[0] for b, t in jobs]
         except GateTimeout as e:
             return f"watchdog timeout ({e})"
         except RuntimeError as e:
             return f"engine error: {str(e)[:200]}"
+        r = res[0]
         if not r["halted"]:
-            return f"watchdog: did not return within {self.SPLICE_GATE_TOKENS} tokens ({r.get('aborted')})"
-        return None if check(r["stdout"]) else "output check failed"
+            return f"watchdog: did not return within {budget} tokens ({r.get('aborted')})"
+        recs = r["stdout"].split("\x1e")
+        n = script.count("\n")
+        if not check("\x1e".join(recs[:n]) + "\x1e"):
+            return "output check failed"
+        if not post_ok(r["stdout"], seed):
+            return "in-weights POST failed on the spliced weights"
+        if probe:
+            base = res[1]["stdout"].split("\x1e")
+            if recs[n:] != base[n:]:
+                return "ramfs/memory probe differs from the live weights (tool corrupts kernel state)"
+        return None
 
     def _splice(self, action, name, build, gate, entry):
         from . import splice as S
@@ -1560,7 +1661,7 @@ class EvolvingShell:
                 if oracle == "self":   # zero-oracle dry run of the spliced weights in the C++ engine under the watchdog
                     t1 = time.time()
                     why = self._engine_gate(os.path.join(stage, "microkernel.bin"), os.path.join(stage, "microkernel.txt"),
-                                            script, check)
+                                            script, check, probe=entry.get("kind") != "wfs")
                     rec["gate_s"] = round(time.time() - t1, 3)
                     if why:
                         rec["reason"] = "engine gate failed: " + why
@@ -1580,6 +1681,11 @@ class EvolvingShell:
                         rec["reason"] = "post-splice POST failed: " + pc["why"]
                         self.ev.log(rec)
                         return rec
+                prev_dir = tempfile.mkdtemp(prefix="tmk_splice_prev_")
+                prev_files = {"bin": os.path.join(prev_dir, "microkernel.bin"), "txt": os.path.join(prev_dir, "microkernel.txt")}
+                if not r.get("ok"):   # M2: keep the pre-splice artifacts until the fallback hot-swap passed POST
+                    shutil.copy(binp, prev_files["bin"])
+                    shutil.copy(txt, prev_files["txt"])
                 os.replace(os.path.join(stage, "microkernel.bin"), binp)
                 os.replace(os.path.join(stage, "microkernel.txt"), txt)
                 self.live.generation += 1
@@ -1592,11 +1698,29 @@ class EvolvingShell:
             finally:
                 shutil.rmtree(stage, ignore_errors=True)
         if r.get("ok"):
+            shutil.rmtree(prev_dir, ignore_errors=True)
             self.gen = self.live.generation
             rec.update({"pass": True, "live": True, "replay_tokens": 0, "splice_s": r["seconds"], "knots_set": r["knots_set"],
                         "l2_neurons": r["l2_neurons"], "instructions": r["program_n"], "generation": self.live.generation})
         else:
-            sw = self.hot_swap()  # clean fallback: boot the spliced weights and replay
+            try:
+                sw = self.hot_swap(check_post=True)  # clean fallback: boot the spliced weights, replay, POST
+            except PostFailure as ex:   # M2: undo the on-disk splice; the old engine (old weights) stays live
+                with self.ev.lock:
+                    for k in ("bin", "txt"):
+                        if os.path.exists(prev_files[k]):
+                            os.replace(prev_files[k], self.live.path(k))
+                    with open(journal + ".tmp", "w") as f:
+                        json.dump(tools[:-1], f)
+                    os.replace(journal + ".tmp", journal)
+                    self.live.generation += 1
+                    self.gen = self.live.generation
+                shutil.rmtree(prev_dir, ignore_errors=True)
+                rec.update({"pass": False, "live": False, "reason": f"fallback hot-swap POST failed: {ex.args[0]}"})
+                rec["total_s"] = round(time.time() - t0, 3)
+                self.ev.log(rec)
+                return rec
+            shutil.rmtree(prev_dir, ignore_errors=True)
             rec.update({"pass": True, "live": False, "fallback": "hot_swap", "engine_error": r.get("error"),
                         "replay_tokens": sw["replay_tokens"], "generation": sw["generation"]})
         rec["total_s"] = round(time.time() - t0, 3)

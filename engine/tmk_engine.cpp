@@ -611,7 +611,7 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
                                 if (!u.ops.empty()) undo_splice(mm, *io, u);  // only if the record got past its header checks
                                 printf("{\"ok\": false, \"error\": \"%s\"}\n", json_escape(why).c_str());
                             }
-                        } else if (line.compare(1, 8, "rollback") == 0) {
+                        } else if (line == "\x01rollback") {
                             if (g_undo.empty()) printf("{\"ok\": false, \"error\": \"nothing to roll back\"}\n");
                             else { int g = g_undo.back().gen; undo_splice(mm, *io, g_undo.back()); g_undo.pop_back();
                                    printf("{\"ok\": true, \"rolled_back\": %d, \"program_n\": %zu}\n", g, io->ops.size()); }
@@ -621,7 +621,7 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
                                 g_turn_max_tokens = a; g_turn_timeout_ms = b;
                                 printf("{\"ok\": true, \"turn_max_tokens\": %ld, \"turn_timeout_ms\": %ld}\n", a, b);
                             } else printf("{\"ok\": false, \"error\": \"usage: limit <tokens> <ms>\"}\n");
-                        } else if (line.compare(1, 7, "restore") == 0) {
+                        } else if (line == "\x01restore") {
                             if (!snap.valid) printf("{\"ok\": false, \"error\": \"no turn snapshot (watchdog not armed)\"}\n");
                             else { long drop = (long)ids.size() - (long)snap.ids_n; restore(pos); snap.valid = false;
                                    printf("{\"ok\": true, \"restored_context\": %zu, \"dropped_tokens\": %ld}\n", ids.size(), drop); }

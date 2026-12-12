@@ -8,7 +8,7 @@ Each phase has a tracking issue on GitHub (titles as they appear on the tracker)
 | Phase 2 | [#1 Phase 2: Live persistent shell, self-evolving loop & cross-session persistence](https://github.com/bmaltais/transformer-microkernel/issues/1) | done |
 | Console bridge | [#4 Telnet / SSH console bridge for live persistent shell](https://github.com/bmaltais/transformer-microkernel/issues/4) | done |
 | Phase 3 | [#2 Phase 3: Direct FFN neuron splicing, in-weights mini-compiler & weight-native filesystem](https://github.com/bmaltais/transformer-microkernel/issues/2) | done (3A splice/fast path, 3B `tas` + weight-native FS; [docs/phase3-spec.md](docs/phase3-spec.md)) |
-| Phase 3.5 | [#5 Phase 3.5: Self-validating autonomy & multi-protocol proposer (CLI, HTTP API, Grok Bot)](https://github.com/bmaltais/transformer-microkernel/issues/5) | in progress (branch `feat/phase3_5-self-validate`) |
+| Phase 3.5 | [#5 Phase 3.5: Self-validating autonomy & multi-protocol proposer (CLI, HTTP API, Grok Bot)](https://github.com/bmaltais/transformer-microkernel/issues/5) | done on `feat/phase3_5-self-validate` (pending review) |
 | Phase 3.6 | [#6 Phase 3.6: Self-hosting in-weights Tiny C compiler (C4-style) for native weight executables](https://github.com/bmaltais/transformer-microkernel/issues/6) | open |
 | Phase 4 | [#3 Phase 4: Natural-language TUI & app builder](https://github.com/bmaltais/transformer-microkernel/issues/3) | open |
 
@@ -48,12 +48,15 @@ wait_input protocol and the `sanitize()` control-byte filter.
 - **Multi-protocol proposers** (on `main`): CLI command, OpenAI-compatible HTTP endpoint, async
   file-queue/webhook protocol.
 - **In-weights POST**: `kernel/builtins/post.c` exercises branches and loops, add/sub/mul/div/rem/shift/and,
-  global-array store/load and recursion and prints `POST OK <checksum>` (~63k tokens); `tmk/selfcheck.py` holds the
-  same algorithm. It runs automatically on the live engine under the watchdog:
+  global-array store/load and recursion and prints `POST <checksum>` for `post <nonce>` (~64k tokens). The host passes a fresh random nonce and checks
+  `tmk/selfcheck.py` `post_expected(nonce)`; `post` is a reserved name (no grow/optimize/splice/`tas`, no auto-optimize)
+  and `post.c` is pinned by SHA-256. A passing live POST turn is restored out of the KV context. It runs automatically on the live engine under the watchdog:
   - after every live splice (`splice_tool`, `tas`, `persist`): a failure restores the POST turn's KV state, rolls
     the splice back and leaves the artifacts and generation untouched;
   - after every clang grow/optimize promotion (on the new engine, before the old one is retired): a failure restores
-    the previous artifacts + builtin sources from a rollback slot (`<out>/.rollback`) and keeps the old engine live.
+    the previous artifacts + builtin sources from a generation-keyed rollback slot (`<out>/.rollback/<gen>`, guarded:
+    only if the live generation is still that promotion) and keeps the old engine live; background reverts are logged
+    and recorded in the ledger; slots are dropped after a successful swap.
   Clang candidates must also pass POST inside the gate.
 - **C++ watchdog**: `tmk_engine` `--max-tokens` / `--timeout-ms` (batch, `"aborted"` in the job JSON, exit 2) and
   per-turn `--turn-max-tokens` / `--turn-timeout-ms` or `\x01limit T MS` (interactive). An armed turn snapshots the
@@ -64,7 +67,8 @@ wait_input protocol and the `sanitize()` control-byte filter.
   - grow / optimize: candidate vs current weights on the same inputs (regression corpus, cases, ramfs probe; exact
     output + fewer tokens for optimize), POST and a control-byte check, all in the engine under the watchdog;
   - `splice_tool` / `persist` / `tas`: the staged spliced weights are dry-run in the engine under the watchdog
-    (tool output, control bytes, termination), then the live splice + POST.
+    (tool output, control bytes, termination, ramfs probe vs the live weights, POST), then the live splice + POST;
+    a refused live splice falls back to a hot-swap that must pass POST too (else the on-disk splice is undone).
   `--oracle reference` keeps the bit-exact reference interpreter + wasmtime gate.
 
 ## Phase 3.6 ([#6](https://github.com/bmaltais/transformer-microkernel/issues/6))
