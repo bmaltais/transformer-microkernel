@@ -257,7 +257,7 @@ def test_b2_m4_revert_is_generation_keyed_guarded_and_logged(monkeypatch):
         ev._backup("rev", "grow"); live.generation = 1
         ev._backup("uniq", "grow"); live.generation = 2
     assert ev.revert(1, 0)[0] is None                # a later promotion sits on top: refused, nothing restored
-    assert ev.revert(2, 0)[0] is None                # slot describes 1 -> 2, not 0 -> 2
+    assert ev._read_slot(2)["generation"] == 1       # slot describes 1 -> 2 (a chained revert handles 0 -> 2)
     sh.gen = 1
     monkeypatch.setattr(EvolvingShell, "hot_swap", lambda self, skip=(), check_post=False: (_ for _ in ()).throw(PostFailure("forced", 2)))
     notes = sh.poll()                                # background promotion (rec=None) fails its live POST -> revert
@@ -287,4 +287,75 @@ def test_m3_engine_gate_catches_a_ramfs_corrupting_tas_tool():
     rec = st["tas"]
     assert rec["pass"] is False and "probe differs" in rec["reason"], rec    # creates /z behind the kernel's back
     assert "command not found" in strip_echo(sh.run("mk")["stdout"]) and "z" not in strip_echo(sh.run("ls /")["stdout"]).split()
+    sh.close()
+
+
+def _sha_files(live):
+    import hashlib
+
+    return {k: hashlib.sha256(open(live.path(k), "rb").read()).hexdigest() for k in ("bin", "txt")}
+
+
+def test_b2_wedge_chained_revert_restores_to_the_engine_generation(monkeypatch):
+    from tmk.evolve import PostFailure
+
+    live, tmp = live_copy()
+    sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9)
+    ev = sh.ev
+    gen0 = _sha_files(live)
+    with ev.lock:                                   # 0 -> 1 (bad) then 1 -> 2 (good), shell still on generation 0
+        ev._backup("bad1", "grow"); live.generation = 1
+        ev._backup("good2", "grow"); live.generation = 2
+    real = EvolvingShell.hot_swap
+
+    def failing(self, skip=(), check_post=False):
+        raise PostFailure("forced", self.live.generation)
+    monkeypatch.setattr(EvolvingShell, "hot_swap", failing)
+    notes = sh.poll()
+    info = notes[0]["post_revert"]
+    assert info["reverted"] and info["reverted_tools"] == ["good2", "bad1"], info
+    assert live.generation == 3 and sh.gen == 3 and _sha_files(live) == gen0     # back to generation-0 files, in sync
+    assert sh.ledger.u["bad1"].failures == 1 and sh.ledger.u["good2"].failures == 1
+    assert not os.path.exists(ev._slot(1)) and not os.path.exists(ev._slot(2))
+    monkeypatch.setattr(EvolvingShell, "hot_swap", real)
+    assert sh.poll() == []                                                     # no more swaps: not wedged
+    assert strip_echo(sh.run("pwd")["stdout"]) == "/\n"
+    sp = sh.splice_tool("hi", "hi\n")                                           # splices are not stale any more
+    assert sp["pass"] and strip_echo(sh.run("hi")["stdout"]) == "hi\n", sp
+    sh.close()
+
+
+def test_b2_refused_revert_does_not_reswap_on_every_poll(monkeypatch):
+    from tmk.evolve import PostFailure
+
+    live, tmp = live_copy()
+    sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9)
+    live.generation = 1                              # promoted, but its rollback slot is missing
+    calls = []
+
+    def failing(self, skip=(), check_post=False):
+        calls.append(self.live.generation)
+        raise PostFailure("forced", self.live.generation)
+    monkeypatch.setattr(EvolvingShell, "hot_swap", failing)
+    info = sh.poll()[0]["post_revert"]
+    assert info["reverted"] is False and sh.gen == 0 and len(calls) == 1, info
+    for _ in range(3):
+        sh.run("pwd")
+        sh.poll()
+    assert len(calls) == 1                           # not re-swapped on every command
+    live.generation = 2                              # a newer generation is tried again
+    sh.poll()
+    assert len(calls) == 2
+    sh.close()
+
+
+def test_run_post_with_zero_limits_still_restores():
+    live, tmp = live_copy()
+    sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9,
+                       post_max_tokens=0, post_timeout_ms=0)
+    c0 = sh.run("pwd")["context_tokens"]
+    p = sh.run_post()
+    assert p["ok"] and p["restored"] and p["why"] == "", p
+    st = sh.run("pwd")
+    assert st["context_tokens"] == c0 + st["generated_tokens"]
     sh.close()

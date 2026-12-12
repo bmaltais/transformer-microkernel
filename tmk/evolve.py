@@ -961,23 +961,33 @@ class Evolver:
             if d.isdigit() and int(d) <= upto_gen:
                 shutil.rmtree(os.path.join(root, d), ignore_errors=True)
 
+    def _read_slot(self, g):
+        try:
+            with open(os.path.join(self._slot(g), "manifest.json")) as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return None
+
     def revert(self, target_gen, prev_gen):
-        """Undo the promotion that created target_gen (live POST failed on it). Guarded under self.lock: the slot must
-        exist, describe prev_gen -> target_gen, and the live generation must still be target_gen (no later
-        promotion/splice on top). Restores every file atomically, bumps the generation (stale candidates) and returns
-        (new_generation, manifest), or (None, reason) when the guard refuses."""
-        slot = self._slot(target_gen)
+        """Undo every promotion after prev_gen (the generation the old, still-live engine runs) up to target_gen, the
+        generation whose live POST failed. Chained (B2-wedge): slots are walked from target_gen down to prev_gen + 1
+        and every link g-1 -> g must exist and match; the files of slot prev_gen + 1 (the state before the first bad
+        promotion) are restored atomically, the generation is bumped (stale candidates) and the chain's slots removed.
+        Returns (new_generation, [manifests newest first]) or (None, reason) when the guard refuses."""
         with self.lock:
-            try:
-                with open(os.path.join(slot, "manifest.json")) as f:
-                    man = json.load(f)
-            except (OSError, ValueError):
-                return None, f"no rollback slot for generation {target_gen}"
-            if man.get("generation") != prev_gen or man.get("target") != target_gen:
-                return None, f"rollback slot mismatch (slot {man.get('generation')}->{man.get('target')}, want {prev_gen}->{target_gen})"
-            if self.live.generation != target_gen:
+            if target_gen != self.live.generation:
                 return None, f"live generation {self.live.generation} moved past {target_gen}; not reverting"
-            for dst, src in man["files"].items():
+            if not prev_gen < target_gen:
+                return None, f"nothing to revert ({prev_gen} -> {target_gen})"
+            chain = []
+            for g in range(target_gen, prev_gen, -1):
+                man = self._read_slot(g)
+                if man is None:
+                    return None, f"no rollback slot for generation {g}"
+                if man.get("generation") != g - 1 or man.get("target") != g:
+                    return None, f"rollback slot mismatch (slot {man.get('generation')}->{man.get('target')}, want {g - 1}->{g})"
+                chain.append(man)
+            for dst, src in chain[-1]["files"].items():   # slot prev_gen + 1 holds the files of prev_gen
                 if src is None:
                     if os.path.exists(dst):
                         os.remove(dst)
@@ -985,8 +995,9 @@ class Evolver:
                 shutil.copy(src, dst + ".rb.tmp")
                 os.replace(dst + ".rb.tmp", dst)
             self.live.generation += 1
-            shutil.rmtree(slot, ignore_errors=True)
-            return self.live.generation, man
+            for g in range(prev_gen + 1, target_gen + 1):
+                shutil.rmtree(self._slot(g), ignore_errors=True)
+            return self.live.generation, chain
 
     def log(self, rec):
         rec = {k: v for k, v in rec.items() if not k.startswith("_")}
@@ -1440,23 +1451,31 @@ class EvolvingShell:
         artifacts + builtin sources restored) and the old engine, which never left the old weights, stays live.
         Returns the swap dict, or None after a revert."""
         prev = self.gen
+        if self.live.generation != prev and getattr(self, "_bad_gen", None) == self.live.generation:
+            self.last_revert = {"timestamp": _now(), "action": "revert", "pass": False, "reverted": False, "skipped": True,
+                                "target_generation": self.live.generation,
+                                "reason": "revert of this generation was refused earlier; waiting for a newer generation"}
+            return None
         try:
             sw = self.hot_swap(skip=skip, check_post=True)
         except PostFailure as e:
             why, target = e.args
-            new_gen, man = self.ev.revert(target, prev)
+            new_gen, chain = self.ev.revert(target, prev)
             info = {"timestamp": _now(), "action": "revert", "pass": False, "target_generation": target,
                     "reason": f"post-promotion POST failed: {why}"}
             if new_gen is not None:
                 # the restored files are byte-identical to the weights the old engine (still live) runs
                 self.gen = new_gen
-                info.update(reverted=True, generation=new_gen, tool_name=man.get("tool_name"))
-                name, action = man.get("tool_name"), man.get("action", "grow")
+                info.update(reverted=True, generation=new_gen, tool_name=chain[0].get("tool_name"),
+                            reverted_tools=[m.get("tool_name") for m in chain], prev_generation=prev)
+                for m in chain:   # every promotion undone by the (chained) revert is a ledger failure
+                    if m.get("tool_name"):
+                        self.ledger.finish(m["tool_name"], m.get("action", "grow"), {"pass": False})
             else:   # guard refused: engine stays on its old weights, self.gen is not advanced
-                info.update(reverted=False, revert_error=man)
-                name, action = (rec or {}).get("tool_name"), (rec or {}).get("action", "grow")
-            if name and (rec is None or rec.get("tool_name") == name):   # background reverts get a ledger failure too
-                self.ledger.finish(name, action, {"pass": False})
+                info.update(reverted=False, revert_error=chain)
+                self._bad_gen = target   # B2-wedge safeguard: don't hot-swap + POST this generation again
+                if rec is not None and rec.get("tool_name"):
+                    self.ledger.finish(rec["tool_name"], rec.get("action", "grow"), {"pass": False})
             if rec is not None:
                 rec["pass"] = False
                 rec["reverted"] = info["reverted"]
@@ -1556,8 +1575,11 @@ class EvolvingShell:
         sh = sh or self.sh
         t0 = time.time()
         seed = nonce()
+        max_tokens, timeout_ms = self.post_max_tokens, self.post_timeout_ms
+        if not max_tokens and not timeout_ms:   # 0/0 would leave no turn snapshot, so restore() could not drop the turn
+            max_tokens, timeout_ms = POST_MAX_TOKENS, POST_TIMEOUT_MS
         try:
-            st = sh.run(post_cmd(seed), max_tokens=self.post_max_tokens, timeout_ms=self.post_timeout_ms)
+            st = sh.run(post_cmd(seed), max_tokens=max_tokens, timeout_ms=timeout_ms)
             if st.get("aborted"):
                 return {"ok": False, "why": "watchdog " + st["aborted"], "tokens": 0, "seconds": round(time.time() - t0, 3),
                         "seed": seed}
@@ -1568,7 +1590,10 @@ class EvolvingShell:
             rs = sh.restore()
         except Exception as ex:  # noqa: BLE001  (engine died / protocol error = failed POST, never a crash)
             return {"ok": False, "why": f"error: {ex!r}"[:200], "tokens": 0, "seconds": round(time.time() - t0, 3), "seed": seed}
-        return {"ok": ok and bool(rs.get("ok")), "why": "" if ok else "checksum mismatch: " + repr(st["stdout"][-40:]),
+        why = "" if ok else "checksum mismatch: " + repr(st["stdout"][-40:])
+        if not rs.get("ok"):
+            why = (why + "; " if why else "") + "POST turn not restored: " + str(rs.get("error"))
+        return {"ok": ok and bool(rs.get("ok")), "why": why,
                 "tokens": st["generated_tokens"], "seconds": round(time.time() - t0, 3), "seed": seed,
                 "restored": bool(rs.get("ok")), "restore_needed": False}
 
@@ -1703,24 +1728,31 @@ class EvolvingShell:
             rec.update({"pass": True, "live": True, "replay_tokens": 0, "splice_s": r["seconds"], "knots_set": r["knots_set"],
                         "l2_neurons": r["l2_neurons"], "instructions": r["program_n"], "generation": self.live.generation})
         else:
+            splice_gen = self.live.generation
             try:
-                sw = self.hot_swap(check_post=True)  # clean fallback: boot the spliced weights, replay, POST
-            except PostFailure as ex:   # M2: undo the on-disk splice; the old engine (old weights) stays live
-                with self.ev.lock:
-                    for k in ("bin", "txt"):
-                        if os.path.exists(prev_files[k]):
-                            os.replace(prev_files[k], self.live.path(k))
-                    with open(journal + ".tmp", "w") as f:
-                        json.dump(tools[:-1], f)
-                    os.replace(journal + ".tmp", journal)
-                    self.live.generation += 1
-                    self.gen = self.live.generation
+                try:
+                    sw = self.hot_swap(check_post=True)  # clean fallback: boot the spliced weights, replay, POST
+                except PostFailure as ex:   # M2: undo the on-disk splice; the old engine (old weights) stays live
+                    with self.ev.lock:
+                        if self.live.generation == splice_gen:   # nothing newer was promoted/spliced on top
+                            for k in ("bin", "txt"):
+                                if os.path.exists(prev_files[k]):
+                                    os.replace(prev_files[k], self.live.path(k))
+                            with open(journal + ".tmp", "w") as f:
+                                json.dump(tools[:-1], f)
+                            os.replace(journal + ".tmp", journal)
+                            self.live.generation += 1
+                            self.gen = self.live.generation
+                            rec.update({"pass": False, "live": False, "reason": f"fallback hot-swap POST failed: {ex.args[0]}"})
+                        else:   # never overwrite a newer generation with the pre-splice files
+                            rec.update({"pass": False, "live": False,
+                                        "reason": f"fallback hot-swap POST failed: {ex.args[0]}; not undone: live generation "
+                                                  f"{self.live.generation} moved past {splice_gen}"})
+                    rec["total_s"] = round(time.time() - t0, 3)
+                    self.ev.log(rec)
+                    return rec
+            finally:
                 shutil.rmtree(prev_dir, ignore_errors=True)
-                rec.update({"pass": False, "live": False, "reason": f"fallback hot-swap POST failed: {ex.args[0]}"})
-                rec["total_s"] = round(time.time() - t0, 3)
-                self.ev.log(rec)
-                return rec
-            shutil.rmtree(prev_dir, ignore_errors=True)
             rec.update({"pass": True, "live": False, "fallback": "hot_swap", "engine_error": r.get("error"),
                         "replay_tokens": sw["replay_tokens"], "generation": sw["generation"]})
         rec["total_s"] = round(time.time() - t0, 3)
