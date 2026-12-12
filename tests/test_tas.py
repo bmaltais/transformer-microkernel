@@ -71,7 +71,7 @@ def test_tas_assembles_inside_weights_and_live_splices(tas_session):
     assert "TMKS1 xs 16 2\n" in st["stdout"] and "R1:tmk_putc" in st["stdout"]
     xs, pwd, cat = (strip_echo(x["stdout"]) for x in tas_session["after"])
     assert xs == "xxx\n" and pwd == "/src\n" and cat == "kept\n"         # new builtin runs; cwd + ramfs survived
-    assert tas_session["after"][0]["context_tokens"] == st["context_tokens"] + tas_session["after"][0]["generated_tokens"]
+    assert tas_session["after"][0]["context_tokens"] == st["context_tokens"] + rec["post"]["tokens"] + tas_session["after"][0]["generated_tokens"]  # + the post-splice POST turn, nothing replayed
 
 
 def test_tas_syntax_errors_are_reported_from_inside_weights(tas_session):
