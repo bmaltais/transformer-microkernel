@@ -29,6 +29,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 import time
 
 READ_ONLY = {"cat", "ls", "pwd", "wc", "grep", "head", "tr", "stat", "ps", "uname", "help", "wait", "echo", "rev", "uniq", ""}
@@ -42,8 +43,10 @@ def sha256(path):
     return h.hexdigest()
 
 
-def changes_state(line: str) -> bool:
-    """Conservative: anything not known to be read-only is kept for replay."""
+def changes_state(line: str, missing=()) -> bool:
+    """Conservative: anything not known to be read-only is kept for replay. Commands in
+    'missing' (reported not found) count as read-only, but a redirection on their
+    segment still changes state (the kernel opens the target before dispatch)."""
     for seg in line.split(";"):
         seg = seg.strip()
         if not seg or seg.startswith("#"):
@@ -52,7 +55,8 @@ def changes_state(line: str) -> bool:
             return True
         for stage in seg.split("|"):
             w = stage.strip().split()
-            if (w[0] if w else "") not in READ_ONLY:
+            name = w[0] if w else ""
+            if name not in READ_ONLY and name not in missing:
                 return True
     return False
 
@@ -63,17 +67,28 @@ class SessionStore:
         os.makedirs(path, exist_ok=True)
         self.file = os.path.join(path, "session.json")
         self.data = {"version": 1, "history": [], "replay": [], "ledger": {}, "generation": 0}
+        self.warning = None
         if os.path.exists(self.file):
-            with open(self.file) as f:
-                self.data.update(json.load(f))
+            try:
+                with open(self.file) as f:
+                    loaded = json.load(f)
+                if not isinstance(loaded, dict) or not isinstance(loaded.get("replay", []), list):
+                    raise ValueError("unexpected session layout")
+                self.data.update(loaded)
+            except (OSError, ValueError) as e:  # corrupt / truncated: keep a copy, start fresh
+                bad = self.file + f".corrupt-{int(time.time())}"
+                os.replace(self.file, bad)
+                self.warning = f"session.json unreadable ({e}); moved to {bad}, starting a fresh session"
+                print("[tmk] " + self.warning, file=sys.stderr)
 
     @property
     def replay(self):
         return list(self.data["replay"])
 
-    def record(self, line, not_found=False):
+    def record(self, line, missing=()):
+        """missing: command names the kernel reported as not found for this line."""
         self.data["history"].append(line)
-        if changes_state(line) and not not_found:
+        if changes_state(line, missing):
             self.data["replay"].append(line)
             return True
         return False
@@ -96,7 +111,17 @@ class SessionStore:
         tmp = self.file + ".tmp"
         with open(tmp, "w") as f:
             json.dump(self.data, f, indent=1)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, self.file)
+        try:  # make the rename durable too
+            fd = os.open(self.dir, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        except OSError:
+            pass
         return time.time() - t0
 
 

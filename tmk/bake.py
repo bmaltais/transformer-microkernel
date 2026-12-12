@@ -68,7 +68,28 @@ def build_graph(program):
 
 
 _TEMPLATE_CACHE = {}
-CACHE_PATH = os.environ.get("TMK_MILP_CACHE", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "build-out", "milp_template.pkl"))
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def template_key():
+    """Content hash of everything the template schedule depends on: the template
+    program and the graph / scheduler / weight-builder sources."""
+    import hashlib
+
+    import transformer_vm
+
+    h = hashlib.sha256(repr((TEMPLATE_N, template_program())).encode())
+    pkg = os.path.dirname(transformer_vm.__file__)
+    for rel in ("wasm/interpreter.py", "scheduler/milp.py", "model/weights.py", "graph/core.py"):
+        with open(os.path.join(pkg, rel), "rb") as f:
+            h.update(rel.encode() + f.read())
+    return h.hexdigest()[:16]
+
+
+def cache_path():
+    """$TMK_MILP_CACHE (a directory) or build-out/, file milp_template-<content hash>.pkl."""
+    d = os.environ.get("TMK_MILP_CACHE") or os.path.join(_ROOT, "build-out")
+    return os.path.join(d, f"milp_template-{template_key()}.pkl")
 
 
 def _expandable(tpl_pg, sched):
@@ -89,6 +110,7 @@ def template_schedule(workdir=None):
     if "v" in _TEMPLATE_CACHE:
         return _TEMPLATE_CACHE["v"], 0.0
     t0 = time.time()
+    CACHE_PATH = cache_path()
     if os.path.exists(CACHE_PATH):
         try:
             with open(CACHE_PATH, "rb") as f:
@@ -110,6 +132,7 @@ def template_schedule(workdir=None):
         raise RuntimeError("could not find an expandable template schedule")
     _TEMPLATE_CACHE["v"] = (tpl_pg, sched)
     try:
+        os.makedirs(os.path.dirname(CACHE_PATH), exist_ok=True)
         tmp = CACHE_PATH + f".{os.getpid()}.tmp"
         with open(tmp, "wb") as f:
             pickle.dump((tpl_pg, sched), f)

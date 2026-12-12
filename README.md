@@ -134,6 +134,27 @@ manifest line.
 - **log**: `build-out/evolution.jsonl` gets one line per attempt: timestamp, action, tool_name,
   instruction_count, nonzero_weights, token_delta, pass, reason, timings, worker and generation.
 
+**Hardening (review round 1).**
+- **Control bytes:** the kernel drops every input control byte except `\t`, and `LiveShell` /
+  `run.py` strip NUL, 0x04, 0x05 and CR.
+- **Wait signal:** the engine and the reference interpreter treat `out(05)` as a wait signal only
+  at getc_in's `i32.const 5; output` PC, so user output of 0x05 can't inject input.
+- **Missing commands:** the kernel prefixes them with NAK (0x15), and the host matches
+  `\x15name: command not found\n` rather than doing a substring search.
+- **Gate bounds:** each gate session is capped by `--max-gen` (3M tokens by default) and a wall
+  timeout, and it must halt. Processes and `tmk_gate_*` directories are always reaped.
+- **What the gate checks:** besides the regression corpus, every case gets a ramfs probe (`ls` of
+  `/`, `/tmp` and `/home` plus `cat` of the case files, compared with the base kernel). There are
+  also two boundary cases: empty input, and exactly 1024 bytes through the pipe with no final
+  newline.
+- **MILP cache:** keyed by a content hash (`milp_template-<hash>.pkl` in `$TMK_MILP_CACHE` or
+  `build-out/`).
+- **Evolution log fields:** `compile_s bake_s verify_s hotswap_s total_s instructions l2_neurons
+  nonzero_weights sparsity_pct bench_tokens_before/after tok_per_s(_before)`.
+
+See [ROADMAP.md](ROADMAP.md) for the phases. Run `bench/phase_bench.py --phase <tag>` to append a
+record to `bench/results.jsonl`.
+
 ## Cross-session persistence (`--session [DIR]`, default `.tmk_session`)
 
 `session.json` is written atomically after each state-changing command and on exit. It holds the
@@ -210,6 +231,7 @@ engine/tmk_engine.cpp    sparse C++ engine with --threads / --jobs
 run.py                   CLI
 tests/test_bit_exact.py  pytest suite
 scripts/bench.py         benchmarks -> bench_results.json
+bench/phase_bench.py     longitudinal phase benchmark -> bench/results.jsonl
 examples/parallel.sh     parallel job demo
 vendor/transformer-vm/   Percepta transformer-vm (Apache-2.0) + documented fix
 ```

@@ -189,6 +189,7 @@ struct Pool {
 struct Tok { int adv = 0; bool jump = false; int byte = -1; int out = -1; };
 struct LiveIO {
     std::vector<char> store8;   // per program counter: opcode is i32.store8
+    std::vector<char> wait_pc;  // per program counter: the "i32.const 5; output" of getc_in (only these signal wait_input)
     std::vector<Tok> tk;        // per vocab id
     std::vector<int> byte_id;   // byte value -> token id ("xx")
     bool interactive = false;
@@ -199,11 +200,17 @@ struct LiveIO {
 
 static void load_program_ops(LiveIO& io, const char* path) {
     std::ifstream f(path); std::string t; bool in = false; int k = 0;
+    std::vector<std::string> ops; std::vector<uint32_t> imms; uint32_t imm = 0;
     while (f >> t) {
         if (!in) { if (t == "{") in = true; continue; }
         if (t == "}") break;
-        if (k % 5 == 0) io.store8.push_back(t == "i32.store8");
+        if (k % 5 == 0) { ops.push_back(t); imm = 0; }
+        else { imm |= (uint32_t)strtoul(t.c_str(), nullptr, 16) << (8 * (k % 5 - 1)); if (k % 5 == 4) imms.push_back(imm); }
         k++;
+    }
+    for (size_t pc = 0; pc < ops.size(); pc++) {
+        io.store8.push_back(ops[pc] == "i32.store8");
+        io.wait_pc.push_back(pc > 0 && ops[pc] == "output" && ops[pc - 1] == "i32.const" && imms[pc - 1] == 5);
     }
 }
 
@@ -245,11 +252,13 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
             if (t.adv) {
                 long off = 0;
                 if (t.jump) off = (long)(int32_t)(last4[0] | (last4[1] << 8) | (last4[2] << 16) | (last4[3] << 24));
+                // out(05) signals wait_input only when emitted by getc_in's output instruction
+                if (t.out == 5 && cursor >= 0 && cursor < (long)io->wait_pc.size() && io->wait_pc[cursor]) awaiting = true;
                 cursor += 1 + off;
                 at_start = true;
-                if (t.out == 5) awaiting = true;
             } else at_start = false;
             if (t.out >= 0 && t.out != 5 && io->interactive) { fputc(t.out, stdout); }
+            if (t.out == 5 && !awaiting && io->interactive) { fputc(0x1a, stdout); }  // user data 0x05 -> SUB, never a wait signal
         }
         const double* e = m.emb.data() + (size_t)ids[pos] * D;
         std::copy(e, e + D, x.data());
@@ -304,6 +313,7 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
                     auto b1 = Clock::now(); blocked += secs(b0, b1); seg0 = b1; gen_mark = r.generated;
                 }
                 int v = io->in_pos < io->input.size() ? (unsigned char)io->input[io->in_pos++] : 0;
+                if (io->byte_id[v] < 0) { fprintf(stderr, "no byte token for 0x%02x\n", v); exit(3); }
                 best = io->byte_id[v];
                 awaiting = false;
                 io->injected++;

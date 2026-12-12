@@ -13,6 +13,7 @@ from tmk.session import SessionStore, changes_state, sha256  # noqa: E402
 from tmk.shell import strip_echo  # noqa: E402
 
 from test_evolve import live_copy  # noqa: E402
+from tmk.shell import missing_commands  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
 
@@ -23,8 +24,26 @@ def test_changes_state():
     assert not changes_state("cat f | wc") and not changes_state("ls; pwd") and not changes_state("echo hi")
 
 
-def test_persist_across_restart_and_weight_upgrade(tmp_path):
-    live = live_copy(tmp_path)
+def test_replay_fidelity_and_not_found_detection(tmp_path):
+    # compound line with an unknown command keeps its state-changing segment
+    assert changes_state("mkdir /a; foo", missing=("foo",))
+    assert not changes_state("foo", missing=("foo",)) and changes_state("foo > x", missing=("foo",))
+    # structured detection: file contents that say "command not found" are not a missing command
+    out = "$ grep 'command not found' x\nfoo: command not found\n\x1e$ bar\n\x15bar: command not found\n\x1e"
+    assert missing_commands(out) == ["bar"]
+    # corrupt session.json -> warning + fresh session, not a crash
+    d = tmp_path / "s"
+    d.mkdir()
+    (d / "session.json").write_text("{ truncated")
+    st = SessionStore(str(d))
+    assert st.warning and st.replay == [] and list(d.glob("session.json.corrupt-*"))
+    st.record("mkdir /z")
+    st.save()
+    assert json.load(open(d / "session.json"))["replay"] == ["mkdir /z"]
+
+
+def test_persist_across_restart_and_weight_upgrade(tmp_path, monkeypatch):
+    live = live_copy(tmp_path, monkeypatch)
     sdir = str(tmp_path / "sess")
     log = str(tmp_path / "evo.jsonl")
     sh = EvolvingShell(live, make_proposer("mock"), log, session=SessionStore(sdir), cooldown=0)

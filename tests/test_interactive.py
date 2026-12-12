@@ -45,3 +45,39 @@ def test_no_history_replay():
     assert a["generated_tokens"] == b["generated_tokens"]
     total = sum(s["generated_tokens"] for s in sh.steps[1:])
     assert b["context_tokens"] == ctx + total
+
+
+def test_control_bytes_cannot_desync_or_corrupt():
+    """B1: user bytes 0x05 / 0x04 / NUL / CR never act as protocol events."""
+    # host side: LiveShell strips them; kernel side: drops every control byte but \\t
+    sh = LiveShell()
+    a = sh.run("echo a\x05b")
+    b = sh.run("echo c\x04d\re")
+    c = sh.run("echo f\x00g")
+    p = sh.run("pwd")
+    fin = sh.close()
+    assert strip_echo(a["stdout"]) == "ab\n" and strip_echo(b["stdout"]) == "cde\n" and strip_echo(c["stdout"]) == "fg\n"
+    assert strip_echo(p["stdout"]) == "/\n" and fin["halted"]
+    _, ref, _ = reference_trace(load_program(), "", input_stream=session_input(["echo ab", "echo cde", "echo fg", "pwd"]))
+    assert fin["tokens"] == ref
+    # kernel side, bypassing the host filter: raw control bytes are dropped by getc_in's caller
+    raw = b"echo a\x05b\x04\r\x15\npwd\n"
+    _, ref2, out2 = reference_trace(load_program(), "", input_stream=raw)
+    assert "$ echo ab\nab\n" in out2 and "$ pwd\n/\n" in out2
+    assert wasmtime_stdout("", input_stream=raw) == out2
+
+
+def test_user_0x05_output_is_not_a_wait_signal():
+    """Batch prompt with a literal 0x05 in user output on the --program (wait_input) engine
+    path: the engine must not inject input (trace stays bit-exact, pwd unaffected)."""
+    from tmk.evolve import run_batch
+    from tmk.kernel import KERNEL_TXT
+
+    script = "echo a\x05b\npwd\n"
+    r = run_batch(KERNEL_BIN, KERNEL_TXT, [script])[0]
+    _, ref, ref_out = reference_trace(load_program(), script)
+    assert r["halted"] and r["tokens"] == ref and r["stdout"] == ref_out
+    assert "a\x05b\n" in r["stdout"] and "$ pwd\n/\n" in r["stdout"]
+    # same with an input stream present: reference only waits on getc_in's PC
+    _, ref3, out3 = reference_trace(load_program(), script, input_stream=b"echo zz\n")
+    assert ref3 == ref and out3 == ref_out

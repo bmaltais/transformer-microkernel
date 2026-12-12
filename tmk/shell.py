@@ -5,12 +5,34 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import tempfile
 import time
 
 from .kernel import KERNEL_BIN, KERNEL_TXT, input_tokens
 from .runner import ENGINE, RS
+
+
+NAK = "\x15"  # kernel prefix of a "command not found" error (structured detection)
+UNSAFE = "\x00\x04\x05\r"  # protocol bytes; the kernel also drops every control byte but \t
+_NOT_FOUND = re.compile(NAK + r"([^\s\x15]+): command not found\n")
+
+
+def sanitize(line: str) -> str:
+    """Strip bytes that could end the session (NUL), fake protocol events or desync the host."""
+    return "".join(ch for ch in line if ch not in UNSAFE)
+
+
+def missing_commands(stdout: str):
+    """Names the kernel reported as not found (NAK-prefixed, so file contents that merely
+    contain the words 'command not found' never match)."""
+    return _NOT_FOUND.findall(stdout)
+
+
+def clean(text: str) -> str:
+    """Remove host-only control bytes (record separators, NAK marker, SUB)."""
+    return text.replace(RS, "").replace(NAK, "").replace("\x1a", "")
 
 
 def split_records(text: str):
@@ -23,7 +45,7 @@ def strip_echo(text: str) -> str:
     out = []
     for rec in split_records(text):
         out.append(rec.split("\n", 1)[1] if rec.startswith("$ ") and "\n" in rec else ("" if rec.startswith("$ ") else rec))
-    return "".join(out)
+    return clean("".join(out))
 
 
 class LiveShell:
@@ -58,7 +80,7 @@ class LiveShell:
                 st = json.loads(self.p.stdout.readline())
                 if b == b"\x04":
                     self.halted = st
-                return buf.decode("latin-1"), st
+                return bytes(buf).decode("utf-8", errors="replace"), st
             buf += b
 
     def run(self, line: str) -> dict:
@@ -66,6 +88,7 @@ class LiveShell:
         with the kernel's "$ cmd" echo) plus the tokens generated for this line only."""
         if "\n" in line:
             raise ValueError("one line at a time")
+        line = sanitize(line)
         t0 = time.time()
         self.p.stdin.write(line.encode("utf-8") + b"\n")
         self.p.stdin.flush()
@@ -87,6 +110,20 @@ class LiveShell:
         with open(self.trace_path) as f:
             tokens = f.read().split()
         return {**(self.halted or {}), "tokens": tokens, "engine_stderr": err}
+
+    def kill(self):
+        """Hard-stop the engine (error paths)."""
+        if self.p.poll() is None:
+            self.p.kill()
+        try:
+            self.p.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
+        for f in (self.p.stdin, self.p.stdout, self.p.stderr):
+            try:
+                f.close()
+            except Exception:  # noqa: BLE001
+                pass
 
     def __enter__(self):
         return self

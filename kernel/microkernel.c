@@ -398,6 +398,7 @@ static int run_cmd(void) {
     if (seq(c, "uname")) { char b[40]; syscall(SYS_UNAME, (int)b, 0, 0); puts_fd(1, b); putc_fd(1, '\n'); return 0; }
     if (seq(c, "help")) { puts_fd(1, TMK_HELP); return 0; }
     if (seq(c, "wait")) return 0;
+    putc_fd(2, 21);  /* NAK: structured "command not found" marker for the host (input can't contain it) */
     err(c, "command not found", 0);
     return 127;
 }
@@ -532,9 +533,9 @@ static void boot(void) {
  * reference interpreter: same rule (input_stream=...).
  * wasmtime: the output_byte(5) callback writes the byte to INPORT, which the
  *   store8 copies. All three agree bit for bit. 0 = end of input. */
-#define INPORT ((volatile char *)0x200)
-#define INBOX ((volatile char *)0x204)
-static int getc_in(void) {
+#define INPORT ((volatile unsigned char *)0x200)
+#define INBOX ((volatile unsigned char *)0x204)
+__attribute__((noinline)) static int getc_in(void) {
     putchar(5);
     *INBOX = *INPORT;
     return *INBOX;
@@ -571,6 +572,7 @@ void compute(const char *input) {
             c = getc_in();
             if (c == 0) break;
             if (c == '\n') break;
+            if (c < 32) { if (c != '\t') continue; }  /* drop control bytes (\r, 0x04, 0x05, 0x15, ...) */
             if (n < ARGCAP - 1) { lbuf[n] = c; n++; }
         }
         lbuf[n] = 0;

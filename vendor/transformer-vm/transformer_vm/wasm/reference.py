@@ -162,6 +162,8 @@ def run(program, input_str="", max_tokens=1_000_000, input_base=None, trace=Fals
     # engine injects the same byte token at the same point.
     _in_iter = iter(input_stream) if input_stream is not None else None
     _awaiting = False
+    # only the "i32.const 5; output" pair (getc_in) signals wait_input; user output of 0x05 does not
+    _wait_pcs = {i for i in range(1, len(program)) if program[i][0] == "output" and program[i - 1] == ("i32.const", 5)}
 
     while pc < len(program) and token_count < max_tokens:
         op, imm = program[pc]
@@ -544,7 +546,7 @@ def run(program, input_str="", max_tokens=1_000_000, input_base=None, trace=Fals
 
         elif op == "output":
             val = stack.pop() & 0xFF
-            if _in_iter is not None and val == 5:
+            if _in_iter is not None and val == 5 and pc in _wait_pcs:
                 _awaiting = True
             output.append(chr(val))
             token_count += 1

@@ -22,7 +22,7 @@ def interactive(a):
     import os
     import time
 
-    from tmk.shell import LiveShell, strip_echo
+    from tmk.shell import LiveShell, clean, missing_commands, sanitize, strip_echo
 
     tty = sys.stdin.isatty()
     if a.evolve:
@@ -52,13 +52,16 @@ def interactive(a):
 
             def run_p(line):
                 st = _run(line)
-                if store.record(line, not_found=": command not found" in st["stdout"]):
+                if store.record(line, missing=tuple(missing_commands(st["stdout"]))):
                     store.save()
                 return st
 
             def close_p():
-                store.save(KERNEL_BIN, ramfs=True, program=KERNEL_TXT)
-                return _close()
+                try:
+                    store.save(KERNEL_BIN, ramfs=True, program=KERNEL_TXT)
+                finally:
+                    fin = _close()
+                return fin
 
             sh.run, sh.close = run_p, close_p
         live_sh = lambda: sh  # noqa: E731
@@ -71,7 +74,7 @@ def interactive(a):
         line = sys.stdin.readline()
         if not line:
             break
-        line = line.rstrip("\n")
+        line = sanitize(line.rstrip("\n"))  # no NUL / 0x04 / 0x05 / CR reaches the kernel
         if line.strip() in (":quit", ":q", "exit"):
             break
         if line.startswith(":"):
@@ -97,8 +100,8 @@ def interactive(a):
             if "hot_swap" in n:
                 print(f"[hot-swap -> generation {n['hot_swap']['generation']}, replayed {n['hot_swap']['replayed_lines']} lines in {n['hot_swap']['seconds']}s]", file=sys.stderr)
             if "rerun" in n:
-                sys.stdout.write(n["rerun"]["stdout"].replace("\x1e", "") if not tty else strip_echo(n["rerun"]["stdout"]))
-        sys.stdout.write(strip_echo(st["stdout"]) if tty else st["stdout"].replace("\x1e", ""))
+                sys.stdout.write(clean(n["rerun"]["stdout"]) if not tty else strip_echo(n["rerun"]["stdout"]))
+        sys.stdout.write(strip_echo(st["stdout"]) if tty else clean(st["stdout"]))
         sys.stdout.flush()
         if a.verbose or tty:
             print(f"[{st['generated_tokens']} tokens, {st['engine_seconds']:.2f}s engine, {time.time() - t0:.2f}s wall{', re-run on grown weights' if st.get('rerun') else ''}]", file=sys.stderr)
@@ -120,7 +123,7 @@ def main():
     ap.add_argument("--interactive", "-i", action="store_true", help="live persistent shell (wait_input, no replay)")
     ap.add_argument("--verbose", action="store_true", help="per-command token/latency stats on stderr")
     ap.add_argument("--evolve", action="store_true", help="with --interactive: grow missing commands, optimize hot ones")
-    ap.add_argument("--proposer", default="mock", choices=["mock", "deterministic", "broken", "cmd"], help="candidate source")
+    ap.add_argument("--proposer", default="mock", choices=["mock", "deterministic", "broken", "loop", "cmd"], help="candidate source")
     ap.add_argument("--proposer-cmd", default=None, help="LLM command for --proposer cmd (default $TMK_PROPOSER_CMD or 'claude -p')")
     ap.add_argument("--evolve-workers", type=int, default=0, help="background evolution workers (0 = foreground)")
     ap.add_argument("--evolve-log", default="build-out/evolution.jsonl")
@@ -130,6 +133,8 @@ def main():
                     help="persist ramfs/cwd/history/ledger across restarts + weight upgrades (default dir .tmk_session)")
     ap.add_argument("--cooldown", type=float, default=60.0, help="seconds before a command is retried after an attempt")
     a = ap.parse_args()
+    if not (0.0 < a.min_gain < 1.0):
+        ap.error("--min-gain must be strictly between 0 and 1")
     if a.interactive:
         return interactive(a)
     script = DEMO if a.demo else (open(a.file).read() if a.file else a.script)

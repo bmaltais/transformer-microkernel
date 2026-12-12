@@ -29,8 +29,16 @@ import time
 from dataclasses import dataclass
 
 from .kernel import ROOT, compile_kernel, input_tokens, session_input
+from .shell import missing_commands
 
 FENCE = chr(96) * 3
+NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,15}$")  # also a valid C identifier suffix (cmd_<name>)
+GATE_MAX_GEN = 3_000_000  # per gate session; a candidate that has not halted by then is rejected
+GATE_TIMEOUT = 600.0  # seconds per gate engine process
+
+
+def valid_name(name) -> bool:
+    return isinstance(name, str) and bool(NAME_RE.match(name))
 
 # ------------------------------------------------------------------ regression corpus
 REGRESSION_BATCH = [
@@ -42,10 +50,19 @@ REGRESSION_BATCH = [
 REGRESSION_LIVE = ["mkdir /tmp/r", "cd /tmp/r", "echo a b c > f", "cat f | wc", "ls", "pwd"]
 
 
+_A250 = "a" * 250
+# ramfs probe appended to every case: the command must not change the filesystem
+# beyond what the base kernel does (catches state-corrupting builtins)
+RAMFS_PROBE = "ls /\nls /tmp\nls /home\ncat /tmp/ev /tmp/q /tmp/big\n"
+
+
 def default_cases(name):
     return [
         {"script": f"echo hello world > /tmp/ev\necho abc def >> /tmp/ev\necho abc def >> /tmp/ev\n{name} /tmp/ev\n"},
         {"script": f"echo b > /tmp/q\necho a >> /tmp/q\necho a >> /tmp/q\ncat /tmp/q | {name}\n"},
+        {"script": f"touch /tmp/empty\n{name} /tmp/empty\n"},  # boundary: empty input
+        # boundary: 3 x 502 bytes through a 1 KiB pipe -> exactly 1024 bytes, last line without newline
+        {"script": f"echo {_A250} > /tmp/big\necho {_A250} >> /tmp/big\ncat /tmp/big /tmp/big /tmp/big | {name}\n"},
     ]
 
 
@@ -69,16 +86,17 @@ MOCK_LIBRARY = {
 ''',
     # optimize version: reverse in place, one write
     ("rev", "optimize"): r'''static int cmd_rev(void) {
-    int n = slurp(1), s = 0, i;
+    int n = slurp(1), s = 0, i, nl = 0;
     if (n < 0) return 1;
     for (i = 0; i <= n; i++) {
         if (i < n) { if (iobuf[i] != '\n') continue; }
-        if (i == n) { if (i == s) break; iobuf[n] = '\n'; n++; }
+        if (i == n) { if (i == s) break; nl = 1; }
         int a = s, b = i - 1;
         while (a < b) { char t = iobuf[a]; iobuf[a] = iobuf[b]; iobuf[b] = t; a++; b--; }
         s = i + 1;
     }
     write(1, iobuf, n);
+    if (nl) putc_fd(1, '\n');  /* last line had no newline: never write past iobuf[n - 1] */
     return 0;
 }
 ''',
@@ -98,8 +116,8 @@ MOCK_LIBRARY = {
 ''',
 }
 MOCK_EXPECTED = {
-    "rev": ["dlrow olleh\nfed cba\nfed cba\n", "b\na\na\n"],
-    "uniq": ["hello world\nabc def\n", "b\na\n"],
+    "rev": ["dlrow olleh\nfed cba\nfed cba\n", "b\na\na\n", "", None],
+    "uniq": ["hello world\nabc def\n", "b\na\n", "", None],
 }
 
 
@@ -112,7 +130,8 @@ class Proposal:
 
 class MockProposer:
     """Deterministic, offline proposer (tests / demos). mode='broken' returns a
-    candidate that compiles and runs but corrupts kernel state (frees every inode)."""
+    candidate that compiles and runs but corrupts kernel state (frees every inode);
+    mode='loop' returns one that never terminates."""
 
     def __init__(self, mode="mock", delay=0.0):
         self.mode, self.delay = mode, delay
@@ -125,6 +144,8 @@ class MockProposer:
             return None
         if self.mode == "broken":
             src = src.replace("{\n", "{\n    { int z; for (z = 1; z < NINODE; z++) itab[z].type = T_FREE; }\n", 1)
+        if self.mode == "loop":
+            src = src.replace("{\n", "{\n    { volatile int spin = 0; while (spin == 0) { spin = 0; } }\n", 1)
         cases = default_cases(name)
         for c, exp in zip(cases, MOCK_EXPECTED.get(name, [])):
             c["expected_tail"] = exp
@@ -159,7 +180,7 @@ class CommandProposer:
         self.timeout, self.name = timeout, "cmd"
 
     def propose(self, action, name, current_source=None):
-        if not re.fullmatch(r"[a-z][a-z0-9_]{0,12}", name):
+        if not valid_name(name):
             return None
         with open(os.path.join(ROOT, "kernel", "builtins", "wc.c")) as f:
             example = f.read()
@@ -168,19 +189,40 @@ class CommandProposer:
             extra = ("Rewrite this existing version so it produces byte-identical output but executes "
                      "fewer WASM instructions (fewer syscalls, fewer loops):\n" + FENCE + "c\n" + (current_source or "") + "\n" + FENCE)
         prompt = PROMPT.format(name=name, action="new command" if action == "grow" else "optimize", extra=extra, example=example)
-        try:
-            p = subprocess.run(shlex.split(self.cmd), input=prompt, capture_output=True, text=True, timeout=self.timeout)
-        except Exception:  # noqa: BLE001
+        try:  # own process group, so a timeout kills the whole CLI tree
+            p = subprocess.Popen(shlex.split(self.cmd), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, text=True, start_new_session=True)
+        except OSError:
             return None
-        m = re.search(FENCE + r"c\s*\n(.*?)" + FENCE, p.stdout, re.S)
+        try:
+            out, _ = p.communicate(prompt, timeout=self.timeout)
+        except subprocess.TimeoutExpired:
+            _kill_group(p)
+            return None
+        if p.returncode != 0:
+            return None
+        m = re.search(FENCE + r"c\s*\n(.*?)" + FENCE, out, re.S)
         if not m or f"cmd_{name}" not in m.group(1):
             return None
         return Proposal(name, _HDR.format(n=name, p="cmd") + m.group(1), default_cases(name))
 
 
+def _kill_group(p):
+    import signal
+
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    try:
+        p.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        pass
+
+
 def make_proposer(kind="mock", cmd=None):
-    if kind in ("mock", "deterministic", "broken"):
-        return MockProposer("broken" if kind == "broken" else "mock")
+    if kind in ("mock", "deterministic", "broken", "loop"):
+        return MockProposer({"broken": "broken", "loop": "loop"}.get(kind, "mock"))
     return CommandProposer(cmd)
 
 
@@ -219,35 +261,59 @@ def build_candidate(kernel_dir, builtins_dir, out_dir):
     return st
 
 
-def run_batch(model, program, scripts, inputs=None):
-    """Run sessions (one engine process each, concurrently); inputs[i] feeds wait_input."""
+def run_batch(model, program, scripts, inputs=None, max_gen=GATE_MAX_GEN, timeout=GATE_TIMEOUT):
+    """Run sessions (one engine process each, concurrently); inputs[i] feeds wait_input.
+    Bounded: --max-gen and a wall timeout per process. Every process is reaped and the
+    temp dir removed even on error. r["halted"] is False for a session that hit the cap."""
     from .runner import ENGINE, decode_stdout
 
     tmp = tempfile.mkdtemp(prefix="tmk_gate_")
-    jobs = []
-    for i, s in enumerate(scripts):
-        tok, tr = os.path.join(tmp, f"{i}.tok"), os.path.join(tmp, f"{i}.trace")
-        with open(tok, "w") as f:
-            f.write(" ".join(input_tokens(s)))
-        args = [ENGINE, model, "--program", program]
-        if inputs and inputs[i] is not None:
-            inp = os.path.join(tmp, f"{i}.in")
-            with open(inp, "wb") as f:
-                f.write(inputs[i])
-            args += ["--input", inp]
-        jobs.append((args + [tok, tr], tr))
-    procs = [subprocess.Popen(a, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for a, _ in jobs]
-    out = []
-    for (_, tr), p in zip(jobs, procs):
-        so, se = p.communicate()
-        if p.returncode not in (0, 2):
-            raise RuntimeError(f"engine failed: {se[-300:]}")
-        meta = [json.loads(ln) for ln in so.splitlines() if '"job"' in ln][0]
-        with open(tr) as f:
-            toks = f.read().split()
-        out.append({"tokens": toks, "stdout": decode_stdout(toks), **meta})
-    shutil.rmtree(tmp, ignore_errors=True)
-    return out
+    procs = []
+    try:
+        jobs = []
+        for i, s in enumerate(scripts):
+            tok, tr = os.path.join(tmp, f"{i}.tok"), os.path.join(tmp, f"{i}.trace")
+            with open(tok, "w") as f:
+                f.write(" ".join(input_tokens(s)))
+            args = [ENGINE, model, "--program", program, "--max-gen", str(max_gen)]
+            if inputs and inputs[i] is not None:
+                inp = os.path.join(tmp, f"{i}.in")
+                with open(inp, "wb") as f:
+                    f.write(inputs[i])
+                args += ["--input", inp]
+            jobs.append((args + [tok, tr], tr))
+        for a, _ in jobs:
+            procs.append(subprocess.Popen(a, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
+        deadline = time.time() + timeout
+        out = []
+        for (_, tr), p in zip(jobs, procs):
+            try:
+                so, se = p.communicate(timeout=max(1.0, deadline - time.time()))
+            except subprocess.TimeoutExpired:
+                raise GateTimeout(f"engine exceeded {timeout:.0f}s") from None
+            if p.returncode not in (0, 2):
+                raise RuntimeError(f"engine failed ({p.returncode}): {se[-300:]}")
+            meta = [json.loads(ln) for ln in so.splitlines() if '"job"' in ln][0]
+            with open(tr) as f:
+                toks = f.read().split()
+            out.append({"tokens": toks, "stdout": decode_stdout(toks), **meta})
+        return out
+    finally:
+        for p in procs:
+            if p.poll() is None:
+                p.kill()
+            try:
+                p.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
+            for f in (p.stdout, p.stderr):
+                if f:
+                    f.close()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+class GateTimeout(RuntimeError):
+    pass
 
 
 def _now():
@@ -255,24 +321,40 @@ def _now():
 
 
 class Evolver:
-    def __init__(self, live: LiveKernel, proposer, log_path, min_gain=0.05, keep_staging=False):
+    def __init__(self, live: LiveKernel, proposer, log_path, min_gain=0.05, keep_staging=False,
+                 gate_max_gen=GATE_MAX_GEN, gate_timeout=GATE_TIMEOUT):
+        if not (0.0 < float(min_gain) < 1.0):
+            raise ValueError(f"min_gain must be in (0, 1), got {min_gain}")
         self.live, self.proposer, self.log_path = live, proposer, log_path
-        self.min_gain, self.keep_staging = min_gain, keep_staging
+        self.min_gain, self.keep_staging = float(min_gain), keep_staging
+        self.gate_max_gen, self.gate_timeout = gate_max_gen, gate_timeout
         self.lock = threading.Lock()  # serializes promotion (source + weights + generation)
         self.log_lock = threading.Lock()
 
-    @staticmethod
-    def _reference(wasm, txt, script, inp):
+    def _reference(self, wasm, txt, script, inp):
         from .kernel import load_program, reference_trace, wasmtime_stdout
 
-        _, ref, out = reference_trace(load_program(txt), script, input_stream=inp)
+        prog = load_program(txt)
+        _, ref, out = reference_trace(prog, script, input_stream=inp, max_tokens=self.gate_max_gen + 100_000)
         return ref, out, wasmtime_stdout(script, wasm, input_stream=inp)
+
+    @staticmethod
+    def _record_body(stdout, line):
+        """Output of the record whose echo is '$ line' (None if absent)."""
+        for rec in stdout.replace("\x05", "").split("\x1e"):
+            if rec.startswith("$ " + line + "\n"):
+                return rec.split("\n", 1)[1]
+        return None
 
     def evaluate(self, action, name, worker="fg"):
         """Propose -> stage -> build -> gate. Returns (record, staging dir); no promotion."""
+        t_start = time.time()
         rec = {"timestamp": _now(), "action": action, "tool_name": name, "worker": worker,
                "proposer": getattr(self.proposer, "name", "?"), "pass": False,
                "base_generation": self.live.generation}
+        if not valid_name(name):  # before any temp dir / process
+            rec["reason"] = "invalid command name"
+            return rec, None
         cur_src = None
         cur_path = os.path.join(self.live.builtins, name + ".c")
         if action == "optimize":
@@ -281,11 +363,10 @@ class Evolver:
                 return rec, None
             with open(cur_path) as f:
                 cur_src = f.read()
-        # snapshot live artifacts this candidate is compared against
         stage = tempfile.mkdtemp(prefix=f"tmk_stage_{name}_")
         base = os.path.join(stage, "base")
         os.makedirs(base)
-        with self.lock:
+        with self.lock:  # consistent snapshot of the live artifacts this candidate is judged against
             rec["base_generation"] = self.live.generation
             for ext in ("wasm", "txt", "bin"):
                 shutil.copy(self.live.path(ext), os.path.join(base, "microkernel." + ext))
@@ -306,19 +387,32 @@ class Evolver:
             except Exception as e:  # noqa: BLE001
                 rec["reason"] = f"build failed: {str(e)[-300:]}"
                 return rec, stage
-            rec.update(instruction_count=st["instructions"], nonzero_weights=st["nonzero"],
-                       bake_seconds=st["bake_seconds"], bake_wall_seconds=st["bake_wall_seconds"],
-                       compile_seconds=st["compile_seconds"])
+            rec.update(instructions=st["instructions"], instruction_count=st["instructions"], l2_neurons=st["d_ffn"],
+                       nonzero_weights=st["nonzero"], sparsity_pct=st["sparsity_pct"], compile_s=st["compile_seconds"],
+                       bake_s=st["bake_wall_seconds"], bake_seconds=st["bake_seconds"])
+            try:
+                with open(os.path.join(base, "..", "base", "microkernel.txt")) as f:
+                    rec["instructions_before"] = (len(f.read().split()) - 2) // 5
+            except OSError:
+                pass
             cbin, ctxt, cwasm = (os.path.join(stage, "microkernel." + e) for e in ("bin", "txt", "wasm"))
             bbin, btxt, bwasm = (os.path.join(base, "microkernel." + e) for e in ("bin", "txt", "wasm"))
             n_reg = len(REGRESSION_BATCH) + 1
-            scripts = list(REGRESSION_BATCH) + [""] + [c["script"] for c in prop.cases]
+            case_scripts = [c["script"] + RAMFS_PROBE for c in prop.cases]
+            scripts = list(REGRESSION_BATCH) + [""] + case_scripts
             inputs = [None] * len(REGRESSION_BATCH) + [session_input(REGRESSION_LIVE)] + [None] * len(prop.cases)
             t0 = time.time()
-            cand = run_batch(cbin, ctxt, scripts, inputs)
-            lw = run_batch(bbin, btxt, scripts[n_reg:]) if action == "optimize" else None
-            rec["gate_engine_seconds"] = round(time.time() - t0, 3)
-            rec["gate_sessions"] = len(scripts)
+            try:
+                cand = run_batch(cbin, ctxt, scripts, inputs, max_gen=self.gate_max_gen, timeout=self.gate_timeout)
+                lw = (run_batch(bbin, btxt, case_scripts, max_gen=self.gate_max_gen, timeout=self.gate_timeout)
+                      if action == "optimize" else None)
+            except GateTimeout as e:
+                rec["reason"] = f"gate timeout: {e}"
+                return rec, stage
+            for i, r in enumerate(cand):
+                if not r["halted"]:
+                    rec["reason"] = f"did not halt within {self.gate_max_gen} tokens (session {i})"
+                    return rec, stage
             for i, (s, r) in enumerate(zip(scripts, cand)):
                 ref, ref_out, wt_out = self._reference(cwasm, ctxt, s, inputs[i])
                 if r["tokens"] != ref:
@@ -327,30 +421,43 @@ class Evolver:
                 if r["stdout"] != ref_out or r["stdout"] != wt_out:
                     rec["reason"] = f"stdout differs from reference/wasmtime (session {i})"
                     return rec, stage
+                _, base_out, _ = self._reference(bwasm, btxt, s, inputs[i])
                 if i < n_reg:  # existing commands must behave exactly like the live kernel
-                    _, live_out, _ = self._reference(bwasm, btxt, s, inputs[i])
-                    if r["stdout"] != live_out:
+                    if r["stdout"] != base_out:
                         rec["reason"] = f"regression: existing behaviour changed (session {i})"
                         return rec, stage
                     continue
-                case = prop.cases[i - n_reg]
-                recs = [x for x in r["stdout"].replace("\x05", "").split("\x1e") if x]
-                body = recs[-1].split("\n", 1)[1] if recs and "\n" in recs[-1] else ""
-                if "command not found" in body:
-                    rec["reason"] = "command still not found"
+                k = i - n_reg
+                case = prop.cases[k]
+                line = case["script"].strip().split("\n")[-1]
+                body = self._record_body(r["stdout"], line)
+                if body is None or missing_commands(body):
+                    rec["reason"] = f"case {k}: command still not found"
                     return rec, stage
                 exp = case.get("expected_tail")
                 if exp is not None and body != exp:
-                    rec["reason"] = f"case {i - n_reg}: expected {exp!r}, got {body!r}"
+                    rec["reason"] = f"case {k}: expected {exp!r}, got {body!r}"
                     return rec, stage
-                if lw is not None and r["stdout"] != lw[i - n_reg]["stdout"]:
-                    rec["reason"] = f"optimize: output differs from live kernel (case {i - n_reg})"
+                # ramfs probe: listings + file contents after the command must match the base kernel
+                probe_c = r["stdout"].split("$ " + line + "\n", 1)[-1].split("\x1e", 1)[-1]
+                probe_b = base_out.split("$ " + line + "\n", 1)[-1].split("\x1e", 1)[-1]
+                if probe_c != probe_b:
+                    rec["reason"] = f"case {k}: ramfs state probe differs from the base kernel"
                     return rec, stage
+                if lw is not None and r["stdout"] != lw[k]["stdout"]:
+                    rec["reason"] = f"optimize: output differs from live kernel (case {k})"
+                    return rec, stage
+            rec["verify_s"] = round(time.time() - t0, 3)
+            rec["gate_sessions"] = len(scripts)
             bench = sum(r["generated_tokens"] for r in cand[n_reg:])
+            secs = sum(r["seconds"] for r in cand[n_reg:])
             rec["bench_tokens"] = bench
+            rec["tok_per_s"] = round(bench / max(secs, 1e-9), 1)
             if lw is not None:
                 old = sum(r["generated_tokens"] for r in lw)
-                rec["bench_tokens_live"] = old
+                rec["bench_tokens_before"] = rec["bench_tokens_live"] = old
+                rec["tok_per_s_before"] = round(old / max(sum(r["seconds"] for r in lw), 1e-9), 1)
+                rec["bench_tokens_after"] = bench
                 rec["token_delta"] = bench - old
                 if not bench < old * (1 - self.min_gain):
                     rec["reason"] = f"not enough token reduction ({old} -> {bench}, need >= {self.min_gain:.0%} fewer)"
@@ -363,6 +470,8 @@ class Evolver:
         except Exception as e:  # noqa: BLE001
             rec["reason"] = f"error: {e!r}"[:400]
             return rec, stage
+        finally:
+            rec["total_s"] = round(time.time() - t_start, 3)
 
     def promote(self, rec, stage):
         """Serialized, atomic promotion. A candidate built on an older generation lost
@@ -396,13 +505,16 @@ class Evolver:
                 f.write(json.dumps(rec) + "\n")
         return rec
 
-    def attempt(self, action, name, worker="fg"):
+    def attempt(self, action, name, worker="fg", log=True):
         rec, stage = self.evaluate(action, name, worker)
-        if rec["pass"]:
-            self.promote(rec, stage)
-        if stage and not self.keep_staging:
-            shutil.rmtree(stage, ignore_errors=True)
-        return self.log(rec)
+        try:
+            if rec["pass"]:
+                self.promote(rec, stage)
+        finally:
+            if stage and not self.keep_staging:
+                shutil.rmtree(stage, ignore_errors=True)
+        rec.pop("_source", None)
+        return self.log(rec) if log else rec
 
 
 # ------------------------------------------------------------------ usage ledger + workers
@@ -437,6 +549,8 @@ class Ledger:
         self.optimizable = lambda name: True  # EvolvingShell: only commands with a kernel/builtins/<name>.c
 
     def record(self, name, tokens, missing=False):
+        if not valid_name(name):
+            return
         with self.lock:
             u = self.u.setdefault(name, Usage())
             if missing:
@@ -564,7 +678,6 @@ class WorkerPool:
 
 
 # ------------------------------------------------------------------ evolving live shell
-NOT_FOUND = re.compile(r"^(\S+): command not found$", re.M)
 
 
 class EvolvingShell:
@@ -574,25 +687,26 @@ class EvolvingShell:
                re-runs it; a hot command is optimized in the foreground.
     workers>=1: tasks run on background workers; the shell never blocks on them and
                hot-swaps to the newest promoted weights before the next command,
-               then re-runs commands that were not found.
-    Hot-swap restores state by replaying the session history once on the new weights
+               then re-runs commands that were not found (until they are grown).
+    Hot-swap restores state by replaying the portable replay log once on the new weights
     (KV/hull state encodes the old program's cursor/memory layout, so it cannot be
     carried across different weights)."""
 
     def __init__(self, live: LiveKernel, proposer, log_path, workers=0, threads=1, hot_threshold=3,
-                 auto_optimize=True, min_gain=0.05, cooldown=60.0, fail_cooldown=300.0, session=None):
+                 auto_optimize=True, min_gain=0.05, cooldown=60.0, fail_cooldown=300.0, session=None, **gate):
         from .shell import LiveShell
 
         self.live = live
-        self.ev = Evolver(live, proposer, log_path, min_gain=min_gain)
+        self.ev = Evolver(live, proposer, log_path, min_gain=min_gain, **gate)
         self.ledger = Ledger(hot_threshold=hot_threshold if auto_optimize else 10**9, cooldown=cooldown, fail_cooldown=fail_cooldown)
-        self.ledger.optimizable = lambda n: os.path.exists(os.path.join(live.builtins, n + ".c"))
+        self.ledger.optimizable = lambda n: valid_name(n) and os.path.exists(os.path.join(live.builtins, n + ".c"))
         self.threads = threads
         self._LS = LiveShell
         self.sh = LiveShell(live.path("bin"), live.path("txt"), threads=threads)
         self.gen = live.generation
         self.swaps: list[dict] = []
         self.pending_rerun: list[str] = []
+        self.replay_log: list[str] = []  # state-changing lines (used when no session store)
         self.session = session  # tmk.session.SessionStore or None
         self.restored = None
         if session is not None:
@@ -602,56 +716,97 @@ class EvolvingShell:
             self.restored = rehydrate(self.sh, session)
         self.pool = WorkerPool(self.ev, self.ledger, workers).start() if workers > 0 else None
 
+    # ---------------------------------------------------------------- persistence
+    def _replay(self):
+        return self.session.replay if self.session is not None else list(self.replay_log)
+
+    def _drop_from_replay(self, line):
+        if self.session is not None:
+            self.session.drop_from_replay(line)
+        elif line in self.replay_log:
+            self.replay_log.remove(line)
+
     def _persist(self, line, step, miss, final=False):
+        from .session import changes_state
+
+        if line is not None and self.session is None:
+            if changes_state(line, miss or ()):
+                self.replay_log.append(line)
+            return
         if self.session is None:
             return
-        changed = self.session.record(line, not_found=bool(miss)) if line is not None else False
+        changed = self.session.record(line, missing=tuple(miss or ())) if line is not None else False
         if changed or final:
             step_t = self.session.save(self.live.path("bin") if final else None, self.ledger.snapshot(), self.live.generation,
                                        ramfs=final, program=self.live.path("txt"))
             if step is not None:
                 step["session_save_seconds"] = round(step_t, 4)
 
+    # ---------------------------------------------------------------- hot swap
     def hot_swap(self):
+        """Boot the newest weights, inject the replay log, then retire the old engine.
+        On any failure the new engine is killed and the old session stays live."""
         t0 = time.time()
-        with self.ev.lock:  # artifacts are consistent while we start the new engine
-            gen = self.live.generation
-            new = self._LS(self.live.path("bin"), self.live.path("txt"), threads=self.threads)
-        hist = self.session.replay if self.session is not None else list(self.sh.history)
-        replay = 0
-        for ln in hist:
-            replay += new.run(ln)["generated_tokens"]
-        new.steps = []
+        new = None
+        try:
+            with self.ev.lock:  # artifacts are consistent while we start the new engine
+                gen = self.live.generation
+                new = self._LS(self.live.path("bin"), self.live.path("txt"), threads=self.threads)
+            hist = self._replay()
+            replay = 0
+            for ln in hist:
+                replay += new.run(ln)["generated_tokens"]
+            new.steps = []
+        except BaseException:
+            if new is not None:
+                new.kill()
+            raise
         old, self.sh = self.sh, new
-        old.close()
+        try:
+            old.close()
+        except Exception:  # noqa: BLE001
+            old.kill()
         self.gen = gen
         sw = {"generation": gen, "replayed_lines": len(hist), "replay_tokens": replay, "seconds": round(time.time() - t0, 3)}
         self.swaps.append(sw)
         return sw
 
     def _account(self, line, step):
+        from .shell import missing_commands
+
         name = line.strip().split()[0] if line.strip() else ""
-        miss = NOT_FOUND.findall(step["stdout"].replace("\x1e", "\n"))
-        if name and name not in miss:
+        miss = [m for m in missing_commands(step["stdout"]) if valid_name(m)]
+        if valid_name(name) and name not in miss:
             self.ledger.record(name, step["generated_tokens"])
         for m in miss:
             self.ledger.record(m, 0, missing=True)
         return miss
 
+    def _log_swap(self, sw, rec=None):
+        """Evolution-log entry for a hot-swap (background promotions are swapped later by the shell)."""
+        r = {"timestamp": _now(), "action": "hotswap", "tool_name": rec["tool_name"] if rec else None,
+             "generation": sw["generation"], "hotswap_s": sw["seconds"], "replayed_lines": sw["replayed_lines"],
+             "replay_tokens": sw["replay_tokens"], "pass": True}
+        return self.ev.log(r)
+
     def poll(self):
-        """Hot-swap to newly promoted weights (if any); re-run lines that were missing."""
+        """Hot-swap to newly promoted weights (if any); re-run lines that were missing.
+        Lines whose command is still missing (another tool was promoted first) stay queued."""
         notes = []
         if self.live.generation != self.gen:
             rerun, self.pending_rerun = self.pending_rerun, []
-            for ln in rerun:  # the not-found runs are dropped from the replayed history
-                if ln in self.sh.history:
-                    self.sh.history.remove(ln)
-            notes.append({"hot_swap": self.hot_swap()})
+            for ln in rerun:  # the not-found runs are dropped from the replay
+                self._drop_from_replay(ln)
+            sw = self.hot_swap()
+            self._log_swap(sw)
+            notes.append({"hot_swap": sw})
             for ln in rerun:
                 st = self.sh.run(ln)
                 st["rerun"] = True
                 m2 = self._account(ln, st)
                 self._persist(ln, st, m2)
+                if m2:
+                    self.pending_rerun.append(ln)
                 notes.append({"rerun": st})
         return notes
 
@@ -664,44 +819,58 @@ class EvolvingShell:
         if miss and self.pool is not None:
             self.pending_rerun.append(line)
         elif miss:
-            grown = []
+            grown, recs = [], []
             for m in miss:
                 t = self.ledger.next_task()
                 if not t or t != ("grow", m):
                     if t:
                         self.ledger.u[t[1]].in_flight = False
                     continue
-                rec = self.ev.attempt("grow", m)
+                rec = self.ev.attempt("grow", m, log=False)
                 self.ledger.finish(m, "grow", rec)
-                notes.append({"evolve": rec})
+                recs.append(rec)
                 grown.append(rec["pass"])
             if grown and all(grown):
-                self.sh.history.remove(line)  # the failed run had no effect worth replaying
-                notes.append({"hot_swap": self.hot_swap()})
+                self._drop_from_replay(line)  # replayed by the re-run below, not by the swap
+                sw = self.hot_swap()
+                for rec in recs:
+                    rec["hotswap_s"] = sw["seconds"]
+                    rec["total_s"] = round(rec.get("total_s", 0) + sw["seconds"], 3)
+                notes += [{"evolve": self.ev.log(rec)} for rec in recs]
+                notes.append({"hot_swap": sw})
                 rerun = self.sh.run(line)
                 self._persist(line, rerun, self._account(line, rerun))
                 rerun["notes"] = notes
                 rerun["rerun"] = True
+                if recs:
+                    rerun["tokens_after"] = rerun["generated_tokens"]
                 return rerun
+            notes += [{"evolve": self.ev.log(rec)} for rec in recs]
         elif self.pool is None:
             t = self.ledger.next_task()
             if t:
-                rec = self.ev.attempt(*t)
-                self.ledger.finish(t[1], t[0], rec)
+                rec = self._attempt_and_swap(*t)
                 notes.append({"evolve": rec})
-                if rec["pass"]:
-                    notes.append({"hot_swap": self.hot_swap()})
         return step
 
-    def optimize(self, name):
-        rec = self.ev.attempt("optimize", name)
-        self.ledger.finish(name, "optimize", rec)
+    def _attempt_and_swap(self, action, name):
+        rec = self.ev.attempt(action, name, log=False)
+        self.ledger.finish(name, action, rec)
         if rec["pass"]:
-            self.hot_swap()
-        return rec
+            sw = self.hot_swap()
+            rec["hotswap_s"] = sw["seconds"]
+            rec["total_s"] = round(rec.get("total_s", 0) + sw["seconds"], 3)
+        return self.ev.log(rec)
+
+    def optimize(self, name):
+        return self._attempt_and_swap("optimize", name)
 
     def close(self):
-        if self.pool:
-            self.pool.stop()
-        self._persist(None, None, None, final=True)
-        return self.sh.close()
+        """Stop workers, persist the session, then close the engine (always)."""
+        try:
+            if self.pool:
+                self.pool.stop()
+            self._persist(None, None, None, final=True)
+        finally:
+            fin = self.sh.close()
+        return fin

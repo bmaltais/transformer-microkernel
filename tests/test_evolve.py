@@ -2,14 +2,16 @@
 import hashlib
 import json
 import os
+import glob
 import shutil
 import sys
+import tempfile
 import time
 
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk.evolve import EvolvingShell, Ledger, LiveKernel, make_proposer  # noqa: E402
+from tmk.evolve import Evolver, EvolvingShell, Ledger, LiveKernel, make_proposer  # noqa: E402
 from tmk.kernel import BUILD, KERNEL_BIN, ROOT  # noqa: E402
 from tmk.runner import ENGINE  # noqa: E402
 from tmk.shell import strip_echo  # noqa: E402
@@ -17,8 +19,13 @@ from tmk.shell import strip_echo  # noqa: E402
 pytestmark = pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
 
 
-def live_copy(tmp_path):
-    """Isolated live kernel (sources + weights) so tests never touch the repo."""
+def live_copy(tmp_path, monkeypatch):
+    """Isolated live kernel (sources + weights + MILP template cache) so tests never touch the repo."""
+    cache = tmp_path / "milp"
+    cache.mkdir()
+    for f in glob.glob(os.path.join(BUILD, "milp_template-*.pkl")):
+        shutil.copy(f, cache)
+    monkeypatch.setenv("TMK_MILP_CACHE", str(cache))
     shutil.copytree(os.path.join(ROOT, "kernel"), tmp_path / "kernel")
     os.makedirs(tmp_path / "out")
     for e in ("wasm", "txt", "bin"):
@@ -34,8 +41,8 @@ def read_log(p):
     return [json.loads(x) for x in open(p)]
 
 
-def test_grow_then_optimize(tmp_path):
-    live = live_copy(tmp_path)
+def test_grow_then_optimize(tmp_path, monkeypatch):
+    live = live_copy(tmp_path, monkeypatch)
     log = tmp_path / "evo.jsonl"
     es = EvolvingShell(live, make_proposer("mock"), str(log), hot_threshold=2, cooldown=0)
     es.run("mkdir /tmp/w")
@@ -53,6 +60,9 @@ def test_grow_then_optimize(tmp_path):
     es.run("rev f")  # 2nd use crosses hot_threshold -> foreground optimize
     opt = [r for r in read_log(log) if r["action"] == "optimize"]
     assert opt and opt[0]["pass"], opt
+    for k in ("compile_s", "bake_s", "verify_s", "hotswap_s", "total_s", "instructions", "l2_neurons",
+              "nonzero_weights", "sparsity_pct", "bench_tokens_before", "bench_tokens_after", "tok_per_s", "tok_per_s_before"):
+        assert k in opt[0], k
     assert opt[0]["token_delta"] < 0 and opt[0]["bench_tokens"] < opt[0]["bench_tokens_live"]
     after = es.run("rev f")
     assert after["stdout"] == before["stdout"]
@@ -61,8 +71,8 @@ def test_grow_then_optimize(tmp_path):
     es.close()
 
 
-def test_broken_candidate_rejected(tmp_path):
-    live = live_copy(tmp_path)
+def test_broken_candidate_rejected(tmp_path, monkeypatch):
+    live = live_copy(tmp_path, monkeypatch)
     log = tmp_path / "evo.jsonl"
     snap = {p: sha(p) for p in (live.path("bin"), live.path("txt"), os.path.join(live.builtins, "builtins.txt"))}
     es = EvolvingShell(live, make_proposer("broken"), str(log))
@@ -80,8 +90,8 @@ def test_broken_candidate_rejected(tmp_path):
     es.close()
 
 
-def test_background_workers_race_and_promote(tmp_path):
-    live = live_copy(tmp_path)
+def test_background_workers_race_and_promote(tmp_path, monkeypatch):
+    live = live_copy(tmp_path, monkeypatch)
     log = tmp_path / "evo.jsonl"
     es = EvolvingShell(live, make_proposer("mock"), str(log), workers=2, cooldown=600)
     es.run("echo b > /tmp/q")
@@ -124,3 +134,50 @@ def test_ledger_priority():
     assert lg.next_task() == ("optimize", "wc")      # then highest times_used * avg_tokens
     lg.finish("wc", "optimize", {"pass": False, "reason": "x"})
     assert lg.next_task() == ("optimize", "cat")     # wc is cooling down after a failure
+
+
+def _children_with(marker):
+    """Live processes whose command line mentions marker (leak check)."""
+    out = []
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                if marker.encode() in f.read():
+                    out.append(int(pid))
+        except OSError:
+            pass
+    return out
+
+
+def test_non_terminating_candidate_rejected_without_leaks(tmp_path, monkeypatch):
+    live = live_copy(tmp_path, monkeypatch)
+    tdir = tmp_path / "tmp"
+    tdir.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(tdir))
+    log = tmp_path / "evo.jsonl"
+    snap = sha(live.path("bin"))
+    ev = Evolver(live, make_proposer("loop"), str(log), gate_max_gen=450_000, gate_timeout=300)
+    t0 = time.time()
+    rec = ev.attempt("grow", "rev")
+    assert rec["pass"] is False and rec["reason"].startswith("did not halt"), rec
+    assert time.time() - t0 < 300
+    assert sha(live.path("bin")) == snap and live.generation == 0
+    assert list(tdir.glob("tmk_gate_*")) == [] and list(tdir.glob("tmk_stage_*")) == []
+    assert _children_with(str(tdir)) == []
+    assert read_log(log)[0]["reason"].startswith("did not halt")
+
+
+def test_invalid_name_and_min_gain(tmp_path, monkeypatch):
+    live = live_copy(tmp_path, monkeypatch)
+    tdir = tmp_path / "tmp"
+    tdir.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(tdir))
+    ev = Evolver(live, make_proposer("mock"), str(tmp_path / "e.jsonl"))
+    for bad in ("../x", "Rev", "a;b", "x" * 17, ""):
+        assert ev.attempt("grow", bad)["reason"] == "invalid command name"
+    assert list(tdir.iterdir()) == []  # rejected before any temp dir
+    for g in (0, 1, -0.1, 1.5):
+        with pytest.raises(ValueError):
+            Evolver(live, make_proposer("mock"), "x", min_gain=g)
