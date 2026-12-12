@@ -324,23 +324,54 @@ static int syscall(int nr, int a, int b, int c) {
 
 static void puts_fd(int fd, const char *s) { write(fd, s, slen(s)); }
 static void putc_fd(int fd, char c) { write(fd, &c, 1); }
-static void putn_fd(int fd, int n) {
-    char b[12];
-    int i = 0;
-    if (n < 0) { putc_fd(fd, '-'); n = 0 - n; }
-    if (n == 0) { putc_fd(fd, '0'); return; }
-    int p = 1, t = n;
-    while (t >= 10) { int q = 0; while (t >= 10) { t = t - 10; q++; } t = q; int p2 = p + p; int p8 = p2 + p2; p8 = p8 + p8; p = p8 + p2; }
-    while (p > 0) {
-        int d = 0;
-        while (n >= p) { n = n - p; d++; }
-        b[i] = '0' + d; i++;
-        int q = 0, r = p;
-        while (r >= 10) { r = r - 10; q++; }
-        p = q;
-    }
-    write(fd, b, i);
+/* ---------------------------------------------------------- integer runtime (Phase 3.6)
+ * Division in O(32) doubling steps with add/sub/compare only (the lowered i32.mul/div/rem are O(value) loops).
+ * Signs use explicit branches (dm_abs, noinline): the vendor lowering maps i32.shr_s by a non-multiple of 8 to a
+ * logical shift and a non-constant i32.xor to i32.ne (exact only for 0/1), so clang's branch-free abs idiom
+ * (x ^ x>>31) - x>>31 computes garbage in the weights. tests/test_tc.py scans the wasm so it never comes back. */
+static unsigned dm_d[32], dm_p[32];
+static unsigned dm_r;
+static int dm_s;
+static unsigned tmk_udiv(unsigned a, unsigned b) {
+    int k = 0; unsigned q = 0;
+    if (b == 0) { dm_r = a; return 0; }
+    dm_d[0] = b; dm_p[0] = 1;
+    while (k < 31) { unsigned d = dm_d[k]; if (d > a) break; if (d > a - d) break; dm_d[k + 1] = d + d; dm_p[k + 1] = dm_p[k] + dm_p[k]; k++; }
+    while (k >= 0) { if (a >= dm_d[k]) { a = a - dm_d[k]; q = q + dm_p[k]; } k--; }
+    dm_r = a;
+    return q;
 }
+__attribute__((noinline)) static unsigned dm_abs(int a) { if (a < 0) { dm_s = dm_s + 1; return 0u - (unsigned)a; } return a; }
+/* decimal text of n into o (>= 11 bytes), returns the length */
+static int fmt_int(char *o, int n) {
+    char b[12]; int i = 0, k = 0; unsigned u;
+    dm_s = 0; u = dm_abs(n);
+    if (dm_s) { o[0] = '-'; k = 1; }
+    do { u = tmk_udiv(u, 10); b[i] = '0' + dm_r; i++; } while (u);
+    while (i) { i--; o[k] = b[i]; k++; }
+    return k;
+}
+static void putn_fd(int fd, int n) { char b[12]; write(fd, b, fmt_int(b, n)); }
+/* Tiny C runtime: exported for tc-compiled tools (tas extern calls); C semantics, x/0 = 0, x%0 = x */
+__attribute__((noinline, used, export_name("tmk_mul"))) int tmk_mul(int a, int b) {
+    unsigned ub = b, r = 0; int k = 0;
+    dm_p[0] = 1; dm_d[0] = a;
+    while (k < 31) { unsigned p = dm_p[k]; if (p > ub) break; if (p > ub - p) break; dm_p[k + 1] = p + p; dm_d[k + 1] = dm_d[k] + dm_d[k]; k++; }
+    while (k >= 0) { if (ub >= dm_p[k]) { ub = ub - dm_p[k]; r = r + dm_d[k]; } k--; }
+    return r;
+}
+static int dm_divmod(int a, int b, int mod) {
+    unsigned ua, q; int sa;
+    if (b == 0) return mod ? a : 0;
+    dm_s = 0; ua = dm_abs(a); sa = dm_s;
+    q = tmk_udiv(ua, dm_abs(b));
+    if (mod) { q = dm_r; dm_s = sa; }   /* remainder takes the dividend's sign */
+    if (dm_s == 1) q = 0u - q;
+    return q;
+}
+__attribute__((noinline, used, export_name("tmk_div"))) int tmk_div(int a, int b) { return dm_divmod(a, b, 0); }
+__attribute__((noinline, used, export_name("tmk_mod"))) int tmk_mod(int a, int b) { return dm_divmod(a, b, 1); }
+__attribute__((noinline, used, export_name("tmk_puti"))) void tmk_puti(int n) { putn_fd(1, n); }
 static void err(const char *cmd, const char *msg, const char *arg) {
     puts_fd(2, cmd); puts_fd(2, ": "); if (arg) { puts_fd(2, arg); puts_fd(2, ": "); } puts_fd(2, msg); putc_fd(2, '\n');
 }
@@ -369,44 +400,6 @@ static void pwd_rec(int ino) {
     if (ino == 0) return;
     pwd_rec(itab[ino].parent);
     putc_fd(1, '/'); puts_fd(1, itab[ino].name);
-}
-
-/* ---------------------------------------------------------- Tiny C runtime (Phase 3.6)
- * Exported for tc-compiled tools (tas extern calls): * / % and int printing in O(32) doubling steps (the lowered
- * runtime i32.mul / div / rem are O(value) subtraction loops). Add/sub/compare only, wrap-around like C on wasm32. */
-static unsigned dm_d[32], dm_p[32];
-static unsigned dm_r;
-static unsigned tmk_udiv(unsigned a, unsigned b) {
-    int k = 0; unsigned q = 0;
-    if (b == 0) { dm_r = a; return 0; }
-    dm_d[0] = b; dm_p[0] = 1;
-    while (k < 31) { unsigned d = dm_d[k]; if (d > a) break; if (d > a - d) break; dm_d[k + 1] = d + d; dm_p[k + 1] = dm_p[k] + dm_p[k]; k++; }
-    while (k >= 0) { if (a >= dm_d[k]) { a = a - dm_d[k]; q = q + dm_p[k]; } k--; }
-    dm_r = a;
-    return q;
-}
-__attribute__((noinline, used, export_name("tmk_mul"))) int tmk_mul(int a, int b) {
-    unsigned ub = b, r = 0; int k = 0;
-    dm_p[0] = 1; dm_d[0] = a;
-    while (k < 31) { unsigned p = dm_p[k]; if (p > ub) break; if (p > ub - p) break; dm_p[k + 1] = p + p; dm_d[k + 1] = dm_d[k] + dm_d[k]; k++; }
-    while (k >= 0) { if (ub >= dm_p[k]) { ub = ub - dm_p[k]; r = r + dm_d[k]; } k--; }
-    return r;
-}
-__attribute__((noinline, used, export_name("tmk_div"))) int tmk_div(int a, int b) {
-    if (b == 0) return 0;
-    unsigned q = tmk_udiv(a < 0 ? 0u - a : a, b < 0 ? 0u - b : b);
-    return (a < 0) != (b < 0) ? 0u - q : q;
-}
-__attribute__((noinline, used, export_name("tmk_mod"))) int tmk_mod(int a, int b) {
-    if (b == 0) return a;
-    tmk_udiv(a < 0 ? 0u - a : a, b < 0 ? 0u - b : b);
-    return a < 0 ? 0u - dm_r : dm_r;
-}
-__attribute__((noinline, used, export_name("tmk_puti"))) void tmk_puti(int n) {
-    char b[12]; int i = 0; unsigned u = n < 0 ? 0u - n : n;
-    if (n < 0) putc_fd(1, '-');
-    do { u = tmk_udiv(u, 10); b[i] = '0' + dm_r; i++; } while (u);
-    while (i) { i--; putc_fd(1, b[i]); }
 }
 
 #include "tmk_builtins.inc"

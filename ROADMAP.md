@@ -75,13 +75,14 @@ wait_input protocol and the `sanitize()` control-byte filter.
 - **In-weights Tiny C compiler `tc`** (`kernel/builtins/tc.c`): `tc in.c [-n name] -o out.tas` (or `tc in.c out.tas`) runs
   inside the weights, reads C from ramfs and writes `tas` assembly to ramfs (single pass, recursive descent straight to
   stack code). Subset: one tool `int <name>() { ... }` (`.tool <name>`, `-n` overrides, `post` reserved); `int` locals
-  (`int a, b = e;`, <= 16, zero-initialised) and `=`; `+ - * / %`, `== != < <= > >=`, unary `-` `!`, parentheses; decimal,
-  `0x` hex and char literals (`'\n' '\t' '\\' '\'' '\0'`); `if`/`else`, `while`, blocks, `return [e];`; `putc(e)`,
+  (`int a, b = e;`, <= 16, zero-initialised) and `=`; `+ - * / %`, `== != < <= > >=`, unary `-` `!`, parentheses; decimal
+  and char literals (`'\n' '\t' '\\' '\'' '\0'`); `if`/`else`, `while`, blocks, `return [e];`; `putc(e)`,
   `puti(e)`, `puts("...")` (adds `\n`), `print("...")`; `//` and `/* */` comments. Errors are `tc: line N: <reason>`
-  (syntax, undefined/duplicate variable, too many locals/labels, overflow, unclosed string/comment, trailing junk,
-  output too large, reserved name) with exit 1 and no output file written.
+  (`syntax`, `expected 'c'`, `undefined variable`, `duplicate variable`, `too many locals`, `overflow`, `bad literal`,
+  `bad name`, `unclosed` string/comment, `trailing junk`, `too complex` for labels/nesting/output size, `reserved name 'post'`) with exit 1 and no output file written.
 - **Kernel ABI** for compiled tools: exported `tmk_mul`, `tmk_div`, `tmk_mod`, `tmk_puti` (O(32) doubling, C truncating
-  semantics, `x/0 = 0`, `x%0 = x`); output only through `tmk_putc` and decimal digits, so control-byte filtering is intact
+  semantics, `x/0 = 0`, `x%0 = x`; `putn_fd` now shares the same O(32) `fmt_int`, so every builtin prints numbers in
+  O(digits) instead of O(value) subtraction loops); output only through `tmk_putc` and decimal digits, so control-byte filtering is intact
   and the `tas` verifier is unchanged (no raw `output`, bounds/target checks, `post` reserved). `tas` symbol table 32 -> 64.
 - **Shell**: `;` inside a double-quoted word no longer splits a line and `\"` / `\\` escape inside quotes (POSIX), so C
   source can be written into ramfs with `echo "..." >> f.c`; the host mirrors this in `tmk.kernel.shell_segments`.
@@ -89,6 +90,22 @@ wait_input protocol and the `sanitize()` control-byte filter.
 - **Pipeline** (zero clang, zero wasmtime, zero MILP, zero reference interpreter): `echo` C into ramfs -> `tc` -> `tas` ->
   zero-replay live splice through the Phase 3.5 self-validation gate -> run; journaled in `ext_tools.json`, survives cold
   boot. `tests/test_tc.py`, `bench/phase_bench.py --phase phase3_6`.
+- **Helper-call bug found in review and fixed**: spliced tools calling `tmk_div`/`tmk_mod`/`tmk_puti` printed wrong numbers
+  (`puti(42)` -> `1`, `7/2` -> `1`, `0-5` -> `-0`; `tmk_mul` was fine). Not the call ABI, the splice or `tas`: clang
+  compiled `a < 0 ? -a : a` to the branch-free idiom `(a ^ a>>31) - a>>31`, and the vendor `lower_hard_ops` lowers
+  `i32.shr_s 31` (not a multiple of 8) as a logical shift (0/1 instead of 0/-1) and a non-constant `i32.xor` as `i32.ne`
+  (exact only for booleans), so `|a|` became `(a != 1) - 1`. Signs now go through a noinline branchy `dm_abs`; a test scans
+  the kernel wasm so the Tiny C runtime and `tc` never contain either pattern again (`k_mkdir` still has one `shr_s 31`
+  from before Phase 3.6, untouched here).
+- **Kernel size**: the first cut grew the kernel 9,421 -> 14,899 instructions. String literals cost ~2.8 baked instructions per
+  byte (data-segment init) and clang's bit-test / `(c|32)` tricks lower to long expansions, so `tc` was rewritten: operator
+  tokens numbered so a precedence level is one range (one precedence-climbing function), shared mnemonic prefixes, one
+  `tc_op` emitter, variables kept as offsets into the source, shorter diagnostics, ordered range checks for identifiers,
+  no hex literals. Result: 12,989 instructions (+3,568 vs `main` instead of +5,478).
+- **Tests**: `tests/test_tc.py` runs four consecutive sessions on one live kernel (a single session that wrote, compiled,
+  assembled and spliced every program grew past ~3.7M context tokens and started misreading input, which is what halted
+  the first fixture); it adds the reported helper-call program (`hc`: negative `/` `%`, `INT_MIN` printing, `x/0`, `x%0`)
+  and a cross-session check that a tool spliced earlier still runs.
 
 ## Phase 4 ([#3](https://github.com/bmaltais/transformer-microkernel/issues/3))
 A plain-English TUI and app builder on top of the live shell and the evolution loop.
