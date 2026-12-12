@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+build-out/
+*.bin
+*.pt
+*.wasm
+*.trace
+*.tok
+plan.yaml
+allocation.yaml
+vendor/transformer-vm/transformer_vm/data/

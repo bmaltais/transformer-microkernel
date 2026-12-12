@@ -1,0 +1,20 @@
+transformer-microkernel
+Copyright 2026 bmaltais
+
+This product includes software developed by Percepta (transformer-vm,
+https://github.com/Percepta-Core/transformer-vm), licensed under the
+Apache License, Version 2.0. A copy is vendored in vendor/transformer-vm/
+(upstream commit in vendor/transformer-vm/UPSTREAM_COMMIT) with these changes:
+
+  * transformer_vm/wasm/interpreter.py: in the Futamura-specialized cursor
+    lookup, the "immediate" table repeats the previous value for opcodes that
+    never read it. Without this, float64 rounding in large programs
+    (thousands of instructions) corrupts local indices (stale local reads).
+
+engine/tmk_engine.cpp is derived from transformer-vm's
+transformer_vm/model/transformer.cpp (Apache-2.0) and uses its unmodified
+hull2d_cht.h attention cache.
+
+Inspired by Rick Blalock's "weightbox" experiment:
+https://www.rickblalock.dev/scratch-notes/a-computer-inside-transformer-weights/
+No weightbox code is included.

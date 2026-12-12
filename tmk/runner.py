@@ -1,0 +1,135 @@
+"""Run shell scripts through the baked transformer (C++ engine), with
+optional parallel dispatch of background jobs and bit-exact verification."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import tempfile
+import time
+from dataclasses import dataclass, field
+
+from .kernel import BUILD, KERNEL_BIN, input_tokens
+
+ENGINE = os.path.join(BUILD, "tmk_engine")
+RS = "\x1e"
+
+
+def decode_stdout(tokens) -> str:
+    out = []
+    for t in tokens:
+        if t.startswith("out(") and t.endswith(")"):
+            body = t[4:-1]
+            out.append(body if len(body) == 1 else chr(int(body, 16)))
+    return "".join(out)
+
+
+def run_engine(scripts, threads=1, jobs=1, stream=False, model=KERNEL_BIN):
+    """Run each script as an independent kernel session. Returns (results, info)."""
+    tmp = tempfile.mkdtemp(prefix="tmk_run_")
+    args = [ENGINE, model, "--threads", str(threads), "--jobs", str(jobs)]
+    if stream:
+        args.append("--stream")
+    for i, s in enumerate(scripts):
+        tok = os.path.join(tmp, f"s{i}.tok")
+        with open(tok, "w") as f:
+            f.write(" ".join(input_tokens(s)))
+        args += [tok, os.path.join(tmp, f"s{i}.trace")]
+    t0 = time.time()
+    p = subprocess.run(args, stdout=subprocess.PIPE, stderr=None if stream else subprocess.PIPE, text=True)
+    wall = time.time() - t0
+    info = {"jobs_meta": {}, "host_wall_seconds": wall}
+    for line in p.stdout.splitlines():
+        d = json.loads(line)
+        if "job" in d:
+            info["jobs_meta"][d["job"]] = d
+        else:
+            info.update(d)
+    if p.returncode not in (0, 2):
+        raise RuntimeError(f"engine failed ({p.returncode}): {p.stderr}")
+    results = []
+    for i in range(len(scripts)):
+        with open(os.path.join(tmp, f"s{i}.trace")) as f:
+            toks = f.read().split()
+        results.append({"tokens": toks, "stdout": decode_stdout(toks), **info["jobs_meta"][i]})
+    return results, info
+
+
+# ------------------------------------------------------------------ job planner
+@dataclass
+class Plan:
+    lines: list  # (text, kind) kind in {"fg", "bg"}
+    sessions: list = field(default_factory=list)  # list of scripts; [0] = parent
+    owner: list = field(default_factory=list)  # per line: (session index, record index)
+
+
+def split_lines(script: str):
+    out = []
+    for raw in script.replace(";", "\n").split("\n"):
+        t = raw.strip()
+        if t and not t.startswith("#"):
+            out.append(t)
+    return out
+
+
+def plan_script(script: str) -> Plan:
+    """Fork-style plan: foreground lines run in the parent session; each
+    'cmd &' line runs in its own session that replays the parent's history up
+    to that point (a snapshot of the whole machine, ramfs included). Like a
+    POSIX subshell/fork, a job's changes never flow back to the parent or its
+    siblings. 'wait' is the join point (a no-op inside the kernel)."""
+    lines = []
+    for t in split_lines(script):
+        if t.endswith("&") and not t.endswith("&&"):
+            lines.append((t[:-1].strip(), "bg"))
+        else:
+            lines.append((t, "fg"))
+    plan = Plan(lines=lines)
+    parent_hist = []
+    plan.sessions.append(None)
+    for text, kind in lines:
+        if kind == "fg":
+            plan.owner.append((0, len(parent_hist)))
+            parent_hist.append(text)
+        else:
+            sess = parent_hist + [text]
+            plan.owner.append((len(plan.sessions), len(sess) - 1))
+            plan.sessions.append("\n".join(sess))
+    plan.sessions[0] = "\n".join(parent_hist)
+    return plan
+
+
+def assemble(plan: Plan, stdouts) -> str:
+    recs = [s.split(RS) for s in stdouts]
+    return "".join(recs[si][ri] for si, ri in plan.owner)
+
+
+def run_script(script, threads=1, jobs=1, parallel=False, stream=False):
+    """parallel=False: whole script in one kernel session ('&' ignored).
+    parallel=True : fork-style job dispatch over 'jobs' worker threads."""
+    if not parallel:
+        res, info = run_engine([script], threads=threads, jobs=1, stream=stream)
+        return res[0]["stdout"].replace(RS, ""), res, info, None
+    plan = plan_script(script)
+    res, info = run_engine(plan.sessions, threads=threads, jobs=jobs)
+    return assemble(plan, [r["stdout"] for r in res]), res, info, plan
+
+
+def verify(scripts, results):
+    """Compare every session's full token trace with the reference interpreter
+    and its stdout with wasmtime running the original .wasm."""
+    from .kernel import load_program, reference_trace, wasmtime_stdout
+
+    prog = load_program()
+    report = []
+    for s, r in zip(scripts, results):
+        n_instr, ref, out = reference_trace(prog, s)
+        report.append({
+            "wasm_instructions": n_instr,
+            "trace_tokens": len(ref),
+            "trace_bit_exact": r["tokens"] == ref,
+            "stdout_matches_reference": r["stdout"] == out,
+            "stdout_matches_wasmtime": r["stdout"] == wasmtime_stdout(s),
+        })
+    return report

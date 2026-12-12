@@ -1,0 +1,76 @@
+{
+  "cpu_count": 8,
+  "threads": [
+    {
+      "threads": 1,
+      "generated_tokens": 296716,
+      "seconds": 17.9748,
+      "tok_per_s": 16507.4,
+      "bit_exact": true
+    },
+    {
+      "threads": 2,
+      "generated_tokens": 296716,
+      "seconds": 11.934,
+      "tok_per_s": 24863.1,
+      "bit_exact": true
+    },
+    {
+      "threads": 4,
+      "generated_tokens": 296716,
+      "seconds": 9.2881,
+      "tok_per_s": 31945.8,
+      "bit_exact": true
+    },
+    {
+      "threads": 8,
+      "generated_tokens": 296716,
+      "seconds": 8.8961,
+      "tok_per_s": 33353.5,
+      "bit_exact": true
+    }
+  ],
+  "jobs": [
+    {
+      "jobs": 1,
+      "sessions": 9,
+      "generated_tokens": 2700801,
+      "wall_seconds": 155.5853,
+      "aggregate_tok_per_s": 17359.0,
+      "bit_exact": true,
+      "speedup_vs_1": 1.0
+    },
+    {
+      "jobs": 2,
+      "sessions": 9,
+      "generated_tokens": 2700801,
+      "wall_seconds": 80.9399,
+      "aggregate_tok_per_s": 33368.0,
+      "bit_exact": true,
+      "speedup_vs_1": 1.92
+    },
+    {
+      "jobs": 4,
+      "sessions": 9,
+      "generated_tokens": 2700801,
+      "wall_seconds": 50.1549,
+      "aggregate_tok_per_s": 53849.2,
+      "bit_exact": true,
+      "speedup_vs_1": 3.1
+    },
+    {
+      "jobs": 8,
+      "sessions": 9,
+      "generated_tokens": 2700801,
+      "wall_seconds": 34.1193,
+      "aggregate_tok_per_s": 79157.6,
+      "bit_exact": true,
+      "speedup_vs_1": 4.56
+    }
+  ],
+  "single_session_script": {
+    "generated_tokens": 886894,
+    "seconds": 52.2407,
+    "bit_exact": true
+  }
+}
