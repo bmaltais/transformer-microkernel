@@ -25,6 +25,7 @@ sys.path.insert(0, ROOT)
 from tmk.evolve import EvolvingShell, LiveKernel, make_proposer  # noqa: E402
 from tmk.kernel import BUILD  # noqa: E402
 from tmk.session import SessionStore  # noqa: E402
+from tmk.shell import strip_echo  # noqa: E402
 
 BASIC = ["uname", "mkdir /tmp/b", "cd /tmp/b", "echo hello there > f", "echo abc def >> f", "echo abc def >> f",
          "cat f", "cat f | wc", "ls", "pwd"]
@@ -84,7 +85,7 @@ def main():
         t0 = time.time()
         sh2 = EvolvingShell(live, make_proposer("mock"), log, session=SessionStore(sdir))
         restore = {**sh2.restored, "wall_s": round(time.time() - t0, 3)}
-        ok = sh2.run("pwd")["stdout"].endswith("/tmp/b\n")
+        ok = strip_echo(sh2.run("pwd")["stdout"]) == "/tmp/b\n"
         sh2.close()
         evo = [json.loads(x) for x in open(log)]
         rec = {
