@@ -1,0 +1,120 @@
+"""Host side of the in-weights assembler (M6): TMKS1 frame parsing, verifier, linker -> ext-chain region.
+
+The kernel builtin 'tas' (kernel/builtins/tas.c, baked into the weights) assembles ramfs source into a frame;
+the host never assembles: it checks the frame, resolves R1 (extern call) relocations against ksyms.json and
+builds the region that tmk/splice.py turns into knot rows. Frame:
+  TMKS1 <tool> <n> <nrel>
+  <op 2hex> <imm 8hex little-endian>[ R1:<extern>]      x n
+  END <s1> <s2>        (sums over the 5 raw bytes per instruction, printed as signed i32)
+"""
+
+from __future__ import annotations
+
+import re
+
+from .splice import IMM_OPS, _ins, _region
+
+OPBYTE = {"return": 0x0F, "call": 0x10, "br": 0x0C, "br_if": 0x0D, "drop": 0x1A, "select": 0x1B, "local.get": 0x20,
+          "local.set": 0x21, "local.tee": 0x22, "i32.load": 0x28, "i32.load8_s": 0x2C, "i32.load8_u": 0x2D,
+          "i32.load16_s": 0x2E, "i32.load16_u": 0x2F, "i32.store": 0x36, "i32.store8": 0x3A, "i32.store16": 0x3B,
+          "i32.const": 0x41, "i32.eqz": 0x45, "i32.eq": 0x46, "i32.ne": 0x47, "i32.lt_s": 0x48, "i32.lt_u": 0x49,
+          "i32.gt_s": 0x4A, "i32.gt_u": 0x4B, "i32.le_s": 0x4C, "i32.le_u": 0x4D, "i32.ge_s": 0x4E, "i32.ge_u": 0x4F,
+          "i32.add": 0x6A, "i32.sub": 0x6B, "output": 0xFF}
+BYTEOP = {v: k for k, v in OPBYTE.items()}
+_HDR = re.compile(r"TMKS1 ([A-Za-z0-9_-]{1,15}) (\d+) (\d+)\n")
+_END = re.compile(r"END (-?\d+) (-?\d+)")
+_LINE = re.compile(r"([0-9a-f]{2}) ([0-9a-f]{8})(?: R1:([A-Za-z0-9_]{1,15}))?")
+MAX_INS = 256
+
+
+def _s32(v):
+    return v - (1 << 32) if v >= 1 << 31 else v
+
+
+def find_frame(stdout):
+    """The TMKS1 frame text in a step's stdout (or None)."""
+    m = _HDR.search(stdout)
+    if not m:
+        return None
+    n = int(m.group(2))
+    lines = stdout[m.end():].split("\n")[:n + 1]
+    return m.group(0) + "\n".join(lines) + "\n"
+
+
+def parse_frame(text):
+    """-> dict(name, ins=[(op, imm, reloc)]). Checks magic, counts, hex well-formedness and the checksum."""
+    m = _HDR.match(text)
+    if not m:
+        raise ValueError("TMKS1: bad header")
+    name, n, nrel = m.group(1), int(m.group(2)), int(m.group(3))
+    if not 0 < n <= MAX_INS:
+        raise ValueError(f"TMKS1: bad instruction count {n}")
+    lines = text[m.end():].split("\n")
+    if len(lines) < n + 1:
+        raise ValueError("TMKS1: truncated frame")
+    em = _END.fullmatch(lines[n])
+    if not em:
+        raise ValueError("TMKS1: missing END trailer")
+    s1, s2 = int(em.group(1)), int(em.group(2))
+    ins, a, b, rel = [], 0, 0, 0
+    for ln in lines[:n]:
+        lm = _LINE.fullmatch(ln)
+        if not lm:
+            raise ValueError(f"TMKS1: bad line {ln!r}")
+        ob, raw = int(lm.group(1), 16), bytes.fromhex(lm.group(2))
+        if ob not in BYTEOP:
+            raise ValueError(f"TMKS1: opcode 0x{ob:02x} not in the 32-op set")
+        for x in (ob, *raw):
+            a = (a + x) & 0xFFFFFFFF
+            b = (b + a) & 0xFFFFFFFF
+        imm = int.from_bytes(raw, "little")
+        rel += lm.group(3) is not None
+        ins.append((BYTEOP[ob], imm, lm.group(3)))
+    if rel != nrel:
+        raise ValueError("TMKS1: relocation count mismatch")
+    if (_s32(a), _s32(b)) != (s1, s2):
+        raise ValueError("TMKS1: checksum mismatch")
+    return {"name": name, "ins": ins, "text": text}
+
+
+def verify_body(fr, ksyms):
+    """Host verifier (spec 3.6 steps 3-6) on the position-independent body."""
+    ins = fr["ins"]
+    n = len(ins)
+    funcs = ksyms["funcs"]
+    for i, (op, imm, rel) in enumerate(ins):
+        if op in ("br", "br_if") or (op == "call" and rel is None):
+            t = i + 1 + _s32(imm)
+            if not 0 <= t < n:
+                raise ValueError(f"tas verify: pc {i} {op} target {t} outside the tool")
+            if op == "call" and t != 0:
+                raise ValueError(f"tas verify: internal call at {i} must target the tool entry")
+        if op == "call" and rel is not None:
+            if rel not in funcs or rel == "ext_dispatch":
+                raise ValueError(f"tas verify: unknown extern {rel}")
+        if op == "return" and _s32(imm) != -i - 1:
+            raise ValueError(f"tas verify: return at {i} has imm {_s32(imm)} != ~({i} - 0)")
+        if op in ("local.get", "local.set", "local.tee") and imm >= 64:
+            raise ValueError(f"tas verify: local {imm} >= 64 at {i}")
+        if op in IMM_OPS and imm >= 1 << 16:
+            raise ValueError(f"tas verify: P1 memory/local immediate {imm} >= 2^16 at {i}")
+        if op.startswith("i32.store") and 0x200 <= imm < 0x208:
+            raise ValueError("tas verify: store into INPORT/INBOX")
+    if ins[-1][0] not in ("return", "br"):
+        raise ValueError("tas verify: the last instruction falls through (must be return or br)")
+    return True
+
+
+def frame_program(prog, ksyms, fr):
+    """Link the frame into an ext-chain region appended to prog (one base-stub mutation)."""
+    verify_body(fr, ksyms)
+    funcs = ksyms["funcs"]
+
+    def body(t0):
+        out = []
+        for i, (op, imm, rel) in enumerate(fr["ins"]):
+            if rel is not None:
+                imm = funcs[rel]["pc"] - (t0 + i) - 1
+            out.append(_ins(op, imm))
+        return out
+    return _region(prog, ksyms, fr["name"].encode(), body, cont=False)

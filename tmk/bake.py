@@ -229,6 +229,19 @@ def model_stats(model):
     )
 
 
+def file_stats(path):
+    """params / nonzero / sparsity of the TMK1 file as written (after the shared-knot merge)."""
+    import numpy as np
+
+    from .splice import TMK1
+
+    m = TMK1(path)
+    arrs = [m.emb, m.head] + m.attn + m.fi + m.fo
+    params = int(sum(a.size for a in arrs))
+    nnz = int(sum(np.count_nonzero(a) for a in arrs))
+    return {"params": params, "nonzero": nnz, "sparsity_pct": round(100.0 * (1 - nnz / params), 3), "d_ffn": m.F}
+
+
 def main():
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     ap = argparse.ArgumentParser(description="Bake a compiled program (.txt) into transformer weights")
@@ -252,6 +265,7 @@ def main():
         ms = merge_bin(args.out, args.out, args.alloc)
         stats.update(l2_neurons_pairs=ms["l2_neurons_before"], l2_neurons=ms["l2_neurons_after"], d_ffn=ms["d_ffn"],
                      merge_seconds=round(time.time() - t0, 3))
+    stats.update(file_stats(args.out))   # post-merge: what is actually on disk
     stats["weights_bytes"] = os.path.getsize(args.out)
     logger.info("baked: %s", stats)
     if args.stats:

@@ -379,8 +379,36 @@ static void pwd_rec(int ino) {
  * after the guard and mutates the "i32.const -1" into a branch to it (docs/phase3-spec.md 2.5).
  * volatile keeps clang from folding the -1 into run_cmd. tmk_putc is the ABI spliced tools call. */
 static volatile int ext_gen;
-__attribute__((noinline, used, export_name("ext_dispatch"))) int ext_dispatch(const char *c) { (void)c; return ext_gen - 1; }
+static const char *volatile ext_arg;  /* keeps the argument live at every call site (clang passes undef for an unused param) */
+__attribute__((noinline, used, export_name("ext_dispatch"))) int ext_dispatch(const char *c) { ext_arg = c; return ext_gen - 1; }
 __attribute__((noinline, used, export_name("tmk_putc"))) void tmk_putc(int ch) { putc_fd(1, (char)ch); }
+
+/* ---------------------------------------------------------- weight-native FS (Phase 3B, M7 Tier A)
+ * A persisted file is a spliced word-store materializer in the ext chain under the boot-only name "\x02wfs"
+ * (users cannot type 0x02: the live shell drops control bytes). boot() calls ext_dispatch("\x02wfs"), which
+ * runs every materializer in chain order: each stores its path into wfs_buf, calls tmk_wfs_open (creates parent
+ * dirs + the file, sets its size) and stores the data words straight into fdata. No shell history is replayed. */
+static char wfs_buf[64];
+__attribute__((noinline, used, export_name("tmk_wbuf"))) char *tmk_wbuf(void) { return wfs_buf; }
+__attribute__((noinline, used, export_name("tmk_wfs_open"))) char *tmk_wfs_open(int nlen, int dlen) {
+    int i;
+    if (nlen <= 0) return 0;
+    if (nlen > 60) return 0;
+    if (dlen > FCAP) return 0;
+    wfs_buf[nlen] = 0;
+    for (i = 1; i < nlen; i++) if (wfs_buf[i] == '/') { wfs_buf[i] = 0; k_mkdir(wfs_buf); wfs_buf[i] = '/'; }
+    int ino = namei(wfs_buf, 0);
+    if (ino < 0) {
+        int dir = namei(wfs_buf, 1);
+        if (dir < 0) return 0;
+        if (itab[dir].type != T_DIR) return 0;
+        ino = ialloc(dir, leaf_name, leaf_len, T_FILE);
+        if (ino < 0) return 0;
+    }
+    if (itab[ino].type != T_FILE) return 0;
+    itab[ino].size = dlen;
+    return fdata[ino];
+}
 
 static int run_cmd(void) {
     const char *c = argv[0];
@@ -534,6 +562,7 @@ static void boot(void) {
     cwd = 0;
     syscall(SYS_MKDIR, (int)"/tmp", 0, 0);
     syscall(SYS_MKDIR, (int)"/home", 0, 0);
+    ext_dispatch("\x02wfs");   /* weight-native files (no-op until a persist splice adds materializers) */
 }
 
 /* ---------------------------------------------------------- live shell (wait_input) */

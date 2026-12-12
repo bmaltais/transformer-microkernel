@@ -151,3 +151,124 @@ def test_fastpath_bit_exact_and_speedup():
     speed = jf["tok_per_s"] / jd["tok_per_s"]
     print(f"fast {jf['tok_per_s']} tok/s vs dense {jd['tok_per_s']} tok/s = {speed:.2f}x")
     assert speed >= 2.0
+
+
+# ------------------------------------------------------------------ Phase 3B hardening (M1-M4, persistence, cleanups)
+def _meta(sh, cmd):
+    return sh._meta(cmd)
+
+
+def test_consecutive_live_splices(spliced):
+    prog, new = spliced
+    ks = json.load(open(ksyms_path()))
+    new2 = S.ext_tool_program(new, ks, "bye", "bye\n")
+    S.verify_append(new, new2)
+    tmp = tempfile.mkdtemp(prefix="tmk_t3b_")
+    lay = S.discover(S.TMK1(KERNEL_BIN), ALLOC)
+    r1 = S.write_record(os.path.join(tmp, "1.splice"), lay, S.splice_rows(prog, new), prog, new, gen=1)
+    r2 = S.write_record(os.path.join(tmp, "2.splice"), lay, S.splice_rows(new, new2), new, new2, gen=2)
+    sh = LiveShell()
+    sh.run("cd /tmp")
+    assert sh.splice(r1)["ok"] and sh.splice(r2)["ok"]
+    out = [strip_echo(sh.run(x)["stdout"]) for x in ("hello", "bye", "pwd")]
+    fin = sh.close()
+    assert out == [HELLO, "bye\n", "/tmp\n"]
+    _, ref, _ = reference_trace_swaps(S.to_ref(prog), ["cd /tmp"], [(S.to_ref(new2), ["hello", "bye", "pwd"])])
+    assert fin["tokens"] == ref
+
+
+def test_malformed_records_rejected_without_mutation(spliced):
+    prog, new = spliced
+    tmp = tempfile.mkdtemp(prefix="tmk_t3b_")
+    lay = S.discover(S.TMK1(KERNEL_BIN), ALLOC)
+    good = open(S.write_record(os.path.join(tmp, "g.splice"), lay, S.splice_rows(prog, new), prog, new)).read()
+    lines = good.splitlines()
+    knot_i = next(i for i, ln in enumerate(lines) if ln.startswith("knot "))
+    bad = {
+        "trunc": "\n".join(lines[:-1]) + "\n",                                          # no END trailer
+        "count": "\n".join(lines[:knot_i] + lines[knot_i + 1:]) + "\n",                 # n_knot mismatch
+        "oob": good.replace(lines[knot_i], " ".join(lines[knot_i].split()[:6] + ["999", "1"] + lines[knot_i].split()[8:])),
+        "sha": good.replace(S.program_sha256(prog), "0" * 64),
+        "v1": good.replace("TMKSPLICE 2", "TMKSPLICE 1"),
+    }
+    sh = LiveShell()
+    for k, txt in bad.items():
+        p = os.path.join(tmp, k + ".splice")
+        open(p, "w").write(txt)
+        r = sh.splice(p)
+        assert not r["ok"], (k, r)
+    assert "sha256" in sh.splice(os.path.join(tmp, "sha.splice"))["error"]
+    assert "command not found" in strip_echo(sh.run("hello")["stdout"])       # nothing was applied
+    assert sh.splice(os.path.join(tmp, "g.splice"))["ok"]
+    assert strip_echo(sh.run("hello")["stdout"]) == HELLO
+    q = os.path.join(tmp, 'q".splice')                                          # error text is JSON-escaped
+    r = sh.splice(q)
+    assert not r["ok"] and "cannot open" in r["error"]
+    sh.close()
+
+
+def test_m4_immediate_mutation_outside_stub_rejected():
+    prog = S.read_program(KERNEL_TXT)
+    k = next(i for i in range(len(prog) - 10, 0, -1) if prog[i]["opcode"] == "local.get")
+    mut = [dict(i, bytes=list(i["bytes"])) for i in prog]
+    mut[k] = dict(mut[k], bytes=[(mut[k]["bytes"][0] + 1) & 255] + mut[k]["bytes"][1:])
+    with pytest.raises(ValueError, match="immediate"):
+        S.splice_rows(prog, mut)
+
+
+def test_unmerged_bin_splice_leaves_no_stale_duplicates(spliced):
+    prog, new = spliced
+    tmp = tempfile.mkdtemp(prefix="tmk_t3b_")
+    p = subprocess.run([sys.executable, "-m", "tmk.bake", KERNEL_TXT, "--out", "pairs.bin", "--no-merge"],
+                       cwd=tmp, capture_output=True, text=True, env={**os.environ, "PYTHONPATH": os.path.dirname(BUILD)})
+    assert p.returncode == 0, p.stderr[-500:]
+    alloc = os.path.join(tmp, "allocation.yaml")
+    edits = S.splice_rows(prog, new)
+    S.apply_offline(os.path.join(tmp, "pairs.bin"), os.path.join(tmp, "sp.bin"), alloc, edits)
+    m = S.TMK1(os.path.join(tmp, "sp.bin"))
+    lay = S.discover(m, alloc)
+    cnt = {}
+    for g, v, o in m.neurons(lay.layer):
+        kk = S.is_knot(g, v, lay.one)
+        if kk:
+            cnt[kk[1]] = cnt.get(kk[1], 0) + 1
+    assert all(cnt.get(a, 0) <= 1 for a in edits)
+    S.write_program(new, os.path.join(tmp, "sp.txt"))
+    script = "hello\npwd\n"
+    _, ref, _ = reference_trace(S.to_ref(new), script)
+    toks, _, job = engine(os.path.join(tmp, "sp.bin"), script)
+    assert toks == ref and job["halted"]
+    # live: the engine applies the same record onto the UNMERGED weights (duplicates collapsed in apply_splice)
+    lay0 = S.discover(S.TMK1(os.path.join(tmp, "pairs.bin")), alloc)
+    rec = S.write_record(os.path.join(tmp, "r.splice"), lay0, edits, prog, new)
+    sh = LiveShell(os.path.join(tmp, "pairs.bin"), KERNEL_TXT)
+    assert sh.splice(rec)["ok"]
+    assert strip_echo(sh.run("hello")["stdout"]) == HELLO
+    fin = sh.close()
+    _, ref2, _ = reference_trace_swaps(S.to_ref(prog), [], [(S.to_ref(new), ["hello"])])
+    assert fin["tokens"] == ref2
+
+
+def test_bake_stats_post_merge():
+    from tmk.bake import file_stats
+
+    st = json.load(open(os.path.join(BUILD, "bake_stats.json")))
+    fs = file_stats(KERNEL_BIN)
+    assert (st["nonzero"], st["params"], st["sparsity_pct"], st["d_ffn"]) == (fs["nonzero"], fs["params"], fs["sparsity_pct"], fs["d_ffn"])
+
+
+def test_rebuild_resplices_text_tools_and_sanitizes(tmp_path):
+    from tmk.evolve import sanitize_text
+
+    assert sanitize_text("a\x01b\x04c\x05d\x1e\n") == "abcd\n"
+    j = tmp_path / "ext_tools.json"
+    j.write_text(json.dumps([{"kind": "text", "name": "hello", "text": HELLO}, {"kind": "text", "name": "bye", "text": "bye\n"}]))
+    import shutil
+
+    for e in ("txt", "bin"):
+        shutil.copy(os.path.join(BUILD, "microkernel." + e), tmp_path)
+    txt, binp = str(tmp_path / "microkernel.txt"), str(tmp_path / "microkernel.bin")
+    assert S.resplice_journal(txt, binp, ALLOC, json.load(open(ksyms_path())), str(j)) == 2
+    toks, _, _ = engine(binp, "hello\nbye\n", program=txt)
+    _, ref, out = reference_trace(S.to_ref(S.read_program(txt)), "hello\nbye\n")
+    assert toks == ref and HELLO in out and "bye\n" in out

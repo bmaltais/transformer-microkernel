@@ -1,0 +1,102 @@
+"""Phase 3B M6: in-weights assembler 'tas' -> TMKS1 frame -> host verifier/linker -> zero-replay live splice."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from tmk import splice as S  # noqa: E402
+from tmk.evolve import EvolvingShell, LiveKernel, make_proposer  # noqa: E402
+from tmk.kernel import BUILD, KERNEL_BIN, KERNEL_TXT, input_tokens, ksyms_path, reference_trace  # noqa: E402
+from tmk.runner import ENGINE  # noqa: E402
+from tmk.shell import LiveShell, strip_echo  # noqa: E402
+
+pytestmark = pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
+
+
+def live_copy():
+    """Isolated LiveKernel (copy of kernel/ + build-out artifacts): splices rewrite its txt/bin."""
+    tmp = tempfile.mkdtemp(prefix="tmk_t3b_")
+    out = os.path.join(tmp, "out")
+    os.makedirs(out)
+    for e in ("txt", "bin", "ksyms.json", "wasm"):
+        shutil.copy(os.path.join(BUILD, "microkernel." + e), out)
+    shutil.copy(os.path.join(BUILD, "allocation.yaml"), out)
+    shutil.copytree(os.path.join(os.path.dirname(BUILD), "kernel"), os.path.join(tmp, "kernel"))
+    return LiveKernel(os.path.join(tmp, "kernel"), out), tmp
+
+
+def batch(model, program, script):
+    tmp = tempfile.mkdtemp(prefix="tmk_t3b_")
+    tok, tr = os.path.join(tmp, "a.tok"), os.path.join(tmp, "a.trace")
+    with open(tok, "w") as f:
+        f.write(" ".join(input_tokens(script)))
+    p = subprocess.run([ENGINE, model, "--program", program, tok, tr], capture_output=True, text=True)
+    assert p.returncode == 0, p.stderr
+    return open(tr).read().split()
+
+SRC = [".tool xs", "# print n x's then a newline (loop + extern call)", "i32.const 3", "local.set 1", "top:", "local.get 1",
+       "i32.eqz", "br_if done", "i32.const 120", "call tmk_putc", "local.get 1", "i32.const 1", "i32.sub", "local.set 1",
+       "br top", "done:", "i32.const 10", "call tmk_putc", "i32.const 0", "return"]
+
+
+@pytest.fixture(scope="module")
+def tas_session():
+    live, tmp = live_copy()
+    sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9)
+    sh.run("mkdir /src")
+    sh.run("cd /src")
+    sh.run("echo kept > k.txt")
+    sh.run('echo "%s" > xs.s' % SRC[0])
+    for ln in SRC[1:]:
+        sh.run('echo "%s" >> xs.s' % ln)
+    ctx = sh.sh.steps[-1]["context_tokens"]
+    st = sh.run("tas xs.s")
+    after = [sh.run(x) for x in ("xs", "pwd", "cat k.txt")]
+    bad = sh.run('echo "bogus op" > bad.s') and sh.run("tas bad.s")
+    nolabel = sh.run('echo ".tool nl" > nl.s') and sh.run('echo "br nowhere" >> nl.s') and sh.run("tas nl.s")
+    still = sh.run("xs")
+    yield {"live": live, "tmp": tmp, "ctx": ctx, "tas": st, "after": after, "bad": bad, "nolabel": nolabel, "still": still, "sh": sh}
+    sh.close()
+
+
+def test_tas_assembles_inside_weights_and_live_splices(tas_session):
+    st = tas_session["tas"]
+    rec = st["tas"]
+    assert rec["pass"] and rec["live"] and rec["replay_tokens"] == 0, rec
+    assert "TMKS1 xs 16 2\n" in st["stdout"] and "R1:tmk_putc" in st["stdout"]
+    xs, pwd, cat = (strip_echo(x["stdout"]) for x in tas_session["after"])
+    assert xs == "xxx\n" and pwd == "/src\n" and cat == "kept\n"         # new builtin runs; cwd + ramfs survived
+    assert tas_session["after"][0]["context_tokens"] == st["context_tokens"] + tas_session["after"][0]["generated_tokens"]
+
+
+def test_tas_syntax_errors_are_reported_from_inside_weights(tas_session):
+    assert "tas: line 1: bad op" in strip_echo(tas_session["bad"]["stdout"]) and tas_session["bad"].get("tas") is None
+    assert "undefined label" in strip_echo(tas_session["nolabel"]["stdout"]) and tas_session["nolabel"].get("tas") is None
+    assert strip_echo(tas_session["still"]["stdout"]) == "xxx\n"          # session intact, nothing spliced
+
+
+def test_tas_frame_verifier_rejects_tampering(tas_session):
+    from tmk.tas import find_frame, parse_frame, verify_body
+
+    fr_text = find_frame(tas_session["tas"]["stdout"])
+    fr = parse_frame(fr_text)
+    with pytest.raises(ValueError, match="checksum"):
+        parse_frame(fr_text.replace("41 03000000", "41 04000000"))
+    with pytest.raises(ValueError, match="unknown extern"):
+        verify_body({**fr, "ins": [(o, i, "slurp" if r else None) for o, i, r in fr["ins"]]}, {"funcs": {"tmk_putc": {"pc": 1}}})
+    with pytest.raises(ValueError, match="falls through"):
+        verify_body({**fr, "ins": fr["ins"][:-1] + [("drop", 0, None)]}, json.load(open(ksyms_path())))
+
+
+def test_tas_tool_persists_across_cold_boot(tas_session):
+    live = tas_session["live"]
+    journal = json.load(open(os.path.join(live.out_dir, "ext_tools.json")))
+    assert journal[-1]["kind"] == "tas" and journal[-1]["name"] == "xs"
+    toks = batch(live.path("bin"), live.path("txt"), "xs\n")             # brand-new engine, no session, no replay
+    _, ref, out = reference_trace(S.to_ref(S.read_program(live.path("txt"))), "xs\n")
+    assert toks == ref and "xxx\n" in out

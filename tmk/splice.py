@@ -266,7 +266,12 @@ def splice_rows(prog_old, prog_new):
     n_old, n_new = len(prog_old), len(prog_new)
     if n_new < n_old:
         raise ValueError("splice is append/mutate only")
-    changed = [i for i in range(n_old) if prog_old[i] != prog_new[i]] + list(range(n_old, n_new))
+    mutated = [i for i in range(n_old) if prog_old[i] != prog_new[i]]
+    for i in mutated:   # M4: a mutated IMM_OPS instruction changes v^imm up to the next IMM op, not just PC i
+        if i != n_old - 3 and (prog_old[i]["opcode"] in IMM_OPS or prog_new[i]["opcode"] in IMM_OPS):
+            raise ValueError(f"splice_rows: mutation at pc {i} carries/changes an immediate outside the tail stub "
+                             f"({prog_old[i]['opcode']} -> {prog_new[i]['opcode']}); use a full rebuild")
+    changed = mutated + list(range(n_old, n_new))
     if not changed:
         return {}
     touched = {n_old - 1}
@@ -307,14 +312,20 @@ def apply_offline(bin_in, bin_out, alloc_path, edits):
     for j, (g, v, o) in enumerate(ns):
         k = is_knot(g, v, lay.one)
         if k:
-            index[k[1]] = j
+            index.setdefault(k[1], []).append(j)
+    drop = set()
     for a, row in sorted(edits.items()):
         nn = _knot_neuron(lay, m.D, a, row)
         if a in index:
-            ns[index[a]] = nn
+            # M1: unmerged (--no-merge) files hold two neurons per knot a (r_neg[a-1] and r_pos[a]); the edit is the
+            # full merged row, so it replaces the first and the duplicates are removed (never left stale)
+            js = index[a]
+            ns[js[0]] = nn
+            drop.update(js[1:])
         else:
             ns.append(nn)
-            index[a] = len(ns) - 1
+            index[a] = [len(ns) - 1]
+    ns = [n for j, n in enumerate(ns) if j not in drop and np.any(n[2] != 0)]
     per = [ns if l == lay.layer else m.neurons(l) for l in range(m.L)]
     m.set_layers(per)
     m.save(bin_out)
@@ -323,17 +334,35 @@ def apply_offline(bin_in, bin_out, alloc_path, edits):
 
 def write_record(path, lay, edits, prog_old, prog_new, gen=1):
     """Live splice record for tmk_engine (send '\\x01splice <path>' in --interactive)."""
-    lines = [f"TMKSPLICE 1 gen {gen} base_n {len(prog_old)} new_n {len(prog_new)}"]
+    ins_l = []
     for i in range(len(prog_new)):
         if i >= len(prog_old) or prog_old[i] != prog_new[i]:
             ins = prog_new[i]
-            lines.append(f"ins {i} {ins['opcode']} " + " ".join(str(b) for b in ins["bytes"]))
+            ins_l.append(f"ins {i} {ins['opcode']} " + " ".join(str(b) for b in ins["bytes"]))
+    knot_l = []
     for a, row in sorted(edits.items()):
         outs = [(lay.slots[c], int(row[c])) for c in range(10) if row[c] != 0]
-        lines.append(f"knot {lay.layer} {lay.cur} {lay.one} {a} {len(outs)} " + " ".join(f"{s} {w}" for s, w in outs))
-    with open(path, "w") as f:
+        knot_l.append(f"knot {lay.layer} {lay.cur} {lay.one} {a} {len(outs)} " + " ".join(f"{s} {w}" for s, w in outs))
+    # M2/M3: header carries the base program sha256 and the declared line counts; END trailer = complete record
+    lines = [f"TMKSPLICE 2 gen {gen} base_n {len(prog_old)} new_n {len(prog_new)} base_sha {program_sha256(prog_old)} "
+             f"n_ins {len(ins_l)} n_knot {len(knot_l)}"] + ins_l + knot_l + ["END"]
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
         f.write("\n".join(lines) + "\n")
+    os.replace(tmp, path)
     return path
+
+
+def program_sha256(prog):
+    """SHA-256 of the canonical program text ("<op> <imm as 8 hex digits>\n" per instruction);
+    tmk_engine computes the same digest over its live program and rejects a record for another base."""
+    import hashlib
+
+    h = hashlib.sha256()
+    for i in prog:
+        imm = sum(b << (8 * j) for j, b in enumerate(i["bytes"]))
+        h.update(f"{i['opcode']} {imm:08x}\n".encode())
+    return h.hexdigest()
 
 
 # ------------------------------------------------------------------ extension tools (ext_dispatch chain)
@@ -397,6 +426,155 @@ def ext_tool_program(prog, ksyms, name, text):
     new[stub_old] = _ins("br", R0 - stub_old - 1)
     check_guard(new)
     return new
+
+
+def _region(prog, ksyms, name_bytes, body_fn, cont=False):
+    """Generic ext-chain region: link matching name_bytes against local 0 (the command name) + tool body.
+    body_fn(tool0, putpc) -> list of instructions with absolute-correct immediates (it is told its start PC).
+    cont=False: a match calls the tool and returns its rc from ext_dispatch.
+    cont=True : a match calls the tool, drops its rc and continues down the chain (every such link runs:
+                used by the boot-time weight-native FS hook so later persists override earlier ones)."""
+    check_guard(prog)
+    F0 = ksyms["ext_dispatch"]
+    n_old = len(prog)
+    stub_old = n_old - 3
+    if not (prog[stub_old]["opcode"] == "i32.const" and prog[stub_old]["bytes"] == [255, 255, 255, 255]):
+        raise RuntimeError("tail stub not found (guard layout)")
+    R0 = n_old
+    link_len = 5 * len(name_bytes) + 3 + 2 + (1 if cont else 0)
+    tool0 = R0 + link_len
+    body = body_fn(tool0)
+    stub = tool0 + len(body)
+    reg = []
+
+    def pc():
+        return R0 + len(reg)
+    for j, ch in enumerate(name_bytes):
+        reg += [_ins("local.get", 0), _ins("i32.load8_u", j), _ins("i32.const", ch), _ins("i32.ne")]
+        reg.append(_ins("br_if", stub - pc() - 1))
+    reg += [_ins("local.get", 0), _ins("i32.load8_u", len(name_bytes))]
+    reg.append(_ins("br_if", stub - pc() - 1))
+    reg.append(_ins("call", tool0 - pc() - 1))     # tools take no arguments (same ABI as ext_tool_program)
+    if cont:
+        reg.append(_ins("drop"))
+        reg.append(_ins("br", stub - pc() - 1))
+    else:
+        reg.append(_ins("return", ~(pc() - F0)))
+    assert pc() == tool0, (pc(), tool0)
+    reg += body
+    assert pc() == stub
+    reg.append(_ins("i32.const", 0xFFFFFFFF))
+    reg.append(_ins("return", ~(pc() - F0)))
+    reg.append(_ins("halt"))
+    new = [dict(i, bytes=list(i["bytes"])) for i in prog] + reg
+    new[stub_old] = _ins("br", R0 - stub_old - 1)
+    check_guard(new)
+    return new
+
+
+WFS_BOOT_NAME = b"\x02wfs"   # the kernel's boot() calls ext_dispatch("\x02wfs"); users cannot type 0x02
+WFS_PATH_MAX = 60             # tmk_wbuf() is 64 bytes (path + NUL)
+
+
+def _words(data):
+    data = bytes(data) + b"\x00" * (-len(data) % 4)
+    return [int.from_bytes(data[k:k + 4], "little") for k in range(0, len(data), 4)]
+
+
+def wfs_program(prog, ksyms, path, data):
+    """M7 Tier A weight-native file: append a word-store materializer for (path, data) to the ext chain under the
+    boot-only name \x02wfs. On every cold boot the kernel runs all materializers in chain order, so the file is in
+    ramfs with zero shell-history replay; a later persist of the same path overrides earlier ones."""
+    funcs = ksyms["funcs"]
+    for fn in ("tmk_wbuf", "tmk_wfs_open"):
+        if fn not in funcs:
+            raise RuntimeError(f"kernel ABI {fn} missing (rebuild the kernel)")
+    pb = path.encode("latin-1")
+    if not pb.startswith(b"/") or len(pb) > WFS_PATH_MAX or any(c < 33 or c > 126 for c in pb):
+        raise ValueError(f"bad wfs path {path!r}")
+    data = bytes(data)
+    if len(data) > ksyms.get("fcap", 512):
+        raise ValueError("file larger than FCAP")
+    wbuf, wopen = funcs["tmk_wbuf"]["pc"], funcs["tmk_wfs_open"]["pc"]
+
+    def body(t0):
+        b = []
+        def pc():
+            return t0 + len(b)
+        b.append(_ins("call", wbuf - pc() - 1))
+        b.append(_ins("local.set", 1))
+        for k, w in enumerate(_words(pb + b"\x00")):
+            b += [_ins("local.get", 1), _ins("i32.const", w), _ins("i32.store", 4 * k)]
+        b += [_ins("i32.const", len(pb)), _ins("i32.const", len(data))]
+        b.append(_ins("call", wopen - pc() - 1))
+        b.append(_ins("local.tee", 1))
+        b.append(_ins("i32.eqz"))
+        nw = len(_words(data))
+        b.append(_ins("br_if", 3 * nw))            # open failed -> skip the data stores
+        for k, w in enumerate(_words(data)):
+            b += [_ins("local.get", 1), _ins("i32.const", w), _ins("i32.store", 4 * k)]
+        b.append(_ins("i32.const", 0))
+        b.append(_ins("return", ~(pc() - t0)))
+        return b
+    return _region(prog, ksyms, WFS_BOOT_NAME, body, cont=True)
+
+
+def parse_wfs_frames(stdout):
+    """TMKW1 frames emitted by the in-weights 'persist' builtin:
+       TMKW1 <abs path> <size> <s1> <s2>\n<2*size hex>\n   (s1 = sum of bytes, s2 = sum of running s1)."""
+    import re
+
+    out = []
+    for m in re.finditer(r"TMKW1 (\S+) (\d+) (\d+) (\d+)\n([0-9a-f]*)\n", stdout):
+        path, n, s1, s2, hx = m.group(1), int(m.group(2)), int(m.group(3)), int(m.group(4)), m.group(5)
+        if len(hx) != 2 * n:
+            raise ValueError(f"TMKW1 {path}: {len(hx)} hex digits for {n} bytes")
+        data = bytes.fromhex(hx)
+        a = b2 = 0
+        for x in data:
+            a += x; b2 += a
+        if (a, b2) != (s1, s2):
+            raise ValueError(f"TMKW1 {path}: checksum mismatch")
+        out.append((path, data))
+    return out
+
+
+def resplice_journal(txt, binp, alloc, ksyms, journal):
+    """Clang-rebuild persistence: re-append every ext_tools.json entry (spliced text tools, weight-native files,
+    tas tools) onto a freshly rebuilt base program, offline (txt + bin rewritten atomically). Returns count."""
+    if not os.path.exists(journal):
+        return 0
+    with open(journal) as f:
+        tools = json.load(f)
+    if not tools:
+        return 0
+    prog = read_program(txt)
+    new = prog
+    for t in tools:
+        kind = t.get("kind", "text")
+        if kind == "text":
+            new = ext_tool_program(new, ksyms, t["name"], t["text"])
+        elif kind == "wfs":
+            new = wfs_program(new, ksyms, t["path"], bytes.fromhex(t["data"]))
+        elif kind == "tas":
+            from .tas import frame_program, parse_frame
+
+            new = frame_program(new, ksyms, parse_frame(t["frame"]))
+        else:
+            raise RuntimeError(f"unknown ext_tools entry kind {kind}")
+    edits = _rows_multi(prog, new)   # append + one base-stub mutation, all regions in one shot
+    stage = binp + ".resplice.tmp"
+    apply_offline(binp, stage, alloc, edits)
+    write_program(new, txt + ".resplice.tmp")
+    os.replace(stage, binp)
+    os.replace(txt + ".resplice.tmp", txt)
+    return len(tools)
+
+
+def _rows_multi(prog, new):
+    """Knot edits base -> new where new = base + several chained regions (only the base tail stub mutates;
+    later stubs are inside the appended part)."""
+    return splice_rows(prog, new)
 
 
 def verify_append(prog_old, prog_new):

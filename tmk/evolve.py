@@ -569,6 +569,37 @@ def run_batch(model, program, scripts, inputs=None, max_gen=GATE_MAX_GEN, timeou
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def _alloc_for(live):
+    alloc = os.path.join(live.out_dir, "allocation.yaml")
+    if not os.path.exists(alloc):
+        from .kernel import BUILD
+
+        alloc = os.path.join(BUILD, "allocation.yaml")
+    return alloc
+
+
+def resplice_live(live):
+    """Re-append ext_tools.json entries (spliced tools + weight-native files) after a clang grow/optimize promotion.
+    Returns the number of entries re-spliced (0 if none)."""
+    from . import splice as S
+    from .kernel import ksyms_path
+
+    journal = os.path.join(live.out_dir, "ext_tools.json")
+    if not os.path.exists(journal):
+        return 0
+    with open(ksyms_path(live.path("txt"))) as f:
+        ks = json.load(f)
+    return S.resplice_journal(live.path("txt"), live.path("bin"), _alloc_for(live), ks, journal)
+
+
+CTRL = "".join(chr(c) for c in range(32) if chr(c) not in "\n\t") + "\x7f"
+
+
+def sanitize_text(text):
+    """Spliced-tool output must not carry protocol/control bytes (0x01 meta, 0x04 halt, 0x05 wait, 0x1e RS, ...)."""
+    return "".join(ch for ch in text if ch not in CTRL)
+
+
 class GateTimeout(RuntimeError):
     pass
 
@@ -763,6 +794,7 @@ class Evolver:
                 shutil.copy(os.path.join(stage, "microkernel." + ext), self.live.path(ext) + ".tmp")
             for ext in exts:  # each os.replace is atomic; shell swaps only via generation
                 os.replace(self.live.path(ext) + ".tmp", self.live.path(ext))
+            rec["resplice"] = resplice_live(self.live)   # spliced tools / weight-native files survive the clang rebuild
             self.live.generation += 1
             rec["generation"] = self.live.generation
             return True
@@ -1095,6 +1127,23 @@ class EvolvingShell:
     def run(self, line):
         notes = self.poll()
         step = self.sh.run(line)
+        if line.strip().split()[:1] == ["persist"]:   # in-weights 'persist' emitted TMKW1 frames -> splice them
+            from .splice import parse_wfs_frames
+
+            try:
+                frames = parse_wfs_frames(step["stdout"])
+            except ValueError as e:
+                frames = []
+                notes.append({"persist_error": str(e)})
+            step["persist"] = [self.persist_file(pth, data) for pth, data in frames]
+            return step
+        if line.strip().split()[:1] == ["tas"]:   # in-weights assembler emitted a TMKS1 frame -> verify, link, splice
+            from .tas import find_frame
+
+            fr = find_frame(step["stdout"])
+            if fr is not None:
+                step["tas"] = self.splice_frame(fr)
+            return step
         miss = self._account(line, step)
         self._persist(line, step, miss)
         step["notes"] = notes
@@ -1155,34 +1204,95 @@ class EvolvingShell:
         If the live splice is refused, falls back to a full hot-swap (replay) onto the spliced weights.
         Replacing / optimizing existing code still goes through evaluate() + hot_swap()."""
         from . import splice as S
-        from .kernel import ksyms_path, reference_trace
+
+        text = sanitize_text(text)
+
+        def build(prog, ks):
+            return S.ext_tool_program(prog, ks, name, text)
+
+        def gate(new):
+            from .kernel import reference_trace
+
+            _, _, out = reference_trace(S.to_ref(new), name + "\n")      # gate: the tool's own case
+            return out.replace("\x1e", "") == "$ " + name + "\n" + text
+        return self._splice("splice", name, build, gate, {"kind": "text", "name": name, "text": text})
+
+    def persist_file(self, path, data):
+        """M7: splice a weight-native file (word-store materializer under the boot hook) into the running weights.
+        Live session: 0 replay (the file is already in ramfs); cold boot: the kernel recreates it from the weights."""
+        from . import splice as S
+
+        def build(prog, ks):
+            return S.wfs_program(prog, ks, path, data)
+
+        def gate(new):   # cold boot of the spliced program on the reference interpreter must show the file
+            from .kernel import reference_trace
+
+            _, _, out = reference_trace(S.to_ref(new), "cat " + path + "\n")
+            return out.replace("\x1e", "") == "$ cat " + path + "\n" + data.decode("latin-1")
+        return self._splice("persist", path, build, gate, {"kind": "wfs", "path": path, "data": data.hex()})
+
+    def splice_frame(self, frame_text):
+        """M6: splice a tool assembled INSIDE the weights by the 'tas' builtin (no host C compiler)."""
+        from . import splice as S
+        from .tas import frame_program, parse_frame
+
+        try:
+            fr = parse_frame(frame_text)
+        except ValueError as e:
+            rec = {"timestamp": _now(), "action": "tas", "pass": False, "reason": str(e)}
+            self.ev.log(rec)
+            return rec
+
+        def build(prog, ks):
+            return frame_program(prog, ks, fr)
+
+        def gate(new):   # dry run on the reference interpreter: the tool must return to the shell within a budget
+            from transformer_vm.wasm.reference import run
+
+            try:
+                _, _, out = run(S.to_ref(new), fr["name"] + "\n", max_tokens=2_000_000)
+            except Exception:  # noqa: BLE001  (stack underflow etc. in the reference = reject)
+                return False
+            return out.endswith("\x1e") and "command not found" not in out
+        return self._splice("tas", fr["name"], build, gate, {"kind": "tas", "name": fr["name"], "frame": frame_text})
+
+    def _splice(self, action, name, build, gate, entry):
+        from . import splice as S
+        from .kernel import ksyms_path
 
         t0 = time.time()
-        rec = {"timestamp": _now(), "action": "splice", "tool_name": name, "pass": False}
+        rec = {"timestamp": _now(), "action": action, "tool_name": name, "pass": False}
+        r = {}
         with self.ev.lock:
+            if self.gen != self.live.generation:   # M2: the live engine runs an older generation -> never splice onto it
+                rec["reason"] = f"stale: shell on generation {self.gen}, live is {self.live.generation} (hot-swap first)"
+                self.ev.log(rec)
+                return rec
             txt, binp = self.live.path("txt"), self.live.path("bin")
             prog = S.read_program(txt)
             with open(ksyms_path(txt)) as f:
                 ks = json.load(f)
-            new = S.ext_tool_program(prog, ks, name, text)
-            S.verify_append(prog, new)
-            t1 = time.time()
-            edits = S.splice_rows(prog, new)
+            try:
+                new = build(prog, ks)
+                S.verify_append(prog, new)
+                t1 = time.time()
+                edits = S.splice_rows(prog, new)
+            except (ValueError, RuntimeError) as e:
+                rec["reason"] = f"verifier: {e}"
+                self.ev.log(rec)
+                return rec
             rec["rows_s"] = round(time.time() - t1, 6)
-            _, _, out = reference_trace(S.to_ref(new), name + "\n")      # gate: the tool's own case
-            if out.replace("\x1e", "") != "$ " + name + "\n" + text:
+            t1 = time.time()
+            if not gate(new):
                 rec["reason"] = "reference gate failed"
                 self.ev.log(rec)
                 return rec
-            alloc = os.path.join(self.live.out_dir, "allocation.yaml")
-            if not os.path.exists(alloc):
-                from .kernel import BUILD
-
-                alloc = os.path.join(BUILD, "allocation.yaml")
+            rec["gate_s"] = round(time.time() - t1, 3)
             stage = tempfile.mkdtemp(prefix="tmk_splice_")
             try:
                 t1 = time.time()
-                lay = S.apply_offline(binp, os.path.join(stage, "microkernel.bin"), alloc, edits)
+                lay = S.apply_offline(binp, os.path.join(stage, "microkernel.bin"), _alloc_for(self.live), edits)
                 S.write_program(new, os.path.join(stage, "microkernel.txt"))
                 rec_path = S.write_record(os.path.join(stage, "r.splice"), lay, edits, prog, new, gen=self.live.generation + 1)
                 rec["offline_s"] = round(time.time() - t1, 3)
@@ -1192,7 +1302,7 @@ class EvolvingShell:
                 self.live.generation += 1
                 journal = os.path.join(self.live.out_dir, "ext_tools.json")
                 tools = json.load(open(journal)) if os.path.exists(journal) else []
-                tools.append({"name": name, "text": text, "generation": self.live.generation})
+                tools.append({**entry, "generation": self.live.generation})
                 with open(journal + ".tmp", "w") as f:
                     json.dump(tools, f)
                 os.replace(journal + ".tmp", journal)

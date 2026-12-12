@@ -90,6 +90,50 @@ def phase3_metrics(sh, base_bake, tmp):
             "live_splice": live, "fastpath": fp}
 
 
+TAS_SRC = [".tool xs", "i32.const 3", "local.set 1", "top:", "local.get 1", "i32.eqz", "br_if done", "i32.const 120",
+           "call tmk_putc", "local.get 1", "i32.const 1", "i32.sub", "local.set 1", "br top", "done:", "i32.const 10",
+           "call tmk_putc", "i32.const 0", "return"]
+
+
+def phase3b_metrics(sh):
+    """Phase 3B: in-weights tas (assemble from ramfs inside the running weights + zero-replay splice) and the
+    weight-native FS (persist ramfs file -> zero-replay splice -> cold boot of a new engine with no replay)."""
+    from tmk.shell import LiveShell
+
+    if "tas" not in open(os.path.join(sh.live.kernel_dir, "builtins", "builtins.txt")).read():
+        return None
+    sh.run('echo "%s" > /tmp/xs.s' % TAS_SRC[0])
+    for ln in TAS_SRC[1:]:
+        sh.run('echo "%s" >> /tmp/xs.s' % ln)
+    t0 = time.time()
+    st = sh.run("tas /tmp/xs.s")
+    tas_e2e = round(time.time() - t0, 3)
+    r = st.get("tas") or {}
+    xs = sh.run("xs")
+    tas = {"assemble_tokens": st["generated_tokens"], "assemble_engine_s": round(st["engine_seconds"], 4),
+           "source_lines": len(TAS_SRC), "instructions": len(TAS_SRC) - 3,
+           "splice": {k: r.get(k) for k in ("pass", "live", "replay_tokens", "rows_s", "gate_s", "offline_s", "splice_s",
+                                             "knots_set", "l2_neurons", "instructions", "total_s")},
+           "e2e_s": tas_e2e, "tool_ok": strip_echo(xs["stdout"]) == "xxx\n", "cwd_ok": strip_echo(sh.run("pwd")["stdout"]) == "/tmp/b\n"}
+    t0 = time.time()
+    st = sh.run("persist f")
+    p = (st.get("persist") or [{}])[0]
+    wfs = {"persist_tokens": st["generated_tokens"], "persist_engine_s": round(st["engine_seconds"], 4), "e2e_s": round(time.time() - t0, 3),
+           "splice": {k: p.get(k) for k in ("pass", "live", "replay_tokens", "gate_s", "offline_s", "splice_s", "knots_set",
+                                             "l2_neurons", "instructions", "total_s")}}
+    file_now = strip_echo(sh.run("cat f")["stdout"])
+    t0 = time.time()
+    cold = LiveShell(sh.live.path("bin"), sh.live.path("txt"))
+    boot_wall = round(time.time() - t0, 3)
+    c = cold.run("cat /tmp/b/f")
+    x2 = cold.run("xs")
+    cold.close()
+    wfs["cold_boot"] = {"boot_tokens": cold.boot["segment_generated"], "boot_engine_s": round(cold.boot["segment_seconds"], 4),
+                        "boot_wall_s": boot_wall, "replay_tokens": 0, "file_ok": strip_echo(c["stdout"]) == file_now,
+                        "tas_tool_ok": strip_echo(x2["stdout"]) == "xxx\n"}
+    return {"tas": tas, "wfs": wfs}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--phase", required=True)
@@ -117,6 +161,7 @@ def main():
         boot = {"wall_s": round(time.time() - t0, 3), "tokens": sh.sh.boot["segment_generated"]}
         basic = {ln: step_stats(sh.run(ln)) for ln in BASIC}
         phase3 = phase3_metrics(sh, base_bake, tmp)
+        phase3b = phase3b_metrics(sh)
         grow = {}
         for cmd in ("rev f", "uniq f"):
             t0 = time.time()
@@ -132,7 +177,7 @@ def main():
         sh.close()
         close_s = round(time.time() - t0, 3)
         t0 = time.time()
-        sh2 = EvolvingShell(live, make_proposer("mock"), log, session=SessionStore(sdir))
+        sh2 = EvolvingShell(live, make_proposer("mock"), log, hot_threshold=10**9, session=SessionStore(sdir))
         restore = {**sh2.restored, "wall_s": round(time.time() - t0, 3)}
         ok = strip_echo(sh2.run("pwd")["stdout"]) == "/tmp/b\n"
         sh2.close()
@@ -142,11 +187,11 @@ def main():
             "phase": a.phase, "git_sha": git("rev-parse", "HEAD"), "git_dirty": bool(git("status", "--porcelain", "--untracked-files=no")),
             "host": {"cpus": os.cpu_count()},
             "baseline_weights": {k: base_bake.get(k) for k in ("instructions", "d_ffn", "nonzero", "sparsity_pct", "bake_seconds", "milp_seconds", "weights_bytes", "l2_neurons_pairs", "l2_neurons")},
-            "boot": boot, "basic_commands": basic, "phase3": phase3,
+            "boot": boot, "basic_commands": basic, "phase3": phase3, "phase3b": phase3b,
             "grow": grow, "optimize_rev": {"pass": opt["pass"], "e2e_s": opt_e2e, "tokens_before": before, "tokens_after": after,
                                            "bench_tokens_before": opt.get("bench_tokens_before"), "bench_tokens_after": opt.get("bench_tokens_after")},
             "evolution": [{k: r.get(k) for k in ("action", "tool_name", "pass", "reason", "compile_s", "bake_s", "verify_s", "hotswap_s", "total_s",
-                                                  "instructions", "l2_neurons", "nonzero_weights", "sparsity_pct", "bench_tokens",
+                                                  "instructions", "l2_neurons", "nonzero_weights", "sparsity_pct", "bench_tokens", "resplice",
                                                   "bench_tokens_before", "bench_tokens_after", "tok_per_s", "tok_per_s_before", "generation")} for r in evo],
             "hot_swaps": sh.swaps,
             "session": {"close_save_s": close_s, "restore": restore, "restored_cwd_ok": ok},

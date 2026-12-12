@@ -313,55 +313,127 @@ static void load_program_ops(LiveIO& io, const char* path) {
 // Only applied while the session is blocked in wait_input, so no instruction is in flight.
 struct Undo { int gen = 0; std::vector<std::pair<int, SLayer>> layers; std::vector<char> store8, wait_pc; std::vector<std::string> ops; std::vector<uint32_t> imms; };
 
+// ---- SHA-256 (M2: the record names the base program by digest, not just its length)
+static std::string sha256_hex(const std::string& msg) {
+    static const uint32_t K[64] = {0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2};
+    uint32_t h[8] = {0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19};
+    std::string m = msg; uint64_t bits = (uint64_t)msg.size() * 8;
+    m.push_back((char)0x80); while (m.size() % 64 != 56) m.push_back(0);
+    for (int i = 7; i >= 0; i--) m.push_back((char)((bits >> (8 * i)) & 0xff));
+    auto rr = [](uint32_t x, int n) { return (x >> n) | (x << (32 - n)); };
+    for (size_t off = 0; off < m.size(); off += 64) {
+        uint32_t w[64];
+        for (int i = 0; i < 16; i++) w[i] = ((uint32_t)(unsigned char)m[off + 4 * i] << 24) | ((uint32_t)(unsigned char)m[off + 4 * i + 1] << 16) | ((uint32_t)(unsigned char)m[off + 4 * i + 2] << 8) | (uint32_t)(unsigned char)m[off + 4 * i + 3];
+        for (int i = 16; i < 64; i++) { uint32_t s0 = rr(w[i-15],7) ^ rr(w[i-15],18) ^ (w[i-15] >> 3), s1 = rr(w[i-2],17) ^ rr(w[i-2],19) ^ (w[i-2] >> 10); w[i] = w[i-16] + s0 + w[i-7] + s1; }
+        uint32_t a=h[0],b=h[1],c=h[2],d=h[3],e=h[4],f=h[5],g=h[6],hh=h[7];
+        for (int i = 0; i < 64; i++) { uint32_t S1 = rr(e,6)^rr(e,11)^rr(e,25), ch = (e&f)^((~e)&g), t1 = hh+S1+ch+K[i]+w[i], S0 = rr(a,2)^rr(a,13)^rr(a,22), mj = (a&b)^(a&c)^(b&c), t2 = S0+mj; hh=g; g=f; f=e; e=d+t1; d=c; c=b; b=a; a=t1+t2; }
+        h[0]+=a; h[1]+=b; h[2]+=c; h[3]+=d; h[4]+=e; h[5]+=f; h[6]+=g; h[7]+=hh;
+    }
+    char out[65]; for (int i = 0; i < 8; i++) snprintf(out + 8 * i, 9, "%08x", h[i]);
+    return std::string(out, 64);
+}
+static std::string program_sha(const LiveIO& io) {
+    std::string s; char b[16];
+    for (size_t i = 0; i < io.ops.size(); i++) { s += io.ops[i]; snprintf(b, sizeof b, " %08x\n", io.imms[i]); s += b; }
+    return sha256_hex(s);
+}
+static std::string json_escape(const std::string& in) {
+    std::string o;
+    for (unsigned char c : in) {
+        if (c == '"' || c == '\\') { o.push_back('\\'); o.push_back((char)c); }
+        else if (c < 0x20 || c >= 0x7f) { char b[8]; snprintf(b, sizeof b, "\\u%04x", c); o += b; }
+        else o.push_back((char)c);
+    }
+    return o;
+}
+
+// Parsed record (M3: the whole record is parsed + validated before any state is mutated)
+struct RecIns { int pc; std::string op; uint32_t imm; };
+struct RecKnot { int l, in, one; long long a; std::vector<std::pair<int, double>> outs; };
+
 static bool apply_splice(Model& m, LiveIO& io, const std::string& path, Undo& u, std::string& why, int* gen_out, long* knots_out) {
     std::ifstream f(path); std::string tag;
+    if (!f) { why = "cannot open record"; return false; }
     if (!(f >> tag) || tag != "TMKSPLICE") { why = "bad record"; return false; }
-    int ver, gen, base_n, new_n; std::string k1, k2, k3;
-    f >> ver >> k1 >> gen >> k2 >> base_n >> k3 >> new_n;
-    if (!f || ver != 1) { why = "bad header"; return false; }
+    int ver = 0, gen = 0, base_n = 0, new_n = 0; long n_ins = -1, n_knot = -1; std::string k1, k2, k3, k4, k5, k6, sha;
+    f >> ver >> k1 >> gen >> k2 >> base_n >> k3 >> new_n >> k4 >> sha >> k5 >> n_ins >> k6 >> n_knot;
+    if (!f || ver != 2 || k1 != "gen" || k2 != "base_n" || k3 != "new_n" || k4 != "base_sha" || k5 != "n_ins" || k6 != "n_knot") { why = "bad header (need TMKSPLICE 2)"; return false; }
     if (base_n != (int)io.ops.size()) { why = "stale base: engine has " + std::to_string(io.ops.size()) + " instructions"; return false; }
-    if (new_n < base_n) { why = "shrinking splice"; return false; }
+    if (new_n < base_n || new_n > (1 << 20)) { why = "bad new_n"; return false; }
+    if (n_ins < 0 || n_knot < 0 || n_ins > (1 << 20) || n_knot > (1 << 20)) { why = "bad counts"; return false; }
+    std::string have = program_sha(io);
+    if (sha != have) { why = "base program sha256 mismatch (engine " + have.substr(0, 12) + ", record " + sha.substr(0, 12) + ")"; return false; }
+    std::vector<RecIns> ins; std::vector<RecKnot> knots;
+    std::vector<char> seen(new_n, 0);
+    std::string t; bool end = false;
+    while (f >> t) {
+        if (t == "END") { end = true; break; }
+        if (t == "ins") {
+            RecIns r; long pc; long b[4];
+            f >> pc >> r.op >> b[0] >> b[1] >> b[2] >> b[3];
+            if (!f || pc < 0 || pc >= new_n) { why = "bad ins"; return false; }
+            for (int j = 0; j < 4; j++) if (b[j] < 0 || b[j] > 255) { why = "bad ins byte"; return false; }
+            r.pc = (int)pc; r.imm = (uint32_t)b[0] | ((uint32_t)b[1] << 8) | ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24);
+            if (pc >= base_n) seen[pc] = 1;
+            ins.push_back(r);
+        } else if (t == "knot") {
+            RecKnot r; long n;
+            f >> r.l >> r.in >> r.one >> r.a >> n;
+            if (!f || r.l < 0 || r.l >= m.L || n < 0 || n > m.D) { why = "bad knot"; return false; }
+            if (r.in < 0 || r.in >= m.D || r.one < 0 || r.one >= m.D || r.in == r.one) { why = "knot column out of range"; return false; }
+            if (r.a < 0 || r.a > (1LL << 30)) { why = "bad knot offset"; return false; }
+            r.outs.resize(n);
+            for (auto& o : r.outs) f >> o.first >> o.second;
+            if (!f) { why = "bad knot outs"; return false; }
+            for (auto& o : r.outs) {
+                if (o.first < 0 || o.first >= m.D) { why = "knot output column out of range"; return false; }
+                if (!std::isfinite(o.second) || o.second != std::floor(o.second)) { why = "non-integer knot output"; return false; }
+            }
+            knots.push_back(std::move(r));
+        } else { why = "unknown record line " + t; return false; }
+    }
+    if (!end) { why = "truncated record (no END trailer)"; return false; }
+    if ((long)ins.size() != n_ins || (long)knots.size() != n_knot) { why = "record counts do not match header"; return false; }
+    for (int pc = base_n; pc < new_n; pc++) if (!seen[pc]) { why = "appended pc " + std::to_string(pc) + " missing"; return false; }
+    // ---- mutate (only now); bad_alloc is caught by the caller, which restores the Undo
     u.gen = gen; u.store8 = io.store8; u.wait_pc = io.wait_pc; u.ops = io.ops; u.imms = io.imms;
     std::vector<int> saved(m.L, 0);
     io.ops.resize(new_n); io.imms.resize(new_n);
+    for (auto& r : ins) { io.ops[r.pc] = r.op; io.imms[r.pc] = r.imm; }
     long nk = 0;
-    std::string t;
-    while (f >> t) {
-        if (t == "ins") {
-            int pc; std::string op; unsigned b[4];
-            f >> pc >> op >> b[0] >> b[1] >> b[2] >> b[3];
-            if (!f || pc < 0 || pc >= new_n) { why = "bad ins"; return false; }
-            io.ops[pc] = op; io.imms[pc] = b[0] | (b[1] << 8) | (b[2] << 16) | ((uint32_t)b[3] << 24);
-        } else if (t == "knot") {
-            int l, in, one, n; long long a;
-            f >> l >> in >> one >> a >> n;
-            if (!f || l < 0 || l >= m.L || n < 0 || n > m.D) { why = "bad knot"; return false; }
-            std::vector<std::pair<int, double>> outs(n);
-            for (auto& o : outs) f >> o.first >> o.second;
-            if (!f) { why = "bad knot outs"; return false; }
-            SLayer& s = m.ly[l];
-            if (!saved[l]) { u.layers.push_back({l, s}); saved[l] = 1; }
-            int idx = -1;
-            for (size_t j = 0; j < s.nr.size(); j++) { int ii; long long aa; if (knot_of(s, s.nr[j], one, &ii, &aa) && ii == in && aa == a) { idx = (int)j; break; } }
-            if (idx < 0 && s.nr.size() > 0) {   // dead / new knot: append gate (column ascending) + value
-                Neuron nn{};
-                nn.a0 = (int)s.nval.size();
-                std::vector<std::pair<int, double>> g = {{in, 1.0}};
-                if (a != 0) g.push_back({one, -(double)a});
-                std::sort(g.begin(), g.end());
-                for (auto& e : g) { s.ncol.push_back(e.first); s.nval.push_back(e.second); }
-                nn.a1 = nn.b0 = (int)s.nval.size();
-                s.ncol.push_back(one); s.nval.push_back(1.0);
-                nn.b1 = nn.o0 = nn.o1 = (int)s.nval.size();
-                s.nr.push_back(nn); idx = (int)s.nr.size() - 1;
-            }
-            Neuron& nn = s.nr[idx];
-            std::sort(outs.begin(), outs.end());
-            nn.o0 = (int)s.nval.size();
-            for (auto& o : outs) if (o.second != 0) { s.ncol.push_back(o.first); s.nval.push_back(o.second); }
-            nn.o1 = (int)s.nval.size();
-            nk++;
-        } else { why = "unknown record line " + t; return false; }
+    for (auto& r : knots) {
+        SLayer& s = m.ly[r.l];
+        if (!saved[r.l]) { u.layers.push_back({r.l, s}); saved[r.l] = 1; }
+        // M1: every neuron of this knot (unmerged files hold two per a) -> first gets the row, the rest are emptied
+        std::vector<int> idx;
+        for (size_t j = 0; j < s.nr.size(); j++) { int ii; long long aa; if (knot_of(s, s.nr[j], r.one, &ii, &aa) && ii == r.in && aa == r.a) idx.push_back((int)j); }
+        if (idx.empty()) {   // dead / new knot (also into an empty layer): append gate (column ascending) + value
+            Neuron nn{};
+            nn.a0 = (int)s.nval.size();
+            std::vector<std::pair<int, double>> g = {{r.in, 1.0}};
+            if (r.a != 0) g.push_back({r.one, -(double)r.a});
+            std::sort(g.begin(), g.end());
+            for (auto& e : g) { s.ncol.push_back(e.first); s.nval.push_back(e.second); }
+            nn.a1 = nn.b0 = (int)s.nval.size();
+            s.ncol.push_back(r.one); s.nval.push_back(1.0);
+            nn.b1 = nn.o0 = nn.o1 = (int)s.nval.size();
+            s.nr.push_back(nn); idx.push_back((int)s.nr.size() - 1);
+        }
+        auto outs = r.outs;
+        std::sort(outs.begin(), outs.end());
+        Neuron& nn = s.nr[idx[0]];
+        nn.o0 = (int)s.nval.size();
+        for (auto& o : outs) if (o.second != 0) { s.ncol.push_back(o.first); s.nval.push_back(o.second); }
+        nn.o1 = (int)s.nval.size();
+        for (size_t q = 1; q < idx.size(); q++) s.nr[idx[q]].o1 = s.nr[idx[q]].o0;
+        // drop neurons whose output became empty (removed knots / emptied duplicates)
+        nk++;
+    }
+    for (int l = 0; l < m.L; l++) if (saved[l]) {
+        SLayer& s = m.ly[l];
+        std::vector<Neuron> keep; keep.reserve(s.nr.size());
+        for (auto& n : s.nr) if (n.o1 > n.o0) keep.push_back(n);
+        s.nr.swap(keep);
     }
     io.store8.assign(new_n, 0); io.wait_pc.assign(new_n, 0);
     for (int pc = 0; pc < new_n; pc++) {
@@ -484,15 +556,18 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
                         auto s0 = Clock::now();
                         fputc(1, stdout);
                         if (line.compare(1, 7, "splice ") == 0) {
-                            Undo u; std::string why; int g = 0; long nk = 0;
-                            if (apply_splice(mm, *io, line.substr(8), u, why, &g, &nk)) {
+                            Undo u; std::string why; int g = 0; long nk = 0; bool ok = false;
+                            try { ok = apply_splice(mm, *io, line.substr(8), u, why, &g, &nk); }
+                            catch (const std::bad_alloc&) { why = "out of memory (bad_alloc); splice rolled back"; ok = false; }
+                            catch (const std::exception& ex) { why = std::string("exception: ") + ex.what(); ok = false; }
+                            if (ok) {
                                 g_undo.push_back(std::move(u));
                                 long l2 = 0; for (auto& sl : mm.ly) l2 = std::max<long>(l2, (long)sl.nr.size());
                                 printf("{\"ok\": true, \"gen\": %d, \"program_n\": %zu, \"knots_set\": %ld, \"l2_neurons\": %ld, \"replay_tokens\": 0, \"context\": %zu, \"seconds\": %.6f}\n",
                                        g, io->ops.size(), nk, l2, ids.size(), secs(s0, Clock::now()));
                             } else {
                                 if (!u.ops.empty()) undo_splice(mm, *io, u);  // only if the record got past its header checks
-                                printf("{\"ok\": false, \"error\": \"%s\"}\n", why.c_str());
+                                printf("{\"ok\": false, \"error\": \"%s\"}\n", json_escape(why).c_str());
                             }
                         } else if (line.compare(1, 8, "rollback") == 0) {
                             if (g_undo.empty()) printf("{\"ok\": false, \"error\": \"nothing to roll back\"}\n");
