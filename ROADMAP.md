@@ -6,8 +6,8 @@ Each phase has a tracking issue on GitHub (titles as they appear on the tracker)
 |---|---|---|
 | Phase 1: batch kernel baked into weights | (none, initial commit `a1c88b8`) | done |
 | Phase 2 | [#1 Phase 2: Live persistent shell, self-evolving loop & cross-session persistence](https://github.com/bmaltais/transformer-microkernel/issues/1) | done |
-| Console bridge | [#4 Telnet / SSH console bridge for live persistent shell](https://github.com/bmaltais/transformer-microkernel/issues/4) | in progress |
-| Phase 3 | [#2 Phase 3: Direct FFN neuron splicing, in-weights mini-compiler & weight-native filesystem](https://github.com/bmaltais/transformer-microkernel/issues/2) | spec: [docs/phase3-spec.md](docs/phase3-spec.md) |
+| Console bridge | [#4 Telnet / SSH console bridge for live persistent shell](https://github.com/bmaltais/transformer-microkernel/issues/4) | done |
+| Phase 3 | [#2 Phase 3: Direct FFN neuron splicing, in-weights mini-compiler & weight-native filesystem](https://github.com/bmaltais/transformer-microkernel/issues/2) | in progress ([docs/phase3-spec.md](docs/phase3-spec.md)) |
 | Phase 3.5 | [#5 Phase 3.5: Self-validating autonomy & multi-protocol proposer (CLI, HTTP API, Grok Bot)](https://github.com/bmaltais/transformer-microkernel/issues/5) | open |
 | Phase 3.6 | [#6 Phase 3.6: Self-hosting in-weights Tiny C compiler (C4-style) for native weight executables](https://github.com/bmaltais/transformer-microkernel/issues/6) | open |
 | Phase 4 | [#3 Phase 4: Natural-language TUI & app builder](https://github.com/bmaltais/transformer-microkernel/issues/3) | open |
