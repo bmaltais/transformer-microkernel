@@ -867,7 +867,8 @@ class Evolver:
                 rec["reason"] = f"optimize: output differs from live kernel (case {k})"
                 return rec, stage
         rec["verify_s"] = round(time.time() - t0, 3)
-        rec["gate_sessions"] = len(scripts) + 1
+        rec["gate_sessions"] = len(scripts)
+        rec["post_sessions"] = 1
         bench = sum(r["generated_tokens"] for r in cand[n_reg:])
         rec["bench_tokens"] = bench
         rec["tok_per_s"] = round(bench / max(sum(r["seconds"] for r in cand[n_reg:]), 1e-9), 1)
