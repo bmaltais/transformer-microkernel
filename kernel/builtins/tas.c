@@ -114,6 +114,7 @@ static int cmd_tas(void) {
             continue;
         }
         if (iobuf[t1 + l1 - 1] == ':') {
+            if (l2) return tas_fail(line, "syntax");   /* one statement per line: "x: op" is rejected, not dropped */
             int si = tas_symi(iobuf + t1, l1 - 1);
             if (si < 0) return tas_fail(line, "overflow");
             if (tas_val[si] >= 0) return tas_fail(line, "duplicate label");

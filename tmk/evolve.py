@@ -1048,7 +1048,9 @@ class EvolvingShell:
             from .session import rehydrate
 
             self.ledger.load(session.data.get("ledger"))
+            wfs_tok = self._clear_wfs(self.sh)
             self.restored = rehydrate(self.sh, session)
+            self.restored["wfs_clear_tokens"] = wfs_tok
         self.pool = WorkerPool(self.ev, self.ledger, workers).start() if workers > 0 else None
 
     # ---------------------------------------------------------------- persistence
@@ -1100,7 +1102,7 @@ class EvolvingShell:
                 gen = self.live.generation
                 new = self._LS(self.live.path("bin"), self.live.path("txt"), threads=self.threads)
             hist = self._without(self._replay(), skip)
-            replay = 0
+            replay = self._clear_wfs(new)
             for ln in hist:
                 replay += new.run(ln)["generated_tokens"]
             new.steps = []
@@ -1158,10 +1160,22 @@ class EvolvingShell:
                 notes.append({"rerun": st})
         return notes
 
-    def run(self, line):
-        notes = self.poll()
-        step = self.sh.run(line)
-        if line.strip().split()[:1] == ["persist"]:   # in-weights 'persist' emitted TMKW1 frames -> splice them
+    @staticmethod
+    def _segment_cmds(line):
+        """First word of every ';'-separated segment (pipeline stages write to pipes, not to the host)."""
+        out = []
+        for seg in line.split(";"):
+            w = seg.split("|")[-1].split()
+            if w and ">" not in seg:
+                out.append(w[0])
+        return out
+
+    def _handle_frames(self, line, step, notes):
+        """TMKW1 ('persist') / TMKS1 ('tas') frames anywhere in the step's stdout -> splice. Only honoured when a
+        segment of the line actually ran persist / tas with stdout to the console (file contents that merely look
+        like a frame, e.g. 'cat frame.txt', are never spliced)."""
+        cmds = self._segment_cmds(line)
+        if "persist" in cmds and "TMKW1 " in step["stdout"]:
             from .splice import parse_wfs_frames
 
             try:
@@ -1170,14 +1184,42 @@ class EvolvingShell:
                 frames = []
                 notes.append({"persist_error": str(e)})
             step["persist"] = [self.persist_file(pth, data) for pth, data in frames]
-            return step
-        if line.strip().split()[:1] == ["tas"]:   # in-weights assembler emitted a TMKS1 frame -> verify, link, splice
+        if "tas" in cmds and "TMKS1 " in step["stdout"]:
             from .tas import find_frame
 
             fr = find_frame(step["stdout"])
             if fr is not None:
                 step["tas"] = self.splice_frame(fr)
-            return step
+
+    def _wfs_paths(self):
+        journal = os.path.join(self.live.out_dir, "ext_tools.json")
+        if not os.path.exists(journal):
+            return []
+        with open(journal) as f:
+            return list(dict.fromkeys(t["path"] for t in json.load(f) if t.get("kind") == "wfs"))
+
+    def _clear_wfs(self, sh):
+        """B1: boot() materializes persisted files from the weights; before a replay (hot-swap / rehydrate) they are
+        removed so the replay log is the only source of truth for a live session (no doubled '>>' appends).
+        A cold boot without replay keeps them. Returns tokens spent."""
+        paths, tok = self._wfs_paths(), 0
+        while paths:
+            chunk, n = [], 3
+            while paths and n + len(paths[0]) + 1 < 400:
+                n += len(paths[0]) + 1
+                chunk.append(paths.pop(0))
+            if not chunk:
+                chunk.append(paths.pop(0))
+            st = sh.run("rm " + " ".join(chunk))
+            tok += st["generated_tokens"]
+            sh.history.pop()
+            sh.steps.pop()
+        return tok
+
+    def run(self, line):
+        notes = self.poll()
+        step = self.sh.run(line)
+        self._handle_frames(line, step, notes)
         miss = self._account(line, step)
         self._persist(line, step, miss)
         step["notes"] = notes
@@ -1288,6 +1330,8 @@ class EvolvingShell:
                 _, _, out = run(S.to_ref(new), fr["name"] + "\n", max_tokens=2_000_000)
             except Exception:  # noqa: BLE001  (stack underflow etc. in the reference = reject)
                 return False
+            if any(ord(ch) < 32 and ch not in "\n\t\x1e" or ord(ch) == 127 for ch in out):
+                return False   # B2: a tool may not emit protocol/control bytes (tmk_putc drops them; belt and braces)
             return out.endswith("\x1e") and "command not found" not in out
         return self._splice("tas", fr["name"], build, gate, {"kind": "tas", "name": fr["name"], "frame": frame_text})
 

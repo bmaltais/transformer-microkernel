@@ -381,7 +381,14 @@ static void pwd_rec(int ino) {
 static volatile int ext_gen;
 static const char *volatile ext_arg;  /* keeps the argument live at every call site (clang passes undef for an unused param) */
 __attribute__((noinline, used, export_name("ext_dispatch"))) int ext_dispatch(const char *c) { ext_arg = c; return ext_gen - 1; }
-__attribute__((noinline, used, export_name("tmk_putc"))) void tmk_putc(int ch) { putc_fd(1, (char)ch); }
+/* tmk_putc: the only output ABI for spliced / tas tools; drops control bytes (protocol bytes 0x04/0x05/0x1e/0x15...)
+ * except \n and \t, and DEL. tas tools are trusted-author code, not a memory sandbox. */
+__attribute__((noinline, used, export_name("tmk_putc"))) void tmk_putc(int ch) {
+    ch = ch & 255;
+    if (ch < 32) { if (ch != 10) { if (ch != 9) return; } }
+    if (ch == 127) return;
+    putc_fd(1, (char)ch);
+}
 
 /* ---------------------------------------------------------- weight-native FS (Phase 3B, M7 Tier A)
  * A persisted file is a spliced word-store materializer in the ext chain under the boot-only name "\x02wfs"

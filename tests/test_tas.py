@@ -133,3 +133,31 @@ def test_clang_grow_after_tas_and_persist_keeps_them(monkeypatch):
     out = [strip_echo(cold.run(x)["stdout"]) for x in ("cat /tmp/w/f", "yo", "rev /tmp/w/f")]
     cold.close()
     assert out == ["hello there\n", "Y\n", "ereht olleh\n"]
+
+
+def _tas(sh, path, lines):
+    sh.run('echo "%s" > %s' % (lines[0], path))
+    for ln in lines[1:]:
+        sh.run('echo "%s" >> %s' % (ln, path))
+    return sh.run("tas " + path)
+
+
+def test_b2_b4_output_rejected_putc_filters_label_line():
+    live, tmp = live_copy()
+    sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9)
+    # B2: raw output is rejected by the host verifier (frame assembled fine inside the weights)
+    st = _tas(sh, "/tmp/o.s", [".tool oo", "i32.const 4", "output", "i32.const 0", "return"])
+    assert st["tas"]["pass"] is False and "output" in st["tas"]["reason"]
+    assert "command not found" in strip_echo(sh.run("oo")["stdout"])
+    # B2: tmk_putc drops control bytes (4, 5, 0x1e, 0x7f) but keeps printable, \t and \n; session stays in sync
+    body = []
+    for ch in (65, 4, 5, 9, 30, 127, 66, 10):
+        body += ["i32.const %d" % ch, "call tmk_putc"]
+    st = _tas(sh, "/tmp/p.s", [".tool pp"] + body + ["i32.const 0", "return"])
+    assert st["tas"]["pass"], st["tas"]
+    assert strip_echo(sh.run("pp")["stdout"]) == "A\tB\n"
+    assert strip_echo(sh.run("pwd")["stdout"]) == "/\n"
+    # B4: an instruction on a label line is a syntax error, not silently dropped
+    st = _tas(sh, "/tmp/l.s", [".tool ll", "x: i32.const 66", "i32.const 0", "return"])
+    assert "tas: line 2: syntax" in strip_echo(st["stdout"]) and st.get("tas") is None
+    sh.close()

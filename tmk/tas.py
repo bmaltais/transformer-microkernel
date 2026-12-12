@@ -1,5 +1,9 @@
 """Host side of the in-weights assembler (M6): TMKS1 frame parsing, verifier, linker -> ext-chain region.
 
+Trust model: tas tools are trusted-author code spliced into the kernel's address space. The verifier enforces
+structure (ops, control flow, P1 immediates, no INPORT/INBOX stores, no raw 'output'), NOT memory safety: a tool can
+still read or write any kernel memory. It is not a sandbox.
+
 The kernel builtin 'tas' (kernel/builtins/tas.c, baked into the weights) assembles ramfs source into a frame;
 the host never assembles: it checks the frame, resolves R1 (extern call) relocations against ksyms.json and
 builds the region that tmk/splice.py turns into knot rows. Frame:
@@ -83,6 +87,8 @@ def verify_body(fr, ksyms):
     n = len(ins)
     funcs = ksyms["funcs"]
     for i, (op, imm, rel) in enumerate(ins):
+        if op == "output":
+            raise ValueError(f"tas verify: raw 'output' at {i} is not allowed (use call tmk_putc, which filters control bytes)")
         if op in ("br", "br_if") or (op == "call" and rel is None):
             t = i + 1 + _s32(imm)
             if not 0 <= t < n:

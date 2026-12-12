@@ -32,7 +32,7 @@ import os
 import sys
 import time
 
-READ_ONLY = {"cat", "ls", "pwd", "wc", "grep", "head", "tr", "stat", "ps", "uname", "help", "wait", "echo", "rev", "uniq", ""}
+READ_ONLY = {"cat", "ls", "pwd", "wc", "grep", "head", "tr", "stat", "ps", "uname", "help", "wait", "echo", "rev", "uniq", "persist", "tas", ""}  # persist/tas: frames only; splices are journaled in ext_tools.json
 
 
 def sha256(path):

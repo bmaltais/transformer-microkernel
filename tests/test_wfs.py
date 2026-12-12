@@ -97,3 +97,37 @@ def test_rebuild_resplices_persisted_files(wfs):
     toks = batch(binp, txt, "cat /home/u/ver\n")
     _, ref, o = reference_trace(S.to_ref(S.read_program(txt)), "cat /home/u/ver\n")
     assert toks == ref and "v2 longer" in o
+
+
+def test_b1_persisted_append_not_doubled_on_hot_swap_and_rehydrate():
+    """B1: '>>' + persist + hot_swap / rehydrate: the boot-time materialization is cleared before the replay."""
+    from tmk.session import SessionStore
+
+    live, tmp = live_copy()
+    sdir = os.path.join(tmp, "session")
+    sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9, session=SessionStore(sdir))
+    sh.run("echo a >> /tmp/f")
+    st = sh.run("persist /tmp/f; mkdir /tmp/newdir")            # B3: compound line, frame found mid-line
+    assert st["persist"][0]["pass"] and "notes" in st
+    sw = sh.hot_swap()
+    assert sw["replayed_lines"] >= 2
+    assert strip_echo(sh.run("cat /tmp/f")["stdout"]) == "a\n"         # not "a\na\n"
+    assert "newdir" in strip_echo(sh.run("ls /tmp")["stdout"])           # the mkdir segment was accounted + replayed
+    sh.close()
+    sh2 = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9, session=SessionStore(sdir))
+    assert strip_echo(sh2.run("cat /tmp/f")["stdout"]) == "a\n"        # rehydrate: no doubling either
+    sh2.close()
+    cold = LiveShell(live.path("bin"), live.path("txt"))               # cold boot, no replay: file from the weights
+    assert strip_echo(cold.run("cat /tmp/f")["stdout"]) == "a\n"
+    cold.close()
+
+
+def test_b3_frame_text_in_a_file_is_not_spliced():
+    live, tmp = live_copy()
+    sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9)
+    sh.run("echo hi > /tmp/g")
+    sh.run("persist /tmp/g > /tmp/frame")                               # redirected: no frame reaches the host
+    st = sh.run("cat /tmp/frame")
+    assert "TMKW1 /tmp/g" in st["stdout"] and "persist" not in st
+    assert not os.path.exists(os.path.join(live.out_dir, "ext_tools.json"))
+    sh.close()
