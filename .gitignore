@@ -11,3 +11,4 @@ build-out/
 plan.yaml
 allocation.yaml
 vendor/transformer-vm/transformer_vm/data/
+.tmk_session/

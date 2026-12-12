@@ -12,7 +12,19 @@
  *   - --jobs N    : run many independent sessions in parallel, sharing the
  *                   read-only weights in memory (one session per core)
  *
+ *   - wait_input : with --program prog.txt the engine tracks the WASM cursor
+ *                   from the generated tokens; after the kernel emits out(05)
+ *                   ("wait for input"), the byte token of the next i32.store8
+ *                   is replaced by the next host input byte. The byte goes into
+ *                   the live KV/hull state; nothing is replayed.
+ *   - --interactive: one live session; kernel output is streamed to stdout,
+ *                   and when input is needed the engine writes 0x05 + a JSON
+ *                   stats line, then blocks reading one line from stdin
+ *                   (EOF = byte 0 = end of session). At halt: 0x04 + JSON.
+ *   - --input FILE : non-interactive input bytes for wait_input (then 0).
+ *
  * Usage: tmk_engine model.bin [--threads N] [--jobs N] [--max-gen N] [--stream]
+ *                   [--program prog.txt [--interactive | --input FILE]]
  *                   in1.tok out1.trace [in2.tok out2.trace ...]
  * Each .tok file holds whitespace separated prompt tokens. Each output file
  * receives the full token sequence (prompt + generated). One JSON line per job
@@ -173,10 +185,47 @@ struct Pool {
     void stop() { quit = true; gen.fetch_add(1); for (auto& t : th) t.join(); }
 };
 
+// ---------------------------------------------------------------- wait_input / cursor tracking
+struct Tok { int adv = 0; bool jump = false; int byte = -1; int out = -1; };
+struct LiveIO {
+    std::vector<char> store8;   // per program counter: opcode is i32.store8
+    std::vector<Tok> tk;        // per vocab id
+    std::vector<int> byte_id;   // byte value -> token id ("xx")
+    bool interactive = false;
+    std::string input;          // pending input bytes (non-interactive: whole stream)
+    size_t in_pos = 0;
+    long waits = 0, injected = 0;
+};
+
+static void load_program_ops(LiveIO& io, const char* path) {
+    std::ifstream f(path); std::string t; bool in = false; int k = 0;
+    while (f >> t) {
+        if (!in) { if (t == "{") in = true; continue; }
+        if (t == "}") break;
+        if (k % 5 == 0) io.store8.push_back(t == "i32.store8");
+        k++;
+    }
+}
+
+static void classify(LiveIO& io, const Model& m) {
+    io.tk.assign(m.V, Tok{}); io.byte_id.assign(256, -1);
+    for (int i = 0; i < m.V; i++) {
+        const std::string& n = m.name[i]; Tok& t = io.tk[i];
+        if (n.compare(0, 7, "commit(") == 0) { t.adv = 1; t.jump = n.find("bt=1") != std::string::npos; }
+        else if (n.compare(0, 4, "out(") == 0) { t.adv = 1; t.out = n.size() == 6 ? (unsigned char)n[4] : (int)strtol(n.substr(4, 2).c_str(), nullptr, 16); }
+        else if (n == "call_commit" || n == "return_commit") { t.adv = 1; t.jump = true; }
+        else if (n.size() == 1) t.byte = (unsigned char)n[0];
+        else if ((n.size() == 2 || (n.size() == 3 && n[2] == '\'')) && isxdigit((unsigned char)n[0]) && isxdigit((unsigned char)n[1])) {
+            t.byte = (int)strtol(n.substr(0, 2).c_str(), nullptr, 16);
+            if (n.size() == 2) io.byte_id[t.byte] = i;
+        }
+    }
+}
+
 // ---------------------------------------------------------------- one session
 struct Result { int prompt = 0, generated = 0; double seconds = 0; bool halted = false; };
 
-static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, int threads, int par_min, bool stream) {
+static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, int threads, int par_min, bool stream, LiveIO* io = nullptr) {
     int D = m.D, L = m.L, H = m.H;
     std::vector<HardAttentionHead> hulls(L * H);
     std::vector<double> x(D), qkv(3 * D), ho(D), ao(D), fo(D);
@@ -186,7 +235,22 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
     ids.reserve(ids.size() + std::min<long>(max_gen, 50000000));
     auto t0 = Clock::now();
     int seq = 0;
+    // cursor tracking (only with --program): mirrors fetch_sum(delta_cursor) in the graph
+    long cursor = 0; bool at_start = false, awaiting = false; uint32_t last4[4] = {0, 0, 0, 0};
+    double blocked = 0; long gen_mark = 0; auto seg0 = Clock::now();
     for (size_t pos = 0; pos < ids.size(); pos++) {
+        if (io) {
+            const Tok& t = io->tk[ids[pos]];
+            if (t.byte >= 0) { last4[0] = last4[1]; last4[1] = last4[2]; last4[2] = last4[3]; last4[3] = (uint32_t)t.byte; }
+            if (t.adv) {
+                long off = 0;
+                if (t.jump) off = (long)(int32_t)(last4[0] | (last4[1] << 8) | (last4[2] << 16) | (last4[3] << 24));
+                cursor += 1 + off;
+                at_start = true;
+                if (t.out == 5) awaiting = true;
+            } else at_start = false;
+            if (t.out >= 0 && t.out != 5 && io->interactive) { fputc(t.out, stdout); }
+        }
         const double* e = m.emb.data() + (size_t)ids[pos] * D;
         std::copy(e, e + D, x.data());
         x[0] += pos; x[1] += 1.0 / std::log(2.0) - 1.0 / std::log((double)(pos + 2)); x[2] += (double)pos * pos;
@@ -224,6 +288,26 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
             if (r.generated >= max_gen) break;
             int best = 0; double bs = -1e300;
             for (int i = 0; i < m.head.rows; i++) { double sc = m.head.dot(i, x.data()); if (sc > bs) { bs = sc; best = i; } }
+            if (io && awaiting && at_start && cursor >= 0 && cursor < (long)io->store8.size() && io->store8[cursor]) {
+                // wait_input: inject the next host byte as this store8's value token
+                if (io->in_pos >= io->input.size() && io->interactive) {
+                    auto b0 = Clock::now();
+                    fputc(5, stdout);
+                    printf("{\"wait\": %ld, \"generated\": %d, \"segment_generated\": %ld, \"segment_seconds\": %.4f, \"context\": %zu}\n",
+                           io->waits, r.generated, r.generated - gen_mark, secs(seg0, b0) , ids.size());
+                    fflush(stdout);
+                    io->waits++;
+                    io->input.clear(); io->in_pos = 0;
+                    std::string line; int ch; bool eof = true;
+                    while ((ch = fgetc(stdin)) != EOF) { eof = false; if (ch == '\n') break; line.push_back((char)ch); }
+                    if (!eof) { io->input = line; io->input.push_back('\n'); }
+                    auto b1 = Clock::now(); blocked += secs(b0, b1); seg0 = b1; gen_mark = r.generated;
+                }
+                int v = io->in_pos < io->input.size() ? (unsigned char)io->input[io->in_pos++] : 0;
+                best = io->byte_id[v];
+                awaiting = false;
+                io->injected++;
+            }
             ids.push_back(best);
             r.generated++;
             if (stream) {
@@ -236,14 +320,21 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
             if (best == m.stop) { r.halted = true; break; }
         }
     }
-    r.seconds = secs(t0, Clock::now());
+    r.seconds = secs(t0, Clock::now()) - blocked;
+    if (io && io->interactive) {
+        fputc(4, stdout);
+        printf("{\"halted\": %s, \"generated\": %d, \"segment_generated\": %ld, \"segment_seconds\": %.4f, \"context\": %zu, \"compute_seconds\": %.4f}\n",
+               r.halted ? "true" : "false", r.generated, r.generated - gen_mark, secs(seg0, Clock::now()), ids.size(), r.seconds);
+        fflush(stdout);
+    }
     if (threads > 1) pool.stop();
     return r;
 }
 
 int main(int argc, char** argv) {
     if (argc < 4) { fprintf(stderr, "usage: %s model.bin [--threads N] [--jobs N] [--max-gen N] [--par-min N] [--stream] in.tok out.trace ...\n", argv[0]); return 1; }
-    int threads = 1, jobs = 1, par_min = 1024; long max_gen = 50000000; bool stream = false;
+    int threads = 1, jobs = 1, par_min = 1024; long max_gen = 50000000; bool stream = false, interactive = false;
+    std::string program, input_file;
     std::vector<std::pair<std::string, std::string>> io;
     std::vector<std::string> pos;
     for (int i = 2; i < argc; i++) {
@@ -253,6 +344,9 @@ int main(int argc, char** argv) {
         else if (a == "--max-gen") max_gen = atol(argv[++i]);
         else if (a == "--par-min") par_min = atoi(argv[++i]);
         else if (a == "--stream") stream = true;
+        else if (a == "--program") program = argv[++i];
+        else if (a == "--interactive") interactive = true;
+        else if (a == "--input") input_file = argv[++i];
         else pos.push_back(a);
     }
     if (pos.size() % 2) { fprintf(stderr, "inputs must be in.tok out.trace pairs\n"); return 1; }
@@ -262,6 +356,23 @@ int main(int argc, char** argv) {
     Model m; load(m, argv[1]);
     double tload = secs(tl, Clock::now());
     long neurons = 0; for (auto& s : m.ly) neurons += s.nr.size();
+    if (interactive && (program.empty() || io.size() != 1)) { fprintf(stderr, "--interactive needs --program and exactly one in.tok out.trace pair\n"); return 1; }
+    if (interactive) {   // one live session; no banner on stdout (stdout carries kernel output)
+        LiveIO lio; lio.interactive = true; load_program_ops(lio, program.c_str()); classify(lio, m);
+        std::ifstream fin(io[0].first); std::vector<int> ids; std::string tok;
+        while (fin >> tok) { auto it = m.id.find(tok); if (it == m.id.end()) { fprintf(stderr, "unknown token '%s'\n", tok.c_str()); return 1; } ids.push_back(it->second); }
+        Result r = run_session(m, ids, max_gen, threads, par_min, false, &lio);
+        FILE* fo = fopen(io[0].second.c_str(), "w");
+        for (size_t i = 0; i < ids.size(); i++) { fputs(m.name[ids[i]].c_str(), fo); fputc(i + 1 == ids.size() ? '\n' : ' ', fo); }
+        fclose(fo);
+        fprintf(stderr, "{\"load_seconds\": %.3f, \"waits\": %ld, \"injected\": %ld}\n", tload, lio.waits, lio.injected);
+        return r.halted ? 0 : 2;
+    }
+    LiveIO batch_io; bool use_io = !program.empty();
+    if (use_io) {
+        load_program_ops(batch_io, program.c_str()); classify(batch_io, m);
+        if (!input_file.empty()) { std::ifstream fi(input_file, std::ios::binary); batch_io.input.assign(std::istreambuf_iterator<char>(fi), std::istreambuf_iterator<char>()); }
+    }
     printf("{\"model\": {\"vocab\": %d, \"d_model\": %d, \"layers\": %d, \"heads\": %d, \"d_ffn\": %d, \"live_neurons\": %ld, \"sparse_nnz\": %ld, \"load_seconds\": %.3f}}\n",
            m.V, m.D, m.L, m.H, m.F, neurons, m.nnz, tload);
     fflush(stdout);
@@ -277,7 +388,8 @@ int main(int argc, char** argv) {
             std::ifstream fin(io[j].first);
             std::vector<int> ids; std::string tok;
             while (fin >> tok) { auto it = m.id.find(tok); if (it == m.id.end()) { fprintf(stderr, "unknown token '%s'\n", tok.c_str()); exit(1); } ids.push_back(it->second); }
-            Result r = run_session(m, ids, max_gen, threads, par_min, stream && io.size() == 1);
+            LiveIO lio = batch_io;
+            Result r = run_session(m, ids, max_gen, threads, par_min, stream && io.size() == 1, use_io ? &lio : nullptr);
             FILE* fo = fopen(io[j].second.c_str(), "w");
             for (size_t i = 0; i < ids.size(); i++) { fputs(m.name[ids[i]].c_str(), fo); fputc(i + 1 == ids.size() ? '\n' : ' ', fo); }
             fclose(fo);

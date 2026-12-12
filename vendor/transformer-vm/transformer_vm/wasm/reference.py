@@ -133,7 +133,7 @@ def _extract_input(tokens):
 # ── WASM interpreter ─────────────────────────────────────────────
 
 
-def run(program, input_str="", max_tokens=1_000_000, input_base=None, trace=False):
+def run(program, input_str="", max_tokens=1_000_000, input_base=None, trace=False, input_stream=None):
     """Execute a compiled WASM program.
 
     Returns (instr_count, token_count, output_str) or, if trace=True,
@@ -156,6 +156,12 @@ def run(program, input_str="", max_tokens=1_000_000, input_base=None, trace=Fals
     token_count = 0
     output = []
     trace_tokens = [] if trace else None
+    # [transformer-microkernel wait_input] if input_stream (iterable of ints) is given,
+    # an output of byte 0x05 marks "waiting for input": the next i32.store8 stores
+    # the next stream byte (0 when exhausted) instead of the stack value. The
+    # engine injects the same byte token at the same point.
+    _in_iter = iter(input_stream) if input_stream is not None else None
+    _awaiting = False
 
     while pc < len(program) and token_count < max_tokens:
         op, imm = program[pc]
@@ -466,6 +472,9 @@ def run(program, input_str="", max_tokens=1_000_000, input_base=None, trace=Fals
 
         elif op == "i32.store8":
             val = stack.pop()
+            if _awaiting:
+                val = next(_in_iter, 0) & 0xFF
+                _awaiting = False
             addr = (stack.pop() + imm) & MASK32
             mem[addr] = val & 0xFF
             token_count += 2
@@ -535,6 +544,8 @@ def run(program, input_str="", max_tokens=1_000_000, input_base=None, trace=Fals
 
         elif op == "output":
             val = stack.pop() & 0xFF
+            if _in_iter is not None and val == 5:
+                _awaiting = True
             output.append(chr(val))
             token_count += 1
             if trace:
