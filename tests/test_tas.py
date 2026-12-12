@@ -100,3 +100,36 @@ def test_tas_tool_persists_across_cold_boot(tas_session):
     toks = batch(live.path("bin"), live.path("txt"), "xs\n")             # brand-new engine, no session, no replay
     _, ref, out = reference_trace(S.to_ref(S.read_program(live.path("txt"))), "xs\n")
     assert toks == ref and "xxx\n" in out
+
+
+def test_clang_grow_after_tas_and_persist_keeps_them(monkeypatch):
+    """A clang grow on a live kernel that already carries a tas tool and a weight-native file: the journal is
+    re-spliced onto the candidate before the gate, the grow passes, and both survive the promotion + hot-swap."""
+    import glob
+
+    live, tmp = live_copy()
+    cache = os.path.join(tmp, "milp")
+    os.makedirs(cache)
+    for f in glob.glob(os.path.join(BUILD, "milp_template-*.pkl")):
+        shutil.copy(f, cache)
+    monkeypatch.setenv("TMK_MILP_CACHE", cache)
+    sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9, cooldown=0)
+    src = [".tool yo", "i32.const 89", "call tmk_putc", "i32.const 10", "call tmk_putc", "i32.const 0", "return"]
+    sh.run('echo "%s" > /tmp/yo.s' % src[0])
+    for ln in src[1:]:
+        sh.run('echo "%s" >> /tmp/yo.s' % ln)
+    assert sh.run("tas /tmp/yo.s")["tas"]["pass"]
+    sh.run("mkdir /tmp/w")
+    sh.run("cd /tmp/w")
+    sh.run("echo hello there > f")
+    assert sh.run("persist f")["persist"][0]["pass"]
+    st = sh.run("rev f")                                   # unknown -> clang grow -> gate -> promote -> hot-swap
+    grow = [json.loads(x) for x in open(os.path.join(tmp, "evo.jsonl")) if '"grow"' in x][-1]
+    assert grow["pass"] and grow["resplice"] == 2, grow
+    assert st.get("rerun") and strip_echo(st["stdout"]) == "ereht olleh\n"
+    assert strip_echo(sh.run("yo")["stdout"]) == "Y\n"     # tas tool survived the clang rebuild
+    sh.close()
+    cold = LiveShell(live.path("bin"), live.path("txt"))   # fresh engine on the promoted weights, no replay
+    out = [strip_echo(cold.run(x)["stdout"]) for x in ("cat /tmp/w/f", "yo", "rev /tmp/w/f")]
+    cold.close()
+    assert out == ["hello there\n", "Y\n", "ereht olleh\n"]

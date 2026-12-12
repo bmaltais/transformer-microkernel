@@ -592,6 +592,22 @@ def resplice_live(live):
     return S.resplice_journal(live.path("txt"), live.path("bin"), _alloc_for(live), ks, journal)
 
 
+def resplice_stage(live, stage):
+    """Re-append the live ext_tools.json journal onto a staged clang candidate (txt + bin in place). Returns count."""
+    from . import splice as S
+    from .kernel import ksyms_path
+
+    journal = os.path.join(live.out_dir, "ext_tools.json")
+    if not os.path.exists(journal):
+        return 0
+    txt = os.path.join(stage, "microkernel.txt")
+    with open(ksyms_path(txt)) as f:
+        ks = json.load(f)
+    alloc = os.path.join(stage, "allocation.yaml")
+    return S.resplice_journal(txt, os.path.join(stage, "microkernel.bin"), alloc if os.path.exists(alloc) else _alloc_for(live),
+                              ks, journal)
+
+
 CTRL = "".join(chr(c) for c in range(32) if chr(c) not in "\n\t") + "\x7f"
 
 
@@ -624,7 +640,7 @@ class Evolver:
 
         prog = load_program(txt)
         _, ref, out = reference_trace(prog, script, input_stream=inp, max_tokens=self.gate_max_gen + 100_000)
-        return ref, out, wasmtime_stdout(script, wasm, input_stream=inp)
+        return ref, out, (wasmtime_stdout(script, wasm, input_stream=inp) if wasm else None)
 
     @staticmethod
     def _record_body(stdout, line):
@@ -686,6 +702,18 @@ class Evolver:
             except Exception as e:  # noqa: BLE001
                 rec["reason"] = f"build failed: {str(e)[-300:]}"
                 return rec, stage
+            # spliced tools / tas tools / weight-native files of the live kernel go onto the candidate BEFORE the gate
+            # (the base it is judged against has them); the clang-only program is kept for the wasmtime cross-check
+            clang_txt = os.path.join(stage, "microkernel.clang.txt")
+            shutil.copy(os.path.join(stage, "microkernel.txt"), clang_txt)
+            try:
+                rec["resplice"] = resplice_stage(self.live, stage)
+            except Exception as e:  # noqa: BLE001
+                rec["reason"] = f"re-splice of ext_tools.json onto the candidate failed: {e}"[:400]
+                return rec, stage
+            if rec["resplice"]:
+                with open(os.path.join(stage, "microkernel.txt")) as f:
+                    st["instructions"] = (len(f.read().split()) - 2) // 5
             rec.update(instructions=st["instructions"], instruction_count=st["instructions"], l2_neurons=st["d_ffn"],
                        nonzero_weights=st["nonzero"], sparsity_pct=st["sparsity_pct"], compile_s=st["compile_seconds"],
                        bake_s=st["bake_wall_seconds"], bake_seconds=st["bake_seconds"])
@@ -714,10 +742,15 @@ class Evolver:
                     return rec, stage
             for i, (s, r) in enumerate(zip(scripts, cand)):
                 ref, ref_out, wt_out = self._reference(cwasm, ctxt, s, inputs[i])
+                if rec["resplice"]:   # wasmtime runs the clang build: compare it with the clang-only program
+                    _, clang_out, _ = self._reference(None, clang_txt, s, inputs[i])
+                    wt_ok = clang_out == wt_out
+                else:
+                    wt_ok = r["stdout"] == wt_out
                 if r["tokens"] != ref:
                     rec["reason"] = f"trace not bit-exact vs reference (session {i})"
                     return rec, stage
-                if r["stdout"] != ref_out or r["stdout"] != wt_out:
+                if r["stdout"] != ref_out or not wt_ok:
                     rec["reason"] = f"stdout differs from reference/wasmtime (session {i})"
                     return rec, stage
                 _, base_out, _ = self._reference(bwasm, btxt, s, inputs[i])
@@ -794,7 +827,8 @@ class Evolver:
                 shutil.copy(os.path.join(stage, "microkernel." + ext), self.live.path(ext) + ".tmp")
             for ext in exts:  # each os.replace is atomic; shell swaps only via generation
                 os.replace(self.live.path(ext) + ".tmp", self.live.path(ext))
-            rec["resplice"] = resplice_live(self.live)   # spliced tools / weight-native files survive the clang rebuild
+            # the staged artifacts already carry the re-spliced ext_tools.json entries (resplice_stage before the gate);
+            # a splice since the snapshot bumps the generation, so a stale candidate never gets here
             self.live.generation += 1
             rec["generation"] = self.live.generation
             return True

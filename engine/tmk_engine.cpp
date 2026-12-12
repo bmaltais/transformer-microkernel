@@ -86,6 +86,12 @@ struct SLayer {
 };
 
 static bool g_fastpath = true;
+// --snap (default on with the fast path; --no-snap disables): the cursor is an integer by construction (the hull
+// average sum/count * count); its float residue d (|d| ~ 1e-12, growing with the PC) only feeds the d*slope term,
+// which puts ~d*|dImm| (~1e-8) of noise on the immediate column -> memory/local addresses -> the LATEST tie-break
+// of equal-address writes. Snapping d to 0 when |d| < 1e-6 makes every knot-block lookup an exact integer (== the
+// reference interpreter). docs/phase3-spec.md 2.8.
+static bool g_snap = true;
 
 // returns (in_col, a) if neuron n is a knot relu(x[in] - a*x[one]) * x[one] with integer outputs
 static bool knot_of(const SLayer& s, const Neuron& n, int one, int* in, long long* a) {
@@ -146,6 +152,7 @@ static inline bool eval_knots(const KnotBlock& kb, const double* x, double* fo) 
     double xv = x[kb.in];
     if (!(std::fabs(xv) < 1e15)) return false;
     long long n = std::llround(xv); double d = xv - (double)n;
+    if (g_snap && std::fabs(d) < 1e-6) d = 0.0;
     int K = kb.K;
     int m = (int)(std::upper_bound(kb.a.begin(), kb.a.end(), n) - kb.a.begin());
     bool sub = d < 0 && m > 0 && kb.a[m - 1] == n;      // knot at n: relu(d) = 0 for d < 0
@@ -625,6 +632,7 @@ int main(int argc, char** argv) {
         else if (a == "--interactive") interactive = true;
         else if (a == "--input") input_file = argv[++i];
         else if (a == "--no-fastpath") g_fastpath = false;
+        else if (a == "--no-snap") g_snap = false;
         else pos.push_back(a);
     }
     if (pos.size() % 2) { fprintf(stderr, "inputs must be in.tok out.trace pairs\n"); return 1; }
@@ -653,8 +661,8 @@ int main(int argc, char** argv) {
         load_program_ops(batch_io, program.c_str()); classify(batch_io, m);
         if (!input_file.empty()) { std::ifstream fi(input_file, std::ios::binary); batch_io.input.assign(std::istreambuf_iterator<char>(fi), std::istreambuf_iterator<char>()); }
     }
-    printf("{\"model\": {\"vocab\": %d, \"d_model\": %d, \"layers\": %d, \"heads\": %d, \"d_ffn\": %d, \"live_neurons\": %ld, \"sparse_nnz\": %ld, \"load_seconds\": %.3f, \"fastpath\": %s, \"knot_blocks\": %ld}}\n",
-           m.V, m.D, m.L, m.H, m.F, neurons, m.nnz, tload, g_fastpath ? "true" : "false", knot_blocks);
+    printf("{\"model\": {\"vocab\": %d, \"d_model\": %d, \"layers\": %d, \"heads\": %d, \"d_ffn\": %d, \"live_neurons\": %ld, \"sparse_nnz\": %ld, \"load_seconds\": %.3f, \"fastpath\": %s, \"snap\": %s, \"knot_blocks\": %ld}}\n",
+           m.V, m.D, m.L, m.H, m.F, neurons, m.nnz, tload, g_fastpath ? "true" : "false", g_snap && g_fastpath ? "true" : "false", knot_blocks);
     fflush(stdout);
 
     std::atomic<int> next{0};
