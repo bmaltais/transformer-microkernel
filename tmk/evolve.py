@@ -1175,7 +1175,7 @@ class EvolvingShell:
         segment of the line actually ran persist / tas with stdout to the console (file contents that merely look
         like a frame, e.g. 'cat frame.txt', are never spliced)."""
         cmds = self._segment_cmds(line)
-        if "persist" in cmds and "TMKW1 " in step["stdout"]:
+        if "persist" in cmds:   # step["persist"] is always set when persist ran ([] = nothing persisted)
             from .splice import parse_wfs_frames
 
             try:
