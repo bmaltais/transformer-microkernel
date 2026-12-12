@@ -8,8 +8,8 @@ Each phase has a tracking issue on GitHub (titles as they appear on the tracker)
 | Phase 2 | [#1 Phase 2: Live persistent shell, self-evolving loop & cross-session persistence](https://github.com/bmaltais/transformer-microkernel/issues/1) | done |
 | Console bridge | [#4 Telnet / SSH console bridge for live persistent shell](https://github.com/bmaltais/transformer-microkernel/issues/4) | done |
 | Phase 3 | [#2 Phase 3: Direct FFN neuron splicing, in-weights mini-compiler & weight-native filesystem](https://github.com/bmaltais/transformer-microkernel/issues/2) | done (3A splice/fast path, 3B `tas` + weight-native FS; [docs/phase3-spec.md](docs/phase3-spec.md)) |
-| Phase 3.5 | [#5 Phase 3.5: Self-validating autonomy & multi-protocol proposer (CLI, HTTP API, Grok Bot)](https://github.com/bmaltais/transformer-microkernel/issues/5) | done on `feat/phase3_5-self-validate` (pending review) |
-| Phase 3.6 | [#6 Phase 3.6: Self-hosting in-weights Tiny C compiler (C4-style) for native weight executables](https://github.com/bmaltais/transformer-microkernel/issues/6) | open |
+| Phase 3.5 | [#5 Phase 3.5: Self-validating autonomy & multi-protocol proposer (CLI, HTTP API, Grok Bot)](https://github.com/bmaltais/transformer-microkernel/issues/5) | done (on `main` at `1a1663c`) |
+| Phase 3.6 | [#6 Phase 3.6: Self-hosting in-weights Tiny C compiler (C4-style) for native weight executables](https://github.com/bmaltais/transformer-microkernel/issues/6) | done on `feat/phase3_6-tinyc` (pending review) |
 | Phase 4 | [#3 Phase 4: Natural-language TUI & app builder](https://github.com/bmaltais/transformer-microkernel/issues/3) | open |
 
 ## Phase 1 (done)
@@ -44,7 +44,7 @@ wait_input protocol and the `sanitize()` control-byte filter.
 - **`tas` in-weights assembler**: a mini-compiler running inside the transformer.
 - **Weight-native filesystem**: files stored as baked data instead of being replayed.
 
-## Phase 3.5 ([#5](https://github.com/bmaltais/transformer-microkernel/issues/5)) - done on `feat/phase3_5-self-validate` (pending review)
+## Phase 3.5 ([#5](https://github.com/bmaltais/transformer-microkernel/issues/5)) - done (on `main` at `1a1663c`)
 - **Multi-protocol proposers** (on `main`): CLI command, OpenAI-compatible HTTP endpoint, async
   file-queue/webhook protocol.
 - **In-weights POST**: `kernel/builtins/post.c` exercises branches and loops, add/sub/mul/div/rem/shift/and,
@@ -71,11 +71,24 @@ wait_input protocol and the `sanitize()` control-byte filter.
     a refused live splice falls back to a hot-swap that must pass POST too (else the on-disk splice is undone).
   `--oracle reference` keeps the bit-exact reference interpreter + wasmtime gate.
 
-## Phase 3.6 ([#6](https://github.com/bmaltais/transformer-microkernel/issues/6))
-- **Self-hosting in-weights Tiny C compiler (`tc`, C4-style)**: single-pass Tiny C compiler running
-  inside `tmk-os` on top of Phase 3's `tas` assembler and direct Layer 2 FFN neuron splicer,
-  compiling readable `.c` source directly into native weight-executable commands with zero
-  external `clang` or MILP.
+## Phase 3.6 ([#6](https://github.com/bmaltais/transformer-microkernel/issues/6)) - done on `feat/phase3_6-tinyc` (pending review)
+- **In-weights Tiny C compiler `tc`** (`kernel/builtins/tc.c`): `tc in.c [-n name] -o out.tas` (or `tc in.c out.tas`) runs
+  inside the weights, reads C from ramfs and writes `tas` assembly to ramfs (single pass, recursive descent straight to
+  stack code). Subset: one tool `int <name>() { ... }` (`.tool <name>`, `-n` overrides, `post` reserved); `int` locals
+  (`int a, b = e;`, <= 16, zero-initialised) and `=`; `+ - * / %`, `== != < <= > >=`, unary `-` `!`, parentheses; decimal,
+  `0x` hex and char literals (`'\n' '\t' '\\' '\'' '\0'`); `if`/`else`, `while`, blocks, `return [e];`; `putc(e)`,
+  `puti(e)`, `puts("...")` (adds `\n`), `print("...")`; `//` and `/* */` comments. Errors are `tc: line N: <reason>`
+  (syntax, undefined/duplicate variable, too many locals/labels, overflow, unclosed string/comment, trailing junk,
+  output too large, reserved name) with exit 1 and no output file written.
+- **Kernel ABI** for compiled tools: exported `tmk_mul`, `tmk_div`, `tmk_mod`, `tmk_puti` (O(32) doubling, C truncating
+  semantics, `x/0 = 0`, `x%0 = x`); output only through `tmk_putc` and decimal digits, so control-byte filtering is intact
+  and the `tas` verifier is unchanged (no raw `output`, bounds/target checks, `post` reserved). `tas` symbol table 32 -> 64.
+- **Shell**: `;` inside a double-quoted word no longer splits a line and `\"` / `\\` escape inside quotes (POSIX), so C
+  source can be written into ramfs with `echo "..." >> f.c`; the host mirrors this in `tmk.kernel.shell_segments`.
+  `FCAP` 512 -> 1024 bytes per file (room for the generated `.tas`).
+- **Pipeline** (zero clang, zero wasmtime, zero MILP, zero reference interpreter): `echo` C into ramfs -> `tc` -> `tas` ->
+  zero-replay live splice through the Phase 3.5 self-validation gate -> run; journaled in `ext_tools.json`, survives cold
+  boot. `tests/test_tc.py`, `bench/phase_bench.py --phase phase3_6`.
 
 ## Phase 4 ([#3](https://github.com/bmaltais/transformer-microkernel/issues/3))
 A plain-English TUI and app builder on top of the live shell and the evolution loop.

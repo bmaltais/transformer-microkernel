@@ -66,8 +66,10 @@ class Plan:
 
 
 def split_lines(script: str):
+    from .kernel import shell_segments
+
     out = []
-    for raw in script.replace(";", "\n").split("\n"):
+    for raw in shell_segments(script):
         t = raw.strip()
         if t and not t.startswith("#"):
             out.append(t)

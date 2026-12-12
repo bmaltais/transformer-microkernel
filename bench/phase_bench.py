@@ -147,6 +147,44 @@ def phase35_metrics(sh):
     return {"post": p, "watchdog": {**abort, "shell_ok_after": ok}, "oracle": sh.ev.oracle}
 
 
+TC_SRC = ["int sq() {", "  int i = 1, s = 0;", "  while (i <= 10) { s = s + i * i; i = i + 1; }", "  puti(s);", "  putc(10);", "  return 0;", "}"]
+
+
+def phase36_metrics(sh):
+    """Phase 3.6: in-weights Tiny C compiler: write .c into ramfs -> tc (inside the weights) -> tas (inside the
+    weights) -> zero-replay live splice (self-validating gate) -> run the compiled tool -> cold boot (0 replay)."""
+    from tmk.shell import LiveShell
+
+    if "tc" not in open(os.path.join(sh.live.kernel_dir, "builtins", "builtins.txt")).read().split():
+        return None
+    sh.run('echo "%s" > /tmp/sq.c' % TC_SRC[0])
+    for ln in TC_SRC[1:]:
+        sh.run('echo "%s" >> /tmp/sq.c' % ln)
+    t0 = time.time()
+    c = sh.run("tc /tmp/sq.c -o /tmp/sq.tas")
+    tc_wall = round(time.time() - t0, 3)
+    tas_text = strip_echo(sh.run("cat /tmp/sq.tas")["stdout"])
+    t0 = time.time()
+    a = sh.run("tas /tmp/sq.tas")
+    tas_wall = round(time.time() - t0, 3)
+    r = a.get("tas") or {}
+    x = sh.run("sq")
+    t0 = time.time()
+    cold = LiveShell(sh.live.path("bin"), sh.live.path("txt"))
+    boot_wall = round(time.time() - t0, 3)
+    x2 = cold.run("sq")
+    cold.close()
+    return {"source_lines": len(TC_SRC), "tas_bytes": len(tas_text),
+            "tas_instructions": sum(1 for ln in tas_text.splitlines() if ln and not ln.endswith(":") and not ln.startswith(".")),
+            "tc": {"tokens": c["generated_tokens"], "engine_s": round(c["engine_seconds"], 4), "wall_s": tc_wall, "ok": strip_echo(c["stdout"]) == ""},
+            "tas": {"tokens": a["generated_tokens"], "engine_s": round(a["engine_seconds"], 4), "wall_s": tas_wall},
+            "splice": {k: r.get(k) for k in ("pass", "live", "replay_tokens", "gate_s", "offline_s", "splice_s", "knots_set",
+                                             "l2_neurons", "instructions", "total_s")},
+            "run": {**step_stats(x), "ok": strip_echo(x["stdout"]) == "385\n"},
+            "cold_boot": {"boot_tokens": cold.boot["segment_generated"], "boot_wall_s": boot_wall, "replay_tokens": 0,
+                          "tool_ok": strip_echo(x2["stdout"]) == "385\n"}}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--phase", required=True)
@@ -176,6 +214,7 @@ def main():
         phase3 = phase3_metrics(sh, base_bake, tmp)
         phase3b = phase3b_metrics(sh)
         phase35 = phase35_metrics(sh)
+        phase36 = phase36_metrics(sh)
         grow = {}
         for cmd in ("rev f", "uniq f"):
             t0 = time.time()
@@ -201,7 +240,7 @@ def main():
             "phase": a.phase, "git_sha": git("rev-parse", "HEAD"), "git_dirty": bool(git("status", "--porcelain", "--untracked-files=no")),
             "host": {"cpus": os.cpu_count()},
             "baseline_weights": {k: base_bake.get(k) for k in ("instructions", "d_ffn", "nonzero", "sparsity_pct", "bake_seconds", "milp_seconds", "weights_bytes", "l2_neurons_pairs", "l2_neurons")},
-            "boot": boot, "basic_commands": basic, "phase3": phase3, "phase3b": phase3b, "phase3_5": phase35,
+            "boot": boot, "basic_commands": basic, "phase3": phase3, "phase3b": phase3b, "phase3_5": phase35, "phase3_6": phase36,
             "grow": grow, "optimize_rev": {"pass": opt["pass"], "e2e_s": opt_e2e, "tokens_before": before, "tokens_after": after,
                                            "bench_tokens_before": opt.get("bench_tokens_before"), "bench_tokens_after": opt.get("bench_tokens_after")},
             "evolution": [{k: r.get(k) for k in ("action", "tool_name", "pass", "reason", "compile_s", "bake_s", "verify_s", "hotswap_s", "total_s",

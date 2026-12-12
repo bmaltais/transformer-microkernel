@@ -47,7 +47,9 @@ def changes_state(line: str, missing=()) -> bool:
     """Conservative: anything not known to be read-only is kept for replay. Commands in
     'missing' (reported not found) count as read-only, but a redirection on their
     segment still changes state (the kernel opens the target before dispatch)."""
-    for seg in line.split(";"):
+    from .kernel import shell_segments
+
+    for seg in shell_segments(line):
         seg = seg.strip()
         if not seg or seg.startswith("#"):
             continue

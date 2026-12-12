@@ -1349,8 +1349,10 @@ class EvolvingShell:
     @staticmethod
     def _segment_cmds(line):
         """First word of every ';'-separated segment (pipeline stages write to pipes, not to the host)."""
+        from .kernel import shell_segments
+
         out = []
-        for seg in line.split(";"):
+        for seg in shell_segments(line):
             w = seg.split("|")[-1].split()
             if w and ">" not in seg:
                 out.append(w[0])

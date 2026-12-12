@@ -16,6 +16,35 @@ BASE_HELP = "help uname ls mkdir cd pwd echo cat wc rm grep head tr touch stat p
 INPORT = 0x200  # see getc_in() in kernel/microkernel.c
 
 
+def shell_segments(line):
+    """Split a shell line into ';'-separated segments exactly like the kernel's run_script (Phase 3.6): a ';' inside a
+    double-quoted word does not split; inside quotes backslash escapes only '"' and '\\' (POSIX). Newlines split."""
+    out, cur, q, ws, i = [], [], False, True, 0
+    while i < len(line):
+        c = line[i]
+        if c == "\n":
+            out.append("".join(cur)); cur = []; q = False; ws = True; i += 1
+            continue
+        if q:
+            if c == "\\" and line[i + 1:i + 2] in ('"', "\\"):
+                cur.append(line[i:i + 2]); i += 2
+                continue
+            if c == '"':
+                q, ws = False, True
+            cur.append(c); i += 1
+            continue
+        if c == ";":
+            out.append("".join(cur)); cur = []; ws = True; i += 1
+            continue
+        if c == '"' and ws:
+            q = True
+        else:
+            ws = c in " \t|><&"
+        cur.append(c); i += 1
+    out.append("".join(cur))
+    return out
+
+
 def builtin_names(builtins_dir=BUILTINS_DIR):
     """Dispatch order from builtins.txt (one name per line, '#' comments)."""
     with open(os.path.join(builtins_dir, "builtins.txt")) as f:

@@ -10,7 +10,7 @@
  *   # or ; comment        (use # inside the live shell: ';' separates commands)
  * Mnemonics are matched by a shift-add hash compare chain (no data tables -> no boot cost). */
 #define TAS_MAXI 256
-#define TAS_NSYM 32
+#define TAS_NSYM 64
 static unsigned char tas_op[TAS_MAXI];
 static int tas_imm[TAS_MAXI];
 static int tas_ref[TAS_MAXI];

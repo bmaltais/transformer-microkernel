@@ -21,7 +21,7 @@
 
 #define NINODE 32
 #define NAMELEN 16
-#define FCAP 512
+#define FCAP 1024
 #define NFILE 16
 #define NFD 8
 #define NPROC 8
@@ -371,6 +371,44 @@ static void pwd_rec(int ino) {
     putc_fd(1, '/'); puts_fd(1, itab[ino].name);
 }
 
+/* ---------------------------------------------------------- Tiny C runtime (Phase 3.6)
+ * Exported for tc-compiled tools (tas extern calls): * / % and int printing in O(32) doubling steps (the lowered
+ * runtime i32.mul / div / rem are O(value) subtraction loops). Add/sub/compare only, wrap-around like C on wasm32. */
+static unsigned dm_d[32], dm_p[32];
+static unsigned dm_r;
+static unsigned tmk_udiv(unsigned a, unsigned b) {
+    int k = 0; unsigned q = 0;
+    if (b == 0) { dm_r = a; return 0; }
+    dm_d[0] = b; dm_p[0] = 1;
+    while (k < 31) { unsigned d = dm_d[k]; if (d > a) break; if (d > a - d) break; dm_d[k + 1] = d + d; dm_p[k + 1] = dm_p[k] + dm_p[k]; k++; }
+    while (k >= 0) { if (a >= dm_d[k]) { a = a - dm_d[k]; q = q + dm_p[k]; } k--; }
+    dm_r = a;
+    return q;
+}
+__attribute__((noinline, used, export_name("tmk_mul"))) int tmk_mul(int a, int b) {
+    unsigned ub = b, r = 0; int k = 0;
+    dm_p[0] = 1; dm_d[0] = a;
+    while (k < 31) { unsigned p = dm_p[k]; if (p > ub) break; if (p > ub - p) break; dm_p[k + 1] = p + p; dm_d[k + 1] = dm_d[k] + dm_d[k]; k++; }
+    while (k >= 0) { if (ub >= dm_p[k]) { ub = ub - dm_p[k]; r = r + dm_d[k]; } k--; }
+    return r;
+}
+__attribute__((noinline, used, export_name("tmk_div"))) int tmk_div(int a, int b) {
+    if (b == 0) return 0;
+    unsigned q = tmk_udiv(a < 0 ? 0u - a : a, b < 0 ? 0u - b : b);
+    return (a < 0) != (b < 0) ? 0u - q : q;
+}
+__attribute__((noinline, used, export_name("tmk_mod"))) int tmk_mod(int a, int b) {
+    if (b == 0) return a;
+    tmk_udiv(a < 0 ? 0u - a : a, b < 0 ? 0u - b : b);
+    return a < 0 ? 0u - dm_r : dm_r;
+}
+__attribute__((noinline, used, export_name("tmk_puti"))) void tmk_puti(int n) {
+    char b[12]; int i = 0; unsigned u = n < 0 ? 0u - n : n;
+    if (n < 0) putc_fd(1, '-');
+    do { u = tmk_udiv(u, 10); b[i] = '0' + dm_r; i++; } while (u);
+    while (i) { i--; putc_fd(1, b[i]); }
+}
+
 #include "tmk_builtins.inc"
 
 /* ---------------------------------------------------------- splice hook (Phase 3A)
@@ -499,7 +537,7 @@ static void run_line(const char *s, const char *e) {
         if (ch == '"') { quoted = 1; s++; }
         while (s < e) {
             char d = *s;
-            if (quoted) { if (d == '"') { s++; break; } }
+            if (quoted) { if (d == '"') { s++; break; } if (d == '\\') { if (s + 1 < e) { if (s[1] == '"' || s[1] == '\\') { s++; d = *s; } } } }
             else { if (d == ' ') break; if (d == '|') break; if (d == '>') break; if (d == '<') break; if (d == '&') break; if (d == '\t') break; }
             if (apos < ARGCAP - 2) { abuf[apos] = d; apos++; }
             s++;
@@ -591,7 +629,15 @@ static void run_script(const char *input) {
     const char *s = input;
     while (*s) {
         const char *e = s;
-        while (*e) { if (*e == '\n') break; if (*e == ';') break; e++; }
+        int q = 0, ws = 1;   /* ';' inside a "quoted word" does not split; \" and \\ escape inside quotes (run_line) */
+        while (*e) {
+            char c = *e;
+            if (*e == '\n') break;
+            if (q) { if (c == '\\') { if (e[1] == '"' || e[1] == '\\') e++; } else if (c == '"') { q = 0; ws = 2; } }
+            else { if (c == ';') break; if (c == '"') { if (ws) q = 1; } }
+            if (!q) { if (ws == 2) ws = 1; else ws = c == ' ' || c == '\t' || c == '|' || c == '>' || c == '<' || c == '&'; }
+            e++;
+        }
         const char *t = s;
         while (t < e) { if (*t != ' ') break; t++; }
         if (t < e) {
