@@ -43,6 +43,53 @@ def step_stats(st):
             "tok_per_s": round(st["generated_tokens"] / max(st["engine_seconds"], 1e-9), 1)}
 
 
+HELLO = "hello from spliced neurons\n"
+FP_SCRIPT = "mkdir /tmp/x\necho alpha beta gamma > /tmp/x/f\ncat /tmp/x/f | wc\nls /tmp/x\npwd\nuname\n"
+
+
+def phase3_metrics(sh, base_bake, tmp):
+    """Phase 3A: zero-MILP synthesis vs MILP bake, shared-knot neuron counts, zero-replay live splice
+    (in the running bench session: ramfs + cwd must survive), knot fast path vs dense FFN."""
+    if not os.path.exists(sh.live.path("ksyms.json")):
+        return None
+    from tmk import splice as S
+    from tmk.kernel import input_tokens
+    from tmk.runner import ENGINE
+
+    prog = S.read_program(sh.live.path("txt"))
+    c = S.compare_synthesis(sh.live.path("bin"), os.path.join(BUILD, "allocation.yaml"), prog)
+    ctx = sh.sh.steps[-1]["context_tokens"] if sh.sh.steps else None
+    sp = sh.splice_tool("hello", HELLO)
+    h = sh.run("hello")
+    pw = sh.run("pwd")
+    ct = sh.run("cat f")
+    live = {k: sp.get(k) for k in ("pass", "live", "replay_tokens", "rows_s", "offline_s", "splice_s", "knots_set",
+                                    "l2_neurons", "instructions", "total_s")}
+    live.update(hello_ok=strip_echo(h["stdout"]) == HELLO, cwd_ok=strip_echo(pw["stdout"]) == "/tmp/b\n",
+                ramfs_ok=strip_echo(ct["stdout"]).startswith("hello there\n"),
+                context_before=ctx, context_after_hello=h["context_tokens"], hello_tokens=h["generated_tokens"])
+    fp = {}
+    tok = os.path.join(tmp, "fp.tok")
+    with open(tok, "w") as f:
+        f.write(" ".join(input_tokens(FP_SCRIPT)))
+    traces = {}
+    for mode, extra in (("fastpath", []), ("dense", ["--no-fastpath"])):
+        best = None
+        for _ in range(3):
+            p = subprocess.run([ENGINE, os.path.join(BUILD, "microkernel.bin"), *extra, tok, os.path.join(tmp, mode + ".trace")],
+                               capture_output=True, text=True, check=True)
+            j = [json.loads(x) for x in p.stdout.splitlines() if '"job"' in x][0]
+            best = j if best is None or j["tok_per_s"] > best["tok_per_s"] else best
+        traces[mode] = open(os.path.join(tmp, mode + ".trace")).read()
+        fp[mode] = {"tokens": best["generated_tokens"], "tok_per_s": best["tok_per_s"], "seconds": best["seconds"]}
+    fp["speedup"] = round(fp["fastpath"]["tok_per_s"] / fp["dense"]["tok_per_s"], 3)
+    fp["traces_identical"] = traces["fastpath"] == traces["dense"]
+    return {"l2_neurons_pairs": base_bake.get("l2_neurons_pairs"), "l2_neurons_merged": base_bake.get("l2_neurons"),
+            "synthesis": {"knots_equal_milp": c["knots_equal"], "base_equal_milp": c["base_equal"], "knots": c["knots"],
+                          "synth_seconds": round(c["synth_seconds"], 6), "milp_bake_seconds": base_bake.get("bake_seconds")},
+            "live_splice": live, "fastpath": fp}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--phase", required=True)
@@ -54,8 +101,9 @@ def main():
         shutil.copytree(os.path.join(ROOT, "kernel"), os.path.join(tmp, "kernel"))
         os.makedirs(os.path.join(tmp, "out"))
         os.makedirs(os.path.join(tmp, "milp"))
-        for e in ("wasm", "txt", "bin"):
-            shutil.copy(os.path.join(BUILD, "microkernel." + e), os.path.join(tmp, "out", "microkernel." + e))
+        for e in ("wasm", "txt", "bin", "ksyms.json"):
+            if os.path.exists(os.path.join(BUILD, "microkernel." + e)):
+                shutil.copy(os.path.join(BUILD, "microkernel." + e), os.path.join(tmp, "out", "microkernel." + e))
         for f in glob.glob(os.path.join(BUILD, "milp_template-*.pkl")):
             shutil.copy(f, os.path.join(tmp, "milp"))
         os.environ["TMK_MILP_CACHE"] = os.path.join(tmp, "milp")
@@ -68,6 +116,7 @@ def main():
         sh = EvolvingShell(live, make_proposer("mock"), log, hot_threshold=10**9, cooldown=0, session=SessionStore(sdir))
         boot = {"wall_s": round(time.time() - t0, 3), "tokens": sh.sh.boot["segment_generated"]}
         basic = {ln: step_stats(sh.run(ln)) for ln in BASIC}
+        phase3 = phase3_metrics(sh, base_bake, tmp)
         grow = {}
         for cmd in ("rev f", "uniq f"):
             t0 = time.time()
@@ -92,8 +141,8 @@ def main():
             "date": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
             "phase": a.phase, "git_sha": git("rev-parse", "HEAD"), "git_dirty": bool(git("status", "--porcelain", "--untracked-files=no")),
             "host": {"cpus": os.cpu_count()},
-            "baseline_weights": {k: base_bake.get(k) for k in ("instructions", "d_ffn", "nonzero", "sparsity_pct", "bake_seconds", "milp_seconds", "weights_bytes")},
-            "boot": boot, "basic_commands": basic,
+            "baseline_weights": {k: base_bake.get(k) for k in ("instructions", "d_ffn", "nonzero", "sparsity_pct", "bake_seconds", "milp_seconds", "weights_bytes", "l2_neurons_pairs", "l2_neurons")},
+            "boot": boot, "basic_commands": basic, "phase3": phase3,
             "grow": grow, "optimize_rev": {"pass": opt["pass"], "e2e_s": opt_e2e, "tokens_before": before, "tokens_after": after,
                                            "bench_tokens_before": opt.get("bench_tokens_before"), "bench_tokens_after": opt.get("bench_tokens_after")},
             "evolution": [{k: r.get(k) for k in ("action", "tool_name", "pass", "reason", "compile_s", "bake_s", "verify_s", "hotswap_s", "total_s",

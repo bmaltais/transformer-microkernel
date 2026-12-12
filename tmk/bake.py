@@ -235,6 +235,8 @@ def main():
     ap.add_argument("program")
     ap.add_argument("--out", required=True)
     ap.add_argument("--stats", default=None, help="write JSON stats here")
+    ap.add_argument("--no-merge", action="store_true", help="keep the 2*(N-1) knot pairs (no shared-knot merge)")
+    ap.add_argument("--alloc", default="allocation.yaml", help="allocation.yaml written by the bake (slot names)")
     args = ap.parse_args()
 
     from transformer_vm.model.weights import save_weights
@@ -243,6 +245,13 @@ def main():
     program = parse_program(args.program)
     model, all_tokens, _, stats = bake(program)
     save_weights(model, all_tokens, args.out)
+    if not args.no_merge:  # Phase 3A shared-knot merge (pure weight transform, docs/phase3-spec.md 2.7)
+        from .splice import merge_bin
+
+        t0 = time.time()
+        ms = merge_bin(args.out, args.out, args.alloc)
+        stats.update(l2_neurons_pairs=ms["l2_neurons_before"], l2_neurons=ms["l2_neurons_after"], d_ffn=ms["d_ffn"],
+                     merge_seconds=round(time.time() - t0, 3))
     stats["weights_bytes"] = os.path.getsize(args.out)
     logger.info("baked: %s", stats)
     if args.stats:

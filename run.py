@@ -128,12 +128,17 @@ def main():
 
         try:
             check_http_url(a.proposer_url, "--proposer-url")
-            if a.proposer_webhook:
-                check_http_url(a.proposer_webhook, "--proposer-webhook")
         except ProposerError as e:
             ap.error(str(e))
     if a.evolve and a.proposer == "queue" and not a.proposer_dir:
         ap.error("--proposer queue needs --proposer-dir (or $TMK_PROPOSER_DIR)")
+    if a.evolve and a.proposer == "queue" and a.proposer_webhook:
+        from tmk.evolve import ProposerError, check_http_url
+
+        try:
+            check_http_url(a.proposer_webhook, "--proposer-webhook")
+        except ProposerError as e:
+            ap.error(str(e))
     if a.ssh:
         from tmk.ssh_server import main_ssh
 

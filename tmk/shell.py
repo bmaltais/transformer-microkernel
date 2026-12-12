@@ -15,7 +15,7 @@ from .runner import ENGINE, RS
 
 
 NAK = "\x15"  # kernel prefix of a "command not found" error (structured detection)
-UNSAFE = "\x00\x04\x05\r"  # protocol bytes; the kernel also drops every control byte but \t
+UNSAFE = "\x00\x01\x04\x05\r"  # protocol bytes (0x01 = engine meta command); the kernel also drops every control byte but \t
 _NOT_FOUND = re.compile(NAK + r"([^\s\x15]+): command not found\n")
 
 
@@ -52,7 +52,7 @@ class LiveShell:
     """Drive tmk_engine --interactive. Each run(line) injects the line's bytes into
     the running session and returns when the kernel blocks for the next line."""
 
-    def __init__(self, model=KERNEL_BIN, program=KERNEL_TXT, threads=1, engine=ENGINE):
+    def __init__(self, model=KERNEL_BIN, program=KERNEL_TXT, threads=1, engine=ENGINE, extra_args=()):
         self.model, self.program = model, program
         self.tmp = tempfile.mkdtemp(prefix="tmk_live_")
         self.tok = os.path.join(self.tmp, "boot.tok")
@@ -61,7 +61,7 @@ class LiveShell:
             f.write(" ".join(input_tokens("")))  # empty prompt = boot the live shell
         t0 = time.time()
         self.p = subprocess.Popen(
-            [engine, model, "--threads", str(threads), "--program", program, "--interactive", self.tok, self.trace_path],
+            [engine, model, "--threads", str(threads), *extra_args, "--program", program, "--interactive", self.tok, self.trace_path],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
         self.history: list[str] = []
@@ -99,6 +99,29 @@ class LiveShell:
         self.history.append(line)
         self.steps.append(step)
         return step
+
+    def _meta(self, cmd: str) -> dict:
+        """Engine meta command while blocked in wait_input (never injected into the kernel)."""
+        if self.halted is not None:
+            raise RuntimeError("session already halted")
+        self.p.stdin.write(b"\x01" + cmd.encode() + b"\n")
+        self.p.stdin.flush()
+        b = self.p.stdout.read(1)
+        if b != b"\x01":
+            raise RuntimeError(f"engine meta reply missing (got {b!r}): {self.p.stderr.read().decode(errors='replace')}")
+        return json.loads(self.p.stdout.readline())
+
+    def splice(self, record_path: str, program: str | None = None) -> dict:
+        """Zero-replay live splice: new knot neurons go into the running engine, KV/hull state is kept."""
+        t0 = time.time()
+        r = self._meta("splice " + os.path.abspath(record_path))
+        r["wall_seconds"] = time.time() - t0
+        if r.get("ok") and program:
+            self.program = program
+        return r
+
+    def rollback(self) -> dict:
+        return self._meta("rollback")
 
     def close(self) -> dict:
         """EOF -> kernel reads byte 0 and halts. Returns final stats + full token trace."""

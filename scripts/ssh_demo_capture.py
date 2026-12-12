@@ -8,6 +8,7 @@ import asyncio
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -72,6 +73,7 @@ def main():
     finally:
         p.terminate()
         p.wait(60)
+        shutil.rmtree(tmp, ignore_errors=True)
     print(out)
 
 

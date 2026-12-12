@@ -758,9 +758,10 @@ class Evolver:
                 tmp = os.path.join(self.live.builtins, ".builtins.txt.tmp")
                 shutil.copy(os.path.join(stage, "builtins", "builtins.txt"), tmp)
                 os.replace(tmp, os.path.join(self.live.builtins, "builtins.txt"))
-            for ext in ("wasm", "txt", "bin"):
+            exts = ["wasm", "txt", "bin"] + (["ksyms.json"] if os.path.exists(os.path.join(stage, "microkernel.ksyms.json")) else [])
+            for ext in exts:
                 shutil.copy(os.path.join(stage, "microkernel." + ext), self.live.path(ext) + ".tmp")
-            for ext in ("wasm", "txt", "bin"):  # each os.replace is atomic; shell swaps only via generation
+            for ext in exts:  # each os.replace is atomic; shell swaps only via generation
                 os.replace(self.live.path(ext) + ".tmp", self.live.path(ext))
             self.live.generation += 1
             rec["generation"] = self.live.generation
@@ -1145,6 +1146,69 @@ class EvolvingShell:
 
     def optimize(self, name):
         return self._attempt_and_swap("optimize", name)
+
+    # ---------------------------------------------------------------- Phase 3A: zero-replay live splice
+    def splice_tool(self, name, text):
+        """Append an extension builtin (prints text) to the ext_dispatch chain of the RUNNING session:
+        zero-MILP knot rows -> verifier + reference gate -> offline artifacts (txt/bin) updated atomically
+        -> live splice into tmk_engine (KV/hull, ramfs, cwd kept; 0 replay tokens).
+        If the live splice is refused, falls back to a full hot-swap (replay) onto the spliced weights.
+        Replacing / optimizing existing code still goes through evaluate() + hot_swap()."""
+        from . import splice as S
+        from .kernel import ksyms_path, reference_trace
+
+        t0 = time.time()
+        rec = {"timestamp": _now(), "action": "splice", "tool_name": name, "pass": False}
+        with self.ev.lock:
+            txt, binp = self.live.path("txt"), self.live.path("bin")
+            prog = S.read_program(txt)
+            with open(ksyms_path(txt)) as f:
+                ks = json.load(f)
+            new = S.ext_tool_program(prog, ks, name, text)
+            S.verify_append(prog, new)
+            t1 = time.time()
+            edits = S.splice_rows(prog, new)
+            rec["rows_s"] = round(time.time() - t1, 6)
+            _, _, out = reference_trace(S.to_ref(new), name + "\n")      # gate: the tool's own case
+            if out.replace("\x1e", "") != "$ " + name + "\n" + text:
+                rec["reason"] = "reference gate failed"
+                self.ev.log(rec)
+                return rec
+            alloc = os.path.join(self.live.out_dir, "allocation.yaml")
+            if not os.path.exists(alloc):
+                from .kernel import BUILD
+
+                alloc = os.path.join(BUILD, "allocation.yaml")
+            stage = tempfile.mkdtemp(prefix="tmk_splice_")
+            try:
+                t1 = time.time()
+                lay = S.apply_offline(binp, os.path.join(stage, "microkernel.bin"), alloc, edits)
+                S.write_program(new, os.path.join(stage, "microkernel.txt"))
+                rec_path = S.write_record(os.path.join(stage, "r.splice"), lay, edits, prog, new, gen=self.live.generation + 1)
+                rec["offline_s"] = round(time.time() - t1, 3)
+                r = self.sh.splice(rec_path)
+                os.replace(os.path.join(stage, "microkernel.bin"), binp)
+                os.replace(os.path.join(stage, "microkernel.txt"), txt)
+                self.live.generation += 1
+                journal = os.path.join(self.live.out_dir, "ext_tools.json")
+                tools = json.load(open(journal)) if os.path.exists(journal) else []
+                tools.append({"name": name, "text": text, "generation": self.live.generation})
+                with open(journal + ".tmp", "w") as f:
+                    json.dump(tools, f)
+                os.replace(journal + ".tmp", journal)
+            finally:
+                shutil.rmtree(stage, ignore_errors=True)
+        if r.get("ok"):
+            self.gen = self.live.generation
+            rec.update({"pass": True, "live": True, "replay_tokens": 0, "splice_s": r["seconds"], "knots_set": r["knots_set"],
+                        "l2_neurons": r["l2_neurons"], "instructions": r["program_n"], "generation": self.live.generation})
+        else:
+            sw = self.hot_swap()  # clean fallback: boot the spliced weights and replay
+            rec.update({"pass": True, "live": False, "fallback": "hot_swap", "engine_error": r.get("error"),
+                        "replay_tokens": sw["replay_tokens"], "generation": sw["generation"]})
+        rec["total_s"] = round(time.time() - t0, 3)
+        self.ev.log(rec)
+        return rec
 
     def close(self):
         """Stop workers, persist the session, then close the engine (always)."""

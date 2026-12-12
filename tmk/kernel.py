@@ -41,7 +41,7 @@ OPT = os.environ.get("TMK_OPT", "-Oz")
 
 
 def compile_kernel(c_path=KERNEL_C, wasm_path=KERNEL_WASM, txt_path=KERNEL_TXT, opt=OPT, builtins_dir=BUILTINS_DIR):
-    from transformer_vm.compilation.compile_wasm import compile_wasm_to_prefix, find_clang
+    from transformer_vm.compilation.compile_wasm import find_clang
 
     os.makedirs(os.path.dirname(wasm_path), exist_ok=True)
     gen_dir = os.path.join(os.path.dirname(os.path.abspath(wasm_path)), "gen")
@@ -55,11 +55,19 @@ def compile_kernel(c_path=KERNEL_C, wasm_path=KERNEL_WASM, txt_path=KERNEL_TXT, 
         f"-include{runtime_h}", f"-I{gen_dir}", "-o", wasm_path, c_path,
     ]
     subprocess.run(cmd, check=True)
-    prefix, input_base = compile_wasm_to_prefix(wasm_path)
+    from .link import compile_linked, write_ksyms
+
+    prefix, input_base, ksyms = compile_linked(wasm_path)
     with open(txt_path, "w") as f:
         f.write(prefix)
+    write_ksyms(ksyms, ksyms_path(txt_path))
     n = len(prefix.split("\n")) - 3
     return n, input_base
+
+
+def ksyms_path(txt_path=KERNEL_TXT):
+    """Kernel symbol table written next to the program by tmk/link.py."""
+    return os.path.splitext(txt_path)[0] + ".ksyms.json"
 
 
 def load_program(txt_path=KERNEL_TXT):
@@ -125,3 +133,36 @@ def wasmtime_stdout(script: str, wasm_path=KERNEL_WASM, input_stream=None) -> st
     mem.write(store, data, base)
     exports["compute"](store, base)
     return out.decode("latin-1")
+
+
+class _SwapProgram(list):
+    """Program list that switches to another program when the host flips it (reference parity for live splices)."""
+
+    def __init__(self, prog):
+        super().__init__(prog)
+        self.cur = list(prog)
+
+    def __getitem__(self, i):
+        return self.cur[i]
+
+    def __len__(self):
+        return len(self.cur)
+
+
+def reference_trace_swaps(program, lines_before, swaps, max_tokens=50_000_000):
+    """Live session on the reference interpreter where the program is replaced at wait points.
+
+    lines_before: lines typed before the first swap; swaps: [(new_program, lines)] in order.
+    The switch happens when the first byte of the next line is consumed, i.e. in wait_input,
+    which is exactly where tmk_engine applies a live splice."""
+    from transformer_vm.wasm.reference import run
+
+    sp = _SwapProgram(program)
+    def stream():
+        yield from session_input(lines_before)
+        for prog, lines in swaps:
+            data = session_input(lines)
+            sp.cur = list(prog)
+            yield from data
+    n_instr, _ntok, out, trace = run(sp, "", max_tokens=max_tokens, trace=True, input_stream=stream())
+    return n_instr, ["start"] + trace, out

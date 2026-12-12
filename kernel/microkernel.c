@@ -373,6 +373,15 @@ static void pwd_rec(int ino) {
 
 #include "tmk_builtins.inc"
 
+/* ---------------------------------------------------------- splice hook (Phase 3A)
+ * tmk/link.py moves ext_dispatch to the program tail as "local.set 0; i32.const -1; return"
+ * followed by a never-executed guard halt. A live splice appends a name-matching chain + tool
+ * after the guard and mutates the "i32.const -1" into a branch to it (docs/phase3-spec.md 2.5).
+ * volatile keeps clang from folding the -1 into run_cmd. tmk_putc is the ABI spliced tools call. */
+static volatile int ext_gen;
+__attribute__((noinline, used, export_name("ext_dispatch"))) int ext_dispatch(const char *c) { (void)c; return ext_gen - 1; }
+__attribute__((noinline, used, export_name("tmk_putc"))) void tmk_putc(int ch) { putc_fd(1, (char)ch); }
+
 static int run_cmd(void) {
     const char *c = argv[0];
     int i, rc = 0;
@@ -398,6 +407,7 @@ static int run_cmd(void) {
     if (seq(c, "uname")) { char b[40]; syscall(SYS_UNAME, (int)b, 0, 0); puts_fd(1, b); putc_fd(1, '\n'); return 0; }
     if (seq(c, "help")) { puts_fd(1, TMK_HELP); return 0; }
     if (seq(c, "wait")) return 0;
+    { int r = ext_dispatch(c); if (r >= 0) return r; }
     putc_fd(2, 21);  /* NAK: structured "command not found" marker for the host (input can't contain it) */
     err(c, "command not found", 0);
     return 127;

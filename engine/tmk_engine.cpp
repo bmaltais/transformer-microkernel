@@ -22,6 +22,11 @@
  *                   stats line, then blocks reading one line from stdin
  *                   (EOF = byte 0 = end of session). At halt: 0x04 + JSON.
  *   - --input FILE : non-interactive input bytes for wait_input (then 0).
+ *   - knot fast path (default; --no-fastpath = dense): cursor-ROM knot neurons
+ *                   are evaluated with int64 prefix sums + a binary search.
+ *   - live splice  : in --interactive, a stdin line '\\x01splice <record>' appends /
+ *                   edits knot neurons in the running session (no replay);
+ *                   '\\x01rollback' undoes the last splice. Reply: 0x01 + JSON.
  *
  * Usage: tmk_engine model.bin [--threads N] [--jobs N] [--max-gen N] [--stream]
  *                   [--program prog.txt [--interactive | --input FILE]]
@@ -63,11 +68,95 @@ struct CSR {
 
 struct Neuron { int a0, a1, b0, b1, o0, o1; };  // ranges into nval/ncol arrays (gate a, value b, out column)
 
+// Knot block (docs/phase3-spec.md 2.8): neurons relu(x[in] - a*x[one]) * x[one] with integer
+// output weights S. Evaluated exactly with int64 prefix sums + one binary search per token.
+struct KnotBlock {
+    bool on = false; int in = -1, one = -1, K = 0;
+    std::vector<long long> a;            // sorted knots
+    std::vector<int> cols;               // output columns
+    std::vector<long long> S, P1, P2;    // S[c*K+i], P1/P2[c*(K+1)+m]
+};
+
 struct SLayer {
     CSR qkv, out;
     std::vector<Neuron> nr;
     std::vector<double> nval; std::vector<int> ncol;
+    KnotBlock kb;
+    std::vector<Neuron> rest;            // nr minus the knot-block neurons (fast path)
 };
+
+static bool g_fastpath = true;
+
+// returns (in_col, a) if neuron n is a knot relu(x[in] - a*x[one]) * x[one] with integer outputs
+static bool knot_of(const SLayer& s, const Neuron& n, int one, int* in, long long* a) {
+    if (n.b1 - n.b0 != 1 || s.ncol[n.b0] != one || s.nval[n.b0] != 1.0) return false;
+    int g = -1; double off = 0;
+    for (int k = n.a0; k < n.a1; k++) {
+        if (s.ncol[k] == one) off = s.nval[k];
+        else { if (g >= 0 || s.nval[k] != 1.0) return false; g = s.ncol[k]; }
+    }
+    if (g < 0 || off > 0 || off != std::floor(off) || -off > 1e9) return false;
+    for (int k = n.o0; k < n.o1; k++) { double v = s.nval[k]; if (v != std::floor(v) || std::fabs(v) > 1e12) return false; }
+    *in = g; *a = (long long)(-off);
+    return true;
+}
+
+static void build_knots(SLayer& s) {
+    s.kb = KnotBlock{}; s.rest = s.nr;
+    if (!g_fastpath || s.nr.size() < 64) return;
+    std::unordered_map<int, int> vc;  // value column histogram
+    for (auto& n : s.nr) if (n.b1 - n.b0 == 1) vc[s.ncol[n.b0]]++;
+    int one = -1, best = 0; for (auto& kv : vc) if (kv.second > best) { best = kv.second; one = kv.first; }
+    if (one < 0) return;
+    std::unordered_map<int, int> inc;
+    for (auto& n : s.nr) { int in; long long a; if (knot_of(s, n, one, &in, &a)) inc[in]++; }
+    int in_col = -1; best = 0; for (auto& kv : inc) if (kv.second > best) { best = kv.second; in_col = kv.first; }
+    if (best < 64) return;
+    std::vector<std::pair<long long, int>> ks; std::vector<Neuron> rest;
+    std::vector<int> colmap(64, -1); std::vector<int> cols;
+    for (size_t j = 0; j < s.nr.size(); j++) {
+        const Neuron& n = s.nr[j]; int in; long long a;
+        if (knot_of(s, n, one, &in, &a) && in == in_col) {
+            ks.push_back({a, (int)j});
+            for (int k = n.o0; k < n.o1; k++) { int c = s.ncol[k]; if (c >= (int)colmap.size()) colmap.resize(c + 1, -1); if (colmap[c] < 0) { colmap[c] = (int)cols.size(); cols.push_back(c); } }
+        } else rest.push_back(n);
+    }
+    std::sort(ks.begin(), ks.end());
+    KnotBlock& kb = s.kb; kb.in = in_col; kb.one = one; kb.cols = cols;
+    for (auto& p : ks) if (kb.a.empty() || kb.a.back() != p.first) kb.a.push_back(p.first);
+    int K = kb.K = (int)kb.a.size(), C = (int)cols.size();
+    kb.S.assign((size_t)C * K, 0);
+    for (auto& p : ks) {
+        int i = (int)(std::lower_bound(kb.a.begin(), kb.a.end(), p.first) - kb.a.begin());
+        const Neuron& n = s.nr[p.second];
+        for (int k = n.o0; k < n.o1; k++) kb.S[(size_t)colmap[s.ncol[k]] * K + i] += (long long)s.nval[k];
+    }
+    kb.P1.assign((size_t)C * (K + 1), 0); kb.P2.assign((size_t)C * (K + 1), 0);
+    for (int c = 0; c < C; c++) for (int i = 0; i < K; i++) {
+        long long v = kb.S[(size_t)c * K + i];
+        kb.P1[(size_t)c * (K + 1) + i + 1] = kb.P1[(size_t)c * (K + 1) + i] + v;
+        kb.P2[(size_t)c * (K + 1) + i + 1] = kb.P2[(size_t)c * (K + 1) + i] + v * kb.a[i];
+    }
+    s.rest = rest; kb.on = true;
+}
+
+// fast path: adds the knot block's output to fo; false -> caller must use the dense path for this token
+static inline bool eval_knots(const KnotBlock& kb, const double* x, double* fo) {
+    if (x[kb.one] != 1.0) return false;
+    double xv = x[kb.in];
+    if (!(std::fabs(xv) < 1e15)) return false;
+    long long n = std::llround(xv); double d = xv - (double)n;
+    int K = kb.K;
+    int m = (int)(std::upper_bound(kb.a.begin(), kb.a.end(), n) - kb.a.begin());
+    bool sub = d < 0 && m > 0 && kb.a[m - 1] == n;      // knot at n: relu(d) = 0 for d < 0
+    for (size_t c = 0; c < kb.cols.size(); c++) {
+        long long p1 = kb.P1[c * (K + 1) + m], p2 = kb.P2[c * (K + 1) + m];
+        double v = (double)(n * p1 - p2) + d * (double)p1;
+        if (sub) v -= d * (double)kb.S[c * K + m - 1];
+        fo[kb.cols[c]] += v;
+    }
+    return true;
+}
 
 struct Model {
     int V, D, L, H, F, stop;
@@ -140,7 +229,7 @@ struct Pool {
     std::vector<std::thread> th;
     std::atomic<int> gen{0}, done{0};
     std::atomic<bool> quit{false};
-    const SLayer* layer = nullptr; const double* x = nullptr; int D = 0;
+    const SLayer* layer = nullptr; const std::vector<Neuron>* list = nullptr; const double* x = nullptr; int D = 0;
     std::vector<std::vector<double>> part;
     std::vector<int> cut;  // neuron ranges per worker
 
@@ -150,7 +239,7 @@ struct Pool {
         std::fill(o, o + D, 0.0);
         const double* nv = s.nval.data(); const int* nc = s.ncol.data();
         for (int j = cut[w]; j < cut[w + 1]; j++) {
-            const Neuron& n = s.nr[j];
+            const Neuron& n = (*list)[j];
             double a = 0; for (int k = n.a0; k < n.a1; k++) a += nv[k] * x[nc[k]];
             if (a <= 0) continue;
             double b = 0; for (int k = n.b0; k < n.b1; k++) b += nv[k] * x[nc[k]];
@@ -172,9 +261,9 @@ struct Pool {
             }
         });
     }
-    void run(const SLayer* l, const double* xx) {
-        layer = l; x = xx;
-        int N = (int)l->nr.size();
+    void run(const SLayer* l, const std::vector<Neuron>* lst, const double* xx) {
+        layer = l; list = lst; x = xx;
+        int N = (int)lst->size();
         cut.resize(n + 1);
         for (int w = 0; w <= n; w++) cut[w] = (int)((long)N * w / n);
         done.store(0);
@@ -194,6 +283,7 @@ struct LiveIO {
     std::vector<int> byte_id;   // byte value -> token id ("xx")
     bool interactive = false;
     std::string input;          // pending input bytes (non-interactive: whole stream)
+    std::vector<std::string> ops; std::vector<uint32_t> imms;  // the lowered program (for live splices)
     size_t in_pos = 0;
     long waits = 0, injected = 0;
 };
@@ -212,6 +302,80 @@ static void load_program_ops(LiveIO& io, const char* path) {
         io.store8.push_back(ops[pc] == "i32.store8");
         io.wait_pc.push_back(pc > 0 && ops[pc] == "output" && ops[pc - 1] == "i32.const" && imms[pc - 1] == 5);
     }
+    io.ops = ops; io.imms = imms;
+}
+
+// ---------------------------------------------------------------- live splice (docs/phase3-spec.md 2.10)
+// Record (text, written by tmk/splice.py write_record):
+//   TMKSPLICE 1 gen G base_n N_old new_n N_new
+//   ins <pc> <op> <b0> <b1> <b2> <b3>          appended or mutated instruction
+//   knot <layer> <in> <one> <a> <n> (<col> <w>)*n   set the output row of knot relu(x[in] - a*x[one])
+// Only applied while the session is blocked in wait_input, so no instruction is in flight.
+struct Undo { int gen = 0; std::vector<std::pair<int, SLayer>> layers; std::vector<char> store8, wait_pc; std::vector<std::string> ops; std::vector<uint32_t> imms; };
+
+static bool apply_splice(Model& m, LiveIO& io, const std::string& path, Undo& u, std::string& why, int* gen_out, long* knots_out) {
+    std::ifstream f(path); std::string tag;
+    if (!(f >> tag) || tag != "TMKSPLICE") { why = "bad record"; return false; }
+    int ver, gen, base_n, new_n; std::string k1, k2, k3;
+    f >> ver >> k1 >> gen >> k2 >> base_n >> k3 >> new_n;
+    if (!f || ver != 1) { why = "bad header"; return false; }
+    if (base_n != (int)io.ops.size()) { why = "stale base: engine has " + std::to_string(io.ops.size()) + " instructions"; return false; }
+    if (new_n < base_n) { why = "shrinking splice"; return false; }
+    u.gen = gen; u.store8 = io.store8; u.wait_pc = io.wait_pc; u.ops = io.ops; u.imms = io.imms;
+    std::vector<int> saved(m.L, 0);
+    io.ops.resize(new_n); io.imms.resize(new_n);
+    long nk = 0;
+    std::string t;
+    while (f >> t) {
+        if (t == "ins") {
+            int pc; std::string op; unsigned b[4];
+            f >> pc >> op >> b[0] >> b[1] >> b[2] >> b[3];
+            if (!f || pc < 0 || pc >= new_n) { why = "bad ins"; return false; }
+            io.ops[pc] = op; io.imms[pc] = b[0] | (b[1] << 8) | (b[2] << 16) | ((uint32_t)b[3] << 24);
+        } else if (t == "knot") {
+            int l, in, one, n; long long a;
+            f >> l >> in >> one >> a >> n;
+            if (!f || l < 0 || l >= m.L || n < 0 || n > m.D) { why = "bad knot"; return false; }
+            std::vector<std::pair<int, double>> outs(n);
+            for (auto& o : outs) f >> o.first >> o.second;
+            if (!f) { why = "bad knot outs"; return false; }
+            SLayer& s = m.ly[l];
+            if (!saved[l]) { u.layers.push_back({l, s}); saved[l] = 1; }
+            int idx = -1;
+            for (size_t j = 0; j < s.nr.size(); j++) { int ii; long long aa; if (knot_of(s, s.nr[j], one, &ii, &aa) && ii == in && aa == a) { idx = (int)j; break; } }
+            if (idx < 0 && s.nr.size() > 0) {   // dead / new knot: append gate (column ascending) + value
+                Neuron nn{};
+                nn.a0 = (int)s.nval.size();
+                std::vector<std::pair<int, double>> g = {{in, 1.0}};
+                if (a != 0) g.push_back({one, -(double)a});
+                std::sort(g.begin(), g.end());
+                for (auto& e : g) { s.ncol.push_back(e.first); s.nval.push_back(e.second); }
+                nn.a1 = nn.b0 = (int)s.nval.size();
+                s.ncol.push_back(one); s.nval.push_back(1.0);
+                nn.b1 = nn.o0 = nn.o1 = (int)s.nval.size();
+                s.nr.push_back(nn); idx = (int)s.nr.size() - 1;
+            }
+            Neuron& nn = s.nr[idx];
+            std::sort(outs.begin(), outs.end());
+            nn.o0 = (int)s.nval.size();
+            for (auto& o : outs) if (o.second != 0) { s.ncol.push_back(o.first); s.nval.push_back(o.second); }
+            nn.o1 = (int)s.nval.size();
+            nk++;
+        } else { why = "unknown record line " + t; return false; }
+    }
+    io.store8.assign(new_n, 0); io.wait_pc.assign(new_n, 0);
+    for (int pc = 0; pc < new_n; pc++) {
+        io.store8[pc] = io.ops[pc] == "i32.store8";
+        io.wait_pc[pc] = pc > 0 && io.ops[pc] == "output" && io.ops[pc - 1] == "i32.const" && io.imms[pc - 1] == 5;
+    }
+    for (int l = 0; l < m.L; l++) if (saved[l]) build_knots(m.ly[l]);
+    *gen_out = gen; *knots_out = nk;
+    return true;
+}
+
+static void undo_splice(Model& m, LiveIO& io, Undo& u) {
+    for (auto& p : u.layers) m.ly[p.first] = p.second;
+    io.store8 = u.store8; io.wait_pc = u.wait_pc; io.ops = u.ops; io.imms = u.imms;
 }
 
 static void classify(LiveIO& io, const Model& m) {
@@ -231,6 +395,8 @@ static void classify(LiveIO& io, const Model& m) {
 
 // ---------------------------------------------------------------- one session
 struct Result { int prompt = 0, generated = 0; double seconds = 0; bool halted = false; };
+
+static std::vector<Undo> g_undo;
 
 static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, int threads, int par_min, bool stream, LiveIO* io = nullptr) {
     int D = m.D, L = m.L, H = m.H;
@@ -275,14 +441,15 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
             seq++;
             s.out.mv(ho.data(), ao.data());
             for (int i = 0; i < D; i++) x[i] += ao[i];
-            if (threads > 1 && (int)s.nr.size() >= par_min) {
-                pool.run(&s, x.data());
-                std::fill(fo.begin(), fo.end(), 0.0);
+            std::fill(fo.begin(), fo.end(), 0.0);
+            const std::vector<Neuron>* list = &s.nr;
+            if (s.kb.on && eval_knots(s.kb, x.data(), fo.data())) list = &s.rest;
+            if (threads > 1 && (int)list->size() >= par_min) {
+                pool.run(&s, list, x.data());
                 for (int w = 0; w < threads; w++) for (int i = 0; i < D; i++) fo[i] += pool.part[w][i];
             } else {
-                std::fill(fo.begin(), fo.end(), 0.0);
                 const double* nv = s.nval.data(); const int* nc = s.ncol.data();
-                for (const Neuron& n : s.nr) {
+                for (const Neuron& n : *list) {
                     double a = 0; for (int kk = n.a0; kk < n.a1; kk++) a += nv[kk] * x[nc[kk]];
                     if (a <= 0) continue;
                     double b = 0; for (int kk = n.b0; kk < n.b1; kk++) b += nv[kk] * x[nc[kk]];
@@ -307,8 +474,33 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
                     fflush(stdout);
                     io->waits++;
                     io->input.clear(); io->in_pos = 0;
-                    std::string line; int ch; bool eof = true;
-                    while ((ch = fgetc(stdin)) != EOF) { eof = false; if (ch == '\n') break; line.push_back((char)ch); }
+                    std::string line; int ch; bool eof;
+                    while (true) {
+                        line.clear(); eof = true;
+                        while ((ch = fgetc(stdin)) != EOF) { eof = false; if (ch == '\n') break; line.push_back((char)ch); }
+                        if (eof || line.empty() || line[0] != '\x01') break;
+                        // meta command (never injected): splice / rollback while blocked in wait_input
+                        Model& mm = const_cast<Model&>(m);
+                        auto s0 = Clock::now();
+                        fputc(1, stdout);
+                        if (line.compare(1, 7, "splice ") == 0) {
+                            Undo u; std::string why; int g = 0; long nk = 0;
+                            if (apply_splice(mm, *io, line.substr(8), u, why, &g, &nk)) {
+                                g_undo.push_back(std::move(u));
+                                long l2 = 0; for (auto& sl : mm.ly) l2 = std::max<long>(l2, (long)sl.nr.size());
+                                printf("{\"ok\": true, \"gen\": %d, \"program_n\": %zu, \"knots_set\": %ld, \"l2_neurons\": %ld, \"replay_tokens\": 0, \"context\": %zu, \"seconds\": %.6f}\n",
+                                       g, io->ops.size(), nk, l2, ids.size(), secs(s0, Clock::now()));
+                            } else {
+                                if (!u.ops.empty()) undo_splice(mm, *io, u);  // only if the record got past its header checks
+                                printf("{\"ok\": false, \"error\": \"%s\"}\n", why.c_str());
+                            }
+                        } else if (line.compare(1, 8, "rollback") == 0) {
+                            if (g_undo.empty()) printf("{\"ok\": false, \"error\": \"nothing to roll back\"}\n");
+                            else { int g = g_undo.back().gen; undo_splice(mm, *io, g_undo.back()); g_undo.pop_back();
+                                   printf("{\"ok\": true, \"rolled_back\": %d, \"program_n\": %zu}\n", g, io->ops.size()); }
+                        } else printf("{\"ok\": false, \"error\": \"unknown meta command\"}\n");
+                        fflush(stdout);
+                    }
                     if (!eof) { io->input = line; io->input.push_back('\n'); }
                     auto b1 = Clock::now(); blocked += secs(b0, b1); seg0 = b1; gen_mark = r.generated;
                 }
@@ -357,6 +549,7 @@ int main(int argc, char** argv) {
         else if (a == "--program") program = argv[++i];
         else if (a == "--interactive") interactive = true;
         else if (a == "--input") input_file = argv[++i];
+        else if (a == "--no-fastpath") g_fastpath = false;
         else pos.push_back(a);
     }
     if (pos.size() % 2) { fprintf(stderr, "inputs must be in.tok out.trace pairs\n"); return 1; }
@@ -364,6 +557,8 @@ int main(int argc, char** argv) {
 
     auto tl = Clock::now();
     Model m; load(m, argv[1]);
+    long knot_blocks = 0;
+    for (auto& s : m.ly) { build_knots(s); knot_blocks += s.kb.on; }
     double tload = secs(tl, Clock::now());
     long neurons = 0; for (auto& s : m.ly) neurons += s.nr.size();
     if (interactive && (program.empty() || io.size() != 1)) { fprintf(stderr, "--interactive needs --program and exactly one in.tok out.trace pair\n"); return 1; }
@@ -383,8 +578,8 @@ int main(int argc, char** argv) {
         load_program_ops(batch_io, program.c_str()); classify(batch_io, m);
         if (!input_file.empty()) { std::ifstream fi(input_file, std::ios::binary); batch_io.input.assign(std::istreambuf_iterator<char>(fi), std::istreambuf_iterator<char>()); }
     }
-    printf("{\"model\": {\"vocab\": %d, \"d_model\": %d, \"layers\": %d, \"heads\": %d, \"d_ffn\": %d, \"live_neurons\": %ld, \"sparse_nnz\": %ld, \"load_seconds\": %.3f}}\n",
-           m.V, m.D, m.L, m.H, m.F, neurons, m.nnz, tload);
+    printf("{\"model\": {\"vocab\": %d, \"d_model\": %d, \"layers\": %d, \"heads\": %d, \"d_ffn\": %d, \"live_neurons\": %ld, \"sparse_nnz\": %ld, \"load_seconds\": %.3f, \"fastpath\": %s, \"knot_blocks\": %ld}}\n",
+           m.V, m.D, m.L, m.H, m.F, neurons, m.nnz, tload, g_fastpath ? "true" : "false", knot_blocks);
     fflush(stdout);
 
     std::atomic<int> next{0};
