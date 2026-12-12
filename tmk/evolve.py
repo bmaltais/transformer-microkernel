@@ -831,7 +831,7 @@ class Evolver:
             return rec, stage
         for i, r in enumerate(cand):
             if not r["halted"]:
-                rec["reason"] = f"watchdog: did not halt within {self.gate_max_gen} tokens (session {i}, {r.get('aborted')})"
+                rec["reason"] = f"did not halt within {self.gate_max_gen} tokens (session {i}; watchdog {r.get('aborted')})"
                 return rec, stage
         if not post_ok(cand[-1]["stdout"]):
             rec["reason"] = "in-weights POST failed on the candidate"
@@ -875,6 +875,7 @@ class Evolver:
             old = sum(r["generated_tokens"] for r in base[n_reg:])
             rec["bench_tokens_before"] = rec["bench_tokens_live"] = old
             rec["bench_tokens_after"] = bench
+            rec["tok_per_s_before"] = round(old / max(sum(r["seconds"] for r in base[n_reg:]), 1e-9), 1)
             rec["token_delta"] = bench - old
             if not bench < old * (1 - self.min_gain):
                 rec["reason"] = f"not enough token reduction ({old} -> {bench}, need >= {self.min_gain:.0%} fewer)"
