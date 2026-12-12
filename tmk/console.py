@@ -146,10 +146,14 @@ class Console:
             return fin
 
     def kill(self):
-        with self.lock:
-            self.closed = True
+        """Hard stop WITHOUT taking self.lock: a hung command may hold it (SIGTERM must not deadlock).
+        Killing the engine makes a blocked run() fail fast, which then releases the lock."""
+        self.closed = True
+        try:
+            if self.evolve and self.sh.pool:
+                self.sh.pool.stop_ev.set()
+        finally:
             try:
-                if self.evolve and self.sh.pool:
-                    self.sh.pool.stop_ev.set()
-            finally:
                 self.live_shell.kill()
+            except Exception:  # noqa: BLE001
+                pass

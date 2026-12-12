@@ -37,6 +37,8 @@ from .console import Console
 from .shell import missing_commands, sanitize
 
 PROMPT = "tmk$ "
+MAX_LINE = 4096  # PTY line buffer cap (extra typed chars are ignored)
+DEFAULT_MAX_SESSIONS = 16
 EXIT_WORDS = ("exit", "logout", ":quit", ":q")
 DEFAULT_HOST_KEY = os.path.join(".tmk_ssh", "host_key")
 
@@ -88,10 +90,11 @@ class _Server(asyncssh.SSHServer):
         self.bridge = bridge
 
     def connection_made(self, conn):
+        self.conn = conn
         self.bridge.connections.add(conn)
 
     def connection_lost(self, exc):
-        pass
+        self.bridge.connections.discard(getattr(self, "conn", None))
 
     def begin_auth(self, username):
         return self.bridge.require_auth  # False = no authentication (loopback dev / explicit opt-in)
@@ -105,7 +108,12 @@ class _Server(asyncssh.SSHServer):
 
 class SSHBridge:
     def __init__(self, opts, host="127.0.0.1", port=2222, host_key=DEFAULT_HOST_KEY, authorized_keys=None,
-                 allow_no_auth=False, log=None):
+                 allow_no_auth=False, log=None, max_sessions=DEFAULT_MAX_SESSIONS):
+        if int(max_sessions) < 1:
+            raise ValueError("--ssh-max-sessions must be >= 1")
+        self.max_sessions = int(max_sessions)
+        self.active = 0  # open sessions (event-loop confined, so a plain counter is the semaphore)
+        self.rejected = 0
         self.opts, self.host, self.port = opts, host, port
         self.host_key_path, self.authorized_keys = host_key, authorized_keys
         self.policy = check_auth_policy(host, authorized_keys, allow_no_auth)  # fail fast, before anything starts
@@ -177,6 +185,15 @@ class SSHBridge:
     # ------------------------------------------------------------------ per connection
     async def _handle(self, process):
         task = asyncio.current_task()
+        if self.active >= self.max_sessions:
+            self.rejected += 1
+            try:
+                process.stderr.write(f"tmk-os: too many sessions (max {self.max_sessions}); try again later\r\n")
+                process.exit(1)
+            except Exception:  # noqa: BLE001
+                pass
+            return
+        self.active += 1
         self.tasks.add(task)
         self.served += 1
         console = None
@@ -212,6 +229,7 @@ class SSHBridge:
                 process.exit(code)
             except Exception:  # noqa: BLE001
                 pass
+            self.active -= 1
             self.tasks.discard(task)
 
     async def _run(self, console, line):
@@ -328,26 +346,31 @@ class SSHBridge:
                 elif ch == "\x0c":  # Ctrl-L: clear screen, keep the line
                     w("\x1b[H\x1b[2J" + PROMPT + "".join(buf))
                 elif ch == "\t" or ch >= " ":
-                    if ch == "\x7f":
-                        continue
+                    if ch == "\x7f" or len(buf) >= MAX_LINE:
+                        continue  # line full: ignore until Enter / Backspace / Ctrl-C / Ctrl-U
                     buf.append(ch)
                     w(ch)
                 # every other control byte is ignored (sanitize() would drop it anyway)
 
 
-def _close_or_kill(console):
+def _close_or_kill(console, timeout=30.0):
+    """Graceful close if the console lock frees up in time, else a lock-free hard kill
+    (a hung command holding the lock must not block shutdown)."""
+    if not console.lock.acquire(timeout=timeout):
+        console.kill()
+        return
     try:
         console.close()
     except Exception:  # noqa: BLE001
-        try:
-            console.kill()
-        except Exception:  # noqa: BLE001
-            pass
+        console.kill()
+    finally:
+        console.lock.release()
 
 
-async def serve(opts, host, port, host_key, authorized_keys=None, allow_no_auth=False, ready=None):
+async def serve(opts, host, port, host_key, authorized_keys=None, allow_no_auth=False, ready=None,
+                max_sessions=DEFAULT_MAX_SESSIONS):
     """Run until SIGINT / SIGTERM, then shut down gracefully."""
-    bridge = SSHBridge(opts, host, port, host_key, authorized_keys, allow_no_auth)
+    bridge = SSHBridge(opts, host, port, host_key, authorized_keys, allow_no_auth, max_sessions=max_sessions)
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -371,5 +394,6 @@ def main_ssh(opts):
     except ValueError as e:
         print(f"tmk-ssh: {e}", file=sys.stderr)
         return 2
-    asyncio.run(serve(opts, opts.ssh_host, opts.ssh_port, opts.ssh_host_key, opts.ssh_authorized_keys, opts.ssh_allow_no_auth))
+    asyncio.run(serve(opts, opts.ssh_host, opts.ssh_port, opts.ssh_host_key, opts.ssh_authorized_keys, opts.ssh_allow_no_auth,
+                      max_sessions=getattr(opts, "ssh_max_sessions", DEFAULT_MAX_SESSIONS)))
     return 0

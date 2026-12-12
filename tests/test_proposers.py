@@ -13,7 +13,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import tmk.bake as bake  # noqa: E402
-from tmk.evolve import (MOCK_LIBRARY, Evolver, EvolvingShell, OpenAIProposer, ProposerError, QueueProposer,  # noqa: E402
+from tmk.evolve import (MAX_RESPONSE_BYTES, MOCK_LIBRARY, Evolver, EvolvingShell, OpenAIProposer, ProposerError, QueueProposer,  # noqa: E402
                         chat_completions_url, extract_c, make_proposer)
 from tmk.kernel import KERNEL_BIN  # noqa: E402
 from tmk.runner import ENGINE  # noqa: E402
@@ -39,7 +39,16 @@ class _H(http.server.BaseHTTPRequestHandler):
         mode = srv.mode
         if mode == "sleep":
             time.sleep(3)
-        if mode == "500":
+        if mode == "redirect":
+            self.send_response(302)
+            self.send_header("Location", srv.redirect_to)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if mode == "huge":
+            out = b'{"choices": [{"message": {"content": "' + b"x" * (2 * 1024 * 1024 + 10) + b'"}}]}'
+            self.send_response(200)
+        elif mode == "500":
             out = json.dumps({"error": f"boom, your key was {self.headers.get('Authorization')}"}).encode()
             self.send_response(500)
         elif mode == "garbage":
@@ -297,3 +306,67 @@ def test_template_key_covers_bake_py(tmp_path, monkeypatch):
     with open(cp, "a") as f:
         f.write("\n# changed expansion logic\n")
     assert bake.template_key() != k0
+
+
+def _serve(mode):
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _H)
+    srv.seen, srv.mode, srv.daemon_threads = [], mode, True
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def test_openai_redirect_never_forwards_the_key(monkeypatch):
+    """B1: a 302 to another host must not be followed (the Bearer token would go with it)."""
+    monkeypatch.setenv("TMK_TEST_KEY", SECRET)
+    target = _serve("ok")
+    src = _serve("redirect")
+    try:
+        # different host name (localhost vs 127.0.0.1) and port: a cross-host redirect
+        src.redirect_to = f"http://localhost:{target.server_address[1]}/v1/chat/completions"
+        p = OpenAIProposer(f"http://127.0.0.1:{src.server_address[1]}", "m", api_key_env="TMK_TEST_KEY", timeout=5)
+        with pytest.raises(ProposerError, match="refusing to follow HTTP 302 redirect") as e:
+            p.propose("grow", "rev")
+        assert SECRET not in str(e.value)
+        assert src.seen and src.seen[0]["auth"] == "Bearer " + SECRET  # sent only to the configured host
+        assert target.seen == []  # never reached, so never saw the Authorization header
+        # queue webhooks do not follow redirects either
+        qp = QueueProposer(str(_tmpdir()), timeout=0.3, webhook=f"http://127.0.0.1:{src.server_address[1]}/hook", poll=0.05)
+        with pytest.raises(ProposerError, match="no answer"):
+            qp.propose("grow", "rev")
+        assert qp.last_webhook["ok"] is False and target.seen == []
+    finally:
+        for s_ in (src, target):
+            s_.shutdown()
+            s_.server_close()
+
+
+def _tmpdir():
+    return tempfile.mkdtemp(prefix="tmk_q_test_")
+
+
+def test_non_http_schemes_rejected(tmp_path):
+    for bad in ("file:///etc/passwd", "ftp://h/v1", "data:text/plain,x", "gopher://h", "http://", "/v1/chat", ""):
+        with pytest.raises((ProposerError, ValueError)):  # "" -> "needs a base URL"
+            OpenAIProposer(bad, "m")
+        with pytest.raises(ProposerError):
+            chat_completions_url(bad)
+    with pytest.raises(ProposerError):
+        QueueProposer(str(tmp_path / "q"), webhook="file:///tmp/x")
+    assert chat_completions_url("HTTPS://api.x.ai/v1") == "HTTPS://api.x.ai/v1/chat/completions"
+    # the CLI refuses it up front
+    import subprocess
+    r = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "run.py"),
+                        "-i", "--evolve", "--proposer", "openai", "--proposer-url", "file:///etc/passwd", "--proposer-model", "m"],
+                       capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+    assert r.returncode == 2 and "http:// or https://" in r.stderr
+
+
+def test_openai_response_size_cap():
+    srv = _serve("huge")
+    try:
+        p = OpenAIProposer(f"http://127.0.0.1:{srv.server_address[1]}", "m", timeout=10)
+        with pytest.raises(ProposerError, match=f"exceeds {MAX_RESPONSE_BYTES} bytes"):
+            p.propose("grow", "rev")
+    finally:
+        srv.shutdown()
+        srv.server_close()

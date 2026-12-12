@@ -26,6 +26,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.request
 from dataclasses import dataclass
 
 from .kernel import ROOT, compile_kernel, input_tokens, session_input
@@ -242,10 +243,34 @@ class CommandProposer:
         return Proposal(name, _HDR.format(n=name, p="cmd") + src, default_cases(name))
 
 
+MAX_RESPONSE_BYTES = 2 * 1024 * 1024  # cap on any proposer HTTP response body
+
+
+def check_http_url(url, what="URL"):
+    """Only http:// and https:// with a host (no file://, ftp://, data:, ...)."""
+    from urllib.parse import urlsplit
+
+    u = urlsplit((url or "").strip())
+    if u.scheme.lower() not in ("http", "https") or not u.netloc:
+        raise ProposerError(f"{what} must be an http:// or https:// URL with a host (got scheme {u.scheme or 'none'!r})")
+    return url.strip()
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Never follow 3xx: a redirect could forward 'Authorization: Bearer ...' to another host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _opener():
+    return urllib.request.build_opener(_NoRedirect)
+
+
 def chat_completions_url(base):
     """<base>/v1/chat/completions, tolerating a trailing slash, a base that already
-    ends in /v1 (or any /vN), or a full .../chat/completions URL."""
-    b = (base or "").strip().rstrip("/")
+    ends in /v1 (or any /vN), or a full .../chat/completions URL. http(s) only."""
+    b = check_http_url(base, "proposer URL").rstrip("/")
     if b.endswith("/chat/completions"):
         return b
     if re.search(r"/v\d+$", b):
@@ -295,9 +320,11 @@ class OpenAIProposer:
             headers["Authorization"] = "Bearer " + key
         req = urllib.request.Request(self.url, data=body, headers=headers, method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                raw = resp.read()
+            with _opener().open(req, timeout=self.timeout) as resp:
+                raw = resp.read(MAX_RESPONSE_BYTES + 1)
         except urllib.error.HTTPError as e:
+            if 300 <= e.code < 400:
+                raise ProposerError(f"openai: refusing to follow HTTP {e.code} redirect from {self.url}") from None
             raise ProposerError(f"openai: HTTP {e.code} from {self.url}") from None
         except (TimeoutError, socket.timeout):
             raise ProposerError(f"openai: timed out after {self.timeout:g}s ({self.url})") from None
@@ -308,6 +335,8 @@ class OpenAIProposer:
             raise ProposerError(self._redact(f"openai: cannot reach {self.url}: {reason}", key)) from None
         except OSError as e:
             raise ProposerError(self._redact(f"openai: network error: {e.__class__.__name__}", key)) from None
+        if len(raw) > MAX_RESPONSE_BYTES:
+            raise ProposerError(f"openai: response exceeds {MAX_RESPONSE_BYTES} bytes")
         try:
             content = json.loads(raw)["choices"][0]["message"]["content"]
         except (ValueError, KeyError, IndexError, TypeError):
@@ -332,6 +361,8 @@ class QueueProposer:
     def __init__(self, qdir, timeout=600.0, webhook=None, poll=0.2):
         if not qdir:
             raise ValueError("queue proposer needs a directory")
+        if webhook:
+            webhook = check_http_url(webhook, "proposer webhook")
         self.dir, self.timeout, self.webhook, self.poll = os.path.abspath(qdir), float(timeout), webhook, poll
         self.inbox, self.outbox = os.path.join(self.dir, "inbox"), os.path.join(self.dir, "outbox")
         self.done = os.path.join(self.dir, "done")
@@ -350,7 +381,7 @@ class QueueProposer:
                            "response_paths": req["respond_to"]}).encode()
         try:
             r = urllib.request.Request(self.webhook, data=body, headers={"Content-Type": "application/json"}, method="POST")
-            with urllib.request.urlopen(r, timeout=min(10.0, self.timeout)) as resp:
+            with _opener().open(r, timeout=min(10.0, self.timeout)) as resp:
                 self.last_webhook = {"ok": True, "status": resp.status}
         except Exception as e:  # noqa: BLE001  (non-fatal: the file queue is the source of truth)
             self.last_webhook = {"ok": False, "error": e.__class__.__name__}

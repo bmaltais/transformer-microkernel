@@ -271,3 +271,82 @@ def test_ssh_public_key_auth(tmp_path):
     finally:
         assert srv.stop() == 0
     assert engines_under(str(srv.tmp)) == []
+
+
+def test_ssh_session_cap_line_cap_and_connection_cleanup(tmp_path):
+    """M3: --ssh-max-sessions refuses excess sessions, the PTY line buffer is capped at 4096,
+    closed connections leave bridge.connections. In-process bridge so its state is inspectable."""
+    import argparse
+
+    from tmk.ssh_server import MAX_LINE, SSHBridge
+
+    with pytest.raises(ValueError):
+        SSHBridge(argparse.Namespace(), max_sessions=0, host_key=str(tmp_path / "k"))
+    p = subprocess.run([sys.executable, os.path.join(ROOT, "run.py"), "--ssh", "--ssh-max-sessions", "0"],
+                       capture_output=True, text=True, timeout=60)
+    assert p.returncode == 2 and "--ssh-max-sessions must be >= 1" in p.stderr
+    opts = argparse.Namespace(threads=1, evolve=False, session=None, verbose=False)
+
+    async def go():
+        br = SSHBridge(opts, "127.0.0.1", 0, str(tmp_path / "hk"), max_sessions=1, log=lambda m: None)
+        await br.start()
+        try:
+            conn1, proc1, banner = await _pty(br.port)
+            assert br.active == 1 and len(br.connections) == 1
+            # second session while the cap (1) is reached: refused cleanly
+            async with asyncssh.connect("127.0.0.1", br.port, known_hosts=None, username="x") as c2:
+                r = await c2.run("echo nope", timeout=60)
+                assert r.exit_status == 1 and "too many sessions (max 1)" in r.stderr and r.stdout == ""
+            assert br.rejected == 1
+            # line cap: 5000 typed chars -> only 4096 echoed/kept; Ctrl-C still works, then a normal command
+            proc1.stdin.write("x" * 5000)
+            await asyncio.sleep(1.0)
+            proc1.stdin.write("\x03")
+            out = await _read_until(proc1)
+            assert out.count("x") == MAX_LINE and out.endswith("^C\r\n" + PROMPT)
+            proc1.stdin.write("y" * 5000 + "\x7f" * 3 + "\x15")  # backspace + Ctrl-U still honored at the cap
+            await asyncio.sleep(1.0)
+            assert body(await _cmd(proc1, "echo ok")) == "ok\r\n"
+            proc1.stdin.write("exit\r")
+            await asyncio.wait_for(proc1.wait_closed(), 60)
+            conn1.close()
+            await conn1.wait_closed()
+            deadline = time.time() + 20
+            while (br.connections or br.active) and time.time() < deadline:
+                await asyncio.sleep(0.1)
+            assert br.connections == set() and br.active == 0  # connection_lost cleanup
+            # the slot is free again
+            async with asyncssh.connect("127.0.0.1", br.port, known_hosts=None, username="x") as c3:
+                r = await c3.run("echo again", timeout=60)
+                assert r.exit_status == 0 and r.stdout == "again\n"
+        finally:
+            await br.shutdown()
+        assert br.connections == set()
+
+    asyncio.run(go())
+
+
+def test_console_kill_does_not_wait_for_a_held_lock():
+    """H2: a hung command holding Console.lock must not deadlock SIGTERM shutdown."""
+    import argparse
+
+    from tmk.console import Console
+    from tmk.ssh_server import _close_or_kill
+
+    con = Console(argparse.Namespace(threads=1, evolve=False, session=None), log=lambda m: None)
+    held, release = threading.Event(), threading.Event()
+
+    def hog():  # stands in for a run() stuck inside the engine
+        with con.lock:
+            held.set()
+            release.wait(30)
+
+    t = threading.Thread(target=hog, daemon=True)
+    t.start()
+    assert held.wait(10)
+    t0 = time.time()
+    _close_or_kill(con, timeout=0.5)  # lock busy -> lock-free hard kill
+    assert time.time() - t0 < 5
+    assert con.closed and con.live_shell.p.poll() is not None  # engine process is gone
+    release.set()
+    t.join(10)

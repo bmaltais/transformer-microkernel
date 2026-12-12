@@ -112,6 +112,7 @@ def main():
     ap.add_argument("--ssh-port", type=int, default=2222, help="port (0 = pick a free one)")
     ap.add_argument("--ssh-authorized-keys", default=None, help="authorized_keys file (required off loopback)")
     ap.add_argument("--ssh-allow-no-auth", action="store_true", help="allow a non-loopback bind without authentication (unsafe)")
+    ap.add_argument("--ssh-max-sessions", type=int, default=16, help="max concurrent SSH sessions (excess are refused)")
     ap.add_argument("--ssh-host-key", default=os.path.join(".tmk_ssh", "host_key"), help="Ed25519 host key (generated if missing)")
     a = ap.parse_args()
     if not (0.0 < a.min_gain < 1.0):
@@ -120,6 +121,17 @@ def main():
         ap.error("--proposer-timeout must be > 0")
     if a.evolve and a.proposer == "openai" and not (a.proposer_url and a.proposer_model):
         ap.error("--proposer openai needs --proposer-url and --proposer-model (or $TMK_PROPOSER_URL / $TMK_PROPOSER_MODEL)")
+    if a.ssh_max_sessions < 1:
+        ap.error("--ssh-max-sessions must be >= 1")
+    if a.evolve and a.proposer == "openai" and a.proposer_url:
+        from tmk.evolve import ProposerError, check_http_url
+
+        try:
+            check_http_url(a.proposer_url, "--proposer-url")
+            if a.proposer_webhook:
+                check_http_url(a.proposer_webhook, "--proposer-webhook")
+        except ProposerError as e:
+            ap.error(str(e))
     if a.evolve and a.proposer == "queue" and not a.proposer_dir:
         ap.error("--proposer queue needs --proposer-dir (or $TMK_PROPOSER_DIR)")
     if a.ssh:
