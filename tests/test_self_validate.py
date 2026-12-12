@@ -303,9 +303,22 @@ def test_b2_wedge_chained_revert_restores_to_the_engine_generation(monkeypatch):
     sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9)
     ev = sh.ev
     gen0 = _sha_files(live)
+    bdir = live.builtins
+    bt = os.path.join(bdir, "builtins.txt")
+    bt0 = open(bt, "rb").read()                      # generation-0 builtins.txt
+    bad1_c, good2_c = os.path.join(bdir, "bad1.c"), os.path.join(bdir, "good2.c")
+    assert not os.path.exists(bad1_c) and not os.path.exists(good2_c)
     with ev.lock:                                   # 0 -> 1 (bad) then 1 -> 2 (good), shell still on generation 0
-        ev._backup("bad1", "grow"); live.generation = 1
-        ev._backup("good2", "grow"); live.generation = 2
+        ev._backup("bad1", "grow"); live.generation = 1   # first grow: creates bad1.c, registers it
+        open(bad1_c, "w").write("/* bad1 */\n")
+        open(bt, "ab").write(b"bad1\n")
+        bt1 = open(bt, "rb").read()
+        ev._backup("good2", "grow"); live.generation = 2  # second grow: creates good2.c (only in slot 2), registers it
+        open(good2_c, "w").write("/* good2 */\n")
+        open(bt, "ab").write(b"good2\n")
+    slot1, slot2 = ev._read_slot(1)["files"], ev._read_slot(2)["files"]
+    assert good2_c not in slot1 and slot2[good2_c] is None   # good2.c is touched only by the second promotion
+    assert bad1_c not in slot2 and slot1[bad1_c] is None
     real = EvolvingShell.hot_swap
 
     def failing(self, skip=(), check_post=False):
@@ -317,6 +330,9 @@ def test_b2_wedge_chained_revert_restores_to_the_engine_generation(monkeypatch):
     assert live.generation == 3 and sh.gen == 3 and _sha_files(live) == gen0     # back to generation-0 files, in sync
     assert sh.ledger.u["bad1"].failures == 1 and sh.ledger.u["good2"].failures == 1
     assert not os.path.exists(ev._slot(1)) and not os.path.exists(ev._slot(2))
+    assert not os.path.exists(good2_c)                # file touched only by the second promotion is removed
+    assert not os.path.exists(bad1_c)                 # file created by the first promotion is removed
+    assert open(bt, "rb").read() == bt0 != bt1         # builtins.txt back to generation 0 (oldest backup wins)
     monkeypatch.setattr(EvolvingShell, "hot_swap", real)
     assert sh.poll() == []                                                     # no more swaps: not wedged
     assert strip_echo(sh.run("pwd")["stdout"]) == "/\n"

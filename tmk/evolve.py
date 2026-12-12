@@ -971,8 +971,8 @@ class Evolver:
     def revert(self, target_gen, prev_gen):
         """Undo every promotion after prev_gen (the generation the old, still-live engine runs) up to target_gen, the
         generation whose live POST failed. Chained (B2-wedge): slots are walked from target_gen down to prev_gen + 1
-        and every link g-1 -> g must exist and match; the files of slot prev_gen + 1 (the state before the first bad
-        promotion) are restored atomically, the generation is bumped (stale candidates) and the chain's slots removed.
+        and every link g-1 -> g must exist and match; the slots' file manifests are merged newest -> oldest (oldest
+        backup wins per path, so files touched only by later promotions are restored too) and restored atomically, the generation is bumped (stale candidates) and the chain's slots removed.
         Returns (new_generation, [manifests newest first]) or (None, reason) when the guard refuses."""
         with self.lock:
             if target_gen != self.live.generation:
@@ -987,7 +987,10 @@ class Evolver:
                 if man.get("generation") != g - 1 or man.get("target") != g:
                     return None, f"rollback slot mismatch (slot {man.get('generation')}->{man.get('target')}, want {g - 1}->{g})"
                 chain.append(man)
-            for dst, src in chain[-1]["files"].items():   # slot prev_gen + 1 holds the files of prev_gen
+            files = {}
+            for man in chain:  # newest -> oldest, so the oldest backup wins per path
+                files.update(man["files"])
+            for dst, src in files.items():
                 if src is None:
                     if os.path.exists(dst):
                         os.remove(dst)
