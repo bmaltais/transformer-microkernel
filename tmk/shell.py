@@ -1,0 +1,136 @@
+"""Live persistent shell: one engine process, one kernel session, KV/hull state
+kept alive between commands (wait_input injection, no history replay)."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import tempfile
+import time
+
+from .kernel import KERNEL_BIN, KERNEL_TXT, input_tokens
+from .runner import ENGINE, RS
+
+
+NAK = "\x15"  # kernel prefix of a "command not found" error (structured detection)
+UNSAFE = "\x00\x04\x05\r"  # protocol bytes; the kernel also drops every control byte but \t
+_NOT_FOUND = re.compile(NAK + r"([^\s\x15]+): command not found\n")
+
+
+def sanitize(line: str) -> str:
+    """Strip bytes that could end the session (NUL), fake protocol events or desync the host."""
+    return "".join(ch for ch in line if ch not in UNSAFE)
+
+
+def missing_commands(stdout: str):
+    """Names the kernel reported as not found (NAK-prefixed, so file contents that merely
+    contain the words 'command not found' never match)."""
+    return _NOT_FOUND.findall(stdout)
+
+
+def clean(text: str) -> str:
+    """Remove host-only control bytes (record separators, NAK marker, SUB)."""
+    return text.replace(RS, "").replace(NAK, "").replace("\x1a", "")
+
+
+def split_records(text: str):
+    """Kernel records ("$ cmd\\n<output>") of one interactive step."""
+    return [r for r in text.split(RS) if r]
+
+
+def strip_echo(text: str) -> str:
+    """Drop the kernel's "$ cmd" echo lines (for a human at a TTY)."""
+    out = []
+    for rec in split_records(text):
+        out.append(rec.split("\n", 1)[1] if rec.startswith("$ ") and "\n" in rec else ("" if rec.startswith("$ ") else rec))
+    return clean("".join(out))
+
+
+class LiveShell:
+    """Drive tmk_engine --interactive. Each run(line) injects the line's bytes into
+    the running session and returns when the kernel blocks for the next line."""
+
+    def __init__(self, model=KERNEL_BIN, program=KERNEL_TXT, threads=1, engine=ENGINE):
+        self.model, self.program = model, program
+        self.tmp = tempfile.mkdtemp(prefix="tmk_live_")
+        self.tok = os.path.join(self.tmp, "boot.tok")
+        self.trace_path = os.path.join(self.tmp, "live.trace")
+        with open(self.tok, "w") as f:
+            f.write(" ".join(input_tokens("")))  # empty prompt = boot the live shell
+        t0 = time.time()
+        self.p = subprocess.Popen(
+            [engine, model, "--threads", str(threads), "--program", program, "--interactive", self.tok, self.trace_path],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        self.history: list[str] = []
+        self.steps: list[dict] = []
+        self.halted = None
+        out, st = self._read_until_wait()
+        self.boot = {"stdout": out, **st, "wall_seconds": time.time() - t0}
+
+    def _read_until_wait(self):
+        buf = bytearray()
+        while True:
+            b = self.p.stdout.read(1)
+            if not b:
+                raise RuntimeError(f"engine exited: {self.p.stderr.read().decode(errors='replace')}")
+            if b in (b"\x05", b"\x04"):
+                st = json.loads(self.p.stdout.readline())
+                if b == b"\x04":
+                    self.halted = st
+                return bytes(buf).decode("utf-8", errors="replace"), st
+            buf += b
+
+    def run(self, line: str) -> dict:
+        """Run one command line in the live session. Returns stdout (raw records,
+        with the kernel's "$ cmd" echo) plus the tokens generated for this line only."""
+        if "\n" in line:
+            raise ValueError("one line at a time")
+        line = sanitize(line)
+        t0 = time.time()
+        self.p.stdin.write(line.encode("utf-8") + b"\n")
+        self.p.stdin.flush()
+        out, st = self._read_until_wait()
+        step = {"line": line, "stdout": out, "generated_tokens": st["segment_generated"],
+                "engine_seconds": st["segment_seconds"], "context_tokens": st["context"],
+                "wall_seconds": time.time() - t0}
+        self.history.append(line)
+        self.steps.append(step)
+        return step
+
+    def close(self) -> dict:
+        """EOF -> kernel reads byte 0 and halts. Returns final stats + full token trace."""
+        if self.halted is None:
+            self.p.stdin.close()
+            self._read_until_wait()
+        self.p.wait()
+        err = self.p.stderr.read().decode(errors="replace")
+        with open(self.trace_path) as f:
+            tokens = f.read().split()
+        return {**(self.halted or {}), "tokens": tokens, "engine_stderr": err}
+
+    def kill(self):
+        """Hard-stop the engine (error paths)."""
+        if self.p.poll() is None:
+            self.p.kill()
+        try:
+            self.p.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
+        for f in (self.p.stdin, self.p.stdout, self.p.stderr):
+            try:
+                f.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        if self.p.poll() is None:
+            try:
+                self.close()
+            except Exception:
+                self.p.kill()

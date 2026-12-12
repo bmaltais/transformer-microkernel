@@ -350,18 +350,6 @@ static char *argv[MAXARGS];
 static int argc;
 static char iobuf[PIPECAP];
 
-static int cmd_cat(void) {
-    int i, n;
-    if (argc < 2) { while ((n = read(0, iobuf, PIPECAP)) > 0) write(1, iobuf, n); return 0; }
-    for (i = 1; i < argc; i++) {
-        int fd = open(argv[i], M_READ);
-        if (fd < 0) { err("cat", "no such file", argv[i]); continue; }
-        while ((n = read(fd, iobuf, PIPECAP)) > 0) write(1, iobuf, n);
-        close(fd);
-    }
-    return 0;
-}
-
 /* read whole input (stdin or argv[first]) into iobuf, returns length or -1 */
 static int slurp(int first) {
     int fd = 0, n, tot = 0;
@@ -371,102 +359,10 @@ static int slurp(int first) {
     return tot;
 }
 
-static int cmd_wc(void) {
-    int n = slurp(1), i, l = 0, w = 0, inw = 0;
-    if (n < 0) return 1;
-    for (i = 0; i < n; i++) {
-        char c = iobuf[i];
-        if (c == '\n') l++;
-        int sp = 0;
-        if (c == ' ') sp = 1;
-        if (c == '\n') sp = 1;
-        if (c == '\t') sp = 1;
-        if (sp) { inw = 0; } else { w = w + 1 - inw; inw = 1; }
-    }
-    putn_fd(1, l); putc_fd(1, ' '); putn_fd(1, w); putc_fd(1, ' '); putn_fd(1, n);
-    if (argc > 1) { putc_fd(1, ' '); puts_fd(1, argv[1]); }
-    putc_fd(1, '\n');
-    return 0;
-}
-
-static int cmd_grep(void) {
-    if (argc < 2) { err("grep", "usage: grep PAT [FILE]", 0); return 2; }
-    int n = slurp(2);
-    if (n < 0) return 2;
-    const char *pat = argv[1];
-    int pl = slen(pat), s = 0, i, found = 1;
-    for (i = 0; i <= n; i++) {
-        if (i < n) { if (iobuf[i] != '\n') continue; }
-        if (i > s) {
-            int j, hit = 0;
-            for (j = s; j + pl <= i; j++) {
-                int k = 0;
-                while (k < pl) { if (iobuf[j + k] != pat[k]) break; k++; }
-                if (k == pl) { hit = 1; break; }
-            }
-            if (hit) { write(1, iobuf + s, i - s); putc_fd(1, '\n'); found = 0; }
-        }
-        s = i + 1;
-    }
-    return found;
-}
-
 static int atoi_s(const char *p) {
     int n = 0;
     while (*p >= '0') { if (*p > '9') break; int t = n + n; int t8 = t + t; t8 = t8 + t8; n = t8 + t + (*p - '0'); p++; }
     return n;
-}
-
-static int cmd_head(void) {
-    int lines = 10, first = 1;
-    if (argc > 2) { if (seq(argv[1], "-n")) { lines = atoi_s(argv[2]); first = 3; } }
-    int n = slurp(first), i, e = 0;
-    if (n < 0) return 1;
-    for (i = 0; i < n; i++) { if (e >= lines) break; if (iobuf[i] == '\n') e++; }
-    write(1, iobuf, i);
-    return 0;
-}
-
-static int cmd_tr(void) {
-    if (argc < 3) { err("tr", "usage: tr SET1 SET2", 0); return 1; }
-    const char *a = argv[1], *b = argv[2];
-    int bl = slen(b), n = slurp(3), i;
-    if (n < 0) return 1;
-    for (i = 0; i < n; i++) {
-        int k = 0;
-        while (a[k]) {
-            if (a[k] == iobuf[i]) { int j = k; if (j >= bl) j = bl - 1; iobuf[i] = b[j]; break; }
-            k++;
-        }
-    }
-    write(1, iobuf, n);
-    return 0;
-}
-
-static int cmd_ls(void) {
-    const char *path = argc > 1 ? argv[1] : ".";
-    int fd = open(path, M_READ);
-    if (fd < 0) { err("ls", "no such file or directory", path); return 1; }
-    char name[NAMELEN];
-    int t;
-    if (ftab[cur->fd[fd]].kind == F_FILE) { puts_fd(1, path); putc_fd(1, '\n'); close(fd); return 0; }
-    while ((t = syscall(SYS_READDIR, fd, (int)name, 0)) > 0) {
-        puts_fd(1, name);
-        if (t == T_DIR) putc_fd(1, '/');
-        putc_fd(1, '\n');
-    }
-    close(fd);
-    return 0;
-}
-
-static int cmd_stat(void) {
-    int st[3], i, rc = 0;
-    for (i = 1; i < argc; i++) {
-        if (syscall(SYS_STAT, (int)argv[i], (int)st, 0) < 0) { err("stat", "no such file", argv[i]); rc = 1; continue; }
-        puts_fd(1, argv[i]); puts_fd(1, st[0] == T_DIR ? ": dir inode=" : ": file inode=");
-        putn_fd(1, st[2]); puts_fd(1, " size="); putn_fd(1, st[1]); putc_fd(1, '\n');
-    }
-    return rc;
 }
 
 static void pwd_rec(int ino) {
@@ -475,16 +371,7 @@ static void pwd_rec(int ino) {
     putc_fd(1, '/'); puts_fd(1, itab[ino].name);
 }
 
-static int cmd_ps(void) {
-    int i;
-    puts_fd(1, "PID PPID CMD\n");
-    for (i = 0; i < NPROC; i++) {
-        if (ptab[i].state == 0) continue;
-        putn_fd(1, ptab[i].pid); putc_fd(1, ' '); putn_fd(1, ptab[i].ppid); putc_fd(1, ' ');
-        puts_fd(1, ptab[i].name); putc_fd(1, '\n');
-    }
-    return 0;
-}
+#include "tmk_builtins.inc"
 
 static int run_cmd(void) {
     const char *c = argv[0];
@@ -493,12 +380,7 @@ static int run_cmd(void) {
         for (i = 1; i < argc; i++) { if (i > 1) putc_fd(1, ' '); puts_fd(1, argv[i]); }
         putc_fd(1, '\n'); return 0;
     }
-    if (seq(c, "cat")) return cmd_cat();
-    if (seq(c, "ls")) return cmd_ls();
-    if (seq(c, "wc")) return cmd_wc();
-    if (seq(c, "grep")) return cmd_grep();
-    if (seq(c, "head")) return cmd_head();
-    if (seq(c, "tr")) return cmd_tr();
+#include "tmk_dispatch.inc"
     if (seq(c, "mkdir")) {
         for (i = 1; i < argc; i++) if (syscall(SYS_MKDIR, (int)argv[i], 0, 0) < 0) { err("mkdir", "cannot create", argv[i]); rc = 1; }
         return rc;
@@ -513,11 +395,10 @@ static int run_cmd(void) {
     }
     if (seq(c, "cd")) { if (syscall(SYS_CHDIR, (int)(argc > 1 ? argv[1] : "/"), 0, 0) < 0) { err("cd", "no such directory", argv[1]); return 1; } return 0; }
     if (seq(c, "pwd")) { if (cwd == 0) putc_fd(1, '/'); else pwd_rec(cwd); putc_fd(1, '\n'); return 0; }
-    if (seq(c, "stat")) return cmd_stat();
-    if (seq(c, "ps")) return cmd_ps();
     if (seq(c, "uname")) { char b[40]; syscall(SYS_UNAME, (int)b, 0, 0); puts_fd(1, b); putc_fd(1, '\n'); return 0; }
-    if (seq(c, "help")) { puts_fd(1, "cmds: help uname ls mkdir cd pwd echo cat wc rm grep head tr touch stat ps wait\nops: ; | > >> < &\n"); return 0; }
+    if (seq(c, "help")) { puts_fd(1, TMK_HELP); return 0; }
     if (seq(c, "wait")) return 0;
+    putc_fd(2, 21);  /* NAK: structured "command not found" marker for the host (input can't contain it) */
     err(c, "command not found", 0);
     return 127;
 }
@@ -645,8 +526,22 @@ static void boot(void) {
     syscall(SYS_MKDIR, (int)"/home", 0, 0);
 }
 
-void compute(const char *input) {
-    boot();
+/* ---------------------------------------------------------- live shell (wait_input) */
+/* getc_in: emit the wait_input marker 0x05, then store8 the host byte into INBOX.
+ * transformer engine: the byte token of the first i32.store8 after out(05) is
+ *   injected by the host into the live KV/hull state (no replay).
+ * reference interpreter: same rule (input_stream=...).
+ * wasmtime: the output_byte(5) callback writes the byte to INPORT, which the
+ *   store8 copies. All three agree bit for bit. 0 = end of input. */
+#define INPORT ((volatile unsigned char *)0x200)
+#define INBOX ((volatile unsigned char *)0x204)
+__attribute__((noinline)) static int getc_in(void) {
+    putchar(5);
+    *INBOX = *INPORT;
+    return *INBOX;
+}
+
+static void run_script(const char *input) {
     const char *s = input;
     while (*s) {
         const char *e = s;
@@ -662,5 +557,27 @@ void compute(const char *input) {
         putchar(30);
         if (*e == 0) break;
         s = e + 1;
+    }
+}
+
+static char lbuf[ARGCAP];
+
+void compute(const char *input) {
+    boot();
+    if (*input) { run_script(input); return; }
+    /* interactive: an empty prompt boots a live shell that reads lines via wait_input */
+    while (1) {
+        int n = 0, c;
+        while (1) {
+            c = getc_in();
+            if (c == 0) break;
+            if (c == '\n') break;
+            if (c < 32) { if (c != '\t') continue; }  /* drop control bytes (\r, 0x04, 0x05, 0x15, ...) */
+            if (n < ARGCAP - 1) { lbuf[n] = c; n++; }
+        }
+        lbuf[n] = 0;
+        if (n > 0) run_script(lbuf);
+        else if (c != 0) putchar(30);
+        if (c == 0) break;
     }
 }

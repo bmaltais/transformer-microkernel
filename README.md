@@ -85,7 +85,86 @@ which is how the host splits records exactly. Without `--parallel`, the kernel r
 the foreground, one after another, in a single session. Every session's trace is checked
 bit-exact.
 
-## Measured numbers (this box: 8 vCPU, no GPU)
+## Live persistent shell (`--interactive`)
+
+`uv run python run.py --interactive` boots **one** kernel session and keeps it alive: ramfs, cwd,
+processes and the transformer's KV/hull state persist between the lines you type. Nothing is
+replayed: each command costs only its own tokens.
+
+**wait_input / yield.** When the prompt is empty the kernel runs a read loop. Each `getc_in()` emits
+the marker byte `0x05` and then executes `*INBOX = *INPORT` (an `i32.store8`). The engine
+(`--program microkernel.txt`) tracks the WASM cursor from the generated tokens (commit/out/call/return
+tokens advance it, branch tokens carry the signed offset). When the first `i32.store8` after an
+`out(05)` is about to emit its value byte, the engine replaces that token with the next host input
+byte. A memory write in transformer-vm is attention over the store's value token, keyed by the
+store address, so the injected byte becomes kernel memory directly inside the live KV/hull state.
+With no byte pending, the engine writes `0x05` + a JSON stats line and blocks on stdin. EOF injects
+`0` and the kernel halts. The reference interpreter applies the same rule (`input_stream=`), and in
+wasmtime the `output_byte(5)` callback writes the byte to `INPORT`. All three stay bit-exact for
+whole live sessions.
+
+Meta commands: `:stats`, `:ledger`, `:optimize NAME`, `:wait`, `:quit`. Use `--verbose` for
+per-command stats. Pipes work the same way as a TTY. Python API: `tmk.shell.LiveShell().run("ls")`.
+
+## Self-growing and self-optimizing kernel (`--evolve`)
+
+Builtins live in `kernel/builtins/<name>.c`, dispatched in the order of `builtins.txt`. The build
+generates `tmk_builtins.inc` and `tmk_dispatch.inc`, so a new command is a new file plus one
+manifest line.
+
+- **grow**: on `X: command not found`, the proposer writes `X.c`. It is compiled and baked in a
+  staging dir, reusing the template MILP schedule cached in `build-out/milp_template.pkl` (about
+  1 s per bake). Then the gate runs. On the regression corpus (batch sessions plus a live
+  wait_input session), the token trace must equal the reference interpreter's, stdout must equal
+  wasmtime's, and stdout must equal the live kernel's. The new command's cases must also be
+  bit-exact and match the proposer's expected output. Only then is the candidate promoted (atomic
+  `os.replace` under a lock) and hot-swapped, and the line is re-run.
+- **optimize**: a hot command (the usage ledger tracks times_used and avg_tokens) gets a tighter
+  rewrite. It must pass the same gate, give output identical to live, and use at least
+  `--min-gain` (5 %) fewer generated tokens on the benchmark.
+- **background workers** (`--evolve-workers N`): missing commands come first, then the largest
+  `times_used * avg_tokens`. Cooldowns follow each attempt, and a command is given up after repeated
+  failures. Each candidate builds and gates in its own temp dir and processes, and promotion is
+  serialized. A candidate built on an older generation loses the race (logged `stale`) and is
+  retried on the new base. The shell never blocks on workers.
+- **hot-swap**: KV/hull state encodes the old program's cursor and memory layout, so it can't move
+  to new weights. The swap boots the new weights and injects the portable replay log once.
+- **proposers**: `mock` (deterministic, offline, used by the tests), `broken` (sabotaged, shows
+  rejection) and `cmd` (pipes a prompt into `--proposer-cmd`, `$TMK_PROPOSER_CMD` or `claude -p`).
+- **log**: `build-out/evolution.jsonl` gets one line per attempt: timestamp, action, tool_name,
+  instruction_count, nonzero_weights, token_delta, pass, reason, timings, worker and generation.
+
+**Hardening (review round 1).**
+- **Control bytes:** the kernel drops every input control byte except `\t`, and `LiveShell` /
+  `run.py` strip NUL, 0x04, 0x05 and CR.
+- **Wait signal:** the engine and the reference interpreter treat `out(05)` as a wait signal only
+  at getc_in's `i32.const 5; output` PC, so user output of 0x05 can't inject input.
+- **Missing commands:** the kernel prefixes them with NAK (0x15), and the host matches
+  `\x15name: command not found\n` rather than doing a substring search.
+- **Gate bounds:** each gate session is capped by `--max-gen` (3M tokens by default) and a wall
+  timeout, and it must halt. Processes and `tmk_gate_*` directories are always reaped.
+- **What the gate checks:** besides the regression corpus, every case gets a ramfs probe (`ls` of
+  `/`, `/tmp` and `/home` plus `cat` of the case files, compared with the base kernel). There are
+  also two boundary cases: empty input, and exactly 1024 bytes through the pipe with no final
+  newline.
+- **MILP cache:** keyed by a content hash (`milp_template-<hash>.pkl` in `$TMK_MILP_CACHE` or
+  `build-out/`).
+- **Evolution log fields:** `compile_s bake_s verify_s hotswap_s total_s instructions l2_neurons
+  nonzero_weights sparsity_pct bench_tokens_before/after tok_per_s(_before)`.
+
+See [ROADMAP.md](ROADMAP.md) for the phases. Run `bench/phase_bench.py --phase <tag>` to append a
+record to `bench/results.jsonl`.
+
+## Cross-session persistence (`--session [DIR]`, default `.tmk_session`)
+
+`session.json` is written atomically after each state-changing command and on exit. It holds the
+history, the **replay log** (the state-changing lines only), the usage ledger, the weights' sha256
+and generation, and a diagnostic ramfs view. Commands are the kernel's stable ABI, so the snapshot
+survives restarts **and** weight upgrades. Raw KV/hull caching is not done: the hull state is
+convex-hull structures over every session token, held in upstream `hull2d_cht.h` objects that have
+no serialization, and it is valid only for identical weights.
+
+## Measured numbers (baseline batch kernel, before this branch) (this box: 8 vCPU, no GPU)
 
 Baked model (`build-out/bake_stats.json`):
 
@@ -152,14 +231,13 @@ engine/tmk_engine.cpp    sparse C++ engine with --threads / --jobs
 run.py                   CLI
 tests/test_bit_exact.py  pytest suite
 scripts/bench.py         benchmarks -> bench_results.json
+bench/phase_bench.py     longitudinal phase benchmark -> bench/results.jsonl
 examples/parallel.sh     parallel job demo
 vendor/transformer-vm/   Percepta transformer-vm (Apache-2.0) + documented fix
 ```
 
 ## Limits / next steps
 
-- Batch only: the whole script goes in the prompt. A live REPL would need a `wait_input` token
-  (as in weightbox) or re-running the prompt with the history.
 - The kernel is small on purpose (512-byte files, 32 inodes, 1 KiB pipes). Each instruction adds
   2 FFN neurons, and every data byte becomes 3 baked instructions.
 - Jobs replay their setup. Snapshotting the KV cache or hull state after setup would remove that

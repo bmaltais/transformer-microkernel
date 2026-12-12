@@ -1,0 +1,9 @@
+# dispatch order of kernel/builtins/<name>.c (one name per line); grown builtins are appended
+cat
+ls
+wc
+grep
+head
+tr
+stat
+ps

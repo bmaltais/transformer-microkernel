@@ -14,6 +14,7 @@ from .kernel import BUILD, KERNEL_BIN, input_tokens
 
 ENGINE = os.path.join(BUILD, "tmk_engine")
 RS = "\x1e"
+NAK = "\x15"  # kernel marker before "command not found"
 
 
 def decode_stdout(tokens) -> str:
@@ -102,7 +103,7 @@ def plan_script(script: str) -> Plan:
 
 def assemble(plan: Plan, stdouts) -> str:
     recs = [s.split(RS) for s in stdouts]
-    return "".join(recs[si][ri] for si, ri in plan.owner)
+    return "".join(recs[si][ri] for si, ri in plan.owner).replace(NAK, "")
 
 
 def run_script(script, threads=1, jobs=1, parallel=False, stream=False):
@@ -110,7 +111,7 @@ def run_script(script, threads=1, jobs=1, parallel=False, stream=False):
     parallel=True : fork-style job dispatch over 'jobs' worker threads."""
     if not parallel:
         res, info = run_engine([script], threads=threads, jobs=1, stream=stream)
-        return res[0]["stdout"].replace(RS, ""), res, info, None
+        return res[0]["stdout"].replace(RS, "").replace(NAK, ""), res, info, None
     plan = plan_script(script)
     res, info = run_engine(plan.sessions, threads=threads, jobs=jobs)
     return assemble(plan, [r["stdout"] for r in res]), res, info, plan

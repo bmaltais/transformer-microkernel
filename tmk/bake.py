@@ -67,16 +67,84 @@ def build_graph(program):
     return WASMMachine(program=program).build()
 
 
-def expanded_schedule(real_pg, workdir=None):
-    """Solve the MILP on a template and expand it to real_pg."""
+_TEMPLATE_CACHE = {}
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def template_key():
+    """Content hash of everything the template schedule depends on: the template
+    program and the graph / scheduler / weight-builder sources."""
+    import hashlib
+
+    import transformer_vm
+
+    h = hashlib.sha256(repr((TEMPLATE_N, template_program())).encode())
+    pkg = os.path.dirname(transformer_vm.__file__)
+    for rel in ("wasm/interpreter.py", "scheduler/milp.py", "model/weights.py", "graph/core.py"):
+        with open(os.path.join(pkg, rel), "rb") as f:
+            h.update(rel.encode() + f.read())
+    return h.hexdigest()[:16]
+
+
+def cache_path():
+    """$TMK_MILP_CACHE (a directory) or build-out/, file milp_template-<content hash>.pkl."""
+    d = os.environ.get("TMK_MILP_CACHE") or os.path.join(_ROOT, "build-out")
+    return os.path.join(d, f"milp_template-{template_key()}.pkl")
+
+
+def _expandable(tpl_pg, sched):
+    lo, hi = _step_block(tpl_pg.all_dims)
+    step_ids = {id(d) for d in tpl_pg.all_dims[lo:hi]}
+    return not any(id(d) in step_ids for s in sched.get("alive_after", {}).values() for d in s)
+
+
+def template_schedule(workdir=None):
+    """(template graph, MILP schedule). The template is program-independent, so the
+    solved schedule is memoized in-process and pickled (graph + schedule together,
+    so object identity survives) to build-out/milp_template.pkl. Every candidate
+    is still checked bit-exact, so a stale cache cannot promote a wrong model."""
+    import pickle
+
     import transformer_vm.scheduler.milp as milp
 
-    tpl_pg = build_graph(template_program())
-    workdir = workdir or tempfile.mkdtemp(prefix="tmk_milp_")
+    if "v" in _TEMPLATE_CACHE:
+        return _TEMPLATE_CACHE["v"], 0.0
     t0 = time.time()
-    with _in_dir(workdir):
-        sched = milp.milp_schedule(tpl_pg.input_tokens, tpl_pg.output_tokens, program_graph=tpl_pg, log=logger.debug)
-    t_milp = time.time() - t0
+    CACHE_PATH = cache_path()
+    if os.path.exists(CACHE_PATH):
+        try:
+            with open(CACHE_PATH, "rb") as f:
+                tpl_pg, sched = pickle.load(f)
+            if _expandable(tpl_pg, sched):
+                _TEMPLATE_CACHE["v"] = (tpl_pg, sched)
+                return _TEMPLATE_CACHE["v"], time.time() - t0
+        except Exception:  # noqa: BLE001
+            pass
+    workdir = workdir or tempfile.mkdtemp(prefix="tmk_milp_")
+    for attempt in range(5):  # the time-limited MILP is not deterministic; keep a schedule we can expand
+        tpl_pg = build_graph(template_program())
+        with _in_dir(workdir):
+            sched = milp.milp_schedule(tpl_pg.input_tokens, tpl_pg.output_tokens, program_graph=tpl_pg, log=logger.debug)
+        if _expandable(tpl_pg, sched):
+            break
+        logger.info("template schedule keeps a step neuron alive across a boundary; re-solving (%d)", attempt + 1)
+    else:
+        raise RuntimeError("could not find an expandable template schedule")
+    _TEMPLATE_CACHE["v"] = (tpl_pg, sched)
+    try:
+        os.makedirs(os.path.dirname(CACHE_PATH), exist_ok=True)
+        tmp = CACHE_PATH + f".{os.getpid()}.tmp"
+        with open(tmp, "wb") as f:
+            pickle.dump((tpl_pg, sched), f)
+        os.replace(tmp, CACHE_PATH)
+    except Exception:  # noqa: BLE001
+        pass
+    return _TEMPLATE_CACHE["v"], time.time() - t0
+
+
+def expanded_schedule(real_pg, workdir=None):
+    """Solve (or reuse) the MILP on a template and expand it to real_pg."""
+    (tpl_pg, sched), t_milp = template_schedule(workdir)
 
     T, R = tpl_pg.all_dims, real_pg.all_dims
     t_lo, t_hi = _step_block(T)
