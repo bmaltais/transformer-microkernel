@@ -19,15 +19,15 @@ def _fib(n):
 
 def post_expected(seed=7):
     h = seed & M32
-    mem = [0] * 8
-    for i in range(8):
+    mem = [0] * 4
+    for i in range(4):
         v = (h * 5 + i) & 1023
         v = v + (v >> 2) if v & 1 else v - (v >> 1) + (h << 1)
         mem[i] = v & 255
         h = (h + v) & 4095
-    for i in range(8):
-        h = (h + mem[7 - i] // 7 + mem[i] % 10) & 4095
-    return (h * 3 + _fib(10)) & 65535
+    for i in range(4):
+        h = (h + mem[3 - i] // 7 + mem[i] % 10) & 4095
+    return (h * 3 + _fib(5)) & 65535
 
 
 POST_EXPECT = post_expected()

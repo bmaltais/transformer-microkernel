@@ -90,12 +90,7 @@ class LiveShell:
 
     def restore(self) -> dict:
         """Undo the last watchdog-armed turn (KV/hull state back to before that line)."""
-        r = self._meta("restore")
-        if r.get("ok") and self.history:
-            self.history.pop()
-            if self.steps:
-                self.steps.pop()
-        return r
+        return self._meta("restore")   # callers drop the undone line from history/steps themselves
 
     def run(self, line: str, max_tokens=None, timeout_ms=None) -> dict:
         """Run one command line in the live session. Returns stdout (raw records,

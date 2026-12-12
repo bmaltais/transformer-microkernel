@@ -622,6 +622,10 @@ class GateTimeout(RuntimeError):
     pass
 
 
+class PostFailure(RuntimeError):
+    """The in-weights POST failed on freshly promoted weights (the promotion is reverted)."""
+
+
 def _now():
     return time.strftime("%Y-%m-%dT%H:%M:%S%z")
 
@@ -890,6 +894,7 @@ class Evolver:
                 rec["reason"] = f"stale: built on generation {rec['base_generation']}, live is {self.live.generation}"
                 return False
             name = rec["tool_name"]
+            self._backup(name)   # rollback slot: the previous artifacts + builtin sources (post-promotion POST failure)
             tmp = os.path.join(self.live.builtins, f".{name}.c.tmp")
             with open(tmp, "w") as f:
                 f.write(rec["_source"])
@@ -908,6 +913,41 @@ class Evolver:
             self.live.generation += 1
             rec["generation"] = self.live.generation
             return True
+
+    def _backup(self, name):
+        slot = os.path.join(self.live.out_dir, ".rollback")
+        shutil.rmtree(slot, ignore_errors=True)
+        os.makedirs(slot)
+        files = {}
+        for ext in ("wasm", "txt", "bin", "ksyms.json"):
+            if os.path.exists(self.live.path(ext)):
+                shutil.copy(self.live.path(ext), os.path.join(slot, "microkernel." + ext))
+                files[self.live.path(ext)] = os.path.join(slot, "microkernel." + ext)
+        for fn in (name + ".c", "builtins.txt"):
+            src = os.path.join(self.live.builtins, fn)
+            files[src] = os.path.join(slot, "src." + fn) if os.path.exists(src) else None
+            if files[src]:
+                shutil.copy(src, files[src])
+        with open(os.path.join(slot, "manifest.json"), "w") as f:
+            json.dump({"files": files, "generation": self.live.generation}, f)
+
+    def revert(self):
+        """Restore the rollback slot written by the last promote() (atomic per file); bumps the generation so
+        candidates built on the bad generation are stale. Returns the new generation."""
+        slot = os.path.join(self.live.out_dir, ".rollback")
+        with self.lock:
+            with open(os.path.join(slot, "manifest.json")) as f:
+                man = json.load(f)
+            for dst, src in man["files"].items():
+                if src is None:
+                    if os.path.exists(dst):
+                        os.remove(dst)
+                    continue
+                shutil.copy(src, dst + ".rb.tmp")
+                os.replace(dst + ".rb.tmp", dst)
+            self.live.generation += 1
+            shutil.rmtree(slot, ignore_errors=True)
+            return self.live.generation
 
     def log(self, rec):
         rec = {k: v for k, v in rec.items() if not k.startswith("_")}
@@ -1172,7 +1212,7 @@ class EvolvingShell:
                     break
         return out
 
-    def hot_swap(self, skip=()):
+    def hot_swap(self, skip=(), check_post=False):
         """Boot the newest weights, inject the replay log (minus skip: lines the caller
         re-runs itself on the new weights), then retire the old engine.
         On any failure the new engine is killed and the old session stays live."""
@@ -1187,6 +1227,11 @@ class EvolvingShell:
             for ln in hist:
                 replay += new.run(ln)["generated_tokens"]
             new.steps = []
+            post = None
+            if check_post and self.post_check:   # POST on the promoted weights before the old engine is retired
+                post = self.run_post(new)
+                if not post["ok"]:
+                    raise PostFailure(post["why"])
         except BaseException:
             if new is not None:
                 new.kill()
@@ -1198,6 +1243,8 @@ class EvolvingShell:
             old.kill()
         self.gen = gen
         sw = {"generation": gen, "replayed_lines": len(hist), "replay_tokens": replay, "seconds": round(time.time() - t0, 3)}
+        if post is not None:
+            sw["post_tokens"], sw["post_s"] = post["tokens"], post["seconds"]
         self.swaps.append(sw)
         return sw
 
@@ -1225,7 +1272,10 @@ class EvolvingShell:
         notes = []
         if self.live.generation != self.gen:
             rerun = list(self.pending_rerun)
-            sw = self.hot_swap(skip=rerun)  # raises -> pending reruns + replay stay untouched
+            sw = self._swap_checked(skip=rerun)  # raises -> pending reruns + replay stay untouched
+            if sw is None:
+                notes.append({"post_revert": self.live.generation})
+                return notes
             self.pending_rerun = []
             for ln in rerun:  # only now: the not-found runs are dropped from the replay
                 self._drop_from_replay(ln)
@@ -1321,8 +1371,8 @@ class EvolvingShell:
                 self.ledger.finish(m, "grow", rec)
                 recs.append(rec)
                 grown.append(rec["pass"])
-            if grown and all(grown):
-                sw = self.hot_swap(skip=[line])  # re-run below, not by the swap
+            sw = self._swap_checked(recs[-1] if recs else None, skip=[line]) if grown and all(grown) else None
+            if sw is not None:  # re-run below, not by the swap
                 self._drop_from_replay(line)  # only after the swap succeeded
                 for rec in recs:
                     rec["hotswap_s"] = sw["seconds"]
@@ -1344,13 +1394,30 @@ class EvolvingShell:
                 notes.append({"evolve": rec})
         return step
 
+    def _swap_checked(self, rec=None, skip=()):
+        """Hot-swap onto promoted weights + live POST. On a POST failure the promotion is reverted (previous
+        artifacts + builtin sources restored) and the old engine, which never left the old weights, stays live.
+        Returns the swap dict, or None after a revert."""
+        try:
+            return self.hot_swap(skip=skip, check_post=True)
+        except PostFailure as e:
+            self.gen = self.ev.revert()
+            if rec is not None:
+                self.ledger.finish(rec["tool_name"], rec["action"], {"pass": False})
+                rec["pass"] = False
+                rec["reverted"] = True
+                rec["reason"] = f"post-promotion POST failed: {e}"
+            return None
+
     def _attempt_and_swap(self, action, name):
         rec = self.ev.attempt(action, name, log=False)
         self.ledger.finish(name, action, rec)
         if rec["pass"]:
-            sw = self.hot_swap()
-            rec["hotswap_s"] = sw["seconds"]
-            rec["total_s"] = round(rec.get("total_s", 0) + sw["seconds"], 3)
+            sw = self._swap_checked(rec)
+            if sw is not None:
+                rec["hotswap_s"] = sw["seconds"]
+                rec["post_tokens_live"] = sw.get("post_tokens")
+                rec["total_s"] = round(rec.get("total_s", 0) + sw["seconds"], 3)
         return self.ev.log(rec)
 
     def optimize(self, name):
@@ -1370,12 +1437,9 @@ class EvolvingShell:
         def build(prog, ks):
             return S.ext_tool_program(prog, ks, name, text)
 
-        def gate(new):
-            from .kernel import reference_trace
-
-            _, _, out = reference_trace(S.to_ref(new), name + "\n")      # gate: the tool's own case
+        def gate(out):   # the tool's own case
             return out.replace("\x1e", "") == "$ " + name + "\n" + text
-        return self._splice("splice", name, build, gate, {"kind": "text", "name": name, "text": text})
+        return self._splice("splice", name, build, (name + "\n", gate), {"kind": "text", "name": name, "text": text})
 
     def persist_file(self, path, data):
         """M7: splice a weight-native file (word-store materializer under the boot hook) into the running weights.
@@ -1385,12 +1449,9 @@ class EvolvingShell:
         def build(prog, ks):
             return S.wfs_program(prog, ks, path, data)
 
-        def gate(new):   # cold boot of the spliced program on the reference interpreter must show the file
-            from .kernel import reference_trace
-
-            _, _, out = reference_trace(S.to_ref(new), "cat " + path + "\n")
+        def gate(out):   # cold boot of the spliced program must show the file
             return out.replace("\x1e", "") == "$ cat " + path + "\n" + data.decode("latin-1")
-        return self._splice("persist", path, build, gate, {"kind": "wfs", "path": path, "data": data.hex()})
+        return self._splice("persist", path, build, ("cat " + path + "\n", gate), {"kind": "wfs", "path": path, "data": data.hex()})
 
     def splice_frame(self, frame_text):
         """M6: splice a tool assembled INSIDE the weights by the 'tas' builtin (no host C compiler)."""
@@ -1407,17 +1468,11 @@ class EvolvingShell:
         def build(prog, ks):
             return frame_program(prog, ks, fr)
 
-        def gate(new):   # dry run on the reference interpreter: the tool must return to the shell within a budget
-            from transformer_vm.wasm.reference import run
-
-            try:
-                _, _, out = run(S.to_ref(new), fr["name"] + "\n", max_tokens=2_000_000)
-            except Exception:  # noqa: BLE001  (stack underflow etc. in the reference = reject)
-                return False
+        def gate(out):   # dry run: the tool must return to the shell within the watchdog budget
             if any(ord(ch) < 32 and ch not in "\n\t\x1e" or ord(ch) == 127 for ch in out):
                 return False   # B2: a tool may not emit protocol/control bytes (tmk_putc drops them; belt and braces)
             return out.endswith("\x1e") and "command not found" not in out
-        return self._splice("tas", fr["name"], build, gate, {"kind": "tas", "name": fr["name"], "frame": frame_text})
+        return self._splice("tas", fr["name"], build, (fr["name"] + "\n", gate), {"kind": "tas", "name": fr["name"], "frame": frame_text})
 
     def run_post(self, sh=None):
         """In-weights POST on the live engine under the C++ watchdog. The turn is not part of history/replay."""
@@ -1433,6 +1488,30 @@ class EvolvingShell:
         ok = post_ok(st["stdout"])
         return {"ok": ok, "why": "" if ok else "checksum mismatch: " + repr(st["stdout"][-40:]), "tokens": st["generated_tokens"],
                 "seconds": round(time.time() - t0, 3), "restore_needed": not ok}
+
+    SPLICE_GATE_TOKENS = 2_000_000
+
+    @classmethod
+    def _reference_gate(cls, prog, script, check):
+        from transformer_vm.wasm.reference import run
+
+        try:
+            _, _, out = run(prog, script, max_tokens=cls.SPLICE_GATE_TOKENS)
+        except Exception:  # noqa: BLE001  (stack underflow etc. in the reference = reject)
+            return False
+        return check(out)
+
+    def _engine_gate(self, binp, txt, script, check):
+        """Batch run of the staged spliced weights (cold boot + the tool's case). None = pass, else the reason."""
+        try:
+            r = run_batch(binp, txt, [script], max_gen=self.SPLICE_GATE_TOKENS, timeout=min(self.ev.gate_timeout, 300.0))[0]
+        except GateTimeout as e:
+            return f"watchdog timeout ({e})"
+        except RuntimeError as e:
+            return f"engine error: {str(e)[:200]}"
+        if not r["halted"]:
+            return f"watchdog: did not return within {self.SPLICE_GATE_TOKENS} tokens ({r.get('aborted')})"
+        return None if check(r["stdout"]) else "output check failed"
 
     def _splice(self, action, name, build, gate, entry):
         from . import splice as S
@@ -1460,17 +1539,32 @@ class EvolvingShell:
                 self.ev.log(rec)
                 return rec
             rec["rows_s"] = round(time.time() - t1, 6)
-            t1 = time.time()
-            if not gate(new):
-                rec["reason"] = "reference gate failed"
-                self.ev.log(rec)
-                return rec
-            rec["gate_s"] = round(time.time() - t1, 3)
+            script, check = gate
+            oracle = getattr(self.ev, "oracle", "self")
+            rec["oracle"] = oracle
+            if oracle == "reference":
+                t1 = time.time()
+                if not self._reference_gate(S.to_ref(new), script, check):
+                    rec["reason"] = "reference gate failed"
+                    self.ev.log(rec)
+                    return rec
+                rec["gate_s"] = round(time.time() - t1, 3)
             stage = tempfile.mkdtemp(prefix="tmk_splice_")
             try:
                 t1 = time.time()
                 lay = S.apply_offline(binp, os.path.join(stage, "microkernel.bin"), _alloc_for(self.live), edits)
                 S.write_program(new, os.path.join(stage, "microkernel.txt"))
+                rec["offline_s"] = round(time.time() - t1, 3)
+                if oracle == "self":   # zero-oracle dry run of the spliced weights in the C++ engine under the watchdog
+                    t1 = time.time()
+                    why = self._engine_gate(os.path.join(stage, "microkernel.bin"), os.path.join(stage, "microkernel.txt"),
+                                            script, check)
+                    rec["gate_s"] = round(time.time() - t1, 3)
+                    if why:
+                        rec["reason"] = "engine gate failed: " + why
+                        self.ev.log(rec)
+                        return rec
+                t1 = time.time()
                 rec_path = S.write_record(os.path.join(stage, "r.splice"), lay, edits, prog, new, gen=self.live.generation + 1)
                 rec["offline_s"] = round(time.time() - t1, 3)
                 r = self.sh.splice(rec_path)

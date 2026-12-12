@@ -54,7 +54,9 @@ class Console:
                                  webhook=getattr(opts, "proposer_webhook", None))
             self.sh = EvolvingShell(self.live, prop, opts.evolve_log, workers=opts.evolve_workers, threads=threads,
                                     hot_threshold=opts.hot_threshold, min_gain=opts.min_gain, cooldown=opts.cooldown,
-                                    session=self.store)
+                                    session=self.store, oracle=getattr(opts, "oracle", "self") or "self",
+                                    turn_max_tokens=getattr(opts, "turn_max_tokens", 0) or None,
+                                    turn_timeout_ms=getattr(opts, "turn_timeout_ms", 0) or None)
             self.restored = self.sh.restored
             self._program = lambda: self.live.path("txt")
         else:
@@ -108,7 +110,13 @@ class Console:
         with self.lock:
             if self.closed:
                 raise RuntimeError("console is closed")
-            st = self.sh.run(line)
+            if self.evolve:
+                st = self.sh.run(line)
+            else:   # C++ watchdog per line (0 = off): an aborted line leaves no trace in the engine state
+                st = self.sh.run(line, max_tokens=getattr(self.opts, "turn_max_tokens", 0) or None,
+                                 timeout_ms=getattr(self.opts, "turn_timeout_ms", 0) or None)
+            if st.get("aborted"):
+                return st
             if self.store is not None and not self.evolve:
                 if self.store.record(line, missing=tuple(missing_commands(st["stdout"]))):
                     st["session_save_seconds"] = round(self.store.save(), 4)
@@ -127,6 +135,9 @@ class Console:
                 out.append(f"[hot-swap -> generation {h['generation']}, replayed {h['replayed_lines']} lines in {h['seconds']}s]\n")
             if "rerun" in n:
                 out.append(strip_echo(n["rerun"]["stdout"]))
+        if st.get("aborted"):
+            out.append(f"[watchdog: command aborted ({st['aborted']}); state rolled back]\n")
+            return "".join(out)
         out.append(strip_echo(st["stdout"]))
         return "".join(out)
 

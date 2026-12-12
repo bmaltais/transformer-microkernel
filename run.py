@@ -59,6 +59,9 @@ def interactive(a):
             continue
         t0 = time.time()
         st = con.run(line)
+        if st.get("aborted"):
+            print(f"[watchdog: command aborted ({st['aborted']}); state rolled back]", file=sys.stderr)
+            continue
         for n in st.get("notes", []):
             if "evolve" in n:
                 e = n["evolve"]
@@ -107,6 +110,15 @@ def main():
     ap.add_argument("--session", nargs="?", const=".tmk_session", default=None,
                     help="persist ramfs/cwd/history/ledger across restarts + weight upgrades (default dir .tmk_session)")
     ap.add_argument("--cooldown", type=float, default=60.0, help="seconds before a command is retried after an attempt")
+    ap.add_argument("--oracle", choices=("self", "reference"), default="self",
+                    help="evolution/splice gate: self = zero-oracle self-validation in the engine (default); "
+                         "reference = bit-exact vs the reference interpreter + wasmtime")
+    ap.add_argument("--self-validate", dest="oracle", action="store_const", const="self",
+                    help="same as --oracle self (the default)")
+    ap.add_argument("--turn-max-tokens", type=int, default=0,
+                    help="C++ watchdog: abort a live command after N generated tokens and roll its state back (0 = off)")
+    ap.add_argument("--turn-timeout-ms", type=int, default=0,
+                    help="C++ watchdog: abort a live command after N ms wall time and roll its state back (0 = off)")
     ap.add_argument("--ssh", action="store_true", help="serve the live shell over SSH (see --ssh-*)")
     ap.add_argument("--ssh-host", default="127.0.0.1", help="bind address (127.0.0.1, a Tailscale 100.x IP, 0.0.0.0, ...)")
     ap.add_argument("--ssh-port", type=int, default=2222, help="port (0 = pick a free one)")
@@ -121,6 +133,8 @@ def main():
         ap.error("--proposer-timeout must be > 0")
     if a.evolve and a.proposer == "openai" and not (a.proposer_url and a.proposer_model):
         ap.error("--proposer openai needs --proposer-url and --proposer-model (or $TMK_PROPOSER_URL / $TMK_PROPOSER_MODEL)")
+    if a.turn_max_tokens < 0 or a.turn_timeout_ms < 0:
+        ap.error("--turn-max-tokens / --turn-timeout-ms must be >= 0")
     if a.ssh_max_sessions < 1:
         ap.error("--ssh-max-sessions must be >= 1")
     if a.evolve and a.proposer == "openai" and a.proposer_url:

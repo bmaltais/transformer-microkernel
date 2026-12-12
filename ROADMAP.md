@@ -44,24 +44,28 @@ wait_input protocol and the `sanitize()` control-byte filter.
 - **`tas` in-weights assembler**: a mini-compiler running inside the transformer.
 - **Weight-native filesystem**: files stored as baked data instead of being replayed.
 
-## Phase 3.5 ([#5](https://github.com/bmaltais/transformer-microkernel/issues/5)) - in progress
-- **Multi-protocol proposers** (done, on `main`): CLI command, OpenAI-compatible HTTP endpoint, async
+## Phase 3.5 ([#5](https://github.com/bmaltais/transformer-microkernel/issues/5)) - done on `feat/phase3_5-self-validate` (pending review)
+- **Multi-protocol proposers** (on `main`): CLI command, OpenAI-compatible HTTP endpoint, async
   file-queue/webhook protocol.
-- **In-weights POST** (done): `kernel/builtins/post.c` exercises branches, loops, add/sub/mul/div/rem/shift/and,
-  memory store/load and recursion and prints `POST OK <checksum>` (`tmk/selfcheck.py` holds the same algorithm).
-  It runs automatically after every live splice (`splice_tool`, `tas`, `persist`) under the watchdog; a failure
-  restores the POST turn's KV state, rolls the splice back and leaves the artifacts untouched. Clang grow/optimize
-  candidates must pass POST inside the gate.
-- **C++ watchdog** (done): `tmk_engine` `--max-tokens` / `--timeout-ms` (batch, `"aborted"` in the job JSON,
-  exit 2) and per-turn `--turn-max-tokens` / `--turn-timeout-ms` or `\x01limit T MS` (interactive). An armed
-  turn snapshots the KV/hull state; an over-budget turn is aborted by restoring it (the line leaves no trace, the
-  token trace is identical to a session where it never ran). `\x01restore` undoes the last armed turn.
-- **Zero-oracle gate** (done for clang grow/optimize, default `oracle="self"`): candidate vs current weights on
-  the same inputs (regression corpus, cases, ramfs probe, exact output + fewer tokens for optimize), POST and a
-  control-byte check, all in the engine under the watchdog; no reference interpreter or wasmtime.
-  `oracle="reference"` keeps the old bit-exact reference + wasmtime gate.
-- **Not yet**: the splice gates (`splice_tool` / `persist` / `tas` dry run) still use the Python reference
-  interpreter before the live splice; `run.py` has no `--oracle` / `--turn-*` flags yet.
+- **In-weights POST**: `kernel/builtins/post.c` exercises branches and loops, add/sub/mul/div/rem/shift/and,
+  global-array store/load and recursion and prints `POST OK <checksum>` (~63k tokens); `tmk/selfcheck.py` holds the
+  same algorithm. It runs automatically on the live engine under the watchdog:
+  - after every live splice (`splice_tool`, `tas`, `persist`): a failure restores the POST turn's KV state, rolls
+    the splice back and leaves the artifacts and generation untouched;
+  - after every clang grow/optimize promotion (on the new engine, before the old one is retired): a failure restores
+    the previous artifacts + builtin sources from a rollback slot (`<out>/.rollback`) and keeps the old engine live.
+  Clang candidates must also pass POST inside the gate.
+- **C++ watchdog**: `tmk_engine` `--max-tokens` / `--timeout-ms` (batch, `"aborted"` in the job JSON, exit 2) and
+  per-turn `--turn-max-tokens` / `--turn-timeout-ms` or `\x01limit T MS` (interactive). An armed turn snapshots the
+  KV/hull state; an over-budget turn is aborted by restoring it (the token trace is identical to a session where the
+  line never ran). `\x01restore` undoes the last armed turn. `run.py --turn-max-tokens / --turn-timeout-ms`.
+- **Zero-oracle self-validation (default, `run.py --oracle self` / `--self-validate`)**: no reference interpreter
+  and no wasmtime anywhere in the default path.
+  - grow / optimize: candidate vs current weights on the same inputs (regression corpus, cases, ramfs probe; exact
+    output + fewer tokens for optimize), POST and a control-byte check, all in the engine under the watchdog;
+  - `splice_tool` / `persist` / `tas`: the staged spliced weights are dry-run in the engine under the watchdog
+    (tool output, control bytes, termination), then the live splice + POST.
+  `--oracle reference` keeps the bit-exact reference interpreter + wasmtime gate.
 
 ## Phase 3.6 ([#6](https://github.com/bmaltais/transformer-microkernel/issues/6))
 - **Self-hosting in-weights Tiny C compiler (`tc`, C4-style)**: single-pass Tiny C compiler running

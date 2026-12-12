@@ -139,7 +139,7 @@ def phase35_metrics(sh):
     if "post" not in open(os.path.join(sh.live.kernel_dir, "builtins", "builtins.txt")).read():
         return None
     p = sh.run_post()
-    ctx = sh.sh.steps[-1]["context_tokens"] if sh.sh.steps else None
+    ctx = sh.sh.run("pwd")["context_tokens"]   # the pre-abort context (run_post drops its own step)
     t0 = time.time()
     st = sh.sh.run("ls / ; ls /tmp ; ls /home ; cat f ; cat f ; cat f", max_tokens=2000)
     abort = {"aborted": st.get("aborted"), "abort_wall_s": round(time.time() - t0, 4), "context_restored": st["context_tokens"] == ctx}

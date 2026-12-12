@@ -134,3 +134,69 @@ def test_empty_session_keeps_preexisting_wfs_files():
     assert fresh.restored["wfs_clear_tokens"] == 0
     assert strip_echo(fresh.run("cat /tmp/pw")["stdout"]) == "w\n"
     fresh.close()
+
+
+def test_post_promotion_post_failure_reverts_atomically(monkeypatch):
+    import glob
+    import hashlib
+
+    live, tmp = live_copy()
+    cache = os.path.join(tmp, "milp")
+    os.makedirs(cache)
+    for f in glob.glob(os.path.join(BUILD, "milp_template-*.pkl")):
+        shutil.copy(f, cache)
+    monkeypatch.setenv("TMK_MILP_CACHE", cache)
+    real = EvolvingShell.run_post
+
+    def fail_on_new_engine(self, sh=None):
+        if sh is None:
+            return real(self)
+        return {"ok": False, "why": "forced", "tokens": 0, "seconds": 0.0}
+    monkeypatch.setattr(EvolvingShell, "run_post", fail_on_new_engine)
+    sha = lambda p: hashlib.sha256(open(p, "rb").read()).hexdigest()  # noqa: E731
+    before = {e: sha(live.path(e)) for e in ("bin", "txt", "wasm")}
+    btxt = open(os.path.join(live.builtins, "builtins.txt")).read()
+    sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9, cooldown=0)
+    sh.run("echo hello there > /tmp/f")
+    st = sh.run("rev /tmp/f")                      # gate passes -> promote -> hot-swap -> live POST fails -> revert
+    assert not st.get("rerun") and "command not found" in strip_echo(st["stdout"])
+    rec = [n["evolve"] for n in st["notes"] if "evolve" in n][-1]
+    assert rec["reverted"] and not rec["pass"] and "post-promotion POST failed" in rec["reason"], rec
+    assert {e: sha(live.path(e)) for e in ("bin", "txt", "wasm")} == before
+    assert open(os.path.join(live.builtins, "builtins.txt")).read() == btxt
+    assert not os.path.exists(os.path.join(live.builtins, "rev.c"))
+    assert live.generation == 2 and sh.gen == 2
+    assert strip_echo(sh.run("cat /tmp/f")["stdout"]) == "hello there\n"
+    sh.close()
+
+
+def test_zero_oracle_splice_gates_run_in_the_engine(monkeypatch):
+    import transformer_vm.wasm.reference as REF
+
+    import tmk.kernel as K
+
+    def boom(*a, **k):
+        raise AssertionError("reference oracle used")
+    monkeypatch.setattr(K, "reference_trace", boom)
+    monkeypatch.setattr(REF, "run", boom)
+    monkeypatch.setitem(sys.modules, "wasmtime", None)
+    live, tmp = live_copy()
+    sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9)
+    sh.SPLICE_GATE_TOKENS = 300_000
+    r = sh.splice_tool("hi", "hi\n")
+    assert r["pass"] and r["oracle"] == "self" and r["post"]["ok"], r
+    sh.run("echo w > /tmp/pw")
+    p = sh.run("persist /tmp/pw")["persist"][0]
+    assert p["pass"] and p["oracle"] == "self", p
+    for ln, path in (([".tool spin", "top:", "br top"], "/tmp/s.s"),
+                     ([".tool yo", "i32.const 89", "call tmk_putc", "i32.const 10", "call tmk_putc", "i32.const 0", "return"], "/tmp/y.s")):
+        sh.run('echo "%s" > %s' % (ln[0], path))
+        for x in ln[1:]:
+            sh.run('echo "%s" >> %s' % (x, path))
+    spin = sh.run("tas /tmp/s.s")["tas"]
+    assert not spin["pass"] and "watchdog" in spin["reason"], spin      # non-terminating tool rejected in the engine
+    yo = sh.run("tas /tmp/y.s")["tas"]
+    assert yo["pass"] and yo["oracle"] == "self", yo
+    out = [strip_echo(sh.run(x)["stdout"]) for x in ("hi", "yo", "cat /tmp/pw")]
+    assert out == ["hi\n", "Y\n", "w\n"] and "command not found" in strip_echo(sh.run("spin")["stdout"])
+    sh.close()
