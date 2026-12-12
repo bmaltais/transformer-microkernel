@@ -1,15 +1,6 @@
-# transformer-microkernel
+# transformer-microkernel (`tmk-os`)
 
-A tiny Unix-like microkernel (**tmk-os**) compiled straight into the weights of an
-analytical transformer. No training: the weights are computed. The kernel binary is
-baked into the FFN weights (First Futamura Projection), so the prompt holds only your
-shell commands. Every output byte comes from argmax over transformer logits, and the
-full token trace matches a reference WASM execution **bit for bit**.
-
-Built on Percepta's [transformer-vm](https://github.com/Percepta-Core/transformer-vm)
-(Apache-2.0, vendored in `vendor/transformer-vm`). Inspired by Rick Blalock's
-[weightbox](https://www.rickblalock.dev/scratch-notes/a-computer-inside-transformer-weights/).
-See [NOTICE](NOTICE).
+A freestanding C Unix microkernel compiled directly into the analytical weights of a transformer — **zero training, 100% bit-exact** against both the WASM reference interpreter and `wasmtime`. It ships with a sparse multi-core C++ inference engine, a live persistent interactive shell, a verified self-evolving kernel loop, cross-session disk persistence, and an SSH console bridge.
 
 ```
 $ uv run python run.py "uname; mkdir /tmp/lab; echo hello from weights > /tmp/lab/hi; cat /tmp/lab/hi | wc"
@@ -21,226 +12,270 @@ $ cat /tmp/lab/hi | wc
 1 3 19
 ```
 
-## What the kernel has
+<picture>
+  <source srcset="docs/screenshots/tmk-ssh-demo.avif" type="image/avif">
+  <img src="docs/screenshots/tmk-ssh-demo.png" alt="tmk-os live SSH session">
+</picture>
+*Live `tmk-os` session over SSH: every output byte is argmax over analytical transformer logits, with ramfs state persisting directly inside the KV/hull cache.*
 
-`kernel/microkernel.c` is freestanding C (no libc), about 5.7k lowered WASM instructions:
+---
 
-- **ramfs**: inode table with directories and files, path resolution (`/`, `.`, `..`, relative to cwd)
-- **syscall layer** with switch dispatch: `read write open close mkdir unlink stat readdir pipe chdir getpid uname`
-- **processes**: process table, per-process fd tables, each pipeline stage spawned as its own PID (`ps`)
-- **shell**: `help uname ls mkdir cd pwd echo cat wc rm grep head tr touch stat ps wait`,
-  `;` and newline separators, `|` pipelines (up to 4 stages), `>` `>>` `<` redirection, `"quoted args"`, `#` comments, `cmd &` jobs
+## Feature Highlights
 
-The kernel avoids function pointers, jump tables and (mostly) MUL/DIV/bit ops so that
-lowering stays cheap and exact. Pipeline stages run one after another; a pipe buffers the
-whole stream (1 KiB). Files hold up to 512 bytes, 32 inodes in total.
+- **Zero-training analytical weights** — The kernel binary is baked straight into Layer 2 FFN weights via the First Futamura Projection (99.1% sparse, 100% bit-exact against the reference WASM interpreter and `wasmtime`). Prompts hold only your shell commands.
+- **Sparse multi-core C++ engine** — ~15k–17k tok/s interactive on 1 CPU core (~70× faster than the upstream dense engine) and up to **79,158 aggregate tok/s** across parallel sessions on 8 cores, with no GPU required.
+- **True `wait_input` persistent shell** — `--interactive` keeps one live kernel session running across commands, injecting each keystroke directly into the transformer's live KV/hull state with zero history replay.
+- **Verified self-growing & self-optimizing kernel** — `--evolve` automatically synthesizes missing shell commands and optimizes hot builtins via background worker pools (`--evolve-workers`), gated by a bounded bit-exact verification suite and atomic hot-swap.
+- **Multi-protocol proposers** — Plug in a CLI agent (`claude -p`), any OpenAI-compatible HTTP endpoint (local `llama-server`, vLLM, Ollama, or cloud APIs), or an async file-queue/webhook protocol for external coding agents.
+- **Cross-session disk persistence** — `--session` snapshots your replay log, cwd, history, and usage ledger atomically so state survives restarts and kernel weight upgrades.
+- **Live SSH console bridge** — `--ssh` exposes `tmk-os` over SSH with a full PTY line editor, non-PTY `exec` support, Ed25519 host keys, and required public-key auth off loopback.
 
-## How it works
+---
 
-1. `clang --target=wasm32 -nostdlib -Oz -fno-jump-tables` compiles the kernel; transformer-vm
-   lowers hard ops and turns it into a 35-opcode program.
-2. `tmk/bake.py` bakes the program into the weights. Upstream schedules every graph node
-   with a MILP, which can't handle thousands of instructions. We solve the MILP once on an
-   8-instruction **template** and expand the schedule by graph creation order, putting all
-   2·(N−1) per-instruction step neurons in the same FFN layer. It takes about 9 s.
-3. `engine/tmk_engine.cpp` runs inference: O(log n) convex-hull hard attention (upstream
-   `hull2d_cht.h`), every matrix stored sparse, dead neurons dropped.
-4. `run.py` turns the script into prompt tokens (`start` + bytes + NUL), runs the engine and
-   decodes the `out(..)` tokens. `--verify` compares the **whole token trace** with upstream's reference
-   interpreter and compares stdout with **wasmtime** running the original `.wasm`.
+## Prerequisites & Install
 
-**Upstream fix (precision bug):** in the specialized model, the "immediate" lookup sums
-`diff·ReLU(cursor−i)` terms in float64. With 5.7k instructions, a huge jump such as a
-`0xFFFFFFA6` branch offset made those terms about 1e13, and rounding corrupted local indices,
-causing stale local reads (the first divergence was at token 10,887). Upstream's own dense
-engine reproduced the same failure. Since only local/load/store/input_base read the
-immediate, we now repeat the previous value for every other opcode. See NOTICE.
-
-## Quick start
-
-Prerequisites: Linux, `clang`, `lld`, `g++`, and [uv](https://docs.astral.sh/uv/) (CPU PyTorch is pulled automatically).
+Requires Linux, `clang`, `lld`, `g++`, and [uv](https://docs.astral.sh/uv/) (CPU PyTorch and Python dependencies are installed automatically by `uv`).
 
 ```bash
 sudo apt-get install -y clang lld g++
-./build.sh                       # kernel -> wasm -> baked weights (88.6 MB, gitignored) + C++ engine
-uv run pytest                    # bit-exact suite (reference interpreter + wasmtime + transformer)
+git clone https://github.com/bmaltais/transformer-microkernel.git
+cd transformer-microkernel
+uv sync
+```
+
+## Updating
+
+```bash
+git pull && uv sync && ./build.sh
+```
+
+## Compile & Bake
+
+Run `./build.sh` to compile the C microkernel to `wasm32`, lower it into the 35-opcode `transformer-vm` program, bake the analytical weights, and build the native sparse C++ engine:
+
+```bash
+./build.sh
+```
+
+A clean build takes **~12 s** and produces:
+
+- `build-out/microkernel.bin` — baked sparse transformer weights (~89 MB, gitignored)
+- `build-out/tmk_engine` — native `-O3 -march=native` multi-core C++ inference engine
+- `build-out/bake_stats.json` — instruction count, sparsity, and weight footprint
+
+Verify bit-exactness across the full test suite (reference interpreter, `wasmtime`, live shell, evolution, persistence, proposers, and SSH):
+
+```bash
+uv run pytest
+```
+
+---
+
+## Running `tmk-os`
+
+### Batch & Parallel Jobs (`&` + `wait`)
+
+Run inline commands, the built-in demo, or a script file with bit-exact verification:
+
+```bash
+# Built-in 7-command demo with full token-trace + wasmtime verification
 uv run python run.py --demo --verify
+
+# Parallel job dispatch: each `cmd &` runs on its own worker thread sharing read-only weights
 uv run python run.py --file examples/parallel.sh --parallel --jobs 8 --verify
-uv run python scripts/bench.py   # writes bench_results.json
+
+# Multi-thread a single session across wide FFN layers, or stream output live
+uv run python run.py --demo --threads 4 --stream
 ```
 
-`run.py` options: `--threads N` (threads per session), `--parallel --jobs N` (fork-style job
-dispatch), `--stream` (print kernel output live), `--verify`, `--json`.
+With `--parallel`, each `cmd &` line forks its own session on a worker thread (replaying parent foreground setup so it gets an isolated ramfs snapshot, like `fork()`), while foreground lines and commands after `wait` run in the parent session. Add `--json` to print structured run stats.
 
-## Parallel shell scripts (`cmd &` … `wait`)
+### Live Persistent Shell (`--interactive` / `-i`)
 
-With `--parallel`, each `cmd &` line runs as its own kernel session on its own worker
-thread. All sessions share the same read-only baked weights in memory. A job session replays
-the parent's foreground history up to its launch point, which gives the job a snapshot of the
-whole machine, ramfs included, like `fork()`. Its changes never reach the parent or its
-siblings, so in the test suite a job's `echo job-local > /tmp/p/g` is invisible to the parent's
-later `ls`. Foreground lines, including everything after `wait`, run in the parent session.
-Output comes back in script order. The kernel prints a 0x1e record separator after each line,
-which is how the host splits records exactly. Without `--parallel`, the kernel runs `&` lines in
-the foreground, one after another, in a single session. Every session's trace is checked
-bit-exact.
+```bash
+uv run python run.py --interactive
+```
 
-## Live persistent shell (`--interactive`)
+Boots one kernel session and keeps ramfs, `cwd`, processes, and KV/hull state alive across every command you enter — nothing is replayed, so each command pays only its own tokens. Works identically over a TTY or piped stdin, and exposes a Python API (`tmk.shell.LiveShell().run("ls")`).
 
-`uv run python run.py --interactive` boots **one** kernel session and keeps it alive: ramfs, cwd,
-processes and the transformer's KV/hull state persist between the lines you type. Nothing is
-replayed: each command costs only its own tokens.
+Interactive meta commands: `:stats`, `:ledger`, `:optimize NAME`, `:wait` (block until background workers finish), and `:quit` (or `exit` / `logout`). Pass `--verbose` for per-command token and latency stats on stderr.
 
-**wait_input / yield.** When the prompt is empty the kernel runs a read loop. Each `getc_in()` emits
-the marker byte `0x05` and then executes `*INBOX = *INPORT` (an `i32.store8`). The engine
-(`--program microkernel.txt`) tracks the WASM cursor from the generated tokens (commit/out/call/return
-tokens advance it, branch tokens carry the signed offset). When the first `i32.store8` after an
-`out(05)` is about to emit its value byte, the engine replaces that token with the next host input
-byte. A memory write in transformer-vm is attention over the store's value token, keyed by the
-store address, so the injected byte becomes kernel memory directly inside the live KV/hull state.
-With no byte pending, the engine writes `0x05` + a JSON stats line and blocks on stdin. EOF injects
-`0` and the kernel halts. The reference interpreter applies the same rule (`input_stream=`), and in
-wasmtime the `output_byte(5)` callback writes the byte to `INPORT`. All three stay bit-exact for
-whole live sessions.
+### Self-Growing & Self-Optimizing Kernel (`--evolve`)
 
-Meta commands: `:stats`, `:ledger`, `:optimize NAME`, `:wait`, `:quit`. Use `--verbose` for
-per-command stats. Pipes work the same way as a TTY. Python API: `tmk.shell.LiveShell().run("ls")`.
+```bash
+# Live shell with background evolution workers (mock proposer by default, offline/deterministic)
+uv run python run.py -i --evolve --evolve-workers 2
+```
 
-## Self-growing and self-optimizing kernel (`--evolve`)
+- **Grow:** Running an unknown command triggers the kernel's `NAK` (`0x15`) missing-command marker. A proposer writes `kernel/builtins/<name>.c`, which is compiled and re-baked in an isolated staging directory (reusing the cached template MILP schedule in ~2.4 s).
+- **Optimize:** Hot builtins (tracked in the usage ledger; default `--hot-threshold 3`) are rewritten to reduce generated tokens by at least `--min-gain` (default `0.05`, i.e., 5%).
+- **Bit-exact gate & hot-swap:** Every candidate must pass a bounded verification gate (`--max-gen` 3M tokens, wall timeout, full regression corpus including live `wait_input`, reference + `wasmtime` parity, ramfs probes, and boundary pipe/empty inputs) before atomic promotion (`os.replace`) and live hot-swap.
+- **Background workers:** `--evolve-workers N` prioritizes missing commands first, then highest `times_used * avg_tokens`, with per-command `--cooldown` (default `60s`). Stale candidates built on an older generation are discarded and retried. All attempts are recorded to `--evolve-log` (default `build-out/evolution.jsonl`).
 
-Builtins live in `kernel/builtins/<name>.c`, dispatched in the order of `builtins.txt`. The build
-generates `tmk_builtins.inc` and `tmk_dispatch.inc`, so a new command is a new file plus one
-manifest line.
+### Cross-Session Persistence (`--session`)
 
-- **grow**: on `X: command not found`, the proposer writes `X.c`. It is compiled and baked in a
-  staging dir, reusing the template MILP schedule cached in `build-out/milp_template.pkl` (about
-  1 s per bake). Then the gate runs. On the regression corpus (batch sessions plus a live
-  wait_input session), the token trace must equal the reference interpreter's, stdout must equal
-  wasmtime's, and stdout must equal the live kernel's. The new command's cases must also be
-  bit-exact and match the proposer's expected output. Only then is the candidate promoted (atomic
-  `os.replace` under a lock) and hot-swapped, and the line is re-run.
-- **optimize**: a hot command (the usage ledger tracks times_used and avg_tokens) gets a tighter
-  rewrite. It must pass the same gate, give output identical to live, and use at least
-  `--min-gain` (5 %) fewer generated tokens on the benchmark.
-- **background workers** (`--evolve-workers N`): missing commands come first, then the largest
-  `times_used * avg_tokens`. Cooldowns follow each attempt, and a command is given up after repeated
-  failures. Each candidate builds and gates in its own temp dir and processes, and promotion is
-  serialized. A candidate built on an older generation loses the race (logged `stale`) and is
-  retried on the new base. The shell never blocks on workers.
-- **hot-swap**: KV/hull state encodes the old program's cursor and memory layout, so it can't move
-  to new weights. The swap boots the new weights and injects the portable replay log once.
-- **proposers**: `mock` (deterministic, offline, used by the tests), `broken` (sabotaged, shows
-  rejection) and `cmd` (pipes a prompt into `--proposer-cmd`, `$TMK_PROPOSER_CMD` or `claude -p`).
-- **log**: `build-out/evolution.jsonl` gets one line per attempt: timestamp, action, tool_name,
-  instruction_count, nonzero_weights, token_delta, pass, reason, timings, worker and generation.
+```bash
+# Persist ramfs, cwd, history, and usage ledger (default directory: .tmk_session)
+uv run python run.py -i --session
+uv run python run.py -i --session /path/to/session_dir --evolve --evolve-workers 2
+```
 
-**Hardening (review round 1).**
-- **Control bytes:** the kernel drops every input control byte except `\t`, and `LiveShell` /
-  `run.py` strip NUL, 0x04, 0x05 and CR.
-- **Wait signal:** the engine and the reference interpreter treat `out(05)` as a wait signal only
-  at getc_in's `i32.const 5; output` PC, so user output of 0x05 can't inject input.
-- **Missing commands:** the kernel prefixes them with NAK (0x15), and the host matches
-  `\x15name: command not found\n` rather than doing a substring search.
-- **Gate bounds:** each gate session is capped by `--max-gen` (3M tokens by default) and a wall
-  timeout, and it must halt. Processes and `tmk_gate_*` directories are always reaped.
-- **What the gate checks:** besides the regression corpus, every case gets a ramfs probe (`ls` of
-  `/`, `/tmp` and `/home` plus `cat` of the case files, compared with the base kernel). There are
-  also two boundary cases: empty input, and exactly 1024 bytes through the pipe with no final
-  newline.
-- **MILP cache:** keyed by a content hash (`milp_template-<hash>.pkl` in `$TMK_MILP_CACHE` or
-  `build-out/`).
-- **Evolution log fields:** `compile_s bake_s verify_s hotswap_s total_s instructions l2_neurons
-  nonzero_weights sparsity_pct bench_tokens_before/after tok_per_s(_before)`.
+`session.json` is written atomically after every state-changing command and on exit. Because it stores the portable replay log and ledger rather than weight-specific KV/hull memory, your session survives both process restarts and kernel weight upgrades.
 
-See [ROADMAP.md](ROADMAP.md) for the phases. Run `bench/phase_bench.py --phase <tag>` to append a
-record to `bench/results.jsonl`.
+### Multi-Protocol Proposers (`--proposer`)
 
-## Cross-session persistence (`--session [DIR]`, default `.tmk_session`)
+Built-in proposers include `mock` (offline deterministic), `broken` (demonstrates gate rejection), `loop` (demonstrates timeout bounds), plus three live protocols:
 
-`session.json` is written atomically after each state-changing command and on exit. It holds the
-history, the **replay log** (the state-changing lines only), the usage ledger, the weights' sha256
-and generation, and a diagnostic ramfs view. Commands are the kernel's stable ABI, so the snapshot
-survives restarts **and** weight upgrades. Raw KV/hull caching is not done: the hull state is
-convex-hull structures over every session token, held in upstream `hull2d_cht.h` objects that have
-no serialization, and it is valid only for identical weights.
+```bash
+# 1. CLI proposer (pipes prompt to --proposer-cmd, $TMK_PROPOSER_CMD, or `claude -p`)
+uv run python run.py -i --evolve --proposer cmd --proposer-cmd "claude -p" --evolve-workers 2
 
-## Measured numbers (baseline batch kernel, before this branch) (this box: 8 vCPU, no GPU)
+# 2. OpenAI-compatible HTTP (local llama-server / vLLM / Ollama — no API key needed)
+uv run python run.py -i --evolve --proposer openai \
+  --proposer-url http://127.0.0.1:8080 --proposer-model qwen2.5-coder
 
-Baked model (`build-out/bake_stats.json`):
+#    Ollama (/v1 endpoint)
+uv run python run.py -i --evolve --proposer openai \
+  --proposer-url http://127.0.0.1:11434/v1 --proposer-model qwen2.5-coder
 
-| | |
+#    Cloud OpenAI-compatible API (pass the env var NAME; key is never logged)
+export XAI_API_KEY=...
+uv run python run.py -i --evolve --proposer openai \
+  --proposer-url https://api.x.ai/v1 --proposer-model grok-code-fast-1 \
+  --proposer-api-key-env XAI_API_KEY --proposer-timeout 180
+
+# 3. Async file-queue + optional webhook (for coding agents or human-in-the-loop)
+uv run python run.py -i --evolve --evolve-workers 1 --proposer queue \
+  --proposer-dir .tmk_proposer --proposer-timeout 900 \
+  --proposer-webhook https://example.com/hook
+```
+
+Env vars `$TMK_PROPOSER_URL`, `$TMK_PROPOSER_MODEL`, and `$TMK_PROPOSER_DIR` can stand in for their CLI flags. For `queue` mode, requests are written atomically to `<dir>/inbox/<id>.request.json`; agents reply via `<dir>/outbox/<id>.response.json` (with `source`/`content`, optional extra `cases`, or `error`) or a plain `<dir>/outbox/<id>.c`.
+
+---
+
+## Connecting over SSH
+
+Expose `tmk-os` as an SSH server backed by the live persistent engine:
+
+```bash
+# Local loopback (127.0.0.1:2222; dev mode without auth prints a startup warning)
+uv run python run.py --ssh
+ssh -p 2222 127.0.0.1
+
+# Tailscale / LAN with persistent session & background evolution (public-key auth required off loopback)
+uv run python run.py --ssh \
+  --ssh-host "$(tailscale ip -4)" \
+  --ssh-authorized-keys ~/.ssh/authorized_keys \
+  --session --evolve --evolve-workers 2
+ssh -p 2222 <your-host>.ts.net
+
+# Non-PTY exec mode (returns exit code 127 if a command is not found)
+ssh -p 2222 127.0.0.1 'mkdir /tmp/x; echo hi > /tmp/x/f; cat /tmp/x/f'
+```
+
+- **Auth & keys:** Password authentication is disabled. Binding off loopback (`0.0.0.0`, Tailscale `100.x`, LAN) requires `--ssh-authorized-keys FILE` (unless overridden with `--ssh-allow-no-auth`, unsafe). An Ed25519 host key is generated automatically at `.tmk_ssh/host_key` (`0600`, configurable via `--ssh-host-key`). Use `--ssh-port 0` to pick an ephemeral port. `--ssh-max-sessions N` (default 16) caps concurrent sessions; extra ones are refused cleanly.
+- **PTY controls:** Backspace/DEL erases, `Ctrl-C` drops the line, `Ctrl-U` clears it, `Ctrl-L` redraws, and `Ctrl-D` (on an empty line), `exit`, or `logout` disconnects. Output uses CRLF and all input passes through `sanitize()`.
+- **Session model:** In plain `--ssh` mode, each connection gets its own isolated live engine. With `--session` or `--evolve`, connections attach to one shared persistent console with serialized command execution, atomic session saves, and graceful `SIGINT`/`SIGTERM` shutdown.
+
+---
+
+## How It Works & Architecture
+
+### The Kernel (`kernel/microkernel.c`)
+
+Freestanding C (no libc), compiling to ~5.7k lowered WASM instructions:
+
+- **ramfs:** inode table (32 inodes, up to 512 bytes/file) with directories, files, and `/`, `.`, `..`, and cwd-relative path resolution
+- **syscalls:** `read`, `write`, `open`, `close`, `mkdir`, `unlink`, `stat`, `readdir`, `pipe`, `chdir`, `getpid`, `uname`
+- **processes & pipes:** process table, per-process fd tables, pipeline stages spawned as separate PIDs (`ps`), 1 KiB buffered pipes (up to 4 stages)
+- **shell builtins:** `help`, `uname`, `ls`, `mkdir`, `cd`, `pwd`, `echo`, `cat`, `wc`, `rm`, `grep`, `head`, `tr`, `touch`, `stat`, `ps`, `wait`, plus `;`/newline separators, `|` pipelines, `>`/`>>`/`<` redirection, `"quoted args"`, `#` comments, and `cmd &` jobs. Builtins live in `kernel/builtins/<name>.c` (registered via `builtins.txt`).
+
+### Compilation & Inference Pipeline
+
+1. **C → Lowered WASM (`tmk/kernel.py`):** `clang --target=wasm32 -nostdlib -Oz -fno-jump-tables` compiles the kernel; `transformer-vm` lowers complex operations into a 35-opcode instruction stream.
+2. **Template-MILP Futamura Bake (`tmk/bake.py`):** Upstream solves a MILP over every graph node, which doesn't scale to thousands of instructions. `tmk` solves the MILP once on an 8-instruction template (cached by content hash in `build-out/milp_template-<hash>.pkl`) and expands the schedule in $O(N)$, placing all $2(N-1)$ per-instruction step neurons into the Layer 2 FFN "ROM" (~8.8 s clean, ~2.4 s cached).
+3. **Sparse Inference & Convex-Hull Attention (`engine/tmk_engine.cpp`):** Runs $O(\log n)$ 2D convex-hull hard attention (`hull2d_cht.h`) with sparse matrix storage and dead-neuron pruning.
+4. **Live `wait_input` Protocol (`tmk/shell.py`, `engine/tmk_engine.cpp`):** When waiting for input, `getc_in()` emits `0x05` at a known PC and executes `*INBOX = *INPORT` (`i32.store8`). The engine intercepts only that PC-scoped wait signal and replaces the store's value token with the next host byte — writing input straight into kernel memory inside the live KV/hull state. Control bytes are filtered on both host and kernel sides.
+5. **Upstream float64 precision fix:** In the specialized model, large branch offsets (e.g. `0xFFFFFFA6`) caused $\sim 10^{13}$ terms in `diff * ReLU(cursor - i)` immediate lookups, corrupting local indices in float64 (first diverging at token 10,887). Because only `local`/`load`/`store`/`input_base` read immediates, `tmk` repeats the previous immediate for other opcodes, restoring 100% bit-exactness (see `NOTICE`).
+
+### Repository Layout
+
+```text
+kernel/microkernel.c     Freestanding C microkernel (ramfs, syscalls, procs, pipes, shell)
+kernel/builtins/         Modular shell builtins (*.c + builtins.txt manifest)
+tmk/kernel.py            Kernel compiler, reference trace, wasmtime runner, prompt encoder
+tmk/bake.py              O(N) template-MILP Futamura weight baker
+tmk/runner.py            Engine driver, '&' parallel job planner, bit-exact verification
+tmk/shell.py             LiveShell wait_input protocol and input sanitization
+tmk/console.py           Unified Console wrapper (LiveShell / EvolvingShell / --session)
+tmk/evolve.py            Evolution loop, bit-exact gate, ledger, workers, proposers
+tmk/ssh_server.py        SSH console bridge (asyncssh)
+engine/tmk_engine.cpp    Sparse multi-core C++ inference engine (--threads / --jobs)
+run.py                   CLI entry point
+bench/phase_bench.py     Longitudinal phase benchmark -> bench/results.jsonl
+scripts/bench.py         Batch & scaling benchmarks -> bench_results.json
+tests/                   pytest suite (bit-exact, interactive, evolve, session, ssh, proposers)
+vendor/transformer-vm/   Percepta transformer-vm (Apache-2.0) + documented float64 fix
+```
+
+---
+
+## Measured Benchmarks
+
+Measured on an 8-vCPU Linux box (no GPU). Run `uv run python bench/phase_bench.py --phase <tag>` to append a longitudinal record to [`bench/results.jsonl`](bench/results.jsonl), or `uv run python scripts/bench.py` for batch/scaling sweeps.
+
+### Phase 2 Live & Evolution Baseline (`bench/results.jsonl`)
+
+| Metric | Measured Value |
 |---|---|
-| lowered WASM instructions baked | 5,701 |
-| layers / d_model / heads | 8 / 40 / 20 |
-| d_ffn (widest layer, the "ROM") | 11,406 |
-| parameters (dense) / nonzero | 11,071,440 / 99,263 |
-| sparsity | 99.103 % |
-| weights file | 88,579,499 bytes |
-| vocab | 881 tokens |
-| bake time (template MILP 8.5 s) | 9.3 s |
-| full `./build.sh` from clean | 12.3 s |
+| Baked instructions / Layer 2 `d_ffn` | 5,756 / 11,516 |
+| Nonzero weights / sparsity | 100,260 / **99.103%** |
+| Weights file size | 89.4 MB (`89,424,307` bytes) |
+| Clean bake (incl. 7.99 s template MILP) | 8.79 s (re-bake with cache: ~2.36 s) |
+| Live shell boot | 2.04 s (30,187 tokens) |
+| Interactive commands (1 core) | `uname`: 1.11 s (**17,267 tok/s**) · `ls`: 0.97 s (**17,151 tok/s**) · `cat f \| wc`: 3.20 s (**17,043 tok/s**) · `mkdir /tmp/b`: 2.07 s (**15,141 tok/s**) |
+| Grow `rev` / `uniq` (compile + bake + full gate + hot-swap) | 142.1 s / 118.9 s end-to-end |
+| Optimize `rev` (token reduction) | **42,697 → 28,774** command tokens (**−32.6%**); benchmark 2,850,450 → 2,318,422 (**−18.7%**) |
+| Session save / restore (5 state-changing lines) | 0.48 s save / 9.59 s engine (11.89 s wall) restore |
 
-Demo session (`run.py --demo --verify`, 7 commands, single core):
+### Multi-Core Scaling (Phase 1 Baseline, 8 vCPU, No GPU)
 
-| | |
-|---|---|
-| prompt tokens | 143 (commands only; no kernel code) |
-| generated tokens | 296,716 |
-| WASM instructions executed | 62,197 |
-| wall time | 18.5 s, **16,009 tok/s** |
-| bit-exact vs reference trace / stdout vs reference / stdout vs wasmtime | ✅ / ✅ / ✅ |
+Single-core sparse inference runs the 7-command demo (`run.py --demo --verify`, 143 prompt tokens, 296,716 generated tokens, 62,197 WASM instructions) at **16,009 tok/s** vs. ~226 tok/s on upstream's dense engine (**~70× faster**).
 
-Upstream's dense C++ engine runs this same model at about 226 tok/s (11.2k tokens in 49.6 s).
-The sparse engine is about 70× faster.
+| Mode | Workers / Threads | Wall Time | Throughput | Speedup | Bit-Exact |
+|---|---:|---:|---:|---:|:---:|
+| Single session (`--threads`, demo, 296,716 tok) | 1 | 17.97 s | 16,507 tok/s | 1.00× | ✅ |
+| Single session (`--threads`) | 2 | 11.93 s | 24,863 tok/s | 1.51× | ✅ |
+| Single session (`--threads`) | 4 | 9.29 s | 31,946 tok/s | 1.94× | ✅ |
+| Single session (`--threads`) | 8 | 8.90 s | 33,354 tok/s | 2.02× | ✅ |
+| Multi-session (`--jobs`, `examples/parallel.sh`, 9 sessions) | 1 | 155.59 s | 17,359 tok/s | 1.00× | ✅ |
+| Multi-session (`--jobs`) | 2 | 80.94 s | 33,368 tok/s | 1.92× | ✅ |
+| Multi-session (`--jobs`) | 4 | 50.15 s | 53,849 tok/s | 3.10× | ✅ |
+| Multi-session (`--jobs`) | 8 | 34.12 s | **79,158 tok/s** | 4.56× | ✅ |
 
-### Multi-core: one session, `--threads` (demo, 296,716 tokens)
+*Running `examples/parallel.sh` as one sequential session takes 52.24 s (886,894 tokens); 8-worker `--parallel` finishes in 34.12 s (**1.53× faster wall-clock**).*
 
-| threads | seconds | tok/s | speedup | bit-exact |
-|---|---|---|---|---|
-| 1 | 17.97 | 16,507 | 1.00× | ✅ |
-| 2 | 11.93 | 24,863 | 1.51× | ✅ |
-| 4 | 9.29 | 31,946 | 1.94× | ✅ |
-| 8 | 8.90 | 33,354 | 2.02× | ✅ |
+---
 
-Only the wide FFN layers (≥1024 live neurons) get split. Attention, the hull cache and the small
-layers stay serial, and each token needs a spin barrier, so scaling levels off at about 2×.
+## Roadmap
 
-### Multi-core: many sessions, `--jobs` (`examples/parallel.sh`: setup + 8 background jobs = 9 sessions)
+See [ROADMAP.md](ROADMAP.md) and the Phase 3 design spec in [docs/phase3-spec.md](docs/phase3-spec.md) for details:
 
-| workers | wall s | aggregate tok/s | speedup | bit-exact |
-|---|---|---|---|---|
-| 1 | 155.59 | 17,359 | 1.00× | ✅ all 9 |
-| 2 | 80.94 | 33,368 | 1.92× | ✅ |
-| 4 | 50.15 | 53,849 | 3.10× | ✅ |
-| 8 | 34.12 | 79,158 | 4.56× | ✅ |
+| Phase | Tracking Issue | Status |
+|---|---|---|
+| Phase 1: Batch kernel baked into weights | Initial commit `a1c88b8` | Done |
+| Phase 2: Live persistent shell, self-evolving loop & cross-session persistence | [#1](https://github.com/bmaltais/transformer-microkernel/issues/1) | Done |
+| Console bridge: Telnet / SSH console bridge for live persistent shell | [#4](https://github.com/bmaltais/transformer-microkernel/issues/4) | In progress |
+| Phase 3: Direct FFN neuron splicing, `tas` in-weights assembler & weight-native filesystem | [#2](https://github.com/bmaltais/transformer-microkernel/issues/2) · [spec](docs/phase3-spec.md) | Planned |
+| Phase 3.5: Self-validating autonomy & multi-protocol proposer | [#5](https://github.com/bmaltais/transformer-microkernel/issues/5) | Open |
+| Phase 3.6: Self-hosting in-weights Tiny C compiler (`tc`, C4-style) | [#6](https://github.com/bmaltais/transformer-microkernel/issues/6) | Open |
+| Phase 4: Natural-language TUI & app builder | [#3](https://github.com/bmaltais/transformer-microkernel/issues/3) | Open |
 
-The same script as **one** sequential session (`&` ignored) generates 886,894 tokens in 52.24 s
-on 1 vCPU. Parallel dispatch on 8 vCPUs finishes in 34.12 s, **1.53× faster wall-clock**. It
-generates 3× more tokens in total, because every job replays the setup. Scaling stops short of
-8× because there are 9 sessions for 8 workers and the threads share memory bandwidth. Wider
-scripts and cheaper setup phases benefit more.
+---
 
-## Layout
+## Credits & License
 
-```
-kernel/microkernel.c     the kernel (ramfs, syscalls, procs, pipes, shell)
-tmk/kernel.py            compile kernel, reference trace, wasmtime run, prompt tokens
-tmk/bake.py              template-MILP Futamura baking (O(N))
-tmk/runner.py            engine driver, '&' job planner, bit-exact verification
-engine/tmk_engine.cpp    sparse C++ engine with --threads / --jobs
-run.py                   CLI
-tests/test_bit_exact.py  pytest suite
-scripts/bench.py         benchmarks -> bench_results.json
-bench/phase_bench.py     longitudinal phase benchmark -> bench/results.jsonl
-examples/parallel.sh     parallel job demo
-vendor/transformer-vm/   Percepta transformer-vm (Apache-2.0) + documented fix
-```
-
-## Limits / next steps
-
-- The kernel is small on purpose (512-byte files, 32 inodes, 1 KiB pipes). Each instruction adds
-  2 FFN neurons, and every data byte becomes 3 baked instructions.
-- Jobs replay their setup. Snapshotting the KV cache or hull state after setup would remove that
-  cost.
-
-License: Apache-2.0 (see LICENSE, NOTICE).
+- Built on Percepta's [transformer-vm](https://github.com/Percepta-Core/transformer-vm) (Apache-2.0, vendored in `vendor/transformer-vm`).
+- Inspired by Rick Blalock's [weightbox](https://www.rickblalock.dev/scratch-notes/a-computer-inside-transformer-weights/).
+- Licensed under the **Apache-2.0 License** — see [LICENSE](LICENSE) and [NOTICE](NOTICE).

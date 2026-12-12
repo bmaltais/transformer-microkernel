@@ -94,8 +94,12 @@ class SessionStore:
         return False
 
     def drop_from_replay(self, line):
-        if line in self.data["replay"]:
-            self.data["replay"].remove(line)
+        """Remove the latest occurrence (the run that was not found)."""
+        r = self.data["replay"]
+        for k in range(len(r) - 1, -1, -1):
+            if r[k] == line:
+                del r[k]
+                return
 
     def save(self, weights=None, ledger=None, generation=None, ramfs=False, program=None):
         t0 = time.time()

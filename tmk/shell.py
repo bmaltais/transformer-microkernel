@@ -107,9 +107,17 @@ class LiveShell:
             self._read_until_wait()
         self.p.wait()
         err = self.p.stderr.read().decode(errors="replace")
-        with open(self.trace_path) as f:
-            tokens = f.read().split()
+        try:
+            with open(self.trace_path) as f:
+                tokens = f.read().split()
+        finally:
+            self._cleanup()
         return {**(self.halted or {}), "tokens": tokens, "engine_stderr": err}
+
+    def _cleanup(self):
+        import shutil
+
+        shutil.rmtree(self.tmp, ignore_errors=True)
 
     def kill(self):
         """Hard-stop the engine (error paths)."""
@@ -124,6 +132,7 @@ class LiveShell:
                 f.close()
             except Exception:  # noqa: BLE001
                 pass
+        self._cleanup()
 
     def __enter__(self):
         return self
@@ -133,4 +142,4 @@ class LiveShell:
             try:
                 self.close()
             except Exception:
-                self.p.kill()
+                self.kill()
