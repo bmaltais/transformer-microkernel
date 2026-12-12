@@ -5,10 +5,11 @@ Each phase has a tracking issue on GitHub (titles as they appear on the tracker)
 | Phase | Issue | Status |
 |---|---|---|
 | Phase 1: batch kernel baked into weights | (none, initial commit `a1c88b8`) | done |
-| Phase 2 | [#1 Phase 2: Live persistent shell, self-evolving loop & cross-session persistence](https://github.com/bmaltais/transformer-microkernel/issues/1) | implemented on `feat/interactive-evolve`, in review |
-| Console bridge | [#4 Telnet / SSH console bridge for live persistent shell](https://github.com/bmaltais/transformer-microkernel/issues/4) | open |
+| Phase 2 | [#1 Phase 2: Live persistent shell, self-evolving loop & cross-session persistence](https://github.com/bmaltais/transformer-microkernel/issues/1) | done |
+| Console bridge | [#4 Telnet / SSH console bridge for live persistent shell](https://github.com/bmaltais/transformer-microkernel/issues/4) | in progress |
 | Phase 3 | [#2 Phase 3: Direct FFN neuron splicing, in-weights mini-compiler & weight-native filesystem](https://github.com/bmaltais/transformer-microkernel/issues/2) | spec: [docs/phase3-spec.md](docs/phase3-spec.md) |
 | Phase 3.5 | [#5 Phase 3.5: Self-validating autonomy & multi-protocol proposer (CLI, HTTP API, Grok Bot)](https://github.com/bmaltais/transformer-microkernel/issues/5) | open |
+| Phase 3.6 | [#6 Phase 3.6: Self-hosting in-weights Tiny C compiler (C4-style) for native weight executables](https://github.com/bmaltais/transformer-microkernel/issues/6) | open |
 | Phase 4 | [#3 Phase 4: Natural-language TUI & app builder](https://github.com/bmaltais/transformer-microkernel/issues/3) | open |
 
 ## Phase 1 (done)
@@ -48,6 +49,12 @@ wait_input protocol and the `sanitize()` control-byte filter.
   cross-checks them.
 - **Multi-protocol proposers**: the CLI proposer (exists), an OpenAI-compatible HTTP endpoint, and
   an async Grok Bot webhook/file-queue protocol.
+
+## Phase 3.6 ([#6](https://github.com/bmaltais/transformer-microkernel/issues/6))
+- **Self-hosting in-weights Tiny C compiler (`tc`, C4-style)**: single-pass Tiny C compiler running
+  inside `tmk-os` on top of Phase 3's `tas` assembler and direct Layer 2 FFN neuron splicer,
+  compiling readable `.c` source directly into native weight-executable commands with zero
+  external `clang` or MILP.
 
 ## Phase 4 ([#3](https://github.com/bmaltais/transformer-microkernel/issues/3))
 A plain-English TUI and app builder on top of the live shell and the evolution loop.
