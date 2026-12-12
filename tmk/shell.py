@@ -83,12 +83,35 @@ class LiveShell:
                 return bytes(buf).decode("utf-8", errors="replace"), st
             buf += b
 
-    def run(self, line: str) -> dict:
+    def set_limit(self, max_tokens=0, timeout_ms=0) -> dict:
+        """C++ watchdog: per-turn token / wall-time budget (0 = off). When armed the engine snapshots the KV/hull
+        state at each line; an over-budget turn is aborted by restoring it (the line never happened)."""
+        return self._meta(f"limit {int(max_tokens or 0)} {int(timeout_ms or 0)}")
+
+    def restore(self) -> dict:
+        """Undo the last watchdog-armed turn (KV/hull state back to before that line)."""
+        r = self._meta("restore")
+        if r.get("ok") and self.history:
+            self.history.pop()
+            if self.steps:
+                self.steps.pop()
+        return r
+
+    def run(self, line: str, max_tokens=None, timeout_ms=None) -> dict:
         """Run one command line in the live session. Returns stdout (raw records,
-        with the kernel's "$ cmd" echo) plus the tokens generated for this line only."""
+        with the kernel's "$ cmd" echo) plus the tokens generated for this line only.
+        max_tokens / timeout_ms arm the engine watchdog for this line only; an aborted line returns
+        step["aborted"] and is not added to the history (the engine restored the pre-line state)."""
         if "\n" in line:
             raise ValueError("one line at a time")
         line = sanitize(line)
+        if max_tokens or timeout_ms:
+            self.set_limit(max_tokens, timeout_ms)
+            try:
+                return self.run(line)
+            finally:
+                if self.halted is None:
+                    self.set_limit(0, 0)
         t0 = time.time()
         self.p.stdin.write(line.encode("utf-8") + b"\n")
         self.p.stdin.flush()
@@ -96,6 +119,10 @@ class LiveShell:
         step = {"line": line, "stdout": out, "generated_tokens": st["segment_generated"],
                 "engine_seconds": st["segment_seconds"], "context_tokens": st["context"],
                 "wall_seconds": time.time() - t0}
+        if st.get("aborted"):
+            step["aborted"] = st["aborted"]
+            step["generated_tokens"] = 0
+            return step
         self.history.append(line)
         self.steps.append(step)
         return step

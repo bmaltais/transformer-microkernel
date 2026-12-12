@@ -24,6 +24,9 @@
  *   - --input FILE : non-interactive input bytes for wait_input (then 0).
  *   - knot fast path (default; --no-fastpath = dense): cursor-ROM knot neurons
  *                   are evaluated with int64 prefix sums + a binary search.
+ *   - watchdog     : --max-tokens/--timeout-ms (batch), --turn-max-tokens/--turn-timeout-ms or
+ *                   '\\x01limit T MS' (interactive, per turn: abort = restore the turn's KV snapshot);
+ *                   '\\x01restore' undoes the last armed turn. See "watchdog (Phase 3.5)" below.
  *   - live splice  : in --interactive, a stdin line '\\x01splice <record>' appends /
  *                   edits knot neurons in the running session (no replay);
  *                   '\\x01rollback' undoes the last splice. Reply: 0x01 + JSON.
@@ -473,9 +476,22 @@ static void classify(LiveIO& io, const Model& m) {
 }
 
 // ---------------------------------------------------------------- one session
-struct Result { int prompt = 0, generated = 0; double seconds = 0; bool halted = false; };
+struct Result { int prompt = 0, generated = 0; double seconds = 0; bool halted = false; const char* aborted = nullptr; };
 
 static std::vector<Undo> g_undo;
+
+// ---------------------------------------------------------------- watchdog (Phase 3.5)
+// Batch: --max-tokens (alias of --max-gen) and --timeout-ms abort the session (halted=false, "aborted" in the job JSON,
+// exit 2). Interactive: a per-turn budget (--turn-max-tokens / --turn-timeout-ms, or the meta command
+// '\x01limit <tokens> <ms>', 0 = off). When armed, the live KV/hull state is snapshotted when a line is read; a turn
+// that exceeds its budget is aborted by restoring that snapshot (the line never happened), and the engine blocks for
+// input again with 0x05 + JSON {"aborted": "max_tokens"|"timeout", ...}. '\x01restore' rolls the last armed turn
+// back the same way on request (atomic undo of a validation turn, e.g. a failed POST after a live splice).
+static long g_timeout_ms = 0, g_turn_max_tokens = 0, g_turn_timeout_ms = 0;
+struct TurnSnap {
+    bool valid = false; size_t pos = 0, ids_n = 0; int seq = 0, generated = 0; long cursor = 0; bool at_start = false, awaiting = false;
+    uint32_t last4[4] = {0, 0, 0, 0}; std::vector<HardAttentionHead> hulls;
+};
 
 static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, int threads, int par_min, bool stream, LiveIO* io = nullptr) {
     int D = m.D, L = m.L, H = m.H;
@@ -490,6 +506,13 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
     // cursor tracking (only with --program): mirrors fetch_sum(delta_cursor) in the graph
     long cursor = 0; bool at_start = false, awaiting = false; uint32_t last4[4] = {0, 0, 0, 0};
     double blocked = 0; long gen_mark = 0; auto seg0 = Clock::now();
+    TurnSnap snap; bool turn_armed = false; long turn_gen0 = 0; Clock::time_point turn_t0 = t0; const char* abort_why = nullptr;
+    long aborts = 0; double snap_seconds = 0;
+    auto restore = [&](size_t& pos) {
+        hulls = snap.hulls; ids.resize(snap.ids_n); seq = snap.seq; r.generated = snap.generated; cursor = snap.cursor;
+        at_start = snap.at_start; awaiting = snap.awaiting; for (int i = 0; i < 4; i++) last4[i] = snap.last4[i]; pos = snap.pos;
+        io->input.clear(); io->in_pos = 0; gen_mark = r.generated;
+    };
     for (size_t pos = 0; pos < ids.size(); pos++) {
         if (io) {
             const Tok& t = io->tk[ids[pos]];
@@ -540,7 +563,14 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
             for (int i = 0; i < D; i++) x[i] += fo[i];
         }
         if (pos + 1 == ids.size()) {
-            if (r.generated >= max_gen) break;
+            if (r.generated >= max_gen) { r.aborted = "max_tokens"; break; }
+            if (g_timeout_ms > 0 && !(io && io->interactive) && secs(t0, Clock::now()) * 1000.0 > (double)g_timeout_ms) { r.aborted = "timeout"; break; }
+            if (turn_armed && snap.valid) {
+                const char* why = nullptr;
+                if (g_turn_max_tokens > 0 && r.generated - turn_gen0 >= g_turn_max_tokens) why = "max_tokens";
+                else if (g_turn_timeout_ms > 0 && secs(turn_t0, Clock::now()) * 1000.0 > (double)g_turn_timeout_ms) why = "timeout";
+                if (why) { abort_why = why; aborts++; turn_armed = false; restore(pos); }
+            }
             int best = 0; double bs = -1e300;
             for (int i = 0; i < m.head.rows; i++) { double sc = m.head.dot(i, x.data()); if (sc > bs) { bs = sc; best = i; } }
             if (io && awaiting && at_start && cursor >= 0 && cursor < (long)io->store8.size() && io->store8[cursor]) {
@@ -548,8 +578,13 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
                 if (io->in_pos >= io->input.size() && io->interactive) {
                     auto b0 = Clock::now();
                     fputc(5, stdout);
-                    printf("{\"wait\": %ld, \"generated\": %d, \"segment_generated\": %ld, \"segment_seconds\": %.4f, \"context\": %zu}\n",
-                           io->waits, r.generated, r.generated - gen_mark, secs(seg0, b0) , ids.size());
+                    if (abort_why)
+                        printf("{\"wait\": %ld, \"generated\": %d, \"segment_generated\": 0, \"segment_seconds\": %.4f, \"context\": %zu, \"aborted\": \"%s\", \"turn_max_tokens\": %ld, \"turn_timeout_ms\": %ld, \"aborts\": %ld}\n",
+                               io->waits, r.generated, secs(seg0, b0), ids.size(), abort_why, g_turn_max_tokens, g_turn_timeout_ms, aborts);
+                    else
+                    printf("{\"wait\": %ld, \"generated\": %d, \"segment_generated\": %ld, \"segment_seconds\": %.4f, \"context\": %zu, \"snapshot_seconds\": %.6f}\n",
+                           io->waits, r.generated, r.generated - gen_mark, secs(seg0, b0) , ids.size(), snap_seconds);
+                    abort_why = nullptr;
                     fflush(stdout);
                     io->waits++;
                     io->input.clear(); io->in_pos = 0;
@@ -580,10 +615,29 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
                             if (g_undo.empty()) printf("{\"ok\": false, \"error\": \"nothing to roll back\"}\n");
                             else { int g = g_undo.back().gen; undo_splice(mm, *io, g_undo.back()); g_undo.pop_back();
                                    printf("{\"ok\": true, \"rolled_back\": %d, \"program_n\": %zu}\n", g, io->ops.size()); }
+                        } else if (line.compare(1, 6, "limit ") == 0) {
+                            long a = 0, b = 0;
+                            if (sscanf(line.c_str() + 7, "%ld %ld", &a, &b) == 2 && a >= 0 && b >= 0) {
+                                g_turn_max_tokens = a; g_turn_timeout_ms = b;
+                                printf("{\"ok\": true, \"turn_max_tokens\": %ld, \"turn_timeout_ms\": %ld}\n", a, b);
+                            } else printf("{\"ok\": false, \"error\": \"usage: limit <tokens> <ms>\"}\n");
+                        } else if (line.compare(1, 7, "restore") == 0) {
+                            if (!snap.valid) printf("{\"ok\": false, \"error\": \"no turn snapshot (watchdog not armed)\"}\n");
+                            else { long drop = (long)ids.size() - (long)snap.ids_n; restore(pos); snap.valid = false;
+                                   printf("{\"ok\": true, \"restored_context\": %zu, \"dropped_tokens\": %ld}\n", ids.size(), drop); }
                         } else printf("{\"ok\": false, \"error\": \"unknown meta command\"}\n");
                         fflush(stdout);
                     }
                     if (!eof) { io->input = line; io->input.push_back('\n'); }
+                    turn_armed = false;
+                    if (!eof && (g_turn_max_tokens > 0 || g_turn_timeout_ms > 0)) {   // arm: snapshot the state at this wait point
+                        auto c0 = Clock::now();
+                        snap.hulls = hulls; snap.pos = pos; snap.ids_n = ids.size(); snap.seq = seq; snap.generated = r.generated;
+                        snap.cursor = cursor; snap.at_start = at_start; snap.awaiting = awaiting;
+                        for (int i = 0; i < 4; i++) snap.last4[i] = last4[i];
+                        snap.valid = true; turn_armed = true; turn_gen0 = r.generated; turn_t0 = Clock::now();
+                        snap_seconds = secs(c0, turn_t0);
+                    } else snap.valid = false;
                     auto b1 = Clock::now(); blocked += secs(b0, b1); seg0 = b1; gen_mark = r.generated;
                 }
                 int v = io->in_pos < io->input.size() ? (unsigned char)io->input[io->in_pos++] : 0;
@@ -625,7 +679,10 @@ int main(int argc, char** argv) {
         std::string a = argv[i];
         if (a == "--threads") threads = atoi(argv[++i]);
         else if (a == "--jobs") jobs = atoi(argv[++i]);
-        else if (a == "--max-gen") max_gen = atol(argv[++i]);
+        else if (a == "--max-gen" || a == "--max-tokens") max_gen = atol(argv[++i]);
+        else if (a == "--timeout-ms") g_timeout_ms = atol(argv[++i]);
+        else if (a == "--turn-max-tokens") g_turn_max_tokens = atol(argv[++i]);
+        else if (a == "--turn-timeout-ms") g_turn_timeout_ms = atol(argv[++i]);
         else if (a == "--par-min") par_min = atoi(argv[++i]);
         else if (a == "--stream") stream = true;
         else if (a == "--program") program = argv[++i];
@@ -683,8 +740,9 @@ int main(int argc, char** argv) {
             fclose(fo);
             std::lock_guard<std::mutex> g(mu);
             if (!r.halted) failed++;
-            printf("{\"job\": %d, \"prompt_tokens\": %d, \"generated_tokens\": %d, \"seconds\": %.4f, \"tok_per_s\": %.1f, \"halted\": %s}\n",
-                   j, r.prompt, r.generated, r.seconds, r.generated / std::max(r.seconds, 1e-9), r.halted ? "true" : "false");
+            printf("{\"job\": %d, \"prompt_tokens\": %d, \"generated_tokens\": %d, \"seconds\": %.4f, \"tok_per_s\": %.1f, \"halted\": %s, \"aborted\": %s%s%s}\n",
+                   j, r.prompt, r.generated, r.seconds, r.generated / std::max(r.seconds, 1e-9), r.halted ? "true" : "false",
+                   r.aborted ? "\"" : "", r.aborted ? r.aborted : "null", r.aborted ? "\"" : "");
             fflush(stdout);
         }
     };

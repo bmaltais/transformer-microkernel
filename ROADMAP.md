@@ -7,8 +7,8 @@ Each phase has a tracking issue on GitHub (titles as they appear on the tracker)
 | Phase 1: batch kernel baked into weights | (none, initial commit `a1c88b8`) | done |
 | Phase 2 | [#1 Phase 2: Live persistent shell, self-evolving loop & cross-session persistence](https://github.com/bmaltais/transformer-microkernel/issues/1) | done |
 | Console bridge | [#4 Telnet / SSH console bridge for live persistent shell](https://github.com/bmaltais/transformer-microkernel/issues/4) | done |
-| Phase 3 | [#2 Phase 3: Direct FFN neuron splicing, in-weights mini-compiler & weight-native filesystem](https://github.com/bmaltais/transformer-microkernel/issues/2) | in progress ([docs/phase3-spec.md](docs/phase3-spec.md)) |
-| Phase 3.5 | [#5 Phase 3.5: Self-validating autonomy & multi-protocol proposer (CLI, HTTP API, Grok Bot)](https://github.com/bmaltais/transformer-microkernel/issues/5) | open |
+| Phase 3 | [#2 Phase 3: Direct FFN neuron splicing, in-weights mini-compiler & weight-native filesystem](https://github.com/bmaltais/transformer-microkernel/issues/2) | done (3A splice/fast path, 3B `tas` + weight-native FS; [docs/phase3-spec.md](docs/phase3-spec.md)) |
+| Phase 3.5 | [#5 Phase 3.5: Self-validating autonomy & multi-protocol proposer (CLI, HTTP API, Grok Bot)](https://github.com/bmaltais/transformer-microkernel/issues/5) | in progress (branch `feat/phase3_5-self-validate`) |
 | Phase 3.6 | [#6 Phase 3.6: Self-hosting in-weights Tiny C compiler (C4-style) for native weight executables](https://github.com/bmaltais/transformer-microkernel/issues/6) | open |
 | Phase 4 | [#3 Phase 4: Natural-language TUI & app builder](https://github.com/bmaltais/transformer-microkernel/issues/3) | open |
 
@@ -38,17 +38,30 @@ wasmtime, and `cmd &` jobs run as parallel sessions.
 Expose `LiveShell` over Telnet/SSH, one live engine session per connection. It reuses the
 wait_input protocol and the `sanitize()` control-byte filter.
 
-## Phase 3 ([#2](https://github.com/bmaltais/transformer-microkernel/issues/2), spec: [docs/phase3-spec.md](docs/phase3-spec.md))
+## Phase 3 (done) ([#2](https://github.com/bmaltais/transformer-microkernel/issues/2), spec: [docs/phase3-spec.md](docs/phase3-spec.md))
 - **Zero-MILP FFN splicing**: patch the step-neuron "ROM" directly instead of re-baking, so growing
   a command becomes a weight diff.
 - **`tas` in-weights assembler**: a mini-compiler running inside the transformer.
 - **Weight-native filesystem**: files stored as baked data instead of being replayed.
 
-## Phase 3.5 ([#5](https://github.com/bmaltais/transformer-microkernel/issues/5))
-- **Self-validating autonomy**: the system writes its own test cases and expected outputs and
-  cross-checks them.
-- **Multi-protocol proposers**: the CLI proposer (exists), an OpenAI-compatible HTTP endpoint, and
-  an async Grok Bot webhook/file-queue protocol.
+## Phase 3.5 ([#5](https://github.com/bmaltais/transformer-microkernel/issues/5)) - in progress
+- **Multi-protocol proposers** (done, on `main`): CLI command, OpenAI-compatible HTTP endpoint, async
+  file-queue/webhook protocol.
+- **In-weights POST** (done): `kernel/builtins/post.c` exercises branches, loops, add/sub/mul/div/rem/shift/and,
+  memory store/load and recursion and prints `POST OK <checksum>` (`tmk/selfcheck.py` holds the same algorithm).
+  It runs automatically after every live splice (`splice_tool`, `tas`, `persist`) under the watchdog; a failure
+  restores the POST turn's KV state, rolls the splice back and leaves the artifacts untouched. Clang grow/optimize
+  candidates must pass POST inside the gate.
+- **C++ watchdog** (done): `tmk_engine` `--max-tokens` / `--timeout-ms` (batch, `"aborted"` in the job JSON,
+  exit 2) and per-turn `--turn-max-tokens` / `--turn-timeout-ms` or `\x01limit T MS` (interactive). An armed
+  turn snapshots the KV/hull state; an over-budget turn is aborted by restoring it (the line leaves no trace, the
+  token trace is identical to a session where it never ran). `\x01restore` undoes the last armed turn.
+- **Zero-oracle gate** (done for clang grow/optimize, default `oracle="self"`): candidate vs current weights on
+  the same inputs (regression corpus, cases, ramfs probe, exact output + fewer tokens for optimize), POST and a
+  control-byte check, all in the engine under the watchdog; no reference interpreter or wasmtime.
+  `oracle="reference"` keeps the old bit-exact reference + wasmtime gate.
+- **Not yet**: the splice gates (`splice_tool` / `persist` / `tas` dry run) still use the Python reference
+  interpreter before the live splice; `run.py` has no `--oracle` / `--turn-*` flags yet.
 
 ## Phase 3.6 ([#6](https://github.com/bmaltais/transformer-microkernel/issues/6))
 - **Self-hosting in-weights Tiny C compiler (`tc`, C4-style)**: single-pass Tiny C compiler running

@@ -134,6 +134,19 @@ def phase3b_metrics(sh):
     return {"tas": tas, "wfs": wfs}
 
 
+def phase35_metrics(sh):
+    """Phase 3.5: in-weights POST on the live engine, C++ watchdog abort (+ KV restore) latency, zero-oracle gate."""
+    if "post" not in open(os.path.join(sh.live.kernel_dir, "builtins", "builtins.txt")).read():
+        return None
+    p = sh.run_post()
+    ctx = sh.sh.steps[-1]["context_tokens"] if sh.sh.steps else None
+    t0 = time.time()
+    st = sh.sh.run("ls / ; ls /tmp ; ls /home ; cat f ; cat f ; cat f", max_tokens=2000)
+    abort = {"aborted": st.get("aborted"), "abort_wall_s": round(time.time() - t0, 4), "context_restored": st["context_tokens"] == ctx}
+    ok = strip_echo(sh.run("pwd")["stdout"]) == "/tmp/b\n"
+    return {"post": p, "watchdog": {**abort, "shell_ok_after": ok}, "oracle": sh.ev.oracle}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--phase", required=True)
@@ -162,6 +175,7 @@ def main():
         basic = {ln: step_stats(sh.run(ln)) for ln in BASIC}
         phase3 = phase3_metrics(sh, base_bake, tmp)
         phase3b = phase3b_metrics(sh)
+        phase35 = phase35_metrics(sh)
         grow = {}
         for cmd in ("rev f", "uniq f"):
             t0 = time.time()
@@ -187,7 +201,7 @@ def main():
             "phase": a.phase, "git_sha": git("rev-parse", "HEAD"), "git_dirty": bool(git("status", "--porcelain", "--untracked-files=no")),
             "host": {"cpus": os.cpu_count()},
             "baseline_weights": {k: base_bake.get(k) for k in ("instructions", "d_ffn", "nonzero", "sparsity_pct", "bake_seconds", "milp_seconds", "weights_bytes", "l2_neurons_pairs", "l2_neurons")},
-            "boot": boot, "basic_commands": basic, "phase3": phase3, "phase3b": phase3b,
+            "boot": boot, "basic_commands": basic, "phase3": phase3, "phase3b": phase3b, "phase3_5": phase35,
             "grow": grow, "optimize_rev": {"pass": opt["pass"], "e2e_s": opt_e2e, "tokens_before": before, "tokens_after": after,
                                            "bench_tokens_before": opt.get("bench_tokens_before"), "bench_tokens_after": opt.get("bench_tokens_after")},
             "evolution": [{k: r.get(k) for k in ("action", "tool_name", "pass", "reason", "compile_s", "bake_s", "verify_s", "hotswap_s", "total_s",

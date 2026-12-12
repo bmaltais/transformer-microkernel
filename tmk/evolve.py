@@ -36,6 +36,8 @@ FENCE = chr(96) * 3
 NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,15}$")  # also a valid C identifier suffix (cmd_<name>)
 GATE_MAX_GEN = 3_000_000  # per gate session; a candidate that has not halted by then is rejected
 GATE_TIMEOUT = 600.0  # seconds per gate engine process
+POST_MAX_TOKENS = 2_000_000  # watchdog budget of one in-weights POST turn
+POST_TIMEOUT_MS = 120_000
 
 
 def valid_name(name) -> bool:
@@ -532,7 +534,7 @@ def run_batch(model, program, scripts, inputs=None, max_gen=GATE_MAX_GEN, timeou
             tok, tr = os.path.join(tmp, f"{i}.tok"), os.path.join(tmp, f"{i}.trace")
             with open(tok, "w") as f:
                 f.write(" ".join(input_tokens(s)))
-            args = [ENGINE, model, "--program", program, "--max-gen", str(max_gen)]
+            args = [ENGINE, model, "--program", program, "--max-tokens", str(max_gen), "--timeout-ms", str(int(timeout * 1000) - 2000)]
             if inputs and inputs[i] is not None:
                 inp = os.path.join(tmp, f"{i}.in")
                 with open(inp, "wb") as f:
@@ -626,7 +628,10 @@ def _now():
 
 class Evolver:
     def __init__(self, live: LiveKernel, proposer, log_path, min_gain=0.05, keep_staging=False,
-                 gate_max_gen=GATE_MAX_GEN, gate_timeout=GATE_TIMEOUT):
+                 gate_max_gen=GATE_MAX_GEN, gate_timeout=GATE_TIMEOUT, oracle="self"):
+        if oracle not in ("self", "reference"):
+            raise ValueError("oracle must be 'self' (zero-oracle, default) or 'reference'")
+        self.oracle = oracle
         if not (0.0 < float(min_gain) < 1.0):
             raise ValueError(f"min_gain must be in (0, 1), got {min_gain}")
         self.live, self.proposer, self.log_path = live, proposer, log_path
@@ -728,6 +733,8 @@ class Evolver:
             case_scripts = [c["script"] + RAMFS_PROBE for c in prop.cases]
             scripts = list(REGRESSION_BATCH) + [""] + case_scripts
             inputs = [None] * len(REGRESSION_BATCH) + [session_input(REGRESSION_LIVE)] + [None] * len(prop.cases)
+            if self.oracle == "self":
+                return self._self_gate(rec, stage, action, prop, cbin, ctxt, bbin, btxt, scripts, inputs, n_reg)
             t0 = time.time()
             try:
                 cand = run_batch(cbin, ctxt, scripts, inputs, max_gen=self.gate_max_gen, timeout=self.gate_timeout)
@@ -804,6 +811,75 @@ class Evolver:
             return rec, stage
         finally:
             rec["total_s"] = round(time.time() - t_start, 3)
+
+    def _self_gate(self, rec, stage, action, prop, cbin, ctxt, bbin, btxt, scripts, inputs, n_reg):
+        """Zero-oracle gate (Phase 3.5): no reference interpreter, no wasmtime. The current weights are the oracle:
+        candidate vs live weights on the same inputs under the C++ watchdog, plus the in-weights POST."""
+        from .selfcheck import has_ctrl, post_ok
+
+        t0 = time.time()
+        rec["oracle"] = "self"
+        try:
+            cand = run_batch(cbin, ctxt, scripts + ["post\n"], inputs + [None], max_gen=self.gate_max_gen, timeout=self.gate_timeout)
+            base = run_batch(bbin, btxt, scripts, inputs, max_gen=self.gate_max_gen, timeout=self.gate_timeout)
+        except GateTimeout as e:
+            rec["reason"] = f"gate timeout: {e}"
+            return rec, stage
+        for i, r in enumerate(cand):
+            if not r["halted"]:
+                rec["reason"] = f"watchdog: did not halt within {self.gate_max_gen} tokens (session {i}, {r.get('aborted')})"
+                return rec, stage
+        if not post_ok(cand[-1]["stdout"]):
+            rec["reason"] = "in-weights POST failed on the candidate"
+            return rec, stage
+        rec["post_tokens"] = cand[-1]["generated_tokens"]
+        cand = cand[:-1]
+        for i, (r, b) in enumerate(zip(cand, base)):
+            if i < n_reg:
+                if r["stdout"] != b["stdout"]:
+                    rec["reason"] = f"regression: existing behaviour changed (session {i})"
+                    return rec, stage
+                continue
+            k = i - n_reg
+            case = prop.cases[k]
+            line = case["script"].strip().split("\n")[-1]
+            body = self._record_body(r["stdout"], line)
+            if body is None or missing_commands(body):
+                rec["reason"] = f"case {k}: command still not found"
+                return rec, stage
+            if has_ctrl(body):
+                rec["reason"] = f"case {k}: output carries control bytes"
+                return rec, stage
+            exp = case.get("expected_tail")
+            if exp is not None and body != exp:
+                rec["reason"] = f"case {k}: expected {exp!r}, got {body!r}"
+                return rec, stage
+            probe_c = r["stdout"].split("$ " + line + "\n", 1)[-1].split("\x1e", 1)[-1]
+            probe_b = b["stdout"].split("$ " + line + "\n", 1)[-1].split("\x1e", 1)[-1]
+            if probe_c != probe_b:
+                rec["reason"] = f"case {k}: ramfs state probe differs from the base kernel"
+                return rec, stage
+            if action == "optimize" and r["stdout"] != b["stdout"]:
+                rec["reason"] = f"optimize: output differs from live kernel (case {k})"
+                return rec, stage
+        rec["verify_s"] = round(time.time() - t0, 3)
+        rec["gate_sessions"] = len(scripts) + 1
+        bench = sum(r["generated_tokens"] for r in cand[n_reg:])
+        rec["bench_tokens"] = bench
+        rec["tok_per_s"] = round(bench / max(sum(r["seconds"] for r in cand[n_reg:]), 1e-9), 1)
+        if action == "optimize":
+            old = sum(r["generated_tokens"] for r in base[n_reg:])
+            rec["bench_tokens_before"] = rec["bench_tokens_live"] = old
+            rec["bench_tokens_after"] = bench
+            rec["token_delta"] = bench - old
+            if not bench < old * (1 - self.min_gain):
+                rec["reason"] = f"not enough token reduction ({old} -> {bench}, need >= {self.min_gain:.0%} fewer)"
+                return rec, stage
+        else:
+            rec["token_delta"] = 0
+        rec["pass"] = True
+        rec["_source"] = prop.source
+        return rec, stage
 
     def promote(self, rec, stage):
         """Serialized, atomic promotion. A candidate built on an older generation lost
@@ -1028,8 +1104,12 @@ class EvolvingShell:
     carried across different weights)."""
 
     def __init__(self, live: LiveKernel, proposer, log_path, workers=0, threads=1, hot_threshold=3,
-                 auto_optimize=True, min_gain=0.05, cooldown=60.0, fail_cooldown=300.0, session=None, **gate):
+                 auto_optimize=True, min_gain=0.05, cooldown=60.0, fail_cooldown=300.0, session=None, post_check=True,
+                 post_max_tokens=POST_MAX_TOKENS, post_timeout_ms=POST_TIMEOUT_MS, **gate):
         from .shell import LiveShell
+
+        self.post_check, self.post_max_tokens, self.post_timeout_ms = post_check, post_max_tokens, post_timeout_ms
+        self.turn_max_tokens, self.turn_timeout_ms = gate.pop("turn_max_tokens", None), gate.pop("turn_timeout_ms", None)
 
         self.live = live
         self.ev = Evolver(live, proposer, log_path, min_gain=min_gain, **gate)
@@ -1048,7 +1128,8 @@ class EvolvingShell:
             from .session import rehydrate
 
             self.ledger.load(session.data.get("ledger"))
-            wfs_tok = self._clear_wfs(self.sh)
+            # Phase 3B nit: a brand-new empty session keeps the weight-native files boot() materialized
+            wfs_tok = self._clear_wfs(self.sh) if session.data.get("replay") else 0
             self.restored = rehydrate(self.sh, session)
             self.restored["wfs_clear_tokens"] = wfs_tok
         self.pool = WorkerPool(self.ev, self.ledger, workers).start() if workers > 0 else None
@@ -1102,7 +1183,7 @@ class EvolvingShell:
                 gen = self.live.generation
                 new = self._LS(self.live.path("bin"), self.live.path("txt"), threads=self.threads)
             hist = self._without(self._replay(), skip)
-            replay = self._clear_wfs(new)
+            replay = self._clear_wfs(new) if hist else 0
             for ln in hist:
                 replay += new.run(ln)["generated_tokens"]
             new.steps = []
@@ -1218,7 +1299,10 @@ class EvolvingShell:
 
     def run(self, line):
         notes = self.poll()
-        step = self.sh.run(line)
+        step = self.sh.run(line, max_tokens=self.turn_max_tokens, timeout_ms=self.turn_timeout_ms)
+        if step.get("aborted"):   # C++ watchdog: the engine restored the pre-line state; nothing to account/persist
+            step["notes"] = notes + [{"watchdog": step["aborted"]}]
+            return step
         self._handle_frames(line, step, notes)
         miss = self._account(line, step)
         self._persist(line, step, miss)
@@ -1335,6 +1419,21 @@ class EvolvingShell:
             return out.endswith("\x1e") and "command not found" not in out
         return self._splice("tas", fr["name"], build, gate, {"kind": "tas", "name": fr["name"], "frame": frame_text})
 
+    def run_post(self, sh=None):
+        """In-weights POST on the live engine under the C++ watchdog. The turn is not part of history/replay."""
+        from .selfcheck import post_ok
+
+        sh = sh or self.sh
+        t0 = time.time()
+        st = sh.run("post", max_tokens=self.post_max_tokens, timeout_ms=self.post_timeout_ms)
+        if st.get("aborted"):
+            return {"ok": False, "why": "watchdog " + st["aborted"], "tokens": 0, "seconds": round(time.time() - t0, 3)}
+        sh.history.pop()
+        sh.steps.pop()
+        ok = post_ok(st["stdout"])
+        return {"ok": ok, "why": "" if ok else "checksum mismatch: " + repr(st["stdout"][-40:]), "tokens": st["generated_tokens"],
+                "seconds": round(time.time() - t0, 3), "restore_needed": not ok}
+
     def _splice(self, action, name, build, gate, entry):
         from . import splice as S
         from .kernel import ksyms_path
@@ -1375,6 +1474,16 @@ class EvolvingShell:
                 rec_path = S.write_record(os.path.join(stage, "r.splice"), lay, edits, prog, new, gen=self.live.generation + 1)
                 rec["offline_s"] = round(time.time() - t1, 3)
                 r = self.sh.splice(rec_path)
+                if r.get("ok") and self.post_check:
+                    pc = self.run_post()
+                    rec["post"] = pc
+                    if not pc["ok"]:   # atomic rollback: KV state of the POST turn, then the splice; artifacts untouched
+                        if pc.get("restore_needed"):
+                            self.sh.restore()
+                        rec["rollback"] = self.sh.rollback()
+                        rec["reason"] = "post-splice POST failed: " + pc["why"]
+                        self.ev.log(rec)
+                        return rec
                 os.replace(os.path.join(stage, "microkernel.bin"), binp)
                 os.replace(os.path.join(stage, "microkernel.txt"), txt)
                 self.live.generation += 1
