@@ -1,17 +1,76 @@
-# Research notes guiding Milestones 4-5
+# Research behind the roadmap
 
-Short notes on the mechanisms we plan to borrow (2021-2026) and how each maps onto the layered OS. These are design
-pointers, not claims of reproduced results.
+Each entry names the one mechanism we take and where our setting differs. Every link was checked on its primary page
+(arXiv abstract, publisher or project page) on 2026-12-12. For the layers, see [ARCHITECTURE.md](ARCHITECTURE.md).
 
-| Mechanism | Idea | Use here |
-|---|---|---|
-| Transformer Circuits; Percepta-style disjoint residual slots | Features live in identifiable residual-stream directions and circuits. Writing to disjoint slots avoids interference. | Allocate reflex/memory layers in residual dims and neurons the Base ROM does not read, so overlays cannot perturb bit-exact kernel execution. |
-| Arrow routing; LoRA-Flow | Choose or mix adapters per input (zero-shot routing from adapter singular vectors; dynamic per-token fusion gates). | Route `packs/*.tmk` and brains per intent instead of loading everything. |
-| AlphaEdit | Project knowledge edits onto the null space of preserved knowledge, so old behaviour is unchanged. | Splice/edit acceptance: an edit must leave base probes (`post`, ramfs probe) exactly invariant. |
-| WISE | Dual parametric memory: a side memory for edits plus a router that picks main or side memory. | `memory.tmk` as side memory with a gate, never edits to `base.tmk`. |
-| Titans / MIRAS; Gated DeltaNet; Sparse Memory Finetuning | Test-time-updated neural memory (surprise-driven, gated delta rule), and updating only sparse, rarely used memory slots to limit forgetting. | Online learning in `memory.tmk`/`reflex.tmk` with sparse, gated writes and bounded interference. |
-| CLS-ER; Sleep-time Compute; Doc-to-LoRA; Larimar | Complementary fast/slow learning systems, offline "sleep" consolidation, distilling documents into adapters, episodic memory with fast write and forget. | A consolidation job that moves stable episodic entries from fast memory into compact layers while idle. |
-| SEAL; Absolute Zero; SkillWeaver; AlphaEvolve | Models that write their own fine-tuning data or edits, self-proposed tasks with verifiable rewards, skill/API synthesis from exploration, LLM-guided evolutionary code search with automatic evaluators. | M5 autonomous evolution: propose tools/edits, verify in-weights (`tc`/`tas` + `post`), keep lineage in `evo.tmk`, promote only verified winners. |
+## Our setting, and why it changes how to read these papers
 
-Common rule: every learned or evolved change is an overlay layer with a `base_abi_hash`. It passes the self-validation
-gate and can be rolled back. The Base ROM stays immutable.
+- `base.tmk` is **analytical**: its weights are computed to be exact, not trained. It never changes at run time.
+- Gradient methods (LoRA, fine-tuning, hypernetworks) are only allowed on **separate layers** (`reflex.tmk`,
+  `memory.tmk`, `evo.tmk`), never on `base.tmk`. Most papers below fine-tune the whole model or add trained adapters.
+  We copy their mechanism, not their training recipe, and where a weight update is needed we compute it in closed form
+  when we can.
+- Every change must pass `tc` -> `tas` -> `post` and keep a rollback slot. A paper's claim does not replace that gate.
+- "Status" is `used now` (in the code today) or `planned for Milestone N`. A planned item is a design input, not a promise.
+
+## Foundations (Milestones 1-2)
+
+| Paper | What it shows | What we take | Status |
+|---|---|---|---|
+| Percepta, Tzamos et al., 2026, [Can LLMs be computers?](https://www.percepta.ai/blog/can-llms-be-computers) and [Constructing an LLM-computer](https://www.percepta.ai/blog/constructing-llm-computer); code: [transformer-vm](https://github.com/Percepta-Core/transformer-vm) | A transformer whose weights are computed, not trained, can run a WebAssembly VM, with a 2D convex-hull KV cache for O(log n) lookups. | The premise: a program compiled into exact weights. `base.tmk` is the same idea with a Unix-like kernel instead of a WASM VM. We do not use their VM or cache. | used now (premise) |
+| Futamura, 1971 (English reprint 1999), [Partial Evaluation of Computation Process--An Approach to a Compiler-Compiler](https://doi.org/10.1023/A:1010095604496), Higher-Order and Symbolic Computation 12(4) | Specializing an interpreter to a fixed program gives a compiler (the first Futamura projection). | The bake step: the interpreter is fixed, the program is specialized into weights. Also the reason `tc` can be small. | used now (bake); planned for Milestone 5 (compilers grown in `user-code.tmk`) |
+
+Different from the sources: Percepta's text says the weights are constructed analytically, as ours are. Their blog posts
+give no weights or training data, so we cannot compare outputs, only designs.
+
+## Milestone 3: cockpit and multi-brain router
+
+| Paper | What it shows | What we take | Status |
+|---|---|---|---|
+| W. R. Thompson, 1933, [On the Likelihood That One Unknown Probability Exceeds Another in View of the Evidence of Two Samples](https://doi.org/10.1093/biomet/25.3-4.285), Biometrika 25(3-4) | Choose between two treatments by drawing from the posterior of each, so the better one is picked more often as evidence grows. | The explore/exploit rule in `Router.rank` (`tmk/brains.py`): sample each brain's pass rate per task type, with cheap and local brains preferred. | used now |
+| Russo et al., 2018, [A Tutorial on Thompson Sampling](https://arxiv.org/abs/1707.02038), arXiv 1707.02038 | A practical guide to the method, with Bernoulli bandits as the base case. | The Beta-posterior pass/fail model. Read this, not the 1933 paper, before changing the router. | used now |
+
+Different from the sources: the reward is a verifier result (`tc` compile, `post` pass, user did not retry), which is
+noisy and can shift when a brain is updated. The scorecard in `/sys/scorecard.json` is the only state.
+
+## Milestone 4: reflex and associative memory layers
+
+| Paper | What it shows | What we take | Status |
+|---|---|---|---|
+| Ostapenko et al., 2024, [Towards Modular LLMs by Building and Reusing a Library of LoRAs](https://arxiv.org/abs/2405.11157) (the Arrow router) | A router can pick LoRAs per token and layer with no training, scoring each hidden state against a direction taken from each LoRA's SVD. | A training-free score to pick which layer answers: `reflex.tmk`, `user-code.tmk` or `base.tmk`. Our layers are not LoRAs, so the score must come from the layer's own keys. | planned for Milestone 4 |
+| Wang et al., 2024, [LoRA-Flow: Dynamic LoRA Fusion for Large Language Models in Generative Tasks](https://arxiv.org/abs/2402.11455) | A small gate (about 0.2% of a LoRA's size) sets fusion weights at every generated token, with base and LoRAs frozen. | The fallback if Arrow-style routing is not enough: a tiny learned gate in its own layer, base frozen. | planned for Milestone 4 |
+| Behrouz et al., 2024, [Titans: Learning to Memorize at Test Time](https://arxiv.org/abs/2501.00663) | A memory module updated at inference, where the gradient size of an association loss measures how surprising an input is. | Surprise-gated writes: write only when the memory predicts the input badly. | planned for Milestone 4 |
+| Behrouz et al., 2025, [It's All Connected: A Journey Through Test-Time Memorization, Attentional Bias, Retention, and Online Optimization](https://arxiv.org/abs/2504.13173) (MIRAS) | Sequence models are associative memories defined by four choices: architecture, attentional bias, retention gate, learning rule. | A checklist for `memory.tmk`: state each of the four choices in its spec. | planned for Milestone 4 |
+| Yang et al., 2024, [Gated Delta Networks: Improving Mamba2 with Delta Rule](https://arxiv.org/abs/2412.06464) | Gating erases memory fast; the delta rule overwrites one association in place; together they beat either alone. | The write rule: overwrite the old value for a key and decay the rest, so memory does not grow without bound. | planned for Milestone 4 |
+| Lin et al., 2025, [Continual Learning via Sparse Memory Finetuning](https://arxiv.org/abs/2510.15103) | Updating only the memory slots that a batch uses more than a background corpus does cut forgetting (11% drop vs 89% for full finetuning on their test). | Write new facts only into slots that base behavior rarely reads. | planned for Milestone 4 |
+| Fang et al., 2025, [AlphaEdit: Null-Space Constrained Knowledge Editing for Language Models](https://arxiv.org/abs/2410.02355), ICLR 2025 | Projecting a weight edit onto the null space of the keys to preserve leaves those keys' outputs unchanged. | The same projection against the keys `base.tmk` uses, so `post` results do not move. Exactness is stronger here: our keys are known, not sampled. | planned for Milestone 4 |
+| Das et al., 2024, [Larimar: Large Language Models with Episodic Memory Control](https://arxiv.org/abs/2403.11901), ICML 2024 | An external episodic memory takes one-shot writes and supports selective forgetting without retraining. | Delete one memory on request and leave the others recallable. | planned for Milestone 4 |
+| Snell et al., 2022, [Learning by Distilling Context](https://arxiv.org/abs/2209.15189) | Behavior that needs a prompt can be moved into the weights, then checked with the prompt removed. | The check, not the training: replay the original queries with context stripped and confirm the layer answers. | planned for Milestone 4 (check); Milestone 5 (consolidation) |
+
+Different from the sources: Titans, Gated DeltaNet and Larimar train their memory end to end. Here `memory.tmk` is
+written by a rule that runs on the host and is baked into an exact layer, then checked against `base.tmk` with a
+bit-for-bit comparison. AlphaEdit and Sparse Memory Finetuning protect a trained model; we protect an analytical one,
+so "unchanged" must be tested as identical, not as a small accuracy drop.
+
+## Milestone 5: consolidation, evolution, packs
+
+| Paper | What it shows | What we take | Status |
+|---|---|---|---|
+| Arani et al., 2022, [Learning Fast, Learning Slow: A General Continual Learning Method based on Complementary Learning System](https://arxiv.org/abs/2201.12604) (CLS-ER), ICLR 2022 | A fast episodic store plus slow semantic models, trained by replay, retain knowledge without task boundaries. | The split: the session log is the fast store; `memory.tmk` and `reflex.tmk` are the slow ones. | planned for Milestone 5 |
+| Lin et al., 2025, [Sleep-time Compute: Beyond Inference Scaling at Test-time](https://arxiv.org/abs/2504.13171) | Work done while idle, before the question arrives, cut test-time compute about 5x on their stateful benchmarks. | Run consolidation only when idle, and only on what the user is likely to ask again. | planned for Milestone 5 |
+| Charakorn et al., 2026, [Doc-to-LoRA: Learning to Instantly Internalize Contexts](https://arxiv.org/abs/2602.15902), ICML 2026 | A hypernetwork turns a document into a LoRA in one forward pass, approximating context distillation. | A possible one-shot path from a document to a layer delta. Needs a trained hypernetwork, so it is the last option. | planned for Milestone 5 (maybe) |
+| Futamura (above) | See Foundations. | A compiler grown inside `user-code.tmk` can be specialized the same way. | planned for Milestone 5 |
+
+Different from the sources: self-generated data can degrade a model. Every `evo.tmk` change needs an outside signal
+(executor, tests or the user), as the issue says. Sleep-time Compute is about prompts, not weights: we only use the
+scheduling idea.
+
+## Not confirmed
+
+- **Rick Blalock's weightbox.** No page named "weightbox" was found. A search turned up his X post (rblalock) about
+  baking a tiny Unix kernel into transformer weights, but X returned an error and the text was not read in full, so it
+  is not cited. Add the link here when the owner confirms the project's URL.
+- **"Percepta's transformer-vm posts".** Two posts exist (linked above). The second was dated 2026-03-25; the
+  [transformer-vm](https://github.com/Percepta-Core/transformer-vm) README listed it as "coming soon", so its content
+  was not read beyond the title and date.
+- **Percepta authors.** Only Christos Tzamos is named on the first post, "together with others". The list is not complete.
