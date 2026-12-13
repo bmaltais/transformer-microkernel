@@ -45,6 +45,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <csignal>
 #include <cstring>
 #include <fstream>
 #include <mutex>
@@ -498,6 +499,13 @@ static std::vector<Undo> g_undo;
 // input again with 0x05 + JSON {"aborted": "max_tokens"|"timeout", ...}. '\x01restore' rolls the last armed turn
 // back the same way on request (atomic undo of a validation turn, e.g. a failed POST after a live splice).
 static long g_timeout_ms = 0, g_turn_max_tokens = 0, g_turn_timeout_ms = 0;
+// Cancel (--interactive only): SIGUSR1 sets g_cancel; an armed turn that sees it aborts with reason "cancelled", exactly like a
+// budget abort (snapshot restored). The flag is cleared whenever a line is read, so a signal that arrives while blocked on stdin
+// (SA_RESTART: the read is not disturbed) or after the previous turn ended never hits the next line. An unarmed turn has no
+// snapshot to go back to, so it ignores the signal. A cancel that lands before the line is armed is lost here; the host re-sends
+// while its turn is running (LiveShell.cancel).
+static volatile sig_atomic_t g_cancel = 0;
+static void on_cancel(int) { g_cancel = 1; }
 struct TurnSnap {
     bool valid = false; size_t pos = 0, ids_n = 0; int seq = 0, generated = 0; long cursor = 0; bool at_start = false, awaiting = false;
     uint32_t last4[4] = {0, 0, 0, 0};
@@ -689,7 +697,8 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
             if (g_timeout_ms > 0 && !(io && io->interactive) && secs(t0, Clock::now()) * 1000.0 > (double)g_timeout_ms) { r.aborted = "timeout"; break; }
             if (turn_armed && snap.valid) {
                 const char* why = nullptr;
-                if (g_turn_max_tokens > 0 && r.generated - turn_gen0 >= g_turn_max_tokens) why = "max_tokens";
+                if (g_cancel) why = "cancelled";
+                else if (g_turn_max_tokens > 0 && r.generated - turn_gen0 >= g_turn_max_tokens) why = "max_tokens";
                 else if (g_turn_timeout_ms > 0 && secs(turn_t0, Clock::now()) * 1000.0 > (double)g_turn_timeout_ms) why = "timeout";
                 if (why) { abort_why = why; aborts++; turn_armed = false; restore(pos); }
             }
@@ -762,7 +771,7 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
                         fflush(stdout);
                     }
                     if (!eof) { io->input = line; io->input.push_back('\n'); }
-                    turn_armed = false;
+                    turn_armed = false; g_cancel = 0;
                     if (!eof && (g_turn_max_tokens > 0 || g_turn_timeout_ms > 0)) {   // arm: snapshot the state at this wait point
                         auto c0 = Clock::now();
                         for (auto& hd : hulls) { hd.disarm(); hd.arm(); }
@@ -837,6 +846,7 @@ int main(int argc, char** argv) {
     for (auto& s : m.ly) { build_knots(s); knot_blocks += s.kb.on; }
     double tload = secs(tl, Clock::now());
     long neurons = 0; for (auto& s : m.ly) neurons += s.nr.size();
+    if (interactive) { struct sigaction sa; memset(&sa, 0, sizeof sa); sa.sa_handler = on_cancel; sigemptyset(&sa.sa_mask); sa.sa_flags = SA_RESTART; sigaction(SIGUSR1, &sa, nullptr); }
     if (interactive && (program.empty() || io.size() != 1)) { fprintf(stderr, "--interactive needs --program and exactly one in.tok out.trace pair\n"); return 1; }
     if (interactive && !g_ckpt_path.empty()) {   // checkpoint key: format, model + program identity, boot prompt
         auto ident = [](const std::string& p) { struct stat sb; if (stat(p.c_str(), &sb) != 0) return std::string("missing"); return std::to_string((long long)sb.st_size) + ":" + std::to_string((long long)sb.st_mtim.tv_sec) + "." + std::to_string((long long)sb.st_mtim.tv_nsec); };

@@ -7,8 +7,10 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import tempfile
+import threading
 import time
 
 from .kernel import KERNEL_BIN, KERNEL_TXT, input_tokens
@@ -97,6 +99,10 @@ class LiveShell:
         self.history: list[str] = []
         self.steps: list[dict] = []
         self.halted = None
+        self._tl = threading.Lock()   # guards the turn state below (cancel() runs on another thread)
+        self._turn: threading.Event | None = None   # set while a line is in flight; the Event is set when it ends
+        self._turn_armed = False
+        self._limits = (0, 0)
         out, st = self._read_until_wait()
         self.boot = {"stdout": out, **st, "wall_seconds": time.time() - t0}
         self.mounted = None
@@ -186,7 +192,39 @@ class LiveShell:
     def set_limit(self, max_tokens=0, timeout_ms=0) -> dict:
         """C++ watchdog: per-turn token / wall-time budget (0 = off). When armed the engine snapshots the KV/hull
         state at each line; an over-budget turn is aborted by restoring it (the line never happened)."""
-        return self._meta(f"limit {int(max_tokens or 0)} {int(timeout_ms or 0)}")
+        r = self._meta(f"limit {int(max_tokens or 0)} {int(timeout_ms or 0)}")
+        if r.get("ok"):
+            self._limits = (int(max_tokens or 0), int(timeout_ms or 0))
+        return r
+
+    def cancel(self) -> bool:
+        """Abort the line in flight, from any thread: the engine restores the pre-line state and run() returns
+        step["aborted"] == "cancelled", exactly like a watchdog abort. Returns True when a cancel was sent.
+        Harmless when idle or when the engine has exited (False). A turn that is not armed (no limit set) has no snapshot
+        to go back to, so it cannot be cancelled and runs to its end (False).
+        The signal can land before the engine has read and armed the line, where it is dropped on purpose (a cancel that
+        arrived while idle must never hit the next line); so it is re-sent every 50 ms until this line ends, and never
+        after: the end is set under the same lock the sends take, and the next line is only written after it."""
+        with self._tl:
+            turn = self._turn
+            if turn is None or not self._turn_armed:
+                return False
+            self._signal()
+        threading.Thread(target=self._resend, args=(turn,), daemon=True).start()
+        return True
+
+    def _signal(self):
+        try:
+            self.p.send_signal(signal.SIGUSR1)   # a no-op once the engine is reaped (Popen checks)
+        except OSError:
+            pass
+
+    def _resend(self, turn):
+        while not turn.wait(0.05):
+            with self._tl:
+                if turn.is_set():
+                    return
+                self._signal()
 
     def restore(self) -> dict:
         """Undo the last watchdog-armed turn (KV/hull state back to before that line)."""
@@ -211,9 +249,17 @@ class LiveShell:
                     except (BrokenPipeError, OSError, RuntimeError, ValueError):
                         pass   # never mask the real exception of the line itself
         t0 = time.time()
-        self.p.stdin.write(line.encode("utf-8") + b"\n")
-        self.p.stdin.flush()
-        out, st = self._read_until_wait()
+        turn = threading.Event()
+        with self._tl:
+            self._turn, self._turn_armed = turn, self._limits != (0, 0)
+        try:
+            self.p.stdin.write(line.encode("utf-8") + b"\n")
+            self.p.stdin.flush()
+            out, st = self._read_until_wait()
+        finally:
+            with self._tl:
+                self._turn = None
+                turn.set()
         step = {"line": line, "stdout": out, "generated_tokens": st["segment_generated"],
                 "engine_seconds": st["segment_seconds"], "context_tokens": st["context"],
                 "wall_seconds": time.time() - t0}
