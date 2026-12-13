@@ -146,9 +146,10 @@ class LiveLayer:
             return (self._doc, self.note) != before
 
     # ---- changing --------------------------------------------------------------------------------------------------------------
-    def change(self, edit, by, reason):
+    def change(self, edit, by, reason, proven=False):
         """edit(doc) changes a copy of the document. True when something changed. Error (and nothing written) when the result is not valid,
-        its trial fails or the file cannot be written."""
+        its trial fails or the file cannot be written. `proven`: what the edit puts in was kept by this layer before (a rollback slot), so it is
+        validated again but not tried again."""
         self._by(by)
         reason = one_line(reason) or "changed"
         with self._lock:
@@ -157,7 +158,7 @@ class LiveLayer:
             try:
                 edit(new)
                 self._check_doc(new)
-                self._check_change(old, new)
+                self._check_change(old, new, proven)
             except self.Error:
                 raise
             except (ValueError, TypeError, KeyError, AttributeError, RecursionError, ArithmeticError) as e:
@@ -175,8 +176,8 @@ class LiveLayer:
         if not isinstance(by, str) or not BY.fullmatch(by):
             raise self.Error("a change is made by user, host or brain:NAME")
 
-    def _check_change(self, old, new):
-        """What a change must also pass besides a valid document (the trial of a changed app). ValueError or Error refuses it."""
+    def _check_change(self, old, new, proven=False):
+        """What a change must also pass besides a valid document (the trial of a changed app, unless `proven`). ValueError or Error refuses it."""
 
     def _after(self, doc):
         self._doc, self._stamp, self._load_note = doc, self._stat(), ""

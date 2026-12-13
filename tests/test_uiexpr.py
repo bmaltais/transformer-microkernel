@@ -274,3 +274,77 @@ def test_random_bytes_and_random_token_soup_only_raise_exprerror():
             except ExprError:
                 pass
     assert ok > 50       # the soup does hold some real expressions: the fuzz is not all syntax errors
+
+
+# ---- second review of #27 (R3): nothing walks a whole value without paying for it -------------------------------------------------------------
+def _twins(depth=60, width=2):
+    """Two equal values, each a chain in which every level holds the level below `width` times: a few objects, 2^60 values as a tree, and no part
+    of one is a part of the other, so a compare cannot stop at an identical part."""
+    a, b = [1], [1]
+    for _ in range(depth):
+        a, b = [a] * width, [b] * width
+    return a, b
+
+
+def test_r3_a_compare_of_values_that_share_parts_spends_fuel_and_ends_in_an_error():
+    a, b = _twins()
+    for src in ("=a == b", "=a != b", "=a in [b]", "=b in [a, b]", "=contains([a], b)"):
+        t0 = time.perf_counter()
+        with pytest.raises(ExprError, match="work|holds at most"):      # a list that holds one is too big at once, a compare of two is too much work
+            evaluate(src, {"a": a, "b": b})
+        assert time.perf_counter() - t0 < 0.05
+
+
+def test_r3_a_compare_is_the_same_answer_as_python_gives_and_costs_its_size():
+    rows = [[1, "a", None], {"k": [1.0, True], "z": {}}, [], "text", None, 0, False, 2.5]
+    for x in rows:
+        for y in rows:
+            assert evaluate("=x == y", {"x": x, "y": y}) == (x == y) and evaluate("=x != y", {"x": x, "y": y}) == (x != y)
+            assert evaluate("=x in [y, 5]", {"x": x, "y": y}) == (x is not None and x in [y, 5])      # nothing is `in` for None
+    f = Fuel(100)
+    evaluate("=a == b", {"a": [[1] * 10] * 5, "b": [[1] * 10] * 5}, f)
+    assert 60 > 100 - f.left > 5                       # a step for each pair of values it walked, not one for the whole structure
+
+
+def test_r3_a_value_an_expression_makes_holds_at_most_so_many_values_counting_a_shared_part_each_time_it_is_used():
+    a, _ = _twins(depth=8, width=10)                      # 10^8 values as a tree
+    for src in ("=[a, a]", "=[a] + [a]", "=push([a], a, 5)", "=[a, 1]"):
+        with pytest.raises(ExprError, match="holds at most"):
+            evaluate(src, {"a": a})
+    assert evaluate("=[1, [2, 3]]", {}) == [1, [2, 3]] and evaluate("=[a[0], a[1]]", {"a": [[1] * 100, [2] * 100]}) == [[1] * 100, [2] * 100]
+    assert evaluate("=a[0]", {"a": a}) is a[0]             # taking a part makes nothing: it costs nothing
+
+
+def test_r3_every_function_and_operator_on_values_that_share_parts_ends_in_an_error_or_a_result_within_50_ms():
+    a, b = _twins(60, 2)
+    wide, wide2 = _twins(4, 40)
+    pool = [None, 0, 1, -1, 2.5, True, "", "abc", "x" * 8000, [], [1, 2, 3], [[1, 2], [3, 4]], {"a": 1}, {"a": [1, 2]}, a, b, [a, b], {"k": a}, [{"a": a}, {"a": b}], wide, wide2]
+    slow = []
+
+    def run(src, **names):
+        for _ in range(2):          # a call that is slow is tried once more: a busy machine is not a slow expression
+            t0 = time.perf_counter()
+            try:
+                evaluate(src, names)
+            except ExprError:
+                pass
+            if time.perf_counter() - t0 < 0.05:
+                return
+        slow.append(src)
+    for op in ("+", "-", "*", "/", "//", "%", "==", "!=", "<", "<=", ">", ">=", "in", "not in", "and", "or"):
+        for x in pool:
+            for y in pool:
+                run(f"=x {op} y", x=x, y=y)
+    for x in pool:
+        for src in ("=-x", "=+x", "=not x", "=x[0]", "=x[-1]", "=x['a']", "=x.a", "=x.k", "=[x, x]", "=x if x else x", "=[x] == [x]"):
+            run(src, x=x)
+    from tmk.uiexpr import FUNCS
+    for name, (_, lo, hi) in FUNCS.items():
+        for n in range(lo, hi + 1):
+            args = pool if n <= 2 else pool[:9] + pool[14:17]
+            stack = [[]]
+            for _ in range(min(n, 3)):
+                stack = [s + [v] for s in stack for v in args]
+            for combo in stack:
+                run(f"={name}(" + ", ".join(f"v{i}" for i in range(len(combo))) + ")", **{f"v{i}": v for i, v in enumerate(combo)})
+    assert slow == []

@@ -6,6 +6,7 @@ import os
 import random
 import shutil
 import sys
+import threading
 import time
 
 import pytest
@@ -953,3 +954,102 @@ def test_a_trial_that_takes_too_long_refuses_the_app_with_a_sentence(monkeypatch
     t0 = time.monotonic()
     assert any("took more than" in p for p in trial(_many_buttons("=it")))
     assert time.monotonic() - t0 < 2
+
+
+# ---- second review of #27: an instance owns its trust and its epoch ---------------------------------------------------------------------------
+def _bomb(levels=6, width=30, guard=False):
+    """The reviewer's shape, 4 KB or less: each level of a nest of `each` makes two chains that hold the level below `width` times, and the innermost compares them."""
+    item = {"label": "=str(it[0] == it[1])", "value": 0.5}
+    for _ in range(levels - 1):
+        item = {"each": "=[[[" + ",".join(["it[0]"] * width) + "],[" + ",".join(["it[1]"] * width) + "]]]", "item": item}
+    block = {"type": "meters", "items": {"each": "=[[[1],[1]]]", "item": item}}
+    return app(view=[{**block, "show": "=now > 1750000000"} if guard else block])
+
+
+@pytest.mark.parametrize("guard", [False, True])
+def test_r3_a_nest_of_each_that_widens_and_a_compare_of_its_parts_is_an_error_in_the_frame_not_a_frozen_process(guard):
+    d = _bomb(guard=guard)
+    assert len(json.dumps(d)) < 4096
+    out = []
+
+    def draw():
+        out.append(Instance("b", d, clock=lambda: 1_800_000_000.0).frame())      # a day after the trial's sample clock
+    t = threading.Thread(target=draw, daemon=True)
+    t0 = time.monotonic()
+    t.start()
+    t.join(5)
+    assert not t.is_alive(), "the frame never ended"
+    assert time.monotonic() - t0 < 0.5 and out[0]["error"].startswith("cannot draw this app: ") and "holds at most" in out[0]["error"]
+    assert bool(trial(d)) == (not guard)                # the trial's clock is before the guard: it passes, and only the fuel and the size cap save the real frame
+
+
+def test_the_effects_an_instance_makes_carry_its_epoch_and_trust_of_that_moment():
+    d = app(state={"t": "x"}, on={"go": {"do": [{"ask": "say {t}"}, {"run": "wc f", "into": "t"}, {"run": "ls"}]}}, keys={"g": ["go"]}, view=[{"type": "text", "text": "=t"}])
+    inst = Instance("x", d, trust=apps.Trust.WEB)
+    first = inst.event(0, key="g")
+    assert [(fx.epoch, fx.trust) for fx in first] == [(0, apps.Trust.WEB)] * 3 and inst.trust == apps.Trust.WEB
+    inst.reset()
+    assert inst.event(0, key="g")[0].epoch == 1 and inst.trust == apps.Trust.WEB          # a fresh state is clean; the entry's trust is still the entry's
+    assert first[0] == Effect("ask", "say x")                                                 # an effect compares by what it asks
+
+
+def test_what_was_asked_for_before_a_replace_a_reset_a_forget_or_a_close_is_not_taken():
+    d = app(state={"out": "", "f": "a"}, on={"start": {"do": []}, "tick": {"do": [{"set": {"f": "=f + 'x'"}}]}, "ready": {"args": ["v"], "do": []}}, tick=500,
+            view=[{"type": "text", "text": "=out + f"}])
+    inst = Instance("x", d)
+    for how in (lambda: inst.replace({**d, "title": "T2"}), inst.reset, lambda: inst.scrub(lambda v: False), inst.close):
+        epoch, _ = inst.ticket()
+        how()
+        assert inst.live(epoch) is False
+        before = dict(inst.state)
+        assert inst.tick({}, epoch) == [] and inst.start({}, epoch) == [] and inst.result("out", "late", epoch) == [] and inst.state == before
+        inst.refuse("late", epoch)
+        inst.feed({}, epoch)
+        assert inst.frame()["error"] is None
+        if how == inst.close:
+            assert inst.event(0, key="g") == [] and inst.tick({}) == []
+        else:
+            assert inst.tick({}) == [] and inst.state["f"] == before["f"] + "x"                # the present epoch (None) still works
+
+
+def test_a_quiet_answer_stores_its_text_and_lowers_the_app_in_one_step():
+    d = app(state={"out": ""}, on={"tick": {"do": [{"run": "wc f", "into": "out"}]}}, tick=500, view=[{"type": "text", "text": "=out"}])
+    inst = Instance("x", d)
+    epoch, _ = inst.ticket()
+    inst.result("out", "page", epoch, apps.Trust.WEB)
+    assert inst.state["out"] == "page" and inst.trust == apps.Trust.WEB
+    inst.reset()
+    inst.result("out", "page", epoch, apps.Trust.WEB)               # stale: neither the text nor the lowering
+    assert inst.state["out"] == "" and inst.trust == apps.Trust.LOCAL
+    inst.refuse("no", None, apps.Trust.MODEL)
+    assert inst.trust == apps.Trust.MODEL                              # a refused line lowers too: what it was asked at is what it counts at
+
+
+def test_the_trust_of_an_instance_goes_up_only_with_a_fresh_state():
+    d = app(state={"n": 0}, view=[{"type": "text", "text": "=n"}])
+    inst = Instance("x", d, trust=apps.Trust.WEB)
+    inst.replace({**d, "title": "T2"}, apps.Trust.LOCAL)            # the entry is clean now, the state has been touched by web text while it was not
+    assert inst.trust == apps.Trust.WEB
+    inst.retrust(apps.Trust.LOCAL)
+    assert inst.trust == apps.Trust.WEB
+    assert inst.replace({**d, "title": "T3"}, apps.Trust.LOCAL, keep=False) is True and inst.trust == apps.Trust.LOCAL      # started anew
+    inst.reset()
+    assert inst.trust == apps.Trust.LOCAL
+
+
+def test_scrub_looks_and_resets_in_one_step_and_says_whether_it_did():
+    d = app(state={"t": "the plum"}, view=[{"type": "text", "text": "=t"}])
+    inst = Instance("x", d)
+    inst.frame()
+    assert inst.scrub(lambda v: "kiwi" in json.dumps(v)) is False and inst.state["t"] == "the plum" and inst.epoch == 1
+    assert inst.scrub(lambda v: "plum" in json.dumps(v)) is True and inst.epoch == 2
+
+
+def test_a_trial_counts_the_work_of_its_own_thread_not_the_wall_clock(monkeypatch):
+    monkeypatch.setattr(apps, "TRIAL_SECONDS", 0.05)
+    real = Instance.tick
+    monkeypatch.setattr(Instance, "tick", lambda self, data, epoch=None: (time.sleep(0.15), real(self, data, epoch))[1])      # waiting is not work
+    assert trial(counter(tick=500)) == []
+    calls = iter(range(10_000))
+    monkeypatch.setattr(apps.time, "thread_time", lambda: next(calls) * 0.04)                                                  # work is
+    assert any("took more than" in p for p in trial(counter(tick=500)))

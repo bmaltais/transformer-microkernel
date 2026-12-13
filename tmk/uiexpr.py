@@ -15,7 +15,10 @@ push(list, item, max) col(rows, i) sort(rows, i[, desc]) filter(rows, i, text) (
 str(0.1 + 0.2) is "0.3" (15 significant digits). Functions return new values and never change their arguments.
 
 Bounds: source 500 characters, depth 40, 2,000 steps per expression and 20,000 per event or frame (one Fuel), text 8,192 characters,
-lists 1,000 items. Every bound is checked before the big value is made. Every failure is an ExprError with one plain sentence; nothing else leaves this module."""
+lists 1,000 items, and a value an expression makes is at most MAX_VALUE values counted as a tree (a list that holds one part twice counts it twice,
+so a list of lists of shared parts cannot grow past what any later walk can bear). Every bound is checked before the big value is made. A compare
+(`==`, `!=`, `in`, contains) is our own walk that spends a step per pair of values (and per 64 characters), never a C call that runs to the end of
+a structure that shares its parts. Every failure is an ExprError with one plain sentence; nothing else leaves this module."""
 
 from __future__ import annotations
 
@@ -30,6 +33,7 @@ from functools import lru_cache
 
 MAX_SRC, MAX_DEPTH, MAX_NODES, MAX_OWN = 500, 40, 2000, 2000
 MAX_TEXT, MAX_LIST, BIG = 8192, 1000, 1e15
+MAX_VALUE = 20_000          # values in a value an expression makes, counted as a tree (the cap on the data of a source is the same)
 EVENT_FUEL = 20_000
 _CLOCK = re.compile(r"(%[HMSdmYyjaAbBpI%]|[^%])*")
 _NUMBER = re.compile(r"\s*[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?\s*")
@@ -40,15 +44,39 @@ class ExprError(ValueError):
 
 
 class Fuel:
-    """Work left for one event or one frame, shared by every expression it evaluates."""
+    """Work left for one event or one frame, shared by every expression it evaluates, and the sizes of the values it has seen."""
 
     def __init__(self, n=EVENT_FUEL):
-        self.left = n
+        self.left, self._sizes = n, {}
 
     def spend(self, n=1):
         self.left -= n
         if self.left < 0:
             raise ExprError("this takes too much work to compute")
+
+    def size(self, v) -> int:
+        """How many values `v` holds counted as a tree (a part that is used twice counts twice), ExprError past MAX_VALUE. Each distinct list or
+        object is walked once, so a structure that shares its parts costs what it has, not what it would print as."""
+        if isinstance(v, str):
+            return 1 + len(v) // 64
+        if not isinstance(v, (list, tuple, dict)):
+            return 1
+        got = self._sizes.get(id(v))
+        if got is None:
+            n = 1 + sum(self.size(x) for x in (v.values() if isinstance(v, dict) else v))
+            got = self._sizes[id(v)] = (v, self._most(n))      # the value is kept with its size: its id stays its own
+        return got[1]
+
+    def made(self, items):
+        """The new list `items`, its size counted (and remembered for the next list that holds it): ExprError when it holds too much."""
+        self._sizes[id(items)] = (items, self._most(1 + sum(self.size(x) for x in items)))
+        return items
+
+    @staticmethod
+    def _most(n):
+        if n > MAX_VALUE:
+            raise ExprError(f"a value holds at most {MAX_VALUE} values, counting a part once for each time it is used")
+        return n
 
 
 def is_expr(value) -> bool:
@@ -258,7 +286,36 @@ def _order(op, a, b):
 _ORDER = {ast.Lt: operator.lt, ast.LtE: operator.le, ast.Gt: operator.gt, ast.GtE: operator.ge}
 
 
-def _in(a, b):
+def _same(e, a, b):
+    """a == b by a walk of our own that spends a step per pair of values (and per 64 characters of text): a structure that shares its parts can
+    hold a compare that is exponential in what it takes to hold it, and a C call that never reaches its end is not a thing a definition may start."""
+    todo = [(a, b)]
+    while todo:
+        x, y = todo.pop()
+        if x is y:
+            continue
+        xs, ys = isinstance(x, (list, tuple)), isinstance(y, (list, tuple))
+        if xs and ys:
+            if len(x) != len(y):
+                return False
+            e.spend(len(x))
+            todo.extend(zip(x, y, strict=True))
+        elif isinstance(x, dict) and isinstance(y, dict):
+            if x.keys() != y.keys():
+                return False
+            e.spend(len(x))
+            todo.extend((v, y[k]) for k, v in x.items())
+        elif xs or ys or isinstance(x, dict) or isinstance(y, dict):
+            return False
+        else:
+            if isinstance(x, str):
+                e.spend(len(x) // 64)
+            if x != y:
+                return False
+    return True
+
+
+def _in(e, a, b):
     if b is None or a is None:
         return False
     if isinstance(b, str):
@@ -268,7 +325,8 @@ def _in(a, b):
     if isinstance(b, dict):
         return isinstance(a, str) and a in b
     if isinstance(b, (list, tuple)):
-        return any(a == x for x in b)
+        e.spend(len(b))
+        return any(_same(e, a, x) for x in b)
     raise ExprError(f"cannot use 'in' on {_kind(b)}")
 
 
@@ -298,7 +356,7 @@ class _Eval:
         self.spend(len(n.elts))
         if len(n.elts) > MAX_LIST:
             raise ExprError(f"a list is at most {MAX_LIST} items")
-        return [self.value(e) for e in n.elts]
+        return self.fuel.made([self.value(e) for e in n.elts])
 
     def n_IfExp(self, n):
         return self.value(n.body if self.value(n.test) else n.orelse)
@@ -332,7 +390,7 @@ class _Eval:
             self.spend(len(a) + len(b))
             if len(a) + len(b) > MAX_LIST:
                 raise ExprError(f"a list is at most {MAX_LIST} items")
-            return [*a, *b]
+            return self.fuel.made([*a, *b])
         sign = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*", ast.Div: "/", ast.FloorDiv: "//", ast.Mod: "%"}[op]
         if not all(isinstance(v, (bool, int, float)) for v in (a, b)):
             raise ExprError(f"cannot use {sign} on {_kind(a)} and {_kind(b)}")
@@ -350,13 +408,13 @@ class _Eval:
         for op, c in zip(n.ops, n.comparators):
             right, t = self.value(c), type(op)
             if t is ast.Eq:
-                ok = left == right
+                ok = _same(self, left, right)
             elif t is ast.NotEq:
-                ok = left != right
+                ok = not _same(self, left, right)
             elif t is ast.In:
-                ok = _in(left, right)
+                ok = _in(self, left, right)
             elif t is ast.NotIn:
-                ok = not _in(left, right)
+                ok = not _in(self, left, right)
             else:
                 ok = _order(_ORDER[t], left, right)
             if not ok:
@@ -564,7 +622,7 @@ def _join(e, x, sep=""):
 
 
 def _contains(e, x, y):
-    return _in(y, x)
+    return _in(e, y, x)
 
 
 def _startswith(e, s, p):
@@ -593,7 +651,7 @@ def _push(e, x, item, most):
     if not 1 <= most <= MAX_LIST:
         raise ExprError(f"push keeps 1 to {MAX_LIST} items")
     e.spend(len(x) // 8 + 1)
-    return [*x, item][-most:]
+    return e.fuel.made([*x, item][-most:])
 
 
 def _col(e, rows, i):

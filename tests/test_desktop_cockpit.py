@@ -533,3 +533,60 @@ def test_m4_a_kernel_that_dies_in_a_quiet_line_is_that_lines_refusal_and_the_win
     w.ck.peek = lambda *a: (_ for _ in ()).throw(RuntimeError("peek itself failed"))       # and an exception of peek's own is not the window's either
     w.desk.close("all")
     assert w.desk.open("r") and w.kinds().count("open") == 2
+
+
+# ---- second review of #27 -----------------------------------------------------------------------------------------------------------------------
+def test_r1_a_turn_or_a_quiet_line_whose_app_is_gone_does_not_start_and_leaves_no_trace(world):
+    """The guard is asked once the turn lock is held, where `:forget` and a typed change of the app also run."""
+    w = world()
+    events = len(w.ck.events())
+    assert w.ck.app_event("ask", "say plum", Trust.LOCAL, "a", current=lambda: False) is None and len(w.ck.events()) == events
+    q = w.ck.peek("wc f", Trust.LOCAL, current=lambda: False)
+    assert q.text is None and q.problem == "" and w.rt.apart_calls == []
+    seen = []
+    w.ck.app_event("run", "ls", Trust.LOCAL, "a", current=lambda: seen.append(w.ck._turn_lock.locked()) or True)
+    assert seen == [True]                                                   # asked with the turn lock held
+
+
+def test_r1_a_forget_between_an_effect_and_its_turn_ends_the_effect_the_app_made_before(world):
+    w = world()
+    w.ui.put_app("a", {"title": "A", "state": {"note": "the plum plan"}, "on": {"go": {"do": [{"ask": "about {note}"}]}}, "keys": {"g": ["go"]},
+                       "view": [{"type": "text", "text": "=note"}]}, "user")
+    wid = w.desk.open("a")
+    inst = w.desk._wins[wid].inst
+    (ask,) = inst.event(0, key="g")
+    assert inst.live(ask.epoch) and "plum" in ask.text
+    w.ck._scrub(["plum plan"])                                              # `:forget` between the click and the turn
+    assert not inst.live(ask.epoch)
+    assert w.ck.app_event("ask", ask.text, ask.trust, "a", current=lambda: inst.live(ask.epoch)) is None
+    assert all("plum" not in str(e) for e in w.ck.events())
+
+
+def test_the_cockpit_answers_while_the_apps_that_open_at_start_are_still_reading(world):
+    w = world()
+    w.ui.put_app("r", {"title": "R", "state": {"out": ""}, "on": {"start": {"do": [{"run": "wc f", "into": "out"}]}}, "view": [{"type": "text", "text": "=out"}]}, "user")
+    w.ui.configure({"autostart": ["r"]}, "user")
+    w.rt.apart_hold = threading.Event()
+    t0 = time.monotonic()
+    w.desk.autostart_soon()
+    assert time.monotonic() - t0 < 0.5 and w.rt.apart_started.wait(5)       # the read is on, and this thread is free
+    assert w.desk.snapshot()["windows"][0]["name"] == "r"                  # (the window is in the table while it reads)
+    w.rt.apart_hold.set()
+    assert wait_for(lambda: "read wc f" in w.text(w.desk.snapshot()["windows"][0]["win"]))
+
+
+def test_a_rename_that_follows_into_the_apps_is_made_of_what_the_layer_holds_when_it_is_written(world):
+    """The user changes an app between the look at the apps and the change: the rewrite must not put the old definition back."""
+    w = world()
+    one = {"title": "One", "on": {"go": {"do": [{"run": "htop"}]}}, "view": [{"type": "text", "text": "x"}]}
+    w.ui.put_app("c", one, "user")
+    real = w.ui.change
+
+    def change(edit, by, why, *a, **k):
+        w.ui.change = real
+        w.ui.put_app("c", {**one, "title": "Two"}, "user")        # the user's change lands first
+        return real(edit, by, why, *a, **k)
+    w.ui.change = change
+    _, unsaved = w.desk.follow(lambda t: (t.replace("htop", "top"), set()))
+    d = w.ui.apps()["c"].definition
+    assert unsaved == [] and d["title"] == "Two" and d["on"]["go"]["do"] == [{"run": "top"}]

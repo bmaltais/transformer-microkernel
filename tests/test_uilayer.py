@@ -502,3 +502,43 @@ def test_m9_a_config_value_of_a_newer_build_is_kept_and_not_used_and_takes_no_ap
     assert again.doc["config"]["keys"]["f3"] == "newthing" and again.doc["config"]["wallpaper"] == "dots"      # ... and keeps what it cannot use
     with pytest.raises(U.UILayerError, match="no setting called f11"):
         again.configure({"keys": {"f11": "help"}}, "user")                                             # a new bad value is still refused
+
+
+# ---- second review of #27 -----------------------------------------------------------------------------------------------------------------------
+def test_r5_a_definition_taken_back_from_a_rollback_slot_is_checked_but_not_tried_again(st):
+    ui = make_ui(st)
+    ui.put_app("a", APP, "user")
+    ui.put_app("a", {**APP, "title": "Two"}, "user")
+    tried = []
+    ui._trial = lambda defn: tried.append(defn["title"]) or ["too slow now"]      # a trial that would refuse anything (a loaded machine, a changed limit)
+    assert ui.revert("a") is True and ui.apps()["a"].definition["title"] == "Hi" and tried == []
+    with pytest.raises(U.UILayerError, match="trial failed"):
+        ui.put_app("a", {**APP, "title": "Three"}, "user")                  # a new definition is still tried
+    ui._validate = lambda defn: (_ for _ in ()).throw(ValueError("this build refuses it"))
+    with pytest.raises(U.UILayerError, match="this build refuses it"):      # a slot's definition is still validated: a build that no longer takes it refuses the revert
+        ui.revert("a")
+
+
+def test_a_key_is_mapped_with_the_app_in_one_change_only_when_nobody_said_anything_of_it(st):
+    ui = make_ui(st)
+    ui.configure({"keys": {"f8": "stats"}}, "user")
+    ui.put_app("a", APP, "host", key="f9")
+    ui.put_app("b", APP, "host", key="f8")           # the user mapped it: not taken
+    ui.put_app("c", APP, "host", key="f3")           # it has a default: not taken
+    assert ui.keys()["f9"] == "app:a" and ui.keys()["f8"] == "stats" and ui.keys()["f3"] == "canvas"
+    ui.undo("user")
+    ui.undo("user")
+    assert "a" in ui.apps() and ui.keys()["f9"] == "app:a"
+    ui.undo("user")
+    assert "a" not in ui.apps() and ui.keys()["f9"] == "none"             # one undo takes back the app and its key together
+
+
+def test_r5_a_config_value_this_build_cannot_use_does_not_make_the_install_of_an_app_fail(st):
+    ui = make_ui(st)
+    doc = ui.doc
+    doc["config"] = {"keys": 5}
+    ui._file.save(doc, "user", "a newer build wrote this")
+    again = make_ui(st)
+    assert again.config["keys"]["f9"] == "none"
+    again.put_app("a", APP, "host", key="f9")        # the config's keys is not an object: it is kept as it is, and the key is not mapped
+    assert "a" in again.apps() and again.doc["config"] == {"keys": 5} and again.keys()["f9"] == "none"

@@ -119,7 +119,12 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
    - *Quiet lines.* An app reads the kernel only through `Cockpit.peek`: judged by `Gate.judge` at the window's trust, no write, no splice, no unknown effect, no event, history, trace or reflex, the turn
      lock only try-taken (busy = skipped). A visible `run` or `ask` goes through `Cockpit.app_event` and is held like any other line.
    - *Host data.* `host.*` readings never enter a prompt: an app that binds one cannot `ask` or run a visible line, and a reload that drops the binding starts its state anew. Text from a source is cut and every string of a frame is defanged (`desktop.safe`).
-   - *Trust.* A window's trust is the lower of its entry's (`web` when web text shaped the definition) and what its state has touched; it only goes up when the state is fresh.
+   - *Trust.* A window's trust is the lower of its entry's (`web` when web text shaped the definition) and what its state has touched; it only goes up when the state is fresh. The `Instance`
+     owns both and an `epoch`, in one lock: an effect carries the epoch and trust of the moment it was made and is judged by them, what the host asks of the world for an app (readings, a quiet
+     line) is handed back with its epoch, and anything of an older one is dropped (the guard of a turn or a quiet line runs under the turn lock). Never read a trust or a label in one step and
+     use it in another: read them together, or carry them with the thing.
+   - *Work a definition chooses is bounded where it is done.* A compare, like every walk over a value, spends fuel; a value an expression makes is capped as a tree; a trial counts the CPU of its
+     own thread; the cockpit starts and answers whatever `ui.tmk` holds (`autostart` runs on a thread of its own).
    - *No app name in the host.* `tmk/*.py`, `tmk/web/` and the frontends know how to run and draw *an* app, never which (tests may name the bundled ones). The bundled apps are files of `packs/apps/`; `tests/test_apps.py` checks every one.
    - *Frontends* send a window id, a `rev`, a block id, an item index, a key or values: never a command, an expression or a handler name. The lock order is in the docstring of `tmk/desktop.py`; keep it true when you add a lock.
    - *Pop-outs* need `Policy.popouts` above 0, which no built-in profile gives.

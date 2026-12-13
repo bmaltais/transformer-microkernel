@@ -173,7 +173,7 @@ class UILayer(LiveLayer):
         unused = [f"{path}: {why}" for path, _, why in _usable(self._doc["config"])[1]]
         self._problems = "; ".join(filter(None, ["not offered: " + "; ".join(bad) if bad else "", "not used from config: " + "; ".join(unused) if unused else ""]))
 
-    def _check_change(self, old, new):
+    def _check_change(self, old, new, proven=False):
         kept = {(p, json.dumps(v, sort_keys=True, default=str)) for p, v, _ in _usable(old["config"])[1]}
         for path, value, why in _usable(new["config"])[1]:
             if (path, json.dumps(value, sort_keys=True, default=str)) not in kept:      # what is new must be right; what was kept from a newer build may stay
@@ -183,7 +183,7 @@ class UILayer(LiveLayer):
             if n in old["apps"] and old["apps"][n]["def"] == e["def"]:
                 continue
             _refuse(f"app {n} is refused", validate, e["def"])
-            if problems := _refuse(f"app {n} is refused", trial, e["def"]):
+            if not proven and (problems := _refuse(f"app {n} is refused", trial, e["def"])):
                 raise UILayerError(f"app {n} is refused: its trial failed ({one_line(problems[0], 120)})")
 
     # ---- reading ---------------------------------------------------------------------------------------------------------------
@@ -214,13 +214,20 @@ class UILayer(LiveLayer):
         return self.config["keys"]
 
     # ---- changing --------------------------------------------------------------------------------------------------------------
-    def put_app(self, name, defn, by, web=False):
-        """Add or replace an app. It must validate and its trial must pass."""
+    def put_app(self, name, defn, by, web=False, key=None):
+        """Add or replace an app. It must validate and its trial must pass. `key` (f2..f9) is mapped to the app in the same change, when nobody has said
+        anything of it: it has no default and the config does not name it (one step, so the key is free when it is taken, and one undo gives both back)."""
         if not isinstance(name, str) or not APP_NAME.fullmatch(name):
             raise UILayerError("an app name is a lowercase letter and up to 15 letters, digits or _")
+
+        def edit(d):
+            d["apps"][name] = {"def": copy.deepcopy(defn), "by": by, "web": bool(web)}
+            keys = d["config"].get("keys", {})
+            if key in KEY_NAMES and DEFAULT_KEYS[key] == "none" and isinstance(keys, dict) and key not in keys:
+                d["config"]["keys"] = {**keys, key: f"app:{name}"}
         with self._lock:
             verb = "changed" if name in self._doc["apps"] else "added"
-            return self.change(lambda d: d["apps"].__setitem__(name, {"def": copy.deepcopy(defn), "by": by, "web": bool(web)}), by, f"{verb} {name}")
+            return self.change(edit, by, f"{verb} {name}")
 
     def remove_app(self, name, by):
         with self._lock:
@@ -234,12 +241,13 @@ class UILayer(LiveLayer):
         return self.change(lambda d: d.__setitem__("config", merge(d["config"], patch)), by, f"config: {names}" if names else "config")
 
     def revert(self, name):
-        """The app goes back to the definition it had before its newest change. False when no earlier definition is kept."""
+        """The app goes back to the definition it had before its newest change (taken from a rollback slot: validated, not tried again). False when no
+        earlier definition is kept."""
         with self._lock:
             self.poll()
             now = self._doc["apps"].get(name)
             for _, doc in self._file.slot_docs():
                 old = doc["apps"].get(name)
                 if old and now and old["def"] != now["def"]:
-                    return self.change(lambda d, old=old: d["apps"].__setitem__(name, copy.deepcopy(old)), "host", f"reverted {name}")
+                    return self.change(lambda d, old=old: d["apps"].__setitem__(name, copy.deepcopy(old)), "host", f"reverted {name}", proven=True)
         return False

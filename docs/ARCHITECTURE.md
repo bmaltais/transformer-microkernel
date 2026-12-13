@@ -175,14 +175,19 @@ definition has at most 64 KB and state at most 64 KB; a tick handler may only `s
 its cost) and, once a second, reads `ui.tmk` and `style.tmk` again. It does nothing while no frontend is subscribed. A visible effect of an app (`run`, `ask`) starts a
 turn on a thread of its own; a busy cockpit refuses it and the window gets a note. Frontends are subscribers: they are called from any thread after the
 desktop's locks are let go (except the sync lock) and must not block. Lock order, outermost first: the cockpit's turn lock (the desktop only ever *try*-takes it, for a
-quiet read, so a tick waits for nobody who waits for it); the sync lock (one `sync` at a time; the messages that carry a `gen` are made and sent under it);
-a layer's lock; the window table's lock, a leaf that calls nothing; the metrics lock; an app instance's lock, a leaf. Evaluation of an app never holds a cockpit lock.
+quiet read and a turn, so a tick waits for nobody who waits for it); the sync lock (one `sync` at a time; the window table changes under it only, and the messages that carry a `gen`,
+`close` and the `snapshot` are made under it); a layer's lock; the sources' lock (held while one source is read); the metrics lock; the window table's lock, a leaf that calls nothing;
+an app instance's lock, a leaf. Evaluation of an app never holds a cockpit lock. `snapshot()` has a `gen`: a client ignores a `config`, `look` or `open` message whose gen is not above
+it, and a `frame` whose `rev` is not above the one it holds.
 
 **Quiet lines.** `Cockpit.peek(cmd, trust)` runs a read for a window: judged by `Gate.judge`, it must write nothing, splice nothing and not be opaque, and is capped at 2M tokens.
 It takes the turn lock without waiting (busy = skipped, the old value stays) and leaves no event, history, trace, reflex or idle-timer mark.
 
 **Trust.** A window starts at LOCAL, or at WEB when its entry in `ui.tmk` is tagged `web` (an app that web text shaped is tagged for good, until a definition that was not
-replaces it). A quiet read of a web file lowers the window for good. A visible `run` or `ask` goes through `Cockpit.app_event` with the window's trust, so it is held for
+replaces it). A quiet read of a web file lowers the window for good: the trust is the lower of the entry's and of what the state has touched, and it goes up only when the state is
+fresh. The instance owns its trust and an `epoch` (it grows at every replace, reset, `:forget` and close); an effect carries both from the moment it was made and is judged by them,
+and what the host asks of the world for the app (a reading, a quiet line) comes back with its epoch: anything of an older one is dropped, and a turn asks the cockpit again, under
+the turn lock where `:forget` runs, whether its app is still the one that asked. A visible `run` or `ask` goes through `Cockpit.app_event` with the trust it was made with, so it is held for
 `:approve` like any other; an `ask` reaches a brain as data of an app, not as the user's words. `host.*` data never enters a prompt: an app that binds it cannot hold an `ask` or a
 visible `run`, and a reload that drops the binding starts its state anew.
 
@@ -191,7 +196,9 @@ visible `run`, and a reload that drops the binding starts its state anew.
 only on a turn of a typed line (never from a button, an app or a mini-app), at MODEL trust or it is held; a definition with a credential in it is refused. A window, a click or a key
 can only open an app that is installed. A frontend sends a window id, the frame's `rev`, a block id, an item index, a key or form values, never a command or an expression; the server
 takes the callback from its own copy of the frame (the last eight are kept; an older `rev` is ignored). Every string of every frame is defanged before it is drawn. A frontend that
-cannot draw a frame calls `Desktop.fault`, which puts the app's previous definition back (`UILayer.revert`).
+cannot draw a frame calls `Desktop.fault`, which puts the app's previous definition back (`UILayer.revert`, from a rollback slot, so without a new trial) once for each change made in
+this session; a revert that cannot be made closes the window. An expression never walks a whole value for free: a compare spends a step for each pair of values it walks, and a value an
+expression makes holds at most 20,000 values counted as a tree, so a definition cannot freeze the process by sharing parts.
 
 **Pop-outs** (`--ui` only). A window can move into a browser window of its own (`/#popout=w3`). The slot is held by that page's event stream and freed when it ends; the cap is
 `Policy.popouts`, 0 in `dev`, `strict` and `offline`, so it is opt-in with a policy file (README). Only the window's own title-bar button asks for one.

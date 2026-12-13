@@ -467,29 +467,31 @@ class Cockpit:
 
     def ui_event(self, ui, block, event=None, values=None):
         """A click, a filter or a form submit of a drawn UI. Only a callback the payload declared can fire (UIError otherwise)."""
-        payload = self._uis.get(ui)
+        payload, ui_trust = self._ui_of(ui)
         if payload is None:
             raise UIError("unknown or expired ui")
         kind, text = resolve_callback(callback_of(payload, block, event), values or {})
         app = payload["blocks"][block]["type"] == "html"     # a mini-app's words are not the user's: its ask reaches a brain as data
-        trust = Trust.WEB if app else self._ui_trust.get(ui, Trust.LOCAL)     # a callback has the trust of the UI it belongs to
+        trust = Trust.WEB if app else ui_trust     # a callback has the trust of the UI it belongs to
         return self._turn_of(f"[ui] {text}", [], lambda: self._callback(kind, text, app), app=app, trust=trust)
 
-    def app_event(self, kind, text, trust, app):
+    def app_event(self, kind, text, trust, app, current=None):
         """A visible effect of an app of the desktop: `run` is a line like a UI button's, `ask` reaches a brain as data of an app, not as the user's
-        words (as a mini-app's does). The turn has the app's trust: an app that web text shaped, or that read a web file, is held like any web
-        text. Busy when a turn is running. Never an action of the layers: those need a line the user typed (_perform)."""
+        words (as a mini-app's does). The turn has the app's trust, the one it had when the app made the effect: an app that web text shaped, or
+        that read a web file, is held like any web text. `current()` is asked under the turn lock, where `:forget` and a typed change of the app also
+        run: false = the app was replaced, forgotten or closed since, and nothing starts (None). Busy when a turn is running. Never an action of the
+        layers: those need a line the user typed (_perform)."""
         if kind not in ("run", "ask"):
             raise ValueError("an app may run a line or ask a brain")
-        return self._turn_of(f"[ui] {text}", [], lambda: self._callback(kind, text, kind == "ask", f"the app {app}"), app=kind == "ask", trust=trust)
+        return self._turn_of(f"[ui] {text}", [], lambda: self._callback(kind, text, kind == "ask", f"the app {app}"), app=kind == "ask", trust=trust, guard=current)
 
-    def peek(self, cmd, trust):
+    def peek(self, cmd, trust, current=None):
         """A quiet line of an app: a read of the kernel's files whose text goes to the app. The gate judges it (`Gate.judge`, with the app's
         trust) under the turn lock, with the labels and the tools of that moment; it must write nothing, redirect nothing, splice nothing, run none of tc tas persist write post, and be known (not opaque), else
         the answer is a refusal that the window shows. It runs at most QUIET_TOKENS apart from the session (nothing stays in the context) under
         the turn lock, taken without waiting: a turn is on = skipped, and the app keeps its old value. A typed line that arrives meanwhile waits for
         the few milliseconds (as for a sleep pass); no event, history line, trace record, reflex or idle-timer touch is left. The trust of the
-        answer is the app's lowered by what the line read, decided before it runs."""
+        answer is the app's lowered by what the line read, decided before it runs. `current()` is asked under the turn lock too: false = skipped."""
         if self._closed:
             return Quiet(None, trust)
         if not isinstance(cmd, str) or not cmd.isprintable():
@@ -497,6 +499,8 @@ class Cockpit:
         found = []
 
         def read():      # all of it under the turn lock: what the files, their labels, the tools and the folder are is what the line will read
+            if current is not None and not current():
+                return found.append(Quiet(None, trust))
             try:
                 self.runtime.check_line(cmd)
                 v = self.gate.judge(Action("run", {"cmd": cmd}), trust, self.runtime.cwd(), self.runtime.tools())
@@ -520,15 +524,20 @@ class Cockpit:
         with self._lock:
             return self._uis.get(ui)
 
+    def _ui_of(self, ui):
+        """(payload, trust) of a drawn UI, read together (an eviction between two reads would give its payload another UI's default trust); (None, LOCAL) when gone."""
+        with self._lock:
+            return self._uis.get(ui), self._ui_trust.get(ui, Trust.LOCAL)
+
     def ui_card(self, ref):
         """(uid, payload, trust) of a drawn UI (`ui:u12`) or a pin (`pin:NAME`, made a UI of its own without a transcript event): what the desktop
         shows as a window. UIError when there is none."""
         kind, _, name = ref.partition(":")
         if kind == "ui":
-            payload = self.ui_payload(name)
+            payload, trust = self._ui_of(name)
             if payload is None:
                 raise UIError("unknown or expired ui")
-            return name, payload, self._ui_trust.get(name, Trust.LOCAL)
+            return name, payload, trust
         data = self.store.get(f"/ui/{name}.json") if kind == "pin" and _PIN.match(name) else None
         if data is None:
             raise UIError(f"no pinned UI named {name!r}")
@@ -539,7 +548,7 @@ class Cockpit:
         trust = self.gate.doc_trust(f"/ui/{name}.json")
         return self._register_ui(payload, trust), payload, trust
 
-    def _turn_of(self, label, names, body, remember=None, app=False, trust=Trust.KEYBOARD, approving=False):
+    def _turn_of(self, label, names, body, remember=None, app=False, trust=Trust.KEYBOARD, approving=False, guard=None):
         if self._closed:
             raise Busy("the cockpit is closed")      # close() has cancelled and waited: a new turn would start an engine nobody stops
         self._touch()      # the user is here: a sleep pass in flight stops before anything else
@@ -554,6 +563,8 @@ class Cockpit:
             with self._admit:
                 self._cancel, self._running = threading.Event(), True
         try:
+            if guard is not None and not guard():      # what asked for this turn is gone: seen under the lock that `:forget` and every change of an app need
+                return None
             self._turn_thread = threading.get_ident()
             self._rec = None
             self._turn += 1
@@ -2255,5 +2266,5 @@ def open_cockpit(opts):
                  evolution.note):
         if note:
             ck._say_out(note, "startup")
-    ck.desktop.autostart()      # the cockpit is ready: what ui.tmk says opens at start
+    ck.desktop.autostart_soon()      # the cockpit is ready: what ui.tmk says opens at start, on a thread of its own (first reads may take a while)
     return ck

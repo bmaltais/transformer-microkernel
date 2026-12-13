@@ -18,7 +18,12 @@ View: a list of blocks of ui_schema (not html), any value may be an expression; 
   {"each": "=list", "item": template} makes a list of the first 200 items: the template sees `it` and `i`. A text value that is a number or None is shown as text or "-".
   Callbacks are {"on": handler, "with": [values]}: in a button or buttons item the values are computed with the frame; in a table's on_row they
   see `row` (the cells) and `i`; in a form's submit the field values by name. A client names a block id and an item, row or key: never a command.
-A frame is {"title", "blocks" (each with "id": its place in the view), "keys", "error", "rev"}; the last 8 are kept and an event on an older one is ignored."""
+A frame is {"title", "blocks" (each with "id": its place in the view), "keys", "error", "rev"}; the last 8 are kept and an event on an older one is ignored.
+
+An Instance owns what the host must never read in one step and use in another: its `epoch` (it grows when the definition is replaced, the state started anew
+or forgotten, or the instance closed) and its trust (the lower of the entry's, `web` when web text shaped the definition, and `low`, what the state has
+touched; `low` goes up only when the state is fresh). Every Effect carries the epoch and the trust of the moment it was made, and what the host asked
+for (readings, a quiet answer) comes back with the epoch it was asked for: anything of an older epoch is dropped, never applied with another trust."""
 
 from __future__ import annotations
 
@@ -28,11 +33,12 @@ import math
 import re
 import threading
 import time
-from collections import OrderedDict
-from dataclasses import dataclass
+from collections import ChainMap, OrderedDict
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import ui_schema
+from .security import Trust
 from .uiexpr import (
     BIG,
     FUNCS,
@@ -64,10 +70,13 @@ class AppError(ValueError):
 
 @dataclass(frozen=True)
 class Effect:
-    """What the host must do for an app: run (a visible turn), read (a quiet line whose text goes to `into`), ask (a brain turn), open, close."""
+    """What the host must do for an app: run (a visible turn), read (a quiet line whose text goes to `into`), ask (a brain turn), open, close. `epoch` and
+    `trust` are the instance's when it made the effect (not part of the comparison): the host judges the effect by them, and drops it when the epoch is gone."""
     kind: str
     text: str = ""
     into: str = ""
+    epoch: int = field(default=0, compare=False)
+    trust: int = field(default=Trust.KEYBOARD, compare=False)
 
 
 # ---- the data sources an app may bind: the one list of names and shapes (tmk/sources.py reads them from the machine) ------------------
@@ -398,9 +407,10 @@ def _coerce(field, v):
 
 
 class Instance:
-    """One running app. Not a thread of its own: the host calls start/tick/event/result and reads frame(); a lock keeps the calls apart."""
+    """One running app. Not a thread of its own: the host calls start/tick/event/result and reads frame(); a lock keeps the calls apart. `trust` is what
+    the entry in ui.tmk says of the definition (WEB when web text shaped it)."""
 
-    def __init__(self, name, defn, clock=time.time, checked=False):
+    def __init__(self, name, defn, clock=time.time, checked=False, trust=Trust.LOCAL):
         if not checked:      # the trial makes hundreds of instances of one definition it has just validated
             validate_app(defn)
         self.name, self._clock, self._lock = name, clock, threading.RLock()
@@ -409,21 +419,51 @@ class Instance:
         self.data = {n: None for n in bindings(self.defn)}
         self.error, self._error_from = None, ""
         self._rev, self._frames, self._cur, self._dirty = 0, OrderedDict(), None, True
+        self._entry, self._low, self.epoch, self._closed, self.since = trust, Trust.KEYBOARD, 0, False, 1      # since: the rev of this definition's first frame
 
-    # -- the host's calls
-    def start(self, data) -> list:
+    # -- the host's calls. `epoch` is the one `ticket()` gave when the host asked for what it hands back (None: the present one)
+    @property
+    def trust(self):
+        """The lower of the entry's trust and what the state has touched."""
         with self._lock:
+            return min(self._entry, self._low)
+
+    def ticket(self):
+        """(epoch, bindings): the host asks the sources for these names and hands the readings back with the epoch."""
+        with self._lock:
+            return self.epoch, bindings(self.defn)
+
+    def live(self, epoch=None) -> bool:
+        """False when the instance was replaced, reset or closed since `epoch`: what was made or asked for then is not for this instance."""
+        with self._lock:
+            return not self._closed and (epoch is None or epoch == self.epoch)
+
+    def shown(self):
+        """(the frame, the trust, the definition) as they are at once: what a window is drawn with and the label it is drawn under."""
+        with self._lock:
+            return self.frame(), self.trust, self.defn
+
+    def start(self, data, epoch=None) -> list:
+        with self._lock:
+            if not self.live(epoch):
+                return []
             self._set_data(data)
             return self._call("start" if "start" in self.defn.get("on", {}) else "tick", [], "tick")
 
-    def tick(self, data) -> list:
+    def tick(self, data, epoch=None) -> list:
         with self._lock:
+            if not self.live(epoch):
+                return []
             self._set_data(data)
             return self._call("tick", [], "tick")
 
-    def result(self, var, text) -> list:
-        """The text a quiet `run ... into var` read. Stored (cut to 8,192 characters, control characters out), then the handler `ready` runs."""
+    def result(self, var, text, epoch=None, trust=None) -> list:
+        """The text a quiet `run ... into var` read, with the trust it was read at (what that read touched lowers the instance for good, in the same
+        step that stores it). Stored (cut to 8,192 characters, control characters out), then the handler `ready` runs."""
         with self._lock:
+            if not self.live(epoch):
+                return []
+            self._lower(trust)
             if not isinstance(var, str) or not isinstance(text, str) or var not in self._into():
                 return []
             text = "".join(c for c in text if c >= " " or c in "\n\t")[:TEXT_MAX]
@@ -439,6 +479,8 @@ class Instance:
         """A click, a row, a form submit or a key. The callback comes from the frame the client saw (`rev`), the values from our own copy of it:
         a stale rev, an id that is not in that frame, an item out of range, a key the app does not map are ignored."""
         with self._lock:
+            if self._closed:
+                return []
             try:
                 if key is not None:
                     call = self.defn.get("keys", {}).get(key) if isinstance(key, str) else None
@@ -447,16 +489,37 @@ class Instance:
             except ExprError as e:
                 return self._fail("event", e)
 
-    def refuse(self, why) -> None:
+    def refuse(self, why, epoch=None, trust=None) -> None:
         """The host would not do what a step asked (a quiet line it refused): the window shows `why` until the user's next event."""
         with self._lock:
+            if not self.live(epoch):
+                return
+            self._lower(trust)
             self.error, self._error_from, self._dirty = "".join(c for c in str(why) if c.isprintable())[:200], "read", True
 
     def reset(self) -> None:
-        """Start again from the definition: its state, no data, no error. The host calls `start` next."""
+        """Start again from the definition: its state, no data, no error, and a fresh state has touched nothing. The host calls `start` next."""
         with self._lock:
             self.state, self.data = copy.deepcopy(self.defn.get("state", {})), {n: None for n in bindings(self.defn)}
             self.error, self._error_from, self._frames, self._cur, self._dirty = None, "", OrderedDict(), None, True
+            self._low, self.epoch, self.since = Trust.KEYBOARD, self.epoch + 1, self._rev + 1
+
+    def scrub(self, test) -> bool:
+        """`:forget`: whatever was asked for before it is stale now (the epoch grows), and when `test(value)` is true of the state, the data, the error or a
+        frame kept, the instance starts again (True: the host calls `start`). Looking and resetting are one step: nothing is stored between them."""
+        with self._lock:
+            found = any(test(v) for v in (self.state, self.data, self.error, *self._frames.values()))
+            if found:
+                self.reset()
+            else:
+                self.epoch += 1
+            return found
+
+    def close(self) -> None:
+        """The window is gone: nothing made or asked for before is applied."""
+        with self._lock:
+            self._closed = True
+            self.epoch += 1
 
     def frame(self) -> dict:
         """The window as the client sees it; a copy, so a caller cannot change what events are resolved against."""
@@ -465,32 +528,49 @@ class Instance:
                 self._build()
             return copy.deepcopy(self._cur)
 
-    def replace(self, defn, keep=True) -> bool:
-        """Hot reload: a state variable keeps its value when the new definition has it with the same JSON type; the rest start anew. True when
-        the whole state started anew: `keep=False` asks for it (the kept state cannot be drawn by the new definition), and it happens by itself
-        when the old definition bound host.* data that the new one does not (such data is only ever in an app that cannot ask a brain, so it
-        must not move into one that can). The host calls `start` after a fresh state."""
+    def replace(self, defn, trust=None, keep=True) -> bool:
+        """Hot reload, with the entry's new `trust`. A state variable keeps its value when the new definition has it with the same JSON type; the rest
+        start anew. The whole state starts anew (True: the host calls `start`) when `keep=False` asks for it (the kept state cannot be drawn by the new
+        definition: see `undrawable`) and when the old definition bound host.* data that the new one does not (such data is only ever in an app that
+        cannot ask a brain, so it must not move into one that can). The state, the data, the trust and the epoch change in one step."""
         validate_app(defn)
         with self._lock:
             new = json.loads(json.dumps(defn))
-            start = new.get("state", {})
+            had, start = bindings(self.defn), new.get("state", {})
             fresh = not keep or not _host(self.defn) <= _host(new)
             self.state = copy.deepcopy(start) if fresh else {k: self.state[k] if k in self.state and _jtype(self.state[k]) == _jtype(v) else copy.deepcopy(v)
-                                                              for k, v in start.items()}
-            bound = bindings(new)
-            self.data = {n: None if fresh else self.data.get(n) if bindings(self.defn).get(n) == s else None for n, s in bound.items()}
-            self.defn, self.error, self._frames, self._cur, self._dirty = new, None, OrderedDict(), None, True
+                                                             for k, v in start.items()}
+            self.data = {n: None if fresh else self.data.get(n) if had.get(n) == s else None for n, s in bindings(new).items()}
+            self._retrust(trust)
+            if fresh:
+                self._low = Trust.KEYBOARD      # a state that started anew has touched nothing
+            self.defn, self.error, self._error_from, self._frames, self._cur, self._dirty = new, None, "", OrderedDict(), None, True
+            self.epoch, self.since = self.epoch + 1, self._rev + 1
             return fresh
 
-    def feed(self, data) -> None:
+    def undrawable(self) -> str:
+        """The sentence of why the definition cannot draw the state it holds (after a replace and a feed), else ''."""
+        error = self.frame()["error"] or ""
+        return error if error.startswith("cannot draw") else ""
+
+    def feed(self, data, epoch=None) -> None:
         """New readings of the data sources, without running a handler (after a hot reload: an app with no clock would show none)."""
         with self._lock:
-            self._set_data(data)
+            if self.live(epoch):
+                self._set_data(data)
 
-    def holds(self, test) -> bool:
-        """True when `test(value)` is true of the state, the data, the error or any frame kept (`:forget` looks for a text everywhere the window keeps one)."""
+    def retrust(self, trust) -> None:
+        """The entry's trust changes with the definition the same: what the state touched while the old one stood stays, whatever the new one says."""
         with self._lock:
-            return any(test(v) for v in (self.state, self.data, self.error, *self._frames.values()))
+            self._low, self._entry = min(self._low, self._entry), trust
+
+    def _retrust(self, trust):
+        if trust is not None:
+            self.retrust(trust)
+
+    def _lower(self, trust):
+        if trust is not None:
+            self._low = min(self._low, trust)
 
     # -- running a handler
     def _into(self):
@@ -561,11 +641,11 @@ class Instance:
                     if len(effects) >= EFFECTS_MAX:
                         raise ExprError(f"an event has at most {EFFECTS_MAX} effects")
                     if kind == "run":
-                        effects.append(Effect("read" if "into" in s else "run", slots(s["run"], "run"), s.get("into", "")))
+                        effects.append(Effect("read" if "into" in s else "run", slots(s["run"], "run"), s.get("into", ""), self.epoch, self.trust))
                     elif kind == "ask":
-                        effects.append(Effect("ask", slots(s["ask"], "ask")))
+                        effects.append(Effect("ask", slots(s["ask"], "ask"), "", self.epoch, self.trust))
                     else:
-                        effects.append(Effect(kind, s["open"] if kind == "open" else ""))
+                        effects.append(Effect(kind, s["open"] if kind == "open" else "", "", self.epoch, self.trust))
         go(h["do"])
         return state, effects
 
@@ -614,7 +694,7 @@ class Instance:
             return v
         if "each" in v:
             src = evaluate(v["each"], env, fuel)
-            return [self._render(v["item"], {**env, "it": it, "i": n}, fuel) for n, it in enumerate((src if isinstance(src, list) else [])[:EACH_MAX])]
+            return [self._render(v["item"], ChainMap({"it": it, "i": n}, env), fuel) for n, it in enumerate((src if isinstance(src, list) else [])[:EACH_MAX])]
         out = {}
         for k, x in v.items():
             if k in ("on_row", "submit"):
@@ -655,7 +735,7 @@ class Instance:
 # ---- the trial: what makes a definition safe to install ---------------------------------------------------------------------------------
 
 ACTIONS_MAX = 64          # distinct things a trial fires at most: what a definition asks of the layer's lock is bounded by us, not by its size
-TRIAL_SECONDS = 2.0       # a trial that takes longer refuses the app
+TRIAL_SECONDS = 2.0       # a trial that takes longer refuses the app: seconds of this thread's own work, so a loaded machine refuses nobody
 
 
 class _TooLong(Exception):
@@ -693,7 +773,7 @@ def trial(defn) -> list:
         validate_app(defn)
     except AppError as e:
         return [str(e)]
-    problems, end = [], time.monotonic() + TRIAL_SECONDS
+    problems, end = [], time.thread_time() + TRIAL_SECONDS
     try:
         for label, data in (("with sample data", {n: SOURCES[s] for n, s in bindings(defn).items()}), ("with no data", {n: None for n in bindings(defn)})):
             found = _try(defn, data, end)
@@ -715,7 +795,7 @@ def _shown(inst):
 
 def _try(defn, data, end):
     def fresh():
-        if time.monotonic() > end:
+        if time.thread_time() > end:
             raise _TooLong
         inst = Instance("trial", defn, clock=lambda: _SAMPLE_NOW, checked=True)
         inst.start(data)
