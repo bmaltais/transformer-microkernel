@@ -22,7 +22,7 @@ from tmk.store import open_store  # noqa: E402
 pytestmark = [pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first"),
               pytest.mark.xdist_group("runtime")]   # the tests share one live session, in order: one worker
 
-# about 20M tokens (0.4 s on the compiled circuit, under HARD_TOKENS), so a cancel lands inside it. It makes a file
+# about 11M tokens (0.2 s on the compiled circuit, under HARD_TOKENS), so a cancel lands inside it. It makes a file
 # of nearly 1 KB and prints it 99 times; the cancel rolls the file back with the rest of the line.
 LONG = "echo " + "x" * 60 + ">/f;cat" + " /f" * 8 + ">/g;cat /g /g>/f;" + ("cat" + " /f" * 11 + ";") * 9
 

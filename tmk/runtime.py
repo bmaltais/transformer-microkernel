@@ -158,6 +158,9 @@ def _plain_reason(reason):
         return ("the dry run stopped the tool: started with no arguments and no input, it did not end within "
                 f"{EvolvingShell.SPLICE_GATE_TOKENS // 10**6}M tokens. A tool must end on empty input: "
                 f"check argc before it reads a file, and stop at the end of the input ({reason})")
+    if reason.endswith("output check failed"):
+        return ("the dry run refused the tool: it printed a control byte, or it returned a negative number (the kernel reads a negative "
+                f"exit status as 'command not found'; return 0 or a positive number) ({reason})")
     return reason
 
 
