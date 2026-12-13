@@ -45,6 +45,7 @@
  * is printed to stdout.
  */
 #include <algorithm>
+#include <functional>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -67,6 +68,7 @@
 #ifdef TMK_FUSED
 #include "fused.h"
 #endif
+#include "cuda_host.h"
 
 using Clock = std::chrono::steady_clock;
 static double secs(Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double>(b - a).count(); }
@@ -102,6 +104,7 @@ struct SLayer {
 };
 
 static bool g_fastpath = true;
+static std::string g_device = "auto";   // batch sessions on: cpu | cuda (libtmk_cuda.so) | auto (cuda only where it is faster)
 static bool g_fused = true;   // compiled circuit (fused.h) when it was built from this model's non-ROM weights; --no-fused disables
 // --snap (default on with the fast path; --no-snap disables): the cursor is an integer by construction (the hull
 // average sum/count * count); its float residue d (|d| ~ 1e-12, growing with the PC) only feeds the d*slope term,
@@ -992,6 +995,7 @@ int main(int argc, char** argv) {
         else if (a == "--no-fastpath") g_fastpath = false;
         else if (a == "--no-snap") g_snap = false;
         else if (a == "--no-fused") g_fused = false;
+        else if (a == "--device" && i + 1 < argc) g_device = argv[++i];
         else if (a == "--circuit-hash") print_hash = true;
         else if (a == "--mount-checkpoint" && i + 2 < argc) { g_mount_tag = argv[++i]; g_mount_path = argv[++i]; }
         else if (a == "--boot-checkpoint") g_ckpt_path = argv[++i];
@@ -1035,38 +1039,93 @@ int main(int argc, char** argv) {
         load_program_ops(batch_io, program.c_str()); classify(batch_io, m);
         if (!input_file.empty()) { std::ifstream fi(input_file, std::ios::binary); batch_io.input.assign(std::istreambuf_iterator<char>(fi), std::istreambuf_iterator<char>()); }
     }
-    printf("{\"model\": {\"vocab\": %d, \"d_model\": %d, \"layers\": %d, \"heads\": %d, \"d_ffn\": %d, \"live_neurons\": %ld, \"sparse_nnz\": %ld, \"load_seconds\": %.3f, \"circuit\": \"%s\", \"fastpath\": %s, \"snap\": %s, \"knot_blocks\": %ld}}\n",
-           m.V, m.D, m.L, m.H, m.F, neurons, m.nnz, tload, circuit.c_str(), g_fastpath ? "true" : "false", g_snap && g_fastpath ? "true" : "false", knot_blocks);
+    if (g_device != "cpu" && g_device != "cuda" && g_device != "auto") { fprintf(stderr, "--device is cpu, cuda or auto\n"); return 1; }
+    CudaLib clib; std::string device = "cpu";
+    if (g_device != "cpu") {   // the GPU runs batch sessions of the compiled circuit that have no wall-clock timeout
+        std::string why;
+        const bool fit = circuit != "none" && g_timeout_ms == 0 && !(stream && io.size() == 1);
+        if (!fit) why = "needs the compiled circuit, and no --timeout-ms or --stream";
+        else if (g_device == "cuda" || (long)io.size() >= cuda_auto_min_sessions(jobs)) {
+#ifdef TMK_FUSED
+            if (clib.open(TMK_CIRCUIT_HASH, why)) device = "cuda";
+#else
+            why = "this engine was built without the circuit";
+#endif
+        }
+        if (device == "cpu" && g_device == "cuda" && !why.empty()) fprintf(stderr, "tmk_engine: --device cuda: %s; using the CPU\n", why.c_str());
+    }
+    printf("{\"model\": {\"vocab\": %d, \"d_model\": %d, \"layers\": %d, \"heads\": %d, \"d_ffn\": %d, \"live_neurons\": %ld, \"sparse_nnz\": %ld, \"load_seconds\": %.3f, \"circuit\": \"%s\", \"device\": \"%s\", \"fastpath\": %s, \"snap\": %s, \"knot_blocks\": %ld}}\n",
+           m.V, m.D, m.L, m.H, m.F, neurons, m.nnz, tload, circuit.c_str(), device.c_str(), g_fastpath ? "true" : "false", g_snap && g_fastpath ? "true" : "false", knot_blocks);
     fflush(stdout);
 
     std::atomic<int> next{0};
     std::mutex mu;
     int failed = 0;
     auto T0 = Clock::now();
+    auto read_ids = [&](int j) {
+        std::ifstream fin(io[j].first);
+        std::vector<int> ids; std::string tok;
+        while (fin >> tok) { auto it = m.id.find(tok); if (it == m.id.end()) { fprintf(stderr, "unknown token '%s'\n", tok.c_str()); exit(1); } ids.push_back(it->second); }
+        return ids;
+    };
+    auto report = [&](int j, const Result& r) {
+        std::lock_guard<std::mutex> g(mu);
+        if (!r.halted) failed++;
+        printf("{\"job\": %d, \"prompt_tokens\": %d, \"generated_tokens\": %d, \"seconds\": %.4f, \"tok_per_s\": %.1f, \"halted\": %s, \"aborted\": %s%s%s}\n",
+               j, r.prompt, r.generated, r.seconds, r.generated / std::max(r.seconds, 1e-9), r.halted ? "true" : "false",
+               r.aborted ? "\"" : "", r.aborted ? r.aborted : "null", r.aborted ? "\"" : "");
+        fflush(stdout);
+    };
+    std::vector<char> done(io.size(), 0);   // sessions the GPU finished
+    long reruns = 0;
+#ifdef TMK_FUSED
+    if (device == "cuda") {
+        std::vector<int> prompt; std::vector<long> off(1, 0);
+        for (size_t j = 0; j < io.size(); j++) { std::vector<int> ids = read_ids((int)j); prompt.insert(prompt.end(), ids.begin(), ids.end()); off.push_back((long)prompt.size()); }
+        std::vector<short> info; std::vector<unsigned char> pcf;
+        if (use_io) {
+            for (const Tok& t : batch_io.tk) { info.push_back((short)t.adv); info.push_back((short)t.jump); info.push_back((short)t.byte); info.push_back((short)t.out); }
+            for (size_t pc = 0; pc < batch_io.store8.size(); pc++) pcf.push_back((unsigned char)(batch_io.store8[pc] | (batch_io.wait_pc[pc] << 1)));
+        }
+        const TraceNames tnames(m.name);
+        std::function<void(int, const TmkCudaResult*, const unsigned short*)> emit = [&](int j, const TmkCudaResult* cr, const unsigned short* toks) {
+            write_trace(io[j].second.c_str(), tnames, m.name, toks, cr->tokens);
+            Result r; r.prompt = (int)(off[j + 1] - off[j]); r.generated = cr->generated; r.seconds = cr->seconds;
+            r.halted = cr->status == TMK_CUDA_HALTED; r.aborted = cr->status == TMK_CUDA_MAX_TOKENS ? "max_tokens" : nullptr;
+            done[j] = 1;
+            report(j, r);
+        };
+        TmkCudaRun cr{};
+        cr.nrom = TMK_NROM; cr.rom = (const int*)g_rom.data(); cr.rom_rows = (long)g_rom.size(); cr.vocab = m.V;
+        cr.tok_info = use_io ? info.data() : nullptr; cr.npc = (long)pcf.size(); cr.pc_flags = pcf.data();
+        cr.byte_id = batch_io.byte_id.data(); cr.input = (const unsigned char*)batch_io.input.data(); cr.input_n = (long)batch_io.input.size();
+        cr.stop = m.stop; cr.max_gen = std::min<long>(max_gen, 50000000);
+        cr.n = (int)io.size(); cr.prompt = prompt.data(); cr.prompt_off = off.data(); cr.threads = std::max(1, jobs);
+        cr.emit = [](void* c, int j, const TmkCudaResult* r, const unsigned short* t) { (*(decltype(emit)*)c)(j, r, t); }; cr.ctx = &emit;
+        std::vector<TmkCudaResult> cres(io.size()); char err[256] = "";
+        if (clib.run(&cr, cres.data(), err, sizeof err) != 0) fprintf(stderr, "tmk_engine: cuda run failed (%s); the other sessions run on the CPU\n", err);
+        reruns = (long)std::count(done.begin(), done.end(), 0);
+    }
+#endif
     auto worker = [&]() {
         while (true) {
             int j = next.fetch_add(1);
             if (j >= (int)io.size()) return;
-            std::ifstream fin(io[j].first);
-            std::vector<int> ids; std::string tok;
-            while (fin >> tok) { auto it = m.id.find(tok); if (it == m.id.end()) { fprintf(stderr, "unknown token '%s'\n", tok.c_str()); exit(1); } ids.push_back(it->second); }
+            if (done[j]) continue;
+            std::vector<int> ids = read_ids(j);
             LiveIO lio = batch_io;
             Result r = run_session(m, ids, max_gen, threads, par_min, stream && io.size() == 1, use_io ? &lio : nullptr);
             FILE* fo = fopen(io[j].second.c_str(), "w");
             for (size_t i = 0; i < ids.size(); i++) { fputs(m.name[ids[i]].c_str(), fo); fputc(i + 1 == ids.size() ? '\n' : ' ', fo); }
             fclose(fo);
-            std::lock_guard<std::mutex> g(mu);
-            if (!r.halted) failed++;
-            printf("{\"job\": %d, \"prompt_tokens\": %d, \"generated_tokens\": %d, \"seconds\": %.4f, \"tok_per_s\": %.1f, \"halted\": %s, \"aborted\": %s%s%s}\n",
-                   j, r.prompt, r.generated, r.seconds, r.generated / std::max(r.seconds, 1e-9), r.halted ? "true" : "false",
-                   r.aborted ? "\"" : "", r.aborted ? r.aborted : "null", r.aborted ? "\"" : "");
-            fflush(stdout);
+            report(j, r);
         }
     };
     std::vector<std::thread> ws;
     int nw = std::max(1, std::min(jobs, (int)io.size()));
     for (int w = 0; w < nw; w++) ws.emplace_back(worker);
     for (auto& t : ws) t.join();
-    printf("{\"wall_seconds\": %.4f, \"jobs\": %d, \"workers\": %d, \"threads_per_job\": %d}\n", secs(T0, Clock::now()), (int)io.size(), nw, threads);
+    printf("{\"wall_seconds\": %.4f, \"jobs\": %d, \"workers\": %d, \"threads_per_job\": %d%s}\n", secs(T0, Clock::now()), (int)io.size(), nw, threads,
+           device == "cuda" ? (", \"cpu_reruns\": " + std::to_string(reruns)).c_str() : "");
     return failed ? 2 : 0;
 }
