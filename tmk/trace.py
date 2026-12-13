@@ -16,9 +16,8 @@ from __future__ import annotations
 import threading
 
 from .assoc import distinctive, looks_like_secret, mentions
-from .dialect import kernel_parse
+from .dialect import calls
 from .jsonlayer import JsonLayer
-from .kernel import shell_segments
 from .layers import LayerType
 from .manifest import Capability
 from .reflex import MAX_CMD_BYTES, MAX_CMDS, MAX_LINE, key
@@ -67,16 +66,6 @@ def _empty():
 
 def _copy(r):
     return {**r, "cmds": list(r["cmds"])}
-
-
-def calls(cmds, tool):
-    """True when one of the command lines runs `tool` as a command (a stage of a pipeline, any ';' segment), as the kernel parses it."""
-    for c in cmds:
-        for seg in shell_segments(c):
-            parsed = kernel_parse(seg)
-            if parsed and any(st and st[0] == tool for st in parsed[0]):
-                return True
-    return False
 
 
 class Trace:

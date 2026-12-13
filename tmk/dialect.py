@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from .kernel import shell_segments
+from .kernel import segment_spans, shell_segments
 
 
 @dataclass(frozen=True)
@@ -76,7 +76,14 @@ def _kernel_stages(seg):
 def kernel_parse(seg):
     """Like _kernel_stages, but returns (stages, targets, writes): the word after each '<', '>' or '>>' ("" when none follows), in
     order, so a caller can see what a redirect names, and whether one of them writes ('>' or '>>', not '<')."""
-    stages, cur, targets, writes, i, n = [], [], [], False, 0, len(seg)
+    parsed = _parse(seg)
+    return None if parsed is None else parsed[:3]
+
+
+def _parse(seg):
+    """(stages, targets, writes, spans) of one ';' segment, or None as kernel_parse says. spans: (start, end, word) of the first word of each
+    pipe stage in seg, the command the kernel runs (a quoted word spans its quotes; a redirect and its target never are one)."""
+    stages, cur, targets, writes, spans, i, n = [], [], [], False, [], 0, len(seg)
     while i < n:
         c = seg[i]
         if c in " \t":
@@ -99,13 +106,36 @@ def kernel_parse(seg):
             w, i = _word(seg, i)
             targets.append(w)
         else:
-            w, i = _word(seg, i)
+            w, j = _word(seg, i)
+            if not cur:
+                spans.append((i, j, w))
             cur.append(w)
+            i = j
     if cur:
         stages.append(cur)
     elif stages:
         return None  # "ls |"
-    return stages, targets, writes
+    return stages, targets, writes, spans
+
+
+def command_spans(line):
+    """(start, end, word) of every command word of a kernel line, where the kernel parses it (segments, stages, redirects, quotes and
+    comments as kernel_parse does): a segment the kernel refuses has none. A caller can rewrite a command by position."""
+    out = []
+    for a, b in segment_spans(line):
+        parsed = _parse(line[a:b])
+        out += [(a + s, a + e, w) for s, e, w in parsed[3]] if parsed else []
+    return out
+
+
+def calls(cmds, tool):
+    """True when one of the command lines runs `tool` as a command (a stage of a pipeline, any ';' segment), as the kernel parses it."""
+    for c in cmds:
+        for seg in shell_segments(c):
+            parsed = kernel_parse(seg)
+            if parsed and any(st and st[0] == tool for st in parsed[0]):
+                return True
+    return False
 
 
 def _word(seg, i):

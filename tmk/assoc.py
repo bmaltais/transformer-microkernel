@@ -8,7 +8,7 @@ vectors that is exactly set equality, so the read is a dict lookup on the sorted
 product. The content head ranks by IDF-weighted overlap and is used for recall.
 
 The forward pass of these layers runs on the host (this file), not inside tmk_engine; the command a reflex fires still runs in the
-weights as always. Why the layers are not spliced into the engine: a splice cannot be replaced or removed (the first splice of a name wins), so
+weights as always. Why the layers are not spliced into the engine: a splice is replaced or removed only by a swap of the whole tool set (the first splice of a name wins), so
 there would be no overwrite and no forgetting; the compiled circuit is valid only for the exact hash of the non-ROM weights; and a
 fact that passed through the engine stays in its KV history and checkpoints. The layer has its own key space, a direct sum with the
 base's residual space, so a write never touches a base slot: isolation from base.tmk is exact, not approximate (the files and the

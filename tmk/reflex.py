@@ -21,7 +21,7 @@ from __future__ import annotations
 from typing import NamedTuple
 
 from .assoc import LayerFile, address_of, distinctive, looks_like_secret, tokens, words
-from .dialect import kernel_parse
+from .dialect import calls, kernel_parse
 from .kernel import shell_segments
 from .layers import LayerType
 from .manifest import Capability
@@ -178,6 +178,12 @@ class Reflexes:
         knowing other things. Saved with the next save()."""
         for s in self._assoc.slots.values():
             s.value["seen"] = min(s.value["seen"], REPEATS - 1)
+
+    def drop_calls(self, names):
+        """Erase every reflex whose commands run one of these tools: the name now means another program, or none. Saved with the next save().
+        How many were erased."""
+        gone = [i for i, s in list(self._assoc.slots.items()) if any(calls(s.value["cmds"], n) for n in names)]
+        return sum(self._assoc.erase(i) for i in gone)
 
     def forget_line(self, line):
         """Erase the reflex of this line (the same key) from the file, its slots and quarantined copies."""

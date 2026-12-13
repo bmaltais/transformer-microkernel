@@ -977,7 +977,8 @@ def test_remember_refuses_a_credential_only_the_vault_knows(make):
     """memory.tmk is not encrypted: an environment value or a labelled one is refused there as it is in the trace, and an e-mail address is not."""
     value = "plain" + "words" + "joined"
     ck, _rt = make(memory=True, env={"DEPLOY_TOKEN": value})
-    assert not ck.submit(f":remember the deploy word is {value}")["ok"]
-    assert not ck.submit(f"remember that my deploy word is {value}")["ok"]
-    assert value not in json.dumps(ck.history) and not ck.memory.list()
-    assert ck.submit(":remember my email is bob@example.com")["ok"] and len(ck.memory.list()) == 1
+    for line in (f":remember the deploy word is {value}", f"remember that my deploy word is {value}"):
+        ck.submit(line)
+        assert "looks like a secret" in texts(ck, "error")[-1]
+    assert value not in json.dumps(ck.history) and not ck.memory.all()
+    assert ck.submit(":remember my email is bob@example.com")["ok"] and len(ck.memory.all()) == 1

@@ -36,7 +36,7 @@ _ALL = ("/",)
 HELD_EVENT = 14_000     # characters of one event of a held list: the TUI cuts an event at 20,000 and does not say what it hides
 _PERSONAL = frozenset({"card", "iban", "ssn", "sin", "labelled-id", "email", "phone"})    # not credentials: a line or a reflex may hold them
 _URL_OWN = _PERSONAL | {"query"}      # in the URL the user typed, these are theirs to send: the URL's own `?token=` goes to the site it belongs to
-_WHAT = {"read": "read files", "files": "write or remove files", "code": "build or splice code", "notes": "save a note",
+_WHAT = {"read": "read files", "files": "write or remove files", "code": "build, replace, rename or remove code", "notes": "save a note",
          "fetch": "fetch a page", "show": "draw a UI", "memory": "remember a fact", "policy": "change the policy", "pack": "change a pack"}
 
 
@@ -175,7 +175,7 @@ class Gate:
                     raise P.Denied("a line that splices code (tas, persist) is not for a brain: use the build action, which checks the "
                                    "source and needs a usage")
                 need = [e for e, on in (("read", fx.reads), ("files", fx.writes or fx.opaque), ("code", fx.code)) if on]
-            elif k == "build":
+            elif k in ("build", "remove_tool", "rename_tool"):    # a brain that removes or renames a command changes the code as well as one that builds
                 if not self.policy.build:
                     raise P.Denied(f"{pol.name}: this profile may not build code")
                 need = ["code"]
@@ -321,14 +321,20 @@ class Gate:
 
     # ---- what the user is shown ---------------------------------------------------------------------------------------
     @staticmethod
-    def describe(action) -> str:
-        """An action in full, for the user to read before :approve (a build shows its source). Every character that is not printable shows
-        as an escape: a terminal would act on it or hide it, and what is approved must be what is read."""
+    def describe(action, tools=()) -> str:
+        """An action in full, for the user to read before :approve (a build shows its source; a build of a name in `tools`, the grown commands,
+        says it replaces one). Every character that is not printable shows as an escape: a terminal would act on it or hide it, and what is
+        approved must be what is read."""
         a = action.args
         if action.kind == "run":
             return f"run: {_show(a['cmd'])}"
+        if action.kind == "remove_tool":
+            return f"remove the command {_show(a['name'])}"
+        if action.kind == "rename_tool":
+            return f"rename the command {_show(a['name'])} to {_show(a['to'])}"
         if action.kind == "build":
-            return f"build {_show(a['name'])} ({_show(a.get('usage') or 'no usage')}):\n{_show(a['source'], _TEXT)}"
+            what = "replace the command" if a["name"] in tools else "build"
+            return f"{what} {_show(a['name'])} ({_show(a.get('usage') or 'no usage')}):\n{_show(a['source'], _TEXT)}"
         if action.kind == "persist":
             return f"persist {_show(a['path'])}:\n{_show(a['text'], _TEXT)}"
         if action.kind == "fetch":
@@ -336,24 +342,24 @@ class Gate:
         return f"{action.kind}: {_show(a.get('payload', {}).get('title', '') if action.kind == 'ui' else a.get('text', ''))}"
 
     @staticmethod
-    def brief(action) -> str:
+    def brief(action, tools=()) -> str:
         """One line of an action for the numbered list: its command or address whole, and only the size of a source or a text."""
         a = action.args
         if action.kind == "build":
-            return f"build {_show(a['name'])} ({clip(_show(a.get('usage') or 'no usage'), 100)}), {len(a['source'])} characters of source"
+            return f"{'replace the command' if a['name'] in tools else 'build'} {_show(a['name'])} ({clip(_show(a.get('usage') or 'no usage'), 100)}), {len(a['source'])} characters of source"
         if action.kind == "persist":
             return f"persist {clip(_show(a['path']), 100)}, {len(a['text'])} characters"
-        return clip(Gate.describe(action).partition("\n")[0], 700)
+        return clip(Gate.describe(action, tools).partition("\n")[0], 700)
 
     @staticmethod
-    def held_events(actions, why) -> list[str]:
+    def held_events(actions, why, tools=()) -> list[str]:
         """What the user reads before :approve, as the texts of as many output events as it takes, each under HELD_EVENT characters (a
         frontend cuts an event past its own limit and a cut can hide an action): every action in full, then in the last event a numbered
         list of all of them, one line each, and the :approve line."""
         lines = [f"Held, nothing ran: {why}."]
         for i, action in enumerate(actions, 1):
-            lines += f"[{i}/{len(actions)}] {Gate.describe(action)}".split("\n")
-        tail = "\n".join(["Held, in order:", *(f"{i}. {Gate.brief(a)}" for i, a in enumerate(actions, 1)),
+            lines += f"[{i}/{len(actions)}] {Gate.describe(action, tools)}".split("\n")
+        tail = "\n".join(["Held, in order:", *(f"{i}. {Gate.brief(a, tools)}" for i, a in enumerate(actions, 1)),
                           "Type :approve to run exactly this; any other line drops it."])
         events, cur = [], ""
         for line in lines:

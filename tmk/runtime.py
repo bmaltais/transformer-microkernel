@@ -26,7 +26,7 @@ import threading
 import time
 import types
 
-from . import dma, introspect, userfs
+from . import dma, grown, introspect, userfs
 from .console import instruction_count
 from .evolve import EvolvingShell, LiveKernel, dry_run_ok, resplice_live
 from .kernel import BASE_HELP, BUILD, FCAP, KERNEL_TXT, ROOT, builtin_names, ksyms_path
@@ -83,6 +83,17 @@ _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
 _STAT = re.compile(r"(?P<p>.+): (?P<t>dir|file) inode=\d+ size=(?P<n>\d+)")
 TOOL_FILES = ("microkernel.bin", "microkernel.txt", "ext_tools.json")   # what a swap replaces in code/, in this order
 ENTRY_KEYS = frozenset({"kind", "name", "frame", "source", "generation", "usage"})   # a build tag may not use these
+
+
+def _tag_problem(tag):
+    """Why `tag` cannot go into a journal entry (a dict with text keys that is JSON and does not use a key of the entry itself), or ''."""
+    try:
+        json.dumps(tag)
+    except (TypeError, ValueError) as e:
+        return f"the tag cannot be stored as JSON ({e})"
+    if not isinstance(tag, dict) or not all(isinstance(k, str) for k in tag) or ENTRY_KEYS & tag.keys():
+        return f"the tag is a dict with text keys, none of {sorted(ENTRY_KEYS)}"
+    return ""
 
 
 class MountTooBig(RuntimeError):
@@ -182,6 +193,11 @@ def _plain_reason(reason):
         return ("the dry run refused the tool: it printed a control byte, or it returned a negative number (the kernel reads a negative "
                 f"exit status as 'command not found'; return 0 or a positive number) ({reason})")
     return reason
+
+
+def _fail(stage, error, **kw):
+    """The failure of build() and edit_tools(): nothing was changed."""
+    return {"ok": False, "stage": stage, "error": error, "post": None, "aborted": None, **kw}
 
 
 def _read_json(path):
@@ -539,91 +555,92 @@ class Runtime:
         live splice), remove the scratch files. {"ok", "stage": "name"|"tag"|"write"|"tc"|"tas"|"post"|"done", "error", "post",
         "aborted"}. The scratch lines never reach the session's replay log and the user's cwd is untouched. The journal entry
         keeps `source` (evolution needs it) and the keys of `tag` (a dict, for example {"pack": "name"}); both survive a new Base
-        ROM and swap_tools. A grown tool cannot be replaced by build: the kernel's dispatch chain runs the first splice of a
-        name, so a second one would be dead code (swap_tools replaces and removes).
+        ROM and swap_tools. A name that is a command already is refused: the kernel's dispatch chain runs the first splice of a
+        name, so a second one would be dead code (edit_tools replaces, renames and removes a grown tool, with one swap).
         `usage` is one line that starts with the tool's name ("wc2 FILE"): it goes into the manifest of user-code.tmk with the
         tool. `by` is "user" or "brain:<name>"; a brain must give a usage, the user may leave it out. A usage or an author that is
         refused (stage "name") stops the build before anything is written or spliced."""
-        def fail(stage, error, **kw):
-            return {"ok": False, "stage": stage, "error": error, "post": None, "aborted": None, **kw}
         if not _NAME.fullmatch(name) or len(name) > NAME_MAX:
-            return fail("name", f"{name!r}: a tool name is a letter or _ then letters, digits, _ or -, at most {NAME_MAX} characters")
-        tag = tag or {}
-        try:
-            json.dumps(tag)
-        except (TypeError, ValueError) as e:
-            return fail("tag", f"the tag cannot be stored as JSON ({e})")
-        if not isinstance(tag, dict) or not all(isinstance(k, str) for k in tag) or ENTRY_KEYS & tag.keys():
-            return fail("tag", f"the tag is a dict with text keys, none of {sorted(ENTRY_KEYS)}")
+            return _fail("name", f"{name!r}: a tool name is a letter or _ then letters, digits, _ or -, at most {NAME_MAX} characters")
+        if bad := _tag_problem(tag := tag or {}):
+            return _fail("tag", bad)
         try:
             usage = check_tool(os.path.join(self.live.out_dir, "ext_tools.json"), name, usage, by)
         except ValueError as e:
-            return fail("name", str(e))
-        try:
-            check_text(SCRATCH_C, source)
-        except ValueError as e:
-            return fail("write", str(e))
+            return _fail("name", str(e))
         with self._op("build"):
             if name in self.commands():
-                return fail("name", f"{name!r} is already a command; a grown tool cannot be replaced (the first splice of a name "
-                                    "wins), so build it under another name")
-            need = min(BUILD_FIXED_TOKENS + len(source) * BUILD_BYTE_TOKENS, BUILD_MAX_TOKENS)
-            self._refresh(need)   # a build never starts in a session it could not finish in
-            if self._ctx + need > SESSION_TOKENS:
-                return fail("write", f"the source is {len(source)} bytes: building it takes about {need // 10**6}M tokens and a session "
-                                     f"holds {(SESSION_TOKENS - self._ctx) // 10**6}M. Split the program into two tools, or shorten it")
-            stage, res, limit = "write", None, 0
-            try:
-                # the source goes into the ramfs tables directly (no tokens, no line limit); echo lines only when the tables cannot
-                # be written (an older kernel, a removed /tmp)
-                scratch = UserFS()
-                scratch.set_file(SCRATCH_C, source.encode())
-                if dma.mount(self.shell.sh, scratch) is None:
-                    try:
-                        cmds = write_cmds(SCRATCH_C, source)
-                    except ValueError as e:   # a text line over LINE_MAX
-                        return fail("write", str(e))
-                else:
-                    cmds = []
-                with self._armed(BUILD_TURN_TOKENS) as sh, self._cancellable_turns():
-                    for c in cmds:
-                        self._stop_if_cancelled()
-                        err = strip_echo(self._raw(sh, c)["stdout"]).strip()
-                        if err:
-                            return fail("write", err)
-                    stage = "tc"
+                return _fail("name", f"{name!r} is already a command (the first splice of a name wins, so build it under another name; "
+                                     "a grown command is replaced, renamed or removed as a whole: edit_tools)")
+            def splice(frame):   # still inside the armed, cancellable turns of the compile, as before edit_tools existed
+                self._stop_if_cancelled()
+                entry = {"source": source, **tag, **({"usage": usage} if usage else {})}
+                rec = self.shell.splice_frame(frame, entry, by)   # verifier + dry-run gate + POST + live splice, journaled, described
+                post = rec.get("post")
+                if post is not None:
+                    with self._st:
+                        self._stats["post"] = {k: post.get(k) for k in ("ok", "why", "seed", "seconds")}
+                if not rec.get("pass"):
+                    reason = rec.get("reason", "rejected")
+                    return _fail("post" if "POST" in reason else "tas", _plain_reason(reason), post=post,
+                                 aborted="cancelled" if "cancelled" in reason else None)
+                self._publish_kernel()
+                if self.shell.manifest_note:   # the tool is live; its description could not be written (repaired at the next open)
+                    self._note(self.shell.manifest_note)
+                return {"ok": True, "stage": "done", "error": "", "post": post, "aborted": None}
+            res, bad = self._compile(name, source, splice)
+            return bad or res
+
+    def _compile(self, name, source, then=None):
+        """(the TMKS1 frame of the tool `name` that `source` makes, None) or (None, the failure of build()'s shape). Under the caller's
+        _op: the source goes to a scratch file, tc and tas run on it, the scratch files are removed. Nothing of the session changes.
+        `then(frame)`, when given, runs before that, inside the armed and cancellable turns: the pair is then (its result, None)."""
+        try:
+            check_text(SCRATCH_C, source)   # what a kernel file can hold: the same refusal for build() and edit_tools()
+        except ValueError as e:
+            return None, _fail("write", str(e))
+        need = min(BUILD_FIXED_TOKENS + len(source) * BUILD_BYTE_TOKENS, BUILD_MAX_TOKENS)
+        self._refresh(need)   # a build never starts in a session it could not finish in
+        if self._ctx + need > SESSION_TOKENS:
+            return None, _fail("write", f"the source is {len(source)} bytes: building it takes about {need // 10**6}M tokens and a session "
+                                        f"holds {(SESSION_TOKENS - self._ctx) // 10**6}M. Split the program into two tools, or shorten it")
+        stage, limit = "write", 0
+        try:
+            # the source goes into the ramfs tables directly (no tokens, no line limit); echo lines only when the tables cannot
+            # be written (an older kernel, a removed /tmp)
+            scratch = UserFS()
+            scratch.set_file(SCRATCH_C, source.encode())
+            if dma.mount(self.shell.sh, scratch) is None:
+                try:
+                    cmds = write_cmds(SCRATCH_C, source)
+                except ValueError as e:   # a text line over LINE_MAX
+                    return None, _fail("write", str(e))
+            else:
+                cmds = []
+            with self._armed(BUILD_TURN_TOKENS) as sh, self._cancellable_turns():
+                for c in cmds:
                     self._stop_if_cancelled()
-                    limit = self._step_limit(sh)
-                    err = strip_echo(self._raw(sh, f"tc {SCRATCH_C} -n {name} -o {SCRATCH_S}")["stdout"]).strip()
+                    err = strip_echo(self._raw(sh, c)["stdout"]).strip()
                     if err:
-                        return fail("tc", err)
-                    stage = "tas"
-                    self._stop_if_cancelled()
-                    limit = self._step_limit(sh)
-                    out = self._raw(sh, f"tas {SCRATCH_S}")["stdout"]
-                    frame = find_frame(out)
-                    if frame is None:
-                        return fail("tas", strip_echo(out).strip() or "tas produced no frame")
-                    self._stop_if_cancelled()
-                    entry = {"source": source, **tag, **({"usage": usage} if usage else {})}
-                    rec = self.shell.splice_frame(frame, entry, by)   # verifier + dry-run gate + POST + live splice, journaled, described
-                    post = rec.get("post")
-                    if post is not None:
-                        with self._st:
-                            self._stats["post"] = {k: post.get(k) for k in ("ok", "why", "seed", "seconds")}
-                    if not rec.get("pass"):
-                        reason = rec.get("reason", "rejected")
-                        return fail("post" if "POST" in reason else "tas", _plain_reason(reason), post=post,
-                                    aborted="cancelled" if "cancelled" in reason else None)
-                    self._publish_kernel()
-                    if self.shell.manifest_note:   # the tool is live; its description could not be written (repaired at the next open)
-                        self._note(self.shell.manifest_note)
-                    res = {"ok": True, "stage": "done", "error": "", "post": post, "aborted": None}
-            except Aborted as a:
-                return fail(stage, _abort_text(a.reason, stage, limit), aborted=a.reason)
-            finally:
-                self._cleanup()
-            return res
+                        return None, _fail("write", err)
+                stage = "tc"
+                self._stop_if_cancelled()
+                limit = self._step_limit(sh)
+                err = strip_echo(self._raw(sh, f"tc {SCRATCH_C} -n {name} -o {SCRATCH_S}")["stdout"]).strip()
+                if err:
+                    return None, _fail("tc", err)
+                stage = "tas"
+                self._stop_if_cancelled()
+                limit = self._step_limit(sh)
+                out = self._raw(sh, f"tas {SCRATCH_S}")["stdout"]
+                frame = find_frame(out)
+                if frame is None:
+                    return None, _fail("tas", strip_echo(out).strip() or "tas produced no frame")
+                return (then(frame) if then else frame), None
+        except Aborted as a:
+            return None, _fail(stage, _abort_text(a.reason, stage, limit), aborted=a.reason)
+        finally:
+            self._cleanup()
 
     def run_apart(self, line):
         """The standard output of one kernel line that only reads (a compiler run on a file), as {"ok", "text", "error"}. The turn is
@@ -678,7 +695,7 @@ class Runtime:
                 return None, f"entry {i}: unknown kind {kind!r}"
             if kind != "tas" and e not in keep:
                 return None, f"entry {i}: a {kind} entry can only stay as it is in the journal"
-            if kind != "wfs":
+            if kind != "wfs" and e not in keep:   # an entry the journal holds as it is passed these checks when it came in: it may stay
                 if not isinstance(name, str) or not _NAME.fullmatch(name) or len(name) > NAME_MAX:
                     return None, f"entry {i}: {name!r} is not a tool name"
                 if name in RESERVED or name in base:
@@ -737,7 +754,7 @@ class Runtime:
             os.unlink(self.state.marker)
 
     def swap_tools(self, entries, by="host", reason=None):
-        """code/ becomes the Base ROM plus exactly these journal entries (tool_entries() shape; build() makes them): a tool
+        """code/ becomes the Base ROM plus exactly these journal entries (tool_entries() shape; edit_tools makes them from edits): a tool
         replaced, removed or added in one step, and the way back. {"ok", "error", "post", "seconds"}. The entries are refused
         before anything is touched when a name is twice, reserved or a base command, a kind is unknown, or a frame is broken.
         They are re-spliced in a folder beside code/, checked cold (the dry run of what is new, the ramfs probe against the
@@ -747,60 +764,106 @@ class Runtime:
         The same entries as now do nothing. The weights are the same bytes for the same entries. The description of the tools in
         user-code.tmk is renewed by the open that follows (so a kill between the two writes is repaired at the next open); `by` and
         `reason` are what its changelog says, and a swap that fails and puts the old tools back is described as a repair of the host's.
-        The usage of an entry is its own: `build` keeps it in the journal."""
+        The usage of an entry is its own: it stays in the journal."""
+        with self._op("swap_tools"):
+            return self._swap(entries, by, reason)
+
+    def _swap(self, entries, by="host", reason=None):
+        """swap_tools under the caller's _op."""
         t0 = time.time()
 
         def result(ok, error="", post=None):
             return {"ok": ok, "error": error, "post": post, "seconds": round(time.time() - t0, 3)}
-        with self._op("swap_tools"):
-            current = self._journal()
-            new, error = self._check_entries(entries, current)
-            if error:
+        current = self._journal()
+        new, error = self._check_entries(entries, current)
+        if error:
+            return result(False, error)
+        if [_bare(e) for e in new] == [_bare(e) for e in current]:
+            return result(True)
+        self._refresh()
+        if self.shell.sh.mounted["errors"]:
+            return result(False, "the saved files did not load completely, and a swap reopens the session from them: nothing was changed")
+        self._sync()   # the files on disk are the session: the reopen below loses nothing
+        st = self.state
+        stage, prev = os.path.join(st.cache, "swap-stage"), os.path.join(st.cache, "swap-prev")   # leftovers of a kill are emptied here
+        shutil.rmtree(prev, ignore_errors=True)
+        os.makedirs(prev)
+        try:
+            if error := self._stage_tools(stage, new, current):
                 return result(False, error)
-            if [_bare(e) for e in new] == [_bare(e) for e in current]:
-                return result(True)
-            self._refresh()
-            if self.shell.sh.mounted["errors"]:
-                return result(False, "the saved files did not load completely, and a swap reopens the session from them: nothing was changed")
-            self._sync()   # the files on disk are the session: the reopen below loses nothing
-            st = self.state
-            stage, prev = os.path.join(st.cache, "swap-stage"), os.path.join(st.cache, "swap-prev")   # leftovers of a kill are emptied here
-            shutil.rmtree(prev, ignore_errors=True)
-            os.makedirs(prev)
+            for f in TOOL_FILES:
+                if os.path.exists(os.path.join(st.code_dir, f)):
+                    link_or_copy(os.path.join(st.code_dir, f), os.path.join(prev, f))   # the old inode stays when the name is replaced
+            if os.path.exists(st.code_path):
+                link_or_copy(st.code_path, os.path.join(prev, CODE_NAME))
             try:
-                if error := self._stage_tools(stage, new, current):
-                    return result(False, error)
-                for f in TOOL_FILES:
-                    if os.path.exists(os.path.join(st.code_dir, f)):
-                        link_or_copy(os.path.join(st.code_dir, f), os.path.join(prev, f))   # the old inode stays when the name is replaced
-                if os.path.exists(st.code_path):
-                    link_or_copy(st.code_path, os.path.join(prev, CODE_NAME))
-                try:
-                    with self.shell._splicing():
-                        for f in TOOL_FILES:
-                            os.replace(os.path.join(stage, f), os.path.join(st.code_dir, f))
-                    self.shell.sh.kill()
-                    self._repair = (by, reason or "replaced the tools")
-                    self._open()
-                    post = self.shell.run_post()
-                    if not post["ok"]:
-                        raise RuntimeError("POST failed on the new weights: " + post["why"])
-                except Exception as e:  # noqa: BLE001  (anything: the old files and a session on them)
-                    self.shell.sh.kill()
-                    self._put_back(prev)
-                    self._repair = None
-                    self._open()
-                    return result(False, f"{e}; the old tools are back"[:400])
-                with self._st:
-                    self._stats["post"] = {k: post.get(k) for k in ("ok", "why", "seed", "seconds")}
-                if os.path.exists(os.path.join(prev, "ext_tools.json")):
-                    with contextlib.suppress(OSError):   # the swap is done: a full disk costs the rollback slot, not an error
-                        st.rotate(os.path.join(prev, "ext_tools.json"))
-                return result(True, post=post)
-            finally:
+                with self.shell._splicing():
+                    for f in TOOL_FILES:
+                        os.replace(os.path.join(stage, f), os.path.join(st.code_dir, f))
+                self.shell.sh.kill()
+                self._repair = (by, reason or "replaced the tools")
+                self._open()
+                post = self.shell.run_post()
+                if not post["ok"]:
+                    raise RuntimeError("POST failed on the new weights: " + post["why"])
+            except Exception as e:  # noqa: BLE001  (anything: the old files and a session on them)
+                self.shell.sh.kill()
+                self._put_back(prev)
                 self._repair = None
-                shutil.rmtree(stage, ignore_errors=True)
-                shutil.rmtree(prev, ignore_errors=True)
+                self._open()
+                return result(False, f"{e}; the old tools are back"[:400])
+            with self._st:
+                self._stats["post"] = {k: post.get(k) for k in ("ok", "why", "seed", "seconds")}
+            if os.path.exists(os.path.join(prev, "ext_tools.json")):
+                with contextlib.suppress(OSError):   # the swap is done: a full disk costs the rollback slot, not an error
+                    st.rotate(os.path.join(prev, "ext_tools.json"))
+            return result(True, post=post)
+        finally:
+            self._repair = None
+            shutil.rmtree(stage, ignore_errors=True)
+            shutil.rmtree(prev, ignore_errors=True)
+
+    def base_names(self):
+        """The names no grown tool can have or touch: the kernel's own commands and the reserved ones. Computed from the kernel, not as
+        commands() minus tools(), which would hide a base command that a grown tool shares its name with."""
+        return frozenset(BASE_HELP) | frozenset(builtin_names(self.live.builtins)) | RESERVED
+
+    def edit_tools(self, edits, by="user", reason=None):
+        """Remove, rename and replace grown tools by name, in one request: `edits` are ("remove", name), ("rename", old, new) and
+        ("build", name, source, usage, tag), applied in order (tmk/grown.py plan(): the names, the frames, the sources and the usage lines;
+        `usage` and `tag` as build() takes them, both may be left out). What has no frame yet is compiled once under its final name (a build
+        that a later edit renames is compiled as the new name, one that is removed not at all), a cancel is looked for, then ONE swap_tools
+        puts everything in, checks it cold and rolls it all back on any failure. {"ok", "stage": "plan"|"write"|"tc"|"tas"|"swap"|"done",
+        "error", "post", "aborted"} like build(): on a failure nothing is changed (the tools, the weights, the files, the folder and the
+        description in user-code.tmk are as before). `by` and `reason` go to that description's changelog; the reason says each edit."""
+        with self._op("edit_tools"):
+            try:
+                edits = [self._checked_build(e, by) if e[0] == "build" else e for e in edits]
+            except ValueError as e:
+                return _fail("plan", str(e))
+            journal = self._journal()
+            new, why = grown.plan(journal, edits, self.base_names())
+            if new is None:
+                return _fail("plan", why)
+            for i, e in enumerate(new):
+                if "frame" not in e:
+                    frame, bad = self._compile(e["name"], e["source"])
+                    if bad:
+                        return {**bad, "error": f"{e['name']}: {bad['error']}"}
+                    new[i] = {**e, "frame": frame}
+            try:
+                self._stop_if_cancelled()
+            except Aborted as a:
+                return _fail("swap", _abort_text(a.reason, "swap", 0), aborted=a.reason)
+            swap = self._swap(new, by, reason or grown.reason(journal, edits))
+            return {"ok": swap["ok"], "stage": "done" if swap["ok"] else "swap", "error": swap["error"], "post": swap["post"], "aborted": None}
+
+    def _checked_build(self, edit, by):
+        """The build edit with its usage and tag as build() checks them (ValueError says what to fix): ("build", name, source, usage, tag)."""
+        _, name, source, usage, tag = (*edit, "", None)[:5]     # a shorter tuple has no usage or no tag
+        if bad := _tag_problem(tag := tag or {}):
+            raise ValueError(f"{name}: {bad}")
+        return ("build", name, source, check_tool(os.path.join(self.live.out_dir, "ext_tools.json"), name, usage, by), tag)
 
     def snapshot(self, dest):
         """A copy of the state that a new Runtime(dest) opens with the same files, cwd and tools: the saved files (after a sync),

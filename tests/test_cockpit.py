@@ -84,7 +84,7 @@ class FakeRuntime:
         return set(self.grown)
 
     def tool_entries(self):
-        return []
+        return [{"kind": "tas", "name": n, "source": f"int {n}() {{ return 0; }}"} for n in sorted(self.grown)]
 
     def paths(self, prefix):
         return [n for n, _, _ in self.files if n.startswith(prefix)]

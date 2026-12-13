@@ -553,6 +553,21 @@ def test_undo_refuses_a_tool_that_is_not_the_promoted_version_any_more(ar):
     assert "not the version" in ar.ev.undo("lines")
 
 
+def test_undo_refuses_a_tool_that_the_user_deleted_renamed_or_replaced_since(ar):
+    from test_grown import frame
+    from tmk import grown as G
+    ar.run("lines", Brain("a", fenced(GOOD)))
+    kept = copy.deepcopy(ar.rt.entries)
+    for edits in ([("remove", "lines")], [("rename", "lines", "cnt")], [("build", "lines", src("rebuilt"))]):
+        new, why = G.plan([{**e, "frame": frame(e["name"])} for e in kept], edits, {"ls", "cat", "echo", "cd", "wc", "post"})
+        assert why == ""
+        ar.rt.entries = new
+        held = copy.deepcopy(new)
+        assert "not the version that evolution installed" in ar.ev.undo("lines") and ar.rt.entries == held and ar.ev.rows()[0]["undone"] is False
+    ar.rt.entries = kept
+    assert "back as it was" in ar.ev.undo("lines")
+
+
 def test_undo_goes_back_one_promotion_at_a_time_and_each_tool_has_its_own(tmp_path, monkeypatch):
     a = Arena(tmp_path, monkeypatch, entries=[{"kind": "tas", "name": "lines", "frame": "f0", "source": INCUMBENT},
                                               {"kind": "tas", "name": "words", "frame": "f1", "source": src("w", 1000)}])
