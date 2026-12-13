@@ -12,22 +12,26 @@ import time
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk import layers as L  # noqa: E402
-from tmk import manifest as M  # noqa: E402
-from tmk import ui_schema, userfs as U  # noqa: E402
-from tmk.cockpit import SYSTEM, TINY_C_EXAMPLE, WRITES_EXAMPLE  # noqa: E402
-from tmk.kernel import KERNEL_BIN, KERNEL_TXT  # noqa: E402
-from tmk.runner import ENGINE  # noqa: E402
-from tmk.runtime import Runtime  # noqa: E402
-from tmk.selfcheck import nonce, post_cmd, post_ok  # noqa: E402
+from tmk import layers as L
+from tmk import manifest as M
+from tmk import ui_schema
+from tmk import userfs as U
+from tmk.cockpit import SYSTEM, TINY_C_EXAMPLE, WRITES_EXAMPLE
+from tmk.kernel import KERNEL_BIN, KERNEL_TXT
+from tmk.runner import ENGINE
+from tmk.runtime import Runtime
+from tmk.selfcheck import nonce, post_cmd, post_ok
 
 pytestmark = [pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first"),
               pytest.mark.xdist_group("tc_tools")]   # one shared session: one worker, in order
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SOURCES = os.path.join(HERE, "tc_tools")
-WORDS = ("tiny compiler weights kernel token circuit attention signal model engine memory pointer array string loop branch "
-         "stack frame label symbol splice verify budget session record output input buffer socket thread window screen").split()
+WORDS = [
+    "tiny", "compiler", "weights", "kernel", "token", "circuit", "attention", "signal", "model", "engine", "memory", "pointer",
+    "array", "string", "loop", "branch", "stack", "frame", "label", "symbol", "splice", "verify", "budget", "session", "record",
+    "output", "input", "buffer", "socket", "thread", "window", "screen",
+]
 
 
 def source(name):
@@ -84,14 +88,14 @@ def rt(tmp_path_factory):
     Runtime._raw = real
     r.close()
     for row in BUILDS:
-        print("build %-9s %5d bytes: tc %9d tokens %5.2fs, tas %9d tokens %5.2fs, %5.1fs in all" % row)
+        print("build {:<9} {:5d} bytes: tc {:9d} tokens {:5.2f}s, tas {:9d} tokens {:5.2f}s, {:5.1f}s in all".format(*row))
 
 
 def build(rt, name, src):
     rt._steps.clear()
     t0 = time.time()
     res = rt.build(name, src)
-    step = lambda k: ([s for s in rt._steps if s[0] == k] or [(k, 0, 0.0)])[-1]   # noqa: E731
+    step = lambda k: ([s for s in rt._steps if s[0] == k] or [(k, 0, 0.0)])[-1]
     tc, tas = step("tc"), step("tas")
     BUILDS.append((name, len(src), tc[1], tc[2], tas[1], tas[2], time.time() - t0))
     return res
@@ -144,7 +148,7 @@ def card():
 
 def c_literals(text):
     """print("...") statements of 50 characters each: the C that prints `text`."""
-    esc = lambda s: s.replace("\\", "\\\\").replace('"', '\\"')   # noqa: E731
+    esc = lambda s: s.replace("\\", "\\\\").replace('"', '\\"')
     return "".join(f'  print("{esc(text[i:i + 50])}");\n' for i in range(0, len(text), 50))
 
 
@@ -295,7 +299,7 @@ def test_the_dry_run_starts_a_tool_with_no_arguments_and_refuses_one_that_never_
 
 
 def test_a_300_line_program_builds_and_runs(rt):
-    from suite_ref import SUITE_OUT   # noqa: PLC0415
+    from suite_ref import SUITE_OUT
     src = source("suite")
     assert src.count("\n") > 300
     built(rt, "suite", src)
@@ -323,7 +327,8 @@ def test_a_state_dir_of_the_old_kernel_upgrades(tmp_path):
         assert out(r, "cat docs/note.txt") == "kept across the upgrade\n" and "int cubes()" in out(r, "cat /src/cubes.c")
         assert out(r, "squares") == "1 4 9 16 25 36 \n" and out(r, "cubes") == "1,8,27,64,end\n"
         assert U.load_userfs(r.state)[0].files()["/src/cubes.c"].startswith(b"int cubes()")
-        kinds = {t["name"]: t["kind"] for t in json.load(open(os.path.join(r.state.code_dir, "ext_tools.json")))}
+        with open(os.path.join(r.state.code_dir, "ext_tools.json")) as f:
+            kinds = {t["name"]: t["kind"] for t in json.load(f)}
         assert kinds == {"squares": "tas", "cubes": "tas"}
         about = {c.name: c.example for c in M.describe(L.read_layer(r.state.code_path)).capabilities}
         assert about == {"squares": "squares", "cubes": "cubes"}     # the old state dir gained a manifest: no usage known, the name
