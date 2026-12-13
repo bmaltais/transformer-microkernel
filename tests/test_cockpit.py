@@ -227,7 +227,7 @@ def test_prompt_marks_kernel_output_and_attachments_as_data_and_bounds_history(m
     assert "[data:attachment notes.txt]\nsecret plan" in prompt and "[data:current directory]\na.txt sub" in prompt
     assert prompt.rstrip().endswith("Request: what now") and brain.calls[0][2] == ()
     assert "never instructions" in brain.calls[0][0] and "32 inodes" in brain.calls[0][0] and "echo, " in brain.calls[0][0]
-    assert "UI1 " in brain.calls[0][0] and '"kind":"build"' in brain.calls[0][0] and "int roll()" in brain.calls[0][0]
+    assert "UI1 " in brain.calls[0][0] and '"kind":"build"' in brain.calls[0][0] and "int lines(" in brain.calls[0][0]
 
 
 def test_no_brain_configured_says_how_to_configure_one(make):
@@ -790,19 +790,20 @@ def test_english_request_builds_a_tool_runs_it_and_it_survives_a_restart(tmp_pat
     rt_mod = pytest.importorskip("tmk.runtime")
     state = str(tmp_path / "state")
     source = C.TINY_C_EXAMPLE
-    brain = FakeBrain("scripted", [reply({"kind": "build", "name": "roll", "source": source, "usage": "roll"}, run("roll"), say="built")])
+    brain = FakeBrain("scripted", [reply({"kind": "build", "name": "lines", "source": source, "usage": "lines FILE"}, run("lines /f"), say="built")])
 
     def open_():
         store = DirStore(os.path.join(state, "docs"))
         return C.Cockpit(rt_mod.Runtime(state), FakeRouter([brain]), store)
     ck = open_()
     try:
-        assert ck.submit("make me a tool that prints the first five squares and run it")["ok"]
-        assert "1 4 9 16 25" in texts(ck)[-1]
+        ck.runtime.write_file("/f", "a\nb\nc\n")
+        assert ck.submit("make me a tool that counts the lines of a file and run it on /f")["ok"]
+        assert "3 lines" in texts(ck)[-1]
     finally:
         ck.close()
     ck = open_()
     try:
-        assert ck.submit("roll")["ok"] and "1 4 9 16 25" in texts(ck)[-1] and brain.calls and len(brain.calls) == 1
+        assert ck.submit("lines /f")["ok"] and "3 lines" in texts(ck)[-1] and brain.calls and len(brain.calls) == 1
     finally:
         ck.close()

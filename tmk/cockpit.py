@@ -48,10 +48,15 @@ HELP = """Type a command (ls -al, Get-ChildItem, cat f), plain English, or ! to 
 :notes         what brains saved      :help        this text
 Ctrl+C         cancel the running turn"""
 
-TINY_C_EXAMPLE = """int roll() {
-  int i = 1;
-  while (i <= 5) { puti(i * i); putc(' '); i = i + 1; }
-  putc('\\n');
+TINY_C_EXAMPLE = """int lines(int argc, char **argv) {
+  int fd, c, n = 0;
+  if (argc < 2) { puts("usage: lines FILE"); return 1; }
+  fd = open(argv[1]);
+  if (fd < 0) { puts("lines: no such file"); return 1; }
+  while ((c = getc(fd)) != -1) { if (c == '\\n') n++; }
+  close(fd);
+  puti(n);
+  puts(" lines");
   return 0;
 }"""
 
@@ -66,12 +71,18 @@ Actions:
  {{"kind":"ui","payload":{{...}}}}                            draw an interactive UI (schema below)
  {{"kind":"persist","path":"/memory/x.txt","text":"..."}}     keep a note; paths only under /memory/ or /notes/; it is also a kernel file you can cat (folders are made) when it is printable ASCII of at most 1023 bytes
  {{"kind":"fetch","url":"https://..."}}                       {net}
-Kernel: ramfs with 32 inodes in total, files at most 1023 bytes, names at most 15 characters, no flags: `ls` takes none.
+Kernel: ramfs with 32 inodes in total, files up to 131072 bytes (what you write with persist: at most 1023), names at most 15 characters, no flags: `ls` takes none.
 Shell: ; separators, | pipes (4 stages), > >> < redirection, "quotes", # comments. Commands now: {commands}.
-A new command is built from Tiny C by tc -> tas -> POST and stays after restarts. Subset: one function `int <name>()` with the
-tool's name, no arguments; int variables (max 16); + - * / % == != < <= > >= ! unary -, parentheses (no && || ++ += for, no arrays,
-pointers, helper functions or includes); if/else, while, return, blocks; decimal and 'c' constants; output with putc(c), puti(n),
-puts("text") (adds a newline) and print("text"). Source at most 1023 bytes of ASCII. A name that is already a command cannot be built again: pick a new one. Example, build name "roll":
+A new command is built from Tiny C by tc -> tas -> POST and stays after restarts. The tool is the function named like it (else main); it may take
+(int argc, char **argv) and its return value is the exit status. Any number of functions, in any order, recursion allowed. Types: int, char, char *,
+int *, char **; arrays `int a[100]`, `char b[256]` (a decimal size; all arrays are static, zero at the start, 128 KiB in all) with an optional
+`= {{1, 2}}`; "strings" are char *. Statements: blocks with declarations, if/else, while, for, break, continue, return. Expressions: + - * / % == != < <= > >= && ||
+! ?: = += -= *= /= %= ++ -- unary -, a[i], *p, &a[i], p + n, calls. Runtime: putc(c), puti(n), puts("text") (adds a newline), print("text") (does not; both
+take a literal, or puts(s) for a char *); getchar() reads standard input and getc(fd) a file, both give -1 at the end; open(path) gives a file number, -1 if
+there is no such file; read(fd, buf, n) fills a tool array and gives the count; close(fd); strlen(s), strcmp(a, b), atoi(s). It has no bit operators or shifts,
+struct, switch, do, goto, sizeof, casts, floats, printf, malloc, #include or #define. Before a tool is accepted it runs once with no arguments and no input, and it
+must end then: check argc, stop at the end of the input. A wrong store cannot reach the kernel. Source at most 24000 bytes of ASCII. A name that is already a
+command cannot be built again: pick a new one. Example, build name "lines":
 {example}
 UI: {ui}
 A tool may also print one line "UI1 " + JSON payload; the host draws it and hides the line. Prefer a ui action.
