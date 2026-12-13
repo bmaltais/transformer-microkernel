@@ -64,9 +64,8 @@
 #include <thread>
 #include <unordered_map>
 #include <vector>
-#include <sys/stat.h>
-#include <unistd.h>
 
+#include "platform.h"
 #include "hull2d_cht.h"
 #include "fast_head.h"
 #ifdef TMK_FUSED
@@ -329,7 +328,7 @@ struct LiveIO {
 };
 
 static void load_program_ops(LiveIO& io, const char* path) {
-    std::ifstream f(path); std::string t; bool in = false; int k = 0;
+    std::ifstream f(path, std::ios::binary); std::string t; bool in = false; int k = 0;
     std::vector<std::string> ops; std::vector<uint32_t> imms; uint32_t imm = 0;
     while (f >> t) {
         if (!in) { if (t == "{") in = true; continue; }
@@ -392,7 +391,7 @@ struct RecIns { int pc; std::string op; uint32_t imm; };
 struct RecKnot { int l, in, one; long long a; std::vector<std::pair<int, double>> outs; };
 
 static bool apply_splice(Model& m, LiveIO& io, const std::string& path, Undo& u, std::string& why, int* gen_out, long* knots_out) {
-    std::ifstream f(path); std::string tag;
+    std::ifstream f(path, std::ios::binary); std::string tag;
     if (!f) { why = "cannot open record"; return false; }
     if (!(f >> tag) || tag != "TMKSPLICE") { why = "bad record"; return false; }
     int ver = 0, gen = 0, base_n = 0, new_n = 0; long n_ins = -1, n_knot = -1; std::string k1, k2, k3, k4, k5, k6, sha;
@@ -518,13 +517,12 @@ static std::vector<Undo> g_undo;
 // input again with 0x05 + JSON {"aborted": "max_tokens"|"timeout", ...}. '\x01restore' rolls the last armed turn
 // back the same way on request (atomic undo of a validation turn, e.g. a failed POST after a live splice).
 static long g_timeout_ms = 0, g_turn_max_tokens = 0, g_turn_timeout_ms = 0;
-// Cancel (--interactive only): SIGUSR1 sets g_cancel; an armed turn that sees it aborts with reason "cancelled", exactly like a
+// Cancel (--interactive only): SIGUSR1 (CTRL_BREAK_EVENT on Windows, see platform.h) sets g_cancel; an armed turn that sees it aborts with reason "cancelled", exactly like a
 // budget abort (snapshot restored). The flag is cleared whenever a line is read, so a signal that arrives while blocked on stdin
 // (SA_RESTART: the read is not disturbed) or after the previous turn ended never hits the next line. An unarmed turn has no
 // snapshot to go back to, so it ignores the signal. A cancel that lands before the line is armed is lost here; the host re-sends
 // while its turn is running (LiveShell.cancel).
 static volatile sig_atomic_t g_cancel = 0;
-static void on_cancel(int) { g_cancel = 1; }
 struct TurnSnap {
     bool valid = false; size_t pos = 0, ids_n = 0; int seq = 0, generated = 0; long cursor = 0; bool at_start = false, awaiting = false;
     uint32_t last4[4] = {0, 0, 0, 0};
@@ -604,7 +602,7 @@ static bool r_half(CkptRd& r, FastHalf& h) {
     else for (auto& x : v) { _HullCHT::Line nl; nl.m = x.m; nl.b = x.b; nl.p = x.p; nl.meta = x.meta; h.ms.lines.insert(h.ms.lines.end(), nl); }
     return true;
 }
-struct CkptState { size_t pos; int seq, generated; long cursor; char at_start, awaiting; uint32_t last4[4]; };
+struct CkptState { size_t pos; int seq, generated; long long cursor; char at_start, awaiting; uint32_t last4[4]; };
 static std::string circuit_hash(const Model& m) {   // everything the circuit was compiled from: all weights but the ROM knots
     std::string b; auto put = [&](const void* p, size_t n) { b.append((const char*)p, n); };
     auto vec = [&](const auto& v) { uint64_t n = v.size(); put(&n, 8); put(v.data(), n * sizeof(v[0])); };
@@ -632,7 +630,7 @@ static void w_fused(CkptBuf& o, const Fused& f) {
     for (int g = 0; g < TMK_NMAP; g++) {
         std::vector<i64> k; std::vector<Fused::E2> e;
         for (i64 q = f.lo[g]; q <= f.hi[g]; q++) { auto x = f.load(g, q); if (x.at) { k.push_back(q); e.push_back(x); } }
-        for (auto& p : f.far[g]) { k.push_back(p.first); e.push_back(p.second); }
+        for (auto& p : f.outside[g]) { k.push_back(p.first); e.push_back(p.second); }
         wv(o, k); wv(o, e);
     }
 }
@@ -656,7 +654,7 @@ static bool r_fused(CkptRd&, Fused&, const std::vector<int>&) { return false; }
 #endif
 
 static bool ckpt_save(const std::string& path, const std::string& ckey, const std::vector<int>& ids, const std::vector<FastHead>& hulls, const Fused* fx, const CkptState& st) {
-    std::string tmp = path + ".tmp." + std::to_string((long)getpid());
+    std::string tmp = path + ".tmp." + std::to_string(plat::process_id());
     CkptBuf o;
     try {
         wv(o, std::vector<char>(ckey.begin(), ckey.end())); wp(o, st); wv(o, ids);
@@ -669,19 +667,19 @@ static bool ckpt_save(const std::string& path, const std::string& ckey, const st
     FILE* f = fopen(tmp.c_str(), "wb"); if (!f) return false;
     bool ok = fwrite(o.b.data(), 1, o.b.size(), f) == o.b.size();
     ok = (fflush(f) == 0) && ok; ok = !ferror(f) && ok; ok = (fclose(f) == 0) && ok;
-    if (ok && rename(tmp.c_str(), path.c_str()) == 0) return true;
-    unlink(tmp.c_str());
+    if (ok && plat::replace_file(tmp.c_str(), path.c_str())) return true;
+    std::remove(tmp.c_str());
     return false;
 }
 // V = vocabulary size (every stored token id must be < V). The caller's ids/hulls are only touched on full success; after a
 // failed load with a circuit (fx) the caller starts from a fresh Fused.
 static bool ckpt_load(const std::string& path, const std::string& ckey, std::vector<int>& ids, std::vector<FastHead>& hulls, Fused* fx, CkptState& st, int V) {
     try {
+        const plat::FileInfo fi = plat::file_info(path);
         FILE* f = fopen(path.c_str(), "rb"); if (!f) return false;
         std::string buf; bool ok = false;
-        struct stat sb;
-        if (fstat(fileno(f), &sb) == 0 && S_ISREG(sb.st_mode) && sb.st_size > 8 && (uint64_t)sb.st_size < (1ull << 40)) {
-            buf.resize((size_t)sb.st_size);
+        if (fi.regular && fi.size > 8 && fi.size < (1ull << 40)) {
+            buf.resize((size_t)fi.size);
             ok = fread(&buf[0], 1, buf.size(), f) == buf.size();
         }
         fclose(f);
@@ -924,9 +922,10 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
                                 printf("{\"ok\": true, \"hex\": \"%s\"}\n", hex.c_str());
                             }
                         } else if (line.compare(1, 5, "poke ") == 0) {
-                            std::string b; struct stat sb; const std::string path = line.substr(6); bool ok = fx || ram.l >= 0;
-                            if (stat(path.c_str(), &sb) != 0 || !S_ISREG(sb.st_mode) || sb.st_size > (1 << 25)) ok = false;
-                            else { std::ifstream f(path, std::ios::binary); b.resize((size_t)sb.st_size); ok = ok && f.read(&b[0], (std::streamsize)b.size()); }
+                            std::string b; const std::string path = line.substr(6); bool ok = fx || ram.l >= 0;
+                            const plat::FileInfo fi = plat::file_info(path);
+                            if (!fi.ok || !fi.regular || fi.size > (1u << 25)) ok = false;
+                            else { std::ifstream f(path, std::ios::binary); b.resize((size_t)fi.size); ok = ok && f.read(&b[0], (std::streamsize)b.size()); }
                             std::vector<std::pair<uint32_t, std::pair<size_t, uint32_t>>> recs; size_t o = 0, total = 0;   // parsed whole before anything is written
                             while (ok && o < b.size()) {
                                 uint32_t h[2]; if (b.size() - o < 8) { ok = false; break; }
@@ -1035,7 +1034,11 @@ static int probe(bool gpu) {
     return 0;
 }
 
+// long is 32 bits on Windows: a count above 2^31 (a budget of "forever") must clamp, not wrap
+static long arg_long(const char* s) { return (long)std::max(-2000000000LL, std::min(atoll(s), 2000000000LL)); }
+
 int main(int argc, char** argv) {
+    plat::binary_stdio();
     if (argc > 1 && std::string(argv[1]) == "--probe") return probe(!(argc > 3 && std::string(argv[2]) == "--device" && std::string(argv[3]) == "cpu"));
     if (argc < 3) { fprintf(stderr, "usage: %s model.bin [--threads N] [--jobs N] [--max-gen N] [--par-min N] [--stream] in.tok out.trace ...\n", argv[0]); return 1; }
     int threads = 1, jobs = 1, par_min = 1024; long max_gen = 50000000; bool stream = false, interactive = false, print_hash = false, outputs_only = false;
@@ -1046,10 +1049,10 @@ int main(int argc, char** argv) {
         std::string a = argv[i];
         if (a == "--threads") threads = atoi(argv[++i]);
         else if (a == "--jobs") jobs = atoi(argv[++i]);
-        else if (a == "--max-gen" || a == "--max-tokens") max_gen = atol(argv[++i]);
-        else if (a == "--timeout-ms") g_timeout_ms = atol(argv[++i]);
-        else if (a == "--turn-max-tokens") g_turn_max_tokens = atol(argv[++i]);
-        else if (a == "--turn-timeout-ms") g_turn_timeout_ms = atol(argv[++i]);
+        else if (a == "--max-gen" || a == "--max-tokens") max_gen = arg_long(argv[++i]);
+        else if (a == "--timeout-ms") g_timeout_ms = arg_long(argv[++i]);
+        else if (a == "--turn-max-tokens") g_turn_max_tokens = arg_long(argv[++i]);
+        else if (a == "--turn-timeout-ms") g_turn_timeout_ms = arg_long(argv[++i]);
         else if (a == "--par-min") par_min = atoi(argv[++i]);
         else if (a == "--stream") stream = true;
         else if (a == "--program") program = argv[++i];
@@ -1080,22 +1083,21 @@ int main(int argc, char** argv) {
 #endif
     double tload = secs(tl, Clock::now());
     long neurons = 0; for (auto& s : m.ly) neurons += s.nr.size();
-    if (interactive) { struct sigaction sa; memset(&sa, 0, sizeof sa); sa.sa_handler = on_cancel; sigemptyset(&sa.sa_mask); sa.sa_flags = SA_RESTART; sigaction(SIGUSR1, &sa, nullptr);
-        signal(SIGINT, SIG_IGN); }   // a terminal's Ctrl+C reaches the whole process group: the host decides, and may still want to save
+    if (interactive) plat::cancel_setup(&g_cancel);   // a terminal's Ctrl+C reaches the whole process group: the host decides, and may still want to save
     if (interactive && (program.empty() || io.size() != 1)) { fprintf(stderr, "--interactive needs --program and exactly one in.tok out.trace pair\n"); return 1; }
     if (interactive) {   // checkpoint key: format, model + program identity, boot prompt
-        auto ident = [](const std::string& p) { struct stat sb; if (stat(p.c_str(), &sb) != 0) return std::string("missing"); return std::to_string((long long)sb.st_size) + ":" + std::to_string((long long)sb.st_mtim.tv_sec) + "." + std::to_string((long long)sb.st_mtim.tv_nsec); };
-        std::ifstream tf(io[0].first); std::string tokf((std::istreambuf_iterator<char>(tf)), std::istreambuf_iterator<char>());
-        std::ifstream pf(program); std::string progf((std::istreambuf_iterator<char>(pf)), std::istreambuf_iterator<char>());
-        g_ckpt_key = "TMKCKPT3 engine " + ident("/proc/self/exe") + " model " + ident(argv[1]) + " program " + ident(program) + " " + sha256_hex(progf) + " boot " + sha256_hex(tokf)
+        auto ident = [](const std::string& p) { plat::FileInfo i = plat::file_info(p); return i.ok ? std::to_string(i.size) + ":" + std::to_string(i.mtime_ns) : std::string("missing"); };
+        std::ifstream tf(io[0].first, std::ios::binary); std::string tokf((std::istreambuf_iterator<char>(tf)), std::istreambuf_iterator<char>());
+        std::ifstream pf(program, std::ios::binary); std::string progf((std::istreambuf_iterator<char>(pf)), std::istreambuf_iterator<char>());
+        g_ckpt_key = "TMKCKPT3 engine " + ident(plat::exe_path()) + " model " + ident(argv[1]) + " program " + ident(program) + " " + sha256_hex(progf) + " boot " + sha256_hex(tokf)
                    + " snap " + std::to_string(g_snap) + " fast " + std::to_string(g_fastpath) + " circuit " + circuit + " dims " + std::to_string(m.V) + "x" + std::to_string(m.D) + "x" + std::to_string(m.L) + "x" + std::to_string(m.H);
     }
     if (interactive) {   // one live session; no banner on stdout (stdout carries kernel output)
         LiveIO lio; lio.interactive = true; load_program_ops(lio, program.c_str()); classify(lio, m);
-        std::ifstream fin(io[0].first); std::vector<int> ids; std::string tok;
+        std::ifstream fin(io[0].first, std::ios::binary); std::vector<int> ids; std::string tok;
         while (fin >> tok) { auto it = m.id.find(tok); if (it == m.id.end()) { fprintf(stderr, "unknown token '%s'\n", tok.c_str()); return 1; } ids.push_back(it->second); }
         Result r = run_session(m, ids, max_gen, threads, par_min, false, &lio);
-        FILE* fo = fopen(io[0].second.c_str(), "w");
+        FILE* fo = fopen(io[0].second.c_str(), "wb");
         for (size_t i = 0; i < ids.size(); i++) { fputs(m.name[ids[i]].c_str(), fo); fputc(i + 1 == ids.size() ? '\n' : ' ', fo); }
         fclose(fo);
         fprintf(stderr, "{\"load_seconds\": %.3f, \"waits\": %ld, \"injected\": %ld}\n", tload, lio.waits, lio.injected);
@@ -1130,7 +1132,7 @@ int main(int argc, char** argv) {
     int failed = 0;
     auto T0 = Clock::now();
     auto read_ids = [&](int j) {
-        std::ifstream fin(io[j].first);
+        std::ifstream fin(io[j].first, std::ios::binary);
         std::vector<int> ids; std::string tok;
         while (fin >> tok) { auto it = m.id.find(tok); if (it == m.id.end()) { fprintf(stderr, "unknown token '%s'\n", tok.c_str()); exit(1); } ids.push_back(it->second); }
         return ids;
