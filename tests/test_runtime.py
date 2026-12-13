@@ -21,7 +21,8 @@ LONG = "ls /;" * 40   # about a million tokens: seconds of engine time, so a can
 
 def _inputs():
     """What a Runtime must never write to: the base build and the kernel sources."""
-    files = [os.path.join(BUILD, n) for n in ("microkernel.txt", "microkernel.bin", "microkernel.ksyms.json", "microkernel.wasm", "allocation.yaml")]
+    names = ("microkernel.txt", "microkernel.bin", "microkernel.ksyms.json", "microkernel.wasm", "allocation.yaml")
+    files = [os.path.join(BUILD, n) for n in names]
     for d, _, names in os.walk(os.path.join(ROOT, "kernel")):
         files += [os.path.join(d, n) for n in names]
     return {f: (os.stat(f).st_size, os.stat(f).st_mtime_ns) for f in sorted(files)}
@@ -70,7 +71,8 @@ def test_write_cmds_quote_pack_and_refuse():
     assert cmds == ['echo "a \\"q\\" \\\\ b" > /tmp/x;echo "" >> /tmp/x;echo "last" >> /tmp/x']
     many = write_cmds("/tmp/x", "\n".join("line %02d of the file" % i for i in range(30)))
     assert len(many) > 1 and all(len(c) <= 511 for c in many) and many[0].startswith("echo") and ">>" not in many[0].split(";")[0]
-    for text, why in (("é", "printable ASCII"), ("x" * 600, "cannot be split"), ("\n".join(["a" * 100] * 11), "do not fit"), ("", "nothing")):
+    for text, why in (("é", "printable ASCII"), ("x" * 600, "cannot be split"), ("\n".join(["a" * 100] * 11), "do not fit"),
+                      ("", "nothing")):
         with pytest.raises(ValueError, match=why):
             write_cmds("/tmp/x", text)
     with pytest.raises(ValueError, match="path"):
