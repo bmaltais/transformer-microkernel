@@ -2,6 +2,7 @@ import pathlib
 """Milestone 2 (Issue #7): layer-typed TMK2 container, sparse user-fs.tmk overlay in a --state-dir outside the repo,
 :sync / clean-exit write-back, --boot-checkpoint interaction, and base-ABI upgrade auto-rebuild of /src/*.c."""
 import hashlib
+import json
 import os
 import struct
 import subprocess
@@ -251,6 +252,34 @@ def test_base_abi_upgrade_rebuilds_src_and_keeps_data(tmp_path):
     assert h == cur and [t["name"] for t in meta["tools"]] == ["hello"]
     assert L.read_layer(sd.slot_files(U.CODE_NAME)[0]).base_abi_hash == old  # previous user-code kept for rollback
     assert U.load_userfs(sd)[0] == fs_before                                 # user data mounted unchanged
+
+
+def test_base_upgrade_keeps_spliced_tools_without_a_source(tmp_path):
+    """A tool spliced by `tas` (no /src file) survives a Base ROM change, also when an earlier refresh was killed half-way."""
+    import shutil
+
+    from tmk.evolve import LiveKernel, refresh_code
+    from tmk.kernel import BUILD, ROOT
+    from tmk.splice import read_program
+
+    sd = U.StateDir(tmp_path / "state")
+    U.refresh_code_dir(sd, BUILD, os.path.join(ROOT, "kernel"))
+    journal = pathlib.Path(sd.code_dir) / "ext_tools.json"
+    tools = [{"name": "hi", "kind": "text", "text": "hi\n"}, {"name": "mine", "kind": "text", "text": "old\n"}]
+    journal.write_text(json.dumps(tools))
+    fs = U.UserFS(); fs.set_file("/src/mine.c", b"x")
+    U.save_userfs(sd, fs, b"\x11" * 32)
+    live = LiveKernel(sd.kernel_dir, sd.code_dir)
+    base_n = len(read_program(os.path.join(BUILD, "microkernel.txt")))
+    assert refresh_code(sd, BUILD, live) == [] and live.generation == 1
+    assert [t["name"] for t in json.loads(journal.read_text())] == ["hi"]     # `mine` is rebuilt from its source instead
+    grown = len(read_program(live.path("txt")))
+    assert grown > base_n
+    shutil.rmtree(sd.code_dir)                                                # killed between the reset and the re-splice
+    assert refresh_code(sd, BUILD, live) == [] and len(read_program(live.path("txt"))) == grown
+    journal.write_text(json.dumps([{"name": "odd", "kind": "unknown"}]))      # cannot be re-spliced: reported, base kept
+    assert [f["name"] for f in refresh_code(sd, BUILD, live)] == ["odd"]
+    assert len(read_program(live.path("txt"))) == base_n and not journal.exists()
 
 
 # ---- Reviewer B1/B2/B3 fast regressions (no engine)

@@ -35,8 +35,9 @@ K_DIR, K_FILE = 0, 1
 LINE_MAX = 440   # bytes per injected command line (kernel line buffer is 511)
 BASE_DIRS = ("/tmp", "/home")
 UFS_MAGIC = b"UFS1"
-# The engine ends a session at 50M generated tokens (--max-gen) and a mounted byte costs 900 to 2,000 of them, so a larger
-# mount could use up the session before the user types. It is refused up front (user-fs.tmk untouched, no write-back).
+# A mounted byte costs about 1,200 tokens, and the engine holds about 0.5 GB per million tokens and ends a session at 50M
+# (--max-gen): this budget is about 10 GB and two minutes. A larger mount is refused up front (user-fs.tmk untouched, no
+# write-back).
 MOUNT_BYTE_BUDGET = 16_000
 
 

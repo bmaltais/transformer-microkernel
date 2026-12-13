@@ -594,6 +594,44 @@ def resplice_live(live):
     return S.resplice_journal(live.path("txt"), live.path("bin"), _alloc_for(live), ks, journal)
 
 
+def refresh_code(state, base_dir, live):
+    """The Base ROM changed: reset <state>/code to it and re-splice the journal onto it (tools, persisted files). A tool with
+    a source in the user fs is left out, rebuild_user_code compiles that one. The old journal stays in slots/. Returns the
+    entries that could not be re-spliced, as [{"name", "reason"}]."""
+    from .kernel import ROOT
+    from .layers import LayerError, LayerType, atomic_write, read_layer
+    from .userfs import FS_NAME, UserFS, refresh_code_dir
+
+    journal = os.path.join(state.code_dir, "ext_tools.json")
+    kept = [journal] if os.path.exists(journal) else state.slot_files("ext_tools.json")   # a slot: an earlier refresh was killed
+    tools = []
+    if kept:
+        with open(kept[0]) as f:
+            tools = json.load(f)
+    state.rotate(journal)
+
+    def reset():
+        refresh_code_dir(state, base_dir, os.path.join(ROOT, "kernel") if os.path.exists(state.kernel_dir) else None)
+        live.generation = 0
+
+    reset()
+    try:
+        fs = UserFS.decode(read_layer(os.path.join(state.path, FS_NAME), LayerType.USER_FS).payload)
+    except (LayerError, OSError):   # none yet, or damaged: LiveShell reports that when it mounts
+        fs = UserFS()
+    sources = {p.rsplit("/", 1)[1][:-2] for p in fs.files() if p.startswith("/src/") and p.endswith(".c")}
+    tools = [t for t in tools if t.get("name") not in sources]
+    if not tools:
+        return []
+    atomic_write(journal, json.dumps(tools).encode())
+    try:
+        live.generation = resplice_live(live)
+    except Exception as e:  # noqa: BLE001  (a tool that no longer fits must not keep the shell from starting)
+        reset()
+        return [{"name": t.get("name") or t.get("path"), "reason": f"re-splice onto the new ROM: {e}"[:300]} for t in tools]
+    return []
+
+
 def resplice_stage(live, stage):
     """Re-append the live ext_tools.json journal onto a staged clang candidate (txt + bin in place). Returns count."""
     from . import splice as S
@@ -1219,10 +1257,10 @@ class EvolvingShell:
         self.threads = threads
         self._LS = LiveShell
         self.state, self.upgrade = None, None
-        need_rebuild, prev_hash, prev_meta = False, None, {}
+        need_rebuild, prev_hash, prev_meta, lost = False, None, {}, []
         if state_dir is not None:
             from .layers import compute_base_abi_hash
-            from .userfs import StateDir, load_usercode, refresh_code_dir
+            from .userfs import StateDir, load_usercode
 
             if session is not None:
                 raise ValueError("state_dir and session are mutually exclusive")
@@ -1233,11 +1271,7 @@ class EvolvingShell:
             prev_hash, prev_meta = load_usercode(self.state)
             need_rebuild = prev_hash != self.base_abi
             if need_rebuild and base_dir and os.path.abspath(live.out_dir) == self.state.code_dir:
-                from .kernel import ROOT as _ROOT
-
-                refresh_code_dir(self.state, base_dir,
-                                 os.path.join(_ROOT, "kernel") if os.path.exists(self.state.kernel_dir) else None)
-                live.generation = 0
+                lost = refresh_code(self.state, base_dir, live)
         self.sh = LiveShell(live.path("bin"), live.path("txt"), threads=threads,
                             state_dir=self.state, base_abi=getattr(self, "base_abi", None))
         if self.state is not None:
@@ -1258,7 +1292,7 @@ class EvolvingShell:
             self.restored["wfs_clear_tokens"] = wfs_tok
         self.pool = WorkerPool(self.ev, self.ledger, workers).start() if workers > 0 else None
         if need_rebuild:
-            self.upgrade = self.rebuild_user_code(prev_hash, prev_meta)
+            self.upgrade = self.rebuild_user_code(prev_hash, prev_meta, lost)
 
     # ---------------------------------------------------------------- Milestone 2: user-code.tmk
     USER_SRC_DIRS = ("/src/", "/src/builtins/")
@@ -1267,7 +1301,7 @@ class EvolvingShell:
         fs = self.sh.userfs
         return sorted(p for p in fs.files() if p.endswith(".c") and p.rsplit("/", 1)[0] + "/" in self.USER_SRC_DIRS)
 
-    def rebuild_user_code(self, prev_hash=None, prev_meta=None):
+    def rebuild_user_code(self, prev_hash=None, prev_meta=None, lost=()):
         """Rebuild every user tool source against the current Base ROM, inside the weights: 'tc SRC -n NAME -o
         /tmp/u.tas' then 'tas /tmp/u.tas' (self-validated live splice + POST, so a bad tool never lands). A source
         that fails is reported and skipped; user data is never touched. user-code.tmk is re-stamped with the new
@@ -1277,7 +1311,7 @@ class EvolvingShell:
         from .userfs import _raw, save_usercode
 
         t0 = time.time()
-        ok, failed = [], []
+        ok, failed = [], list(lost)
         srcs = self.user_sources()
         top = {s.rsplit("/", 1)[1] for s in srcs if s.count("/") == 2}
         tas = f"/tmp/.uc{time.time_ns() % 10**8}.tas"   # unique scratch path, never a user file
@@ -1646,7 +1680,6 @@ class EvolvingShell:
 
     def splice_frame(self, frame_text):
         """M6: splice a tool assembled INSIDE the weights by the 'tas' builtin (no host C compiler)."""
-        from . import splice as S
         from .tas import frame_program, parse_frame
 
         try:

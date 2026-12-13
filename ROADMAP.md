@@ -140,7 +140,7 @@ Bit-exact engine speedups (token traces identical to the previous engine and the
 
 - [x] **TMK2 container** (`tmk/layers.py`): 64-byte header (magic, format/ABI version, `layer_type` BASE..PACK, 32-byte
   `base_abi_hash`, `payload_size`, 64-bit BLAKE2b checksum); size bounds-checked before the payload is read, checksum verified
-  before it is trusted; atomic temp+fsync+rename writes. `compute_base_abi_hash` = SHA-256 over the ROM program + ksyms.
+  before it is trusted; atomic temp+fsync+rename writes. `compute_base_abi_hash` = SHA-256 over the ROM program + ksyms + weights.
 - [x] **State dir** (`--state-dir [PATH]` / `$TMK_STATE_DIR`, default `$XDG_DATA_HOME/tmk-os/default`): `user-fs.tmk`,
   `user-code.tmk`, `code/` (ROM + spliced user tools), `slots/` (3 rollback generations), `cache/` (boot checkpoints).
   The Base ROM (`build-out/`) is never written in state-dir mode. Opt-in, so existing runs/tests are unchanged.
@@ -153,7 +153,8 @@ Bit-exact engine speedups (token traces identical to the previous engine and the
 - [x] **B3 root cause** ([#14](https://github.com/bmaltais/transformer-microkernel/issues/14)): the `output` token did not pop its operand in the interpreter graph, so
   `stack_depth` rose by one per output byte (three per typed byte). Stack slots are looked up by `-depth^2` plus a recency term; past a depth of a few thousand
   a double can no longer hold that term, and a slot returned its previous value (2 KB typed, or 3.6M tokens). Fixed in the graph; sessions now run correctly
-  to the engine's 50M-token cap (56 KB typed), and `MOUNT_BYTE_BUDGET` went from 1,200 to 16,000 bytes. `base_abi_hash` now covers the weights, so existing state dirs pick the fix up.
+  to the engine's 50M-token cap (56 KB typed), and `MOUNT_BYTE_BUDGET` went from 1,200 to 16,000 bytes. `base_abi_hash` now covers the weights, so existing state dirs pick
+  the fix up; their spliced tools are re-spliced onto the new ROM.
 - [x] **Base-ABI upgrade**: `user-code.tmk` hash != ROM hash -> working kernel reset to the ROM, data mounted unchanged, every
   `/src/*.c` and `/src/builtins/*.c` rebuilt in-weights (`tc` -> `tas` -> gated live splice); failures are reported and skipped,
   the previous `user-code.tmk` stays in `slots/`.

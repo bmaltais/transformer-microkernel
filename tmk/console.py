@@ -92,6 +92,8 @@ class Console:
                 abi = compute_base_abi_hash(KERNEL_TXT)
                 if code_artifacts_valid(self.state, abi):   # user tools spliced against this ROM (evolve mode built them)
                     model, program = (os.path.join(self.state.code_dir, "microkernel." + e) for e in ("bin", "txt"))
+                elif os.path.exists(self.state.code_path):
+                    self.log("[the base kernel changed: your tools are not loaded; start once with --evolve to move them onto it]")
                 self.sh = LiveShell(model, program, threads=threads, state_dir=self.state, base_abi=abi)
                 self.restored = {"mount": self.sh.mounted}
             else:
