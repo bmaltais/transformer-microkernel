@@ -57,6 +57,7 @@ import time
 from . import apps as A
 from .cockpit import Busy
 from .gate import defang
+from .jsonlayer import same_json
 from .security import Trust
 from .sources import Sources
 from .style import Look
@@ -571,7 +572,7 @@ class Desktop:
         """Which apps this session changed: those whose definition is not the one the last sync saw (a new one too; one that is gone is forgotten). An
         undo is no change: it puts back a definition that was there before, which a fault must not take back again."""
         now = {n: e.definition for n, e in entries.items()}
-        moved = {n for n, d in now.items() if self._known.get(n) != d}
+        moved = {n for n, d in now.items() if n not in self._known or not same_json(self._known[n], d)}
         self._changed = ({*self._changed} - moved if undone else {*self._changed} | moved) & now.keys()
         self._known = now
 
@@ -583,7 +584,7 @@ class Desktop:
             self._note(f"{w.name} was removed, so its window closed")
             return
         inst, trust = w.inst, Trust.WEB if entry.web else Trust.LOCAL
-        if entry.definition == w.defn:
+        if same_json(entry.definition, w.defn):
             return inst.retrust(trust)
         try:
             fresh, epoch, data = self._fit(w, entry.definition, trust, True)

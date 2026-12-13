@@ -595,3 +595,26 @@ def test_d1_a_layer_that_saves_after_every_line_still_merges_equal_reasons(st):
     for i in range(3):
         layer.save({"i": i}, "host", "saved a change")
     assert len(M.Manifest.decode(L.read_layer(layer.path).manifest).changelog) == 1
+
+
+def test_d4_same_json_tells_one_from_true_and_from_one_point_zero():
+    assert J.same_json({"a": [1, "x"]}, {"a": [1, "x"]}) and J.same_json({"b": 1, "a": 2}, {"a": 2, "b": 1})
+    assert not J.same_json(1, True) and not J.same_json({"n": 1}, {"n": True}) and not J.same_json([1], [1.0])
+    assert not J.same_json(float("nan"), float("nan")) and not J.same_json({1, 2}, {1, 2})      # what is no JSON is the same as nothing
+
+
+def test_d4_a_definition_that_differs_only_in_the_type_of_a_value_is_checked_and_stored_as_it_is(st):
+    seen = []
+
+    def validate(defn):
+        seen.append(defn["state"]["n"])
+        if defn["state"]["n"] is True:
+            raise ValueError("n must be a number")
+    ui = U.UILayer(st, H, validate=validate, trial=fake_trial)
+    ui.put_app("a1", {**APP, "state": {"n": 1}}, "user")
+    seen.clear()
+    with pytest.raises(U.UILayerError, match="n must be a number"):
+        ui.put_app("a1", {**APP, "state": {"n": True}}, "user")           # == took it for the same definition: unchecked, and not stored
+    assert True in seen and ui.apps()["a1"].definition["state"]["n"] == 1
+    assert make_ui(st).put_app("a1", {**APP, "state": {"n": 1.0}}, "user") is True
+    assert repr(make_ui(st).apps()["a1"].definition["state"]["n"]) == "1.0"

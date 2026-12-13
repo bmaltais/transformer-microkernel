@@ -19,7 +19,7 @@ import os
 import re
 import threading
 
-from .jsonlayer import MAX_DEPTH, JsonLayer, _depth
+from .jsonlayer import MAX_DEPTH, JsonLayer, _depth, same_json
 from .layers import LayerError, LayerType, read_head
 from .manifest import TEXT_MAX, describe
 
@@ -156,9 +156,9 @@ class LiveLayer:
         with self._lock:
             if self._stat() == self._stamp:
                 return False
-            before = (self._doc, self.note)
+            before, note = self._doc, self.note
             self._open()
-            return (self._doc, self.note) != before
+            return not same_json(self._doc, before) or self.note != note
 
     # ---- changing --------------------------------------------------------------------------------------------------------------
     def change(self, edit, by, reason, proven=False):
@@ -178,7 +178,7 @@ class LiveLayer:
                 raise
             except (ValueError, TypeError, KeyError, AttributeError, RecursionError, ArithmeticError) as e:
                 raise self.Error(str(e) if isinstance(e, ValueError) else f"the change is not valid ({type(e).__name__})") from None
-            if new == old:
+            if same_json(new, old):
                 return False
             try:
                 self._file.save(new, by, reason)

@@ -33,6 +33,15 @@ def _dump(doc):
     return json.dumps(doc, ensure_ascii=False, separators=(",", ":"), sort_keys=True, allow_nan=False).encode("utf-8")
 
 
+def same_json(a, b) -> bool:
+    """True when `a` and `b` are the same JSON document. `==` is not that: it takes 1, true and 1.0 as equal, the canonical text does not.
+    Whatever cannot be written as JSON is not the same as anything."""
+    try:
+        return _dump(a) == _dump(b)
+    except (TypeError, ValueError, RecursionError):
+        return False
+
+
 def _no_constant(name):
     raise ValueError(f"{name} in a document")
 
@@ -122,17 +131,17 @@ class JsonLayer:
             payload = _dump(doc)
         except (TypeError, ValueError) as e:
             raise LayerError(f"{self.name}: {e}") from None
-        if self._decode(payload) != doc:
+        if not same_json(self._decode(payload), doc):
             raise LayerError(f"{self.name} would not read back as written")
         caps = self.capabilities(doc) if callable(self.capabilities) else self.capabilities
         with self.state.lock:
-            if not os.path.exists(self.path) and doc == self.empty():
+            if not os.path.exists(self.path) and same_json(doc, self.empty()):
                 return False
             before = self._snapshot() if self.per_change else None
             try:
                 written = commit(self.path, self.type, payload, self.abi, Change(by, reason, self.summary, caps, merge=not self.per_change), names=[c.name for c in caps],
                                  before_replace=self._rotate if rotate else None, mode=MODE) is not None
-                if written and self.per_change and self._decode(read_layer(self.path, self.type).payload) != doc:
+                if written and self.per_change and not same_json(self._decode(read_layer(self.path, self.type).payload), doc):
                     raise LayerError(f"{self.name} would not read back as written")
             except BaseException:
                 if before is not None:

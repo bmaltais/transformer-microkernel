@@ -22,6 +22,7 @@ import json
 import re
 from dataclasses import dataclass
 
+from .jsonlayer import same_json
 from .livelayer import LiveError, LiveLayer, keys_in, merge, one_line, whole, word
 from .manifest import Capability
 from .security import Trust
@@ -167,7 +168,7 @@ class UILayer(LiveLayer):
         offered, bad, verdicts = {}, [], {}
         for n, e in self._doc["apps"].items():
             seen = self._verdicts.get(n)
-            if seen is None or seen[0] != e["def"]:
+            if seen is None or not same_json(seen[0], e["def"]):
                 try:
                     _refuse(f"app {n}", validate, e["def"])
                     seen = (e["def"], "", Entry(copy.deepcopy(e["def"]), e["by"], e["web"]))
@@ -191,7 +192,7 @@ class UILayer(LiveLayer):
                 raise ValueError(why)
         validate, trial = self._checkers()
         for n, e in new["apps"].items():
-            if n in old["apps"] and old["apps"][n]["def"] == e["def"]:
+            if n in old["apps"] and same_json(old["apps"][n]["def"], e["def"]):
                 continue
             _refuse(f"app {n} is refused", validate, e["def"])
             if not proven and (problems := _refuse(f"app {n} is refused", trial, e["def"])):
@@ -259,6 +260,6 @@ class UILayer(LiveLayer):
             now = self._doc["apps"].get(name)
             for _, doc in self._file.slot_docs():
                 old = doc["apps"].get(name)
-                if old and now and old["def"] != now["def"]:
+                if old and now and not same_json(old["def"], now["def"]):
                     return self.change(lambda d, old=old: d["apps"].__setitem__(name, copy.deepcopy(old)), "host", f"reverted {name}", proven=True)
         return False
