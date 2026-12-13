@@ -52,7 +52,7 @@ from . import policy as P
 from .actions import TOOL_NAME, UI_KINDS, Action, parse_reply
 from .assoc import distinctive, looks_like_secret, mentions, order_by_relevance, words
 from .brains import TRANSPORT, BrainError, classify_task
-from .conversation import REQUEST, Conversation
+from .conversation import REQUEST, UNFINISHED, Conversation
 from .gate import Gate, defang, full_events
 from .gate import _show as gate_show
 from .gate import clip as _clip
@@ -985,7 +985,7 @@ class Cockpit:
             for i, brain in enumerate(brains):
                 if self._rec is not None:
                     self._rec["brain"] = brain.name
-                ok, fail, cmds = self._attempt(brain, task, text, atts, ran, fail)
+                ok, fail, cmds, shown = self._attempt(brain, task, text, atts, ran, fail)
                 if ok:
                     if teach:
                         self._learn(text, cmds if i == 0 and not self._held else None, *before)
@@ -993,7 +993,7 @@ class Cockpit:
         except _Refused as r:
             self._emit("error", text=str(r))
             return False
-        self._emit("error", text=f"no brain managed it: {fail}")
+        self._emit("error", text=f"no brain managed it: {shown}")
         return False
 
     def _no_brain(self, task, vision):
@@ -1005,8 +1005,10 @@ class Cockpit:
     def _attempt(self, brain, task, text, atts, ran, fail):
         """One brain's go at the turn: its answer, up to REPAIRS repairs, and up to ROUNDS more rounds it asked for to act on
         what its own actions printed. Returns (worked, last failure, the commands of the answer when it was one clean first answer of
-        run actions alone, else None)."""
-        t0, first, raw, self._brain = time.monotonic(), "", None, brain.name
+        run actions alone, else None, the last failure as the user reads it). The failure goes to the next brain's prompt at MODEL trust, so a
+        brain's error (it can quote an HTTP body: an outsider's words) is only "<name> could not answer" there; the detail is for the user and
+        the scorecard."""
+        t0, first, raw, shown, self._brain = time.monotonic(), "", None, "", brain.name
         binary = tuple(a for a in atts if not _is_text(a))      # the gate scrubs their names
         repairs = rounds = step = 0
         n0, reply = len(ran), None
@@ -1017,7 +1019,9 @@ class Cockpit:
             self._status(f"{brain.name}: the conversation ({was[0]} questions, about {was[1]} tokens) goes on from a summary of about {talk.tokens()} tokens")
         while True:
             follow = talk is not None and raw is not None     # the conversation holds the last answer, the attachments and the pictures
-            seen = list(self._recent)
+            # what this prompt showed or carried: the context's entries, and this turn's own but a say (the input is the request, kernel output is
+            # in "Already done"); another brain's say of this turn was not shown, so this brain is still to be shown it
+            seen = [e for e in self._recent if e[0] != "assistant" or any(e is c for c in self._context)]
             prompt = self._prompt(text, atts, ran, fail, raw, talk, follow)
             if self.gate.withheld:      # one line, whatever number of texts it was: the user must know why a brain sees "[withheld ...]"
                 self.gate.withheld = False
@@ -1026,6 +1030,8 @@ class Cockpit:
             self._working(brain.name, step, "fixing an error" + f" ({repairs}/{REPAIRS})" if fail and repairs
                           else "reading the results" if raw is not None else "")
             self._brain_calls += 1
+            if talk is not None:
+                talk.follow = follow
             try:
                 ans = self.gate.ask(brain, self._system(), prompt, parse_reply, () if follow else binary, self._cancel, whole=False, conversation=talk)
             except P.Denied as e:
@@ -1034,7 +1040,7 @@ class Cockpit:
                 self._check_cancel()
                 # the scorecard gets it as is (the router reads its "transport:" prefix) but never a secret a CLI echoed back
                 why = self.gate.scrub(str(e))
-                fail, first = f"{brain.name} could not answer: {why}", first or why
+                fail, first, shown = f"{brain.name} could not answer", first or why, f"{brain.name} could not answer: {why}"
                 break
             self._check_cancel()
             raw = ans.raw
@@ -1055,12 +1061,14 @@ class Cockpit:
         self._last_ask, self._logged = (text.lower(), time.monotonic()), False     # only a turn that left a record can be corrected
         clean = (not (first or fail or rounds or n0 or self._held) and self._turn_low >= Trust.MODEL and reply is not None
                  and bool(reply.actions) and all(a.kind == "run" for a in reply.actions))      # a prompt shaped by the web teaches nothing
-        return not fail, fail, [a.args["cmd"] for a in reply.actions] if clean else None
+        return not fail, fail, [a.args["cmd"] for a in reply.actions] if clean else None, shown or fail
 
     def _carry_out(self, ans, brain, ran):
         """Run one answer (parsed, secrets put back and validated again by the gate: the checks see what will run). Returns (the failure
         text for the brain or "", whether it wants to see the results, the Reply)."""
-        reply = ans.value
+        reply, talk = ans.value, self._talks.get(brain.name)
+        if talk is not None:       # the answer is in the record: until every action of it ran, the brain is to be told that some did not
+            talk.unfinished = UNFINISHED["failed"] if reply is None or not (reply.say or reply.actions) else UNFINISHED["cancelled"]
         if reply is None:
             return self.gate.scrub(ans.problem), False, None
         trust = min(Trust.MODEL, self._turn_low)               # what a brain says is at most its own, and at most the lowest prompt of this turn
@@ -1081,10 +1089,16 @@ class Cockpit:
                         if later[0].kind in _TOOL_KINDS:
                             self._check_named(later)
                     self._hold(reply.actions[start:], trust, h.why)
+                    if talk is not None:
+                        talk.unfinished = UNFINISHED["held"]
                     return "", False, reply
                 start += len(group)
         except _Fail as f:
+            if talk is not None:
+                talk.unfinished = UNFINISHED["failed"]
             return self.gate.scrub(f.text), False, reply
+        if talk is not None:
+            talk.unfinished = ""
         return "", reply.more, reply
 
     def _system(self):
@@ -1785,6 +1799,7 @@ class Cockpit:
         held, self._held = self._held, []
         if not held:
             raise ValueError("nothing is waiting for approval")
+        talks = [t for t in (self._talks.get(b) for b in {b for _, _, b in held}) if t is not None]     # the brains whose answer was held
         try:
             at = 0
             for group in _groups([a for a, _, _ in held]):
@@ -1795,7 +1810,11 @@ class Cockpit:
                 else:
                     self._perform(group[0], trust, approved=True)
         except _Fail as f:
+            for t in talks:
+                t.unfinished = UNFINISHED["failed"]      # what ran before it ran, the rest did not
             raise ValueError(f.text) from None
+        for t in talks:
+            t.unfinished = ""
 
     def _m_trust(self, args):
         """Typed only: the user says that a file, folder, note or pin is theirs again. No action, UI callback or kernel line can say it."""

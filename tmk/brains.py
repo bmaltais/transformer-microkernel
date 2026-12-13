@@ -40,7 +40,7 @@ The Router keeps a scorecard per (task type, brain) and ranks by Thompson sampli
 expensive one wins, a clearly better brain wins nearly always, and one with few tries still gets probed now and then.
 A brain is remote (the prompt leaves this machine) unless its url is loopback or its entry says `local = true`; a policy may allow
 only local brains (tmk/policy.py remote_brains).
-Every brain also takes `context` (tokens, at least 1000): how big a conversation with it may grow, by tmk's estimate, before the cockpit
+Every brain also takes `context` (tokens, at least 8000): how big a conversation with it may grow, by tmk's estimate, before the cockpit
 starts it again from a summary. The default is 100000 for claude and 32000 for the others.
 """
 
@@ -85,7 +85,7 @@ SIT_OUT = 60.0                      # seconds a brain that failed on transport i
 COST_PENALTY = 0.1                  # per unit of cost, against a Beta sample in 0..1
 LATENCY_PENALTY, LATENCY_CAP = 0.05, 30.0   # at most this much, reached at LATENCY_CAP average seconds
 _POLL = 0.05                        # how often a running call looks at `cancel`
-MIN_CONTEXT = 1000                  # tokens: the least a `context` key may say
+MIN_CONTEXT = 8000                  # tokens: the least a `context` key may say (the system text alone is about 3700, a recap up to 2000)
 
 
 class BrainError(RuntimeError):
@@ -196,6 +196,15 @@ def _line_of(prompt, images):
     return json.dumps({"type": "user", "message": {"role": "user", "content": content + [{"type": "text", "text": prompt}]}}) + "\n"
 
 
+def _result(raw):
+    """The `result` event of one line of stream-json output, or None."""
+    try:
+        ev = json.loads(raw)
+    except ValueError:
+        return None
+    return ev if isinstance(ev, dict) and ev.get("type") == "result" else None
+
+
 class _Live:
     """One open `claude -p` that takes several user lines and answers each with a `result` event, in a temporary folder of its own (its
     cwd) that lives as long as it does. stdout is read and stdin written by threads, so a cancel or a timeout is seen whatever the pipes are
@@ -234,6 +243,18 @@ class _Live:
     def alive(self):
         return not self.closed and self.p.poll() is None
 
+    def in_step(self):
+        """False when a `result` or the end of stdout already waits in the queue: nothing was asked, so the process is out of step (a stray
+        result would answer the next question with the last one's) and must be replaced. Any other line waiting is dropped."""
+        in_step = True
+        while True:
+            try:
+                raw = self.lines.get_nowait()
+            except queue.Empty:
+                return in_step
+            if raw is None or _result(raw) is not None:
+                in_step = False
+
     def turn(self, line, cancel, timeout):
         """Send one user line; the `result` event it earns. Cancelled, BrainError (TRANSPORT after `timeout` seconds) or the process's end."""
         self.outgoing.put(line.encode())
@@ -249,22 +270,25 @@ class _Live:
                 continue
             if raw is None:
                 raise self._ended()
-            try:
-                ev = json.loads(raw)
-            except ValueError:
-                continue
-            if isinstance(ev, dict) and ev.get("type") == "result":
+            if (ev := _result(raw)) is not None:
                 return ev
 
     def _ended(self):
+        """The error for a process that ended under a question (a close() racing it is a cancel, never a ValueError of a closed file)."""
         try:
             code = self.p.wait(timeout=5)
         except subprocess.TimeoutExpired:
             code = None
+        cancelled = Cancelled(f"{self.who}: cancelled")
+        if self.closed:
+            return cancelled
         if not code:
             return BrainError(f"{self.who}: claude sent no result")
-        self.err.seek(0)
-        return BrainError(f"{self.who}: exited {code}: {self.err.read().decode(errors='replace').strip()[:200]}")
+        try:
+            self.err.seek(0)
+            return BrainError(f"{self.who}: exited {code}: {self.err.read().decode(errors='replace').strip()[:200]}")
+        except ValueError:      # close() ran meanwhile
+            return cancelled
 
     def close(self):
         """Kill the group (a child of the CLI too), stop the threads, remove the folder. Safe twice and from another thread."""
@@ -275,8 +299,8 @@ class _Live:
         _kill_group(self.p)
         self.outgoing.put(None)
         for t in self._threads:
-            t.join(2)
-        for f in (self.p.stdin, self.p.stdout, self.err):
+            t.join(0.5)         # a child that left the group and holds stdout keeps the reader: it ends with that child
+        for f in (self.p.stdin, self.err, *([self.p.stdout] if not self._threads[0].is_alive() else [])):    # closing stdout under the reader would block
             try:
                 f.close()
             except (OSError, ValueError):
@@ -321,10 +345,10 @@ class ClaudeBrain(Brain):
         return result["result"]
 
     def chat(self, conversation, system, prompt, images, cancel):
-        """The conversation's own process takes the prompt. A process that is gone is replaced; one that fails, is cancelled or runs out of
+        """The conversation's own process takes the prompt. A process that is gone, or out of step (a result or the end of its output waits unasked), is replaced; one that fails, is cancelled or runs out of
         time is killed: tmk's record is the truth, and a new process starts from it (conversation.opening) with the pictures of the record."""
         live = conversation.process
-        if live is not None and not live.alive():
+        if live is not None and not (live.alive() and live.in_step()):
             conversation.drop()
             live = None
         if live is None:

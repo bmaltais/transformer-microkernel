@@ -389,13 +389,16 @@ class Router(brains, store, rng=None, clock=time.time, scrub=None)   # scrub: th
 **Conversations** (`tmk/conversation.py`). The cockpit keeps one `Conversation` per brain, made at that brain's first question and ended only by `:clear`
 (or `--one-shot`, which keeps today's fresh call per question). It lives in memory, never on disk. tmk's own list of exchanges is the truth; whatever the brain
 keeps open for it is a cache of that list. The claude brain keeps one `claude -p` process (stream-json in and out, the same isolation flags as a one-shot call, an empty folder of its
-own as cwd, a process group of its own); any failure, cancel or timeout kills the group and the next question starts a new process whose first message carries the record. An
+own as cwd, a process group of its own); any failure, cancel or timeout kills the group, and so does a process found out of step (a `result` or the end of its output waiting unasked), and the next question starts a new process whose first message carries the record. An
 HTTP brain is sent the record as messages each time, a command brain as JSON lines (so quoted web text cannot forge a turn). A question that was cancelled, failed or timed out is not in the record.
 `Gate.ask` takes the conversation where it takes a brain, so the policy, the secret check and the count run for every question; what is sent again is scrubbed again, since the
 vault may have learned a secret since. The system text stays the one the conversation began with; when it changed (a grown command), the next prompt starts with the lines that are new.
 The "Recent turns" block shows only what the brain has not seen (the kernel output since its last answer, what another brain said); the trust still counts every turn.
-Size is estimated the same way for every brain (bytes / 3, 1600 per picture) and compared with its `context`; over it, or after two refusals in a row, the cockpit starts the turn
-by compacting: the record becomes a short recap written by the host (no brain is asked), with one status line. **The web mark belongs to the conversation**: it is lowered
+When the actions of a recorded answer did not all run (the user cancelled, a hold was not approved, a failure was not repaired), the next question that is not a follow-up of the same
+turn starts with one fixed host sentence that says so (`UNFINISHED`; no outside text in it); `:approve` that runs everything clears it. A brain's error text never goes to the next brain:
+it is told only "<name> could not answer" (the text is for the user and the scorecard), in one-shot mode too.
+Size is estimated the same way for every brain (bytes / 3, 1600 per picture) and compared with its `context` (at least 8000 tokens: the system text alone is about 3700); over it, or after two refusals in a row, the cockpit starts the turn
+by compacting: the record becomes a short recap written by the host (no brain is asked; it holds no kernel output, so the recent turns are shown again), with one status line. **The web mark belongs to the conversation**: it is lowered
 before the question is sent that carries web text, so a cancel keeps it, and it survives a restart of the process, compaction and `:forget`. Only `:clear` ends it; `:trust`, `:approve` and
 `:forget` do not. `:clear` also empties the recent turns (they would bring the old talk back); the screen, files, facts, reflexes and typed history stay. `:brains` shows a row per conversation.
 Sleep, `:evolve` and every other background call are one-shot and never use a conversation.

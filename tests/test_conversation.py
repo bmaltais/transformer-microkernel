@@ -20,6 +20,7 @@ from tmk.brains import (
     ClaudeBrain,
     CommandBrain,
     OpenAIBrain,
+    _Live,
     load_brains,
 )
 from tmk.conversation import Conversation
@@ -333,13 +334,13 @@ def test_the_size_estimate_is_bytes_over_three_and_a_flat_price_per_picture(serv
 def test_compaction_keeps_the_last_talk_in_a_recap_drops_the_process_and_the_next_process_starts_from_it(fake):
     c = talk(fake.brain(context=1000))
     for i in range(4):
-        ask(c, f"{'padding ' * 200}\n{CV.REQUEST}question number {i}")
+        ask(c, f"{'padding ' * 200}\n\n{CV.REQUEST}question number {i}")
     assert c.needs_compact() and c.tokens() > 1000
     first, low = fake.starts()[0]["pid"], c.low
     c.known.append(("user", "x", Trust.LOCAL))
     c.compact(SYSTEM + "\nnew line")
     gone(first)
-    assert c.exchanges == [] and c.process is None and c.count == 4 and c.low == low and len(c.known) == 1 and not c.needs_compact()
+    assert c.exchanges == [] and c.process is None and c.count == 4 and c.low == low and not c.known and not c.needs_compact()   # the recap holds no kernel output
     rows = [json.loads(line) for line in c.recap.splitlines()]
     assert [r["user"] for r in rows] == [f"question number {i}" for i in range(4)] and all("answer" in r["assistant"] for r in rows)
     ask(c, "after")
@@ -431,14 +432,119 @@ def test_wipe_drops_every_exchange_the_recap_and_the_process_and_keeps_the_web_m
 # ---- config ---------------------------------------------------------------------------------------------------------------------------
 def test_context_is_a_key_of_every_kind_with_a_default_per_kind(tmp_path):
     p = tmp_path / "brains.toml"
-    p.write_text('[[brain]]\nname = "c"\nkind = "claude"\n[[brain]]\nname = "h"\nkind = "openai"\nurl = "http://127.0.0.1:1"\nmodel = "m"\ncontext = 8000\n'
-                 '[[brain]]\nname = "x"\nkind = "command"\ncommand = "cat"\ncontext = 1000.0\n')
-    assert [b.context for b in load_brains(p)] == [100_000, 8000, 1000]
+    p.write_text('[[brain]]\nname = "c"\nkind = "claude"\n[[brain]]\nname = "h"\nkind = "openai"\nurl = "http://127.0.0.1:1"\nmodel = "m"\ncontext = 9000\n'
+                 '[[brain]]\nname = "x"\nkind = "command"\ncommand = "cat"\ncontext = 8000.0\n')
+    assert [b.context for b in load_brains(p)] == [100_000, 9000, 8000]
 
 
-@pytest.mark.parametrize("bad", ["999", "true", '"big"', "-5", "[1]"])
+@pytest.mark.parametrize("bad", ["7999", "1000", "true", '"big"', "-5", "[1]"])
 def test_a_bad_context_is_refused_naming_the_key(tmp_path, bad):
     p = tmp_path / "brains.toml"
     p.write_text(f'[[brain]]\nname = "c"\nkind = "claude"\ncontext = {bad}\n')
-    with pytest.raises(BrainError, match="brain 'c': context must be a number of tokens, at least 1000"):
+    with pytest.raises(BrainError, match="brain 'c': context must be a number of tokens, at least 8000"):
         load_brains(p)
+
+
+# ---- the process and the record keep step ----------------------------------------------------------------------------------------------
+def script_brain(tmp_path, body, timeout=5):
+    """A ClaudeBrain whose `claude` is this script (it reads stream-json user lines; `body` is the loop over sys.stdin)."""
+    exe = tmp_path / "cl"
+    exe.write_text(f"#!{sys.executable}\nimport sys, json, time, os, subprocess\n" + body)
+    exe.chmod(0o755)
+    return ClaudeBrain("claude", exe=str(exe), timeout=timeout)
+
+
+ANSWER = """
+def tail(line):
+    return json.loads(line)["message"]["content"][-1]["text"].splitlines()[-1]
+
+
+def answer(line, text):
+    print(json.dumps({"type": "result", "is_error": False, "result": text + tail(line)}), flush=True)
+"""
+
+
+def test_a_stray_result_does_not_shift_every_later_answer_by_one(tmp_path):
+    c = talk(script_brain(tmp_path, ANSWER + """
+n = 0
+for line in sys.stdin:
+    n += 1
+    answer(line, "answer to ")
+    if tail(line) == "q1":
+        answer(line, "STRAY of ")
+"""))
+    assert ask(c, "q1") == "answer to q1"
+    first = c.process
+    until(lambda: first.lines.qsize() >= 1, "the stray line did not arrive")
+    assert ask(c, "q2").endswith("answer to q2") and c.process is not first and not first.alive()      # not in step: replaced, from the record
+    assert ask(c, "q3").endswith("answer to q3")
+    c.close()
+
+
+def test_stdout_closed_while_the_process_lives_is_replaced_not_waited_for(tmp_path):
+    c = talk(script_brain(tmp_path, ANSWER + """
+n = 0
+for line in sys.stdin:
+    n += 1
+    answer(line, "answer to ")
+    if n == 1:
+        os.close(1)
+        time.sleep(60)
+""", timeout=20))
+    assert ask(c, "q1") == "answer to q1"
+    first = c.process
+    until(lambda: first.lines.qsize() >= 1, "the end of stdout did not arrive")
+    start = time.monotonic()
+    assert ask(c, "q2").endswith("answer to q2") and time.monotonic() - start < 4 and c.process is not first and c.failures == 0
+    c.close()
+
+
+def test_close_does_not_wait_for_a_child_that_left_the_group_and_holds_stdout(tmp_path):
+    c = talk(script_brain(tmp_path, ANSWER + """
+subprocess.Popen(["sleep", "5"], start_new_session=True)
+for line in sys.stdin:
+    answer(line, "answer to ")
+"""))
+    ask(c, "q1")
+    start = time.monotonic()
+    c.close()
+    assert time.monotonic() - start < 1.5
+
+
+def test_a_question_cut_by_close_ends_as_cancelled_never_as_a_value_error():
+    live = _Live(["sleep", "60"], "claude")
+    live.close()                                # what turn() finds when close() ran first: the process is gone, its stderr file closed
+    with pytest.raises(Cancelled):
+        raise live._ended()
+
+
+def test_an_unfinished_answer_is_put_in_front_of_the_next_question_once_and_only_when_an_answer_came(fake):
+    c = talk(fake.brain())
+    c.unfinished = CV.UNFINISHED["held"]
+    c.follow = True                              # a follow-up of the same turn carries the failure itself
+    ask(c, "follow-up")
+    assert fake.lines()[-1]["text"] == "follow-up" and c.unfinished
+    c.follow = False
+    with pytest.raises(BrainError):
+        ask(c, "BAD one")                        # no answer: not delivered
+    assert fake.lines()[-1]["text"] == CV.UNFINISHED["held"] + "BAD one" and c.unfinished
+    ask(c, "now")                                # a new process, started from the record: the note is its last message's front
+    assert fake.lines()[-1]["text"].endswith(CV.UNFINISHED["held"] + "now") and not c.unfinished
+    ask(c, "once")
+    assert fake.lines()[-1]["text"] == "once"
+    c.unfinished = CV.UNFINISHED["failed"]
+    c.compact(SYSTEM)                            # the recap does not tell it
+    assert c.unfinished
+    ask(c, "after")
+    assert CV.UNFINISHED["failed"] in fake.lines()[-1]["text"] and CV.UNFINISHED["failed"] in c.exchanges[-1].note
+    c.unfinished = CV.UNFINISHED["failed"]
+    c.wipe()
+    assert not c.unfinished
+    c.close()
+
+
+def test_a_typed_line_that_holds_the_word_request_is_not_cut_in_the_recap():
+    typed = "tell me what Request: means in HTTP"
+    assert CV._request(f"Recent turns:\nuser: x\n\n{CV.REQUEST}{typed}") == typed
+    assert CV._request(f"{CV.REQUEST}{typed}") == typed
+    assert CV._request("a prompt that is not the cockpit's") == "a prompt that is not the cockpit's"
