@@ -280,6 +280,42 @@ def test_the_trial_runs_only_for_apps_that_changed(st):
 
 # ---------------------------------------------------------------- undo and revert
 @both
+def test_the_first_change_can_be_undone_to_the_empty_document_and_then_there_is_nothing(st, kind):
+    _, make, step = KINDS[kind]
+    layer = make(st)
+    empty = layer.doc
+    step(layer, 1)
+    assert layer.doc != empty
+    layer.undo("user")
+    assert layer.doc == empty and make(st).doc == empty
+    with pytest.raises(LL.LiveError, match="nothing to undo"):
+        layer.undo("user")
+    step(layer, 2)                                                             # the file exists now: its change keeps the earlier file as the slot
+    layer.undo("user")
+    assert layer.doc == empty
+
+
+@both
+def test_an_empty_document_is_not_offered_as_undo_after_a_quarantine_or_when_old_slots_rotated_out(st, kind):
+    name, make, step = KINDS[kind]
+    layer = make(st)
+    for i in (1, 2, 3, 4, 5):                                                  # three slots: the empty one is rotated out by the 4th change
+        step(layer, i)
+    for _ in range(3):
+        layer.undo("user")
+    with pytest.raises(LL.LiveError, match="nothing to undo"):
+        layer.undo("user")
+    other = UF.StateDir(str(st.path) + "-q")                                   # a damaged file with no slot, set aside: the defaults, no "undo"
+    with open(os.path.join(other.path, name), "wb") as f:
+        f.write(b"garbage")
+    q = make(other)
+    assert "rejected" in q.note
+    step(q, 1)
+    with pytest.raises(LL.LiveError, match="nothing to undo"):
+        q.undo("user")
+
+
+@both
 def test_undo_twice_goes_back_two_changes_and_each_is_a_change_of_its_own(st, kind):
     _, make, step = KINDS[kind]
     layer = make(st)
