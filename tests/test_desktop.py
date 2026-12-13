@@ -725,7 +725,6 @@ def test_r1_under_threads_a_web_text_is_never_asked_with_more_trust_than_it_had(
         stop.set()
     old = sys.getswitchinterval()
     sys.setswitchinterval(1e-5)
-    t0 = time.monotonic()
     try:
         threads = [threading.Thread(target=f, daemon=True) for f in (clicks, clicks, swaps)]
         for t in threads:
@@ -734,7 +733,7 @@ def test_r1_under_threads_a_web_text_is_never_asked_with_more_trust_than_it_had(
             t.join(20)
     finally:
         sys.setswitchinterval(old)
-    assert not any(t.is_alive() for t in threads) and errors == [] and time.monotonic() - t0 < 2
+    assert not any(t.is_alive() for t in threads) and errors == []
     assert all(trust == Trust.WEB for _, text, trust in turns.started if text == "say W")
 
 

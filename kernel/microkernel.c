@@ -29,8 +29,7 @@
 #define NFD 8
 #define NPROC 8
 #define PIPECAP 131072
-#define MAXARGS 12
-#define ARGCAP 512
+#define ARGCAP 512                        /* the shell reads lines of at most ARGCAP - 1 = 511 bytes; see run_line for what that bounds */
 #define TAS_MAXI 16384
 #define TAS_NSYM 4096
 #define TAS_HSZ 8192                      /* symbol hash slots, a power of two */
@@ -670,7 +669,7 @@ static void err(const char *cmd, const char *msg, const char *arg) {
 }
 
 /* ---------------------------------------------------------- commands */
-static char *argv[MAXARGS + 1];   /* argv[argc] == 0 */
+static char **argv;               /* the words of the running stage, inside sargv: argv[argc] == 0 */
 static int argc;
 
 /* the input of a command: stdin or argv[first], opened. -1 when it cannot be (said). sclose ends it. A file is read only up to the size it
@@ -932,15 +931,22 @@ static void reap(struct proc *p) {
     p->state = 0;
 }
 
-/* parse one command line [s, e) into stages and run it */
+/* parse one command line [s, e) into stages and run it. A line that does not fit is refused whole, before anything runs or is opened:
+ * a word is never cut and a `>` target never emptied by a line that then fails. Room is for the longest line (ARGCAP - 1 bytes):
+ * every word and its NUL take at least one more byte than their text (a separator or two quotes), so abuf holds all of them, and a
+ * word that is not the last starts at least 2 bytes after the previous one, so at most ARGCAP / 2 words, plus one 0 after each stage. */
 #define MAXSTAGE 4
 static int st_first[MAXSTAGE], st_argc[MAXSTAGE];
 static char *redir_out, *redir_in;
 static int redir_mode;
-static char *sargv[MAXARGS * MAXSTAGE];
+static char *sargv[ARGCAP / 2 + MAXSTAGE];
+
+#define TOO_LONG "line too long (511 bytes at most)"
+static void sh_err(const char *msg) { verr = 0; err("sh", msg, 0); }
 
 static void run_line(const char *s, const char *e) {
     int nst = 1, na = 0;
+    if (e - s > ARGCAP - 1) { sh_err(TOO_LONG); return; }
     apos = 0; redir_out = 0; redir_in = 0; redir_mode = M_TRUNC; wfail = 0;
     st_first[0] = 0;
     int pending = 0; /* 1: next word is > target, 2: >>, 3: < */
@@ -949,7 +955,10 @@ static void run_line(const char *s, const char *e) {
         if (ch == ' ') { s++; continue; }
         if (ch == '\t') { s++; continue; }
         if (ch == '#') break;
-        if (ch == '|') { st_argc[nst - 1] = na - st_first[nst - 1]; if (nst < MAXSTAGE) { st_first[nst] = na; nst++; } s++; continue; }
+        if (ch == '|') {
+            if (nst == MAXSTAGE) { sh_err("too many pipes (4 stages at most)"); return; }
+            st_argc[nst - 1] = na - st_first[nst - 1]; sargv[na] = 0; na++; st_first[nst] = na; nst++; s++; continue;
+        }
         if (ch == '&') { s++; continue; }
         if (ch == '>') { s++; pending = 1; if (s < e) { if (*s == '>') { s++; pending = 2; } } continue; }
         if (ch == '<') { s++; pending = 3; continue; }
@@ -960,18 +969,19 @@ static void run_line(const char *s, const char *e) {
             char d = *s;
             if (quoted) { if (d == '"') { s++; break; } if (d == '\\') { if (s + 1 < e) { if (s[1] == '"' || s[1] == '\\') { s++; d = *s; } } } }
             else { if (d == ' ') break; if (d == '|') break; if (d == '>') break; if (d == '<') break; if (d == '&') break; if (d == '\t') break; }
-            if (apos < ARGCAP - 2) { abuf[apos] = d; apos++; }
+            abuf[apos] = d; apos++;
             s++;
         }
         abuf[apos] = 0; apos++;
         if (pending == 1) { redir_out = w; redir_mode = M_TRUNC; }
         else if (pending == 2) { redir_out = w; redir_mode = M_APPEND; }
         else if (pending == 3) { redir_in = w; }
-        else if (na < MAXARGS * MAXSTAGE) { sargv[na] = w; na++; }
+        else { sargv[na] = w; na++; }
         pending = 0;
     }
+    sargv[na] = 0;
     st_argc[nst - 1] = na - st_first[nst - 1];
-    if (na == 0) return;
+    if (na == nst - 1) return;   /* no word at all (only separators) */
 
     /* stages run one after another; pipes buffer the whole stream */
     int prev_rd = -1; /* global file index of previous pipe read end */
@@ -979,11 +989,8 @@ static void run_line(const char *s, const char *e) {
     struct proc *sh = cur;
     for (st = 0; st < nst; st++) {
         if (st_argc[st] == 0) { err("sh", "syntax error near |", 0); break; }
-        int i;
         argc = st_argc[st];
-        if (argc > MAXARGS) argc = MAXARGS;
-        for (i = 0; i < argc; i++) argv[i] = sargv[st_first[st] + i];
-        argv[argc] = 0;
+        argv = sargv + st_first[st];
         struct proc *p = spawn(argv[0]);
         if (!p) { err("sh", "out of processes", 0); break; }
         int rd_end = -1;
@@ -1093,16 +1100,17 @@ void compute(const char *input) {
     if (*input) { run_script(input); return; }
     /* interactive: an empty prompt boots a live shell that reads lines via wait_input */
     while (1) {
-        int n = 0, c;
+        int n = 0, c, big = 0;   /* big: the line has more than ARGCAP - 1 bytes: it is refused whole, never cut */
         while (1) {
             c = getc_in();
             if (c == 0) break;
             if (c == '\n') break;
             if (c < 32) { if (c != '\t') continue; }  /* drop control bytes (\r, 0x04, 0x05, 0x15, ...) */
-            if (n < ARGCAP - 1) { lbuf[n] = c; n++; }
+            if (n < ARGCAP - 1) { lbuf[n] = c; n++; } else big = 1;
         }
         lbuf[n] = 0;
-        if (n > 0) run_script(lbuf);
+        if (big) { sh_err(TOO_LONG); putchar(30); }
+        else if (n > 0) run_script(lbuf);
         else if (c != 0) putchar(30);
         if (c == 0) break;
     }

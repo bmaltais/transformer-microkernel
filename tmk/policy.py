@@ -10,8 +10,11 @@ may grow tools, and what a turn and a day may cost. policy.tmk (layer POLICY, wr
 
 The check is static and runs before the kernel sees the line, so the parser below is a port of the kernel's, not of bash: run_script
 splits at ';' and newline, run_line makes words (a '"' opens a quote only at a word start, '#' starts a comment only at a word start,
-'&' is a blank), '>' '>>' '<' take the next word, at most MAXARGS words reach a command, MAXSTAGE stages run one after another so a `cd`
-in stage 1 moves stage 2. Paths are resolved as namei() does: '.' and '..' and '//' are lexical, '..' stops at the root. A path that
+'&' is a blank), '>' '>>' '<' take the next word, every word reaches its command (a line is at most LINE_MAX bytes), at most MAXSTAGE
+stages run one after another so a `cd` in stage 1 moves stage 2. A segment the kernel cannot hold whole (a fifth stage, more than LINE_MAX bytes) it refuses
+before anything runs or opens: `_parse` says so (`overflow`) and the segment has no effects. A typed line over LINE_MAX bytes is refused whole;
+`line_effects` still calls it opaque, since only the host's count of its bytes says it is too long.
+Paths are resolved as namei() does: '.' and '..' and '//' are lexical, '..' stops at the root. A path that
 walks through something missing makes the operation fail, so the lexical result is always a superset of what can really change.
 `ls`, `stat` and `cd` only look: their paths are `Effects.listed`, not `reads` (a scope binds both, a label taints only what is read).
 What cannot be known is said, never guessed: `opaque` (a line the model does not cover) is refused under a narrow scope, a grown tool
@@ -51,9 +54,8 @@ NETS = ("off", "allowlist", "public")     # narrowest first
 POPOUTS_MAX = 8
 
 _K = kernel_defines()
-MAXARGS, ARGCAP, MAXSTAGE = _K["MAXARGS"], _K["ARGCAP"], _K["MAXSTAGE"]
-MAXWORDS = MAXARGS * MAXSTAGE             # words one segment keeps (sargv)
-LINE_MAX = ARGCAP - 1                     # bytes of a typed line the live shell keeps (lbuf)
+ARGCAP, MAXSTAGE = _K["ARGCAP"], _K["MAXSTAGE"]
+LINE_MAX = ARGCAP - 1                     # bytes of a line the kernel reads whole (lbuf, run_line); a longer one it refuses
 MAXPLACES = 16                            # places the shell may stand after a chain of cds that may fail
 
 
@@ -371,19 +373,21 @@ def load(state) -> tuple[Policy, str | None]:
 # ---------------------------------------------------------------- reading a line as the kernel does
 
 def _typed(text: str):
-    """What the live shell keeps of one typed line: control bytes except tab are dropped, and only LINE_MAX bytes are read. Text of
-    one char per byte (latin-1), and whether the end was cut."""
+    """What the live shell reads of one typed line: control bytes except tab are dropped, and a line of more than LINE_MAX bytes is
+    refused whole (here: cut at LINE_MAX, and the flag says so). Text of one char per byte (latin-1), and whether it was too long."""
     raw = bytes(b for b in text.encode("utf-8", "replace") if b >= 32 or b == 9)
     return raw[:LINE_MAX].decode("latin-1"), len(raw) > LINE_MAX
 
 
 def _parse(seg):
-    """kernel run_line on one segment: (stages, redir_in, redir_out, overflow). stages = the argv of each stage that will run
-    (MAXARGS words at most; an empty stage ends the line, as "syntax error near |" does). overflow: the kernel's word buffer
-    would run past its end, which no static answer covers."""
+    """kernel run_line on one segment: (stages, redir_in, redir_out, overflow). stages = the argv of each stage that will run (every
+    word; an empty stage ends the line, as "syntax error near |" does). overflow: the kernel refuses the segment before anything runs
+    (more than LINE_MAX bytes, or more than MAXSTAGE stages), so whatever else is returned is not what happens."""
     words, first, count = [], [0], [0] * MAXSTAGE
-    pending, redir_in, redir_out, apos, over = 0, None, None, 0, False
+    pending, redir_in, redir_out = 0, None, None
     s, e = 0, len(seg)
+    if len(seg.lstrip(" ")) > LINE_MAX:       # run_script starts the line after its leading spaces
+        return [], None, None, True
     while s < e:
         ch = seg[s]
         if ch in " \t&":
@@ -391,9 +395,10 @@ def _parse(seg):
         elif ch == "#":
             break
         elif ch == "|":
+            if len(first) == MAXSTAGE:
+                return [], None, None, True
             count[len(first) - 1] = len(words) - first[-1]
-            if len(first) < MAXSTAGE:
-                first.append(len(words))
+            first.append(len(words))
             s += 1
         elif ch in "<>":
             s += 1
@@ -414,29 +419,25 @@ def _parse(seg):
                         d = seg[s]
                 elif d in " |><&\t":
                     break
-                if apos < ARGCAP - 2:
-                    w.append(d)
-                    apos += 1
+                w.append(d)
                 s += 1
-            over |= apos >= ARGCAP      # the NUL after the word would land outside abuf
-            apos += 1
             w = "".join(w)
             if pending == 3:
                 redir_in = w
             elif pending:
                 redir_out = w
-            elif len(words) < MAXWORDS:
+            else:
                 words.append(w)
             pending = 0
     count[len(first) - 1] = len(words) - first[-1]
     if not words:
-        return [], None, None, over     # nothing to run: a lone "> f" opens nothing
+        return [], None, None, False     # nothing to run: a lone "> f" opens nothing
     stages = []
     for i, start in enumerate(first):
         if not count[i]:
             break
-        stages.append(words[start:start + min(count[i], MAXARGS)])
-    return stages, redir_in, redir_out, over
+        stages.append(words[start:start + count[i]])
+    return stages, redir_in, redir_out, False
 
 
 def _tc(a):
@@ -581,7 +582,7 @@ class _Eval:
         whole line, and a '>' file that does not open ends the last stage, so the shell may be where it was before them."""
         stages, redir_in, redir_out, over = _parse(seg)
         if over:
-            self.stop("a line the kernel's word buffer cannot hold")
+            return      # the kernel says so and goes on with the next segment: nothing ran, nothing was opened
         start = self.cwd
         for i, argv in enumerate(stages):
             before = self.cwd
@@ -601,13 +602,13 @@ def line_effects(line: str, cwd="/", tools=(), dirs=None, writers=()) -> Effects
     `Effects.cwd` of an earlier line gave; () = not known). tools: the names of the grown tools. dirs: the folders that exist now, as
     absolute paths: with it a `cd` is known to move or not to move; without it the answer holds for both. writers: the grown tools that may
     change files (`Runtime.writers()`); a line that runs one is `Effects.writer`. Lines are cut and cleaned
-    as the live shell does, and a line it would cut counts as opaque. Pure."""
+    as the live shell does, and a line it refuses (over LINE_MAX bytes) counts as opaque. Pure."""
     ev = _Eval(cwd, tools, dirs, writers)
     ev.splice = _host_sees_code(line)
     for text in line.split("\n"):
         typed, cut = _typed(text)
         if cut:
-            ev.stop(f"a line longer than the {LINE_MAX} bytes the kernel reads")
+            ev.stop(f"a line longer than the {LINE_MAX} bytes the kernel reads (it refuses the whole line)")
         ev.splice |= _host_sees_code(typed)
         for seg in shell_segments(typed):
             ev.segment(seg)
@@ -622,7 +623,9 @@ def quiet_problem(line: str) -> str:
     """Why a line may not run quietly (an app's read, tmk/cockpit.py peek) beyond what its effects say, or "": it redirects, or one of its stages runs
     a command of QUIET_REFUSED. Read as the kernel reads the line (`_parse`)."""
     for seg in shell_segments(_typed(line)[0]):
-        stages, redir_in, redir_out, _ = _parse(seg)
+        stages, redir_in, redir_out, over = _parse(seg)
+        if over:
+            return "the kernel refuses the line"
         if redir_in is not None or redir_out is not None:
             return "it redirects input or output"
         if bad := next((st[0] for st in stages if st and st[0] in QUIET_REFUSED), None):

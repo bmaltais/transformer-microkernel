@@ -61,8 +61,8 @@ def test_typed_line_as_the_live_shell_keeps_it():
     ("echo a|cat|", [["echo", "a"], ["cat"]]),
     ("| cat", []),                                                            # an empty stage ends the line
     ("echo a | | cat", [["echo", "a"]]),
-    ("a b c d e f g h i j k l m n", [list("abcdefghijkl")]),                  # twelve words reach a command
-    ("a | b | c | d | e | f", [["a"], ["b"], ["c"], ["d", "e", "f"]]),       # past four stages the words pile onto the last
+    ("a b c d e f g h i j k l m n", [list("abcdefghijklmn")]),                # every word reaches the command
+    ("a | b | c | d", [["a"], ["b"], ["c"], ["d"]]),                          # four stages are the most
     ("", []), ("  \t ", []), ("# only a comment", []), ("> f", []),
 ])
 def test_parse_words_and_stages(line, want):
@@ -78,17 +78,40 @@ def test_parse_redirections_like_run_line():
     assert out("echo > | cat") == (None, "cat")                                   # '>' waits through '|': cat becomes the target
     assert out('echo > ""') == (None, "") and out("echo >") == (None, None)
     assert out("echo a b c d e f g h i j k l m n o p q r s t u v w x y z A B C D E F G H I J K L M N O P Q R S T > f")[1] == "f"
-    assert len(P._parse(" ".join(f"w{i}" for i in range(60)))[0][0]) == P.MAXARGS
+    assert len(P._parse(" ".join(f"w{i}" for i in range(60)))[0][0]) == 60
 
 
-def test_parse_flags_a_word_buffer_overflow():
-    assert not P._parse("a " * 255)[3]
-    assert P._parse("a " * 300)[3] and P._parse("w" * 600 + " b")[3] is False       # a long word is cut, not an overflow
-    assert P._parse("x " * 254 + "> /tmp/abc")[2] == "/t"                        # abuf is full after 510 bytes: the rest of a word is lost
+def test_parse_refuses_what_the_kernel_cannot_hold_whole():
+    """A fifth stage and a line over LINE_MAX bytes are refused by the kernel before anything runs: no stage, no redirect, flagged."""
+    assert P._parse("a | b | c | d")[3] is False
+    for line in ("a | b | c | d | e", "echo hi > /tmp/f | a | b | c | d", "a|b|c|d|", "x " * 256):
+        assert P._parse(line) == ([], None, None, True), line
+    assert P._parse("a" * 511)[3] is False and P._parse("a" * 512)[3] is True and P._parse(" " * 20 + "a" * 511)[3] is False
+    got = fx("touch /tmp/a; touch /tmp/b | touch /tmp/c | touch /tmp/d | touch /tmp/e | touch /tmp/f > /tmp/g; touch /tmp/h")
+    assert set(got.writes) == {"/tmp/a", "/tmp/h"} and not got.opaque and not fx("a | b | c | d | e").code    # nothing of the refused segment ran
+    assert "refuses" in fx("a " * 300).opaque
+    assert "refuses" in P.quiet_problem("a | b | c | d | e")
+
+
+def test_the_most_words_a_line_holds_is_what_the_kernel_has_room_for():
+    """The kernel keeps every word of a line of LINE_MAX bytes in ARGCAP / 2 slots (+ one 0 per stage) and ARGCAP bytes of text:
+    nothing a line can say needs more, whatever the quoting, so no word is ever dropped."""
+    r, most = random.Random(7), 0
+    pieces = ["a", "b", '""', '"a"', '"a b"', ' ', ' ', '\t', '>', '>>', '<', '|', '&', '#', 'ab', '"x"y', '\\"', '"\\""']
+    for _ in range(4000):
+        line = "".join(r.choice(pieces) for _ in range(r.randint(1, 400)))[:P.LINE_MAX]
+        stages, *_, over = P._parse(line)
+        assert not over or line.count("|") >= P.MAXSTAGE
+        most = max(most, sum(map(len, stages)))
+        # one NUL per word and redirect target: they need no more bytes than the line has
+        assert sum(len(w) + 1 for st in stages for w in st) <= P.ARGCAP
+    assert most <= P.ARGCAP // 2
+    assert len(P._parse(" ".join("a" * 256))[0][0]) == 256 and P._parse(" ".join("a" * 256))[3] is False    # 511 bytes: 256 words
+    assert len(P._parse('""' * 255)[0][0]) == 255
 
 
 def test_the_kernels_own_limits_are_read_from_its_source():
-    assert (P.MAXARGS, P.ARGCAP, P.MAXSTAGE, P.MAXWORDS, P.LINE_MAX) == (12, 512, 4, 48, 511)
+    assert (P.ARGCAP, P.MAXSTAGE, P.LINE_MAX) == (512, 4, 511)
 
 
 # ------------------------------------------------------------------ what each command opens
@@ -758,7 +781,7 @@ def test_a_policy_without_quotas_is_what_it_always_was_and_one_with_them_roundtr
 
 
 def test_a_line_that_runs_a_writer_is_a_write_to_anywhere_and_only_a_writer_is():
-    both = dict(tools=["cp", "grow"], writers=["cp"])
+    both = {"tools": ["cp", "grow"], "writers": ["cp"]}
     assert fx("cp a b", **both).writer and not fx("grow a b", **both).writer and not fx("cp a b", tools=["cp"]).writer
     for line in ("echo x | cp a b", "ls; cp a b", '"cp" a b', "cd /tmp; cp a b", "cat a | grow | cp a b", "ls > o; cp a b", "echo cp"):
         assert fx(line, **both).writer == ("echo cp" != line), line
