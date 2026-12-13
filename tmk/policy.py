@@ -480,6 +480,7 @@ class Effects:
     listed: tuple[str, ...] = ()    # paths it only looks at (ls, stat, cd): names, kinds and sizes, never content. Scopes bind them, labels do not
     used: tuple[str, ...] = ()      # the grown tools it runs: what one prints is as trusted as what it was built from
     writer: bool = False        # it runs a grown tool that may change files (tas.writes_files): where is not known, the VFS holds it to the scopes
+    names: tuple[str, ...] = ()     # folders and paths whose names it may print (ls, stat, and pwd: where the shell stands): web text can have chosen them
 
 
 class _Eval:
@@ -490,7 +491,7 @@ class _Eval:
         self.cwd = frozenset(norm(c) for c in cwd)    # the places the shell may stand; empty = not known
         self.tools, self.dirs = frozenset(tools), None if dirs is None else frozenset(norm(d) for d in dirs)
         self.writers, self.writer = frozenset(writers), False
-        self.reads, self.listed, self.writes, self.added, self.removed, self.used = set(), set(), set(), set(), set(), set()
+        self.reads, self.listed, self.writes, self.added, self.removed, self.used, self.names = set(), set(), set(), set(), set(), set(), set()
         self.code, self.splice, self.opaque = False, False, ""
 
     def stop(self, why):
@@ -542,6 +543,12 @@ class _Eval:
                 self.reads |= self.at(w)
             for w in _LISTS[cmd](a) if cmd in _LISTS else ():
                 self.listed |= self.at(w)
+                self.names |= self.at(w)
+            if cmd == "pwd":
+                if self.cwd:
+                    self.names |= self.cwd
+                else:
+                    self.stop("pwd while the current folder is not known")
             made = {p for w in writes for p in self.at(w)}
             self.writes |= made
             if cmd == "mkdir":
@@ -597,7 +604,7 @@ def line_effects(line: str, cwd="/", tools=(), dirs=None, writers=()) -> Effects
         for seg in shell_segments(typed):
             ev.segment(seg)
     return Effects(tuple(sorted(ev.reads)), tuple(sorted(ev.writes)), ev.code or ev.splice, ev.opaque, tuple(sorted(ev.cwd)), ev.splice,
-                   tuple(sorted(ev.listed)), tuple(sorted(ev.used)), ev.writer)
+                   tuple(sorted(ev.listed)), tuple(sorted(ev.used)), ev.writer, tuple(sorted(ev.names)))
 
 
 def check_line(policy: Policy, line: str, cwd="/", tools=(), dirs=None, writers=()) -> Effects:

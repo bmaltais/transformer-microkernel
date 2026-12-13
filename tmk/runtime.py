@@ -26,9 +26,11 @@ import shutil
 import threading
 import time
 import types
+from dataclasses import replace
 
 from . import dma, grown, introspect, userfs
 from . import layers as L
+from . import policy as P
 from .console import instruction_count
 from .evolve import EvolvingShell, LiveKernel, dry_run_ok, resplice_live
 from .kernel import BASE_HELP, BUILD, FCAP, KERNEL_TXT, ROOT, builtin_names, ksyms_path
@@ -48,7 +50,7 @@ from .userfs import (
     quote,
     refresh_code_dir,
 )
-from .vfs import DIR, VFSError
+from .vfs import DIR, E_POLICY, VFSError
 
 # kernel limits (kernel/microkernel.c): FCAP 131072 (what tc and tas read), ARGCAP 512 (one input line, 511 bytes usable), NAMELEN 16 (a tool name)
 LINE_MAX, FILE_MAX, NAME_MAX = 511, FCAP, 15
@@ -464,20 +466,14 @@ class Runtime:
         """One kernel line. {"text", "tokens", "seconds", "missing": [names not found], "aborted": None | "cancelled" | ...}.
         An aborted line was rolled back: it never happened. ValueError for a line the kernel would cut (over LINE_MAX bytes).
         `tag`: keys for the journal entry of a tool that the line splices (a typed `tas` of a file from the web: {"web": True}).
-        `watch` (gate.Watch): write(path) and move(old, new), called by the VFS before a file changes; an exception refuses the change."""
+        `watch` (gate.Watch): its write(path) and move(old, new) are called by the VFS before a file changes; an exception refuses the change."""
         self.check_line(cmd)
         cmd = sanitize(cmd)
         with self._op("run"):
             self._refresh(self._budget_cap())
             self.shell.turn_max_tokens = self._budget()
-            vfs = self.shell.sh.vfs
-            if watch is not None:
-                vfs.on_write, vfs.on_move = watch.write, watch.move
-            try:
-                with self._cancellable_turns():
-                    step = self.shell.run(cmd, tag)
-            finally:
-                vfs.on_write = vfs.on_move = None
+            with (watch.hooked(self.shell.sh.vfs) if watch is not None else contextlib.nullcontext()), self._cancellable_turns():
+                step = self.shell.run(cmd, tag)
             miss = missing_commands(step["stdout"])
             self._ctx = step["context_tokens"]
             if not step.get("aborted"):
@@ -843,8 +839,8 @@ class Runtime:
 
     def snapshot(self, dest):
         """A copy of the state that a new Runtime(dest) opens with the same files, cwd and tools: the saved files (after a sync) and their
-        chunks, the stamp of the Base ROM and code/ (weights and journal, linked where the filesystem can). Nothing else: no reflexes,
-        memory, slots or pending lines. RuntimeError when the live session cannot be synced (its files loaded with errors): the
+        chunks, the stamp of the Base ROM and code/ (weights and journal, linked where the filesystem can), and a policy.tmk of its own that
+        holds the copy's files to the live scopes and quotas. Nothing else: no reflexes, memory, slots or pending lines. RuntimeError when the live session cannot be synced (its files loaded with errors): the
         saved files are not the session then, so no copy is made. An error while copying leaves `dest` part filled: remove it."""
         with self._op("snapshot"):
             self._refresh()
@@ -856,29 +852,38 @@ class Runtime:
             for src in (st.fs_path, st.code_path):
                 if os.path.exists(src):
                     shutil.copy2(src, dest)
+            vfs = self.shell.sh.vfs      # the copy's lines are held to what the live ones are: its own policy.tmk, never a copy of the live file
+            P.mount(dest, replace(P.DEV, name="trial copy", summary="the scopes and quotas of the session this is a copy of", read=vfs.read,
+                                  write=vfs.write, fs_bytes=vfs.max_bytes, fs_files=vfs.max_files), self.shell.base_abi)
             shutil.copytree(st.code_dir, os.path.join(dest, "code"), ignore=shutil.ignore_patterns("ckpt"), copy_function=link_or_copy)
             if os.path.isdir(st.blobs.path):   # chunks never change, so a link is a copy; the files of the copy name them
                 shutil.copytree(st.blobs.path, os.path.join(dest, "blobs"), ignore=shutil.ignore_patterns("*.tmp.*"), copy_function=link_or_copy)
 
     def details(self, path="."):
         """[{"name", "type": "dir"|"file", "size"}] of a folder, or one entry for a file, from the host's files (no kernel line, no
-        tokens). FileNotFoundError for a missing path."""
+        tokens), under the scopes the session's lines run under: the refusal is the kernel's (PermissionError "denied by policy").
+        FileNotFoundError for a missing path."""
         if not _ANY_PATH.fullmatch(path):
             raise ValueError(f"path {path!r}: at most 200 characters, no control characters")
         with self._op("details"):
             self._refresh()
             sh = self.shell.sh
             full = path if path.startswith("/") else sh.cwd_path().rstrip("/") + "/" + path
-            with sh.vfs.unscoped():
+            try:
                 found = sh.vfs.stat(full)
                 if found is None:
                     raise FileNotFoundError(path)
                 if found[0] != DIR:
                     return [{"name": path.rstrip("/").rsplit("/", 1)[-1], "type": "file", "size": found[1]}]
                 return [{"name": n, "type": "dir" if t == DIR else "file", "size": max(size, 0)} for n, t, size in sh.vfs.listing(full)]
+            except VFSError as e:
+                if e.code == E_POLICY:
+                    raise PermissionError("denied by policy") from None
+                raise
 
     def _scan(self, sh):
-        """Re-list every folder into the completion cache from the host's files, breadth first, at most MAX_SCAN_DIRS of them."""
+        """Re-list every folder into the cache from the host's files, breadth first, at most MAX_SCAN_DIRS of them. The cache is the host's
+        own (the folders the files hold, the user's completion); what a brain is shown comes through `names`, which keeps to the read scope."""
         dirs, level, seen = {}, ["/"], {"/"}
         with sh.vfs.unscoped():
             while level and len(dirs) < MAX_SCAN_DIRS:
@@ -932,6 +937,17 @@ class Runtime:
                     return vfs.absent(paths)
         except (OSError, RuntimeError, ValueError, EOFError):
             return None
+
+    def names(self, folder):
+        """The entries of a folder (a folder with a closing /) as a brain may be shown them, from the cached listing: [] when the policy
+        does not let the session's lines read the folder, None when there is no such folder. `paths` is the user's own completion and
+        stays whole."""
+        with self._st:
+            found = self._dirs.get(folder)
+        if found is None:
+            return None
+        read = self.shell.sh.vfs.read
+        return list(found) if read is None or P.in_scope(folder, read) else []
 
     def paths(self, prefix):
         """Completions of a path prefix from the cached listing (refreshed after every state-changing line)."""

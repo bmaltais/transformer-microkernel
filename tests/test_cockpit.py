@@ -30,6 +30,7 @@ class FakeRuntime:
         self.parents, self.where = {}, "/"
         self.gone, self.on_run, self.on_write = set(), None, None      # paths the ramfs no longer holds (None: its tables cannot be read)
         self.dirs, self.abort = {"/", "/sub"}, None                    # the folders it holds; why a line is aborted (None: it is not)
+        self.unreadable = set()                                        # folders the policy does not let a line read: a brain is shown none of their names
 
     def check_line(self, cmd):
         if len(cmd.encode()) > self.limit:
@@ -96,6 +97,10 @@ class FakeRuntime:
 
     def paths(self, prefix):
         return [n for n, _, _ in self.files if n.startswith(prefix)]
+
+    def names(self, folder):
+        """What a brain may be shown of a folder: its entries, [] when the policy forbids reading it, None when it is not there."""
+        return None if folder not in self.dirs | {self.where} else [] if folder in self.unreadable else [n for n, _, _ in self.files]
 
     def layers(self):
         return [{"name": "base", "type": "BASE", "bytes": 1}]

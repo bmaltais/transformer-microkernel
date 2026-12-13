@@ -248,7 +248,10 @@ damaged chunk fails its reads with -5 and a note at open; the other files stay.
 
 **Scopes and hooks.** `policy.read` and `policy.write` bind every call of every line, typed ones too (a refused call gives -3, `E_POLICY`; the shell
 says "denied by policy"). Before a path changes, `VFS` tells `on_write(path)` (once per path per turn: create, mkdir, unlink, cut, store, and both ends of a
-rename) and, for a rename, `on_move(old, new)`; an exception in a hook refuses the call. The cockpit's labels live in these hooks.
+rename) and, for a rename, `on_move(old, new)`; an exception in a hook refuses the call. The cockpit's labels live in these hooks (`Gate.begin` and
+`Gate.end` wrap a line; the typed console calls the same two, so its lines keep labels too). The scopes also bind what the host shows: `ll` (`Runtime.details`)
+answers "denied by policy" as `ls` does, and a brain's prompt lists only folders the session may read (`Runtime.names`; `Runtime.paths`, the user's own completion, stays
+whole and never reaches a brain). A trial copy of the session (`Runtime.snapshot`, used by every `Shadow`) gets a `policy.tmk` of its own with the live scopes and quotas.
 
 **A tool that writes.** Tiny C has `fopen(path, mode)` (0 read, 1 truncate and create, 2 append and create), `write(fd, buf, n)`, `unlink`, `mkdir`,
 `rename`, `opendir` and `readdir` (tools `cp` and `mv` in `tests/tc_tools/` are grown through the normal path). They are the kernel's own tool ABI
@@ -261,9 +264,10 @@ one function; a frame that cannot be read is a writer; a name or a source text n
 |---|---|
 | `policy.line_effects` | a line that runs a writer writes "anywhere": it needs `/` in the write scope, as a `>` to anywhere does; a typed line is bound at run time by the VFS instead |
 | `Gate.judge` | the trust a `>` needs: a brain's line runs, a line the web shaped is held for `:approve`, a typed line runs |
-| labels | when the line is web (a web label is read by any grown tool, so it is common), every path the line writes (also by rename, and a folder it makes) is labelled web before the data lands (`Gate.watch`, the VFS hooks); a rename carries the old path's label to the new one, on any line; a path that is gone loses its label (`swept`) |
+| labels | when the line is web (a web label is read by any grown tool, so it is common), every path the line writes (also by rename, and a folder it makes) is labelled web before the data lands (`Gate.watch`, the VFS hooks); a label that `claim` put on a folder only for the length of the line never covers what a tool writes there (`Watch.temp`); a rename carries the old path's label to the new one, on any line; a path that is gone loses its label (`swept`); a path that cannot be labelled (over 4096 characters) is refused |
+| names | on a web line, a path a tool makes whose last part the line does not spell (and that did not exist) is marked in a second document, `/sys/name-provenance.json` (`Gate.names`, a `Labels`): a tool can cut a page into file names. `ls`, `ll` and `pwd` that print such a name have web output trust (`Gate.web_names`, `Effects.names`), and a brain's prompt leaves them out and counts them ("2 names from the web not shown": `Gate.shown`). A rename carries the marks under a folder, the new name is judged by the line; `:trust PATH` clears them |
 | reflexes | a line that runs a writer is never made or replayed as a reflex (`Runtime.reflex_commands()`) |
-| evolution | a candidate that replaces a tool may be a writer only if the tool it replaces is one, no new tool is built a writer; trials run on copies; the live check skips the cases of a writer |
+| evolution | `:evolve` refuses a writer before any brain is asked (it compares what a tool prints and costs, not which files it changes: a version that no longer wrote would win); a candidate may not be a writer, and no new tool is built one; trials run on copies held to the live scopes and quotas; the live check skips a case with a writer anywhere in it (`session.READ_ONLY` holds kernel commands only) |
 | the splice gate | a writer's dry run and test run on a throwaway VFS in a temporary folder, so no file of the user is touched; the kernel's own probe (`ls`, `cat` of the test files and `post`) then runs on the ramfs, so a tool that corrupts kernel memory is still refused |
 
 **Where a write stops.** A write that does not fit the quota is refused (-4) and the file keeps what was written before: a `fopen` with mode 1 has already
@@ -532,9 +536,9 @@ Changing a file, building a tool or saving a note needs *model*, so a brain work
 action is **held**: nothing runs, the whole action is shown, and only a typed `:approve` runs it. Any other line drops it. A button, a mini-app
 or a brain cannot approve. A file saved from the web keeps its label (`/sys/provenance.json`) and passes it on to what is made from it. The
 label goes when the file is removed, or when you type `:trust PATH`. A damaged label
-document makes every file web until you type `:trust /`, and says so at every start while it is so. Only the *content* of a file taints:
-`ls`, `ll`, `stat` and `cd` only look at names, kinds and sizes (`Effects.listed`: the scopes bind them, the labels do not), because a name
-a page chose was shown in a line that was approved and a name has 15 characters. A hold says why ("/page.txt is from the web", "the note
+document makes every file web until you type `:trust /`, and says so at every start while it is so. Only the *content* of a file taints, and the names a tool chose:
+`ls`, `ll`, `stat` and `cd` only look at names, kinds and sizes (`Effects.listed`: the scopes bind them, the file labels do not), because a name
+a page chose was shown in a line that was approved. A name a *tool* cut out of a page was not (see "names" in Files): the labels of names are their own document. A hold says why ("/page.txt is from the web", "the note
 /notes/x is from the web", "a page was fetched in this turn", "web text is in the recent turns") and how to end it (`:trust PATH`, `rm`). A label is written
 before the data (a folder the line names too, since it may remove it and write a file there: the label goes again when it is still a folder after the line)
 and dropped only when the ramfs no longer holds the path (after a failed write too); a note's label is dropped after its
@@ -563,8 +567,9 @@ when it finds a secret. An import is data: validated, re-encoded, mode 0444, tru
 (the command line deletes the file only; `:pack remove` in the cockpit also deletes the tools built from it).
 
 **Known limits**
-- A tool that writes may make a file whose *name* comes from a file's content (an unpacker). The line that runs it is held when the web shaped it, and the user sees
-  the line, not the names. The new paths are labelled web, but `ls` and `cd` do not read labels, so the name shows later as a trusted one; the content stays web.
+- A name that a tool cut out of a page is marked only on a line that web text shaped, and only for a path that is new and not spelled in the line (a page
+  that picks which of the existing files a tool opens chooses nothing new). A name under a name of the web is not told apart from it: a folder that web
+  text named shows none of its entries to a brain.
 - One web file in the ramfs makes the output of every *grown* tool count as web, because such a tool may open any file. A brain's write is then
   held while that output is in the recent turns: `rm` the file or `:trust` it.
 - A plain lower-case word in quotes after a label (a tool name after "password") is hidden where it stands but not remembered, so it is not hidden again
@@ -574,7 +579,10 @@ when it finds a secret. An import is data: validated, re-encoded, mode 0444, tru
   (`page_token`, `nextPageToken`).
 - With a full vault (5,000 distinct values) a 256 KB page takes about 1.4 s to scrub, a turn that fetches one about 2 s (see `security.py`).
 - A tool built from web text stays web until it is replaced by one that was not: `:trust` is for files, notes and pins.
-- A rollback slot that brings back a deleted web file brings it back without its label. `--interactive` has no labels.
+- A web file that was removed loses its label at once, but the removal is in `pending.json` until the next sync. If the session is killed and the replay of that
+  `rm` (or rename) is aborted by the turn's token limit, the file is back without its label. Keeping the label until the removal is saved would leave a stale label on
+  a path the user may use again, so this is left as it is.
+- A rollback slot that brings back a deleted web file brings it back without its label.
 - An allowlisted host can receive private text that is not a secret, in a URL a brain makes.
 - Notes, pins and files made before this gate count as local.
 - Not done: signatures, encryption at rest, the tripwire for `evo.tmk`.

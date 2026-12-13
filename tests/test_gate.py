@@ -1112,3 +1112,155 @@ def test_with_the_real_kernel_a_web_line_that_runs_a_writer_labels_what_it_write
         assert ck.submit("rm e/q.txt")["ok"] and "/e/q.txt" not in labels._labels and "/d/q.txt" not in labels._labels         # a path that is gone has no label
     finally:
         ck.close()
+
+
+# ---- #42 trust review: a label for the length of a line is no cover, names a tool chose, a path that cannot be labelled ---------------
+def test_a_label_a_line_puts_on_a_folder_for_its_own_length_never_covers_what_a_tool_writes_there(make):
+    """`mkdir /notes/d` names an existing folder as a write target: claim labels it until the line is over (settle takes it off). What a tool
+    puts in it (a file, a folder it makes, a folder renamed into it) must be marked itself, or it has no label at all when the line ends."""
+    ck, rt = make(net=web())
+    writer(rt, "cp", "mv")
+    rt.dirs |= {"/notes", "/notes/d", "/notes/e"}
+    labels, seen = ck.gate.labels, []
+    labels.mark("/page.txt", Trust.WEB)
+
+    def on_run(cmd):
+        seen.append(labels.of("/notes/d"))                                                       # the temporary label is there while the line runs
+        for path in ("/notes/d/out", "/notes/d/sub", "/notes/d/sub/deep"):
+            rt.watch.write(path)                                                                  # a file of the tool, and a folder it makes with a file in it
+        rt.watch.move("/notes/e", "/notes/d/e")                                                   # an unlabelled folder renamed into it
+        rt.watch.write("/notes/e"), rt.watch.write("/notes/d/e")
+        rt.gone = {"/notes/e"}                                                                    # what the kernel no longer holds
+    rt.on_run = on_run
+    assert ck.submit("mkdir /notes/d; cp /page.txt /notes/d/out")["ok"] and seen == [Trust.WEB]
+    assert all(labels.of(p) == Trust.WEB for p in ("/notes/d/out", "/notes/d/sub", "/notes/d/sub/deep", "/notes/d/e", "/notes/d/e/inner"))
+    assert labels.of("/notes/d") == Trust.LOCAL and labels.of("/notes/e") == Trust.LOCAL        # the label that was only for the line went
+
+
+def test_a_folder_removed_and_made_again_by_a_tool_in_one_web_line_keeps_its_label(make):
+    ck, rt = make(net=web())
+    writer(rt, "cp")
+    rt.dirs |= {"/d"}
+    ck.gate.labels.mark("/page.txt", Trust.WEB)
+    rt.on_run = lambda cmd: (rt.watch.write("/d"), rt.watch.write("/d"))                         # the tool removes it and makes it again: a folder after the line
+    assert ck.submit("mkdir /d; cp /page.txt /d/x")["ok"] and ck.gate.labels.of("/d") == Trust.WEB       # settle must not take the label of what the line made
+
+
+def test_a_path_that_cannot_be_labelled_is_refused_not_written(make):
+    from tmk.gate import Watch
+    from tmk.security import Labels
+    labels = Labels(DirStore(os.path.join(os.environ.get("TMPDIR", "/tmp"), "labels-unlabellable")))
+    long = "/" + "/".join(["n" * 200] * 25)                                                        # over 4096 characters
+    for tainted_ in (True, False):
+        with pytest.raises(ValueError):
+            Watch(labels, tainted_).write(long)
+        with pytest.raises(ValueError):
+            Watch(labels, tainted_).move("/a", long)
+    Watch(labels, False).write("/fine")
+
+
+def split_and_ls(make, brain=None, **kw):
+    """A web line: a tool `split` made the names zq1 and zq2 in /d (it spelled neither) and page.txt (the line did)."""
+    ck, rt = make(*([brain] if brain else []), net=web(), **kw)
+    writer(rt, "split")
+    rt.cmds.add("stat")
+    rt.dirs |= {"/d"}
+    rt.files = [("page.txt", "file", 5), ("zq1", "file", 5), ("zq2", "file", 5)]
+    ck.gate.labels.mark("/page.txt", Trust.WEB)
+
+    def on_run(cmd):
+        rt.watch.exists = lambda p: p == "/d"
+        for path in ("/d/page.txt", "/d/zq1", "/d/zq2"):
+            rt.watch.write(path)
+    rt.on_run = on_run
+    assert ck.submit("split /page.txt /d")["ok"]
+    rt.on_run = None
+    ck._recent.clear()
+    return ck, rt
+
+
+def kernel_trusts(ck):
+    return [t for role, _, t in ck._recent if role == "kernel"]
+
+
+def test_names_a_tool_chose_on_a_web_line_are_web_to_ls_pwd_and_ll(make):
+    ck, rt = split_and_ls(make)
+    names = ck.gate.names
+    assert [names.of(p) for p in ("/d/zq1", "/d/zq2", "/d/page.txt", "/d")] == [Trust.WEB, Trust.WEB, Trust.LOCAL, Trust.LOCAL]
+    assert ck.submit("ls /d")["ok"] and kernel_trusts(ck) == [Trust.WEB]                          # the names it prints are the page's
+    assert ck.submit("ls /")["ok"] and kernel_trusts(ck)[-1] >= Trust.LOCAL                      # /d is the line's own name, and /d is all `ls /` shows
+    rt.where = "/d/zq1"
+    assert ck.submit("pwd")["ok"] and kernel_trusts(ck)[-1] == Trust.WEB                         # the cwd has such a part
+    rt.where = "/"
+    assert ck.submit("ll /d")["ok"] and ck._recent[-1][2] == Trust.WEB and set(ck._ui_trust.values()) == {Trust.WEB}      # the table, and the buttons it draws
+    assert ck.submit("ll /")["ok"] and ck._recent[-1][2] == Trust.LOCAL
+
+
+def test_a_brain_that_listed_names_a_page_chose_is_held_for_what_it_does_next_and_the_prompt_never_showed_them(make):
+    brain = FakeBrain("b", [more(run("ls /d")), evil("rm victim"), reply(say="what is here"), evil("rm second")])
+    ck, rt = split_and_ls(make, brain)
+    assert ck.submit("look in d")["ok"] and "rm victim" not in rt.calls and "names in /d were chosen by web text" in held(ck)[0]
+    ck, rt = split_and_ls(make, FakeBrain("b", [evil("rm second")]))        # a fresh cockpit: the listing of the prompt itself
+    rt.where = "/d"
+    assert ck.submit("get rid of the junk")["ok"] and rt.calls[-1] == "rm second" and not held(ck)       # the prompt carried no web name: MODEL trust, it runs
+    prompt = ck.router.brains[0].calls[0][1]
+    assert "page.txt" in prompt and "zq1" not in prompt and "zq2" not in prompt and "(2 names from the web not shown)" in prompt
+
+
+def test_the_listing_a_sleeping_brain_is_shown_is_cut_the_same_way(make):
+    ck, rt = split_and_ls(make)
+    rt.where = "/d"
+    assert ck._folder("/d") == ["page.txt", "(2 names from the web not shown)"] == ck._listing()
+    ck.gate.names.clear("/d")
+    assert ck._folder("/d") == ["page.txt", "zq1", "zq2"] and ck._folder("/nowhere") is None
+
+
+def test_names_the_line_spelled_and_a_fetched_file_stay_clean(make):
+    """`curl -o page.txt` then `ls`, and a tool copying page.txt into d/: the names were in the line."""
+    ck, rt = make(net=web())
+    writer(rt, "cp")
+    rt.dirs |= {"/d"}
+    rt.on_run = lambda cmd: (setattr(rt.watch, "exists", lambda p: False), rt.watch.write("/d/page.txt.tmp"), rt.watch.move("/d/page.txt.tmp", "/d/page.txt"),
+                             rt.watch.write("/d/page.txt.tmp"), rt.watch.write("/d/page.txt"), setattr(rt, "gone", {"/d/page.txt.tmp"}))
+    assert ck.submit("curl -o page.txt http://example.com/p")["ok"] and ck.submit("ls")["ok"] and kernel_trusts(ck)[-1] >= Trust.LOCAL
+    assert ck.submit("cp page.txt d/")["ok"] and ck.gate.names.of("/d/page.txt") == Trust.LOCAL and ck.submit("ls /d")["ok"] and kernel_trusts(ck)[-1] >= Trust.LOCAL
+    assert ck.gate.names.of("/d/page.txt.tmp") == Trust.LOCAL         # the temporary name was the tool's: the sweep found it gone
+
+
+def test_a_temporary_name_goes_when_the_tool_renames_it_to_a_name_the_line_spelled(make):
+    ck, rt = make(net=web())
+    writer(rt, "cp")
+    rt.dirs |= {"/d"}
+    ck.gate.labels.mark("/page.txt", Trust.WEB)
+
+    def on_run(cmd):
+        rt.watch.exists = lambda p: p == "/d"
+        rt.watch.write("/d/out.tmp"), rt.watch.write("/d/out.tmp/x")
+        rt.watch.move("/d/out.tmp", "/d/out")
+        rt.watch.write("/d/out.tmp"), rt.watch.write("/d/out")
+        rt.gone = {"/d/out.tmp"}
+    rt.on_run = on_run
+    assert ck.submit("cp /page.txt /d/out")["ok"]
+    names = ck.gate.names
+    assert names.of("/d/out") == Trust.LOCAL and names.of("/d/out.tmp") == Trust.LOCAL           # the final name was in the line, the temporary one is gone
+    assert names.of("/d/out/x") == Trust.WEB                                                      # but what was in the folder keeps its mark when the folder moves
+
+
+def test_a_typed_trust_ends_the_marks_of_names_and_they_survive_a_restart(make, tmp_path):
+    ck, rt = split_and_ls(make)
+    assert "dropped 2 web labels of the names" in ck.gate.trust("/d")
+    assert not ck.gate.web_names("/d") and "no label" in ck.gate.trust("/d")
+    ck, rt = split_and_ls(make, root=tmp_path / "again")
+    assert Gate.for_store(ck.store, env={}).web_names("/d")                                       # written to the document store: a restart still has them
+
+
+def test_a_hold_message_quotes_and_cuts_a_name_it_shows(make):
+    ck, _rt = make()
+    ck.gate.labels.mark("/" + "y" * 130, Trust.WEB)
+    ck.gate.labels.mark("/odd name.txt", Trust.WEB)
+    for path, quoted in (("/" + "y" * 130, '"/yyy'), ("/odd name.txt", '"/odd name.txt"')):
+        why = ck.gate.read_cause(P.Effects((path,), (), False, "", ()))
+        assert why.startswith(quoted) and "(:trust (with the whole path) ends that" in why
+    assert "more characters" in ck.gate.read_cause(P.Effects(("/" + "y" * 130,), (), False, "", ())) and len(why) < 200
+    ck.gate.labels.mark("/plain.txt", Trust.WEB)
+    assert ck.gate.read_cause(P.Effects(("/plain.txt",), (), False, "", ())) == "/plain.txt is from the web (:trust /plain.txt ends that, or rm it)"

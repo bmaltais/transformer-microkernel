@@ -12,15 +12,20 @@ Provenance: an action has the trust min(MODEL, the trust of its prompt); judge()
 not run, until the user types :approve) or deny (the policy forbids it, however sure the user is). Typed lines are KEYBOARD: the file
 scopes do not bind them, the build switch does. A file a line will write is labelled WEB BEFORE the line runs when its author or anything
 the line reads was WEB (so a kill or a full disk cannot leave web text unlabelled); only WEB is stored (no rule tells MODEL from LOCAL),
-so the labels stay few. A kernel line never clears a label: it goes with its path when the ramfs no longer holds it, or when the user types
-:trust PATH. Documents (notes, pins) have a label store of their own, so a ramfs line cannot launder them.
+so the labels stay few. A kernel line never clears a label: it goes with its path when the files no longer hold it, or when the user types
+:trust PATH. Documents (notes, pins) have a label store of their own, so a ramfs line cannot launder them. So does the NAME of a file: a tool on
+a line that web text shaped can cut a page into file names, which `ls`, `pwd` and a prompt's listing would then show as trusted text. A
+path such a tool makes with a last part that no one wrote in the line is marked in a document of its own (`Gate.names`); a command that prints
+names there is as web as a page, and a prompt leaves them out and says how many.
 
 No message here holds a secret's value: they name kinds and effects only."""
 
 from __future__ import annotations
 
 import ipaddress
+import posixpath
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import NamedTuple
 from urllib.parse import urlsplit
@@ -28,7 +33,7 @@ from urllib.parse import urlsplit
 from . import policy as P
 from .actions import Reply, validate
 from .net import on_allowlist
-from .security import Labels, Trust, Vault, VaultFull, allowed, without_paging
+from .security import NAME_PROVENANCE, Labels, Trust, Vault, VaultFull, allowed, without_paging
 
 DOC_LABELS = "/sys/doc-provenance.json"
 WITHHELD = "[withheld: too many distinct secrets in this session]"
@@ -53,41 +58,79 @@ class Verdict:
     fx: P.Effects | None = None     # what a run line reads and writes (for the labels)
 
 
+def _literal(line) -> frozenset:
+    """The names a line spells out: each part of each word of it (cut at blanks, ; | < > & and quotes). A path whose last part is one of
+    them was chosen by whoever wrote the line."""
+    return frozenset(p for w in re.split(r"[\s;|<>&\"']+", line) for p in w.split("/") if p not in ("", ".", ".."))
+
+
 class Watch:
     """What the VFS tells the gate during one line, BEFORE each change (tmk/vfs.py `on_write`, `on_move`): the paths a grown tool really
     writes, which no one can know before the line runs. On a line that web text shaped every one of them is labelled web first, so a kill or
     a full disk cannot leave web text unlabelled; a rename carries the label of the old path to the new one on every line. An exception here
-    (a label that cannot be stored) makes the VFS refuse the change. `touched` is what `Gate.swept` looks at afterwards."""
+    (a label that cannot be stored, a path that cannot be labelled) makes the VFS refuse the change. `touched` is what `Gate.swept` looks at
+    afterwards.
 
-    def __init__(self, labels, tainted):
+    `temp` are the folders `Gate.claim` labelled only for the length of the line (`settle` takes the label off): such a label is never the
+    cover of a path the line changes, which is marked itself, or `settle` would leave it with none. On a web line, a path that is new and
+    whose last part is not spelled out in `line` is marked in `names` too: a tool chose that name, from what it read. `exists` (the VFS's)
+    tells new from old; without it every path counts as new."""
+
+    def __init__(self, labels, tainted, line="", temp=(), names=None):
         self.labels, self.tainted, self.touched = labels, tainted, []
+        self.temp, self.names, self.literal, self.exists = set(temp), names, _literal(line), None
+
+    @contextmanager
+    def hooked(self, vfs):
+        """The VFS calls `write` and `move` while the block runs."""
+        vfs.on_write, vfs.on_move, self.exists = self.write, self.move, vfs.exists
+        try:
+            yield self
+        finally:
+            vfs.on_write = vfs.on_move = None
 
     def write(self, path):
+        self.labels.check(path)      # a path that cannot be labelled is not changed: nothing would say where its text came from
         self.touched.append(path)
-        if self.tainted and self.labels.of(path) >= Trust.LOCAL:
-            self.labels.mark(path, Trust.WEB)
+        if self.tainted:
+            if self.labels.of(path, self.temp) >= Trust.LOCAL:
+                self.labels.mark(path, Trust.WEB)
+            self.temp.discard(path)
+            if self.names is not None and path != "/" and posixpath.basename(path) not in self.literal and not (self.exists and self.exists(path)):
+                self.names.mark(path, Trust.WEB)
 
     def move(self, old, new):
         self.labels.carry(old, new)
+        if self.names is not None:
+            self.names.carry(old, new, own=False)      # what is under it keeps its marks; the new name is judged by `write`
+
+
+class Begun(NamedTuple):
+    """A kernel line before it runs: what `Gate.begin` found."""
+    fx: P.Effects | None
+    read: Trust         # the lowest trust of what the line reads, and of the names it prints
+    why: str            # in words, when `read` is below LOCAL
+    web: bool           # its author or what it reads is below MODEL: what it writes is labelled web
+    watch: Watch | None
 
 
 class Gate:
-    def __init__(self, policy=P.DEV, vault=None, labels=None, doc_labels=None, spend=None, net_allow=(), web_tools=frozenset):
+    def __init__(self, policy=P.DEV, vault=None, labels=None, doc_labels=None, spend=None, net_allow=(), web_tools=frozenset, names=None):
         """`web_tools()` gives the names of the grown tools that web text shaped (the cockpit reads the journal of the tools); it is asked only
-        when a line runs a grown tool."""
+        when a line runs a grown tool. `names`: the document of the file names that web text chose (see the top)."""
         self.policy = P.effective(policy)
         self.web_tools = web_tools
-        self.vault, self.labels, self.doc_labels, self.spend = vault or Vault(), labels, doc_labels, spend
+        self.vault, self.labels, self.doc_labels, self.spend, self.names = vault or Vault(), labels, doc_labels, spend, names
         self.net_allow = tuple(net_allow)
         self.withheld = False       # a text was withheld since the cockpit last said so (the vault is full)
 
     @classmethod
     def for_store(cls, store, policy=P.DEV, net_allow=(), env=None):
-        """The gate of a cockpit on `store`: a vault of its own, the two label documents and the spend count in /sys."""
-        return cls(policy, Vault(env), Labels(store), Labels(store, DOC_LABELS), P.Spend(store), net_allow)
+        """The gate of a cockpit on `store`: a vault of its own, the three label documents and the spend count in /sys."""
+        return cls(policy, Vault(env), Labels(store), Labels(store, DOC_LABELS), P.Spend(store), net_allow, names=Labels(store, NAME_PROVENANCE))
 
     def notes(self):
-        return [n for n in (self.labels and self.labels.note, self.doc_labels and self.doc_labels.note) if n]
+        return [n for d in (self.labels, self.doc_labels, self.names) if d is not None and (n := d.note)]
 
     # ---- to a brain ---------------------------------------------------------------------------------------------------
     def scrub(self, text) -> str:
@@ -224,24 +267,50 @@ class Gate:
         web = self.web_tools()
         return next((t for t in fx.used if t in web), "")
 
+    def web_names(self, path) -> bool:
+        """THE question of names: are there names that web text chose on the way to `path` or in it? What `ls` and `pwd` would print, what
+        `ll` shows, and the cause of a prompt's cut listing."""
+        return self.names is not None and self.names.has(path)
+
+    def _named(self, fx) -> str:
+        """The first path whose names the line may print and web text chose, or '' (a line whose effects are not known: any path)."""
+        if self.names is None or not fx:
+            return ""
+        if fx.opaque:
+            return "/" if self.names.lowest("/") < Trust.LOCAL else ""
+        return next((p for p in fx.names if self.web_names(p)), "")
+
+    def shown(self, folder, names, limit=40) -> list[str]:
+        """`names` (a folder's entries, a folder with a closing /) as a prompt may show them, at most `limit`: those that web text chose are
+        left out and counted at the end, so the prompt is no more web than it was. A name under a name of the web is not told apart from it:
+        a folder that web text named shows none."""
+        if self.names is None:
+            return list(names)[:limit]
+        base = folder.rstrip("/")
+        kept = [n for n in names if self.names.of(f"{base}/{n.rstrip('/')}") >= Trust.LOCAL]
+        hidden = len(names) - len(kept)
+        return kept[:limit] + ([f"({hidden} name{'s' * (hidden != 1)} from the web not shown)"] if hidden else [])
+
     def read_trust(self, fx) -> Trust:
         """The lowest label of the files a line read (a grown tool reads "/", and a line whose effects are not known may read anything: the
-        lowest label there is), and WEB when it runs a tool that web text shaped."""
-        if self._web_tool(fx):
+        lowest label there is), and WEB when it runs a tool that web text shaped or prints names that web text chose."""
+        if self._web_tool(fx) or self._named(fx):
             return Trust.WEB
         if not (self.labels and fx):
             return Trust.KEYBOARD
         return min((self.labels.lowest(p) for p in (("/",) if fx.opaque else fx.reads)), default=Trust.KEYBOARD)
 
     def read_cause(self, fx) -> str:
-        """Why `read_trust(fx)` is below LOCAL, in words ("/page.txt is from the web ..."), or ''."""
+        """Why `read_trust(fx)` is below LOCAL, in words ("/page.txt is from the web ..."), or ''. A path is quoted and cut when it is not
+        plain: it can be 255 bytes a name, and the user reads this before :approve."""
         if tool := self._web_tool(fx):
             return f"the tool {tool} was built from web text"
-        if not (self.labels and fx):
-            return ""
-        for p in ("/",) if fx.opaque else fx.reads:
-            if (bad := self.labels.culprit(p)) is not None:
-                return f"{bad} is from the web (:trust {bad} ends that, or rm it)"
+        if self.labels and fx:
+            for p in ("/",) if fx.opaque else fx.reads:
+                if (bad := self.labels.culprit(p)) is not None:
+                    return f"{_path(bad)} is from the web ({_trust_hint(bad)} ends that, or rm it)"
+        if bad := self._named(fx):
+            return f"names in {_path(bad)} were chosen by web text ({_trust_hint(bad)} ends that)"
         return ""
 
     def claim(self, fx, trust, folders=()) -> tuple:
@@ -282,21 +351,38 @@ class Gate:
         """After a write of one path failed: its label goes when the ramfs does not hold it (see `swept`)."""
         return self.swept(self._writing(path), absent)
 
-    def watch(self, tainted) -> Watch | None:
+    def begin(self, line, fx, trust, folders) -> Begun:
+        """Before a kernel line runs: label what it will write (`claim`: P.Denied when that cannot be done, and then nothing runs) and say
+        how far to trust what it prints. The hooks for the VFS come with it."""
+        temp = self.claim(fx, trust, folders)
+        read = self.read_trust(fx)
+        web = min(trust, read) < Trust.MODEL      # a tool it splices (tas) is shaped by what it reads
+        return Begun(fx, read, self.read_cause(fx), web, self.watch(web, line, temp))
+
+    def end(self, begun, absent, folders) -> list[str]:
+        """After the line, whatever happened: a path the files no longer hold takes its label with it, and the labels that were only for the
+        length of the line go. The notes to tell (a label that could not be dropped stays, which is the safe side)."""
+        notes = [self.swept(begun.fx, absent, begun.watch), self.settle(begun.watch.temp if begun.watch else (), folders())]
+        return [n for n in notes if n]
+
+    def watch(self, tainted, line="", temp=()) -> Watch | None:
         """The hooks for the VFS during one line (None when there are no labels): `tainted` when its author or what it reads is below MODEL."""
-        return Watch(self.labels, tainted) if self.labels else None
+        return Watch(self.labels, tainted, line, temp, self.names) if self.labels else None
 
     def swept(self, fx, absent, watch=None) -> str | None:
-        """After a line: a label goes with the path it was on. `absent(paths)` is the runtime's reading of the files (the paths that are
-        gone, None when they cannot be read: then every label stays); `watch` adds the paths a grown tool really wrote. Nothing is read when
-        none of the written paths is labelled. A note when a label could not be dropped (it stays, which is the safe side)."""
+        """After a line: a label goes with the path it was on, in the files' labels and in the names'. `absent(paths)` is the runtime's
+        reading of the files (the paths that are gone, None when they cannot be read: then every label stays); `watch` adds the paths a grown
+        tool really wrote. Nothing is read when none of the written paths is labelled. A note when a label could not be dropped (it stays,
+        which is the safe side)."""
         written = [*(fx.writes if fx else ()), *(watch.touched if watch else ())]
+        docs = [d for d in (self.labels, self.names) if d is not None]
         if not (self.labels and written):
             return None
-        labelled = [p for p in dict.fromkeys(written) if self.labels.lowest(p) < Trust.LOCAL]
+        labelled = [p for p in dict.fromkeys(written) if any(d.lowest(p) < Trust.LOCAL for d in docs)]
         try:
             for p in (absent(labelled) or ()) if labelled else ():
-                self.labels.clear(p)
+                for d in docs:
+                    d.clear(p)
         except (ValueError, OSError) as e:
             return f"provenance: a label could not be dropped ({e}); it stays"
         return None
@@ -305,7 +391,7 @@ class Gate:
         """The user's :trust PATH: the label of the path and of everything under it is dropped, in the files' labels and in the notes'. Says
         what it did, and when a folder above still makes the path web."""
         p, said = P.norm(path, cwd), []
-        for what, labels in (("files", self.labels), ("notes and pins", self.doc_labels)):
+        for what, labels in (("files", self.labels), ("notes and pins", self.doc_labels), ("names", self.names)):
             if labels is None:
                 continue
             if n := labels.clear(p):
@@ -425,6 +511,15 @@ def defang(text) -> str:
     overrides) become visible escapes, so nothing hides inside a sequence the terminal swallows. Zero-width and no-break spaces stay: pages
     are full of them (a held action shows them too: Gate.describe). A CR LF pair is one line end; a lone CR (it overwrites the line) is escaped."""
     return _RISKY.sub(lambda m: _escape(m[0]), text.replace("\r\n", "\n"))      # a Windows line end is a line end: pages are full of them
+
+
+def _path(p) -> str:
+    """A path for a message: as it is when it is plain, else cut, with what a terminal acts on shown as escapes, and in quotes."""
+    return p if re.fullmatch(r"[\w./-]{1,120}", p) else '"' + clip(_show(p).replace('"', '\\"'), 120) + '"'
+
+
+def _trust_hint(p) -> str:
+    return f":trust {p}" if re.fullmatch(r"[\w./-]{1,120}", p) else ":trust (with the whole path)"
 
 
 def clip(s, n) -> str:

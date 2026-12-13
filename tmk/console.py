@@ -6,12 +6,15 @@ banner() and render(step) (human-facing text of a step, reruns included)."""
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
 import threading
 
 from . import policy as P
+from .security import Trust
 from .shell import LiveShell, missing_commands, sanitize, strip_echo
+from .tas import writes_files
 
 VERSION = "0.1.0"
 
@@ -41,6 +44,7 @@ class Console:
         threads = getattr(opts, "threads", 1)
         self.state = None
         self.policy = P.effective(P.DEV)    # a state dir may have another (tmk/policy.py); the typed lines here are bound by its caps only
+        self.gate = None                    # with a state dir: the labels of its files, kept by the same code as the cockpit's (tmk/gate.py)
         self._saved = False   # the first save of this console keeps the state before it as a rollback slot
         self._lockfd = None
         if getattr(opts, "state_dir", None):
@@ -66,13 +70,15 @@ class Console:
         """The policy and security.tmk of the state dir: their notes go where the other startup notes go; --evolve may not start under a
         policy that forbids building or remote brains (policy.Denied, one line); the caps of the policy hold for typed lines too."""
         from . import security
-        from .gate import evolve_refusal
+        from .gate import Gate, evolve_refusal
         from .kernel import KERNEL_TXT
         from .layers import compute_base_abi_hash
+        from .store import open_store
 
         policy, note = P.load(self.state)
         self.policy = P.effective(policy)
-        for n in (security.install(self.state, compute_base_abi_hash(KERNEL_TXT)), note):
+        self.gate = Gate.for_store(open_store(self.state), policy)
+        for n in (security.install(self.state, compute_base_abi_hash(KERNEL_TXT)), note, *self.gate.notes()):
             if n:
                 self.log(f"[{n}]")
         if self.evolve and (why := evolve_refusal(policy, opts.proposer, getattr(opts, "proposer_url", None))):
@@ -204,11 +210,22 @@ class Console:
             if not self.policy.build and P.line_effects(line).splice:   # tas and persist splice code, a grown tool or a typo does not; the build switch binds typed lines too
                 return {"stdout": f"tmk-os: {self.policy.name}: this profile may not build code (tas, persist)\n", "generated_tokens": 0,
                         "engine_seconds": 0.0, "wall_seconds": 0.0}
-            if self.evolve:
-                st = self.sh.run(line)
-            else:   # C++ watchdog per line (0 = off): an aborted line leaves no trace in the engine state
-                st = self.sh.run(line, max_tokens=self._turn_cap(),
-                                 timeout_ms=getattr(self.opts, "turn_timeout_ms", 0) or None)
+            try:
+                began = self._begin(line)
+            except (P.Denied, ValueError, OSError) as e:    # a label that cannot be stored, a journal that cannot be read: nothing runs
+                return {"stdout": f"tmk-os: {e}\n", "generated_tokens": 0, "engine_seconds": 0.0, "wall_seconds": 0.0}
+            try:
+                with began.watch.hooked(self.live_shell.vfs) if began and began.watch else contextlib.nullcontext():
+                    if self.evolve:
+                        st = self.sh.run(line)
+                    else:   # C++ watchdog per line (0 = off): an aborted line leaves no trace in the engine state
+                        st = self.sh.run(line, max_tokens=self._turn_cap(),
+                                         timeout_ms=getattr(self.opts, "turn_timeout_ms", 0) or None)
+            finally:        # as the cockpit does after a line: what is gone loses its label
+                if began:
+                    vfs = self.live_shell.vfs
+                    for note in self.gate.end(began, vfs.absent, lambda: frozenset(vfs.folders()) | {"/"}):
+                        self.log(f"[{note}]")
             if st.get("aborted"):
                 return st
             if self.store is not None and not self.evolve:
@@ -216,6 +233,17 @@ class Console:
                     st["session_save_seconds"] = round(self.store.save(), 4)
             self._save(line, st)
             return st
+
+    def _begin(self, line):
+        """The gate's reading of a typed line before it runs (None without a state dir): the same `Gate.begin` the cockpit calls, so a tool's
+        rename or a write from a labelled file keeps its label here too."""
+        if self.gate is None:
+            return None
+        from .userfs import journal_tools
+
+        tools = journal_tools(os.path.join(self.state.code_dir, "ext_tools.json"))
+        fx = P.line_effects(line, self.live_shell.cwd_path(), tuple(t["name"] for t in tools), writers=tuple(t["name"] for t in tools if writes_files(t)))
+        return self.gate.begin(line, fx, Trust.KEYBOARD, frozenset(self.live_shell.vfs.folders()) | {"/"})
 
     def _save(self, line, st):
         """With a state dir every line that changes the files is saved at once (about 1 ms), so a kill, a dropped connection or

@@ -520,6 +520,7 @@ class Vault:
 
 # ------------------------------------------------------------------------------------------------------------------ provenance
 PROVENANCE = "/sys/provenance.json"
+NAME_PROVENANCE = "/sys/name-provenance.json"     # the same for the names a tool chose on a line that web text shaped (tmk/gate.py)
 MAX_LABELS = 4096
 
 
@@ -575,7 +576,14 @@ class Labels:
         self._labels = {"/": Trust.WEB}
         self.note = f"{why}: every file counts as web until you type :trust /"
 
-    def of(self, path) -> Trust:
+    @staticmethod
+    def check(path) -> None:
+        """ValueError for a path that cannot be labelled (`of` says web for it, and nothing can be marked): a change to it must be refused."""
+        _norm(path)
+
+    def of(self, path, skip=()) -> Trust:
+        """The label that covers a path. `skip`: paths whose own labels do not count (the ones a line put on a folder only for its own
+        length, which `Gate.settle` takes off again: they must never be the cover of what the line makes)."""
         try:
             p = _norm(path)
         except ValueError:
@@ -583,11 +591,21 @@ class Labels:
         with self._lock:
             found = []
             while True:
-                if p in self._labels:
+                if p in self._labels and p not in skip:
                     found.append(self._labels[p])
                 if p == "/":
                     return min(found, default=Trust.LOCAL)
                 p = posixpath.dirname(p)
+
+    def has(self, path) -> bool:
+        """For a document of names (see Gate.names): is a name that web text chose on the way to this path (the path or a folder above
+        it: `pwd` shows them all) or in it (an entry directly in the folder: `ls` shows them)?"""
+        try:
+            p = _norm(path)
+        except ValueError:
+            return True
+        with self._lock:
+            return self.of(p) < Trust.LOCAL or any(posixpath.dirname(q) == p for q in self._labels)
 
     def lowest(self, path="/") -> Trust:
         """The lowest label of the path, of any folder above it and of everything under it (LOCAL when there is none; WEB for a path
@@ -619,15 +637,16 @@ class Labels:
         with self._lock:
             self._write({**self._labels, p: t})
 
-    def carry(self, old, new) -> None:
+    def carry(self, old, new, own=True) -> None:
         """A rename: `new` gets every label `old` has (its own, a folder's above it, the labels of what is under it), so the web text
         goes where the file goes. Nothing is dropped here: a label of the target stays (never cleared by a line), and the old path's
-        goes when the sweep after the line finds it gone. OSError when the document cannot be written."""
+        goes when the sweep after the line finds it gone. `own=False` (a document of names): only what is under `old` moves, since the
+        name of `new` is its own. OSError when the document cannot be written."""
         o, n = _norm(old), _norm(new)
         with self._lock:
             below = o.rstrip("/") + "/"
             moved = {n + q[len(o):]: t for q, t in self._labels.items() if q.startswith(below)}
-            if (top := self.of(o)) < Trust.LOCAL:
+            if own and (top := self.of(o)) < Trust.LOCAL:
                 moved[n] = min(top, moved.get(n, top))
             moved = {q: min(t, self._labels.get(q, t)) for q, t in moved.items()}
             if moved and any(self._labels.get(q) != t for q, t in moved.items()):
@@ -665,7 +684,8 @@ class Labels:
 # ------------------------------------------------------------------------------------------------------------------ security.tmk
 SECURITY_NAME = "security.tmk"
 # newest first; a change to the rules adds a line here, and the rules' body (which holds a digest of the detectors) changes with it
-HISTORY = (("2026-12-13T12:00:00Z", "a query credential is its own kind (a typed curl may send its own), URL-escaped forms in both cases, curl -uNAME:SECRET"),
+HISTORY = (("2026-12-13T18:00:00Z", "names a tool chose from web text are marked (name_provenance): ls, ll and pwd that print one are web, a prompt leaves it out"),
+           ("2026-12-13T12:00:00Z", "a query credential is its own kind (a typed curl may send its own), URL-escaped forms in both cases, curl -uNAME:SECRET"),
            ("2026-12-13T00:00:00Z", "first rules: trust levels, effects, secret detectors, provenance labels, pack isolation"),)
 SUMMARY = ("The rules that keep secrets on this machine and untrusted text from acting: trust levels, what each effect needs, "
            "what counts as a secret, file provenance, packs.")
@@ -673,7 +693,7 @@ GROUPS = (
     ("trust", "Four levels: web 0, model 1, local 2, keyboard 3. An action has the lowest trust of its author and of all it had read."),
     ("effects", "Each effect needs a least trust: read, show, fetch web; files, code, notes, reflex model; memory, policy, pack keyboard."),
     ("secrets", "Keys, tokens, passwords, cards, ids, emails and secret environment values never reach a brain as they are."),
-    ("provenance", "Files carry a label (/sys/provenance.json); a file written from the web is web, and its readers are web too."),
+    ("provenance", "Files carry a label (/sys/provenance.json); a file written from the web is web, and its readers are web too. So is a name a tool chose from web text."),
     ("export", "A pack is exported only when no secret is found in it; a hidden source would be a broken tool, so it is refused."),
     ("packs", "An imported pack is read-only data with web trust and no grants. Nothing runs or splices its tools."),
 )
@@ -683,7 +703,7 @@ def body() -> bytes:
     """The rules as canonical JSON: what security.tmk holds. It is a copy to read, never loaded back: the code above is what is enforced."""
     rules = {"v": 1, "trust": {t.name.lower(): int(t) for t in Trust}, "needs": {e: int(t) for e, t in sorted(NEEDS.items())},
              "kinds": list(KINDS), "env_suffixes": ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIALS"], "env_min": ENV_MIN,
-             "placeholder": "[secret-<tag>:<n>:<kind>]", "provenance": PROVENANCE,
+             "placeholder": "[secret-<tag>:<n>:<kind>]", "provenance": PROVENANCE, "name_provenance": NAME_PROVENANCE,
              "detectors": sha256("\n".join(f"{d.kind} {d.pattern.pattern} {d.pattern.flags}" for d in DETECTORS).encode()).hexdigest()}
     return json.dumps(rules, separators=(",", ":"), sort_keys=True).encode()
 
