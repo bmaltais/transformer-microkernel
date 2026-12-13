@@ -40,6 +40,9 @@ namespace {
 // a key outside its window sends the session back to the CPU.
 static_assert(TMK_NMAP == 4 && TMK_MEM == 2 && TMK_MAP_VALS[0] == 2 && TMK_MAP_VALS[1] == 1, "tmk_cuda.cu: window sizes are measured for this circuit");
 constexpr int WIN[TMK_NMAP] = {256, 16384, 1 << 21, 256};
+// The bake's solver may shift every key of a map by a small constant (a build with START keys at -3 sent every session back to
+// the CPU). Lookups depend only on key differences, so a window starts at -ORIGIN and cells are indexed by key + ORIGIN.
+constexpr int ORIGIN = 64;
 constexpr int ROMW = ((1 + TMK_NROM) + 3) & ~3;       // ints per ROM row
 constexpr int MAX_CAP = 1 << 22;                      // tokens per session: the 23-bit write position of a cell
 
@@ -140,6 +143,7 @@ struct Ctx {
     template <int g> __device__ __forceinline__ uint64_t* bits() const { return P.bm[g] + (size_t)s * BMW<g>; }
     template <int g> __device__ __forceinline__ Ent load(i64 k) const { return ld<g>(grp, lane, k); }
     template <int g> __device__ __forceinline__ void put(i64 k, i64 v0, i64 v1, int at) {
+        k += ORIGIN;
         if ((uint64_t)k >= (uint64_t)W<g>) { fault = 1; return; }
         if constexpr (TMK_MAP_VALS[g] == 1) {
             if (v0 < -256 || v0 > 255) { fault = 1; return; }
@@ -153,10 +157,12 @@ struct Ctx {
         if (k > hi[g]) hi[g] = (int)k;
     }
     template <int g, int n> __device__ __forceinline__ i64 read(i64 q) const {
+        q += ORIGIN;
         if ((uint64_t)q < (uint64_t)W<g>) { const Ent e = load<g>(q); if (e.at) return e.v[n]; }
         return nearest<g>(bits<g>(), grp, lane, lo[g], hi[g], q).v[n];
     }
     template <int g, int n> __device__ __forceinline__ i64 hit(i64 q) const {
+        q += ORIGIN;
         if ((uint64_t)q >= (uint64_t)W<g>) return 0;
         const Ent e = load<g>(q);
         return e.at ? e.v[n] : 0;
