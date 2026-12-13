@@ -175,7 +175,7 @@ def test_css_overrides_exactly_the_stylesheets_custom_properties(home):
     props = set(re.findall(r"--([a-z0-9-]+):", css))
     sheet = open(os.path.join(os.path.dirname(__file__), "..", "tmk", "web", "style.css")).read()
     declared = set(re.findall(r"--([a-z0-9-]+):", sheet.split("* {")[0]))
-    assert props == declared | {"size"}
+    assert props == {d for d in declared if not d.startswith("fs-")}     # --fs-*: text sizes the sheet itself derives from --size
     assert css.startswith(":root { color-scheme: dark; --bg: #05182e;") and '--mono: "JetBrainsMono Nerd Font", ui-monospace' in css
     assert "--sans: var(--mono);" in css and "--size: 9pt;" in css and css.count("\n") == 1
     assert "color-scheme: light" in T.css(T.Theme("l", False, {"background": "#ffffff", "foreground": "#000000"}))

@@ -671,7 +671,7 @@ def test_stats_show_the_turns_of_the_session_including_a_brain_turn():
             await until(pilot, lambda: "brain 50%  (1)" in panel_text(app), "the brain turn")
             text = panel_text(app)
             for part in ("Tokens per turn", "local 50%  (1)", "5.00 s on average", "Latency per command", "cat",
-                         "engine RSS", "212 MB", "41 (180 KB)", "9 (40.2 KB)", "1,234 tokens", "dice, roll", "tok/s"):
+                         "engine RSS", "212 MB", "41 (180 KB)", "9 (40.2 KB)", "context tokens  1,234", "dice, roll", "tok/s"):
                 assert part in text, part
     run(go())
 
