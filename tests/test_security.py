@@ -11,9 +11,9 @@ import re
 import stat
 import string
 import sys
-import threading
 import time
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from types import SimpleNamespace
 
@@ -514,17 +514,9 @@ def test_scrub_rejects_what_is_not_text():
 
 def test_threads_share_one_placeholder_per_value():
     v = Vault(env={})
-    out, errs = [], []
-
-    def work(i):
-        try:
-            out.append(v.scrub(f"{GHP} and bob{i % 5}@example.com"))
-        except Exception as e:      # noqa: BLE001 - the test reports it
-            errs.append(e)
-    ts = [threading.Thread(target=work, args=(i,)) for i in range(40)]
-    [t.start() for t in ts]
-    [t.join() for t in ts]
-    assert not errs and len({o.split(" and ")[0] for o in out}) == 1
+    with ThreadPoolExecutor(40) as pool:      # list() raises what a thread raised
+        out = list(pool.map(lambda i: v.scrub(f"{GHP} and bob{i % 5}@example.com"), range(40)))
+    assert len({o.split(" and ")[0] for o in out}) == 1
     assert len(v._by_ph) == 6
 
 

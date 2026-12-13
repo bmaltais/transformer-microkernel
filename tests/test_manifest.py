@@ -6,13 +6,14 @@ import os
 import random
 import stat
 import sys
+from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk import layers as L  # noqa: E402
-from tmk import manifest as M  # noqa: E402
-from tmk import userfs as U  # noqa: E402
+from tmk import layers as L
+from tmk import manifest as M
+from tmk import userfs as U
 
 ABI = b"\x07" * 32
 OTHER_ABI = b"\x08" * 32
@@ -36,9 +37,9 @@ def change(by="user", reason="changed it", summary="a layer", caps=()):
 
 # ------------------------------------------------------------------ the pieces refuse what they must
 @pytest.mark.parametrize("bad", [
-    dict(kind="verb"), dict(kind=""), dict(name=""), dict(name=" "), dict(name="a\nb"), dict(name="a" * 65), dict(name="a\x1bb"),
-    dict(example=""), dict(example="x\ny"), dict(example="x" * 201), dict(example="x\x00"), dict(example="a‮b"),
-    dict(about="x" * 201), dict(about="a\tb"), dict(about="a\ud800"),
+    {"kind": "verb"}, {"kind": ""}, {"name": ""}, {"name": " "}, {"name": "a\nb"}, {"name": "a" * 65}, {"name": "a\x1bb"},
+    {"example": ""}, {"example": "x\ny"}, {"example": "x" * 201}, {"example": "x\x00"}, {"example": "a\u202eb"},
+    {"about": "x" * 201}, {"about": "a\tb"}, {"about": "a\ud800"},
 ])
 def test_a_capability_refuses_a_bad_field(bad):
     with pytest.raises(M.ManifestError):
@@ -46,9 +47,9 @@ def test_a_capability_refuses_a_bad_field(bad):
 
 
 @pytest.mark.parametrize("bad", [
-    dict(gen=0), dict(gen=-1), dict(gen=True), dict(gen=1.0), dict(gen=2 ** 53), dict(gen="1"),
-    dict(at=""), dict(at="x" * 65), dict(at="a\nb"), dict(by=""), dict(by="b" * 65), dict(reason=""), dict(reason="r" * 201),
-    dict(reason="two\nlines"),
+    {"gen": 0}, {"gen": -1}, {"gen": True}, {"gen": 1.0}, {"gen": 2 ** 53}, {"gen": "1"},
+    {"at": ""}, {"at": "x" * 65}, {"at": "a\nb"}, {"by": ""}, {"by": "b" * 65}, {"reason": ""}, {"reason": "r" * 201},
+    {"reason": "two\nlines"},
 ])
 def test_an_entry_refuses_a_bad_field(bad):
     with pytest.raises(M.ManifestError):
@@ -56,8 +57,8 @@ def test_an_entry_refuses_a_bad_field(bad):
 
 
 def test_a_manifest_refuses_a_bad_shape():
-    for kw in (dict(summary=""), dict(summary=" "), dict(summary="x" * 241), dict(summary="a\nb"), dict(body=""), dict(body="x" * 33),
-               dict(gen=0), dict(gen=True)):
+    for kw in ({"summary": ""}, {"summary": " "}, {"summary": "x" * 241}, {"summary": "a\nb"}, {"body": ""}, {"body": "x" * 33},
+               {"gen": 0}, {"gen": True}):
         with pytest.raises(M.ManifestError):
             man(**kw)
     with pytest.raises(M.ManifestError):
@@ -199,7 +200,7 @@ def history(n, reason="r{}"):
 
 
 def swapped(m, **kw):
-    d = dict(summary=m.summary, capabilities=m.capabilities, generation=m.generation, changelog=m.changelog, body=m.body)
+    d = {"summary": m.summary, "capabilities": m.capabilities, "generation": m.generation, "changelog": m.changelog, "body": m.body}
     d.update(kw)
     return M.Manifest(**d)
 
@@ -280,10 +281,10 @@ def test_commit_writes_reads_back_and_says_nothing_when_nothing_changed(tmp_path
     assert m1.generation == 1
     lay = L.read_layer(path, L.LayerType.MEMORY)
     assert lay.payload == b"body" and M.describe(lay) == m1 and lay.flags & L.FLAG_MANIFEST and lay.private
-    raw, mtime = open(path, "rb").read(), os.stat(path).st_mtime_ns
+    raw, mtime = Path(path).read_bytes(), os.stat(path).st_mtime_ns
     assert M.commit(path, L.LayerType.MEMORY, b"body", ABI, change(reason="again", summary="s", caps=[cap("a")]), names=["a"]) is None
     assert M.commit(path, L.LayerType.MEMORY, b"body", ABI, M.Change("user", "again")) is None      # None keeps summary and capabilities
-    assert open(path, "rb").read() == raw and os.stat(path).st_mtime_ns == mtime                       # no write at all
+    assert Path(path).read_bytes() == raw and os.stat(path).st_mtime_ns == mtime                       # no write at all
     m2 = M.commit(path, L.LayerType.MEMORY, b"body 2", ABI, change(reason="new body", summary="s", caps=[cap("a")]), names=["a"])
     assert m2.generation == 2 and L.read_layer(path).payload == b"body 2"
     two = [cap("a"), cap("b")]
@@ -308,7 +309,7 @@ def test_commit_takes_the_stamp_as_hex_text_too(tmp_path):
 def test_a_refused_commit_changes_nothing_and_never_runs_before_write(tmp_path):
     path = str(tmp_path / "l.tmk")
     M.commit(path, L.LayerType.USER_FS, b"one", ABI, change(summary="s", caps=[cap("a")]), names=["a"])
-    raw, seen = open(path, "rb").read(), []
+    raw, seen = Path(path).read_bytes(), []
     for names in (["a", "b"], [], ["z"]):
         with pytest.raises(M.ManifestError):
             M.commit(path, L.LayerType.USER_FS, b"two", ABI, change(reason="no", summary="s", caps=[cap("a")]), names=names,
@@ -317,37 +318,37 @@ def test_a_refused_commit_changes_nothing_and_never_runs_before_write(tmp_path):
         M.commit(path, L.LayerType.USER_FS, b"two", ABI, change(reason="no", summary="", caps=[cap("a")]))   # an empty summary
     with pytest.raises(L.LayerError):
         M.commit(path, L.LayerType.USER_FS, b"two", b"x" * 31, change(reason="no", summary="s"))
-    assert open(path, "rb").read() == raw and seen == [] and leftovers(tmp_path) == []
+    assert Path(path).read_bytes() == raw and seen == [] and leftovers(tmp_path) == []
     M.commit(path, L.LayerType.USER_FS, b"two", ABI, change(reason="yes", summary="s", caps=[cap("a")]), names=["a"],
-             before_write=lambda: seen.append(open(path, "rb").read() == raw))
+             before_write=lambda: seen.append(Path(path).read_bytes() == raw))
     assert seen == [True]                                                # the old file is still there when before_write runs
 
 
 def test_a_failing_before_write_leaves_the_old_file(tmp_path):
     path = str(tmp_path / "l.tmk")
     M.commit(path, L.LayerType.USER_FS, b"one", ABI, change(summary="s"))
-    raw = open(path, "rb").read()
+    raw = Path(path).read_bytes()
 
     def boom():
         raise OSError("disk full")
     with pytest.raises(OSError):
         M.commit(path, L.LayerType.USER_FS, b"two", ABI, change(reason="x", summary="s"), before_write=boom)
-    assert open(path, "rb").read() == raw and leftovers(tmp_path) == []
+    assert Path(path).read_bytes() == raw and leftovers(tmp_path) == []
 
 
 def test_commit_does_not_replace_a_read_only_layer(tmp_path):
     path = str(tmp_path / "security.tmk")
     L.write_layer(path, L.LayerType.SECURITY, b"rules", ABI, flags=L.FLAG_READ_ONLY, manifest=man(1, [cap("r", "rule")]).encode())
-    raw = open(path, "rb").read()
+    raw = Path(path).read_bytes()
     with pytest.raises(L.LayerError, match="read-only"):
         M.commit(path, L.LayerType.SECURITY, b"other rules", ABI, change(summary="s"))
-    assert open(path, "rb").read() == raw
+    assert Path(path).read_bytes() == raw
 
 
 def test_commit_starts_again_over_a_damaged_layer_or_a_damaged_manifest(tmp_path):
     path = str(tmp_path / "l.tmk")
     for junk in (b"", b"TMK2", b"garbage" * 30):
-        open(path, "wb").write(junk)
+        Path(path).write_bytes(junk)
         assert M.commit(path, L.LayerType.USER_FS, b"new", ABI, change(summary="s")).generation == 1
         assert L.read_layer(path).payload == b"new"
     L.write_layer(path, L.LayerType.USER_FS, b"old", ABI, manifest=b'{"not": "a manifest"}')
@@ -560,9 +561,9 @@ def test_user_code_does_nothing_without_a_stamp_or_a_readable_journal(tmp_path):
     j = journal_file(st, tool("a"))
     assert U.commit_usercode(st, j, "host") is None and not os.path.exists(st.code_path)    # no layer and no stamp to give it
     U.commit_usercode(st, j, "host", "x", ABI, {})
-    raw = open(st.code_path, "rb").read()
-    open(j, "w").write("{broken")
-    assert U.commit_usercode(st, j, "host") is None and open(st.code_path, "rb").read() == raw
+    raw = Path(st.code_path).read_bytes()
+    Path(j).write_text("{broken")
+    assert U.commit_usercode(st, j, "host") is None and Path(st.code_path).read_bytes() == raw
     os.unlink(j)
     assert U.commit_usercode(st, j, "host").generation == 2 and caps_of(st) == {}           # no journal: no tools
 
@@ -571,11 +572,11 @@ def test_user_code_refuses_a_list_too_big_to_describe(tmp_path):
     st = U.StateDir(tmp_path / "s")
     j = journal_file(st, tool("a"))
     U.commit_usercode(st, j, "host", "x", ABI, {})
-    journal_file(st, *[tool(f"t{i}", "t%d %s" % (i, "x" * 150)) for i in range(400)])    # 400 tools: more than 64 KiB of manifest
-    raw = open(st.code_path, "rb").read()
+    journal_file(st, *[tool(f"t{i}", f"t{i} " + "x" * 150) for i in range(400)])    # 400 tools: more than 64 KiB of manifest
+    raw = Path(st.code_path).read_bytes()
     with pytest.raises(L.LayerError):
         U.commit_usercode(st, j, "host")
-    assert open(st.code_path, "rb").read() == raw                        # refused: the layer as it was
+    assert Path(st.code_path).read_bytes() == raw                        # refused: the layer as it was
 
 
 def test_check_tool_runs_before_anything_is_built(tmp_path):
@@ -588,13 +589,13 @@ def test_check_tool_runs_before_anything_is_built(tmp_path):
         for usage in ("", "   ", None):
             with pytest.raises(ValueError, match="brain needs a usage"):
                 U.check_tool(j, "wc2", usage, by)
-    for usage in ("other FILE", "wc2x FILE", " wc2 FILE", "wc2 FILE ", "wc2\nFILE", "wc2 \x1b[31m", "wc2 " + "x" * 200, "wc2 ‮", 5):
+    for usage in ("other FILE", "wc2x FILE", " wc2 FILE", "wc2 FILE ", "wc2\nFILE", "wc2 \x1b[31m", "wc2 " + "x" * 200, "wc2 \u202e", 5):
         with pytest.raises(ValueError, match="usage"):
             U.check_tool(j, "wc2", usage, "user")
     for by in ("", "b" * 65, "a\nb", None, 7):
         with pytest.raises(ValueError, match="author"):
             U.check_tool(j, "wc2", "wc2", by)
-    journal_file(st, *[tool(f"t{i}", "t%d %s" % (i, "x" * 150)) for i in range(400)])
+    journal_file(st, *[tool(f"t{i}", f"t{i} " + "x" * 150) for i in range(400)])
     with pytest.raises(ValueError, match="too big"):
         U.check_tool(j, "wc2", "wc2 FILE", "user")
     os.unlink(j)
@@ -606,9 +607,9 @@ def test_the_journal_is_only_read_and_its_unknown_keys_are_ignored(tmp_path):
     """A journal entry may carry keys this build does not know (a source, a pack): they are neither needed nor changed."""
     st = U.StateDir(tmp_path / "s")
     j = journal_file(st, {**tool("a", "a X"), "source": "/src/a.c", "pack": "p1", "nested": {"k": [1, 2]}}, {**tool("b"), "pack": "p1"})
-    raw = open(j, "rb").read()
+    raw = Path(j).read_bytes()
     U.commit_usercode(st, j, "host", "x", ABI, {})
-    assert list(caps_of(st)) == ["a", "b"] and caps_of(st)["a"][0] == "a X" and open(j, "rb").read() == raw
+    assert list(caps_of(st)) == ["a", "b"] and caps_of(st)["a"][0] == "a X" and Path(j).read_bytes() == raw
     assert [t["name"] for t in U.journal_tools(j)] == ["a", "b"] and U.journal_tools(j)[0]["pack"] == "p1"
 
 

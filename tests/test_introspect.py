@@ -2,13 +2,14 @@
 import os
 import sys
 import time
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk import introspect as I  # noqa: E402
-from tmk import layers as L  # noqa: E402
-from tmk import manifest as M  # noqa: E402
-from tmk import userfs as U  # noqa: E402
-from tmk.kernel import BASE_HELP, builtin_names  # noqa: E402
+from tmk import introspect as I
+from tmk import layers as L
+from tmk import manifest as M
+from tmk import userfs as U
+from tmk.kernel import BASE_HELP, builtin_names
 
 ABI = b"\x07" * 32
 
@@ -53,10 +54,10 @@ def test_layers_come_bottom_to_top_and_missing_ones_are_left_out(tmp_path):
     os.makedirs(os.path.join(st.path, "packs"))
     for p in ("zeta", "alpha"):
         M.commit(os.path.join(st.path, "packs", p + ".tmk"), L.LayerType.PACK, b"x", ABI, M.Change("host", "imported", "a pack"))
-    open(os.path.join(st.path, "packs", "notes.txt"), "w").write("not a layer")
+    Path(os.path.join(st.path, "packs", "notes.txt")).write_text("not a layer")
     assert names(I.layers(st)) == ["base", "security", "policy", "user-code", "user-fs", "evo", "packs/alpha", "packs/zeta"]
     assert names(I.layers(st.path)) == names(I.layers(st))               # a path does as well as a StateDir
-    fs = [i for i in I.layers(st) if i.name == "user-fs"][0]
+    fs = next(i for i in I.layers(st) if i.name == "user-fs")
     assert fs.private and fs.manifest.summary == U.FS_SUMMARY and fs.type == L.LayerType.USER_FS and fs.file == st.fs_path
 
 
@@ -64,9 +65,9 @@ def test_a_layer_without_a_manifest_or_a_damaged_one_has_a_note_and_never_an_exc
     st = U.StateDir(tmp_path / "s")
     L.write_layer(st.fs_path, L.LayerType.USER_FS, U.UserFS().encode(), ABI)                      # an older build
     L.write_layer(os.path.join(st.path, "policy.tmk"), L.LayerType.POLICY, b"{}", ABI, manifest=b"{not json")   # a damaged manifest
-    open(os.path.join(st.path, "security.tmk"), "wb").write(b"junk" * 40)                         # not a layer at all
+    Path(os.path.join(st.path, "security.tmk")).write_bytes(b"junk" * 40)                         # not a layer at all
     L.write_layer(os.path.join(st.path, "memory.tmk"), L.LayerType.USER_CODE, b"{}", ABI)         # the wrong type for its name
-    open(os.path.join(st.path, "trace.tmk"), "wb").write(b"")
+    Path(os.path.join(st.path, "trace.tmk")).write_bytes(b"")
     os.mkdir(os.path.join(st.path, "evo.tmk"))                                                    # a folder
     if hasattr(os, "mkfifo"):
         os.mkfifo(os.path.join(st.path, "reflex.tmk"))                                            # reading it would block for ever
@@ -102,7 +103,7 @@ def test_table_and_explain_say_what_a_layer_offers(tmp_path):
     st = saved_fs(tmp_path)
     j = os.path.join(st.code_dir, "ext_tools.json")
     os.makedirs(st.code_dir)
-    open(j, "w").write('[{"kind": "tas", "name": "wc2", "frame": "x", "usage": "wc2 FILE"}]')
+    Path(j).write_text('[{"kind": "tas", "name": "wc2", "frame": "x", "usage": "wc2 FILE"}]')
     U.commit_usercode(st, j, "user", "added the tool wc2", ABI, {})
     infos = I.layers(st)
     t = I.table(infos)
@@ -131,14 +132,14 @@ def test_a_pack_is_found_by_its_short_name(tmp_path):
 
 def test_a_manifest_holds_no_file_contents_or_typed_lines(tmp_path):
     secret = b"sk-test-0123456789abcdef"
-    st = saved_fs(tmp_path, **{"diary": secret})
+    st = saved_fs(tmp_path, diary=secret)
     for i in I.layers(st):
         assert secret.decode() not in I.explain(I.layers(st), i.name) and "diary" not in I.explain(I.layers(st), i.name)
 
 
 def test_the_answer_follows_a_changed_file_and_a_removed_one(tmp_path):
     st = saved_fs(tmp_path, a=b"1")
-    gen = lambda: [i for i in I.layers(st) if i.name == "user-fs"][0].manifest.generation   # noqa: E731
+    gen = lambda: next(i for i in I.layers(st) if i.name == "user-fs").manifest.generation
     assert gen() == 1
     fs = U.read_saved(st)
     fs.set_file("/home/a", b"2")
@@ -153,7 +154,7 @@ def test_a_warm_read_of_a_state_dir_is_fast(tmp_path):
     j = os.path.join(st.code_dir, "ext_tools.json")
     os.makedirs(st.code_dir)
     import json
-    json.dump([{"kind": "tas", "name": f"t{i}", "frame": "x", "usage": f"t{i} A B"} for i in range(40)], open(j, "w"))
+    Path(j).write_text(json.dumps([{"kind": "tas", "name": f"t{i}", "frame": "x", "usage": f"t{i} A B"} for i in range(40)]))
     U.commit_usercode(st, j, "host", "x", ABI, {})
     os.makedirs(os.path.join(st.path, "packs"))
     for p in "abc":

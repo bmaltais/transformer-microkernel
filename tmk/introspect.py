@@ -172,7 +172,7 @@ def table(infos) -> str:
 def find(infos, name):
     """The layer called `name`: "user-fs", "user-fs.tmk", "packs/x" or just "x" for a pack. None when there is none."""
     name = (name or "").strip()
-    name = name[:-4] if name.endswith(".tmk") else name
+    name = name.removesuffix(".tmk")
     by = {i.name: i for i in infos}
     return by.get(name) or by.get(f"{PACKS}/{name}")
 

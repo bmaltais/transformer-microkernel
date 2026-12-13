@@ -16,6 +16,7 @@ list exactly the `names` the layer really holds. A refused write changes nothing
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import os
 import time
@@ -99,7 +100,7 @@ class Manifest:
         if len(keys) > CAPABILITIES_MAX or len(set(keys)) != len(keys):
             raise ManifestError(f"manifest: at most {CAPABILITIES_MAX} capabilities, each named once")
         gens = [e.generation for e in self.changelog]
-        if not 1 <= len(gens) <= CHANGELOG_MAX or gens[0] != self.generation or any(a <= b for a, b in zip(gens, gens[1:])):
+        if not 1 <= len(gens) <= CHANGELOG_MAX or gens[0] != self.generation or any(a <= b for a, b in itertools.pairwise(gens)):
             raise ManifestError("manifest: the changelog must start at this generation and go back in time")
 
     def encode(self) -> bytes:
