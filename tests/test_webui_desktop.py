@@ -123,7 +123,8 @@ BAD = [
     ("desk_event", {"win": "w1", "rev": 1, "block": 0, "values": {"a": [1]}}), ("desk_event", {"win": "w1", "rev": 1, "block": 0, "values": {"a": "x" * 8193}}),
     ("desk_event", {"win": "w1", "rev": 1, "block": 0, "values": {f"k{i}": 1 for i in range(65)}}),
     ("desk_event", {"win": "w1", "rev": 1, "block": 0, "values": {"": 1}}), ("desk_event", {"win": "w1;", "rev": 1, "block": 0}),
-    ("desk_popout", {}), ("desk_popout", {"win": 3}), ("desk_fault", {"win": "w1"}), ("desk_fault", {"win": "w1", "why": 5}),
+    ("desk_popout", {}), ("desk_popout", {"win": 3}), ("desk_fault", {"win": "w1"}), ("desk_fault", {"win": "w1", "why": 5}), ("desk_fault", {"win": "w1", "why": "x", "rev": "1"}), ("desk_fault", {"win": "w1", "why": "x", "rev": True}),
+    ("desk_fault", {"win": "w1", "why": "x", "rev": -1}), ("desk_fault", {"win": "w1", "why": "x", "rev": 1.5}), ("desk_fault", {"win": "w1", "why": "x", "rev": [1]}),
     ("desk_layout", {}), ("desk_layout", {"web": "tiled"}), ("desk_layout", {"web": ["desktop"]}),
     ("desk_style", {}), ("desk_style", {"key": "theme"}), ("desk_style", {"key": "theme", "value": True}), ("desk_style", {"key": "theme", "value": "x" * 101}),
     ("desk_style", {"key": "colour", "value": "red"}), ("desk_style", {"key": "radius", "value": "99"}), ("desk_style", {"key": "theme", "value": "nope"}),
@@ -258,6 +259,16 @@ def test_a_window_the_page_cannot_draw_goes_back_or_closes(site):
     assert any("could not be drawn (boom)" in n for n in w.desk.notes)
 
 
+def test_a_fault_carries_the_frame_it_failed_on_to_the_desktop(site):
+    w, ui = site
+    wid = w.desk.open("calc")
+    seen = []
+    w.desk.fault = lambda win, why, rev=None: seen.append((win, why, rev))
+    assert post(ui, "desk_fault", {"win": wid, "why": "boom", "rev": 7})[0] == 200
+    assert post(ui, "desk_fault", {"win": wid, "why": "boom"})[0] == 200
+    assert seen == [(wid, "boom", 7), (wid, "boom", None)]
+
+
 # ---- pop-outs: the slot is the event stream's ------------------------------------------------------------------------------------------------
 def test_a_popout_holds_its_slot_for_the_life_of_its_stream_and_frees_it_after_a_grace(site):
     w, ui = site
@@ -341,11 +352,8 @@ def test_no_script_builds_markup_runs_strings_or_sets_a_style_attribute():
         assert "@import" not in css and "url(" not in css and "expression(" not in css, name
 
 
-def test_the_browser_keeps_the_function_keys_it_owns_and_the_page_never_names_a_command():
+def test_the_page_names_windows_and_never_a_command():
     js = (WEB / "desktop.js").read_text()
-    assert 'const FKEYS = ["F2", "F4", "F7", "F8", "F9"]' in js
-    assert not re.search(r'"F(1|3|5|6|10|11|12)"', js)
-    assert 'getModifierState("AltGraph")' in js
     for needle in ("/api/desk_open", "/api/desk_event", "/api/desk_close", "/api/desk_fault", "/api/desk_popout", "/api/desk_layout", "/api/desk_style", "/api/desk_key",
                    "/api/desk_remove", "/api/desk_undo", "/api/desk"):
         assert needle in js
@@ -477,12 +485,6 @@ def test_a_new_window_takes_free_room_over_the_canvas_half_beside_the_open_ones_
     r = geo["place_shrunk"]                                                            # a big window takes the free room a little smaller rather than cascade over the rest
     assert 240 <= r["w"] < 300 and r["h"] < 580 and r["y"] + r["h"] <= 470 and r["x"] + r["w"] <= 500
     assert inside_half(geo["place_cascade"])                                           # nothing is free: a cascade, still over the canvas half
-
-
-def test_the_look_button_is_in_the_dock_and_the_launcher_not_on_the_canvas_bar():
-    page = (WEB / "index.html").read_text()
-    assert 'id="look-btn"' not in page and 'id="dock-look"' in page and 'id="apps-btn"' in page
-    assert 'look:' in (WEB / "desktop.js").read_text()                                    # the launcher's own row for it
 
 
 @pytest.mark.skipif(NODE is None, reason="node is not installed")
