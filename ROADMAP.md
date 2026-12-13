@@ -19,7 +19,7 @@ Each phase has a tracking issue on GitHub (titles as they appear on the tracker)
 | M1: Fast CPU engine | [#8](https://github.com/bmaltais/transformer-microkernel/issues/8) | done (on `main` at `6a85d7b`) |
 | M2: Base ROM + `TMK2` layers + `user-fs.tmk` | [#7](https://github.com/bmaltais/transformer-microkernel/issues/7) | done (on `main` at `cdb3422`) |
 | M3: AI cockpit (`--tui`/`--ui`) + multi-brain router | [#10](https://github.com/bmaltais/transformer-microkernel/issues/10) | done (PR #19) |
-| M4: Continual memory / reflex / consolidation layers | [#11](https://github.com/bmaltais/transformer-microkernel/issues/11) | planned |
+| M4: Continual memory / reflex / consolidation layers | [#11](https://github.com/bmaltais/transformer-microkernel/issues/11) | `reflex.tmk` + `memory.tmk` in the cockpit (this branch); consolidation, encryption and egress scrubbing open |
 | M5: Autonomous self-evolution / packs | [#12](https://github.com/bmaltais/transformer-microkernel/issues/12) | planned |
 
 Planned layers: [#15 Planned TMK2 Layers: security.tmk, policy.tmk, voice.tmk, vision.tmk, and runtime/modality packs](https://github.com/bmaltais/transformer-microkernel/issues/15) (sub-issue of #13).
@@ -200,6 +200,21 @@ Open:
 ## Milestones 4-5 ([#11](https://github.com/bmaltais/transformer-microkernel/issues/11), [#12](https://github.com/bmaltais/transformer-microkernel/issues/12))
 M4: continual memory, reflex and consolidation layers. M5: autonomous self-evolution and packs. See docs/ARCHITECTURE.md.
 
+### M4 status ([#11](https://github.com/bmaltais/transformer-microkernel/issues/11))
+Done: the shared associative layer (`tmk/assoc.py`: hashed features, hard-attention read, delta-rule write with surprise, half-life decay,
+eviction, `TMK2` file with quarantine and rollback slots), `reflex.tmk` (a line answered the same way three times is run without a
+brain; folder-aware; probation after a Base ROM change), `memory.tmk` (facts the user said, overwrite in place, selective forgetting
+that also scrubs rollback copies and the cockpit's history), cockpit routing dialect -> reflex -> memory -> brain, a `remember` action a
+brain may use only for words the user typed in that turn, telemetry (`reflexes`, `reflex_hits`, `brain_calls`, `memories`) and the
+tests of each acceptance criterion (`tests/test_reflex_memory.py`: a reflex hit equals the brain-routed turn; base files and `post` unchanged).
+The lookup runs on the host, not in the engine (reasons in docs/ARCHITECTURE.md, "Reflexes and memory").
+Open:
+- [ ] `trace.tmk` and sleep consolidation into the layers (M5); `context.tmk` stays separate.
+- [ ] Encryption at rest of `memory.tmk` (with `security.tmk`, [#15](https://github.com/bmaltais/transformer-microkernel/issues/15)), and egress scrubbing of remembered facts.
+- [ ] Parameterised reflexes ("first N lines of F"); today a reflex replays fixed commands and can be stale when a folder changed.
+- [ ] Arrow-style routing between several layers by a score, and a LoRA-Flow gate, are not needed with one hard-attention read per layer; revisit with M5 packs.
+- [ ] `vision.tmk` into the memory's latent space.
+
 ### Planned TMK2 layers & modality packs ([#15](https://github.com/bmaltais/transformer-microkernel/issues/15))
 Planned, not started. Details and security invariants: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#planned-tmk2-layers--modality-packs).
 
@@ -209,8 +224,9 @@ Planned, not started. Details and security invariants: [docs/ARCHITECTURE.md](do
 - **M3 (#10)**: design the cockpit and multi-brain router behind the `security.tmk` boundary. Remote brains and `--net`
   go through egress scrubbing, and inputs carry provenance/trust tags. `policy.tmk` profiles govern filesystem, network and
   spend caps for cockpit actions. `style.tmk` shapes the cockpit/canvas, and `bridge.tmk` holds host-tool adapters.
-- **M4 (#11)**: `reflex.tmk` / `memory.tmk` consolidation reads `trace.tmk`. `context.tmk` stays separate from `memory.tmk`.
-  Untrusted inputs are never written into memory or reflexes. `memory.tmk` and `trace.tmk` are encrypted at rest.
+- **M4 (#11)**: `reflex.tmk` / `memory.tmk` consolidation reads `trace.tmk` (open; the layers themselves are done). `context.tmk` stays
+  separate from `memory.tmk`. Untrusted inputs are never written into memory or reflexes (done). `memory.tmk` and `trace.tmk` are
+  encrypted at rest (open).
   `vision.tmk` maps images into `memory.tmk`'s latent space.
 - **M5 (#12)**: the `security.tmk` tripwire referees `evo.tmk` candidates (kills/rolls back exfiltration, permission widening,
   out-of-bounds drift). `packs/*.tmk`, including the modality packs, are signed and capability-scoped. Sleep passes distill

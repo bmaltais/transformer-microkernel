@@ -26,6 +26,7 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
 | `tmk/shell.py`, `session.py`, `console.py`, `ssh_server.py` | one live engine and its consoles |
 | `tmk/evolve.py`, `selfcheck.py` | growing code, its gates, and POST |
 | `tmk/cockpit.py` and its neighbours | the cockpit: see the diagram in ARCHITECTURE.md |
+| `tmk/assoc.py`, `reflex.py`, `memory.py` | M4: the associative layer (`TMK2` files `reflex.tmk`, `memory.tmk` in the state dir) and the two layers on it. The lookup runs on the host. |
 
 ## Rules that must hold
 1. **Bit-exact.** The engine's token trace equals the reference interpreter's, with and without `--no-fused` (the generic sparse path)
@@ -39,7 +40,12 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
    through `sanitize()`.
 6. **Secrets stay in the environment.** Config names the variable; errors, logs and stored documents never hold the value.
 7. **TMK2 header contract** (`tmk/layers.py`): 64-byte header (magic, format/ABI version, `layer_type` BASE=0 USER_FS=1 USER_CODE=2 REFLEX=3 MEMORY=4 EVO=5 PACK=6, `base_abi_hash`, payload size, checksum). New layers add a type; they do not change the header. Loads are bounds-checked; writes are atomic.
-8. **State-dir isolation.** User state (`--state-dir`, default `$XDG_DATA_HOME/tmk-os/default`) lives outside the repo. Never overwrite `user-fs.tmk` with a partial state: a failed mount disables write-back, and a bad layer is quarantined under a unique name.
+8. **Who may write `reflex.tmk` and `memory.tmk`.** A reflex is taught only by a typed line (no attachment, UI callback or mini-app) that the first brain
+   answered cleanly with run actions. Memory is written by the user (`:remember`, "remember that ...") and by a brain's `remember` action only when its text
+   is quoted from the line the user typed in the same turn (`assoc.mentions`). Text from a file, a page, an attachment or a mini-app never is. A new
+   writer needs the same test as `tests/test_reflex_memory.py` (hostile page, mini-app, secret). Forgetting must reach the layer files, their rollback
+   slots and quarantined copies, the history and the cockpit's in-memory turns.
+9. **State-dir isolation.** User state (`--state-dir`, default `$XDG_DATA_HOME/tmk-os/default`) lives outside the repo. Never overwrite `user-fs.tmk` with a partial state: a failed mount disables write-back, and a bad layer is quarantined under a unique name.
 
 ## Known limits
 - ramfs: 32 inodes x 128 KiB per file (FCAP), pipes 128 KiB, command line 511 bytes. The buffers sit at fixed addresses from 0x20000
@@ -64,6 +70,10 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
   128 KiB at `0x20000`, zeroed at every start. A compiled tool stores only through `tmk_sb`/`tmk_sw`, which drop a store outside tool
   RAM (a wild pointer, an index past an array, a write into `argv` change nothing); loads are not checked. The exit status
   (`return n`) is not shown by the kernel's shell.
+
+- **M4 layers:** a reflex replays fixed commands, so it can be stale when a folder's content changed (`?line` asks a brain again). `reflex.tmk` and
+  `memory.tmk` are not encrypted. Remembered facts go to the brain you configured, in the prompt. An older value of a fact replaced in an earlier session leaves
+  the history only if a layer copy still holds it.
 
 ## How to
 - **Add a builtin to the base kernel:** write `kernel/builtins/<name>.c` with `static int cmd_<name>(void)`, add the name to
