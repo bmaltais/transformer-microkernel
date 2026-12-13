@@ -26,8 +26,8 @@ OPBYTE = {"return": 0x0F, "call": 0x10, "br": 0x0C, "br_if": 0x0D, "drop": 0x1A,
           "i32.gt_s": 0x4A, "i32.gt_u": 0x4B, "i32.le_s": 0x4C, "i32.le_u": 0x4D, "i32.ge_s": 0x4E, "i32.ge_u": 0x4F,
           "i32.add": 0x6A, "i32.sub": 0x6B, "output": 0xFF}
 BYTEOP = {v: k for k, v in OPBYTE.items()}
-_HDR = re.compile(r"TMKS1 ([A-Za-z0-9_-]{1,15}) (\d+) (\d+)\n")
-_END = re.compile(r"END (-?\d+) (-?\d+)")
+_HDR = re.compile(r"TMKS1 ([A-Za-z0-9_-]{1,15}) (\d{1,7}) (\d{1,7})\n")
+_END = re.compile(r"END (-?\d{1,10}) (-?\d{1,10})")
 _LINE = re.compile(r"([0-9a-f]{2}) ([0-9a-f]{8})(?: R1:([A-Za-z0-9_]{1,15}))?")
 MAX_INS = 16384
 
@@ -108,7 +108,9 @@ def verify_body(fr, ksyms):
                 raise ValueError(f"tas verify: internal call at {i} must target a function start")
             if op != "call" and not mine <= t < end:
                 raise ValueError(f"tas verify: pc {i} {op} target {t} leaves its function")
-        if op == "call" and rel is not None:
+        if rel is not None and op != "call":   # linking would replace the immediate that is checked here
+            raise ValueError(f"tas verify: relocation on {op} at {i}")
+        if rel is not None:
             if rel not in funcs or rel == "ext_dispatch":
                 raise ValueError(f"tas verify: unknown extern {rel}")
         if op == "return" and declared[i] != mine:

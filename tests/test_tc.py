@@ -744,7 +744,8 @@ def test_tc_review_findings_match_gcc():
 
 def test_tc_refuses_what_it_would_get_wrong():
     bad = [("int main() { puti('\\a'); return 0; }", "bad literal"), ('int main() { puts("\\x41"); return 0; }', "bad literal"),
-           ("int a[1073741825];\nint main() { return 0; }", "line 1: too big"), ("char a[131073];\nint main() { return 0; }", "line 1: too big")]
+           ("int a[1073741825];\nint main() { return 0; }", "line 1: too big"), ("char a[131073];\nint main() { return 0; }", "line 1: too big"),
+           ("int " + "n" * 300 + ";\nint main() { return 0; }", "bad name")]
     for (src, msg), (tas, err) in zip(bad, tc_batch([b[0] for b in bad])):
         assert tas is None and msg in err, (src, err)
 

@@ -425,7 +425,10 @@ class Runtime:
                     self._remember(cmd, step["generated_tokens"])
                     self._rescan()
                     self._sync_if_costly()
-            return {"text": strip_echo(step["stdout"]), "tokens": step["generated_tokens"], "seconds": round(step["wall_seconds"], 3),
+            # a frame the splicer refused (the program is full, a bad frame): the kernel printed it and cannot know
+            refused = [f"{r.get('tool_name')}: not added to the weights: {_plain_reason(r.get('reason', 'rejected'))}\n"
+                       for r in (*(step.get("persist") or ()), *([step["tas"]] if step.get("tas") else ())) if not r.get("pass")]
+            return {"text": strip_echo(step["stdout"]) + "".join(refused), "tokens": step["generated_tokens"], "seconds": round(step["wall_seconds"], 3),
                     "missing": miss, "aborted": step.get("aborted")}
 
     def _rescan(self):

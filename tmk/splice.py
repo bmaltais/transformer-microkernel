@@ -540,7 +540,7 @@ def parse_wfs_frames(stdout):
     import re
 
     out = []
-    for m in re.finditer(r"TMKW1 (\S+) (\d+) (-?\d+) (-?\d+)\n([0-9a-f]*)\n", stdout):
+    for m in re.finditer(r"TMKW1 (\S+) (\d{1,7}) (-?\d{1,10}) (-?\d{1,10})\n([0-9a-f]*)\n", stdout):
         path, n, s1, s2, hx = m.group(1), int(m.group(2)), int(m.group(3)), int(m.group(4)), m.group(5)
         if len(hx) != 2 * n:
             raise ValueError(f"TMKW1 {path}: {len(hx)} hex digits for {n} bytes")

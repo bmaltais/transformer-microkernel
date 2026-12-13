@@ -1523,11 +1523,9 @@ class EvolvingShell:
             from .splice import parse_wfs_frames
 
             try:
-                frames = parse_wfs_frames(step["stdout"])
+                step["persist"] = [self.persist_file(pth, data) for pth, data in parse_wfs_frames(step["stdout"])]
             except ValueError as e:
-                frames = []
-                notes.append({"persist_error": str(e)})
-            step["persist"] = [self.persist_file(pth, data) for pth, data in frames]
+                step["persist"] = [{"pass": False, "tool_name": "persist", "reason": str(e)}]
         if "tas" in cmds and "TMKS1 " in step["stdout"]:
             from .tas import find_frame
 

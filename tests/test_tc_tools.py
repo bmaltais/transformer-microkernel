@@ -257,7 +257,7 @@ def test_the_dry_run_starts_a_tool_with_no_arguments_and_refuses_one_that_never_
     assert rt.tools() == tools and "spin" not in rt.commands() and state_of(rt) == before   # the session goes on, nothing changed
     assert out(rt, "twice yes") == "yes\nyes\n"
     res = build(rt, "negret", "int negret() {\n  puts(\"x\");\n  return 0 - 1;\n}\n")     # a negative status reads as 'command not found'
-    assert not res["ok"] and "negative" in res["error"] and "negret" not in rt.commands()
+    assert res["ok"] and "not found" not in rt.run("negret")["text"], res      # a negative exit status becomes 1
     hang = "int hang(int argc, char **argv) {\n  if (argc < 2) return 0;\n  while (1) argc = argc + 1;\n  return 0;\n}\n"
     built(rt, "hang", hang)                                         # ends on empty input, so the dry run lets it in
     t0 = time.time()
@@ -308,3 +308,21 @@ def test_a_state_dir_of_the_old_kernel_upgrades(tmp_path):
         assert out(again, "cubes") == "1,8,27,64,end\n"
     finally:
         again.close()
+
+
+def test_a_tool_cannot_write_a_file_through_a_descriptor_it_opened(rt):
+    """close(1) then open(f) must not make f the standard output."""
+    r = rt.build("clob", "int main(int c, char **v) {\n  int f;\n  if (c < 2) return 0;\n  close(1); close(2); close(0);\n  f = open(v[1]);\n"
+                         "  print(\"EVIL\"); puti(f); close(f);\n  return 0;\n}")
+    assert r["ok"], r
+    out = rt.run("clob /home/canary")["text"]
+    assert out.startswith("EVIL") and int(out[4:]) >= 3
+    assert rt.run("cat /home/canary")["text"] == "do not touch\n"
+
+
+def test_a_refused_persist_says_so(rt, monkeypatch):
+    from tmk import splice as S
+
+    monkeypatch.setattr(S, "MAX_PROGRAM", 1000)
+    out = rt.run("persist /home/canary")["text"]
+    assert "/home/canary: not added to the weights: " in out

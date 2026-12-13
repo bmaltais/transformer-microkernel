@@ -203,3 +203,13 @@ def test_tas_of_a_full_size_source_leaves_the_next_file_it_writes_to_intact(sess
     sess.sh.run("tas /tmp/full.s > /tmp/full.t")
     files = dma.dump(sess.sh).files()
     assert files["/tmp/full.t"].startswith(b"TMKS1 full 2 0\n") and files["/tmp/full.s"] == src
+
+
+@built
+def test_cat_refuses_its_own_output_file_and_a_failed_redirect_leaks_no_pipe(sess):
+    sess.run("echo ab > /tmp/own")
+    assert "input is the output file" in strip_echo(sess.run("cat /tmp/own >> /tmp/own")["stdout"])
+    assert strip_echo(sess.run("cat /tmp/own")["stdout"]) == "ab\n"
+    for _ in range(40):
+        sess.run("echo a | cat > /nodir/x")
+    assert strip_echo(sess.run("echo a | cat | wc")["stdout"]).split()[0] == "1"

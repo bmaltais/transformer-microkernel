@@ -268,3 +268,14 @@ def test_tas_costs_at_most_5000_tokens_per_instruction_on_a_realistic_mix():
         costs[n] = st["generated_tokens"] / len(fr["ins"])
     sh.close()
     assert max(costs.values()) <= 5000, costs
+
+
+def test_verifier_refuses_a_relocation_that_is_not_on_a_call():
+    """Linking replaces the immediate of a relocated instruction, after it was checked: a `br` with one would jump into the kernel."""
+    from tmk.tas import verify_body
+
+    ks = json.load(open(ksyms_path()))
+    for op in ("br", "br_if", "return", "i32.store", "local.get"):
+        for rel in ("tmk_putc", "no_such"):
+            with pytest.raises(ValueError, match="relocation on"):
+                verify_body({"ins": [("i32.const", 0, None), (op, 0 if op != "return" else 0xFFFFFFFE, rel), ("i32.const", 0, None), ("return", 0xFFFFFFFC, None)]}, ks)

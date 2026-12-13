@@ -231,6 +231,7 @@ static int k_write(int fd, const char *buf, int n) {
     char *d;
     if (fp->kind == F_CONS) { while (i < n) { putchar(buf[i]); i++; } return n; }
     if (fp->kind == F_FILE) {
+        if (fp->mode == M_READ) return -1;
         struct inode *ip = &itab[fp->ino];
         m = FCAP - fp->off;
         d = fdata_of(fp->ino) + fp->off;
@@ -517,7 +518,8 @@ ABI __attribute__((export_name("tmk_getc"))) int tmk_getc(int fd) {
     if (k_read(fd, (char *)&c, 1) != 1) return -1;
     return c;
 }
-ABI __attribute__((export_name("tmk_close"))) int tmk_close(int fd) { return k_close(fd); }
+/* 0 to 2 stay open: the next open would take the number, and output would go to that file */
+ABI __attribute__((export_name("tmk_close"))) int tmk_close(int fd) { return fd < 3 ? -1 : k_close(fd); }
 ABI __attribute__((export_name("tmk_strlen"))) int tmk_strlen(const char *s) { return slen(s); }
 ABI __attribute__((export_name("tmk_strcmp"))) int tmk_strcmp(const unsigned char *a, const unsigned char *b) {
     while (*a) { if (*a != *b) break; a++; b++; }
@@ -665,7 +667,7 @@ static void run_line(const char *s, const char *e) {
         int rd_end = -1;
         /* stdin */
         cur = sh;
-        if (prev_rd >= 0) { p->fd[0] = prev_rd; }
+        if (prev_rd >= 0) { p->fd[0] = prev_rd; prev_rd = -1; }   /* the process owns it now: reap puts it, also after an error below */
         else if (st == 0) { if (redir_in) { int fd = open(redir_in, M_READ); if (fd < 0) { err("sh", "no such file", redir_in); cur = sh; reap(p); break; } p->fd[0] = sh->fd[fd]; sh->fd[fd] = -1; } else { p->fd[0] = 0; ftab[0].refs++; } }
         else { p->fd[0] = 0; ftab[0].refs++; }
         /* stdout */

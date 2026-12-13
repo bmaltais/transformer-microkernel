@@ -193,7 +193,7 @@ static int tc_find(const char *s, int n, int h) {
     return -1;
 }
 static void tc_ins(int i, int h) { tc_fts = -1; tc_nx[i] = tc_hg[h] == tc_gen ? tc_hi[h] : 0; tc_hg[h] = tc_gen; tc_hi[h] = i + 1; }
-static int tc_set(int i, int n, int kind, int ty, int val, int ar) { tc_sl[i] = n; tc_sk[i] = kind; tc_sy[i] = ty; tc_sa[i] = ar; tc_sv[i] = val; return i; }
+static int tc_set(int i, int n, int kind, int ty, int val, int ar) { if (n > 255) tc_fail("bad name", 0); tc_sl[i] = n; tc_sk[i] = kind; tc_sy[i] = ty; tc_sa[i] = ar; tc_sv[i] = val; return i; }
 static int tc_addg(const char *s, int n, int kind, int ty, int val, int ar) {      /* a global; an old one of that name is replaced */
     int h = tc_hash(s, n), i = tc_find(s, n, h);
     if (i >= 0) { tc_sn[i] = (char *)s; return tc_set(i, n, kind, ty, val, ar); }
@@ -353,7 +353,7 @@ static void tc_words(int ts, int tl, int nl, const char *fn, int n) {      /* th
     int save = tc_p, end = ts + tl, k = 0;
     unsigned char *wb = (unsigned char *)&tc_w;
     tc_p = ts; tc_w = 0;
-    while (tc_p < end || nl) {
+    while ((tc_p < end || nl) && !tc_bad) {
         if (tc_p < end) wb[k] = tc_esc(); else { wb[k] = 10; nl = 0; }
         k++;
         if (k == 4) { tc_const(tc_w); tc_m(fn, n); tc_w = 0; k = 0; }
