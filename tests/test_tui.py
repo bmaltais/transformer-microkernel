@@ -210,6 +210,31 @@ def test_ctrl_c_cancels_a_running_turn_and_keeps_the_prompt_editable():
     run(go())
 
 
+@pytest.mark.parametrize("end", ["done", "cancelled", "failed"])
+def test_a_turn_a_window_started_makes_the_bar_busy_keeps_a_typed_line_and_ends_with_its_done(end):
+    async def go():
+        fc = FakeCockpit()
+        async with session(fc) as (app, pilot):
+            fc.emit("input", text="[ui] why", attachments=[], app=True)           # an app's `ask`: the cockpit brackets it, the screen did not start it
+            await until(pilot, lambda: app.turn is not None, "the turn")
+            fc.emit("status", text="the brain is thinking")
+            await until(pilot, lambda: "BUSY" in app.state() and "the brain is thinking" in app.state(), "the bar")
+            assert "Ctrl+C cancels" in str(app.query_one("#status").render()) and str(app.summary([]).plain).startswith("BUSY")
+            await typed(pilot, "next")
+            await pilot.press("enter")
+            assert fc.sent == [] and prompt(app).value == "next" and "busy: a turn is running" in shown(app)      # kept, not lost
+            if end == "cancelled":
+                await pilot.press("ctrl+c")                                      # cancels the turn instead of clearing the line or arming the exit
+                await until(pilot, lambda: fc.cancelled.is_set(), "the cancel")
+                assert prompt(app).value == "next"
+            fc.emit("done", ok=end == "done", cancelled=end == "cancelled", seconds=0.1)
+            await until(pilot, lambda: app.turn is None, "the end")
+            assert app.state() == "idle"
+            await pilot.press("enter")                                           # the line goes now
+            await until(pilot, lambda: fc.sent, "the send")
+    run(go())
+
+
 def test_ctrl_c_idle_clears_the_line_then_a_second_one_leaves_unless_late(monkeypatch):
     async def go():
         async with session(FakeCockpit()) as (app, pilot):

@@ -45,6 +45,9 @@ async def screens(make_tui) -> dict:
         app.cockpit.emit("error", text="it failed")
         app.cockpit.emit("ui", ui="u1", pinned="demo", payload={"title": "Every old block", "blocks": BLOCKS})
         await settle(pilot, app, 1)
+        app.turn = None      # main's screen had no `done` for that input (it would add a turn to the stats): it is idle there
+        app.refresh_status()
+        await settle(pilot, app)
         out["a card of the transcript 100x50"] = text_of(app)
         for key, name in (("f2", "stats"), ("f3", "canvas"), ("f4", "brains"), ("f5", "layers")):
             await pilot.press(key)
