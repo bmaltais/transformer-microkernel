@@ -353,7 +353,10 @@ function block(b, i, ui, title) {
   }
 }
 
-function cell(v, num) { return h("td", { class: num ? "num" : "", text: v == null ? "" : String(v) }); }
+function cell(v, num) {
+  const text = v == null ? "" : String(v);
+  return h("td", { class: num ? "num" : text.length > 40 && text.includes(" ") ? "long" : "", text });
+}
 
 // opt.num: the right-aligned columns when their cells are text (units); never read from a payload.
 function table(b, onRow, opt = {}) {
