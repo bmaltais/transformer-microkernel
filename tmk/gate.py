@@ -34,7 +34,15 @@ from urllib.parse import urlsplit
 from . import policy as P
 from .actions import UI_KINDS, Reply, validate
 from .net import on_allowlist
-from .security import NAME_PROVENANCE, Labels, Trust, Vault, VaultFull, allowed, without_paging
+from .security import (
+    NAME_PROVENANCE,
+    Labels,
+    Trust,
+    Vault,
+    VaultFull,
+    allowed,
+    without_paging,
+)
 
 DOC_LABELS = "/sys/doc-provenance.json"
 WITHHELD = "[withheld: too many distinct secrets in this session]"
@@ -166,12 +174,13 @@ class Gate:
         if self.spend is not None:
             self.spend.charge(self.policy, getattr(brain, "cost", 0.0))
 
-    def ask(self, brain, system, prompt, parse, attachments=(), cancel=None, whole=True) -> Answer:
+    def ask(self, brain, system, prompt, parse, attachments=(), cancel=None, whole=True, conversation=None) -> Answer:
         """THE call of a brain: every caller (a turn, a sleep pass, an evolution round) comes through here, so none can skip a step. The policy
         first (P.Denied when it allows no remote brain), the secret check (the text is scrubbed whole, so a secret a clip would have cut is
         found; `whole`: a full vault refuses the call with P.Denied, a turn that tells the user passes False and sends the withheld marker),
         the day's calls (P.Denied past a cap; a call that fails still counts), then the brain: `system` goes as it is (it holds no user text).
-        The answer is parsed, and only then are the secrets put back, so a secret with a quote in it cannot break the JSON."""
+        The answer is parsed, and only then are the secrets put back, so a secret with a quote in it cannot break the JSON. `conversation`: the
+        brain's Conversation (tmk/conversation.py), which asks it in its own way; the policy, the scrub and the count are the same."""
         if why := self.brain_problem(brain):
             raise P.Denied(why)
         try:
@@ -182,7 +191,8 @@ class Gate:
             self.withheld, text = True, WITHHELD
         files = tuple(replace(a, name=self.scrub(a.name)) for a in attachments)
         self.charge(brain)
-        raw = brain.ask(system, text, files, cancel=cancel)
+        target = conversation or brain
+        raw = target.ask(system, text, files, cancel=cancel)
         try:
             return Answer(raw, self.restore(parse(raw)), "")
         except ValueError as e:      # ActionError is one
