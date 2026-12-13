@@ -97,7 +97,7 @@ def test_parse_refuses_what_the_kernel_cannot_hold_whole():
     ("echo a > x > y", "more than one > in a line"), ("echo a > x >> y", "more than one > in a line"), ("cat < x < y", "more than one < in a line"),
 ])
 def test_a_line_the_shell_cannot_carry_out_as_written_is_refused_whole(line, why):
-    """An empty stage, a redirect with no file name, a second > or <, a < after the first stage and a > before the last: no stage, no effect."""
+    """An empty stage, a redirect with no file name, a second > or <: no stage, no effect."""
     assert P._parse(line) == ([], None, None, why) and P.refusal(line) == why
     assert fx(f"touch /tmp/a; {line}; touch /tmp/b").writes == ("/tmp/a", "/tmp/b")     # the other parts of a line still run
     assert P.quiet_problem(line) == "the kernel refuses the line"

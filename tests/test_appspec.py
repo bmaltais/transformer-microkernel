@@ -157,6 +157,13 @@ def test_a_line_the_kernel_always_refuses_is_refused_when_the_spec_is_checked(co
     assert "handlers.toml: on.save.do[0]" in said and f"the shell refuses it: {says}" in said
 
 
+def test_a_line_the_kernel_refuses_only_for_an_empty_value_is_accepted(counter):
+    run(counter, "echo hi > /tmp/counter{n}")
+    assert "the shell refuses" not in refused(counter)
+    assert appspec._line_problem(P.DEV, {"run": "echo hi > {path}"}, ()) == appspec._line_problem(P.DEV, {"run": 'echo hi > "{path}"'}, ())
+    assert "the shell refuses it" in appspec._line_problem(P.DEV, {"run": "echo {path} | | cat"}, ())
+
+
 def test_a_quiet_line_only_reads_and_a_nested_step_is_found_too(counter):
     run(counter, "echo 1 > /tmp/x", into=True)
     assert "a line with into only reads: it would write files" in refused(counter)

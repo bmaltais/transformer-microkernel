@@ -59,6 +59,17 @@ def test_a_line_the_kernel_refuses_is_never_run_as_typed(line):
     assert not calls([line.split("; ")[-1]], "ls") and command_spans(line.split("; ")[-1]) == []
 
 
+@pytest.mark.parametrize("line", ["ls || " + "and then please explain " * 30, "| name | size | " * 40, "ls | | " + "w" * 600, "ls | " * 200])
+def test_a_long_text_with_an_empty_stage_goes_to_the_brain(line):
+    """Over the kernel's size the refusal names the length, not the stage: a pasted table or question must still be read without a fault."""
+    assert len(line) > 511 and interpret(line, KNOWN).kind == "ask" and command_spans(line) == []
+
+
+def test_an_ampersand_before_a_file_name_is_a_blank_as_it_is_to_the_kernel():
+    assert [w for *_, w in command_spans("< & cat rm notes.txt")] == ["rm"] and [w for *_, w in command_spans("echo a > & f")] == ["echo"]
+    assert command_spans("cat a > && ls") == []
+
+
 def test_the_hex_write_command_still_runs_as_typed():
     for line in ("write f 6869", "write -a f 6869"):
         assert interpret(line, KNOWN) == Intent("run", line, "native")
