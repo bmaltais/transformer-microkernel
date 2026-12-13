@@ -12,8 +12,8 @@ echo "[3/3] building the engine: sparse C++ core, then the circuit compiled from
 engine() { ${CXX:-g++} -O3 -march=native -std=c++17 -pthread -Wall -Wextra \
   -isystem vendor/transformer-vm/transformer_vm/attention -Ibuild-out "$@" engine/tmk_engine.cpp; }
 engine -o build-out/tmk_engine.new
-if uv run python -m tmk.fuse build-out/microkernel.bin --hash "$(build-out/tmk_engine.new build-out/microkernel.bin --circuit-hash)" \
-    --out build-out/tmk_circuit.h; then
+hash=$(build-out/tmk_engine.new build-out/microkernel.bin --circuit-hash)
+if uv run python -m tmk.fuse build-out/microkernel.bin --hash "$hash" --out build-out/tmk_circuit.h; then
   engine -DTMK_FUSED -o build-out/tmk_engine.new
 else
   echo "  WARNING: these weights do not compile to a circuit; the engine falls back to the generic sparse path" >&2

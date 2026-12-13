@@ -54,7 +54,7 @@ template <class T> struct Lazy {   // zero-filled array whose pages cost memory 
 };
 
 struct Fused {
-    struct Rom { int op; int v[TMK_NROM]; };
+    struct Rom { i64 v[TMK_NROM]; int op; };
     struct E1 { int at; int v; };                 // at = position + 1 of the latest write, 0 = never written
     struct E2 { int at; i64 v[2]; };
     static constexpr size_t WINDOW[2] = {1u << 24, 1u << 20};          // RAM, everything else
@@ -66,7 +66,7 @@ struct Fused {
     std::map<i64, E2> far[TMK_NMAP];
     i64 lo[TMK_NMAP], hi[TMK_NMAP];               // bounds of the keys ever written inside the window
     struct Rec { int g; i64 k; E2 old; };
-    std::vector<Rec> log; bool armed = false;
+    std::vector<Rec> log; bool armed = false; int arm_at = 0;   // only the first overwrite of an entry older than arm_at is logged
     struct { i64 reg[TMK_NREG], sum[TMK_NSUM]; } snap;
 
     explicit Fused(size_t max_tokens) {
@@ -82,6 +82,7 @@ struct Fused {
     template <class KB> static bool make_rom(const KB& kb, std::vector<Rom>& out) {
         if (!kb.on || (int)kb.cols.size() != TMK_NROM || kb.a.empty()) return false;
         long long N = kb.a.back() + 2;
+        if (N > (1 << 20) + 2) return false;                        // the engine's limit on program length
         int at[TMK_NROM];
         for (int i = 0; i < TMK_NROM; i++) {
             at[i] = -1;
@@ -95,9 +96,7 @@ struct Fused {
             Rom& r = out[(size_t)n];
             for (int i = 0; i < TMK_NROM; i++) {
                 size_t c = (size_t)at[i] * (kb.K + 1) + m;
-                long long v = n * kb.P1[c] - kb.P2[c];
-                if (v < INT_MIN || v > INT_MAX) return false;
-                r.v[i] = (int)v;
+                r.v[i] = n * kb.P1[c] - kb.P2[c];
             }
             r.op = -1;
             for (int o = 0; o < TMK_NOPS && r.op < 0; o++) {
@@ -125,8 +124,9 @@ struct Fused {
         } else if (e.at) far[g][k] = e;
         else far[g].erase(k);
     }
+    void keep(int g, i64 k) { E2 e = load(g, k); if (e.at <= arm_at) log.push_back({g, k, e}); }
     template <int g> inline void put1(i64 k, i64 v, int at) {
-        if (__builtin_expect(armed, 0)) log.push_back({g, k, load(g, k)});
+        if (__builtin_expect(armed, 0)) keep(g, k);
         if (__builtin_expect((uint64_t)k < WINDOW[g != TMK_MEM], 1)) {
             m1[g].p[k] = {at, (int)v};
             if (k < lo[g]) lo[g] = k;
@@ -134,7 +134,7 @@ struct Fused {
         } else far[g][k] = E2{at, {v, 0}};
     }
     template <int g> inline void put2(i64 k, i64 v0, i64 v1, int at) {
-        if (__builtin_expect(armed, 0)) log.push_back({g, k, load(g, k)});
+        if (__builtin_expect(armed, 0)) keep(g, k);
         if (__builtin_expect((uint64_t)k < WINDOW[g != TMK_MEM], 1)) {
             m2[g].p[k] = {at, {v0, v1}};
             if (k < lo[g]) lo[g] = k;
@@ -175,7 +175,7 @@ struct Fused {
     void put_hist(int token, i64 pos) { const short* e = TMK_EMB[token]; (void)e; TMK_CIRCUIT_HIST }
 
     // ---- turn snapshots
-    void arm() { log.clear(); armed = true; memcpy(snap.reg, reg, sizeof reg); memcpy(snap.sum, sum, sizeof sum); }
+    void arm(i64 pos) { log.clear(); armed = true; arm_at = (int)pos + 1; memcpy(snap.reg, reg, sizeof reg); memcpy(snap.sum, sum, sizeof sum); }
     void disarm() { armed = false; log.clear(); }
     void restore() {
         if (!armed) return;

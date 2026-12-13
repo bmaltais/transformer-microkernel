@@ -1,4 +1,4 @@
-"""Circuit compiler (Issue #8): baked weights -> straight-line integer code for tmk_engine and the CUDA megakernel.
+"""Circuit compiler (Issue #8): baked weights -> straight-line integer code for the CPU engine and the CUDA kernel.
 
 The non-ROM part of a baked model is the same small interpreter circuit for every program. This module executes the weights
 symbolically once, proves the structure it relies on, and writes it down as C (build-out/tmk_circuit.h):
@@ -61,6 +61,19 @@ class Lin:
         return all(float(v).is_integer() for v in self.t.values())
 
 
+def raw_knot(g, v, o):
+    """(input column, constant column) of a neuron relu(x[in] - a*x[one]) * x[one] with integer outputs, else None: the same
+    test as knot_of() in engine/tmk_engine.cpp."""
+    one = np.nonzero(v)[0]
+    if len(one) != 1 or v[one[0]] != 1.0:
+        return None
+    inp = [c for c in np.nonzero(g)[0] if c != one[0]]
+    a = -g[one[0]]
+    if len(inp) != 1 or g[inp[0]] != 1.0 or not 0 <= a <= 1e9 or a != np.floor(a) or np.any(o != np.floor(o)) or np.any(abs(o) > 1e12):
+        return None
+    return int(inp[0]), int(one[0])
+
+
 class Circuit:
     def __init__(self, path):
         self.m = m = TMK1(path)
@@ -83,6 +96,7 @@ class Circuit:
         self.ids = {("one",): 0}
         self.tables = {}                  # (K key, C key, V key) -> table index
         self.table_defs = []
+        self.table_src = []               # (layer, head, value index) a table was read from
         self.run()
 
     def atom(self, *d):
@@ -106,6 +120,8 @@ class Circuit:
         self.start = self.names.index("start")
         others = np.any(self.emb != 0, axis=1)                   # halt has no embedding: it is never fed back
         others[self.start] = False
+        if {i for i in range(m.V) if not np.any(self.emb[i])} != {m.stop}:
+            raise Unsupported("a token other than halt has no embedding")
         ones = [c for c in range(D) if np.all(self.emb[others, c] == 1.0) and self.emb[self.start, c] == 0.0]
         x = []
         for c in range(D):
@@ -175,6 +191,7 @@ class Circuit:
             if tk not in self.tables:
                 self.tables[tk] = len(self.table_defs)
                 self.table_defs.append((K, clear, v))
+                self.table_src.append((l, h, len(res)))
             res.append(self.A("read", self.tables[tk], qx.key()))
         return tuple(res)
 
@@ -197,16 +214,20 @@ class Circuit:
         sym = []
         for g, v, o in ns:
             gl, vl = self.lin(g, x), self.lin(v, x)
-            sym.append((gl, vl, o))
+            sym.append((gl, vl, o, g, v))
             if vl.const() == 1.0 and gl.t:
                 b = gl.add(Lin({0: gl.t.get(0, 0.0)}), -1.0).key()
                 hist[b] = hist.get(b, 0) + 1
         rom_in = max(hist, key=hist.get, default=None)
         rom_in = rom_in if rom_in is not None and hist[rom_in] >= 64 else None
-        add, rom_cols = {}, {}
-        for gl, vl, o in sym:
+        add, rom_cols, raw = {}, {}, None
+        for gl, vl, o, g, v in sym:
             if rom_in is not None and vl.const() == 1.0 and gl.t and gl.t.get(0, 0.0) <= 0 \
                     and gl.add(Lin({0: gl.t.get(0, 0.0)}), -1.0).key() == rom_in:
+                k = raw_knot(g, v, o)                      # the engine takes the ROM from the raw weights: both must agree
+                if k is None or raw not in (None, k):
+                    raise Unsupported("a ROM neuron is not a plain integer knot")
+                raw = k
                 for c in np.nonzero(o)[0]:
                     rom_cols[int(c)] = True
                 continue
@@ -300,6 +321,11 @@ class Gen:
                     self.maps.append((K, C, []))
                 self.where[t] = ("map", g, len(self.maps[g][2]))
                 self.maps[g][2].append(V)
+        for V in self.hist:
+            self.fits(V, 2**15)
+        for _, _, Vs in self.maps:
+            if len(Vs) == 1:
+                self.fits(Vs[0], 2**31)
         # the memory table is the one whose reads are checked against their own address: eq(read(own key) - Q, read(value))
         self.mem = None
         for t in self.own_key:
@@ -310,6 +336,35 @@ class Gen:
             self.mem = g
         if self.mem is None:
             raise Unsupported("no memory table")
+
+    def fits(self, f, bound):
+        lo, hi = self.rng(f)
+        if lo < -bound or hi >= bound:
+            raise Unsupported(f"stored value outside +-{bound}")
+
+    def start_writes(self):
+        """State written by the first token. Its constant feature is 0, unlike every later token's, so it is not read off the
+        symbolic forms but run through the weights: with one key per head, every lookup returns the token's own value."""
+        m, D = self.c.m, self.c.m.D
+        x, seen = self.c.emb[self.c.start].copy(), {}        # position, its square and the recency term are 0 at position 0
+        for l in range(m.L):
+            a = m.attn[l].reshape(4 * D, D)
+            qkv = a[:3 * D] @ x
+            for t, (tl, h, i) in enumerate(self.c.table_src):
+                if tl == l:
+                    seen[t] = (qkv[D + 2 * h] / 2, qkv[D + 2 * h + 1], qkv[2 * D + 2 * h + i])
+            x = x + a[3 * D:] @ qkv[2 * D:]
+            F = m.fi[l].shape[0] // 2
+            x = x + m.fo[l] @ (np.maximum(m.fi[l][:F] @ x, 0) * (m.fi[l][F:] @ x))
+        o, vals = [], {}
+        for t, (kind, g, n) in sorted(self.where.items()):
+            k, ky, v = seen[t]
+            if abs(ky) < BIG:                                # live
+                vals.setdefault((kind, g), {})[n] = (k, v)
+        for (kind, g), ns in sorted(vals.items()):
+            k, vs = self.num(ns[0][0]), ", ".join(self.num(ns[n][1]) for n in sorted(ns))
+            o.append({"hist": f"TMK_HIST_PUT({g}, {vs});", "reg": f"TMK_REG_PUT({g}, {vs});", "map": f"TMK_PUT{len(ns)}({g}, {k}, {vs});"}[kind])
+        return o
 
     # ---- constructors with folding under a substitution
     def rng(self, f):
@@ -473,7 +528,6 @@ class Gen:
             self.emit(v, st)
             i = self.sum_index(a)
             o.append(f"TMK_LET a{a} = (TMK_SUM({i}) += {self.expr(v)});")
-            st["sums"].add(a)
         elif d[0] in ("read", "hit"):
             kind, g, n = self.where[d[1]]
             q = Lin(dict(d[2]))
@@ -519,15 +573,13 @@ class Gen:
             self.sums.append(a)
         return self.sums.index(a)
 
-    def body(self, env, pre, known=True, want_scores=True):
-        st = {"done": set(pre["done"]), "open": set(), "writes": set(pre["writes"]), "sums": set(pre["sums"]), "rom": True, "known": known, "env": env, "out": []}
+    def body(self, env, pre, known=True):
+        st = {"done": set(pre["done"]), "open": set(), "writes": set(pre["writes"]), "rom": True, "known": known, "env": env, "out": []}
         o = st["out"]
         for w in [("hist", i) for i in range(len(self.hist))] + [("reg", i) for i in range(len(self.regs))] + [("map", i) for i in range(len(self.maps))]:
             self.emit_write(w, st)
         for a in list(self.sums):
             self.emit_atom(a, st)
-        if not want_scores:
-            return o
         best = {}
         for i, f in self.single:
             f = self.sub(f, env)
@@ -540,6 +592,8 @@ class Gen:
         los = [self.rng(f)[0] for _, _, f in cands]
         floor = max(los + [self.rng(fs[0])[0], self.rng(fs[3])[0]])     # base rows (n = 0) bound their family from below
         cands = [c for c in cands if self.rng(c[2])[1] >= floor]
+        if any(i == self.c.start for _, i, _ in cands):
+            raise Unsupported("start can be generated")
         o.append("i64 bs = -(1LL << 62), sc; int best = 0;")
         for _, i, f in cands:
             self.emit(f, st)
@@ -559,30 +613,18 @@ class Gen:
         self.sums = []
         base = {}
         cursor = self.sub(c.rom[1], base)
-        pre = {"done": set(), "open": set(), "writes": set(), "sums": set(), "rom": False, "known": False, "env": base, "out": []}
+        pre = {"done": set(), "open": set(), "writes": set(), "rom": False, "known": False, "env": base, "out": []}
         self.emit(cursor, pre)
         for a in range(len(c.atoms)):                        # every live running sum gets its slot before any variant is written
             if c.atoms[a][0] == "sum":
                 self.sum_index(a)
-        # first token: no constant feature, position 0, start's own features; sums stay 0 (start is outside the average)
-        env0 = {0: Lin(), c.atom("pos"): Lin()}
-        for col in self.emb_cols:
-            v = float(c.emb[c.start, col])
-            env0[c.atom("emb", col)] = Lin({0: v} if v else {})
-        for a in self.sums:
-            env0[a] = Lin()
-        for col in self.rom_cols:
-            env0[c.atom("rom", col)] = Lin()                  # relu(0 - a) = 0 for every knot
-        keep, self.sums = self.sums, []
-        zero = self.body(env0, {"done": set(), "writes": set(), "sums": set()}, want_scores=False)
-        self.sums = keep
         variants = [self.body(dict(env), pre) for env in self.ops] + [self.body({}, pre, known=False)]
         emb = [[int(x) for x in c.emb[i, self.emb_cols]] for i in range(c.m.V)]
         L = ["/* generated by tmk/fuse.py from the baked weights - do not edit */", "#pragma once",
              f'#define TMK_CIRCUIT_HASH "{circuit_hash}"', f"#define TMK_VOCAB {c.m.V}", f"#define TMK_NEMB {len(self.emb_cols)}",
              f"#define TMK_NROM {len(self.rom_cols)}", f"#define TMK_NSUM {len(self.sums)}", f"#define TMK_NHIST {len(self.hist)}",
              f"#define TMK_NREG {len(self.regs)}", f"#define TMK_NMAP {len(self.maps)}", f"#define TMK_MEM {self.mem}",
-             f"#define TMK_NOPS {len(self.ops)}", f"#define TMK_NOPCOLS {len(self.op_cols)}",
+             f"#define TMK_START {c.start}", f"#define TMK_NOPS {len(self.ops)}", f"#define TMK_NOPCOLS {len(self.op_cols)}",
              f"TMK_CONST int TMK_MAP_VALS[TMK_NMAP] = {{{', '.join(str(len(m[2])) for m in self.maps)}}};",
              f"TMK_CONST int TMK_ROM_COLS[TMK_NROM] = {{{', '.join(map(str, self.rom_cols))}}};",
              f"TMK_CONST int TMK_OP_COLS[TMK_NOPCOLS] = {{{', '.join(str(self.rom_cols.index(x)) for x in self.op_cols)}}};",
@@ -591,10 +633,10 @@ class Gen:
              "TMK_CONST short TMK_EMB[TMK_VOCAB][TMK_NEMB] = {" + ",".join("{" + ",".join(map(str, r)) + "}" for r in emb) + "};",
              "TMK_CONST short TMK_BYTE_IDS[2][256] = {" + ", ".join("{" + ",".join(map(str, r)) + "}" for r in self.byte_ids) + "};",
              "TMK_CONST short TMK_OUT_IDS[256] = {" + ",".join(map(str, self.out_ids)) + "};", "",
-             "/* first token of a session (only its state writes matter) */",
              "/* the position-keyed tables alone (rebuilding them from stored tokens) */",
              "#define TMK_CIRCUIT_HIST " + " ".join(f"TMK_HIST_PUT({i}, {self.expr(v)});" for i, v in enumerate(self.hist)), "",
-             "#define TMK_CIRCUIT_START \\", *["    " + x + " \\" for x in zero], "    ;", "",
+             "/* first token of a session (only its state writes matter) */",
+             "#define TMK_CIRCUIT_START " + " ".join(self.start_writes()), "",
              "/* one token: e = features of the token, pos = its position; evaluates to the next token id */",
              "#define TMK_CIRCUIT_STEP \\", *["    " + x + " \\" for x in pre["out"]],
              f"    TMK_FETCH({self.expr(cursor)}); \\", "    switch (r->op) { \\"]

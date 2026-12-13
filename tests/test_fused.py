@@ -103,10 +103,10 @@ def write_model(prog, path):
     m.save(path)
 
 
-def run(tmp, model, *args):
+def run(tmp, model, *args, prompt="start 00 commit(+0,sts=0,bt=0)"):
     tok, out = os.path.join(tmp, "in.tok"), os.path.join(tmp, "out.trace")
     with open(tok, "w") as f:
-        f.write("start 00 commit(+0,sts=0,bt=0)")
+        f.write(prompt)
     p = subprocess.run([ENGINE, model, "--max-gen", "60000", *args, tok, out], capture_output=True, text=True, timeout=60)
     assert p.returncode in (0, 2), p.stderr
     with open(out) as f:
@@ -185,7 +185,7 @@ def test_far_store_is_undone_with_its_turn(tmp_path):
 int main() {
     Fused f(64); const i64 A[] = {100, 1LL << 33, -5};
     for (i64 a : A) f.put1<TMK_MEM>(a, 7, 3);
-    f.arm();
+    f.arm(3);
     for (i64 a : A) { f.put1<TMK_MEM>(a, 9, 4); f.put1<TMK_MEM>(a + 1, 9, 5); f.put1<TMK_MEM>(a, 8, 6); }
     f.sum[0] = 5; f.restore();
     int bad = f.sum[0] != 0;
@@ -213,7 +213,7 @@ def test_live_splice_rollback_and_restore_on_the_circuit(tmp_path):
     rec = S.write_record(str(tmp_path / "r.splice"), lay, S.splice_rows(old, new), old, new)
     with LiveShell(checkpoint="") as sh:
         sh.run("echo a > /tmp/a")
-        assert sh.splice(str(tmp_path / "r.splice") if rec is None or not isinstance(rec, str) else rec)["ok"]
+        assert sh.splice(rec)["ok"]
         assert "hi from a splice" in sh.run("hello")["stdout"]
         sh.set_limit(10_000_000, 0)
         sh.run("rm /tmp/a")
@@ -226,3 +226,69 @@ def test_live_splice_rollback_and_restore_on_the_circuit(tmp_path):
     _, ref, _ = reference_trace_swaps(S.to_ref(old), ["echo a > /tmp/a"],
                                       [(S.to_ref(new), ["hello", "cat /tmp/a"]), (S.to_ref(old), ["hello"])])
     assert got == ref
+
+
+@pytest.mark.parametrize("prompt", ["00 commit(+0,sts=0,bt=0)", "start 00 start commit(+0,sts=0,bt=0)", "start 00 halt commit(+0,sts=0,bt=0)"])
+def test_odd_prompts_run_on_the_generic_engine(tmp_path, prompt):
+    """The circuit is specialised for `start` first and only first; anything else must not reach it."""
+    model = str(tmp_path / "m.bin")
+    write_model(random_program(2), model)
+    assert run(tmp_path, model, "--max-gen", "3000", prompt=prompt)[0] == run(tmp_path, model, "--max-gen", "3000", "--no-fastpath", prompt=prompt)[0]
+
+
+def test_resume_equals_boot(tmp_path):
+    """A session resumed from its boot checkpoint: same tokens even for a stack underflow (reads the first token's state), and a
+    clean stop, not a heap overrun, when the stored context is longer than --max-gen allows."""
+    code = [("input_base", 50000)] + [("i32.const", i) for i in range(80)] + [("drop", 0)] * 80
+    code += [("i32.const", 4096), ("i32.const", 0), ("i32.const", 5), ("output", 0), ("i32.store8", 0)]
+    code += [("i32.const", 5), ("i32.add", 0), ("output", 0), ("halt", 0)]
+    prog = [{"opcode": op, "bytes": [(v >> (8 * j)) & 255 for j in range(4)]} for op, v in code]
+    model, txt, tok = str(tmp_path / "m.bin"), str(tmp_path / "p.txt"), str(tmp_path / "in.tok")
+    write_model(prog, model)
+    S.write_program(prog, txt)
+    with open(tok, "w") as f:
+        f.write("start 00 commit(+0,sts=0,bt=0)")
+
+    def live(*args):
+        out = str(tmp_path / "t.trace")
+        p = subprocess.run([ENGINE, model, *args, "--program", txt, "--interactive", tok, out], input=b"a\n", capture_output=True, timeout=60)
+        assert p.returncode >= 0, p.stderr
+        with open(out) as f:
+            return f.read().split()
+
+    ck = ("--boot-checkpoint", str(tmp_path / "ck"))
+    booted = live(*ck)
+    assert os.path.exists(tmp_path / "ck") and booted[-1] == "halt"
+    assert live(*ck) == booted == live("--no-fused", *ck) == live("--no-fastpath")
+    live("--max-gen", "10", *ck)
+
+
+def test_bad_records_and_pokes_do_not_kill_the_session(tmp_path):
+    old = S.read_program(KERNEL_TXT)
+    with open(os.path.join(BUILD, "microkernel.ksyms.json")) as f:
+        new = S.ext_tool_program(old, json.load(f), "hello", "hi\n")
+    lay = S.discover(S.TMK1(KERNEL_BIN), ALLOC)
+    edits = S.splice_rows(old, new)
+    row = next(iter(edits.values())) * 0
+    row[0] = 1
+    far = S.write_record(str(tmp_path / "far.splice"), lay, {**edits, 999999998: row, 999999999: -row}, old, new)
+    with LiveShell(checkpoint="") as sh:
+        r = sh.splice(far)                                              # would need a ROM table of 10^9 rows
+        assert not r["ok"] and "compiled circuit" in str(r)
+        for path in (str(tmp_path), "/dev/zero", str(tmp_path / "missing")):
+            assert not sh._meta("poke " + path)["ok"]
+        assert not sh._meta("peek 9223372036854775807 4")["ok"]
+        assert "command not found" in sh.run("hello")["stdout"]
+
+
+def test_rom_neurons_the_engine_would_ignore_are_refused(tmp_path):
+    """Split one ROM knot in two half-integer neurons: same function, but knot_of() in the engine takes neither of them."""
+    m = S.TMK1(KERNEL_BIN)
+    lay = S.discover(m, ALLOC)
+    ns = m.neurons(lay.layer)
+    j = next(i for i, (g, v, o) in enumerate(ns) if S.is_knot(g, v, lay.one) and (o % 2 == 1).any())
+    g, v, o = ns[j]
+    m.set_layers([ns[:j] + [(g, v, o / 2), (g, v, o / 2)] + ns[j + 1:] if x == lay.layer else m.neurons(x) for x in range(m.L)])
+    m.save(str(tmp_path / "m.bin"))
+    with pytest.raises(fuse.Unsupported, match="integer knot"):
+        fuse.generate(str(tmp_path / "m.bin"), "x")
