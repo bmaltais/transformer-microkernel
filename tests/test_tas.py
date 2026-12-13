@@ -64,6 +64,7 @@ def tas_session():
     sh.close()
 
 
+@pytest.mark.slow
 def test_tas_assembles_inside_weights_and_live_splices(tas_session):
     st = tas_session["tas"]
     rec = st["tas"]
@@ -74,12 +75,14 @@ def test_tas_assembles_inside_weights_and_live_splices(tas_session):
     assert tas_session["after"][0]["context_tokens"] == st["context_tokens"] + tas_session["after"][0]["generated_tokens"]  # nothing replayed; the POST turn was restored away (M1)
 
 
+@pytest.mark.slow
 def test_tas_syntax_errors_are_reported_from_inside_weights(tas_session):
     assert "tas: line 1: bad op" in strip_echo(tas_session["bad"]["stdout"]) and tas_session["bad"].get("tas") is None
     assert "undefined label" in strip_echo(tas_session["nolabel"]["stdout"]) and tas_session["nolabel"].get("tas") is None
     assert strip_echo(tas_session["still"]["stdout"]) == "xxx\n"          # session intact, nothing spliced
 
 
+@pytest.mark.slow
 def test_tas_frame_verifier_rejects_tampering(tas_session):
     from tmk.tas import find_frame, parse_frame, verify_body
 
@@ -93,6 +96,7 @@ def test_tas_frame_verifier_rejects_tampering(tas_session):
         verify_body({**fr, "ins": fr["ins"][:-1] + [("drop", 0, None)]}, json.load(open(ksyms_path())))
 
 
+@pytest.mark.slow
 def test_tas_tool_persists_across_cold_boot(tas_session):
     live = tas_session["live"]
     journal = json.load(open(os.path.join(live.out_dir, "ext_tools.json")))
@@ -102,6 +106,7 @@ def test_tas_tool_persists_across_cold_boot(tas_session):
     assert toks == ref and "xxx\n" in out
 
 
+@pytest.mark.slow
 def test_clang_grow_after_tas_and_persist_keeps_them(monkeypatch):
     """A clang grow on a live kernel that already carries a tas tool and a weight-native file: the journal is
     re-spliced onto the candidate before the gate, the grow passes, and both survive the promotion + hot-swap."""
@@ -142,6 +147,7 @@ def _tas(sh, path, lines):
     return sh.run("tas " + path)
 
 
+@pytest.mark.slow
 def test_b2_b4_output_rejected_putc_filters_label_line():
     live, tmp = live_copy()
     sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9)

@@ -234,6 +234,7 @@ def test_queue_proposer_json_c_webhook_and_timeout(tmp_path):
 
 
 @needs_build
+@pytest.mark.slow
 def test_queue_proposer_end_to_end_grow(tmp_path, monkeypatch):
     """External agent answers through the file queue -> compile -> bake -> bit-exact gate -> promote."""
     live = live_copy(tmp_path, monkeypatch)
@@ -275,6 +276,7 @@ def test_raising_proposer_leaks_no_staging_dir(tmp_path, monkeypatch):
 
 
 @needs_build
+@pytest.mark.slow
 def test_failed_hot_swap_keeps_pending_reruns(tmp_path, monkeypatch):
     live = live_copy(tmp_path, monkeypatch)
     es = EvolvingShell(live, make_proposer("mock"), str(tmp_path / "e.jsonl"), auto_optimize=False)

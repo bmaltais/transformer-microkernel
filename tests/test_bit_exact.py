@@ -59,6 +59,7 @@ def test_session_bit_exact(prog):
     assert r["stdout"].replace(RS, "") == EXPECTED
 
 
+@pytest.mark.slow
 def test_threads_bit_exact(prog):
     _, ref, _ = reference_trace(prog, SESSION)
     res, _ = run_engine([SESSION], threads=4)

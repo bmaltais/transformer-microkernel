@@ -45,6 +45,7 @@ def _splice_raw(sh, live, lines, gen):
     return sh.splice(S.write_record(os.path.join(d, "r.splice"), lay, edits, prog, new, gen=gen))
 
 
+@pytest.mark.slow
 def test_post_builtin_checksum_matches_python_port():
     with LiveShell() as sh:
         st = sh.run("post")
@@ -57,6 +58,7 @@ def test_post_builtin_checksum_matches_python_port():
         assert len(set(outs.values())) == 4 and not post_ok(st["stdout"], 17)
 
 
+@pytest.mark.slow
 def test_watchdog_aborts_infinite_loop_and_restores_state_exactly():
     live, tmp = live_copy()
     a = LiveShell(live.path("bin"), live.path("txt"))
@@ -79,6 +81,7 @@ def test_watchdog_aborts_infinite_loop_and_restores_state_exactly():
     assert b.close()["tokens"] == ta                            # bit-identical token trace: the abort left no trace
 
 
+@pytest.mark.slow
 def test_post_failure_after_live_splice_rolls_back_atomically(monkeypatch):
     import tmk.selfcheck as SC
 
@@ -99,6 +102,7 @@ def test_post_failure_after_live_splice_rolls_back_atomically(monkeypatch):
     sh.close()
 
 
+@pytest.mark.slow
 def test_zero_oracle_grow_without_wasmtime(monkeypatch):
     import glob
 
@@ -144,6 +148,7 @@ def test_empty_session_keeps_preexisting_wfs_files():
     fresh.close()
 
 
+@pytest.mark.slow
 def test_post_promotion_post_failure_reverts_atomically(monkeypatch):
     import glob
     import hashlib
@@ -178,6 +183,7 @@ def test_post_promotion_post_failure_reverts_atomically(monkeypatch):
     sh.close()
 
 
+@pytest.mark.slow
 def test_zero_oracle_splice_gates_run_in_the_engine(monkeypatch):
     import transformer_vm.wasm.reference as REF
 
@@ -275,6 +281,7 @@ def test_b2_m4_revert_is_generation_keyed_guarded_and_logged(monkeypatch):
     sh.close()
 
 
+@pytest.mark.slow
 def test_m3_engine_gate_catches_a_ramfs_corrupting_tas_tool():
     live, tmp = live_copy()
     sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9)

@@ -55,6 +55,7 @@ def test_guard_and_ext_dispatch_layout():
     assert "foo: command not found" in out
 
 
+@pytest.mark.slow
 def test_zero_milp_synthesis_bit_exact_vs_milp_bake(spliced):
     """(1) synthesis == MILP-baked layer 2 for the base kernel; (2) offline splice == a fresh MILP bake of the
     spliced program, knot for knot; (3) the spliced weights run bit-exact vs the reference interpreter."""
@@ -141,6 +142,7 @@ def test_live_splice_rollback_and_stale(spliced):
     sh.close()
 
 
+@pytest.mark.slow
 def test_fastpath_bit_exact_and_speedup():
     _, ref, _ = reference_trace(load_program(), SESSION)
     fast, mf, jf = engine(KERNEL_BIN, SESSION)
@@ -216,6 +218,7 @@ def test_m4_immediate_mutation_outside_stub_rejected():
         S.splice_rows(prog, mut)
 
 
+@pytest.mark.slow
 def test_unmerged_bin_splice_leaves_no_stale_duplicates(spliced):
     prog, new = spliced
     tmp = tempfile.mkdtemp(prefix="tmk_t3b_")

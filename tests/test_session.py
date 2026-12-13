@@ -42,6 +42,7 @@ def test_replay_fidelity_and_not_found_detection(tmp_path):
     assert json.load(open(d / "session.json"))["replay"] == ["mkdir /z"]
 
 
+@pytest.mark.slow
 def test_persist_across_restart_and_weight_upgrade(tmp_path, monkeypatch):
     live = live_copy(tmp_path, monkeypatch)
     sdir = str(tmp_path / "sess")

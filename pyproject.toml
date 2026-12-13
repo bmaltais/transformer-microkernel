@@ -30,3 +30,11 @@ package = false
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-v --tb=short"
+markers = [
+    'slow: heavy multi-minute end-to-end test (clang rebuilds/grows, optimize passes, long engine gates, cold boots); deselect with -m "not slow"',
+]
+
+[dependency-groups]
+dev = [
+    "pytest-xdist>=3.9.0",
+]

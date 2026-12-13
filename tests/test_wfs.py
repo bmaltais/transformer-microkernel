@@ -57,6 +57,7 @@ def wfs():
     yield {"live": live, "p1": p1, "p3": p3, "after": after, "missing": missing}
 
 
+@pytest.mark.slow
 def test_persist_live_zero_replay(wfs):
     recs = wfs["p1"]["persist"]
     assert len(recs) == 2 and all(r["pass"] and r["live"] and r["replay_tokens"] == 0 for r in recs), recs
@@ -65,6 +66,7 @@ def test_persist_live_zero_replay(wfs):
     assert "no such file" in strip_echo(wfs["missing"]["stdout"]) and wfs["missing"]["persist"] == []
 
 
+@pytest.mark.slow
 def test_cold_boot_reads_files_from_weights(wfs):
     live = wfs["live"]
     sh = LiveShell(live.path("bin"), live.path("txt"))                     # new process, no session file, no replay
@@ -76,6 +78,7 @@ def test_cold_boot_reads_files_from_weights(wfs):
     assert out[4].split()[:3] == ["1", "3", "19"]
 
 
+@pytest.mark.slow
 def test_cold_boot_trace_bit_exact_vs_reference(wfs):
     live = wfs["live"]
     script = "cat /home/u/notes.txt\nls /tmp\n"
@@ -84,6 +87,7 @@ def test_cold_boot_trace_bit_exact_vs_reference(wfs):
     assert toks == ref and "baked into weights" in out
 
 
+@pytest.mark.slow
 def test_rebuild_resplices_persisted_files(wfs):
     """Clang-rebuild persistence: re-append the ext_tools.json journal onto a fresh base (what promote() does)."""
     live = wfs["live"]
@@ -99,6 +103,7 @@ def test_rebuild_resplices_persisted_files(wfs):
     assert toks == ref and "v2 longer" in o
 
 
+@pytest.mark.slow
 def test_b1_persisted_append_not_doubled_on_hot_swap_and_rehydrate():
     """B1: '>>' + persist + hot_swap / rehydrate: the boot-time materialization is cleared before the replay."""
     from tmk.session import SessionStore

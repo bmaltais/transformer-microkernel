@@ -176,6 +176,7 @@ def test_shell_quotes_protect_semicolons():
     assert shell_segments("a;b\nc") == ["a", "b", "c"]
 
 
+@pytest.mark.slow
 def test_tc_compiles_inside_weights_and_live_splices(tc_session):
     s = tc_session
     assert strip_echo(s["tc_ar"]["stdout"]) == ""
@@ -190,6 +191,7 @@ def test_tc_compiles_inside_weights_and_live_splices(tc_session):
     assert strip_echo(s["ar2"]["stdout"]) == AR_OUT
 
 
+@pytest.mark.slow
 def test_tc_diagnostics_are_line_numbered_and_write_nothing(tc_session):
     s = tc_session
     exp = {"e1": "tc: line 3: undefined variable", "e2": "tc: line 2: syntax", "e3": "tc: line 3: overflow",
@@ -201,6 +203,7 @@ def test_tc_diagnostics_are_line_numbered_and_write_nothing(tc_session):
         assert s[k].get("tas") is None
 
 
+@pytest.mark.slow
 def test_tc_safety_reserved_post_and_control_bytes(tc_session):
     s = tc_session
     assert "reserved name 'post'" in strip_echo(s["post"]["stdout"])
@@ -209,6 +212,7 @@ def test_tc_safety_reserved_post_and_control_bytes(tc_session):
     assert strip_echo(s["pwd2"]["stdout"]) == "/src\n"
 
 
+@pytest.mark.slow
 def test_tc_tools_survive_cold_boot(tc_session):
     live = tc_session["live"]
     journal = json.load(open(os.path.join(live.out_dir, "ext_tools.json")))

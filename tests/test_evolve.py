@@ -41,6 +41,7 @@ def read_log(p):
     return [json.loads(x) for x in open(p)]
 
 
+@pytest.mark.slow
 def test_grow_then_optimize(tmp_path, monkeypatch):
     live = live_copy(tmp_path, monkeypatch)
     log = tmp_path / "evo.jsonl"
@@ -71,6 +72,7 @@ def test_grow_then_optimize(tmp_path, monkeypatch):
     es.close()
 
 
+@pytest.mark.slow
 def test_broken_candidate_rejected(tmp_path, monkeypatch):
     live = live_copy(tmp_path, monkeypatch)
     log = tmp_path / "evo.jsonl"
@@ -90,6 +92,7 @@ def test_broken_candidate_rejected(tmp_path, monkeypatch):
     es.close()
 
 
+@pytest.mark.slow
 def test_background_workers_race_and_promote(tmp_path, monkeypatch):
     live = live_copy(tmp_path, monkeypatch)
     log = tmp_path / "evo.jsonl"
@@ -151,6 +154,7 @@ def _children_with(marker):
     return out
 
 
+@pytest.mark.slow
 def test_non_terminating_candidate_rejected_without_leaks(tmp_path, monkeypatch):
     live = live_copy(tmp_path, monkeypatch)
     tdir = tmp_path / "tmp"

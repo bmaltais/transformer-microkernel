@@ -136,6 +136,7 @@ def test_auth_policy_guard(tmp_path):
     assert not created2 and k2.export_public_key() == k1.export_public_key()
 
 
+@pytest.mark.slow
 def test_ssh_pty_commands_editing_and_clean_disconnect(tmp_path):
     srv = Server(tmp_path)
     marker = str(srv.tmp)

@@ -1,0 +1,87 @@
+"""Parallel-run (pytest-xdist) resource guards.
+
+Each tmk_engine process holds ~1.6-2.2 GB RSS (the Phase 3.6 kernel), and one evolution gate
+(evolve.run_batch) starts one engine per gate session at once (regression batch + live session +
+cases + POST, up to ~8). With `-n auto` = one worker per CPU, several concurrent gates exhaust a
+16 GB machine and the OOM killer takes engines down (seen as "engine exited" / "engine meta reply
+missing" / BrokenPipe). Two guards, active only while the suite runs (never in bench/phase_bench.py):
+
+* ``pytest_xdist_auto_num_workers``: size ``-n auto`` by available memory as well as CPUs
+  (override with $PYTEST_XDIST_AUTO_NUM_WORKERS, which xdist honours itself);
+* a cross-worker gate lock plus chunking: only one gate batch runs at a time across all workers and
+  it starts at most GATE_CHUNK engines at once, so the peak is one gate chunk plus the live shells
+  of the workers. Gate verdicts do not depend on how many sessions run concurrently.
+"""
+import fcntl
+import os
+import sys
+import tempfile
+
+ENGINE_GB = 1.8          # typical tmk_engine RSS (peaks near 2.2 GB late in long gates)
+GATE_CHUNK = 2           # gate engines started at once under pytest (production starts the whole batch)
+WORKER_BASE_GB = 0.5     # a pytest worker's own interpreter
+RESERVED_GB = 0.5        # leave room for the rest of the machine
+
+_LOCK_ENV = "TMK_PYTEST_GATE_LOCK"
+
+
+def _mem_available_gb():
+    try:
+        with open("/proc/meminfo") as f:
+            for ln in f:
+                if ln.startswith("MemAvailable:"):
+                    return int(ln.split()[1]) / 1024 / 1024
+    except OSError:
+        pass
+    return None
+
+
+def pytest_xdist_auto_num_workers(config):
+    env = os.environ.get("PYTEST_XDIST_AUTO_NUM_WORKERS")
+    if env and env.strip().isdigit():  # explicit override, as xdist itself honours it
+        return int(env)
+    cpus = os.cpu_count() or 1
+    avail = _mem_available_gb()
+    if avail is None:
+        return cpus
+    # one gate chunk + one live shell per worker
+    budget = avail - RESERVED_GB - GATE_CHUNK * ENGINE_GB
+    by_mem = int(budget // (ENGINE_GB + WORKER_BASE_GB))
+    return max(1, min(cpus, by_mem))
+
+
+def pytest_configure(config):
+    # controller (or a non-xdist run) creates the lock file; workers inherit the env var
+    if not os.environ.get(_LOCK_ENV):
+        fd, path = tempfile.mkstemp(prefix="tmk_pytest_gate_", suffix=".lock")
+        os.close(fd)
+        os.environ[_LOCK_ENV] = path
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from tmk import evolve
+
+    orig = evolve.run_batch
+    if getattr(orig, "_tmk_gate_locked", False):
+        return
+
+    def run_batch(model, program, scripts, inputs=None, *a, **k):
+        path = os.environ.get(_LOCK_ENV)
+        if not path:
+            return orig(model, program, scripts, inputs, *a, **k)
+        with open(path, "a") as lf:
+            fcntl.flock(lf, fcntl.LOCK_EX)
+            try:
+                if len(scripts) <= GATE_CHUNK:
+                    return orig(model, program, scripts, inputs, *a, **k)
+                out = []
+                for i in range(0, len(scripts), GATE_CHUNK):
+                    ins = None if inputs is None else inputs[i:i + GATE_CHUNK]
+                    out.extend(orig(model, program, scripts[i:i + GATE_CHUNK], ins, *a, **k))
+                return out
+            finally:
+                fcntl.flock(lf, fcntl.LOCK_UN)
+
+    run_batch._tmk_gate_locked = True
+    evolve.run_batch = run_batch
+    for name, mod in list(sys.modules.items()):  # modules that did `from tmk.evolve import run_batch`
+        if name != "tmk.evolve" and getattr(mod, "run_batch", None) is orig:
+            mod.run_batch = run_batch
