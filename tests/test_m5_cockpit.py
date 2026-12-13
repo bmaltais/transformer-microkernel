@@ -410,7 +410,6 @@ def test_a_typed_line_a_ui_event_and_cancel_all_touch_the_idle_loop(mk):
 def test_a_forget_wins_over_a_pass_that_is_asking_a_brain(mk, tmp_path):
     brain = FakeBrain("b", [reply(say="ok")])
     ck, rt = mk(brain)
-    ck.submit(f":remember {FACT}")
     ck.submit(FACT_LINE)
     gate = threading.Event()
     answer = json.dumps({"say": "", "actions": [{"kind": "remember", "text": FACT}]})
@@ -426,7 +425,7 @@ def test_a_forget_wins_over_a_pass_that_is_asking_a_brain(mk, tmp_path):
     t = threading.Thread(target=lambda: box.append(ck._sleeper.run(cancel)))     # a pass nobody touches: the forget alone must stop it
     t.start()
     assert slow.asked.wait(5)
-    assert ck.submit(":forget my editor")["ok"]
+    assert ck.submit(f":remember {FACT}")["ok"] and ck.submit(":forget my editor")["ok"]
     gate.set()
     t.join(5)
     assert ck.memory.answer("my editor") is None and fresh(tmp_path)[1].answer("my editor") is None

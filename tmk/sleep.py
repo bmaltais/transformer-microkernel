@@ -46,7 +46,6 @@ Rules: only remember actions, nothing else is accepted. A text is copied word fo
 "never" or n't of it. Never a question, a command, a request, an "if" sentence, a guess, a password or a key. Never a fact that contradicts
 another. When no line states a fact, answer {{"say": "", "actions": []}}.
 {lines}"""
-REFLEX_PROMPT = "The user is away; answer this request exactly as you would if they had just typed it. One JSON object.\n\n{parts}"
 
 
 def _data(label, text, n):
@@ -104,10 +103,12 @@ class Sleeper:
 
     # ---- what there is to do ---------------------------------------------------------------------------------------------
     @staticmethod
-    def _fact_line(r):
+    def _fact_line(r, kept=()):
+        """kept: the remembered facts. A line one of them is quoted from was read for facts when it was typed."""
         ws = words(r["line"])
         return bool(r["brain"] and r["trust"] >= KEYBOARD and not r["slept"] and len(ws) >= MIN_FACT_WORDS and not r["line"].rstrip().endswith("?")
-                    and ws[0] not in QUESTIONS and not HEDGES & set(ws) and STATEMENT & set(ws))
+                    and ws[0] not in QUESTIONS and not HEDGES & set(ws) and STATEMENT & set(ws)
+                    and not any(mentions(r["line"], t) for t in kept))
 
     @staticmethod
     def _reflex_record(r):
@@ -133,12 +134,21 @@ class Sleeper:
     def work(self):
         """Is there anything to do? Cheap, no brain."""
         recs = self._trace.records()
-        if self._memory is not None and any(self._fact_line(r) for r in recs):
-            return True
+        if any(self._fact_line(r) for r in recs):
+            ok, kept = self._kept()
+            if ok and any(self._fact_line(r, kept) for r in recs):
+                return True
         if self._reflexes is None or not any(self._reflex_record(r) for r in recs):
             return False
         ok, rows = self._read(self._reflexes.list)
         return ok and bool(self._reflex_work(recs, rows))
+
+    def _kept(self):
+        """(True, the texts of the remembered facts), (False, ()) when a turn is on or memory is off."""
+        if self._memory is None:
+            return False, ()
+        ok, rows = self._read(self._memory.all)
+        return ok, [r.text for r in rows or ()]
 
     # ---- one pass --------------------------------------------------------------------------------------------------------
     def run(self, cancel: threading.Event, max_brain_calls=MAX_REFLEXES + 1):
@@ -200,7 +210,10 @@ class Sleeper:
     def _facts(self, done, live, added):
         if self._memory is None:
             return
-        recs = [r for r in self._trace.records() if self._fact_line(r)][-MAX_FACT_LINES:]
+        ok, kept = self._kept()
+        if not ok:
+            raise _Stop
+        recs = [r for r in self._trace.records() if self._fact_line(r, kept)][-MAX_FACT_LINES:]
         if not recs:
             return
         lines = "\n".join(f"{n}: {r['line']}" for n, r in enumerate(recs, 1))
@@ -299,14 +312,17 @@ class Sleeper:
             parts.append(_data("current directory", " ".join(names), LISTING_CHARS))
         if facts:
             parts.append(_data("facts the user asked you to remember", "\n".join(t for _, t in facts), FACTS_CHARS))
-        raw = self._call(REFLEX_PROMPT.format(parts="\n\n".join([*parts, "Request: " + row.line])))
+        raw = self._call("\n\n".join([*parts, "Request: " + row.line]))      # word for word what the cockpit asks: "the user is away" changed the answers
         try:
             reply = parse_reply(raw) if raw is not None else None
         except ActionError:
             reply = None
         if reply is None:
             return      # no answer: untouched
-        cmds = [a.args["cmd"] for a in reply.actions] if reply.actions and not reply.more and all(a.kind == "run" for a in reply.actions) else None
+        cmds = [a.args["cmd"] for a in reply.actions] if reply.actions and all(a.kind == "run" for a in reply.actions) else None
+        if reply.more and cmds == row.cmds:     # it agrees and wants to see the output: no third clean answer, and no sign against the reflex
+            done.update(ids)
+            return
         outcome, errors = [], []
 
         def write():

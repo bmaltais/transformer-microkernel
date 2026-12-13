@@ -363,15 +363,31 @@ def test_other_commands_drop_the_reflex(w):
 
 
 @pytest.mark.parametrize("answer", [
-    run_reply("ls", more=True),
+    run_reply("ls", "pwd", more=True),
     json.dumps({"say": "", "actions": [{"kind": "run", "cmd": "ls"}, {"kind": "build", "name": "t", "source": "int t() { return 0; }"}]}),
     json.dumps({"say": "no need", "actions": []}),
 ])
-def test_an_answer_that_is_not_run_actions_alone_without_more_does_not_confirm(w, answer):
+def test_another_answer_drops_the_reflex(w, answer):
     w.reflex()
     w.brain = lambda prompt: answer
     rep = w.run()
-    assert rep.confirmed == 0 and fresh_lookup(w) is None
+    assert rep.confirmed == 0 and rep.dropped == 1 and fresh_lookup(w) is None
+
+
+def test_the_same_commands_with_more_neither_confirm_nor_drop_and_are_not_asked_again(w):
+    """Seen with the real claude: it agreed, and asked to see the output."""
+    w.reflex()
+    w.brain = lambda prompt: run_reply("ls", more=True)
+    rep = w.run()
+    assert rep.confirmed == rep.dropped == 0 and rep.brain_calls == 1 and [r.seen for r in w.rx.list()] == [2]
+    assert not w.sleeper.work() and w.run().brain_calls == 0
+
+
+def test_a_line_whose_fact_was_kept_awake_costs_no_call(w):
+    w.say("my editor is vim these days")
+    assert w.sleeper.work()
+    w.mem.tell("my editor is vim", pinned=False)
+    assert not w.sleeper.work() and w.run().brain_calls == 0
 
 
 @pytest.mark.parametrize("answer", ["no json here", BrainError("transport: down"), json.dumps({"say": 3})])

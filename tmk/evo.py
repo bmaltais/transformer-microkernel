@@ -26,6 +26,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
+from .actions import ActionError, parse_reply
 from .brains import BrainError
 from .jsonlayer import JsonLayer
 from .layers import LayerType
@@ -227,7 +228,14 @@ def _norm(source):
 
 
 def _code(answer):
-    """The Tiny C in a brain's answer: its first fenced block, else the whole answer when it looks like code, else None."""
+    """The Tiny C in a brain's answer: the source of a build action (the cockpit's own answer format, which the system prompt teaches), its first
+    fenced block, else the whole answer when it looks like code, else None."""
+    try:
+        built = next((a.args["source"] for a in parse_reply(answer).actions if a.kind == "build"), None)
+    except ActionError:
+        built = None
+    if built:
+        return built.strip("\n") + "\n"
     blocks = _FENCE.findall(answer)
     text = (blocks[0] if blocks else answer).strip("\n")
     return text + "\n" if text.strip() and "{" in text and "(" in text else None
@@ -338,11 +346,13 @@ class Evolution:
     # -------------------------------------------------------------- asking
     def _prompt(self, request, incumbent):
         n = request.name
+        cost = ("What costs tokens: about 5 for every instruction that runs, about 240 for a byte read with getc or getchar, and at every start the "
+                "zeroing of all arrays, so a big buffer is dear. ")
         how = (f"It is judged on cases you do not see, by the tokens it uses (fewer is better) and by its output, which must be the same as the "
                f"current one's on every case: a version that differs on one is thrown away. Keep the function name {n}. ")
         if incumbent:
             return (f"Rewrite the Tiny C tool {n} so it prints exactly what it prints now but uses fewer tokens: fewer loop passes, no repeated work, "
-                    f"fewer output calls. {how}Current source:\n```c\n{incumbent['source']}\n```\nAnswer with the complete new source in one ```c block.")
+                    f"fewer output calls. {cost}{how}Current source:\n```c\n{incumbent['source']}\n```\nAnswer with the complete new source in one ```c block.")
         cmd, out = request.examples[0]    # shows the output format; the other examples stay hidden, so a program that only knows this one loses
         return (f"Write a new Tiny C tool named {n}: {request.task}\nExample: the line `{cmd}` must print exactly:\n{out}\nIt is checked on that and on "
                 f"cases you do not see, so solve the task, not the example, and print nothing else. The function is named {n}. "
@@ -595,7 +605,7 @@ class Evolution:
             note = f" - {c.why}" if c.why and c.verdict not in ("won", "lost") else ""
             lines.append(f"  {c.brain.name}: {c.verdict}{cost}{note}" + (f" ({c.detail})" if c.detail else ""))
         if winner:
-            lines.append(f"{winner.brain.name}'s version of {request.name} is installed. :devolve {request.name} puts the old one back.")
+            lines.append(f"{winner.brain.name}'s version of {request.name} is installed. :devolve {request.name} {'puts the old one back' if not request.task else 'removes it'}.")
         else:
             lines.append(f"Nothing was installed: {why}.")
         return "\n".join(lines)

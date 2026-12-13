@@ -891,3 +891,10 @@ def test_a_new_tool_is_written_from_examples_and_judged_on_them(live):
     before = live.rt.tool_entries()
     assert "removed again" in ev.undo("lc") and "lc" not in live.rt.tools() and live.rt.tool_entries() == before[:-1]
     assert b"count the lines" not in open(os.path.join(live.state.path, E.NAME), "rb").read()
+
+
+def test_code_is_taken_from_a_build_action_a_fence_or_a_bare_source():
+    c = "int rev() { return 0; }"
+    for answer in (json.dumps({"say": "", "actions": [{"kind": "build", "name": "rev", "source": c}]}), f"Here:\n```c\n{c}\n```", c):
+        assert E._code(answer) == c + "\n"
+    assert E._code("I would rather not.") is None

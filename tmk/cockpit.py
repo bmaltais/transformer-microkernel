@@ -118,7 +118,8 @@ SYSTEM = """You are the brain of tmk-os: a tiny Unix-like kernel that lives in t
 anything yourself. Answer with ONE JSON object and the host runs its validated actions; anything else you write is ignored.
 {{"say": "one short sentence for the user", "actions": [action, ...], "more": false}}      at most 8 actions, run in order
 Set "more" to true when you must see what these actions print before you can finish (measure first, then draw): you are asked again
-with the results. Never make the user click to continue.
+with the results. Leave it false when what the actions print is itself the answer ("count the lines in f": wc prints it): the user sees
+the output, do not repeat it in words. Never make the user click to continue.
 Actions:
  {{"kind":"run","cmd":"ls"}}                                one kernel shell line (one line, at most 500 bytes)
  {{"kind":"build","name":"roll","source":"<Tiny C>","usage":"roll"}}   grow a new command; name matches [a-z][a-z0-9_]{{0,11}}
@@ -1159,6 +1160,7 @@ class Cockpit:
         except ValueError as e:
             raise ValueError(f"{e}\nusage: {EVOLVE_USAGE}") from None
         res = evo.run(request, self._cancel, lambda t: self._status(t, working=True, brain="evolve"))
+        self._brain_calls += len(res.candidates)
         self._say_out(res.text, ":evolve")
         if res.candidates:
             cols = ["brain", "verdict", "tokens", "seconds", "why"]
