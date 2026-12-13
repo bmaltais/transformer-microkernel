@@ -1102,10 +1102,11 @@ def test_with_the_real_kernel_a_web_line_that_runs_a_writer_labels_what_it_write
             seen.append((path, labels.of(path)))
             return real(f, off, data, path)
         vfs._store = spy
-        assert ck.submit("cp m.txt n.txt")["ok"] and labels.of("/n.txt") == Trust.LOCAL and seen == [("/n.txt", Trust.LOCAL)]    # no web label anywhere: a plain line
+        assert ck.submit("cp m.txt n.txt")["ok"] and labels.of("/n.txt") == Trust.LOCAL and seen == [("/n.txt.cp~", Trust.LOCAL)]    # no web label anywhere: a plain line (cp writes beside its target, then renames)
         labels.mark("/p.txt", Trust.WEB)
         seen.clear()
-        assert ck.submit("cp m.txt q.txt")["ok"] and seen == [("/q.txt", Trust.WEB)] and labels.of("/q.txt") == Trust.WEB         # labelled when the data lands
+        assert ck.submit("cp m.txt q.txt")["ok"] and seen == [("/q.txt.cp~", Trust.WEB)] and labels.of("/q.txt") == Trust.WEB     # labelled when the data lands
+        assert "/q.txt.cp~" not in labels._labels and not ck.gate.names._labels                # nothing is left of the temporary name; the final one is in the line
         assert ck.submit("mkdir d")["ok"] and ck.submit("mv q.txt d")["ok"]
         assert labels.of("/d/q.txt") == Trust.WEB and labels.of("/q.txt") == Trust.LOCAL and not vfs.exists("/q.txt")            # it went with the file, the old path's label is gone
         assert ck.submit("mv d e")["ok"] and labels.of("/e/q.txt") == Trust.WEB and labels.of("/d") == Trust.LOCAL
