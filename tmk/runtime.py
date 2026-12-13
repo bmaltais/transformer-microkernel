@@ -16,7 +16,6 @@ Syncing = write user-fs.tmk, then clear pending.json.
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import json
 import os
 import re
@@ -30,7 +29,8 @@ from .kernel import BASE_HELP, BUILD, ROOT, builtin_names
 from .session import changes_state
 from .shell import missing_commands, sanitize, split_records, strip_echo
 from .tas import find_frame
-from .userfs import FS_NAME, Pending, StateDir, quote, refresh_code_dir
+from . import userfs
+from .userfs import FS_NAME, Pending, StateDir, lock_state, mount_lines, quote, read_saved, refresh_code_dir
 
 # kernel limits (kernel/microkernel.c): NINODE 32, NAMELEN 16, FCAP 1024, ARGCAP 512 (one input line, 511 bytes usable)
 LINE_MAX, FILE_MAX, NAME_MAX = 511, 1024, 15
@@ -48,8 +48,12 @@ _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
 _STAT = re.compile(r"(?P<p>.+): (?P<t>dir|file) inode=\d+ size=(?P<n>\d+)")
 
 
-class StateLocked(RuntimeError):
-    """Another process holds this state dir."""
+class MountTooBig(RuntimeError):
+    """user-fs.tmk holds more files than a session can load at once (MOUNT_BYTE_BUDGET). Nothing was changed."""
+
+    def __init__(self, state, need):
+        super().__init__(f"{os.path.join(state.path, FS_NAME)} is too big to load: its files need {need} bytes and the limit is "
+                         f"{userfs.MOUNT_BYTE_BUDGET}. The saved files are untouched.")
 
 
 class Aborted(RuntimeError):
@@ -118,7 +122,7 @@ def _groups(parts, sep, room=LINE_MAX):
 class Runtime:
     def __init__(self, state_dir, threads=1, turn_max_tokens=30_000_000, turn_timeout_ms=0):
         self.state = StateDir(state_dir)
-        self.notes: list[str] = []          # things the user should know (a damaged file, parked files, a failed upgrade)
+        self.notes: list[str] = []          # things the user should know (a damaged file, a failed upgrade)
         self.threads = threads
         # turn limits are always armed: only an armed turn has a snapshot to roll back, so only it can be cancelled
         self.turn_max, self.turn_ms = (turn_max_tokens, turn_timeout_ms) if (turn_max_tokens or turn_timeout_ms) else (30_000_000, 0)
@@ -136,9 +140,10 @@ class Runtime:
         self._ctx = self._base_ctx = 0
         self.pending = Pending(self.state.pending_path)
         self._tag = ""                      # UserFS.tag of the saved state the pending lines ran on
+        self._keep_engine = False           # the saved files are too big to load again: no refresh
         self._npend = self._pend_tokens = 0
         self.shell = None
-        self._lockfd = self._acquire()
+        self._lockfd = lock_state(self.state)
         try:
             self._open()
         except BaseException:
@@ -148,15 +153,6 @@ class Runtime:
             raise
 
     # ------------------------------------------------------------------ state dir
-    def _acquire(self):
-        fd = os.open(os.path.join(self.state.path, "runtime.lock"), os.O_RDWR | os.O_CREAT, 0o644)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            os.close(fd)
-            raise StateLocked(f"{self.state.path} is in use by another tmk-os process") from None
-        return fd
-
     def _release(self):
         if self._lockfd is not None:
             os.close(self._lockfd)   # closing the descriptor drops the flock
@@ -183,16 +179,24 @@ class Runtime:
                                    turn_max_tokens=self.turn_max or None, turn_timeout_ms=self.turn_ms or None)
         self.shell.ledger.max_failures = 0   # nothing is ever "ready" to grow or optimize
         sh = self.shell.sh
+        if "bytes" in sh.mounted:   # the mount was refused: nothing is loaded, nothing may be written back
+            sh.kill()
+            raise MountTooBig(st, sh.mounted["bytes"])
         self._announce(sh.mounted, self.shell)
         self._ctx = self._base_ctx = sh.steps[-1]["context_tokens"] if sh.steps else (sh.mounted.get("context") or sh.boot["context"])
         self._publish_kernel()
-        self._tag = sh.userfs.tag()
+        self._tag = read_saved(st).tag()   # the saved file, not sh.userfs: a hot swap during the open leaves a dump there
         lines, dropped = self.pending.lines(self._tag)
         self._npend = self._pend_tokens = 0
-        if not lines:
-            self.pending.clear()   # nothing to run again, and a stale header must not tag the next lines
-        if dropped:
-            self._note(f"{dropped} command(s) of the last session were not run again: the saved files changed after them")
+        if dropped and sh.mounted.get("warning"):   # the saved file was damaged and an older copy was mounted: the lines were
+            kept = self.pending.set_aside()         # never saved, so they are kept for the user instead of deleted
+            self._note(f"{dropped} command(s) of the last session were not run again: the saved files were damaged and an older "
+                       f"copy was loaded. The commands are kept in {kept}")
+        else:
+            if not lines:
+                self.pending.clear()   # nothing to run again, and a stale header must not tag the next lines
+            if dropped:
+                self._note(f"{dropped} command(s) of the last session were not run again: the saved files changed after them")
         lost = 0
         with self._armed():
             for ln in lines:
@@ -202,9 +206,9 @@ class Runtime:
                     lost += 1
                 except (RuntimeError, OSError, EOFError):   # the engine died on it: it would at every start
                     sh.kill()
-                    self.pending.set_aside()
+                    kept = self.pending.set_aside()
                     self._note(f"re-running the unsaved commands of the last session stopped the engine: they are in "
-                               f"{self.pending.path}.failed, and the session starts from the saved files")
+                               f"{kept}, and the session starts from the saved files")
                     return self._open()
         self._npend = len(lines) - lost
         if lines:
@@ -223,10 +227,6 @@ class Runtime:
         if mounted["errors"]:
             self._note(f"some saved files could not be loaded ({mounted['errors'][0]}); {FS_NAME} is left as it is and is not "
                        "written back")
-        if parked := mounted.get("parked"):   # only the typed mount parks
-            names = ", ".join(parked[:6]) + (f" and {len(parked) - 6} more" if len(parked) > 6 else "")
-            self._note(f"{len(parked)} saved file(s) are too big to load together, so they stay stored but are not "
-                       f"available: {names}")
         if shell.interrupted:
             self._note("the last session was cut off while it installed a tool: the kernel was rebuilt from the base build and "
                        "the tools it had saved")
@@ -290,7 +290,7 @@ class Runtime:
         try:
             yield sh
         finally:
-            if sh.halted is None and sh.p.poll() is None:
+            if sh.halted is None and not sh.dead:   # an interrupted line leaves the engine mid-line: ask it nothing
                 with contextlib.suppress(OSError, RuntimeError, ValueError):
                     sh.set_limit(0, 0)
 
@@ -332,19 +332,32 @@ class Runtime:
         room = max(self._base_ctx + HARD_TOKENS - self._ctx, 100_000)
         return min(self.turn_max, room) if self.turn_max else room
 
+    def _saved_bytes(self):
+        """What mounting the saved user-fs.tmk would inject."""
+        return mount_lines(read_saved(self.state))[1]
+
     def _refresh(self, extra=0):
         """Sync and open a fresh engine on the state dir when the context has grown past REFRESH_TOKENS, or when the engine
         died (then the pending lines bring the session back). `extra` is what the coming operation will add."""
+        sh = self.shell.sh
         grown = self._ctx - self._base_ctx
-        dead = self.shell.sh.p.poll() is not None
-        if not dead and (grown <= 0 or (grown <= REFRESH_TOKENS and grown + extra <= HARD_TOKENS)):
+        dead = sh.dead
+        if not dead and (self._keep_engine or grown <= 0 or (grown <= REFRESH_TOKENS and grown + extra <= HARD_TOKENS)):
             return
         if dead:
+            sh.kill()   # an interrupted engine is still running
+            if (need := self._saved_bytes()) > userfs.MOUNT_BYTE_BUDGET:
+                raise MountTooBig(self.state, need)
             self._note("the engine had stopped; the session was restored from the saved files and the commands run since")
         else:
             with contextlib.suppress(RuntimeError, OSError, ValueError, EOFError):
                 self._sync()   # a failed sync leaves the pending lines, which the new engine runs again
-        self.shell.sh.kill()
+            if (need := self._saved_bytes()) > userfs.MOUNT_BYTE_BUDGET:
+                self._keep_engine = True
+                self._note(f"the saved files are too big to load again ({need} bytes, the limit is {userfs.MOUNT_BYTE_BUDGET}), so "
+                           "the session keeps its engine and is not refreshed: its memory keeps growing")
+                return
+            sh.kill()
         self._open()
         with self._st:
             self._stats["refreshes"] += 1
@@ -371,11 +384,16 @@ class Runtime:
                     self._publish_kernel()    # the line was `tas` / `persist`, which splice
                 if changes_state(cmd, miss):
                     self._remember(cmd, step["generated_tokens"])
-                    with self._armed() as sh:
-                        self._scan(sh)
+                    self._rescan()
                     self._sync_if_costly()
             return {"text": strip_echo(step["stdout"]), "tokens": step["generated_tokens"], "seconds": round(step["wall_seconds"], 3),
                     "missing": miss, "aborted": step.get("aborted")}
+
+    def _rescan(self):
+        """The completion cache after a line that ran and was recorded. The line happened, so a scan the watchdog or a late
+        cancel aborts is no news of it: the old cache stays."""
+        with contextlib.suppress(Aborted), self._armed() as sh:
+            self._scan(sh)
 
     def _sync_if_costly(self):
         if self._pend_tokens > PENDING_SYNC_TOKENS:
@@ -387,19 +405,17 @@ class Runtime:
         cmds = write_cmds(path, text)
         with self._op("write_file"):
             self._refresh(len(cmds) * BUILD_LINE_TOKENS)
-            with self._cancellable_turns():
-                for c in cmds:
-                    self.shell.turn_max_tokens = self._budget()
-                    step = self.shell.run(c)
-                    if step.get("aborted"):
-                        raise Aborted(step["aborted"])
-                    self._remember(c, step["generated_tokens"])
-                    err = strip_echo(step["stdout"]).strip()
-                    if err:
-                        raise ValueError(err)
+            for c in cmds:   # not cancellable: a cancel between the lines would leave half a file
+                self.shell.turn_max_tokens = self._budget()
+                step = self.shell.run(c)
+                if step.get("aborted"):
+                    raise Aborted(step["aborted"])
+                self._remember(c, step["generated_tokens"])
+                err = strip_echo(step["stdout"]).strip()
+                if err:
+                    raise ValueError(err)
             self._ctx = step["context_tokens"]
-            with self._armed() as sh:
-                self._scan(sh)
+            self._rescan()
             self._sync_if_costly()
 
     def build(self, name, source):
@@ -456,7 +472,7 @@ class Runtime:
     def _cleanup(self):
         """Remove the scratch files, whatever happened (unarmed: not cancellable). The kernel lines are not session lines."""
         sh = self.shell.sh
-        if sh.halted is None and sh.p.poll() is None:
+        if sh.halted is None and not sh.dead:
             st = sh.run(f"rm {SCRATCH_C} {SCRATCH_S}")   # the .s is missing after a tc error: rm says so, nothing to do
             if not st.get("aborted"):
                 sh.history.pop()
@@ -583,7 +599,7 @@ class Runtime:
             self.cancel()
         with self._lock:
             try:
-                if self._npend and self.shell.sh.p.poll() is None:
+                if self._npend and not self.shell.sh.dead:
                     self._sync()   # a dead engine cannot: the pending lines bring the session back at the next open
             finally:
                 try:

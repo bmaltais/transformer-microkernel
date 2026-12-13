@@ -665,6 +665,24 @@ def test_run_py_closes_the_cockpit_when_a_frontend_raises_and_runs_both_frontend
     assert log == ["serve 0", "close"] and "saving..." in capsys.readouterr().err
 
 
+def test_run_py_prints_a_state_that_is_too_big_like_a_locked_one_and_not_a_traceback(monkeypatch, tmp_path):
+    import argparse
+
+    import run as run_py
+    from tmk.runtime import MountTooBig
+    from tmk.userfs import StateDir
+
+    def too_big(opts):
+        raise MountTooBig(StateDir(opts.state_dir), 20000)
+    monkeypatch.setattr(C, "open_cockpit", too_big)
+    ap = argparse.ArgumentParser()
+    run_py.cockpit_args(ap)
+    ap.add_argument("--state-dir")
+    with pytest.raises(SystemExit) as e:
+        run_py.cockpit_main(ap.parse_args(["--ui", "--state-dir", str(tmp_path)]))
+    assert str(e.value).startswith("tmk-os: ") and "too big to load" in str(e.value) and "\n" not in str(e.value)
+
+
 def test_real_router_and_real_store_keep_a_scorecard_across_cockpits(tmp_path):
     store = DirStore(tmp_path / "s")
     brain = FakeBrain("b", [reply(say="x")] * 3)

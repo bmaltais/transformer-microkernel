@@ -133,7 +133,7 @@ built dice (dice)
 - **Network is off.** `--net` enables `curl URL` (public hosts, 256 KB, 15 s). A brain may only fetch hosts you name with `--net-allow HOST`.
 
 Limits today: a kernel file holds 1 KB and the file system 32 entries; a grown command cannot be replaced under the same name. Saved
-files load slowly (about 10 s per KB at start), and past about 8 KB the largest stay stored but are not loaded. What you type or attach
+files load slowly (about 10 s per KB at start), and past 16 KB they are not loaded: the cockpit says so and leaves them as they are. What you type or attach
 goes to the brain you configured as it is: nothing filters secrets yet.
 
 ### Self-Growing & Self-Optimizing Kernel (`--evolve`)

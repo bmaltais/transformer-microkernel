@@ -14,9 +14,9 @@ from tmk import runtime as RT  # noqa: E402
 from tmk import userfs as U  # noqa: E402
 from tmk.kernel import BUILD, KERNEL_BIN, ROOT  # noqa: E402
 from tmk.runner import ENGINE  # noqa: E402
-from tmk.runtime import Runtime, StateLocked, write_cmds  # noqa: E402
+from tmk.runtime import MountTooBig, Runtime, write_cmds  # noqa: E402
 from tmk.shell import LiveShell  # noqa: E402
-from tmk.userfs import Pending  # noqa: E402
+from tmk.userfs import Pending, StateLocked  # noqa: E402
 from tmk.store import open_store  # noqa: E402
 
 pytestmark = [pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first"),
@@ -313,7 +313,7 @@ def test_close_after_the_engine_was_killed(tmp_path):
     r.shell.sh.p.kill()
     r.shell.sh.p.wait(10)
     assert r.close() == {} and r.close() == {}
-    os.close(r._acquire())
+    os.close(U.lock_state(r.state))
 
 
 def test_pending_lines_are_replayed_once_only_on_the_state_they_ran_on(tmp_path):
@@ -332,18 +332,14 @@ def test_pending_lines_are_replayed_once_only_on_the_state_they_ran_on(tmp_path)
 
 
 @pytest.mark.slow
-def test_parked_files_documents_and_a_crash_between_write_and_clear(tmp_path, monkeypatch):
-    """Over the mount budget the small files mount and the rest is parked, not refused; sync keeps parked files and the
-    cockpit's documents; a crash after the write of user-fs.tmk never replays a line twice."""
-    monkeypatch.setattr(U, "MOUNT_BYTE_BUDGET", 330)
+def test_documents_and_a_crash_between_write_and_clear(tmp_path):
+    """Sync keeps the cockpit's documents; a crash after the write of user-fs.tmk never replays a line twice."""
     st = U.StateDir(str(tmp_path / "s"))
     fs = U.UserFS(cwd="/home/u")
     for d in ("/home", "/home/u"):
         fs.set_dir(d)
-    big = ("big line of text " * 3 + "\n").encode() * 4
     fs.set_file("/home/u/log", b"0\n")
-    fs.set_file("/home/u/big1", big)
-    fs.set_file("/home/u/big2", big + b"x\n")
+    fs.set_file("/home/u/other", b"o\n")
     U.save_userfs(st, fs, L.compute_base_abi_hash(os.path.join(BUILD, "microkernel.txt")))
     docs = open_store(st)
     docs.put("/ui/pin.json", b"{}")
@@ -351,13 +347,9 @@ def test_parked_files_documents_and_a_crash_between_write_and_clear(tmp_path, mo
     assert U.load_userfs(st)[0].files() == fs.files()         # a document write leaves the files alone
 
     r = Runtime(st.path)
-    t0 = time.time()
-    assert r.shell.sh.mounted["parked"] == ["/home/u/big1", "/home/u/big2"] and not r.shell.sh.mounted["errors"]
-    assert any("too big" in n and "/home/u/big1" in n for n in r.notes)
-    assert r.run("cat log")["text"] == "0\n" and r.run("cat big1")["missing"] == [] and "big1" in r.run("cat big1")["text"]
+    assert not r.shell.sh.mounted["errors"] and r.run("cat log")["text"] == "0\n"
     r.run("echo 1 >> log")
     r.run("mkdir /home/u/d")
-    boot = time.time() - t0
     _crash(r)
 
     r = Runtime(st.path)                                      # the pending lines run again on the saved files
@@ -365,22 +357,37 @@ def test_parked_files_documents_and_a_crash_between_write_and_clear(tmp_path, mo
     r.shell.sh.sync()                                         # user-fs.tmk written ... and the process dies before the clear
     assert os.path.exists(st.pending_path)
     saved = U.load_userfs(st)[0]
-    assert saved.files()["/home/u/big2"] == big + b"x\n" and "/home/u/d" in saved.entries and saved.docs["/ui/pin.json"] == b"{}"
+    assert saved.files()["/home/u/other"] == b"o\n" and "/home/u/d" in saved.entries and saved.docs["/ui/pin.json"] == b"{}"
     _crash(r)
 
     r = Runtime(st.path)
     assert r.run("cat log")["text"] == "0\n1\n" and any("not run again" in n for n in r.notes)   # not "0\n1\n1\n"
     assert not os.path.exists(st.pending_path)
     r.run("echo 2 >> log")
-    r.run("echo live > big1")                                 # a live file of a parked path wins over the parked one
-    t0 = time.time()
     r.close()                                                 # pending lines: synced on close
-    close = time.time() - t0
     saved = U.load_userfs(st)[0]
-    assert saved.files()["/home/u/log"] == b"0\n1\n2\n" and saved.files()["/home/u/big1"] == b"live\n"
-    assert saved.files()["/home/u/big2"] == big + b"x\n" and not os.path.exists(st.pending_path)
+    assert saved.files()["/home/u/log"] == b"0\n1\n2\n" and not os.path.exists(st.pending_path)
     assert docs.get("/ui/pin.json") == b"{}" and docs.list("/") == ["/sys/history.json", "/ui/pin.json"]
-    print(f"open+2 lines (parked mount): {boot:.1f}s, close with pending lines: {close:.1f}s")
+
+
+def test_a_scan_the_watchdog_aborts_after_a_recorded_line_is_not_an_abort_of_that_line(rt, monkeypatch):
+    dirs = dict(rt._dirs)
+    monkeypatch.setattr(Runtime, "_scan", lambda self, sh: (_ for _ in ()).throw(RT.Aborted("max_tokens")))
+    r = rt.run("echo kept > /tmp/scan")
+    monkeypatch.undo()
+    assert r["aborted"] is None and r["text"] == "" and rt._dirs == dirs                # the line ran: its answer stands
+    assert rt.run("cat /tmp/scan")["text"] == "kept\n" and "echo kept > /tmp/scan" in _pending(rt)
+    rt.run("rm /tmp/scan")
+
+
+def test_write_file_turns_cannot_be_cancelled(rt, monkeypatch):
+    from tmk.evolve import EvolvingShell
+    seen, real = [], EvolvingShell.run
+    monkeypatch.setattr(EvolvingShell, "run", lambda self, c, *a, **k: seen.append(rt._cancellable) or real(self, c, *a, **k))
+    rt.write_file("/tmp/w", "a\nb\n")
+    monkeypatch.undo()
+    assert seen and not any(seen) and rt.run("cat /tmp/w")["text"] == "a\nb\n"
+    rt.run("rm /tmp/w")
 
 
 @pytest.mark.slow
@@ -422,3 +429,130 @@ def test_grown_tool_survives_restart_a_rebuilt_base_and_an_interrupted_splice(rt
     assert sd.slot_files("ext_tools.json") and r5.run("cat a.txt")["text"] == "hello\n\tworld\n"
     r5.close()
     print(f"reopen with a grown tool: {boot:.1f}s")
+
+
+# ---- review fixes: a kill or Ctrl+C at any instant loses no acknowledged state, and nothing hangs or is orphaned
+def _within(seconds, fn):
+    """fn()'s exception (or None), or a failed assertion when it does not return in time: a hang must fail, not stall the suite."""
+    out = []
+
+    def go():
+        try:
+            fn()
+            out.append(None)
+        except BaseException as e:  # noqa: BLE001
+            out.append(e)
+    t = threading.Thread(target=go, daemon=True)
+    t.start()
+    t.join(seconds)
+    assert out, "hung"
+    return out[0]
+
+
+def _interrupt_next_read(sh, monkeypatch):
+    """The next line is written to the engine, then Ctrl+C lands in the middle of its answer."""
+    monkeypatch.setattr(sh, "_read_until_wait", lambda: (_ for _ in ()).throw(KeyboardInterrupt()))
+
+
+def test_ctrl_c_in_an_armed_line_ends_at_once_and_the_engine_is_only_killed(monkeypatch):
+    sh = LiveShell()
+    _interrupt_next_read(sh, monkeypatch)
+    assert isinstance(_within(20, lambda: sh.run("ls /", max_tokens=10**6)), KeyboardInterrupt)   # it used to wait on the engine
+    assert sh.dead and isinstance(_within(5, lambda: sh.run("pwd")), RuntimeError)
+    assert isinstance(_within(5, lambda: sh.set_limit(0, 0)), RuntimeError)
+    assert _within(20, sh.close) is None and sh.p.poll() is not None
+
+
+def test_ctrl_c_in_a_turn_keeps_every_acknowledged_line_and_the_session_goes_on(tmp_path, monkeypatch):
+    r = Runtime(str(tmp_path))
+    r.run("echo kept > /tmp/k")
+    _interrupt_next_read(r.shell.sh, monkeypatch)
+    assert isinstance(_within(30, lambda: r.run("ls /")), KeyboardInterrupt)
+    monkeypatch.undo()
+    assert r.run("cat /tmp/k")["text"] == "kept\n" and any("stopped" in n for n in r.notes)   # a new engine, the pending line ran again
+    _interrupt_next_read(r.shell.sh, monkeypatch)
+    assert isinstance(_within(30, lambda: r.run("ls /")), KeyboardInterrupt)
+    monkeypatch.undo()
+    assert _within(30, r.close) is None and r.shell.sh.p.poll() is not None
+    os.close(U.lock_state(r.state))                                                # the lock is free
+    with Runtime(str(tmp_path)) as r2:
+        assert r2.run("cat /tmp/k")["text"] == "kept\n" and any("run again" in n for n in r2.notes)
+
+
+def test_an_over_budget_user_fs_at_open_is_one_plain_error_and_leaves_the_files(tmp_path, monkeypatch):
+    st = U.StateDir(str(tmp_path / "s"))
+    fs = U.UserFS()
+    fs.set_file("/tmp/big", b"x" * 100)
+    U.save_userfs(st, fs, L.compute_base_abi_hash(os.path.join(BUILD, "microkernel.txt")))
+    before = open(st.fs_path, "rb").read()
+    monkeypatch.setattr(U, "MOUNT_BYTE_BUDGET", 50)
+    with pytest.raises(MountTooBig) as e:
+        Runtime(st.path)
+    msg = str(e.value)
+    assert "\n" not in msg and "too big" in msg and "untouched" in msg and st.fs_path in msg
+    assert open(st.fs_path, "rb").read() == before and not os.path.exists(st.pending_path)
+    os.close(U.lock_state(st))                                                   # the lock was given back
+
+
+def test_a_refresh_keeps_the_engine_when_the_saved_files_are_too_big_to_load_again(tmp_path, monkeypatch):
+    r = Runtime(str(tmp_path))
+    engine = r.shell
+    monkeypatch.setattr(U, "MOUNT_BYTE_BUDGET", 10)
+    r.run("echo hello > /tmp/f")
+    r._ctx = r._base_ctx + RT.REFRESH_TOKENS + 1                                  # a long session: it is time to refresh
+    assert r.run("cat /tmp/f")["text"] == "hello\n"
+    assert r.shell is engine and r.stats()["refreshes"] == 0 and sum("too big to load" in n for n in r.notes) == 1
+    assert r.run("cat /tmp/f")["text"] == "hello\n" and sum("too big to load" in n for n in r.notes) == 1
+    saved = open(r.state.fs_path, "rb").read()
+    r.shell.sh.p.kill()
+    r.shell.sh.p.wait(10)
+    with pytest.raises(MountTooBig, match="untouched"):                            # a dead engine cannot come back either
+        r.run("pwd")
+    r.close()
+    assert open(r.state.fs_path, "rb").read() == saved
+
+
+def test_a_damaged_file_replaced_by_a_slot_keeps_the_unsaved_lines_it_drops(tmp_path):
+    st = U.StateDir(str(tmp_path / "s"))
+    abi = L.compute_base_abi_hash(os.path.join(BUILD, "microkernel.txt"))
+    old = U.UserFS()
+    old.set_file("/tmp/a", b"old\n")
+    U.save_userfs(st, old, abi)
+    new = U.UserFS()
+    new.set_file("/tmp/a", b"new\n")
+    U.save_userfs(st, new, abi)                                                    # slot 1 holds `old`
+    U.Pending(st.pending_path).add(new.tag(), "echo lost > /tmp/b")                # ran on `new`, which is about to be damaged
+    with open(st.fs_path, "r+b") as f:
+        f.write(b"damaged")
+    with Runtime(st.path) as r:
+        assert r.run("cat /tmp/a")["text"] == "old\n" and r._tag == old.tag()
+        kept = [n for n in r.notes if "kept in" in n]
+        assert kept and not os.path.exists(st.pending_path)
+    failed = [f for f in os.listdir(st.path) if f.startswith("pending.json.failed")]
+    assert len(failed) == 1 and "lost" in open(os.path.join(st.path, failed[0])).read() and failed[0] in kept[0]
+
+
+def test_the_tag_at_open_is_the_saved_file_not_a_dump_a_hot_swap_left(tmp_path, monkeypatch):
+    def hot_swap_left_a_dump(self, mounted, shell):
+        shell.sh.userfs = U.UserFS(cwd="/not/saved")
+    monkeypatch.setattr(Runtime, "_announce", hot_swap_left_a_dump)
+    with Runtime(str(tmp_path)) as r:
+        assert r._tag == U.read_saved(r.state).tag() != U.UserFS(cwd="/not/saved").tag()
+
+
+def test_the_splicing_marker_stays_until_the_rebuild_is_done(tmp_path, monkeypatch):
+    from tmk.evolve import EvolvingShell
+    st = U.StateDir(str(tmp_path / "s"))
+    open(st.marker, "w").close()                                                   # a kill between the replaced files of code/
+    seen = []
+    real = EvolvingShell.rebuild_user_code
+
+    def rebuild(self, *a, **k):
+        seen.append(os.path.exists(st.marker))
+        with self._splicing():                                                     # a splice of the rebuild
+            pass
+        seen.append(os.path.exists(st.marker))
+        return real(self, *a, **k)
+    monkeypatch.setattr(EvolvingShell, "rebuild_user_code", rebuild)
+    with Runtime(st.path) as r:
+        assert seen == [True, True] and any("cut off" in n for n in r.notes) and not os.path.exists(st.marker)

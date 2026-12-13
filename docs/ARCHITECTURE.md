@@ -15,7 +15,7 @@ bounds-checked. Writes go through temp file + fsync + rename, and the previous g
 | Layer | Type | Status | Content |
 |---|---|---|---|
 | `base.tmk` (Base ROM) | BASE=0 | M2 | Immutable kernel + core builtins (`sh ls cat write rm post tc tas persist` ...), built from the repo (`build-out/`). Updated only by `git pull` + `./build.sh`. |
-| `user-fs.tmk` | USER_FS=1 | M2 | Sparse, address-keyed ramfs table (one entry per live path, plus cwd), and the cockpit's documents (pins, notes), which are never mounted. Files over the typed-mount budget stay in the layer, unmounted, and are named in a note. Rewritten atomically from the live table on `:sync` and on clean exit. Mounted after the base boot checkpoint. A failed mount disables write-back. A layer that crashes the engine is quarantined, and the newest rollback slot is mounted. |
+| `user-fs.tmk` | USER_FS=1 | M2 | Sparse, address-keyed ramfs table (one entry per live path, plus cwd), and the cockpit's documents (pins, notes), which are never mounted. A layer whose files need more than the typed-mount budget (`MOUNT_BYTE_BUDGET`) is not mounted at all: the cockpit stops with one line and the file is left as it is. Rewritten atomically from the live table on `:sync` and on clean exit. Mounted after the base boot checkpoint. A failed mount disables write-back. A damaged layer, or one that crashes the engine, is quarantined, and the newest rollback slot is mounted and saved as `user-fs.tmk` at once. |
 | `user-code.tmk` | USER_CODE=2 | M2 | Metadata for user tools compiled in-weights from `/src/*.c` and `/src/builtins/*.c` (`tc` -> `tas` -> splice), stamped with `base_abi_hash`. On a mismatch the working kernel and `<state>/kernel` are reset to the new ROM (user builtins kept) and the sources are rebuilt. |
 | `reflex.tmk` | REFLEX=3 | planned (M4) | Fast learned intent -> action reflexes in disjoint residual slots. |
 | `memory.tmk` | MEMORY=4 | planned (M4) | Continual side memory (episodic facts, `/etc/memory` consolidation). |
@@ -96,15 +96,26 @@ Runtime(state_dir, threads=1, turn_max_tokens=30_000_000, turn_timeout_ms=0)
 .stats() -> dict                      # tok_s, context_tokens, instructions, tools, weights_mb, post
 .close()
 ```
-- A cancelled turn reports `aborted: "cancelled"` (`run`, `build`) or raises (`details`, `write_file`). A missing path raises
-  `FileNotFoundError`; a state dir in use raises `StateLocked`; a line over 511 bytes raises `ValueError`.
+- A cancelled turn reports `aborted: "cancelled"` (`run`, `build`) or raises (`details`). `write_file` cannot be cancelled: its lines
+  run to the end, so a cancel never leaves half a file. A missing path raises `FileNotFoundError`; a state dir in use raises
+  `StateLocked`; a saved `user-fs.tmk` too big to mount raises `MountTooBig`; a line over 511 bytes raises `ValueError`.
 - **One way in.** Opening, refreshing a long session and replacing a dead engine are the same step: boot, mount `user-fs.tmk`,
   re-run the pending lines. A refresh syncs first.
 - **Nothing is lost between syncs.** Every state-changing line goes to `<state>/pending.json` before its answer is shown. The file
   carries the tag of the saved files it ran on (`UserFS.tag`), so after a kill in the middle of a sync the lines are dropped
-  instead of run twice. Lines that stop the engine are set aside in `pending.json.failed`.
+  instead of run twice. Lines that stop the engine are set aside in `pending.json.failed`, and so are lines dropped because a damaged
+  `user-fs.tmk` was replaced by an older slot (a second one gets a unique name; nothing is overwritten). The tag is read from the
+  saved file at open, never from a dump a hot swap made.
+- **A kill or Ctrl+C at any instant loses nothing acknowledged.** A line that was interrupted in the middle leaves the engine out of
+  step, so `LiveShell.dead` (process ended or interrupted) is true, it is asked nothing more, and `close()` only kills it. The
+  next operation opens a new engine and the pending lines bring the session back. A scan the watchdog aborts after a line that ran
+  does not undo that line: the old completion cache stays.
+- **Too big to load.** `MOUNT_BYTE_BUDGET` caps what one mount may inject. An over-budget `user-fs.tmk` is never mounted or written
+  back. At open it raises `MountTooBig`; a long session that would refresh onto it keeps its engine and says so in a note.
+- **The console shares the lock.** `--interactive` with a state dir takes the same `runtime.lock`, and stops with one line when
+  `pending.json` holds lines of the cockpit that still match the saved files: open the cockpit once to recover them.
 - **An interrupted splice is undone.** `<state>/splicing` exists while the files of `code/` are replaced. When it is found at
-  open, `code/` is rebuilt from the Base ROM and the journal.
+  open, `code/` is rebuilt from the Base ROM and the journal, and the marker is removed only when the tools are rebuilt.
 - **Limits are about memory** (about 0.55 GB per million context tokens). A session refreshes after 4M tokens, and one turn may
   add 10M, both counted from the context right after the open.
 - A grown name cannot be replaced yet: the first splice of a name wins in the dispatch chain, so `build` refuses it.

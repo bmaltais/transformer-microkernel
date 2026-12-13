@@ -292,66 +292,38 @@ def test_b1_mount_errors_detects_kernel_write_failure():
     assert mount_errors(ok, 3)   # dropped command
 
 
-def test_b3_mount_over_budget_parks_the_rest_instead_of_refusing(monkeypatch):
-    monkeypatch.setattr(U, "MOUNT_BYTE_BUDGET", 300)
-    fs = U.UserFS(cwd="/home/u")
-    for d in ("/home", "/home/u", "/home/u/sub"):
-        fs.set_dir(d)
-    fs.set_file("/home/u/tiny", b"x\n")
-    fs.set_file("/home/u/mid", b"m" * 60 + b"\n")
-    fs.set_file("/home/u/big", b"b" * 400 + b"\n")
-    fs.set_file("/home/u/bigger", b"c" * 500 + b"\n")
-    cmds, parked = U.plan_mount(fs)
-    assert parked == ["/home/u/big", "/home/u/bigger"]                      # smallest first; the first misfit parks the rest
-    assert cmds[:2] == ['mkdir "/home/u"', 'mkdir "/home/u/sub"'] and cmds[-1] == 'cd "/home/u"'   # every dir and the cwd stay
-    assert any("tiny" in c for c in cmds) and any("mid" in c for c in cmds) and not any("big" in c for c in cmds)
-    ran = []
-    monkeypatch.setattr(U, "_raw", lambda sh, line, undo=False: ran.append(line) or {"generated_tokens": 5, "context_tokens": 9, "stdout": ""})
+def test_b3_mount_refuses_over_budget_without_running(tmp_path):
+    fs = U.UserFS()
+    fs.set_file("/home/big", b"\x01" * U.MOUNT_BYTE_BUDGET)
+
+    class NoShell:
+        def run(self, *a, **k):
+            raise AssertionError("must not inject")
+    m = U.mount_live(NoShell(), fs)
+    assert m["errors"] and m["lines"] == 0 and m["bytes"] > U.MOUNT_BYTE_BUDGET and U.mount_lines(fs)[1] == m["bytes"]
+
+
+def test_a_typed_mount_reports_the_context_it_ended_with(monkeypatch):
+    fs = U.UserFS()
+    fs.set_file("/home/a", b"a\n")
+    monkeypatch.setattr(U, "_raw", lambda sh, line, undo=False: {"generated_tokens": 5, "context_tokens": 9, "stdout": ""})
     monkeypatch.setattr(U, "mount_errors", lambda out, n: [])
     m = U.mount_live(None, fs)
-    assert m["parked"] == parked and m["errors"] == [] and m["lines"] == len(ran) and m["context"] == 9
-    fs.set_file("/home/u/big", b"b" * 400 + b"\n")
-    monkeypatch.setattr(U, "MOUNT_BYTE_BUDGET", 10)                         # not even the dirs fit: all files parked, none refused
-    assert len(U.plan_mount(fs)[1]) == 4
+    assert m["context"] == 9 and m["tokens"] == 5 and m["errors"] == [] and "bytes" not in m
 
 
-def test_parked_files_are_put_back_into_a_dump_and_the_live_file_wins():
-    dump = U.UserFS(cwd="/home/u")
-    dump.set_dir("/home")
-    dump.set_file("/home/u/new", b"live\n")                                  # a file the user made at a parked path
-    parked = {"/home/u/new": b"old\n", "/home/u/big": b"b" * 9, "/deep/er/still": b"s"}
-    U.carry_parked(dump, parked)
-    assert dump.files() == {"/home/u/new": b"live\n", "/home/u/big": b"b" * 9, "/deep/er/still": b"s"}
-    assert {"/home/u", "/deep", "/deep/er"} <= set(dump.entries) and dump.entries["/deep"][0] == U.K_DIR   # the next mount can create them
-    assert dump.tag() == U.UserFS(dump.entries, dump.cwd, {"/ui/x": b"1"}).tag()                          # documents are not in the tag
-
-
-@needs_engine
-@pytest.mark.slow
-def test_hot_swap_and_sync_carry_parked_files(tmp_path, monkeypatch):
-    from test_self_validate import live_copy
-    from tmk.evolve import EvolvingShell, make_proposer
-    from tmk.shell import strip_echo
-
-    monkeypatch.setattr(U, "MOUNT_BYTE_BUDGET", 200)
-    sd = U.StateDir(tmp_path / "state")
+def test_a_slot_that_replaces_a_damaged_file_is_saved_as_the_file_again(tmp_path):
+    st = U.StateDir(str(tmp_path / "s"))
     fs = U.UserFS(cwd="/home")
     fs.set_dir("/home")
-    fs.set_file("/home/a", b"a\n")
-    fs.set_file("/home/b", b"b" * 150 + b"\n")
-    fs.set_file("/home/c", b"c" * 160 + b"\n")
-    U.save_userfs(sd, fs, L.compute_base_abi_hash(KERNEL_TXT))
-    live, tmp = live_copy()
-    sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9, state_dir=sd)
-    assert sh.sh.mounted["parked"] == ["/home/b", "/home/c"] and strip_echo(sh.run("cat a")["stdout"]) == "a\n"
-    sh.run("echo more >> a")
-    sw = sh.hot_swap()                                                      # a new engine from a dump of the old one
-    assert sh.sh.parked.keys() == {"/home/b", "/home/c"} and sw["replay_tokens"] > 0
-    assert strip_echo(sh.run("cat a")["stdout"]) == "a\nmore\n"
-    sh.sync()
-    saved = U.load_userfs(sd)[0].files()
-    assert saved["/home/a"] == b"a\nmore\n" and saved["/home/b"] == fs.files()["/home/b"] and saved["/home/c"] == fs.files()["/home/c"]
-    sh.close()
+    fs.set_file("/home/a", b"keep\n")
+    U.save_userfs(st, fs, H)
+    U.save_userfs(st, U.UserFS(cwd="/home", entries={**fs.entries, "/home/b": (U.K_FILE, b"2")}), H)   # slot 1 holds `fs`
+    pathlib.Path(st.fs_path).write_bytes(b"damaged")
+    got, warn = U.load_userfs(st)
+    assert got == fs and "rollback slot" in warn
+    assert U.read_saved(st) == fs and L.read_layer(st.fs_path, L.LayerType.USER_FS).base_abi_hash == H   # not empty, not gone
+    assert U.load_userfs(st) == (fs, None)                                                                 # a later open is quiet
 
 
 def test_b3_quarantine_names_unique(tmp_path):
@@ -380,3 +352,33 @@ def test_b2_refresh_kernel_dir_upgrades_rom_keeps_user_builtins(tmp_path):
     assert (pathlib.Path(st.kernel_dir) / "microkernel.c").read_text() == "NEW"
     assert (kb / "ls.c").read_text() == "NEWLS" and (kb / "mine.c").read_text() == "USER"
     assert (kb / "builtins.txt").read_text().split() == ["ls", "mine"]
+
+
+def test_pending_set_aside_never_overwrites_an_earlier_failed_file(tmp_path):
+    p = U.Pending(str(tmp_path / "pending.json"))
+    kept = []
+    for line in ("echo one", "echo two"):
+        p.add("t", line)
+        kept.append(p.set_aside())
+    assert p.set_aside() is None and kept[0] == p.path + ".failed" and kept[1] != kept[0]
+    assert "one" in open(kept[0]).read() and "two" in open(kept[1]).read()
+
+
+def test_the_console_takes_the_cockpits_lock_and_leaves_its_unsaved_lines_alone(tmp_path):
+    from types import SimpleNamespace
+
+    from tmk.console import Console
+    opts = SimpleNamespace(state_dir=str(tmp_path / "s"), evolve=False, session=None, threads=1)
+    st = U.StateDir(opts.state_dir)
+    held = U.lock_state(st)                                                    # the cockpit is running
+    with pytest.raises(U.StateLocked):
+        Console(opts)
+    os.close(held)
+    fs = U.UserFS()
+    fs.set_file("/tmp/a", b"a\n")
+    U.save_userfs(st, fs, H)
+    U.Pending(st.pending_path).add(fs.tag(), "echo x > /tmp/a")                # lines that still match the saved files
+    with pytest.raises(U.PendingLines, match="open the cockpit once"):
+        Console(opts)
+    assert open(st.pending_path).read().count("echo x") == 1                   # not replayed, not touched
+    os.close(U.lock_state(st))                                                 # and the lock was given back

@@ -23,6 +23,7 @@ mkdir / echo / write builtins; nothing is added to the shell history or replay l
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -40,10 +41,10 @@ K_DIR, K_FILE, K_DOC = 0, 1, 2   # K_DOC: a host document (cockpit /ui, /memory)
 LINE_MAX = 440   # bytes per injected command line (kernel line buffer is 511)
 BASE_DIRS = ("/tmp", "/home")
 UFS_MAGIC = b"UFS1"
-# Mounting costs about 1,100 to 2,200 tokens per injected byte (measured: 1.7M tokens and 13 s for 1.5 KB of echo lines), the
-# engine holds about 0.55 GB per million tokens and ends a session at 50M (--max-gen). A full budget is about 9M tokens: 5 GB and
-# 70 s at every start, the price of not hiding files. What does not fit is parked: it stays in user-fs.tmk, unmounted, and every write-back carries it over.
-MOUNT_BYTE_BUDGET = 8_000
+# A mounted byte costs about 1,200 tokens, and the engine holds about 0.5 GB per million tokens and ends a session at 50M
+# (--max-gen): this budget is about 10 GB and two minutes. A larger mount is refused up front (user-fs.tmk untouched, no
+# write-back).
+MOUNT_BYTE_BUDGET = 16_000
 
 
 def default_state_dir():
@@ -56,6 +57,22 @@ def default_state_dir():
 
 def log(msg):
     print("[tmk] " + msg, file=sys.stderr)
+
+
+class StateLocked(RuntimeError):
+    """Another process holds this state dir."""
+
+
+def lock_state(state):
+    """Take the one-process-per-state-dir lock (flock on runtime.lock); returns the descriptor, and closing it drops the lock.
+    The cockpit and the console both take it, so they cannot write the same state dir at once."""
+    fd = os.open(os.path.join(state.path, "runtime.lock"), os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        raise StateLocked(f"{state.path} is in use by another tmk-os process") from None
+    return fd
 
 
 class StateDir:
@@ -182,6 +199,14 @@ def load_userfs(state: StateDir):
         return _load_userfs(state)
 
 
+def read_saved(state: StateDir) -> UserFS:
+    """What user-fs.tmk holds, read only: an empty UserFS when it is missing or damaged (load_userfs reports and repairs that)."""
+    try:
+        return UserFS.decode(read_layer(state.fs_path, LayerType.USER_FS).payload)
+    except (LayerError, OSError):
+        return UserFS()
+
+
 def _load_userfs(state: StateDir):
     if not os.path.exists(state.fs_path):
         return UserFS(), None
@@ -193,10 +218,12 @@ def _load_userfs(state: StateDir):
         for s in state.slot_files(FS_NAME):
             try:
                 fs = UserFS.decode(read_layer(s, LayerType.USER_FS).payload)
+                with open(s, "rb") as f:
+                    atomic_write(state.fs_path, f.read())   # the slot is the saved file again: a later open must not start empty
                 warn += f"; mounted rollback slot {os.path.basename(s)}"
                 log(warn)
                 return fs, warn
-            except LayerError:
+            except (LayerError, OSError):
                 continue
         warn += "; starting with an empty user fs"
         log(warn)
@@ -232,6 +259,10 @@ def save_userfs(state: StateDir, fs: UserFS, base_abi_hash=None) -> bool:
             state.rotate(state.fs_path)
         atomic_write(state.fs_path, data)
         return True
+
+
+class PendingLines(RuntimeError):
+    """The cockpit left commands in pending.json that still match the saved files: only the cockpit may run them again."""
 
 
 class Pending:
@@ -273,9 +304,16 @@ class Pending:
             fsync_dir(os.path.dirname(self.path))
 
     def set_aside(self):
-        """Keep lines that cannot be re-run as <path>.failed, out of the way of the next open."""
-        with contextlib.suppress(FileNotFoundError):
-            os.replace(self.path, self.path + ".failed")
+        """Keep lines that cannot be re-run as <path>.failed (a unique name when one is there already), out of the way of the
+        next open. Returns the new path, or None when there was nothing to keep."""
+        dest = self.path + ".failed"
+        if os.path.exists(dest):
+            dest += f"-{unique_suffix()}"
+        try:
+            os.replace(self.path, dest)
+        except FileNotFoundError:
+            return None
+        return dest
 
     def clear(self):
         with contextlib.suppress(FileNotFoundError):
@@ -491,56 +529,34 @@ def file_cmds(path, data: bytes):
     return cmds
 
 
-def _cost(cmds):
-    return sum(len(c.encode()) + 2 for c in cmds)
-
-
-def plan_mount(fs: UserFS):
-    """(commands, parked): every dir and the cwd, then files smallest first while MOUNT_BYTE_BUDGET holds. `parked` are the
-    paths left in the layer; the first file that does not fit parks every larger one."""
+def mount_lines(fs: UserFS):
+    """(the mount's input lines, the bytes they inject)."""
     dirs = sorted((p for p, (k, _) in fs.entries.items() if k == K_DIR and p not in BASE_DIRS), key=lambda p: (p.count("/"), p))
-    head = ["mkdir " + quote(d) for d in dirs]
-    tail = ["cd " + quote(fs.cwd)] if fs.cwd and fs.cwd != "/" else []
-    per_file = {p: file_cmds(p, d) for p, d in fs.files().items()}
-    room, fit, parked = MOUNT_BYTE_BUDGET - _cost(head + tail), [], []
-    for p in sorted(per_file, key=lambda p: (_cost(per_file[p]), p)):
-        if not parked and _cost(per_file[p]) <= room:
-            room -= _cost(per_file[p])
-            fit.append(p)
-        else:
-            parked.append(p)
-    return head + [c for p in sorted(fit) for c in per_file[p]] + tail, sorted(parked)
+    cmds = ["mkdir " + quote(d) for d in dirs]
+    for p, d in sorted(fs.files().items()):
+        cmds += file_cmds(p, d)
+    if fs.cwd and fs.cwd != "/":
+        cmds.append("cd " + quote(fs.cwd))
+    groups = _lines(cmds)
+    return groups, sum(len("; ".join(g).encode()) + 1 for g in groups)
 
 
 def mount_live(sh, fs: UserFS):
-    """Write the overlay into the live ramfs on top of the post-boot base state. Returns stats; `parked` are the files that did
-    not fit the mount budget (they stay in the layer: see carry_parked)."""
+    """Write the overlay into the live ramfs on top of the post-boot base state. Returns stats. An over-budget mount is refused
+    before anything is written: errors says so and "bytes" holds what it needs."""
     t0 = time.time()
-    cmds, parked = plan_mount(fs)
-    tok, errors, groups, ctx = 0, [], _lines(cmds), None
+    groups, need = mount_lines(fs)
+    if need > MOUNT_BYTE_BUDGET:
+        return {"entries": len(fs.entries), "lines": 0, "tokens": 0, "seconds": round(time.time() - t0, 3), "bytes": need,
+                "errors": [f"mount needs {need} injected bytes > session budget {MOUNT_BYTE_BUDGET} (not mounted)"]}
+    tok, errors, ctx = 0, [], None
     for grp in groups:
         st = _raw(sh, "; ".join(grp))
         tok += st["generated_tokens"]
         ctx = st["context_tokens"]
         errors += mount_errors(st["stdout"], len(grp))
-    if parked:
-        log(f"{len(parked)} file(s) do not fit the mount budget and stay in {FS_NAME} unmounted: " + ", ".join(parked[:6])
-            + (f" and {len(parked) - 6} more" if len(parked) > 6 else ""))
     return {"entries": len(fs.entries), "lines": len(groups), "tokens": tok, "seconds": round(time.time() - t0, 3),
-            "errors": errors, "parked": parked, "context": ctx}
-
-
-def carry_parked(fs: UserFS, parked: dict):
-    """Put the parked files back into a dump of the live ramfs. A file of the same path in the live ramfs wins; the parent dirs
-    are kept so the next mount can create the file."""
-    for path, data in parked.items():
-        if path in fs.entries:
-            continue
-        fs.set_file(path, data)
-        parent = path.rsplit("/", 1)[0]
-        while parent and parent not in fs.entries:
-            fs.set_dir(parent)
-            parent = parent.rsplit("/", 1)[0]
+            "errors": errors, "context": ctx}
 
 
 def mount_errors(stdout: str, n_cmds: int):

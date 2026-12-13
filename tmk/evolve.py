@@ -601,7 +601,7 @@ def refresh_code(state, base_dir, live):
     entries that could not be re-spliced, as [{"name", "reason"}]."""
     from .kernel import ROOT
     from .layers import LayerError, LayerType, atomic_write, read_layer
-    from .userfs import FS_NAME, UserFS, plan_mount, refresh_code_dir
+    from .userfs import FS_NAME, UserFS, refresh_code_dir
 
     journal = os.path.join(state.code_dir, "ext_tools.json")
     kept = [journal] if os.path.exists(journal) else state.slot_files("ext_tools.json")   # a slot: an earlier refresh was killed
@@ -620,8 +620,7 @@ def refresh_code(state, base_dir, live):
         fs = UserFS.decode(read_layer(os.path.join(state.path, FS_NAME), LayerType.USER_FS).payload)
     except (LayerError, OSError):   # none yet, or damaged: LiveShell reports that when it mounts
         fs = UserFS()
-    parked = set(plan_mount(fs)[1])   # not mounted, so not rebuilt: its tool stays in the journal
-    sources = {p.rsplit("/", 1)[1][:-2] for p in fs.files() if p.startswith("/src/") and p.endswith(".c") and p not in parked}
+    sources = {p.rsplit("/", 1)[1][:-2] for p in fs.files() if p.startswith("/src/") and p.endswith(".c")}
     tools = [t for t in tools if t.get("name") not in sources]
     if not tools:
         return []
@@ -1259,7 +1258,7 @@ class EvolvingShell:
         self.threads = threads
         self._LS = LiveShell
         self.state, self.upgrade, self.interrupted = None, None, False
-        need_rebuild, prev_hash, prev_meta, lost = False, None, {}, []
+        need_rebuild, prev_hash, prev_meta, lost, recovered = False, None, {}, [], False
         if state_dir is not None:
             from .layers import compute_base_abi_hash
             from .userfs import StateDir, load_usercode
@@ -1274,9 +1273,8 @@ class EvolvingShell:
             self.interrupted = os.path.exists(self.state.marker)   # killed while the files of code/ were being replaced
             need_rebuild = prev_hash != self.base_abi or self.interrupted
             if need_rebuild and base_dir and os.path.abspath(live.out_dir) == self.state.code_dir:
-                lost = refresh_code(self.state, base_dir, live)
-                if self.interrupted:
-                    os.unlink(self.state.marker)
+                lost = refresh_code(self.state, base_dir, live)   # the marker stays until rebuild_user_code is done
+                recovered = self.interrupted
         self.sh = LiveShell(live.path("bin"), live.path("txt"), threads=threads,
                             state_dir=self.state, base_abi=getattr(self, "base_abi", None))
         if self.state is not None:
@@ -1296,15 +1294,21 @@ class EvolvingShell:
             self.restored = rehydrate(self.sh, session)
             self.restored["wfs_clear_tokens"] = wfs_tok
         self.pool = WorkerPool(self.ev, self.ledger, workers).start() if workers > 0 else None
-        if need_rebuild:
-            self.upgrade = self.rebuild_user_code(prev_hash, prev_meta, lost)
+        if need_rebuild and "bytes" not in self.sh.mounted:   # a refused mount has no sources to rebuild from: try again next start
+            try:
+                self.upgrade = self.rebuild_user_code(prev_hash, prev_meta, lost)
+            except BaseException:   # Ctrl+C in the rebuild: the caller never gets this object, so the engine ends here
+                self.sh.kill()
+                raise
+            if recovered:
+                os.unlink(self.state.marker)   # the recovery is finished
 
     # ---------------------------------------------------------------- Milestone 2: user-code.tmk
     USER_SRC_DIRS = ("/src/", "/src/builtins/")
 
     def user_sources(self):
-        return sorted(p for p in self.sh.userfs.files() if p.endswith(".c") and p.rsplit("/", 1)[0] + "/" in self.USER_SRC_DIRS
-                      and p not in self.sh.parked)   # a parked source is not mounted: tc could not read it
+        fs = self.sh.userfs
+        return sorted(p for p in fs.files() if p.endswith(".c") and p.rsplit("/", 1)[0] + "/" in self.USER_SRC_DIRS)
 
     def rebuild_user_code(self, prev_hash=None, prev_meta=None, lost=()):
         """Rebuild every user tool source against the current Base ROM, inside the weights: 'tc SRC -n NAME -o
@@ -1407,16 +1411,15 @@ class EvolvingShell:
                 gen = self.live.generation
                 new = self._LS(self.live.path("bin"), self.live.path("txt"), threads=self.threads)
             if self.state is not None:   # Milestone 2: carry the ramfs by dump + mount (no replay log)
-                from .userfs import mount_live
+                from .userfs import dump_live, mount_live
 
-                fs = self.sh.dump()   # parked files included: the new mount parks the ones that still do not fit
+                fs = dump_live(self.sh)
                 hist = []
                 m = mount_live(new, fs)
                 if m["errors"]:   # B1: never continue on a truncated ramfs
                     raise RuntimeError(f"hot_swap: user-fs mount on the new weights failed: {m['errors'][:3]}")
                 replay = m["tokens"]
-                new.state, new.base_abi = self.state, self.base_abi
-                new.adopt(fs, m)
+                new.state, new.base_abi, new.userfs, new.mounted = self.state, self.base_abi, fs, m
             else:
                 hist = self._without(self._replay(), skip)
                 replay = self._clear_wfs(new) if hist else 0
@@ -1792,6 +1795,9 @@ class EvolvingShell:
         in between leaves the marker, and the next start rebuilds code/ from the Base ROM and the journal. An error inside
         leaves it too."""
         if self.state is None or os.path.abspath(self.live.out_dir) != self.state.code_dir:
+            yield
+            return
+        if os.path.exists(self.state.marker):   # a recovery is running: it removes the marker itself, when it is done
             yield
             return
         with open(self.state.marker, "w") as f:

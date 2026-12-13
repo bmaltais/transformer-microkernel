@@ -17,6 +17,7 @@ from .kernel import KERNEL_BIN, KERNEL_TXT, input_tokens
 from .runner import ENGINE, RS
 
 
+DESYNCED = "the engine was interrupted in the middle of a line: close it and start a new one"
 NAK = "\x15"  # kernel prefix of a "command not found" error (structured detection)
 UNSAFE = "\x00\x01\x04\x05\r"  # protocol bytes (0x01 = engine meta command); the kernel also drops every control byte but \t
 _NOT_FOUND = re.compile(NAK + r"([^\s\x15]+): command not found\n")
@@ -103,13 +104,16 @@ class LiveShell:
         self._turn: threading.Event | None = None   # set while a line is in flight; the Event is set when it ends
         self._turn_armed = False
         self._limits = (0, 0)
-        out, st = self._read_until_wait()
+        self._desync = False   # an interrupted read: the engine is mid-line, so nothing it prints can be trusted
+        try:
+            out, st = self._read_until_wait()
+        except BaseException:   # Ctrl+C while booting: never leave the engine behind
+            self.kill()
+            raise
         self.boot = {"stdout": out, **st, "wall_seconds": time.time() - t0}
         self.mounted = None
-        self.parked: dict[str, bytes] = {}   # files that did not fit the mount: they stay in user-fs.tmk, carried over by sync()
         self._mount_had_errors = False
         self._cancel_turn = None
-        self._desync = False
         if self.state is not None:
             try:
                 self._mount_state(base_abi)
@@ -158,36 +162,23 @@ class LiveShell:
 
         self.base_abi = base_abi or compute_base_abi_hash(KERNEL_TXT)
         fs, warn = load_userfs(self.state)
-        m = mount_live(self, fs)
-        m["warning"] = warn
-        self.adopt(fs, m)
+        self.mounted = mount_live(self, fs)
+        self.mounted["warning"] = warn
+        self.userfs = fs
+        self._mount_had_errors = bool(self.mounted["errors"])
         if self._mount_had_errors:
             from .userfs import FS_NAME, log
 
             log(f"{FS_NAME} mounted with errors {self.mounted['errors'][:3]}; automatic write-back disabled")
 
-    def adopt(self, fs, mounted):
-        """`fs` is what this engine's ramfs was built from, `mounted` the stats of that mount."""
-        self.userfs, self.mounted = fs, mounted
-        self.parked = {p: fs.files()[p] for p in mounted.get("parked", ())}
-        self._mount_had_errors = bool(mounted["errors"])
-
-    def dump(self):
-        """The live ramfs as a UserFS, with the parked files put back (documents stay unknown: save_userfs keeps them)."""
-        from .userfs import carry_parked, dump_live
-
-        fs = dump_live(self)
-        carry_parked(fs, self.parked)
-        return fs
-
     def sync(self) -> dict:
         """Atomic write-back of the live ramfs into <state_dir>/user-fs.tmk (only rewritten when it changed)."""
-        from .userfs import save_userfs
+        from .userfs import dump_live, save_userfs
 
         if self.state is None:
             raise RuntimeError("no state dir")
         t0 = time.time()
-        fs = self.dump()
+        fs = dump_live(self)
         changed = save_userfs(self.state, fs, self.base_abi)
         self.userfs = fs
         return {"entries": len(fs.entries), "changed": changed, "seconds": round(time.time() - t0, 3)}
@@ -204,6 +195,11 @@ class LiveShell:
                     self.halted = st
                 return bytes(buf).decode("utf-8", errors="replace"), st
             buf += b
+
+    @property
+    def dead(self) -> bool:
+        """The engine process has ended, or an interrupted read left it out of step: it cannot be asked anything any more."""
+        return self._desync or self.p.poll() is not None
 
     def set_limit(self, max_tokens=0, timeout_ms=0) -> dict:
         """C++ watchdog: per-turn token / wall-time budget (0 = off). When armed the engine snapshots the KV/hull
@@ -257,13 +253,15 @@ class LiveShell:
         step["aborted"] and is not added to the history (the engine restored the pre-line state)."""
         if "\n" in line:
             raise ValueError("one line at a time")
+        if self._desync:
+            raise RuntimeError(DESYNCED)
         line = sanitize(line)
         if max_tokens or timeout_ms:
             self.set_limit(max_tokens, timeout_ms)
             try:
                 return self.run(line)
             finally:
-                if self.halted is None and self.p.poll() is None:
+                if self.halted is None and not self.dead:   # an interrupted line leaves the engine mid-line: ask it nothing
                     try:
                         self.set_limit(0, 0)
                     except (BrokenPipeError, OSError, RuntimeError, ValueError):
@@ -296,14 +294,20 @@ class LiveShell:
 
     def _meta(self, cmd: str) -> dict:
         """Engine meta command while blocked in wait_input (never injected into the kernel)."""
+        if self._desync:
+            raise RuntimeError(DESYNCED)
         if self.halted is not None:
             raise RuntimeError("session already halted")
-        self.p.stdin.write(b"\x01" + cmd.encode() + b"\n")
-        self.p.stdin.flush()
-        b = self.p.stdout.read(1)
-        if b != b"\x01":
-            raise RuntimeError(f"engine meta reply missing (got {b!r}): {self.p.stderr.read().decode(errors='replace')}")
-        return json.loads(self.p.stdout.readline())
+        try:
+            self.p.stdin.write(b"\x01" + cmd.encode() + b"\n")
+            self.p.stdin.flush()
+            b = self.p.stdout.read(1)
+            if b != b"\x01":
+                raise RuntimeError(f"engine meta reply missing (got {b!r}): {self.p.stderr.read().decode(errors='replace')}")
+            return json.loads(self.p.stdout.readline())
+        except BaseException:   # Ctrl+C in the middle of the reply: the rest of it would be read as the next answer
+            self._desync = True
+            raise
 
     def splice(self, record_path: str, program: str | None = None) -> dict:
         """Zero-replay live splice: new knot neurons go into the running engine, KV/hull state is kept."""
@@ -321,11 +325,11 @@ class LiveShell:
         """EOF -> kernel reads byte 0 and halts. Returns final stats + full token trace.
         With a state dir the ramfs is synced to user-fs.tmk first (clean exit = write-back). After an interrupted line the
         engine is only killed: a dump would read that line's output as file contents."""
-        if self._desync:
+        if self.dead and self.halted is None:   # interrupted or gone: nothing can be asked of it, so only end it
             self.kill()
             return {}
         try:
-            if sync and self.halted is None and self.state is not None and self.p.poll() is None:
+            if sync and self.halted is None and self.state is not None and not self.dead:
                 if self._mount_had_errors:   # B1: never overwrite user-fs.tmk with a truncated ramfs
                     from .userfs import FS_NAME, log
 

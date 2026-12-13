@@ -29,8 +29,6 @@ class Console:
     Thread-safe: run() / close() are serialized by a lock (shared SSH console)."""
 
     def __init__(self, opts, log=None):
-        from .kernel import BUILD, KERNEL_BIN, KERNEL_TXT, ROOT
-
         self.opts = opts
         self.log = log or (lambda m: print(m, file=sys.stderr))
         self.lock = threading.RLock()
@@ -41,12 +39,32 @@ class Console:
         self.store = None
         threads = getattr(opts, "threads", 1)
         self.state = None
+        self._lockfd = None
         if getattr(opts, "state_dir", None):
-            from .userfs import StateDir
+            from .userfs import Pending, PendingLines, StateDir, lock_state, read_saved
 
             if self.session_path:
                 raise ValueError("--state-dir and --session are mutually exclusive")
             self.state = StateDir(opts.state_dir)
+            self._lockfd = lock_state(self.state)   # the same lock as the cockpit: one process per state dir
+            if n := len(Pending(self.state.pending_path).lines(read_saved(self.state).tag())[0]):
+                self._unlock()
+                raise PendingLines(f"{n} unsaved command(s) of the cockpit are waiting in {self.state.pending_path}: open the "
+                                   "cockpit once (--tui or --ui) to recover them, then start the console again")
+        try:
+            self._start(opts, threads)
+        except BaseException:
+            self._unlock()
+            raise
+
+    def _unlock(self):
+        if self._lockfd is not None:
+            os.close(self._lockfd)   # closing the descriptor drops the flock
+            self._lockfd = None
+
+    def _start(self, opts, threads):
+        from .kernel import BUILD, KERNEL_BIN, KERNEL_TXT, ROOT
+
         if self.evolve:
             from .evolve import EvolvingShell, LiveKernel, make_proposer
 
@@ -190,14 +208,17 @@ class Console:
             if self.closed:
                 return {}
             self.closed = True
-            if self.evolve:
-                return self.sh.close()
             try:
-                if self.store is not None:
-                    self.store.save(self._bin, ramfs=True, program=self._program())
+                if self.evolve:
+                    return self.sh.close()
+                try:
+                    if self.store is not None:
+                        self.store.save(self._bin, ramfs=True, program=self._program())
+                finally:
+                    fin = self.sh.close()
+                return fin
             finally:
-                fin = self.sh.close()
-            return fin
+                self._unlock()
 
     def kill(self):
         """Hard stop WITHOUT taking self.lock: a hung command may hold it (SIGTERM must not deadlock).
@@ -211,3 +232,4 @@ class Console:
                 self.live_shell.kill()
             except Exception:  # noqa: BLE001
                 pass
+            self._unlock()

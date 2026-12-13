@@ -24,13 +24,32 @@ from tmk.scripts import DEMO
 def interactive(a):
     """Live persistent shell. Reads lines from a TTY or a pipe; meta commands:
     :stats  :ledger  :optimize NAME  :wait (block until background workers are idle)  :sync (write user-fs.tmk)  :quit"""
-    import time
-
     from tmk.console import Console
-    from tmk.shell import clean, sanitize, strip_echo
+    from tmk.userfs import PendingLines, StateLocked
 
     tty = sys.stdin.isatty()
-    con = Console(a)
+    try:
+        con = Console(a)
+    except (StateLocked, PendingLines) as e:
+        sys.exit(f"tmk-os: {e}")
+    except KeyboardInterrupt:
+        sys.exit("tmk-os: interrupted")
+    try:
+        repl(a, con, tty)
+    except KeyboardInterrupt:   # at the prompt the engine is idle and is saved; in a line it is only killed
+        print("[interrupted]", file=sys.stderr)
+    except BaseException:
+        con.kill()
+        raise
+    fin = con.close()
+    print(f"[session closed: {fin.get('generated')} tokens generated in total]", file=sys.stderr)
+
+
+def repl(a, con, tty):
+    import time
+
+    from tmk.shell import clean, sanitize, strip_echo
+
     sh = con.sh
     boot = con.boot
     print(f"[tmk live shell: booted in {boot['wall_seconds']:.2f}s, {boot['segment_generated']} tokens; state persists across commands]", file=sys.stderr)
@@ -77,8 +96,6 @@ def interactive(a):
         sys.stdout.flush()
         if a.verbose or tty:
             print(f"[{st['generated_tokens']} tokens, {st['engine_seconds']:.2f}s engine, {time.time() - t0:.2f}s wall{', re-run on grown weights' if st.get('rerun') else ''}]", file=sys.stderr)
-    fin = con.close()
-    print(f"[session closed: {fin.get('generated')} tokens generated in total]", file=sys.stderr)
 
 
 def cockpit_args(ap):
@@ -95,12 +112,15 @@ def cockpit_main(a):
     """--tui and/or --ui on one cockpit. Always closes it, so the session is saved."""
     from tmk.brains import BrainError
     from tmk.cockpit import open_cockpit
-    from tmk.runtime import StateLocked
+    from tmk.runtime import MountTooBig
+    from tmk.userfs import StateLocked
 
     try:
         cockpit = open_cockpit(a)
-    except (BrainError, StateLocked) as e:
+    except (BrainError, StateLocked, MountTooBig) as e:
         sys.exit(f"tmk-os: {e}")
+    except KeyboardInterrupt:   # the runtime ends its engine when its open is interrupted
+        sys.exit("tmk-os: interrupted")
     web = None
     try:
         if a.tui and a.ui:

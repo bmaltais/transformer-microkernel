@@ -42,7 +42,7 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
 
 ## Known limits
 - ramfs: 32 inodes x 1 KiB per file; command line 511 bytes.
-- A session ends at 50M generated tokens (the engine's `--max-gen`), about 25 KB of typed commands. The `user-fs.tmk` mount is capped at `MOUNT_BYTE_BUDGET` (`tmk/userfs.py`).
+- A session ends at 50M generated tokens (the engine's `--max-gen`), about 25 KB of typed commands. The `user-fs.tmk` mount is capped at `MOUNT_BYTE_BUDGET` (`tmk/userfs.py`): over it the mount is refused up front and nothing is written back.
 - Context costs about 0.5 GB per million tokens. The cockpit reboots its session from the state directory before it grows large.
 
 ## How to
