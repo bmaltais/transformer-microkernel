@@ -971,3 +971,13 @@ def test_f3_15_the_system_prompt_says_that_what_the_web_shaped_waits_and_what_a_
     ck.submit("hello")
     system = brain.calls[0][0]
     assert "waits for the user's approval" in system and "not that it is done" in system and "[secret-...]" in system
+
+
+def test_remember_refuses_a_credential_only_the_vault_knows(make):
+    """memory.tmk is not encrypted: an environment value or a labelled one is refused there as it is in the trace, and an e-mail address is not."""
+    value = "plain" + "words" + "joined"
+    ck, _rt = make(memory=True, env={"DEPLOY_TOKEN": value})
+    assert not ck.submit(f":remember the deploy word is {value}")["ok"]
+    assert not ck.submit(f"remember that my deploy word is {value}")["ok"]
+    assert value not in json.dumps(ck.history) and not ck.memory.list()
+    assert ck.submit(":remember my email is bob@example.com")["ok"] and len(ck.memory.list()) == 1

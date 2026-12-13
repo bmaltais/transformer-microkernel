@@ -475,7 +475,7 @@ class Cockpit:
             return True
         self._maybe_correct(text)
         intent = dialect.Intent("ask", text or "(see the attachments)") if atts else dialect.interpret(text, self.runtime.commands())
-        if self.memory is not None and intent.source != "forced" and _REMEMBER_LINE.match(text) and looks_like_secret(text):
+        if self.memory is not None and intent.source != "forced" and _REMEMBER_LINE.match(text) and self._secret(text):
             return self._refuse_secret()           # not even a brain may see it: ?line is the way to insist
         answering = self._asked and not atts       # the brain asked something last turn: this line is its answer, not a command to remember
         m = None if atts or intent.source == "forced" else re.fullmatch(r"explain\s+(\S+)", text, re.IGNORECASE)
@@ -628,6 +628,10 @@ class Cockpit:
             self._emit("error", text=str(e))
             return False
 
+    def _secret(self, text):
+        """What memory.tmk may not hold (it is not encrypted): what looks like a secret there, or a credential the vault knows."""
+        return looks_like_secret(text) or self.gate.credential(text)
+
     def _refuse_secret(self):
         """False, after saying why. The line leaves our copies, the history file included: "not stored" must be true."""
         self._scrub((), self._typed)
@@ -637,7 +641,7 @@ class Cockpit:
     def _user_remember(self, text):
         if self.memory is None:
             raise ValueError("memory is off in this session")
-        if looks_like_secret(text):
+        if self._secret(text):
             return self._refuse_secret()
         told = self.memory.tell(text, pinned=True)     # ValueError: a secret, a question, too long; LayerFull: every slot is pinned
         self._save(self.memory, "memory")
@@ -1098,6 +1102,8 @@ class Cockpit:
             raise _Fail("remember: only words quoted from the line the user typed in this turn can be remembered; quote them as written, or do not remember")
         if _negated(self._typed) and not _negated(text):
             raise _Fail("remember: the line the user typed holds a negation (not, never, n't) that this text leaves out; quote the negation as well, or do not remember")
+        if self._secret(text):
+            raise _Fail(f"remember: {SECRET}")
         try:
             told = self.memory.tell(text, pinned=False)
         except ValueError as e:     # a secret, too long, a question; LayerFull and LayerError are ValueErrors

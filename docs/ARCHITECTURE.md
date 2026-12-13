@@ -476,6 +476,7 @@ when it finds a secret. An import is data: validated, re-encoded, mode 0444, tru
   keys, environment values and placeholders are always refused, and so is every credential in a brain's fetch except paging parameters
   (`page_token`, `nextPageToken`).
 - With a full vault (5,000 distinct values) a 256 KB page takes about 1.4 s to scrub, a turn that fetches one about 2 s (see `security.py`).
+- A tool built from web text stays web until it is replaced by one that was not: `:trust` is for files, notes and pins.
 - A rollback slot that brings back a deleted web file brings it back without its label. `--interactive` has no labels.
 - An allowlisted host can receive private text that is not a secret, in a URL a brain makes.
 - Notes, pins and files made before this gate count as local.
