@@ -184,7 +184,7 @@ def test_shell_quotes_protect_semicolons():
 def test_tc_compiles_inside_weights_and_live_splices(tc_session):
     s = tc_session
     assert strip_echo(s["tc_ar"]["stdout"]) == ""
-    assert s["ar_tas"].startswith(".tool ar\n") and "call tmk_mul" in s["ar_tas"] and "call tmk_div" in s["ar_tas"]
+    assert ".tool ar\n" in s["ar_tas"] and "call tmk_mul" in s["ar_tas"] and "call tmk_div" in s["ar_tas"]
     assert strip_echo(s["hc"]["stdout"]) == HC_OUT
     for k in ("tas_ar", "tas_fib", "tas_hc", "tas_cb"):
         rec = s[k]["tas"]

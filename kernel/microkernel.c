@@ -188,6 +188,11 @@ static void fput(int f) {
     fp->kind = F_NONE;
 }
 
+/* copy n bytes, a word at a time (about 4 times cheaper than a byte loop; unaligned words are fine) */
+static void blk(char *d, const char *s, int n) {
+    while (n >= 4) { *(int *)d = *(const int *)s; d = d + 4; s = s + 4; n = n - 4; }
+    while (n > 0) { *d = *s; d++; s++; n--; }
+}
 static int k_read(int fd, char *buf, int n) {
     if (fd < 0) return -1;
     if (fd >= NFD) return -1;
@@ -200,7 +205,7 @@ static int k_read(int fd, char *buf, int n) {
         m = itab[fp->ino].size - fp->off;
         d = fdata_of(fp->ino) + fp->off;
         if (m > n) m = n;
-        while (got < m) { buf[got] = d[got]; got++; }   /* one tight loop per call, not a full round per byte */
+        if (m > 0) { blk(buf, d, m); got = m; }   /* one block copy per call, not a full round per byte */
         fp->off = fp->off + got;
         return got;
     }
@@ -209,7 +214,7 @@ static int k_read(int fd, char *buf, int n) {
         m = plen[p] - prd[p];
         d = pbuf_of(p) + prd[p];
         if (m > n) m = n;
-        while (got < m) { buf[got] = d[got]; got++; }
+        if (m > 0) { blk(buf, d, m); got = m; }
         prd[p] = prd[p] + got;
         return got;
     }
@@ -230,7 +235,7 @@ static int k_write(int fd, const char *buf, int n) {
         m = FCAP - fp->off;
         d = fdata_of(fp->ino) + fp->off;
         if (m > n) m = n;
-        while (i < m) { d[i] = buf[i]; i++; }
+        if (m > 0) { blk(d, buf, m); i = m; }
         fp->off = fp->off + i;
         if (fp->off > ip->size) ip->size = fp->off;
         return i;
@@ -240,7 +245,7 @@ static int k_write(int fd, const char *buf, int n) {
         m = PIPECAP - plen[p];
         d = pbuf_of(p) + plen[p];
         if (m > n) m = n;
-        while (i < m) { d[i] = buf[i]; i++; }
+        if (m > 0) { blk(d, buf, m); i = m; }
         plen[p] = plen[p] + i;
         return i;
     }
