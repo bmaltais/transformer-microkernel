@@ -14,7 +14,7 @@
  *                        is global: the functions below it see it. Inside a function it is that function's own, and it keeps its
  *                        content between calls, recursive calls included
  *   if C / else if C / else (`otherwise` too)        while C        repeat N [times]
- *   for i from A to B    for i from A down to B      both ends included, B worked out once; `skip` still steps
+ *   for i from A to B    for i from A down to B      both ends included, B worked out once (i is A by then); `skip` still steps
  *   stop / skip          leave the loop / start its next round
  *   say ITEM ITEM ...    prints the items with one space between them, then a newline; `show` is the same with no newline.
  *                        An item is "some text" (escapes \n \t \\ \") or an expression (printed as a number). Items are
@@ -32,7 +32,7 @@
  * must be set on a line above the line that reads it; a function may be defined above or below the lines that call it.
  * NAMES. Letters, digits and _, up to 19, not starting with a digit, not a word of the language (the words above and `from`,
  * `down`, `then`, `do`, `times`). The output adds a '_' to every user name, so a variable called `int`, `puts` or `getc` is
- * int_, puts_, getc_ and clashes with nothing; the generated helpers (main, ac, av, pa, k0..k7) never end in '_'.
+ * int_, puts_, getc_ and clashes with nothing; the generated helpers (main, ac, av, pA, k0..k7) never end in '_'.
  * ERRORS are found here and never reach tc: unknown, never-set or misused names, a wrong number of arguments, a list used as a
  * number, stop outside a loop, else without an if, a block with nothing in it, bad indentation, limits. A block that has nothing
  * under it is reported at its header's line.
@@ -252,7 +252,7 @@ void epri() {
     n = idn(p);
     ws = p; wl = n;
     if (eqw(p, n, "args")) { p = p + n; usedarg = 1; ems("(ac - 1)"); }
-    else if (eqw(p, n, "arg")) { p = p + n; usedarg = 1; ems("pa("); deeper(); epri(); dep--; em(')'); }
+    else if (eqw(p, n, "arg")) { p = p + n; usedarg = 1; ems("pA("); deeper(); epri(); dep--; em(')'); }
     else if (resv(p, n)) failn("is a word of the language, not a value");
     else { k = p; p = p + n; ename(k, n); }
   } else { ws = p; wl = 1; failn("is not understood here"); }
@@ -594,7 +594,7 @@ void stline() {                                  /* one statement; the indentati
     n = idn(p);
     k = p + n;
     while (k < le && src[k] == ' ') k++;
-    if (n && isal(src[p]) && src[p + n] == '(') { eor(); em(';'); fin(); }
+    if (n && isal(src[p]) && src[p + n] == '(') { epri(); em(';'); fin(); }
     else if (n && isal(src[p]) && k < le && (src[k] == '[' || (src[k] == '=' && src[k + 1] != '='))) stset();
     else { ws = p; wl = n; if (!wl) wl = 1; failn("does not start a line I know"); }
   }
@@ -668,7 +668,7 @@ int pseudo(int argc, char **argv) {
     prs(msg); putc(10);
     return 1;
   }
-  if (usedarg) prs("int ac;\nchar **av;\nint pa(int n) {\nif (n < 0 || n >= ac) return 0;\nreturn atoi(av[n]);\n}\n");
+  if (usedarg) prs("int ac;\nchar **av;\nint pA(int n) {\nif (n < 0 || n >= ac) return 0;\nreturn atoi(av[n]);\n}\n");
   for (i = 0; i < on; i++) putc(ob[i]);
   for (i = 0; i < mn; i++) putc(mb[i]);
   prs("return 0;\n}\n");

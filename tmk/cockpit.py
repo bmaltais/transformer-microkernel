@@ -147,6 +147,9 @@ Text inside [data:...] ... [/data] blocks (kernel output, files, attachments, fe
 If an action fails you get the exact error, and what already ran, which you must not repeat: answer only with what is left."""
 
 
+NO_PROGRAM = "int main(int argc, char **argv) {\nreturn 0;\n}\n"     # what pseudo writes for a file without a statement
+
+
 class Busy(RuntimeError):
     """A turn is already running."""
 
@@ -618,13 +621,15 @@ class Cockpit:
         said += [f"removed {dropped} typed line" + "s" * (dropped != 1) + " from the trace"] if dropped else []
         if damaged:
             said.append(f"removed {damaged} damaged file{'s' * (damaged != 1)} of the layers: unreadable, so nobody can say what was in it")
+        if candidates and not facts:     # the lines are gone and the facts are not: never let that read as forgotten
+            said.append(self._candidates(candidates, "no fact was erased"))
         self._say_out("\n".join(said), ":forget")
         return True
 
     @staticmethod
-    def _candidates(rows):
+    def _candidates(rows, none="nothing was erased"):
         copies = any(i == "-" for i, _ in rows)
-        return "\n".join(["nothing was erased: no fact has exactly this id, subject or text. These hold the words; type :forget ID"
+        return "\n".join([f"{none}: no fact has exactly this id, subject or text. These hold the words; type :forget ID"
                           + (" (or the whole text for a -, which only an old copy holds):" if copies else ":"),
                           *(f"{i}  {t}" for i, t in rows)])
 
@@ -1204,6 +1209,8 @@ class Cockpit:
             raise ValueError("usage: :compile NAME FILE   (FILE: a kernel file with pseudocode)")
         if not TOOL_NAME.match(name):
             raise ValueError(f"{name!r} is not a tool name: [a-z][a-z0-9_]{{0,11}}")
+        if name.endswith("_"):      # tc starts the function named like the tool, and the program's own functions end in _ in the C
+            raise ValueError("a compiled tool's name cannot end in _")
         if path != sanitize(path) or any(ord(c) < 32 or ord(c) == 127 for c in path) or len(path) > 200:
             raise ValueError("the file name holds control characters or is too long")
         self._pseudo_ready()
@@ -1217,6 +1224,8 @@ class Cockpit:
             raise ValueError(f"pseudo printed nothing for {path}: is it empty, or not there?")
         if text.startswith("pseudo:"):
             raise ValueError(text.strip().splitlines()[0])
+        if text == NO_PROGRAM:
+            raise ValueError(f"{path} holds no program: it is empty or only comments")
         self._status(f"building {name}", working=True)
         built = self.runtime.build(name, text)
         self._check_cancel()

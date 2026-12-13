@@ -282,6 +282,16 @@ def test_forget_removes_a_fact_only_the_trace_holds_and_says_how_many_lines(mk, 
     assert ck.submit(":sleep")["ok"] and "nothing learned" in texts(ck)[-1] and ck.memory.count() == 0 and len(brain.calls) == n   # no line left to ask about
 
 
+def test_forget_says_that_the_facts_stay_when_it_only_removed_typed_lines(mk):
+    ck, rt = mk(FakeBrain("b", []))
+    ck.submit(":remember my editor is vim")
+    ck.submit(":remember the editor font is mono")
+    ck.trace.add("cat editor", "/home", ["cat editor"], None, True, T.KEYBOARD)
+    assert ck.submit(":forget editor")["ok"]
+    said = texts(ck)[-1]
+    assert "1 typed line" in said and "no fact was erased" in said and "my editor is vim" in said and ":forget ID" in said and ck.memory.count() == 2
+
+
 def test_forget_with_nothing_anywhere_still_says_so(mk):
     ck, rt = mk(FakeBrain("b", []))
     ck.submit("ls")
@@ -781,6 +791,8 @@ def test_a_compile_error_is_the_one_line_the_compiler_printed_and_builds_nothing
     assert "sq" not in rt.build_tags
     rt.apart = {"ok": True, "text": "", "error": ""}
     assert not ck.submit(":compile sq f.txt")["ok"] and "printed nothing" in errors(ck)[-1]
+    rt.apart = {"ok": True, "text": C.NO_PROGRAM, "error": ""}
+    assert not ck.submit(":compile sq f.txt")["ok"] and "holds no program" in errors(ck)[-1]
     rt.apart = {"ok": False, "text": "", "error": "cancelled"}
     assert not ck.submit(":compile sq f.txt")["ok"] and errors(ck)[-1] == "cancelled"
 
@@ -797,7 +809,7 @@ def test_a_tool_named_pseudo_that_is_not_the_packs_is_never_replaced(mk):
 def test_compile_quotes_a_file_name_and_refuses_what_it_cannot(mk):
     ck, rt = mk(FakeBrain("b", []))
     assert ck.submit(':compile sq /my files/a "b".txt')["ok"] and rt.apart_calls == ['pseudo "/my files/a \\"b\\".txt"']
-    for line in (":compile", ":compile sq", ":compile Bad f", ":compile sq " + "f" * 300):
+    for line in (":compile", ":compile sq", ":compile Bad f", ":compile sq " + "f" * 300, ":compile gcd_ f"):
         assert not ck.submit(line)["ok"]
     assert len(rt.apart_calls) == 1
 
@@ -875,7 +887,7 @@ def test_compile_a_typed_file_to_a_working_tool_with_nothing_left_behind(engine)
 @real
 @pytest.mark.slow
 def test_evolve_with_scripted_brains_installs_the_cheaper_tool_and_devolve_puts_the_old_one_back(tmp_path):
-    from test_evo import A_TXT, LINES_FAST, LINES_OFF_BY_ONE, LINES_SLOW, Brain as EvoBrain, fenced
+    from test_evo import A_TXT, B_TXT, LINES_FAST, LINES_OFF_BY_ONE, LINES_SLOW, Brain as EvoBrain, fenced
     from tmk import layers as L
     from tmk.kernel import KERNEL_TXT
     from tmk.runtime import Runtime as Real
@@ -884,6 +896,7 @@ def test_evolve_with_scripted_brains_installs_the_cheaper_tool_and_devolve_puts_
     for d in ("/home", "/tmp"):
         fs.set_dir(d)
     fs.set_file("/home/a.txt", A_TXT)
+    fs.set_file("/home/b.txt", B_TXT)
     abi = L.compute_base_abi_hash(KERNEL_TXT)
     U.save_userfs(st, fs, abi)
     rt = Real(st.path)

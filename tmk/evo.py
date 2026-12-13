@@ -42,6 +42,7 @@ from .trace import calls
 from .userfs import quote
 
 NAME = "evo.tmk"
+MISSING = "/tmp/.nofile"       # a file that is not there
 TASK = "evolve"               # the scorecard's task type
 SAVING = 5                    # percent of the incumbent's tokens an optimization must save
 MAX_RUNS, KEEP_ENTRIES, MAX_CANDIDATES = 50, 3, 8
@@ -136,6 +137,14 @@ class _Case:
     want: list | None = None     # the output of each judged line; None: this case is no evidence (its lines still run, for what they change)
     exact: bool = True           # False: trailing newlines of the output do not count (the user's examples)
     tokens: int = 0              # what the incumbent used on the judged lines (an optimization)
+    blank: bool = False          # the tool with nothing to work on: what it prints then (a usage line, "no such file") is no evidence of its work
+
+
+def _unnamed(line, out, name):
+    """The output with the words of the command line (not the tool's name) taken out: "t: a.txt: no such file" is the same complaint whatever the file."""
+    for w in {w.strip('"') for w in line.split()} - {"", name}:
+        out = re.sub(rf"(?<!\w){re.escape(w)}(?!\w)", "@", out)
+    return out.strip()
 
 
 class _Cancelled(Exception):
@@ -434,8 +443,8 @@ class Evolution:
             except (FileNotFoundError, RuntimeError, ValueError):
                 continue
         files = [quote(f) for f in found[:MAX_FILE_CASES]]
-        own = [[f"{name} {f}"] for f in files] + ([[f"cat {files[0]} | {name}"]] if files else []) + [[name]]
-        return [_Case(lines, [0], cwd=home) for lines in own]
+        own = [f"{name} {f}" for f in files] + ([f"cat {files[0]} | {name}"] if files else [])
+        return [_Case([ln], [0], cwd=home) for ln in own] + [_Case([ln], [0], cwd=home, blank=True) for ln in (name, f"{name} {MISSING}")]
 
     def _measure(self, name, cases, cancel, say):
         """(what the current version costs on the cases, "") or (0, why not): a trial copy that cannot be made, no case that is evidence, or
@@ -447,10 +456,11 @@ class Evolution:
             return 0, f"a trial copy of the session could not be made or run ({e})"
         if base is None:
             return 0, "the current version gave no usable answer on any case, so a new one cannot be judged"
-        printed = {w.strip() for c in cases if c.want is not None for w in c.want} - {""}
-        if len(printed) < 2:
-            return 0, (f"the current {name} prints nothing, or the same text, on every case it can be tried on (a use that sends its output into a "
-                       f"file prints nothing), so a program that prints that one text would pass: use {name} on files with different content, "
+        told = [(_unnamed(c.lines[i], w, name), w.strip(), c.blank) for c in cases if c.want is not None for i, w in zip(c.judged, c.want)]
+        idle = {shape for shape, _, blank in told if blank}
+        if len({text for shape, text, _ in told if shape not in idle} - {""}) < 2:
+            return 0, (f"the current {name} prints nothing, the same text, or only what it prints for a missing file, on every case it can be tried on (a use "
+                       f"that sends its output into a file prints nothing), so a program that prints that one text would pass: use {name} on files with different content, "
                        "with its output on the screen, then try again")
         return base, ""
 

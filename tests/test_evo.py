@@ -114,6 +114,8 @@ class FakeRT:
             if E.calls([cmd], name):
                 spec = json.loads(next(e for e in self.entries if e.get("name") == name)["source"].splitlines()[0][3:])
                 text = next((v for k, v in spec.get("by", {}).items() if k in cmd), spec["out"])
+                if "/home/b" in spec.get("by", {}) and (cmd == name or E.MISSING in cmd):
+                    text = "nothing to read\n"
                 if spec.get("loop"):
                     aborted, text = "max_tokens", ""
                 if ">" in cmd:   # the output goes into a file
@@ -325,7 +327,8 @@ def test_a_second_round_while_one_runs_is_refused(ar):
     ar.evo(slow)
     first = threading.Thread(target=lambda: ar.ev.run(E.parse_request("lines"), ar.cancel))
     first.start()
-    while not slow.prompts:
+    end = time.monotonic() + 10
+    while not slow.prompts and time.monotonic() < end:
         time.sleep(0.01)
     assert "running already" in ar.ev.run(E.parse_request("lines"), threading.Event()).why
     assert "running" in ar.ev.undo()
@@ -994,6 +997,25 @@ def test_a_cheaper_tool_wins_over_wrong_ones_and_undo_puts_the_weights_back_byte
     assert "back as it was" in ev.undo()
     assert _hashes(live.state.code_dir) == code and live.rt.tool_entries() == entries
     assert live.tokens("lines /home/a.txt") == (text_before, tokens_before) and ev.rows()[0]["undone"]
+
+
+@real
+@pytest.mark.xdist_group("evo_real")
+def test_usage_and_error_texts_are_no_evidence_for_a_version_that_lost_the_work(tmp_path):
+    """The traced file was deleted since: a tool that knows only its usage line and its error text must not replace the one that works."""
+    broken = 'int cnu(int argc, char **argv) { if (argc < 2) puts("usage: cnu FILE"); else puts("cnu: no such file"); return 1; }'
+    works = LINES_SLOW.replace("int lines(", "int cnu(").replace("lines: no", "cnu: no").replace("if (argc < 2) {", 'if (argc < 2) { puts("usage: cnu FILE"); return 1;')
+    lv = Live(str(tmp_path / "state"))
+    try:
+        assert lv.rt.build("cnu", works)["ok"]
+        lv.rt.run("cd /tmp")
+        lv.trace.add("count log", "/tmp", ["cnu log.txt"], "claude", True, KEYBOARD)
+        lv.trace.add("count it from a pipe", "/tmp", ["cat log.txt | cnu"], "claude", True, KEYBOARD)
+        brain = Brain("claude", fenced(broken))
+        res = lv.evolution(brain).run(E.parse_request("cnu"), threading.Event())
+        assert not res.promoted and "missing file" in res.why and brain.prompts == [], res.text
+    finally:
+        lv.rt.close()
 
 
 @real

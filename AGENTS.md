@@ -56,6 +56,8 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
    writer needs the same test as `tests/test_reflex_memory.py` (hostile page, mini-app, secret). Forgetting erases only on an exact hit (id, subject
    or whole text), writes the files first and the in-memory layer last, and must reach the layer files, their rollback slots and quarantined copies
    (and delete the undecodable ones), the history and the cockpit's in-memory turns. A change of the facts puts every reflex on probation.
+   `:forget TEXT` also removes the trace records that mention the text; English "forget X" acts only on a stored fact or learned line (it may be a
+   request for the brain: "forget the last commit"), so a text only the trace holds needs `:forget`.
    **Sleep is a writer too** (`tmk/sleep.py`): it adds a fact only from one KEYBOARD-trust typed line, quoted word for word with its negation, never a
    question or an "if" line, and only ADDS (it never replaces or evicts); it makes a reflex live only when a fresh answer to the line gives the
    same commands, and nothing below MODEL trust. It writes only inside `Cockpit._commit`, which holds the turn lock for milliseconds and gives

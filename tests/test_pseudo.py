@@ -11,6 +11,7 @@ import time
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from tmk.cockpit import NO_PROGRAM  # noqa: E402
 from tmk import dma, layers as L, userfs as U  # noqa: E402
 from tmk.kernel import KERNEL_BIN, KERNEL_TXT  # noqa: E402
 from tmk.runner import ENGINE  # noqa: E402
@@ -104,6 +105,12 @@ def test_an_equals_sign_assigns_like_set(rt, compiler):
     assert with_set.startswith("int a_") and compile_text(rt, "list a 5\nx = 3\na[x - 1]=x * 2\nsay a[2]\n") == with_set
     assert compile_text(rt, "x == 3\n").startswith("pseudo: line 1: ")
     assert compile_text(rt, "x = x + 1\n") == "pseudo: line 1: 'x' was never set: set a variable before you use it\n"
+
+
+def test_no_helper_can_be_taken_for_the_tool(rt, compiler):
+    """tc starts the function that is named like the tool: a tool called pa once ran the helper that reads an argument."""
+    assert built(rt, "pa", compile_text(rt, "say arg 1 + arg 2\n")) and out(rt, "pa 3 4") == "7\n"
+    assert compile_text(rt, "# nothing\n") == NO_PROGRAM
 
 
 # the same programs written by hand in Tiny C: one tool, `hand NAME` runs the one named (a build costs 1.5 s)
@@ -249,6 +256,7 @@ BAD = [
     ("if 1\n  to f\n    say 1\n", 2, "a function (`to`) must start at the left margin"),
     ("to\n  say 1\n", 1, "the line ends too soon: a name is missing"),
     ("set a to 1\nset b to 2\nif a < b < 3\n  say 1\n", 3, "'<' is not understood here"),
+    ("to f a\n  give a\nf(1) = 3\n", 3, "'=' is not understood here"),
     ("x 3\n", 1, "'x' does not start a line I know"),
     ("say 1 2 )\n", 1, "')' is not understood here"),
     ("say " + "(" * 60 + "1" + ")" * 60 + "\n", 1, "this is nested too deeply"),
