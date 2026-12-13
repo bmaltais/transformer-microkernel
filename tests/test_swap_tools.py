@@ -1,0 +1,289 @@
+"""Runtime.swap_tools / tool_entries / snapshot and tmk.shadow.Shadow (Milestone 5, section 1): grown tools are replaced and removed,
+the way back is byte for byte, a failure or a kill leaves the old tools and every file, and a shadow never touches the live state
+dir. Real engines (about 2 GB each); the tests share one Runtime and run in order."""
+import hashlib
+import json
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from tmk import layers as L  # noqa: E402
+from tmk import runtime as RT  # noqa: E402
+from tmk.evolve import EvolvingShell  # noqa: E402
+from tmk.kernel import BUILD, KERNEL_BIN, ROOT  # noqa: E402
+from tmk.runner import ENGINE  # noqa: E402
+from tmk.runtime import Runtime  # noqa: E402
+from tmk.shadow import Shadow  # noqa: E402
+
+pytestmark = [pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first"),
+              pytest.mark.xdist_group("swap")]
+
+V1 = 'int hi() { puts("v1"); return 0; }'
+V2 = 'int hi() {\n  int i;\n  for (i = 0; i < 2; i++) puts("v2");\n  return 0;\n}'
+KEEP = 'int keep() { puts("keep"); return 0; }'
+
+
+class Killed(BaseException):
+    """A kill -9 at this point: nothing runs after it (the code under test catches Exception only)."""
+
+
+def _inputs():
+    names = ("microkernel.txt", "microkernel.bin", "microkernel.ksyms.json", "microkernel.wasm", "allocation.yaml")
+    files = [os.path.join(BUILD, n) for n in names]
+    for d, _, fnames in os.walk(os.path.join(ROOT, "kernel")):
+        files += [os.path.join(d, n) for n in fnames]
+    return {f: (os.stat(f).st_size, os.stat(f).st_mtime_ns) for f in sorted(files)}
+
+
+@pytest.fixture(scope="module", autouse=True)
+def inputs_untouched():
+    before = _inputs()
+    yield
+    assert _inputs() == before, "a Runtime or a shadow wrote to build-out/ or kernel/"
+
+
+def _files(state, skip=("cache",)):
+    """{path: sha256} of every file of a state dir (the cache holds only what an engine can rebuild)."""
+    out = {}
+    for d, dirs, names in os.walk(state):
+        dirs[:] = [x for x in dirs if not (d == state and x in skip)]
+        for n in names:
+            p = os.path.join(d, n)
+            out[os.path.relpath(p, state)] = hashlib.sha256(open(p, "rb").read()).hexdigest()
+    return out
+
+
+def _weights(r):
+    return [open(os.path.join(r.state.code_dir, f"microkernel.{e}"), "rb").read() for e in ("txt", "bin")]
+
+
+@pytest.fixture(scope="module")
+def state(tmp_path_factory):
+    return str(tmp_path_factory.mktemp("swap_state"))
+
+
+@pytest.fixture(scope="module")
+def rt(state):
+    r = Runtime(state)
+    yield r
+    r.close()
+
+
+@pytest.fixture(scope="module")
+def grown(rt):
+    """The live Runtime holds `hi` (v1, tagged) and `keep`; `v2` is another `hi`, built in a shadow (the live one cannot build a name twice)."""
+    rt.run("mkdir /home/u")
+    rt.run("cd /home/u")
+    rt.write_file("/home/u/a.txt", "hello\n")
+    with Shadow(rt) as sh:
+        s = sh.open()
+        r = s.build("hi", V2, tag={"pack": "p2"})
+        assert r["ok"], r
+        v2 = s.tool_entries()[0]
+    assert rt.build("hi", V1, tag={"pack": "p"})["ok"] and rt.build("keep", KEEP)["ok"]
+    rt._sync()
+    return {"v1": rt.tool_entries(), "v2": v2}
+
+
+def _reset(rt, grown):
+    r = rt.swap_tools(grown["v1"])
+    assert r["ok"], r
+
+
+def _alive(rt, hi="v1\n"):
+    """The session is the one the test built: files, cwd and tools."""
+    assert rt.run("pwd")["text"] == "/home/u\n" and rt.run("cat a.txt")["text"] == "hello\n"
+    assert rt.run("hi")["text"] == hi and rt.run("keep")["text"] == "keep\n"
+    assert not os.path.exists(rt.state.marker) and not [n for n in os.listdir(rt.state.cache) if n.startswith("swap-")]
+
+
+def test_build_keeps_the_source_and_a_tag_and_a_bad_entry_touches_nothing(rt, grown):
+    e = {x["name"]: x for x in grown["v1"]}
+    assert e["hi"]["source"] == V1 and e["hi"]["pack"] == "p" and e["keep"]["source"] == KEEP and "pack" not in e["keep"]
+    assert [x["generation"] for x in grown["v1"]] == [1, 2] and rt.tool_entries() == grown["v1"]
+    rt.tool_entries()[0]["name"] = "x"
+    assert rt.tool_entries() == grown["v1"]                               # a copy
+    assert rt.build("zz", KEEP, tag={"frame": "x"})["stage"] == "tag" and rt.build("zz", KEEP, tag={"a": {1, 2}})["stage"] == "tag"
+    before = _files(rt.state.path)
+    frame = e["hi"]["frame"]
+    wfs_new = {"kind": "text", "name": "t", "text": "x"}
+    cases = {
+        "twice": [e["hi"], e["hi"]], "reserved": [{**e["hi"], "name": "post"}], "base": [{**e["hi"], "name": "cat"}],
+        "kind": [{"kind": "wasm", "name": "q"}], "name": [{**e["hi"], "name": "other"}], "broken": [{**e["hi"], "frame": frame[:40]}],
+        "dict": ["hi"], "text": [wfs_new], "tag": [{**e["hi"], "x": {1, 2}}],
+    }
+    for why, entries in cases.items():
+        r = rt.swap_tools(entries)
+        assert not r["ok"] and r["error"] and r["post"] is None, (why, r)
+        assert _files(rt.state.path) == before, why
+    _alive(rt)
+
+
+def test_snapshot_refuses_a_session_that_cannot_be_synced(rt, grown, tmp_path):
+    rt.shell.sh.mounted["errors"].append("injected")
+    try:
+        with pytest.raises(RuntimeError, match="did not load completely"):
+            rt.snapshot(str(tmp_path / "d"))
+        assert not os.path.exists(tmp_path / "d") and not rt.swap_tools([])["ok"]
+    finally:
+        rt.shell.sh.mounted["errors"].clear()
+    assert rt.tools() == {"hi", "keep"}
+
+
+@pytest.mark.slow
+def test_a_tool_is_replaced_removed_built_again_and_the_way_back_is_byte_identical(rt, grown):
+    _reset(rt, grown)
+    txt, binary, entries = *_weights(rt), rt.tool_entries()
+    r = rt.swap_tools([grown["v2"], grown["v1"][1]])                       # a different `hi`, `keep` untouched
+    assert r["ok"] and r["error"] == "" and r["post"]["ok"] and r["seconds"] > 0, r
+    _alive(rt, hi="v2\nv2\n")
+    assert rt.tools() == {"hi", "keep"} and [e["name"] for e in rt.tool_entries()] == ["hi", "keep"]
+    assert rt.tool_entries()[0]["source"] == V2 and rt.tool_entries()[0]["pack"] == "p2"
+    assert rt.state.slot_files("ext_tools.json")                           # the old journal is a rollback slot
+
+    assert rt.swap_tools([grown["v1"][1]])["ok"]                           # `hi` removed
+    assert "command not found" in rt.run("hi")["text"] and "hi" not in rt.commands() and rt.tools() == {"keep"}
+    assert rt.build("hi", V1)["ok"] and rt.run("hi")["text"] == "v1\n"     # its name is free again
+    assert rt.swap_tools([e for e in rt.tool_entries() if e["name"] == "keep"])["ok"] and rt.tools() == {"keep"}
+
+    assert rt.swap_tools(entries)["ok"]                                    # and back
+    assert [txt, binary] == _weights(rt) and rt.tool_entries() == entries
+    _alive(rt)
+    t = rt.swap_tools(entries)                                             # the same set: nothing to do
+    assert t["ok"] and t["seconds"] < 0.5 and [txt, binary] == _weights(rt)
+
+
+@pytest.mark.slow
+def test_a_failed_swap_leaves_the_old_files_tools_and_session(rt, grown, monkeypatch):
+    _reset(rt, grown)
+    rt._sync()
+    before, new = _files(rt.state.path), [grown["v2"], grown["v1"][1]]
+
+    monkeypatch.setattr(RT, "resplice_live", lambda live: (_ for _ in ()).throw(RuntimeError("boom")))
+    r = rt.swap_tools(new)
+    assert not r["ok"] and "boom" in r["error"] and _files(rt.state.path) == before
+    monkeypatch.undo()
+
+    monkeypatch.setattr(EvolvingShell, "run_post", lambda self, sh=None: {"ok": False, "why": "injected", "tokens": 0, "seconds": 0})
+    r = rt.swap_tools(new)                                                  # POST fails on the new weights
+    assert not r["ok"] and "POST failed" in r["error"] and "injected" in r["error"] and "old tools are back" in r["error"], r
+    monkeypatch.undo()
+    assert _files(rt.state.path) == before
+    _alive(rt)
+
+    class Flaky(EvolvingShell):                                             # the engine on the new weights does not start
+        starts = 0
+
+        def __init__(self, *a, **k):
+            Flaky.starts += 1
+            if Flaky.starts == 1:
+                raise OSError("engine will not start (injected)")
+            super().__init__(*a, **k)
+    monkeypatch.setattr(RT, "EvolvingShell", Flaky)
+    r = rt.swap_tools(new)
+    assert not r["ok"] and "will not start" in r["error"], r
+    monkeypatch.undo()
+    assert _files(rt.state.path) == before and Flaky.starts == 2
+    _alive(rt)
+    assert rt.swap_tools(new)["ok"]                                         # the same swap works once the fault is gone
+    _alive(rt, hi="v2\nv2\n")
+    _reset(rt, grown)
+
+
+@pytest.mark.slow
+def test_a_kill_at_any_step_of_the_install_opens_with_the_old_or_the_new_tools(tmp_path, grown, monkeypatch):
+    st = str(tmp_path / "s")
+    r = Runtime(st)
+    r.write_file("/a.txt", "hello\n")
+    assert r.swap_tools(grown["v1"])["ok"]
+    code, real = r.state.code_dir, os.replace
+
+    def crash(r):                                                           # what a kill -9 leaves: no engine, no lock, nothing saved
+        r._closed = True
+        r.shell.sh.kill()
+        r._release()
+
+    def kill_before(target):
+        def replace(src, dst, *a, **k):
+            if dst == os.path.join(code, target):
+                raise Killed(target)
+            return real(src, dst, *a, **k)
+        monkeypatch.setattr(os, "replace", replace)
+
+    for target in ("microkernel.txt", "ext_tools.json"):                    # after the weights, and after the program: the journal still old
+        kill_before(target)
+        with pytest.raises(Killed):
+            r.swap_tools([grown["v2"], grown["v1"][1]])
+        monkeypatch.undo()
+        assert os.path.exists(r.state.marker)
+        crash(r)
+        r = Runtime(st)
+        assert any("cut off" in n for n in r.notes) and r.tools() == {"hi", "keep"} and r.run("hi")["text"] == "v1\n", r.notes
+        assert r.run("cat /a.txt")["text"] == "hello\n" and not os.path.exists(r.state.marker)
+
+    monkeypatch.setattr(Runtime, "_open", lambda self: (_ for _ in ()).throw(Killed("open")))   # everything in place, the engine not yet
+    with pytest.raises(Killed):
+        r.swap_tools([grown["v2"], grown["v1"][1]])
+    monkeypatch.undo()
+    crash(r)
+    r = Runtime(st)
+    assert not r.notes and r.run("hi")["text"] == "v2\nv2\n" and r.run("cat /a.txt")["text"] == "hello\n" and r.tools() == {"hi", "keep"}
+    r.close()
+
+
+@pytest.mark.slow
+def test_wfs_entries_pass_through_and_source_and_tag_survive_a_restart_and_a_new_base_rom(tmp_path, grown):
+    st = str(tmp_path / "s")
+    r = Runtime(st)
+    r.write_file("/pf.txt", "kept\n")
+    assert r.shell.persist_file("/pf.txt", b"kept\n")["pass"]
+    wfs = r.tool_entries()
+    assert [e["kind"] for e in wfs] == ["wfs"]
+    assert r.swap_tools([*wfs, grown["v2"]])["ok"] and r.tool_entries()[0] == wfs[0]   # a wfs entry stays as it was
+    assert r.swap_tools([*wfs])["ok"] and r.tool_entries() == wfs and r.run("cat /pf.txt")["text"] == "kept\n"
+    assert not r.swap_tools([{**wfs[0], "data": b"x".hex()}])["ok"]
+    assert r.swap_tools([*wfs, grown["v2"]])["ok"]
+    entries = r.tool_entries()
+    r.close()
+    for _ in range(2):
+        if _:                                                                # the Base ROM changed: code/ is rebuilt from the journal
+            L.write_layer(os.path.join(st, "user-code.tmk"), L.LayerType.USER_CODE, b'{"tools": []}', b"\x11" * 32)
+        r = Runtime(st)
+        assert r.tool_entries() == entries and r.tool_entries()[1]["source"] == V2 and r.tool_entries()[1]["pack"] == "p2"
+        assert r.run("hi")["text"] == "v2\nv2\n" and r.run("cat /pf.txt")["text"] == "kept\n"
+        r.close()
+
+
+@pytest.mark.slow
+def test_a_shadow_is_a_copy_in_which_anything_can_be_tried_and_the_live_state_is_never_touched(rt, grown):
+    _reset(rt, grown)
+    rt._sync()
+    live, cache = _files(rt.state.path), rt.state.cache
+    dead = os.path.join(cache, "shadow-killed")                              # what a killed process leaves
+    os.makedirs(dead)
+    open(os.path.join(dead, "junk"), "w").close()
+    with Shadow(rt) as sh:
+        assert not os.path.exists(dead)
+        a, b = sh.open(), sh.open(turn_max_tokens=1_000_000)
+        assert a.state.path != b.state.path and a.state.path.startswith(cache) and b.turn_max == 1_000_000
+        assert a.run("pwd")["text"] == "/home/u\n" and a.run("cat a.txt")["text"] == "hello\n" and a.tools() == {"hi", "keep"}
+        assert _files(a.state.path, skip=("cache", "slots")).keys() >= {"code/microkernel.bin", "user-fs.tmk", "user-code.tmk", "code/ext_tools.json"}
+        a.write_file("/home/u/only_a.txt", "a\n")
+        assert "no such file" in b.run("cat only_a.txt")["text"]
+        assert a.build("fresh", 'int fresh() { puts("fresh"); return 0; }')["ok"] and "fresh" not in b.tools() and "fresh" not in rt.tools()
+        assert a.swap_tools([grown["v2"]])["ok"] and a.run("hi")["text"] == "v2\nv2\n" and "keep" not in a.tools()
+        assert b.run("hi")["text"] == "v1\n" and rt.run("hi")["text"] == "v1\n" and rt.tools() == {"hi", "keep"}
+        assert not rt.run("cat only_a.txt")["text"].strip().startswith("a")
+        with Shadow(rt) as other:                                            # a second Shadow in this process leaves these copies alone
+            assert os.path.exists(a.state.path) and other.open().run("hi")["text"] == "v1\n"
+        assert os.path.exists(a.state.path) and a.run("pwd")["text"] == "/home/u\n"
+    assert not [n for n in os.listdir(cache) if n.startswith("shadow-")]
+    assert _files(rt.state.path) == live
+    with pytest.raises(ZeroDivisionError), Shadow(rt) as sh:               # an error inside: closed and deleted all the same
+        sh.open().build("fresh", 'int fresh() { puts("fresh"); return 0; }')
+        raise ZeroDivisionError
+    assert not [n for n in os.listdir(cache) if n.startswith("shadow-")] and _files(rt.state.path) == live
+    _alive(rt)
+    assert json.loads(open(os.path.join(rt.state.code_dir, "ext_tools.json")).read()) == grown["v1"]
