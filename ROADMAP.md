@@ -144,6 +144,10 @@ Bit-exact engine speedups (token traces identical to the previous engine and the
 - [x] **Direct mount** (`tmk/dma.py`, engine commands `peek` / `poke` / `save`): `user-fs.tmk` is written into the ramfs tables in
   RAM and read back the same way, with no tokens and no size cap below the ramfs itself. 16 KB: 360 s typed -> 1 ms. A
   post-mount checkpoint (`cache/mount-<tag>.ckpt`, tag = base ABI + mounted state) resumes a warm start.
+- [x] **CUDA kernel** (`engine/tmk_cuda.cu`, optional `build-out/libtmk_cuda.so`): the same circuit with one GPU thread per batch
+  session and all state in VRAM; launches stay near 15 ms because the desktop shares the GPU. `--device auto` uses it only for
+  large batches (from about 230 sessions at 12 jobs), since one GPU thread is about 60 times slower than a CPU core. A session
+  that outgrows its VRAM window runs again on the CPU.
 - [ ] Additive 32-bit word operations and superinstructions (Workstream 2 of #8): changes the Base ROM, so on its own.
 
 ## Milestone 2: Base ROM + TMK2 layers + user-fs overlay ([#7](https://github.com/bmaltais/transformer-microkernel/issues/7), slim) - done on `feat/layer-fs-overlay` (pending review)

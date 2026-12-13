@@ -215,6 +215,7 @@ tmk/evolve.py            Evolution loop, bit-exact gate, ledger, workers, propos
 tmk/ssh_server.py        SSH console bridge (asyncssh)
 engine/tmk_engine.cpp    C++ inference engine (--threads / --jobs)
 engine/fused.h           Runtime of the compiled circuit
+engine/tmk_cuda.cu       The same circuit on the GPU, one thread per batch session (optional)
 run.py                   CLI entry point
 bench/phase_bench.py     Longitudinal phase benchmark -> bench/results.jsonl
 bench/engine_bench.py    Engine benchmark (boot, mounts, tok/s, watchdog) -> bench/results.jsonl
@@ -231,7 +232,22 @@ Measured on an 8-vCPU Linux box (no GPU). Run `uv run python bench/phase_bench.p
 
 ### Circuit engine (Issue #8, `bench/engine_bench.py`)
 
-@@TABLE@@
+Ryzen 5 5600X (one core unless noted) and an RTX 3090. "Before" is `main` at `3daf0a6`; every run is token-exact against `--no-fastpath`.
+
+| | Before | Now |
+|---|---:|---:|
+| Live session, engine only | 0.14M tok/s | 48–53M tok/s |
+| One batch session, wall time with its trace file | 0.14M tok/s | 24M tok/s |
+| 512 batch sessions, 12 CPU workers | – | 148M tok/s |
+| 512 batch sessions, GPU (`--device cuda`) | – | 231M tok/s |
+| 4,096 batch sessions, GPU, traces discarded | – | 910M tok/s |
+| Cold boot without a checkpoint | 0.27 s | 0.04 s |
+| Mount 1 KB / 16 KB of files | 15 s / refused (360 s uncapped) | 1 ms / 1 ms |
+| Start with 16 KB of files, Python included | – | 0.09 s |
+| Watchdog armed, 280k tokens | 2.06 s (no overhead) | 6.9 ms (+1 ms) |
+
+The GPU runs batches only: one session there does 0.8M tok/s, so a live shell always uses the CPU. `--device auto` (the default)
+picks the GPU from `40 + 20 × jobs` sessions.
 
 ### Phase 2 Live & Evolution Baseline, before the circuit engine (`bench/results.jsonl`)
 
