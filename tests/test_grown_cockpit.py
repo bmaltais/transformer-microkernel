@@ -394,6 +394,34 @@ def test_d1_a_reply_that_names_nothing_falls_back_to_the_newest_line_that_names_
     assert "they did not name htop." in brain.calls[-1][1] and rt.edit_calls == []
 
 
+def test_d1_the_words_of_a_button_are_no_line_of_the_user(mk):
+    """A brain, or a tool that printed a page, wrote them: a click must not name a command for the next typed line."""
+    for cb in ({"ask": "tell me more about keep"}, {"run": "cat keep.txt"}):
+        payload = {"title": "t", "blocks": [{"type": "button", "label": "More", "on_click": cb}]}
+        brain = FakeBrain("b", [reply(ui(payload)), *([reply(say="it is a tool")] if "ask" in cb else []), reply(remove("keep")), reply(say="sorry")])
+        ck, rt = mk(brain)
+        ck.submit("draw it")
+        assert ck.ui_event([e["ui"] for e in ck.events() if e["type"] == "ui"][-1], 0)["ok"]
+        ck.submit("thanks, carry on with the summary please")
+        assert "they did not name keep." in brain.calls[-1][1] and rt.edit_calls == [] and names(rt) == ["htop", "htop2", "keep"], cb
+
+
+def test_d1_a_line_whose_command_is_gone_by_now_does_not_open_an_older_line(mk):
+    brain = FakeBrain("b", [reply(say="a"), reply(remove("htop"), {"kind": "run", "cmd": "ls"}, remove("keep")), reply(say="sorry")])
+    ck, rt = mk(brain)
+    ck.submit("what does keep do please")
+    ck.submit("delete htop now please")
+    assert "they did not name keep." in brain.calls[-1][1] and names(rt) == ["htop2", "keep"] and rt.edit_calls == [[("remove", "htop")]]
+    assert "source of htop" not in brain.calls[-1][1] and "htop: no source" not in brain.calls[-1][1]      # it is gone: nothing to show
+
+
+def test_d1_what_the_brain_built_in_this_turn_it_may_correct(mk):
+    brain = FakeBrain("b", [json.dumps({"actions": [build("roll")], "more": True}), reply(build("roll", src("roll", "better")))])
+    ck, rt = mk(brain)
+    assert ck.submit("make something that throws two dice")["ok"] and rt.builds == ["roll"] and [e[0][0] for e in rt.edit_calls] == ["build"]
+    assert names(rt) == ["htop", "htop2", "keep", "roll"] and "better" in rt.entries[-1]["source"]
+
+
 def test_d1_new_names_and_rename_targets_need_no_name(mk):
     brain = FakeBrain("b", [reply(rename("htop", "top"), build("zz"))])
     ck, rt = mk(brain)
@@ -409,14 +437,15 @@ def test_a_cancel_that_arrived_before_edit_tools_is_looked_for_first(mk, monkeyp
     assert out["cancelled"] and rt.edit_calls == [] and names(rt) == ["htop", "htop2", "keep"]
 
 
-def test_a_pin_that_cannot_be_written_after_a_swap_is_said_and_the_swap_is_too(mk, monkeypatch):
+@pytest.mark.parametrize("error", [OSError, ValueError])      # a LayerError is a ValueError
+def test_a_pin_that_cannot_be_written_after_a_swap_is_said_and_the_swap_is_too(mk, monkeypatch, error):
     payload = {"title": "Heat", "blocks": [{"type": "button", "label": "go", "on_click": {"run": "htop2 -a"}}]}
     brain = FakeBrain("b", [reply(ui(payload))])
     ck, rt = mk(brain)
     ck.submit("draw it")
     assert ck.submit(":pin heat")["ok"]
     real = ck.store.put
-    monkeypatch.setattr(ck.store, "put", lambda path, data: (_ for _ in ()).throw(OSError("disk full")) if path.startswith("/ui/") else real(path, data))
+    monkeypatch.setattr(ck.store, "put", lambda path, data: (_ for _ in ()).throw(error("disk full")) if path.startswith("/ui/") else real(path, data))
     assert ck.submit(":mv-cmd htop2 top")["ok"]
     out = texts(ck)[-1]
     assert out.startswith("renamed htop2 to top") and "pinned UIs that could not be updated and still run the old name: heat" in out

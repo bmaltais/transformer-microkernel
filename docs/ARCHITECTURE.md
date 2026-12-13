@@ -392,8 +392,8 @@ planned entry that has no frame yet (under its final name, once; one that a late
 `swap_tools`: any failure (compile, gate, POST) changes nothing. In the cockpit a run of consecutive `build`, `remove_tool` and `rename_tool` actions is
 one group: builds of new names alone still go through `build()` one by one (each recorded as it finishes), anything else is one `edit_tools` call, and a group that
 fails tells the brain that none of it happened. A brain may change only commands the user named (the sibling of the rule for `remember`): the group must come from a
-line the user typed (not an attachment alone, never a UI callback or a mini-app), and every grown command that existed before it and is removed, renamed or replaced
-must be named in that line or, when it names no grown command, in the newest user line of the recent turns that names one (`Cockpit._named_tools`, the same set whose
+line the user typed (not an attachment alone, never a UI callback or a mini-app), and every grown command that existed when the turn began and is removed, renamed or replaced
+must be named in that line or, when it names no grown command, in the newest typed line (a click is none) of the recent turns that names one (`Cockpit._named_tools`, the same set whose
 source the prompt shows); otherwise nothing happens and the brain is told to ask the user to type it. New names and rename targets need no name, and `:rm-cmd` and
 `:mv-cmd` are the user's own words. After a swap, reflexes that run a touched name are dropped (`Reflexes.drop_calls`); drawn and pinned UIs follow a rename in their
 `run` callbacks, each command word through the edits once (`grown.followed_commands`, on `dialect.command_spans`, the same scan as `kernel_parse`: a removed name stops

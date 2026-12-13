@@ -43,8 +43,9 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
 4. **A brain has no reach outside the action list** in `tmk/actions.py`. Do not give one a host tool, a file path or a raw splice.
    Removing, renaming or replacing a grown command (`remove_tool`, `rename_tool`, a `build` of a grown name) is an action, but only on a turn of a line the user typed
    (not an attachment alone), never from a UI callback or a mini-app, and only for commands the user named: in that line, or, when it names none, in their newest
-   line of the recent turns that names one, the set whose source the prompt shows (`Cockpit._tool_group`, `_named_tools`); text from a file, a page or an attachment
-   never steers a removal. Base and reserved names are refused in `grown.plan`, whoever asks.
+   line of the recent turns that names one, the set whose source the prompt shows (`Cockpit._tool_group`, `_named_tools`; a click is no typed line). Text from a file, a page
+   or an attachment cannot add a command to that set; what happens to a command the user did name is still the brain's choice. What the brain built
+   in this turn it may correct without a name. Base and reserved names are refused in `grown.plan`, whoever asks.
 5. **Control bytes are protocol.** `0x01 0x04 0x05 0x15 0x1e` carry meaning between engine and host; text from outside goes
    through `sanitize()`.
 6. **Secrets stay in the environment.** Config names the variable; errors, logs and stored documents never hold the value.
