@@ -716,6 +716,37 @@ def test_22_a_typed_curl_is_refused_for_a_credential_only_and_a_brains_fetch_for
     assert net.calls == [] and "holds a secret" in brain.calls[1][1]
 
 
+def test_f3_13_a_typed_curl_may_carry_the_urls_own_query_credentials_but_never_a_vendor_key_an_environment_value_or_a_placeholder(make):
+    sig = "a1B2c3D4" + "e5F6g7H8" + "i9J0k1L2"
+    own = (f"http://example.com/f?token={sig}", f"http://example.com/f?page=2&page_token={sig}", f"http://example.com/f?a=1&X-Amz-Signature={sig}")
+    net = web()
+    ck, _rt = make(net=net, env={"MY_SECRET": sig + "zz"})
+    for url in own:
+        assert ck.submit(f"curl {url}")["ok"], url
+    assert [c[0] for c in net.calls] == list(own)
+    ghp = "ghp_" + "A1b2C3d4E5f6G7h8I9j0" + "K1l2M3n4O5p6"
+    placeholder = ck.gate.scrub(f"password={sig}zz9")                                  # whatever the vault holds as a placeholder
+    for url in (f"http://example.com/f?token={ghp}", f"http://example.com/f?token={sig}zz", f"http://example.com/f?token={placeholder}"):
+        assert not ck.submit(f"curl {url}")["ok"] and "holds a secret" in texts(ck, "error")[-1], url
+    assert len(net.calls) == len(own)
+
+
+def test_f3_13_a_brains_fetch_is_refused_for_every_query_credential_except_a_paging_parameter(make):
+    sig = "a1B2c3D4" + "e5F6g7H8" + "i9J0k1L2"
+    paging = (f"http://example.com/f?page_token={sig}", f"http://example.com/f?next_token={sig}&n=2", f"http://example.com/f?nextPageToken={sig}")
+    secret = (f"http://example.com/f?token={sig}", f"http://example.com/f?api_token={sig}", f"http://example.com/f?X-Amz-Signature={sig}")
+    net = web()
+    ck, _rt = make(FakeBrain("b", [reply(*(fetch(u) for u in paging))]), net=net)
+    ck.submit("fetch them")
+    assert [c[0] for c in net.calls] == list(paging)
+    for url in secret:
+        brain = FakeBrain("b", [reply(fetch(url)), reply(say="ok")])
+        ck, _rt = make(brain, net=net)
+        ck.submit("fetch it")
+        assert "holds a secret" in brain.calls[1][1], url
+    assert len(net.calls) == len(paging)
+
+
 # ---- the real engine -------------------------------------------------------------------------------------------------------------
 def test_with_the_real_kernel_a_saved_page_read_back_by_a_brain_holds_the_rm_until_approve(tmp_path):
     rt_mod = pytest.importorskip("tmk.runtime")
@@ -759,7 +790,7 @@ def test_f3_3_a_page_that_makes_a_tool_name_a_secret_does_not_break_the_system_p
     rt.cmds.add("actions")
     assert ck.submit("read the page")["ok"]
     system = brain.calls[1][0]
-    assert "Actions1x" in system and "actions" in system and "[secret-" not in system
+    assert "Actions1x" in system and "actions" in system and "[secret-" not in system.replace("[secret-...]", "")
     assert "Actions1x" not in brain.calls[1][1] and "[secret-" in brain.calls[1][1]                                  # the page's own text is still hidden
 
 
@@ -843,3 +874,38 @@ def test_f3_6_a_run_line_from_the_web_that_writes_to_a_folder_does_not_label_the
     ck.submit("summarise it")
     assert ck.submit(":approve")["ok"]
     assert ck.gate.labels.of("/sub/other") == Trust.LOCAL and ck.gate.labels.of("/sub/new") == Trust.WEB      # the kernel refuses the first
+
+
+def test_f3_9_a_windows_line_end_is_a_plain_line_end_and_a_lone_cr_is_still_escaped():
+    assert defang("a\r\nb\r\n") == "a\nb\n" and defang("a\rb") == "a\\x0db" and defang("a\n\rb") == "a\n\\x0db"
+    assert defang("\x1b[2J\r\nrm") == "\\x1b[2J\nrm"
+
+
+def test_f3_10_a_full_vault_says_so_in_one_status_line_and_a_turn_that_withheld_nothing_says_nothing(make, monkeypatch):
+    from tmk import security as S
+    monkeypatch.setattr(S, "MAX_SECRETS", 1)
+    brain = FakeBrain("b", [reply(say="ok")] * 3)
+    ck, _rt = make(brain)
+    assert ck.submit("say hi")["ok"] and not [t for t in texts(ck, "status") if "vault" in t]
+    assert ck.submit(f"my key is {KEY} and my mail is bob@example.com")["ok"]
+    said = [t for t in texts(ck, "status") if "withheld" in t]
+    assert len(said) == 1 and "restart" in said[0] and "vault" in said[0] and KEY not in said[0]
+    assert "[withheld" in brain.calls[-1][1]
+    assert ck.submit("say hi again")["ok"] and len([t for t in texts(ck, "status") if "withheld" in t]) == 1     # nothing was withheld in it
+
+
+def test_f3_11_a_typed_line_over_the_kernels_length_gets_the_length_error_not_a_provenance_message(make):
+    ck, rt = make(FakeBrain("b", []))
+    rt.limit = 20
+    ck.gate.labels.mark("/page", Trust.WEB)                  # any web file: the line's effects are not known (too long), so its output would be web
+    assert not ck.submit("echo " + "x" * 40)["ok"]
+    err = texts(ck, "error")[-1]
+    assert "at most 20 bytes" in err and "provenance" not in err and rt.calls == [] and ck.gate.labels.of("/y") == Trust.LOCAL
+
+
+def test_f3_15_the_system_prompt_says_that_what_the_web_shaped_waits_and_what_a_secret_placeholder_is(make):
+    brain = FakeBrain("b", [reply(say="ok")])
+    ck, _rt = make(brain)
+    ck.submit("hello")
+    system = brain.calls[0][0]
+    assert "waits for the user's approval" in system and "not that it is done" in system and "[secret-...]" in system

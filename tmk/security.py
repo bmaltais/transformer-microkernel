@@ -24,8 +24,8 @@ KNOWN LIMITS, stated so nobody counts on more than there is:
     is on a .env line); a text built so that hiding one secret unmasks the next, more than twice over, keeps the third (MAX_PASSES).
     A value that starts with `-` is taken for an option; one that starts with `/ ~ .` is a path unless it has a `+` or `=` or a long piece with
     a digit, a capital and a small letter; one that starts with `$` or `%` is a variable unless it is no variable name. A value that looks like a
-    call (`name(`), a placeholder (`changeme`, `your-api-key`, `<token>`, `***`, `example`) or a URL is not hidden. `mysql -pSECRET`, `.pgpass`
-    lines and a value with spaces in JSON are not found.
+    call (`name(`), a placeholder (`changeme`, `your-api-key`, `<token>`, `***`, `example`) or a URL is not hidden. `mysql -pSECRET`, `passwd SECRET`
+    (a value typed at a prompt line), `.pgpass` lines and a value with spaces in JSON are not found. `curl -uNAME:SECRET` is found, glued or not.
   - Detection is heuristic both ways: a number that looks like a card (Luhn, issuer prefix) is hidden, and a word after "password:"
     that looks like a plain word is not. A hidden false positive comes back through restore(), so it costs the brain some context,
     not the user's program; but once a value is known it is hidden everywhere it appears as a substring, and a Vault holds at most
@@ -35,6 +35,11 @@ KNOWN LIMITS, stated so nobody counts on more than there is:
 Everything here is pure: no engine, no brain, no network. Regexes use bounded repeats and anchors so that hostile text of 200 KB is
 scanned in time linear in its size (tests/test_security.py times them: the worst shape takes 0.7 s, an ordinary 30 KB prompt 23 ms, or 61 ms
 with the maximum number of known values). A refused candidate stays cheap: the end of a long value is looked for only for an accepted one.
+What the known values cost is a substring search for each of their spellings (a value with `/ + =` has six), over the whole text: on this
+machine a 256 KB page (the size cap of a fetch) takes 1.4 s per scrub against a full vault of 4,900 base64 keys (29,400 spellings), 0.7 s
+when nothing in it is known, and a turn that fetches such a page 1.7 s; the review measured 3.4 to 3.9 s on a busier machine. Plain
+alphanumeric values have one spelling and cost about half. This is a slow turn, not a hang, and only a user who pasted thousands of distinct
+keys reaches it: MAX_SECRETS is what bounds it.
 No message, finding or exception holds a secret's value."""
 
 from __future__ import annotations
@@ -219,6 +224,15 @@ def _assign_ok(m):
     return g.get("q") is not None and g["label"].lower().startswith("pass")      # a quoted plain word after "password" is a password
 
 
+_PAGING = re.compile(r"([?&;](?:[\w.-]{0,32}[_.-])?(?:page|next|prev|previous|continuation)[_.-]?(?:page[_.-]?)?token)=[^&#\s]{0,2048}", re.IGNORECASE)
+
+
+def without_paging(url: str) -> str:
+    """`url` with the values of paging parameters (`page_token=`, `nextPageToken=`) emptied: they only say where to go on, and no secret check
+    should fire on a name that ends in `token`."""
+    return _PAGING.sub(r"\1=", url)
+
+
 def _url_pw_ok(m):
     v = m["w"]
     return not (v[0] in "$%" and _VAR.match(v)) and not _PLACEHOLDER.search(v)
@@ -272,7 +286,7 @@ DETECTORS: tuple[Detector, ...] = (
     _d("auth", r"\bbearer[ \t]+(?P<v>[A-Za-z0-9._~+/=-]{16,})", _credential_ok, re.IGNORECASE),
     _d("url-credentials", r"://[^\s/:@]{0,128}:(?P<w>[^\s/@?#{<]{1,256})@", _url_pw_ok),             # user:password@host
     _d("assignment", rf"(?<![\w-])--{_FLAGS}(?:[ \t]+|=)(?P<w>{_VALUE}{{6,{_MAXV}}}+)(?![(\[])", _assign_ok, re.IGNORECASE),
-    _d("assignment", rf"(?<![\w-])(?:-u|--user|--proxy-user)(?:[ \t]+|=)[\"']?[^\s:\"']{{1,64}}:(?P<w>{_VALUE}{{6,{_MAXV}}}+)", _assign_ok),
+    _d("assignment", rf"(?<![\w-])(?:-u(?:[ \t]+|=)?|(?:--user|--proxy-user)(?:[ \t]+|=))[\"']?[^\s:\"']{{1,64}}:(?P<w>{_VALUE}{{6,{_MAXV}}}+)", _assign_ok),
     _d("assignment", rf"\b(?:(?:docker|podman|buildah|skopeo|helm)[ \t]+(?:registry[ \t]+)?login|twine[ \t]+upload)\b[^\n]{{0,160}}?[ \t]-p[ \t]+"
                      rf"(?P<w>{_VALUE}{{6,{_MAXV}}}+)", _assign_ok),
     _d("assignment", rf"(?m)^(?:export[ \t]+)?[A-Za-z0-9_]{{0,64}}(?P<label>{_LABEL})[A-Za-z0-9_]{{0,32}}="
@@ -282,8 +296,8 @@ DETECTORS: tuple[Detector, ...] = (
     _d("assignment", rf"(?m)^[ \t]+password[ \t]+(?P<w>\S{{6,{_MAXV}}}+)[ \t]*$", _assign_ok),                # a .netrc line under its machine
     _d("assignment", rf"#[ \t]*define[ \t]+[A-Za-z0-9_]{{0,64}}{_LABEL}[A-Za-z0-9_]{{0,32}}[ \t]+"
                      rf"""(?P<q>["'])(?P<v>[^"'\s\\]{{6,{_MAXV}}})(?P=q)""", _assign_ok, re.IGNORECASE),
-    _d("assignment", rf"[?&;](?:[\w.-]{{0,32}}[_.-])?(?:key|token|secret|password|passwd|pwd|auth|sig|signature)=(?P<w>[^&\s\"'<>#;]{{8,{_MAXV}}}+)",
-       _assign_ok, re.IGNORECASE),                                                               # ?key=...&sig=...
+    _d("query", rf"[?&;](?:[\w.-]{{0,32}}[_.-])?(?:key|token|secret|password|passwd|pwd|auth|sig|signature)=(?P<w>[^&\s\"'<>#;]{{8,{_MAXV}}}+)",
+       _assign_ok, re.IGNORECASE),                                          # ?key=...&sig=...: the URL's own credential, which the user may send to its site
     _d("assignment",
        rf"""(?P<label>{_LABEL})\\?["']?(?:[ \t]*(?:=>|:=|[:=])|[ \t]+is(?![\w]))[ \t]*"""
        rf"""(?:\\?(?P<q>["'])(?P<v>[^"'\s\\]{{6,{_MAXV}}})\\?(?P=q)|(?P<w>{_VALUE}{{6,{_MAXV}}}+)(?![(\[]))""",
@@ -362,10 +376,13 @@ def _split(piece: str, d: Detector) -> list:
 
 
 def _forms(value: str) -> set[str]:
-    """Other spellings of a value that a program makes of it: as the inside of a JSON string (`\\"`, `\\/`, `\\u00e9`), and URL-escaped."""
+    """Other spellings of a value that a program makes of it: as the inside of a JSON string (`\\"`, `\\/`, `\\u00e9`), and URL-escaped (the
+    `/` escaped or kept, and the escapes in upper or lower case)."""
     j = json.dumps(value)[1:-1]
     k = json.dumps(value, ensure_ascii=False)[1:-1]
-    return {j, k, j.replace("/", "\\/"), k.replace("/", "\\/"), quote(value, safe=""), quote_plus(value)} - {value, ""}
+    urls = {quote(value, safe=""), quote(value, safe="/"), quote_plus(value)}      # `/` kept as a client leaves it in a path
+    urls |= {re.sub("%[0-9A-F]{2}", lambda m: m[0].lower(), u) for u in urls}      # %2b as well as %2B
+    return {j, k, j.replace("/", "\\/"), k.replace("/", "\\/"), *urls} - {value, ""}
 
 
 _PLAIN_WORD = re.compile("[a-z]+")
@@ -531,6 +548,8 @@ class Labels:
             raw = store.get(path)
             if raw is not None:
                 self._labels = self._parse(raw)
+                if "/" in self._labels:      # a damaged document was closed at an earlier start: the user is told at every start
+                    self.note = f"every file counts as web ({path} labels /) until you type :trust /"
         except (ValueError, TypeError, KeyError, RecursionError, UnicodeError):
             self._close(f"{path} is damaged")
             try:
@@ -632,7 +651,8 @@ class Labels:
 # ------------------------------------------------------------------------------------------------------------------ security.tmk
 SECURITY_NAME = "security.tmk"
 # newest first; a change to the rules adds a line here, and the rules' body (which holds a digest of the detectors) changes with it
-HISTORY = (("2026-12-13T00:00:00Z", "first rules: trust levels, effects, secret detectors, provenance labels, pack isolation"),)
+HISTORY = (("2026-12-13T12:00:00Z", "a query credential is its own kind (a typed curl may send its own), URL-escaped forms in both cases, curl -uNAME:SECRET"),
+           ("2026-12-13T00:00:00Z", "first rules: trust levels, effects, secret detectors, provenance labels, pack isolation"),)
 SUMMARY = ("The rules that keep secrets on this machine and untrusted text from acting: trust levels, what each effect needs, "
            "what counts as a secret, file provenance, packs.")
 GROUPS = (

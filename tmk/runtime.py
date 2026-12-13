@@ -419,14 +419,20 @@ class Runtime:
         with self._st:
             self._stats["refreshes"] += 1
 
+    @staticmethod
+    def check_line(cmd):
+        """ValueError for a line `run` refuses: more than one line, or one the kernel would cut (over LINE_MAX bytes). The cockpit asks first,
+        so the user gets this error and not a message about a label that a line which never runs would have needed."""
+        if "\n" in cmd:
+            raise ValueError("one line at a time")
+        if (n := len(sanitize(cmd).encode())) > LINE_MAX:
+            raise ValueError(f"the kernel reads {LINE_MAX} bytes per line and cuts the rest: shorten the line ({n} bytes)")
+
     def run(self, cmd):
         """One kernel line. {"text", "tokens", "seconds", "missing": [names not found], "aborted": None | "cancelled" | ...}.
         An aborted line was rolled back: it never happened. ValueError for a line the kernel would cut (over LINE_MAX bytes)."""
-        if "\n" in cmd:
-            raise ValueError("one line at a time")
+        self.check_line(cmd)
         cmd = sanitize(cmd)
-        if len(cmd.encode()) > LINE_MAX:
-            raise ValueError(f"the kernel reads {LINE_MAX} bytes per line and cuts the rest: shorten the line ({len(cmd.encode())} bytes)")
         with self._op("run"):
             self._refresh(self._budget_cap())
             self.shell.turn_max_tokens = self._budget()

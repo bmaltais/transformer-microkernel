@@ -436,6 +436,20 @@ def test_json_and_url_forms_of_a_hidden_value_are_hidden_too():
     assert m.leaks("https://x/?e=bob%40example.com") == ["email"]
 
 
+def test_the_url_forms_keep_the_slash_and_may_use_lower_case_escapes():
+    """A client leaves the `/` of a path alone (quote's default) and many servers and libraries spell %2b and %3d in lower case."""
+    spelt = urllib.parse.quote(KEY, safe="/")
+    lower = re.sub("%[0-9A-F]{2}", lambda m: m[0].lower(), spelt)
+    assert "%" in spelt and lower != spelt and "/" in spelt
+    for known in ("vault", "env"):
+        v = Vault(env={"MY_SECRET": KEY}) if known == "env" else Vault(env={})
+        if known == "vault":
+            v.scrub(f"ENCRYPTION_KEY={KEY}")
+        for text in (f"https://h/p/{spelt}", f"https://h/p/{lower}", f"GET /{spelt}?x=1"):
+            out = v.scrub(text)
+            assert spelt[5:20] not in out and lower[5:20] not in out and "[secret-" in out and v.restore(out) == text, (known, text)
+
+
 def test_a_short_value_is_hidden_only_as_a_whole_word():
     v = Vault(env={})
     v.scrub("password: x9Q7p2")
@@ -551,7 +565,7 @@ def test_what_the_user_splits_up_passes_and_so_do_these_known_misses():
     """The honest limits (the docstring of security.py): these pass today. A test failing here means the gate got better; update the docs."""
     v = Vault(env={})
     for text in ("ghp_ then " + "A1b2" * 9, "4111 and 1111 and 1111 and 1111", "the code is " + PW, "password: " + "correcthorse", "k9Xq" * 6,
-                 "mysql -u root -p" + PW, "my password is 'correct horse battery staple'",
+                 "mysql -u root -p" + PW, "passwd " + PW, "my password is 'correct horse battery staple'",
                  "localhost:5432:db:bob:" + PW, "password: -" + PW, "x = [1, 2]; call(" + PW + ")"):
         assert v.scrub(text) == text, text
 
@@ -754,6 +768,9 @@ def test_a_damaged_document_becomes_the_one_label_slash_web_and_is_stored(doc):
         assert lab.of(p) == Trust.WEB
     assert json.loads(store.docs[S.PROVENANCE]) == {"v": 1, "labels": {"/": "web"}}      # stored: the next start reads a valid, closed document
     assert Labels(store).of("/x") == Trust.WEB
+    for _ in range(2):                                    # and says so at every start, not only the first: the user must know why
+        again = Labels(store)
+        assert again.note and ":trust /" in again.note and S.PROVENANCE in again.note
 
 
 def test_a_damaged_document_does_not_become_clean_at_the_next_write():
@@ -983,7 +1000,8 @@ ROWS = [
     ("digitalocean", "DIGITALOCEAN_TOKEN={S}", "dop"), ("twilio key", "api_key_sid = {S}", "twsk"), ("twilio token", "TWILIO_AUTH_TOKEN={S}", "hex"),
     ("pypi bare", "twine upload -p {S} dist/*", "pypi"),
     # curl and URLs
-    ("curl -u", "curl -u admin:{S} https://api.example.com/v1/items", "pw"), ("curl --user", "curl --user bob:{S} https://x.example.com", "alnum"),
+    ("curl -u", "curl -u admin:{S} https://api.example.com/v1/items", "pw"), ("curl -u glued", "curl -uadmin:{S} https://api.example.com/v1/items", "pw"),
+    ("curl -u glued quoted", "curl -s -u'admin:{S}' https://x.example.com", "pw"), ("curl --user", "curl --user bob:{S} https://x.example.com", "alnum"),
     ("curl header key", 'curl -H "X-API-Key: {S}" https://api.example.com', "alnum"), ("curl bearer", "curl -H 'Authorization: Bearer {S}' https://x", "alnum"),
     ("query token", "GET /v1/items?limit=10&token={S}&page=2 HTTP/1.1", "alnum"), ("query key", 'curl "https://maps.example.com/api?key={S}&q=pizza"', "alnum"),
     ("query sig", "https://store.blob.core.windows.net/c/f?sv=2022-11-02&sig={S}", "b64"), ("wget", "wget --user=bob --password={S} https://x/f", "pw"),
@@ -1055,3 +1073,15 @@ def test_everyday_lines(line, which):
 
 def test_the_table_is_big_and_has_both_sides():
     assert len(ROWS) >= 60 and sum(1 for r in ROWS if r[2] is None) >= 25 and sum(1 for r in ROWS if r[2] is not None) >= 50
+
+
+def test_a_query_credential_is_its_own_kind_and_a_paging_parameter_is_no_secret():
+    sig = "a1B2c3D4" + "e5F6g7H8" + "i9J0k1L2"
+    v = Vault(env={})
+    for url in (f"https://h/f?token={sig}", f"https://h/f?a=1&X-Amz-Signature={sig}", f"https://h/f?api_key={sig}"):
+        assert v.leaks(url) == ["query"], url
+    for name in ("page_token", "next_token", "nextPageToken", "pageToken", "continuation-token", "prev_page_token"):
+        url = f"https://h/f?{name}={sig}&q=1"
+        assert S.without_paging(url) == f"https://h/f?{name}=&q=1" and v.leaks(S.without_paging(url)) == [], name
+    assert S.without_paging(f"https://h/f?token={sig}") == f"https://h/f?token={sig}"                        # a credential is not paging
+    assert S.without_paging(f"https://h/f?a=1;x_page_token={sig}#frag") == "https://h/f?a=1;x_page_token=#frag"

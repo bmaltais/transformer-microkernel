@@ -27,13 +27,13 @@ from urllib.parse import urlsplit
 from . import policy as P
 from .actions import Reply, validate
 from .net import on_allowlist
-from .security import Labels, Trust, Vault, VaultFull, allowed
+from .security import Labels, Trust, Vault, VaultFull, allowed, without_paging
 
 DOC_LABELS = "/sys/doc-provenance.json"
 WITHHELD = "[withheld: too many distinct secrets in this session]"
 _ALL = ("/",)
 HELD_EVENT = 14_000     # characters of one event of a held list: the TUI cuts an event at 20,000 and does not say what it hides
-_PERSONAL = frozenset({"card", "iban", "ssn", "sin", "labelled-id", "email", "phone"})   # in the URL the user typed, these are theirs to send
+_PERSONAL = frozenset({"card", "iban", "ssn", "sin", "labelled-id", "email", "phone", "query"})   # in the URL the user typed, these are theirs to send
 _WHAT = {"read": "read files", "files": "write or remove files", "code": "build or splice code", "notes": "save a note",
          "fetch": "fetch a page", "show": "draw a UI", "memory": "remember a fact", "policy": "change the policy", "pack": "change a pack"}
 
@@ -50,6 +50,7 @@ class Gate:
         self.policy = P.effective(policy)
         self.vault, self.labels, self.doc_labels, self.spend = vault or Vault(), labels, doc_labels, spend
         self.net_allow = tuple(net_allow)
+        self.withheld = False       # a text was withheld since the cockpit last said so (the vault is full)
 
     @classmethod
     def for_store(cls, store, policy=P.DEV, net_allow=(), env=None):
@@ -65,6 +66,7 @@ class Gate:
         try:
             return self.vault.scrub(str(text))
         except VaultFull:
+            self.withheld = True
             return WITHHELD
 
     def brain_problem(self, brain) -> str:
@@ -97,8 +99,9 @@ class Gate:
 
     def url_problem(self, url, typed=False) -> str:
         """Why a URL may not be fetched (a secret or a placeholder in it, a host or the network the policy forbids), or ''. A URL the user
-        typed is refused for credentials only: a phone number, a card number, an e-mail or an id in it is what they chose to send."""
-        kinds = [k for k in self.vault.leaks(url) if not (typed and k in _PERSONAL)]
+        typed is refused for credentials only: a phone number, a card number, an e-mail, an id or the URL's own `?token=` in it is what they
+        chose to send to that site; a vendor key, an environment value and a placeholder are never sent."""
+        kinds = [k for k in self.vault.leaks(without_paging(url)) if not (typed and k in _PERSONAL)]
         if kinds:
             return f"the URL holds a secret ({', '.join(kinds)}): it stays on this machine"
         if self.policy.net == "off":
@@ -310,8 +313,8 @@ _RISKY = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")  
 def defang(text) -> str:
     """Text of any origin as a screen may show it: the characters a terminal acts on (ESC, CR, C1) or that reorder what is read (direction
     overrides) become visible escapes, so nothing hides inside a sequence the terminal swallows. Zero-width and no-break spaces stay: pages
-    are full of them (a held action shows them too: Gate.describe)."""
-    return _RISKY.sub(lambda m: _escape(m[0]), text)
+    are full of them (a held action shows them too: Gate.describe). A CR LF pair is one line end; a lone CR (it overwrites the line) is escaped."""
+    return _RISKY.sub(lambda m: _escape(m[0]), text.replace("\r\n", "\n"))      # a Windows line end is a line end: pages are full of them
 
 
 def clip(s, n) -> str:

@@ -28,9 +28,12 @@ class FakeRuntime:
         self.gone, self.on_run, self.on_write = set(), None, None      # paths the ramfs no longer holds (None: its tables cannot be read)
         self.dirs, self.abort = {"/", "/sub"}, None                    # the folders it holds; why a line is aborted (None: it is not)
 
-    def run(self, cmd):
+    def check_line(self, cmd):
         if len(cmd.encode()) > self.limit:
             raise ValueError(f"a line is at most {self.limit} bytes")
+
+    def run(self, cmd):
+        self.check_line(cmd)
         self.calls.append(cmd)
         if self.on_run:
             self.on_run(cmd)
