@@ -1,0 +1,16 @@
+# greatest common divisor, and a factorial that calls itself
+to gcd a b
+  while b != 0
+    set t to b
+    set b to a mod b
+    set a to t
+  give a
+
+to fact n
+  if n <= 1
+    give 1
+  give n * fact(n - 1)
+
+say "gcd of 1071 and 462 is" gcd(1071, 462)
+for i from 1 to 6
+  say i gcd(i, 12) fact(i)

@@ -1,0 +1,17 @@
+# count the lines, words and characters of standard input
+set lines to 0
+set words to 0
+set chars to 0
+set inword to 0
+read c
+while c != -1
+  add 1 to chars
+  if c = '\n'
+    add 1 to lines
+  if c = ' ' or c = '\n' or c = '\t'
+    set inword to 0
+  else if inword = 0
+    set inword to 1
+    add 1 to words
+  read c
+say lines words chars
