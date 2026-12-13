@@ -153,3 +153,23 @@ def test_persisted_file_over_512_bytes_comes_back_at_cold_boot(wfs):
     out = strip_echo(sh.run("cat /tmp/long")["stdout"])
     sh.close()
     assert out == LONG.decode()
+
+
+@pytest.mark.slow
+def test_a_128_kib_file_is_persisted_into_a_live_engine_and_present_after_a_cold_boot():
+    """The size part A set (FCAP = 128 KiB): spliced with no replay, and read back from the weights by a brand-new engine."""
+    data = b"".join(b"line %06d of a persisted file of 128 KiB\n" % i for i in range(4000))[:131072]
+    assert len(data) == 131072
+    live, tmp = live_copy()
+    sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9)
+    fs = U.UserFS()
+    fs.set_file("/tmp/big128k", data)
+    assert dma.mount(sh.sh, fs)["via"] == "dma"
+    rec = sh.run("persist /tmp/big128k")
+    sh.close()
+    assert len(rec["persist"]) == 1 and rec["persist"][0]["pass"] and rec["persist"][0]["live"] and rec["persist"][0]["replay_tokens"] == 0, rec["persist"]
+    cold = LiveShell(live.path("bin"), live.path("txt"))
+    back = dma.dump(cold)
+    cold.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+    assert back is not None and back.files()["/tmp/big128k"] == data

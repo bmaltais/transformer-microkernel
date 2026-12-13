@@ -174,3 +174,32 @@ def test_runtime_abi_stores_only_in_tool_ram_and_reads_safely(sess):
     out = strip_echo(sess.run("probe a b")["stdout"])
     assert out == "ZZ-1 -1 81 0 3 0\n", out
     assert snap() == before
+
+
+@built
+def test_tmk_ram_of_all_tool_ram_costs_about_two_million_tokens(sess):
+    """A compiled tool's first act may be to zero its RAM (tc does): 32768 words. Measured against the same tool zeroing nothing."""
+    costs = {}
+    for n in (0, 131072):
+        assert _tas(sess, f"ram{n}", [f".tool ram{n}", f"i32.const {n}", "call tmk_ram", "i32.const 0", "return"])["tas"]["pass"]
+        st = sess.run(f"ram{n}")
+        costs[n] = st["generated_tokens"]
+    assert 1_000_000 < costs[131072] - costs[0] < 3_000_000, costs
+
+
+@built
+def test_tas_of_a_full_size_source_leaves_the_next_file_it_writes_to_intact(sess):
+    """The scan's end mark lies after the source: for a source of exactly FCAP bytes that is the first byte of the next inode's file,
+    here the one the frame goes to."""
+    asm = b".tool full\ni32.const 0\nreturn\n"
+    src = asm + b"#" * (kernel.FCAP - len(asm) - 1) + b"\n"
+    fs = U.UserFS()
+    fs.set_file("/tmp/full.s", src)
+    fs.set_file("/tmp/full.t", b"old\n")
+    assert dma.mount(sess.sh, fs)["via"] == "dma"
+    nodes = dma._inodes(sess.sh, dma._tables(sess.sh))
+    ino = {dma._name(n): i for i, n in enumerate(nodes) if n[0] == dma.T_FILE}
+    assert ino[b"full.t"] == ino[b"full.s"] + 1
+    sess.sh.run("tas /tmp/full.s > /tmp/full.t")
+    files = dma.dump(sess.sh).files()
+    assert files["/tmp/full.t"].startswith(b"TMKS1 full 2 0\n") and files["/tmp/full.s"] == src

@@ -94,6 +94,7 @@ def verify_body(fr, ksyms):
         if not 0 <= d <= i:
             raise ValueError(f"tas verify: return at {i} has imm {_s32(ins[i][1])}, not ~({i} - a function start)")
     starts = sorted({0, *declared.values()})
+    is_start = set(starts)   # a call target is looked up once per call: a list search made a 16384-instruction frame take seconds
     for i, (op, imm, rel) in enumerate(ins):
         if op == "output":
             raise ValueError(f"tas verify: raw 'output' at {i} is not allowed (use call tmk_putc, which filters control bytes)")
@@ -103,7 +104,7 @@ def verify_body(fr, ksyms):
             t = i + 1 + _s32(imm)
             if not 0 <= t < n:
                 raise ValueError(f"tas verify: pc {i} {op} target {t} outside the tool")
-            if op == "call" and t not in starts:
+            if op == "call" and t not in is_start:
                 raise ValueError(f"tas verify: internal call at {i} must target a function start")
             if op != "call" and not mine <= t < end:
                 raise ValueError(f"tas verify: pc {i} {op} target {t} leaves its function")

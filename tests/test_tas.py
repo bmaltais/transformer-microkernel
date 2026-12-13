@@ -11,7 +11,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tmk import splice as S  # noqa: E402
 from tmk.evolve import EvolvingShell, LiveKernel, make_proposer  # noqa: E402
-from tmk.kernel import BUILD, KERNEL_BIN, input_tokens, ksyms_path, reference_trace  # noqa: E402
+from tmk.kernel import BUILD, KERNEL_BIN, KERNEL_TXT, input_tokens, ksyms_path, reference_trace  # noqa: E402
 from tmk.runner import ENGINE  # noqa: E402
 from tmk.shell import LiveShell, strip_echo  # noqa: E402
 
@@ -167,3 +167,104 @@ def test_b2_b4_output_rejected_putc_filters_label_line():
     st = _tas(sh, "/tmp/l.s", [".tool ll", "x: i32.const 66", "i32.const 0", "return"])
     assert "tas: line 2: syntax" in strip_echo(st["stdout"]) and st.get("tas") is None
     sh.close()
+
+
+# ---------------------------------------------------------------- the assembler's cost and its tables
+def test_the_mnemonic_chain_matches_the_host_tables():
+    """kernel/builtins/tas.c recognises a mnemonic by h = 2h + c and a compare chain: every row must agree with the host's opcode table
+    (and a hash must not be used twice), so the chain can be reordered by how often a compiler emits an op without a silent change."""
+    import re
+
+    from tmk.splice import IMM_OPS
+    from tmk.tas import OPBYTE
+
+    src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "kernel", "builtins", "tas.c")).read()
+    rows = re.findall(r"if \(h == (\d+)u\) \{ tas_cls = (\d); return 0x([0-9a-f]+); \} /\* (\S+) \*/", src)
+    assert sorted(r[3] for r in rows) == sorted(OPBYTE) and len({r[0] for r in rows}) == len(rows)
+    for h, cls, op, name in rows:
+        want = 0
+        for ch in name.encode():
+            want = want + want + ch
+        assert int(h) == want and int(op, 16) == OPBYTE[name], name
+        assert int(cls) == {"call": 3, "br": 2, "br_if": 2, "return": 4}.get(name, 1 if name in IMM_OPS or name == "i32.const" else 0), name
+    assert [r[3] for r in rows][:4] == ["i32.const", "local.get", "call", "local.set"]   # the ops a compiler emits most come first
+
+
+def test_verifier_takes_a_full_frame_in_well_under_a_second():
+    """16384 instructions in 2000 functions that call each other: the call target is looked up once per call, in constant time."""
+    import time
+
+    nf, per = 2000, 8
+    starts = [k * per for k in range(nf)]
+    ins = []
+    for f in range(nf):
+        for c in range(per):
+            i = f * per + c
+            if c == per - 1:
+                ins.append(("return", (~(i - starts[f])) & 0xFFFFFFFF, None))
+            elif c % 2 == 0 and f + 1 < nf:
+                ins.append(("call", (starts[f + 1] - i - 1) & 0xFFFFFFFF, None))
+            else:
+                ins.append(("i32.const", 1, None))
+    ins += [("i32.const", 0, None)] * (16384 - len(ins) - 1) + [("return", (~(16384 - 1 - starts[-1])) & 0xFFFFFFFF, None)]
+    ks = json.load(open(ksyms_path()))
+    t0 = time.time()
+    from tmk.tas import verify_body
+
+    ins[starts[-1] + per - 1] = ("br", 0xFFFFFFFF, None)   # the last function runs on into the filler: its end is the final return
+    assert verify_body({"ins": ins}, ks) is True
+    assert time.time() - t0 < 1.0
+
+
+def _mix(n, seed=1):
+    """About n instructions of what a compiler emits: functions, L<n> labels, constants, locals, calls, branches, loads, stores."""
+    import random
+
+    r = random.Random(seed)
+    out, lab, fn = [".tool mix"], 0, 1
+    while sum(1 for x in out if not x.endswith(":") and not x.startswith(".")) < n:
+        if r.random() < 0.012:
+            fn += 1
+            out += ["i32.const 0", "return", f".func F{fn}"]
+        x = r.random()
+        if x < 0.06:
+            lab += 1
+            out.append(f"L{lab}:")
+        elif x < 0.26:
+            out.append(f"i32.const {r.choice([0, 1, 2, 4, 10, 32, 65, 120, 255, -1, 4096, 0x2a0000])}")
+        elif x < 0.44:
+            out.append(f"local.get {r.randrange(12)}")
+        elif x < 0.54:
+            out.append(f"local.set {r.randrange(12)}")
+        elif x < 0.62:
+            out.append("call " + (r.choice(["tmk_putc", "tmk_puti", "tmk_mul", "tmk_sb"]) if fn == 1 or r.random() < 0.6 else f"F{r.randrange(2, fn + 1)}"))
+        elif x < 0.70 and lab:
+            out.append(f"br_if L{r.randrange(1, lab + 1)}")
+        elif x < 0.74 and lab:
+            out.append(f"br L{r.randrange(1, lab + 1)}")
+        elif x < 0.84:
+            out.append(r.choice(["i32.add", "i32.sub", "i32.eqz", "i32.eq", "i32.lt_s", "i32.ne", "drop"]))
+        else:
+            out.append(r.choice(["i32.load 0", "i32.load8_u 0", "i32.store 0", "i32.store8 0"]))
+    return out + ["i32.const 0", "return"]
+
+
+@pytest.mark.slow
+def test_tas_costs_at_most_5000_tokens_per_instruction_on_a_realistic_mix():
+    """35M tokens a turn, 5000 instructions a program: the assembler's budget. The host's parser checks the frame (hex form, counts,
+    checksum)."""
+    from tmk import dma, userfs as U
+    from tmk.tas import find_frame, parse_frame
+
+    sh = LiveShell(KERNEL_BIN, KERNEL_TXT, checkpoint="")
+    costs = {}
+    for n in (1000, 4000):
+        fs = U.UserFS()
+        fs.set_file("/tmp/mix.s", ("\n".join(_mix(n, seed=n)) + "\n").encode())
+        assert dma.mount(sh, fs)["via"] == "dma"
+        st = sh.run("tas /tmp/mix.s")
+        fr = parse_frame(find_frame(st["stdout"]))
+        assert len(fr["ins"]) >= n
+        costs[n] = st["generated_tokens"] / len(fr["ins"])
+    sh.close()
+    assert max(costs.values()) <= 5000, costs
