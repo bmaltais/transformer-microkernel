@@ -299,7 +299,7 @@ class LiveShell:
         of big files first, then the index). Refused when the mount had errors: the files then lack what the saved state holds. Chunks that
         the new index no longer names are removed (gc_blobs: under the state lock), once the index is written, except the ones the undo log
         of the last turn still needs, which go at a later sync."""
-        from .userfs import gc_blobs, save_userfs
+        from .userfs import save_userfs
 
         if self.state is None:
             raise RuntimeError("no state dir")
@@ -307,17 +307,29 @@ class LiveShell:
             raise RuntimeError("not saved: the saved files did not load completely, so they are kept as they are")
         t0 = time.time()
         cwd, rev = self.cwd_node(), self.vfs.rev
-        if rev == self._saved_rev and cwd == self._saved_cwd:
+        if self.vfs.spilled:   # a spill (of an aborted turn, a file made and removed in one turn, a big pipe) wrote chunks that no index ever named
+            self.vfs.spilled, self._gc_due = False, True
+        if rev == self._saved_rev and cwd == self._saved_cwd and os.path.exists(self.state.fs_path):
+            if self._gc_due:
+                self._collect(self.userfs)
             return {"entries": len(self.userfs.entries), "changed": False, "seconds": 0.0}
         fs = self.vfs.snapshot(cwd)
         changed = save_userfs(self.state, fs, self.base_abi, rotate=rotate)
         old, self.userfs = self.userfs, fs
         self._saved_rev, self._saved_cwd = rev, cwd
+        self.vfs.spilled = False       # the snapshot's own spills are named by the index just written
         if self._gc_due or (changed and _chunks(old) - _chunks(fs)):   # the index let go of chunks: nothing names them but the undo log
-            held = self.vfs.chunk_hashes()
-            gc_blobs(self.state, keep=held)
-            self._gc_due = bool(held - _chunks(fs))   # what the undo log still holds is garbage once the turn is over: look again at the next sync
+            self._collect(fs)
         return {"entries": len(fs.entries), "changed": changed, "seconds": round(time.time() - t0, 3)}
+
+    def _collect(self, fs):
+        """Remove the chunks nothing names (under the state lock) but the ones a running session holds, the undo log of the last turn among them:
+        what the undo log still holds is garbage once the turn is over, so look again at the next sync."""
+        from .userfs import gc_blobs
+
+        held = self.vfs.chunk_hashes()
+        gc_blobs(self.state, keep=held)
+        self._gc_due = bool(held - _chunks(fs))
 
     def _read_until_wait(self):
         buf = bytearray()

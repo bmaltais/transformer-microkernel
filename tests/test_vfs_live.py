@@ -452,6 +452,26 @@ def test_chunks_nothing_names_any_more_are_removed_at_the_sync_that_made_them_ga
         assert list(st.blobs.hashes()) == []                                      # ... and with the next line no turn holds them: gone
 
 
+def test_a_saved_file_that_went_missing_is_written_again_at_the_next_sync(tmp_path):
+    st = seed(tmp_path / "s", {"/home/a": b"a\n"})
+    with LiveShell(state_dir=st) as sh:
+        assert out(sh, "echo y > /home/z") == "" and sh.sync(rotate=False)["changed"]
+        os.unlink(st.fs_path)                                                    # set aside by someone: the revision has not moved, the file is not there
+        assert sh.sync(rotate=False)["entries"] and os.path.exists(st.fs_path) and saved(st)["/home/z"] == b"y\n"
+
+
+def test_chunks_no_index_ever_named_are_collected(tmp_path, monkeypatch):
+    monkeypatch.setattr(V, "SPILL_AT", 100_000)                                 # the 306 KB file below spills while it is written
+    st = seed(tmp_path / "s", {}, ("/home", "/tmp"))
+    with LiveShell(state_dir=st) as sh:
+        with sh.vfs.unscoped():
+            sh.vfs.write_file("/home/big", BIG)
+            sh.vfs.write_file("/home/more", b"m" * 5000)                         # room is needed: the first file goes to the store
+        assert len(list(st.blobs.hashes())) > 0 and out(sh, "rm /home/big") == ""     # made and removed before any save: no index names its chunks
+        assert sh.sync(rotate=False)["changed"] and out(sh, "echo y > /home/z") == "" and sh.sync(rotate=False)["changed"]
+        assert len(list(st.blobs.hashes())) == 1                                 # the 5000 byte file's chunk is the only one an index names
+
+
 # ------------------------------------------------------------------ an older state dir, and a new engine on the same files
 def test_a_ufs1_state_dir_opens_and_upgrades_with_its_pending_lines(tmp_path):
     st = U.StateDir(str(tmp_path / "s"))

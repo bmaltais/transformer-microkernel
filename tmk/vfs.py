@@ -213,6 +213,7 @@ class MemFile(Node):
             for ch in self.chunks:
                 if ch.data is not None:
                     ch.hash = self.vfs.blobs.put(ch.data, sync=False)
+                    self.vfs.spilled = True
                     ch.data = None
                     self.res -= ch.n
         finally:
@@ -278,6 +279,7 @@ class VFS:
         self.hot, self.hotset = 0, set()  # dirty bytes of big files, and the files that hold them
         self.changed = False              # the files differ from what begin() found
         self.rev = 0                      # counts every change and every rollback: a saved state is current while it has not moved
+        self.spilled = False              # a spill wrote chunks since the owner last looked: nothing names them until a save does, so they may be garbage
         self.fault = None                 # the last exception `call` did not expect (a bug, never a bad request)
         self.rejected: list[str] = []     # entries of root_fs that could not be mounted
         self._next, self._next_at, self._unscoped = 0, 0, 0
