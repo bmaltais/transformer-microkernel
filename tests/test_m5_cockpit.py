@@ -397,10 +397,10 @@ def test_sleep_keeps_memory_as_it_reports_on_a_full_disk(mk, tmp_path, monkeypat
 
     real = MF.atomic_write
 
-    def full(path, data, mode=None):
+    def full(path, data, *a):
         if os.path.basename(path).startswith("memory.tmk"):
             raise OSError(28, "No space left on device")
-        return real(path, data, mode)
+        return real(path, data, *a)
     monkeypatch.setattr(MF, "atomic_write", full)
     assert ck.submit(":sleep")["ok"] and "memory not saved" in texts(ck)[-1] and "0 fact" not in texts(ck)[-1]
     assert ck.memory.count() == 0 and len(ck.trace.records()) == 1
