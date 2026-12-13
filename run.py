@@ -10,6 +10,8 @@
   uv run python run.py --interactive --evolve --proposer openai --proposer-url http://127.0.0.1:8080 --proposer-model qwen
   uv run python run.py --ssh                               # SSH console on 127.0.0.1:2222 (ssh -p 2222 127.0.0.1)
   uv run python run.py --tui                               # the cockpit in the terminal; --ui serves it in a browser (both: together)
+  uv run python run.py --hardware                          # what this machine has and what will run where
+  uv run python run.py --cpu --interactive                 # never touch the GPU (--cuda: batches on the GPU; --no-fastpath: dense oracle)
 """
 import argparse
 import json
@@ -149,6 +151,36 @@ def cockpit_main(a):
         cockpit.close()
 
 
+def backend_args(ap):
+    """Where the engines run (tmk/hardware.py reads them for every engine start: batch, live shell, evolution gates). Valid in every mode."""
+    g = ap.add_mutually_exclusive_group()
+    g.add_argument("--cpu", action="store_true", help="run on the CPU only: CUDA is never opened, so no VRAM is reserved")
+    g.add_argument("--cuda", action="store_true", help="batches on the GPU whatever their size (the CPU if it fails; a live shell is always on the CPU)")
+    ap.add_argument("--no-fastpath", action="store_true", help="the dense attention oracle instead of the exact fast path (benchmarks)")
+    ap.add_argument("--hardware", action="store_true", help="print this machine and what will run where, then exit")
+    ap.add_argument("--offload", default=None, metavar="HOST|auto",
+                    help="batch runs only (--parallel): send a batch big enough for a GPU to another machine over SSH when this one has no "
+                         "usable GPU or it is busy; the batch runs here if that fails ($TMK_OFFLOAD; default off)")
+
+
+def connect_offload(a, ap):
+    """The remote of a batch run, or None. An explicit HOST that cannot be reached ends the run in one line; `auto` carries on locally."""
+    spec = a.offload or os.environ.get("TMK_OFFLOAD")
+    if not spec or spec.lower() in ("0", "off", "no"):
+        return None
+    try:
+        from tmk.offload import OffloadError, connect
+    except ImportError as e:
+        sys.exit(f"tmk-os: --offload is not available ({e})")
+    try:
+        return connect(spec)
+    except OffloadError as e:
+        if spec == "auto":
+            print(f"[offload auto: {e}; running here]", file=sys.stderr)
+            return None
+        sys.exit(f"tmk-os: --offload {spec}: {e}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("script", nargs="?", help="shell commands (';' or newline separated)")
@@ -201,7 +233,20 @@ def main():
     ap.add_argument("--ssh-max-sessions", type=int, default=16, help="max concurrent SSH sessions (excess are refused)")
     ap.add_argument("--ssh-host-key", default=os.path.join(".tmk_ssh", "host_key"), help="Ed25519 host key (generated if missing)")
     cockpit_args(ap)
+    backend_args(ap)
     a = ap.parse_args()
+    from tmk.hardware import EngineError, probe, set_backend
+
+    set_backend("cpu" if a.cpu else "cuda" if a.cuda else "auto", fastpath=not a.no_fastpath)
+    if a.hardware:
+        from tmk.scheduler import Scheduler
+
+        try:
+            hw = probe(gpu=not a.cpu)
+            print(hw.describe(), Scheduler(hw=hw).explain(), sep="\n\n")
+        except EngineError as e:
+            sys.exit(f"tmk-os: {e}")
+        return
     if a.net_allow and not a.net:
         ap.error("--net-allow needs --net")
     if not 0 <= a.ui_port <= 65535:
@@ -238,6 +283,8 @@ def main():
         a.state_dir = default_state_dir()
     if a.state_dir and a.session:
         ap.error("--state-dir and --session are mutually exclusive")
+    if a.offload and (a.tui or a.ui or a.ssh or a.interactive or not a.parallel):
+        ap.error("--offload applies to batch runs only (--parallel with a script, --file or --demo)")
     if a.tui or a.ui:
         return cockpit_main(a)
     if a.ssh:
@@ -249,7 +296,12 @@ def main():
     script = DEMO if a.demo else (open(a.file).read() if a.file else a.script)
     if not script:
         ap.error("give a script, --file or --demo")
-    out, res, info, plan = run_script(script, threads=a.threads, jobs=a.jobs, parallel=a.parallel, stream=a.stream and not a.parallel)
+    remote = connect_offload(a, ap) if a.parallel else None
+    try:
+        out, res, info, plan = run_script(script, threads=a.threads, jobs=a.jobs, parallel=a.parallel, stream=a.stream and not a.parallel,
+                                          tokens=a.verify, remote=remote)
+    except EngineError as e:
+        sys.exit(f"tmk-os: {e}")
     if not (a.stream and not a.parallel):
         sys.stdout.write(out)
     gen = sum(r["generated_tokens"] for r in res)
