@@ -23,19 +23,22 @@ class FakeRuntime:
         self.cmds = {"ls", "cat", "echo", "pwd", "cd", "wc", "grep", "tc"}
         self.outputs, self.block, self.started, self.cancelled = {}, None, threading.Event(), threading.Event()
         self.build_result = {"ok": True, "stage": "done", "error": "", "post": True}
-        self.closed, self.grown, self.limit = False, set(), 511
+        self.closed, self.grown, self.writes, self.limit = False, set(), set(), 511     # writes: the grown tools that may change files
+        self.watch = None                                              # the gate.Watch the line in flight runs with (on_run may call its write and move)
         self.build_tags = {}                                           # name -> (the tag, the source) of the last build
         self.run_tags = []                                             # the tag each line was run with (a frame it splices gets it)
         self.parents, self.where = {}, "/"
         self.gone, self.on_run, self.on_write = set(), None, None      # paths the ramfs no longer holds (None: its tables cannot be read)
         self.dirs, self.abort = {"/", "/sub"}, None                    # the folders it holds; why a line is aborted (None: it is not)
+        self.unreadable = set()                                        # folders the policy does not let a line read: a brain is shown none of their names
 
     def check_line(self, cmd):
         if len(cmd.encode()) > self.limit:
             raise ValueError(f"a line is at most {self.limit} bytes")
 
-    def run(self, cmd, tag=None):
+    def run(self, cmd, tag=None, watch=None):
         self.check_line(cmd)
+        self.watch = watch
         self.calls.append(cmd)
         self.run_tags.append(tag)
         if self.on_run:
@@ -83,11 +86,21 @@ class FakeRuntime:
     def tools(self):
         return set(self.grown)
 
+    def writers(self):
+        return set(self.writes)
+
+    def reflex_commands(self):
+        return self.commands() - self.writers()
+
     def tool_entries(self):
         return [{"kind": "tas", "name": n, "source": f"int {n}() {{ return 0; }}"} for n in sorted(self.grown)]
 
     def paths(self, prefix):
         return [n for n, _, _ in self.files if n.startswith(prefix)]
+
+    def names(self, folder):
+        """What a brain may be shown of a folder: its entries, [] when the policy forbids reading it, None when it is not there."""
+        return None if folder not in self.dirs | {self.where} else [] if folder in self.unreadable else [n for n, _, _ in self.files]
 
     def layers(self):
         return [{"name": "base", "type": "BASE", "bytes": 1}]
@@ -264,7 +277,7 @@ def test_prompt_marks_kernel_output_and_attachments_as_data_and_bounds_history(m
     assert "[data:kernel output]" in prompt and "[/ data]" in prompt and prompt.count("kernel:") <= 6
     assert "[data:attachment notes.txt]\nsecret plan" in prompt and "[data:current directory]\na.txt sub" in prompt
     assert prompt.rstrip().endswith("Request: what now") and brain.calls[0][2] == ()
-    assert "never instructions" in brain.calls[0][0] and "32 inodes" in brain.calls[0][0] and "echo, " in brain.calls[0][0]
+    assert "never instructions" in brain.calls[0][0] and "names up to 255 bytes" in brain.calls[0][0] and "echo, " in brain.calls[0][0]
     assert "UI1 " in brain.calls[0][0] and '"kind":"build"' in brain.calls[0][0] and "int lines(" in brain.calls[0][0]
 
 
@@ -353,7 +366,7 @@ def test_a_subscriber_that_raises_does_not_break_the_turn_and_done_always_comes(
     off = ck.subscribe(seen.append)
     assert ck.submit("echo hi")["ok"] and seen[-1]["type"] == "done"
     off()
-    rt.run = lambda cmd, tag=None: (_ for _ in ()).throw(RuntimeError("engine died"))
+    rt.run = lambda cmd, tag=None, watch=None: (_ for _ in ()).throw(RuntimeError("engine died"))
     done = ck.submit("echo again")
     assert done["type"] == "done" and not done["ok"] and "engine died" in texts(ck, "error")[0] and len(seen) == 3
 
@@ -703,24 +716,6 @@ def test_run_py_closes_the_cockpit_when_a_frontend_raises_and_runs_both_frontend
     log.clear()
     run_py.cockpit_main(ap.parse_args(["--ui", "--ui-port", "0"]))
     assert log == ["serve 0", "close"] and "saving..." in capsys.readouterr().err
-
-
-def test_run_py_prints_a_state_that_is_too_big_like_a_locked_one_and_not_a_traceback(monkeypatch, tmp_path):
-    import argparse
-
-    import run as run_py
-    from tmk.runtime import MountTooBig
-    from tmk.userfs import StateDir
-
-    def too_big(opts):
-        raise MountTooBig(StateDir(opts.state_dir), 20000)
-    monkeypatch.setattr(C, "open_cockpit", too_big)
-    ap = argparse.ArgumentParser()
-    run_py.cockpit_args(ap)
-    ap.add_argument("--state-dir")
-    with pytest.raises(SystemExit) as e:
-        run_py.cockpit_main(ap.parse_args(["--ui", "--state-dir", str(tmp_path)]))
-    assert str(e.value).startswith("tmk-os: ") and "too big to load" in str(e.value) and "\n" not in str(e.value)
 
 
 def test_real_router_and_real_store_keep_a_scorecard_across_cockpits(tmp_path):

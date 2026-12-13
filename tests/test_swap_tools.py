@@ -437,7 +437,9 @@ def test_a_shadow_has_the_turn_limits_of_the_live_runtime_and_never_touches_the_
         with Shadow(r) as sh:
             a = sh.open()
             assert (a.turn_max, a.turn_ms) == (700_000, 60_000) and sh.open(turn_max_tokens=900_000).turn_max == 900_000
-            assert not [n for n in names if os.path.exists(os.path.join(a.state.path, n))]       # a copy needs none of them
+            assert not [n for n in names if n != "policy.tmk" and os.path.exists(os.path.join(a.state.path, n))]       # a copy needs none of them ...
+            copy_policy = P.load(a.state)[0]                                                    # ... but the live scopes and quotas: a policy of its own, not the live file
+            assert (copy_policy.name, copy_policy.read, copy_policy.write) == ("trial copy", r.shell.sh.vfs.read, r.shell.sh.vfs.write)   # the live session's (the strict policy applies from its next start)
             a.build("fresh", 'int fresh() { puts("fresh"); return 0; }')
             assert a.swap_tools([])["ok"]
         assert _identity(st, names) == before and sorted(os.listdir(os.path.join(st, "packs"))) == ["p.tmk"]

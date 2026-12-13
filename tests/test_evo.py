@@ -67,6 +67,9 @@ class FakeRT:
     def tools(self):
         return {e["name"] for e in self.entries if "name" in e}
 
+    def writers(self):
+        return {e["name"] for e in self.entries if e.get("writes")}
+
     def commands(self):
         return {"ls", "cat", "echo", "cd", "wc"} | self.tools()
 
@@ -93,7 +96,7 @@ class FakeRT:
         if spec.get("build"):
             return {"ok": False, "stage": "tc", "error": spec["build"], "post": None, "aborted": None}
         self.entries.append({"kind": "tas", "name": name, "frame": hashlib.sha256(source.encode()).hexdigest()[:8], "source": source,
-                             "generation": len(self.entries) + 1, **({"usage": usage} if usage else {})})
+                             "generation": len(self.entries) + 1, **({"usage": usage} if usage else {}), **({"writes": True} if spec.get("writes") else {})})
         return {"ok": True, "stage": "done", "error": "", "post": None, "aborted": None}
 
     def swap_tools(self, entries, by="host", reason=None):
@@ -483,6 +486,41 @@ def test_the_live_check_runs_only_cases_that_read_and_leaves_the_folder_alone(tm
     assert res.promoted and a.rt._cwd == "/home/sub" and "w1" not in "".join(a.rt.files) and a.rt.written == 0
     assert live_runs, "the reading case runs live"
     assert len(live_runs) < len(a.w.log)
+
+
+def test_a_version_that_changes_files_may_not_replace_or_become_a_tool_that_cannot(tmp_path, monkeypatch):
+    """Tiny C `fopen` and friends make a writer (tmk/tas.py); evolution may keep a writer a writer and never make one of a tool that is not."""
+    writes = src("3 lines\n", 400, writes=True)
+    a = Arena(tmp_path, monkeypatch)
+    res = a.run("lines", Brain("w", fenced(writes)), Brain("ok", fenced(GOOD)))
+    assert verdicts(res) == {"w": "build", "ok": "won"} and "the tool it replaces cannot" in res.candidates[0]["why"] and res.promoted
+    assert a.live()[0]["source"] == GOOD and "writes" not in a.live()[0]                                    # the one that only reads went in
+    a = Arena(tmp_path / "new", monkeypatch, entries=[])
+    res = a.run("lines count the lines -- lines /home/a => 3 lines -- lines /home/b => 1 lines", Brain("w", fenced(writes)))
+    assert verdicts(res) == {"w": "build"} and "a new tool is not built here" in res.candidates[0]["why"] and a.live() == []
+
+
+def test_a_tool_that_changes_files_is_never_evolved_and_no_brain_is_asked(tmp_path, monkeypatch):
+    """:evolve compares what a tool prints and costs, not which files it changes: a version that no longer wrote, or wrote another file, would win."""
+    inc = src("3 lines\n", 1000, writes=True)
+    a = Arena(tmp_path, monkeypatch, entries=[{"kind": "tas", "name": "lines", "frame": "f0", "source": inc, "writes": True}])
+    lazy = Brain("lazy", fenced(src("3 lines\n", 400)))                                       # prints the same and costs less: it writes nothing any more
+    for text in ("lines", "lines count the lines -- lines /home/a => 3 lines -- lines /home/b => 1 lines"):
+        res = a.run(text, lazy)
+        assert not res.promoted and "can change files" in res.why and "compares only what a tool prints" in res.why, text
+    assert lazy.prompts == [] and a.w.opened == [] and a.w.builds == [] and a.live()[0]["source"] == inc          # nothing was asked, tried or built
+
+
+def test_a_writer_among_the_lines_of_a_case_keeps_the_case_off_the_live_files_whatever_its_name_is(tmp_path, monkeypatch):
+    """`rev` and `uniq` are not kernel commands: a grown writer of that name is as much a change of files as any other."""
+    a = Arena(tmp_path, monkeypatch, entries=[{"kind": "tas", "name": "lines", "frame": "f0", "source": INCUMBENT},
+                                                {"kind": "tas", "name": "rev", "frame": "f1", "source": src(writes=True), "writes": True}], uses=False)
+    a.trace.add("sets up with a writer", "/home", ["rev /home/a", "lines /home/a"], "claude", True, KEYBOARD)
+    a.trace.add("reads", "/home", ["lines /home/a"], "claude", True, KEYBOARD)
+    live, real = [], a.rt.run
+    a.rt.run = lambda cmd: (live.append(cmd), real(cmd))[1]
+    res = a.run("lines", Brain("a", fenced(GOOD)))
+    assert res.promoted and "lines /home/a" in live and "rev /home/a" not in live          # the case that reads ran live, the one that set up with `rev` did not
 
 
 def test_examples_judge_a_new_tool_with_trailing_newlines_ignored(tmp_path, monkeypatch):

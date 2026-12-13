@@ -11,20 +11,23 @@ State dir = $TMK_STATE_DIR, else $XDG_DATA_HOME/tmk-os/default (XDG default ~/.l
                  journal with its usage (commit_usercode is the one writer)
   code/          working kernel = Base ROM + spliced user tools (evolve mode; ext_tools.json journal)
   kernel/        kernel sources for clang grows in evolve mode (copied from the repo once)
+  blobs/         chunks of the files over INLINE_MAX bytes (tmk/blobs.py)
   slots/         rollback slots: the previous user-fs.tmk / user-code.tmk generations (newest SLOTS kept)
-  cache/         post-boot engine checkpoints of the base kernel (--boot-checkpoint)
+  cache/         post-boot engine checkpoint of the base kernel (--boot-checkpoint)
   pending.json   write-ahead of the cockpit runtime (Pending); splicing: marker while the files of code/ are replaced
 
 user-fs.tmk payload is sparse and address-keyed: one entry per live path (the ramfs address), sorted. Overwriting a
 file replaces its entry, deleting removes it; each sync rewrites the layer atomically from the live table, so the
-file is always exactly the live state (no append log, tombstones or GC). Load = mount: the entries are written
-straight into the live kernel ramfs after boot (base boot checkpoint first, untouched): by writing its tables in RAM
-(tmk/dma.py), else with the kernel's own mkdir / echo / write builtins; nothing is added to the shell history or replay
-log. cache/ also holds the post-mount checkpoints (mount-<tag>.ckpt, newest two)."""
+file is always exactly the live state (no append log, tombstones). A file over INLINE_MAX bytes is not in the index: the index
+names its 64 KiB chunks (K_BLOB) and the bytes sit in the chunk store (tmk/blobs.py, <state>/blobs), written before the index;
+gc_blobs removes the chunks no layer names. Load = the host file system (tmk/vfs.py) is built from the entries after
+boot, with the files over INLINE_MAX left in the store (nothing is read until a file is), and the kernel is told to use it with one
+poke: no ramfs table is written and no token is spent (tmk/shell.py)."""
 
 from __future__ import annotations
 
 import contextlib
+import glob
 import hashlib
 import json
 import os
@@ -32,14 +35,15 @@ import shutil
 import struct
 import sys
 import threading
-import time
 
+from .blobs import CHUNK, BlobError, BlobStore, chunk_sizes, digest, split
 from .hostos import try_lock
 from .layers import (
     PRIVATE_TYPES,
     LayerError,
     LayerType,
     atomic_write,
+    decode_layer,
     fsync_dir,
     read_layer,
     unique_suffix,
@@ -58,13 +62,13 @@ from .manifest import (
 
 FS_NAME, CODE_NAME = "user-fs.tmk", "user-code.tmk"
 SLOTS = 3
-K_DIR, K_FILE, K_DOC = 0, 1, 2   # K_DOC: a host document (cockpit /ui, /memory) that lives in the layer and is never mounted
-LINE_MAX = 440   # bytes per injected command line (kernel line buffer is 511)
+K_DIR, K_FILE, K_DOC, K_BLOB = 0, 1, 2, 3   # K_DOC: a host document (cockpit /ui, /memory) that lives in the layer and is never mounted
+                                           # K_BLOB: a file whose bytes are chunks in the blob store (the index holds size and hashes)
+INLINE_MAX = 4096         # a file up to this size is in the index, a bigger one is K_BLOB
+LAZY_MIN = 128 * 1024     # decode reads a K_BLOB file up to this size into memory (the ramfs holds no more); a bigger one stays a BigFile
+MAX_FILE = (1 << 31) - 1  # 32-bit offsets
 BASE_DIRS = ("/tmp", "/home")
-UFS_MAGIC = b"UFS1"
-# Typed mount only (tmk/dma.py has no such limit): a typed byte costs about 2,000 tokens and a session ends at 50M
-# (--max-gen), so a larger mount is refused up front (user-fs.tmk untouched, no write-back).
-MOUNT_BYTE_BUDGET = 16_000
+UFS1, UFS2 = b"UFS1", b"UFS2"
 
 
 def default_state_dir():
@@ -100,6 +104,9 @@ class StateDir:
         self.path = os.path.abspath(os.path.expanduser(path or default_state_dir()))
         for d in ("", "slots", "cache"):
             os.makedirs(os.path.join(self.path, d), exist_ok=True)
+        for old in glob.glob(os.path.join(self.path, "cache", "mount-*.ckpt")):     # the post-mount checkpoints of earlier builds: nothing reads them now
+            with contextlib.suppress(OSError):
+                os.unlink(old)
         self.lock = threading.RLock()   # user-fs.tmk is read-modified-written by the runtime (sync) and by the document store
         self.marker = os.path.join(self.path, "splicing")   # present while the files of code/ are being replaced
         self.pending_path = os.path.join(self.path, "pending.json")
@@ -109,6 +116,7 @@ class StateDir:
         self.kernel_dir = os.path.join(self.path, "kernel")
         self.cache = os.path.join(self.path, "cache")
         self.slots = os.path.join(self.path, "slots")
+        self.blobs = BlobStore(os.path.join(self.path, "blobs"))
 
     def rotate(self, path):
         """Keep the current generation of a layer as rollback slot <name>.1 (older ones shift, SLOTS kept)."""
@@ -134,12 +142,67 @@ class StateDir:
 
 
 # ------------------------------------------------------------------ USER_FS payload
+class BigFile:
+    """A saved file whose bytes are in the chunk store: size and chunk hashes, nothing read until asked. Stands where bytes do in
+    UserFS.entries (len, ==, bytes()); read() and bytes() raise BlobError when a chunk is missing or damaged."""
+
+    def __init__(self, size, chunks, store=None):
+        self.size, self.chunks, self.store = size, list(chunks), store
+
+    def __len__(self):
+        return self.size
+
+    def read(self, off, n):
+        if self.store is None:
+            raise BlobError("no chunk store")
+        off, end = max(0, off), min(self.size, off + n)
+        out = []
+        for i in range(off // CHUNK, (end - 1) // CHUNK + 1 if end > off else 0):
+            base = i * CHUNK
+            out.append(self.store.get(self.chunks[i])[max(0, off - base):end - base])
+        return b"".join(out)
+
+    def bytes(self) -> bytes:
+        return self.read(0, self.size)
+
+    def __eq__(self, other):
+        if isinstance(other, BigFile):
+            return self.size == other.size and self.chunks == other.chunks
+        if isinstance(other, (bytes, bytearray)):
+            try:
+                return len(other) == self.size and self.bytes() == other
+            except BlobError:
+                return False
+        return NotImplemented
+
+    __hash__ = None
+
+
+def _chunks_of(content) -> list[bytes]:
+    return list(content.chunks) if isinstance(content, BigFile) else [digest(c) for c in split(content)]
+
+
+class Tag(str):
+    """The tag of a state. `older` holds the tag the same state had in UFS1 (when it differs): Pending.lines accepts either, so lines an
+    older build wrote still match after the upgrade."""
+
+    def __new__(cls, value, state):
+        tag = super().__new__(cls, value)
+        tag._state = state
+        return tag
+
+    @property
+    def older(self) -> tuple[str, ...]:
+        legacy = self._state.legacy_tag()
+        return () if legacy in (None, str(self)) else (legacy,)
+
+
 class UserFS:
-    """Sparse address-keyed ramfs table: path -> (kind, bytes), plus the host documents of the layer (never mounted).
+    """Sparse address-keyed ramfs table: path -> (kind, bytes or BigFile), plus the host documents of the layer (never mounted).
     docs None = unknown: save_userfs keeps the documents the file already holds."""
 
     def __init__(self, entries=None, cwd="/", docs=None):
-        self.entries: dict[str, tuple[int, bytes]] = dict(entries or {})
+        self.entries: dict[str, tuple[int, bytes | BigFile]] = dict(entries or {})
         self.cwd = cwd
         self.docs: dict[str, bytes] | None = None if docs is None else dict(docs)
 
@@ -160,22 +223,55 @@ class UserFS:
     def files(self):
         return {p: d for p, (k, d) in self.entries.items() if k == K_FILE}
 
-    def tag(self) -> str:
-        """Identity of the mountable state (files, dirs, cwd): what a write-ahead line was run on. Documents are not in it."""
-        return hashlib.sha256(UserFS(self.entries, self.cwd).encode()).hexdigest()
+    def tag(self) -> Tag:
+        """Identity of the mountable state (files, dirs, cwd): what a write-ahead line was run on. Documents are not in it. Needs no
+        store: a file's chunk hashes are in the index, or computed from its bytes."""
+        state = UserFS(dict(self.entries), self.cwd)
+        return Tag(hashlib.sha256(state.encode()).hexdigest(), state)
 
-    def encode(self) -> bytes:
+    def legacy_tag(self) -> str | None:
+        """The tag a UFS1 file had (every file whole in the index), for pending lines an older build wrote. A BigFile is read for it (the
+        store must have it): a UFS1 file held at most LAZY_MIN bytes, so None when one is longer, or cannot be read."""
+        entries = {}
+        for p, (k, d) in self.entries.items():
+            if isinstance(d, BigFile):
+                try:
+                    d = d.bytes() if d.size <= LAZY_MIN else None
+                except BlobError:
+                    d = None
+                if d is None:
+                    return None
+            entries[p] = (k, d)
+        return hashlib.sha256(UserFS(entries, self.cwd).encode(legacy=True)).hexdigest()
+
+    def encode(self, legacy=False) -> bytes:
+        """The payload: UFS1 when every file is whole in it (so a state of small files is the same bytes as before UFS2, and has the
+        same tag), UFS2 when a file is K_BLOB. legacy: every file whole, for legacy_tag only."""
         cw = self.cwd.encode()
-        items = [(p, k, d) for p, (k, d) in self.entries.items()] + [(p, K_DOC, d) for p, d in (self.docs or {}).items()]
-        out = [UFS_MAGIC, struct.pack("<IH", len(items), len(cw)), cw]
+        items = []
+        for p, (k, d) in self.entries.items():
+            if k == K_FILE and not legacy and len(d) > INLINE_MAX:
+                k, d = K_BLOB, struct.pack("<Q", len(d)) + b"".join(_chunks_of(d))
+            items.append((p, k, d))
+        items += [(p, K_DOC, d) for p, d in (self.docs or {}).items()]
+        out = [UFS2 if any(k == K_BLOB for _, k, _ in items) else UFS1, struct.pack("<IH", len(items), len(cw)), cw]
         for p, k, d in sorted(items, key=lambda i: i[:2]):
             pb = p.encode()
             out += [struct.pack("<BHI", k, len(pb), len(d)), pb, d]
         return b"".join(out)
 
+    def put_chunks(self, store: BlobStore):
+        """Write the chunks of the files that are bytes and big, as put(sync=False): the caller syncs the store before the index."""
+        for k, d in self.entries.values():
+            if k == K_FILE and not isinstance(d, BigFile) and len(d) > INLINE_MAX:
+                for c in split(d):
+                    store.put(c, sync=False)
+
     @classmethod
-    def decode(cls, b: bytes):
-        if b[:4] != UFS_MAGIC:
+    def decode(cls, b: bytes, blobs: BlobStore | None = None, lazy_min=LAZY_MIN):
+        """The state a payload holds (UFS1 or UFS2). A big file is read into bytes when it is at most lazy_min and the store has it, and
+        stays a BigFile else (a chunk that is missing is told when the file is read, not here). LayerError on anything odd."""
+        if b[:4] not in (UFS1, UFS2):
             raise LayerError("USER_FS payload: bad magic")
         try:
             n, cl = struct.unpack_from("<IH", b, 4)
@@ -183,17 +279,30 @@ class UserFS:
             cwd = b[o:o + cl].decode()
             o += cl
             fs = cls(cwd=cwd or "/", docs={})
+            kinds = (K_DIR, K_FILE, K_DOC) + ((K_BLOB,) if b[:4] == UFS2 else ())
             for _ in range(n):
                 k, pl, dl = struct.unpack_from("<BHI", b, o)
                 o += 7
-                if k not in (K_DIR, K_FILE, K_DOC) or o + pl + dl > len(b):
+                if k not in kinds or o + pl + dl > len(b):
                     raise LayerError("USER_FS payload: entry out of bounds")
                 p = b[o:o + pl].decode()
                 o += pl
+                d = b[o:o + dl]
+                if k == K_BLOB:
+                    size = struct.unpack_from("<Q", d)[0] if dl >= 8 else -1
+                    count = len(chunk_sizes(size)) if INLINE_MAX < size <= MAX_FILE else -1
+                    if count < 0 or dl != 8 + 32 * count:
+                        raise LayerError("USER_FS payload: bad file record")
+                    big = BigFile(size, [d[8 + 32 * i:40 + 32 * i] for i in range(count)], blobs)
+                    try:
+                        d = big.bytes() if blobs is not None and size <= lazy_min else big
+                    except BlobError:
+                        d = big
+                    k = K_FILE
                 if k == K_DOC:
-                    fs.docs[p] = b[o:o + dl]
+                    fs.docs[p] = d
                 else:
-                    fs.entries[p] = (k, b[o:o + dl])
+                    fs.entries[p] = (k, d)
                 o += dl
         except (struct.error, UnicodeDecodeError) as e:
             raise LayerError(f"USER_FS payload: {e}") from None
@@ -217,27 +326,18 @@ def quarantine(state: StateDir, tag="corrupt"):
     return bad, f"moved to {bad}" + (f"; the commands run since the last save are kept in {kept}" if kept else "")
 
 
-def load_slot_userfs(state: StateDir):
-    """(UserFS, slot path) of the newest decodable rollback slot, else (empty UserFS, None)."""
-    for s in state.slot_files(FS_NAME):
-        try:
-            return UserFS.decode(read_layer(s, LayerType.USER_FS).payload), s
-        except LayerError:
-            continue
-    return UserFS(), None
-
-
-def load_userfs(state: StateDir):
+def load_userfs(state: StateDir, lazy_min=LAZY_MIN):
     """(UserFS, warning). A corrupt / truncated user-fs.tmk is moved aside and the newest valid rollback slot is
-    used (else an empty fs); user data is never silently overwritten."""
+    used (else an empty fs); user data is never silently overwritten. lazy_min: see UserFS.decode (0 reads no chunk)."""
     with state.lock:
-        return _load_userfs(state)
+        return _load_userfs(state, lazy_min)
 
 
-def read_saved(state: StateDir) -> UserFS:
-    """What user-fs.tmk holds, read only: an empty UserFS when it is missing or damaged (load_userfs reports and repairs that)."""
+def read_saved(state: StateDir, lazy_min=0) -> UserFS:
+    """What user-fs.tmk holds, read only: an empty UserFS when it is missing or damaged (load_userfs reports and repairs that). No
+    chunk is read unless lazy_min asks for the small ones: a caller wants the tag or the names."""
     try:
-        return UserFS.decode(read_layer(state.fs_path, LayerType.USER_FS).payload)
+        return UserFS.decode(read_layer(state.fs_path, LayerType.USER_FS).payload, state.blobs, lazy_min)
     except (LayerError, OSError):
         return UserFS()
 
@@ -271,8 +371,8 @@ def load_or_recover(state: StateDir, path, layer_type, decode, empty, aside=None
         return empty(), warn
 
 
-def _load_userfs(state: StateDir):
-    return load_or_recover(state, state.fs_path, LayerType.USER_FS, lambda layer: UserFS.decode(layer.payload), UserFS,
+def _load_userfs(state: StateDir, lazy_min=LAZY_MIN):
+    return load_or_recover(state, state.fs_path, LayerType.USER_FS, lambda layer: UserFS.decode(layer.payload, state.blobs, lazy_min), UserFS,
                            aside=lambda: quarantine(state)[1], mode=0o600)
 
 
@@ -312,34 +412,106 @@ def save_userfs(state: StateDir, fs: UserFS, base_abi_hash=None, rotate=True, by
     """Atomic write-back (temp + fsync + rename) when the content changed; the previous generation becomes slot 1 (not with
     rotate=False: a save after every line would fill the slots with the last few lines). The manifest (tmk/manifest.py) is
     renewed with the write; `by` and `reason` go into its changelog (the same pair twice in a row takes one entry).
-    fs.docs None keeps the documents the file holds; base_abi_hash None keeps its stamp."""
+    fs.docs None keeps the documents the file holds; base_abi_hash None keeps its stamp. The chunks of the big files are written
+    and flushed before the index that names them, so a crash in between leaves the old index whole (the chunks are garbage for gc_blobs)."""
     with state.lock:
         old = _read(state.fs_path, LayerType.USER_FS)
         if fs.docs is None:
             try:
-                docs = UserFS.decode(old.payload).docs if old else {}
+                docs = UserFS.decode(old.payload, None, 0).docs if old else {}
             except LayerError:
                 docs = {}
             fs = UserFS(fs.entries, fs.cwd, docs)
         abi = base_abi_hash if base_abi_hash is not None else _stored_abi(old)
         change = Change(by, reason, FS_SUMMARY, FS_CAPABILITIES)
-        return _commit(state, state.fs_path, LayerType.USER_FS, fs.encode(), abi, change, old, ["files"], rotate) is not None
+        body = fs.encode()
+        if old is None or old.payload != body:
+            fs.put_chunks(state.blobs)
+            state.blobs.sync()
+        return _commit(state, state.fs_path, LayerType.USER_FS, body, abi, change, old, ["files"], rotate) is not None
+
+
+def _fs_layers(state: StateDir):
+    """The saved states that name chunks: user-fs.tmk, its rollback slots and the copies set aside, as (path, must_read): a file that
+    is the live one or a slot must be read, a set-aside copy only counts when it can be (it is kept for the owner to look at)."""
+    out = [(state.fs_path, True)] if os.path.exists(state.fs_path) else []
+    out += [(s, True) for s in state.slot_files(FS_NAME)]
+    out += [(os.path.join(state.path, n), False) for n in sorted(os.listdir(state.path)) if n.startswith(FS_NAME + ".") and ".tmp." not in n]
+    return out
+
+
+def gc_blobs(state: StateDir, keep=()) -> int | None:
+    """Remove the chunks that no saved state names. Kept: what user-fs.tmk, its slots and the quarantined copies name, and `keep` (the
+    chunks a running session holds that no index names yet). Nothing is removed, and None is returned, when user-fs.tmk or a slot
+    cannot be read or decoded, or when a quarantined copy cannot be read (OSError): a chunk may be named by what is not understood.
+    A quarantined copy that is read but does not decode is ignored. Returns the number of chunks removed."""
+    with state.lock:
+        live = {bytes(h) for h in keep}
+        for path, must in _fs_layers(state):
+            try:
+                with open(path, "rb") as f:
+                    data = f.read()
+            except OSError as e:
+                log(f"blob gc skipped: {path} cannot be read ({e.strerror or e})")
+                return None
+            try:
+                fs = UserFS.decode(decode_layer(data, LayerType.USER_FS).payload, None, 0)
+            except LayerError as e:
+                if must:
+                    log(f"blob gc skipped: {path} is not understood ({e})")
+                    return None
+                continue
+            live.update(h for _, d in fs.files().items() if isinstance(d, BigFile) for h in d.chunks)
+        return state.blobs.gc(live)
+
+
+def missing_files(state: StateDir) -> list[str]:
+    """The files of user-fs.tmk that have a chunk missing from the store, or of another size than the index says (existence and size
+    only: no content is read, so this is cheap enough for every start). A file whose chunk is damaged but there shows at its first read."""
+    try:
+        fs = UserFS.decode(read_layer(state.fs_path, LayerType.USER_FS).payload, state.blobs, 0)
+    except (LayerError, OSError):
+        return []
+    return sorted(p for p, (k, d) in fs.entries.items()
+                  if k == K_FILE and isinstance(d, BigFile)
+                  and not all(state.blobs.has(h, n) for h, n in zip(d.chunks, chunk_sizes(d.size))))
 
 
 class PendingLines(RuntimeError):
     """The cockpit left commands in pending.json that still match the saved files: only the cockpit may run them again."""
 
 
+class PendingLine(str):
+    """A line to run again, with the (read, write) scopes it ran under, or None when the file that held it kept none (written before
+    scopes bound typed lines): the caller then uses the scopes of the session."""
+
+    def __new__(cls, line, scopes=None):
+        text = super().__new__(cls, line)
+        text.scopes = scopes
+        return text
+
+
 class Pending:
-    """The write-ahead file: one JSON header with the tag of the state the lines ran on (UserFS.tag), then one JSON string per
-    line, each after a newline and fsynced (a torn last line is skipped). A tag that does not match the saved state means a sync
-    wrote user-fs.tmk and died before clearing this file: the lines are in it already, so they are dropped, never run twice."""
+    """The write-ahead file: one JSON header with the tag of the state the lines ran on (UserFS.tag), then one JSON value per
+    line, each after a newline and fsynced (a torn last line is skipped): a string, or {"line", "read", "write"} when the scopes it
+    ran under are kept. A tag that does not match the saved state means a sync wrote user-fs.tmk and died before clearing this file:
+    the lines are in it already, so they are dropped, never run twice."""
 
     def __init__(self, path):
         self.path = path
 
+    @staticmethod
+    def _row(value):
+        if isinstance(value, str):
+            return PendingLine(value)
+        if isinstance(value, dict) and isinstance(value.get("line"), str):
+            scopes = tuple(value.get(k) for k in ("read", "write"))
+            if all(isinstance(s, list) and all(isinstance(x, str) for x in s) for s in scopes):
+                return PendingLine(value["line"], tuple(tuple(s) for s in scopes))
+        return None
+
     def lines(self, tag):
-        """(lines to re-run, lines dropped)."""
+        """(lines to re-run as PendingLine, lines dropped). The header's tag may be the one of UserFS.tag() or one of its `older` (a file written before UFS2)."""
         try:
             with open(self.path) as f:
                 rows = [ln for ln in f.read().split("\n") if ln.strip()]
@@ -348,21 +520,26 @@ class Pending:
         lines = []
         for r in rows[1:]:
             try:
-                lines.append(json.loads(r))
+                row = self._row(json.loads(r))
             except ValueError:
-                pass
+                row = None
+            if row is not None:
+                lines.append(row)
         try:
-            same = json.loads(rows[0]).get("tag") == tag
+            head = json.loads(rows[0]).get("tag")
+            same = head == tag or head in getattr(tag, "older", ())   # `older` is looked up only when the new tag does not match
         except (ValueError, IndexError, AttributeError):
             same = False
         return (lines, 0) if same else ([], len(lines))
 
-    def add(self, tag, line):
+    def add(self, tag, line, scopes=None):
+        """Append a line, with the (read, write) scopes it ran under when given."""
         new = not os.path.exists(self.path)
+        row = line if scopes is None else {"line": line, "read": list(scopes[0]), "write": list(scopes[1])}
         with open(self.path, "a") as f:
             if new:
                 f.write(json.dumps({"tag": tag}))
-            f.write("\n" + json.dumps(line))
+            f.write("\n" + json.dumps(row))
             f.flush()
             os.fsync(f.fileno())
         if new:
@@ -551,185 +728,16 @@ def refresh_code_dir(state: StateDir, base_out, base_kernel=None):
     return []
 
 
-# ------------------------------------------------------------------ live ramfs <-> UserFS
+# ------------------------------------------------------------------ host lines
 def quote(s: str) -> str:
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-DUMP_MAX_TOKENS = 50_000_000
-
-
-def _raw(sh, line, undo=False):
-    """Run a host-internal line on a LiveShell without recording it (history / steps / replay untouched).
-    undo=True (read-only lines): the turn runs under the engine watchdog and is then restored away, so a dump adds
-    nothing to the live KV/hull context (or the pid counter)."""
-    if undo:
-        st = sh.run(line, max_tokens=DUMP_MAX_TOKENS)
-        if st.get("aborted"):
-            raise RuntimeError(f"user-fs dump aborted by the watchdog ({st['aborted']})")
-        if sh.history and sh.history[-1] == line:
-            sh.history.pop()
-        if sh.steps and sh.steps[-1] is st:
-            sh.steps.pop()
-        rs = sh.restore()
-        if not rs.get("ok"):
-            raise RuntimeError(f"user-fs dump turn not restored: {rs}")
-        return st
+def _raw(sh, line):
+    """Run a host-internal line on a LiveShell without recording it (history / steps / replay untouched)."""
     st = sh.run(line)
     if sh.history and sh.history[-1] == line:
         sh.history.pop()
     if sh.steps and sh.steps[-1] is st:
         sh.steps.pop()
     return st
-
-
-def _lines(cmds):
-    out, cur = [], []
-    for c in cmds:
-        if cur and len("; ".join(cur + [c]).encode()) > LINE_MAX:
-            out.append(cur)
-            cur = []
-        cur.append(c)
-    if cur:
-        out.append(cur)
-    return out
-
-
-def _batch(sh, cmds):
-    """Run commands joined by ';' in lines of <= LINE_MAX bytes; returns per-command record bodies, in order."""
-    from .shell import RS, clean
-
-    out = []
-    for grp in _lines(cmds):
-        recs = [r for r in _raw(sh, "; ".join(grp), undo=True)["stdout"].split(RS) if r]
-        out += [clean(r.split("\n", 1)[1]) if "\n" in r else "" for r in recs]
-    return out
-
-
-def dump_live(sh) -> UserFS:
-    """Read the live kernel ramfs (ls walk + stat + cat; 'persist' hex for anything that is not plain text). Every
-    dump turn is read-only and restored away afterwards (zero net context growth). tmk/dma.py reads the tables directly
-    when it can."""
-    from . import dma
-
-    if (direct := dma.dump(sh)) is not None:
-        return direct
-    from .splice import parse_wfs_frames  # numpy: only the typed fallback needs it
-    fs = UserFS()
-    queue = ["/"]
-    while queue:
-        nxt = []
-        for d, body in zip(queue, _batch(sh, ["ls " + quote(d) for d in queue])):
-            for name in body.split("\n"):
-                if not name:
-                    continue
-                p = d.rstrip("/") + "/" + name.rstrip("/")
-                if name.endswith("/"):
-                    fs.set_dir(p)
-                    nxt.append(p)
-                else:
-                    fs.set_file(p, b"")
-        queue = nxt
-    files = sorted(fs.files())
-    sizes = {}
-    for body in _batch(sh, ["stat " + quote(p) for p in files]):
-        head, _, tail = body.rstrip("\n").rpartition(": file inode=")
-        if head and "size=" in tail:
-            sizes[head] = int(tail.split("size=")[1])
-    hexed = []
-    for p, body in zip(files, _batch(sh, ["cat " + quote(p) for p in files])):
-        data = body.encode("utf-8")
-        if "\ufffd" in body or len(data) != sizes.get(p, -1):
-            hexed.append(p)
-        else:
-            fs.set_file(p, data)
-    for body in _batch(sh, ["persist " + quote(p) for p in hexed]):
-        for path, data in parse_wfs_frames(body + "\n"):
-            fs.set_file(path, data)
-    cwd = _batch(sh, ["pwd"])
-    fs.cwd = (cwd[0].strip() if cwd else "") or "/"
-    return fs
-
-
-def _texty(data: bytes):
-    try:
-        t = data.decode("utf-8")
-    except UnicodeDecodeError:
-        return None
-    if any((ord(ch) < 32 and ch not in "\t\n") or ord(ch) == 127 for ch in t):
-        return None
-    return t
-
-
-def file_cmds(path, data: bytes):
-    """Kernel commands that recreate one file exactly: echo per text line (fast path); 'write [-a] hex' for a tail
-    without newline, overlong lines and non-text bytes."""
-    qp = quote(path)
-    room = LINE_MAX - len(qp.encode()) - 12
-    if not data:
-        return [f'write {qp} ""']
-    t = _texty(data)
-    chunks = []
-    if t is not None:
-        lines = t.split("\n")
-        tail = lines.pop()
-        for ln in lines:
-            chunks.append(("echo", ln) if len(quote(ln).encode()) <= room else ("hex", (ln + "\n").encode()))
-        if tail:
-            chunks.append(("hex", tail.encode()))
-    else:
-        chunks.append(("hex", data))
-    cmds, first = [], True
-    for kind, v in chunks:
-        if kind == "echo":
-            cmds.append(f"echo {quote(v)} {'>' if first else '>>'} {qp}")
-            first = False
-            continue
-        step = max(1, room // 2)
-        for i in range(0, len(v), step):
-            cmds.append(f"write {'' if first else '-a '}{qp} {v[i:i + step].hex()}")
-            first = False
-    return cmds
-
-
-def mount_live(sh, fs: UserFS):
-    """Write the overlay into the live ramfs on top of the post-boot base state. Returns stats. Typed into the shell
-    (about 2,000 tokens a byte) only when tmk/dma.py cannot write the tables directly."""
-    from . import dma
-
-    if (stats := dma.mount(sh, fs)) is not None:
-        return stats
-    t0 = time.time()
-    dirs = sorted((p for p, (k, _) in fs.entries.items() if k == K_DIR and p not in BASE_DIRS), key=lambda p: (p.count("/"), p))
-    cmds = ["mkdir " + quote(d) for d in dirs]
-    for p, d in sorted(fs.files().items()):
-        cmds += file_cmds(p, d)
-    if fs.cwd and fs.cwd != "/":
-        cmds.append("cd " + quote(fs.cwd))
-    groups = _lines(cmds)
-    need = sum(len("; ".join(g).encode()) + 1 for g in groups)
-    if need > MOUNT_BYTE_BUDGET:   # refused before anything is written
-        return {"entries": len(fs.entries), "lines": 0, "tokens": 0, "seconds": round(time.time() - t0, 3), "bytes": need,
-                "errors": [f"mount needs {need} injected bytes > session budget {MOUNT_BYTE_BUDGET} (not mounted)"]}
-    tok, errors, ctx = 0, [], None
-    for grp in groups:
-        st = _raw(sh, "; ".join(grp))
-        tok += st["generated_tokens"]
-        ctx = st["context_tokens"]
-        errors += mount_errors(st["stdout"], len(grp))
-    return {"entries": len(fs.entries), "lines": len(groups), "tokens": tok, "seconds": round(time.time() - t0, 3),
-            "errors": errors, "context": ctx}
-
-
-def mount_errors(stdout: str, n_cmds: int):
-    """B1: mount commands print nothing on success, so every non-echo output line is an error (e.g.
-    'sh: /home/zz: cannot write', 'write: bad hex', not-found), and so is a record count != command count."""
-    from .shell import RS, clean
-
-    errs, recs = [], [r for r in stdout.split(RS) if r]
-    for r in recs:
-        body = r.split("\n", 1)[1] if r.startswith("$ ") and "\n" in r else ("" if r.startswith("$ ") else r)
-        errs += [ln for ln in clean(body).split("\n") if ln.strip()]
-    if len(recs) != n_cmds:
-        errs.append(f"mount batch: {len(recs)} records for {n_cmds} commands")
-    return errs

@@ -95,8 +95,8 @@ def repl(a, con, tty):
             if "hot_swap" in n:
                 print(f"[hot-swap -> generation {n['hot_swap']['generation']}, replayed {n['hot_swap']['replayed_lines']} lines in {n['hot_swap']['seconds']}s]", file=sys.stderr)
             if "rerun" in n:
-                sys.stdout.write(clean(n["rerun"]["stdout"]) if not tty else strip_echo(n["rerun"]["stdout"]))
-        sys.stdout.write(strip_echo(st["stdout"]) if tty else clean(st["stdout"]))
+                sys.stdout.write(clean(n["rerun"]["stdout"]) if not tty else strip_echo(n["rerun"]["stdout"]).replace("\x7f", ""))
+        sys.stdout.write(strip_echo(st["stdout"]).replace("\x7f", "") if tty else clean(st["stdout"]))    # DEL: a file byte, not for a terminal
         sys.stdout.flush()
         if a.verbose or tty:
             print(f"[{st['generated_tokens']} tokens, {st['engine_seconds']:.2f}s engine, {time.time() - t0:.2f}s wall{', re-run on grown weights' if st.get('rerun') else ''}]", file=sys.stderr)
@@ -118,12 +118,11 @@ def cockpit_main(a):
     """--tui and/or --ui on one cockpit. Always closes it, so the session is saved."""
     from tmk.brains import BrainError
     from tmk.cockpit import open_cockpit
-    from tmk.runtime import MountTooBig
     from tmk.userfs import StateLocked
 
     try:
         cockpit = open_cockpit(a)
-    except (BrainError, StateLocked, MountTooBig) as e:
+    except (BrainError, StateLocked) as e:
         sys.exit(f"tmk-os: {e}")
     except KeyboardInterrupt:   # the runtime ends its engine when its open is interrupted
         sys.exit("tmk-os: interrupted")

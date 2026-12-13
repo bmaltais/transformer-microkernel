@@ -205,7 +205,8 @@ def test_tiny_c_sources_and_the_system_prompt_scrub_to_themselves():
     texts = {f: pathlib.Path(f).read_text(encoding="utf-8", errors="replace") for f in files}
     texts["SYSTEM"] = cockpit.SYSTEM
     texts["TINY_C_EXAMPLE"] = cockpit.TINY_C_EXAMPLE
-    fill = collections.defaultdict(str, commands="cat, ls, wc", example=cockpit.TINY_C_EXAMPLE, ui=ui_schema.__doc__.strip(), net="NOT available")
+    texts["WRITES_EXAMPLE"] = cockpit.WRITES_EXAMPLE
+    fill = collections.defaultdict(str, commands="cat, ls, wc", example=cockpit.TINY_C_EXAMPLE, writes=cockpit.WRITES_EXAMPLE, ui=ui_schema.__doc__.strip(), net="NOT available")
     texts["system, as sent"] = cockpit.SYSTEM.format_map(fill)
     v = Vault(env={})
     for name, text in texts.items():

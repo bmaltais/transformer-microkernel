@@ -164,6 +164,20 @@ def test_a_quiet_line_that_writes_redirects_splices_or_builds_is_refused_and_sho
     assert "a quiet line only reads" in (w.win(wid)["frame"]["error"] or "") and w.text(wid) == "keep" and w.rt.apart_calls == []
 
 
+def test_a_quiet_line_never_runs_a_grown_tool_that_can_write_and_names_the_web_chose_lower_the_app(world):
+    """#42: the files are the user's, so a tool that may change one is no read, whatever its arguments are."""
+    w = world()
+    w.rt.cmds |= {"cp", "nl"}
+    w.rt.grown |= {"cp", "nl"}
+    w.rt.writes |= {"cp"}
+    for cmd in ("cp a b", "cat f | cp", "wc f; cp a b"):
+        q = w.ck.peek(cmd, Trust.LOCAL)
+        assert q.text is None and "it would write files" in q.problem and w.rt.apart_calls == [], cmd
+    assert w.ck.peek("nl f", Trust.LOCAL).text is not None and w.ck.peek("ls /d", Trust.LOCAL).trust == Trust.LOCAL
+    w.ck.gate.names.mark("/d/zq1", Trust.WEB)
+    assert w.ck.peek("ls /d", Trust.LOCAL).trust == Trust.WEB
+
+
 def test_a_quiet_line_that_cannot_be_known_or_does_not_parse_is_refused(world, monkeypatch):
     w = world()
     monkeypatch.setattr(P, "BUILTINS", P.BUILTINS | {"rev"})

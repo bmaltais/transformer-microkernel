@@ -159,6 +159,8 @@ def test_a_grown_command_a_brain_and_host_data_have_to_be_asked_for(counter):
     edit(counter, "app.toml", 'read = ["/tmp"]', 'read = ["/"]')
     edit(counter, "tests.spec", "! run echo 2 > /tmp/counter", "! run nl /tmp/counter")
     load(counter, P.DEV)
+    with pytest.raises(appspec.SpecError, match="it runs a tool that may write anywhere"):      # #42: this session's nl can write, and the app says only /tmp
+        load(counter, P.DEV, writers={"nl"})
     edit(counter, "handlers.toml", "{ run = 'nl /tmp/counter' }", '{ ask = "what is {n}?" }')
     assert "say ask = true" in refused(counter)
     edit(counter, "app.toml", '\ntools = ["nl"]', "\nask = true")

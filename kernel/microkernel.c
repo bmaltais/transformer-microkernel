@@ -10,6 +10,7 @@
  *   - per-process fd tables, process table (ps), pipes, > >> < redirection
  *   - shell: help uname ls mkdir cd pwd echo cat wc rm grep head tr touch
  *     stat ps wait, separators ';' and newline, '|' pipelines, '&' jobs
+ *   - host-backed files (vfs[0] on): the same syscalls answered by the host through vcall(), see "host-backed files"
  *
  * Rules for transformer-friendly code: no function pointers, no jump
  * tables, no MUL/DIV/bitwise ops in hot paths, small string literals
@@ -17,6 +18,8 @@
  *
  * Output protocol: after every top-level command line the kernel emits
  * byte 0x1e (record separator) so the host can split output per line.
+ * Other protocol bytes: 0x05 asks the host for the next input byte (getc_in), 0x06 asks it to serve a file call (vcall); the program has one
+ * "i32.const 5; output" and one "i32.const 6; output" and tas refuses a raw output op, so a tool cannot add one.
  */
 
 #define NINODE 32
@@ -61,6 +64,10 @@ static inline __attribute__((always_inline)) char *hi(unsigned a) { __asm__("" :
 #define pbuf_of(p) hi(PBUF_AT + (unsigned)(p) * PIPECAP)
 #define iobuf hi(IOBUF_AT)
 
+/* wait_input (getc_in, the live shell) and the host call (vcall) share one pair of addresses: the host byte reaches the program as the value of a store8 */
+#define INPORT ((volatile unsigned char *)0x200)
+#define INBOX ((volatile unsigned char *)0x204)
+
 /* ---------------------------------------------------------- ramfs */
 struct inode { int type; int parent; int size; int pad; char name[NAMELEN]; int pad2[2]; }; /* 32 bytes */
 #define T_FREE 0
@@ -69,17 +76,22 @@ struct inode { int type; int parent; int size; int pad; char name[NAMELEN]; int 
 static struct inode itab[NINODE];
 
 /* ---------------------------------------------------------- files */
-struct file { int kind; int ino; int off; int mode; int refs; int pad[3]; }; /* 32 bytes */
+struct file { int kind; int ino; int off; int mode; int refs; int b0; int bn; int err; }; /* 32 bytes; b0, bn, err: F_HOST buffer (see host-backed files) */
 #define F_NONE 0
 #define F_CONS 1
 #define F_FILE 2
 #define F_PIPER 3
 #define F_PIPEW 4
 #define F_DIR 5
+#define F_HOST 6   /* a file or pipe on the host: ino is the node id */
+#define F_HDIR 7   /* a folder on the host */
+#define is_file(k) ((k) == F_FILE || (k) == F_HOST)
+#define is_dir(k) ((k) == F_DIR || (k) == F_HDIR)
 #define M_READ 0
 #define M_TRUNC 1
 #define M_APPEND 2
 static struct file ftab[NFILE];
+static int fsize[NFILE];   /* the size of a host file when it was opened, -1 for a pipe (a separate table: a bigger struct file makes every file call dearer) */
 
 static int plen[2];
 static int prd[2];
@@ -117,6 +129,7 @@ static void scpy(char *d, const char *s, int cap) {
 #define SYS_CHDIR 9
 #define SYS_GETPID 10
 #define SYS_UNAME 11
+#define SYS_RENAME 12
 
 static int lookup_child(int dir, const char *name, int n) {
     int i;
@@ -153,10 +166,11 @@ static int namei(const char *p, int want_parent) {
     return ino;
 }
 
+/* a new inode of the type, its number, or 0 (the root is never one) when the name is empty or over 15 bytes or the table is full */
 static int ialloc(int parent, const char *name, int n, int type) {
     int i;
-    if (n <= 0) return -1;
-    if (n >= NAMELEN) return -1;
+    if (n <= 0) return 0;
+    if (n >= NAMELEN) return 0;
     for (i = 1; i < NINODE; i++) {
         struct inode *ip = &itab[i];
         if (ip->type != T_FREE) continue;
@@ -166,8 +180,70 @@ static int ialloc(int parent, const char *name, int n, int type) {
         ip->name[n] = 0;
         return i;
     }
-    return -1;
+    return 0;
 }
+
+/* ---------------------------------------------------------- host-backed files
+ * A live session with a state dir keeps its files on the host (docs: workbench transformer-microkernel/42-design.md). vfs[0] on: every path
+ * goes to the host and the ramfs is not touched. The kernel keeps what an open file needs: the ftab entry, and a 16 KiB buffer of its own at
+ * fdata_of space (unused then). vcall() stores the request in vfs[], emits 0x06 like getc_in emits 0x05 and takes the host's byte as the value of
+ * a store8: the engine stops there, the host peeks vfs[] (and paths, data), pokes the answer (no tokens) and says go. 1 = served; 0 = nobody
+ * answers, so every call is -1. Ops: 1 open 2 read 3 write 4 mkdir 5 unlink 6 stat 7 readdir 8 path 9 rename 10 pipe (a b c d in, r r2 out).
+ * Small reads fill the buffer, small writes collect in it, a transfer of 4 KiB or more goes straight between the host and the caller's buffer.
+ * Dirty buffers are flushed at close, when full, and before any other host call, so the host sees every write in order; the first write into an
+ * empty buffer and a flush drop the read buffers of the node (a loop of getc and putc on two files costs one call per 16 KiB, not per byte). A failed write sticks in file.err: the next write, the close and the shell's message report it. */
+#define V_OPEN 1
+#define V_READ 2
+#define V_WRITE 3
+#define V_MKDIR 4
+#define V_UNLINK 5
+#define V_STAT 6
+#define V_READDIR 7
+#define V_PATH 8
+#define V_RENAME 9
+#define V_PIPE 10
+#define HBUF 16384
+#define HBIG 4096
+#define hbuf(f) hi(FDATA_AT + (unsigned)(f) * HBUF)
+static volatile int vfs[8];   /* [0] on, [1] op, [2..5] a b c d, [6] r, [7] r2 */
+static int vd;                /* host files with unflushed writes */
+static int verr;              /* -3 policy, -4 no space, -5 damaged data: why the last host call failed, else 0 (err() says it in words) */
+static int wfail;             /* a close lost data (the code), until the shell has said so */
+static int vcall(int op, int a, int b, int c, int d);
+static int hcall(int op, int a, int b, int c, int d) {
+    int r = vcall(op, a, b, c, d);
+    verr = r < -2 ? r : 0;
+    return r;
+}
+static void drop_reads(int node) {
+    int i;
+    for (i = 0; i < NFILE; i++) if (ftab[i].kind == F_HOST) if (ftab[i].ino == node) if (ftab[i].mode == M_READ) ftab[i].bn = 0;
+}
+static void fl(int f) {
+    struct file *fp = &ftab[f];
+    int n = fp->bn, r;
+    if (fp->mode == M_READ) return;
+    if (n <= 0) return;
+    fp->bn = 0; vd--;
+    r = hcall(V_WRITE, fp->ino, fp->b0, n, (int)hbuf(f));
+    drop_reads(fp->ino);
+    if (r != n) fp->err = r < 0 ? r : -4;
+}
+/* the other descriptors of a node that hold unflushed writes: they go first, so the host sees the writes of two descriptors in the order they were made */
+static void fl_node(int node, int except) {
+    int i;
+    for (i = 0; i < NFILE; i++) if (i != except) if (ftab[i].refs > 0) if (ftab[i].kind == F_HOST) if (ftab[i].ino == node) fl(i);
+}
+/* a file cut to nothing: the other writers of it go on from the start, not from an offset it no longer has (no hole, and no stale bytes in the ramfs) */
+static void rewind_writers(int kind, int node, int except) {
+    int i;
+    for (i = 0; i < NFILE; i++) if (i != except) if (ftab[i].refs > 0) if (ftab[i].kind == kind) if (ftab[i].ino == node) if (ftab[i].mode != M_READ) ftab[i].off = 0;
+}
+static void fl_all(void) {
+    int i;
+    for (i = 0; i < NFILE; i++) if (ftab[i].refs > 0) if (ftab[i].kind == F_HOST) fl(i);
+}
+static int hc(int op, int a, int b, int c, int d) { if (vd) fl_all(); return hcall(op, a, b, c, d); }
 
 static int falloc(void) {
     int i;
@@ -179,13 +255,17 @@ static int fdalloc(int f) {
     for (i = 0; i < NFD; i++) if (cur->fd[i] < 0) { cur->fd[i] = f; return i; }
     return -1;
 }
-static void fput(int f) {
+/* the last reference flushes a host file: 0, or the code of a write that was lost */
+static int fput(int f) {
     struct file *fp = &ftab[f];
+    int e = 0;
     fp->refs = fp->refs - 1;
-    if (fp->refs > 0) return;
+    if (fp->refs > 0) return 0;
     if (fp->kind == F_PIPEW) pused[fp->ino] = pused[fp->ino] - 1;
     if (fp->kind == F_PIPER) pused[fp->ino] = pused[fp->ino] - 1;
+    if (fp->kind == F_HOST) { fl(f); e = fp->err; }
     fp->kind = F_NONE;
+    return e;
 }
 
 /* copy n bytes, a word at a time (about 4 times cheaper than a byte loop; unaligned words are fine) */
@@ -193,6 +273,118 @@ static void blk(char *d, const char *s, int n) {
     while (n >= 4) { *(int *)d = *(const int *)s; d = d + 4; s = s + 4; n = n - 4; }
     while (n > 0) { *d = *s; d++; s++; n--; }
 }
+static int h_open(const char *path, int mode) {
+    int f = falloc(), fd, node, size;
+    struct file *fp;
+    if (f < 0) return -1;
+    fd = fdalloc(f);
+    if (fd < 0) { ftab[f].refs = 0; return -1; }
+    node = hc(V_OPEN, (int)path, mode, 0, cwd);   /* the descriptor is taken first: a refusal frees it, and nothing is left behind */
+    size = vfs[7];
+    fp = &ftab[f];
+    if (node >= 0) {
+        fp->ino = node; fp->mode = mode; fp->b0 = 0; fp->bn = 0; fp->err = 0;
+        if (size < 0) { if (mode == M_READ) { fp->kind = F_HDIR; fp->off = 0; fp->err = -1 - size; return fd; } }
+        else {
+            fp->kind = F_HOST; fsize[f] = size;
+            fp->off = mode == M_APPEND ? size : 0;
+            if (mode == M_TRUNC) { drop_reads(node); rewind_writers(F_HOST, node, f); }
+            return fd;
+        }
+    }
+    cur->fd[fd] = -1; fp->refs = 0;
+    return -1;
+}
+
+/* n bytes, or what is left of the file, as the ramfs gives: a tool that stops at a short read must not stop in the middle of a file. The buffer
+ * answers only a request it holds whole; any other is fetched from where it starts. */
+static int h_read(int f, char *buf, int n) {
+    struct file *fp = &ftab[f];
+    int m, r, o = fp->off;
+    if (n <= 0) return 0;
+    if (fp->mode == M_READ) {
+        m = fp->b0 + fp->bn - o;
+        if (o >= fp->b0) if (m >= n) { blk(buf, hbuf(f) + (o - fp->b0), n); fp->off = o + n; return n; }
+        if (n < HBIG) {   /* a small read fetches a whole buffer: the host is asked once per 16 KiB, not per byte */
+            r = hc(V_READ, fp->ino, o, HBUF, (int)hbuf(f));
+            if (r <= 0) { fp->bn = 0; return r; }
+            fp->b0 = o; fp->bn = r;
+            m = r < n ? r : n;
+            blk(buf, hbuf(f), m); fp->off = o + m;
+            return m;
+        }
+    }
+    r = hc(V_READ, fp->ino, o, n, (int)buf);
+    if (r > 0) fp->off = o + r;
+    return r;
+}
+
+static int h_write(int f, const char *buf, int n) {
+    struct file *fp = &ftab[f];
+    int r;
+    if (fp->mode == M_READ) return -1;
+    if (fp->err) return -1;
+    if (n <= 0) return 0;
+    if (n >= HBIG) {   /* straight from the caller's buffer (hc flushes this file's own buffer first, so the order holds) */
+        r = hc(V_WRITE, fp->ino, fp->off, n, (int)buf);
+        drop_reads(fp->ino);
+        if (fp->err) return -1;
+        if (r > 0) fp->off = fp->off + r;
+        if (r != n) { fp->err = r < 0 ? r : -4; return r; }
+        return n;
+    }
+    if (fp->bn > 0) {
+        if (fp->b0 + fp->bn != fp->off || fp->bn + n > HBUF) { fl(f); if (fp->err) return -1; }
+    }
+    if (fp->bn == 0) { fl_node(fp->ino, f); fp->b0 = fp->off; vd++; drop_reads(fp->ino); }   /* a node with unflushed writes has no read buffer, so a read never has to look */
+    blk(hbuf(f) + fp->bn, buf, n);
+    fp->bn = fp->bn + n; fp->off = fp->off + n;
+    if (fp->bn >= HBUF) fl(f);
+    return n;
+}
+
+/* the next entry of a folder: its type (1 file, 2 folder) with the name in name[cap], 0 at the end. The host gives entries "type name NUL" a buffer at a time. */
+static int h_readdir(int f, char *name, int cap) {
+    struct file *fp = &ftab[f];
+    const char *e;
+    int n = 0, t, r;
+    if (fp->b0 >= fp->bn) {
+        fp->b0 = 0; fp->bn = 0;
+        r = hc(V_READDIR, fp->ino, fp->off, fp->err, (int)hbuf(f));   /* err of a folder: the first node id made after this open, where its listing ends (at most HBUF bytes come) */
+        if (r <= 0) return 0;
+        fp->bn = r; fp->off = vfs[7];
+    }
+    e = hbuf(f) + fp->b0;
+    t = e[0]; e++;
+    while (e[n]) { if (n + 1 < cap) name[n] = e[n]; n++; }
+    name[n < cap ? n : cap - 1] = 0;
+    fp->b0 = fp->b0 + n + 2;
+    return t;
+}
+
+/* a pipe on the host is a nameless node: a stream is not cut at 128 KiB, and there is no limit of two */
+static int h_pipe(int *fds) {
+    int r = falloc(), w, node;
+    if (r < 0) return -1;
+    w = falloc();
+    if (w < 0) { ftab[r].refs = 0; return -1; }
+    node = hc(V_PIPE, 0, 0, 0, 0);
+    if (node >= 0) {
+        fds[0] = fdalloc(r);
+        if (fds[0] >= 0) {
+            fds[1] = fdalloc(w);
+            if (fds[1] >= 0) {
+                ftab[r].kind = F_HOST; ftab[r].ino = node; ftab[r].mode = M_READ; ftab[r].b0 = 0; ftab[r].bn = 0; ftab[r].err = 0; fsize[r] = -1;
+                ftab[w].kind = F_HOST; ftab[w].ino = node; ftab[w].mode = M_TRUNC; ftab[w].b0 = 0; ftab[w].bn = 0; ftab[w].err = 0; fsize[w] = -1;
+                return 0;
+            }
+            cur->fd[fds[0]] = -1;
+        }
+    }
+    ftab[r].refs = 0; ftab[w].refs = 0;
+    return -1;
+}
+
 static int k_read(int fd, char *buf, int n) {
     if (fd < 0) return -1;
     if (fd >= NFD) return -1;
@@ -209,6 +401,7 @@ static int k_read(int fd, char *buf, int n) {
         fp->off = fp->off + got;
         return got;
     }
+    if (fp->kind == F_HOST) return h_read(f, buf, n);
     if (fp->kind == F_PIPER) {
         int p = fp->ino;
         m = plen[p] - prd[p];
@@ -241,6 +434,7 @@ static int k_write(int fd, const char *buf, int n) {
         if (fp->off > ip->size) ip->size = fp->off;
         return i;
     }
+    if (fp->kind == F_HOST) return h_write(f, buf, n);
     if (fp->kind == F_PIPEW) {
         int p = fp->ino;
         m = PIPECAP - plen[p];
@@ -254,6 +448,7 @@ static int k_write(int fd, const char *buf, int n) {
 }
 
 static int k_open(const char *path, int mode) {
+    if (vfs[0]) return h_open(path, mode);
     int ino = namei(path, 0);
     if (ino < 0) {
         if (mode == M_READ) return -1;
@@ -261,7 +456,7 @@ static int k_open(const char *path, int mode) {
         if (dir < 0) return -1;
         if (itab[dir].type != T_DIR) return -1;
         ino = ialloc(dir, leaf_name, leaf_len, T_FILE);
-        if (ino < 0) return -1;
+        if (ino == 0) return -1;
     }
     int f = falloc();
     if (f < 0) return -1;
@@ -269,7 +464,7 @@ static int k_open(const char *path, int mode) {
     fp->ino = ino; fp->mode = mode;
     if (itab[ino].type == T_DIR) { if (mode != M_READ) { fp->refs = 0; return -1; } fp->kind = F_DIR; }
     else fp->kind = F_FILE;
-    if (mode == M_TRUNC) itab[ino].size = 0;
+    if (mode == M_TRUNC) { itab[ino].size = 0; rewind_writers(F_FILE, ino, f); }
     if (mode == M_APPEND) fp->off = itab[ino].size;
     int fd = fdalloc(f);
     if (fd < 0) { fp->refs = 0; return -1; }
@@ -282,19 +477,21 @@ static int k_close(int fd) {
     int f = cur->fd[fd];
     if (f < 0) return -1;
     cur->fd[fd] = -1;
-    fput(f);
-    return 0;
+    return fput(f);
 }
 
 static int k_mkdir(const char *path) {
+    if (vfs[0]) return hc(V_MKDIR, (int)path, 0, 0, cwd);   /* 0, or why not */
     if (namei(path, 0) >= 0) return -1;
     int dir = namei(path, 1);
     if (dir < 0) return -1;
     if (itab[dir].type != T_DIR) return -1;
-    return ialloc(dir, leaf_name, leaf_len, T_DIR) < 0 ? -1 : 0;
+    if (ialloc(dir, leaf_name, leaf_len, T_DIR) == 0) return -1;   /* ialloc gives 0 for "none" */
+    return 0;
 }
 
 static int k_unlink(const char *path) {
+    if (vfs[0]) { int r = hc(V_UNLINK, (int)path, 0, 0, cwd); return r < -2 ? -1 : r; }   /* -2 not empty; the other reasons are in verr */
     int ino = namei(path, 0);
     if (ino <= 0) return -1;
     int i;
@@ -305,16 +502,26 @@ static int k_unlink(const char *path) {
 
 /* stat: st[0]=type st[1]=size st[2]=ino */
 static int k_stat(const char *path, int *st) {
+    if (vfs[0]) {
+        int r = hc(V_STAT, (int)path, 0, 0, cwd), size = vfs[7];
+        if (r < 0) return -1;
+        st[0] = size < 0 ? T_DIR : T_FILE; st[1] = size < 0 ? 0 : size; st[2] = r;
+        return 0;
+    }
     int ino = namei(path, 0);
     if (ino < 0) return -1;
     st[0] = itab[ino].type; st[1] = itab[ino].size; st[2] = ino;
     return 0;
 }
 
-/* readdir(fd, name_out): next entry of a directory fd; returns type or 0 at end */
-static int k_readdir(int fd, char *name) {
+/* readdir(fd, name_out, cap): next entry of a directory fd; returns type or 0 at end. A ramfs name is at most 15 bytes; a host name up to cap - 1 */
+static int k_readdir(int fd, char *name, int cap) {
+    if (fd < 0) return -1;
+    if (fd >= NFD) return -1;
     int f = cur->fd[fd];
+    if (f < 0) return -1;
     struct file *fp = &ftab[f];
+    if (fp->kind == F_HDIR) return h_readdir(f, name, cap);
     if (fp->kind != F_DIR) return -1;
     while (fp->off < NINODE) {
         int i = fp->off;
@@ -322,13 +529,14 @@ static int k_readdir(int fd, char *name) {
         if (i == 0) continue;
         if (itab[i].type == T_FREE) continue;
         if (itab[i].parent != fp->ino) continue;
-        scpy(name, itab[i].name, NAMELEN);
+        scpy(name, itab[i].name, cap < NAMELEN ? cap : NAMELEN);
         return itab[i].type;
     }
     return 0;
 }
 
 static int k_pipe(int *fds) {
+    if (vfs[0]) return h_pipe(fds);
     int p = 0;
     if (pused[0]) p = 1;
     if (pused[p]) return -1;
@@ -341,7 +549,36 @@ static int k_pipe(int *fds) {
     return 0;
 }
 
+/* rename: a file replaces a file (a tool writes a new version beside the old one and renames it), nothing else is replaced; a folder never goes into
+ * itself; in the ramfs the new name is at most 15 bytes */
+static int k_rename(const char *old, const char *nw) {
+    if (vfs[0]) return hc(V_RENAME, (int)old, (int)nw, 0, cwd);
+    int ino = namei(old, 0), was = namei(nw, 0), dir, i;
+    if (ino <= 0) return -1;
+    if (was == ino) return 0;
+    if (was >= 0) { if (itab[was].type != T_FILE) return -1; if (itab[ino].type != T_FILE) return -1; }
+    dir = namei(nw, 1);
+    if (dir < 0) return -1;
+    if (itab[dir].type != T_DIR) return -1;
+    if (leaf_len <= 0) return -1;
+    if (leaf_len >= NAMELEN) return -1;
+    for (i = dir; i != 0; i = itab[i].parent) if (i == ino) return -1;
+    if (dir == ino) return -1;
+    if (was > 0) itab[was].type = T_FREE;
+    itab[ino].parent = dir;
+    for (i = 0; i < leaf_len; i++) itab[ino].name[i] = leaf_name[i];
+    itab[ino].name[leaf_len] = 0;
+    return 0;
+}
+
 static int k_chdir(const char *path) {
+    if (vfs[0]) {
+        int r = hc(V_STAT, (int)path, 0, 0, cwd);
+        if (r < 0) return -1;
+        if (vfs[7] >= 0) return -1;
+        cwd = r;
+        return 0;
+    }
     int ino = namei(path, 0);
     if (ino < 0) return -1;
     if (itab[ino].type != T_DIR) return -1;
@@ -358,9 +595,10 @@ static int syscall(int nr, int a, int b, int c) {
     case SYS_MKDIR:   return k_mkdir((const char *)a);
     case SYS_UNLINK:  return k_unlink((const char *)a);
     case SYS_STAT:    return k_stat((const char *)a, (int *)b);
-    case SYS_READDIR: return k_readdir(a, (char *)b);
+    case SYS_READDIR: return k_readdir(a, (char *)b, c);
     case SYS_PIPE:    return k_pipe((int *)a);
     case SYS_CHDIR:   return k_chdir((const char *)a);
+    case SYS_RENAME:  return k_rename((const char *)a, (const char *)b);
     case SYS_GETPID:  return cur->pid;
     case SYS_UNAME:   scpy((char *)a, "tmk-os 0.1 wasm32-transformer", 40); return 0;
     }
@@ -423,21 +661,52 @@ static int dm_divmod(int a, int b, int mod) {
 __attribute__((noinline, used, export_name("tmk_div"))) int tmk_div(int a, int b) { return dm_divmod(a, b, 0); }
 __attribute__((noinline, used, export_name("tmk_mod"))) int tmk_mod(int a, int b) { return dm_divmod(a, b, 1); }
 __attribute__((noinline, used, export_name("tmk_puti"))) void tmk_puti(int n) { putn_fd(1, n); }
+/* the reason a host call gave (verr) is said in words: "cannot write (no space)"; a refusal by the policy stands in place of the message, which may say "no such file" */
 static void err(const char *cmd, const char *msg, const char *arg) {
-    puts_fd(2, cmd); puts_fd(2, ": "); if (arg) { puts_fd(2, arg); puts_fd(2, ": "); } puts_fd(2, msg); putc_fd(2, '\n');
+    puts_fd(2, cmd); puts_fd(2, ": "); if (arg) { puts_fd(2, arg); puts_fd(2, ": "); } puts_fd(2, verr == -3 ? "denied by policy" : msg);
+    if (verr == -4) puts_fd(2, " (no space)");
+    if (verr == -5) puts_fd(2, " (stored data damaged)");
+    putc_fd(2, '\n');
 }
 
 /* ---------------------------------------------------------- commands */
 static char *argv[MAXARGS + 1];   /* argv[argc] == 0 */
 static int argc;
 
-/* read whole input (stdin or argv[first]) into iobuf, returns length or -1 */
-static int slurp(int first) {
-    int fd = 0, n, tot = 0;
+/* the input of a command: stdin or argv[first], opened. -1 when it cannot be (said). sclose ends it. A file is read only up to the size it
+ * had here (sleft), so a command that streams (head f >> f) never reads back what it wrote itself; a pipe or the console has no bound (-1). */
+static int sleft;
+static int sopen(int first) {
+    int fd = 0, f;
+    struct file *fp;
     if (argc > first) { fd = open(argv[first], M_READ); if (fd < 0) { err(argv[0], "no such file", argv[first]); return -1; } }
+    f = cur->fd[fd]; sleft = -1;
+    if (f >= 0) {
+        fp = &ftab[f];
+        if (fp->kind == F_FILE) { sleft = itab[fp->ino].size - fp->off; if (sleft < 0) sleft = 0; }
+        if (fp->kind == F_HOST) if (fsize[f] >= 0) { sleft = fsize[f] - fp->off; if (sleft < 0) sleft = 0; }
+    }
+    return fd;
+}
+static int sread(int fd, char *buf, int n) {
+    if (sleft >= 0) { if (n > sleft) n = sleft; if (n <= 0) return 0; }
+    n = read(fd, buf, n);
+    if (sleft >= 0) if (n > 0) sleft = sleft - n;
+    return n;
+}
+static void sclose(int fd) { if (fd > 0) close(fd); }
+/* a read that failed in the middle (damaged host data): said once, the command ends with 1 */
+static int rfail(int first) { err(argv[0], "read failed", argc > first ? argv[first] : 0); return 1; }
+
+/* read whole input (stdin or argv[first]) into iobuf, returns length or -1; an input of PIPECAP bytes or more is refused, never cut */
+static int slurp(int first) {
+    int fd = sopen(first), n, tot = 0;
+    if (fd < 0) return -1;
     while ((n = read(fd, iobuf + tot, PIPECAP - tot)) > 0) tot = tot + n;
     iobuf[tot] = 0;
-    if (fd > 0) close(fd);
+    sclose(fd);
+    if (n < 0) { rfail(first); return -1; }
+    if (tot >= PIPECAP) { err(argv[0], "too big (limit 131071 bytes)", argc > first ? argv[first] : 0); return -1; }
     return tot;
 }
 
@@ -504,8 +773,53 @@ ABI __attribute__((export_name("tmk_open"))) int tmk_open(const char *path) {
     if (!path) return -1;
     fd = open(path, M_READ);
     if (fd < 0) return -1;
-    if (ftab[cur->fd[fd]].kind == F_DIR) { k_close(fd); return -1; }
+    if (is_dir(ftab[cur->fd[fd]].kind)) { k_close(fd); return -1; }
     return fd;
+}
+/* mode 0 read, 1 truncate (creates), 2 append (creates); a folder gives -1 */
+ABI __attribute__((export_name("tmk_fopen"))) int tmk_fopen(const char *path, int mode) {
+    int fd;
+    if (!path) return -1;
+    if (mode < 0) return -1;
+    if (mode > M_APPEND) return -1;
+    fd = open(path, mode);
+    if (fd < 0) return -1;
+    if (is_dir(ftab[cur->fd[fd]].kind)) { k_close(fd); return -1; }
+    return fd;
+}
+/* a folder to list with tmk_readdir, or -1 */
+ABI __attribute__((export_name("tmk_opendir"))) int tmk_opendir(const char *path) {
+    int fd;
+    if (!path) return -1;
+    fd = open(path, M_READ);
+    if (fd < 0) return -1;
+    if (!is_dir(ftab[cur->fd[fd]].kind)) { k_close(fd); return -1; }
+    return fd;
+}
+/* the next entry's name in buf (n bytes, in tool RAM, cut to fit): 1 file, 2 folder, 0 at the end, -1 for anything else */
+ABI __attribute__((export_name("tmk_readdir"))) int tmk_readdir(int fd, char *buf, int n) {
+    if (n < 1) return -1;
+    if (!in_ram((unsigned)buf, n)) return -1;
+    return k_readdir(fd, buf, n);
+}
+ABI __attribute__((export_name("tmk_unlink"))) int tmk_unlink(const char *path) { if (!path) return -1; return k_unlink(path); }
+ABI __attribute__((export_name("tmk_mkdir"))) int tmk_mkdir(const char *path) { if (!path) return -1; return k_mkdir(path); }
+ABI __attribute__((export_name("tmk_rename"))) int tmk_rename(const char *old, const char *nw) { if (!old) return -1; if (!nw) return -1; return k_rename(old, nw); }
+static int to_console(int fd) {
+    int f;
+    if (fd < 0) return 0;
+    if (fd >= NFD) return 0;
+    f = cur->fd[fd];
+    return f >= 0 && ftab[f].kind == F_CONS;
+}
+/* the bytes n of buf (tool RAM) to fd: -1 and nothing written for a control byte but tab and newline (files and the console never carry protocol bytes).
+ * DEL is a file byte, as for a typed line and `write`; the console does not get it (tmk_putc drops it too). */
+ABI __attribute__((export_name("tmk_write"))) int tmk_write(int fd, const char *buf, int n) {
+    int i;
+    if (n < 0) return -1;
+    if (!in_ram((unsigned)buf, n)) return -1;
+    for (i = 0; i < n; i++) { unsigned char c = buf[i]; if (c < 32) { if (c != 10) { if (c != 9) return -1; } } if (c == 127) { if (to_console(fd)) return -1; } }
+    return k_write(fd, buf, n);
 }
 /* buf must lie inside tool RAM, else -1 */
 ABI __attribute__((export_name("tmk_read"))) int tmk_read(int fd, char *buf, int n) {
@@ -547,7 +861,7 @@ __attribute__((noinline, used, export_name("tmk_wfs_open"))) char *tmk_wfs_open(
         if (dir < 0) return 0;
         if (itab[dir].type != T_DIR) return 0;
         ino = ialloc(dir, leaf_name, leaf_len, T_FILE);
-        if (ino < 0) return 0;
+        if (ino == 0) return 0;
     }
     if (itab[ino].type != T_FILE) return 0;
     itab[ino].size = dlen;
@@ -571,11 +885,19 @@ static int run_cmd(void) {
         return rc;
     }
     if (seq(c, "touch")) {
-        for (i = 1; i < argc; i++) { int fd = open(argv[i], M_APPEND); if (fd < 0) { err("touch", "cannot touch", argv[i]); rc = 1; } else close(fd); }
+        for (i = 1; i < argc; i++) { int fd = open(argv[i], M_APPEND); if (fd < 0) { err("touch", "cannot touch", argv[i]); rc = 1; } else if (close(fd) < 0) { err("touch", "write failed", argv[i]); rc = 1; } }
         return rc;
     }
     if (seq(c, "cd")) { if (syscall(SYS_CHDIR, (int)(argc > 1 ? argv[1] : "/"), 0, 0) < 0) { err("cd", "no such directory", argv[1]); return 1; } return 0; }
-    if (seq(c, "pwd")) { if (cwd == 0) putc_fd(1, '/'); else pwd_rec(cwd); putc_fd(1, '\n'); return 0; }
+    if (seq(c, "pwd")) {
+        if (vfs[0]) {   /* the host knows the path, and may have removed the folder */
+            int n = hc(V_PATH, cwd, 0, PIPECAP, (int)iobuf);
+            if (n < 0) { err("pwd", "no such directory", 0); return 1; }
+            if (n > PIPECAP) n = PIPECAP;
+            write(1, iobuf, n);
+        } else if (cwd == 0) putc_fd(1, '/'); else pwd_rec(cwd);
+        putc_fd(1, '\n'); return 0;
+    }
     if (seq(c, "uname")) { char b[40]; syscall(SYS_UNAME, (int)b, 0, 0); puts_fd(1, b); putc_fd(1, '\n'); return 0; }
     if (seq(c, "help")) { puts_fd(1, TMK_HELP); return 0; }
     if (seq(c, "wait")) return 0;
@@ -605,7 +927,7 @@ static void reap(struct proc *p) {
     int k;
     struct proc *save = cur;
     cur = p;
-    for (k = 0; k < NFD; k++) if (p->fd[k] >= 0) k_close(k);
+    for (k = 0; k < NFD; k++) if (p->fd[k] >= 0) { int e = k_close(k); if (e < 0) wfail = e; }
     cur = save;
     p->state = 0;
 }
@@ -619,7 +941,7 @@ static char *sargv[MAXARGS * MAXSTAGE];
 
 static void run_line(const char *s, const char *e) {
     int nst = 1, na = 0;
-    apos = 0; redir_out = 0; redir_in = 0; redir_mode = M_TRUNC;
+    apos = 0; redir_out = 0; redir_in = 0; redir_mode = M_TRUNC; wfail = 0;
     st_first[0] = 0;
     int pending = 0; /* 1: next word is > target, 2: >>, 3: < */
     while (s < e) {
@@ -665,6 +987,7 @@ static void run_line(const char *s, const char *e) {
         struct proc *p = spawn(argv[0]);
         if (!p) { err("sh", "out of processes", 0); break; }
         int rd_end = -1;
+        verr = 0;
         /* stdin */
         cur = sh;
         if (prev_rd >= 0) { p->fd[0] = prev_rd; prev_rd = -1; }   /* the process owns it now: reap puts it, also after an error below */
@@ -683,9 +1006,11 @@ static void run_line(const char *s, const char *e) {
         } else { p->fd[1] = 0; ftab[0].refs++; }
         p->fd[2] = 0; ftab[0].refs++;
         cur = p;
+        verr = 0;
         run_cmd();
         cur = sh;
         reap(p);
+        if (wfail) { verr = wfail; err("sh", "write failed", st + 1 < nst ? "pipe" : redir_out ? redir_out : "output"); wfail = 0; }   /* a flush that lost data is never silent */
         prev_rd = rd_end;
     }
     if (prev_rd >= 0) fput(prev_rd);
@@ -711,14 +1036,23 @@ static void boot(void) {
 }
 
 /* ---------------------------------------------------------- live shell (wait_input) */
+/* vcall: the host call, see "host-backed files". Same shape as getc_in with 6: the engine stops at this pc (the "i32.const 6; output" pair
+ * is in the program once, and tas refuses a raw output op, so no tool can make another), serves the host and injects 1 as the store8's value;
+ * with no host the byte is 0. volatile: the host writes vfs[6] and [7] behind the compiler's back. */
+__attribute__((noinline)) static int vcall(int op, int a, int b, int c, int d) {
+    vfs[1] = op; vfs[2] = a; vfs[3] = b; vfs[4] = c; vfs[5] = d; vfs[6] = -1; vfs[7] = 0;
+    putchar(6);
+    *INBOX = *INPORT;
+    if (*INBOX == 0) return -1;
+    return vfs[6];
+}
+
 /* getc_in: emit the wait_input marker 0x05, then store8 the host byte into INBOX.
  * transformer engine: the byte token of the first i32.store8 after out(05) is
  *   injected by the host into the live KV/hull state (no replay).
  * reference interpreter: same rule (input_stream=...).
  * wasmtime: the output_byte(5) callback writes the byte to INPORT, which the
  *   store8 copies. All three agree bit for bit. 0 = end of input. */
-#define INPORT ((volatile unsigned char *)0x200)
-#define INBOX ((volatile unsigned char *)0x204)
 __attribute__((noinline)) static int getc_in(void) {
     putchar(5);
     *INBOX = *INPORT;

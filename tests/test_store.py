@@ -59,7 +59,7 @@ def test_documents_are_in_user_fs_and_sys_stays_a_directory(tmp_path):
 def test_a_sync_that_does_not_know_the_documents_keeps_them(tmp_path):
     st = U.StateDir(str(tmp_path / "s"))
     open_store(st).put("/ui/a.json", b"{}")                   # before the first sync: a file with documents and no entries
-    fs = _fs()                                                # what dump_live gives: docs None = unknown
+    fs = _fs()                                                # what a dump gives: docs None = unknown
     assert fs.docs is None and U.save_userfs(st, fs, H)
     back = U.load_userfs(st)[0]
     assert back.docs == {"/ui/a.json": b"{}"} and back.files() == fs.files()

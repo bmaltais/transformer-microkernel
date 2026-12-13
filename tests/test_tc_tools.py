@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tmk import layers as L  # noqa: E402
 from tmk import manifest as M  # noqa: E402
 from tmk import ui_schema, userfs as U  # noqa: E402
-from tmk.cockpit import TINY_C_EXAMPLE  # noqa: E402
+from tmk.cockpit import SYSTEM, TINY_C_EXAMPLE, WRITES_EXAMPLE  # noqa: E402
 from tmk.kernel import KERNEL_BIN, KERNEL_TXT  # noqa: E402
 from tmk.runner import ENGINE  # noqa: E402
 from tmk.runtime import Runtime  # noqa: E402
@@ -112,7 +112,7 @@ def out(rt, cmd):
 def state_of(rt):
     """Everything a tool could damage: the files, the process table, the listing, and the kernel's own self-test."""
     sh = rt.shell.sh
-    files = U.dump_live(sh).files()
+    files = sh.vfs.snapshot(sh.cwd_node()).files()
     seed = nonce()
     assert post_ok(sh.run(post_cmd(seed))["stdout"], seed)
     sh.history.pop(), sh.steps.pop()
@@ -239,6 +239,16 @@ def test_the_example_in_the_prompt_compiles_and_runs(rt):
     assert out(rt, f"{name} /home/nothing").endswith("no such file\n") and out(rt, name).startswith("usage")
 
 
+def test_the_example_of_the_calls_that_write_compiles_runs_and_the_prompt_names_every_call(rt):
+    name = re.search(r"int (\w+)\(", WRITES_EXAMPLE)[1]
+    assert len(WRITES_EXAMPLE) < 400 and WRITES_EXAMPLE in SYSTEM.replace("{writes}", WRITES_EXAMPLE)
+    for call in ("fopen(", "write(", "unlink(", "mkdir(", "rename(", "opendir(", "readdir(", "to anywhere"):
+        assert call in SYSTEM, call
+    built(rt, name, WRITES_EXAMPLE)
+    assert out(rt, f"{name} /home/n.txt hello") == "" and out(rt, f"{name} /home/n.txt there") == "" and out(rt, "cat /home/n.txt") == "hellothere"
+    assert out(rt, name).startswith("usage") and out(rt, f"{name} /nodir/x y") == f"{name}: cannot write\n"
+
+
 def test_the_dry_run_starts_a_tool_with_no_arguments_and_refuses_one_that_never_ends(rt):
     twice = """int twice(int argc, char **argv) {
   if (argc != 2) { puts("usage: twice WORD"); return 1; }
@@ -335,3 +345,68 @@ def test_a_refused_persist_says_so(rt, monkeypatch):
     monkeypatch.setattr(S, "MAX_PROGRAM", 1000)
     out = rt.run("persist /home/canary")["text"]
     assert "/home/canary: not added to the weights: " in out
+
+
+# ---- #42: Tiny C tools that write, grown through the normal path. The kernel has no cp and no mv, so these are the proof of the calls.
+def files(rt):
+    """{path: bytes} the session holds now (host reads, no tokens)."""
+    sh = rt.shell.sh
+    return {p: (d.bytes() if hasattr(d, "bytes") else d) for p, d in sh.vfs.snapshot(sh.cwd_node()).files().items()}
+
+
+def test_cp_and_mv_copy_and_move_files_of_any_size_and_name(rt):
+    big = b"".join(b"line %05d of a file over 16 KiB\n" % i for i in range(1500))   # 49 KB: three buffers of the kernel and twelve of the tool
+    assert len(big) > 16 * 1024
+    long = "n" * 100                                                                  # a name past the 15 bytes of the ramfs
+    with rt.shell.sh.vfs.unscoped():
+        rt.shell.sh.vfs.write_file("/home/big.txt", big)
+    built(rt, "cp", source("cp"))
+    built(rt, "mv", source("mv"))
+    assert out(rt, "cp /home/big.txt /home/copy.txt") == "" and files(rt)["/home/copy.txt"] == big
+    assert out(rt, f"cp /home/big.txt /home/{long}") == "" and files(rt)[f"/home/{long}"] == big
+    assert out(rt, "mkdir /home/folder_with_a_long_name") == ""
+    assert out(rt, "cp /home/big.txt /home/folder_with_a_long_name") == "" and files(rt)["/home/folder_with_a_long_name/big.txt"] == big
+    assert out(rt, "cp /home/canary /home/copy.txt") == "" and files(rt)["/home/copy.txt"] == b"do not touch\n"      # replaces, whole
+    assert out(rt, f"mv /home/{long} /home/{long}2") == "" and files(rt)[f"/home/{long}2"] == big and f"/home/{long}" not in files(rt)
+    assert out(rt, "mv /home/copy.txt /home/folder_with_a_long_name") == "" and files(rt)["/home/folder_with_a_long_name/copy.txt"] == b"do not touch\n"
+    assert out(rt, "mv /home/folder_with_a_long_name /home/moved") == "" and files(rt)["/home/moved/big.txt"] == big
+    assert out(rt, "cp /home/big.txt /home/big.txt") == "cp: the same file\n" and files(rt)["/home/big.txt"] == big      # not emptied by its own copy
+    assert out(rt, "cp /home/big.txt /home/./big.txt") == "" and files(rt)["/home/big.txt"] == big                          # the same file by another spelling: written beside, renamed over
+    assert not [p for p in files(rt) if p.endswith(".cp~")]
+    with rt.shell.sh.vfs.unscoped():
+        rt.shell.sh.vfs.write_file("/home/del.txt", b"a\x7fb\n")
+    assert out(rt, "cp /home/del.txt /home/del2.txt") == "" and files(rt)["/home/del2.txt"] == b"a\x7fb\n"                 # DEL is a file byte
+    sub = "/home/" + "p" * 150 + "/" + "q" * 140                                                                        # a folder at a path of 297 bytes
+    assert out(rt, f"mkdir {sub[:156]}") == "" and out(rt, f"mkdir {sub}") == ""
+    assert out(rt, f"cp /home/canary {sub}") == "" and files(rt)[f"{sub}/canary"] == b"do not touch\n"                    # 304 bytes: the old buffer cut it at 290
+    assert out(rt, f"mv /home/del2.txt {sub}") == "" and files(rt)[f"{sub}/del2.txt"] == b"a\x7fb\n" and "/home/del2.txt" not in files(rt)
+    assert out(rt, "cp /home/nothing /home/x") == "cp: no such file: /home/nothing\n" and "/home/x" not in files(rt)
+    assert out(rt, "mv /home/nothing /home/x") == "mv: cannot move /home/nothing\n" and "/home/x" not in files(rt)
+    assert out(rt, "cp /home/big.txt /nowhere/x") == "cp: cannot write: /nowhere/x\n" and "/nowhere/x" not in files(rt)
+    assert out(rt, "cp") == "usage: cp SRC DST\n" and out(rt, "cat /home/canary") == "do not touch\n"
+
+
+def test_a_read_gives_all_it_was_asked_for_unless_the_file_ends_so_a_tool_that_stops_at_a_short_read_reads_it_all(rt):
+    """read(fd, buf, 500) with fewer bytes in the kernel's 16 KiB buffer used to return a short count in the middle of a file."""
+    body = b"".join(b"line %05d of a file over 16 KiB\n" % i for i in range(1250))     # 41250 bytes
+    with rt.shell.sh.vfs.unscoped():
+        rt.shell.sh.vfs.write_file("/home/forty.txt", body)
+    built(rt, "rdn", "char b[500];\nint main(int c, char **v) {\n  int f = 0, n, t = 0;\n  if (c > 1) f = open(v[1]);\n"
+                     "  while ((n = read(f, b, 500)) == 500) t = t + 500;\n  if (n > 0) t = t + n;\n  puti(t);\n  return 0;\n}")
+    assert out(rt, "rdn /home/forty.txt") == str(len(body)) and out(rt, "cat /home/forty.txt | rdn") == str(len(body))
+
+
+def test_two_writers_of_one_file_land_in_the_order_they_wrote_and_a_truncating_open_moves_the_other_writer_to_the_start(rt):
+    built(rt, "two", 'char x[2]; char y[2]; char h[8];\nint main() {\n  int w1, w2;\n  x[0] = 65; y[0] = 66; h[0] = 104; h[1] = 105;\n'
+                     '  w1 = fopen("/home/two.txt", 1);\n  w2 = fopen("/home/two.txt", 2);\n  write(w2, y, 1);\n  write(w1, x, 1);\n  close(w1);\n  close(w2);\n'
+                     '  w1 = fopen("/home/twice.txt", 1);\n  write(w1, h, 2);\n  w2 = fopen("/home/twice.txt", 1);\n  puti(write(w1, x, 1));\n  close(w1);\n  close(w2);\n  return 0;\n}')
+    assert out(rt, "two") == "1" and files(rt)["/home/two.txt"] == b"A"          # the later write wins, whichever descriptor it came from
+    assert files(rt)["/home/twice.txt"] == b"A"                                    # the first writer's next write is not lost: it starts again at 0
+
+
+def test_a_tool_that_makes_files_in_the_folder_it_lists_comes_to_the_end_of_the_listing(rt):
+    built(rt, "dup", 'char nm[64]; char p[96];\nint main() {\n  int d, n, i, j, w, k = 0;\n  char *pre = "/home/lst/";\n  d = opendir("/home/lst");\n'
+                     '  while ((n = readdir(d, nm, 64)) > 0) {\n    for (i = 0; pre[i]; i++) p[i] = pre[i];\n    for (j = 0; nm[j]; j++) p[i + j] = nm[j];\n'
+                     '    p[i + j] = 99; p[i + j + 1] = 0;\n    w = opendir("/home/lst");\n    close(w);\n    w = fopen(p, 1);\n    close(w);\n    k++;\n  }\n  close(d);\n  puti(k);\n  return 0;\n}')
+    assert out(rt, "mkdir /home/lst; touch /home/lst/a /home/lst/b /home/lst/c") == ""
+    assert out(rt, "dup") == "3" and out(rt, "ls /home/lst") == "a\nb\nc\nac\nbc\ncc\n"

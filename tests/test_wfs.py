@@ -10,6 +10,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tmk import dma, splice as S, userfs as U  # noqa: E402
+import dma_mount  # noqa: E402
 from tmk.evolve import EvolvingShell, LiveKernel, make_proposer  # noqa: E402
 from tmk.kernel import BUILD, KERNEL_BIN, input_tokens, ksyms_path, reference_trace  # noqa: E402
 from tmk.runner import ENGINE  # noqa: E402
@@ -58,7 +59,7 @@ def wfs():
     missing = sh.run("persist nope")
     fs = U.UserFS()
     fs.set_file("/tmp/long", LONG)
-    dma.mount(sh.sh, fs)                                 # a file over the old 512 bytes, put in through the ramfs tables
+    dma_mount.mount(sh.sh, fs)                                 # a file over the old 512 bytes, put in through the ramfs tables
     long_rec = sh.run("persist /tmp/long")
     sh.close()
     yield {"live": live, "p1": p1, "p3": p3, "after": after, "missing": missing, "long": long_rec}
@@ -164,7 +165,7 @@ def test_a_128_kib_file_is_persisted_into_a_live_engine_and_present_after_a_cold
     sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9)
     fs = U.UserFS()
     fs.set_file("/tmp/big128k", data)
-    assert dma.mount(sh.sh, fs)["via"] == "dma"
+    assert dma_mount.mount(sh.sh, fs)["via"] == "dma"
     rec = sh.run("persist /tmp/big128k")
     sh.close()
     assert len(rec["persist"]) == 1 and rec["persist"][0]["pass"] and rec["persist"][0]["live"] and rec["persist"][0]["replay_tokens"] == 0, rec["persist"]

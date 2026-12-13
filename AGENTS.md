@@ -62,7 +62,7 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
    through `sanitize()`.
 6. **Secrets stay in the environment.** Config names the variable; errors, logs and stored documents never hold the value.
 7. **TMK2 header contract** (`tmk/layers.py`): 64-byte header (magic, format/ABI version, `layer_type` BASE=0 USER_FS=1 USER_CODE=2 REFLEX=3 MEMORY=4 EVO=5 PACK=6 SECURITY=7 POLICY=8 CONTEXT=9 TRACE=10, flags, `base_abi_hash`, payload size, checksum). New layers add a type; they do not change the header. Loads are bounds-checked; writes are atomic. `PACK` has subtypes in its body (`ui` and `style` for `ui.tmk` and `style.tmk`, `pack` for `packs/*.tmk`); a new kind of pack is a subtype, not a new type.
-8. **State-dir isolation.** User state (`--state-dir`, default `$XDG_DATA_HOME/tmk-os/default`) lives outside the repo. Never overwrite `user-fs.tmk` with a partial state: a failed mount disables write-back, and a bad layer is quarantined under a unique name.
+8. **State-dir isolation.** User state (`--state-dir`, default `$XDG_DATA_HOME/tmk-os/default`) lives outside the repo. Never overwrite `user-fs.tmk` with a partial state: a file that did not load completely disables write-back, and a bad layer is quarantined under a unique name.
 9. **One place per machine question.** Every engine start takes its device and fastpath flags from `hardware.engine_args()`: never thread a
    parameter for them. An OS-specific call goes in `engine/platform.h` or `tmk/hostos.py`. The engine reads and writes files as bytes.
 10. **Offload is opt-in.** Nothing contacts another machine unless the user gave `--offload` or `$TMK_OFFLOAD`, and a peer's reply is checked
@@ -133,15 +133,15 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
    - *Pop-outs* need `Policy.popouts` above 0, which no built-in profile gives.
 
 ## Known limits
-- ramfs: 32 inodes x 128 KiB per file (FCAP), pipes 128 KiB, command line 511 bytes. The buffers sit at fixed addresses from 0x20000
+- ramfs (the batch engine and a `LiveShell` without a state dir; with one see the next bullet): 32 inodes x 128 KiB per file (FCAP), 15-byte names, pipes 128 KiB, command line 511 bytes. The buffers sit at fixed addresses from 0x20000
   (`kernel/microkernel.c`, "memory map": tool RAM, iobuf, pbuf, tc output, tas tables, fdata last; ends below 8 MiB) so every
   load/store immediate stays below 2^16. A byte through `cat` costs about 160 tokens and through `wc` about 240, so a full file is one
   `cat` turn (21M tokens) and a session (50M) holds about two of them. `tas`: up to 16384 instructions and 4096 labels, about 4700
   tokens per instruction. A splice may not take the program past 2^17 instructions.
 - A session ends at the engine's `--max-gen`: 50M generated tokens by default (about 25 KB of typed commands), 200M for the engine of
-  `Runtime` (the cockpit), which passes `max_gen` through `LiveShell`/`EvolvingShell`. `user-fs.tmk` is mounted and read back by writing
-  the ramfs tables in RAM (`tmk/dma.py`, no tokens, anything the ramfs holds). Only a state it cannot represent (name over 15 bytes,
-  control bytes in a file, ...) is typed, capped at `MOUNT_BYTE_BUDGET` (`tmk/userfs.py`).
+  `Runtime` (the cockpit), which passes `max_gen` through `LiveShell`/`EvolvingShell`. With a state dir the files live in the host
+  VFS (`tmk/vfs.py`, served to the engine through its host-call stop, no mount and no size limit); `user-fs.tmk` is read at open and
+  written back by `LiveShell.sync`. Without one the ramfs is as before (`tmk/dma.py`).
 - **Typed text is at most 1 KiB** (`Runtime.write_file`, the `persist` action): a typed byte costs about 1000 tokens. Anything larger
   goes through `dma` (`Runtime.build` writes its source that way, up to 128 KiB).
 - Context costs about 6 MB per million tokens on the compiled circuit, 550 MB with `--no-fused` (memory follows the tokens used, never
@@ -174,7 +174,10 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
   described in the same step (its changelog says `by` and each edit). A rename keeps every key of the entry, with the usage under the new name; a replacement keeps none.
   A rename also renames the function in the stored source (`tc -n` starts the function called like the tool, else `main`). The tool is the function named like it (else `main`); it may take `(int argc, char **argv)`; `return n` is its exit status.
   Output goes through `putc puti puts print` (`puts` adds a newline); `getchar()` and `getc(fd)` give -1 at the end, `open(path)` -1 for a
-  missing file, `read(fd, buf, n)` needs a tool array. No bit operators, `struct`, `switch`, `do`, `sizeof`, casts, `printf`, `malloc`,
+  missing file, `read(fd, buf, n)` needs a tool array. A tool changes files with `fopen(path, mode)` (1 truncate, 2 append; -1 refused), `write(fd, buf, n)` (a tool
+  array, not an argument or a literal), `unlink`, `mkdir`, `rename`, `opendir` and `readdir(h, buf, n)` (0 end, 1 file, 2 folder); a tool whose frame calls `tmk_fopen`,
+  `tmk_unlink`, `tmk_mkdir`, `tmk_rename` or `tmk_wfs_open` is a **writer** (`tas.writes_files`, the one place that says so): its line is judged as a `>` to anywhere, never a
+  reflex, and `:evolve` never changes a writer nor makes one (docs/ARCHITECTURE.md, Files). A new file call in the kernel's tool ABI is a new row of `FILE_WRITERS` or a test that it cannot write. No bit operators, `struct`, `switch`, `do`, `sizeof`, casts, `printf`, `malloc`,
   `#include`. The whole subset is in the comment at the top of `kernel/builtins/tc.c`; the prompt for a model that writes tools is
   `SYSTEM` in `tmk/cockpit.py` (keep both true together: `tests/test_tc_tools.py` builds the prompt's example). Check a tool as
   `tests/test_tc_tools.py` does: compute the expected output in Python, run it through the real engine.

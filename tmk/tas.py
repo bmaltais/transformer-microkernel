@@ -90,6 +90,23 @@ def parse_frame(text):
     return {"name": name, "ins": ins, "text": text}
 
 
+# The kernel calls a tool can make that reach a file: open it for writing (tmk_fopen), remove, make or move one, or the weight-native
+# materializer. tmk_write alone cannot: its fd 0 is a read-only file or a pipe, its fd 1 is the console, a pipe or the target of a `>` the
+# line shows, and a descriptor from tmk_open is read-only (tests/test_vfs_live.py holds each of these to it).
+FILE_WRITERS = frozenset({"tmk_fopen", "tmk_unlink", "tmk_mkdir", "tmk_rename", "tmk_wfs_open"})
+
+
+def writes_files(entry) -> bool:
+    """True when the grown tool of this journal entry may create, change, move or remove a file: its frame calls one of FILE_WRITERS. The
+    one place that says so, and from the spliced code alone (never the name, the usage or the source). Fails closed: an entry without a
+    frame that parses (a `text` entry, a broken frame) may do anything."""
+    try:
+        frame = parse_frame(entry["frame"])
+    except (KeyError, TypeError, ValueError):
+        return True
+    return any(rel in FILE_WRITERS for _, _, rel in frame["ins"])
+
+
 def verify_body(fr, ksyms):
     """Host verifier (spec 3.6 steps 3-6) on the position-independent body. A tool is one or more functions. The starts are
     pc 0 and the start each `return` declares (return imm = ~(pc - start)); an internal call may only target a start, a return

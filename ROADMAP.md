@@ -185,7 +185,7 @@ Bit-exact engine speedups (token traces identical to the previous engine and the
 - [x] **Base-ABI upgrade**: `user-code.tmk` hash != ROM hash -> working kernel reset to the ROM, data mounted unchanged, every
   `/src/*.c` and `/src/builtins/*.c` rebuilt in-weights (`tc` -> `tas` -> gated live splice); failures are reported and skipped,
   the previous `user-code.tmk` stays in `slots/`.
-- Limits: ramfs is 32 inodes x 128 KiB (FCAP; see AGENTS.md); `write` refuses control bytes other than `\n`/`\t` (files never carry protocol bytes);
+- Limits: the batch ramfs is 32 inodes x 128 KiB (FCAP; see AGENTS.md; a session with a state dir has host files, #42); `write` refuses control bytes other than `\n`/`\t` (files never carry protocol bytes);
   `/src/builtins/*.c` are tc tools added to the ext chain, not replacements of the clang builtins.
 
 ## Milestone 3: cockpit ([#10](https://github.com/bmaltais/transformer-microkernel/issues/10))

@@ -72,14 +72,14 @@ class DirStore:
 
 class LayerStore:
     """Documents in user-fs.tmk. Every put rewrites the layer with the file entries it holds untouched, under the state dir's
-    lock, so a sync of the live ramfs (which keeps the documents) and a put cannot lose each other's data."""
+    lock, so a sync of the live files (which keeps the documents) and a put cannot lose each other's data."""
 
     def __init__(self, state):
         self.state = state
 
     def get(self, path):
         with self.state.lock:
-            return (load_userfs(self.state)[0].docs or {}).get(check_path(path))
+            return (load_userfs(self.state, 0)[0].docs or {}).get(check_path(path))
 
     def put(self, path, data):
         self._edit(lambda docs: docs.__setitem__(check_path(path), bytes(data)))
@@ -89,11 +89,11 @@ class LayerStore:
 
     def list(self, prefix="/"):
         with self.state.lock:
-            return sorted(p for p in (load_userfs(self.state)[0].docs or {}) if p.startswith(prefix))
+            return sorted(p for p in (load_userfs(self.state, 0)[0].docs or {}) if p.startswith(prefix))
 
     def _edit(self, change):
         with self.state.lock:
-            fs, _ = load_userfs(self.state)
+            fs, _ = load_userfs(self.state, 0)
             fs.docs = dict(fs.docs or {})
             res = change(fs.docs)
             save_userfs(self.state, fs)

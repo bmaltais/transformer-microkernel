@@ -40,11 +40,14 @@ class Runtime(FakeRuntime):
         self.dirs = {"/": ["home/", "a.txt"], "/home": ["x"], "/other": []}
         self.entries, self.apart, self.apart_calls = [], {"ok": True, "text": "int main() { return 0; }\n", "error": ""}, []
 
-    def run(self, cmd, tag=None):
-        res = super().run(cmd, tag)
+    def run(self, cmd, tag=None, watch=None):
+        res = super().run(cmd, tag, watch)
         if cmd.startswith("cd "):
             self.where = cmd[3:].strip()
         return res
+
+    def names(self, folder):
+        return self.dirs.get(folder)
 
     def paths(self, prefix):
         head = prefix[:prefix.rfind("/") + 1]

@@ -32,7 +32,12 @@
  *   - DMA            : '\\x01peek <addr> <len>' reads kernel RAM (hex), '\\x01poke <file>' writes it, at a wait point and with
  *                   no token generated: the (address, byte) pairs go straight into the RAM attention head's table.
  *                   <file> = records of u32 addr, u32 len, bytes (little endian).
- *   - mount checkpoint: '\\x01save <tag> <path>' stores the session at a wait point; --mount-checkpoint <tag> <path> resumes it.
+ *   - host call    : in --interactive, after the kernel emits out(06) at its own "i32.const 6; output" (vcall, kernel/microkernel.c) the engine
+ *                   stops before the store8 that takes the answer, writes byte 0x06, and serves '\\x01peek' and '\\x01poke' (only these) until a line
+ *                   that is not a meta command arrives (the host sends an empty one; EOF = no host): then the store8 gets byte 1 (0 at EOF).
+ *                   It is not a turn boundary: no snapshot, no gen_mark, g_cancel, limits and waits untouched, the blocked time is not
+ *                   counted, and a poke is logged in the armed turn, so a cancel or a limit undoes it with the turn. Batch sessions have no
+ *                   host: the store gets 0 and no input byte is consumed. User output of 0x06 elsewhere goes to the host as SUB (0x1a).
  *   - watchdog     : --max-tokens/--timeout-ms (batch), --turn-max-tokens/--turn-timeout-ms or
  *                   '\\x01limit T MS' (interactive, per turn: abort = restore the turn's KV snapshot);
  *                   '\\x01restore' undoes the last armed turn. See "watchdog (Phase 3.5)" below.
@@ -317,7 +322,7 @@ struct Pool {
 struct Tok { int adv = 0; bool jump = false; int byte = -1; int out = -1; };
 struct LiveIO {
     std::vector<char> store8;   // per program counter: opcode is i32.store8
-    std::vector<char> wait_pc;  // per program counter: the "i32.const 5; output" of getc_in (only these signal wait_input)
+    std::vector<char> wait_pc;  // per program counter: 1 = the "i32.const 5; output" of getc_in (wait_input), 2 = the "i32.const 6; output" of vcall (a host call); only these signal
     std::vector<Tok> tk;        // per vocab id
     std::vector<int> byte_id;   // byte value -> token id ("xx")
     bool interactive = false;
@@ -326,6 +331,11 @@ struct LiveIO {
     size_t in_pos = 0;
     long waits = 0, injected = 0;
 };
+
+static char wait_kind(const std::vector<std::string>& ops, const std::vector<uint32_t>& imms, size_t pc) {
+    if (pc == 0 || ops[pc] != "output" || ops[pc - 1] != "i32.const") return 0;
+    return imms[pc - 1] == 5 ? 1 : imms[pc - 1] == 6 ? 2 : 0;
+}
 
 static void load_program_ops(LiveIO& io, const char* path) {
     std::ifstream f(path, std::ios::binary); std::string t; bool in = false; int k = 0;
@@ -339,7 +349,7 @@ static void load_program_ops(LiveIO& io, const char* path) {
     }
     for (size_t pc = 0; pc < ops.size(); pc++) {
         io.store8.push_back(ops[pc] == "i32.store8");
-        io.wait_pc.push_back(pc > 0 && ops[pc] == "output" && ops[pc - 1] == "i32.const" && imms[pc - 1] == 5);
+        io.wait_pc.push_back(wait_kind(ops, imms, pc));
     }
     io.ops = ops; io.imms = imms;
 }
@@ -477,7 +487,7 @@ static bool apply_splice(Model& m, LiveIO& io, const std::string& path, Undo& u,
     io.store8.assign(new_n, 0); io.wait_pc.assign(new_n, 0);
     for (int pc = 0; pc < new_n; pc++) {
         io.store8[pc] = io.ops[pc] == "i32.store8";
-        io.wait_pc[pc] = pc > 0 && io.ops[pc] == "output" && io.ops[pc - 1] == "i32.const" && io.imms[pc - 1] == 5;
+        io.wait_pc[pc] = wait_kind(io.ops, io.imms, (size_t)pc);
     }
     for (int l = 0; l < m.L; l++) if (saved[l]) build_knots(m.ly[l]);
     *gen_out = gen; *knots_out = nk;
@@ -524,7 +534,7 @@ static long g_timeout_ms = 0, g_turn_max_tokens = 0, g_turn_timeout_ms = 0;
 // while its turn is running (LiveShell.cancel).
 static volatile sig_atomic_t g_cancel = 0;
 struct TurnSnap {
-    bool valid = false; size_t pos = 0, ids_n = 0; int seq = 0, generated = 0; long cursor = 0; bool at_start = false, awaiting = false;
+    bool valid = false; size_t pos = 0, ids_n = 0; int seq = 0, generated = 0; long cursor = 0; bool at_start = false; int awaiting = 0;
     uint32_t last4[4] = {0, 0, 0, 0};
 };
 
@@ -567,9 +577,7 @@ static void ram_poke(FastHead& hd, const RamHead& r, long long addr, int byte, i
 // Serialisation goes through an in-memory buffer so the whole body is covered by a trailing 64-bit checksum (word-wise
 // multiply/rotate mix: ~GB/s, so it does not eat the boot-time win) and every length is bounds-checked against the bytes
 // that are actually left before anything is allocated. Any problem -> ckpt_load returns false and the engine boots normally.
-// --mount-checkpoint TAG PATH: the same file format with TAG in the key, written on request ('\x01save TAG PATH', after a DMA
-// mount). It is tried before --boot-checkpoint; the host names it by (base ABI hash, user-fs hash).
-static std::string g_ckpt_path, g_ckpt_key, g_mount_tag, g_mount_path;
+static std::string g_ckpt_path, g_ckpt_key;
 static uint64_t ckpt_hash(const char* p, size_t n) {
     const uint64_t C1 = 0x9E3779B185EBCA87ull, C2 = 0xC2B2AE3D27D4EB4Full;
     uint64_t h = 0x2545F4914F6CDD1Dull ^ (uint64_t)n; size_t i = 0;
@@ -689,7 +697,7 @@ static bool ckpt_load(const std::string& path, const std::string& ckey, std::vec
         CkptRd r{buf.data(), buf.data() + buf.size() - 8};
         std::vector<char> key; std::vector<int> nids; CkptState nst; uint64_t nh = 0;
         if (!(rv(r, key) && std::string(key.begin(), key.end()) == ckey && rp(r, nst) && rv(r, nids))) return false;
-        if (nst.pos + 1 != nids.size() || nst.at_start < 0 || nst.at_start > 1 || nst.awaiting < 0 || nst.awaiting > 1) return false;
+        if (nst.pos + 1 != nids.size() || nst.at_start < 0 || nst.at_start > 1 || nst.awaiting < 0 || nst.awaiting > 2) return false;
         for (int id : nids) if (id < 0 || id >= V) return false;
         if (fx && !r_fused(r, *fx, nids)) return false;
         if (!rp(r, nh) || nh != hulls.size()) return false;
@@ -738,7 +746,7 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
     auto t0 = Clock::now();
     int seq = 0;
     // cursor tracking (only with --program): mirrors fetch_sum(delta_cursor) in the graph
-    long cursor = 0; bool at_start = false, awaiting = false; uint32_t last4[4] = {0, 0, 0, 0};
+    long cursor = 0; bool at_start = false; int awaiting = 0; uint32_t last4[4] = {0, 0, 0, 0};   // awaiting: 0 no, 1 wait_input (5), 2 a host call (6)
     double blocked = 0; long gen_mark = 0; auto seg0 = Clock::now();
     TurnSnap snap; bool turn_armed = false; long turn_gen0 = 0; Clock::time_point turn_t0 = t0; const char* abort_why = nullptr;
     long aborts = 0; double snap_seconds = 0;
@@ -752,18 +760,49 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
     auto drop_snap = [&]() { if (snap.valid) { for (auto& hd : hulls) hd.disarm(); if (fx) fx->disarm(); } snap.valid = false; };
     bool resume = false; long emitted = 0; size_t pos0 = 0; double ckpt_seconds = 0; const char* ckpt_state = "off";
     const bool ckpt = io && io->interactive && !g_ckpt_path.empty();
-    if (ckpt || (io && io->interactive && !g_mount_path.empty())) {
+    if (ckpt) {
         auto c0 = Clock::now(); CkptState st;
-        bool mounted = !g_mount_path.empty() && ckpt_load(g_mount_path, g_ckpt_key + " mount " + g_mount_tag, ids, hulls, fx.get(), st, m.V);
-        if (!mounted && fx && !g_mount_path.empty()) make_fused();
-        if (mounted || (ckpt && ckpt_load(g_ckpt_path, g_ckpt_key, ids, hulls, fx.get(), st, m.V))) {
+        if (ckpt_load(g_ckpt_path, g_ckpt_key, ids, hulls, fx.get(), st, m.V)) {
             resume = true; pos0 = st.pos; seq = st.seq; r.generated = st.generated; cursor = st.cursor;
             at_start = st.at_start; awaiting = st.awaiting; for (int i = 0; i < 4; i++) last4[i] = st.last4[i];
-            ckpt_state = mounted ? "mounted" : "loaded";
+            ckpt_state = "loaded";
         } else { ckpt_state = "miss"; if (fx) make_fused(); }
         ckpt_seconds = secs(c0, Clock::now());
     }
     auto state = [&](size_t pos) { return CkptState{pos, seq, r.generated, cursor, (char)at_start, (char)awaiting, {last4[0], last4[1], last4[2], last4[3]}}; };
+    // DMA meta commands, at a wait point (the last turn can no longer be undone: the snapshot goes) and in a host call (mid_turn: the turn's snapshot stays,
+    // and the pokes are logged in it, so a cancel or a limit after the call undoes them with everything else)
+    auto meta_peek = [&](const std::string& line) {
+        long long a = 0, n = 0;
+        if (sscanf(line.c_str() + 6, "%lld %lld", &a, &n) != 2 || a < 0 || a > (1LL << 40) || n < 0 || n > (1 << 24) || (!fx && ram.l < 0)) printf("{\"ok\": false, \"error\": \"peek: bad range or no RAM head\"}\n");
+        else {
+            std::string hex; hex.reserve((size_t)n * 2); const char* dig = "0123456789abcdef";
+            for (long long i = 0; i < n; i++) { int b = fx ? fx->peek(a + i) : ram_peek(hulls[ram.l * H + ram.h], ram, a + i); hex.push_back(dig[b >> 4]); hex.push_back(dig[b & 15]); }
+            printf("{\"ok\": true, \"hex\": \"%s\"}\n", hex.c_str());
+        }
+    };
+    auto meta_poke = [&](const std::string& line, size_t pos, Clock::time_point s0, bool mid_turn) {
+        std::string b; const std::string path = line.substr(6); bool ok = fx || ram.l >= 0;
+        const plat::FileInfo fi = plat::file_info(path);
+        if (!fi.ok || !fi.regular || fi.size > (1u << 25)) ok = false;
+        else { std::ifstream f(path, std::ios::binary); b.resize((size_t)fi.size); ok = ok && f.read(&b[0], (std::streamsize)b.size()); }
+        std::vector<std::pair<uint32_t, std::pair<size_t, uint32_t>>> recs; size_t o = 0, total = 0;   // parsed whole before anything is written
+        while (ok && o < b.size()) {
+            uint32_t h[2]; if (b.size() - o < 8) { ok = false; break; }
+            memcpy(h, b.data() + o, 8); o += 8;
+            if (h[1] > b.size() - o || (uint64_t)h[0] + h[1] > (1u << 24)) { ok = false; break; }
+            recs.push_back({h[0], {o, h[1]}}); o += h[1]; total += h[1];
+        }
+        if (!ok) printf("{\"ok\": false, \"error\": \"poke: bad file or no RAM head\"}\n");
+        else {
+            if (!mid_turn) drop_snap();                        // the last turn can no longer be undone
+            for (auto& q : recs) for (uint32_t i = 0; i < q.second.second; i++) {
+                int v = (unsigned char)b[q.second.first + i];
+                if (fx) fx->poke(q.first + i, v, (long long)pos); else ram_poke(hulls[ram.l * H + ram.h], ram, q.first + i, v, seq - 1);
+            }
+            printf("{\"ok\": true, \"bytes\": %zu, \"seconds\": %.6f}\n", total, secs(s0, Clock::now()));
+        }
+    };
     for (size_t pos = pos0; pos < ids.size(); pos++) {
       int next = 0;
       if (!resume) {
@@ -773,13 +812,13 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
             if (t.adv) {
                 long off = 0;
                 if (t.jump) off = (long)(int32_t)(last4[0] | (last4[1] << 8) | (last4[2] << 16) | (last4[3] << 24));
-                // out(05) signals wait_input only when emitted by getc_in's output instruction
-                if (t.out == 5 && cursor >= 0 && cursor < (long)io->wait_pc.size() && io->wait_pc[cursor]) awaiting = true;
+                // out(05) signals wait_input, out(06) a host call, only when emitted by getc_in's or vcall's own output instruction (a host call only in --interactive: a batch session has no host, the store gets 0)
+                if ((t.out == 5 || t.out == 6) && cursor >= 0 && cursor < (long)io->wait_pc.size() && io->wait_pc[cursor] == t.out - 4 && (t.out == 5 || io->interactive)) awaiting = t.out - 4;
                 cursor += 1 + off;
                 at_start = true;
             } else at_start = false;
-            if (t.out >= 0 && t.out != 5 && io->interactive) { fputc(t.out, stdout); emitted++; }
-            if (t.out == 5 && !awaiting && io->interactive) { fputc(0x1a, stdout); emitted++; }  // user data 0x05 -> SUB, never a wait signal
+            if (t.out >= 0 && t.out != 5 && t.out != 6 && io->interactive) { fputc(t.out, stdout); emitted++; }
+            if ((t.out == 5 || t.out == 6) && awaiting != t.out - 4 && io->interactive) { fputc(0x1a, stdout); emitted++; }  // user data 0x05 / 0x06 -> SUB, never a signal
         }
 #ifdef TMK_FUSED
         if (fx) { if (pos) next = fx->step(ids[pos], (i64)pos); else fx->start(); }
@@ -846,7 +885,29 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
             for (int i = 0; i < m.head.rows; i++) { double sc = hsc[i]; if (sc > bs) { bs = sc; best = i; } }
             }
           }
-            if (io && awaiting && at_start && cursor >= 0 && cursor < (long)io->store8.size() && io->store8[cursor]) {
+            if (io && awaiting == 2 && at_start && cursor >= 0 && cursor < (long)io->store8.size() && io->store8[cursor]) {
+                // a host call (vcall): print 0x06 and serve peek / poke until a line that is not a meta command comes (the host sends an empty one), then inject 1
+                // as this store8's value (0 at the end of input). Not a turn boundary: no snapshot, no gen_mark, g_cancel, limits and waits untouched, and the time
+                // blocked is not the turn's (turn_t0 and seg0 move by it, compute_seconds leaves it out). splice, restore and the rest wait for a wait point.
+                auto b0 = Clock::now();
+                fputc(6, stdout); fflush(stdout);
+                std::string line; int ch; bool eof;
+                while (true) {
+                    line.clear(); eof = true;
+                    while ((ch = fgetc(stdin)) != EOF) { eof = false; if (ch == '\n') break; line.push_back((char)ch); }
+                    if (eof || line.empty() || line[0] != '\x01') break;
+                    auto s0 = Clock::now();
+                    fputc(1, stdout);
+                    if (line.compare(1, 5, "peek ") == 0) meta_peek(line);
+                    else if (line.compare(1, 5, "poke ") == 0) meta_poke(line, pos, s0, true);
+                    else printf("{\"ok\": false, \"error\": \"only peek and poke during a host call\"}\n");
+                    fflush(stdout);
+                }
+                auto b1 = Clock::now(); blocked += secs(b0, b1); seg0 += b1 - b0; turn_t0 += b1 - b0;
+                best = io->byte_id[eof ? 0 : 1];
+                awaiting = 0;
+            } else
+            if (io && awaiting == 1 && at_start && cursor >= 0 && cursor < (long)io->store8.size() && io->store8[cursor]) {
                 // wait_input: inject the next host byte as this store8's value token
                 if (io->in_pos >= io->input.size() && io->interactive) {
                     if (io->waits == 0 && !resume && emitted == 0 && !g_ckpt_path.empty()) {
@@ -913,41 +974,9 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
                             if (!snap.valid) printf("{\"ok\": false, \"error\": \"no turn snapshot (watchdog not armed)\"}\n");
                             else { long drop = (long)ids.size() - (long)snap.ids_n; restore(pos); drop_snap();
                                    printf("{\"ok\": true, \"restored_context\": %zu, \"dropped_tokens\": %ld}\n", ids.size(), drop); }
-                        } else if (line.compare(1, 5, "peek ") == 0) {
-                            long long a = 0, n = 0;
-                            if (sscanf(line.c_str() + 6, "%lld %lld", &a, &n) != 2 || a < 0 || a > (1LL << 40) || n < 0 || n > (1 << 24) || (!fx && ram.l < 0)) printf("{\"ok\": false, \"error\": \"peek: bad range or no RAM head\"}\n");
-                            else {
-                                std::string hex; hex.reserve((size_t)n * 2); const char* dig = "0123456789abcdef";
-                                for (long long i = 0; i < n; i++) { int b = fx ? fx->peek(a + i) : ram_peek(hulls[ram.l * H + ram.h], ram, a + i); hex.push_back(dig[b >> 4]); hex.push_back(dig[b & 15]); }
-                                printf("{\"ok\": true, \"hex\": \"%s\"}\n", hex.c_str());
-                            }
-                        } else if (line.compare(1, 5, "poke ") == 0) {
-                            std::string b; const std::string path = line.substr(6); bool ok = fx || ram.l >= 0;
-                            const plat::FileInfo fi = plat::file_info(path);
-                            if (!fi.ok || !fi.regular || fi.size > (1u << 25)) ok = false;
-                            else { std::ifstream f(path, std::ios::binary); b.resize((size_t)fi.size); ok = ok && f.read(&b[0], (std::streamsize)b.size()); }
-                            std::vector<std::pair<uint32_t, std::pair<size_t, uint32_t>>> recs; size_t o = 0, total = 0;   // parsed whole before anything is written
-                            while (ok && o < b.size()) {
-                                uint32_t h[2]; if (b.size() - o < 8) { ok = false; break; }
-                                memcpy(h, b.data() + o, 8); o += 8;
-                                if (h[1] > b.size() - o || (uint64_t)h[0] + h[1] > (1u << 24)) { ok = false; break; }
-                                recs.push_back({h[0], {o, h[1]}}); o += h[1]; total += h[1];
-                            }
-                            if (!ok) printf("{\"ok\": false, \"error\": \"poke: bad file or no RAM head\"}\n");
-                            else {
-                                drop_snap();                        // the last turn can no longer be undone
-                                for (auto& q : recs) for (uint32_t i = 0; i < q.second.second; i++) {
-                                    int v = (unsigned char)b[q.second.first + i];
-                                    if (fx) fx->poke(q.first + i, v, (long long)pos); else ram_poke(hulls[ram.l * H + ram.h], ram, q.first + i, v, seq - 1);
-                                }
-                                printf("{\"ok\": true, \"bytes\": %zu, \"seconds\": %.6f}\n", total, secs(s0, Clock::now()));
-                            }
-                        } else if (line.compare(1, 5, "save ") == 0) {       // save <tag> <path>: a checkpoint --mount-checkpoint <tag> <path> resumes
-                            size_t sp = line.find(' ', 6);
-                            bool ok = sp != std::string::npos && !g_ckpt_key.empty() && g_undo.empty()
-                                      && ckpt_save(line.substr(sp + 1), g_ckpt_key + " mount " + line.substr(6, sp - 6), ids, hulls, fx.get(), state(pos));
-                            printf("{\"ok\": %s, \"seconds\": %.6f}\n", ok ? "true" : "false", secs(s0, Clock::now()));
-                        } else printf("{\"ok\": false, \"error\": \"unknown meta command\"}\n");
+                        } else if (line.compare(1, 5, "peek ") == 0) meta_peek(line);
+                        else if (line.compare(1, 5, "poke ") == 0) meta_poke(line, pos, s0, false);
+                        else printf("{\"ok\": false, \"error\": \"unknown meta command\"}\n");
                         fflush(stdout);
                     }
                     if (!eof) { io->input = line; io->input.push_back('\n'); }
@@ -967,7 +996,7 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
                 int v = io->in_pos < io->input.size() ? (unsigned char)io->input[io->in_pos++] : 0;
                 if (io->byte_id[v] < 0) { fprintf(stderr, "no byte token for 0x%02x\n", v); exit(3); }
                 best = io->byte_id[v];
-                awaiting = false;
+                awaiting = 0;
                 io->injected++;
             }
             resume = false;
@@ -1064,7 +1093,6 @@ int main(int argc, char** argv) {
         else if (a == "--device" && i + 1 < argc) g_device = argv[++i];
         else if (a == "--circuit-hash") print_hash = true;
         else if (a == "--outputs-only") outputs_only = true;
-        else if (a == "--mount-checkpoint" && i + 2 < argc) { g_mount_tag = argv[++i]; g_mount_path = argv[++i]; }
         else if (a == "--boot-checkpoint") g_ckpt_path = argv[++i];
         else pos.push_back(a);
     }
@@ -1161,7 +1189,7 @@ int main(int argc, char** argv) {
         std::vector<short> info; std::vector<unsigned char> pcf;
         if (use_io) {
             for (const Tok& t : batch_io.tk) { info.push_back((short)t.adv); info.push_back((short)t.jump); info.push_back((short)t.byte); info.push_back((short)t.out); }
-            for (size_t pc = 0; pc < batch_io.store8.size(); pc++) pcf.push_back((unsigned char)(batch_io.store8[pc] | (batch_io.wait_pc[pc] << 1)));
+            for (size_t pc = 0; pc < batch_io.store8.size(); pc++) pcf.push_back((unsigned char)(batch_io.store8[pc] | ((batch_io.wait_pc[pc] == 1) << 1)));
         }
         std::function<void(int, const TmkCudaResult*, const unsigned short*)> emit = [&](int j, const TmkCudaResult* cr, const unsigned short* toks) {
             if (outputs_only) { std::vector<unsigned short> v(toks, toks + cr->tokens); write_tokens(j, v); }

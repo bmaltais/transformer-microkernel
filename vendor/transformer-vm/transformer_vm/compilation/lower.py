@@ -1079,7 +1079,8 @@ def _expand_shr_s(c: int, local_a: int) -> list[WasmInstr]:
     """
     if c == 0:
         return []
-    if c >= 32:
+    # [transformer-microkernel fix #42] 31 is the sign alone too (clang's `x < 0 ? -1 : 0`); the unsigned fallback below gave 1
+    if c >= 31:
         return [
             _instr(OP_LOCAL_SET, local_a),
             _instr(OP_I32_CONST, -1),
@@ -1523,13 +1524,17 @@ def lower_hard_ops(func: FuncBody, num_params: int = 0) -> FuncBody:
             lowered_count += 1
             continue
 
-        # Runtime OR (no preceding const): a b i32.or → select(1, a, b)
+        # Runtime OR (no preceding const), of two truth values: a b i32.or → select(1, a, b)
+        # [transformer-microkernel fix #42] it was select(a, 1, b): 0 | 0 gave 1 and 0 | 1 gave 0
         if ins.opcode == OP_I32_OR:
             local_a = temp_base
+            local_b = temp_base + 1
             new_instrs.extend(
                 [
                     _instr(OP_LOCAL_SET, local_a),  # save b
+                    _instr(OP_LOCAL_SET, local_b),  # save a
                     _instr(OP_I32_CONST, 1),  # push 1
+                    _instr(OP_LOCAL_GET, local_b),  # push a
                     _instr(OP_LOCAL_GET, local_a),  # push b (condition)
                     _instr(OP_SELECT),  # if b != 0: 1, else: a
                 ]

@@ -26,7 +26,7 @@ static int cmd_write(void) {
     }
     fd = open(argv[first], mode);
     if (fd < 0) { err("write", "cannot write", argv[first]); return 1; }
-    write(fd, iobuf, n);
-    close(fd);
+    if (write(fd, iobuf, n) != n) { close(fd); err("write", "write failed", argv[first]); return 1; }
+    if (close(fd) < 0) { err("write", "write failed", argv[first]); return 1; }
     return 0;
 }

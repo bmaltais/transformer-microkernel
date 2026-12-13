@@ -34,6 +34,7 @@ from .hostos import group_kwargs, kill_group
 from .kernel import ROOT, compile_kernel, input_tokens, session_input
 from .layers import LayerError
 from .shell import missing_commands
+from .tas import writes_files
 from .userfs import CODE_NAME, TOOL_KINDS, commit_usercode
 
 FENCE = chr(96) * 3
@@ -691,6 +692,46 @@ class GateTimeout(RuntimeError):
     pass
 
 
+def run_with_files(model, program, ksyms, script, after, max_gen, timeout):
+    """run_batch for one session that may change files: the lines of `script` run with the files in a throwaway VFS (a state dir of its
+    own, made here and removed), then the kernel's ramfs comes back and the lines of `after` run on it. `ksyms`: where the program's
+    symbols are (a staged program has none beside it). Bounded as run_batch is: `max_gen` tokens and `timeout` seconds in all.
+    Nothing of the user's is opened: the state dir is new. Same result shape as run_batch; "halted" is False after an abort."""
+    from .runtime import link_or_copy      # (a symlink needs a privilege on Windows)
+    from .shell import LiveShell
+
+    tmp = tempfile.mkdtemp(prefix="tmk_gate_")
+    try:
+        prog = os.path.join(tmp, "microkernel.txt")
+        link_or_copy(os.path.abspath(program), prog)
+        shutil.copyfile(ksyms, os.path.splitext(prog)[0] + ".ksyms.json")
+        out, aborted, used, deadline = [], None, 0, time.time() + timeout
+        sh = LiveShell(model, prog, state_dir=os.path.join(tmp, "state"), max_gen=max_gen, checkpoint="")
+        try:
+            for k, line in enumerate([*script, *after]):
+                if k == len(script):
+                    sh.files_off()
+                left = deadline - time.time()
+                if left <= 0:
+                    raise GateTimeout(f"engine exceeded {timeout:.0f}s")
+                if used >= max_gen:
+                    aborted = "tokens"
+                    break
+                step = sh.run(line, max_tokens=max_gen - used, timeout_ms=int(left * 1000))
+                if step.get("aborted") or sh.halted is not None:
+                    aborted = step.get("aborted") or "halted"
+                    break
+                out.append(step["stdout"])
+                used += step["generated_tokens"]
+        except BaseException:
+            sh.kill()
+            raise
+        sh.close(sync=False)
+        return {"stdout": "".join(out), "halted": aborted is None, "aborted": aborted}
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 class PostFailure(RuntimeError):
     """The in-weights POST failed on freshly promoted weights (the promotion is reverted). args = (why, target_gen)."""
 
@@ -1292,7 +1333,7 @@ class EvolvingShell:
                  post_max_tokens=POST_MAX_TOKENS, post_timeout_ms=POST_TIMEOUT_MS, state_dir=None, base_abi=None,
                  base_dir=None, **gate):
         """state_dir (Milestone 2): user state lives in a TMK2 overlay dir instead of a session replay: user-fs.tmk is
-        mounted after boot and synced on sync()/close(); hot-swaps carry the ramfs by dump + mount (no replay). When
+        the host's file system, built after boot and synced on sync()/close(); hot-swaps hand the same files to the new engine (no replay). When
         user-code.tmk was built against another Base ROM (base_abi_hash mismatch; base_abi defaults to the repo ROM)
         the working kernel is reset to the Base ROM (base_dir, when live.out_dir is the state dir's code/) and every
         /src/*.c and /src/builtins/*.c is rebuilt in-weights (tc -> tas -> live splice)."""
@@ -1347,7 +1388,7 @@ class EvolvingShell:
             self.restored = rehydrate(self.sh, session)
             self.restored["wfs_clear_tokens"] = wfs_tok
         self.pool = WorkerPool(self.ev, self.ledger, workers).start() if workers > 0 else None
-        if need_rebuild and "bytes" not in self.sh.mounted:   # a refused mount has no sources to rebuild from: try again next start
+        if need_rebuild:
             try:
                 self.upgrade = self.rebuild_user_code(prev_hash, prev_meta, lost, left)
             except BaseException:   # Ctrl+C in the rebuild: the caller never gets this object, so the engine ends here
@@ -1396,7 +1437,7 @@ class EvolvingShell:
         tas = f"/tmp/.uc{time.time_ns() % 10**8}.tas"   # unique scratch path, never a user file
         while tas in self.sh.userfs.files():
             tas = tas[:-4] + "x.tas"
-        with self._manifest_follows_rebuild():
+        with self._manifest_follows_rebuild(), self.sh.vfs.unscoped():   # host work: the policy's scopes are for the user's lines
             for src in srcs:
                 name = src.rsplit("/", 1)[1][:-2]
                 info = {"name": name, "src": src}
@@ -1439,7 +1480,7 @@ class EvolvingShell:
         return {**meta, "seconds": round(time.time() - t0, 3)}
 
     def sync(self):
-        """:sync - atomic write-back of the live ramfs into user-fs.tmk."""
+        """:sync - atomic write-back of the live files into user-fs.tmk."""
         return self.sh.sync()
 
     # ---------------------------------------------------------------- persistence
@@ -1485,41 +1526,30 @@ class EvolvingShell:
         re-runs itself on the new weights), then retire the old engine.
         On any failure the new engine is killed and the old session stays live."""
         t0 = time.time()
-        new = None
+        new, hist, replay, post = None, [], 0, None
         try:
             with self.ev.lock:  # artifacts are consistent while we start the new engine
                 gen = self.live.generation
                 new = self._LS(self.live.path("bin"), self.live.path("txt"), threads=self.threads, max_gen=self.max_gen)
-            if self.state is not None:   # Milestone 2: carry the ramfs by dump + mount (no replay log)
-                from .userfs import dump_live, mount_live
-
-                fs = dump_live(self.sh)
-                hist = []
-                m = mount_live(new, fs)
-                if m["errors"]:   # B1: never continue on a truncated ramfs
-                    raise RuntimeError(f"hot_swap: user-fs mount on the new weights failed: {m['errors'][:3]}")
-                replay = m["tokens"]
-                new.state, new.base_abi, new.userfs, new.mounted = self.state, self.base_abi, fs, m
-                if self.sh._mount_had_errors:   # the ramfs was never complete, so the new engine may not write it back either
-                    new._mount_had_errors, m["errors"] = True, self.sh.mounted["errors"]
-            else:
+            if self.state is None:
                 hist = self._without(self._replay(), skip)
                 replay = self._clear_wfs(new) if hist else 0
                 for ln in hist:
                     replay += new.run(ln)["generated_tokens"]
             new.steps = []
-            post = None
             if check_post and self.post_check:   # POST on the promoted weights before the old engine is retired
                 post = self.run_post(new)
                 if not post["ok"]:
                     raise PostFailure(post["why"], gen)
+            if self.state is not None:   # Milestone 2: the files are the host's: the new engine gets the same VFS (no replay log, no tokens).
+                new.adopt(self.sh)       # Last, so nothing that can fail has run on the user's files
         except BaseException:
             if new is not None:
                 new.kill()
             raise
         old, self.sh = self.sh, new
         try:
-            old.close(sync=False)   # ramfs handed over by dump+mount; the new shell owns write-back
+            old.close(sync=False)   # the files were handed over; the new shell owns write-back
         except Exception:  # noqa: BLE001
             old.kill()
         self.gen = gen
@@ -1837,19 +1867,30 @@ class EvolvingShell:
             return False
         return check(out)
 
-    def _engine_gate(self, binp, txt, script, check, probe=True):
+    def _engine_gate(self, binp, txt, script, check, probe=True, files=False):
         """Batch run of the staged spliced weights under the watchdog: cold boot + the tool's case, then (M3) the
         ramfs probe and 'post <nonce>'. The probe must match the current live weights running the same script (a tool
         that corrupts kernel memory / the ramfs is caught); POST must match post_expected(nonce).
+        `files`: the tool may change files (tas.writes_files). The case then runs with the files in a throwaway VFS, never the user's
+        (run_with_files), and the probe and POST run on the kernel's own ramfs afterwards: whatever the tool did to files stays in the
+        throwaway, anything it did to the kernel's own state still shows in the probe and is refused.
         None = pass, else the reason."""
         from .selfcheck import nonce, post_cmd, post_ok
 
         seed = nonce()
         full = script + RAMFS_PROBE + post_cmd(seed) + "\n"
         budget = self.SPLICE_GATE_TOKENS + self.post_max_tokens
+        timeout = min(self.ev.gate_timeout, 300.0)
+
+        def run(b, t):
+            if not files:
+                return run_batch(b, t, [full], max_gen=budget, timeout=timeout)[0]
+            from .kernel import ksyms_path
+            return run_with_files(b, t, ksyms_path(self.live.path("txt")), script.splitlines(), (RAMFS_PROBE + post_cmd(seed)).splitlines(),
+                                  budget, timeout)
         try:
             jobs = [(binp, txt)] + ([(self.live.path("bin"), self.live.path("txt"))] if probe else [])
-            res = [run_batch(b, t, [full], max_gen=budget, timeout=min(self.ev.gate_timeout, 300.0))[0] for b, t in jobs]
+            res = [run(b, t) for b, t in jobs]
         except GateTimeout as e:
             return f"watchdog timeout ({e})"
         except RuntimeError as e:
@@ -1932,7 +1973,8 @@ class EvolvingShell:
                 if oracle == "self":   # zero-oracle dry run of the spliced weights in the C++ engine under the watchdog
                     t1 = time.time()
                     why = self._engine_gate(os.path.join(stage, "microkernel.bin"), os.path.join(stage, "microkernel.txt"),
-                                            script, check, probe=entry.get("kind") != "wfs")
+                                            script, check, probe=entry.get("kind") != "wfs",
+                                            files=entry.get("kind") == "tas" and writes_files(entry))
                     rec["gate_s"] = round(time.time() - t1, 3)
                     if why:
                         rec["reason"] = "engine gate failed: " + why

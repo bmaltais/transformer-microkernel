@@ -19,8 +19,10 @@
  *             calls, ++ -- (both forms) on locals, globals, elements and pointers, unary - ! , * / % + - < <= > >= == !=
  *             && || (short circuit, 0 or 1), ?:, = += -= *= /= %= (also as an expression). Pointer + int and pointer - int
  *             scale by the element size; char * minus char * is an int. No bit operators, shifts or comma operator.
- *   runtime   putc putchar puti puts("lit") print("lit") getchar open read getc close strlen strcmp atoi (a function of the
- *             same name in the file wins); puts adds \n. puts/print of a literal print it a word at a time; of a char *
+ *   runtime   putc putchar puti puts("lit") print("lit") getchar open read getc close strlen strcmp atoi, and for files fopen(path, mode)
+ *             (mode 0 read, 1 truncate and create, 2 append and create; -1 for a folder or when it cannot) write(fd, buf, n) unlink(path)
+ *             mkdir(path) rename(old, new) opendir(path) readdir(fd, buf, n) (0 at the end, 1 a file, 2 a folder; the name in buf)
+ *             (a function of the same name in the file wins); puts adds \n. puts/print of a literal print it a word at a time; of a char *
  *             variable use puts(s). / % and puti call the kernel exports tmk_div tmk_mod tmk_puti (C semantics, truncating
  *             division, x/0 = 0, x%0 = x). Tool memory is written only through tmk_sb/tmk_sw (tool RAM only): a wild store
  *             changes nothing outside it. All output goes through tmk_putc (control bytes are dropped).
@@ -392,7 +394,8 @@ static int tc_args(void) {
     tc_want(')');
     return n;
 }
-/* builtin ids: 1 putc 2 putchar 3 puti (void) 4 puts 5 print 6 getchar 7 open 8 read 9 getc 10 close 11 strlen 12 strcmp 13 atoi */
+/* builtin ids: 1 putc 2 putchar 3 puti (void) 4 puts 5 print 6 getchar 7 open 8 read 9 getc 10 close 11 strlen 12 strcmp 13 atoi
+ * 14 fopen 15 write 16 unlink 17 mkdir 18 rename 19 opendir 20 readdir */
 static void tc_call(int i, int at) {
     int kind = tc_sk[i], id = tc_sv[i], n, l = tc_sl[i];
     char *o;
@@ -412,7 +415,7 @@ static void tc_call(int i, int at) {
     tc_lv = id <= 3 ? 4 : 0;
     if (id == 6) { tc_const(0); TI("call tmk_getc\n"); }
     else if (id == 2) TI("call tmk_putc\n");
-    else {                                  /* call tmk_<name>: a builtin's name is at most 6 bytes, copied as 2 words */
+    else {                                  /* call tmk_<name>: a builtin's name is at most 8 bytes (opendir and readdir are 7), copied as 2 words */
         tc_m("call tmk_", 9);
         o = tc_ob + tc_on;
         *(int *)o = *(int *)tc_sn[i]; *(int *)(o + 4) = *(int *)(tc_sn[i] + 4);
@@ -787,10 +790,8 @@ static int cmd_tc(void) {
         else out = argv[i];
     }
     if (!out) { err("tc", "usage: tc in.c [-n name] -o out.tas", 0); return 1; }
-    tc_n = slurp(1);
+    tc_n = slurp(1);   /* a source of 128 KiB or more is refused there ("too big"), never cut */
     if (tc_n < 0) return 1;
-    if (tc_n >= PIPECAP) tc_n = PIPECAP - 1;
-    iobuf[tc_n] = 0;
     tc_gen++; tc_eat = -1;
     if (!tc_cls['a']) {                        /* the byte tables are built once */
         for (i = 'a'; i <= 'z'; i++) tc_cls[i] = 4;
@@ -806,7 +807,7 @@ static int cmd_tc(void) {
     tc_on = 0; tc_p = 0; tc_bad = 0; tc_lab = 0; tc_nlab = 0; tc_ng = 0; tc_nl = 0; tc_nv = 2; tc_sb = 0; tc_dep = 0; tc_ts = 0;
     tc_ram = TMK_RAM; tc_nstr = 0; tc_nf = 0; tc_pass = 1; tc_brk = -1; tc_lastf = -1;
     tc_reg("0int 0char 0void 0if 0else 0while 0for 0return 0break 0continue 0const 0static ", 6);
-    tc_reg("1putc 1putchar 1puti 1puts 1print 0getchar 1open 3read 1getc 1close 1strlen 2strcmp 1atoi ", 4);
+    tc_reg("1putc 1putchar 1puti 1puts 1print 0getchar 1open 3read 1getc 1close 1strlen 2strcmp 1atoi 2fopen 3write 1unlink 1mkdir 2rename 1opendir 3readdir ", 4);
     TI("call F0\n"); TI("drop\n");
     tc_next();
     if (!tc_tk) tc_fail("syntax", 0);
@@ -843,7 +844,7 @@ static int cmd_tc(void) {
     if (tc_bad) return 1;
     fd = open(out, M_TRUNC);
     if (fd < 0) { err("tc", "cannot write", out); return 1; }
-    write(fd, tc_ob, tc_on);
-    close(fd);
+    i = write(fd, tc_ob, tc_on);
+    if (close(fd) < 0 || i != tc_on) { err("tc", "write failed", out); return 1; }
     return 0;
 }

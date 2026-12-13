@@ -1,5 +1,6 @@
 """Phase 3.6: in-weights Tiny C compiler 'tc' -> tas -> zero-replay live splice -> native weight-executable tool.
 clang, wasmtime and the reference interpreter are patched to raise for the whole pipeline (zero external oracle)."""
+import contextlib
 import json
 import os
 import sys
@@ -9,6 +10,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tmk import dma, kernel as K, userfs as U  # noqa: E402
+import dma_mount  # noqa: E402
 from tmk.evolve import EvolvingShell, make_proposer  # noqa: E402
 from tmk.kernel import KERNEL_BIN, shell_segments  # noqa: E402
 from tmk.runner import ENGINE  # noqa: E402
@@ -48,6 +50,24 @@ def boom(*a, **k):
     raise AssertionError("external compiler/oracle used")
 
 
+@contextlib.contextmanager
+def _no_wasmtime():
+    """`import wasmtime` fails inside. (mock.patch.dict(sys.modules) would also forget every module imported meanwhile, yaml's among them, and the
+    next import of it would break the C loader of the tests that run after this module.)"""
+    had = sys.modules.get("wasmtime", _ABSENT)
+    sys.modules["wasmtime"] = None
+    try:
+        yield
+    finally:
+        if had is _ABSENT:
+            sys.modules.pop("wasmtime", None)
+        else:
+            sys.modules["wasmtime"] = had
+
+
+_ABSENT = object()
+
+
 @pytest.fixture(scope="module")
 def tc_session():
     """Four consecutive sessions on one live kernel (each boots the spliced weights, no replay): keeps every session's
@@ -56,7 +76,7 @@ def tc_session():
     r = {"live": live, "tmp": tmp}
     with mock.patch.object(K, "compile_kernel", boom), mock.patch("tmk.evolve.compile_kernel", boom), \
             mock.patch.object(K, "reference_trace", boom), mock.patch.object(K, "wasmtime_stdout", boom), \
-            mock.patch.dict(sys.modules, {"wasmtime": None}):
+            _no_wasmtime():
         def session():
             sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9,
                                turn_max_tokens=30_000_000)
@@ -145,7 +165,8 @@ def test_tiny_c_runtime_avoids_unlowerable_sign_idioms():
             if x.opcode in (0x71, 0x72):   # i32.and / i32.or: lowered as select(), exact only for 0/1 operands or a constant mask
                 assert prev.opcode == 0x41 or 0x45 <= prev.opcode <= 0x4F, (nm, j)
     abi = {"tmk_ram", "tmk_sb", "tmk_sw", "tmk_ix", "tmk_p4", "tmk_seek", "tmk_lit", "tmk_puts", "tmk_argc", "tmk_argv", "tmk_open",
-           "tmk_read", "tmk_getc", "tmk_close", "tmk_strlen", "tmk_strcmp", "tmk_atoi"}
+           "tmk_read", "tmk_getc", "tmk_close", "tmk_strlen", "tmk_strcmp", "tmk_atoi", "tmk_fopen", "tmk_write", "tmk_unlink", "tmk_mkdir", "tmk_rename",
+           "tmk_opendir", "tmk_readdir"}
     assert len(checked) >= 10 and abi <= checked, abi - checked
 
 
@@ -757,9 +778,42 @@ def test_tc_more_than_a_thousand_labels():
     sh = LiveShell(max_gen=200_000_000)
     fs = U.UserFS()
     fs.set_file("/tmp/l.c", src.encode())
-    assert dma.mount(sh, fs)["via"] == "dma"
+    assert dma_mount.mount(sh, fs)["via"] == "dma"
     out = strip_echo(sh.run("tc /tmp/l.c -o /tmp/l.s")["stdout"])
     files = dma.dump(sh).files()
     sh.close()
     assert out == "" and "/tmp/l.s" in files, out
     assert_same(src, files["/tmp/l.s"].decode())
+
+
+# #42 added builtins to tc (fopen write unlink mkdir rename opendir readdir). A source that does not use them must compile to the same bytes
+# as before: the sha256 (first 16 hex digits) of `tc SRC -n x -o OUT` for every Tiny C source in the repo, recorded with the compiler of
+# the commit before the change. A function of one of those names in a source still wins over the builtin.
+SAME_BYTES = {"packs/pseudo/pseudo.c": "63134df2a95f43fd", "packs/textkit/nl.c": "5b725ecb21b99f7a", "packs/textkit/rev.c": "9402a4071bb99652",
+              "tests/tc_tools/suite.c": "cd71fbeacecb4140", "tests/tc_tools/topwords.c": "d32fd6897eccad65"}
+SHADOWING = """int write(int fd, char *b, int n) { return n + 1; }
+int rename(char *a) { return 7; }
+int mkdir;
+int readdir() { return 3; }
+int main() { puti(write(1, "x", 2)); puti(rename("a")); puti(readdir()); return 0; }
+"""
+
+
+def test_old_sources_compile_to_the_same_bytes_and_a_function_of_a_new_name_wins(tmp_path):
+    import hashlib
+
+    from tmk.shell import LiveShell
+
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with LiveShell(state_dir=str(tmp_path / "s")) as sh:
+        def compile_(src):
+            with sh.vfs.unscoped():
+                sh.vfs.write_file("/tmp/g.c", src.encode())
+            err = strip_echo(sh.run("tc /tmp/g.c -n x -o /tmp/g.tas")["stdout"])
+            with sh.vfs.unscoped():
+                return err, sh.vfs.read_file("/tmp/g.tas") if not err else b""
+        for path, want in SAME_BYTES.items():
+            err, tas = compile_(open(os.path.join(root, path)).read())
+            assert err == "" and hashlib.sha256(tas).hexdigest()[:16] == want, path
+        err, tas = compile_(SHADOWING)
+        assert err == "" and b"call tmk_write" not in tas and b"call tmk_rename" not in tas and b"call tmk_readdir" not in tas   # the source's own ones

@@ -194,10 +194,10 @@ def _play(rt, cases, cancel):
         yield c, [(res[i]["text"], res[i]["tokens"], not (res[i]["aborted"] or res[i]["missing"])) for i in c.judged]
 
 
-def _reads_first(cases, name):
+def _reads_first(cases, quiet):
     """Cases whose lines only read go first, so no case depends on what another one changed and the live check can run them; the order
     is the same for every candidate."""
-    cases.sort(key=lambda c: any(changes_state(ln, (name,)) for ln in c.lines))
+    cases.sort(key=lambda c: any(changes_state(ln, quiet) for ln in c.lines))
 
 
 def _mismatch(case, outs):
@@ -335,6 +335,9 @@ class Evolution:
         name, rt = request.name, self.rt
         if name in RESERVED:
             return f"{name} is reserved and is never changed", None
+        if name in rt.writers():
+            return (f"{name} can change files, and :evolve compares only what a tool prints and what it costs: a version that no longer wrote "
+                    "the file, or wrote or removed another one, would win. Rewrite it yourself with :compile, or ask a brain to rebuild it"), None
         entry = next((e for e in snap if e.get("name") == name and e.get("kind", "text") in ("text", "tas")), None)
         if request.task:
             if name in rt.commands():
@@ -361,7 +364,7 @@ class Evolution:
         if not self.brains:
             return self._no("there is no brain to ask: add one to the brain registry")
         cases = [_Case([cmd], [0], want=[out], exact=False) for cmd, out in request.examples]
-        _reads_first(cases, name)
+        _reads_first(cases, (name,))
         base = 0
         if incumbent:
             cases, web = self._trace_cases(name)
@@ -474,7 +477,7 @@ class Evolution:
         for d in dict.fromkeys([home, *(c.cwd for c in cases if c.cwd)]):
             try:
                 found += [f"{d.rstrip('/')}/{e['name']}" for e in rt.details(d) if e["type"] == "file" and 0 < e["size"] <= FILE_MAX]
-            except (FileNotFoundError, RuntimeError, ValueError):
+            except (OSError, RuntimeError, ValueError):      # a missing folder, or one the policy does not let a line read
                 continue
         found = [f for f in found if not self._web_read([f"cat {quote(f)}"], "/")]     # a file from the web is no evidence either
         files = [quote(f) for f in found[:MAX_FILE_CASES]]
@@ -506,7 +509,7 @@ class Evolution:
         anchors, total = list(cases), 0
         with _trial(sh, cancel) as rt:
             cases += self._own_cases(rt, name, cases)
-            _reads_first(cases, name)
+            _reads_first(cases, (name,))
             for c, outs in _play(rt, cases, cancel):
                 if outs is not None and all(ok for *_, ok in outs):
                     c.want, c.tokens = [t for t, *_ in outs], sum(n for _, n, _ in outs)
@@ -543,6 +546,8 @@ class Evolution:
                 c.entry = next((e for e in reversed(rt.tool_entries()) if e.get("name") == name), None)
                 if c.entry is None:
                     return self._fail(c, "build", "the build left no tool of that name")
+                if name in rt.writers():      # the trial copy's reading of the new frame: a tool that cannot change files never becomes one that can (the live one is no writer: refused above)
+                    return self._fail(c, "build", "the version can change files, and " + ("the tool it replaces cannot" if incumbent else "a new tool is not built here"))
                 step, tokens = "output", 0
                 for k, (case, outs) in enumerate(_play(rt, cases, cancel), 1):
                     if case.want is None:
@@ -650,15 +655,15 @@ class Evolution:
         self._save()
 
     def _live_check(self, name, cases, cancel):
-        """The cases that only read, on the live runtime (none that changes a file: those ran on the copy). The first difference, or None."""
+        """The cases that only read, on the live runtime (none that changes a file, whatever runs it, a set-up line too). The first difference, or None."""
         rt = self.rt
         if name not in rt.tools():
             return f"{name} is not among the tools"
-        home = rt.cwd()
+        home, quiet = rt.cwd(), (name,)
         try:
             with _watching(rt, cancel):
                 for c in cases:
-                    if c.want is None or any(changes_state(ln, (name,)) for ln in c.lines):
+                    if c.want is None or any(changes_state(ln, quiet) for ln in c.lines):
                         continue
                     for case, outs in _play(rt, [c], cancel):
                         if outs is not None and (bad := _mismatch(case, outs)):

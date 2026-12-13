@@ -1,7 +1,8 @@
 """The live weights behind the cockpit: one engine, one kernel session, files and grown tools that survive a restart.
 
 The session lives in the state dir of Milestone 2 (tmk/userfs.py), nothing else:
-  user-fs.tmk    files, dirs, cwd (mounted at every open) and the cockpit's documents (never mounted)
+  user-fs.tmk    files, dirs, cwd (the host's file system is built from it at every open: tmk/vfs.py) and the cockpit's documents (never mounted)
+  blobs/         the chunks of the big files
   user-code.tmk  stamp of the Base ROM the grown tools were built against; its manifest lists the grown tools with their usage
   code/, kernel/ the working kernel: Base ROM + grown tools, and its journal ext_tools.json
   slots/         rollback slots
@@ -9,7 +10,7 @@ The session lives in the state dir of Milestone 2 (tmk/userfs.py), nothing else:
                  one they ran on)
   runtime.lock   flock: one process per state dir
 
-Opening (also used for a context refresh and for a dead engine) = boot, mount user-fs.tmk, re-run the pending lines.
+Opening (also used for a context refresh and for a dead engine) = boot, build the files from user-fs.tmk, re-run the pending lines.
 Syncing = write user-fs.tmk, then clear pending.json.
 """
 
@@ -25,34 +26,35 @@ import shutil
 import threading
 import time
 import types
+from dataclasses import replace
 
 from . import dma, grown, introspect, userfs
 from . import layers as L
+from . import policy as P
 from .console import instruction_count
 from .evolve import EvolvingShell, LiveKernel, dry_run_ok, resplice_live
 from .kernel import BASE_HELP, BUILD, FCAP, KERNEL_TXT, ROOT, builtin_names, ksyms_path
 from .selfcheck import RESERVED
 from .session import changes_state
-from .shell import missing_commands, sanitize, split_records, strip_echo
+from .shell import missing_commands, sanitize, strip_echo
 from .splice import read_program, verify_append
-from .tas import find_frame, frame_program, parse_frame
+from .tas import find_frame, frame_program, parse_frame, writes_files
 from .userfs import (
     CODE_NAME,
     FS_NAME,
     TOOL_KINDS,
     Pending,
     StateDir,
-    UserFS,
     check_tool,
     lock_state,
     quote,
-    read_saved,
     refresh_code_dir,
 )
+from .vfs import DIR, E_POLICY, VFSError
 
-# kernel limits (kernel/microkernel.c): NINODE 32, NAMELEN 16, FCAP 131072, ARGCAP 512 (one input line, 511 bytes usable)
+# kernel limits (kernel/microkernel.c): FCAP 131072 (what tc and tas read), ARGCAP 512 (one input line, 511 bytes usable), NAMELEN 16 (a tool name)
 LINE_MAX, FILE_MAX, NAME_MAX = 511, FCAP, 15
-TYPED_MAX = 1024   # text typed as echo lines costs about 1000 tokens a byte; a bigger file goes in through dma (Runtime.build)
+TYPED_MAX = 1024   # text typed as echo lines costs about 1000 tokens a byte; a bigger file goes in through the host (Runtime.build)
 # The Runtime's engine ends a session at ENGINE_MAX_GEN generated tokens (--max-gen; other users of LiveShell keep the engine's 50M).
 # Why 200M: the largest program tc can compile needs about 100M tokens for tc and tas, in one session. The compiled circuit
 # keeps its state in int64 arithmetic and the token positions are ints, and the memory is lazy at about 6 MB per million tokens
@@ -67,7 +69,7 @@ ENGINE_MAX_GEN = 200_000_000
 SESSION_TOKENS = ENGINE_MAX_GEN - 1_000_000
 REFRESH_TOKENS, HARD_TOKENS, PENDING_SYNC_TOKENS = 15_000_000, 35_000_000, 3_000_000
 BUILD_TURN_TOKENS = 150_000_000
-# Measured 2026-12-13 (a source written by dma): tc 1250 to 1900 tokens per source byte, tas about 4700 per instruction. The two together
+# Measured 2026-12-13 (a source written by the host): tc 1250 to 1900 tokens per source byte, tas about 4700 per instruction. The two together
 # take 4050 per byte for a dense program (24 KB: 98M), 2700 for an ordinary one (34 KB: 92M), 1200 for one that is half comments.
 # What stops a bigger program is tc's output (128 KiB of assembly, "program too big"), at about 100M; the rest of a longer source can only be
 # comments and blanks, so an estimate stops growing at BUILD_MAX_TOKENS. Each step may use up to BUILD_TURN_TOKENS. The dry run of the new
@@ -75,12 +77,11 @@ BUILD_TURN_TOKENS = 150_000_000
 # One echo line (the typed fallback) costs ~25k + ~1k per char.
 BUILD_FIXED_TOKENS, BUILD_LINE_TOKENS, BUILD_BYTE_TOKENS, BUILD_MAX_TOKENS = 1_000_000, 90_000, 4_200, 150_000_000
 assert REFRESH_TOKENS + HARD_TOKENS < SESSION_TOKENS and max(BUILD_TURN_TOKENS, BUILD_MAX_TOKENS) < SESSION_TOKENS
-MAX_SCAN_DIRS = 64                                        # the kernel has 32 inodes; a scan never lists more than this
+MAX_SCAN_DIRS = 64                                        # the completion cache lists at most this many folders
 SCRATCH_C, SCRATCH_S = "/tmp/_b.c", "/tmp/_b.s"
 _PATH = re.compile(r"[A-Za-z0-9_./-]{1,200}")
-_ANY_PATH = re.compile(r"[^\x00-\x1f\x7f]{1,200}")   # details() quotes its path, so spaces and the like are fine
+_ANY_PATH = re.compile(r"[^\x00-\x1f\x7f]{1,200}")   # a path for details(): spaces and the like are fine
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
-_STAT = re.compile(r"(?P<p>.+): (?P<t>dir|file) inode=\d+ size=(?P<n>\d+)")
 TOOL_FILES = ("microkernel.bin", "microkernel.txt", "ext_tools.json")   # what a swap replaces in code/, in this order
 ENTRY_KEYS = frozenset({"kind", "name", "frame", "source", "generation", "usage"})   # a build tag may not use these
 
@@ -94,14 +95,6 @@ def _tag_problem(tag):
     if not isinstance(tag, dict) or not all(isinstance(k, str) for k in tag) or ENTRY_KEYS & tag.keys():
         return f"the tag is a dict with text keys, none of {sorted(ENTRY_KEYS)}"
     return ""
-
-
-class MountTooBig(RuntimeError):
-    """user-fs.tmk holds more files than a session can load at once (MOUNT_BYTE_BUDGET). Nothing was changed."""
-
-    def __init__(self, state, need):
-        super().__init__(f"{os.path.join(state.path, FS_NAME)} is too big to load: its files need {need} bytes and the limit is "
-                         f"{userfs.MOUNT_BYTE_BUDGET}. The saved files are untouched.")
 
 
 class Aborted(RuntimeError):
@@ -157,19 +150,6 @@ def write_cmds(path, text):
             out[-1] += ";" + s
         else:
             out.append(s)
-    return out
-
-
-def _groups(parts, sep, room=LINE_MAX):
-    """Consecutive groups of `parts` whose `sep`-joined text fits `room` bytes (one kernel input line)."""
-    out = []
-    for p in parts:
-        if len(p) > room:
-            raise ValueError(f"{p!r} is too long for one kernel line")
-        if out and len(sep.join([*out[-1], p])) <= room:
-            out[-1].append(p)
-        else:
-            out.append([p])
     return out
 
 
@@ -247,6 +227,7 @@ class Runtime:
         self._cwd = "/"
         self._cmds: frozenset[str] = frozenset()
         self._tools: frozenset[str] = frozenset()
+        self._writers: frozenset[str] = frozenset()
         self._stats = {"tok_s": 0.0, "instructions": 0, "tools": 0, "weights_mb": 0.0, "post": None, "refreshes": 0}
         self._ctx = self._base_ctx = 0
         self.pending = Pending(self.state.pending_path)
@@ -292,16 +273,13 @@ class Runtime:
                                    max_gen=ENGINE_MAX_GEN, repair=self._repair)
         self.shell.ledger.max_failures = 0   # nothing is ever "ready" to grow or optimize
         sh = self.shell.sh
-        if "bytes" in sh.mounted:   # the mount was refused: nothing is loaded, nothing may be written back
-            sh.kill()
-            raise MountTooBig(st, sh.mounted["bytes"])
         self._announce(sh.mounted, self.shell)
         self._ctx = self._base_ctx = sh.steps[-1]["context_tokens"] if sh.steps else (sh.mounted.get("context") or sh.boot["context"])
         self._publish_kernel()
-        self._tag = read_saved(st).tag()   # the saved file, not sh.userfs: a hot swap during the open leaves a dump there
+        self._tag = sh.userfs.tag()   # the saved state the pending lines ran on
         lines, dropped = self.pending.lines(self._tag)
         self._npend = self._pend_tokens = 0
-        if not lines:
+        if not lines and not sh._mount_had_errors:   # a state that did not load tells nothing about the lines: they stay as they are
             self.pending.clear()   # nothing to run again, and a stale header must not tag the next lines
         if dropped:
             self._note(f"{dropped} command(s) of the last session were not run again: the saved files changed after them")
@@ -309,7 +287,8 @@ class Runtime:
         with self._armed():
             for ln in lines:
                 try:
-                    self._pend_tokens += self._raw(sh, ln)["generated_tokens"]
+                    with sh.vfs.scoped(*(ln.scopes or sh.scopes())):   # under the scopes it first ran under
+                        self._pend_tokens += self._raw(sh, ln)["generated_tokens"]
                 except Aborted:
                     lost += 1
                 except (RuntimeError, OSError, EOFError):   # the engine died on it: it would at every start
@@ -325,8 +304,7 @@ class Runtime:
             self._note(f"{lost} unsaved command(s) of the last session ran too long and were dropped")
             self._sync()
         self._base_ctx = self._ctx
-        with self._armed():
-            self._scan(sh)
+        self._scan(sh)
 
     def _announce(self, mounted, shell):
         """Notes in plain words for what the open found."""
@@ -335,6 +313,9 @@ class Runtime:
         if mounted["errors"]:
             self._note(f"some saved files could not be loaded ({mounted['errors'][0]}); {FS_NAME} is left as it is and is not "
                        "written back")
+        if mounted.get("missing"):
+            self._note(f"{len(mounted['missing'])} saved file(s) lost data in the store and cannot be read: "
+                       f"{', '.join(mounted['missing'][:3])}{' ...' if len(mounted['missing']) > 3 else ''}")
         if shell.interrupted:
             self._note("the last session was cut off while it installed a tool: the kernel was rebuilt from the base build and "
                        "the tools it had saved")
@@ -347,7 +328,7 @@ class Runtime:
             self._note(shell.manifest_note)
 
     def _sync(self):
-        """user-fs.tmk <- the live ramfs, then clear the pending lines. A kill between the two is safe: the file then no longer
+        """user-fs.tmk <- the live files, then clear the pending lines. A kill between the two is safe: the file then no longer
         has the tag the pending lines carry, so they are dropped at the next open. A file that was mounted with errors is never
         overwritten."""
         sh = self.shell.sh
@@ -360,7 +341,7 @@ class Runtime:
 
     def _remember(self, line, tokens):
         """Write-ahead: a state-changing line that ran is on disk before its answer is given."""
-        self.pending.add(self._tag, line)
+        self.pending.add(self._tag, line, self.shell.sh.scopes())
         self._npend += 1
         self._pend_tokens += tokens
 
@@ -370,9 +351,11 @@ class Runtime:
 
     def _publish_kernel(self):
         """What stats(), commands() and tools() report about the weights now (after open and after a splice)."""
-        tools = [t["name"] for t in self._journal() if t.get("kind", "text") in TOOL_KINDS]
+        entries = [t for t in self._journal() if t.get("kind", "text") in TOOL_KINDS]
+        tools = [t["name"] for t in entries]
         with self._st:
             self._tools = frozenset(tools)
+            self._writers = frozenset(t["name"] for t in entries if writes_files(t))
             self._cmds = frozenset(BASE_HELP) | frozenset(builtin_names(self.live.builtins)) | self._tools
             self._stats.update(instructions=instruction_count(self.live.path("txt")) or 0, tools=len(tools),
                                weights_mb=round(os.path.getsize(self.live.path("bin")) / 1e6, 1))
@@ -479,16 +462,17 @@ class Runtime:
         if (n := len(sanitize(cmd).encode())) > LINE_MAX:
             raise ValueError(f"the kernel reads {LINE_MAX} bytes per line and cuts the rest: shorten the line ({n} bytes)")
 
-    def run(self, cmd, tag=None):
+    def run(self, cmd, tag=None, watch=None):
         """One kernel line. {"text", "tokens", "seconds", "missing": [names not found], "aborted": None | "cancelled" | ...}.
         An aborted line was rolled back: it never happened. ValueError for a line the kernel would cut (over LINE_MAX bytes).
-        `tag`: keys for the journal entry of a tool that the line splices (a typed `tas` of a file from the web: {"web": True})."""
+        `tag`: keys for the journal entry of a tool that the line splices (a typed `tas` of a file from the web: {"web": True}).
+        `watch` (gate.Watch): its write(path) and move(old, new) are called by the VFS before a file changes; an exception refuses the change."""
         self.check_line(cmd)
         cmd = sanitize(cmd)
         with self._op("run"):
             self._refresh(self._budget_cap())
             self.shell.turn_max_tokens = self._budget()
-            with self._cancellable_turns():
+            with (watch.hooked(self.shell.sh.vfs) if watch is not None else contextlib.nullcontext()), self._cancellable_turns():
                 step = self.shell.run(cmd, tag)
             miss = missing_commands(step["stdout"])
             self._ctx = step["context_tokens"]
@@ -497,7 +481,7 @@ class Runtime:
                     self._stats["tok_s"] = round(step["generated_tokens"] / step["engine_seconds"]) if step["engine_seconds"] else 0
                 if step.get("tas") or step.get("persist"):
                     self._publish_kernel()    # the line was `tas` / `persist`, which splice
-                if changes_state(cmd, miss):
+                if changes_state(cmd, miss) or self.shell.sh.vfs.changed:   # a tool may write files too
                     self._remember(cmd, step["generated_tokens"])
                     self._rescan()
                     self._sync_if_costly()
@@ -508,17 +492,16 @@ class Runtime:
                     "missing": miss, "aborted": step.get("aborted")}
 
     def _rescan(self):
-        """The completion cache after a line that ran and was recorded. The line happened, so a scan the watchdog or a late
-        cancel aborts is no news of it: the old cache stays."""
-        with contextlib.suppress(Aborted), self._armed() as sh:
-            self._scan(sh)
+        """The completion cache after a line that ran and was recorded."""
+        self._scan(self.shell.sh)
 
     def _sync_if_costly(self):
         if self._pend_tokens > PENDING_SYNC_TOKENS:
             self._sync()
 
     def write_file(self, path, text, parents=False):
-        """Write text into a ramfs file (through echo lines, so the pending lines and the saved files have it).
+        """Write text into a file (through echo lines, so the pending lines and the saved files have it: a write straight into the VFS would
+        need its own kind of pending line to be replayed, and would skip the scopes and the labels the lines pass through).
         parents=True first makes the folders of an absolute path that are missing (the kernel's mkdir takes one level at a time).
         ValueError when the kernel cannot hold it or refuses it."""
         cmds = write_cmds(path, text)
@@ -605,24 +588,14 @@ class Runtime:
             return None, _fail("write", f"the source is {len(source)} bytes: building it takes about {need // 10**6}M tokens and a session "
                                         f"holds {(SESSION_TOKENS - self._ctx) // 10**6}M. Split the program into two tools, or shorten it")
         stage, limit = "write", 0
+        vfs = self.shell.sh.vfs
         try:
-            # the source goes into the ramfs tables directly (no tokens, no line limit); echo lines only when the tables cannot
-            # be written (an older kernel, a removed /tmp)
-            scratch = UserFS()
-            scratch.set_file(SCRATCH_C, source.encode())
-            if dma.mount(self.shell.sh, scratch) is None:
+            # the source goes into the host's files directly (no tokens, no line limit); host work is not bound by the policy's scopes
+            with vfs.unscoped(), self._armed(BUILD_TURN_TOKENS) as sh, self._cancellable_turns():
                 try:
-                    cmds = write_cmds(SCRATCH_C, source)
-                except ValueError as e:   # a text line over LINE_MAX
-                    return None, _fail("write", str(e))
-            else:
-                cmds = []
-            with self._armed(BUILD_TURN_TOKENS) as sh, self._cancellable_turns():
-                for c in cmds:
-                    self._stop_if_cancelled()
-                    err = strip_echo(self._raw(sh, c)["stdout"]).strip()
-                    if err:
-                        return None, _fail("write", err)
+                    vfs.write_file(SCRATCH_C, source.encode())
+                except VFSError as e:
+                    return None, _fail("write", f"the source could not be written to {SCRATCH_C} ({e})")
                 stage = "tc"
                 self._stop_if_cancelled()
                 limit = self._step_limit(sh)
@@ -668,14 +641,12 @@ class Runtime:
         return limit
 
     def _cleanup(self):
-        """Remove the scratch files, whatever happened (unarmed: not cancellable). The kernel lines are not session lines."""
-        sh = self.shell.sh
-        if sh.halted is None and not sh.dead:
-            st = sh.run(f"rm {SCRATCH_C} {SCRATCH_S}")   # the .s is missing after a tc error: rm says so, nothing to do
-            if not st.get("aborted"):
-                sh.history.pop()
-                sh.steps.pop()
-                self._ctx = st["context_tokens"]
+        """Remove the scratch files, whatever happened: host work, no kernel line (the .s is missing after a tc error)."""
+        vfs = self.shell.sh.vfs
+        with vfs.unscoped():
+            for path in (SCRATCH_C, SCRATCH_S):
+                with contextlib.suppress(VFSError):
+                    vfs.remove(path)
 
     # ------------------------------------------------------------------ replace and remove grown tools, copies of the state
     def tool_entries(self):
@@ -737,7 +708,8 @@ class Runtime:
         except Exception as e:  # noqa: BLE001  (a frame that does not verify or fit: the entries are refused)
             return f"{e}"[:400]
         script = "".join(e["name"] + "\n" for e in fresh)   # the dry run of what is new
-        why = self.shell._engine_gate(os.path.join(stage, "microkernel.bin"), os.path.join(stage, "microkernel.txt"), script, dry_run_ok)
+        why = self.shell._engine_gate(os.path.join(stage, "microkernel.bin"), os.path.join(stage, "microkernel.txt"), script, dry_run_ok,
+                                      files=any(writes_files(e) for e in fresh))
         return _plain_reason("engine gate failed: " + why) if why else None
 
     def _put_back(self, prev):
@@ -868,9 +840,9 @@ class Runtime:
         return ("build", name, source, check_tool(os.path.join(self.live.out_dir, "ext_tools.json"), name, usage, by), tag)
 
     def snapshot(self, dest):
-        """A copy of the state that a new Runtime(dest) opens with the same files, cwd and tools: the saved files (after a sync),
-        the stamp of the Base ROM and code/ (weights and journal, linked where the filesystem can). Nothing else: no reflexes,
-        memory, slots or pending lines. RuntimeError when the live session cannot be synced (its files loaded with errors): the
+        """A copy of the state that a new Runtime(dest) opens with the same files, cwd and tools: the saved files (after a sync) and their
+        chunks, the stamp of the Base ROM and code/ (weights and journal, linked where the filesystem can), and a policy.tmk of its own that
+        holds the copy's files to the live scopes and quotas. Nothing else: no reflexes, memory, slots or pending lines. RuntimeError when the live session cannot be synced (its files loaded with errors): the
         saved files are not the session then, so no copy is made. An error while copying leaves `dest` part filled: remove it."""
         with self._op("snapshot"):
             self._refresh()
@@ -882,62 +854,46 @@ class Runtime:
             for src in (st.fs_path, st.code_path):
                 if os.path.exists(src):
                     shutil.copy2(src, dest)
+            vfs = self.shell.sh.vfs      # the copy's lines are held to what the live ones are: its own policy.tmk, never a copy of the live file
+            P.mount(dest, replace(P.DEV, name="trial copy", summary="the scopes and quotas of the session this is a copy of", read=vfs.read,
+                                  write=vfs.write, fs_bytes=vfs.max_bytes, fs_files=vfs.max_files), self.shell.base_abi)
             shutil.copytree(st.code_dir, os.path.join(dest, "code"), ignore=shutil.ignore_patterns("ckpt"), copy_function=link_or_copy)
+            if os.path.isdir(st.blobs.path):   # chunks never change, so a link is a copy; the files of the copy name them
+                shutil.copytree(st.blobs.path, os.path.join(dest, "blobs"), ignore=shutil.ignore_patterns("*.tmp.*"), copy_function=link_or_copy)
 
     def details(self, path="."):
-        """[{"name", "type": "dir"|"file", "size"}] from the kernel's own ls and stat (one stat for all entries). A file path
-        gives one entry. FileNotFoundError for a missing path. Read-only: the turns are undone."""
-        line = f"ls {quote(path)};stat {quote(path)}"
-        if not _ANY_PATH.fullmatch(path) or len(line) > LINE_MAX:
+        """[{"name", "type": "dir"|"file", "size"}] of a folder, or one entry for a file, from the host's files (no kernel line, no
+        tokens), under the scopes the session's lines run under: the refusal is the kernel's (PermissionError "denied by policy").
+        FileNotFoundError for a missing path."""
+        if not _ANY_PATH.fullmatch(path):
             raise ValueError(f"path {path!r}: at most 200 characters, no control characters")
         with self._op("details"):
             self._refresh()
-            with self._armed() as sh, self._cancellable_turns():
-                try:
-                    out = split_records(self._peek(sh, line))
-                    last = out[-1].split("\n", 1)[1].strip().rsplit("\n", 1)[-1] if out else ""
-                    m = _STAT.fullmatch(last)
-                    if m is None:
-                        raise FileNotFoundError(path)
-                    if m["t"] == "file":
-                        return [{"name": path.rstrip("/").rsplit("/", 1)[-1], "type": "file", "size": int(m["n"])}]
-                    names = [n for n in out[0].partition("\n")[2].split("\n") if n]
-                    base = "" if path in (".", "") else path if path.endswith("/") else path + "/"
-                    sizes = self._stat_sizes(sh, [base + n.rstrip("/") for n in names])
-                except Aborted as a:
-                    raise RuntimeError(f"details aborted ({a.reason})") from None
-            return [{"name": n.rstrip("/"), "type": "dir" if n.endswith("/") else "file", "size": sizes.get(base + n.rstrip("/"), 0)}
-                    for n in names]
-
-    def _stat_sizes(self, sh, paths):
-        """{path: size}: one `stat` over quoted paths packed under the line limit. It prints one line per path, in order, so the
-        sizes are paired by position. A path that does not fit a line has no size (0)."""
-        sizes, by_arg = {}, {quote(p): p for p in paths if len(quote(p)) + len("stat ") <= LINE_MAX}
-        for group in _groups(list(by_arg), " ", LINE_MAX - len("stat ")):
-            lines = strip_echo(self._peek(sh, "stat " + " ".join(group))).splitlines()
-            if len(lines) == len(group):
-                for arg, ln in zip(group, lines):
-                    if m := _STAT.fullmatch(ln):
-                        sizes[by_arg[arg]] = int(m["n"])
-        return sizes
+            sh = self.shell.sh
+            full = path if path.startswith("/") else sh.cwd_path().rstrip("/") + "/" + path
+            try:
+                found = sh.vfs.stat(full)
+                if found is None:
+                    raise FileNotFoundError(path)
+                if found[0] != DIR:
+                    return [{"name": path.rstrip("/").rsplit("/", 1)[-1], "type": "file", "size": found[1]}]
+                return [{"name": n, "type": "dir" if t == DIR else "file", "size": max(size, 0)} for n, t, size in sh.vfs.listing(full)]
+            except VFSError as e:
+                if e.code == E_POLICY:
+                    raise PermissionError("denied by policy") from None
+                raise
 
     def _scan(self, sh):
-        """Re-list every directory into the completion cache (read-only turns, undone), breadth first. Paths are quoted, the
-        records are paired with the requests by position, a directory whose `ls` does not fit a line is skipped, and no more
-        than MAX_SCAN_DIRS are listed, so odd names cannot make it loop."""
-        dirs, level, seen, cwd = {}, ["/"], {"/"}, "/"
-        while level and len(dirs) < MAX_SCAN_DIRS:
-            asks = ([("pwd", None)] if not dirs else []) + [(f"ls {quote(d)}", d) for d in level if len(quote(d)) + 3 <= LINE_MAX]
-            who = dict(asks)
-            for group in _groups([c for c, _ in asks], ";"):
-                for cmd, rec in zip(group, split_records(self._peek(sh, ";".join(group)))):
-                    body = rec.partition("\n")[2]
-                    if cmd == "pwd":
-                        cwd = body.strip() or "/"
-                    else:
-                        dirs[who[cmd]] = [n for n in body.split("\n") if n]
-            level = [c for d in level for n in dirs.get(d, []) if n.endswith("/") and (c := d.rstrip("/") + "/" + n[:-1]) not in seen]
-            seen.update(level)
+        """Re-list every folder into the cache from the host's files, breadth first, at most MAX_SCAN_DIRS of them. The cache is the host's
+        own (the folders the files hold, the user's completion); what a brain is shown comes through `names`, which keeps to the read scope."""
+        dirs, level, seen = {}, ["/"], {"/"}
+        with sh.vfs.unscoped():
+            while level and len(dirs) < MAX_SCAN_DIRS:
+                for d in level[:MAX_SCAN_DIRS - len(dirs)]:
+                    dirs[d] = [n + ("/" if t == DIR else "") for n, t, _ in sh.vfs.listing(d) or ()]
+                level = [c for d in level for n in dirs.get(d, []) if n.endswith("/") and (c := d.rstrip("/") + "/" + n[:-1]) not in seen]
+                seen.update(level)
+            cwd = sh.cwd_path()
         with self._st:
             self._dirs, self._cwd = dirs, cwd
 
@@ -952,24 +908,48 @@ class Runtime:
         with self._st:
             return set(self._tools)
 
+    def writers(self):
+        """The grown tools that may create, change, move or remove a file (`tas.writes_files`, from the spliced frame)."""
+        with self._st:
+            return set(self._writers)
+
+    def reflex_commands(self):
+        """The commands a reflex may run: every command but the writers (a reflex is never destructive, and a tool that writes can be)."""
+        with self._st:
+            return set(self._cmds - self._writers)
+
     def cwd(self):
         """The kernel's working directory as of the last listing (refreshed after every state-changing line)."""
         with self._st:
             return self._cwd
 
     def folders(self):
-        """The folders the ramfs holds (absolute paths, "/" among them), from the cached listing that every state-changing line refreshes."""
+        """The folders the files hold (absolute paths, "/" among them), from the cached listing that every state-changing line refreshes."""
         with self._st:
             return frozenset(self._dirs) | {"/"}
 
     def absent(self, paths):
-        """The absolute paths the ramfs no longer holds, from its inode table (no tokens, no turn); None when it cannot be read. The gate drops
-        the label of a path that is gone, so a wrong answer must never say gone for a file that is there: when in doubt, None."""
+        """The absolute paths the files no longer hold, from the host's files (no tokens, no turn); None when they cannot be asked (the runtime
+        is closed). The gate drops the label of a path that is gone, so a wrong answer must never say gone for a file that is there: when in
+        doubt, None."""
         try:
             with self._op("absent"):
-                return dma.absent(self.shell.sh, paths)
+                vfs = self.shell.sh.vfs
+                with vfs.unscoped():
+                    return vfs.absent(paths)
         except (OSError, RuntimeError, ValueError, EOFError):
             return None
+
+    def names(self, folder):
+        """The entries of a folder (a folder with a closing /) as a brain may be shown them, from the cached listing: [] when the policy
+        does not let the session's lines read the folder, None when there is no such folder. `paths` is the user's own completion and
+        stays whole."""
+        with self._st:
+            found = self._dirs.get(folder)
+        if found is None:
+            return None
+        read = self.shell.sh.vfs.read
+        return list(found) if read is None or P.in_scope(folder, read) else []
 
     def paths(self, prefix):
         """Completions of a path prefix from the cached listing (refreshed after every state-changing line)."""

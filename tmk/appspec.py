@@ -48,8 +48,9 @@ class Spec:
     tests: int            # how many passed
 
 
-def load(folder, policy) -> Spec:
-    """The compiled app of a folder that passes every check, or SpecError. `policy`: the effective one the app will run under."""
+def load(folder, policy, writers=()) -> Spec:
+    """The compiled app of a folder that passes every check, or SpecError. `policy`: the effective one the app will run under. `writers`: the
+    grown tools that may change files (`Runtime.writers()`); a check without a session knows none, and `:app` checks again with them."""
     try:
         folder = Path(folder).expanduser().resolve()
         if not folder.is_dir():
@@ -75,7 +76,7 @@ def load(folder, policy) -> Spec:
         key = re.split(r"[.:[]", str(e))[0]
         raise SpecError(f"{HOME.get(key, folder.name)}: {'summary' + str(e)[5:] if key == 'about' else e}") from None
     _changelog(_text(folder, "CHANGELOG.md"), app["version"])
-    problems = _permitted(definition, permissions, policy) or [f"view.toml or handlers.toml: opened and clicked through, the app failed {p}" for p in A.trial(definition)[:1]]
+    problems = _permitted(definition, permissions, policy, writers) or [f"view.toml or handlers.toml: opened and clicked through, the app failed {p}" for p in A.trial(definition)[:1]]
     if not problems:
         count, problems = run_tests(definition, _text(folder, "tests.spec"))
     if problems:
@@ -160,7 +161,7 @@ def _steps(steps, where):
             yield from _steps(s.get(part, ()), f"{where}[{n}].{part}")
 
 
-def _permitted(defn, asked, policy) -> list:
+def _permitted(defn, asked, policy, writers=()) -> list:
     """Problems: what the app does that [permissions] does not say, and what it says that the policy does not allow."""
     try:      # the kernel's own reading of a line (policy.check_line), with the declared folders as the scope
         wants = replace(P.CEILING, name="[permissions]", summary="what the app says it needs", read=tuple(asked["read"]), write=tuple(asked["write"]), build=False)
@@ -173,7 +174,7 @@ def _permitted(defn, asked, policy) -> list:
         for where, step in _steps(handler["do"], f"handlers.toml: on.{name}.do"):
             if "ask" in step and not asked["ask"]:
                 problems.append(f"{where}: it asks a brain; say ask = true under [permissions] in app.toml")
-            elif "run" in step and (why := _line_problem(wants, step, tuple(asked["tools"]))):
+            elif "run" in step and (why := _line_problem(wants, step, tuple(asked["tools"]), tuple(writers))):
                 problems.append(f"{where}: {step['run']!r}: {why}")
     both = policy.narrow(wants)
     for k in ("read", "write"):
@@ -184,18 +185,18 @@ def _permitted(defn, asked, policy) -> list:
     return problems
 
 
-def _line_problem(wants, step, tools) -> str:
+def _line_problem(wants, step, tools, writers=()) -> str:
     for fill in FILLS:
         line = step["run"]
         for slot in slots(line):
             line = line.replace(f"{{{slot}}}", fill)
         try:      # cwd=(): nobody knows where the shell stands when an app runs a line, so a path must be a full one
-            fx = P.check_line(wants, line, (), tools)
+            fx = P.check_line(wants, line, (), tools, writers=writers)
         except P.Denied as e:
-            fx = P.line_effects(line, (), tools)
+            fx = P.line_effects(line, (), tools, writers=writers)
             return f"{e}" + ("; write full paths, such as /tmp/notes" if "relative path" in fx.opaque else "" if fx.opaque or fx.splice
                              else "; a command you grew goes in tools under [permissions]" if fx.code else "; say so under [permissions] in app.toml")
-        if "into" in step and (why := "it would write files" if fx.writes else P.quiet_problem(line)):
+        if "into" in step and (why := "it would write files" if fx.writes or fx.writer else P.quiet_problem(line)):
             return f"a line with into only reads: {why}"
     return ""
 
