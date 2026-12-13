@@ -2,7 +2,7 @@
 
 The session lives in the state dir of Milestone 2 (tmk/userfs.py), nothing else:
   user-fs.tmk    files, dirs, cwd (mounted at every open) and the cockpit's documents (never mounted)
-  user-code.tmk  stamp of the Base ROM the grown tools were built against
+  user-code.tmk  stamp of the Base ROM the grown tools were built against; its manifest lists the grown tools with their usage
   code/, kernel/ the working kernel: Base ROM + grown tools, and its journal ext_tools.json
   slots/         rollback slots
   pending.json   write-ahead: the state-changing lines run since the last sync (replayed at open when the saved state is the
@@ -26,21 +26,24 @@ import threading
 import time
 import types
 
-from . import dma, grown, userfs
+from . import dma, grown, introspect, userfs
+from . import layers as L
 from .console import instruction_count
 from .evolve import EvolvingShell, LiveKernel, dry_run_ok, resplice_live
 from .kernel import BASE_HELP, BUILD, FCAP, KERNEL_TXT, ROOT, builtin_names, ksyms_path
-from . import layers as L
 from .selfcheck import RESERVED
 from .session import changes_state
 from .shell import missing_commands, sanitize, split_records, strip_echo
 from .splice import read_program, verify_append
 from .tas import find_frame, frame_program, parse_frame
 from .userfs import (
+    CODE_NAME,
     FS_NAME,
+    TOOL_KINDS,
     Pending,
     StateDir,
     UserFS,
+    check_tool,
     lock_state,
     quote,
     read_saved,
@@ -79,7 +82,18 @@ _ANY_PATH = re.compile(r"[^\x00-\x1f\x7f]{1,200}")   # details() quotes its path
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
 _STAT = re.compile(r"(?P<p>.+): (?P<t>dir|file) inode=\d+ size=(?P<n>\d+)")
 TOOL_FILES = ("microkernel.bin", "microkernel.txt", "ext_tools.json")   # what a swap replaces in code/, in this order
-ENTRY_KEYS = frozenset({"kind", "name", "frame", "source", "generation"})   # a build tag may not use these
+ENTRY_KEYS = frozenset({"kind", "name", "frame", "source", "generation", "usage"})   # a build tag may not use these
+
+
+def _tag_problem(tag):
+    """Why `tag` cannot go into a journal entry (a dict with text keys that is JSON and does not use a key of the entry itself), or ''."""
+    try:
+        json.dumps(tag)
+    except (TypeError, ValueError) as e:
+        return f"the tag cannot be stored as JSON ({e})"
+    if not isinstance(tag, dict) or not all(isinstance(k, str) for k in tag) or ENTRY_KEYS & tag.keys():
+        return f"the tag is a dict with text keys, none of {sorted(ENTRY_KEYS)}"
+    return ""
 
 
 class MountTooBig(RuntimeError):
@@ -238,10 +252,10 @@ class Runtime:
         self.pending = Pending(self.state.pending_path)
         self._tag = ""                      # UserFS.tag of the saved state the pending lines ran on
         self._npend = self._pend_tokens = 0
-        self.shell = None
+        self.shell, self._repair = None, None     # _repair: (by, reason) of the next open's description of the tools (swap_tools)
         self._lockfd = lock_state(self.state)
         try:
-            from .shadow import sweep   # shadow.py imports this module
+            from .shadow import sweep  # shadow.py imports this module
             sweep(self.state.cache)     # we hold the lock: what a killed trial left there belongs to nobody
             self._open()
         except BaseException:
@@ -275,7 +289,7 @@ class Runtime:
         self.shell = EvolvingShell(live, NoProposer(), os.path.join(st.path, "evolution.jsonl"), workers=0, threads=self.threads,
                                    auto_optimize=False, state_dir=st, base_dir=BUILD,
                                    turn_max_tokens=self.turn_max or None, turn_timeout_ms=self.turn_ms or None,
-                                   max_gen=ENGINE_MAX_GEN)
+                                   max_gen=ENGINE_MAX_GEN, repair=self._repair)
         self.shell.ledger.max_failures = 0   # nothing is ever "ready" to grow or optimize
         sh = self.shell.sh
         if "bytes" in sh.mounted:   # the mount was refused: nothing is loaded, nothing may be written back
@@ -329,6 +343,8 @@ class Runtime:
             self._note("the base kernel changed: the grown tools were moved onto it")
         for f in (up or {}).get("failed", []):
             self._note(f"the tool {f.get('name')} could not be moved onto the new base kernel: {f.get('reason', '')}")
+        if shell.manifest_note:
+            self._note(shell.manifest_note)
 
     def _sync(self):
         """user-fs.tmk <- the live ramfs, then clear the pending lines. A kill between the two is safe: the file then no longer
@@ -354,7 +370,7 @@ class Runtime:
 
     def _publish_kernel(self):
         """What stats(), commands() and tools() report about the weights now (after open and after a splice)."""
-        tools = [t["name"] for t in self._journal() if t.get("kind", "text") in ("text", "tas")]
+        tools = [t["name"] for t in self._journal() if t.get("kind", "text") in TOOL_KINDS]
         with self._st:
             self._tools = frozenset(tools)
             self._cmds = frozenset(BASE_HELP) | frozenset(builtin_names(self.live.builtins)) | self._tools
@@ -454,19 +470,26 @@ class Runtime:
         with self._st:
             self._stats["refreshes"] += 1
 
-    def run(self, cmd):
-        """One kernel line. {"text", "tokens", "seconds", "missing": [names not found], "aborted": None | "cancelled" | ...}.
-        An aborted line was rolled back: it never happened. ValueError for a line the kernel would cut (over LINE_MAX bytes)."""
+    @staticmethod
+    def check_line(cmd):
+        """ValueError for a line `run` refuses: more than one line, or one the kernel would cut (over LINE_MAX bytes). The cockpit asks first,
+        so the user gets this error and not a message about a label that a line which never runs would have needed."""
         if "\n" in cmd:
             raise ValueError("one line at a time")
+        if (n := len(sanitize(cmd).encode())) > LINE_MAX:
+            raise ValueError(f"the kernel reads {LINE_MAX} bytes per line and cuts the rest: shorten the line ({n} bytes)")
+
+    def run(self, cmd, tag=None):
+        """One kernel line. {"text", "tokens", "seconds", "missing": [names not found], "aborted": None | "cancelled" | ...}.
+        An aborted line was rolled back: it never happened. ValueError for a line the kernel would cut (over LINE_MAX bytes).
+        `tag`: keys for the journal entry of a tool that the line splices (a typed `tas` of a file from the web: {"web": True})."""
+        self.check_line(cmd)
         cmd = sanitize(cmd)
-        if len(cmd.encode()) > LINE_MAX:
-            raise ValueError(f"the kernel reads {LINE_MAX} bytes per line and cuts the rest: shorten the line ({len(cmd.encode())} bytes)")
         with self._op("run"):
             self._refresh(self._budget_cap())
             self.shell.turn_max_tokens = self._budget()
             with self._cancellable_turns():
-                step = self.shell.run(cmd)
+                step = self.shell.run(cmd, tag)
             miss = missing_commands(step["stdout"])
             self._ctx = step["context_tokens"]
             if not step.get("aborted"):
@@ -527,29 +550,32 @@ class Runtime:
             self._rescan()
             self._sync_if_costly()
 
-    def build(self, name, source, tag=None):
+    def build(self, name, source, usage="", by="user", tag=None):
         """Grow a tool: write `source` (Tiny C, function `name`) to a scratch file, tc, tas (verifier, dry-run gate, POST,
         live splice), remove the scratch files. {"ok", "stage": "name"|"tag"|"write"|"tc"|"tas"|"post"|"done", "error", "post",
         "aborted"}. The scratch lines never reach the session's replay log and the user's cwd is untouched. The journal entry
         keeps `source` (evolution needs it) and the keys of `tag` (a dict, for example {"pack": "name"}); both survive a new Base
         ROM and swap_tools. A name that is a command already is refused: the kernel's dispatch chain runs the first splice of a
-        name, so a second one would be dead code (edit_tools replaces, renames and removes a grown tool, with one swap)."""
+        name, so a second one would be dead code (edit_tools replaces, renames and removes a grown tool, with one swap).
+        `usage` is one line that starts with the tool's name ("wc2 FILE"): it goes into the manifest of user-code.tmk with the
+        tool. `by` is "user" or "brain:<name>"; a brain must give a usage, the user may leave it out. A usage or an author that is
+        refused (stage "name") stops the build before anything is written or spliced."""
         if not _NAME.fullmatch(name) or len(name) > NAME_MAX:
             return _fail("name", f"{name!r}: a tool name is a letter or _ then letters, digits, _ or -, at most {NAME_MAX} characters")
-        tag = tag or {}
+        if bad := _tag_problem(tag := tag or {}):
+            return _fail("tag", bad)
         try:
-            json.dumps(tag)
-        except (TypeError, ValueError) as e:
-            return _fail("tag", f"the tag cannot be stored as JSON ({e})")
-        if not isinstance(tag, dict) or not all(isinstance(k, str) for k in tag) or ENTRY_KEYS & tag.keys():
-            return _fail("tag", f"the tag is a dict with text keys, none of {sorted(ENTRY_KEYS)}")
+            usage = check_tool(os.path.join(self.live.out_dir, "ext_tools.json"), name, usage, by)
+        except ValueError as e:
+            return _fail("name", str(e))
         with self._op("build"):
             if name in self.commands():
                 return _fail("name", f"{name!r} is already a command (the first splice of a name wins, so build it under another name; "
                                      "a grown command is replaced, renamed or removed as a whole: edit_tools)")
             def splice(frame):   # still inside the armed, cancellable turns of the compile, as before edit_tools existed
                 self._stop_if_cancelled()
-                rec = self.shell.splice_frame(frame, {"source": source, **tag})   # verifier + dry-run gate + POST + live splice, journaled
+                entry = {"source": source, **tag, **({"usage": usage} if usage else {})}
+                rec = self.shell.splice_frame(frame, entry, by)   # verifier + dry-run gate + POST + live splice, journaled, described
                 post = rec.get("post")
                 if post is not None:
                     with self._st:
@@ -559,6 +585,8 @@ class Runtime:
                     return _fail("post" if "POST" in reason else "tas", _plain_reason(reason), post=post,
                                  aborted="cancelled" if "cancelled" in reason else None)
                 self._publish_kernel()
+                if self.shell.manifest_note:   # the tool is live; its description could not be written (repaired at the next open)
+                    self._note(self.shell.manifest_note)
                 return {"ok": True, "stage": "done", "error": "", "post": post, "aborted": None}
             res, bad = self._compile(name, source, splice)
             return bad or res
@@ -712,7 +740,9 @@ class Runtime:
 
     def _put_back(self, prev):
         """The files `prev` holds back in code/ (a journal there was none before is removed), under the marker; then the marker
-        goes, because the files are whole again."""
+        goes, because the files are whole again. The description of the tools (user-code.tmk) the failed open renewed goes back too."""
+        with contextlib.suppress(FileNotFoundError):
+            os.replace(os.path.join(prev, CODE_NAME), self.state.code_path)
         with self.shell._splicing():
             for f in TOOL_FILES:
                 if os.path.exists(os.path.join(prev, f)):
@@ -723,7 +753,7 @@ class Runtime:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(self.state.marker)
 
-    def swap_tools(self, entries):
+    def swap_tools(self, entries, by="host", reason=None):
         """code/ becomes the Base ROM plus exactly these journal entries (tool_entries() shape; edit_tools makes them from edits): a tool
         replaced, removed or added in one step, and the way back. {"ok", "error", "post", "seconds"}. The entries are refused
         before anything is touched when a name is twice, reserved or a base command, a kind is unknown, or a frame is broken.
@@ -731,11 +761,14 @@ class Runtime:
         live weights, POST) and put in place under the `splicing` marker, then the engine is reopened from the state dir and
         POST runs live. Any failure puts the old files back and reopens: the files, the cwd and the tools are as before. A kill
         at any point leaves a state dir that opens with the old or the new set (the next open rebuilds code/ from the journal).
-        The same entries as now do nothing. The weights are the same bytes for the same entries."""
+        The same entries as now do nothing. The weights are the same bytes for the same entries. The description of the tools in
+        user-code.tmk is renewed by the open that follows (so a kill between the two writes is repaired at the next open); `by` and
+        `reason` are what its changelog says, and a swap that fails and puts the old tools back is described as a repair of the host's.
+        The usage of an entry is its own: it stays in the journal."""
         with self._op("swap_tools"):
-            return self._swap(entries)
+            return self._swap(entries, by, reason)
 
-    def _swap(self, entries):
+    def _swap(self, entries, by="host", reason=None):
         """swap_tools under the caller's _op."""
         t0 = time.time()
 
@@ -761,11 +794,14 @@ class Runtime:
             for f in TOOL_FILES:
                 if os.path.exists(os.path.join(st.code_dir, f)):
                     link_or_copy(os.path.join(st.code_dir, f), os.path.join(prev, f))   # the old inode stays when the name is replaced
+            if os.path.exists(st.code_path):
+                link_or_copy(st.code_path, os.path.join(prev, CODE_NAME))
             try:
                 with self.shell._splicing():
                     for f in TOOL_FILES:
                         os.replace(os.path.join(stage, f), os.path.join(st.code_dir, f))
                 self.shell.sh.kill()
+                self._repair = (by, reason or "replaced the tools")
                 self._open()
                 post = self.shell.run_post()
                 if not post["ok"]:
@@ -773,6 +809,7 @@ class Runtime:
             except Exception as e:  # noqa: BLE001  (anything: the old files and a session on them)
                 self.shell.sh.kill()
                 self._put_back(prev)
+                self._repair = None
                 self._open()
                 return result(False, f"{e}; the old tools are back"[:400])
             with self._st:
@@ -782,6 +819,7 @@ class Runtime:
                     st.rotate(os.path.join(prev, "ext_tools.json"))
             return result(True, post=post)
         finally:
+            self._repair = None
             shutil.rmtree(stage, ignore_errors=True)
             shutil.rmtree(prev, ignore_errors=True)
 
@@ -790,15 +828,21 @@ class Runtime:
         commands() minus tools(), which would hide a base command that a grown tool shares its name with."""
         return frozenset(BASE_HELP) | frozenset(builtin_names(self.live.builtins)) | RESERVED
 
-    def edit_tools(self, edits):
+    def edit_tools(self, edits, by="user", reason=None):
         """Remove, rename and replace grown tools by name, in one request: `edits` are ("remove", name), ("rename", old, new) and
-        ("build", name, source), applied in order (tmk/grown.py plan(): the names, the frames and the sources). What has no frame
-        yet is compiled once under its final name (a build that a later edit renames is compiled as the new name, one that is removed
-        not at all), a cancel is looked for, then ONE swap_tools puts everything in, checks it cold and rolls it all back on any
-        failure. {"ok", "stage": "plan"|"write"|"tc"|"tas"|"swap"|"done", "error", "post", "aborted"} like build(): on a failure nothing
-        is changed (the tools, the weights, the files and the folder are as before)."""
+        ("build", name, source, usage, tag), applied in order (tmk/grown.py plan(): the names, the frames, the sources and the usage lines;
+        `usage` and `tag` as build() takes them, both may be left out). What has no frame yet is compiled once under its final name (a build
+        that a later edit renames is compiled as the new name, one that is removed not at all), a cancel is looked for, then ONE swap_tools
+        puts everything in, checks it cold and rolls it all back on any failure. {"ok", "stage": "plan"|"write"|"tc"|"tas"|"swap"|"done",
+        "error", "post", "aborted"} like build(): on a failure nothing is changed (the tools, the weights, the files, the folder and the
+        description in user-code.tmk are as before). `by` and `reason` go to that description's changelog; the reason says each edit."""
         with self._op("edit_tools"):
-            new, why = grown.plan(self._journal(), edits, self.base_names())
+            try:
+                edits = [self._checked_build(e, by) if e[0] == "build" else e for e in edits]
+            except ValueError as e:
+                return _fail("plan", str(e))
+            journal = self._journal()
+            new, why = grown.plan(journal, edits, self.base_names())
             if new is None:
                 return _fail("plan", why)
             for i, e in enumerate(new):
@@ -811,8 +855,15 @@ class Runtime:
                 self._stop_if_cancelled()
             except Aborted as a:
                 return _fail("swap", _abort_text(a.reason, "swap", 0), aborted=a.reason)
-            swap = self._swap(new)
+            swap = self._swap(new, by, reason or grown.reason(journal, edits))
             return {"ok": swap["ok"], "stage": "done" if swap["ok"] else "swap", "error": swap["error"], "post": swap["post"], "aborted": None}
+
+    def _checked_build(self, edit, by):
+        """The build edit with its usage and tag as build() checks them (ValueError says what to fix): ("build", name, source, usage, tag)."""
+        _, name, source, usage, tag = (*edit, "", None)[:5]     # a shorter tuple has no usage or no tag
+        if bad := _tag_problem(tag := tag or {}):
+            raise ValueError(f"{name}: {bad}")
+        return ("build", name, source, check_tool(os.path.join(self.live.out_dir, "ext_tools.json"), name, usage, by), tag)
 
     def snapshot(self, dest):
         """A copy of the state that a new Runtime(dest) opens with the same files, cwd and tools: the saved files (after a sync),
@@ -904,6 +955,20 @@ class Runtime:
         with self._st:
             return self._cwd
 
+    def folders(self):
+        """The folders the ramfs holds (absolute paths, "/" among them), from the cached listing that every state-changing line refreshes."""
+        with self._st:
+            return frozenset(self._dirs) | {"/"}
+
+    def absent(self, paths):
+        """The absolute paths the ramfs no longer holds, from its inode table (no tokens, no turn); None when it cannot be read. The gate drops
+        the label of a path that is gone, so a wrong answer must never say gone for a file that is there: when in doubt, None."""
+        try:
+            with self._op("absent"):
+                return dma.absent(self.shell.sh, paths)
+        except (OSError, RuntimeError, ValueError, EOFError):
+            return None
+
     def paths(self, prefix):
         """Completions of a path prefix from the cached listing (refreshed after every state-changing line)."""
         with self._st:
@@ -932,27 +997,17 @@ class Runtime:
             return None
 
     def layers(self):
-        """The Base ROM and every TMK2 layer file of the state dir (type from the 64-byte header only; "?" when damaged)."""
-        try:
-            base = os.path.getsize(self.live.path("bin"))
-        except (AttributeError, OSError):
-            base = 0
-        found = []
-        for name in os.listdir(self.state.path):
-            path = os.path.join(self.state.path, name)
-            if not name.endswith(".tmk") or not os.path.isfile(path):
-                continue
+        """The Base ROM and every layer file of the state dir, as the panels show them: name, type, bytes, and the manifest's summary and
+        generation when the layer has one. The listing itself is tmk/introspect.py's (headers and manifests only, no body is read)."""
+        out = []
+        for info in introspect.layers(self.state):
             try:
-                with open(path, "rb") as f:
-                    head, size = f.read(L.HEADER_SIZE), os.fstat(f.fileno()).st_size
-            except OSError:
-                continue   # gone or unreadable meanwhile
-            try:
-                kind = L.LayerType(int.from_bytes(head[8:10], "little")) if len(head) == L.HEADER_SIZE and head[:4] == L.MAGIC else None
-            except ValueError:
-                kind = None
-            found.append((kind is None, kind or 0, name, kind.name if kind else "?", size))
-        return [{"name": "base", "type": "BASE", "bytes": base}] + [{"name": n, "type": t, "bytes": b} for *_, n, t, b in sorted(found)]
+                size = os.path.getsize(self.live.path("bin") if info.name == "base" else info.file)
+            except (AttributeError, OSError):
+                size = 0   # no live kernel yet, or the file went away meanwhile
+            out.append({"name": info.name, "type": info.type.name, "bytes": size,
+                        **({"summary": info.manifest.summary, "generation": info.manifest.generation} if info.manifest else {})})
+        return out
 
     # ------------------------------------------------------------------ cancel / close
     def cancel(self):

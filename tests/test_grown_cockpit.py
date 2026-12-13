@@ -13,13 +13,13 @@ from test_cockpit import FakeBrain, FakeRuntime, reply, run
 from test_m5_cockpit import Router
 
 from tmk import cockpit as C
-from tmk.brains import Attachment
 from tmk import grown as G
 from tmk import memory as M
 from tmk import panels
 from tmk import reflex as R
 from tmk import trace as T
 from tmk import userfs as U
+from tmk.brains import Attachment
 from tmk.store import DirStore
 from tmk.ui_schema import run_templates
 
@@ -40,8 +40,8 @@ def rename(name, to):
     return {"kind": "rename_tool", "name": name, "to": to}
 
 
-def build(name, source=None, usage=""):
-    return {"kind": "build", "name": name, "source": source or src(name), "usage": usage}
+def build(name, source=None, usage=None):
+    return {"kind": "build", "name": name, "source": source or src(name), "usage": name if usage is None else usage}
 
 
 class Tools(FakeRuntime):
@@ -50,7 +50,7 @@ class Tools(FakeRuntime):
     def __init__(self, *grown):
         super().__init__()
         self.cmds = set(KERNEL)
-        self.entries, self.edit_calls, self.edit_error, self.block_edit, self.after_edit = [], [], None, False, None
+        self.entries, self.edit_calls, self.edit_by, self.edit_error, self.block_edit, self.after_edit = [], [], [], None, False, None
         for n in grown:
             self._set([*self.entries, {"kind": "tas", "name": n, "source": src(n, n)}])
 
@@ -59,8 +59,8 @@ class Tools(FakeRuntime):
         self.grown = {e["name"] for e in entries}
         self.cmds = set(KERNEL) | self.grown
 
-    def build(self, name, source):
-        res = super().build(name, source)
+    def build(self, name, source, usage="", by="user", tag=None):
+        res = super().build(name, source, usage, by, tag)
         if res["ok"]:
             self._set([*self.entries, {"kind": "tas", "name": name, "source": source}])
         return res
@@ -68,8 +68,9 @@ class Tools(FakeRuntime):
     def tool_entries(self):
         return [dict(e) for e in self.entries]
 
-    def edit_tools(self, edits):
+    def edit_tools(self, edits, by="user", reason=None):
         self.edit_calls.append(list(edits))
+        self.edit_by.append(by)
         if self.block_edit:
             self.started.set()
             self.cancelled.wait(5)
@@ -134,7 +135,7 @@ def test_bad_usage_and_refusals_say_why_and_change_nothing(mk):
 
 
 def test_help_and_completion_know_the_new_lines(mk):
-    ck, rt = mk()
+    ck, _rt = mk()
     assert ck.submit(":help")["ok"]
     assert ":rm-cmd NAME" in texts(ck)[-1] and ":mv-cmd OLD NEW" in texts(ck)[-1]
     typed = panels.help_text(100, None, C.HELP).plain
@@ -158,10 +159,10 @@ def test_a_build_with_the_name_of_a_grown_command_replaces_it_and_a_new_name_sti
     brain = FakeBrain("b", [reply(build("htop", src("htop", "v2"), usage="htop")), reply(build("a1"), build("a2"))])
     ck, rt = mk(brain)
     assert ck.submit("update htop")["ok"]
-    assert rt.edit_calls == [[("build", "htop", src("htop", "v2"))]] and rt.builds == [] and names(rt) == ["htop", "htop2", "keep"]
+    assert rt.edit_calls == [[("build", "htop", src("htop", "v2"), "htop", None)]] and rt.builds == [] and names(rt) == ["htop", "htop2", "keep"]
     assert rt.entries[0]["source"] == src("htop", "v2") and texts(ck) == ["replaced htop (htop)"]
     assert ck.submit("make two tools")["ok"]
-    assert rt.builds == ["a1", "a2"] and len(rt.edit_calls) == 1 and texts(ck)[-1] == "built a2"        # new names: build(), one by one
+    assert rt.builds == ["a1", "a2"] and len(rt.edit_calls) == 1 and texts(ck)[-1] == "built a2 (a2)"        # new names: build(), one by one
 
 
 def test_a_run_of_tool_actions_is_one_group_and_the_other_actions_run_in_their_place(mk):
@@ -170,8 +171,8 @@ def test_a_run_of_tool_actions_is_one_group_and_the_other_actions_run_in_their_p
     assert ck.submit("tidy up: htop, htop2 and keep go")["ok"]
     assert rt.calls == ["ls", "pwd"] and rt.builds == []                     # a group with a removal is one swap, builds of new names included
     assert rt.edit_calls == [[("remove", "htop"), ("rename", "htop2", "x1")],
-                             [("remove", "keep"), ("build", "n1", src("n1")), ("build", "n2", src("n2"))]]
-    assert texts(ck) == ["ran ls\n", "removed htop\nrenamed htop2 to x1", "ran pwd\n", "removed keep\nbuilt n1\nbuilt n2"]
+                             [("remove", "keep"), ("build", "n1", src("n1"), "n1", None), ("build", "n2", src("n2"), "n2", None)]]
+    assert texts(ck) == ["ran ls\n", "removed htop\nrenamed htop2 to x1", "ran pwd\n", "removed keep\nbuilt n1 (n1)\nbuilt n2 (n2)"]
 
 
 def test_a_group_where_a_later_step_fails_changes_nothing_and_the_brain_is_told_so(mk):
@@ -277,7 +278,7 @@ def test_pinned_and_drawn_uis_follow_a_rename_and_a_deleted_command_names_its_pi
 
 # ---- the prompt ---------------------------------------------------------------------------------------------------------------
 def test_the_system_prompt_lists_the_grown_commands_and_the_new_actions(mk):
-    ck, rt = mk()
+    ck, _rt = mk()
     system = ck._system()
     assert "Grown here (they can be changed): htop, htop2, keep." in system and '"kind":"remove_tool"' in system and '"kind":"rename_tool"' in system
     assert "replaces it" in system and "only on a line the user typed" in system and "one answer, in order" in system
@@ -288,7 +289,7 @@ def test_the_system_prompt_lists_the_grown_commands_and_the_new_actions(mk):
 
 def test_the_prompt_carries_the_stored_source_of_the_command_the_request_names_as_data(mk):
     brain = FakeBrain("b", [reply(say="a"), reply(say="b"), reply(say="c"), reply(say="d")])
-    ck, rt = mk(brain)
+    ck, _rt = mk(brain)
     ck.submit("update htop so it says more")
     prompt = brain.calls[0][1]
     assert "[data:source of htop (Tiny C)]\n" + src("htop", "htop") + "\n[/data]" in prompt and "source of keep" not in prompt and "source of htop2" not in prompt
@@ -303,7 +304,7 @@ def test_the_prompt_carries_the_stored_source_of_the_command_the_request_names_a
 
 def test_nothing_is_shown_when_no_command_is_named_in_the_request_or_before(mk):
     brain = FakeBrain("b", [reply(say="a")])
-    ck, rt = mk(brain)
+    ck, _rt = mk(brain)
     ck.submit("what is the date")
     assert "[data:source of" not in brain.calls[0][1]
 
@@ -344,9 +345,9 @@ def test_compile_onto_a_grown_name_says_to_remove_it_first(mk):
 class Flaky(Tools):
     """The second build of a name fails."""
 
-    def build(self, name, source):
+    def build(self, name, source, usage="", by="user", tag=None):
         self.build_result = {"ok": name != "a2", "stage": "tc", "error": "line 1: no", "post": None}
-        return super().build(name, source)
+        return super().build(name, source, usage, by, tag)
 
 
 def test_b2_all_new_builds_record_each_one_as_it_finishes_so_a_failing_second_is_told_with_the_first_done(mk):
@@ -432,7 +433,7 @@ def test_a_cancel_that_arrived_before_edit_tools_is_looked_for_first(mk, monkeyp
     brain = FakeBrain("b", [reply(remove("htop"))])
     ck, rt = mk(brain)
     real = ck._named_tools
-    monkeypatch.setattr(ck, "_named_tools", lambda line: (ck.cancel(), real(line))[1])      # the cancel comes after the checks, before the swap
+    monkeypatch.setattr(ck, "_named_tools", lambda *a: (ck.cancel(), real(*a))[1])      # the cancel comes after the checks, before the swap
     out = ck.submit("delete htop")
     assert out["cancelled"] and rt.edit_calls == [] and names(rt) == ["htop", "htop2", "keep"]
 
@@ -456,7 +457,7 @@ def test_a_tool_called_like_a_local_verb_is_not_followed_in_the_callbacks_that_m
     payload = {"title": "Files", "blocks": [{"type": "table", "columns": ["name"], "rows": [["a.txt"]], "on_row": {"run": "open {name}"}},
                                             {"type": "button", "label": "x", "on_click": {"run": "open"}}]}
     brain = FakeBrain("b", [reply(ui(payload))])
-    ck, rt = mk(brain, runtime=Tools("open", "keep"))
+    ck, _rt = mk(brain, runtime=Tools("open", "keep"))
     ck.submit("draw it")
     uid = [e["ui"] for e in ck.events() if e["type"] == "ui"][-1]
     assert ck.submit(":mv-cmd open opn")["ok"] and run_templates(ck._uis[uid]) == ["open {name}", "open"]
@@ -495,3 +496,4 @@ def test_compile_onto_a_taken_name_is_refused_before_the_compiler_is_built(mk):
     ck, rt = mk()
     assert not ck.submit(":compile htop f.txt")["ok"] and rt.builds == [] and rt.edit_calls == []     # no `pseudo` was built on the way
     assert not hasattr(C.Cockpit, "_do_remove_tool") and not hasattr(C.Cockpit, "_do_rename_tool")
+

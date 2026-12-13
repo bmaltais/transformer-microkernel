@@ -24,6 +24,7 @@ from .assoc import LayerFile, address_of, distinctive, looks_like_secret, tokens
 from .dialect import calls, kernel_parse
 from .kernel import shell_segments
 from .layers import LayerType
+from .manifest import Capability
 
 NAME = "reflex.tmk"
 REPEATS = 3
@@ -35,6 +36,17 @@ REPLIES = frozenset(["yes", "yep", "yeah", "y", "ok", "okay", "sure", "go", "go 
                      "please"])   # an answer to a brain's question, whatever the folder: the same words mean something else each time
 CORRECTIONS = frozenset(["no", "nope", "wrong", "actually", "oops", "sorry", "stop", "cancel"])
 MAX_LINE, MAX_CMDS, MAX_CMD_BYTES = 400, 16, 2000
+SUMMARY = ("Lines a brain answered the same way again and again, run without a brain from now on. "
+           "Private: it holds your lines and commands, and is never exported.")
+# How the layer is used, as the manifest says it. `:reflexes` is a line of the cockpit's _META, "?line" is read by dialect.interpret, and the
+# example line of the last entry really becomes a reflex after REPEATS equal answers; tests/test_reflex.py checks all three.
+EXAMPLE_LINE = "show the files"
+CAPABILITIES = (
+    Capability("command", ":reflexes", ":reflexes", "lists the learned lines, what each runs, where, and how often a brain answered it the same way"),
+    Capability("command", "?line", "?" + EXAMPLE_LINE, "a line that starts with ? asks a brain anyway: no reflex, no memory answer"),
+    Capability("rule", "learning", EXAMPLE_LINE,
+               f"a line a brain answers with the same commands {REPEATS} times, in the same folder, then runs by itself; never rm, > or >>"),
+)
 
 
 class Gone(NamedTuple):
@@ -104,7 +116,8 @@ class Reflexes:
     """The reflex layer of one state dir. note: what the user should know after a recovery or a ROM change, else ""."""
 
     def __init__(self, state, base_abi, capacity=CAPACITY):
-        self._file = LayerFile(state, NAME, LayerType.REFLEX, base_abi, capacity, _valid, lambda v: [v["line"], *v["cmds"]])
+        self._file = LayerFile(state, NAME, LayerType.REFLEX, base_abi, capacity, _valid, lambda v: [v["line"], *v["cmds"]],
+                               SUMMARY, CAPABILITIES)
         self._assoc, stored, self.note = self._file.load()
         if stored is not None and stored != self._file.abi and self._assoc.slots:
             self.probation()

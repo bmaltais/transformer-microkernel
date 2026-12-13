@@ -482,3 +482,20 @@ def test_the_documented_registry_example_loads(tmp_path):
     got = {b.name: b for b in brains.load_brains(str(f))}
     assert list(got) == ["claude", "local", "ollama", "gemini"]
     assert got["gemini"].url.endswith("/v1beta/openai/chat/completions") and got["ollama"].url.endswith(":11434/v1/chat/completions")
+
+
+# ---- review of #15: which address is this machine ---------------------------------------------------------------------------------
+@pytest.mark.parametrize("url, local", [
+    ("http://127.0.0.1:8080/v1", True), ("http://127.1.2.3/v1", True), ("http://localhost:1/v1", True), ("http://[::1]:8080/v1", True),
+    ("http://[::ffff:127.0.0.1]/v1", True), ("http://LOCALHOST/v1", True),
+    ("http://127.evil.com/v1", False), ("http://127.0.0.1.evil.com/v1", False), ("http://localhost.evil.com/", False),
+    ("http://localhostx/", False), ("http://10.0.0.5/v1", False), ("http://0.0.0.0/v1", False), ("https://api.example.com", False),
+    ("http://2130706433/v1", False), ("http://[::ffff:10.0.0.1]/v1", False), ("", False)])
+def test_a_brain_is_local_only_when_its_address_is_loopback(url, local):
+    from tmk.gate import local_brain
+    assert local_brain(url) is local
+
+
+def test_an_openai_brain_at_a_name_that_only_starts_like_loopback_is_remote():
+    from tmk.brains import OpenAIBrain
+    assert OpenAIBrain("a", "http://127.evil.com/v1", "m").remote and not OpenAIBrain("b", "http://127.0.0.1:1/v1", "m").remote

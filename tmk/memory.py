@@ -35,10 +35,21 @@ from .assoc import (
     tokens,
 )
 from .layers import LayerError, LayerType
+from .manifest import Capability
 
 NAME = "memory.tmk"
 CAPACITY = 512
 MAX_TEXT = 400
+SUMMARY = "The short facts you told the assistant (your editor, your shell ...), kept on this machine for later turns. Private: never exported."
+# The ways to use the layer, as the manifest says them. The `:` examples are lines of the cockpit's _META and "what is my ..." is read by
+# dialect.memory_subject; tests/test_memory.py checks each one against that code, so the text cannot drift from it.
+CAPABILITIES = (
+    Capability("command", ":remember", ":remember TEXT", "keeps a fact; a new fact about the same subject replaces the old one"),
+    Capability("command", ":recall", ":recall WORDS", "lists the facts that share these words, best first"),
+    Capability("command", ":forget", ":forget WHAT", "erases a fact, by its id, its subject or its whole text, from the layer and from every copy of it"),
+    Capability("command", ":memory", ":memory", "lists every fact with its id"),
+    Capability("command", "what is my X", "what is my editor?", "answers from the fact whose subject is exactly that; no such fact: a brain is asked"),
+)
 SECRET = "this looks like a secret (a password, key or token): memory keeps no secrets, so it was not stored"
 _COPULA = re.compile(r"\s+(?:is|are)\s+|\s+=\s+", re.IGNORECASE)
 _CONDITIONS = frozenset(["when", "if", "because", "after", "before", "while", "unless"])
@@ -101,7 +112,7 @@ class Memory:
     """The memory layer of one state dir. note: what the user should know after a recovery, else ""."""
 
     def __init__(self, state, base_abi, capacity=CAPACITY):
-        self._file = LayerFile(state, NAME, LayerType.MEMORY, base_abi, capacity, _valid, lambda v: [v["text"]])
+        self._file = LayerFile(state, NAME, LayerType.MEMORY, base_abi, capacity, _valid, lambda v: [v["text"]], SUMMARY, CAPABILITIES)
         self._assoc, _, self.note = self._file.load()
 
     def full(self):

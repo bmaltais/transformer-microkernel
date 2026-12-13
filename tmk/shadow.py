@@ -37,13 +37,17 @@ class Shadow:
         self._copies: list[tuple[Runtime, str]] = []
 
     def open(self, turn_max_tokens=None):
-        """A new Runtime on its own copy of the live state as of now (the live files are synced first, and not otherwise touched)."""
+        """A new Runtime on its own copy of the live state as of now (the live files are synced first, and not otherwise touched). It has
+        the turn limits of the live Runtime (the cap of the policy too: a candidate program must not run longer here than it may there)
+        unless `turn_max_tokens` is given. The copy holds the files and the tools only (snapshot):
+        no security.tmk, policy.tmk or pack of the live state dir is copied or linked, so nothing it writes can reach them."""
         path = tempfile.mkdtemp(prefix="shadow-", dir=self.runtime.state.cache)
         with _LOCK:
             _OWNED.add(path)
         try:
             self.runtime.snapshot(path)
-            rt = Runtime(path, threads=self.runtime.threads, turn_max_tokens=turn_max_tokens)
+            rt = Runtime(path, threads=self.runtime.threads, turn_max_tokens=turn_max_tokens or self.runtime.turn_max,
+                         turn_timeout_ms=self.runtime.turn_ms)
         except BaseException:
             self._drop(path)
             raise

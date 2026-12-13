@@ -15,6 +15,7 @@ from test_cockpit import FakeBrain, FakeRouter, FakeRuntime, PAYLOAD, reply, run
 
 from tmk import cockpit as C
 from tmk import evo as E
+from tmk import manifest as MF
 from tmk import memory as M
 from tmk import reflex as R
 from tmk import sleep as S
@@ -37,10 +38,10 @@ class Runtime(FakeRuntime):
     def __init__(self):
         super().__init__()
         self.dirs = {"/": ["home/", "a.txt"], "/home": ["x"], "/other": []}
-        self.entries, self.build_tags, self.apart, self.apart_calls = [], {}, {"ok": True, "text": "int main() { return 0; }\n", "error": ""}, []
+        self.entries, self.apart, self.apart_calls = [], {"ok": True, "text": "int main() { return 0; }\n", "error": ""}, []
 
-    def run(self, cmd):
-        res = super().run(cmd)
+    def run(self, cmd, tag=None):
+        res = super().run(cmd, tag)
         if cmd.startswith("cd "):
             self.where = cmd[3:].strip()
         return res
@@ -49,11 +50,10 @@ class Runtime(FakeRuntime):
         head = prefix[:prefix.rfind("/") + 1]
         return [head + n for n in self.dirs.get(head.rstrip("/") or "/", []) if n.startswith(prefix[len(head):])]
 
-    def build(self, name, source, tag=None):
-        self.build_tags[name] = (tag, source)
+    def build(self, name, source, usage="", by="user", tag=None):
         if self.build_result["ok"]:
             self.entries.append({"kind": "tas", "name": name, "source": source, **(tag or {})})
-        return super().build(name, source)
+        return super().build(name, source, usage, by, tag)
 
     def tool_entries(self):
         return [dict(e) for e in self.entries]
@@ -366,7 +366,7 @@ def test_a_transport_failure_of_the_sleep_brain_is_scored_an_answer_is_not(mk):
     with pytest.raises(BrainError):
         ck._sleep_ask("p", ev, "b")
     assert ck.router.records == [("b", "command", False, "transport: connection refused")]
-    assert ck._sleep_ask("p", ev, "b")[0] == "b" and len(ck.router.records) == 1 and ck.telemetry()["brain_calls"] == 2
+    assert ck._sleep_ask("p", ev, "b").value.say == "" and len(ck.router.records) == 1 and ck.telemetry()["brain_calls"] == 2
     with pytest.raises(BrainError, match="no brain"):
         mk(layers=True)[0]._sleep_ask("p", ev, "b")
     with pytest.raises(BrainError, match="no longer configured"):
@@ -395,9 +395,13 @@ def test_sleep_keeps_memory_as_it_reports_on_a_full_disk(mk, tmp_path, monkeypat
     ck.submit(FACT_LINE)
     brain.replies.append(json.dumps({"say": "", "actions": [{"kind": "remember", "text": FACT}]}))
 
+    real = MF.atomic_write
+
     def full(path, data, mode=None):
-        raise OSError(28, "No space left on device")
-    monkeypatch.setattr("tmk.assoc.atomic_write", full)
+        if os.path.basename(path).startswith("memory.tmk"):
+            raise OSError(28, "No space left on device")
+        return real(path, data, mode)
+    monkeypatch.setattr(MF, "atomic_write", full)
     assert ck.submit(":sleep")["ok"] and "memory not saved" in texts(ck)[-1] and "0 fact" not in texts(ck)[-1]
     assert ck.memory.count() == 0 and len(ck.trace.records()) == 1
 

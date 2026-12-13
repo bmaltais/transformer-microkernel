@@ -26,15 +26,14 @@ from dataclasses import dataclass, field
 
 from .kernel import FCAP
 from .selfcheck import RESERVED
-from .shell import sanitize
 from .ui_schema import UIError, validate_payload
 
 MAX_ACTIONS = 8
 MAX_CMD = 500           # kernel ARGCAP is 512
 MAX_SOURCE = FCAP - 1     # a kernel file holds FCAP bytes
 MAX_DOC = 64 * 1024
-TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]{0,11}$")   # "<name>.tas" must fit the kernel's 16-byte names
-TOOL_REF = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,14}$")   # a grown tool that exists already: what Runtime.build lets a tool be called
+TOOL_NAME = re.compile(r"[a-z][a-z0-9_]{0,11}")   # "<name>.tas" must fit the kernel's 16-byte names; always fullmatch ("$" takes a trailing newline)
+TOOL_REF = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,14}")   # a grown tool that exists already: what Runtime.build lets a tool be called; fullmatch
 _FIELDS = {"run": ("cmd",), "build": ("name", "source"), "ui": ("payload",), "persist": ("path", "text"), "fetch": ("url",),
            "remember": ("text",), "remove_tool": ("name",), "rename_tool": ("name", "to")}
 _OPTIONAL = {"build": ("usage",)}
@@ -84,19 +83,19 @@ def validate(raw) -> Action:
         if isinstance(raw.get(f), str):
             args[f] = raw[f]
     if kind == "run":
-        cmd = sanitize(args["cmd"]).strip()
-        if "\n" in cmd or len(cmd.encode()) > MAX_CMD:
-            raise ActionError(f"run: cmd must be one line of at most {MAX_CMD} bytes")
+        cmd = args["cmd"].strip()
+        if not cmd.isprintable() or len(cmd.encode()) > MAX_CMD:     # refused, not cleaned: what the user is shown must be what runs
+            raise ActionError(f"run: cmd must be one line of at most {MAX_CMD} bytes, printable only (no control, zero-width or direction character, no tab)")
         args["cmd"] = cmd
     elif kind == "build":
-        if not TOOL_NAME.match(args["name"]) or args["name"] in RESERVED:
+        if not TOOL_NAME.fullmatch(args["name"]) or args["name"] in RESERVED:
             raise ActionError("build: name must match [a-z][a-z0-9_]{0,11} and not be reserved")
         if not args["source"].isascii() or len(args["source"]) > MAX_SOURCE:
             raise ActionError(f"build: source must be ASCII and at most {MAX_SOURCE} bytes")
     elif kind in ("remove_tool", "rename_tool"):
-        if not TOOL_REF.match(args["name"]):
+        if not TOOL_REF.fullmatch(args["name"]):
             raise ActionError(f"{kind}: name is not the name of a command")
-        if kind == "rename_tool" and not TOOL_NAME.match(args["to"]):
+        if kind == "rename_tool" and not TOOL_NAME.fullmatch(args["to"]):
             raise ActionError("rename_tool: 'to' must match [a-z][a-z0-9_]{0,11}")
     elif kind == "ui":
         try:

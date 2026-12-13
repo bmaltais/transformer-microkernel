@@ -36,6 +36,8 @@ Registry (TOML, one [[brain]] table per brain; unknown keys are an error). cost 
 
 The Router keeps a scorecard per (task type, brain) and ranks by Thompson sampling, so a cheap brain that is as good as an
 expensive one wins, a clearly better brain wins nearly always, and one with few tries still gets probed now and then.
+A brain is remote (the prompt leaves this machine) unless its url is loopback or its entry says `local = true`; a policy may allow
+only local brains (tmk/policy.py remote_brains).
 """
 
 from __future__ import annotations
@@ -64,6 +66,7 @@ from .evolve import (
     chat_completions_url,
     check_http_url,
 )
+from .gate import Gate, local_brain
 from .hostos import group_kwargs
 
 MAX_TEXT = 20_000                   # chars of one inlined text attachment
@@ -146,8 +149,9 @@ def _run(cmd, data, cancel, timeout, who, cwd=None):
 
 
 class Brain:
-    def __init__(self, name, vision=False, cost=0.0, timeout=120.0):
+    def __init__(self, name, vision=False, cost=0.0, timeout=120.0, local=False):
         self.name, self.vision, self.cost, self.timeout = name, vision, float(cost), float(timeout)
+        self.remote = not local
 
     def __repr__(self):
         return f"{type(self).__name__}({self.name!r})"
@@ -164,8 +168,8 @@ class ClaudeBrain(Brain):
     """`claude -p` with nothing to act with: no tools, no skills, no MCP, no settings files, no CLAUDE.md, no memory, no saved
     session, and an empty temporary directory as cwd. It always talks stream-json, because that is the only way in for images."""
 
-    def __init__(self, name, model=None, exe="claude", vision=True, cost=1.0, timeout=120.0):
-        super().__init__(name, vision, cost, timeout)
+    def __init__(self, name, model=None, exe="claude", vision=True, cost=1.0, timeout=120.0, local=False):
+        super().__init__(name, vision, cost, timeout, local)
         self.model, self.exe = model, exe
 
     def _call(self, system, prompt, images, cancel):
@@ -196,8 +200,8 @@ class ClaudeBrain(Brain):
 class CommandBrain(Brain):
     """Any CLI that reads the prompt on stdin and prints the answer. Text only."""
 
-    def __init__(self, name, command, cost=0.0, timeout=120.0):
-        super().__init__(name, False, cost, timeout)
+    def __init__(self, name, command, cost=0.0, timeout=120.0, local=False):
+        super().__init__(name, False, cost, timeout, local)
         self.argv = shlex.split(command)
 
     def _call(self, system, prompt, images, cancel):
@@ -208,10 +212,11 @@ class OpenAIBrain(Brain):
     """OpenAI-compatible /v1/chat/completions over http.client, so that a cancel can cut the connection and a local server stops
     generating. Redirects are refused: one could forward the key to another host."""
 
-    def __init__(self, name, url, model, api_key_env=None, vision=False, cost=0.0, timeout=120.0):
-        super().__init__(name, vision, cost, timeout)
-        self.url, self.model, self.api_key_env = chat_completions_url(check_http_url(url, "url")), model, api_key_env
-        u = urlsplit(self.url)
+    def __init__(self, name, url, model, api_key_env=None, vision=False, cost=0.0, timeout=120.0, local=False):
+        url = chat_completions_url(check_http_url(url, "url"))
+        u = urlsplit(url)
+        super().__init__(name, vision, cost, timeout, local or local_brain(url))
+        self.url, self.model, self.api_key_env = url, model, api_key_env
         self.where = f"{u.scheme}://{u.hostname}{f':{u.port}' if u.port else ''}"   # no userinfo, no query: safe to print
 
     def _call(self, system, prompt, images, cancel):
@@ -286,7 +291,7 @@ class OpenAIBrain(Brain):
         raise BrainError(f"{TRANSPORT} {self.name}: {what} ({self.where}): {e.__class__.__name__}")
 
 
-_COMMON = {"name", "kind", "cost", "timeout"}
+_COMMON = {"name", "kind", "cost", "timeout", "local"}
 _KEYS = {"claude": _COMMON | {"model", "exe", "vision"}, "openai": _COMMON | {"url", "model", "api_key_env", "vision"},
          "command": _COMMON | {"command"}}
 _REQUIRED = {"claude": (), "openai": ("url", "model"), "command": ("command",)}
@@ -319,8 +324,9 @@ def _brain_from(table, number, seen):
         v = table.get(key, 1)
         if isinstance(v, bool) or not isinstance(v, (int, float)) or v < (key == "timeout"):
             raise bad(key, "must be a number" + (" of at least 0" if key == "cost" else " of at least 1 second"))
-    if "vision" in table and not isinstance(table["vision"], bool):
-        raise bad("vision", "must be true or false")
+    for key in ("vision", "local"):
+        if key in table and not isinstance(table[key], bool):
+            raise bad(key, "must be true or false")
     if "api_key_env" in table and not _ENV_NAME.match(table["api_key_env"]):   # never echo it: it may be the key itself
         raise bad("api_key_env", "must be the NAME of an environment variable such as GEMINI_API_KEY, not the key itself")
     opts = {k: v for k, v in table.items() if k not in ("name", "kind")}
@@ -388,8 +394,10 @@ class Router:
     rank() draws one Beta(passes + 1, fails + 1) sample per brain (Thompson sampling) and subtracts a small cost and latency
     penalty. A brain whose last call failed on transport (see BrainError) sits out SIT_OUT seconds unless nothing else is left."""
 
-    def __init__(self, brains, store, rng=None, clock=time.time):
+    def __init__(self, brains, store, rng=None, clock=time.time, scrub=None):
+        """`scrub(text)`: what hides a secret in a text (the gate's); `record` stores nothing else. Without one a gate of the dev profile is used."""
         self.brains, self.store, self.rng, self.clock = list(brains), store, rng or random.Random(), clock
+        self.scrub = scrub or Gate().scrub
         self._lock = threading.Lock()
         self._down = {}     # brain name -> time of its last transport failure; not saved, a restart gives every brain a chance
         try:
@@ -415,7 +423,7 @@ class Router:
 
     def record(self, brain, task, ok, seconds, why=""):
         """`brain` is a Brain or its name. `why` is str(BrainError) for a failure, so a transport failure is spotted by its prefix."""
-        name, why, now = getattr(brain, "name", brain), (why or "")[:200], self.clock()
+        name, why, now = getattr(brain, "name", brain), self.scrub(why or "")[:200], self.clock()      # scrubbed whole, then clipped
         with self._lock:
             t = self._doc["tally"].setdefault(task, {}).setdefault(name, {"tries": 0, "passes": 0, "seconds": 0.0, "why": ""})
             t["tries"] += 1

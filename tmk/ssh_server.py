@@ -394,11 +394,12 @@ def main_ssh(opts):
     except ValueError as e:
         print(f"tmk-ssh: {e}", file=sys.stderr)
         return 2
+    from .policy import Denied
     from .userfs import PendingLines, StateLocked
 
     try:
         _serve(opts)
-    except (StateLocked, PendingLines) as e:
+    except (StateLocked, PendingLines, Denied) as e:
         print(f"tmk-ssh: {e}", file=sys.stderr)
         return 2
     return 0

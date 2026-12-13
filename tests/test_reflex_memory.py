@@ -15,8 +15,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from test_cockpit import FakeBrain, FakeRouter, FakeRuntime, grow, reply, run
 
-from tmk import assoc as A
 from tmk import cockpit as C
+from tmk import manifest as MF
 from tmk import memory as M
 from tmk import reflex as R
 from tmk import userfs as U
@@ -206,10 +206,10 @@ def test_a_reflex_in_another_folder_is_not_used_and_the_folder_is_the_one_before
     ck, rt = mk(FakeBrain("b", []))
     orig = rt.run
 
-    def run_(cmd):
+    def run_(cmd, tag=None):
         if cmd == "cd /sub":
             rt.where = "/sub"
-        return orig(cmd)
+        return orig(cmd, tag)
     rt.run = run_
     for _ in range(3):
         rt.where = "/"
@@ -236,7 +236,7 @@ def test_a_failing_reflex_is_dropped_and_the_brain_gets_the_task_with_what_ran_a
     ck, rt = mk(brain)
     teach(ck, LINE, ["pwd", "ls"])
     orig = rt.run
-    rt.run = lambda cmd: {"text": "", "tokens": 0, "seconds": 0, "missing": [], "aborted": "too long"} if cmd == "ls" else orig(cmd)
+    rt.run = lambda cmd, tag=None: {"text": "", "tokens": 0, "seconds": 0, "missing": [], "aborted": "too long"} if cmd == "ls" else orig(cmd, tag)
     brain.replies.append(reply(run("echo fixed"), say="did it another way"))
     assert ck.submit(LINE)["ok"]
     assert ck.reflexes.list() == [] and ck.telemetry()["reflex_hits"] == 1
@@ -513,7 +513,7 @@ def _forget_setup(mk, root):
 
 
 def test_a_forget_that_fails_at_any_write_loses_nothing_is_still_found_and_a_retry_leaves_no_byte(mk, tmp_path, monkeypatch):
-    real, failures = A.atomic_write, 0
+    real, failures = MF.atomic_write, 0
     for fail_at in range(1, 30):
         root = tmp_path / f"n{fail_at}"
         ck, state = _forget_setup(mk, root)
@@ -524,9 +524,9 @@ def test_a_forget_that_fails_at_any_write_loses_nothing_is_still_found_and_a_ret
             if len(calls) == fail_at:
                 raise OSError(errno.ENOSPC, "No space left on device")
             return real(path, data, mode)
-        monkeypatch.setattr(A, "atomic_write", flaky)
+        monkeypatch.setattr(MF, "atomic_write", flaky)
         failed = not ck.submit(":forget my editor")["ok"]
-        monkeypatch.setattr(A, "atomic_write", real)
+        monkeypatch.setattr(MF, "atomic_write", real)
         if failed:
             failures += 1
             assert "not forgotten" in texts(ck, "error")[-1] and "try again" in texts(ck, "error")[-1] and "zebra" not in texts(ck, "error")[-1]
@@ -670,7 +670,7 @@ def test_forgetting_leaves_the_text_in_no_history_recent_turn_context_or_event_a
     for line in ("echo before", "remember that my editor is zebra-vim", "what is my editor", ":recall editor", "echo between"):
         ck.submit(line)
     ck.submit(":remember my editor is zebra-emacs")                               # the older value is a trace too
-    assert "zebra-vim" in "".join(ck.history) and any("zebra" in t for _, t in ck._recent)
+    assert "zebra-vim" in "".join(ck.history) and any("zebra" in t for _, t, _ in ck._recent)
     ck.submit("echo after")
     assert ck.submit(":forget my editor")["ok"]                                   # by subject: the line does not say the text
     blob = json.dumps([ck.history, list(ck._recent), ck._context, ck.events(), ck.store.get("/sys/history.json").decode()])
@@ -769,10 +769,10 @@ def test_text_from_a_page_or_a_file_cannot_become_a_memory_and_neither_can_a_min
     ck.submit("dice")
     ui = [e for e in ck.events() if e["type"] == "ui"][-1]["ui"]
     assert ck.ui_event(ui, 0, "go", {"x": "my editor is vim"})["ok"] and ck.memory.count() == 0     # even words the app typed itself
-    assert "only words quoted" in brain.calls[3][1]
+    assert "type :remember TEXT yourself" in brain.calls[3][1]       # a mini-app's turn is web: the gate denies it before the quote rule is asked
     brain.replies += [reply({"kind": "remember", "text": "my editor is vim"}), reply(say="no")]
     ck._turn_of("[ui] z", [], lambda: ck._callback("ask", "remember: my editor is vim", False))      # a UI turn has no typed line at all
-    assert ck.memory.count() == 0 and "only words quoted" in brain.calls[5][1]
+    assert ck.memory.count() == 0 and "type :remember TEXT yourself" in brain.calls[5][1]     # the mini-app turn is still in the recent turns
 
 
 def test_remember_is_offered_only_when_memory_is_on(mk):

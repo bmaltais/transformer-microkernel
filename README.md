@@ -174,6 +174,16 @@ built dice (dice)
 - `!text` forces the kernel, `?text` forces a brain, `:help` lists the rest.
 - **State** (files, folder, grown commands, pins, notes, history) lives in `~/.local/share/tmk-os/default`, the same `--state-dir` as
   `--interactive`. One cockpit at a time.
+- **What is in here?** `:layers` lists the layers of your state with one line each; `explain memory` (or any layer) says what it offers, how to
+  use it and what changed last. No brain is asked. From the command line: `run.py --layers`, `run.py --explain memory`.
+- **Secrets stay here.** Keys, passwords, card numbers, e-mail addresses and the like are replaced by a placeholder before a brain sees them, and
+  put back on this machine. It is a filter, not a guarantee.
+- **Web text cannot act.** Once a brain has read something from the web (a page, a file you saved from it, a note it made), what it wants to
+  change, build or save is shown and waits, and the message says which file, note or page caused it: type `:approve` to run exactly that,
+  anything else drops it. Only what is *in* a file counts: its name, and `ls` or `ll`, do not. `:trust PATH` clears the label of a file
+  you saved from the web (`rm` ends it too). A brain's `remember` of such an answer is refused: type `:remember TEXT` yourself.
+- **Profiles:** `run.py --policy strict` limits where brains write, what they fetch and how often they are called; `offline` keeps everything on
+  this machine; `dev` is the default. `:policy` shows the one in use. It applies from the next start.
 - **Network is off.** `--net` enables `curl URL` (public hosts, 256 KB, 15 s). A brain may only fetch hosts you name with `--net-allow HOST`.
 
 Limits today: a kernel file holds 128 KiB and the file system 32 entries (a file typed in, by `write_file` or a brain's `persist`, is at most
@@ -182,7 +192,7 @@ Limits today: a kernel file holds 128 KiB and the file system 32 entries (a file
 `for`, `argc`/`argv`, files (`open`, `read`, `getc`) and standard input (`getchar`), and no bit operators, `struct`, `switch`, `printf` or
 `malloc`. The kernel it grows into is protected: a compiled tool can only store into its own 128 KiB of RAM, so a wild pointer changes
 nothing else. The subset is in the comment at the top of `kernel/builtins/tc.c`. What
-you type or attach goes to the brain you configured as it is: nothing filters secrets yet.
+you type or attach goes to the brain you configured, with what looks like a secret hidden; pictures are sent as they are.
 
 ### Self-Growing & Self-Optimizing Kernel (`--evolve`)
 
@@ -302,6 +312,9 @@ tmk/evolve.py            Evolution loop, bit-exact gate, ledger, workers, propos
 tmk/ssh_server.py        SSH console bridge (asyncssh)
 tmk/cockpit.py           The cockpit core behind --tui (tmk/tui.py) and --ui (tmk/webui.py, tmk/web/); see docs/ARCHITECTURE.md
 tmk/metrics.py, theme.py Figures of the stats panel; colours and font of an Omarchy desktop
+tmk/security.py, policy.py, gate.py   Secrets, trust and the profiles that limit a brain
+tmk/manifest.py, introspect.py       What each layer says about itself; :layers and explain
+tmk/packs.py             Export, import, list and remove packs (python -m tmk.packs)
 tmk/assoc.py, reflex.py, memory.py   reflex.tmk and memory.tmk: the associative layer and the two layers on it (M4)
 tmk/trace.py, sleep.py, evo.py, shadow.py   trace.tmk, the idle passes, the arena and evo.tmk, copies of the state to try things in (M5)
 engine/tmk_engine.cpp    C++ inference engine (--threads / --jobs)

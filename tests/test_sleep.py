@@ -7,13 +7,15 @@ import threading
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk import assoc as A
+from tmk import manifest as MF
 from tmk import memory as M
 from tmk import reflex as R
 from tmk import sleep as S
 from tmk import trace as T
 from tmk import userfs as U
+from tmk.actions import parse_reply
 from tmk.brains import BrainError
+from tmk.gate import Answer
 
 H = bytes(range(32))
 KNOWN = {"ls", "cd", "pwd", "cat", "rm", "echo", "head", "grep", "wc", "mkdir", "touch", "tc", "tas", "write", "persist", "post"}
@@ -45,7 +47,7 @@ class World:
         self.brain = lambda prompt: NOTHING
         self.cancel = threading.Event()
         self.sleeper = S.Sleeper(self.tr, self.rx, self.mem, self.ask, lambda: sorted(KNOWN), self.listing, self.commit, reload=self.reload,
-                                 grown=lambda: self.grown, configured=lambda name: self.configured is None or name in self.configured)
+                                 question=self.question, grown=lambda: self.grown, configured=lambda name: self.configured is None or name in self.configured)
 
     def ask(self, prompt, cancel, brain):
         self.prompts.append(prompt)
@@ -55,7 +57,16 @@ class World:
         raw = self.brain(prompt)
         if isinstance(raw, Exception):
             raise raw
-        return brain, raw
+        try:
+            return Answer(raw, parse_reply(raw), "")      # what Gate.ask hands over
+        except ValueError as e:
+            return Answer(raw, None, str(e))
+
+    def question(self, line, names):
+        """What the cockpit's reflex_prompt says, in short: the listing, the facts and the request (the real one is tested in test_m5_cockpit)."""
+        facts = [t for _, t in self.mem.context(line, 1500)]
+        return "\n\n".join([*(["current directory: " + " ".join(names)] if names else []), *(["facts: " + "\n".join(facts)] if facts else []),
+                            "Request: " + line]), T.KEYBOARD
 
     def listing(self, cwd):
         self.listed.append(cwd)
@@ -205,7 +216,7 @@ def test_a_second_pass_does_not_start_while_one_runs(w):
 def test_a_pass_over_its_time_stops(w):
     w.reflex()
     ticks = iter(range(0, 10**6, 700))
-    w.sleeper = S.Sleeper(w.tr, w.rx, w.mem, w.ask, lambda: sorted(KNOWN), w.listing, w.commit, lambda: next(ticks), reload=w.reload)
+    w.sleeper = S.Sleeper(w.tr, w.rx, w.mem, w.ask, lambda: sorted(KNOWN), w.listing, w.commit, lambda: next(ticks), reload=w.reload, question=w.question)
     rep = w.run()
     assert rep.interrupted and rep.brain_calls == 0
 
@@ -507,13 +518,13 @@ def test_a_command_that_is_no_longer_known_drops_the_reflex(w):
 
 # ---------------------------------------------------------------- disk full, and the check
 def full_disk(monkeypatch, name):
-    real = A.atomic_write
+    real = MF.atomic_write       # every layer is written by manifest.commit
 
     def write(path, data, mode=None):
         if os.path.basename(path).startswith(name):
             raise OSError(28, "No space left on device")
         return real(path, data, mode)
-    monkeypatch.setattr(A, "atomic_write", write)
+    monkeypatch.setattr(MF, "atomic_write", write)
 
 
 def test_a_full_disk_leaves_the_reflex_as_the_file_holds_it(w, monkeypatch):
@@ -577,7 +588,7 @@ def test_work_is_cheap_and_needs_no_brain(w):
 
 
 def test_work_with_memory_and_reflexes_off(w):
-    s = S.Sleeper(w.tr, None, None, w.ask, lambda: sorted(KNOWN), w.listing, w.commit, reload=w.reload)
+    s = S.Sleeper(w.tr, None, None, w.ask, lambda: sorted(KNOWN), w.listing, w.commit, reload=w.reload, question=w.question)
     w.say("show the files, my editor is vim")
     w.reflex()
     assert not s.work() and s.run(threading.Event()).brain_calls == 0

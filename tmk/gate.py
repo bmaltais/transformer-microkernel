@@ -1,0 +1,435 @@
+"""What the cockpit asks before anything crosses a border (Issue #15, part D). Pure decisions: no engine, no brain, no network, no
+cockpit, so each rule is tested on its own (tests/test_gate.py). The cockpit only calls.
+
+Three crossings, one place each:
+  to a brain    brain_problem / scrub / charge:  the policy first (remote brain allowed? spend), then every text is scrubbed (before it is
+                clipped: a clip can cut a secret so that no pattern sees it). What feeds a later prompt is stored scrubbed.
+  from a brain  restore_reply:  parse, restore the placeholders in `say` and in every action except `fetch` (and a build's `usage`:
+                manifests are public), validate again. judge() then sees the RESTORED text: a secret's value may hold `; rm x`.
+  to the web    url_problem / net_hosts:  no secret or placeholder in a URL, the policy's hosts (Net checks them on every hop).
+
+Provenance: an action has the trust min(MODEL, the trust of its prompt); judge() says ok, hold (it needs more trust than it has: shown,
+not run, until the user types :approve) or deny (the policy forbids it, however sure the user is). Typed lines are KEYBOARD: the file
+scopes do not bind them, the build switch does. A file a line will write is labelled WEB BEFORE the line runs when its author or anything
+the line reads was WEB (so a kill or a full disk cannot leave web text unlabelled); only WEB is stored (no rule tells MODEL from LOCAL),
+so the labels stay few. A kernel line never clears a label: it goes with its path when the ramfs no longer holds it, or when the user types
+:trust PATH. Documents (notes, pins) have a label store of their own, so a ramfs line cannot launder them.
+
+No message here holds a secret's value: they name kinds and effects only."""
+
+from __future__ import annotations
+
+import ipaddress
+import re
+from dataclasses import dataclass, replace
+from typing import NamedTuple
+from urllib.parse import urlsplit
+
+from . import policy as P
+from .actions import Reply, validate
+from .net import on_allowlist
+from .security import Labels, Trust, Vault, VaultFull, allowed, without_paging
+
+DOC_LABELS = "/sys/doc-provenance.json"
+WITHHELD = "[withheld: too many distinct secrets in this session]"
+_ALL = ("/",)
+HELD_EVENT = 14_000     # characters of one event of a held list: the TUI cuts an event at 20,000 and does not say what it hides
+_PERSONAL = frozenset({"card", "iban", "ssn", "sin", "labelled-id", "email", "phone"})    # not credentials: a line or a reflex may hold them
+_URL_OWN = _PERSONAL | {"query"}      # in the URL the user typed, these are theirs to send: the URL's own `?token=` goes to the site it belongs to
+_WHAT = {"read": "read files", "files": "write or remove files", "code": "build, replace, rename or remove code", "notes": "save a note",
+         "fetch": "fetch a page", "show": "draw a UI", "memory": "remember a fact", "policy": "change the policy", "pack": "change a pack"}
+
+
+class Answer(NamedTuple):
+    raw: str        # what the brain said, with its placeholders: what a later prompt quotes
+    value: object   # parse(raw) with every secret put back (a Reply is validated again); None when parse refused the answer
+    problem: str    # why parse refused it, else ""
+
+
+@dataclass(frozen=True)
+class Verdict:
+    kind: str                       # "ok" | "hold" | "deny"
+    why: str = ""
+    fx: P.Effects | None = None     # what a run line reads and writes (for the labels)
+
+
+class Gate:
+    def __init__(self, policy=P.DEV, vault=None, labels=None, doc_labels=None, spend=None, net_allow=(), web_tools=frozenset):
+        """`web_tools()` gives the names of the grown tools that web text shaped (the cockpit reads the journal of the tools); it is asked only
+        when a line runs a grown tool."""
+        self.policy = P.effective(policy)
+        self.web_tools = web_tools
+        self.vault, self.labels, self.doc_labels, self.spend = vault or Vault(), labels, doc_labels, spend
+        self.net_allow = tuple(net_allow)
+        self.withheld = False       # a text was withheld since the cockpit last said so (the vault is full)
+
+    @classmethod
+    def for_store(cls, store, policy=P.DEV, net_allow=(), env=None):
+        """The gate of a cockpit on `store`: a vault of its own, the two label documents and the spend count in /sys."""
+        return cls(policy, Vault(env), Labels(store), Labels(store, DOC_LABELS), P.Spend(store), net_allow)
+
+    def notes(self):
+        return [n for n in (self.labels and self.labels.note, self.doc_labels and self.doc_labels.note) if n]
+
+    # ---- to a brain ---------------------------------------------------------------------------------------------------
+    def scrub(self, text) -> str:
+        """The text with every secret behind a placeholder. Fails closed: past the vault's size the text is withheld."""
+        try:
+            return self.vault.scrub(str(text))
+        except VaultFull:
+            self.withheld = True
+            return WITHHELD
+
+    def credential(self, *texts) -> bool:
+        """True when the vault finds a credential in a text (a key, a token, a password, a URL's own `?token=`, an environment value, a
+        placeholder): every kind but the personal ones (an e-mail address, a phone number, a card number: `_PERSONAL`). The files that keep
+        what the user typed (trace.tmk, reflex.tmk) are not encrypted, so what holds a credential is not kept in them."""
+        return any(k not in _PERSONAL for text in texts for k in self.vault.leaks(text))
+
+    def brain_problem(self, brain) -> str:
+        """Why this brain may not be asked under the policy, or ''. A brain is remote unless its URL is loopback or its entry says local."""
+        if getattr(brain, "remote", True) and not self.policy.remote_brains:
+            return f"{self.policy.name}: {brain.name} sends the prompt off this machine and this profile allows only local brains"
+        return ""
+
+    def build_problem(self, what) -> str:
+        """Why `what` (a command that builds code) may not run under the policy, or ''. :devolve, the put-back after a failed live check and the
+        settling of a run cut off by a kill are not asked: they only go back to what was installed before."""
+        return "" if self.policy.build else f"{self.policy.name}: this profile may not build code, so {what} does nothing"
+
+    def charge(self, brain):
+        """Count one brain call before it is made (a call that fails still counts); P.Denied past a cap."""
+        if self.spend is not None:
+            self.spend.charge(self.policy, getattr(brain, "cost", 0.0))
+
+    def ask(self, brain, system, prompt, parse, attachments=(), cancel=None, whole=True) -> Answer:
+        """THE call of a brain: every caller (a turn, a sleep pass, an evolution round) comes through here, so none can skip a step. The policy
+        first (P.Denied when it allows no remote brain), the secret check (the text is scrubbed whole, so a secret a clip would have cut is
+        found; `whole`: a full vault refuses the call with P.Denied, a turn that tells the user passes False and sends the withheld marker),
+        the day's calls (P.Denied past a cap; a call that fails still counts), then the brain: `system` goes as it is (it holds no user text).
+        The answer is parsed, and only then are the secrets put back, so a secret with a quote in it cannot break the JSON."""
+        if why := self.brain_problem(brain):
+            raise P.Denied(why)
+        try:
+            text = self.vault.scrub(str(prompt))
+        except VaultFull:
+            if whole:
+                raise P.Denied("the secret vault is full: this text is withheld from brains until a restart") from None
+            self.withheld, text = True, WITHHELD
+        files = tuple(replace(a, name=self.scrub(a.name)) for a in attachments)
+        self.charge(brain)
+        raw = brain.ask(system, text, files, cancel=cancel)
+        try:
+            return Answer(raw, self.restore(parse(raw)), "")
+        except ValueError as e:      # ActionError is one
+            return Answer(raw, None, str(e))
+
+    def restore(self, value):
+        """A parsed answer with its placeholders put back: a Reply is checked again (restore_reply), a text or a JSON value is not."""
+        return self.restore_reply(value) if isinstance(value, Reply) else self.vault.restore_all(value)
+
+    # ---- from a brain -------------------------------------------------------------------------------------------------
+    def restore_reply(self, reply: Reply) -> Reply:
+        """The answer with its placeholders put back and every action validated again (ActionError). A placeholder this vault did not
+        issue stays as it is; a fetch url and a build's usage are never restored."""
+        acts = []
+        for a in reply.actions:
+            args = {k: v if (a.kind, k) in (("fetch", "url"), ("build", "usage")) else self.vault.restore_all(v) for k, v in a.args.items()}
+            acts.append(validate({"kind": a.kind, **args}))
+        return Reply(self.vault.restore(reply.say), tuple(acts), reply.more)
+
+    # ---- to the web ---------------------------------------------------------------------------------------------------
+    def net_hosts(self):
+        """The hosts every fetch must be on, or None for any: the policy's own list, else the hosts of --net-allow."""
+        if self.policy.net != "allowlist":
+            return None
+        return self.policy.hosts if self.policy.hosts is not None else self.net_allow
+
+    def url_problem(self, url, typed=False) -> str:
+        """Why a URL may not be fetched (a secret or a placeholder in it, a host or the network the policy forbids), or ''. A URL the user
+        typed is refused for credentials only: a phone number, a card number, an e-mail, an id or the URL's own `?token=` in it is what they
+        chose to send to that site; a vendor key, an environment value and a placeholder are never sent."""
+        kinds = [k for k in self.vault.leaks(without_paging(url)) if not (typed and k in _URL_OWN)]
+        if kinds:
+            return f"the URL holds a secret ({', '.join(kinds)}): it stays on this machine"
+        if self.policy.net == "off":
+            return f"{self.policy.name}: the network is off"
+        hosts = self.net_hosts()
+        host = urlsplit(url if "://" in url else "https://" + url).hostname or ""
+        if hosts is not None and not on_allowlist(host, hosts):
+            return f"{self.policy.name}: {host or 'that host'} is not on the allowlist (--net-allow HOST)"
+        return ""
+
+    # ---- trust --------------------------------------------------------------------------------------------------------
+    def judge(self, action, trust, cwd="/", tools=()) -> Verdict:
+        """May `action`, authored with `trust`, run? Policy first (deny beats hold: nothing to approve), then the trust."""
+        k, a, typed = action.kind, action.args, trust == Trust.KEYBOARD
+        pol = replace(self.policy, build=True, **({"read": _ALL, "write": _ALL} if typed else {}))   # a typed line is not bound by the file scopes
+        fx, need = None, []
+        try:
+            if k == "run":
+                fx = P.check_line(pol, a["cmd"], cwd, tuple(tools))
+                if fx.splice and not self.policy.build:      # tas and persist, as the kernel and the host read them: a typo or a grown tool is none
+                    raise P.Denied(f"{self.policy.name}: this profile may not build code (tas, persist)")
+                if fx.splice and not typed:
+                    raise P.Denied("a line that splices code (tas, persist) is not for a brain: use the build action, which checks the "
+                                   "source and needs a usage")
+                need = [e for e, on in (("read", fx.reads), ("files", fx.writes or fx.opaque), ("code", fx.code)) if on]
+            elif k in ("build", "remove_tool", "rename_tool"):    # a brain that removes or renames a command changes the code as well as one that builds
+                if not self.policy.build:
+                    raise P.Denied(f"{pol.name}: this profile may not build code")
+                need = ["code"]
+            elif k == "persist":
+                if not P.in_scope(P.norm(a["path"]), pol.write):
+                    raise P.Denied(f"{pol.name}: it may not write {a['path']!r}, outside {' '.join(pol.write) or 'every folder'}")
+                need = ["notes"]
+            elif k == "fetch":
+                if (why := self.url_problem(a["url"])):
+                    raise P.Denied(why)
+                need = ["fetch"]
+            elif k == "ui":
+                need = ["show"]
+            elif k == "remember" and trust < Trust.MODEL:       # it cannot be held: the quote rule needs the line of this turn
+                raise P.Denied("a fact cannot be remembered by an answer that text from the web shaped: type :remember TEXT yourself")
+        except P.Denied as e:
+            return Verdict("deny", str(e), fx)
+        short = [e for e in need if not allowed(e, trust)]
+        if short:
+            return Verdict("hold", f"it would {' and '.join(_WHAT[e] for e in short)}, and its author has only {_name(trust)} trust", fx)
+        return Verdict("ok", "", fx)
+
+    def _web_tool(self, fx) -> str:
+        """The first grown tool of the line that web text shaped, or ''. Its output is the page's whatever file it reads."""
+        if not (fx and fx.used):
+            return ""
+        web = self.web_tools()
+        return next((t for t in fx.used if t in web), "")
+
+    def read_trust(self, fx) -> Trust:
+        """The lowest label of the files a line read (a grown tool reads "/", and a line whose effects are not known may read anything: the
+        lowest label there is), and WEB when it runs a tool that web text shaped."""
+        if self._web_tool(fx):
+            return Trust.WEB
+        if not (self.labels and fx):
+            return Trust.KEYBOARD
+        return min((self.labels.lowest(p) for p in (("/",) if fx.opaque else fx.reads)), default=Trust.KEYBOARD)
+
+    def read_cause(self, fx) -> str:
+        """Why `read_trust(fx)` is below LOCAL, in words ("/page.txt is from the web ..."), or ''."""
+        if tool := self._web_tool(fx):
+            return f"the tool {tool} was built from web text"
+        if not (self.labels and fx):
+            return ""
+        for p in ("/",) if fx.opaque else fx.reads:
+            if (bad := self.labels.culprit(p)) is not None:
+                return f"{bad} is from the web (:trust {bad} ends that, or rm it)"
+        return ""
+
+    def claim(self, fx, trust, folders=()) -> tuple:
+        """Before a line runs: label every path it will write WEB when its author or anything it reads is WEB. The label is stored first, so a
+        kill, a cancel, a failed write or a full disk cannot leave web text unlabelled; P.Denied when it cannot be stored (nothing runs). A line
+        never clears a label. A line that may write anywhere (opaque) and comes from the web does not run. A folder (`folders`) with no label of
+        its own is labelled too, since the line may remove it and write a file in its place (`rm d; cat page > d`); it comes back as the result
+        for `settle`, which takes the label off when the folder is still a folder after the line: the kernel refuses to write to one, and its
+        label would make everything in it web."""
+        if not (self.labels and fx and (fx.writes or fx.opaque) and min(trust, self.read_trust(fx)) < Trust.MODEL):
+            return ()
+        if fx.opaque:        # it may write anywhere: nothing can be labelled, so nothing runs
+            raise P.Denied(f"provenance: this line comes from the web and what it writes cannot be known ({fx.opaque}), so it cannot be labelled; nothing ran")
+        fresh = tuple(p for p in fx.writes if p in folders and self.labels.of(p) >= Trust.LOCAL)
+        self._mark(self.labels, fx.writes)
+        return fresh
+
+    def settle(self, fresh, folders) -> str | None:
+        """After a line: the labels `claim` put on folders go again from those that are still folders (`folders` is the runtime's reading of the
+        ramfs now). A note when one could not be dropped (it stays, which is the safe side)."""
+        try:
+            for p in fresh:
+                if p in folders:
+                    self.labels.forget(p)
+        except (ValueError, OSError) as e:
+            return f"provenance: a label could not be dropped ({e}); it stays"
+        return None
+
+    @staticmethod
+    def _writing(path) -> P.Effects:
+        return P.Effects((), (P.norm(path),), False, "", ())
+
+    def mark_file(self, path, trust) -> None:
+        """A file the cockpit writes itself (curl -o, a note): `claim` for one path, before the data."""
+        self.claim(self._writing(path), trust)
+
+    def unwritten(self, path, absent) -> str | None:
+        """After a write of one path failed: its label goes when the ramfs does not hold it (see `swept`)."""
+        return self.swept(self._writing(path), absent)
+
+    def swept(self, fx, absent) -> str | None:
+        """After a line: a label goes with the path it was on. `absent(paths)` is the runtime's reading of the ramfs tables (the paths that are
+        gone, None when they cannot be read: then every label stays). Nothing is read when none of the written paths is labelled. A note
+        when a label could not be dropped (it stays, which is the safe side)."""
+        if not (self.labels and fx and fx.writes):
+            return None
+        labelled = [p for p in fx.writes if self.labels.lowest(p) < Trust.LOCAL]
+        try:
+            for p in (absent(labelled) or ()) if labelled else ():
+                self.labels.clear(p)
+        except (ValueError, OSError) as e:
+            return f"provenance: a label could not be dropped ({e}); it stays"
+        return None
+
+    def trust(self, path, cwd="/") -> str:
+        """The user's :trust PATH: the label of the path and of everything under it is dropped, in the files' labels and in the notes'. Says
+        what it did, and when a folder above still makes the path web."""
+        p, said = P.norm(path, cwd), []
+        for what, labels in (("files", self.labels), ("notes and pins", self.doc_labels)):
+            if labels is None:
+                continue
+            if n := labels.clear(p):
+                said.append(f"dropped {n} web label{'s' * (n != 1)} of the {what}")
+            elif labels.of(p) < Trust.LOCAL:
+                said.append(f"a folder above it still has a label in the {what}: type :trust on that folder")
+        return f"{p}: " + ("; ".join(said) or "it has no label: nothing changed")
+
+    def doc_trust(self, path) -> Trust:
+        return self.doc_labels.of(path) if self.doc_labels else Trust.LOCAL
+
+    def doc_cause(self, path) -> str:
+        """Why `doc_trust(path)` is below LOCAL, in words, or ''."""
+        return f"the note {path} is from the web (:trust {path} ends that)" if self.doc_trust(path) < Trust.LOCAL else ""
+
+    def write_doc(self, path, trust, write) -> None:
+        """Label a note or a pin and write it with `write()`. WEB is stored BEFORE the text is; any other trust drops the label only AFTER the
+        text was written (it replaces the whole text), so a failed write keeps the old text and its label."""
+        if self.doc_labels and trust < Trust.MODEL:
+            self._mark(self.doc_labels, (path,))
+        write()
+        if self.doc_labels and trust >= Trust.MODEL:
+            self.doc_labels.forget(path)
+
+    def drop_doc(self, path) -> None:
+        """A note or a pin that is gone has no label."""
+        if self.doc_labels:
+            self.doc_labels.forget(path)
+
+    @staticmethod
+    def _mark(labels, paths):
+        try:
+            for p in paths:
+                labels.mark(p, Trust.WEB)
+        except (ValueError, OSError) as e:
+            raise P.Denied(f"provenance: this cannot be labelled as coming from the web ({e}); nothing ran. :trust PATH drops a label") from None
+
+    # ---- what the user is shown ---------------------------------------------------------------------------------------
+    @staticmethod
+    def describe(action, tools=()) -> str:
+        """An action in full, for the user to read before :approve (a build shows its source; a build of a name in `tools`, the grown commands,
+        says it replaces one). Every character that is not printable shows as an escape: a terminal would act on it or hide it, and what is
+        approved must be what is read."""
+        a = action.args
+        if action.kind == "run":
+            return f"run: {_show(a['cmd'])}"
+        if action.kind == "remove_tool":
+            return f"remove the command {_show(a['name'])}"
+        if action.kind == "rename_tool":
+            return f"rename the command {_show(a['name'])} to {_show(a['to'])}"
+        if action.kind == "build":
+            what = "replace the command" if a["name"] in tools else "build"
+            return f"{what} {_show(a['name'])} ({_show(a.get('usage') or 'no usage')}):\n{_show(a['source'], _TEXT)}"
+        if action.kind == "persist":
+            return f"persist {_show(a['path'])}:\n{_show(a['text'], _TEXT)}"
+        if action.kind == "fetch":
+            return f"fetch: {_show(a['url'])}"
+        return f"{action.kind}: {_show(a.get('payload', {}).get('title', '') if action.kind == 'ui' else a.get('text', ''))}"
+
+    @staticmethod
+    def brief(action, tools=()) -> str:
+        """One line of an action for the numbered list: its command or address whole, and only the size of a source or a text."""
+        a = action.args
+        if action.kind == "build":
+            return f"{'replace the command' if a['name'] in tools else 'build'} {_show(a['name'])} ({clip(_show(a.get('usage') or 'no usage'), 100)}), {len(a['source'])} characters of source"
+        if action.kind == "persist":
+            return f"persist {clip(_show(a['path']), 100)}, {len(a['text'])} characters"
+        return clip(Gate.describe(action, tools).partition("\n")[0], 700)
+
+    @staticmethod
+    def held_events(actions, why, tools=()) -> list[str]:
+        """What the user reads before :approve, as the texts of as many output events as it takes, each under HELD_EVENT characters (a
+        frontend cuts an event past its own limit and a cut can hide an action): every action in full, then in the last event a numbered
+        list of all of them, one line each, and the :approve line."""
+        lines = [f"Held, nothing ran: {why}."]
+        for i, action in enumerate(actions, 1):
+            lines += f"[{i}/{len(actions)}] {Gate.describe(action, tools)}".split("\n")
+        tail = "\n".join(["Held, in order:", *(f"{i}. {Gate.brief(a, tools)}" for i, a in enumerate(actions, 1)),
+                          "Type :approve to run exactly this; any other line drops it."])
+        events, cur = [], ""
+        for line in lines:
+            for piece in (line[i:i + HELD_EVENT - 1] for i in range(0, max(len(line), 1), HELD_EVENT - 1)):
+                if cur and len(cur) + len(piece) + 1 > HELD_EVENT:
+                    events.append(cur)
+                    cur = piece
+                else:
+                    cur = f"{cur}\n{piece}" if cur else piece
+        if len(cur) + len(tail) + 1 > HELD_EVENT:
+            events.append(cur)
+            cur = ""
+        return [*events, f"{cur}\n{tail}" if cur else tail]
+
+
+_TEXT = "\n\t"      # what a source or a note may hold besides printable characters
+
+
+def _escape(c) -> str:
+    n = ord(c)
+    return f"\\x{n:02x}" if n < 0x100 else f"\\u{n:04x}" if n < 0x10000 else f"\\U{n:08x}"
+
+
+def _show(text, keep="") -> str:
+    """The text with every character that is not printable (control, C1, direction, zero width ...) as a visible escape; `keep` stays."""
+    return "".join(c if c.isprintable() or c in keep else _escape(c) for c in str(text))
+
+
+_RISKY = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")    # all but \t and \n: terminal codes, C1, direction overrides
+
+
+def defang(text) -> str:
+    """Text of any origin as a screen may show it: the characters a terminal acts on (ESC, CR, C1) or that reorder what is read (direction
+    overrides) become visible escapes, so nothing hides inside a sequence the terminal swallows. Zero-width and no-break spaces stay: pages
+    are full of them (a held action shows them too: Gate.describe). A CR LF pair is one line end; a lone CR (it overwrites the line) is escaped."""
+    return _RISKY.sub(lambda m: _escape(m[0]), text.replace("\r\n", "\n"))      # a Windows line end is a line end: pages are full of them
+
+
+def clip(s, n) -> str:
+    s = str(s)
+    return s if len(s) <= n else s[:n] + f"... [{len(s) - n} more characters]"
+
+
+def _name(trust) -> str:
+    return "web" if trust == Trust.WEB else Trust(trust).name.lower()
+
+
+def local_brain(url) -> bool:
+    """A brain at this address stays on this machine: the name localhost, or a loopback address (an IPv4-mapped one too), never a name that
+    only starts like one (127.evil.com)."""
+    try:
+        host = urlsplit(url).hostname or ""
+    except ValueError:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return (getattr(ip, "ipv4_mapped", None) or ip).is_loopback
+
+
+def evolve_refusal(policy, proposer, url=None) -> str:
+    """Why --evolve may not start under this policy ('' when it may): it grows code, and its proposers other than the local ones send
+    the source to another machine."""
+    pol = P.effective(policy)
+    if not pol.build:
+        return f"{pol.name}: this profile may not build code, so --evolve cannot start"
+    local = proposer in ("mock", "deterministic", "broken", "loop") or (proposer == "openai" and url and local_brain(url))
+    if not local and not pol.remote_brains:
+        return f"{pol.name}: --proposer {proposer} sends source to another machine and this profile allows only local brains"
+    return ""

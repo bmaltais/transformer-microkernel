@@ -6,7 +6,11 @@ damaged file. save() writes nothing when the bytes on disk are already the docum
 
 slots=True (evo.tmk): a rollback slot once per session, and a damaged file is quarantined and the newest valid slot comes back
 (userfs.load_or_recover). slots=False (trace.tmk): no copy of the file exists anywhere, ever, so one forget has one file to clean:
-a damaged file is deleted, and so is any rollback slot or quarantined copy of the name left by something else."""
+a damaged file is deleted, and so is any rollback slot or quarantined copy of the name left by something else.
+
+The file is written by manifest.commit() only (Issue #15): it says what it is and offers (a summary and one capability per thing it offers,
+constant texts of its owner, never a line, a fact or a path of the user) and how often it changed. A file written before manifests loads
+as it is and gets its manifest at its next save."""
 
 from __future__ import annotations
 
@@ -14,8 +18,9 @@ import json
 import os
 from contextlib import suppress
 
-from .layers import LayerError, _norm_hash, encode_layer, read_layer
-from .userfs import StateDir, atomic_write, load_or_recover
+from .layers import LayerError, _norm_hash, read_layer
+from .manifest import Change, commit
+from .userfs import StateDir, load_or_recover
 
 MODE = 0o600
 MAX_BYTES = 4 << 20
@@ -52,10 +57,17 @@ def _depth(doc):
     return deepest
 
 
+SAVED = "saved a change"      # the one reason of its manifest: what changed is never said
+
+
 class JsonLayer:
-    def __init__(self, state: StateDir, name, layer_type, base_abi, valid, empty, slots=True):
+    """`summary` and `capabilities` are what the manifest says: capabilities is a tuple, or a function of the document for a layer whose
+    offer follows its content (evo.tmk: one command per installed evolution)."""
+
+    def __init__(self, state: StateDir, name, layer_type, base_abi, valid, empty, summary, capabilities, slots=True):
         self.state, self.name, self.type, self.abi = state, name, layer_type, _norm_hash(base_abi)
         self.valid, self.empty, self.slots = valid, empty, slots
+        self.summary, self.capabilities = summary, capabilities
         self.path = os.path.join(state.path, name)
         self._rotated = False   # one rollback slot per session: a save after every line would fill the slots with the last few lines
 
@@ -100,20 +112,19 @@ class JsonLayer:
             raise LayerError(f"{self.name}: {e}") from None
         if self._decode(payload) != doc:
             raise LayerError(f"{self.name} would not read back as written")
-        data = encode_layer(self.type, payload, self.abi)
+        caps = self.capabilities(doc) if callable(self.capabilities) else self.capabilities
         with self.state.lock:
-            try:
-                with open(self.path, "rb") as f:
-                    current = f.read()
-            except OSError:
-                current = None
-            if current == data or (current is None and doc == self.empty()):
+            if not os.path.exists(self.path) and doc == self.empty():
                 return False
-            if self.slots and current is not None and not self._rotated:
-                self.state.rotate(self.path)
-            atomic_write(self.path, data, MODE)
-            self._rotated = True
-        return True
+            written = commit(self.path, self.type, payload, self.abi, Change("host", SAVED, self.summary, caps), names=[c.name for c in caps],
+                             before_write=self._rotate, mode=MODE) is not None
+            self._rotated = self._rotated or written
+        return written
+
+    def _rotate(self):
+        """The file as it is becomes rollback slot 1: once per session (a save after every line would fill the slots with the last few lines)."""
+        if self.slots and not self._rotated and os.path.exists(self.path):
+            self.state.rotate(self.path)
 
     def _quarantined(self):
         return [os.path.join(self.state.path, f) for f in sorted(os.listdir(self.state.path)) if f.startswith(self.name + ".corrupt-")]

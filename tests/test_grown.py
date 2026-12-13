@@ -7,12 +7,12 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from tmk import grown as G  # noqa: E402
-from tmk.actions import ActionError, parse_reply  # noqa: E402
-from tmk.dialect import kernel_parse  # noqa: E402
-from tmk.kernel import shell_segments  # noqa: E402
-from tmk.tas import parse_frame, rename_frame  # noqa: E402
-from tmk.ui_schema import rewrite_runs, run_templates  # noqa: E402
+from tmk import grown as G
+from tmk.actions import ActionError, parse_reply
+from tmk.dialect import kernel_parse
+from tmk.kernel import shell_segments
+from tmk.tas import parse_frame, rename_frame
+from tmk.ui_schema import rewrite_runs, run_templates
 
 BASE = frozenset({"ls", "cat", "help", "post"})
 
@@ -120,6 +120,19 @@ def test_delete_then_rename_into_the_freed_name_and_rename_chains_and_a_swap_thr
                       [("rename", "a", "t"), ("rename", "b", "a"), ("rename", "t", "b")], BASE)
     assert why == "" and names(new) == ["b", "a"] and [parse_frame(e["frame"])["name"] for e in new] == ["b", "a"]
     assert new[0]["source"] == "int main() { return 1; }" and new[1]["source"] == "int main() { return 2; }" 
+
+
+def test_f5_6_a_tool_renamed_into_a_freed_name_without_a_usage_is_described_by_its_name_not_by_the_usage_of_the_tool_that_had_it():
+    """`[remove aa, rename nou aa]`: the manifest takes a usage from the old description when the journal has none, and it is looked up by name."""
+    from tmk import manifest as MF
+    from tmk.userfs import tool_capabilities
+    old = MF.Manifest("s", tool_capabilities([tool("aa", usage="aa -x FILE"), tool("nou")], None), 1, (MF.Entry(1, "now", "user", "built"),), "x")
+    assert {c.name: c.example for c in old.capabilities} == {"aa": "aa -x FILE", "nou": "nou"}
+    cur = [tool("aa", usage="aa -x FILE"), tool("nou"), tool("kept", usage="kept FILE")]
+    new, why = G.plan(cur, [("remove", "aa"), ("rename", "nou", "aa")], BASE)
+    assert why == "" and {c.name: c.example for c in tool_capabilities(new, old)} == {"aa": "aa", "kept": "kept FILE"}
+    new, why = G.plan([tool("nou", usage="nou FILE")], [("rename", "nou", "aa")], BASE)           # a usage that it has still follows the name
+    assert why == "" and new[0]["usage"] == "aa FILE"
 
 
 def test_a_rename_is_marked_so_that_it_wins_over_a_src_file_and_so_does_an_entry_with_a_source():
@@ -280,3 +293,27 @@ def test_an_entry_the_journal_holds_as_it_is_may_stay_whatever_its_name_and_a_ne
     assert "not a tool name" in Runtime._check_entries(me, [old, odd], [old])[1]       # a new one is still checked
     changed = {**old, "source": "x"}
     assert "not a tool name" in Runtime._check_entries(me, [changed], [old])[1]        # and one that was changed is not "as it is"
+
+
+def test_a_name_is_matched_whole_in_a_plan_too_not_up_to_a_trailing_newline():
+    cur = [tool("a")]
+    assert G.plan(cur, [("build", "b\n", "S")], BASE)[0] is None
+    assert G.plan(cur, [("rename", "a", "c\n")], BASE)[0] is None
+    assert G.plan(cur, [("rename", "a", "c")], BASE)[0] is not None
+
+
+def test_a_rename_keeps_every_key_of_the_entry_with_the_usage_under_the_new_name_and_a_replacement_keeps_none():
+    cur = [tool("a", usage="a FILE", web=True, origin="o", future=[1]), tool("b", usage="b", origin="o")]
+    new, _ = G.plan(cur, [("rename", "a", "c")], BASE)
+    assert new[0]["usage"] == "c FILE" and new[0]["web"] is True and new[0]["origin"] == "o" and new[0]["future"] == [1] and new[0]["renamed"]
+    new, _ = G.plan(cur, [("build", "b", "int b() { return 1; }", "b -x", {"web": True})], BASE)
+    assert {k: v for k, v in new[1].items() if k != "frame"} == {"kind": "tas", "name": "b", "source": "int b() { return 1; }", "usage": "b -x", "web": True}
+    new, _ = G.plan(cur, [("build", "b", "int b() { return 1; }")], BASE)
+    assert set(new[1]) == {"kind", "name", "source"}         # the tool is no longer what the old entry said it was: no usage, no origin, no tag
+
+
+def test_the_reason_of_the_description_names_each_edit_and_stays_within_a_changelog_line():
+    cur = [tool("a"), tool("b"), tool("c")]
+    edits = [("rename", "a", "d"), ("remove", "b"), ("build", "c", "S"), ("build", "e", "S")]
+    assert G.reason(cur, edits) == "renamed the tool a to d; removed the tool b; replaced the tool c; built the tool e"
+    assert len(G.reason(cur, [("remove", "x" * 12)] * 30)) <= 200

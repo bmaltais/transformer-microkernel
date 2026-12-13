@@ -24,6 +24,9 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
 | `kernel/microkernel.c`, `kernel/builtins/*.c` | the kernel and one file per command (`builtins.txt` is the dispatch order) |
 | `engine/` | `tmk_engine.cpp` (sparse engine, wait_input, live splice, watchdog, `--boot-checkpoint`, `peek`/`poke`), `fused.h` (runtime of the circuit that `tmk/fuse.py` compiles from the weights), `tmk_cuda.cu` + `cuda_host.h` (the same circuit on the GPU for batch sessions, `--device cpu\|cuda\|auto`), `fast_head.h` (exact vector CHT attention), `platform.h` (every OS call), `build.sh` (the engine's one build script: here, in CI and on an offload peer) |
 | `tmk/kernel.py`, `bake.py`, `fuse.py`, `splice.py`, `tas.py` | compile, bake, compile the weights into a circuit, splice, verify |
+| `tmk/manifest.py`, `introspect.py` | what a layer says about itself (summary, capabilities, changelog), the one writer of a layer, and `:layers` / `explain` |
+| `tmk/security.py`, `policy.py`, `gate.py` | the rules (trust, secrets, labels), the profiles, and the one place that applies both to a turn of the cockpit |
+| `tmk/packs.py` | export, import, list and remove packs (hostile input; nothing runs them) |
 | `tmk/layers.py`, `userfs.py`, `dma.py` | the `TMK2` container and the state directory (`user-fs.tmk`, `user-code.tmk`, `slots/`), and direct access to the ramfs tables |
 | `tmk/shell.py`, `session.py`, `console.py`, `ssh_server.py` | one live engine and its consoles |
 | `tmk/hardware.py`, `scheduler.py`, `offload.py`, `hostos.py` | what the machine has and the `--cpu`/`--cuda`/`--no-fastpath` choice, batch lanes (cpu, cuda, remote), batches on a tailnet peer over ssh, what differs between Linux, macOS and Windows |
@@ -45,11 +48,14 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
    (not an attachment alone), never from a UI callback or a mini-app, and only for commands the user named: in that line, or, when it names none, in their newest
    line of the recent turns that names one, the set whose source the prompt shows (`Cockpit._tool_group`, `_named_tools`; a click is no typed line). Text from a file, a page
    or an attachment cannot add a command to that set; what happens to a command the user did name is still the brain's choice. What the brain built
-   in this turn it may correct without a name. Base and reserved names are refused in `grown.plan`, whoever asks.
+   in this turn it may correct without a name. Base and reserved names are refused in `grown.plan`, whoever asks. The three kinds are `code` for the gate (`Gate.judge`; a policy
+   with `build` off denies them, a typed `:rm-cmd` and `:mv-cmd` still work: nothing new is compiled): every action of a group is judged before anything of it runs, a denied one denies
+   the group, a held one holds it and what follows, and `:approve` makes the held group one `edit_tools` call again (the naming rule is checked when the answer comes and again against what
+   the user's line named then, not against ":approve"). A brain's build in a group needs a usage too, and a tool that web text shaped keeps the tag `web` through a rename.
 5. **Control bytes are protocol.** `0x01 0x04 0x05 0x15 0x1e` carry meaning between engine and host; text from outside goes
    through `sanitize()`.
 6. **Secrets stay in the environment.** Config names the variable; errors, logs and stored documents never hold the value.
-7. **TMK2 header contract** (`tmk/layers.py`): 64-byte header (magic, format/ABI version, `layer_type` BASE=0 USER_FS=1 USER_CODE=2 REFLEX=3 MEMORY=4 EVO=5 PACK=6 TRACE=10, `base_abi_hash`, payload size, checksum). New layers add a type; they do not change the header. Loads are bounds-checked; writes are atomic.
+7. **TMK2 header contract** (`tmk/layers.py`): 64-byte header (magic, format/ABI version, `layer_type` BASE=0 USER_FS=1 USER_CODE=2 REFLEX=3 MEMORY=4 EVO=5 PACK=6 SECURITY=7 POLICY=8 CONTEXT=9 TRACE=10, flags, `base_abi_hash`, payload size, checksum). New layers add a type; they do not change the header. Loads are bounds-checked; writes are atomic.
 8. **State-dir isolation.** User state (`--state-dir`, default `$XDG_DATA_HOME/tmk-os/default`) lives outside the repo. Never overwrite `user-fs.tmk` with a partial state: a failed mount disables write-back, and a bad layer is quarantined under a unique name.
 9. **One place per machine question.** Every engine start takes its device and fastpath flags from `hardware.engine_args()`: never thread a
    parameter for them. An OS-specific call goes in `engine/platform.h` or `tmk/hostos.py`. The engine reads and writes files as bytes.
@@ -68,9 +74,13 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
    question or an "if" line, and only ADDS (it never replaces or evicts); it makes a reflex live only when a fresh answer to the line gives the
    same commands, and nothing below MODEL trust. It writes only inside `Cockpit._commit`, which holds the turn lock for milliseconds and gives
    up when a turn is on, and checks again that the record it worked from still stands. A memory change it could not write is taken out again,
-   so memory says what the report says. A pass asks each line of the brain that answered it, never another. `:forget` reaches `trace.tmk`
+   so memory says what the report says. A pass asks each line of the brain that answered it, never another, and asks it with exactly the prompt an awake
+   turn sends for that line (`Cockpit.reflex_prompt`, the same `_compose`), secrets hidden by the same vault: a different wording made a real brain answer
+   differently. A question whose prompt would carry web text (a web-labelled note), or lacks a part that a full vault withheld, is not asked, and a refusal by the gate (policy, a spent day, a full
+   vault) ends the stage quietly: nothing is confirmed or dropped. `:forget` reaches `trace.tmk`
    before it changes memory (the file has no rollback slot and a damaged one is deleted) and removes every record that mentions its text, fact or
-   not, so a fact cannot come back from a trace record. Limits: a trace record keeps the line and commands the user typed in the clear, the
+   not, so a fact cannot come back from a trace record. Neither `trace.tmk` nor `reflex.tmk` keeps a line or a command in which the vault finds a credential (`Gate.credential`: every kind but the personal ones, so an
+   e-mail address or a phone number stays). Limits: a trace record keeps the line and commands the user typed in the clear, the
    file is not encrypted, and the last 3 seconds of turns are lost in a kill (the file is written on a timer, not per turn).
 12. **Only proven winners reach the live tools** (`tmk/evo.py`). The judge is never a brain: a case is a command of the trace or an example the user
    typed, and the expected output is what the current tool prints or what the user wrote; nothing a brain says is evidence. A brain sees the
@@ -81,8 +91,21 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
    to `evo.tmk` before `swap_tools` (and the tool is not installed when that write fails); at the next start a pending run is settled against
    the live journal, so an installed tool always has its `:devolve`. Evo never touches a base command, a reserved name, an
    entry without its source or a tool of a pack, and `:evolve`, `:devolve`, `:sleep` and `:compile` are reached only by a typed meta line: never
-   a brain action, a UI callback or a mini-app. `:compile` builds the compiler `pseudo` only from `packs/pseudo/pseudo.c` and refuses a tool of
+   a brain action, a UI callback or a mini-app. A policy without `build` refuses `:evolve` and `:compile` with one line before any brain or compiler
+   is asked (`:devolve`, the put-back after a failed check and the settling of a cut-off run stay allowed: they only restore). Web text never shapes
+   an installed tool: a build that web text shaped (or a `:compile` of a web-labelled file) is tagged `web` in the journal (a typed `tas` of a web file too), never evolved, and a line that runs it is web in output, files and UI (`Gate.read_trust`); what a line read is decided before it runs, so a line that also removes the file stays web; the rebuild of `/src` tools after a new Base ROM or a cut-off install keeps the tag (old entry `web`, or a `/src` file labelled in `/sys/provenance.json`; unreadable labels count as web) and builds no labelled file that was never a tool (`evolve.web_files`); a trace record
+   of a turn that web text shaped keeps that trust and is no case; a case whose lines read a web-labelled file is left out (a typed example is not, but its report counts as web: it quotes what the tool printed). What a brain reads in an
+   evolve prompt is: the system text (command names, UI document), the tool's source or the task and the first typed example. `:compile` builds the compiler `pseudo` only from `packs/pseudo/pseudo.c` and refuses a tool of
    that name that the user built.
+13. **One writer per layer.** A layer of the state dir is written by `manifest.commit()` only, with a summary, one capability with a usage line
+   per thing it offers, and a changelog line (`trace.tmk`: `:sleep`; `evo.tmk`: `:devolve NAME` per installed evolution; a user-code swap says who made it:
+   `brain:NAME`, `user` or `host`; the body of `user-code.tmk` holds a digest of the tools' frames, so a tool replaced by another with the same usage still leaves one). No manifest or changelog text holds a line, a fact or a path of the user. Never call `write_layer` on the state dir: a layer that does not describe itself fails `commit`.
+14. **Everything to and from a brain passes `tmk/gate.py`.** `Gate.ask` is the one place that calls a brain (policy, the day's count, scrub,
+   restore); a test counts the `.ask(` calls. New text in a prompt is scrubbed before it is clipped and brings its trust
+   (`Trust.WEB` for anything an outsider wrote). New text shown in the transcript brings its trust too, because the next prompt quotes it. A new
+   action or side effect gets a row in `NEEDS`, a rule in `Gate.judge`, and a test that plays the hostile page. When something cannot be
+   known (a damaged label file, a line that does not parse), take the lower trust.
+15. **`security.tmk` is a copy to read.** Never load a rule from it. A policy may only narrow (`CEILING.narrow`).
 
 ## Known limits
 - ramfs: 32 inodes x 128 KiB per file (FCAP), pipes 128 KiB, command line 511 bytes. The buffers sit at fixed addresses from 0x20000
@@ -108,8 +131,8 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
   RAM (a wild pointer, an index past an array, a write into `argv` change nothing); loads are not checked. The exit status
   (`return n`) is not shown by the kernel's shell.
 
-- **Evolution and `:forget`:** `:forget` does not reach what the brains wrote as tools: the Tiny C source in a journal entry (`"source"`), its rollback
-  slots (`slots/ext_tools.json.N`) and `evo.tmk` (which holds the entries before and after, but no text the user typed). A fact that a source
+- **Evolution and `:forget`:** `:forget` does not reach a tool's usage line (the journal entry, the manifest of `user-code.tmk`, the layer list of a prompt) nor what the brains wrote as tools: the Tiny C source in a journal entry (`"source"`), its rollback
+  slots (`slots/ext_tools.json.N`) and `evo.tmk` (which holds the entries before and after: no request or example the user typed, but a source may hold a value typed into a request). A fact that a source
   holds stays until that tool is removed.
 
 - **M4 layers:** a reflex replays fixed commands, so it can be stale when a folder's content changed (`?line` asks a brain again). `reflex.tmk` and
@@ -121,8 +144,9 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
   `builtins.txt`, run `./build.sh`, add a case to the tests. Every string byte costs about 3 instructions; avoid
   `a < 0 ? -a : a` and other sign tricks that lower wrongly (ROADMAP, Phase 3.6).
 - **Grow a tool at run time:** write Tiny C and call `Runtime.build(name, source)` (tc -> tas -> verifier -> dry run -> POST -> live
-  splice). `build` refuses a name that is a command already; to replace, rename or remove a grown tool call `Runtime.edit_tools([("build", name, source),
-  ("rename", old, new), ("remove", name)])`: the edits run in order, what has no frame is compiled once, and ONE `swap_tools` makes it all or nothing.
+  splice). `build` refuses a name that is a command already; to replace, rename or remove a grown tool call `Runtime.edit_tools([("build", name, source, usage, tag),
+  ("rename", old, new), ("remove", name)], by)`: the edits run in order, what has no frame is compiled once, and ONE `swap_tools` makes it all or nothing and leaves `user-code.tmk`
+  described in the same step (its changelog says `by` and each edit). A rename keeps every key of the entry, with the usage under the new name; a replacement keeps none.
   A rename also renames the function in the stored source (`tc -n` starts the function called like the tool, else `main`). The tool is the function named like it (else `main`); it may take `(int argc, char **argv)`; `return n` is its exit status.
   Output goes through `putc puti puts print` (`puts` adds a newline); `getchar()` and `getc(fd)` give -1 at the end, `open(path)` -1 for a
   missing file, `read(fd, buf, n)` needs a tool array. No bit operators, `struct`, `switch`, `do`, `sizeof`, casts, `printf`, `malloc`,
@@ -136,7 +160,9 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
   a path wins). `swap_tools` keeps such repeats as they are and refuses new ones; evo acts on the first entry of a name (`evo._put`).
 - **Add a kind of brain:** one class with `ask()` in `tmk/brains.py`, and its keys in the registry.
 - **Add an action or a UI block:** `tmk/actions.py` or `tmk/ui_schema.py` first (validation and a test), then `cockpit.py`,
-  then both frontends.
+  then both frontends. An action also needs its rule in `Gate.judge` (rule 14).
+- **Add a kind of secret:** a row in `DETECTORS` (`tmk/security.py`), with a line it must hide and an ordinary line it must leave alone in
+  `tests/test_security.py`. Build the fake secret at run time: the repo holds nothing that looks like a key.
 - **Keep something across restarts:** a document in `DocStore` (`tmk/store.py`), never a new file format.
 
 ## Git

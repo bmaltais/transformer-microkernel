@@ -13,16 +13,29 @@ Every persistent artifact is a `TMK2` file (`tmk/layers.py`). The 64-byte header
 `layer_type`, `base_abi_hash` (hash of the ROM the layer was built against), payload size and checksum. Loads are
 bounds-checked. Writes go through temp file + fsync + rename, and the previous generation is kept in `slots/`.
 
+**Manifest.** A layer says what it is. With `FLAG_MANIFEST` the payload starts with a JSON block (`tmk/manifest.py`): a one or two sentence
+`summary`, `capabilities` (kind, name, a one-line usage example), `generation`, and a `changelog` (who, when, why). `manifest.commit()` is the
+only writer of a layer in the state dir. It refuses a write whose body changed and whose manifest did not, or whose capabilities are not
+exactly what the body holds, so the description cannot drift from the content. `:layers`, `explain NAME`, `run.py --layers` and
+`--explain NAME` read these blocks (`tmk/introspect.py`) with no engine and no brain, and a brain gets one line per layer in its prompt.
+A layer written before this format is still read, and gets its manifest at its next save. A build older than this format cannot read a layer
+that has one: it sets the file aside (nothing is lost).
+
+Two more header flags: `FLAG_PRIVATE` (forced on `user-fs`, `reflex`, `memory`, `evo`, `context`, `trace`: never exported) and
+`FLAG_READ_ONLY` (`security.tmk`, packs).
+
 | Layer | Type | Status | Content |
 |---|---|---|---|
 | `base.tmk` (Base ROM) | BASE=0 | M2 | Immutable kernel + core builtins (`sh ls cat write rm post tc tas persist` ...), built from the repo (`build-out/`). Updated only by `git pull` + `./build.sh`. |
+| `security.tmk` | SECURITY=7 | #15 | The security rules of this build, to read: trust levels, what each effect needs, what counts as a secret. Mode 0444. The rules in force are the code's: a changed file changes nothing and is set aside. |
+| `policy.tmk` | POLICY=8 | #15 | The profile that limits brains: `dev` (the default when there is no file), `strict`, `offline` or your own. Damaged = `strict`. |
 | `user-fs.tmk` | USER_FS=1 | M2 | Sparse, address-keyed ramfs table (one entry per live path, plus cwd), and the cockpit's documents (pins, notes), which are never mounted. Rewritten atomically from the live table on `:sync` and on clean exit. Written straight into the ramfs tables after the base boot checkpoint (`tmk/dma.py`; typed into the shell only if the ramfs cannot hold it as is). A failed mount disables write-back. A layer that crashes the engine is quarantined, and the newest rollback slot is mounted. |
 | `user-code.tmk` | USER_CODE=2 | M2 | Metadata for user tools compiled in-weights from `/src/*.c` and `/src/builtins/*.c` (`tc` -> `tas` -> splice), stamped with `base_abi_hash`. On a mismatch the working kernel and `<state>/kernel` are reset to the new ROM (user builtins kept) and the sources are rebuilt. |
 | `reflex.tmk` | REFLEX=3 | M4 | Lines a brain answered with the same run commands three times: the next time the cockpit runs those commands itself, with no brain call. 256 slots. |
 | `memory.tmk` | MEMORY=4 | M4 | Short facts the user asked to be remembered ("my editor is vim"), overwritten in place, forgettable on request. 512 slots, 400 characters each. Sleep adds facts from `trace.tmk` (M5). |
-| `trace.tmk` | TRACE=10 | M5 | One record per typed line that ran or was answered: line, folder, commands, brain, ok, corrected, trust, slept. No outputs. At most 500. No rollback slot (a forget has one file to clean). Mode 0600. |
-| `evo.tmk` | EVO=5 | M5 | The lineage of evolution rounds: per candidate brain, digest, tokens, verdict; the last three promotions keep the journal entry before and after. No text the user typed. |
-| `packs/*.tmk` | PACK=6 | planned (M5) | Shareable skill / tool packs, routed on demand. |
+| `trace.tmk` | TRACE=10 | M5 | One record per typed line that ran or was answered: line, folder, commands, brain, ok, corrected (set by "no, wrong" or a retry only when the last brain turn was recorded), trust, slept. No outputs. At most 500. No rollback slot (a forget has one file to clean). Mode 0600. Offers `:sleep`. |
+| `evo.tmk` | EVO=5 | M5 | The lineage of evolution rounds: per candidate brain, digest, tokens, verdict; the last three promotions keep the journal entry before and after. No request or example the user typed, but a tool's source in an entry may hold a value typed into a request. Offers `:devolve NAME` for every installed evolution. |
+| `packs/*.tmk` | PACK=6 | container: #15; use: M5 | Shareable tool packs. Today they can be exported, imported, listed and removed, as read-only data: nothing runs their tools. Not signed. |
 
 State dir (`--state-dir`, default `$XDG_DATA_HOME/tmk-os/default`): `user-fs.tmk`, `user-code.tmk`, `reflex.tmk`, `memory.tmk`, `trace.tmk`, `evo.tmk`, `code/` (working
 kernel = ROM + spliced user tools), `kernel/` (sources for clang grows), `slots/` (rollback), `cache/` (boot checkpoints).
@@ -146,9 +159,9 @@ Runtime(state_dir, threads=1, turn_max_tokens=35_000_000, turn_timeout_ms=0)
 .run(cmd) -> dict                     # {"text", "tokens", "seconds", "missing": [names], "aborted": str | None}
 .details(path=".") -> list[dict]      # [{"name", "type": "dir"|"file", "size"}] from the kernel's own ls + stat
 .write_file(path, text)               # ramfs, through echo lines (about 1000 tokens a byte); ValueError over 1023 bytes or not printable ASCII
-.build(name, source) -> dict          # tc -> tas -> verifier -> dry run -> POST -> live splice: {"ok", "stage": "name"|"write"|"tc"|"tas"|"post"|"done", "error", "post", "aborted"}
-.edit_tools(edits) -> dict            # ("remove", name), ("rename", old, new), ("build", name, source) in order, one swap_tools: same result shape as build(), stage "plan"|"swap" too
-.swap_tools(entries) -> dict          # the whole journal replaced at once, checked cold, rolled back on any failure: {"ok", "error", "post", "seconds"}
+.build(name, source, usage="", by="user", tag=None) -> dict          # tc -> tas -> verifier -> dry run -> POST -> live splice: {"ok", "stage": "name"|"write"|"tc"|"tas"|"post"|"done", "error", "post", "aborted"}
+.edit_tools(edits, by="user", reason=None) -> dict   # ("remove", name), ("rename", old, new), ("build", name, source[, usage[, tag]]) in order, one swap_tools: same result shape as build(), stage "plan"|"swap" too
+.swap_tools(entries, by="host", reason=None) -> dict          # the whole journal replaced at once, checked cold, rolled back on any failure: {"ok", "error", "post", "seconds"}
 .state                                # the userfs.StateDir
 .tools() -> set[str]                  # grown tools only
 .commands() -> set[str]               # everything the kernel can dispatch now, grown tools included
@@ -234,9 +247,9 @@ class BrainError(RuntimeError)                         # message never contains 
 class Brain: name, vision: bool, cost: float;  ask(system, prompt, attachments=(), cancel=None) -> str
 load_brains(path=None) -> list[Brain]                  # TOML registry; without one: claude -p when it is on PATH
 classify_task(text, attachments=()) -> str             # "vision" | "build" | "ui" | "command"
-class Router(brains, store, rng=None)
+class Router(brains, store, rng=None, clock=time.time, scrub=None)   # scrub: the gate's; `record` stores nothing it did not scrub
 .rank(task, vision=False) -> list[Brain]               # best first; [] when none can take it
-.record(brain, task, ok, seconds, why="")              # persisted in /sys/scorecard.json
+.record(brain, task, ok, seconds, why="")              # persisted in /sys/scorecard.json; `why` is scrubbed, and an evolution keeps a constant there, never what a tool printed
 .correct_last()                                        # the user retried or corrected: the last pass becomes a fail
 .scores() -> list[dict]
 ```
@@ -272,7 +285,7 @@ one round, with run actions only. A reflex is live after `REPEATS` = 3 identical
 the same answer came from a second folder). The key of a line is its words with spacing collapsed, a final `?` or `!` and one final
 full stop dropped (not the dots of a path: "files in .", "files in .." and "files in sub/.." keep them) and a leading capital lowered.
 Never learned: lines that point at the conversation (it, that, again, undo, "the second one", ...), reply words as a whole line (yes,
-ok, go on, continue, ...), corrections, what looks like a secret, commands the kernel does not know, `tc tas persist write post`, and
+ok, go on, continue, ...), corrections, what looks like a secret or holds a credential the vault finds (an e-mail address or a phone number does not count), commands the kernel does not know, `tc tas persist write post`, and
 **anything destructive**: no `rm` stage and no output redirect (`>`, `>>`; `<` only reads). A brain answer to a typed line that cannot
 be learned, or is not a clean first answer, drops the reflex that line had. An explicit correction ("no, ...", "wrong") drops the
 reflex the previous turn used or taught. **Probation:** after a Base ROM change, and after any change of the remembered facts (new,
@@ -317,7 +330,7 @@ subject "color of car is"), the forget line itself and a learned line it named, 
 with them; the recent turns, the prompt context, the events, the drawn UIs and their
 events (every string of a payload) lose every entry that shares a distinctive word with them. All reflexes go on probation.
 Limits, honestly: history lines that use a word of the fact without stating it, text a brain already received in a prompt, pinned UIs, kernel files and notes that hold the fact (`/memory/`,
-`/notes/`, `cat` them), and SSD blocks (a forget unlinks and rewrites files; it does not wipe the device) are not touched.
+`/notes/`, `cat` them), a grown tool's usage line (the journal, the manifest of `user-code.tmk`, the layer list of a prompt) and its source (the journal, its rollback slots, `evo.tmk`), and SSD blocks (a forget unlinks and rewrites files; it does not wipe the device) are not touched.
 
 **Isolation from `base.tmk`.** A layer has its own key space (a direct sum with the base's residual space), so a write never reaches a
 base slot: the AlphaEdit projection onto the base keys is zero, and Sparse Memory Finetuning's criterion holds at zero usage. It is
@@ -331,7 +344,7 @@ to 1500 characters. The saved notes are ordered by the same content scoring, so 
 
 **Limits.** A reflex can be stale when the folder's content changed (it replays commands, not results): `?line` asks a brain again.
 `close()` saves the two layers only when no turn is still running.
-The files are not encrypted (planned with `security.tmk`). Remembered facts go to the brain you configured, in the prompt.
+The files are not encrypted (planned, #15). Remembered facts go to the brain you configured, in the prompt, with secrets hidden.
 Not done: parameterised reflexes ("first N lines of F"), inference inside the engine.
 
 ### Sleep, evolution, pseudocode (M5, [#12](https://github.com/bmaltais/transformer-microkernel/issues/12))
@@ -348,7 +361,7 @@ failed save of a pass), and writes it before memory; a write that fails forgets 
 **Sleep** (`tmk/sleep.py`). `:sleep` is an ordinary turn (Ctrl+C cancels it); `--sleep MINUTES` runs the same pass on a thread when the user has
 been away that long and there is work (one pass per idle period). Order: facts (one brain call that may only answer `remember`, quoted from one
 KEYBOARD-trust line that is no question, with its negations; it only ADDS, never replaces, never evicts), then reflexes that lack one agreeing
-answer (asked again with the facts and the folder listing, no conversation; same commands make it live, others drop it), then a check that
+answer (asked again with exactly the prompt an awake turn sends for that line (the facts, the folder listing, the layers a brain may use, no conversation) and secrets hidden by the same vault; same commands make it live, others drop it; no question is asked when a full vault withheld a part of that prompt; a refusal by the gate or an answer the policy forbids ends the stage with nothing confirmed or dropped), then a check that
 reads the files back and takes out what they do not hold, then the slept records are dropped unless they ran a grown tool. A line goes back to
 the brain its record names, never to whichever ranks first (a local brain's lines do not reach a cloud one): the facts call takes the brain of the
 newest eligible line and only that brain's lines, a reflex question the brain that gave its commands, and the records of a brain that is no
@@ -374,7 +387,10 @@ before the swap, then finalised or withdrawn; a kill leaves a pending run, which
 an undoable promotion marked unchecked; not installed: withdrawn). An exception in the live check is a failed check and the old version is
 put back. A candidate that fails says why (`build`, `output`, `benchmark`, `brain`). `:devolve` puts back the
 journal entry kept for the last three promotions, on the entry that is live (the kernel runs the first splice of a name). Evo never touches
-a tool that came from a pack, a base command or an entry without its source.
+a tool that came from a pack, a base command or an entry without its source, or a tool built from web text (journal tag `web`). A policy without
+`build` refuses `:evolve` and `:compile` before any brain is asked. A trace case that read a web-labelled file, or came from a turn that web
+text shaped, is left out. The candidates are built as `brain:NAME` with the usage of the tool they replace, and the swap says who made it in the
+changelog of `user-code.tmk` (`brain:NAME`, `user` for `:devolve`, `host` for the put-back after a failed check). The body of that file holds a digest of the tools' frames, so an evolved tool that keeps its usage still leaves its line; a file made before the digest loads as before and records it at its next commit. A swap that fails puts the file back as it was.
 
 `swap_tools` accepts a name or a persisted path that the current journal already holds twice (the first splice of a name and the last persist
 of a path win, so the kernel behaves the same) and refuses a new repeat. Its last step, rotating the old journal into `slots/`, is best
@@ -395,14 +411,26 @@ fails tells the brain that none of it happened. A brain may change only commands
 line the user typed (not an attachment alone, never a UI callback or a mini-app), and every grown command that existed when the turn began and is removed, renamed or replaced
 must be named in that line or, when it names no grown command, in the newest typed line (a click is none) of the recent turns that names one (`Cockpit._named_tools`, the same set whose
 source the prompt shows); otherwise nothing happens and the brain is told to ask the user to type it. New names and rename targets need no name, and `:rm-cmd` and
-`:mv-cmd` are the user's own words. After a swap, reflexes that run a touched name are dropped (`Reflexes.drop_calls`); drawn and pinned UIs follow a rename in their
+`:mv-cmd` are the user's own words. **The gate and the manifest.** The three actions have the effect `code` in `Gate.judge`: a policy with `build` off denies them
+(a typed `:rm-cmd` and `:mv-cmd` are allowed, like `:devolve`: nothing new is compiled, and a policy never blocks getting rid of a tool by a typed line), and a group is judged
+whole before the first action runs (`Cockpit._judge`): one denied denies it, one held holds it and everything after it. `describe` and `brief` say "remove the command htop",
+"rename the command htop2 to htop", "replace the command htop" (a build of a grown name). `:approve` runs a held group as one `edit_tools` call, with the trust and the brain it was
+asked with; the user's line must have named the commands when the answer came (else refused, not held: this holds for every tool group of the answer, also one that comes after an action that is held, so `:approve` never runs half of an answer and then refuses the rest) and `:approve` checks them again against what that line named, not against
+its own text. A brain's build in a group needs a usage, as `build()` does; `usage` and the tag `web` (what web text shaped, from a group of WEB trust) are the build edit's, so a
+replacement has none of the old entry's keys, and a rename keeps all of them (the usage with the new name first, or the new name alone when the tool has none, so the manifest does not find the removed tool's usage under the name it takes over; the `web` tag, any key a later feature adds). `edit_tools(edits, by)` makes
+`user-code.tmk` right in the same step (`swap_tools` renews it at the open that follows): a removed tool is gone, a renamed one has its usage, and the changelog says `by` and each edit
+("removed the tool htop; renamed the tool a to b"), names only. What a group prints has its author's trust, and a pin that a rename rewrites keeps its label (`Gate.write_doc`).
+**Sources in a prompt** (`Cockpit._grown_sources`) are scrubbed before they are measured and shown; a tool tagged `web` makes the prompt WEB, with its cause, so what the brain
+answers is held like any answer from a page. A secret that the prompt hid comes back in a build the brain answers with its placeholder (`Gate.restore_reply`). Sleep's question
+(`Cockpit.reflex_prompt`) and the awake prompt are the same text, also for a line that names a grown command. After a swap, reflexes that run a touched name are dropped (`Reflexes.drop_calls`); drawn and pinned UIs follow a rename in their
 `run` callbacks, each command word through the edits once (`grown.followed_commands`, on `dialect.command_spans`, the same scan as `kernel_parse`: a removed name stops
 following and its pin is named as still running it; a local verb such as `open` is never rewritten); a pin that cannot be written is named too, and so is a `/src` file
 of a command that is gone (see below). The prompt lists the grown commands and carries the stored source of those the request names, as data, up to 32,000
 characters; a longer one is not shown, and the brain is told not to replace the command from memory but to ask whether to build a new one under another name.
 **A Base ROM change and these edits.** `refresh_code` and `rebuild_user_code` build a `/src/NAME.c` again after a new Base ROM, and drop the journal entry of that
 name. An entry with its own `source`, or one that `grown.plan` marked `"renamed"` (a typed `tas` tool has no source), wins instead (`grown.owns_name`, one
-predicate for both): it is kept and the `/src` file of that name is not compiled. The user's `/src` files are never touched, so a removed tool that has no entry of
+predicate for both): it is kept and the `/src` file of that name is not compiled. Web text keeps what it shaped across that rebuild: a tool whose old entry said `web`, or whose `/src` file is labelled in the file labels (`/sys/provenance.json` of the cockpit's document store in the state dir, read by `evolve.web_files`, and counted as all web when it cannot be read), is spliced with the `web` tag; a labelled file that was never a tool is not built and is named in the notes. (A start killed twice between the two steps loses the old entry, so a labelled file is then not built either.)
+The user's `/src` files are never touched, so a removed tool that has no entry of
 its own is built again from its file at the next update of the base kernel: the answer to the removal says so and that `rm /src/NAME.c` prevents it. Not done: an undo (the old journal is in `slots/`), the usage texts inside a renamed tool,
 moving evolution history to a new name. `:devolve` of a tool that was removed, renamed or replaced refuses, as for any change since.
 
@@ -433,22 +461,76 @@ Using packs (`:pack add`) is not built yet.
 - The web UI's URL holds the token, so it is never a cockpit event: brains see events.
 - `--ui` listens on loopback and needs the token printed at start; it checks `Host` and `Origin`.
 
-### Where `security.tmk` and `policy.tmk` will sit
-They are planned ([#15](https://github.com/bmaltais/transformer-microkernel/issues/15)); nothing scrubs secrets from a prompt today. Each crossing already has
-one place to put the gate:
+### The gate: `security.tmk` and `policy.tmk` ([#15](https://github.com/bmaltais/transformer-microkernel/issues/15))
+The adversary is text: a web page, a file, a pack, a mini-app, and a brain that has read one of them. A process that can already write your
+state dir or this repo as you is outside this model. Every crossing has one place, and `tmk/gate.py` decides there:
 
-| Crossing | The one place | Today |
+| Crossing | Where | What the gate does |
 |---|---|---|
-| To a brain | `Cockpit._attempt` -> `brain.ask` | sends what the prompt builder collected, remembered facts included; attachments go to the brain you configured |
-| From a brain | `actions.parse_reply` | fixed action list, strict validation |
-| To and from the web | `Net.fetch` | off by default; public addresses only; allowlist for brains |
-| Outside text into a prompt | `[data:...]` blocks in `Cockpit._prompt` | marked as data; no trust tags yet |
-| Outside text into commands | `resolve_callback`, `Cockpit._show` | declared callbacks only |
+| To a brain | `Cockpit._attempt` | hides secrets, then counts the call against the policy |
+| From a brain | `Cockpit._carry_out`, `_perform` | puts the secrets back, validates again, judges each action by trust and by policy |
+| To the web | `Cockpit._fetch`, `Net.fetch` | no secret in a URL; only the hosts the policy allows, checked at every redirect |
+| Outside text into files | `Gate.mark_file`, `write_doc` | labels what came from the web, across restarts |
+| Outside text into commands | `resolve_callback`, `Cockpit._show` | declared callbacks only, with the trust of the UI they belong to |
+
+**Secrets** (`security.Vault`). Keys, tokens, passwords, card and account numbers, e-mail addresses, phone numbers, and the values of environment
+variables named `*KEY`, `*TOKEN`, `*SECRET`, `*PASSWORD`... become `[secret-<tag>:<n>:<kind>]` before a prompt is built. The brain answers with
+the placeholder and the cockpit puts the value back on this machine. It is pattern matching, not a guarantee: it does not see a random
+password with no label, a secret in a picture, or an encoded one. Local brains get the same scrubbed text.
+
+**Trust.** Four levels: web 0, model 1, local 2, keyboard 3. An action has the lowest trust of its author and of everything its author had read.
+Changing a file, building a tool or saving a note needs *model*, so a brain works as before until web text is in its prompt. From then on such an
+action is **held**: nothing runs, the whole action is shown, and only a typed `:approve` runs it. Any other line drops it. A button, a mini-app
+or a brain cannot approve. A file saved from the web keeps its label (`/sys/provenance.json`) and passes it on to what is made from it. The
+label goes when the file is removed, or when you type `:trust PATH`. A damaged label
+document makes every file web until you type `:trust /`, and says so at every start while it is so. Only the *content* of a file taints:
+`ls`, `ll`, `stat` and `cd` only look at names, kinds and sizes (`Effects.listed`: the scopes bind them, the labels do not), because a name
+a page chose was shown in a line that was approved and a name has 15 characters. A hold says why ("/page.txt is from the web", "the note
+/notes/x is from the web", "a page was fetched in this turn", "web text is in the recent turns") and how to end it (`:trust PATH`, `rm`). A label is written
+before the data (a folder the line names too, since it may remove it and write a file there: the label goes again when it is still a folder after the line)
+and dropped only when the ramfs no longer holds the path (after a failed write too); a note's label is dropped after its
+new text is stored, never before. An approved build whose author is web records only the tool's name as its usage. A tool whose journal entry says `web` (a build that web text shaped,
+a `:compile` or a typed `tas` of a file from the web) makes every line that runs it web, as a web file would: its output, the files it writes, the UI it draws.
+What a line read is decided before it runs: `cat /page.txt; rm /page.txt` removes the label with the file, but its output, and the turn, stay web (and so does a grown tool that read the page and
+then a `; rm`). `:evolve` counts the requested name as a tool when it judges the typed examples, so `peek /page.txt` reads the page though `peek` is not installed.
+
+**Policy** (`policy.Policy`). `run.py --policy dev|strict|offline|FILE` writes `policy.tmk`; `:policy` shows it. It applies from the next start.
+
+| | `dev` (default) | `strict` | `offline` |
+|---|---|---|---|
+| a brain writes | anywhere in the ramfs | `/tmp` `/home` `/notes` `/memory` | anywhere in the ramfs |
+| fetches | hosts of `--net-allow` (brain), public hosts (typed) | hosts of `--net-allow` | none |
+| brains | all | all, 200 calls a day | local ones |
+| grows tools | yes | no | yes |
+| kernel tokens a turn | no limit | 10M | no limit |
+| offload | yes | no | no |
+
+A damaged `policy.tmk` stays where it is and reads as `strict` at every start; mounting a new one (`run.py --policy`) copies the damaged file aside
+just before the atomic replace, so a failure in between never leaves no file (which would read as `dev`). A profile can only narrow what the build allows (`CEILING.narrow`). What a line reads and writes is found before it runs (`policy.line_effects`, a
+port of the kernel's own parser); a line it cannot read is refused under a narrow scope. `:approve` never overrides the policy.
+
+**Packs** (`tmk/packs.py`). `python -m tmk.packs export DIR OUT` builds a pack only from declared source files and refuses, with file and line,
+when it finds a secret. An import is data: validated, re-encoded, mode 0444, trust *web*, no grants. `remove` leaves the state dir as it was.
+
+**Known limits**
+- One web file in the ramfs makes the output of every *grown* tool count as web, because such a tool may open any file. A brain's write is then
+  held while that output is in the recent turns: `rm` the file or `:trust` it.
+- A plain lower-case word in quotes after a label (a tool name after "password") is hidden where it stands but not remembered, so it is not hidden again
+  elsewhere; a value of another shape is. `passwd SECRET` typed at a prompt line is not found; `curl -uNAME:SECRET` is.
+- A typed `curl` may carry the URL's own query credential (`?token=`, `&X-Amz-Signature=`): you send it to the site it belongs to. Vendor
+  keys, environment values and placeholders are always refused, and so is every credential in a brain's fetch except paging parameters
+  (`page_token`, `nextPageToken`).
+- With a full vault (5,000 distinct values) a 256 KB page takes about 1.4 s to scrub, a turn that fetches one about 2 s (see `security.py`).
+- A tool built from web text stays web until it is replaced by one that was not: `:trust` is for files, notes and pins.
+- A rollback slot that brings back a deleted web file brings it back without its label. `--interactive` has no labels.
+- An allowlisted host can receive private text that is not a secret, in a URL a brain makes.
+- Notes, pins and files made before this gate count as local.
+- Not done: signatures, encryption at rest, the tripwire for `evo.tmk`.
 
 ## Planned `TMK2` Layers & Modality Packs
 Tracked in [#15](https://github.com/bmaltais/transformer-microkernel/issues/15) (sub-issue of epic [#13](https://github.com/bmaltais/transformer-microkernel/issues/13)).
-These are planned, not implemented. They are recorded now so M3-M5 are designed with their boundaries in mind.
-New core layers need new `layer_type` values; packs reuse `PACK=6` with a subtype in the payload or header flags.
+The core of `security.tmk` and `policy.tmk` is implemented (see "The gate" above, which says what is not done). `trace.tmk` and `evo.tmk` are implemented (M5, see "Sleep, evolution, pseudocode"). The rest is planned,
+recorded so it is designed with its boundaries in mind. `CONTEXT=9` is reserved; packs reuse `PACK=6` with a subtype.
 
 Target stack position (bottom to top): `base.tmk` -> `security.tmk` -> `policy.tmk` -> `user-code.tmk` ->
 `reflex.tmk` -> `memory.tmk` / `context.tmk` / `trace.tmk` -> `evo.tmk`, with `user-fs.tmk` as the overlay and
@@ -461,7 +543,7 @@ Target stack position (bottom to top): `base.tmk` -> `security.tmk` -> `policy.t
 | `security.tmk` | Security & privacy: egress DLP / secret scrubbing with local re-hydration; provenance & prompt-injection firewall (trust tags: keyboard, local file, web, remote model); signed, capability-scoped packs; encryption at rest for `user-fs.tmk`, `memory.tmk`, `trace.tmk` with real zeroization on forgetting; self-evolution tamper tripwire. | Right above `base.tmk`, deterministic and read-only. Nothing above it (`evo.tmk`, `memory.tmk`, imported packs, `--net`) can rewrite or bypass it. |
 | `policy.tmk` | Capability profiles (`strict.tmk`, `dev.tmk`, `offline.tmk`): filesystem scopes, network allowlists, compute/spend caps. | Mounted as one layer; the configurable profile that `security.tmk` enforces. A profile can only narrow, never widen, what `security.tmk` allows. |
 | `context.tmk` | Short-TTL live environment state: active repo, tailnet machines, running jobs, hardware metrics. | Kept separate from long-term `memory.tmk`; expires rather than consolidates. |
-| `trace.tmk` | Append-only, compressed episodic log of turns, tool outcomes and user corrections. | Raw fuel for idle 3090 "sleep" passes that distill into `reflex.tmk`, `memory.tmk`, `evo.tmk`; then pruned/archived. Trace content is data, never commands. |
+| `trace.tmk` | Implemented (M5), without compression: the log of typed turns (no outputs, 500 at most). Planned: tool outcomes, encryption. | Raw fuel for idle 3090 "sleep" passes that distill into `reflex.tmk`, `memory.tmk`, `evo.tmk`; then pruned/archived. Trace content is data, never commands. |
 
 **Typed modality & extension packs** (`PACK` subtypes)
 
@@ -478,5 +560,7 @@ Target stack position (bottom to top): `base.tmk` -> `security.tmk` -> `policy.t
 - Untrusted input may be read and summarized but is never promoted into commands, `user-code.tmk`, or writes to `memory.tmk` / `reflex.tmk`.
 - Anything leaving the machine (cloud brains, `--net`) passes egress scrubbing first; secrets are re-hydrated locally.
 - Imported packs load only with a verified signature and a capability manifest; packs cannot backdoor reflexes or widen permissions.
-- `evo.tmk` candidates that attempt exfiltration, permission widening or out-of-bounds drift are killed and rolled back by the tripwire.
+- `evo.tmk` candidates: today they are written by a brain that passed the gate, built and judged in a copy of the state, and installed only through
+  the gates every new code passes (`tc`, `tas`, the dry run, POST) with their source refused when web text shaped it. NOT enforced yet: the tripwire that
+  kills a candidate for exfiltration, permission widening or out-of-bounds drift (planned).
 - Personal layers are encrypted at rest, and selective forgetting zeroizes the data rather than hiding it.

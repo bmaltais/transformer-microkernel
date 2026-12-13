@@ -121,6 +121,7 @@ table.data th, table.data td { text-align: left; padding: 3px 8px; border-bottom
 table.data th { position: sticky; top: 0; background: var(--panel); color: var(--dim); font-weight: 600; }
 table.data th.num { text-align: right; }
 table.data td.num { text-align: right; font-variant-numeric: tabular-nums; font-family: var(--mono); }
+table.data td.long { white-space: normal; min-width: 20ch; overflow-wrap: anywhere; vertical-align: top; }   /* a sentence wraps, it does not scroll away */
 table.data tr.click { cursor: pointer; }
 table.data tr.click:hover, table.data tr.click:focus-visible { background: var(--chip); }
 .textblock { white-space: pre-wrap; overflow-wrap: anywhere; }

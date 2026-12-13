@@ -3,14 +3,18 @@ leaves the tools, the weights, the files and the folder as they were. The tests 
 import hashlib
 import os
 import sys
+from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk.evolve import EvolvingShell  # noqa: E402
-from tmk.kernel import KERNEL_BIN  # noqa: E402
-from tmk.runner import ENGINE  # noqa: E402
-from tmk.runtime import Runtime  # noqa: E402
+from tmk import layers as L
+from tmk import manifest as MF
+from tmk import runtime as RT
+from tmk.evolve import EvolvingShell
+from tmk.kernel import KERNEL_BIN
+from tmk.runner import ENGINE
+from tmk.runtime import Runtime
 
 pytestmark = [pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first"),
               pytest.mark.xdist_group("swap"), pytest.mark.slow]
@@ -28,7 +32,7 @@ def _files(state, skip=("cache",)):
         dirs[:] = [x for x in dirs if not (d == state and x in skip)]
         for n in names:
             p = os.path.join(d, n)
-            out[os.path.relpath(p, state)] = hashlib.sha256(open(p, "rb").read()).hexdigest()
+            out[os.path.relpath(p, state)] = hashlib.sha256(Path(p).read_bytes()).hexdigest()
     return out
 
 
@@ -80,7 +84,7 @@ def swaps(monkeypatch):
     """One item for every swap a call makes."""
     n = []
     real = Runtime._swap
-    monkeypatch.setattr(Runtime, "_swap", lambda self, entries: n.append(1) or real(self, entries))
+    monkeypatch.setattr(Runtime, "_swap", lambda self, *a: n.append(1) or real(self, *a))
     return n
 
 
@@ -184,11 +188,12 @@ def test_names_the_kernel_owns_and_names_that_are_not_grown_are_refused_before_a
     assert rt.build("cat", "int cat() { return 0; }")["stage"] == "name"        # build() on a taken name says to use edit_tools
 
 
-def _grow_typed(r, name, src):
-    """A tool the way a user grows one by hand: its source in /src, then typed tc and tas (the journal entry has no source)."""
+def _grow_typed(r, name, src, tag=None):
+    """A tool the way a user grows one by hand: its source in /src, then typed tc and tas (the journal entry has no source). `tag`: what the
+    cockpit adds to the entry of a tas that reads a file from the web."""
     r.write_file(f"/src/{name}.c", src, parents=True)
     assert "error" not in _out(r, f"tc /src/{name}.c -n {name} -o /tmp/{name}.s").lower()
-    _out(r, f"tas /tmp/{name}.s")
+    r.run(f"tas /tmp/{name}.s", tag)
     assert name in r.tools(), name
 
 
@@ -224,14 +229,53 @@ def test_a_base_rom_change_keeps_what_edit_tools_removed_replaced_and_renamed(tm
         assert _out(again, "foo") == "foo\n" and sorted(e["name"] for e in again.tool_entries()) == ["foo", "htop", "rep"]
 
 
+@pytest.mark.parametrize("how", ["new base rom", "kill under the splicing marker", "labels damaged"])
+def test_f5_3_a_rebuild_from_src_keeps_the_web_tag_and_builds_no_web_file_nobody_built(tmp_path, how):
+    """#15 F5: the tools of /src files are built again after a new Base ROM or a cut-off install, outside the cockpit. `evil` was typed by the user
+    from a web file (its entry says `web`): it stays web. `never` is a web file nobody built: it is not a live command, and the user is told.
+    A clean tool of a clean file stays clean, unless the labels cannot be read: then every file counts as web (fail closed)."""
+    from tmk import layers as L
+    from tmk import userfs as U
+    from tmk.kernel import KERNEL_TXT
+    from tmk.security import Labels, Trust
+    from tmk.store import DirStore
+
+    state = str(tmp_path / "s")
+    with Runtime(state) as r:
+        _grow_typed(r, "evil", 'int evil() { puts("evil"); return 0; }', {"web": True})
+        _grow_typed(r, "calm", 'int calm() { puts("calm"); return 0; }')
+        r.write_file("/src/never.c", 'int never() { puts("never"); return 0; }', parents=True)
+        assert [e.get("web") for e in r.tool_entries()] == [True, None]
+        r._sync()
+    sd = U.StateDir(state)
+    labels = Labels(DirStore(os.path.join(state, "cockpit")))
+    labels.mark("/src/evil.c", Trust.WEB)
+    labels.mark("/src/never.c", Trust.WEB)
+    if how == "labels damaged":
+        with open(os.path.join(state, "cockpit", "sys", "provenance.json"), "w") as f:
+            f.write("{not json")
+    if how != "new base rom":
+        with open(sd.marker, "w") as f:
+            f.write("splicing\n")
+    else:
+        L.write_layer(sd.code_path, L.LayerType.USER_CODE, b'{"tools": []}', b"\x11" * 32)
+        assert L.compute_base_abi_hash(KERNEL_TXT) != b"\x11" * 32
+    with Runtime(state) as again:
+        by_name = {e["name"]: e for e in again.tool_entries()}
+        assert "never" not in again.tools() and any("never" in n and "web" in n for n in again.notes), again.notes
+        assert by_name["evil"].get("web") is True and _out(again, "evil") == "evil\n"
+        assert bool(by_name["calm"].get("web")) == (how == "labels damaged") and _out(again, "calm") == "calm\n"
+        assert _out(again, "cat /src/never.c").startswith("int never()")                                        # the file stays: the user's
+
+
 def test_build_splices_inside_the_armed_and_cancellable_turns_as_it_did_before_edit_tools(rt, start, monkeypatch):
     """R1: the live splice of build() runs under the per-turn limits and can be cancelled."""
     seen = []
     real = EvolvingShell.splice_frame
 
-    def spy(self, frame, extra=None):
+    def spy(self, frame, extra=None, by="user"):
         seen.append(rt._cancellable)
-        return real(self, frame, extra)
+        return real(self, frame, extra, by)
     monkeypatch.setattr(EvolvingShell, "splice_frame", spy)
     assert rt.build("spy", 'int spy() { puts("s"); return 0; }')["ok"]
     monkeypatch.undo()
@@ -247,3 +291,49 @@ def test_edit_tools_refuses_a_source_that_build_refuses_with_the_same_words(rt, 
     a, b = rt.build("xx", bad), rt.edit_tools([("build", "xx", bad)])
     assert not a["ok"] and not b["ok"] and a["stage"] == b["stage"] == "write" and a["error"] in b["error"] and not swaps, (a, b)
     assert rt.tools() == {"htop", "htop2", "keep"}
+
+
+def _described(state):
+    """(the manifest of user-code.tmk as the file says it now, {tool: usage})."""
+    man = MF.describe(L.read_head(state.code_path))
+    return man, {c.name: c.example for c in man.capabilities}
+
+
+def test_the_description_of_the_tools_follows_edit_tools_in_one_step_and_the_keys_of_an_entry_follow_a_rename(rt, start, monkeypatch):
+    """#15: user-code.tmk says what is live after the one swap (a removed tool gone, a renamed one with its usage under the new name, a replaced one
+    with the new usage), the changelog says who and what; a rename keeps every key of the entry and a replacement none; a failed edit changes nothing."""
+    _reset(rt, start)
+    marked = [{**e, "usage": f"{e['name']} FILE", "origin": "o", "web": True} if e["name"] == "htop" else e for e in start]
+    assert rt.swap_tools(marked)["ok"]
+    v3 = 'int htop2() { puts("v3"); return 0; }'
+    r = rt.edit_tools([("rename", "htop", "top"), ("remove", "keep"), ("build", "htop2", v3, "htop2 -x", {"web": True})], by="brain:a")
+    assert r["ok"], r
+    man, usage = _described(rt.state)
+    assert usage == {"top": "top FILE", "htop2": "htop2 -x"}
+    assert (man.changelog[0].proposed_by, man.changelog[0].reason) == ("brain:a", "renamed the tool htop to top; removed the tool keep; replaced the tool htop2")
+    by_name = {e["name"]: e for e in rt.tool_entries()}
+    assert {k: by_name["top"][k] for k in ("usage", "origin", "web", "renamed")} == {"usage": "top FILE", "origin": "o", "web": True, "renamed": True}
+    assert {k: v for k, v in by_name["htop2"].items() if k not in ("frame", "generation")} == {
+        "kind": "tas", "name": "htop2", "source": v3, "usage": "htop2 -x", "web": True}
+    assert _out(rt, "top") == "old\n" and _out(rt, "htop2") == "v3\n"
+    before = man.encode()
+    monkeypatch.setattr(RT, "resplice_live", lambda live: (_ for _ in ()).throw(RuntimeError("boom")))
+    assert not rt.edit_tools([("remove", "top")], by="brain:a")["ok"]            # a failed swap: the old tools and their description
+    monkeypatch.undo()
+    assert _described(rt.state)[0].encode() == before and rt.tools() == {"top", "htop2"}
+    again = rt.edit_tools([("build", "htop2", V3, "htop2")])                      # a replacement the web did not shape: no tag, no key of the old entry
+    assert again["ok"] and "web" not in {e["name"]: e for e in rt.tool_entries()}["htop2"]
+    _reset(rt, start)
+
+
+def test_a_brain_must_give_a_usage_for_a_build_in_a_group_and_a_bad_tag_or_usage_changes_nothing(rt, start, swaps):
+    _reset(rt, start)
+    swaps.clear()
+    for edit, why in ((("build", "zz", V3.replace("htop", "zz")), "needs a usage"), (("build", "zz", "S", "other FILE"), "starts with the tool's name"),
+                      (("build", "zz", "S", "zz", {"usage": 1}), "tag")):
+        r = rt.edit_tools([("remove", "keep"), edit], by="brain:a")
+        assert not r["ok"] and r["stage"] == "plan" and why in r["error"], (edit, r)
+    assert not swaps and rt.tools() == {"htop", "htop2", "keep"}
+    assert rt.edit_tools([("build", "zz", 'int zz() { return 0; }')])["ok"]   # the user may leave the usage out: the name alone is recorded
+    assert _described(rt.state)[1]["zz"] == "zz"
+    _reset(rt, start)

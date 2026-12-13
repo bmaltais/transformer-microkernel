@@ -15,7 +15,8 @@ Fitness = the tokens of the judged lines. An optimization must save SAVING of th
 build (does not compile or does not install), output (a case differs), benchmark (right, but not cheap enough), won, lost.
 
 evo.tmk (EVO=5) is the lineage: per run the tool, per candidate brain, digest, tokens and verdict; the last KEEP_ENTRIES promotions also hold
-the journal entry before and after, which is all `undo` needs. It holds no text the user typed: no task, no example, no trace line, no output.
+the journal entry before and after, which is all `undo` needs. It holds no task, example, trace line or output of its own, but the source of a tool
+in an entry may hold a value the user typed into a request (a brain copies what it is told).
 
 A promotion is written ahead: the run, with its before and after entries, is in evo.tmk (pending) BEFORE `swap_tools` installs anything, so a
 kill at any point leaves a tool that `undo` knows. At the next start a pending run is settled by comparing it with the live journal: the new
@@ -31,15 +32,19 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
+from . import policy as P
 from .actions import ActionError, parse_reply
 from .brains import BrainError
+from .gate import Gate
 from .jsonlayer import JsonLayer
 from .layers import LayerType
+from .manifest import Capability
+from .security import Trust
 from .selfcheck import RESERVED
 from .session import changes_state
 from .shadow import Shadow
-from .trace import calls
-from .userfs import quote
+from .trace import MODEL, calls
+from .userfs import quote, usage_ok
 
 NAME = "evo.tmk"
 MISSING = "/tmp/.nofile"       # a file that is not there
@@ -51,8 +56,10 @@ MAX_TRACE_CASES, MAX_FILE_CASES, FILE_MAX = 4, 2, 2048
 MAX_EXAMPLES, MAX_CMD = 8, 500
 GRACE = 5.0                   # seconds a brain that ignores a cancel is waited for
 VERDICTS = ("brain", "build", "output", "benchmark", "won", "lost")
+SUMMARY = ("Which brains tried to make which grown tool cheaper or to write a new one, with the tokens and the verdict of each, and what is needed "
+           "to put an evolved tool back. A tool's source may hold a value you typed. Private: never exported.")
 _TOOL = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,14}")
-_FENCE = re.compile(r"```[A-Za-z+]*[ \t]*\n(.*?)```", re.S)
+_FENCE = re.compile(r"```[A-Za-z+]*[ \t]*\n(.*?)```", re.DOTALL)
 
 
 class Request(NamedTuple):
@@ -122,6 +129,12 @@ def _run_ok(r):
 def _valid(doc):
     return isinstance(doc, dict) and set(doc) == {"runs"} and isinstance(doc["runs"], list) and len(doc["runs"]) <= MAX_RUNS \
         and all(_run_ok(r) for r in doc["runs"])
+
+
+def installed(doc):
+    """One command per tool that an evolution put in and nobody took out: `:devolve NAME` puts it back as it was."""
+    names = dict.fromkeys(r["tool"] for r in doc["runs"] if r["promoted"] and not r["undone"])
+    return tuple(Capability("command", n, f":devolve {n}", "puts the tool back as it was before its last evolution") for n in names)
 
 
 def _empty():
@@ -274,6 +287,7 @@ class _Cand:
     verdict: str = "brain"
     why: str = ""
     detail: str = ""
+    noted: str = ""         # what the scorecard keeps instead of `why` when `why` may hold the user's text (a mismatch of the live check)
     tokens: int | None = None
     source: str = ""
     entry: dict | None = field(default=None, repr=False)
@@ -289,11 +303,13 @@ class _Cand:
 
 class Evolution:
     """The arena of one state dir. note: what the user should know about evo.tmk after a recovery, else "". `system()` gives the Tiny C
-    description a brain is told (tmk.cockpit.SYSTEM filled in); `trace` is a tmk.trace.Trace; `router` a tmk.brains.Router."""
+    description a brain is told (tmk.cockpit.SYSTEM filled in); `trace` is a tmk.trace.Trace; `router` a tmk.brains.Router; `gate` the
+    tmk.gate.Gate every brain call goes through (the policy, the day's calls, the secret check)."""
 
-    def __init__(self, runtime, brains, router, trace, state, base_abi, system):
+    def __init__(self, runtime, brains, router, trace, state, base_abi, system, gate=None):
         self.rt, self.brains, self.router, self.trace, self._system = runtime, list(brains), router, trace, system
-        self._file = JsonLayer(state, NAME, LayerType.EVO, base_abi, _valid, _empty)
+        self.gate = gate or Gate()     # the dev profile: there is no ungated way to ask a brain
+        self._file = JsonLayer(state, NAME, LayerType.EVO, base_abi, _valid, _empty, SUMMARY, installed)
         self._doc, self.note = self._file.load()
         self._busy = threading.Lock()
         self._settle()
@@ -331,6 +347,9 @@ class Evolution:
             return f"{name} comes from the pack {entry['pack']}: a pack's tools are never evolved", None
         if not entry.get("source"):
             return f"{name} was built without its Tiny C source kept (an older tool, or assembled by hand), so it cannot be evolved", None
+        if entry.get("web"):
+            return (f"{name} was built from text that came from the web (a page shaped it and you approved it, or you compiled a file from the web): "
+                    "its source is never put in front of a brain. Rewrite it yourself, or remove it"), None
         return None, entry
 
     def _run(self, request, cancel, say):
@@ -345,9 +364,9 @@ class Evolution:
         _reads_first(cases, name)
         base = 0
         if incumbent:
-            cases = self._trace_cases(name)
+            cases, web = self._trace_cases(name)
             if not cases:
-                return self._no("nothing in the trace shows how this tool is used, so there is nothing to check a change against; use it, then try again")
+                return self._no(web or "nothing in the trace shows how this tool is used, so there is nothing to check a change against; use it, then try again")
             base, why = self._measure(name, cases, cancel, say)   # before the brains: what cannot be judged costs no paid call
             if why:
                 return self._no(why)
@@ -366,7 +385,7 @@ class Evolution:
         run = self._new_run(request, incumbent, cands)
         promoted, why = (False, "no candidate was both right and cheaper" if todo else "no brain gave a usable program") if winner is None else self._promote(run, request, incumbent, snap, winner, cases, cancel, say)
         if not promoted and winner is not None:
-            winner.why = why
+            winner.why, winner.noted = why, "its version won the trial but was not installed"
         self._record(run, cands)
         return Result(promoted, [c.row() for c in cands], why, self._text(request, incumbent, cands, base, winner if promoted else None, why))
 
@@ -394,14 +413,14 @@ class Evolution:
         def work(c):
             t0 = time.monotonic()
             try:
-                answer = c.brain.ask(system, prompt, cancel=cancel)
-            except BrainError as e:
-                c.why = str(e)
+                answer = self.gate.ask(c.brain, system, prompt, _code, (), cancel)     # the source comes back with its secrets put in
+            except (BrainError, P.Denied) as e:
+                c.why = self.gate.scrub(e)       # a CLI may echo what it was sent
             except Exception as e:  # noqa: BLE001  (a defective brain must not stop the others; its message may hold anything)
                 c.why = f"{c.brain.name}: failed ({type(e).__name__})"
             else:
-                c.source = _code(answer) or ""
-                c.why = "" if c.source else f"{c.brain.name}: " + ("empty answer" if not answer.strip() else "the answer holds no code")
+                c.source = answer.value or ""
+                c.why = "" if c.source else f"{c.brain.name}: " + ("empty answer" if not answer.raw.strip() else "the answer holds no code")
             c.seconds = time.monotonic() - t0
             if c.source and incumbent and _norm(c.source) == _norm(incumbent["source"]):
                 c.source, c.why = "", f"{c.brain.name}: returned the current source unchanged"
@@ -424,15 +443,30 @@ class Evolution:
 
     # -------------------------------------------------------------- cases
     def _trace_cases(self, name):
-        """The commands of the trace that ran the tool, each with the lines before the last use (they set the files up), most recent last."""
-        out, seen = [], set()
+        """(the cases, why some were left out): the commands of the trace that ran the tool, each with the lines before the last use (they set the
+        files up), most recent last. Left out: a record that web text shaped (its trust is under MODEL) and a case whose lines read a file
+        labelled as from the web: what the tool printed on such a file would become what a candidate must print."""
+        out, seen, web = [], set(), ""
         for r in self.trace.using(name):
             used = [i for i, ln in enumerate(r["cmds"]) if calls([ln], name)]
             key = (r["cwd"], tuple(r["cmds"][:used[-1] + 1])) if used else None
-            if key and key not in seen:
+            if key and key not in seen and r["trust"] >= MODEL:
                 seen.add(key)
-                out.append(_Case(list(key[1]), used, cwd=r["cwd"]))
-        return out[-MAX_TRACE_CASES:]
+                if why := self._web_read(key[1], r["cwd"]):
+                    web = web or why
+                else:
+                    out.append(_Case(list(key[1]), used, cwd=r["cwd"]))
+        out = out[-MAX_TRACE_CASES:]
+        return out, ("" if out else web and f"every use of the tool in the trace reads a file that came from the web, so none can check a change ({web})")
+
+    def _web_read(self, lines, cwd):
+        """Why a kernel line of `lines` reads text from the web (the gate's own words, naming the file), or ''."""
+        tools = tuple(self.rt.tools())
+        for line in lines:
+            fx = P.line_effects(line, cwd if cwd.startswith("/") else "/", tools)
+            if self.gate.read_trust(fx) < Trust.MODEL:
+                return self.gate.read_cause(fx) or "a page was read"
+        return ""
 
     def _own_cases(self, rt, name, cases):
         """The tool on the user's own small files and on standard input, then with no arguments, each from the folder the session is in."""
@@ -442,6 +476,7 @@ class Evolution:
                 found += [f"{d.rstrip('/')}/{e['name']}" for e in rt.details(d) if e["type"] == "file" and 0 < e["size"] <= FILE_MAX]
             except (FileNotFoundError, RuntimeError, ValueError):
                 continue
+        found = [f for f in found if not self._web_read([f"cat {quote(f)}"], "/")]     # a file from the web is no evidence either
         files = [quote(f) for f in found[:MAX_FILE_CASES]]
         own = [f"{name} {f}" for f in files] + ([f"cat {files[0]} | {name}"] if files else [])
         return [_Case([ln], [0], cwd=home) for ln in own] + [_Case([ln], [0], cwd=home, blank=True) for ln in (name, f"{name} {MISSING}")]
@@ -500,7 +535,7 @@ class Evolution:
                     swap = rt.swap_tools([e for e in rt.tool_entries() if e.get("name") != name])
                     if not swap["ok"]:
                         return self._fail(c, "build", f"the trial copy could not drop the old version: {swap['error']}")
-                built = rt.build(name, c.source)
+                built = rt.build(name, c.source, self._usage(request, incumbent), by=f"brain:{c.brain.name}")
                 if cancel.is_set() or built.get("aborted") == "cancelled":
                     raise _Cancelled
                 if not built["ok"]:
@@ -522,6 +557,13 @@ class Evolution:
         if incumbent and tokens * 100 > base * (100 - SAVING):
             return self._fail(c, "benchmark", f"{tokens} tokens against {base}: less than {SAVING}% saved")
         c.verdict, c.why = "won", ""
+
+    @staticmethod
+    def _usage(request, incumbent):
+        """The usage the manifest of user-code.tmk tells for the tool: an evolution keeps the one of the tool it replaces; a new tool has its
+        name alone (a line the user typed as an example stays out of evo.tmk and of every manifest)."""
+        usage = (incumbent or {}).get("usage")
+        return usage if usage_ok(request.name, usage) else request.name
 
     @staticmethod
     def _fail(c, verdict, why, detail=""):
@@ -546,7 +588,7 @@ class Evolution:
             return False, f"the record of this evolution could not be written ({err}), so nothing was installed"
         say(f"installing {winner.brain.name}'s version")
         try:
-            res = rt.swap_tools(new)
+            res = rt.swap_tools(new, by=f"brain:{winner.brain.name}", reason=f"{'evolved' if incumbent else 'wrote'} the tool {name}")
         except Exception as e:  # noqa: BLE001  (it may have gone in before it failed: the journal says)
             res = {"ok": self._holds(run), "error": f"{type(e).__name__}: {e}"[:200]}
         if not res["ok"]:
@@ -563,7 +605,7 @@ class Evolution:
             run["pending"] = False
             return True, ""
         try:
-            back = rt.swap_tools(live)
+            back = rt.swap_tools(live, reason=f"put the tool {name} back after a failed check")
         except Exception as e:  # noqa: BLE001
             back = {"ok": False, "error": f"{type(e).__name__}: {e}"[:200]}
         if back["ok"]:
@@ -635,7 +677,7 @@ class Evolution:
 
     def _record(self, run, cands):
         for c in cands:   # every candidate is on the scorecard: a pass is a program that gave the right output
-            self.router.record(c.brain, TASK, c.verdict in ("won", "lost", "benchmark"), c.seconds, c.why or c.verdict)
+            self.router.record(c.brain, TASK, c.verdict in ("won", "lost", "benchmark"), c.seconds, c.noted or c.why or c.verdict)
         if run not in self._doc["runs"]:
             self._doc["runs"].append(run)
         self._trim()
@@ -683,7 +725,7 @@ class Evolution:
             if now is None or not _same_entries([now], [run["after"]]):
                 return f"{tool} is not the version that evolution installed any more (it was changed since), so it was not touched"
             new = _put(live, tool, run["before"])
-            res = self.rt.swap_tools(new)
+            res = self.rt.swap_tools(new, by="user", reason=f"put the tool {tool} back")
             if not res["ok"]:
                 return f"{tool} could not be put back ({res['error']}); it is as it was"
             removed = run["before"] is None

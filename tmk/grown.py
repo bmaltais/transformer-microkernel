@@ -11,6 +11,7 @@ import re
 
 from .actions import TOOL_NAME
 from .dialect import command_spans
+from .manifest import TEXT_MAX
 from .tas import rename_frame
 
 _TYPES = ("int", "char", "void")
@@ -96,7 +97,9 @@ def plan(entries, edits, base):
     kernel's own commands and the reserved ones: Runtime.base_names()). The edits run in order on a copy, so a delete frees a name for a
     later rename, a rename chain or a swap of two names through a third works, and a tool built earlier in the list can be renamed or
     removed. Edits: ("remove", name), ("rename", old, new), ("build", name, source).
-    A build of a new name appends an entry that has no frame yet; a build of a grown name replaces it in place, and keeps none of its tags.
+    A build of a new name appends an entry that has no frame yet; a build of a grown name replaces it in place, and keeps none of its tags:
+    the entry is the source, the usage and the tag of the edit only. A rename keeps every key of the entry (its usage under the new name, or the new name alone when it has none, the
+    `web` tag, a key a later feature adds).
     A tool of a pack (`:compile` trusts that tag) can be removed, not renamed or replaced; an older text tool can be removed or replaced."""
     cur = [dict(e) for e in entries]
 
@@ -112,9 +115,10 @@ def plan(entries, edits, base):
         if verb == "build":
             if e is not None and "pack" in e:
                 return None, f"{name} is a tool of a pack (:compile builds it): it can be removed, not replaced"
-            if not TOOL_NAME.match(name):
+            if not TOOL_NAME.fullmatch(name):
                 return None, f"{name!r} is not a tool name: [a-z][a-z0-9_]{{0,11}}"
-            new = {"kind": "tas", "name": name, "source": names[1]}
+            _, source, usage, tag = (*names, "", None)[:4]
+            new = {"kind": "tas", "name": name, "source": source, **({"usage": usage} if usage else {}), **(tag or {})}
             cur = _put(cur, name, new) if e is not None else [*cur, new]
             continue
         if e is None:
@@ -123,7 +127,7 @@ def plan(entries, edits, base):
             cur = [x for x in cur if not _of(x, name)]
         elif verb == "rename":
             to = names[1]
-            if not TOOL_NAME.match(to):
+            if not TOOL_NAME.fullmatch(to):
                 return None, f"{to!r} is not a tool name: [a-z][a-z0-9_]{{0,11}}"
             if to == name:
                 return None, f"cannot rename {name} to itself"
@@ -134,6 +138,10 @@ def plan(entries, edits, base):
             if e.get("kind") != "tas":
                 return None, f"{name} is an older tool without a frame: it can be removed, not renamed"
             moved = {**e, "name": to, "renamed": True}
+            usage = e.get("usage")
+            # The usage line starts with the tool's name. A tool with none gets its new name: with no usage in its entry the manifest would look
+            # one up by name in the old description, and `remove aa, rename nou aa` would show the removed aa's.
+            moved["usage"] = to + usage[len(name):] if isinstance(usage, str) and usage.split()[:1] == [name] else to
             if "frame" in e:
                 moved["frame"] = rename_frame(e["frame"], to)
             if isinstance(e.get("source"), str):
@@ -142,6 +150,25 @@ def plan(entries, edits, base):
         else:
             return None, f"unknown edit {verb!r}"
     return cur, ""
+
+
+def reason(entries, edits):
+    """What the edits did, for the changelog of user-code.tmk: "removed the tool htop; renamed the tool a to b; replaced the tool c; built the
+    tool d", cut to the length a changelog line may have. Only tool names: no text of the user."""
+    have, out = {e.get("name") for e in entries if e.get("kind") != "wfs"}, []
+    for verb, *names in edits:
+        if verb == "rename":
+            out.append(f"renamed the tool {names[0]} to {names[1]}")
+            have.discard(names[0])
+            have.add(names[1])
+        elif verb == "remove":
+            out.append(f"removed the tool {names[0]}")
+            have.discard(names[0])
+        else:
+            out.append(("replaced" if names[0] in have else "built") + f" the tool {names[0]}")
+            have.add(names[0])
+    text = "; ".join(out)
+    return text if len(text) <= TEXT_MAX else text[:TEXT_MAX - 3] + "..."
 
 
 def followed_commands(line, edits, skip=()):

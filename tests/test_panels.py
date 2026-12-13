@@ -102,7 +102,7 @@ def test_text_from_outside_is_cleaned_in_every_panel():
     bad = "x\x1b[31mred\x1b[0m\x00y"
     scores = ("ok", [{"task": bad, "brain": bad, "tries": 1, "passes": 1, "why": bad}])
     snap = {**SNAP, "latency": [{"cmd": bad, "runs": 1, "last": 0.1, "p50": 0.1, "max": 0.1}]}
-    layers = ("ok", {"layers": [{"name": bad, "type": bad, "bytes": 1}], "tools": [bad]})
+    layers = ("ok", {"layers": [{"name": bad, "type": bad, "bytes": 1, "summary": bad, "generation": 1}], "tools": [bad]})
     out = [panels.brains_text(scores, bad, 80, None), panels.stats_text(snap, TELE, layers, 80, None), panels.layers_text(layers, 80, None),
            panels.brains_text(("err", bad), bad, 80, None)]
     for t in out:
@@ -124,6 +124,17 @@ def test_layers_show_type_and_human_size_and_the_empty_states():
     assert "BASE" in text and "180 MB" in text and "USER_FS" in text and "2.3 KB" in text and "dice, lines, roll" in text and "3" in text
     empty = panels.layers_text(("ok", {"layers": [], "tools": []}), 60, None).plain
     assert "no layers found" in empty and "none yet" in empty
+
+
+def test_a_layer_with_a_manifest_shows_its_summary_under_its_row_wrapped_to_the_width():
+    summary = "Short facts you told the assistant, kept on this machine for later turns. Private: never exported."
+    res = ("ok", {"layers": [{"name": "base", "type": "BASE", "bytes": 5}, {"name": "memory", "type": "MEMORY", "bytes": 2310, "summary": summary,
+                                                                         "generation": 3}], "tools": []})
+    rows = lines(panels.layers_text(res, 40, None))
+    at = next(i for i, ln in enumerate(rows) if ln.startswith("memory"))
+    shown = rows[at + 1:at + 4]
+    assert all(ln.startswith("  ") and len(ln) <= 40 for ln in shown) and " ".join(ln.strip() for ln in shown).startswith("Short facts you told")
+    assert "kept on this machine" in " ".join(shown) and not rows[at - 1].startswith("  ")      # base has no manifest: no line under it
 
 
 def test_help_lists_function_keys_and_re_columns_the_cockpits_own_text():

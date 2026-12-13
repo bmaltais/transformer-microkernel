@@ -11,32 +11,42 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from tmk import cockpit as C  # noqa: E402
-from tmk.brains import Attachment, BrainError, Router  # noqa: E402
-from tmk.store import DirStore  # noqa: E402
-from tmk.ui_schema import UIError  # noqa: E402
+from tmk import cockpit as C
+from tmk.brains import Attachment, BrainError, Router
+from tmk.store import DirStore
+from tmk.ui_schema import UIError
 
 
 class FakeRuntime:
     def __init__(self, files=(("a.txt", "file", 12), ("sub", "dir", 0))):
-        self.files, self.calls, self.written, self.builds = list(files), [], {}, []
+        self.files, self.calls, self.written, self.builds, self.build_args = list(files), [], {}, [], []
         self.cmds = {"ls", "cat", "echo", "pwd", "cd", "wc", "grep", "tc"}
         self.outputs, self.block, self.started, self.cancelled = {}, None, threading.Event(), threading.Event()
         self.build_result = {"ok": True, "stage": "done", "error": "", "post": True}
         self.closed, self.grown, self.limit = False, set(), 511
+        self.build_tags = {}                                           # name -> (the tag, the source) of the last build
+        self.run_tags = []                                             # the tag each line was run with (a frame it splices gets it)
         self.parents, self.where = {}, "/"
+        self.gone, self.on_run, self.on_write = set(), None, None      # paths the ramfs no longer holds (None: its tables cannot be read)
+        self.dirs, self.abort = {"/", "/sub"}, None                    # the folders it holds; why a line is aborted (None: it is not)
 
-    def run(self, cmd):
+    def check_line(self, cmd):
         if len(cmd.encode()) > self.limit:
             raise ValueError(f"a line is at most {self.limit} bytes")
+
+    def run(self, cmd, tag=None):
+        self.check_line(cmd)
         self.calls.append(cmd)
+        self.run_tags.append(tag)
+        if self.on_run:
+            self.on_run(cmd)
         self.started.set()
         if self.block:
             self.cancelled.wait(5)
             return {"text": "", "tokens": 0, "seconds": 0, "missing": [], "aborted": "cancelled"}
         word = cmd.split()[0]
         text = self.outputs.get(cmd, f"ran {cmd}\n")
-        return {"text": text, "tokens": 7, "seconds": 0.1, "missing": [] if word in self.cmds else [word], "aborted": None}
+        return {"text": text, "tokens": 7, "seconds": 0.1, "missing": [] if word in self.cmds else [word], "aborted": self.abort}
 
     def details(self, path="."):
         return [{"name": n, "type": t, "size": s} for n, t, s in self.files]
@@ -44,11 +54,24 @@ class FakeRuntime:
     def write_file(self, path, text, parents=False):
         if len(text) > 1023 or not text.isascii():
             raise ValueError("file too big or not ASCII")
+        if self.on_write:
+            self.on_write(path)
         self.written[path] = text
         self.parents[path] = parents
 
-    def build(self, name, source):
+    def folders(self):
+        return frozenset(self.dirs)
+
+    def absent(self, paths):
+        """The paths the ramfs does not hold (the real one reads its inode table); None when that cannot be read."""
+        return None if self.gone is None else {p for p in paths if p in self.gone}
+
+    def build(self, name, source, usage="", by="user", tag=None):
         self.builds.append(name)
+        self.build_args.append((name, usage, by))
+        self.build_tags[name] = (tag, source)
+        if by.startswith("brain:") and not usage:       # as Runtime.build: a brain's build says what the tool is for
+            return {"ok": False, "stage": "name", "error": f"{name}: a usage is required", "post": None, "aborted": None}
         if self.build_result["ok"]:
             self.cmds.add(name)
             self.grown.add(name)
@@ -173,7 +196,7 @@ def test_ask_runs_the_actions_and_scores_the_brain(make):
 
 def test_bad_json_is_repaired_with_the_exact_error_on_the_same_brain(make):
     brain = FakeBrain("b", ["sorry, no json", reply(run("echo ok"))])
-    ck, rt = make(brain)
+    ck, _rt = make(brain)
     assert ck.submit("do it")["ok"]
     assert len(brain.calls) == 2 and "has no JSON object" in brain.calls[1][1] and "sorry, no json" in brain.calls[1][1]
     assert ck.router.records[0][2] is False and ck.router.records[0][3].startswith("repaired:")
@@ -181,7 +204,7 @@ def test_bad_json_is_repaired_with_the_exact_error_on_the_same_brain(make):
 
 def test_repairs_then_escalates_to_the_next_brain(make):
     a, b = FakeBrain("a", ["x"] * 3), FakeBrain("b", [reply(run("echo ok"))])
-    ck, rt = make(a, b)
+    ck, _rt = make(a, b)
     assert ck.submit("do it")["ok"]
     assert len(a.calls) == 1 + C.REPAIRS and len(b.calls) == 1
     assert [(n, ok) for n, _, ok, _ in ck.router.records] == [("a", False), ("b", True)]
@@ -189,7 +212,7 @@ def test_repairs_then_escalates_to_the_next_brain(make):
 
 
 def test_all_brains_failing_ends_with_one_error_and_ok_false(make):
-    ck, rt = make(FakeBrain("a", ["x"] * 3), FakeBrain("b", ["y"] * 3))
+    ck, _rt = make(FakeBrain("a", ["x"] * 3), FakeBrain("b", ["y"] * 3))
     done = ck.submit("do it")
     assert not done["ok"] and len(texts(ck, "error")) == 1 and "no brain managed it" in texts(ck, "error")[0]
 
@@ -204,13 +227,13 @@ def test_a_repair_does_not_run_finished_actions_again(make):
 
 
 def test_build_failure_comes_back_with_its_stage_and_error(make):
-    ck, rt = make(FakeBrain("b", [reply({"kind": "build", "name": "roll", "source": "int roll() {"}),
-                                  reply({"kind": "build", "name": "roll", "source": "int roll() { return 0; }"})]))
+    ck, rt = make(FakeBrain("b", [reply({"kind": "build", "name": "roll", "source": "int roll() {", "usage": "roll"}),
+                                  reply({"kind": "build", "name": "roll", "source": "int roll() { return 0; }", "usage": "roll"})]))
     rt.build_result = {"ok": False, "stage": "tc", "error": "tc: line 1: expected }", "post": None}
     orig = rt.build
 
-    def build(name, source):
-        r = orig(name, source)
+    def build(name, source, usage="", by="user", tag=None):
+        r = orig(name, source, usage, by, tag)
         rt.build_result = {"ok": True, "stage": "done", "error": "", "post": True}
         return r
     rt.build = build
@@ -220,7 +243,7 @@ def test_build_failure_comes_back_with_its_stage_and_error(make):
 
 def test_brain_error_goes_to_the_next_brain_without_a_repair(make):
     a, b = FakeBrain("a", [BrainError("transport: down")]), FakeBrain("b", [reply(run("echo ok"))])
-    ck, rt = make(a, b)
+    ck, _rt = make(a, b)
     assert ck.submit("do it")["ok"] and len(a.calls) == 1
     assert ck.router.records[0] == ("a", "command", False, "transport: down")
 
@@ -330,7 +353,7 @@ def test_a_subscriber_that_raises_does_not_break_the_turn_and_done_always_comes(
     off = ck.subscribe(seen.append)
     assert ck.submit("echo hi")["ok"] and seen[-1]["type"] == "done"
     off()
-    rt.run = lambda cmd: (_ for _ in ()).throw(RuntimeError("engine died"))
+    rt.run = lambda cmd, tag=None: (_ for _ in ()).throw(RuntimeError("engine died"))
     done = ck.submit("echo again")
     assert done["type"] == "done" and not done["ok"] and "engine died" in texts(ck, "error")[0] and len(seen) == 3
 
@@ -781,7 +804,7 @@ def test_a_brain_fetch_is_a_working_status_and_a_folded_output_but_a_users_curl_
     brain = FakeBrain("b", [reply({"kind": "fetch", "url": "https://example.com/p"}, say="got it")])
     ck, _ = make(brain, net=net)
     assert ck.submit("get the page")["ok"]
-    out = [e for e in ck.events() if e["type"] == "output"][0]
+    out = next(e for e in ck.events() if e["type"] == "output")
     assert out["fold"] is True and out["chars"] == 250 and any(e.get("text", "").startswith("fetching https://example.com/p") for e in ck.events())
     assert ck.submit("curl https://example.com/p")["ok"]
     out = [e for e in ck.events() if e["type"] == "output"][-1]
@@ -822,3 +845,16 @@ def test_english_request_builds_a_tool_runs_it_and_it_survives_a_restart(tmp_pat
         assert ck.submit("lines /f")["ok"] and "3 lines" in texts(ck)[-1] and brain.calls and len(brain.calls) == 1
     finally:
         ck.close()
+
+
+def test_run_py_does_not_mount_a_policy_that_a_console_without_a_state_dir_would_never_read(monkeypatch, tmp_path, capsys):
+    import run as run_py
+    monkeypatch.delenv("TMK_STATE_DIR", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    for mode in ("--interactive", "--ssh"):
+        monkeypatch.setattr(sys, "argv", ["run.py", "--policy", "strict", mode])
+        with pytest.raises(SystemExit) as e:
+            run_py.main()
+        assert e.value.code == 2 and "--state-dir" in capsys.readouterr().err
+    assert not (tmp_path / "data").exists()                 # nothing was mounted in the default folder

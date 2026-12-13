@@ -237,3 +237,16 @@ def test_parse_curl():
     for args in ["", "-s", "-o", "a b", '"unclosed']:
         with pytest.raises(NetError):
             parse_curl(args)
+
+
+# ---- review of #15: one matcher for the allowlist ---------------------------------------------------------------------------------
+@pytest.mark.parametrize("url, allow", [
+    ("http://a.example/x", ("a.example",)), ("http://A.Example./x", ("a.example",)), ("http://a.example/x", (" A.EXAMPLE. ",)),
+    ("http://sub.a.example/", (".a.example",)), ("http://a.example/", (".a.example",)), ("http://xa.example/", (".a.example",)),
+    ("http://sub.a.example/", ("a.example",)), ("http://[::1]:80/", ("[::1]",)), ("http://b.example/", ("a.example", "b.example")),
+    ("http://a.example/", ()), ("http://evil-a.example/", (".a.example",)), ("http://a.example.evil.com/", ("a.example",))])
+def test_the_gate_and_the_net_agree_on_who_is_on_a_list(url, allow):
+    from tmk import policy as P
+    from tmk.gate import Gate
+    host, *_ = Net._parse(url)
+    assert (Gate(P.STRICT, net_allow=allow).url_problem(url) == "") is on_allowlist(host, allow)

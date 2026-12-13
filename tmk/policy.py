@@ -1,0 +1,666 @@
+"""The profile that limits a brain (Issue #15): which ramfs files its shell lines may read and write, which hosts it may fetch, whether it
+may grow tools, and what a turn and a day may cost. policy.tmk (layer POLICY, written by manifest.commit) holds the profile of a state dir.
+
+  Policy           frozen; `narrow(other)` is never wider than either side, `effective(p)` = CEILING.narrow(p)
+  PROFILES         dev (what tmk-os does today), strict, offline
+  mount / load     write policy.tmk with one `limit` capability per field / read it back: missing = dev, damaged = strict and a note
+  line_effects     what a typed line reads and writes, found WITHOUT running it, by parsing it as kernel/microkernel.c does
+  check_line       Denied when the effects are not inside the policy
+  Spend            brain calls and cost of the UTC day, counted before the call, in the document store
+
+The check is static and runs before the kernel sees the line, so the parser below is a port of the kernel's, not of bash: run_script
+splits at ';' and newline, run_line makes words (a '"' opens a quote only at a word start, '#' starts a comment only at a word start,
+'&' is a blank), '>' '>>' '<' take the next word, at most MAXARGS words reach a command, MAXSTAGE stages run one after another so a `cd`
+in stage 1 moves stage 2. Paths are resolved as namei() does: '.' and '..' and '//' are lexical, '..' stops at the root. A path that
+walks through something missing makes the operation fail, so the lexical result is always a superset of what can really change.
+`ls`, `stat` and `cd` only look: their paths are `Effects.listed`, not `reads` (a scope binds both, a label taints only what is read).
+What cannot be known is said, never guessed: `opaque` (a line the model does not cover) is refused under a narrow scope, a grown tool
+reads "/", a command the kernel does not have may be grown by the evolver and counts as code.
+
+Not covered here (the wiring in tmk/gate.py decides): the host-side `curl`, which the cockpit answers before the kernel sees it."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import math
+import os
+import re
+import shutil
+import threading
+import time
+from dataclasses import dataclass, fields, replace
+
+from .kernel import BASE_HELP, builtin_names, kernel_defines, shell_segments
+from .layers import MAGIC, LayerError, LayerType, read_layer, unique_suffix
+from .manifest import (
+    NAME_MAX,
+    SUMMARY_MAX,
+    TEXT_MAX,
+    Capability,
+    Change,
+    body_digest,
+    commit,
+    describe,
+)
+
+POLICY_FILE = "policy.tmk"
+VERSION = 1
+MAX_BODY = 64 * 1024
+NETS = ("off", "allowlist", "public")     # narrowest first
+
+_K = kernel_defines()
+MAXARGS, ARGCAP, MAXSTAGE = _K["MAXARGS"], _K["ARGCAP"], _K["MAXSTAGE"]
+MAXWORDS = MAXARGS * MAXSTAGE             # words one segment keeps (sargv)
+LINE_MAX = ARGCAP - 1                     # bytes of a typed line the live shell keeps (lbuf)
+MAXPLACES = 16                            # places the shell may stand after a chain of cds that may fail
+
+
+class PolicyError(ValueError):
+    """A profile that is malformed or unknown."""
+
+
+class Denied(Exception):
+    """The policy does not allow it; the message says what and why, in plain words."""
+
+
+# ---------------------------------------------------------------- the profile
+
+def _line(what, value, limit):
+    if not isinstance(value, str) or not value.strip() or len(value) > limit or not value.isprintable():
+        raise PolicyError(f"{what} must be one printable line of 1 to {limit} characters")
+    return value
+
+
+def norm(path, cwd="/"):
+    """The absolute path namei() reaches: '.', '' and '//' vanish, '..' pops one folder and stops at the root."""
+    parts = [] if path.startswith("/") else [p for p in cwd.split("/") if p]
+    for p in path.split("/"):
+        if p == "..":
+            if parts:
+                parts.pop()
+        elif p not in ("", "."):
+            parts.append(p)
+    return "/" + "/".join(parts)
+
+
+def inside(path, root):
+    """`path` is `root` or lies under it (both normalised)."""
+    return root == "/" or path == root or path.startswith(root + "/")
+
+
+def in_scope(path, scope):
+    return any(inside(path, root) for root in scope)
+
+
+def _scope(what, value):
+    """A sorted tuple of normalised absolute folders, none inside another. '.' and '..' are refused, not resolved: a scope that
+    says '..' is a mistake the owner should see."""
+    if isinstance(value, str) or not isinstance(value, (list, tuple)) or len(value) > 64:
+        raise PolicyError(f"{what} must be a list of at most 64 folders")
+    roots = set()
+    for p in value:
+        if not isinstance(p, str) or not p.startswith("/") or not p.isprintable() or len(p) > TEXT_MAX \
+                or any(c in (".", "..") for c in p.split("/")):
+            raise PolicyError(f"{what}: {p!r} is not an absolute folder (no '.' or '..', at most {TEXT_MAX} characters)")
+        roots.add(norm(p))
+    return tuple(sorted(r for r in roots if not any(o != r and inside(r, o) for o in roots)))
+
+
+def _host(value):
+    h = value.lower().rstrip(".") if isinstance(value, str) else ""
+    return h if re.fullmatch(r"[a-z0-9][a-z0-9.:-]{0,252}", h) else None
+
+
+def _flag(what, value):
+    if type(value) is not bool:
+        raise PolicyError(f"{what} must be true or false")
+    return value
+
+
+def _limit(what, value, floor, whole):
+    """None (no limit) or a number of at least `floor`."""
+    if value is None:
+        return None
+    ok = type(value) is int if whole else type(value) in (int, float) and math.isfinite(value)
+    if not ok or value < floor:
+        raise PolicyError(f"{what} must be empty or {'a whole number' if whole else 'a number'} of at least {floor}")
+    return value if whole else float(value)
+
+
+@dataclass(frozen=True)
+class Policy:
+    name: str
+    summary: str
+    read: tuple[str, ...]       # ramfs folders a brain's shell lines may read ("/" = all)
+    write: tuple[str, ...]      # ... may create, change or remove
+    net: str                    # "public" (any host), "allowlist" (only `hosts`), "off"
+    hosts: tuple[str, ...] | None   # the allowlist; None unless net is "allowlist" (None there = the hosts given with --net-allow)
+    remote_brains: bool         # brains that send the prompt off this machine
+    offload: bool               # batches on another machine
+    build: bool                 # growing tools: tas, persist, tc-built tools, the evolver
+    turn_tokens: int | None     # kernel tokens one turn may use
+    brain_calls: int | None     # brain calls per UTC day
+    brain_cost: float | None    # per UTC day, in the `cost` unit of the brain registry
+
+    def __post_init__(self):
+        def put(k, v):
+            object.__setattr__(self, k, v)
+        put("name", _line("name", self.name, NAME_MAX))
+        put("summary", _line("summary", self.summary, SUMMARY_MAX))
+        put("read", _scope("read", self.read))
+        put("write", _scope("write", self.write))
+        if self.net not in NETS:
+            raise PolicyError(f"net must be one of {', '.join(NETS)}")
+        if self.net == "allowlist" and self.hosts is not None:
+            if isinstance(self.hosts, str) or not isinstance(self.hosts, (list, tuple)) or len(self.hosts) > 256:
+                raise PolicyError("hosts must be a list of at most 256 host names")
+            hosts = [_host(h) for h in self.hosts]
+            if None in hosts:
+                raise PolicyError("hosts: each one must be a plain host name (no scheme, port, path or wildcard)")
+            put("hosts", tuple(sorted(set(hosts))))
+        elif self.net != "allowlist" and self.hosts is not None:
+            raise PolicyError('hosts is only for net "allowlist"')
+        for k in ("remote_brains", "offload", "build"):
+            put(k, _flag(k, getattr(self, k)))
+        put("turn_tokens", _limit("turn_tokens", self.turn_tokens, 1, True))
+        put("brain_calls", _limit("brain_calls", self.brain_calls, 0, True))
+        put("brain_cost", _limit("brain_cost", self.brain_cost, 0, False))
+
+    def narrow(self, other: Policy) -> Policy:
+        """Never wider than either side, whichever order: scopes intersect, hosts intersect, switches are and-ed, limits take the
+        smaller (None = no limit). Idempotent. The result is named after both."""
+        net = min(self.net, other.net, key=NETS.index)
+        hosts = None
+        if net == "allowlist":
+            hosts = [set(p.hosts) for p in (self, other) if p.net == "allowlist" and p.hosts is not None]
+            hosts = tuple(set.intersection(*hosts)) if hosts else None
+        return Policy(
+            name=self.name if self.name == other.name else f"{self.name}+{other.name}"[:NAME_MAX],
+            summary=f"the narrower of {self.name} and {other.name}"[:SUMMARY_MAX],
+            read=_both(self.read, other.read), write=_both(self.write, other.write), net=net, hosts=hosts,
+            remote_brains=self.remote_brains and other.remote_brains, offload=self.offload and other.offload,
+            build=self.build and other.build, turn_tokens=_low(self.turn_tokens, other.turn_tokens),
+            brain_calls=_low(self.brain_calls, other.brain_calls), brain_cost=_low(self.brain_cost, other.brain_cost))
+
+    def to_dict(self) -> dict:
+        d = {f.name: getattr(self, f.name) for f in fields(self)}
+        d.update(read=list(self.read), write=list(self.write), hosts=None if self.hosts is None else list(self.hosts), version=VERSION)
+        return d
+
+    @classmethod
+    def from_dict(cls, d) -> Policy:
+        """Strict: exactly the known keys, of the right types. A key this build does not know is a policy from a newer one."""
+        want = {f.name for f in fields(cls)} | {"version"}
+        if not isinstance(d, dict):
+            raise PolicyError("not a policy")
+        if set(d) != want:
+            extra, miss = sorted(set(d) - want), sorted(want - set(d))
+            raise PolicyError("; ".join(([f"unknown: {', '.join(extra)}"] if extra else [])
+                                        + ([f"missing: {', '.join(miss)}"] if miss else [])))
+        if d["version"] != VERSION or type(d["version"]) is not int:
+            raise PolicyError(f"version {d['version']!r} (this build reads {VERSION})")
+        return cls(**{k: v for k, v in d.items() if k != "version"})
+
+    def body(self) -> bytes:
+        return json.dumps(self.to_dict(), sort_keys=True, separators=(",", ":")).encode()
+
+    @classmethod
+    def from_body(cls, data: bytes) -> Policy:
+        def pairs(items):
+            if len({k for k, _ in items}) != len(items):
+                raise PolicyError("a key appears twice")
+            return dict(items)
+
+        def bad(c):
+            raise PolicyError(f"{c} is not a JSON value")
+        try:
+            if len(data) > MAX_BODY:
+                raise PolicyError(f"more than {MAX_BODY} bytes")
+            d = json.loads(bytes(data).decode(), object_pairs_hook=pairs, parse_constant=bad)
+        except PolicyError:
+            raise
+        except (ValueError, RecursionError) as e:
+            raise PolicyError(f"not JSON ({e})") from None
+        return cls.from_dict(d)
+
+
+def _both(a, b):
+    """The folders both scopes allow: of two folders where one lies in the other, the inner one."""
+    return tuple(sorted({x if inside(x, y) else y for x in a for y in b if inside(x, y) or inside(y, x)}))
+
+
+def _low(a, b):
+    return b if a is None else a if b is None else min(a, b)
+
+
+_ALL = ("/",)
+CEILING = Policy("ceiling", "the most this build allows: no limits", _ALL, _ALL, "public", None, True, True, True, None, None, None)
+DEV = replace(CEILING, name="dev", summary="what tmk-os does today: everything on, nothing counted")
+STRICT = replace(
+    CEILING, name="strict", summary="writes only /tmp /home /notes /memory, fetches only from the hosts of --net-allow, no building or offload",
+    write=("/tmp", "/home", "/notes", "/memory"), net="allowlist", hosts=None, offload=False, build=False,
+    turn_tokens=10_000_000, brain_calls=200)
+OFFLINE = replace(CEILING, name="offline", summary="nothing leaves this machine: no fetches, no remote brain, no offload",
+                  net="off", remote_brains=False, offload=False)
+PROFILES = {p.name: p for p in (DEV, STRICT, OFFLINE)}
+
+
+def effective(policy: Policy) -> Policy:
+    """What is enforced for a profile: the ceiling of this build, narrowed by it."""
+    return replace(CEILING.narrow(policy), name=policy.name, summary=policy.summary)
+
+
+# ---------------------------------------------------------------- policy.tmk
+
+_ABOUT = {
+    "read": "ramfs folders a brain's shell lines may read", "write": "ramfs folders they may create, change or remove",
+    "net": "which hosts a brain may fetch: public, allowlist or off", "hosts": "the hosts of an allowlist",
+    "remote_brains": "brains that send the prompt off this machine", "offload": "batches on another machine",
+    "build": "growing tools: tas, persist and the evolver", "turn_tokens": "kernel tokens one turn may use",
+    "brain_calls": "brain calls a UTC day", "brain_cost": "brain cost a UTC day, in the registry's unit"}
+
+
+def _text(value):
+    if isinstance(value, (list, tuple)):
+        value = " ".join(value) or "none"
+    value = "no limit" if value is None else str(value).lower() if isinstance(value, bool) else str(value)
+    return value if len(value) <= 160 else value[:157] + "..."
+
+
+def capabilities(policy: Policy) -> tuple[Capability, ...]:
+    """One `limit` per field, the example is the value: `:layers` shows the profile with no engine and no brain."""
+    shown = {k: "the hosts of --net-allow" if k == "hosts" and policy.net == "allowlist" and policy.hosts is None else _text(getattr(policy, k))
+             for k in _ABOUT}
+    return tuple(Capability("limit", k, f"{k}: {shown[k]}", about) for k, about in _ABOUT.items())
+
+
+def _path(state):
+    return os.path.join(getattr(state, "path", state), POLICY_FILE)
+
+
+def _spec(spec) -> Policy:
+    """A Policy, a profile name, or a file: a TMK2 POLICY layer (another state dir's policy.tmk) or the JSON body itself."""
+    if isinstance(spec, Policy):
+        return spec
+    if isinstance(spec, str) and spec in PROFILES:
+        return PROFILES[spec]
+    if not isinstance(spec, (str, os.PathLike)) or not os.path.isfile(spec):
+        raise PolicyError(f"{spec!r} is not a profile ({', '.join(PROFILES)}) or a policy file")
+    try:
+        with open(spec, "rb") as f:
+            data = f.read(MAX_BODY + 1)
+    except OSError as e:
+        raise PolicyError(f"cannot read {spec}: {e}") from None
+    if data.startswith(MAGIC):
+        try:
+            return _read(spec)
+        except LayerError as e:
+            raise PolicyError(f"{spec}: {e}") from None
+    return Policy.from_body(data)
+
+
+def mount(state, spec, base_abi) -> Policy:
+    """Make `spec` the policy of the state dir: policy.tmk with its manifest, by the user. PolicyError for an unknown or malformed
+    spec, LayerError when the file cannot be written; the file is as it was then. A damaged policy.tmk (which load() reads as strict at
+    every start) is COPIED aside, under another name, just before the atomic replace: it stays where it is until the new one is there, so
+    a failure or a kill in between never leaves no file (which would read as dev). This mount is what ends the strict."""
+    policy = _spec(spec)
+    caps = capabilities(policy)
+    path = _path(state)
+    aside = []
+
+    def keep_damaged():
+        if os.path.lexists(path):
+            try:
+                _read(path)
+            except (LayerError, PolicyError, OSError):
+                aside.append(f"{path}.damaged-{unique_suffix()}")
+                shutil.copy2(path, aside[0])
+    try:
+        commit(path, LayerType.POLICY, policy.body(), base_abi, Change("user", f"mounted {policy.name}", policy.summary, caps),
+               names=[c.name for c in caps], before_write=keep_damaged)
+    except OSError as e:
+        for copy in aside:      # the replace failed: the damaged file is still there and the copy would be litter
+            with contextlib.suppress(OSError):
+                os.unlink(copy)
+        raise LayerError(f"{POLICY_FILE} cannot be written ({e.strerror or e}); it is as it was") from None
+    return policy
+
+
+def _read(path) -> Policy:
+    layer = read_layer(path, LayerType.POLICY)
+    man = describe(layer)
+    if man is None or man.body != body_digest(layer.payload):
+        raise PolicyError("not written by a mount: no manifest, or one that does not describe the policy")
+    return Policy.from_body(layer.payload)
+
+
+def load(state) -> tuple[Policy, str | None]:
+    """(policy, note). No policy.tmk = dev. A damaged one, an unknown key, a wrong type, a field of a newer build or a file that cannot
+    be read = strict and a note, at every start: the file stays where it is until the owner mounts a policy (mount() sets it aside).
+    Moving it away here made the second start dev: a policy nobody can read must not mean no policy."""
+    path = _path(state)
+    if not os.path.lexists(path):
+        return DEV, None
+    try:
+        return _read(path), None
+    except (LayerError, PolicyError, OSError) as e:
+        why = e.strerror or e if isinstance(e, OSError) else e
+        return STRICT, f"{POLICY_FILE} is damaged ({why}); using strict until you mount a policy"
+
+
+# ---------------------------------------------------------------- reading a line as the kernel does
+
+def _typed(text: str):
+    """What the live shell keeps of one typed line: control bytes except tab are dropped, and only LINE_MAX bytes are read. Text of
+    one char per byte (latin-1), and whether the end was cut."""
+    raw = bytes(b for b in text.encode("utf-8", "replace") if b >= 32 or b == 9)
+    return raw[:LINE_MAX].decode("latin-1"), len(raw) > LINE_MAX
+
+
+def _parse(seg):
+    """kernel run_line on one segment: (stages, redir_in, redir_out, overflow). stages = the argv of each stage that will run
+    (MAXARGS words at most; an empty stage ends the line, as "syntax error near |" does). overflow: the kernel's word buffer
+    would run past its end, which no static answer covers."""
+    words, first, count = [], [0], [0] * MAXSTAGE
+    pending, redir_in, redir_out, apos, over = 0, None, None, 0, False
+    s, e = 0, len(seg)
+    while s < e:
+        ch = seg[s]
+        if ch in " \t&":
+            s += 1
+        elif ch == "#":
+            break
+        elif ch == "|":
+            count[len(first) - 1] = len(words) - first[-1]
+            if len(first) < MAXSTAGE:
+                first.append(len(words))
+            s += 1
+        elif ch in "<>":
+            s += 1
+            pending = 3 if ch == "<" else 1
+            if ch == ">" and s < e and seg[s] == ">":
+                s, pending = s + 1, 2
+        else:
+            w, quoted = [], ch == '"'
+            s += quoted
+            while s < e:
+                d = seg[s]
+                if quoted:
+                    if d == '"':
+                        s += 1
+                        break
+                    if d == "\\" and s + 1 < e and seg[s + 1] in '"\\':
+                        s += 1
+                        d = seg[s]
+                elif d in " |><&\t":
+                    break
+                if apos < ARGCAP - 2:
+                    w.append(d)
+                    apos += 1
+                s += 1
+            over |= apos >= ARGCAP      # the NUL after the word would land outside abuf
+            apos += 1
+            w = "".join(w)
+            if pending == 3:
+                redir_in = w
+            elif pending:
+                redir_out = w
+            elif len(words) < MAXWORDS:
+                words.append(w)
+            pending = 0
+    count[len(first) - 1] = len(words) - first[-1]
+    if not words:
+        return [], None, None, over     # nothing to run: a lone "> f" opens nothing
+    stages = []
+    for i, start in enumerate(first):
+        if not count[i]:
+            break
+        stages.append(words[start:start + min(count[i], MAXARGS)])
+    return stages, redir_in, redir_out, over
+
+
+def _tc(a):
+    """tc in.c [-n name] -o out: the last word that is not an option's value is the output; the source is argv[1]."""
+    out, i = None, 1
+    while i < len(a):
+        if i + 1 < len(a) and a[i] in ("-o", "-n"):
+            out = a[i + 1] if a[i] == "-o" else out
+            i += 1
+        else:
+            out = a[i]
+        i += 1
+    return (a[:1], [out]) if out is not None else ((), ())
+
+
+def _write(a):
+    """write [-a] file hex: it writes only with exactly a file and the hex."""
+    first = 1 if a[:1] == ["-a"] else 0
+    return ((), [a[first]]) if len(a) == first + 2 else ((), ())
+
+
+_NONE = ((), ())
+_LISTS = {"ls": lambda a: a[:1] or ["."], "stat": lambda a: a}    # builtin -> operands -> the paths it only looks at: names, kinds and sizes, no content
+_OPS = {   # builtin -> operands (argv[1:]) -> (files read, files written): what the C of each builtin opens
+    **{c: lambda a: _NONE for c in ("echo", "pwd", "uname", "help", "wait", "ps", "post", "cd", *_LISTS)},
+    "cat": lambda a: (a, ()), "persist": lambda a: (a, ()),
+    "wc": lambda a: (a[:1], ()), "grep": lambda a: (a[1:2], ()), "tr": lambda a: (a[2:3], ()), "tas": lambda a: (a[:1], ()),
+    "head": lambda a: (a[2:3] if len(a) > 1 and a[0] == "-n" else a[:1], ()),
+    "mkdir": lambda a: ((), a), "rm": lambda a: ((), a), "touch": lambda a: ((), a), "tc": _tc, "write": _write,
+}
+BUILTINS = frozenset(BASE_HELP) | frozenset(builtin_names())
+CODE = ("tas", "persist")   # the words after which EvolvingShell._handle_frames splices what the line printed
+
+
+def _host_sees_code(text):
+    """EvolvingShell._segment_cmds: the first word of each segment's last stage, when the segment has no '>'. Its reading differs from
+    the kernel's ("| tas" inside quotes), and a fake frame in the output of a `cat` is spliced by whichever it believes."""
+    return any(w and ">" not in seg and w[0] in CODE for seg in shell_segments(text) for w in [seg.split("|")[-1].split()])
+
+
+@dataclass(frozen=True)
+class Effects:
+    reads: tuple[str, ...]      # absolute paths the line may open to read ("/" = a grown tool may read anything)
+    writes: tuple[str, ...]     # absolute paths it may create, change or remove (a superset of what really changes)
+    code: bool                  # the line may splice or grow code: tas, persist, a command the kernel does not have (a superset of splice)
+    opaque: str                 # why the effects are NOT fully known ("" = known)
+    cwd: tuple[str, ...]        # where the shell may stand after the line; () = not known (a line removed the folder it was in)
+    splice: bool = False        # a frame in the output may be spliced: the kernel runs tas or persist, or the host's reading says so
+    listed: tuple[str, ...] = ()    # paths it only looks at (ls, stat, cd): names, kinds and sizes, never content. Scopes bind them, labels do not
+    used: tuple[str, ...] = ()      # the grown tools it runs: what one prints is as trusted as what it was built from
+
+
+class _Eval:
+    def __init__(self, cwd, tools, dirs):
+        cwd = [cwd] if isinstance(cwd, str) else list(cwd)
+        if not all(isinstance(c, str) and c.startswith("/") for c in cwd):
+            raise ValueError("cwd must be absolute paths")
+        self.cwd = frozenset(norm(c) for c in cwd)    # the places the shell may stand; empty = not known
+        self.tools, self.dirs = frozenset(tools), None if dirs is None else frozenset(norm(d) for d in dirs)
+        self.reads, self.listed, self.writes, self.added, self.removed, self.used = set(), set(), set(), set(), set(), set()
+        self.code, self.splice, self.opaque = False, False, ""
+
+    def stop(self, why):
+        self.opaque = self.opaque or why
+
+    def at(self, word):
+        """Where a path word leads, from every place the shell may stand."""
+        p = word.encode("latin-1").decode("utf-8", "surrogateescape")      # the kernel's bytes, as the text a scope is written in
+        if not p.startswith("/") and not self.cwd:
+            self.stop("a relative path while the current folder is not known")
+        return {norm(p)} if p.startswith("/") else {norm(p, c) for c in self.cwd}
+
+    def exists(self, p):
+        """Is `p` a folder now: yes, no or maybe (a mkdir or rm earlier in this line may have changed it)."""
+        if p == "/":
+            return "yes"
+        if self.dirs is None:
+            return "maybe"
+        known = p in self.dirs
+        return "yes" if known and p not in self.removed else "no" if not known and p not in self.added else "maybe"
+
+    def cd(self, a):
+        """cd: the shell moves when the folder is there and stays when it is not, and nothing static says which."""
+        word = a[0] if a else "/"
+        self.listed |= self.at(word)
+        path, here = word.encode("latin-1").decode("utf-8", "surrogateescape"), set()
+        for c in self.cwd:
+            target = norm(path, c)
+            state = "yes" if target == c else self.exists(target)
+            if state != "no":
+                here.add(target)
+            if state != "yes":
+                here.add(c)
+        # a chain of cds that may each fail doubles the places: past MAXPLACES it is as good as not known
+        self.cwd = frozenset(here) if self.cwd and len(here) <= MAXPLACES else frozenset()
+
+    def stage(self, argv):
+        cmd, a = argv[0], argv[1:]
+        if cmd in BUILTINS:
+            self.splice |= cmd in CODE
+            if cmd == "cd":
+                self.cd(a)
+                return
+            if cmd not in _OPS:
+                self.stop(f"the builtin {cmd} is not modelled")
+                return
+            reads, writes = _OPS[cmd](a)
+            for w in reads:
+                self.reads |= self.at(w)
+            for w in _LISTS[cmd](a) if cmd in _LISTS else ():
+                self.listed |= self.at(w)
+            made = {p for w in writes for p in self.at(w)}
+            self.writes |= made
+            if cmd == "mkdir":
+                self.added |= made
+            elif cmd == "rm":
+                self.removed |= made
+                if (made - {"/"}) & self.cwd:       # its inode is free: the next mkdir may reuse it, so "here" means something else
+                    self.cwd = frozenset()
+        elif cmd in self.tools:
+            self.reads.add("/")                      # a grown tool opens any path it likes (tmk_open reads only)
+            self.used.add(cmd)
+        else:
+            self.code = True                         # not found: the evolver may grow it
+
+    def keep(self, places):
+        """The shell may also still be in `places` (a step that may not have run); an unknown place stays unknown."""
+        self.cwd = self.cwd | places if self.cwd and places and len(self.cwd | places) <= MAXPLACES else frozenset()
+
+    def segment(self, seg):
+        """Every stage runs, in order. Two things stop the line before a stage's command: a '<' file that does not open ends the
+        whole line, and a '>' file that does not open ends the last stage, so the shell may be where it was before them."""
+        stages, redir_in, redir_out, over = _parse(seg)
+        if over:
+            self.stop("a line the kernel's word buffer cannot hold")
+        start = self.cwd
+        for i, argv in enumerate(stages):
+            before = self.cwd
+            if i == 0 and redir_in is not None:
+                self.reads |= self.at(redir_in)
+            if i == len(stages) - 1 and redir_out is not None:
+                self.writes |= self.at(redir_out)
+            self.stage(argv)
+            if i == len(stages) - 1 and redir_out is not None:
+                self.keep(before)
+        if redir_in is not None:
+            self.keep(start)
+
+
+def line_effects(line: str, cwd="/", tools=(), dirs=None) -> Effects:
+    """What running `line` may read and write, without running it. cwd: where the shell stands (a path, or the several places
+    `Effects.cwd` of an earlier line gave; () = not known). tools: the names of the grown tools. dirs: the folders that exist now, as
+    absolute paths: with it a `cd` is known to move or not to move; without it the answer holds for both. Lines are cut and cleaned
+    as the live shell does, and a line it would cut counts as opaque. Pure."""
+    ev = _Eval(cwd, tools, dirs)
+    ev.splice = _host_sees_code(line)
+    for text in line.split("\n"):
+        typed, cut = _typed(text)
+        if cut:
+            ev.stop(f"a line longer than the {LINE_MAX} bytes the kernel reads")
+        ev.splice |= _host_sees_code(typed)
+        for seg in shell_segments(typed):
+            ev.segment(seg)
+    return Effects(tuple(sorted(ev.reads)), tuple(sorted(ev.writes)), ev.code or ev.splice, ev.opaque, tuple(sorted(ev.cwd)), ev.splice,
+                   tuple(sorted(ev.listed)), tuple(sorted(ev.used)))
+
+
+def check_line(policy: Policy, line: str, cwd="/", tools=(), dirs=None) -> Effects:
+    """line_effects, or Denied when the policy does not allow them. Pass `effective(profile)`."""
+    fx = line_effects(line, cwd, tools, dirs)
+    why = [f"it may {verb} {p!r}, outside {' '.join(scope) or 'every folder'}"
+           for verb, scope, paths in (("read", policy.read, (*fx.reads, *fx.listed)), ("write", policy.write, fx.writes))
+           for p in paths if not in_scope(p, scope)]
+    if fx.code and not policy.build:
+        why.append("it may build code (tas, persist, or a command the kernel does not have) and this profile may not build")
+    if fx.opaque and not (policy.read == _ALL and policy.write == _ALL):
+        why.append(f"it cannot be checked: {fx.opaque}")
+    if why:
+        raise Denied(f"{policy.name}: " + "; ".join(why[:3]) + (f" (and {len(why) - 3} more)" if len(why) > 3 else ""))
+    return fx
+
+
+# ---------------------------------------------------------------- what a day may cost
+
+class Spend:
+    """Brain calls and cost of the UTC day: /sys/spend.json in a DocStore (tmk/store.py). charge() counts BEFORE the call, so a
+    call that fails still counts. A record that cannot be read counts as spent while a cap is set (and is not overwritten: the owner
+    looks at it), and the day rolls over only forwards. One lock per object; two processes on one state dir can both pass the
+    last call of a day."""
+    PATH = "/sys/spend.json"
+
+    def __init__(self, store, clock=time.time):
+        self.store, self.clock, self._lock = store, clock, threading.Lock()
+
+    def _day(self):
+        return time.strftime("%Y-%m-%d", time.gmtime(self.clock()))
+
+    def _doc(self):
+        """(day, calls, cost) of the record; None when there is none; ValueError when it is damaged."""
+        raw = self.store.get(self.PATH)
+        if raw is None:
+            return None
+        try:
+            d = json.loads(bytes(raw).decode())
+            day, calls, cost = d["day"], d["calls"], d["cost"]
+            ok = (set(d) == {"day", "calls", "cost"} and isinstance(day, str) and re.fullmatch(r"\d{4}-\d\d-\d\d", day)
+                  and type(calls) is int and type(cost) in (int, float) and calls >= 0 and math.isfinite(cost) and cost >= 0)
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            ok = False
+        if not ok:
+            raise ValueError("damaged")
+        return day, calls, float(cost)
+
+    def used(self):
+        """(calls, cost) of today, or None when the record is damaged."""
+        with self._lock:
+            try:
+                doc = self._doc()
+            except ValueError:
+                return None
+            return (doc[1], doc[2]) if doc and doc[0] >= self._day() else (0, 0.0)
+
+    def charge(self, policy: Policy, cost=0.0):
+        """Count one brain call of `cost`; Denied when that passes a cap of the policy. Nothing is counted then."""
+        if not (isinstance(cost, (int, float)) and math.isfinite(cost) and cost >= 0):
+            raise ValueError("cost must be a number of at least 0")
+        capped = policy.brain_calls is not None or policy.brain_cost is not None
+        with self._lock:
+            today = self._day()
+            try:
+                doc = self._doc()
+            except ValueError:
+                if capped:
+                    raise Denied(f"{policy.name}: {self.PATH} is damaged, so today counts as spent; remove it to start again") from None
+                doc = None
+            day, calls, spent = doc if doc and doc[0] >= today else (today, 0, 0.0)
+            if policy.brain_calls is not None and calls + 1 > policy.brain_calls:
+                raise Denied(f"{policy.name}: {calls} of {policy.brain_calls} brain calls used today (UTC)")
+            if policy.brain_cost is not None and spent + cost > policy.brain_cost + 1e-9:
+                raise Denied(f"{policy.name}: brain cost {spent:g} of {policy.brain_cost:g} used today (UTC), this call costs {cost:g}")
+            try:
+                self.store.put(self.PATH, json.dumps({"day": day, "calls": calls + 1, "cost": spent + cost}, sort_keys=True).encode())
+            except OSError as e:
+                if capped:
+                    raise Denied(f"{policy.name}: cannot record the spend ({e})") from None
