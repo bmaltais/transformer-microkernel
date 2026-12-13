@@ -320,6 +320,10 @@ what was made after it was opened (OPEN answers where the new ids start, the ker
 A sync also collects the chunks that no index ever named (the spills of an aborted turn, a file made and removed in one turn), never mid-turn and never what the
 undo log holds, and writes `user-fs.tmk` again when it went missing.
 
+**What a big file costs.** `cat`, `>`, `>>`, `cp`, `mv` and `head` move whole buffers, so 2 MiB takes milliseconds. A command that looks at every byte pays for
+each one (`wc` about 150 tokens, `grep` about 290), and a user command may use `HARD_TOKENS` (35M): `wc` ends at about 230 KiB and `grep` at about 115 KiB
+with "aborted: max_tokens", the files as they were. Those two limits are the turn budget's, not the filesystem's.
+
 **The mount seam.** A node is an object with a small interface (kind, size, lookup, names, create, remove, read, write, truncate); `VFS.mount(path, node)`
 grafts a node at a path. A host folder behind a virtual mount (M7) is one more node class and a policy scope, with no kernel change.
 
