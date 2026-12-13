@@ -3,27 +3,45 @@
 Keys: Input already gives Left/Right, Home/End, Ctrl+A/E/W/U/K; this file adds history (Up/Down, Ctrl+P/N), Ctrl+R search, Tab
 completion and shell-style Ctrl+C / Ctrl+D. Ctrl+C copies first when text is selected (drag with the mouse; Shift+drag uses the
 terminal's own selection). A turn runs in a daemon thread and its events reach the UI as messages, so the UI loop never waits
-on the kernel and a stuck turn cannot keep the process alive. Shift+Tab walks from the prompt to the UI widgets, Esc returns."""
+on the kernel and a stuck turn cannot keep the process alive. Shift+Tab walks from the prompt to the UI widgets, Esc returns.
+
+Function keys (one table, KEYS, makes the bindings and the htop-style bar at the bottom, whose entries also take a click): F1 help,
+F2 stats, F3 canvas (the UIs drawn this session and the pinned ones), F4 brains, F5 layers and tools, F10 leaves. A key opens its
+panel on the right (over the whole area on a narrow screen), the same key or Esc closes it, another key switches; the prompt keeps the
+focus. The panels are in panels.py. Data that may wait on the runtime (layers, pins, scores) is read on the telemetry thread.
+
+Look: the Screen has a width class (-compact < 100 columns, -wide, -roomy from 150) and a height class (-short under 20 rows), and the
+CSS does the layout. Colours are our own `$tmk-*` variables: off Omarchy the terminal's own colours (as always), on Omarchy the active
+theme (tmk/theme.py), followed live when `omarchy theme set` changes it."""
 
 from __future__ import annotations
 
 import asyncio
+import itertools
 import mimetypes
 import os
 import re
 import threading
 import time
 
+from collections import OrderedDict
+
 from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.content import Content
+from textual.content import Content, Span
 from textual.css.query import NoMatches
 from textual.message import Message
+from textual.theme import Theme as TextualTheme
 from textual.widgets import Button, Checkbox, DataTable, Input, Label, Select, Static
 
+from . import panels, theme
+from .metrics import Metrics
+from .panels import CANVAS_MAX, Canvas, TextPanel, caption, clean, fmt, spark
+
 WIDE = 100            # columns from which the telemetry pane shows; below it one status line carries the essentials
+ROOMY = 150           # columns from which there is more padding and a panel may grow
 DOUBLE_TAP = 2.0      # seconds: a second Ctrl+C on an empty line leaves
 LEAVE_WAIT = 2.0      # seconds to wait for a cancelled turn before leaving anyway
 MAX_ATTACH = 10 * 1024 * 1024
@@ -31,35 +49,19 @@ MAX_CHARS = 20000     # per event: a runaway output must not freeze the transcri
 MAX_ROWS = 1000       # transcript widgets kept
 FOLD_LINES = 6        # lines of a page a brain fetched that the transcript keeps; the rest is one summary line
 SPIN = "|/-\\"          # the busy bar's spinner: plain ASCII, it must draw in any terminal
-HELP = "Enter sends, Tab completes, Ctrl+R searches history, Ctrl+C cancels, Ctrl+D leaves"
-_ESC = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[PX^_][^\x1b]*\x1b\\|\x1b.?")
-_CTRL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+HELP = "Enter sends, Tab completes, Ctrl+R searches history, Ctrl+C cancels, F1 help"
+HELP_SHORT = "Enter sends, Tab completes, F1 help"
 _ATTACH = re.compile(r"(?<!\S)@(\S+)")
-BLOCKS = "▁▂▃▄▅▆▇█"
-
-
-def clean(v) -> str:
-    """Text from the kernel, a brain or a payload, made safe for a terminal: escape sequences and control characters go,
-    and it is only ever shown as a literal (Text/Content), never parsed as markup."""
-    return _CTRL.sub("", _ESC.sub("", str(v)).replace("\t", "    ").replace("\r\n", "\n").replace("\r", "\n"))
+# the function keys: key, name, label, the part of the label a narrow screen drops. One table makes the bindings and the bar.
+KEYS = (("f1", "help", "Help", ""), ("f2", "stats", "Stats", ""), ("f3", "canvas", "Canvas", ""), ("f4", "brains", "Brains", ""),
+        ("f5", "layers", "Layers", "/Tools"), ("f10", "quit", "Quit", ""))
+READ = {"layers": lambda c: c.layers(), "pins": lambda c: sorted(c.pins()), "scores": lambda c: list(c.router.scores())}
+WANT = {"stats": ("layers",), "canvas": ("pins",), "brains": ("scores",), "layers": ("layers",)}   # what a panel reads while it is open
+GROUPS = {"grown tools", "reflexes"}   # a summary row that starts a new group
 
 
 def clip(s: str) -> str:
     return s if len(s) <= MAX_CHARS else s[:MAX_CHARS] + f"\n[... {len(s) - MAX_CHARS} more characters]"
-
-
-def fmt(v) -> str:
-    if v is None:
-        return "-"
-    if isinstance(v, float):
-        return f"{v:,.1f}"
-    if isinstance(v, int) and not isinstance(v, bool):
-        return f"{v:,}"
-    if isinstance(v, (list, tuple, set)):
-        return clean(", ".join(map(str, v)) or "none")
-    if isinstance(v, dict):
-        return clean(" ".join(f"{k}={x}" for k, x in v.items()) or "-")
-    return clean(v)
 
 
 def seconds(t: float) -> str:
@@ -119,19 +121,15 @@ def _bars(b) -> str:
         out.append(clean(s["name"]))
         if b["kind"] == "bar":
             top = max((abs(v) for v in vals), default=0) or 1
-            out += [f"  {clean(l):<{w}} {'█' * round(abs(v) / top * 24):<24} {v:g}" for l, v in zip(b["labels"], vals)]
+            out += [f"  {clean(name):<{w}} {'█' * round(abs(v) / top * 24):<24} {v:g}" for name, v in zip(b["labels"], vals)]
         else:
             step = max(1, -(-len(vals) // 60))
             pts = vals[::step]
             lo, hi = min(pts, default=0), max(pts, default=0)
-            line = "".join(BLOCKS[round((v - lo) / ((hi - lo) or 1) * 7)] for v in pts)
+            line = spark(pts, lo)
             span = f"{clean(b['labels'][0])} .. {clean(b['labels'][-1])}" if b["labels"] else ""
             out.append(f"  {line}  min {lo:g} max {hi:g}  {span}")
     return "\n".join(out)
-
-
-def caption(label) -> Content:
-    return Content(f"< {clean(label)} >")   # plain text, so a button is a button without borders or colour
 
 
 def _table(b, ref) -> DataTable:
@@ -186,6 +184,14 @@ class Form(Vertical):
         return out
 
 
+def make_card(ev) -> Vertical:
+    """The widgets of a `ui` event as one bordered card, for the transcript and the canvas alike. Raises on a payload it cannot show."""
+    p, uid = ev.get("payload") or {}, ev.get("ui")
+    card = Vertical(*[BUILDERS[b["type"]](b, (uid, i)) for i, b in enumerate(p.get("blocks", []))], classes="ui")
+    card.border_title = clean(p.get("title", "ui")) + (f"  (pinned as {clean(ev['pinned'])})" if ev.get("pinned") else "")
+    return card
+
+
 BUILDERS = {
     "text": lambda b, ref: _plain(b["text"]),
     "table": _table,
@@ -213,6 +219,7 @@ class Prompt(Input):
     BINDINGS = [
         Binding("up,ctrl+p", "history(-1)", show=False), Binding("down,ctrl+n", "history(1)", show=False),
         Binding("ctrl+r", "search", show=False), Binding("tab", "complete", show=False), Binding("ctrl+d", "eof", show=False),
+        Binding("pageup", "app.page(-1)", show=False), Binding("pagedown", "app.page(1)", show=False),
     ]
 
     def __init__(self):
@@ -293,61 +300,172 @@ class Prompt(Input):
         self.app.run_worker(self.app.leave(), exclusive=True)
 
 
+class Key(Horizontal):
+    """One entry of the function-key bar: the key as a chip, then its name. A click does what the key does. CSS shortens it when narrow."""
+
+    def __init__(self, key, name, label, more):
+        super().__init__(name=name, classes="key")
+        self.key, self.label, self.more = key, label, more
+
+    def compose(self) -> ComposeResult:
+        yield Static(self.key.upper(), classes="knum", markup=False)
+        yield Static(self.label, classes="klab -split" if self.more else "klab", markup=False)
+        if self.more:
+            yield Static(self.more, classes="klab kmore", markup=False)
+
+    async def on_click(self, event):
+        event.stop()
+        await self.app.run_action("leave" if self.name == "quit" else f"panel('{self.name}')")
+
+
 # ---- the app ----------------------------------------------------------------------------------------------------------------
 
 class Tui(App):
     TITLE = "tmk-os"
     ENABLE_COMMAND_PALETTE = False   # Ctrl+P is "previous line" for a shell user
+    HORIZONTAL_BREAKPOINTS = [(0, "-compact"), (WIDE, "-wide"), (ROOMY, "-roomy")]
+    VERTICAL_BREAKPOINTS = [(0, "-short"), (20, "-tall")]
     BINDINGS = [Binding("ctrl+c", "interrupt", show=False, priority=True), Binding("ctrl+q", "noop", show=False),
-                Binding("escape", "back", show=False)]
+                Binding("escape", "back", show=False),
+                *[Binding(k, "leave" if n == "quit" else f"panel('{n}')", show=False) for k, n, _, _ in KEYS]]
     CSS = """
-    Screen { background: ansi_default; color: ansi_default; }
+    Screen { background: $tmk-bg; color: $tmk-fg; }
+    * { scrollbar-size-vertical: 1; scrollbar-background: $tmk-bg; scrollbar-background-hover: $tmk-bg;
+        scrollbar-background-active: $tmk-bg; scrollbar-color: $tmk-line; scrollbar-color-hover: $tmk-dim;
+        scrollbar-color-active: $tmk-accent; }
     #main { height: 1fr; }
-    #transcript { width: 1fr; padding: 0 1; background: ansi_default; }
+
+    /* the transcript: a turn is a blank line apart from the one before */
+    #transcript { width: 1fr; padding: 0 1; background: $tmk-bg; }
     #transcript > Static { width: 100%; }
-    #telemetry { width: 36; padding: 0 1; border-left: tall ansi_bright_black; background: ansi_default; }
-    #search { height: 1; padding: 0 1; text-style: bold; }
-    #promptrow { height: 1; }
-    #ptag { width: auto; padding: 0 0 0 1; text-style: bold; }
-    #prompt { width: 1fr; background: ansi_default; border: none; padding: 0; }
-    #transcript { scrollbar-size-vertical: 1; scrollbar-background: ansi_default; scrollbar-color: ansi_bright_black; }
-    .form Input { text-style: underline; }
-    #status { height: 1; padding: 0 1; text-style: reverse; }
-    .ui { height: auto; border: round ansi_bright_black; padding: 0 1; margin: 1 0; }
+    .me { color: $tmk-accent; text-style: bold; margin-top: 1; }
+    #transcript > .me:first-child { margin-top: 0; }
+    .dim { color: $tmk-dim; text-style: $tmk-dim-style; }
+    .err { color: $tmk-err; text-style: bold; }
+    .warn { color: $tmk-warn; text-style: bold; }
+    .ui { height: auto; border: round $tmk-line; border-title-color: $tmk-dim; padding: 0 1; margin: 1 0; }
     .ui > * { margin: 0 0 1 0; }
     .form { height: auto; }
-    DataTable, Select, Button { background: ansi_default; color: ansi_default; }
+    .form Input { text-style: underline; }
+    DataTable, Select, Button, Checkbox { background: $tmk-bg; color: $tmk-fg; }
+    SelectOverlay { background: $tmk-bg; color: $tmk-fg; border: round $tmk-line; }
     Button { min-width: 10; text-style: bold; }
-    Button:focus { text-style: bold reverse; }
-    DataTable > .datatable--header { background: ansi_default; text-style: bold underline; }
-    DataTable > .datatable--cursor { background: ansi_default; color: ansi_default; text-style: bold reverse; }
-    Input { background: ansi_default; color: ansi_default; border: none; }
+    Button:focus { background: $tmk-chip-bg; color: $tmk-chip-fg; text-style: $tmk-chip-style; }
+    DataTable > .datatable--header { background: $tmk-bg; color: $tmk-fg; text-style: bold underline; }
+    DataTable > .datatable--cursor { background: $tmk-chip-bg; color: $tmk-chip-fg; text-style: $tmk-chip-style; }
+    Input { background: $tmk-bg; color: $tmk-fg; border: none; }
+
+    /* the right side: the summary, or the open panel */
+    #side { display: none; height: 100%; width: 30%; min-width: 34; max-width: 44; border-left: tall $tmk-line; background: $tmk-bg; }
+    #telemetry { height: 1fr; padding: 1 2; }
+    #panel { display: none; height: 1fr; padding: 1 2; }
+    #panel .body, #panel .canvas { width: 100%; height: auto; }
+    #cards, #pinbtns { height: auto; }
+    #cards { margin-top: 1; }
+    #pinbtns { margin: 0 0 1 0; }
+    #cpins, #cempty, #ctitle { margin: 0 0 1 0; }
+    .pinbtn { min-width: 0; }
+    Screen.-wide #side, Screen.-roomy #side { display: block; }
+    Screen.-wide #transcript { padding: 1 2; }
+    Screen.-roomy #transcript { padding: 1 4; }
+    Screen.-roomy #telemetry, Screen.-roomy #panel { padding: 1 3; }
+    Screen.-open #telemetry { display: none; }
+    Screen.-open #panel { display: block; }
+    Screen.-wide.-open #side, Screen.-roomy.-open #side { width: 45%; min-width: 48; max-width: 90; }
+    Screen.-compact #telemetry { display: none; }
+    Screen.-compact.-open #side { display: block; width: 1fr; min-width: 0; max-width: 100%; border-left: none; }
+    Screen.-compact.-open #transcript { display: none; }
+    Screen.-compact #panel { padding: 1 1; }
+    Screen.-short #transcript, Screen.-short #telemetry, Screen.-short #panel { padding-top: 0; padding-bottom: 0; }
+
+    /* the bottom: search line, prompt apart from the transcript by a rule, status, function keys */
+    #search { height: 1; padding: 0 1; text-style: bold; color: $tmk-accent; }
+    #promptrow { height: 2; border-top: solid $tmk-line; }
+    Screen.-short #promptrow { height: 1; border-top: none; }
+    #ptag { width: auto; padding: 0 0 0 1; text-style: bold; color: $tmk-accent; }
+    #prompt { width: 1fr; background: $tmk-bg; border: none; padding: 0; }
+    #status { height: 1; padding: 0; background: $tmk-bar-bg; color: $tmk-fg; text-style: $tmk-bar-style; }
+    #keys { height: 1; padding: 0 1; background: $tmk-bg; }
+    .key { width: auto; height: 1; margin: 0 2 0 0; }
+    .knum { width: auto; padding: 0 1; background: $tmk-chip-bg; color: $tmk-chip-fg; text-style: $tmk-chip-style; }
+    .klab { width: auto; padding: 0 1; background: $tmk-bg; color: $tmk-fg; }
+    .klab.-split { padding: 0 0 0 1; }
+    .kmore { padding: 0 1 0 0; }
+    .key.-on .klab { background: $tmk-chip-bg; color: $tmk-chip-fg; text-style: $tmk-chip-style; }
+    Screen.-compact .key { margin: 0 1 0 0; }
+    Screen.-compact .knum { padding: 0; }
+    Screen.-compact .klab { padding: 0 0 0 1; }
+    Screen.-compact .kmore { display: none; }
+    Screen.-compact .klab.-split { padding: 0 0 0 1; }
     """
 
     def __init__(self, cockpit, notice="", close=None):
-        super().__init__(ansi_color=True)
+        self.watcher = theme.Watcher()       # fonts are the terminal's business, not ours
+        super().__init__(ansi_color=self.watcher.theme is None)
         self.cockpit, self.notice, self.closer, self.saving = cockpit, notice, close, False
         self.turn = None                 # the running turn's thread
         self.since, self.status, self.tele = 0.0, "", {}
         self.cc_at = 0.0                 # when the last idle Ctrl+C came
         self.leaving = False
         self.stop = threading.Event()    # ends the telemetry poller
-        self.poke = threading.Event()    # poll now (a turn just ended)
+        self.poke = threading.Event()    # poll now (a turn just ended, a panel opened)
+        self.panel = None                # the open F-key panel's name
+        self.data = {}                   # what the poller read for panels: kind -> None | ("ok", value) | ("err", why)
+        self.canvas = OrderedDict()      # the last CANVAS_MAX drawn UIs (events), one per view; newest last
+        self.metrics = None
+        self.ink, self.skin_name, self.skins = panels.PLAIN_INK, None, itertools.count()   # each theme gets a name: same name, no repaint
+        self.skin(self.watcher.theme)
+
+    def get_theme_variable_defaults(self) -> dict[str, str]:
+        return panels.palette(None)      # the terminal's own colours; a registered Omarchy theme overrides every one of them
+
+    def skin(self, th):
+        """The look for `th` (a tmk.theme.Theme, or None for the terminal's own colours), at start and when the theme changes."""
+        old, self.skin_name = self.skin_name, None
+        if th is None:
+            self.ink, name = panels.PLAIN_INK, "textual-dark"
+        else:
+            ink, name = th.ink, f"tmk-omarchy-{next(self.skins)}"
+            sel = theme.mix(ink["bg"], ink["accent"], 0.4)
+            self.register_theme(TextualTheme(
+                name=name, primary=ink["accent"], secondary=ink["accent"], accent=ink["accent"], warning=ink["warn"], error=ink["err"],
+                success=ink["ok"], foreground=ink["fg"], background=ink["bg"], surface=ink["surface"], panel=ink["raised"], dark=th.dark,
+                text_alpha=1.0, variables={**panels.palette(ink), "input-cursor-background": ink["accent"],
+                                           "input-cursor-foreground": ink["on_accent"], "input-selection-background": sel,
+                                           "block-cursor-background": ink["accent"], "block-cursor-foreground": ink["on_accent"]}))
+            self.ink, self.skin_name = ink, name
+        self.ansi_color = th is None
+        self.theme = name
+        if old and old != name:
+            self.unregister_theme(old)
+
+    async def poll_theme(self):
+        if self.watcher.poll():
+            self.skin(self.watcher.theme)
+            self.refresh_status()
+            if self.panel:
+                await self.show_panel(self.panel)
 
     def compose(self) -> ComposeResult:
         with Horizontal(id="main"):
             yield VerticalScroll(id="transcript")
-            yield Static(id="telemetry", markup=False)
+            with Vertical(id="side"):
+                yield Static(id="telemetry", markup=False)
+                yield VerticalScroll(id="panel")
         yield Static(id="search", markup=False)
         with Horizontal(id="promptrow"):
             yield Label(Content("> "), id="ptag")
             yield Prompt()
         yield Static(id="status", markup=False)
+        with Horizontal(id="keys"):
+            for key in KEYS:
+                yield Key(*key)
 
     def on_mount(self):
         self.query_one("#transcript").anchor()
         self.query_one("#search").display = False
         self.query_one(Prompt).focus()
+        self.metrics = Metrics(self.cockpit)
         for ev in self.cockpit.events():    # what was said before the screen existed (startup notes, a turn from --ui)
             self.show(ev)
         if self.notice:                     # local to this screen, never a cockpit event: brains see events, and a URL holds a token
@@ -355,25 +473,38 @@ class Tui(App):
         self.unsubscribe = self.cockpit.subscribe(lambda ev: self.post_message(Incoming("event", ev)))
         threading.Thread(target=self.poll, daemon=True).start()
         self.set_interval(0.25, self.refresh_status)
+        self.set_interval(2, self.poll_theme)
         self.on_resize()
 
     def on_unmount(self):
         self.stop.set()
         self.poke.set()
-        try:
-            self.unsubscribe()
-        except Exception:
-            pass
+        for close in (getattr(self, "unsubscribe", None), self.metrics and self.metrics.close):
+            try:
+                close()
+            except Exception:   # noqa: BLE001 - leaving: nothing here may stop the rest
+                pass
 
     def poll(self):
-        """Telemetry on its own thread: if the runtime is slow to answer, only this thread waits."""
+        """Telemetry, and what the open panel reads from the runtime, on their own thread: if the runtime is slow to answer, only
+        this thread waits."""
         while not self.stop.is_set():
             try:
                 self.post_message(Incoming("tele", dict(self.cockpit.telemetry())))
-            except Exception:
+            except Exception:   # noqa: BLE001
                 pass
+            for kind in WANT.get(self.panel, ()):
+                self.post_message(Incoming("data", (kind, self.read(kind))))
             self.poke.wait(0.5)
             self.poke.clear()
+
+    def read(self, kind):
+        try:
+            return ("ok", READ[kind](self.cockpit))
+        except AttributeError:
+            return ("err", "not available in this cockpit")
+        except Exception as e:   # noqa: BLE001 - a panel shows one dim line, never an exception
+            return ("err", f"unavailable ({type(e).__name__})")
 
     # -- transcript
 
@@ -386,29 +517,44 @@ class Tui(App):
         for old in list(t.children)[:-MAX_ROWS]:
             old.remove()
 
-    def note(self, text, style="dim"):
-        self.add(Static(Text(clip(clean(text)), style=style), markup=False))
+    def note(self, text, kind="dim"):
+        """A line of the transcript; `kind` is its CSS class (me, dim, err, warn; "" for plain output)."""
+        self.add(Static(Content(clip(clean(text))), markup=False, classes=kind))
 
     def show(self, ev: dict):
         kind, text = ev.get("type"), ev.get("text", "")
         if kind == "input":
             names = ev.get("attachments") or []
-            self.note("> " + text + (f"   (attached: {', '.join(map(str, names))})" if names else ""), "bold")
+            self.note("> " + text + (f"   (attached: {', '.join(map(str, names))})" if names else ""), "me")
         elif kind == "output":
-            self.note(self.folded(text.rstrip("\n"), ev) if ev.get("fold") else text.rstrip("\n"), "")
+            if text.strip():                # `echo x > f` prints nothing: no blank line for it
+                self.note(self.folded(text.rstrip("\n"), ev) if ev.get("fold") else text.rstrip("\n"), "")
         elif kind == "say":
-            self.note(f"{ev.get('brain') or 'brain'}: {text}", "")
+            who = clean(ev.get("brain") or "brain") + ":"
+            self.add(Static(Content(clip(f"{who} {clean(text)}"), spans=[Span(0, len(who) + 1, "bold $tmk-brain")]), markup=False))
         elif kind == "error":
-            self.note(f"error: {text}", "bold red")
+            self.note(f"error: {text}", "err")
         elif kind == "status":
             self.status = clean(text)
         elif kind == "done":
             if ev.get("cancelled"):
-                self.note(f"cancelled after {ev.get('seconds') or 0:.1f} s", "bold yellow")
+                self.note(f"cancelled after {ev.get('seconds') or 0:.1f} s", "warn")
             elif ev.get("ok") is False:
-                self.note("turn failed", "bold red")
-        elif kind == "ui" and not ev.get("view"):   # a view repeats what was just printed: the text is enough here
-            self.show_ui(ev)
+                self.note("turn failed", "err")
+        elif kind == "ui":
+            self.remember(ev)
+            if not ev.get("view"):   # a view repeats what was just printed: the text is enough here
+                self.show_ui(ev)
+
+    def remember(self, ev: dict):
+        """The canvas keeps the last CANVAS_MAX drawn UIs, a view replacing the older one of its name, and shows a new one at once."""
+        key = ev.get("view") or ev.get("ui")
+        self.canvas.pop(key, None)
+        self.canvas[key] = ev
+        while len(self.canvas) > CANVAS_MAX:
+            self.canvas.popitem(last=False)
+        for c in self.query(Canvas):
+            c.add(ev)
 
     @staticmethod
     def folded(text: str, ev: dict) -> str:
@@ -418,29 +564,32 @@ class Tui(App):
         if len(rows) <= FOLD_LINES and len(text) <= 600:
             return text
         head = "\n".join(r if len(r) <= 160 else r[:160] + "..." for r in rows[:FOLD_LINES])
-        return f"{head}\n[... {ev.get('cmd') or 'fetch'}: {len(rows)} lines, {ev.get('chars') or len(text)} characters; the brain has the whole text]"
+        what = f"{ev.get('cmd') or 'fetch'}: {len(rows)} lines, {ev.get('chars') or len(text)} characters"
+        return f"{head}\n[... {what}; the brain has the whole text]"
 
     def show_ui(self, ev: dict):
-        p, uid = ev.get("payload") or {}, ev.get("ui")
-        card = Vertical(classes="ui")
-        card.border_title = clean(p.get("title", "ui")) + (f"  (pinned as {clean(ev['pinned'])})" if ev.get("pinned") else "")
         try:
-            widgets = [BUILDERS[b["type"]](b, (uid, i)) for i, b in enumerate(p.get("blocks", []))]
-        except Exception as e:
-            return self.note(f"error: cannot show this ui: {type(e).__name__}", "bold red")
+            card = make_card(ev)
+        except Exception as e:   # noqa: BLE001
+            return self.note(f"error: cannot show this ui: {type(e).__name__}", "err")
         self.add(card)
-        card.mount(*widgets)
 
     def on_incoming(self, m: Incoming):
         if m.kind == "event":
             self.show(m.value)
         elif m.kind == "tele":
             self.tele = m.value
+            if self.panel == "stats":
+                self.refresh_panel()
+        elif m.kind == "data":
+            self.data[m.value[0]] = m.value[1]
+            self.refresh_panel()
         elif m.kind == "ended":
             self.turn, self.status = None, ""
             if m.value:
-                self.note(f"error: {clean(m.value)}", "bold red")
+                self.note(f"error: {clean(m.value)}", "err")
             self.poke.set()
+            self.refresh_panel()
         self.refresh_status()
 
     # -- telemetry
@@ -462,16 +611,30 @@ class Tui(App):
     def draw_status(self):
         t = self.tele
         net = "on" if t.get("net") else "off"
-        info = "" if self.size.width >= WIDE else f" | brain {fmt(t.get('brain'))} | {fmt(t.get('tok_s'))} tok/s | net {net}"
-        bar = f"{self.state()} | " + ("Ctrl+C cancels" if self.turn else "Ctrl+D leaves") + info
-        self.query_one("#status").update(Text(bar.ljust(max(self.size.width - 2, 0))))
+        wide = self.size.width >= WIDE
+        info = "" if wide else f" | brain {fmt(t.get('brain'))} | {panels.short(t.get('tok_s'))} tok/s | net {net}"
+        hint = "Ctrl+C cancels" if self.turn else "Ctrl+D leaves" if wide else ""   # F10 says it on a narrow bar, where the room is short
+        bar = " | ".join(x for x in (self.state(), hint) if x) + info
+        self.query_one("#status").update(Text(f" {bar}".ljust(self.size.width)))
         rows = [("tok/s", fmt(t.get("tok_s"))), ("context tokens", fmt(t.get("context_tokens"))),
                 ("instructions", fmt(t.get("instructions"))), ("weights MB", fmt(t.get("weights_mb"))),
-                ("grown tools", fmt(t.get("tools"))), ("brain", fmt(t.get("brain"))), ("last POST", fmt(t.get("post"))), ("net", net)]
-        self.query_one("#telemetry").update(Text(f"{self.state()}\n\n" + "\n".join(f"{k:<15}{v}" for k, v in rows)))
+                ("grown tools", fmt(t.get("tools"))), ("brain", fmt(t.get("brain"))), ("last POST", fmt(t.get("post"))), ("net", net),
+                ("reflexes", fmt(t.get("reflexes"))), ("reflex hits", fmt(t.get("reflex_hits"))), ("brain calls", fmt(t.get("brain_calls"))),
+                ("memories", fmt(t.get("memories")))]
+        self.query_one("#telemetry").update(self.summary(rows))
+
+    def summary(self, rows) -> Text:
+        """The side summary: the state, then the rows in groups."""
+        p, width = panels.Paint(self.ink), self.query_one("#telemetry").content_size.width or 999
+        lines = [p(self.state(), "accent" if self.turn or self.saving else "fg", True), Text("")]
+        for k, v in rows:
+            if k in GROUPS:
+                lines.append(Text(""))
+            lines.append(Text.assemble(p(f"{k:<15}", "dim"), p(v)))
+        return panels.finish(lines, width)
 
     def on_resize(self, event=None):
-        self.query_one("#telemetry").display = self.size.width >= WIDE
+        self.query_one(Prompt).placeholder = HELP if self.size.width >= WIDE else HELP_SHORT
         self.refresh_status()
 
     def searching(self, p: Prompt):
@@ -481,6 +644,70 @@ class Tui(App):
         bar.display = on
         if on:
             bar.update(Text("match: " + (clean(h[p.hit]) if p.hit is not None else "(none)" if p.value else "(type to search)")))
+
+    # -- panels
+
+    def body(self, name):
+        """The widget of panel `name`: text drawn for its width from the data at hand, or the canvas."""
+        d = self.data
+        if name == "help":
+            return TextPanel(lambda w: panels.help_text(w, self.ink, self.cockpit_help()))
+        if name == "stats":
+            return TextPanel(lambda w: panels.stats_text(self.metrics.snapshot() if self.metrics else {}, self.tele,
+                                                         d.get("layers"), w, self.ink))
+        if name == "brains":
+            return TextPanel(lambda w: panels.brains_text(d.get("scores"), self.tele.get("brain"), w, self.ink))
+        if name == "layers":
+            return TextPanel(lambda w: panels.layers_text(d.get("layers"), w, self.ink))
+        return Canvas(make_card, self.canvas.values(), d.get("pins"), self.ink)
+
+    @staticmethod
+    def cockpit_help() -> str:
+        try:
+            from .cockpit import HELP as typed   # lazy: the cockpit module is heavy and the panel is rarely opened
+            return typed
+        except Exception:   # noqa: BLE001
+            return ""
+
+    async def show_panel(self, name):
+        box = self.query_one("#panel")
+        await box.remove_children()
+        self.panel = name
+        self.screen.add_class("-open")
+        self.poke.set()
+        await box.mount(self.body(name))
+        box.scroll_home(animate=False)
+        for k in self.query(Key):
+            k.set_class(k.name == name, "-on")
+        if self.focused is None or self.size.width < WIDE:   # the prompt keeps the focus; a hidden transcript cannot hold it
+            self.query_one(Prompt).focus()
+
+    async def close_panel(self):
+        if self.panel is None:
+            return
+        self.panel = None
+        self.screen.remove_class("-open")
+        await self.query_one("#panel").remove_children()
+        for k in self.query(Key):
+            k.remove_class("-on")
+        self.query_one("#transcript").anchor()
+        self.query_one(Prompt).focus()
+
+    def refresh_panel(self):
+        for body in self.query("#panel > .body"):
+            body.refresh_text()
+        for c in self.query(Canvas):
+            c.set_pins(self.data.get("pins"))
+
+    async def action_panel(self, name):
+        await (self.close_panel() if self.panel == name else self.show_panel(name))
+
+    def action_page(self, step: int):
+        target = self.query_one("#panel" if self.panel else "#transcript")
+        (target.scroll_page_down if step > 0 else target.scroll_page_up)(animate=False)
+
+    def action_leave(self):
+        self.run_worker(self.leave(), exclusive=True)
 
     # -- turns
 
@@ -499,7 +726,7 @@ class Tui(App):
 
     def busy(self) -> bool:
         if self.turn:
-            self.note("busy: a turn is running. The line is kept; Ctrl+C cancels the turn.", "bold yellow")
+            self.note("busy: a turn is running. The line is kept; Ctrl+C cancels the turn.", "warn")
         return bool(self.turn)
 
     def on_input_submitted(self, event: Input.Submitted):
@@ -519,10 +746,12 @@ class Tui(App):
         found, errors = attach(line) if _ATTACH.search(line) else ([], [])
         if errors:
             for e in errors:
-                self.note("error: " + e, "bold red")
+                self.note("error: " + e, "err")
             return self.note("nothing was sent; the line is kept", "dim")
         p.set("")
         p.pos = None
+        if self.panel and self.size.width < WIDE:   # the panel covers the transcript: make room for the answer
+            self.run_worker(self.close_panel())
         self.start(self.cockpit.submit, line, found, status="thinking")
 
     # -- ui callbacks: each fires on a turn thread like a typed line
@@ -539,7 +768,10 @@ class Tui(App):
     def on_button_pressed(self, event: Button.Pressed):
         event.stop()
         b = event.button
-        if hasattr(b, "ref"):
+        if hasattr(b, "pin"):               # a pinned UI of the canvas: the same as typing :open NAME
+            if not self.busy():
+                self.start(self.cockpit.submit, f":open {b.pin}", [], status="opening")
+        elif hasattr(b, "ref"):
             self.fire(b.ref)
         else:
             self.fire_form(b)
@@ -555,8 +787,11 @@ class Tui(App):
     def action_noop(self):
         pass
 
-    def action_back(self):
+    async def action_back(self):
+        """Esc: end a history search first, else close the open panel, else go back to the prompt."""
         p = self.query_one(Prompt)
+        if p.query_draft is None and self.panel:
+            return await self.close_panel()
         p.accept(restore=True)
         p.focus()
 
@@ -586,14 +821,14 @@ class Tui(App):
             return
         self.leaving = True
         if self.turn:
-            self.note("leaving: cancelling the running turn", "bold yellow")
+            self.note("leaving: cancelling the running turn", "warn")
             self.cancel()
             end = time.monotonic() + LEAVE_WAIT
             while self.turn and time.monotonic() < end:
                 await asyncio.sleep(0.05)
         if self.closer:                     # closing saves the files and can take seconds: say so, and keep the screen alive meanwhile
             self.saving = True
-            self.note("saving...", "bold yellow")
+            self.note("saving...", "warn")
             self.refresh_status()
             await asyncio.to_thread(self.closer)
         self.exit()

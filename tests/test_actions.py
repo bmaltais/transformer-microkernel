@@ -53,6 +53,13 @@ def test_parse_reply_rejects_with_a_reason(text, why):
         parse_reply(text)
 
 
+def test_remember_action_takes_one_text():
+    assert parse_reply(act({"kind": "remember", "text": "my editor is vim"})).actions[0].args == {"text": "my editor is vim"}
+    for bad in ({"kind": "remember"}, {"kind": "remember", "text": "  "}, {"kind": "remember", "text": 5}):
+        with pytest.raises(ActionError, match="non-empty string"):
+            parse_reply(act(bad))
+
+
 def test_run_action_strips_protocol_bytes():
     assert parse_reply(act({"kind": "run", "cmd": "ls\x04\r"})).actions[0].args["cmd"] == "ls"
 

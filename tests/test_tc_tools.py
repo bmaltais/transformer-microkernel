@@ -14,14 +14,12 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tmk import layers as L  # noqa: E402
 from tmk import manifest as M  # noqa: E402
-from tmk import runtime as RT  # noqa: E402
 from tmk import ui_schema, userfs as U  # noqa: E402
 from tmk.cockpit import TINY_C_EXAMPLE  # noqa: E402
 from tmk.kernel import KERNEL_BIN, KERNEL_TXT  # noqa: E402
 from tmk.runner import ENGINE  # noqa: E402
 from tmk.runtime import Runtime  # noqa: E402
 from tmk.selfcheck import nonce, post_cmd, post_ok  # noqa: E402
-from tmk.shell import strip_echo  # noqa: E402
 
 pytestmark = [pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first"),
               pytest.mark.xdist_group("tc_tools")]   # one shared session: one worker, in order

@@ -5,9 +5,9 @@ import sys
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk.dialect import Intent, interpret  # noqa: E402
+from tmk.dialect import Intent, interpret, memory_subject
 
-KNOWN = set("help uname ls mkdir cd pwd echo cat wc rm grep head tr touch stat ps wait persist tas post tc write".split())
+KNOWN = {"help", "uname", "ls", "mkdir", "cd", "pwd", "echo", "cat", "wc", "rm", "grep", "head", "tr", "touch", "stat", "ps", "wait", "persist", "tas", "post", "tc", "write"}
 
 
 def got(line, known=KNOWN):
@@ -145,3 +145,46 @@ def test_curl_inside_a_longer_line_is_not_a_fetch():
 def test_english_keeps_the_case_of_a_path():
     assert interpret("Show files in Notes WITH details", KNOWN) == Intent("details", "Notes", "english")
     assert interpret("List files in /Tmp", KNOWN).text == "ls /Tmp"
+
+
+@pytest.mark.parametrize("line,want", [
+    ("remember that my editor is vim", ("remember", "my editor is vim")), ("Remember: my editor is vim.", ("remember", "my editor is vim.")),
+    ("please remember that my cat is grey", ("remember", "my cat is grey")), ("Please remember: my cat is grey", ("remember", "my cat is grey")),
+    ("remember that my IP is 1.2.3.4.", ("remember", "my IP is 1.2.3.4.")),
+    ("what do you remember about my editor?", ("recall", "my editor")), ("what do you remember", ("recall", "")),
+    ("forget that my editor is vim", ("forget", "my editor is vim")), ("forget my editor", ("forget", "my editor")),
+    ("forget about my editor", ("forget", "my editor")),
+])
+def test_remember_recall_and_forget_are_english_intents(line, want):
+    assert got(line) == want and interpret(line, KNOWN).source == "english"
+
+
+@pytest.mark.parametrize("line", ["remember this", "remember it.", "remember that", "remember", "remember that x?", "forget it", "forget that",
+                                  "forget about it", "forget", "forgetful people", "remembering that x", "?remember that my editor is vim",
+                                  "!remember that x",
+                                  "remember my editor is vim", "please remember my cat is grey", "remember to buy milk",              # bare: a brain's job
+                                  "remember that my editor is vim, so show me my config", "remember that a is b; c is d", "remember that x. then y",
+                                  "remember that my editor is vim and my shell is fish", "remember that I like tea but not coffee",
+                                  "remember that I will also need it", "remember that I like tea then", "remember that a is b. c is d"])
+def test_these_remember_and_forget_lines_are_not_facts(line):
+    assert got(line)[0] != "remember" and got(line)[0] != "forget"
+
+
+def test_a_command_called_remember_or_forget_wins_over_the_english_intent():
+    assert got("remember that x is y", KNOWN | {"remember"}) == run("remember that x is y")
+    assert got("forget x", KNOWN | {"forget"}) == run("forget x")
+
+
+@pytest.mark.parametrize("line,want", [
+    ("what is my editor", "my editor"), ("What's my editor?", "my editor"), ("where is my editor", None), ("where are our keys", None), ("who's our boss", "our boss"),
+    ("who is my boss?", "my boss"), ("what are my editors", "my editors"), ("what is the editor", None), ("what is my", None), ("tell me my editor", None),
+])
+def test_memory_subject(line, want):
+    assert memory_subject(line) == want
+
+
+def test_contents_of_a_name_is_a_brains_job_because_it_may_be_a_file_or_a_folder():
+    for line in ("show me the contents of a.txt", "list the contents of the Makefile", "show the contents of sub"):
+        assert interpret(line, KNOWN) == Intent("ask", line), line
+    for line, cmd in (("show the contents of the folder sub", "ls sub"), ("show the contents of sub/", "ls sub/"), ("show the contents of this folder", "ls")):
+        assert interpret(line, KNOWN) == Intent("run", cmd, "english"), line

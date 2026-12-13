@@ -121,6 +121,31 @@ def test_run_files_details_paths(rt, state):
     assert rt.run("pwd")["text"] == "/home/u\n"
     s = rt.stats()
     assert s["context_tokens"] > 0 and s["instructions"] > 10_000 and s["tools"] == 0 and s["tok_s"] > 0 and s["weights_mb"] > 50
+    assert s["engine_mb"] > 10 and s["dma_reads"] >= 0 and s["dma_write_bytes"] >= 0   # the engine process is a live pid here
+    rss, sh = rt._engine_mb, rt.shell
+    try:
+        rt.shell = None            # while the engine is being replaced
+        assert rt.stats()["engine_mb"] is None
+    finally:
+        rt.shell = sh
+    assert rss() == pytest.approx(rt.stats()["engine_mb"], rel=0.2)
+
+
+def test_layers_lists_the_base_and_every_tmk_file_by_type(rt):
+    d = rt.state.path
+    L.write_layer(os.path.join(d, "memory.tmk"), L.LayerType.MEMORY, b"m", b"\x22" * 32)
+    L.write_layer(os.path.join(d, "reflex.tmk"), L.LayerType.REFLEX, b"rr", b"\x22" * 32)
+    open(os.path.join(d, "bad.tmk"), "wb").write(b"junk")
+    open(os.path.join(d, "ftype.tmk"), "wb").write(b"TMK2" + bytes(4) + (99).to_bytes(2, "little") + bytes(54))
+    try:
+        got = rt.layers()
+        assert got[0] == {"name": "base", "type": "BASE", "bytes": os.path.getsize(rt.live.path("bin"))}
+        assert [(x["name"], x["type"]) for x in got[1:] if x["name"].endswith(("memory.tmk", "reflex.tmk", "bad.tmk", "ftype.tmk"))] == [
+            ("reflex.tmk", "REFLEX"), ("memory.tmk", "MEMORY"), ("bad.tmk", "?"), ("ftype.tmk", "?")]
+        assert {x["name"]: x["bytes"] for x in got}["reflex.tmk"] == L.HEADER_SIZE + 2
+    finally:
+        for n in ("memory", "reflex", "bad", "ftype"):
+            os.unlink(os.path.join(d, n + ".tmk"))
 
 
 def test_odd_names_are_listed_and_a_scan_stays_bounded(rt):
@@ -655,8 +680,6 @@ def test_the_splicing_marker_stays_until_the_rebuild_is_done(tmp_path, monkeypat
 
 def test_a_brains_persist_is_visible_to_cat_at_once_and_after_a_restart(tmp_path):
     """Issue #22: persist to a nested path printed 'saved' while the live kernel's cat found nothing."""
-    import json
-
     from tmk.actions import Action
     from tmk.cockpit import Cockpit
 

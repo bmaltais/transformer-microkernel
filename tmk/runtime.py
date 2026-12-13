@@ -23,14 +23,26 @@ import shutil
 import threading
 import time
 
+from . import dma, userfs
+from . import layers as L
 from .console import instruction_count
 from .evolve import EvolvingShell, LiveKernel
 from .kernel import BASE_HELP, BUILD, FCAP, ROOT, builtin_names
 from .session import changes_state
 from .shell import missing_commands, sanitize, split_records, strip_echo
 from .tas import find_frame
-from . import dma, userfs
-from .userfs import FS_NAME, TOOL_KINDS, Pending, StateDir, UserFS, check_tool, lock_state, quote, read_saved, refresh_code_dir
+from .userfs import (
+    FS_NAME,
+    TOOL_KINDS,
+    Pending,
+    StateDir,
+    UserFS,
+    check_tool,
+    lock_state,
+    quote,
+    read_saved,
+    refresh_code_dir,
+)
 
 # kernel limits (kernel/microkernel.c): NINODE 32, NAMELEN 16, FCAP 131072, ARGCAP 512 (one input line, 511 bytes usable)
 LINE_MAX, FILE_MAX, NAME_MAX = 511, FCAP, 15
@@ -164,6 +176,11 @@ def _plain_reason(reason):
     return reason
 
 
+def _read_json(path):
+    with open(path) as f:
+        return json.load(f)
+
+
 class Runtime:
     def __init__(self, state_dir, threads=1, turn_max_tokens=HARD_TOKENS, turn_timeout_ms=0):
         self.state = StateDir(state_dir)
@@ -217,7 +234,7 @@ class Runtime:
         elif not os.path.exists(st.kernel_dir):
             shutil.copytree(os.path.join(ROOT, "kernel"), st.kernel_dir)
         journal = os.path.join(st.code_dir, "ext_tools.json")
-        live = LiveKernel(st.kernel_dir, st.code_dir, generation=len(json.load(open(journal))) if os.path.exists(journal) else 0)
+        live = LiveKernel(st.kernel_dir, st.code_dir, generation=len(_read_json(journal)) if os.path.exists(journal) else 0)
         self.live = live
         self.shell = EvolvingShell(live, NoProposer(), os.path.join(st.path, "evolution.jsonl"), workers=0, threads=self.threads,
                                    auto_optimize=False, state_dir=st, base_dir=BUILD,
@@ -641,6 +658,11 @@ class Runtime:
         with self._st:
             return set(self._tools)
 
+    def cwd(self):
+        """The kernel's working directory as of the last listing (refreshed after every state-changing line)."""
+        with self._st:
+            return self._cwd
+
     def paths(self, prefix):
         """Completions of a path prefix from the cached listing (refreshed after every state-changing line)."""
         with self._st:
@@ -657,7 +679,39 @@ class Runtime:
 
     def stats(self):
         with self._st:
-            return {**self._stats, "context_tokens": self._ctx, "busy": self._busy, "notes": list(self.notes)}
+            st = {**self._stats, "context_tokens": self._ctx, "busy": self._busy, "notes": list(self.notes)}
+        return {**st, "engine_mb": self._engine_mb(), **{f"dma_{k}": v for k, v in dma.COUNTS.items()}}
+
+    def _engine_mb(self):
+        """Resident memory of the engine process (VmRSS), or None: no engine, being replaced, or not Linux."""
+        try:
+            with open(f"/proc/{self.shell.sh.p.pid}/status") as f:
+                return next(round(int(line.split()[1]) / 1024, 1) for line in f if line.startswith("VmRSS:"))
+        except (AttributeError, OSError, StopIteration, ValueError, IndexError):
+            return None
+
+    def layers(self):
+        """The Base ROM and every TMK2 layer file of the state dir (type from the 64-byte header only; "?" when damaged)."""
+        try:
+            base = os.path.getsize(self.live.path("bin"))
+        except (AttributeError, OSError):
+            base = 0
+        found = []
+        for name in os.listdir(self.state.path):
+            path = os.path.join(self.state.path, name)
+            if not name.endswith(".tmk") or not os.path.isfile(path):
+                continue
+            try:
+                with open(path, "rb") as f:
+                    head, size = f.read(L.HEADER_SIZE), os.fstat(f.fileno()).st_size
+            except OSError:
+                continue   # gone or unreadable meanwhile
+            try:
+                kind = L.LayerType(int.from_bytes(head[8:10], "little")) if len(head) == L.HEADER_SIZE and head[:4] == L.MAGIC else None
+            except ValueError:
+                kind = None
+            found.append((kind is None, kind or 0, name, kind.name if kind else "?", size))
+        return [{"name": "base", "type": "BASE", "bytes": base}] + [{"name": n, "type": t, "bytes": b} for *_, n, t, b in sorted(found)]
 
     # ------------------------------------------------------------------ cancel / close
     def cancel(self):
@@ -698,11 +752,9 @@ class Runtime:
             self.cancel()
         with self._lock:
             result = {}
-            try:
+            with contextlib.suppress(Exception):   # closing never raises: a failed sync leaves the pending lines, which the next open runs again
                 if self._npend and not self.shell.sh.dead:
                     self._sync()   # a dead engine cannot: the pending lines bring the session back at the next open
-            except Exception:  # noqa: BLE001  closing never raises: a failed sync leaves the pending lines, which the next open runs again
-                pass
             try:
                 result = self.shell.sh.close(sync=False)
             except (RuntimeError, OSError):   # the engine is gone already (a terminal's Ctrl+C reaches it too): all is saved

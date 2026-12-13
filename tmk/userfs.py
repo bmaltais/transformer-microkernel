@@ -177,11 +177,17 @@ class UserFS:
         return fs
 
 
+def quarantine_file(path, tag="corrupt"):
+    """Move a layer file aside under a unique name (never overwrites an earlier quarantined copy). Returns the new path."""
+    bad = path + f".{tag}-{unique_suffix()}"
+    os.replace(path, bad)
+    return bad
+
+
 def quarantine(state: StateDir, tag="corrupt"):
-    """Move user-fs.tmk aside under a unique name (never overwrites an earlier quarantined copy), and with it the cockpit's
-    pending lines: they ran on the state that is gone, so no later open may run or delete them. (path, text for the warning)"""
-    bad = state.fs_path + f".{tag}-{unique_suffix()}"
-    os.replace(state.fs_path, bad)
+    """Move user-fs.tmk aside under a unique name, and with it the cockpit's pending lines: they ran on the state that is gone,
+    so no later open may run or delete them. (path, text for the warning)"""
+    bad = quarantine_file(state.fs_path, tag)
     kept = Pending(state.pending_path).set_aside()
     return bad, f"moved to {bad}" + (f"; the commands run since the last save are kept in {kept}" if kept else "")
 
@@ -211,26 +217,38 @@ def read_saved(state: StateDir) -> UserFS:
         return UserFS()
 
 
-def _load_userfs(state: StateDir):
-    if not os.path.exists(state.fs_path):
-        return UserFS(), None
+def load_or_recover(state: StateDir, path, layer_type, decode, empty, aside=None, mode=None,
+                    restored="mounted rollback slot", fresh="starting with an empty user fs"):
+    """(value, warning) for one layer file, the same way for every layer. decode(Layer) -> value, raising LayerError.
+    A missing file gives (empty(), None). A file that is corrupt, truncated or of another layer_type is moved aside under a unique
+    name (aside() -> text for the warning, default: quarantine_file) and the newest valid rollback slot becomes the file again, so
+    a later open does not start empty; with no valid slot the result is empty() and the warning says so. Data is never
+    silently overwritten."""
+    if not os.path.exists(path):
+        return empty(), None
     try:
-        return UserFS.decode(read_layer(state.fs_path, LayerType.USER_FS).payload), None
+        return decode(read_layer(path, layer_type)), None
     except LayerError as e:
-        warn = f"{FS_NAME} rejected ({e}); {quarantine(state)[1]}"
-        for s in state.slot_files(FS_NAME):
+        name = os.path.basename(path)
+        warn = f"{name} rejected ({e}); " + (aside() if aside else f"moved to {quarantine_file(path)}")
+        for s in state.slot_files(name):
             try:
-                fs = UserFS.decode(read_layer(s, LayerType.USER_FS).payload)
+                value = decode(read_layer(s, layer_type))
                 with open(s, "rb") as f:
-                    atomic_write(state.fs_path, f.read(), 0o600)   # the slot is the saved file again: a later open must not start empty
-                warn += f"; mounted rollback slot {os.path.basename(s)}"
+                    atomic_write(path, f.read(), mode)   # the slot is the saved file again: a later open must not start empty
+                warn += f"; {restored} {os.path.basename(s)}"
                 log(warn)
-                return fs, warn
+                return value, warn
             except (LayerError, OSError):
                 continue
-        warn += "; starting with an empty user fs"
+        warn += f"; {fresh}"
         log(warn)
-        return UserFS(), warn
+        return empty(), warn
+
+
+def _load_userfs(state: StateDir):
+    return load_or_recover(state, state.fs_path, LayerType.USER_FS, lambda layer: UserFS.decode(layer.payload), UserFS,
+                           aside=lambda: quarantine(state)[1], mode=0o600)
 
 
 def _read(path, layer_type):

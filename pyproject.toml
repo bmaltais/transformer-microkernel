@@ -29,6 +29,7 @@ explicit = true
 package = false
 
 [tool.pytest.ini_options]
+tmp_path_retention_policy = "failed"   # a full run writes 9 GB of state dirs and builds; /tmp has a quota
 testpaths = ["tests"]
 addopts = "-v --tb=short --dist loadgroup"
 markers = [
