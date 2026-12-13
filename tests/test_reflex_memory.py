@@ -1,8 +1,10 @@
 """The cockpit with reflex.tmk and memory.tmk (Milestone 4, Issue #11): routing, learning, corrections, who may write memory, forgetting.
 Fakes for the runtime, the brains and the network: no engine. The tests at the end use the real Runtime (about a second each; they skip without build-out/)."""
+import errno
 import hashlib
 import json
 import os
+import shutil
 import sys
 import threading
 from pathlib import Path
@@ -13,6 +15,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from test_cockpit import FakeBrain, FakeRouter, FakeRuntime, grow, reply, run
 
+from tmk import assoc as A
 from tmk import cockpit as C
 from tmk import memory as M
 from tmk import reflex as R
@@ -27,12 +30,12 @@ REMEMBER = {"kind": "remember", "text": "my editor is vim"}
 
 @pytest.fixture
 def mk(tmp_path):
-    def build(*brains, layers=True, runtime=None, memory=True, reflexes=True):
-        rt = runtime or FakeRuntime()
-        st = U.StateDir(str(tmp_path / "state"))
+    def build(*brains, layers=True, runtime=None, memory=True, reflexes=True, root=None):
+        rt, root = runtime or FakeRuntime(), root or tmp_path
+        st = U.StateDir(str(root / "state"))
         rx = R.Reflexes(st, H) if layers and reflexes else None
         mem = M.Memory(st, H) if layers and memory else None
-        return C.Cockpit(rt, FakeRouter(brains), DirStore(tmp_path / "docs"), None, rx, mem), rt
+        return C.Cockpit(rt, FakeRouter(brains), DirStore(root / "docs"), None, rx, mem), rt
     return build
 
 
@@ -319,6 +322,197 @@ def test_a_line_typed_after_a_hit_that_is_not_a_correction_leaves_the_reflex(mk)
     ck.submit("echo hi")
     ck.submit("no, never mind")
     assert ck.reflexes.live() == 1                                            # the reflex was not the previous turn's
+
+
+# ---- conversation: the brain asked something --------------------------------------------------------------------------------------
+def asking(ck, question="Which folder do you mean?"):
+    ck.router.brains[0].replies.append(reply(say=question))
+    assert ck.submit("tell me about my place")["ok"]
+
+
+def test_a_line_typed_after_a_brain_asked_a_question_is_an_answer_it_hits_no_reflex_and_no_memory(mk):
+    brain = FakeBrain("b", [])
+    ck, _ = mk(brain)
+    ck.submit(":remember my editor is vim")
+    teach(ck)
+    assert ck.reflexes.live() == 1
+    asking(ck)
+    brain.replies.append(reply(say="done"))
+    assert ck.submit(LINE)["ok"] and ck.telemetry()["reflex_hits"] == 0 and len(brain.calls) == 5      # the reflex line, but an answer: a brain
+    assert ck.submit(LINE)["ok"] and ck.telemetry()["reflex_hits"] == 1                                 # the brain did not ask: the habit works again
+    asking(ck, "Do you mean the home folder?")
+    brain.replies.append(reply(say="vim, I think"))
+    assert ck.submit("what is my editor")["ok"] and len(brain.calls) == 7 and "memory" not in [e.get("brain") for e in ck.events()]
+    assert ck.submit("what is my editor")["ok"] and texts(ck, "say")[-1] == "my editor is vim"          # a memory answer again
+
+
+def test_an_answer_teaches_no_reflex(mk):
+    ck, _ = mk(FakeBrain("b", []))
+    for _ in range(3):
+        asking(ck)
+        ck.router.brains[0].replies.append(reply(run("ls")))
+        assert ck.submit("list my notes")["ok"]
+    assert ck.reflexes.list() == []
+
+
+def test_english_forget_after_a_question_goes_to_the_brain_but_meta_and_remember_lines_are_unaffected(mk):
+    brain = FakeBrain("b", [])
+    ck, _ = mk(brain)
+    ck.submit(":remember my editor is vim")
+    asking(ck)
+    brain.replies.append(reply(say="I forgot nothing"))
+    assert ck.submit("forget my editor")["ok"] and len(brain.calls) == 2 and ck.memory.answer("my editor") == "my editor is vim"
+    asking(ck)
+    assert ck.submit(":forget my editor")["ok"] and ck.memory.answer("my editor") is None and len(brain.calls) == 3
+    asking(ck)
+    assert ck.submit("remember that my cat is grey")["ok"] and ck.memory.answer("my cat") == "my cat is grey" and len(brain.calls) == 4
+
+
+def test_a_question_mark_in_a_memory_answer_is_not_a_brain_asking(mk):
+    brain = FakeBrain("b", [])
+    ck, _ = mk(brain)
+    ck.submit(":remember my motto is why? because")
+    assert ck.submit("what is my motto")["ok"] and texts(ck, "say") == ["my motto is why? because"]
+    teach(ck)
+    assert ck.submit(LINE)["ok"] and ck.telemetry()["reflex_hits"] == 1
+
+
+# ---- an answer that cannot be learned drops the reflex ----------------------------------------------------------------------------
+def test_a_brain_answer_that_is_not_a_clean_first_answer_drops_the_reflex_the_line_had(mk, tmp_path):
+    brain = FakeBrain("b", [])
+    ck, _ = mk(brain)
+    teach(ck)
+    brain.replies.append(reply(run("ls"), {"kind": "persist", "path": "/notes/a.txt", "text": "x"}))
+    assert ck.submit("?" + LINE)["ok"] and ck.reflexes.list() == []                                   # forced, and not run actions alone
+    teach(ck)
+    ck.submit(":remember my cat is grey")                                                             # probation: a brain answers the line
+    brain.replies.append(reply(say="here is what I think"))
+    assert ck.submit(LINE)["ok"] and ck.reflexes.list() == []
+    a, b = FakeBrain("a", [reply(run("ls"))] * 3 + [BrainError("down")]), FakeBrain("b", [reply(run("ls"))])
+    ck, _ = mk(a, b, root=tmp_path / "two")
+    for _ in range(3):
+        assert ck.submit(LINE)["ok"]
+    assert ck.reflexes.live() == 1
+    assert ck.submit("?" + LINE)["ok"] and ck.reflexes.list() == []                                   # the second brain answered: not the first
+
+
+def test_a_question_mark_retry_of_a_live_reflex_line_still_counts_on_the_scorecard(mk):
+    ck, _ = mk(FakeBrain("b", []))
+    teach(ck)
+    before = ck.router.corrections
+    ck.router.brains[0].replies.append(reply(run("ls")))
+    assert ck.submit("?" + LINE)["ok"] and ck.router.corrections == before + 1
+
+
+# ---- memory: a brain's remember ----------------------------------------------------------------------------------------------------
+def test_a_brains_remember_status_names_the_text_it_replaced(mk):
+    brain = FakeBrain("b", [reply({"kind": "remember", "text": "my editor is vim"}), reply({"kind": "remember", "text": "my editor is emacs"})])
+    ck, _ = mk(brain)
+    ck.submit("note: my editor is vim")
+    ck.submit("note: my editor is emacs")
+    assert [t for t in texts(ck, "status") if t.startswith("remembered")] == ["remembered: my editor is vim", "remembered: my editor is emacs (instead of: my editor is vim)"]
+
+
+@pytest.mark.parametrize("typed, quote, ok", [
+    ("note that my editor is not vim", "my editor is not vim", True), ("note that my editor is not vim", "my editor is", False),
+    ("note that I never use vim", "I never use vim", True), ("note that I never use vim", "use vim", False),
+    ("note: I don't like tea", "I don't like tea", True), ("note: I don't like tea", "like tea", False),
+    ("note: I don’t like tea", "like tea", False), ("note: I like tea", "like tea", True), ("note: a knot is a notation", "a knot is a notation", True),
+])
+def test_a_brain_must_quote_the_negation_of_the_line_too(mk, typed, quote, ok):
+    brain = FakeBrain("b", [reply({"kind": "remember", "text": quote}), reply(say="sorry")])
+    ck, _ = mk(brain)
+    assert ck.submit(typed)["ok"] and (ck.memory.count() == 1) is ok
+    if not ok:
+        assert "negation" in brain.calls[1][1]
+
+
+# ---- close ---------------------------------------------------------------------------------------------------------------------------
+def test_close_saves_the_layers_only_when_it_got_the_turn_lock(mk, monkeypatch):
+    ck, _ = mk(FakeBrain("b", []))
+    monkeypatch.setattr(C, "CLOSE_WAIT", 0.05)
+    ck.memory.tell("my cat is grey")
+    assert ck._turn_lock.acquire(blocking=False)                                                       # a turn that never ends
+    ck.close()
+    assert not os.path.exists(ck.memory._file.path)
+    ck._turn_lock.release()
+    ck2, _ = mk(FakeBrain("b", []))
+    ck2.memory.tell("my cat is grey")
+    ck2.close()
+    assert os.path.exists(ck2.memory._file.path)
+
+
+# ---- forgetting leaves nothing behind ---------------------------------------------------------------------------------------------
+def test_forgetting_removes_the_events_recent_turns_and_drawn_uis_that_share_a_word_with_the_fact(mk):
+    ui = {"title": "Settings", "blocks": [{"type": "table", "columns": ["name"], "rows": [["editor theme"]]}]}
+    ck, _ = mk(FakeBrain("b", [reply({"kind": "ui", "payload": ui}, say="drawn")]))
+    ck.submit("remember that my editor is vim")
+    ck.submit("draw my settings")
+    ck.submit("echo unrelated")
+    assert [e for e in ck.events() if e["type"] == "ui"] and "editor theme" in json.dumps(ck._uis)
+    assert ck.submit(":forget my editor")["ok"]
+    assert "editor" not in json.dumps([ck.events(), ck._uis, list(ck._recent), ck._context])
+    assert ck._uis == {} and "draw my settings" in texts(ck, "input") and "echo unrelated" in texts(ck, "input")
+
+
+def _forget_setup(mk, root):
+    for t in ("my editor is zebra-1", "my editor is zebra-2"):                                            # sessions: slots hold the older value
+        ck, _ = mk(FakeBrain("b", []), root=root)
+        ck.submit(f":remember {t}")
+        teach(ck, "tell me about zebra-2 lying around", ["ls"], n=1)
+        ck.close()
+    ck, _ = mk(FakeBrain("b", []), root=root)
+    ck.submit(":remember my shell is fish")
+    ck.submit("what is my editor")
+    state = Path(ck.memory._file.state.path)
+    for layer in (ck.memory, ck.reflexes):
+        shutil.copy(layer._file.path, layer._file.path + ".corrupt-copy")                               # a decodable quarantined copy
+        Path(layer._file.path + ".corrupt-junk").write_bytes(b"junk")
+        Path(layer._file.path + ".tmp.dead").write_bytes(b"zebra-1 zebra-2")                            # a killed write
+    return ck, state
+
+
+def test_a_forget_that_fails_at_any_write_loses_nothing_is_still_found_and_a_retry_leaves_no_byte(mk, tmp_path, monkeypatch):
+    real, failures = A.atomic_write, 0
+    for fail_at in range(1, 30):
+        root = tmp_path / f"n{fail_at}"
+        ck, state = _forget_setup(mk, root)
+        calls = []
+
+        def flaky(path, data, mode=None, calls=calls, fail_at=fail_at):
+            calls.append(path)
+            if len(calls) == fail_at:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return real(path, data, mode)
+        monkeypatch.setattr(A, "atomic_write", flaky)
+        failed = not ck.submit(":forget my editor")["ok"]
+        monkeypatch.setattr(A, "atomic_write", real)
+        if failed:
+            failures += 1
+            assert "not forgotten" in texts(ck, "error")[-1] and "try again" in texts(ck, "error")[-1] and "zebra" not in texts(ck, "error")[-1]
+            assert ck.memory.answer("my editor") == "my editor is zebra-2"                                  # still found: nothing in memory changed
+            assert M.Memory(U.StateDir(str(state)), H).answer("my shell") == "my shell is fish"            # and nothing else was lost
+            assert ck.submit(":forget my editor")["ok"], texts(ck)[-1]                                      # the retry works
+        else:
+            assert fail_at > 3
+        assert ck.memory.answer("my editor") is None and ck.memory.answer("my shell") == "my shell is fish"
+        ck.close()
+        for d, _, names in os.walk(root):
+            for n in names:
+                assert b"zebra" not in Path(d, n).read_bytes(), (fail_at, d, n)
+        assert M.Memory(U.StateDir(str(state)), H).answer("my shell") == "my shell is fish"
+        if not failed:
+            break
+    assert failures >= 3
+
+
+def test_a_forget_says_when_it_removed_a_damaged_copy_and_a_missing_fact_touches_nothing(mk, tmp_path):
+    ck, state = _forget_setup(mk, tmp_path)
+    junk = sorted(n for n in os.listdir(state) if "corrupt-junk" in n)
+    assert len(junk) == 2
+    assert ck.submit(":forget my house")["ok"] and "nothing to forget" in texts(ck)[-1] and sorted(n for n in os.listdir(state) if "corrupt-junk" in n) == junk
+    assert ck.submit(":forget my editor")["ok"] and "removed 2 damaged files" in texts(ck)[-1]
+    assert not [n for n in os.listdir(state) if "corrupt-junk" in n or ".tmp." in n]
 
 
 # ---- memory: the user's side ---------------------------------------------------------------------------------------------------
@@ -690,6 +884,8 @@ def test_real_weights_a_remembered_fact_survives_restarts_is_overwritten_and_for
             assert ck.submit(line)["ok"]
         finally:
             ck.close()
+    from tmk.layers import LayerType, read_layer
+    assert read_layer(str(state / "memory.tmk"), LayerType.MEMORY).layer_type == LayerType.MEMORY        # the TMK2 container, its own type
     ck = _open(state, monkeypatch, brain)
     try:
         assert ck.submit(":remember my shell is fish")["ok"]

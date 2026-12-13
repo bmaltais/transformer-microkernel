@@ -494,7 +494,7 @@ class Cockpit:
         """Forget a fact on an exact hit (`:forget` also by id; English: its subject or whole text) and a learned line (its exact key).
         Reflexes that share a distinctive word with the forgotten texts go too. True when something was erased. Nothing erased: words
         that several facts hold are listed for `:forget ID` (never erased), and then False/True after saying so for `:forget`, None
-        for English, which goes on as an ordinary line. A write that fails erases nothing in memory: "not forgotten", try again. The
+        for English, which goes on as an ordinary line. A write that fails erases nothing in memory: ValueError "not forgotten ... try again". The
         confirmation never repeats the text."""
         mem, rx = self.memory, self.reflexes
         found = mem.find(what, by_id=explicit) if mem is not None else None
@@ -507,8 +507,9 @@ class Cockpit:
                         lines, strings, damaged = lines + gone.lines, strings + gone.strings, damaged + gone.damaged
             facts = mem.forget(what, by_id=explicit) if traces else None    # the reflexes first: a failure leaves the fact found
         except OSError as e:
-            self._emit("error", text=f"not forgotten: {e}; try again")
-            return False
+            if strings:
+                self._scrub(strings)   # reflexes already erased: a retry will not find them, so their lines leave our copies now
+            raise ValueError(f"not forgotten: {e}; try again") from None
         candidates = found.candidates if found else []
         if not (facts or lines):
             if candidates and explicit:
