@@ -145,13 +145,13 @@ class LiveShell:
         from .layers import compute_base_abi_hash
         from .userfs import FS_NAME, load_slot_userfs, log, quarantine, save_userfs
 
-        bad = quarantine(self.state, "crash")
+        bad, moved = quarantine(self.state, "crash")
         fs, slot = load_slot_userfs(self.state)
         if slot:
             os.unlink(slot)   # a slot that crashes too is not retried: the next fallback takes the next slot
         atomic = base_abi or compute_base_abi_hash(KERNEL_TXT)
         save_userfs(self.state, fs, atomic)
-        warn = (f"{FS_NAME} crashed the engine during mount ({why[:160]}); moved to {bad}; mounted "
+        warn = (f"{FS_NAME} crashed the engine during mount ({why[:160]}); {moved}; mounted "
                 + (f"rollback slot {os.path.basename(slot)}" if slot else "an empty user fs"))
         log(warn)
         extra = tuple(extra_args)
@@ -184,15 +184,18 @@ class LiveShell:
 
             log(f"{FS_NAME} mounted with errors {self.mounted['errors'][:3]}; automatic write-back disabled")
 
-    def sync(self) -> dict:
-        """Atomic write-back of the live ramfs into <state_dir>/user-fs.tmk (only rewritten when it changed)."""
+    def sync(self, rotate=True) -> dict:
+        """Atomic write-back of the live ramfs into <state_dir>/user-fs.tmk (only rewritten when it changed). Refused when the
+        boot mount had errors: the ramfs then lacks files the saved state holds."""
         from .userfs import dump_live, save_userfs
 
         if self.state is None:
             raise RuntimeError("no state dir")
+        if self._mount_had_errors:
+            raise RuntimeError("not saved: the saved files did not load completely, so they are kept as they are")
         t0 = time.time()
         fs = dump_live(self)
-        changed = save_userfs(self.state, fs, self.base_abi)
+        changed = save_userfs(self.state, fs, self.base_abi, rotate=rotate)
         self.userfs = fs
         return {"entries": len(fs.entries), "changed": changed, "seconds": round(time.time() - t0, 3)}
 

@@ -394,6 +394,16 @@ def main_ssh(opts):
     except ValueError as e:
         print(f"tmk-ssh: {e}", file=sys.stderr)
         return 2
+    from .userfs import PendingLines, StateLocked
+
+    try:
+        _serve(opts)
+    except (StateLocked, PendingLines) as e:
+        print(f"tmk-ssh: {e}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def _serve(opts):
     asyncio.run(serve(opts, opts.ssh_host, opts.ssh_port, opts.ssh_host_key, opts.ssh_authorized_keys, opts.ssh_allow_no_auth,
                       max_sessions=getattr(opts, "ssh_max_sessions", DEFAULT_MAX_SESSIONS)))
-    return 0

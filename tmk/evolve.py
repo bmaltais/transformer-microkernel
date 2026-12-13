@@ -1420,6 +1420,8 @@ class EvolvingShell:
                     raise RuntimeError(f"hot_swap: user-fs mount on the new weights failed: {m['errors'][:3]}")
                 replay = m["tokens"]
                 new.state, new.base_abi, new.userfs, new.mounted = self.state, self.base_abi, fs, m
+                if self.sh._mount_had_errors:   # the ramfs was never complete, so the new engine may not write it back either
+                    new._mount_had_errors, m["errors"] = True, self.sh.mounted["errors"]
             else:
                 hist = self._without(self._replay(), skip)
                 replay = self._clear_wfs(new) if hist else 0

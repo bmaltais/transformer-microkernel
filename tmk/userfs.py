@@ -176,10 +176,12 @@ class UserFS:
 
 
 def quarantine(state: StateDir, tag="corrupt"):
-    """Move user-fs.tmk aside under a unique name (never overwrites an earlier quarantined copy)."""
+    """Move user-fs.tmk aside under a unique name (never overwrites an earlier quarantined copy), and with it the cockpit's
+    pending lines: they ran on the state that is gone, so no later open may run or delete them. (path, text for the warning)"""
     bad = state.fs_path + f".{tag}-{unique_suffix()}"
     os.replace(state.fs_path, bad)
-    return bad
+    kept = Pending(state.pending_path).set_aside()
+    return bad, f"moved to {bad}" + (f"; the commands run since the last save are kept in {kept}" if kept else "")
 
 
 def load_slot_userfs(state: StateDir):
@@ -213,8 +215,7 @@ def _load_userfs(state: StateDir):
     try:
         return UserFS.decode(read_layer(state.fs_path, LayerType.USER_FS).payload), None
     except LayerError as e:
-        bad = quarantine(state)
-        warn = f"{FS_NAME} rejected ({e}); moved to {bad}"
+        warn = f"{FS_NAME} rejected ({e}); {quarantine(state)[1]}"
         for s in state.slot_files(FS_NAME):
             try:
                 fs = UserFS.decode(read_layer(s, LayerType.USER_FS).payload)
@@ -241,8 +242,9 @@ def _stored_abi(state: StateDir):
         return compute_base_abi_hash(KERNEL_TXT)
 
 
-def save_userfs(state: StateDir, fs: UserFS, base_abi_hash=None) -> bool:
-    """Atomic write-back (temp + fsync + rename) when the content changed; the previous generation becomes slot 1.
+def save_userfs(state: StateDir, fs: UserFS, base_abi_hash=None, rotate=True) -> bool:
+    """Atomic write-back (temp + fsync + rename) when the content changed; the previous generation becomes slot 1 (not with
+    rotate=False: a save after every line would fill the slots with the last few lines).
     fs.docs None keeps the documents the file holds; base_abi_hash None keeps its stamp."""
     with state.lock:
         if fs.docs is None:
@@ -256,7 +258,8 @@ def save_userfs(state: StateDir, fs: UserFS, base_abi_hash=None) -> bool:
             with open(state.fs_path, "rb") as f:
                 if f.read() == data:
                     return False
-            state.rotate(state.fs_path)
+            if rotate:
+                state.rotate(state.fs_path)
         atomic_write(state.fs_path, data)
         return True
 

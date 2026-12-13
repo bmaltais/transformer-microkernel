@@ -249,6 +249,24 @@ def test_ssh_session_persists_across_reconnect_and_restart(tmp_path):
     assert engines_under(str(srv.tmp)) == []
 
 
+def test_ssh_state_dir_login_and_a_killed_server_keeps_the_files(tmp_path):
+    srv = Server(tmp_path, "--state-dir", str(tmp_path / "s"))
+
+    async def use():
+        conn, proc, banner = await _pty(srv.port)
+        assert "session: " + str(tmp_path / "s") in banner
+        await _cmd(proc, "echo kept > /tmp/f")
+        conn.close()
+        await conn.wait_closed()
+
+    try:
+        asyncio.run(use())
+    finally:
+        srv.stop(signal.SIGKILL)
+    from tmk.userfs import StateDir, read_saved
+    assert read_saved(StateDir(str(tmp_path / "s"))).files()["/tmp/f"] == b"kept\n"
+
+
 def test_ssh_public_key_auth(tmp_path):
     key = asyncssh.generate_private_key("ssh-ed25519")
     other = asyncssh.generate_private_key("ssh-ed25519")

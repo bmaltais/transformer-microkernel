@@ -42,7 +42,8 @@ def interactive(a):
         con.kill()
         raise
     fin = con.close()
-    print(f"[session closed: {fin.get('generated')} tokens generated in total]", file=sys.stderr)
+    print(f"[session closed: {fin['generated']} tokens generated in total]" if "generated" in fin else
+          "[session closed: the interrupted line was dropped]", file=sys.stderr)
 
 
 def repl(a, con, tty):
@@ -50,7 +51,6 @@ def repl(a, con, tty):
 
     from tmk.shell import clean, sanitize, strip_echo
 
-    sh = con.sh
     boot = con.boot
     print(f"[tmk live shell: booted in {boot['wall_seconds']:.2f}s, {boot['segment_generated']} tokens; state persists across commands]", file=sys.stderr)
     while True:
@@ -66,14 +66,14 @@ def repl(a, con, tty):
         if line.startswith(":"):
             cmd = line[1:].split()
             if a.evolve and cmd[:1] == ["optimize"] and len(cmd) > 1:
-                print(json.dumps(sh.optimize(cmd[1])), file=sys.stderr)
+                print(json.dumps(con.sh.optimize(cmd[1])), file=sys.stderr)
             elif a.evolve and cmd[:1] == ["ledger"]:
-                print(json.dumps(sh.ledger.snapshot(), indent=1), file=sys.stderr)
+                print(json.dumps(con.sh.ledger.snapshot(), indent=1), file=sys.stderr)
             elif cmd[:1] == ["sync"]:
                 print(json.dumps(con.sync()), file=sys.stderr)
-            elif a.evolve and cmd[:1] == ["wait"] and sh.pool:
-                sh.pool.wait_idle()
-                for n in sh.poll():
+            elif a.evolve and cmd[:1] == ["wait"] and con.sh.pool:
+                con.sh.pool.wait_idle()
+                for n in con.sh.poll():
                     print(json.dumps({k: (v if k != "rerun" else v["stdout"]) for k, v in n.items()}), file=sys.stderr)
             else:
                 st = con.live_shell.steps[-1] if con.live_shell.steps else {}

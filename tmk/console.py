@@ -39,6 +39,7 @@ class Console:
         self.store = None
         threads = getattr(opts, "threads", 1)
         self.state = None
+        self._saved = False   # the first save of this console keeps the state before it as a rollback slot
         self._lockfd = None
         if getattr(opts, "state_dir", None):
             from .userfs import Pending, PendingLines, StateDir, lock_state, read_saved
@@ -108,7 +109,10 @@ class Console:
                 from .userfs import code_artifacts_valid
 
                 abi = compute_base_abi_hash(KERNEL_TXT)
-                if code_artifacts_valid(self.state, abi):   # user tools spliced against this ROM (evolve mode built them)
+                if os.path.exists(self.state.marker):   # killed while code/ was being replaced: its files may not match
+                    self.log("[a tool was being installed when the last session ended: your tools are not loaded; start once with "
+                             "--evolve or --tui to repair them]")
+                elif code_artifacts_valid(self.state, abi):   # user tools spliced against this ROM (evolve mode built them)
                     model, program = (os.path.join(self.state.code_dir, "microkernel." + e) for e in ("bin", "txt"))
                 elif os.path.exists(self.state.code_path):
                     self.log("[the base kernel changed: your tools are not loaded; start once with --evolve to move them onto it]")
@@ -151,7 +155,9 @@ class Console:
         if self.evolve:
             evo = f"on (proposer={self.opts.proposer}, workers={self.opts.evolve_workers})"
         ses = self.session_path or "off"
-        if self.restored is not None:
+        if self.state is not None:
+            ses = self.state.path
+        elif self.restored is not None:
             ses += f" (restored {self.restored['lines']} lines)"
         return (f"tmk-os {VERSION} | generation {self.generation} | {ins} instructions baked into transformer weights\r\n"
                 f"evolve: {evo} | session: {ses}\r\n"
@@ -164,6 +170,10 @@ class Console:
         with self.lock:
             if self.closed:
                 raise RuntimeError("console is closed")
+            if self.state is not None and self.live_shell.halted is not None:
+                self.log("[the engine reached its token limit: restarted from the saved files]")
+                self.sh.close()
+                self._start(self.opts, getattr(self.opts, "threads", 1))
             if self.evolve:
                 st = self.sh.run(line)
             else:   # C++ watchdog per line (0 = off): an aborted line leaves no trace in the engine state
@@ -174,7 +184,18 @@ class Console:
             if self.store is not None and not self.evolve:
                 if self.store.record(line, missing=tuple(missing_commands(st["stdout"]))):
                     st["session_save_seconds"] = round(self.store.save(), 4)
+            self._save(line, st)
             return st
+
+    def _save(self, line, st):
+        """With a state dir every line that changes the files is saved at once (about 1 ms), so a kill, a dropped connection or
+        the engine's token limit costs nothing."""
+        from .session import changes_state
+
+        sh = self.live_shell
+        if self.state is None or sh.halted is not None or sh._mount_had_errors or not changes_state(line, missing_commands(st["stdout"])):
+            return
+        self._saved |= sh.sync(rotate=not self._saved)["changed"]
 
     @staticmethod
     def render(st, notes=True):
@@ -200,6 +221,8 @@ class Console:
         with self.lock:
             if self.state is None:
                 return {"error": "no --state-dir"}
+            if self.live_shell._mount_had_errors:
+                return {"error": "not saved: the saved files did not load completely, so they are kept as they are"}
             return self.sh.sync()
 
     def close(self):

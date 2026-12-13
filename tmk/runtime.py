@@ -39,6 +39,7 @@ LINE_MAX, FILE_MAX, NAME_MAX = 511, 1024, 15
 # turn may add up to HARD_TOKENS (half a second). Memory is about 6 MB per million tokens on the compiled circuit (550 MB on
 # the generic engine, --no-fused). Pending lines that cost more than PENDING_SYNC_TOKENS are synced.
 REFRESH_TOKENS, HARD_TOKENS, PENDING_SYNC_TOKENS = 15_000_000, 25_000_000, 3_000_000
+SESSION_TOKENS = 49_000_000
 BUILD_FIXED_TOKENS, BUILD_LINE_TOKENS = 600_000, 90_000   # measured: tc ~150k, tas ~280k, one echo line ~25k + ~1k per char
 MAX_SCAN_DIRS = 64                                        # the kernel has 32 inodes; a scan never lists more than this
 SCRATCH_C, SCRATCH_S = "/tmp/_b.c", "/tmp/_b.s"
@@ -188,15 +189,10 @@ class Runtime:
         self._tag = read_saved(st).tag()   # the saved file, not sh.userfs: a hot swap during the open leaves a dump there
         lines, dropped = self.pending.lines(self._tag)
         self._npend = self._pend_tokens = 0
-        if dropped and sh.mounted.get("warning"):   # the saved file was damaged and an older copy was mounted: the lines were
-            kept = self.pending.set_aside()         # never saved, so they are kept for the user instead of deleted
-            self._note(f"{dropped} command(s) of the last session were not run again: the saved files were damaged and an older "
-                       f"copy was loaded. The commands are kept in {kept}")
-        else:
-            if not lines:
-                self.pending.clear()   # nothing to run again, and a stale header must not tag the next lines
-            if dropped:
-                self._note(f"{dropped} command(s) of the last session were not run again: the saved files changed after them")
+        if not lines:
+            self.pending.clear()   # nothing to run again, and a stale header must not tag the next lines
+        if dropped:
+            self._note(f"{dropped} command(s) of the last session were not run again: the saved files changed after them")
         lost = 0
         with self._armed():
             for ln in lines:
@@ -329,7 +325,7 @@ class Runtime:
     def _budget(self):
         """Tokens one turn may use: the user's limit, but never past HARD_TOKENS: a tool that loops for ever must not end
         the session at the engine's --max-gen."""
-        room = max(self._base_ctx + HARD_TOKENS - self._ctx, 100_000)
+        room = max(min(self._base_ctx + HARD_TOKENS, SESSION_TOKENS) - self._ctx, 100_000)
         return min(self.turn_max, room) if self.turn_max else room
 
     def _refresh(self, extra=0):

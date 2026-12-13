@@ -114,6 +114,8 @@ Runtime(state_dir, threads=1, turn_max_tokens=30_000_000, turn_timeout_ms=0)
 - **Too big to load.** Files are written straight into the ramfs tables, with no size limit. Only a layer that route cannot
   represent is typed in, and that is capped by `MOUNT_BYTE_BUDGET`: over it the open raises `MountTooBig` and the file is left as
   it is.
+- **The console saves after every line** that changes files, and reopens from them when the engine reaches its token limit. A layer that
+  did not load completely is never written back, by anyone.
 - **The console shares the lock.** `--interactive` with a state dir takes the same `runtime.lock`, and stops with one line when
   `pending.json` holds lines of the cockpit that still match the saved files: open the cockpit once to recover them.
 - **An interrupted splice is undone.** `<state>/splicing` exists while the files of `code/` are replaced. When it is found at
