@@ -36,6 +36,10 @@ def ask(conv, prompt, system=SYSTEM, *a, **kw):
     return conv.ask(system, prompt, *a, **kw)
 
 
+def said(raw):
+    return json.loads(raw)["say"]
+
+
 def until(cond, what, limit=5.0):
     end = time.monotonic() + limit
     while not cond():
@@ -53,7 +57,7 @@ def test_questions_of_one_conversation_share_a_process_and_the_second_prompt_doe
     first, second = ask(c, "first question " + "x" * 300), ask(c, "second question")
     starts, lines = fake.starts(), fake.lines()
     assert len(starts) == 1 and lines[0]["pid"] == lines[1]["pid"] == starts[0]["pid"]
-    assert first == f"answer 1 of {starts[0]['pid']}" and second == f"answer 2 of {starts[0]['pid']}"      # the process remembered: it counted
+    assert said(first) == f"answer 1 of {starts[0]['pid']}" and said(second) == f"answer 2 of {starts[0]['pid']}"      # the process remembered: it counted
     assert lines[1]["text"] == "second question" and "first question" not in lines[1]["text"]
     assert c.count == 2 and len(c.exchanges) == 2 and c.process is not None
     c.close()
@@ -78,7 +82,7 @@ def test_a_new_conversation_is_a_new_process_that_knows_nothing_of_the_old(fake)
     ask(a, "secret plan of the first")
     a.close()
     b = talk(fake.brain())
-    assert ask(b, "again") .startswith("answer 1 of ") and len({s["pid"] for s in fake.starts()}) == 2
+    assert said(ask(b, "again")).startswith("answer 1 of ") and len({s["pid"] for s in fake.starts()}) == 2
     assert "secret plan" not in fake.lines()[1]["text"]
     b.close()
 
@@ -135,7 +139,7 @@ def test_a_process_found_dead_between_questions_is_replaced_silently(fake):
     first = fake.starts()[0]["pid"]
     os.kill(first, signal.SIGKILL)
     until(lambda: c.process.p.poll() is not None, "the process did not die")      # it stays a zombie until the conversation looks
-    assert ask(c, "two").startswith("answer 1 of ") and len(fake.starts()) == 2 and c.failures == 0
+    assert said(ask(c, "two")).startswith("answer 1 of ") and len(fake.starts()) == 2 and c.failures == 0
     assert '{"user": "one"}' in fake.lines()[-1]["text"]
     c.close()
 

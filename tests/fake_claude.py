@@ -1,9 +1,9 @@
 """A stand-in for `claude -p --input-format stream-json` that serves SEVERAL user lines per process, as the real CLI 2.1 does (one `result`
 event per line, nothing in between, exit 0 at the end of stdin). Every process start (argv, pid, cwd) and every line it gets is appended to
 a log, so a test can say which process answered which question. What it answers: the k-th line served in all (counted over the log) gets
-answers[k] when the test wrote one with `script()`, else "answer N of PID" (N: lines this process has served: its memory).
+answers[k] when the test wrote one with `script()`, else a reply that says "answer N of PID" (N: lines this process has served: its memory).
 
-A line holding SLEEP starts a child (`sleep 60`, its pid in <log>.child) and hangs; CRASH exits 3 with "boom" on stderr; BAD answers with an error."""
+A line whose last line holds SLEEP starts a child (`sleep 60`, its pid in <log>.child) and hangs; CRASH exits 3 with "boom" on stderr; BAD answers with an error."""
 import json
 import os
 import stat
@@ -29,16 +29,17 @@ for line in sys.stdin:
     text = "".join(c.get("text", "") for c in content)
     served = sum(json.loads(l)["event"] == "line" for l in open(log))
     n += 1
+    tail = text.splitlines()[-1] if text else ""      # the new question: what a record in front of it quotes does not count
     note(event="line", text=text, pictures=sum(c["type"] == "image" for c in content), n=n)
-    if "SLEEP" in text:
+    if "SLEEP" in tail:
         open(log + ".child", "w").write(str(subprocess.Popen(["sleep", "60"]).pid))
         time.sleep(60)
-    if "CRASH" in text:
+    if "CRASH" in tail:
         sys.stderr.write("boom")
         sys.exit(3)
     answers = json.load(open(answers_file)) if os.path.exists(answers_file) else []
-    bad = "BAD" in text
-    out = answers[served] if served < len(answers) else f"answer {{n}} of {{os.getpid()}}"
+    bad = "BAD" in tail
+    out = answers[served] if served < len(answers) else json.dumps({{"say": f"answer {{n}} of {{os.getpid()}}", "actions": []}})
     print(json.dumps({{"type": "system", "subtype": "init"}}), flush=True)
     print(json.dumps({{"type": "result", "subtype": "error" if bad else "success", "is_error": bad, "result": "went wrong" if bad else out}}), flush=True)
 '''
