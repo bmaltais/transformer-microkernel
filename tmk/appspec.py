@@ -186,10 +186,16 @@ def _permitted(defn, asked, policy, writers=()) -> list:
 
 
 def _line_problem(wants, step, tools, writers=()) -> str:
+    lines = []
     for fill in FILLS:
         line = step["run"]
         for slot in slots(line):
             line = line.replace(f"{{{slot}}}", fill)
+        lines.append(line)
+    refused = [P.refusal(line) for line in lines]
+    if all(refused):      # whatever the app puts in it; `> {path}` is refused for an empty path only, and the shell says so then
+        return f"the shell refuses it: sh: {refused[0]}"
+    for line in lines:
         try:      # cwd=(): nobody knows where the shell stands when an app runs a line, so a path must be a full one
             fx = P.check_line(wants, line, (), tools, writers=writers)
         except P.Denied as e:

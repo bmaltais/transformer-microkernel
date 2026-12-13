@@ -100,6 +100,8 @@ def test_drop_removes_a_reflex(st):
     ("note hi", ["echo hi >> log"]), ("delete files", ["rm -r a"]), ("count a.txt", ["cat a.txt | rm x"]),   # destructive: never learned
     ("list files", ["ls; > notes.txt"]), ("empty the notes", ["> notes.txt"]), ("show a.txt", ["cat a.txt>b"]),
     ("save it", ['echo "a > b" >> log']),
+    ("list it", ["ls | cat | cat | cat | wc"]), ("list again", ["ls | | wc"]), ("list twice", ["cat a | wc |"]),       # a line the kernel refuses is no reflex (#59)
+    ("show twice", ["cat < a < b"]), ("show nothing", ["cat <"]), ("show to nowhere", ["cat a | wc >"]), ("show both", ["| cat a"]), ("tidy the folder", ["< & cat rm notes.txt"]),      # the last one runs rm: cat is the file it reads
     ("yes", ["ls"]), ("Yes.", ["ls"]), ("yep", ["ls"]), ("yeah", ["ls"]), ("y", ["ls"]), ("ok", ["ls"]), ("okay!", ["ls"]), ("sure", ["ls"]),
     ("go", ["ls"]), ("go on", ["ls"]), ("go ahead", ["ls"]), ("continue", ["ls"]), ("next", ["ls"]), ("more", ["ls"]), ("proceed", ["ls"]),
     ("do so", ["ls"]), ("please", ["ls"]), ("the second one", ["ls"]), ("show files, that one", ["ls"]), ("one", ["ls"]),
@@ -273,7 +275,8 @@ def test_the_kernel_parser_names_redirect_targets_and_the_old_view_is_unchanged(
     assert kernel_parse('echo "a b" > out.txt') == ([["echo", "a b"]], ["out.txt"], True)
     assert kernel_parse("cat a >> log | wc < in") == ([["cat", "a"], ["wc"]], ["log", "in"], True)
     assert kernel_parse("wc < in") == ([["wc"]], ["in"], False)                       # < reads: only > and >> write
-    assert kernel_parse("cat >") == ([["cat"]], [""], True) and kernel_parse("ls &&") is None and kernel_parse("ls |") is None
+    assert kernel_parse('cat > ""') == ([["cat"]], [""], True) and kernel_parse("ls &&") is None and kernel_parse("ls |") is None
+    assert all(kernel_parse(seg) is None for seg in ("cat >", "ls | | wc", "| ls", "a | b | c | d | e", "cat > a > b", "cat < a < b"))     # the kernel refuses them (#59)
     assert _kernel_stages("ls > x") == ([["ls"]], True) and _kernel_stages("ls") == ([["ls"]], False) and _kernel_stages("ls |") is None
 
 

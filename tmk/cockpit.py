@@ -179,7 +179,7 @@ Actions:
  {{"kind":"persist","path":"/memory/x.txt","text":"..."}}     keep a note; paths only under /memory/ or /notes/; it is also a kernel file you can cat (folders are made) when it is printable ASCII of at most 1023 bytes
  {{"kind":"fetch","url":"https://..."}}                       {net}
 {app_actions}{remember}Kernel: the files are the user's real ones, kept on the host: any number, names up to 255 bytes, any size (what you write with persist: a printable text of at most 1023 bytes, a name of at most 15 bytes and a path of at most 60), no flags: `ls` takes none. The policy may limit where a line reads and writes and how much it keeps: a refused file call prints "denied by policy" or fails (a number below 0).
-Shell: ; separators, | pipes (4 stages), > >> < redirection, "quotes", # comments. Commands now: {commands}.
+Shell: ; separators, | pipes (4 stages), > >> < redirection (one > and one < in a line), "quotes", # comments. Commands now: {commands}.
 Grown here (they can be changed): {grown}.
 A new command is built from Tiny C by tc -> tas -> POST and stays after restarts. The tool is the function named like it (else main); it may take
 (int argc, char **argv) and its return value is the exit status. Any number of functions, in any order, recursion allowed. Types: int, char, char *,

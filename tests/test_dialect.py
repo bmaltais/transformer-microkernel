@@ -5,7 +5,7 @@ import sys
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk.dialect import Intent, interpret, memory_subject
+from tmk.dialect import Intent, calls, command_spans, interpret, memory_subject
 
 KNOWN = {"help", "uname", "ls", "mkdir", "cd", "pwd", "echo", "cat", "wc", "rm", "grep", "head", "tr", "touch", "stat", "ps", "wait", "persist", "tas", "post", "tc", "write"}
 
@@ -49,6 +49,25 @@ def test_prose_that_starts_with_a_command_is_asked(line):
 @pytest.mark.parametrize("line", ["rm -rf build", "cat -n f", "grep -i foo f", "wc -l f", "ls -R", "ls && pwd", "ls |", "tr -d a"])
 def test_flags_the_kernel_would_read_as_paths_are_never_run_as_typed(line):
     assert got(line) == (ASK, line)
+
+
+@pytest.mark.parametrize("line", ["ls | | wc", "| ls", "cat a | wc >", "cat a > b > c", "cat < a < b", "ls | cat | cat | cat | cat", "ls; ls | | wc"])
+def test_a_line_the_kernel_refuses_is_never_run_as_typed(line):
+    """Issue #59: such a line is a line the kernel refuses whole (policy.refusal), so it is no "run": the brain is asked, and `calls` and
+    `command_spans` see no command in the part the kernel refuses."""
+    assert got(line) == (ASK, line)
+    assert not calls([line.split("; ")[-1]], "ls") and command_spans(line.split("; ")[-1]) == []
+
+
+@pytest.mark.parametrize("line", ["ls || " + "and then please explain " * 30, "| name | size | " * 40, "ls | | " + "w" * 600, "ls | " * 200])
+def test_a_long_text_with_an_empty_stage_goes_to_the_brain(line):
+    """Over the kernel's size the refusal names the length, not the stage: a pasted table or question must still be read without a fault."""
+    assert len(line) > 511 and interpret(line, KNOWN).kind == "ask" and command_spans(line) == []
+
+
+def test_an_ampersand_before_a_file_name_is_a_blank_as_it_is_to_the_kernel():
+    assert [w for *_, w in command_spans("< & cat rm notes.txt")] == ["rm"] and [w for *_, w in command_spans("echo a > & f")] == ["echo"]
+    assert command_spans("cat a > && ls") == []
 
 
 def test_the_hex_write_command_still_runs_as_typed():
