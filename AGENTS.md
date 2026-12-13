@@ -24,6 +24,9 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
 | `kernel/microkernel.c`, `kernel/builtins/*.c` | the kernel and one file per command (`builtins.txt` is the dispatch order) |
 | `engine/` | `tmk_engine.cpp` (sparse engine, wait_input, live splice, watchdog, `--boot-checkpoint`, `peek`/`poke`), `fused.h` (runtime of the circuit that `tmk/fuse.py` compiles from the weights), `tmk_cuda.cu` + `cuda_host.h` (the same circuit on the GPU for batch sessions, `--device cpu\|cuda\|auto`), `fast_head.h` (exact vector CHT attention), `platform.h` (every OS call), `build.sh` (the engine's one build script: here, in CI and on an offload peer) |
 | `tmk/kernel.py`, `bake.py`, `fuse.py`, `splice.py`, `tas.py` | compile, bake, compile the weights into a circuit, splice, verify |
+| `tmk/manifest.py`, `introspect.py` | what a layer says about itself (summary, capabilities, changelog), the one writer of a layer, and `:layers` / `explain` |
+| `tmk/security.py`, `policy.py`, `gate.py` | the rules (trust, secrets, labels), the profiles, and the one place that applies both to a turn of the cockpit |
+| `tmk/packs.py` | export, import, list and remove packs (hostile input; nothing runs them) |
 | `tmk/layers.py`, `userfs.py`, `dma.py` | the `TMK2` container and the state directory (`user-fs.tmk`, `user-code.tmk`, `slots/`), and direct access to the ramfs tables |
 | `tmk/shell.py`, `session.py`, `console.py`, `ssh_server.py` | one live engine and its consoles |
 | `tmk/hardware.py`, `scheduler.py`, `offload.py`, `hostos.py` | what the machine has and the `--cpu`/`--cuda`/`--no-fastpath` choice, batch lanes (cpu, cuda, remote), batches on a tailnet peer over ssh, what differs between Linux, macOS and Windows |
@@ -42,7 +45,7 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
 5. **Control bytes are protocol.** `0x01 0x04 0x05 0x15 0x1e` carry meaning between engine and host; text from outside goes
    through `sanitize()`.
 6. **Secrets stay in the environment.** Config names the variable; errors, logs and stored documents never hold the value.
-7. **TMK2 header contract** (`tmk/layers.py`): 64-byte header (magic, format/ABI version, `layer_type` BASE=0 USER_FS=1 USER_CODE=2 REFLEX=3 MEMORY=4 EVO=5 PACK=6, `base_abi_hash`, payload size, checksum). New layers add a type; they do not change the header. Loads are bounds-checked; writes are atomic.
+7. **TMK2 header contract** (`tmk/layers.py`): 64-byte header (magic, format/ABI version, `layer_type` BASE=0 USER_FS=1 USER_CODE=2 REFLEX=3 MEMORY=4 EVO=5 PACK=6 SECURITY=7 POLICY=8 CONTEXT=9 TRACE=10, flags, `base_abi_hash`, payload size, checksum). New layers add a type; they do not change the header. Loads are bounds-checked; writes are atomic.
 8. **State-dir isolation.** User state (`--state-dir`, default `$XDG_DATA_HOME/tmk-os/default`) lives outside the repo. Never overwrite `user-fs.tmk` with a partial state: a failed mount disables write-back, and a bad layer is quarantined under a unique name.
 9. **One place per machine question.** Every engine start takes its device and fastpath flags from `hardware.engine_args()`: never thread a
    parameter for them. An OS-specific call goes in `engine/platform.h` or `tmk/hostos.py`. The engine reads and writes files as bytes.
@@ -55,6 +58,14 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
    writer needs the same test as `tests/test_reflex_memory.py` (hostile page, mini-app, secret). Forgetting erases only on an exact hit (id, subject
    or whole text), writes the files first and the in-memory layer last, and must reach the layer files, their rollback slots and quarantined copies
    (and delete the undecodable ones), the history and the cockpit's in-memory turns. A change of the facts puts every reflex on probation.
+
+12. **One writer per layer.** A layer of the state dir is written by `manifest.commit()` only, with a summary, one capability with a usage line
+   per thing it offers, and a changelog line. Never call `write_layer` on the state dir: a layer that does not describe itself fails `commit`.
+13. **Everything to and from a brain passes `tmk/gate.py`.** New text in a prompt is scrubbed before it is clipped and brings its trust
+   (`Trust.WEB` for anything an outsider wrote). New text shown in the transcript brings its trust too, because the next prompt quotes it. A new
+   action or side effect gets a row in `NEEDS`, a rule in `Gate.judge`, and a test that plays the hostile page. When something cannot be
+   known (a damaged label file, a line that does not parse), take the lower trust.
+14. **`security.tmk` is a copy to read.** Never load a rule from it. A policy may only narrow (`CEILING.narrow`).
 
 ## Known limits
 - ramfs: 32 inodes x 128 KiB per file (FCAP), pipes 128 KiB, command line 511 bytes. The buffers sit at fixed addresses from 0x20000
@@ -97,7 +108,9 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
   `tests/test_tc_tools.py` does: compute the expected output in Python, run it through the real engine.
 - **Add a kind of brain:** one class with `ask()` in `tmk/brains.py`, and its keys in the registry.
 - **Add an action or a UI block:** `tmk/actions.py` or `tmk/ui_schema.py` first (validation and a test), then `cockpit.py`,
-  then both frontends.
+  then both frontends. An action also needs its rule in `Gate.judge` (rule 13).
+- **Add a kind of secret:** a row in `DETECTORS` (`tmk/security.py`), with a line it must hide and an ordinary line it must leave alone in
+  `tests/test_security.py`. Build the fake secret at run time: the repo holds nothing that looks like a key.
 - **Keep something across restarts:** a document in `DocStore` (`tmk/store.py`), never a new file format.
 
 ## Git

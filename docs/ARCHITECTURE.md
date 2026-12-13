@@ -13,15 +13,28 @@ Every persistent artifact is a `TMK2` file (`tmk/layers.py`). The 64-byte header
 `layer_type`, `base_abi_hash` (hash of the ROM the layer was built against), payload size and checksum. Loads are
 bounds-checked. Writes go through temp file + fsync + rename, and the previous generation is kept in `slots/`.
 
+**Manifest.** A layer says what it is. With `FLAG_MANIFEST` the payload starts with a JSON block (`tmk/manifest.py`): a one or two sentence
+`summary`, `capabilities` (kind, name, a one-line usage example), `generation`, and a `changelog` (who, when, why). `manifest.commit()` is the
+only writer of a layer in the state dir. It refuses a write whose body changed and whose manifest did not, or whose capabilities are not
+exactly what the body holds, so the description cannot drift from the content. `:layers`, `explain NAME`, `run.py --layers` and
+`--explain NAME` read these blocks (`tmk/introspect.py`) with no engine and no brain, and a brain gets one line per layer in its prompt.
+A layer written before this format is still read, and gets its manifest at its next save. A build older than this format cannot read a layer
+that has one: it sets the file aside (nothing is lost).
+
+Two more header flags: `FLAG_PRIVATE` (forced on `user-fs`, `reflex`, `memory`, `evo`, `context`, `trace`: never exported) and
+`FLAG_READ_ONLY` (`security.tmk`, packs).
+
 | Layer | Type | Status | Content |
 |---|---|---|---|
 | `base.tmk` (Base ROM) | BASE=0 | M2 | Immutable kernel + core builtins (`sh ls cat write rm post tc tas persist` ...), built from the repo (`build-out/`). Updated only by `git pull` + `./build.sh`. |
+| `security.tmk` | SECURITY=7 | #15 | The security rules of this build, to read: trust levels, what each effect needs, what counts as a secret. Mode 0444. The rules in force are the code's: a changed file changes nothing and is set aside. |
+| `policy.tmk` | POLICY=8 | #15 | The profile that limits brains: `dev` (the default when there is no file), `strict`, `offline` or your own. Damaged = `strict`. |
 | `user-fs.tmk` | USER_FS=1 | M2 | Sparse, address-keyed ramfs table (one entry per live path, plus cwd), and the cockpit's documents (pins, notes), which are never mounted. Rewritten atomically from the live table on `:sync` and on clean exit. Written straight into the ramfs tables after the base boot checkpoint (`tmk/dma.py`; typed into the shell only if the ramfs cannot hold it as is). A failed mount disables write-back. A layer that crashes the engine is quarantined, and the newest rollback slot is mounted. |
 | `user-code.tmk` | USER_CODE=2 | M2 | Metadata for user tools compiled in-weights from `/src/*.c` and `/src/builtins/*.c` (`tc` -> `tas` -> splice), stamped with `base_abi_hash`. On a mismatch the working kernel and `<state>/kernel` are reset to the new ROM (user builtins kept) and the sources are rebuilt. |
 | `reflex.tmk` | REFLEX=3 | M4 | Lines a brain answered with the same run commands three times: the next time the cockpit runs those commands itself, with no brain call. 256 slots. |
 | `memory.tmk` | MEMORY=4 | M4 | Short facts the user asked to be remembered ("my editor is vim"), overwritten in place, forgettable on request. 512 slots, 400 characters each. Consolidation from `trace.tmk` is M5. |
 | `evo.tmk` | EVO=5 | planned (M5) | Self-evolution lineage: candidates, fitness, promotions. |
-| `packs/*.tmk` | PACK=6 | planned (M5) | Shareable skill / tool packs, routed on demand. |
+| `packs/*.tmk` | PACK=6 | container: #15; use: M5 | Shareable tool packs. Today they can be exported, imported, listed and removed, as read-only data: nothing runs their tools. Not signed. |
 
 State dir (`--state-dir`, default `$XDG_DATA_HOME/tmk-os/default`): `user-fs.tmk`, `user-code.tmk`, `reflex.tmk`, `memory.tmk`, `code/` (working
 kernel = ROM + spliced user tools), `kernel/` (sources for clang grows), `slots/` (rollback), `cache/` (boot checkpoints).
@@ -320,7 +333,7 @@ to 1500 characters. The saved notes are ordered by the same content scoring, so 
 
 **Limits.** A reflex can be stale when the folder's content changed (it replays commands, not results): `?line` asks a brain again.
 `close()` saves the two layers only when no turn is still running.
-The files are not encrypted (planned with `security.tmk`). Remembered facts go to the brain you configured, in the prompt.
+The files are not encrypted (planned, #15). Remembered facts go to the brain you configured, in the prompt, with secrets hidden.
 Not done: `trace.tmk` and sleep consolidation (M5), parameterised reflexes ("first N lines of F"), inference inside the engine.
 
 ### Trust
@@ -340,22 +353,58 @@ Not done: `trace.tmk` and sleep consolidation (M5), parameterised reflexes ("fir
 - The web UI's URL holds the token, so it is never a cockpit event: brains see events.
 - `--ui` listens on loopback and needs the token printed at start; it checks `Host` and `Origin`.
 
-### Where `security.tmk` and `policy.tmk` will sit
-They are planned ([#15](https://github.com/bmaltais/transformer-microkernel/issues/15)); nothing scrubs secrets from a prompt today. Each crossing already has
-one place to put the gate:
+### The gate: `security.tmk` and `policy.tmk` ([#15](https://github.com/bmaltais/transformer-microkernel/issues/15))
+The adversary is text: a web page, a file, a pack, a mini-app, and a brain that has read one of them. A process that can already write your
+state dir or this repo as you is outside this model. Every crossing has one place, and `tmk/gate.py` decides there:
 
-| Crossing | The one place | Today |
+| Crossing | Where | What the gate does |
 |---|---|---|
-| To a brain | `Cockpit._attempt` -> `brain.ask` | sends what the prompt builder collected, remembered facts included; attachments go to the brain you configured |
-| From a brain | `actions.parse_reply` | fixed action list, strict validation |
-| To and from the web | `Net.fetch` | off by default; public addresses only; allowlist for brains |
-| Outside text into a prompt | `[data:...]` blocks in `Cockpit._prompt` | marked as data; no trust tags yet |
-| Outside text into commands | `resolve_callback`, `Cockpit._show` | declared callbacks only |
+| To a brain | `Cockpit._attempt` | hides secrets, then counts the call against the policy |
+| From a brain | `Cockpit._carry_out`, `_perform` | puts the secrets back, validates again, judges each action by trust and by policy |
+| To the web | `Cockpit._fetch`, `Net.fetch` | no secret in a URL; only the hosts the policy allows, checked at every redirect |
+| Outside text into files | `Gate.mark_file`, `mark_doc` | labels what came from the web, across restarts |
+| Outside text into commands | `resolve_callback`, `Cockpit._show` | declared callbacks only, with the trust of the UI they belong to |
+
+**Secrets** (`security.Vault`). Keys, tokens, passwords, card and account numbers, e-mail addresses, phone numbers, and the values of environment
+variables named `*KEY`, `*TOKEN`, `*SECRET`, `*PASSWORD`... become `[secret-<tag>:<n>:<kind>]` before a prompt is built. The brain answers with
+the placeholder and the cockpit puts the value back on this machine. It is pattern matching, not a guarantee: it does not see a random
+password with no label, a secret in a picture, or an encoded one. Local brains get the same scrubbed text.
+
+**Trust.** Four levels: web 0, model 1, local 2, keyboard 3. An action has the lowest trust of its author and of everything its author had read.
+Changing a file, building a tool or saving a note needs *model*, so a brain works as before until web text is in its prompt. From then on such an
+action is **held**: nothing runs, the whole action is shown, and only a typed `:approve` runs it. Any other line drops it. A button, a mini-app
+or a brain cannot approve. A file saved from the web keeps its label (`/sys/provenance.json`) and passes it on to what is made from it. The
+label goes when the file is removed, or when you type `:trust PATH`. A damaged label
+document makes every file web until you type `:trust /`.
+
+**Policy** (`policy.Policy`). `run.py --policy dev|strict|offline|FILE` writes `policy.tmk`; `:policy` shows it. It applies from the next start.
+
+| | `dev` (default) | `strict` | `offline` |
+|---|---|---|---|
+| a brain writes | anywhere in the ramfs | `/tmp` `/home` `/notes` `/memory` | anywhere in the ramfs |
+| fetches | hosts of `--net-allow` (brain), public hosts (typed) | hosts of `--net-allow` | none |
+| brains | all | all, 200 calls a day | local ones |
+| grows tools | yes | no | yes |
+| kernel tokens a turn | no limit | 10M | no limit |
+| offload | yes | no | no |
+
+A profile can only narrow what the build allows (`CEILING.narrow`). What a line reads and writes is found before it runs (`policy.line_effects`, a
+port of the kernel's own parser); a line it cannot read is refused under a narrow scope. `:approve` never overrides the policy.
+
+**Packs** (`tmk/packs.py`). `python -m tmk.packs export DIR OUT` builds a pack only from declared source files and refuses, with file and line,
+when it finds a secret. An import is data: validated, re-encoded, mode 0444, trust *web*, no grants. `remove` leaves the state dir as it was.
+
+**Known limits**
+- One web file in the ramfs makes the output of every *grown* tool count as web, because such a tool may open any file.
+- A rollback slot that brings back a deleted web file brings it back without its label. `--interactive` has no labels.
+- An allowlisted host can receive private text that is not a secret, in a URL a brain makes.
+- Notes, pins and files made before this gate count as local.
+- Not done: signatures, encryption at rest, the tripwire for `evo.tmk`.
 
 ## Planned `TMK2` Layers & Modality Packs
 Tracked in [#15](https://github.com/bmaltais/transformer-microkernel/issues/15) (sub-issue of epic [#13](https://github.com/bmaltais/transformer-microkernel/issues/13)).
-These are planned, not implemented. They are recorded now so M3-M5 are designed with their boundaries in mind.
-New core layers need new `layer_type` values; packs reuse `PACK=6` with a subtype in the payload or header flags.
+The core of `security.tmk` and `policy.tmk` is implemented (see "The gate" above, which says what is not done). The rest is planned, and
+recorded now so M5 is designed with its boundaries in mind. `CONTEXT=9` and `TRACE=10` are reserved; packs reuse `PACK=6` with a subtype.
 
 Target stack position (bottom to top): `base.tmk` -> `security.tmk` -> `policy.tmk` -> `user-code.tmk` ->
 `reflex.tmk` -> `memory.tmk` / `context.tmk` / `trace.tmk` -> `evo.tmk`, with `user-fs.tmk` as the overlay and
