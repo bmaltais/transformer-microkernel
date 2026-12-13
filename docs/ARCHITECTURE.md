@@ -188,6 +188,7 @@ It takes the turn lock without waiting (busy = skipped, the old value stays) and
 and the usual system text, no recent turns, conversation, notes or facts, may `fetch` and answers with a `say`; any other action is refused (a reason goes back to the brain, nothing of that answer runs).
 It is a turn like any other (turn lock, Busy, cancel, `done`) but records nothing for a later prompt: not the recent turns, a conversation or its web mark, the trace, the reflexes, memory or the scorecard.
 Its `say` goes back through `Instance.result` (then `ready`) with the epoch of the effect and the lowest of the effect's trust, a brain's own and web after a fetch; a failure goes through `Instance.refuse`.
+Secrets in that `say` stay placeholders (the app is not the user, and could ask for another text's secret by its number), and the turn drops a held list like any other, so a page's text never sits between the list and `:approve`.
 
 **Trust.** A window starts at LOCAL, or at WEB when its entry in `ui.tmk` is tagged `web` (an app that web text shaped is tagged for good, until a definition that was not
 replaces it). A quiet read of a web file lowers the window for good: the trust is the lower of the entry's and of what the state has touched, and it goes up only when the state is

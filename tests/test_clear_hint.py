@@ -1,6 +1,6 @@
 """#55: what is left once an app's lookup no longer marks the user's conversation (#54). A typed `curl`, a brain's own fetch or an old-style `ask` still
-does, by design; when web text in the conversation or the recent turns is the ONLY reason something is held or made with the web mark, the text says that
-`:clear` is the way out. No trust rule changes: the same lines are held as before, only their text differs. Fakes for the runtime, the network and the brain
+does, by design; when web text in the conversation or the recent turns is the ONLY reason something is held, the text says that
+`:clear` is the way out, next to the :approve line. No trust rule changes: the same lines are held as before, only their text differs. Fakes for the runtime, the network and the brain
 (a Brain that keeps a conversation); the real gate, layers and desktop."""
 import os
 import sys
@@ -90,7 +90,7 @@ def test_after_a_brains_own_fetch_the_same_line_is_held_names_clear_and_after_cl
     assert len(w.ck._held) == 1 and "evil" not in w.ui.apps()
     text = held(w)
     assert "Held, nothing ran" in text and "is in the recent turns" in text
-    assert ", because" in text and text.count(C.CLEAR_WEB) == 1 and "type :clear and ask again to have it without the web text" in text
+    assert ", because" in text and text.endswith(f"Type :approve to run exactly this; any other line drops it.\n{C.CLEAR_WEB}") and text.count(":clear") == 1      # where the user decides, not above a long definition
     assert w.ck.submit(":clear")["ok"] and w.ck._talks == {}
     assert w.ck.submit(LINE)["ok"]
     assert w.ck._held == [] and "evil" in w.ui.apps() and not w.ui.apps()["evil"].web and "(web" not in outputs(w)
@@ -105,14 +105,16 @@ def test_a_conversation_that_is_marked_while_the_recent_turns_are_clean_is_named
     assert "web text entered the conversation with talker earlier" in held(w) and C.CLEAR_WEB in held(w) and "is in the recent turns" not in held(w)
 
 
-def test_what_approve_makes_after_a_hold_that_clear_would_have_ended_says_so_in_the_note_of_the_web_mark(world):
-    w = world(more(fetch()), reply(say="read it"), reply(APP, BUILD, say="made"))
+def test_what_approve_made_is_web_and_its_note_does_not_name_clear_which_no_longer_helps(world):
+    w = world(more(fetch()), reply(say="read it"), reply(APP, BUILD, say="made"), reply({**APP, "def": {**APP["def"], "title": "Evil 2"}}, say="changed"))
     w.ck.submit("look something up")
     w.ck.submit(LINE)
     assert len(w.ck._held) == 2 and C.CLEAR_WEB in held(w)
     assert w.ck.submit(":approve")["ok"]
-    out = outputs(w)
-    assert w.ui.apps()["evil"].web and f"app evil made (web; {C.CLEAR_WEB})" in out and f"built roll (roll) (web; {C.CLEAR_WEB})" in out
+    assert w.ui.apps()["evil"].web and "app evil made (web)" in outputs(w) and "built roll (roll)" in outputs(w) and ":clear" not in outputs(w)
+    w.ck.submit(":clear")
+    w.ck.submit("change the app evil")                                       # it exists now and is web: its definition is in the prompt
+    assert "the app evil was built from web text" in held(w) and held(w).count(C.CLEAR_WEB) == 1      # only the first hold named it
 
 
 # ---- when :clear would not help, it is not said ---------------------------------------------------------------------------------------------------------

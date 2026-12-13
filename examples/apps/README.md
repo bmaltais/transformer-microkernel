@@ -121,7 +121,7 @@ A handler (`[on.NAME]`, `do = [ ... ]`) is a list of steps, run in order:
 |---|---|
 | `{ set = { var = value } }` | changes the state (`"=..."` is an expression) |
 | `{ if = "=...", then = [ ... ], else = [ ... ] }` | chooses |
-| `{ run = "cmd {var}" }` | a visible line: the transcript shows it, and it is held like a typed line when the app's trust is low |
+| `{ run = "cmd {var}" }` | a visible line: the transcript shows it, and it waits for `:approve` when it needs more trust than the window has (a window marked `web`) |
 | `{ run = "cmd {var}", into = "var" }` | a quiet read of the kernel: its text goes to `var`, then `[on.ready]` runs |
 | `{ ask = "text {var}" }` | a visible question for a brain: the answer is drawn in the transcript |
 | `{ ask = "text {var}", into = "var" }` | a question of its own: the brain's last `say` goes to `var`, then `[on.ready]` runs. The brain gets only this text, not your conversation, and may `fetch` a page to answer: the way an app shows something from the web in its own window. A window that got such an answer is marked `web` |
