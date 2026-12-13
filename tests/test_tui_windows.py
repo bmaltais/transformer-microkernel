@@ -31,6 +31,15 @@ HOST = {"host.cpu": {"total": 37.5, "cores": [12.0, 55.5, 81.0, 4.5], "load": [0
         "host.info": {"name": "box", "system": "Linux", "uptime": 93784}}
 
 
+async def hit(pilot, widget):
+    """A click that lands on `widget`: while a window still finds its place the pointer may come down beside it, and that click is aimed again."""
+    for _ in range(50):
+        if await pilot.click(widget):
+            return
+        await pilot.pause(0.05)
+    raise AssertionError(f"no click landed on {widget}")
+
+
 async def settle(pilot, least):
     """At least `least` seconds (for what must not happen), then until no widget comes, goes or moves between two looks: a busy machine needs longer."""
     def look():
@@ -175,7 +184,7 @@ def test_the_calculator_takes_clicks_and_declared_keys_and_a_click_keeps_the_win
         async with desktop(w) as (app, pilot):
             wid = next(iter(app.desk.panes))
             tiles = {str(t.content): t for t in app.query(tui_blocks.Tile)}
-            await pilot.click(tiles["7"])
+            await hit(pilot, tiles["7"])
             await until(pilot, lambda: w.text(wid).startswith("7"), "the 7")
             assert app.desk.has_focus(pane(app, "calc")) and not isinstance(app.focused, tui_blocks.Tile)
             await pilot.press("plus", "5", "enter")                   # declared keys: + 5 enter
@@ -405,7 +414,7 @@ def test_the_new_blocks_work_in_a_card_of_the_transcript_and_fire_their_callback
             await until(pilot, lambda: app.query(tui_blocks.Tile) and app.query(tui_blocks.Display) and app.query(tui_blocks.Meters) and app.query(tui_blocks.Tile)[1].region, "the card")
             await settle(pilot, 0.05)
             assert "CPU 37%" in str(app.query_one(tui_blocks.Display).content) and "50%" in str(app.query_one(tui_blocks.Meters).content)
-            await pilot.click(list(app.query(tui_blocks.Tile))[1])
+            await hit(pilot, list(app.query(tui_blocks.Tile))[1])
             await until(pilot, lambda: fc.ui_calls, "the callback")
             assert fc.ui_calls[0][:3] == ("u9", 2, 1)
     run(go())
