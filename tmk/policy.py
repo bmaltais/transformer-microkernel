@@ -164,12 +164,6 @@ class Policy:
         put("brain_calls", _limit("brain_calls", self.brain_calls, 0, True))
         put("brain_cost", _limit("brain_cost", self.brain_cost, 0, False))
 
-    def allows_host(self, host) -> bool:
-        """May the brain fetch from this host name? "public" still leaves the address check of tmk/net.py (no private addresses). An
-        allowlist with no hosts of its own (strict) names none: the hosts of --net-allow are the caller's to add (tmk/gate.py net_hosts)."""
-        h = _host(host)
-        return h is not None and (self.net == "public" or (self.net == "allowlist" and h in (self.hosts or ())))
-
     def narrow(self, other: Policy) -> Policy:
         """Never wider than either side, whichever order: scopes intersect, hosts intersect, switches are and-ed, limits take the
         smaller (None = no limit). Idempotent. The result is named after both."""
@@ -305,11 +299,22 @@ def _spec(spec) -> Policy:
 
 def mount(state, spec, base_abi) -> Policy:
     """Make `spec` the policy of the state dir: policy.tmk with its manifest, by the user. PolicyError for an unknown or malformed
-    spec, LayerError when the file cannot be replaced; the file is as it was then."""
+    spec, LayerError when the file cannot be replaced; the file is as it was then. A damaged policy.tmk (which load() reads as strict
+    at every start) is set aside first, under another name, and this mount is what ends the strict."""
     policy = _spec(spec)
     caps = capabilities(policy)
-    commit(_path(state), LayerType.POLICY, policy.body(), base_abi,
-           Change("user", f"mounted {policy.name}", policy.summary, caps), names=[c.name for c in caps])
+    path = _path(state)
+    if os.path.lexists(path):
+        try:
+            _read(path)
+        except (LayerError, PolicyError, OSError):
+            aside = f"{path}.damaged-{unique_suffix()}"
+            try:
+                os.replace(path, aside)
+            except OSError as e:
+                raise LayerError(f"{POLICY_FILE} is damaged and cannot be set aside ({e.strerror or e})") from None
+    commit(path, LayerType.POLICY, policy.body(), base_abi, Change("user", f"mounted {policy.name}", policy.summary, caps),
+           names=[c.name for c in caps])
     return policy
 
 
@@ -322,21 +327,17 @@ def _read(path) -> Policy:
 
 
 def load(state) -> tuple[Policy, str | None]:
-    """(policy, note). No policy.tmk = dev. A damaged one, an unknown key, a wrong type or a field of a newer build = strict, the
-    file is set aside under another name and the note says why: a policy nobody can read must not mean no policy."""
+    """(policy, note). No policy.tmk = dev. A damaged one, an unknown key, a wrong type, a field of a newer build or a file that cannot
+    be read = strict and a note, at every start: the file stays where it is until the owner mounts a policy (mount() sets it aside).
+    Moving it away here made the second start dev: a policy nobody can read must not mean no policy."""
     path = _path(state)
     if not os.path.lexists(path):
         return DEV, None
     try:
         return _read(path), None
-    except (LayerError, PolicyError) as e:
-        aside = f"{path}.damaged-{unique_suffix()}"
-        try:
-            os.replace(path, aside)
-            where = f"set aside as {os.path.basename(aside)}"
-        except OSError:
-            where = "and could not be set aside"
-        return STRICT, f"{POLICY_FILE} is damaged ({e}), {where}; using strict until you mount a policy"
+    except (LayerError, PolicyError, OSError) as e:
+        why = e.strerror or e if isinstance(e, OSError) else e
+        return STRICT, f"{POLICY_FILE} is damaged ({why}); using strict until you mount a policy"
 
 
 # ---------------------------------------------------------------- reading a line as the kernel does

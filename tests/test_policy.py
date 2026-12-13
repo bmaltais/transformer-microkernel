@@ -255,6 +255,12 @@ def rand_policy(r, i=0):
         r.choice([None, 1, 5, 100]), r.choice([None, 0, 3, 200]), r.choice([None, 0, 0.5, 2, 10.0]))
 
 
+def hosts_ok(p, host):
+    """The oracle of the property test: may a brain fetch from this host under `p` (the production check is net.on_allowlist)."""
+    h = P._host(host)
+    return h is not None and (p.net == "public" or (p.net == "allowlist" and h in (p.hosts or ())))
+
+
 def effect(p):
     d = p.to_dict()
     d.pop("name"), d.pop("summary")
@@ -280,7 +286,7 @@ def test_narrow_is_the_meet_of_both_sides():
                 both = P.in_scope(probe, getattr(a, scope)) and P.in_scope(probe, getattr(b, scope))
                 assert P.in_scope(probe, getattr(n, scope)) == both
         for h in HOSTS + ["d.example", "A.EXAMPLE."]:
-            assert n.allows_host(h) == (a.allows_host(h) and b.allows_host(h))
+            assert hosts_ok(n, h) == (hosts_ok(a, h) and hosts_ok(b, h))
         assert (n.remote_brains, n.offload, n.build) == tuple(x and y for x, y in zip(
             (a.remote_brains, a.offload, a.build), (b.remote_brains, b.offload, b.build), strict=True))
         assert (n.turn_tokens, n.brain_calls, n.brain_cost) == (lows(a.turn_tokens, b.turn_tokens), lows(a.brain_calls, b.brain_calls),
@@ -296,8 +302,8 @@ def test_ceiling_and_the_profiles():
     assert effect(P.DEV) == effect(P.CEILING) and set(P.PROFILES) == {"dev", "strict", "offline"}
     assert P.STRICT.narrow(P.OFFLINE).net == "off" and P.STRICT.narrow(P.OFFLINE).hosts is None
     assert P.STRICT.hosts is None and P.STRICT.narrow(P.replace(P.STRICT, hosts=["a.example"])).hosts == ("a.example",)
-    assert not P.STRICT.allows_host("example.com") and P.DEV.allows_host("Example.COM.") and not P.DEV.allows_host("a b")
-    assert P.replace(P.STRICT, hosts=["B.example", "a.example"]).allows_host("b.example.")
+    assert P.replace(P.STRICT, hosts=["B.example", "a.example"]).hosts == ("a.example", "b.example")
+    assert P.DEV.net == "public" and P.DEV.hosts is None and P.OFFLINE.hosts is None
 
 
 @pytest.mark.parametrize("kw", [
@@ -385,9 +391,26 @@ def test_a_damaged_policy_is_strict_with_a_note(tmp_path, body):
     forge(tmp_path, body)
     pol, note = P.load(tmp_path)
     assert pol == P.STRICT and note and "strict" in note and "damaged" in note
-    assert not (tmp_path / "policy.tmk").exists()                                        # set aside, not left to be read again
-    assert len([f for f in os.listdir(tmp_path) if f.startswith("policy.tmk.damaged-")]) == 1
-    assert P.load(tmp_path) == (P.DEV, None)                                              # and now there is none
+    assert (tmp_path / "policy.tmk").exists() and sorted(os.listdir(tmp_path)) == ["policy.tmk"]    # where it was: no litter, no way to dev
+    for _ in range(3):                                                                    # strict at every start, not just the first
+        assert P.load(tmp_path) == (pol, note)
+
+
+def test_a_damaged_policy_stays_strict_until_a_policy_is_mounted(tmp_path):
+    forge(tmp_path, b"{")
+    bad = (tmp_path / "policy.tmk").read_bytes()
+    assert P.load(tmp_path)[0] == P.STRICT and P.load(tmp_path)[0] == P.STRICT
+    assert P.mount(tmp_path, "offline", H) == P.OFFLINE                                   # the owner's mount ends it
+    assert P.load(tmp_path) == (P.OFFLINE, None)
+    aside = [f for f in os.listdir(tmp_path) if f.startswith("policy.tmk.damaged-")]
+    assert len(aside) == 1 and (tmp_path / aside[0]).read_bytes() == bad                  # the damaged file is kept, set aside by the mount
+
+
+def test_a_policy_that_is_not_a_file_is_strict_not_a_crash(tmp_path):
+    (tmp_path / "policy.tmk").mkdir()
+    pol, note = P.load(tmp_path)
+    assert pol == P.STRICT and note and "strict" in note
+    assert P.load(tmp_path)[0] == P.STRICT
 
 
 def test_a_good_body_forged_the_same_way_loads(tmp_path):
@@ -418,11 +441,13 @@ def test_a_policy_file_that_is_not_what_mount_writes(tmp_path):
     assert pol == P.STRICT and "does not describe" in note
 
 
-def test_an_unreadable_policy_that_cannot_be_moved_is_still_strict(tmp_path, monkeypatch):
+def test_a_mount_over_a_damaged_policy_that_cannot_be_moved_is_refused_and_leaves_it(tmp_path, monkeypatch):
     forge(tmp_path, b"{")
+    bad = (tmp_path / "policy.tmk").read_bytes()
     monkeypatch.setattr(os, "replace", lambda *a: (_ for _ in ()).throw(OSError("read-only")))
-    pol, note = P.load(tmp_path)
-    assert pol == P.STRICT and "could not be set aside" in note
+    with pytest.raises(L.LayerError):
+        P.mount(tmp_path, "dev", H)
+    assert (tmp_path / "policy.tmk").read_bytes() == bad and P.load(tmp_path)[0] == P.STRICT
 
 
 # ------------------------------------------------------------------ what a day may cost
