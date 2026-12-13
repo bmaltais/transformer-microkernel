@@ -9,6 +9,7 @@
   uv run python run.py --interactive --evolve --proposer cmd --proposer-cmd "claude -p" --evolve-workers 2
   uv run python run.py --interactive --evolve --proposer openai --proposer-url http://127.0.0.1:8080 --proposer-model qwen
   uv run python run.py --ssh                               # SSH console on 127.0.0.1:2222 (ssh -p 2222 127.0.0.1)
+  uv run python run.py --tui                               # the cockpit in the terminal; --ui serves it in a browser (both: together)
 """
 import argparse
 import json
@@ -80,6 +81,43 @@ def interactive(a):
     print(f"[session closed: {fin.get('generated')} tokens generated in total]", file=sys.stderr)
 
 
+def cockpit_args(ap):
+    """The Milestone 3 cockpit options, in one place so a merge with another branch's options stays a one-line conflict."""
+    ap.add_argument("--tui", action="store_true", help="the cockpit in the terminal (Textual)")
+    ap.add_argument("--ui", action="store_true", help="the cockpit as a local web app (loopback only; prints a URL with a token)")
+    ap.add_argument("--ui-port", type=int, default=8765, help="--ui port (0 = pick a free one)")
+    ap.add_argument("--state-dir", default=None, help="where the cockpit keeps its state (default $XDG_STATE_HOME/tmk-os or ~/.local/state/tmk-os)")
+    ap.add_argument("--brains", default=None, help="brain registry (TOML; default <state-dir>/brains.toml, else the claude CLI if installed)")
+    ap.add_argument("--net", action="store_true", help="allow the cockpit's curl and a brain's fetch (off by default)")
+    ap.add_argument("--net-allow", action="append", default=[], metavar="HOST", help="host a brain may fetch (repeatable; needs --net)")
+
+
+def cockpit_main(a):
+    """--tui and/or --ui on one cockpit. Always closes it, so the session is saved."""
+    from tmk.cockpit import open_cockpit
+
+    cockpit = open_cockpit(a)
+    web = None
+    try:
+        if a.tui and a.ui:
+            from tmk.webui import WebUI
+
+            web = WebUI(cockpit, a.ui_port).start()
+            print(f"tmk-os web UI: {web.url}", file=sys.stderr)
+        if a.tui:
+            from tmk.tui import run_tui
+
+            run_tui(cockpit)
+        else:
+            from tmk.webui import serve
+
+            serve(cockpit, port=a.ui_port)
+    finally:
+        if web:
+            web.stop()
+        cockpit.close()
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("script", nargs="?", help="shell commands (';' or newline separated)")
@@ -131,7 +169,12 @@ def main():
     ap.add_argument("--ssh-allow-no-auth", action="store_true", help="allow a non-loopback bind without authentication (unsafe)")
     ap.add_argument("--ssh-max-sessions", type=int, default=16, help="max concurrent SSH sessions (excess are refused)")
     ap.add_argument("--ssh-host-key", default=os.path.join(".tmk_ssh", "host_key"), help="Ed25519 host key (generated if missing)")
+    cockpit_args(ap)
     a = ap.parse_args()
+    if a.net_allow and not a.net:
+        ap.error("--net-allow needs --net")
+    if not 0 <= a.ui_port <= 65535:
+        ap.error("--ui-port must be between 0 and 65535")
     if not (0.0 < a.min_gain < 1.0):
         ap.error("--min-gain must be strictly between 0 and 1")
     if a.proposer_timeout is not None and a.proposer_timeout <= 0:
@@ -158,12 +201,8 @@ def main():
             check_http_url(a.proposer_webhook, "--proposer-webhook")
         except ProposerError as e:
             ap.error(str(e))
-    if a.state_dir == "":
-        from tmk.userfs import default_state_dir
-
-        a.state_dir = default_state_dir()
-    if a.state_dir and a.session:
-        ap.error("--state-dir and --session are mutually exclusive")
+    if a.tui or a.ui:
+        return cockpit_main(a)
     if a.ssh:
         from tmk.ssh_server import main_ssh
 

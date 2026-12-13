@@ -1,0 +1,139 @@
+"""Actions, UI payload schema and the document store: pure Python, no engine."""
+import json
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from tmk.actions import MAX_ACTIONS, ActionError, parse_reply  # noqa: E402
+from tmk.store import DirStore, check_path  # noqa: E402
+from tmk.ui_schema import UIError, callback_of, find_payload, resolve_callback, validate_payload  # noqa: E402
+
+GOOD = {"title": "T", "blocks": [
+    {"type": "text", "text": "hi"},
+    {"type": "table", "columns": ["a", "b"], "rows": [[1, "x"]], "on_row": {"run": "cat {a}"}},
+    {"type": "chart", "kind": "bar", "labels": ["x", "y"], "series": [{"name": "s", "values": [1, 2.5]}]},
+    {"type": "form", "fields": [{"name": "n", "type": "number"}, {"name": "c", "type": "select", "options": ["u"]}],
+     "submit": {"ask": "do {n}"}},
+    {"type": "button", "label": "Go", "on_click": {"run": "ls"}},
+    {"type": "image", "src": "data:image/png;base64,AAAA"},
+    {"type": "html", "html": "<b>x</b>", "callbacks": {"go": {"run": "pwd"}}}]}
+
+
+def act(*actions, say=""):
+    return json.dumps({"say": say, "actions": list(actions)})
+
+
+def test_parse_reply_accepts_bare_fenced_and_prose_wrapped_json():
+    body = act({"kind": "run", "cmd": "ls"}, say="ok")
+    for text in (body, f"```json\n{body}\n```", f"Sure! {body} Hope that helps."):
+        r = parse_reply(text)
+        assert r.say == "ok" and r.actions[0].kind == "run" and r.actions[0].args == {"cmd": "ls"}
+
+
+@pytest.mark.parametrize("text,why", [
+    ("no json here", "no JSON object"),
+    (act({"kind": "launch"}), "kind must be one of"),
+    (act({"kind": "run"}), "non-empty string"),
+    (act({"kind": "run", "cmd": "a\nb"}), "one line"),
+    (act({"kind": "run", "cmd": "x" * 600}), "one line"),
+    (act({"kind": "build", "name": "Bad-Name", "source": "int x() {}"}), "name must match"),
+    (act({"kind": "build", "name": "post", "source": "int post() {}"}), "reserved"),
+    (act({"kind": "build", "name": "ok", "source": "é"}), "ASCII"),
+    (act({"kind": "build", "name": "ok", "source": "x" * 1024}), "at most"),
+    (act({"kind": "ui", "payload": {"title": "", "blocks": []}}), "ui:"),
+    (act({"kind": "persist", "path": "/a", "text": "x" * 70000}), "over"),
+    (json.dumps({"say": 5}), "must be a string"),
+    (act(*[{"kind": "run", "cmd": "ls"}] * (MAX_ACTIONS + 1)), "at most"),
+])
+def test_parse_reply_rejects_with_a_reason(text, why):
+    with pytest.raises(ActionError, match=why):
+        parse_reply(text)
+
+
+def test_run_action_strips_protocol_bytes():
+    assert parse_reply(act({"kind": "run", "cmd": "ls\x04\r"})).actions[0].args["cmd"] == "ls"
+
+
+def test_ui_payload_valid_and_each_rule():
+    assert validate_payload(GOOD) is GOOD
+    bad = [
+        {"title": "T", "blocks": []},
+        {"title": "T" * 81, "blocks": [{"type": "text", "text": "x"}]},
+        {"title": "T", "blocks": [{"type": "marquee"}]},
+        {"title": "T", "blocks": [{"type": "table", "columns": ["a"], "rows": [[1, 2]]}]},
+        {"title": "T", "blocks": [{"type": "table", "columns": ["a"], "rows": [[[1]]]}]},
+        {"title": "T", "blocks": [{"type": "table", "columns": ["a"], "rows": [], "on_row": {"sh": "ls"}}]},
+        {"title": "T", "blocks": [{"type": "chart", "kind": "pie", "labels": [], "series": []}]},
+        {"title": "T", "blocks": [{"type": "chart", "kind": "bar", "labels": ["x"], "series": [{"name": "s", "values": [True]}]}]},
+        {"title": "T", "blocks": [{"type": "form", "fields": [{"name": "bad name!"}], "submit": {"run": "ls"}}]},
+        {"title": "T", "blocks": [{"type": "form", "fields": [{"name": "s", "type": "select"}], "submit": {"run": "ls"}}]},
+        {"title": "T", "blocks": [{"type": "button", "label": "x", "on_click": {"run": "a\nb"}}]},
+        {"title": "T", "blocks": [{"type": "image", "src": "http://evil/x.png"}]},
+        {"title": "T", "blocks": [{"type": "text", "text": "x" * 300_000}]},
+        {"title": "T", "blocks": [{"type": "text", "text": float("nan")}]},
+    ]
+    for p in bad:
+        with pytest.raises(UIError):
+            validate_payload(p)
+
+
+def test_find_payload_and_ui1_convention():
+    assert find_payload("hello\nUI1 " + json.dumps(GOOD) + "\nbye") == GOOD
+    assert find_payload("no ui here") is None
+    for bad in ("UI1 {oops", 'UI1 {"title": "", "blocks": []}'):
+        with pytest.raises(UIError):
+            find_payload(bad)
+
+
+def test_callbacks_are_looked_up_in_the_payload_only():
+    assert callback_of(GOOD, 1) == {"run": "cat {a}"} and callback_of(GOOD, 3) == {"ask": "do {n}"}
+    assert callback_of(GOOD, 4) == {"run": "ls"} and callback_of(GOOD, 6, "go") == {"run": "pwd"}
+    for args in ((GOOD, 0), (GOOD, 6, "nope"), (GOOD, 6), (GOOD, 99), (GOOD, -9)):
+        with pytest.raises(UIError):
+            callback_of(*args)
+
+
+def test_resolve_callback_fills_slots_and_refuses_metacharacters_in_commands():
+    assert resolve_callback({"run": "cat {0} {name}"}, {"0": "a", "name": "b.txt"}) == ("run", "cat a b.txt")
+    assert resolve_callback({"run": "echo {x} {y}"}, {"x": True, "y": None}) == ("run", "echo true ")
+    # an ask is prose, not a command line
+    assert resolve_callback({"ask": "why {x}"}, {"x": "a; b | c\nd"}) == ("ask", "why a; b | c d")
+    for v in ("a;b", "a|b", "a>b", "a<b", "a&b", 'a"b', "a\\b", "a#b", "a\x01b"):
+        with pytest.raises(UIError):
+            resolve_callback({"run": "echo {x}"}, {"x": v})
+    with pytest.raises(UIError):
+        resolve_callback({"run": "echo {x}"}, {})
+
+
+def test_store_round_trip_list_delete_and_atomic_replace(tmp_path):
+    s = DirStore(tmp_path / "docs")
+    assert s.get("/ui/a.json") is None and s.list() == []
+    s.put("/ui/a.json", b"1")
+    s.put("/ui/b.json", b"2")
+    s.put("/sys/history.json", b"3")
+    s.put("/ui/a.json", b"one")
+    assert s.get("/ui/a.json") == b"one" and s.list("/ui/") == ["/ui/a.json", "/ui/b.json"] and len(s.list()) == 3
+    assert not [n for _, _, ns in os.walk(tmp_path) for n in ns if n.endswith("~")]
+    assert s.delete("/ui/a.json") and not s.delete("/ui/a.json") and s.get("/ui/a.json") is None
+    assert s.get("/ui") is None                                   # a directory is not a document
+
+
+def test_store_failed_write_leaves_the_old_document(tmp_path, monkeypatch):
+    s = DirStore(tmp_path)
+    s.put("/a", b"old")
+    monkeypatch.setattr(os, "replace", lambda *a: (_ for _ in ()).throw(OSError("crash")))
+    with pytest.raises(OSError):
+        s.put("/a", b"new")
+    monkeypatch.undo()
+    assert s.get("/a") == b"old"
+
+
+@pytest.mark.parametrize("path", ["a", "/", "/../etc", "/a/../b", "/.hidden", "/a//b", "/a b", "/a/\x00", "", None, "/" + "x" * 65])
+def test_store_refuses_paths_that_could_escape(path, tmp_path):
+    with pytest.raises(ValueError):
+        check_path(path)
+    with pytest.raises(ValueError):
+        DirStore(tmp_path).get(path)
