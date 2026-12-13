@@ -187,7 +187,8 @@ struct Fused {
 
     // ---- RAM (DMA)
     int peek(i64 addr) const { E2 e = load(TMK_MEM, addr); return e.at ? (int)(e.v[0] & 255) : 0; }
-    void poke(i64 addr, int byte, i64 pos) { store(TMK_MEM, addr, E2{(int)pos + 1, {byte, 0}}); }
+    // a poke in an armed turn (a host call) is undone with the turn: keep() logs what it overwrites, as a put does
+    void poke(i64 addr, int byte, i64 pos) { if (armed) keep(TMK_MEM, addr); store(TMK_MEM, addr, E2{(int)pos + 1, {byte, 0}}); }
 };
 
 inline int Fused::step(int token, i64 pos) {

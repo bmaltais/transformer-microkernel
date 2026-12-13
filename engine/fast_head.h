@@ -120,11 +120,18 @@ struct FastHalf {
     }
 
     // DMA: replace what the lines of slope m return (their keys, hence the envelope, stay). Slopes are even integers; without
-    // --snap they carry rounding errors, so one address can own several lines. Not logged: never call while armed.
+    // --snap they carry rounding errors, so one address can own several lines. Logged like setline while armed (a poke in a host
+    // call is undone with its turn); the multiset keeps no log, but its arm-time copy (or the vector copy made when it was converted) restores it.
     bool set_meta(double m, const HullMeta& meta) {
         bool found = false;
         auto set = [&](double b, HullMeta& old) { if (b >= -1e29) { old = meta; found = true; } };
-        if (vec) { for (size_t i = lb_slope(m - 0.5); i < v.size() && v[i].m < m + 0.5; i++) set(v[i].b, v[i].meta); return found; }
+        if (vec) {
+            for (size_t i = lb_slope(m - 0.5); i < v.size() && v[i].m < m + 0.5; i++) {
+                if (v[i].b >= -1e29 && armed && !full && i < base) log.push_back({2, (int)i, v[i]});
+                set(v[i].b, v[i].meta);
+            }
+            return found;
+        }
         _HullCHT::Line k; k.m = m - 0.5;
         for (auto it = ms.lines.lower_bound(k); it != ms.lines.end() && it->m < m + 0.5; ++it) set(it->b, const_cast<HullMeta&>(it->meta));
         return found;

@@ -242,6 +242,12 @@ static int cmd_tas(void) {
     if (ftab[cur->fd[fd]].kind == F_FILE) {   /* the source is read where it lies: a copy would cost 17 instructions a byte */
         int ino = ftab[cur->fd[fd]].ino;
         n = itab[ino].size; b = (unsigned char *)fdata_of(ino);
+    } else if (ftab[cur->fd[fd]].kind == F_HOST) {   /* a host file is read into pbuf (unused while the host serves the pipes): up to FCAP bytes, else refused, not cut */
+        int m;
+        b = (unsigned char *)pbuf_of(0);
+        while ((m = read(fd, b + n, FCAP + 1 - n)) > 0) n = n + m;
+        if (m < 0) { close(fd); err(argv[0], "read failed", argv[1]); return 1; }
+        if (n > FCAP) { close(fd); err(argv[0], "too big (limit 131072 bytes)", argv[1]); return 1; }
     }
     close(fd);
     for (k = 0; k < tas_nsym; k++) tas_hash[tas_slot[k]] = 0;

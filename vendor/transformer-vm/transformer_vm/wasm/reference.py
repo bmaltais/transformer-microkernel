@@ -133,7 +133,7 @@ def _extract_input(tokens):
 # ── WASM interpreter ─────────────────────────────────────────────
 
 
-def run(program, input_str="", max_tokens=1_000_000, input_base=None, trace=False, input_stream=None):
+def run(program, input_str="", max_tokens=1_000_000, input_base=None, trace=False, input_stream=None, host=None):
     """Execute a compiled WASM program.
 
     Returns (instr_count, token_count, output_str) or, if trace=True,
@@ -162,6 +162,12 @@ def run(program, input_str="", max_tokens=1_000_000, input_base=None, trace=Fals
     # engine injects the same byte token at the same point.
     _in_iter = iter(input_stream) if input_stream is not None else None
     _awaiting = False
+    # [transformer-microkernel host call] host(mem, byte), if given, is called where the engine stops for its host: at the program's
+    # "i32.const 6; output" (vcall, byte 6) and at "i32.const 5; output" (wait_input, byte 5, where the engine's host pokes between lines). mem is the
+    # whole memory (a bytearray): the host reads the request and writes its answer into it. After a 6 the next i32.store8 stores 1, as the engine injects
+    # it. Without a host the store keeps its own value, 0. User output of 0x05 / 0x06 elsewhere is plain output.
+    _host_pcs = {i for i in range(1, len(program)) if program[i][0] == "output" and program[i - 1] == ("i32.const", 6)} if host else set()
+    _host_call = False
     # only the "i32.const 5; output" pair (getc_in) signals wait_input; user output of 0x05 does not
     _wait_pcs = {i for i in range(1, len(program)) if program[i][0] == "output" and program[i - 1] == ("i32.const", 5)}
 
@@ -477,6 +483,9 @@ def run(program, input_str="", max_tokens=1_000_000, input_base=None, trace=Fals
             if _awaiting:
                 val = next(_in_iter, 0) & 0xFF
                 _awaiting = False
+            elif _host_call:
+                val = 1
+                _host_call = False
             addr = (stack.pop() + imm) & MASK32
             mem[addr] = val & 0xFF
             token_count += 2
@@ -548,6 +557,11 @@ def run(program, input_str="", max_tokens=1_000_000, input_base=None, trace=Fals
             val = stack.pop() & 0xFF
             if _in_iter is not None and val == 5 and pc in _wait_pcs:
                 _awaiting = True
+                if host:
+                    host(mem, 5)
+            if val == 6 and pc in _host_pcs:
+                host(mem, 6)
+                _host_call = True
             output.append(chr(val))
             token_count += 1
             if trace:

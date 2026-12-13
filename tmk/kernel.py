@@ -105,7 +105,7 @@ def compile_kernel(c_path=KERNEL_C, wasm_path=KERNEL_WASM, txt_path=KERNEL_TXT, 
     return n, input_base
 
 
-MAP_SYMS = ("itab", "cwd")   # statics: their addresses come from the linker map
+MAP_SYMS = ("itab", "cwd", "vfs")   # statics: their addresses come from the linker map (vfs: the host-call block, 8 words)
 
 
 def kernel_defines(c_path=KERNEL_C):
@@ -183,18 +183,26 @@ def session_input(lines) -> bytes:
     return b"".join(ln.encode("utf-8") + b"\n" for ln in lines)
 
 
-def reference_trace(program, script: str, max_tokens=50_000_000, input_stream=None):
+def reference_trace(program, script: str, max_tokens=50_000_000, input_stream=None, host=None):
     """Execute the lowered program with upstream's reference interpreter.
+
+    host(mem, byte): where the engine stops for its host. byte 6: a host call (vfs[0] on, see kernel/microkernel.c vcall), at the program's
+    "i32.const 6; output"; the next store8 then stores 1. byte 5: a wait for the next line, where the engine's host may poke. mem is the whole
+    memory (a bytearray: mem[a:b] reads, mem[a:b] = data writes).
 
     Returns (wasm_instructions_executed, token_trace, stdout)."""
     from transformer_vm.wasm.reference import run
 
-    n_instr, _ntok, out, trace = run(program, script, max_tokens=max_tokens, trace=True, input_stream=input_stream)
+    n_instr, _ntok, out, trace = run(program, script, max_tokens=max_tokens, trace=True, input_stream=input_stream, host=host)
     return n_instr, ["start"] + trace, out
 
 
-def wasmtime_stdout(script: str, wasm_path=KERNEL_WASM, input_stream=None) -> str:
-    """Run the original (unlowered) .wasm in a real WASM engine (wasmtime)."""
+def wasmtime_stdout(script: str, wasm_path=KERNEL_WASM, input_stream=None, host=None) -> str:
+    """Run the original (unlowered) .wasm in a real WASM engine (wasmtime). host(mem, byte): as in reference_trace, called when the program
+    outputs byte 5 (with an input_stream) or 6 (wasmtime cannot tell a vcall from user data of 0x06, so a test must not print one); mem[a:b] slice
+    access to the memory. After a 6 the store8 copies 1 (INPORT), as the engine injects it."""
+    import ctypes
+
     import wasmtime
 
     engine = wasmtime.Engine()
@@ -205,8 +213,15 @@ def wasmtime_stdout(script: str, wasm_path=KERNEL_WASM, input_stream=None) -> st
     box = {}
 
     def output_byte(c):
-        out.append(c & 0xFF)
-        if feed is not None and (c & 0xFF) == 5:  # wait_input: host writes the next byte to INPORT
+        c &= 0xFF
+        out.append(c)
+        if host is not None and (c == 6 or (c == 5 and feed is not None)):   # where the engine stops for its host
+            mem = box["mem"]
+            view = (ctypes.c_ubyte * mem.data_len(store)).from_address(ctypes.addressof(mem.data_ptr(store).contents))
+            host(memoryview(view).cast("B"), c)
+        if host is not None and c == 6:   # the store8 takes 1
+            box["mem"].write(store, b"\x01", INPORT)
+        if feed is not None and c == 5:  # wait_input: host writes the next byte to INPORT
             box["mem"].write(store, bytes([next(feed, 0) & 0xFF]), INPORT)
 
     func = wasmtime.Func(store, wasmtime.FuncType([wasmtime.ValType.i32()], []), output_byte)

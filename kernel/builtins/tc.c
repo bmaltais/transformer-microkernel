@@ -787,10 +787,8 @@ static int cmd_tc(void) {
         else out = argv[i];
     }
     if (!out) { err("tc", "usage: tc in.c [-n name] -o out.tas", 0); return 1; }
-    tc_n = slurp(1);
+    tc_n = slurp(1);   /* a source of 128 KiB or more is refused there ("too big"), never cut */
     if (tc_n < 0) return 1;
-    if (tc_n >= PIPECAP) tc_n = PIPECAP - 1;
-    iobuf[tc_n] = 0;
     tc_gen++; tc_eat = -1;
     if (!tc_cls['a']) {                        /* the byte tables are built once */
         for (i = 'a'; i <= 'z'; i++) tc_cls[i] = 4;
@@ -843,7 +841,7 @@ static int cmd_tc(void) {
     if (tc_bad) return 1;
     fd = open(out, M_TRUNC);
     if (fd < 0) { err("tc", "cannot write", out); return 1; }
-    write(fd, tc_ob, tc_on);
-    close(fd);
+    i = write(fd, tc_ob, tc_on);
+    if (close(fd) < 0 || i != tc_on) { err("tc", "write failed", out); return 1; }
     return 0;
 }
