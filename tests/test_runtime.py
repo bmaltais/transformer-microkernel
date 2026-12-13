@@ -178,6 +178,21 @@ def test_a_long_context_refreshes_the_session(rt, monkeypatch):
     print(f"refresh: {swap:.1f}s, context {before} -> {s['context_tokens']}")
 
 
+def test_a_runaway_turn_stops_before_the_kernel_misreads(rt, monkeypatch):
+    monkeypatch.setattr(RT, "HARD_TOKENS", rt._ctx + 200_000)
+    monkeypatch.setattr(RT, "REFRESH_TOKENS", 10**9)
+    assert rt.run(LONG)["aborted"] == "max_tokens"
+    assert rt.run("pwd")["text"].strip() == rt._cwd
+
+
+def test_a_dead_engine_is_replaced_and_the_session_comes_back(rt):
+    rt.run("echo kept > /tmp/kept")
+    rt.shell.sh.p.kill()
+    rt.shell.sh.p.wait(10)
+    assert rt.run("cat /tmp/kept")["text"] == "kept\n"
+    assert any("restored" in n for n in rt.notes)
+
+
 def test_cancel_is_bit_exact(tmp_path):
     """A cancelled line leaves the session exactly where it was: same token trace as a session that never saw it."""
     lines = ["mkdir /home/u", "cd /home/u", "echo hi > f", "cat f"]

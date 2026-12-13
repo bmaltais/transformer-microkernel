@@ -66,7 +66,7 @@ Shell: ; separators, | pipes (4 stages), > >> < redirection, "quotes", # comment
 A new command is built from Tiny C by tc -> tas -> POST and stays after restarts. Subset: one function `int <name>()` with the
 tool's name, no arguments; int variables (max 16); + - * / % == != < <= > >= ! unary -, parentheses (no && || ++ += for, no arrays,
 pointers, helper functions or includes); if/else, while, return, blocks; decimal and 'c' constants; output with putc(c), puti(n),
-puts("text") (adds a newline) and print("text"). Source at most 1023 bytes of ASCII. Example, build name "roll":
+puts("text") (adds a newline) and print("text"). Source at most 1023 bytes of ASCII. A name that is already a command cannot be built again: pick a new one. Example, build name "roll":
 {example}
 UI: {ui}
 A tool may also print one line "UI1 " + JSON payload; the host draws it and hides the line. Prefer a ui action.
@@ -212,7 +212,11 @@ class Cockpit:
                 cancelled = True
                 self._status("cancelled")
             except Exception as e:   # noqa: BLE001 - the turn must always end with `done`
-                self._emit("error", text=f"{type(e).__name__}: {e}")
+                cancelled = self._cancel.is_set()   # a cancelled listing or file write surfaces as an exception of the runtime
+                if cancelled:
+                    self._status("cancelled")
+                else:
+                    self._emit("error", text=f"{type(e).__name__}: {e}")
             return self._emit("done", ok=ok and not cancelled, cancelled=cancelled, seconds=round(time.monotonic() - t0, 3))
         finally:
             self._running = False
@@ -658,6 +662,10 @@ def open_cockpit(opts):
     store = open_store(state)
     brains_file = opts.brains or next((p for p in [os.path.join(state, "brains.toml")] if os.path.exists(p)), None)
     net = Net(allow=tuple(opts.net_allow or ())) if opts.net else None
+    brains = load_brains(brains_file)     # before the weights boot: a typo in the registry should fail at once
     runtime = Runtime(state, threads=getattr(opts, "threads", 1), **{k: v for k, v in (
         ("turn_max_tokens", getattr(opts, "turn_max_tokens", 0)), ("turn_timeout_ms", getattr(opts, "turn_timeout_ms", 0))) if v})
-    return Cockpit(runtime, Router(load_brains(brains_file), store), store, net)
+    ck = Cockpit(runtime, Router(brains, store), store, net)
+    for note in runtime.notes:
+        ck._say_out(note, "startup")
+    return ck

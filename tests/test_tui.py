@@ -25,6 +25,9 @@ class FakeCockpit:
         self.words = ["cat", "ls", "/home/", "/hub", "/home/a", "/home/b"]
         self.n = 0
 
+    def events(self, since=0):
+        return [{"id": 1, "turn": 0, "type": "output", "text": "a note from startup", "cmd": "startup"}]
+
     def subscribe(self, fn):
         self.subs.append(fn)
         return lambda: self.subs.remove(fn) if fn in self.subs else None

@@ -72,13 +72,19 @@ Runtime(state_dir, threads=1, turn_max_tokens=30_000_000, turn_timeout_ms=0)
 .run(cmd) -> dict                     # {"text", "tokens", "seconds", "missing": [names], "aborted": str | None}
 .details(path=".") -> list[dict]      # [{"name", "type": "dir"|"file", "size"}] from the kernel's own ls + stat
 .write_file(path, text)               # ramfs, through echo lines; ValueError over 1023 bytes or not printable ASCII
-.build(name, source) -> dict          # tc -> tas -> POST -> live splice: {"ok", "stage": "tc"|"tas"|"post"|"done", "error", "post"}
+.build(name, source) -> dict          # tc -> tas -> POST -> live splice: {"ok", "stage": "name"|"write"|"tc"|"tas"|"post"|"done", "error", "post", "aborted"}
 .commands() -> set[str]               # everything the kernel can dispatch now, grown tools included
 .paths(prefix) -> list[str]           # for Tab completion, from a cached listing (never runs the kernel mid-keystroke)
 .cancel() -> bool                     # aborts the running kernel turn; its state is rolled back
+.notes -> list[str]                   # what the user should know (a reseeded kernel, a damaged session file)
 .stats() -> dict                      # tok_s, context_tokens, instructions, tools, weights_mb, post
 .close()
 ```
+- A cancelled turn reports `aborted: "cancelled"` (`run`, `build`) or raises (`details`, `write_file`). A missing path raises
+  `FileNotFoundError`; a state dir in use raises `StateLocked`.
+- One turn never runs the context past 3.4M tokens, because the kernel misreads past about 3.7M. Between turns the session is
+  rebooted and replayed when it gets close, or when the engine has died.
+- A grown name cannot be replaced yet: the first splice of a name wins in the dispatch chain, so `build` refuses it.
 
 ### `dialect` (tmk/dialect.py)
 ```python

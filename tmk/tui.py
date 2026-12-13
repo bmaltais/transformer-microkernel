@@ -346,6 +346,8 @@ class Tui(App):
         self.query_one("#transcript").anchor()
         self.query_one("#search").display = False
         self.query_one(Prompt).focus()
+        for ev in self.cockpit.events():    # what was said before the screen existed (startup notes, a turn from --ui)
+            self.show(ev)
         self.unsubscribe = self.cockpit.subscribe(lambda ev: self.post_message(Incoming("event", ev)))
         threading.Thread(target=self.poll, daemon=True).start()
         self.set_interval(0.25, self.refresh_status)

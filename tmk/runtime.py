@@ -283,7 +283,7 @@ class Runtime:
     def _armed(self):
         """Per-turn limits on for raw turns (`sh.run(line)` with no arguments); off again after."""
         sh = self.shell.sh
-        sh.set_limit(self.turn_max, self.turn_ms)
+        sh.set_limit(self._budget(), self.turn_ms)
         try:
             yield sh
         finally:
@@ -323,12 +323,21 @@ class Runtime:
             raise RuntimeError(f"could not undo {line!r}: {r.get('error')}")
         return st["stdout"]
 
+    def _budget(self):
+        """Tokens one turn may use: the user's limit, but never past HARD_TOKENS. A tool that loops for ever would otherwise reach
+        the point where the kernel misreads, and take the session down, long before a larger limit stops it."""
+        room = max(HARD_TOKENS - self._ctx, 100_000)
+        return min(self.turn_max, room) if self.turn_max else room
+
     def _refresh(self, extra=0):
-        """Reboot onto a fresh context (hot_swap) when it has grown near the point where the kernel misreads. `extra` is what
-        the coming operation will add."""
+        """Reboot onto a fresh context (hot_swap) when it has grown near the point where the kernel misreads, or when the engine
+        died. `extra` is what the coming operation will add."""
         ctx = self._ctx
-        if ctx <= self._base_ctx + REFRESH_MARGIN or (ctx <= REFRESH_TOKENS and ctx + extra <= HARD_TOKENS):
+        dead = self.shell.sh.p.poll() is not None
+        if not dead and (ctx <= self._base_ctx + REFRESH_MARGIN or (ctx <= REFRESH_TOKENS and ctx + extra <= HARD_TOKENS)):
             return
+        if dead:
+            self.notes.append("the engine had stopped; the session was restored from its log")
         sw = self.shell.hot_swap()
         self._ctx = self._base_ctx = self.shell.sh.boot["context"] + sw["replay_tokens"]
         with self._st:
@@ -342,6 +351,7 @@ class Runtime:
         cmd = sanitize(cmd)
         with self._op("run"):
             self._refresh()
+            self.shell.turn_max_tokens = self._budget()
             with self._cancellable_turns():
                 step = self.shell.run(cmd)
             miss = missing_commands(step["stdout"])
@@ -365,6 +375,7 @@ class Runtime:
             self._refresh(len(cmds) * BUILD_LINE_TOKENS)
             with self._cancellable_turns():
                 for c in cmds:
+                    self.shell.turn_max_tokens = self._budget()
                     step = self.shell.run(c)
                     if step.get("aborted"):
                         raise Aborted(step["aborted"])

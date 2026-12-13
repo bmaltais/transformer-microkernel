@@ -443,6 +443,17 @@ def test_a_missing_folder_is_a_plain_error(make):
     assert not ck.submit("ls -al nope")["ok"] and texts(ck, "error") == ["ls: nope: no such file or directory"]
 
 
+def test_a_cancelled_listing_is_a_cancelled_turn_not_an_error(make):
+    ck, rt = make()
+
+    def slow(path="."):
+        ck.cancel()
+        raise RuntimeError("details aborted (cancelled)")
+    rt.details = slow
+    done = ck.submit("ls -al")
+    assert done["cancelled"] and not done["ok"] and texts(ck, "error") == []
+
+
 def test_history_persists_is_bounded_and_complete_works(make, tmp_path):
     store = DirStore(tmp_path / "h")
     ck, rt = make(store=store)
