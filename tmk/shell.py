@@ -62,6 +62,24 @@ def _chunks(fs):
     return {h for _, d in fs.files().items() if isinstance(d, BigFile) for h in d.chunks}
 
 
+def merge_boot(boot, user):
+    """The files of the session: the boot ramfs (the weight-native files) with the user's index over it. A boot entry under a path where
+    the user's index has a FILE is dropped: the user's name wins (a file cannot hold the boot files that were a folder's)."""
+    from .userfs import K_FILE, UserFS
+
+    files = {p for p, (k, _) in user.entries.items() if k == K_FILE}
+
+    def under_file(p):
+        p = p.rpartition("/")[0]
+        while p:
+            if p in files:
+                return True
+            p = p.rpartition("/")[0]
+        return False
+
+    return UserFS({**{p: e for p, e in boot.entries.items() if not under_file(p)}, **user.entries}, user.cwd)
+
+
 def boot_checkpoint_path(model, program, ckpt_dir=None):
     """Post-boot engine checkpoint file for this model/program (Issue #8). The engine only loads it when its embedded key
     (model + program size/mtime, program sha256, boot prompt, engine format) matches, so rebuilt, grown or hot-swapped
@@ -224,7 +242,7 @@ class LiveShell:
         boot = dma.dump(self)
         if boot is None:
             raise RuntimeError("the kernel's boot files cannot be read")
-        merged = UserFS({**boot.entries, **self.userfs.entries}, self.userfs.cwd)
+        merged = merge_boot(boot, self.userfs)
         pol = policy.effective(policy.load(self.state)[0])
         self.vfs = VFS(merged, self.state.blobs, max_bytes=pol.fs_bytes, max_files=pol.fs_files, read=pol.read, write=pol.write)
         errors += [f"{p} cannot be mounted" for p in self.vfs.rejected]

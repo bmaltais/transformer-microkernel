@@ -195,6 +195,19 @@ def test_a_removed_working_folder_spoils_relative_paths_only_and_the_state_reope
         assert out(again, "pwd") == "/\n" and out(again, "cat /g") == "y\n"
 
 
+def test_a_persisted_file_under_a_path_the_user_made_a_file_does_not_stop_the_state_from_opening(tmp_path):
+    state = str(tmp_path / "s")
+    with Runtime(state) as rt:
+        assert rt.run("mkdir /d; echo hi > /d/f; mkdir /d/e; echo e > /d/e/f")["text"] == ""
+        assert rt.run("persist /d/f")["text"].startswith("TMKW1 /d/f") and rt.run("persist /d/e/f")["text"].startswith("TMKW1 /d/e/f")
+        assert rt.run("rm /d/f /d/e/f; rm /d/e; rm /d; echo mine > /d")["text"] == ""
+    for text in ("mine\n", "mine\nmore\n"):                                    # the user's /d wins at every open, and write-back stays on
+        with Runtime(state) as rt:
+            assert rt.run("cat /d")["text"] == text and not rt.shell.sh._mount_had_errors
+            assert rt.run("echo more >> /d")["text"] == ""
+    assert saved(U.StateDir(state))["/d"] == b"mine\nmore\nmore\n"
+
+
 def test_the_typed_console_saves_a_line_at_once_and_says_what_it_cannot_load(tmp_path):
     from types import SimpleNamespace
 

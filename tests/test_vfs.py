@@ -222,6 +222,15 @@ def test_a_mount_skips_what_it_cannot_hold(store):
     assert v.read_file("/missing/parent") == b"x"
 
 
+def test_a_mount_rejects_an_entry_under_a_file_and_never_raises(store):
+    fs = U.UserFS()
+    fs.set_file("/d", b"mine\n")
+    fs.set_file("/d/f", b"x")
+    fs.set_file("/d/e/f", b"x")
+    v = V.VFS(fs, store)
+    assert sorted(v.rejected) == ["/d/e/f", "/d/f"] and v.read_file("/d") == b"mine\n"
+
+
 # ------------------------------------------------------------------ content
 def test_a_file_over_128_kib_and_one_of_tens_of_mb_streamed_by_128_kib_writes(k, store):
     data = pattern(300_000)

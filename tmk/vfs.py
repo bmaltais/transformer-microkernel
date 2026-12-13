@@ -762,6 +762,8 @@ class VFS:
         if not names:
             raise ValueError("cannot mount at the root")
         parent = self._mkdirs("/" + "/".join(names[:-1]))
+        if parent is None:
+            raise ValueError(f"{path} is under a file")
         old = parent.lookup(names[-1])
         if old is not None:
             if old.kind != DIR or next(iter(old.names(0)), None) is not None:
@@ -781,29 +783,30 @@ class VFS:
         return names if all(_valid_name(n) for n in names) else None
 
     def _mkdirs(self, path):
+        """The folder at `path`, made with the folders above it; None when a part of it is a file."""
         parent = self.root
         for name in self._split(path) or []:
             child = parent.lookup(name)
             if child is None:
                 child = parent.create(name, DIR)
                 self.count += 1
+            elif child.kind != DIR:
+                return None
             parent = child
         return parent
 
     def _mount_fs(self, fs: UserFS):
         dirs = sorted((p for p, (k, _) in fs.entries.items() if k == K_DIR), key=lambda p: (p.count("/"), p))
         for p in dirs:
-            if self._split(p) is None:
+            if self._split(p) is None or self._mkdirs(p) is None:
                 self.rejected.append(p)
-            else:
-                self._mkdirs(p)
         for p, content in sorted(fs.files().items()):
             names = self._split(p)
             if not names or (not isinstance(content, BigFile) and content.translate(None, FILE_BYTES)):
                 self.rejected.append(p)
                 continue
             parent = self._mkdirs("/" + "/".join(names[:-1]))
-            if parent.lookup(names[-1]) is not None:
+            if parent is None or parent.lookup(names[-1]) is not None:
                 self.rejected.append(p)
                 continue
             f = parent.create(names[-1], FILE)
