@@ -121,6 +121,18 @@ wait_input protocol and the `sanitize()` control-byte filter.
   the first fixture); it adds the reported helper-call program (`hc`: negative `/` `%`, `INT_MIN` printing, `x/0`, `x%0`)
   and a cross-session check that a tool spliced earlier still runs.
 
+## Real tools in Tiny C ([#23](https://github.com/bmaltais/transformer-microkernel/issues/23)) - on `feat/23-*` (pending review)
+- A grown tool is a program, not a one-liner: `tc` takes functions in any order, `int` `char` `char *` `int *` `char **`, arrays,
+  strings, `for`/`break`/`continue`, `argc`/`argv`, `open`/`read`/`getc`/`getchar`; `tas` takes functions, 16384 instructions and 4096 labels;
+  a file or pipe holds 128 KiB (was 1 KiB). The big buffers sit at fixed addresses (memory map in `kernel/microkernel.c`).
+- A compiled tool cannot damage the kernel: it stores only through `tmk_sb`/`tmk_sw`, which write inside its 128 KiB of tool RAM and
+  nowhere else.
+- The cockpit's engine runs a 200M token session (`--max-gen`; other users keep 50M); a build step has its own budget and a build that
+  does not fit in what is left of the session starts in a new one. Typed text (`write_file`, `persist`) stays at 1 KiB: a typed byte
+  costs about 1000 tokens.
+- Proof: `tests/test_tc_tools.py` builds `topwords`, a UI card, a 491 line program and a tool that writes through wild pointers through
+  `Runtime.build` on the real engine, and upgrades a state dir made by the old kernel (`tests/fixtures/old_state`).
+
 ## Milestone 1: Fast CPU engine ([#8](https://github.com/bmaltais/transformer-microkernel/issues/8)) - done (on `main` at `6a85d7b`)
 
 Bit-exact engine speedups (token traces identical to the previous engine and the reference interpreter):

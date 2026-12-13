@@ -1250,6 +1250,7 @@ class EvolvingShell:
 
         self.post_check, self.post_max_tokens, self.post_timeout_ms = post_check, post_max_tokens, post_timeout_ms
         self.turn_max_tokens, self.turn_timeout_ms = gate.pop("turn_max_tokens", None), gate.pop("turn_timeout_ms", None)
+        self.max_gen = gate.pop("max_gen", None)   # the live engine's session limit (--max-gen); None = the engine's default
 
         self.live = live
         self.ev = Evolver(live, proposer, log_path, min_gain=min_gain, **gate)
@@ -1276,7 +1277,7 @@ class EvolvingShell:
                 lost = refresh_code(self.state, base_dir, live)   # the marker stays until rebuild_user_code is done
                 recovered = self.interrupted
         self.sh = LiveShell(live.path("bin"), live.path("txt"), threads=threads,
-                            state_dir=self.state, base_abi=getattr(self, "base_abi", None))
+                            state_dir=self.state, base_abi=getattr(self, "base_abi", None), max_gen=self.max_gen)
         if self.state is not None:
             self.restored = {"mount": self.sh.mounted}
         self.gen = live.generation
@@ -1409,7 +1410,7 @@ class EvolvingShell:
         try:
             with self.ev.lock:  # artifacts are consistent while we start the new engine
                 gen = self.live.generation
-                new = self._LS(self.live.path("bin"), self.live.path("txt"), threads=self.threads)
+                new = self._LS(self.live.path("bin"), self.live.path("txt"), threads=self.threads, max_gen=self.max_gen)
             if self.state is not None:   # Milestone 2: carry the ramfs by dump + mount (no replay log)
                 from .userfs import dump_live, mount_live
 

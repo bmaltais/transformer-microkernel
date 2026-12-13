@@ -535,11 +535,12 @@ def wfs_program(prog, ksyms, path, data):
 
 def parse_wfs_frames(stdout):
     """TMKW1 frames emitted by the in-weights 'persist' builtin:
-       TMKW1 <abs path> <size> <s1> <s2>\n<2*size hex>\n   (s1 = sum of bytes, s2 = sum of running s1)."""
+       TMKW1 <abs path> <size> <s1> <s2>\n<2*size hex>\n   (s1 = sum of bytes, s2 = sum of running s1, both printed as signed
+       32-bit integers: s2 passes 2^31 at about 6 KB of text, so a larger file prints it negative)."""
     import re
 
     out = []
-    for m in re.finditer(r"TMKW1 (\S+) (\d+) (\d+) (\d+)\n([0-9a-f]*)\n", stdout):
+    for m in re.finditer(r"TMKW1 (\S+) (\d+) (-?\d+) (-?\d+)\n([0-9a-f]*)\n", stdout):
         path, n, s1, s2, hx = m.group(1), int(m.group(2)), int(m.group(3)), int(m.group(4)), m.group(5)
         if len(hx) != 2 * n:
             raise ValueError(f"TMKW1 {path}: {len(hx)} hex digits for {n} bytes")
@@ -547,7 +548,7 @@ def parse_wfs_frames(stdout):
         a = b2 = 0
         for x in data:
             a += x; b2 += a
-        if (a, b2) != (s1, s2):
+        if (a & 0xFFFFFFFF, b2 & 0xFFFFFFFF) != (s1 & 0xFFFFFFFF, s2 & 0xFFFFFFFF):
             raise ValueError(f"TMKW1 {path}: checksum mismatch")
         out.append((path, data))
     return out

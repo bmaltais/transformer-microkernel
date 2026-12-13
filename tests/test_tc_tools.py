@@ -1,0 +1,310 @@
+"""Issue #23, the acceptance proof: tools written in Tiny C really work, through Runtime.build (tc -> tas -> verifier -> dry run ->
+POST -> live splice) on the real engine. One Runtime serves the whole module; each test builds its own tools and checks what they
+print against Python, computed independently of the kernel."""
+import collections
+import json
+import os
+import re
+import shutil
+import sys
+import time
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from tmk import layers as L  # noqa: E402
+from tmk import runtime as RT  # noqa: E402
+from tmk import ui_schema, userfs as U  # noqa: E402
+from tmk.cockpit import TINY_C_EXAMPLE  # noqa: E402
+from tmk.kernel import KERNEL_BIN, KERNEL_TXT  # noqa: E402
+from tmk.runner import ENGINE  # noqa: E402
+from tmk.runtime import Runtime  # noqa: E402
+from tmk.selfcheck import nonce, post_cmd, post_ok  # noqa: E402
+from tmk.shell import strip_echo  # noqa: E402
+
+pytestmark = [pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first"),
+              pytest.mark.xdist_group("tc_tools")]   # one shared session: one worker, in order
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SOURCES = os.path.join(HERE, "tc_tools")
+WORDS = ("tiny compiler weights kernel token circuit attention signal model engine memory pointer array string loop branch "
+         "stack frame label symbol splice verify budget session record output input buffer socket thread window screen").split()
+
+
+def source(name):
+    return open(os.path.join(SOURCES, name + ".c")).read()
+
+
+def make_text(seed=5):
+    """A few KB of words, upper and lower case, with punctuation and line ends."""
+    out, x = [], seed
+    for i in range(520):
+        x = (x * 1103515245 + 12345) % 2**31
+        w = WORDS[(x >> 8) % (3 + (x >> 20) % (len(WORDS) - 3))]
+        out.append(w.capitalize() if i % 11 == 0 else w)
+        out.append(".\n" if i % 17 == 16 else ", " if i % 7 == 6 else " ")
+    return "".join(out)
+
+
+def top_words(text, n=3):
+    """The n most frequent words, most frequent first, ties by first appearance: 'count word' lines."""
+    words = [w.lower()[:15] for w in re.findall(r"[A-Za-z]+", text)]
+    first = {}
+    for i, w in enumerate(words):
+        first.setdefault(w, i)
+    count = collections.Counter(words)
+    best = sorted(count, key=lambda w: (-count[w], first[w]))[:n]
+    return "".join(f"{count[w]} {w}\n" for w in best)
+
+
+TEXT = make_text()
+BUILDS = []   # (tool, source bytes, tc tokens, tc seconds, tas tokens, tas seconds, whole build seconds)
+
+
+@pytest.fixture(scope="module")
+def rt(tmp_path_factory):
+    state = U.StateDir(str(tmp_path_factory.mktemp("tc_tools")))
+    fs = U.UserFS(cwd="/home")
+    for d in ("/tmp", "/home"):
+        fs.set_dir(d)
+    fs.set_file("/home/words.txt", TEXT.encode())
+    fs.set_file("/home/canary", b"do not touch\n")
+    fs.set_file("/home/empty", b"")
+    U.save_userfs(state, fs, L.compute_base_abi_hash(KERNEL_TXT))
+    r = Runtime(state.path)
+    real, steps = Runtime._raw, []
+
+    def raw(self, sh, line):
+        t0 = time.time()
+        st = real(self, sh, line)
+        steps.append((line.split()[0], st["generated_tokens"], time.time() - t0))
+        return st
+    Runtime._raw = raw
+    r._steps = steps
+    yield r
+    Runtime._raw = real
+    r.close()
+    for row in BUILDS:
+        print("build %-9s %5d bytes: tc %9d tokens %5.2fs, tas %9d tokens %5.2fs, %5.1fs in all" % row)
+
+
+def build(rt, name, src):
+    rt._steps.clear()
+    t0 = time.time()
+    res = rt.build(name, src)
+    step = lambda k: ([s for s in rt._steps if s[0] == k] or [(k, 0, 0.0)])[-1]   # noqa: E731
+    tc, tas = step("tc"), step("tas")
+    BUILDS.append((name, len(src), tc[1], tc[2], tas[1], tas[2], time.time() - t0))
+    return res
+
+
+def built(rt, name, src):
+    res = build(rt, name, src)
+    assert res["ok"] and res["stage"] == "done" and res["post"]["ok"], res
+    return res
+
+
+def out(rt, cmd):
+    r = rt.run(cmd)
+    assert r["aborted"] is None and not r["missing"], r
+    return r["text"]
+
+
+def state_of(rt):
+    """Everything a tool could damage: the files, the process table, the listing, and the kernel's own self-test."""
+    sh = rt.shell.sh
+    files = U.dump_live(sh).files()
+    seed = nonce()
+    assert post_ok(sh.run(post_cmd(seed))["stdout"], seed)
+    sh.history.pop(), sh.steps.pop()
+    table = [ln for ln in out(rt, "ps").splitlines() if not ln.endswith(" ps")]   # `ps` lists itself, with a pid that grows
+    return files, table, out(rt, "ls /home"), out(rt, "pwd")
+
+
+def test_topwords_reads_a_file_and_a_pipe(rt):
+    """Helper functions, global arrays, argv, open and read, getchar."""
+    assert 3000 < len(TEXT) < 8000
+    built(rt, "topwords", source("topwords"))
+    want = top_words(TEXT)
+    assert out(rt, "topwords /home/words.txt") == want
+    assert out(rt, "cat /home/words.txt | topwords") == want
+    assert out(rt, "topwords /home/empty") == ""
+    # a file that is not there: the tool says so (its exit status is 1; the kernel's shell does not show a status) and goes on
+    assert out(rt, "topwords /home/nothing") == "topwords: no such file\n"
+    assert out(rt, "topwords /home") == "topwords: no such file\n"             # a directory is not a file either
+    assert out(rt, "topwords /home/words.txt") == want                         # tool RAM starts clean at every run
+
+
+def card():
+    rows = ",".join(f'["step {i}",{i * i}]' for i in range(1, 7))
+    text = ("This card was drawn by a tool grown inside the transformer weights: written in Tiny C, compiled by tc, assembled by tas, "
+            "checked by the verifier, a dry run and the self-test, then spliced into the running model with no restart.")
+    return ('{"title":"Hello from the weights","blocks":[{"type":"text","text":"' + text + '"},{"type":"table","columns":["name",'
+            '"square"],"rows":[' + rows + ']},{"type":"button","label":"Run again","on_click":{"run":"hello"}}]}')
+
+
+def c_literals(text):
+    """print("...") statements of 50 characters each: the C that prints `text`."""
+    esc = lambda s: s.replace("\\", "\\\\").replace('"', '\\"')   # noqa: E731
+    return "".join(f'  print("{esc(text[i:i + 50])}");\n' for i in range(0, len(text), 50))
+
+
+def test_hello_prints_a_ui_card_that_the_schema_accepts(rt):
+    payload = card()
+    assert len(payload) > 400
+    rows_at = payload.index('"rows":[') + len('"rows":[')
+    rows_end = payload.index("]]", rows_at) + 1
+    # the rows of the table are computed in the tool (a loop and puti); everything around them is literal text
+    src = ("int hello() {\n  int i;\n  print(\"UI1 \");\n" + c_literals(payload[:rows_at]) + "  for (i = 1; i <= 6; i++) {\n"
+           "    if (i > 1) putc(',');\n    print(\"[\\\"step \"); puti(i); print(\"\\\",\"); puti(i * i); putc(']');\n  }\n"
+           + c_literals(payload[rows_end:]) + "  putc('\\n');\n  return 0;\n}\n")
+    built(rt, "hello", src)
+    got = out(rt, "hello")
+    assert got == "UI1 " + payload + "\n" and len(got) > 400
+    shown = ui_schema.find_payload(got)
+    assert shown["title"] == "Hello from the weights" and [b["type"] for b in shown["blocks"]] == ["text", "table", "button"]
+    assert shown["blocks"][1]["rows"][5] == ["step 6", 36]
+
+
+def test_wild_stores_leave_the_files_the_processes_and_post_alone(rt):
+    """A tool that writes past its array, through a wild pointer, and into argv: every store outside tool RAM is dropped."""
+    wild = """char buf[16];
+int arr[4];
+int wild(int argc, char **argv) {
+  int i;
+  char *p;
+  int *q;
+  for (i = 0 - 100000; i < 6000000; i += 4093) buf[i] = 65;       /* the buffers, the tables and every file of the kernel */
+  for (i = 0 - 100000; i < 6000000; i += 4099) arr[i] = 1234567;
+  p = buf + 5000000;
+  p[0] = 66;
+  p = buf - 1000;
+  *p = 67;
+  q = arr + 70000;
+  *q = 5;
+  p = 0;
+  p[0] = 1;
+  p = argv[0];
+  p[0] = 88;
+  p[1] = 89;
+  argv[1] = buf;
+  argv[0] = 0;
+  argv[argc + 3] = buf;
+  puti(argc);
+  putc(' ');
+  puts(argv[1]);
+  return 0;
+}
+"""
+    before = state_of(rt)
+    built(rt, "wild", wild)
+    assert state_of(rt) == before                                   # building it changed nothing either
+    for _ in range(2):
+        assert out(rt, "wild one two") == "3 one\n"
+        assert state_of(rt) == before
+    assert out(rt, "cat /home/canary") == "do not touch\n" and out(rt, "pwd") == "/home\n"
+    assert out(rt, "topwords /home/words.txt") == top_words(TEXT)    # an earlier tool still runs: the dispatch chain is whole
+
+
+def test_primes_and_a_tool_in_the_old_style_still_build_and_run(rt):
+    primes = """int primes() {
+  int n = 2, d, p, c = 0;
+  while (n < 60) {
+    d = 2;
+    p = 1;
+    while (d * d <= n) {
+      if (n % d == 0) p = 0;
+      d = d + 1;
+    }
+    if (p) { puti(n); putc(' '); c = c + 1; }
+    n = n + 1;
+  }
+  putc('\\n');
+  puti(c);
+  putc('\\n');
+  return 0;
+}
+"""
+    old = "int roll() {\n  int i = 1;\n  while (i <= 5) { puti(i * i); putc(' '); i = i + 1; }\n  putc('\\n');\n  return 0;\n}"
+    built(rt, "primes", primes)
+    built(rt, "roll", old)
+    assert out(rt, "primes") == "2 3 5 7 11 13 17 19 23 29 31 37 41 43 47 53 59 \n17\n"
+    assert out(rt, "roll") == "1 4 9 16 25 \n"
+
+
+def test_the_example_in_the_prompt_compiles_and_runs(rt):
+    name = re.search(r"int (\w+)\(", TINY_C_EXAMPLE)[1]
+    assert len(TINY_C_EXAMPLE) < 600 and "argv" in TINY_C_EXAMPLE
+    built(rt, name, TINY_C_EXAMPLE)
+    assert out(rt, f"{name} /home/words.txt") == f"{TEXT.count(chr(10))} lines\n"
+    assert out(rt, f"{name} /home/nothing").endswith("no such file\n") and out(rt, name).startswith("usage")
+
+
+def test_the_dry_run_starts_a_tool_with_no_arguments_and_refuses_one_that_never_ends(rt):
+    twice = """int twice(int argc, char **argv) {
+  if (argc != 2) { puts("usage: twice WORD"); return 1; }
+  puts(argv[1]);
+  puts(argv[1]);
+  return 0;
+}
+"""
+    built(rt, "twice", twice)                                       # it needs an argument and checks argc: the dry run passes
+    assert out(rt, "twice") == "usage: twice WORD\n" and out(rt, "twice hi") == "hi\nhi\n"
+    spin = "int spin() {\n  int c = 0;\n  while (c != 'x') c = getchar();\n  return 0;\n}\n"
+    before, tools = state_of(rt), rt.tools()
+    res = build(rt, "spin", spin)                                   # getchar gives -1 for ever on empty input
+    assert not res["ok"] and res["stage"] == "tas" and "dry run" in res["error"] and "end on empty input" in res["error"], res
+    assert rt.tools() == tools and "spin" not in rt.commands() and state_of(rt) == before   # the session goes on, nothing changed
+    assert out(rt, "twice yes") == "yes\nyes\n"
+    res = build(rt, "negret", "int negret() {\n  puts(\"x\");\n  return 0 - 1;\n}\n")     # a negative status reads as 'command not found'
+    assert not res["ok"] and "negative" in res["error"] and "negret" not in rt.commands()
+    hang = "int hang(int argc, char **argv) {\n  if (argc < 2) return 0;\n  while (1) argc = argc + 1;\n  return 0;\n}\n"
+    built(rt, "hang", hang)                                         # ends on empty input, so the dry run lets it in
+    t0 = time.time()
+    r = rt.run("hang now")                                          # a user command that never ends is cut at HARD_TOKENS
+    assert r["aborted"] == "max_tokens" and time.time() - t0 < 30
+    assert state_of(rt)[2:] == before[2:] and out(rt, "twice again") == "again\nagain\n"
+
+
+def test_a_300_line_program_builds_and_runs(rt):
+    from suite_ref import SUITE_OUT   # noqa: PLC0415
+    src = source("suite")
+    assert src.count("\n") > 300
+    built(rt, "suite", src)
+    r = rt.run("suite")
+    assert r["text"] == SUITE_OUT and r["aborted"] is None
+    print(f"suite: {src.count(chr(10))} lines, {len(src)} bytes; run {r['tokens']} tokens in {r['seconds']}s")
+
+
+@pytest.mark.slow
+def test_a_state_dir_of_the_old_kernel_upgrades(tmp_path):
+    """tests/fixtures/old_state was made by the build before #23 (13284 instructions, 1 KiB files, one-function Tiny C; make.py there
+    says how): files, a /src tool (rebuilt now by the new tc), a built tool with no source (its old frame is spliced onto the new
+    weights) and the cwd must all come through. The old weights are not kept in the fixture: a placeholder stands where the
+    upgrade looks for them, which is all it needs of them."""
+    state = str(tmp_path / "state")
+    shutil.copytree(os.path.join(HERE, "fixtures", "old_state"), state)
+    with open(os.path.join(state, "code", "microkernel.bin"), "wb") as f:
+        f.write(b"the old weights")
+    r = Runtime(state)
+    try:
+        assert any("base kernel changed" in n for n in r.notes), r.notes
+        assert not [n for n in r.notes if "could not" in n], r.notes
+        assert r.tools() == {"squares", "cubes"}
+        assert out(r, "pwd") == "/home\n" and out(r, "cat data.txt") == "old data\nsecond line\n"
+        assert out(r, "cat docs/note.txt") == "kept across the upgrade\n" and "int cubes()" in out(r, "cat /src/cubes.c")
+        assert out(r, "squares") == "1 4 9 16 25 36 \n" and out(r, "cubes") == "1,8,27,64,end\n"
+        assert U.load_userfs(r.state)[0].files()["/src/cubes.c"].startswith(b"int cubes()")
+        kinds = {t["name"]: t["kind"] for t in json.load(open(os.path.join(r.state.code_dir, "ext_tools.json")))}
+        assert kinds == {"squares": "tas", "cubes": "tas"}
+        new = r.build("topwords", source("topwords"))                # the new kernel takes a new tool on top of the old ones
+        assert new["ok"], new
+        assert out(r, "topwords /home/data.txt") == "1 old\n1 data\n1 second\n"
+    finally:
+        r.close()
+    again = Runtime(state)                                           # and the second start is a plain one
+    try:
+        assert again.notes == [] and again.tools() == {"squares", "cubes", "topwords"}
+        assert out(again, "cubes") == "1,8,27,64,end\n"
+    finally:
+        again.close()

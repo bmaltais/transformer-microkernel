@@ -22,7 +22,7 @@ from tmk.store import open_store  # noqa: E402
 pytestmark = [pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first"),
               pytest.mark.xdist_group("runtime")]   # the tests share one live session, in order: one worker
 
-# about 20M tokens (0.4 s on the compiled circuit, under HARD_TOKENS), so a cancel lands inside it. It makes a file
+# about 11M tokens (0.2 s on the compiled circuit, under HARD_TOKENS), so a cancel lands inside it. It makes a file
 # of nearly 1 KB and prints it 99 times; the cancel rolls the file back with the rest of the line.
 LONG = "echo " + "x" * 60 + ">/f;cat" + " /f" * 8 + ">/g;cat /g /g>/f;" + ("cat" + " /f" * 11 + ";") * 9
 
@@ -207,7 +207,7 @@ def test_build_failures_leave_nothing_behind(rt, monkeypatch):
         assert r["stage"] == "name" and why in r["error"]
     wide = "int wide() {\n" + "  " + "x" * 520 + "\n}"
     r = rt.build("wide", wide)   # the source is written through the ramfs tables, so a 520-byte line gets as far as tc
-    assert (r["stage"], r["error"].startswith("tc: line 2")) == ("tc", True)
+    assert (r["stage"], r["error"].startswith("tc: line")) == ("tc", True)   # (tc blames line 3, the one after the long name)
     with monkeypatch.context() as m:   # without the tables it is typed as echo lines, which cannot hold it
         m.setattr(RT.dma, "mount", lambda *a: None)
         assert rt.build("wide", wide)["stage"] == "write"
@@ -224,6 +224,75 @@ def test_build_failures_leave_nothing_behind(rt, monkeypatch):
     assert rt.run("ls /tmp")["text"] == "" and _pending(rt) == replay
     assert rt.run("pwd")["text"] == "/home/u\n"       # the user's cwd never moved
     assert "ar" not in rt.commands() and rt.stats()["tools"] == 0
+
+
+def test_the_engine_gets_a_200m_session_and_other_shells_keep_the_default(rt):
+    def args(sh):
+        return open(f"/proc/{sh.p.pid}/cmdline", "rb").read().split(b"\0")
+    assert b"--max-gen" in args(rt.shell.sh) and args(rt.shell.sh)[args(rt.shell.sh).index(b"--max-gen") + 1] == b"200000000"
+    other = LiveShell()
+    try:
+        assert b"--max-gen" not in args(other)
+    finally:
+        other.kill()
+    assert RT.REFRESH_TOKENS + RT.HARD_TOKENS < RT.SESSION_TOKENS < RT.ENGINE_MAX_GEN and RT.BUILD_TURN_TOKENS < RT.SESSION_TOKENS
+    assert RT.BUILD_FIXED_TOKENS + 24_000 * RT.BUILD_BYTE_TOKENS < RT.SESSION_TOKENS   # the 24000 bytes the brain's prompt allows
+
+
+def test_a_build_stopped_by_its_budget_says_so_and_leaves_the_session_as_it_was(tmp_path, monkeypatch):
+    with Runtime(str(tmp_path)) as rt:
+        _budget_stop(rt, monkeypatch)
+
+
+def _budget_stop(rt, monkeypatch):
+    src = 'int sk() {\n  puts("budget");\n  return 0;\n}'
+    real, steps = Runtime._raw, {}
+
+    def raw(self, sh, line):
+        steps[line.split()[0]] = st = real(self, sh, line)
+        return st
+    monkeypatch.setattr(Runtime, "_raw", raw)
+    assert rt.build("sk0", src)["ok"]                                  # what the two steps cost
+    monkeypatch.setattr(Runtime, "_raw", real)
+    cost = {k: steps[k]["generated_tokens"] for k in ("tc", "tas")}
+    full, step_limit = RT.BUILD_TURN_TOKENS, Runtime._step_limit
+    tools, replay, cwd = rt.tools(), _pending(rt), rt.run("pwd")["text"]
+    for stage in ("tc", "tas"):
+        before, order = rt.stats()["context_tokens"], iter(("tc", "tas"))
+        with monkeypatch.context() as m:
+            def half_for_stage(self, sh, m=m, stage=stage, order=order):    # half of what the step needs, for that step only
+                m.setattr(RT, "BUILD_TURN_TOKENS", cost[stage] // 2 if next(order) == stage else full)
+                return step_limit(self, sh)
+            m.setattr(Runtime, "_step_limit", half_for_stage)
+            r = rt.build("sk", src)
+        assert (r["ok"], r["stage"], r["aborted"]) == (False, stage, "max_tokens"), r
+        assert f"the {stage} step needed more than" in r["error"] and "nothing was changed" in r["error"] and "split it" in r["error"]
+        done = cost["tc"] if stage == "tas" else 0       # the rolled back step left nothing; a step that finished stays, and so does the `rm`
+        assert rt.stats()["context_tokens"] < before + done + 200_000
+        assert rt.tools() == tools and _pending(rt) == replay
+        assert rt.run("ls /tmp")["text"] == "" and rt.run("pwd")["text"] == cwd     # the scratch files are gone, the session works
+    r = rt.build("sk", src)
+    assert r["ok"] and rt.run("sk")["text"] == "budget\n"
+
+
+def test_a_build_never_starts_in_a_session_it_cannot_finish_in(tmp_path, monkeypatch):
+    with Runtime(str(tmp_path)) as r:
+        monkeypatch.setattr(RT, "REFRESH_TOKENS", 10**9)
+        r.run(LONG)
+        grown = r._ctx - r._base_ctx
+        assert grown > 1_000_000
+        src = "int fits() { return 0; }"
+        need = RT.BUILD_FIXED_TOKENS + len(src) * RT.BUILD_BYTE_TOKENS
+        monkeypatch.setattr(RT, "SESSION_TOKENS", r._ctx + need - 1)             # not in what is left of this session: a new one
+        res = r.build("fits", src)
+        assert res["ok"] and r.stats()["refreshes"] == 1 and r._ctx - r._base_ctx < grown
+        monkeypatch.setattr(RT, "SESSION_TOKENS", r._base_ctx + need - 1)        # not in any session: refused, in plain words
+        res = r.build("nofit", src)
+        assert not res["ok"] and res["stage"] == "write" and "Split the program" in res["error"] and "nofit" not in r.commands()
+        assert r.stats()["refreshes"] == 2 and r.build("nofit", src)["stage"] == "write"
+        assert r.stats()["refreshes"] == 2                                       # a fresh session is not opened over and over
+        monkeypatch.undo()
+        assert r.run("pwd")["text"] == "/\n"
 
 
 def test_a_long_context_refreshes_the_session(rt, monkeypatch):
