@@ -768,8 +768,44 @@ def test_install_sets_a_different_file_aside_and_says_so(tmp_path):
     path.chmod(0o644)
     path.write_bytes(b"")
     assert S.install(state, ABI) and len([p for p in tmp_path.iterdir() if "replaced" in p.name]) == 2      # an empty file is set aside too
-    state2 = SimpleNamespace(path=str(tmp_path))
-    assert S.install(state2, bytes(32)) and path.read_bytes() == S.layer_bytes(bytes(32))                   # a new base: the file follows
+
+
+def test_a_new_base_restamps_the_file_silently_and_leaves_no_litter(tmp_path):
+    state = SimpleNamespace(path=str(tmp_path))
+    S.install(state, ABI)
+    path = tmp_path / "security.tmk"
+    for abi in (bytes(32), bytes(range(1, 33)), ABI):
+        assert S.install(state, abi) is None and path.read_bytes() == S.layer_bytes(abi) and stat.S_IMODE(path.stat().st_mode) & 0o222 == 0
+        assert [p.name for p in tmp_path.iterdir()] == ["security.tmk"]
+    path.chmod(0o644)
+    path.write_bytes(S.layer_bytes(bytes(32))[:-1] + b"x")                  # the same layer with a changed byte is not "only the base"
+    assert S.install(state, ABI) and len(list(tmp_path.iterdir())) == 2
+
+
+def test_install_never_stops_the_cockpit(tmp_path, monkeypatch):
+    """A full disk, a read-only folder or a file nobody can read: one note, the rules in force are the code's."""
+    state = SimpleNamespace(path=str(tmp_path))
+
+    def full(*a, **k):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(S, "atomic_write", full)
+    note = S.install(state, ABI)
+    assert note and "security.tmk" in note and "No space left" in note and not list(tmp_path.iterdir())
+    monkeypatch.undo()
+    S.install(state, ABI)
+    (tmp_path / "security.tmk").chmod(0o644)
+    (tmp_path / "security.tmk").write_bytes(b"junk")
+    monkeypatch.setattr(S, "atomic_write", full)
+    note = S.install(state, ABI)
+    assert note and "No space left" in note and (tmp_path / "security.tmk").read_bytes() == b"junk"       # nothing lost, no stray copy
+    assert [p.name for p in tmp_path.iterdir()] == ["security.tmk"]
+    monkeypatch.undo()
+    monkeypatch.setattr(S.os, "replace", lambda *a: full())
+    (tmp_path / "security.tmk").chmod(0o644)
+    assert S.install(state, ABI)                                              # the set-aside itself fails
+    monkeypatch.undo()
+    (tmp_path / "plain").write_text("x")
+    assert S.install(SimpleNamespace(path=str(tmp_path / "plain")), ABI)       # a state dir that is a file
 
 
 def test_install_sets_aside_what_is_not_even_a_file(tmp_path):

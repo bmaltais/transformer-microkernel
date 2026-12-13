@@ -41,7 +41,7 @@ from hashlib import sha256
 from itertools import pairwise
 from types import MappingProxyType
 
-from .layers import FLAG_READ_ONLY, LayerType, atomic_write, encode_layer, unique_suffix
+from .layers import FLAG_READ_ONLY, LayerError, LayerType, atomic_write, decode_layer, encode_layer, unique_suffix
 from .manifest import Capability, Entry, Manifest, body_digest
 
 
@@ -532,22 +532,44 @@ def layer_bytes(base_abi_hash) -> bytes:
     return encode_layer(LayerType.SECURITY, b, base_abi_hash, flags=FLAG_READ_ONLY, manifest=manifest.encode())
 
 
-def install(state, base_abi_hash) -> str | None:
-    """Makes <state>/security.tmk (0444) the file of this build. A file that is there and differs is set aside first, never
-    overwritten; the note says where. None when it was missing or already right. `state` is a userfs.StateDir (only .path is used)."""
-    path, want, note = os.path.join(state.path, SECURITY_NAME), layer_bytes(base_abi_hash), None
+def _ours_with_another_base(have: bytes) -> bool:
+    """Is `have` exactly this build's security.tmk except for the Base ROM hash it was stamped with?"""
     try:
-        with open(path, "rb") as f:
-            have = f.read(len(want) + 1)
-    except FileNotFoundError:
-        have = None
-    except OSError:
-        have = b""
-    if have == want:
-        return None
-    if have is not None:
-        aside = f"{path}.replaced-{unique_suffix()}"
-        os.replace(path, aside)
-        note = f"{SECURITY_NAME} was not this build's rules: set aside as {os.path.basename(aside)}; the built-in rules apply"
-    atomic_write(path, want, 0o444)
+        return have == layer_bytes(decode_layer(have, LayerType.SECURITY).base_abi_hash)
+    except LayerError:
+        return False
+
+
+def install(state, base_abi_hash) -> str | None:
+    """Makes <state>/security.tmk (0444) the file of this build. A file that was stamped with another Base ROM is restamped silently;
+    any other file that differs is set aside first, never overwritten, and the note says where. None when it was missing or already
+    right. An OSError (a full disk, a read-only folder) is the note, not an exception: the rules in force are the code's, so the
+    cockpit goes on. `state` is a userfs.StateDir (only .path is used)."""
+    path, want, note = os.path.join(state.path, SECURITY_NAME), layer_bytes(base_abi_hash), None
+    aside = None
+    try:
+        try:
+            with open(path, "rb") as f:
+                have = f.read(len(want) + 1)
+        except FileNotFoundError:
+            have = None
+        except OSError:
+            have = b""
+        if have == want:
+            return None
+        if have is not None and not _ours_with_another_base(have):
+            aside = f"{path}.replaced-{unique_suffix()}"
+            try:
+                os.link(path, aside)                     # the old file stays at `path` until the new one is in place
+            except OSError:
+                os.replace(path, aside)
+            note = f"{SECURITY_NAME} was not this build's rules: set aside as {os.path.basename(aside)}; the built-in rules apply"
+        atomic_write(path, want, 0o444)
+    except OSError as e:
+        if aside and os.path.exists(path):
+            try:
+                os.unlink(aside)                         # nothing was replaced: no stray copy
+            except OSError:
+                pass
+        return f"{SECURITY_NAME} could not be written ({e.strerror or e}); the built-in rules apply"
     return note
