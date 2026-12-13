@@ -224,7 +224,7 @@ ssh -p 2222 127.0.0.1 'mkdir /tmp/x; echo hi > /tmp/x/f; cat /tmp/x/f'
 
 ### The Kernel (`kernel/microkernel.c`)
 
-Freestanding C (no libc), compiling to ~5.7k lowered WASM instructions:
+Freestanding C (no libc), compiling to about 22k lowered WASM instructions:
 
 - **ramfs:** inode table (32 inodes, up to 128 KiB/file) with directories, files, and `/`, `.`, `..`, and cwd-relative path resolution
 - **syscalls:** `read`, `write`, `open`, `close`, `mkdir`, `unlink`, `stat`, `readdir`, `pipe`, `chdir`, `getpid`, `uname`
