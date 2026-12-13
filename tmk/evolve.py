@@ -34,6 +34,7 @@ from .hostos import group_kwargs, kill_group
 from .kernel import ROOT, compile_kernel, input_tokens, session_input
 from .layers import LayerError
 from .shell import missing_commands
+from .tas import writes_files
 from .userfs import CODE_NAME, TOOL_KINDS, commit_usercode
 
 FENCE = chr(96) * 3
@@ -689,6 +690,45 @@ def sanitize_text(text):
 
 class GateTimeout(RuntimeError):
     pass
+
+
+def run_with_files(model, program, ksyms, script, after, max_gen, timeout):
+    """run_batch for one session that may change files: the lines of `script` run with the files in a throwaway VFS (a state dir of its
+    own, made here and removed), then the kernel's ramfs comes back and the lines of `after` run on it. `ksyms`: where the program's
+    symbols are (a staged program has none beside it). Bounded as run_batch is: `max_gen` tokens and `timeout` seconds in all.
+    Nothing of the user's is opened: the state dir is new. Same result shape as run_batch; "halted" is False after an abort."""
+    from .shell import LiveShell
+
+    tmp = tempfile.mkdtemp(prefix="tmk_gate_")
+    try:
+        prog = os.path.join(tmp, "microkernel.txt")
+        os.symlink(os.path.abspath(program), prog)
+        shutil.copyfile(ksyms, os.path.splitext(prog)[0] + ".ksyms.json")
+        out, aborted, used, deadline = [], None, 0, time.time() + timeout
+        sh = LiveShell(model, prog, state_dir=os.path.join(tmp, "state"), max_gen=max_gen, checkpoint="")
+        try:
+            for k, line in enumerate([*script, *after]):
+                if k == len(script):
+                    sh.files_off()
+                left = deadline - time.time()
+                if left <= 0:
+                    raise GateTimeout(f"engine exceeded {timeout:.0f}s")
+                if used >= max_gen:
+                    aborted = "tokens"
+                    break
+                step = sh.run(line, max_tokens=max_gen - used, timeout_ms=int(left * 1000))
+                if step.get("aborted") or sh.halted is not None:
+                    aborted = step.get("aborted") or "halted"
+                    break
+                out.append(step["stdout"])
+                used += step["generated_tokens"]
+        except BaseException:
+            sh.kill()
+            raise
+        sh.close(sync=False)
+        return {"stdout": "".join(out), "halted": aborted is None, "aborted": aborted}
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 class PostFailure(RuntimeError):
@@ -1826,19 +1866,30 @@ class EvolvingShell:
             return False
         return check(out)
 
-    def _engine_gate(self, binp, txt, script, check, probe=True):
+    def _engine_gate(self, binp, txt, script, check, probe=True, files=False):
         """Batch run of the staged spliced weights under the watchdog: cold boot + the tool's case, then (M3) the
         ramfs probe and 'post <nonce>'. The probe must match the current live weights running the same script (a tool
         that corrupts kernel memory / the ramfs is caught); POST must match post_expected(nonce).
+        `files`: the tool may change files (tas.writes_files). The case then runs with the files in a throwaway VFS, never the user's
+        (run_with_files), and the probe and POST run on the kernel's own ramfs afterwards: whatever the tool did to files stays in the
+        throwaway, anything it did to the kernel's own state still shows in the probe and is refused.
         None = pass, else the reason."""
         from .selfcheck import nonce, post_cmd, post_ok
 
         seed = nonce()
         full = script + RAMFS_PROBE + post_cmd(seed) + "\n"
         budget = self.SPLICE_GATE_TOKENS + self.post_max_tokens
+        timeout = min(self.ev.gate_timeout, 300.0)
+
+        def run(b, t):
+            if not files:
+                return run_batch(b, t, [full], max_gen=budget, timeout=timeout)[0]
+            from .kernel import ksyms_path
+            return run_with_files(b, t, ksyms_path(self.live.path("txt")), script.splitlines(), (RAMFS_PROBE + post_cmd(seed)).splitlines(),
+                                  budget, timeout)
         try:
             jobs = [(binp, txt)] + ([(self.live.path("bin"), self.live.path("txt"))] if probe else [])
-            res = [run_batch(b, t, [full], max_gen=budget, timeout=min(self.ev.gate_timeout, 300.0))[0] for b, t in jobs]
+            res = [run(b, t) for b, t in jobs]
         except GateTimeout as e:
             return f"watchdog timeout ({e})"
         except RuntimeError as e:
@@ -1921,7 +1972,8 @@ class EvolvingShell:
                 if oracle == "self":   # zero-oracle dry run of the spliced weights in the C++ engine under the watchdog
                     t1 = time.time()
                     why = self._engine_gate(os.path.join(stage, "microkernel.bin"), os.path.join(stage, "microkernel.txt"),
-                                            script, check, probe=entry.get("kind") != "wfs")
+                                            script, check, probe=entry.get("kind") != "wfs",
+                                            files=entry.get("kind") == "tas" and writes_files(entry))
                     rec["gate_s"] = round(time.time() - t1, 3)
                     if why:
                         rec["reason"] = "engine gate failed: " + why

@@ -194,10 +194,15 @@ def _play(rt, cases, cancel):
         yield c, [(res[i]["text"], res[i]["tokens"], not (res[i]["aborted"] or res[i]["missing"])) for i in c.judged]
 
 
-def _reads_first(cases, name):
+def _quiet(rt, name):
+    """What changes_state may take as read-only in the cases of `name`: the tool itself, unless it can change files."""
+    return () if name in rt.writers() else (name,)
+
+
+def _reads_first(cases, quiet):
     """Cases whose lines only read go first, so no case depends on what another one changed and the live check can run them; the order
     is the same for every candidate."""
-    cases.sort(key=lambda c: any(changes_state(ln, (name,)) for ln in c.lines))
+    cases.sort(key=lambda c: any(changes_state(ln, quiet) for ln in c.lines))
 
 
 def _mismatch(case, outs):
@@ -361,7 +366,7 @@ class Evolution:
         if not self.brains:
             return self._no("there is no brain to ask: add one to the brain registry")
         cases = [_Case([cmd], [0], want=[out], exact=False) for cmd, out in request.examples]
-        _reads_first(cases, name)
+        _reads_first(cases, _quiet(self.rt, name))
         base = 0
         if incumbent:
             cases, web = self._trace_cases(name)
@@ -506,7 +511,7 @@ class Evolution:
         anchors, total = list(cases), 0
         with _trial(sh, cancel) as rt:
             cases += self._own_cases(rt, name, cases)
-            _reads_first(cases, name)
+            _reads_first(cases, _quiet(self.rt, name))
             for c, outs in _play(rt, cases, cancel):
                 if outs is not None and all(ok for *_, ok in outs):
                     c.want, c.tokens = [t for t, *_ in outs], sum(n for _, n, _ in outs)
@@ -543,6 +548,8 @@ class Evolution:
                 c.entry = next((e for e in reversed(rt.tool_entries()) if e.get("name") == name), None)
                 if c.entry is None:
                     return self._fail(c, "build", "the build left no tool of that name")
+                if name in rt.writers() and name not in self.rt.writers():      # the trial copy's reading of the new frame, the live one's of the old
+                    return self._fail(c, "build", "the version can change files, and " + ("the tool it replaces cannot" if incumbent else "a new tool is not built here"))
                 step, tokens = "output", 0
                 for k, (case, outs) in enumerate(_play(rt, cases, cancel), 1):
                     if case.want is None:
@@ -654,11 +661,11 @@ class Evolution:
         rt = self.rt
         if name not in rt.tools():
             return f"{name} is not among the tools"
-        home = rt.cwd()
+        home, quiet = rt.cwd(), _quiet(rt, name)
         try:
             with _watching(rt, cancel):
                 for c in cases:
-                    if c.want is None or any(changes_state(ln, (name,)) for ln in c.lines):
+                    if c.want is None or any(changes_state(ln, quiet) for ln in c.lines):
                         continue
                     for case, outs in _play(rt, [c], cancel):
                         if outs is not None and (bad := _mismatch(case, outs)):

@@ -53,6 +53,24 @@ class Verdict:
     fx: P.Effects | None = None     # what a run line reads and writes (for the labels)
 
 
+class Watch:
+    """What the VFS tells the gate during one line, BEFORE each change (tmk/vfs.py `on_write`, `on_move`): the paths a grown tool really
+    writes, which no one can know before the line runs. On a line that web text shaped every one of them is labelled web first, so a kill or
+    a full disk cannot leave web text unlabelled; a rename carries the label of the old path to the new one on every line. An exception here
+    (a label that cannot be stored) makes the VFS refuse the change. `touched` is what `Gate.swept` looks at afterwards."""
+
+    def __init__(self, labels, tainted):
+        self.labels, self.tainted, self.touched = labels, tainted, []
+
+    def write(self, path):
+        self.touched.append(path)
+        if self.tainted and self.labels.of(path) >= Trust.LOCAL:
+            self.labels.mark(path, Trust.WEB)
+
+    def move(self, old, new):
+        self.labels.carry(old, new)
+
+
 class Gate:
     def __init__(self, policy=P.DEV, vault=None, labels=None, doc_labels=None, spend=None, net_allow=(), web_tools=frozenset):
         """`web_tools()` gives the names of the grown tools that web text shaped (the cockpit reads the journal of the tools); it is asked only
@@ -161,20 +179,21 @@ class Gate:
         return ""
 
     # ---- trust --------------------------------------------------------------------------------------------------------
-    def judge(self, action, trust, cwd="/", tools=()) -> Verdict:
-        """May `action`, authored with `trust`, run? Policy first (deny beats hold: nothing to approve), then the trust."""
+    def judge(self, action, trust, cwd="/", tools=(), writers=()) -> Verdict:
+        """May `action`, authored with `trust`, run? Policy first (deny beats hold: nothing to approve), then the trust. `tools` are the grown
+        commands, `writers` those of them that may change files: a line that runs one needs what a `>` needs."""
         k, a, typed = action.kind, action.args, trust == Trust.KEYBOARD
         pol = replace(self.policy, build=True, **({"read": _ALL, "write": _ALL} if typed else {}))   # a typed line is not bound by the file scopes
         fx, need = None, []
         try:
             if k == "run":
-                fx = P.check_line(pol, a["cmd"], cwd, tuple(tools))
+                fx = P.check_line(pol, a["cmd"], cwd, tuple(tools), writers=tuple(writers))
                 if fx.splice and not self.policy.build:      # tas and persist, as the kernel and the host read them: a typo or a grown tool is none
                     raise P.Denied(f"{self.policy.name}: this profile may not build code (tas, persist)")
                 if fx.splice and not typed:
                     raise P.Denied("a line that splices code (tas, persist) is not for a brain: use the build action, which checks the "
                                    "source and needs a usage")
-                need = [e for e, on in (("read", fx.reads), ("files", fx.writes or fx.opaque), ("code", fx.code)) if on]
+                need = [e for e, on in (("read", fx.reads), ("files", fx.writes or fx.opaque or fx.writer), ("code", fx.code)) if on]
             elif k in ("build", "remove_tool", "rename_tool"):    # a brain that removes or renames a command changes the code as well as one that builds
                 if not self.policy.build:
                     raise P.Denied(f"{pol.name}: this profile may not build code")
@@ -263,13 +282,18 @@ class Gate:
         """After a write of one path failed: its label goes when the ramfs does not hold it (see `swept`)."""
         return self.swept(self._writing(path), absent)
 
-    def swept(self, fx, absent) -> str | None:
-        """After a line: a label goes with the path it was on. `absent(paths)` is the runtime's reading of the ramfs tables (the paths that are
-        gone, None when they cannot be read: then every label stays). Nothing is read when none of the written paths is labelled. A note
-        when a label could not be dropped (it stays, which is the safe side)."""
-        if not (self.labels and fx and fx.writes):
+    def watch(self, tainted) -> Watch | None:
+        """The hooks for the VFS during one line (None when there are no labels): `tainted` when its author or what it reads is below MODEL."""
+        return Watch(self.labels, tainted) if self.labels else None
+
+    def swept(self, fx, absent, watch=None) -> str | None:
+        """After a line: a label goes with the path it was on. `absent(paths)` is the runtime's reading of the files (the paths that are
+        gone, None when they cannot be read: then every label stays); `watch` adds the paths a grown tool really wrote. Nothing is read when
+        none of the written paths is labelled. A note when a label could not be dropped (it stays, which is the safe side)."""
+        written = [*(fx.writes if fx else ()), *(watch.touched if watch else ())]
+        if not (self.labels and written):
             return None
-        labelled = [p for p in fx.writes if self.labels.lowest(p) < Trust.LOCAL]
+        labelled = [p for p in dict.fromkeys(written) if self.labels.lowest(p) < Trust.LOCAL]
         try:
             for p in (absent(labelled) or ()) if labelled else ():
                 self.labels.clear(p)

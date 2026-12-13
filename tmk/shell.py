@@ -226,7 +226,7 @@ class LiveShell:
             raise RuntimeError("the kernel's boot files cannot be read")
         merged = UserFS({**boot.entries, **self.userfs.entries}, self.userfs.cwd)
         pol = policy.effective(policy.load(self.state)[0])
-        self.vfs = VFS(merged, self.state.blobs, read=pol.read, write=pol.write)
+        self.vfs = VFS(merged, self.state.blobs, max_bytes=pol.fs_bytes, max_files=pol.fs_files, read=pol.read, write=pol.write)
         errors += [f"{p} cannot be mounted" for p in self.vfs.rejected]
         self._turn_on(self.vfs.cwd)
         self._saved_rev, self._saved_cwd, self._gc_due = self.vfs.rev, self.vfs.cwd, False
@@ -235,6 +235,14 @@ class LiveShell:
         self._mount_had_errors = bool(errors)
         if errors:
             log(f"{FS_NAME} mounted with errors {errors[:3]}; automatic write-back disabled")
+
+    def files_off(self):
+        """Give the kernel its own ramfs back (vfs[0] = 0, standing in its root): the splice gate looks at it after a tool ran on throwaway files,
+        where a change that no file call made would show."""
+        mem = EngineMem(self)
+        mem.write(self._vfs_at, struct.pack("<i", 0))
+        mem.write(self._cwd_at, struct.pack("<i", 0))
+        mem.flush()
 
     def adopt(self, old):
         """Take the files of another shell of this state dir (a hot swap): the same VFS, its cwd and what it still has to save. The old

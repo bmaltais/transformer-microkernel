@@ -298,6 +298,30 @@ def test_m3_engine_gate_catches_a_ramfs_corrupting_tas_tool():
     sh.close()
 
 
+def _tas_tool(sh, name, body):
+    sh.run('echo ".tool %s" > /tmp/m.s' % name)
+    for x in body:
+        sh.run('echo "%s" >> /tmp/m.s' % x)
+    return sh.run("tas /tmp/m.s")["tas"]
+
+
+@pytest.mark.slow
+def test_the_engine_gate_still_refuses_a_tool_that_corrupts_kernel_memory_whether_or_not_it_writes_files():
+    """#42: a tool that opens files runs its dry run on a throwaway VFS, and any other change of kernel state is still refused: the first tool
+    renames an inode of the ramfs behind the kernel's back (it calls no file function), the second does that and also opens a file."""
+    live, tmp = live_copy()
+    sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9)
+    poke = ["i32.const 7832", "i32.const 120", "i32.store8 0"]            # the first byte of the name of inode 1 (itab 7776, 40 bytes each, name at 16)
+    rec = _tas_tool(sh, "poke", [*poke, "i32.const 0", "return"])
+    assert rec["pass"] is False and "probe differs" in rec["reason"], rec
+    rec = _tas_tool(sh, "pokeopen", ["call tmk_wbuf", "local.set 1", "local.get 1", "i32.const 47", "i32.store8 0", "local.get 1", "i32.const 122",
+                                     "i32.store8 1", "local.get 1", "i32.const 0", "i32.store8 2", "local.get 1", "i32.const 1", "call tmk_fopen", "drop",
+                                     *poke, "i32.const 0", "return"])
+    assert rec["pass"] is False and "probe differs" in rec["reason"], rec
+    assert "command not found" in strip_echo(sh.run("poke")["stdout"]) and "tmp/" in strip_echo(sh.run("ls /")["stdout"])
+    sh.close()
+
+
 def _sha_files(live):
     import hashlib
 

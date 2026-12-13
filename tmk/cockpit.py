@@ -352,7 +352,7 @@ class Cockpit:
         self._rec = None                       # this turn's trace record while it is built: line, cwd (from before), commands, brain; None = none
         self._turn_thread = None                        # the thread that holds the turn lock as a turn
         self._idle, self._trace_timer = None, None      # the sleep loop (start_sleep); the pending write of the trace
-        self._sleeper = (Sleeper(trace, reflexes, memory, self._sleep_ask, runtime.commands, self._folder, self._commit, reload=reload,
+        self._sleeper = (Sleeper(trace, reflexes, memory, self._sleep_ask, runtime.reflex_commands, self._folder, self._commit, reload=reload,
                                  question=self.reflex_prompt, grown=runtime.tools, configured=self._has_brain,
                                  credential=self.gate.credential) if trace is not None and reload is not None else None)
         self._hits = self._brain_calls = 0     # telemetry: reflex hits and brain.ask() calls
@@ -612,7 +612,7 @@ class Cockpit:
             return
         retry = time.monotonic() - prev[1] <= RETRY_SECONDS and difflib.SequenceMatcher(None, prev[0], low).ratio() >= 0.8
         # a habit typed again is served by its reflex: no sign that the brain that taught it was wrong
-        habit = self.reflexes is not None and self.reflexes.serves(text, self.runtime.cwd(), self.runtime.commands())
+        habit = self.reflexes is not None and self.reflexes.serves(text, self.runtime.cwd(), self.runtime.reflex_commands())
         if (explicit or (retry and not habit)) and self.router.correct_last() and self.trace is not None and self._logged:
             self.trace.correct_last()          # only when that turn is in the trace: else this marks an older, good record
 
@@ -621,7 +621,7 @@ class Cockpit:
         """None when no live reflex fits this line. Else the turn's result: the reflex's commands run through the same _perform() as a
         brain's. One that fails is dropped and the brain gets the task with what ran and the failure text. A cancel drops nothing."""
         rx = self.reflexes
-        cmds = rx.lookup(text, self.runtime.cwd(), self.runtime.commands()) if rx is not None else None
+        cmds = rx.lookup(text, self.runtime.cwd(), self.runtime.reflex_commands()) if rx is not None else None
         if cmds is None:
             return None
         self._hits += 1
@@ -834,7 +834,7 @@ class Cockpit:
             self._status("images are sent as they are: the secret check does not read pictures")
         ran = list(ran)
         teach = learn and self.reflexes is not None and not ran
-        before = (self.runtime.cwd(), self.runtime.commands()) if teach else None
+        before = (self.runtime.cwd(), self.runtime.reflex_commands()) if teach else None
         try:
             for i, brain in enumerate(brains):
                 if self._rec is not None:
@@ -1088,7 +1088,7 @@ class Cockpit:
     def _judge(self, actions, trust, approved):
         """The verdicts of `actions`, all judged before any of them runs. _Denied when one is denied (a policy forbids it: nobody can approve), else
         _Hold for the first that needs more trust than its author has, unless the user approved it."""
-        verdicts = [self.gate.judge(a, trust, self.runtime.cwd(), self.runtime.tools()) for a in actions]
+        verdicts = [self.gate.judge(a, trust, self.runtime.cwd(), self.runtime.tools(), self.runtime.writers()) for a in actions]
         for v in verdicts:
             if v.kind == "deny":
                 raise _Denied(v.why)
@@ -1120,10 +1120,11 @@ class Cockpit:
             raise _Fail(str(e)) from None
         fresh = self._label(self.gate.claim, self._fx, self._cur, self.runtime.folders())       # before the line, so no failure leaves web text without its label
         read, why = self.gate.read_trust(self._fx), self.gate.read_cause(self._fx)      # before the line: `cat page; rm page` drops the label
+        web = min(self._cur, read) < Trust.MODEL      # a tool it splices (tas) is shaped by what it reads
+        watch = self.gate.watch(web)     # what a grown tool writes is labelled by the VFS, before the data lands
         try:
             try:
-                web = min(self._cur, read) < Trust.MODEL      # a tool it splices (tas) is shaped by what it reads
-                res = self.runtime.run(cmd, {"web": True} if web else None)
+                res = self.runtime.run(cmd, {"web": True} if web else None, watch)
             except ValueError as e:      # the line is over the kernel's limit: a plain error, and the brain can shorten it
                 self._check_cancel()
                 raise _Fail(str(e)) from None
@@ -1131,7 +1132,7 @@ class Cockpit:
             if res.get("aborted"):
                 raise _Fail(f"`{cmd}` was aborted ({res['aborted']}) and its state rolled back")
         finally:       # whatever happened, a path the ramfs does not hold takes its label with it (a line that failed wrote nothing)
-            for note in (self.gate.swept(self._fx, self.runtime.absent), self.gate.settle(fresh, self.runtime.folders())):
+            for note in (self.gate.swept(self._fx, self.runtime.absent, watch), self.gate.settle(fresh, self.runtime.folders())):
                 if note:
                     self._status(note)
         self._res = min(self._cur, read)      # its output is as trusted as the files it read
@@ -1569,6 +1570,7 @@ class Cockpit:
     def _m_policy(self, args):
         pol, used = self.gate.policy, self.gate.spend.used() if self.gate.spend else None
         shown = {c.name: c.example.partition(": ")[2] for c in P.capabilities(pol)}
+        shown |= {k: "no limit" for k in P.QUOTAS if k not in shown}
         if pol.net == "allowlist":
             shown["hosts"] = ", ".join(self.gate.net_hosts()) or "none"
         self._say_out("\n".join([f"{pol.name}: {pol.summary}", *(f"{k}: {v}" for k, v in shown.items()),

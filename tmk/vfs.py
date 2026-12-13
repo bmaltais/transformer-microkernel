@@ -264,11 +264,13 @@ def _addr(x):
 
 
 class VFS:
-    def __init__(self, root_fs: UserFS | None, blobs: BlobStore, max_bytes=None, max_files=None, on_write=None, read=("/",), write=("/",)):
+    def __init__(self, root_fs: UserFS | None, blobs: BlobStore, max_bytes=None, max_files=None, on_write=None, on_move=None, read=("/",), write=("/",)):
         """`root_fs` is the state to mount, in the order dma._layout gives (folders by depth then name, then files by name), after the
-        folders the ramfs has at boot; its cwd is `self.cwd` (a node id). max_bytes / max_files: None = no limit. on_write(path) is called
-        before the first change of a path in a turn; an exception in it denies the op."""
-        self.blobs, self.max_bytes, self.max_files, self.on_write = blobs, max_bytes, max_files, on_write
+        folders the ramfs has at boot; its cwd is `self.cwd` (a node id). max_bytes / max_files: None = no limit (a quota refuses growth only,
+        never the host's own work inside `unscoped()`, and a state that is over it when opened loads whole). on_write(path) is called
+        before the first change of a path in a turn, on_move(old, new) before a rename changes anything; an exception in either denies
+        the op."""
+        self.blobs, self.max_bytes, self.max_files, self.on_write, self.on_move = blobs, max_bytes, max_files, on_write, on_move
         self.read, self.write = read, write
         self.nodes: dict[int, Node] = {}
         self.total = self.count = 0       # bytes of the files (pipes too), and named files and folders, in memory nodes
@@ -397,6 +399,18 @@ class VFS:
             raise _Err(E_POLICY) from None
         self._noted.add(path)
 
+    def _moved(self, old, new):
+        if self.on_move is None:
+            return
+        try:
+            self.on_move(old, new)
+        except Exception:
+            raise _Err(E_POLICY) from None
+
+    def _over(self, room):
+        """A change that makes the files `room` bytes bigger (a new file: a name) does not fit the quota. Not for the host's own work."""
+        return not self._unscoped and room > 0 and self.max_bytes is not None and self.total + room > self.max_bytes
+
     # -------------------------------------------------------------- paths
     def _names(self, node):
         """The names from the root to `node`, also for a removed one (its last place); None for a nameless node."""
@@ -473,7 +487,7 @@ class VFS:
         if parent is None or parent.kind != DIR or parent.gone or not _valid_name(name):
             raise _Err(E_NO)
         self._guard(path, True)
-        if self.max_files is not None and parent.counted and self.count >= self.max_files:
+        if self.max_files is not None and parent.counted and self.count >= self.max_files and not self._unscoped:
             raise _Err(E_FULL)
         self._note(path)
         node = parent.create(name, kind)
@@ -532,7 +546,7 @@ class VFS:
         end = off + len(data)
         if f.gone or off > f.size or off < 0:
             raise _Err(E_NO)
-        if end > MAX_FILE or (self.max_bytes is not None and f.counted and self.total + max(0, end - f.size) > self.max_bytes):
+        if end > MAX_FILE or (f.counted and self._over(end - f.size)):
             raise _Err(E_FULL)
         if not data:
             return
@@ -718,6 +732,7 @@ class VFS:
             if up is node:
                 raise _Err(E_NO)
             up = up.parent
+        self._moved(old.path, new.path)
         self._note(old.path)
         self._note(new.path)
         if target is not None:
@@ -840,7 +855,7 @@ class VFS:
             if not all(map(_valid_name, names)) or data.translate(None, FILE_BYTES) or (res.node is not None and res.node.kind != FILE):
                 raise _Err(E_NO)
             self._guard(res.path, True)
-            if self.max_bytes is not None and self.total + len(data) - (res.node.size if res.node else 0) > self.max_bytes:
+            if self._over(len(data) - (res.node.size if res.node else 0)):
                 raise _Err(E_FULL)
             parent = self.root
             for i, name in enumerate(names[:-1]):

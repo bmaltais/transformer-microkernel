@@ -15,7 +15,7 @@ in stage 1 moves stage 2. Paths are resolved as namei() does: '.' and '..' and '
 walks through something missing makes the operation fail, so the lexical result is always a superset of what can really change.
 `ls`, `stat` and `cd` only look: their paths are `Effects.listed`, not `reads` (a scope binds both, a label taints only what is read).
 What cannot be known is said, never guessed: `opaque` (a line the model does not cover) is refused under a narrow scope, a grown tool
-reads "/", a command the kernel does not have may be grown by the evolver and counts as code.
+reads "/" (and, when its frame opens a file for writing, removes or moves one, writes "anywhere": `Effects.writer`), a command the kernel does not have may be grown by the evolver and counts as code.
 
 Not covered here (the wiring in tmk/gate.py decides): the host-side `curl`, which the cockpit answers before the kernel sees it."""
 
@@ -128,6 +128,9 @@ def _limit(what, value, floor, whole):
     return value if whole else float(value)
 
 
+QUOTAS = ("fs_bytes", "fs_files")      # the optional fields: a policy with no limit on them is written as it always was
+
+
 @dataclass(frozen=True)
 class Policy:
     name: str
@@ -142,6 +145,8 @@ class Policy:
     turn_tokens: int | None     # kernel tokens one turn may use
     brain_calls: int | None     # brain calls per UTC day
     brain_cost: float | None    # per UTC day, in the `cost` unit of the brain registry
+    fs_bytes: int | None = None     # bytes the session's files may hold (None = no limit; absent from policy.tmk then, so older files stay as they are)
+    fs_files: int | None = None     # files and folders the session may hold (the same)
 
     def __post_init__(self):
         def put(k, v):
@@ -166,6 +171,8 @@ class Policy:
         put("turn_tokens", _limit("turn_tokens", self.turn_tokens, 1, True))
         put("brain_calls", _limit("brain_calls", self.brain_calls, 0, True))
         put("brain_cost", _limit("brain_cost", self.brain_cost, 0, False))
+        put("fs_bytes", _limit("fs_bytes", self.fs_bytes, 0, True))
+        put("fs_files", _limit("fs_files", self.fs_files, 0, True))
 
     def narrow(self, other: Policy) -> Policy:
         """Never wider than either side, whichever order: scopes intersect, hosts intersect, switches are and-ed, limits take the
@@ -181,21 +188,22 @@ class Policy:
             read=_both(self.read, other.read), write=_both(self.write, other.write), net=net, hosts=hosts,
             remote_brains=self.remote_brains and other.remote_brains, offload=self.offload and other.offload,
             build=self.build and other.build, turn_tokens=_low(self.turn_tokens, other.turn_tokens),
-            brain_calls=_low(self.brain_calls, other.brain_calls), brain_cost=_low(self.brain_cost, other.brain_cost))
+            brain_calls=_low(self.brain_calls, other.brain_calls), brain_cost=_low(self.brain_cost, other.brain_cost),
+            fs_bytes=_low(self.fs_bytes, other.fs_bytes), fs_files=_low(self.fs_files, other.fs_files))
 
     def to_dict(self) -> dict:
-        d = {f.name: getattr(self, f.name) for f in fields(self)}
+        d = {f.name: getattr(self, f.name) for f in fields(self) if f.name not in QUOTAS or getattr(self, f.name) is not None}
         d.update(read=list(self.read), write=list(self.write), hosts=None if self.hosts is None else list(self.hosts), version=VERSION)
         return d
 
     @classmethod
     def from_dict(cls, d) -> Policy:
         """Strict: exactly the known keys, of the right types. A key this build does not know is a policy from a newer one."""
-        want = {f.name for f in fields(cls)} | {"version"}
+        want = {f.name for f in fields(cls) if f.name not in QUOTAS} | {"version"}
         if not isinstance(d, dict):
             raise PolicyError("not a policy")
-        if set(d) != want:
-            extra, miss = sorted(set(d) - want), sorted(want - set(d))
+        if set(d) - set(QUOTAS) != want:      # the quotas may be there or not
+            extra, miss = sorted(set(d) - want - set(QUOTAS)), sorted(want - set(d))
             raise PolicyError("; ".join(([f"unknown: {', '.join(extra)}"] if extra else [])
                                         + ([f"missing: {', '.join(miss)}"] if miss else [])))
         if d["version"] != VERSION or type(d["version"]) is not int:
@@ -259,6 +267,7 @@ _ABOUT = {
     "remote_brains": "brains that send the prompt off this machine", "offload": "batches on another machine",
     "build": "growing tools: tas, persist and the evolver", "turn_tokens": "kernel tokens one turn may use",
     "brain_calls": "brain calls a UTC day", "brain_cost": "brain cost a UTC day, in the registry's unit"}
+_ABOUT_QUOTA = {"fs_bytes": "bytes the session's files may hold", "fs_files": "files and folders the session may hold"}
 
 
 def _text(value):
@@ -270,9 +279,10 @@ def _text(value):
 
 def capabilities(policy: Policy) -> tuple[Capability, ...]:
     """One `limit` per field, the example is the value: `:layers` shows the profile with no engine and no brain."""
+    about = {**_ABOUT, **{k: a for k, a in _ABOUT_QUOTA.items() if getattr(policy, k) is not None}}   # a limit that is not set adds no row
     shown = {k: "the hosts of --net-allow" if k == "hosts" and policy.net == "allowlist" and policy.hosts is None else _text(getattr(policy, k))
-             for k in _ABOUT}
-    return tuple(Capability("limit", k, f"{k}: {shown[k]}", about) for k, about in _ABOUT.items())
+             for k in about}
+    return tuple(Capability("limit", k, f"{k}: {shown[k]}", a) for k, a in about.items())
 
 
 def _path(state):
@@ -469,15 +479,17 @@ class Effects:
     splice: bool = False        # a frame in the output may be spliced: the kernel runs tas or persist, or the host's reading says so
     listed: tuple[str, ...] = ()    # paths it only looks at (ls, stat, cd): names, kinds and sizes, never content. Scopes bind them, labels do not
     used: tuple[str, ...] = ()      # the grown tools it runs: what one prints is as trusted as what it was built from
+    writer: bool = False        # it runs a grown tool that may change files (tas.writes_files): where is not known, the VFS holds it to the scopes
 
 
 class _Eval:
-    def __init__(self, cwd, tools, dirs):
+    def __init__(self, cwd, tools, dirs, writers=()):
         cwd = [cwd] if isinstance(cwd, str) else list(cwd)
         if not all(isinstance(c, str) and c.startswith("/") for c in cwd):
             raise ValueError("cwd must be absolute paths")
         self.cwd = frozenset(norm(c) for c in cwd)    # the places the shell may stand; empty = not known
         self.tools, self.dirs = frozenset(tools), None if dirs is None else frozenset(norm(d) for d in dirs)
+        self.writers, self.writer = frozenset(writers), False
         self.reads, self.listed, self.writes, self.added, self.removed, self.used = set(), set(), set(), set(), set(), set()
         self.code, self.splice, self.opaque = False, False, ""
 
@@ -539,8 +551,9 @@ class _Eval:
                 if (made - {"/"}) & self.cwd:       # its inode is free: the next mkdir may reuse it, so "here" means something else
                     self.cwd = frozenset()
         elif cmd in self.tools:
-            self.reads.add("/")                      # a grown tool opens any path it likes (tmk_open reads only)
+            self.reads.add("/")                      # a grown tool opens any path it likes
             self.used.add(cmd)
+            self.writer |= cmd in self.writers       # and one that opens for writing, removes or moves is a `>` to anywhere
         else:
             self.code = True                         # not found: the evolver may grow it
 
@@ -568,12 +581,13 @@ class _Eval:
             self.keep(start)
 
 
-def line_effects(line: str, cwd="/", tools=(), dirs=None) -> Effects:
+def line_effects(line: str, cwd="/", tools=(), dirs=None, writers=()) -> Effects:
     """What running `line` may read and write, without running it. cwd: where the shell stands (a path, or the several places
     `Effects.cwd` of an earlier line gave; () = not known). tools: the names of the grown tools. dirs: the folders that exist now, as
-    absolute paths: with it a `cd` is known to move or not to move; without it the answer holds for both. Lines are cut and cleaned
+    absolute paths: with it a `cd` is known to move or not to move; without it the answer holds for both. writers: the grown tools that may
+    change files (`Runtime.writers()`); a line that runs one is `Effects.writer`. Lines are cut and cleaned
     as the live shell does, and a line it would cut counts as opaque. Pure."""
-    ev = _Eval(cwd, tools, dirs)
+    ev = _Eval(cwd, tools, dirs, writers)
     ev.splice = _host_sees_code(line)
     for text in line.split("\n"):
         typed, cut = _typed(text)
@@ -583,15 +597,19 @@ def line_effects(line: str, cwd="/", tools=(), dirs=None) -> Effects:
         for seg in shell_segments(typed):
             ev.segment(seg)
     return Effects(tuple(sorted(ev.reads)), tuple(sorted(ev.writes)), ev.code or ev.splice, ev.opaque, tuple(sorted(ev.cwd)), ev.splice,
-                   tuple(sorted(ev.listed)), tuple(sorted(ev.used)))
+                   tuple(sorted(ev.listed)), tuple(sorted(ev.used)), ev.writer)
 
 
-def check_line(policy: Policy, line: str, cwd="/", tools=(), dirs=None) -> Effects:
-    """line_effects, or Denied when the policy does not allow them. Pass `effective(profile)`."""
-    fx = line_effects(line, cwd, tools, dirs)
+def check_line(policy: Policy, line: str, cwd="/", tools=(), dirs=None, writers=()) -> Effects:
+    """line_effects, or Denied when the policy does not allow them. Pass `effective(profile)`. A line that runs a writer is judged as a
+    `>` to anywhere: a narrowed write scope denies it. The VFS holds a tool to the scopes exactly, so this is the cautious side, kept
+    for a session that has none."""
+    fx = line_effects(line, cwd, tools, dirs, writers)
     why = [f"it may {verb} {p!r}, outside {' '.join(scope) or 'every folder'}"
            for verb, scope, paths in (("read", policy.read, (*fx.reads, *fx.listed)), ("write", policy.write, fx.writes))
            for p in paths if not in_scope(p, scope)]
+    if fx.writer and not in_scope("/", policy.write):
+        why.append(f"it runs a tool that may write anywhere, outside {' '.join(policy.write) or 'every folder'}")
     if fx.code and not policy.build:
         why.append("it may build code (tas, persist, or a command the kernel does not have) and this profile may not build")
     if fx.opaque and not (policy.read == _ALL and policy.write == _ALL):

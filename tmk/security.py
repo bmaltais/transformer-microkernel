@@ -619,6 +619,20 @@ class Labels:
         with self._lock:
             self._write({**self._labels, p: t})
 
+    def carry(self, old, new) -> None:
+        """A rename: `new` gets every label `old` has (its own, a folder's above it, the labels of what is under it), so the web text
+        goes where the file goes. Nothing is dropped here: a label of the target stays (never cleared by a line), and the old path's
+        goes when the sweep after the line finds it gone. OSError when the document cannot be written."""
+        o, n = _norm(old), _norm(new)
+        with self._lock:
+            below = o.rstrip("/") + "/"
+            moved = {n + q[len(o):]: t for q, t in self._labels.items() if q.startswith(below)}
+            if (top := self.of(o)) < Trust.LOCAL:
+                moved[n] = min(top, moved.get(n, top))
+            moved = {q: min(t, self._labels.get(q, t)) for q, t in moved.items()}
+            if moved and any(self._labels.get(q) != t for q, t in moved.items()):
+                self._write({**self._labels, **moved})
+
     def forget(self, path) -> None:
         """Drop the label of this one path (a file that was deleted). Nothing to do when it has none."""
         p = _norm(path)

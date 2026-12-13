@@ -36,7 +36,7 @@ from .selfcheck import RESERVED
 from .session import changes_state
 from .shell import missing_commands, sanitize, strip_echo
 from .splice import read_program, verify_append
-from .tas import find_frame, frame_program, parse_frame
+from .tas import find_frame, frame_program, parse_frame, writes_files
 from .userfs import (
     CODE_NAME,
     FS_NAME,
@@ -225,6 +225,7 @@ class Runtime:
         self._cwd = "/"
         self._cmds: frozenset[str] = frozenset()
         self._tools: frozenset[str] = frozenset()
+        self._writers: frozenset[str] = frozenset()
         self._stats = {"tok_s": 0.0, "instructions": 0, "tools": 0, "weights_mb": 0.0, "post": None, "refreshes": 0}
         self._ctx = self._base_ctx = 0
         self.pending = Pending(self.state.pending_path)
@@ -348,9 +349,11 @@ class Runtime:
 
     def _publish_kernel(self):
         """What stats(), commands() and tools() report about the weights now (after open and after a splice)."""
-        tools = [t["name"] for t in self._journal() if t.get("kind", "text") in TOOL_KINDS]
+        entries = [t for t in self._journal() if t.get("kind", "text") in TOOL_KINDS]
+        tools = [t["name"] for t in entries]
         with self._st:
             self._tools = frozenset(tools)
+            self._writers = frozenset(t["name"] for t in entries if writes_files(t))
             self._cmds = frozenset(BASE_HELP) | frozenset(builtin_names(self.live.builtins)) | self._tools
             self._stats.update(instructions=instruction_count(self.live.path("txt")) or 0, tools=len(tools),
                                weights_mb=round(os.path.getsize(self.live.path("bin")) / 1e6, 1))
@@ -457,17 +460,24 @@ class Runtime:
         if (n := len(sanitize(cmd).encode())) > LINE_MAX:
             raise ValueError(f"the kernel reads {LINE_MAX} bytes per line and cuts the rest: shorten the line ({n} bytes)")
 
-    def run(self, cmd, tag=None):
+    def run(self, cmd, tag=None, watch=None):
         """One kernel line. {"text", "tokens", "seconds", "missing": [names not found], "aborted": None | "cancelled" | ...}.
         An aborted line was rolled back: it never happened. ValueError for a line the kernel would cut (over LINE_MAX bytes).
-        `tag`: keys for the journal entry of a tool that the line splices (a typed `tas` of a file from the web: {"web": True})."""
+        `tag`: keys for the journal entry of a tool that the line splices (a typed `tas` of a file from the web: {"web": True}).
+        `watch` (gate.Watch): write(path) and move(old, new), called by the VFS before a file changes; an exception refuses the change."""
         self.check_line(cmd)
         cmd = sanitize(cmd)
         with self._op("run"):
             self._refresh(self._budget_cap())
             self.shell.turn_max_tokens = self._budget()
-            with self._cancellable_turns():
-                step = self.shell.run(cmd, tag)
+            vfs = self.shell.sh.vfs
+            if watch is not None:
+                vfs.on_write, vfs.on_move = watch.write, watch.move
+            try:
+                with self._cancellable_turns():
+                    step = self.shell.run(cmd, tag)
+            finally:
+                vfs.on_write = vfs.on_move = None
             miss = missing_commands(step["stdout"])
             self._ctx = step["context_tokens"]
             if not step.get("aborted"):
@@ -699,7 +709,8 @@ class Runtime:
         except Exception as e:  # noqa: BLE001  (a frame that does not verify or fit: the entries are refused)
             return f"{e}"[:400]
         script = "".join(e["name"] + "\n" for e in fresh)   # the dry run of what is new
-        why = self.shell._engine_gate(os.path.join(stage, "microkernel.bin"), os.path.join(stage, "microkernel.txt"), script, dry_run_ok)
+        why = self.shell._engine_gate(os.path.join(stage, "microkernel.bin"), os.path.join(stage, "microkernel.txt"), script, dry_run_ok,
+                                      files=any(writes_files(e) for e in fresh))
         return _plain_reason("engine gate failed: " + why) if why else None
 
     def _put_back(self, prev):
@@ -888,6 +899,16 @@ class Runtime:
         """The grown tools only (not the kernel's own commands)."""
         with self._st:
             return set(self._tools)
+
+    def writers(self):
+        """The grown tools that may create, change, move or remove a file (`tas.writes_files`, from the spliced frame)."""
+        with self._st:
+            return set(self._writers)
+
+    def reflex_commands(self):
+        """The commands a reflex may run: every command but the writers (a reflex is never destructive, and a tool that writes can be)."""
+        with self._st:
+            return set(self._cmds - self._writers)
 
     def cwd(self):
         """The kernel's working directory as of the last listing (refreshed after every state-changing line)."""

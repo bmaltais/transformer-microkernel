@@ -67,6 +67,9 @@ class FakeRT:
     def tools(self):
         return {e["name"] for e in self.entries if "name" in e}
 
+    def writers(self):
+        return {e["name"] for e in self.entries if e.get("writes")}
+
     def commands(self):
         return {"ls", "cat", "echo", "cd", "wc"} | self.tools()
 

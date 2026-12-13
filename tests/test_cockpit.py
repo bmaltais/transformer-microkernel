@@ -23,7 +23,8 @@ class FakeRuntime:
         self.cmds = {"ls", "cat", "echo", "pwd", "cd", "wc", "grep", "tc"}
         self.outputs, self.block, self.started, self.cancelled = {}, None, threading.Event(), threading.Event()
         self.build_result = {"ok": True, "stage": "done", "error": "", "post": True}
-        self.closed, self.grown, self.limit = False, set(), 511
+        self.closed, self.grown, self.writes, self.limit = False, set(), set(), 511     # writes: the grown tools that may change files
+        self.watch = None                                              # the gate.Watch the line in flight runs with (on_run may call its write and move)
         self.build_tags = {}                                           # name -> (the tag, the source) of the last build
         self.run_tags = []                                             # the tag each line was run with (a frame it splices gets it)
         self.parents, self.where = {}, "/"
@@ -34,8 +35,9 @@ class FakeRuntime:
         if len(cmd.encode()) > self.limit:
             raise ValueError(f"a line is at most {self.limit} bytes")
 
-    def run(self, cmd, tag=None):
+    def run(self, cmd, tag=None, watch=None):
         self.check_line(cmd)
+        self.watch = watch
         self.calls.append(cmd)
         self.run_tags.append(tag)
         if self.on_run:
@@ -82,6 +84,12 @@ class FakeRuntime:
 
     def tools(self):
         return set(self.grown)
+
+    def writers(self):
+        return set(self.writes)
+
+    def reflex_commands(self):
+        return self.commands() - self.writers()
 
     def tool_entries(self):
         return [{"kind": "tas", "name": n, "source": f"int {n}() {{ return 0; }}"} for n in sorted(self.grown)]
@@ -353,7 +361,7 @@ def test_a_subscriber_that_raises_does_not_break_the_turn_and_done_always_comes(
     off = ck.subscribe(seen.append)
     assert ck.submit("echo hi")["ok"] and seen[-1]["type"] == "done"
     off()
-    rt.run = lambda cmd, tag=None: (_ for _ in ()).throw(RuntimeError("engine died"))
+    rt.run = lambda cmd, tag=None, watch=None: (_ for _ in ()).throw(RuntimeError("engine died"))
     done = ck.submit("echo again")
     assert done["type"] == "done" and not done["ok"] and "engine died" in texts(ck, "error")[0] and len(seen) == 3
 
