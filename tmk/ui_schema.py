@@ -124,6 +124,23 @@ def find_payload(stdout):
     return None
 
 
+def rewrite_runs(payload, fn):
+    """A copy of the payload in which every command template of a "run" callback is fn(template): the way to keep a pinned or drawn UI
+    true when a command is renamed. Nothing else changes."""
+    def walk(v):
+        if isinstance(v, dict):
+            return {k: fn(x) if k == "run" and isinstance(x, str) else walk(x) for k, x in v.items()}
+        return [walk(x) for x in v] if isinstance(v, list) else v
+    return walk(payload)
+
+
+def run_templates(payload):
+    """Every command template of a "run" callback of the payload."""
+    found = []
+    rewrite_runs(payload, lambda t: found.append(t) or t)
+    return found
+
+
 def callback_of(payload, block, event=None):
     """The callback declared at blocks[block] (event = the name inside an html block). UIError if there is none:
     a client can only trigger what the payload declared, never send its own command."""

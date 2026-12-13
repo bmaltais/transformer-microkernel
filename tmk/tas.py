@@ -46,6 +46,14 @@ def find_frame(stdout):
     return m.group(0) + "\n".join(lines) + "\n"
 
 
+def rename_frame(text, name):
+    """The frame with another tool name in its header. The checksum covers the instructions only, so nothing else changes."""
+    m = _HDR.match(text)
+    if not m:
+        raise ValueError("TMKS1: bad header")
+    return f"TMKS1 {name} {m.group(2)} {m.group(3)}\n" + text[m.end():]
+
+
 def parse_frame(text):
     """-> dict(name, ins=[(op, imm, reloc)]). Checks magic, counts, hex well-formedness and the checksum."""
     m = _HDR.match(text)

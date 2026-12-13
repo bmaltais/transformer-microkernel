@@ -598,8 +598,10 @@ def resplice_live(live):
 
 def refresh_code(state, base_dir, live):
     """The Base ROM changed: reset <state>/code to it and re-splice the journal onto it (tools, persisted files). A tool with
-    a source in the user fs is left out, rebuild_user_code compiles that one. The old journal stays in slots/. Returns the
+    a /src file is left out, rebuild_user_code compiles that one, unless the entry has its own source or was renamed (grown.owns_name):
+    removing, renaming and replacing a command (#32) must survive. The old journal stays in slots/. Returns the
     entries that could not be re-spliced, as [{"name", "reason"}]."""
+    from .grown import owns_name
     from .kernel import ROOT
     from .layers import LayerError, LayerType, atomic_write, read_layer
     from .userfs import FS_NAME, UserFS, refresh_code_dir
@@ -622,7 +624,7 @@ def refresh_code(state, base_dir, live):
     except (LayerError, OSError):   # none yet, or damaged: LiveShell reports that when it mounts
         fs = UserFS()
     sources = {p.rsplit("/", 1)[1][:-2] for p in fs.files() if p.startswith("/src/") and p.endswith(".c")}
-    tools = [t for t in tools if t.get("name") not in sources]
+    tools = [t for t in tools if t.get("name") not in sources or owns_name(t)]
     if not tools:
         return []
     atomic_write(journal, json.dumps(tools).encode())
@@ -1336,13 +1338,20 @@ class EvolvingShell:
         """Rebuild every user tool source against the current Base ROM, inside the weights: 'tc SRC -n NAME -o
         /tmp/u.tas' then 'tas /tmp/u.tas' (self-validated live splice + POST, so a bad tool never lands). A source
         that fails is reported and skipped; user data is never touched. user-code.tmk is re-stamped with the new
-        base_abi_hash (the previous one stays in slots/ for rollback)."""
+        base_abi_hash (the previous one stays in slots/ for rollback). A /src file whose name the journal holds as an entry of its own
+        (grown.owns_name) or that failed to re-splice is not compiled: the user removed, renamed or replaced that command."""
+        from .grown import owns_name
         from .selfcheck import RESERVED
         from .shell import strip_echo
         from .userfs import _raw, save_usercode
 
         t0 = time.time()
         ok, failed = [], list(lost)
+        journal, owned = os.path.join(self.live.out_dir, "ext_tools.json"), set()
+        with contextlib.suppress(OSError, ValueError):
+            with open(journal) as f:
+                owned = {t.get("name") for t in json.load(f) if owns_name(t)}
+        owned |= {f.get("name") for f in failed}
         srcs = self.user_sources()
         top = {s.rsplit("/", 1)[1] for s in srcs if s.count("/") == 2}
         tas = f"/tmp/.uc{time.time_ns() % 10**8}.tas"   # unique scratch path, never a user file
@@ -1351,6 +1360,8 @@ class EvolvingShell:
         for src in srcs:
             name = src.rsplit("/", 1)[1][:-2]
             info = {"name": name, "src": src}
+            if name in owned:
+                continue
             if src.startswith("/src/builtins/") and name + ".c" in top:   # /src/NAME.c takes precedence
                 info["reason"] = f"shadowed by /src/{name}.c (/src/NAME.c takes precedence)"
                 failed.append(info)
