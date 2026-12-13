@@ -96,7 +96,7 @@ class FakeRT:
         if spec.get("build"):
             return {"ok": False, "stage": "tc", "error": spec["build"], "post": None, "aborted": None}
         self.entries.append({"kind": "tas", "name": name, "frame": hashlib.sha256(source.encode()).hexdigest()[:8], "source": source,
-                             "generation": len(self.entries) + 1, **({"usage": usage} if usage else {})})
+                             "generation": len(self.entries) + 1, **({"usage": usage} if usage else {}), **({"writes": True} if spec.get("writes") else {})})
         return {"ok": True, "stage": "done", "error": "", "post": None, "aborted": None}
 
     def swap_tools(self, entries, by="host", reason=None):
@@ -486,6 +486,29 @@ def test_the_live_check_runs_only_cases_that_read_and_leaves_the_folder_alone(tm
     assert res.promoted and a.rt._cwd == "/home/sub" and "w1" not in "".join(a.rt.files) and a.rt.written == 0
     assert live_runs, "the reading case runs live"
     assert len(live_runs) < len(a.w.log)
+
+
+def test_a_version_that_changes_files_may_not_replace_or_become_a_tool_that_cannot(tmp_path, monkeypatch):
+    """Tiny C `fopen` and friends make a writer (tmk/tas.py); evolution may keep a writer a writer and never make one of a tool that is not."""
+    writes = src("3 lines\n", 400, writes=True)
+    a = Arena(tmp_path, monkeypatch)
+    res = a.run("lines", Brain("w", fenced(writes)), Brain("ok", fenced(GOOD)))
+    assert verdicts(res) == {"w": "build", "ok": "won"} and "the tool it replaces cannot" in res.candidates[0]["why"] and res.promoted
+    assert a.live()[0]["source"] == GOOD and "writes" not in a.live()[0]                                    # the one that only reads went in
+    a = Arena(tmp_path / "new", monkeypatch, entries=[])
+    res = a.run("lines count the lines -- lines /home/a => 3 lines -- lines /home/b => 1 lines", Brain("w", fenced(writes)))
+    assert verdicts(res) == {"w": "build"} and "a new tool is not built here" in res.candidates[0]["why"] and a.live() == []
+
+
+def test_a_writer_that_is_evolved_is_tried_on_copies_and_none_of_its_cases_runs_on_the_users_files(tmp_path, monkeypatch):
+    inc = src("3 lines\n", 1000, writes=True)
+    a = Arena(tmp_path, monkeypatch, entries=[{"kind": "tas", "name": "lines", "frame": "f0", "source": inc, "writes": True}], uses=False)
+    a.trace.add("reads", "/home", ["lines /home/a", "lines /home/b"], "claude", True, KEYBOARD)
+    live_runs = []
+    a.w.hook = lambda kind, rt: live_runs.append(rt.index) if kind == "run" and not rt.is_shadow else None
+    res = a.run("lines", Brain("a", fenced(src("3 lines\n", 400, writes=True))))
+    assert res.promoted and live_runs == []                          # the same cases ran live for a tool that only reads (test above): not for one that writes
+    assert all(c.is_shadow for c in a.w.opened) and a.live()[0]["writes"] is True
 
 
 def test_examples_judge_a_new_tool_with_trailing_newlines_ignored(tmp_path, monkeypatch):

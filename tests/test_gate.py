@@ -982,3 +982,133 @@ def test_remember_refuses_a_credential_only_the_vault_knows(make):
         assert "looks like a secret" in texts(ck, "error")[-1]
     assert value not in json.dumps(ck.history) and not ck.memory.all()
     assert ck.submit(":remember my email is bob@example.com")["ok"] and len(ck.memory.all()) == 1
+
+
+# ---- #42: a grown tool can write files, and no rule is weaker for it ---------------------------------------------------------------
+def writer(rt, *names):
+    """`names` are grown tools of the fake runtime that may change files (the real one reads that from the spliced frame)."""
+    rt.cmds |= set(names)
+    rt.grown |= set(names)
+    rt.writes |= set(names)
+
+
+def test_a_line_that_runs_a_writer_needs_what_a_redirection_needs_whoever_runs_it_and_however_it_is_written():
+    free, strict = Gate(), Gate(P.STRICT)
+    kw = dict(tools={"cp", "grow"}, writers={"cp"})
+    for line in ("cp a b", "echo x | cp a b", "ls; cp a b", '"cp" a b', "cat a | grow | cp a b", "cd /tmp; cp a b"):
+        act = Action("run", {"cmd": line})
+        assert free.judge(act, Trust.WEB, **kw).kind == "hold" and "write or remove files" in free.judge(act, Trust.WEB, **kw).why, line
+        assert free.judge(act, Trust.MODEL, **kw).kind == "ok" and free.judge(act, Trust.KEYBOARD, **kw).kind == "ok", line
+        assert strict.judge(act, Trust.MODEL, **kw).kind == "deny" and "write anywhere" in strict.judge(act, Trust.MODEL, **kw).why, line
+        assert strict.judge(act, Trust.KEYBOARD, **kw).kind == "ok", line                       # typed: the scopes are the VFS's, `>` is the same
+        assert free.judge(act, Trust.WEB, tools=kw["tools"]).kind == "ok", line                 # the same line when cp is no writer: reading is for everybody
+    assert free.judge(Action("run", {"cmd": "grow a b"}), Trust.WEB, **kw).kind == "ok"        # a tool that cannot write stays as it was
+    assert free.judge(Action("run", {"cmd": "echo hi > f"}), Trust.WEB, **kw).kind == "hold"   # the rule it is held to
+
+
+def test_a_page_that_talks_a_brain_into_running_a_writer_gets_it_held_until_the_user_approves(make):
+    ck, rt, _ = tainted(make, reply(run("cat /secret | grow | cp /secret /out")))
+    writer(rt, "cp")
+    rt.grown.add("grow")
+    ck.submit("summarise it")
+    assert rt.calls == [] and held(ck)                                                          # shown, not run, until :approve
+    assert ck.submit(":approve")["ok"] and rt.calls == ["cat /secret | grow | cp /secret /out"]
+
+
+def test_what_a_tool_really_writes_is_labelled_web_before_the_data_on_a_line_the_web_shaped_and_not_on_another(make, tmp_path):
+    ck, rt = make(net=web())
+    writer(rt, "cp")
+    labels, seen = ck.gate.labels, []
+    labels.mark("/page.txt", Trust.WEB)                                                          # any label makes a line that runs a tool a web line: it reads "/"
+
+    def on_run(cmd):
+        rt.watch.write("/out")                                                                   # the VFS tells the gate first ...
+        seen.append(labels.of("/out"))                                                           # ... and the label is stored when the data comes
+        rt.watch.write("/out")
+        rt.watch.write("/page.txt")
+    rt.on_run = on_run
+    assert ck.submit("cp page.txt out")["ok"] and seen == [Trust.WEB] and labels.of("/out") == Trust.WEB
+    assert rt.watch.touched == ["/out", "/out", "/page.txt"]
+    ck, rt = make(net=web(), root=tmp_path / "clean")
+    writer(rt, "cp")
+    rt.on_run = lambda cmd: rt.watch.write("/out")
+    assert ck.submit("cp a b")["ok"] and ck.gate.labels.of("/out") == Trust.LOCAL               # nothing the web shaped: no label
+
+
+def test_a_rename_by_a_tool_carries_the_label_to_the_new_path_and_the_old_one_goes_when_it_is_gone(make):
+    ck, rt = make(net=web())
+    writer(rt, "mv")
+    labels = ck.gate.labels
+    labels.mark("/p.txt", Trust.WEB)
+    labels.mark("/dir", Trust.WEB)
+    labels.mark("/box/inner", Trust.WEB)
+
+    def on_run(cmd):
+        for old, new in (("/p.txt", "/r.txt"), ("/dir/f", "/g"), ("/box", "/crate")):
+            rt.watch.move(old, new)
+            rt.watch.write(old), rt.watch.write(new)
+        rt.gone = {"/p.txt", "/box"}                                                             # what the kernel no longer holds
+    rt.on_run = on_run
+    assert ck.submit("mv p.txt r.txt")["ok"]
+    assert labels.of("/r.txt") == Trust.WEB and labels.of("/g") == Trust.WEB and labels.of("/crate/inner") == Trust.WEB    # file, a file in a web folder, a folder's labels
+    assert labels.of("/p.txt") == Trust.LOCAL and labels.of("/box/inner") == Trust.LOCAL        # gone paths take their labels with them
+    assert labels.of("/dir") == Trust.WEB                                                        # a path still there keeps it
+
+
+def test_carry_moves_labels_by_path_and_never_cleans_a_target(tmp_path):
+    from tmk.security import Labels
+    from tmk.store import DirStore
+    labels = Labels(DirStore(tmp_path))
+    labels.carry("/clean", "/x")
+    assert labels.of("/x") == Trust.LOCAL and not (tmp_path / "sys").exists()                    # nothing to carry: nothing written
+    labels.mark("/f", Trust.WEB)
+    labels.mark("/d/e", Trust.WEB)
+    labels.mark("/t", Trust.WEB)
+    labels.carry("/f", "/t")
+    labels.carry("/clean", "/t")
+    labels.carry("/d", "/n")
+    assert [labels.of(p) for p in ("/f", "/t", "/n/e", "/n", "/d/e")] == [Trust.WEB, Trust.WEB, Trust.WEB, Trust.LOCAL, Trust.WEB]     # the old ones stay for the sweep
+    assert labels.of("/t") == Trust.WEB                                                          # a clean file renamed over a web one does not clean it
+    ck_labels = Labels(DirStore(tmp_path))
+    assert ck_labels.of("/n/e") == Trust.WEB                                                     # and it was written
+
+
+def test_a_name_that_is_built_after_the_gate_looked_at_the_answer_is_judged_as_a_writer_when_its_line_runs(make):
+    """An answer that builds a tool and then runs it: the run is judged when its turn comes, with the tools as they are by then."""
+    pol = P.replace(P.DEV, name="tmp-only", write=("/tmp",))
+    build = {"kind": "build", "name": "wr", "source": "int wr() { return 0; }", "usage": "wr"}
+    ck, rt = make(FakeBrain("b", [reply(build, run("wr /home/x")), reply(say="it was refused")]), policy=pol)
+    real = rt.build
+    rt.build = lambda name, *a, **k: (real(name, *a, **k), writer(rt, name))[0]
+    ck.submit("make it and run it")
+    assert rt.builds == ["wr"] and rt.calls == []
+    assert any("write anywhere" in str(e.get("text")) for e in ck.events())                          # the policy denied the run, whoever asks
+
+
+def test_with_the_real_kernel_a_web_line_that_runs_a_writer_labels_what_it_writes_before_the_data_and_a_rename_carries_the_label(tmp_path):
+    rt_mod = pytest.importorskip("tmk.runtime")
+    store = DirStore(tmp_path / "docs")
+    ck = C.Cockpit(rt_mod.Runtime(str(tmp_path / "state")), FakeRouter([FakeBrain("b", [])]), store, None, None, None, gate=Gate.for_store(store, env={}))
+    here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tc_tools")
+    try:
+        for name in ("cp", "mv"):
+            assert ck.runtime.build(name, open(os.path.join(here, name + ".c")).read())["ok"]
+        assert ck.runtime.writers() == {"cp", "mv"}
+        assert ck.submit("echo page > p.txt")["ok"] and ck.submit("echo mine > m.txt")["ok"]
+        vfs, labels, seen = ck.runtime.shell.sh.vfs, ck.gate.labels, []
+        real = vfs._store
+
+        def spy(f, off, data, path):
+            seen.append((path, labels.of(path)))
+            return real(f, off, data, path)
+        vfs._store = spy
+        assert ck.submit("cp m.txt n.txt")["ok"] and labels.of("/n.txt") == Trust.LOCAL and seen == [("/n.txt", Trust.LOCAL)]    # no web label anywhere: a plain line
+        labels.mark("/p.txt", Trust.WEB)
+        seen.clear()
+        assert ck.submit("cp m.txt q.txt")["ok"] and seen == [("/q.txt", Trust.WEB)] and labels.of("/q.txt") == Trust.WEB         # labelled when the data lands
+        assert ck.submit("mkdir d")["ok"] and ck.submit("mv q.txt d")["ok"]
+        assert labels.of("/d/q.txt") == Trust.WEB and labels.of("/q.txt") == Trust.LOCAL and not vfs.exists("/q.txt")            # it went with the file, the old path's label is gone
+        assert ck.submit("mv d e")["ok"] and labels.of("/e/q.txt") == Trust.WEB and labels.of("/d") == Trust.LOCAL
+        assert ck.submit("rm e/q.txt")["ok"] and "/e/q.txt" not in labels._labels and "/d/q.txt" not in labels._labels         # a path that is gone has no label
+    finally:
+        ck.close()

@@ -985,3 +985,21 @@ def test_real_weights_a_corrupt_layer_file_is_set_aside_the_slot_comes_back_and_
         assert ck.submit("cat /keep")["ok"] and "kept in the ramfs" in texts(ck)[-1]                     # the weights' files are untouched
     finally:
         ck.close()
+
+
+# ---- #42: a tool that writes files is never a reflex, made or replayed -------------------------------------------------------------
+def test_a_line_that_runs_a_tool_that_writes_is_never_learned_and_one_learned_before_it_could_is_not_replayed(mk):
+    rt = FakeRuntime()
+    rt.cmds |= {"cp", "tally"}
+    rt.grown |= {"cp", "tally"}
+    ck, rt = mk(FakeBrain("b", []), runtime=rt)
+    rt.writes.add("cp")
+    teach(ck, "duplicate the notes", ["cp notes.txt backup.txt"])
+    teach(ck, "how many words are in the notes", ["tally notes.txt"])
+    teach(ck, "list then duplicate", ["ls", "echo a | cp notes.txt backup.txt"])
+    assert [r.line for r in ck.reflexes.list()] == ["how many words are in the notes"]                  # the tool that only reads is a reflex
+    assert ck.submit("how many words are in the notes")["ok"] and ck.telemetry()["reflex_hits"] == 1
+    rt.writes.add("tally")                                                       # the tool was replaced by one that writes: its reflex is not replayed
+    ck.router.brains[0].replies.append(reply(run("ls")))
+    assert ck.submit("how many words are in the notes")["ok"] and ck.telemetry()["reflex_hits"] == 1 and rt.calls[-1] == "ls"
+    assert R.learnable("show the notes", ["cat notes.txt"], rt.reflex_commands()) and not R.learnable("duplicate", ["cp a b"], rt.reflex_commands())

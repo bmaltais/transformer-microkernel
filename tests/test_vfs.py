@@ -560,6 +560,54 @@ def test_limits(store):
     assert k2.open("/tmp/z", 1)[0] > 0 and k2.put(k2.stat("/tmp/z")[0], 0, b"x") == -4 and k2.put(k2.stat("/tmp/z")[0], 0, b"") == 0
 
 
+def test_on_move_is_told_a_rename_before_anything_changes_and_an_exception_in_it_denies_it(store):
+    seen, deny = [], set()
+
+    def move(old, new):
+        seen.append(("move", old, new, v.exists(old), v.exists(new)))
+        if new in deny:
+            raise RuntimeError("a label that cannot be stored")
+    v = V.VFS(None, store, on_write=lambda p: seen.append(("write", p)), on_move=move)
+    k = K(v)
+    n = k.make("/tmp/a", b"data")
+    v.begin()
+    seen.clear()
+    assert k.rename("/tmp/a", "/tmp/b") == 0
+    assert seen == [("move", "/tmp/a", "/tmp/b", True, False), ("write", "/tmp/a"), ("write", "/tmp/b")]         # told first, then the paths, then it happens
+    seen.clear()
+    assert k.rename("/tmp/nope", "/tmp/c") == -1 and k.rename("/tmp/b", "/tmp/b") == 0 and seen == []             # nothing renamed, nothing to tell
+    deny.add("/tmp/d")
+    v.begin()
+    assert k.rename("/tmp/b", "/tmp/d") == -3 and k.get(n, 0, 9) == b"data" and v.exists("/tmp/b") and not v.exists("/tmp/d")
+    v.write_file("/tmp/x", b"x")                                                                                 # the host's own work is no rename
+
+
+def test_a_quota_refuses_growth_only_never_what_is_loaded_the_hosts_own_work_or_a_removal(store):
+    fs = U.UserFS()
+    fs.set_dir("/home")
+    for i in range(6):
+        fs.set_file(f"/home/f{i}", b"x" * 300)
+    v = V.VFS(fs, store, max_bytes=1000, max_files=4)                                  # 1800 bytes and 8 names are in, past both limits
+    k = K(v)
+    assert len(v.snapshot().files()) == 6 and v.total == 1800 and v.count > 4        # it all loaded
+    f0 = k.open("/home/f0", 0)[0]
+    assert k.open("/home/new", 1)[0] == -4 and k.mkdir("/home/d") == -4               # no new name
+    assert k.put(f0, 300, b"y") == -4 and k.put(f0, 0, b"z" * 300) == 300             # no growth, but an overwrite in place
+    assert k.open("/home/f0", 1)[0] == f0 and k.put(f0, 0, b"w") == -4                # a truncate is allowed, and the file is empty then: the old content is
+                                                                                       # gone and what it grows to is refused while the session is over its quota
+    assert k.rename("/home/f1", "/home/g") == 0 and k.unlink("/home/f2") == 0
+    with v.unscoped():
+        v.write_file("/home/scratch", b"s" * 5000)                                     # a build's scratch is not refused
+        v.write_file("/home/scratch2/deep/x", b"s")
+    assert v.total > 1000 and v.exists("/home/scratch2/deep/x")
+    with v.scoped(("/",), ("/",)):
+        assert k.open("/home/another", 1)[0] == -4                                     # scoped(): the turn's rules, quota included
+    v.begin()
+    for name in ("/home/scratch", "/home/scratch2", "/home/f3", "/home/f4", "/home/f5", "/home/g"):
+        v.remove(name)
+    assert v.count <= 4 and k.open("/home/ok", 1)[0] > 0                               # under the limits again: growth works
+
+
 def test_limits_hold_after_rollback_and_removal(store):
     v = V.VFS(None, store, max_bytes=100, max_files=4)
     k = K(v)

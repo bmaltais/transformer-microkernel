@@ -279,3 +279,33 @@ def test_verifier_refuses_a_relocation_that_is_not_on_a_call():
         for rel in ("tmk_putc", "no_such"):
             with pytest.raises(ValueError, match="relocation on"):
                 verify_body({"ins": [("i32.const", 0, None), (op, 0 if op != "return" else 0xFFFFFFFE, rel), ("i32.const", 0, None), ("return", 0xFFFFFFFC, None)]}, ks)
+
+
+# ---- #42: which tools may change files, found from the frame alone
+def _frame(name, *externs):
+    from tmk.tas import OPBYTE, _s32
+    ins = [("i32.const", 0, None), *[("call", 0, e) for e in externs], ("return", 0xFFFFFFFF - len(externs), None)]    # return imm = ~(pc - start)
+    a = b = 0
+    lines = []
+    for op, imm, rel in ins:
+        raw = imm.to_bytes(4, "little")
+        for x in (OPBYTE[op], *raw):
+            a, b = (a + x) & 0xFFFFFFFF, (b + a + x) & 0xFFFFFFFF
+        lines.append(f"{OPBYTE[op]:02x} {raw.hex()}" + (f" R1:{rel}" if rel else ""))
+    return f"TMKS1 {name} {len(ins)} {len(externs)}\n" + "\n".join(lines) + f"\nEND {_s32(a)} {_s32(b)}\n"
+
+
+def test_a_tool_writes_files_when_its_frame_calls_what_opens_removes_makes_or_moves_one_and_for_no_other_reason():
+    from tmk.tas import FILE_WRITERS, parse_frame, writes_files
+    for call in ("tmk_fopen", "tmk_unlink", "tmk_mkdir", "tmk_rename", "tmk_wfs_open"):
+        assert call in FILE_WRITERS and writes_files({"kind": "tas", "name": "t", "frame": _frame("t", "tmk_putc", call)}), call
+    for name, calls in (("cp", ("tmk_putc",)), ("rm", ("tmk_open", "tmk_read", "tmk_close")), ("writer", ("tmk_write", "tmk_putc")),
+                        ("w", ("tmk_opendir", "tmk_readdir", "tmk_strlen", "tmk_write")), ("mkdir", ())):    # a name says nothing; tmk_write alone reaches no file
+        entry = {"kind": "tas", "name": name, "frame": _frame(name, *calls), "usage": "it writes files", "source": "int x() { fopen(0, 1); }"}
+        assert parse_frame(entry["frame"])["name"] == name and not writes_files(entry), (name, calls)
+    good = _frame("t", "tmk_putc")
+    for entry in ({"kind": "text", "name": "t"}, {"kind": "tas", "name": "t"}, {"kind": "tas", "name": "t", "frame": None}, {"kind": "tas", "frame": "junk"},
+                  {"kind": "tas", "frame": good.replace("END", "ENX")}, {"kind": "tas", "frame": good.replace("TMKS1", "TMKS2")},
+                  {"kind": "tas", "frame": good.rsplit(" ", 1)[0] + " 1\n"}):                            # whatever cannot be read may do anything
+        assert writes_files(entry), entry
+    assert not writes_files({"kind": "tas", "frame": good})

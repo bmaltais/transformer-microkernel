@@ -252,7 +252,8 @@ def rand_policy(r, i=0):
     return P.Policy(
         f"p{i}", "random", r.sample(POOL, r.randint(0, 3)), r.sample(POOL, r.randint(0, 3)), net,
         r.sample(HOSTS, r.randint(0, 3)) if net == "allowlist" else None, r.random() < .5, r.random() < .5, r.random() < .5,
-        r.choice([None, 1, 5, 100]), r.choice([None, 0, 3, 200]), r.choice([None, 0, 0.5, 2, 10.0]))
+        r.choice([None, 1, 5, 100]), r.choice([None, 0, 3, 200]), r.choice([None, 0, 0.5, 2, 10.0]),
+        r.choice([None, 0, 4096, 10**9]), r.choice([None, 0, 10, 10_000]))
 
 
 def hosts_ok(p, host):
@@ -292,6 +293,7 @@ def test_narrow_is_the_meet_of_both_sides():
         assert (n.turn_tokens, n.brain_calls, n.brain_cost) == (lows(a.turn_tokens, b.turn_tokens), lows(a.brain_calls, b.brain_calls),
                                                                 lows(a.brain_cost, b.brain_cost))
         assert P.NETS.index(n.net) == min(P.NETS.index(a.net), P.NETS.index(b.net))
+        assert (n.fs_bytes, n.fs_files) == (lows(a.fs_bytes, b.fs_bytes), lows(a.fs_files, b.fs_files))
 
 
 def test_ceiling_and_the_profiles():
@@ -311,6 +313,7 @@ def test_ceiling_and_the_profiles():
     {"net": "allowlist", "hosts": ["http://x"]}, {"net": "allowlist", "hosts": "x"},
     {"net": "allowlist", "hosts": ["*.x"]}, {"build": 1}, {"offload": "yes"}, {"turn_tokens": 0}, {"turn_tokens": 1.5},
     {"brain_calls": -1}, {"brain_calls": True}, {"brain_cost": float("nan")}, {"brain_cost": -0.1}, {"brain_cost": "1"},
+    {"fs_bytes": -1}, {"fs_files": 1.5}, {"fs_bytes": True}, {"fs_files": "9"},
     {"name": ""}, {"name": "x" * 65}, {"summary": "a\nb"}, {"summary": "x" * 241}, {"name": 3},
 ])
 def test_a_malformed_profile_is_refused(kw):
@@ -712,3 +715,43 @@ def test_what_a_line_only_lists_is_not_what_it_reads_but_the_scopes_still_apply_
     if listed - {"/pub"}:
         with pytest.raises(P.Denied, match="outside /pub"):
             P.check_line(narrow, line)
+
+
+# ------------------------------------------------------------------ #42: the quotas of the files, and the tools that write
+def old_body(p):
+    """The body a build before the quotas wrote for a policy: the same keys, none of the two new ones."""
+    d = p.to_dict()
+    assert "fs_bytes" not in d and "fs_files" not in d
+    return json.dumps(d, sort_keys=True, separators=(",", ":")).encode()
+
+
+def test_a_policy_without_quotas_is_what_it_always_was_and_one_with_them_roundtrips(tmp_path):
+    assert set(P.DEV.to_dict()) == {"name", "summary", "read", "write", "net", "hosts", "remote_brains", "offload", "build", "turn_tokens", "brain_calls",
+                                    "brain_cost", "version"}
+    for prof in P.PROFILES.values():
+        assert P.Policy.from_body(old_body(prof)) == prof                              # a policy.tmk of the build before reads as it did
+        assert prof.body() == old_body(prof) and [c.name for c in P.capabilities(prof)] == list(P._ABOUT)
+    cap = P.replace(P.STRICT, fs_bytes=5_000_000, fs_files=300)
+    assert P.Policy.from_body(cap.body()) == cap and cap.to_dict()["fs_bytes"] == 5_000_000
+    assert P.Policy.from_body(P.replace(P.DEV, fs_bytes=None).body()) == P.DEV
+    assert [c.example for c in P.capabilities(cap)][-2:] == ["fs_bytes: 5000000", "fs_files: 300"]
+    P.mount(tmp_path, cap, H)
+    assert P.load(tmp_path) == (cap, None)
+    with pytest.raises(P.PolicyError):
+        P.Policy.from_body(json.dumps({**cap.to_dict(), "fs_other": 1}).encode())      # any other key is still a newer build's
+    narrow = P.replace(P.DEV, fs_bytes=1000).narrow(P.replace(P.DEV, fs_bytes=10, fs_files=5))
+    assert (narrow.fs_bytes, narrow.fs_files) == (10, 5) and P.effective(cap).fs_files == 300
+
+
+def test_a_line_that_runs_a_writer_is_a_write_to_anywhere_and_only_a_writer_is():
+    both = dict(tools=["cp", "grow"], writers=["cp"])
+    assert fx("cp a b", **both).writer and not fx("grow a b", **both).writer and not fx("cp a b", tools=["cp"]).writer
+    for line in ("echo x | cp a b", "ls; cp a b", '"cp" a b', "cd /tmp; cp a b", "cat a | grow | cp a b", "ls > o; cp a b", "echo cp"):
+        assert fx(line, **both).writer == ("echo cp" != line), line
+    assert writes("cp a b", **both) == set() and reads("cp a b", **both) == {"/"} and fx("cp a b", **both).used == ("cp",)   # no `writes`: nothing to label
+    strict, free = P.effective(P.STRICT), P.effective(P.DEV)
+    assert P.check_line(free, "cp a b", tools=["cp"], writers=["cp"]).writer
+    with pytest.raises(P.Denied, match="write anywhere"):
+        P.check_line(strict, "cp a b", tools=["cp"], writers=["cp"])                   # a narrowed write scope: the cautious side of a `>`
+    assert P.check_line(strict, "grow a b", tools=["grow"]).used == ("grow",) and P.check_line(strict, "cp a b > /tmp/o", tools=["cp"]).writes == ("/tmp/o",)
+    assert P.check_line(P.replace(strict, write=["/"]), "cp a b", tools=["cp"], writers=["cp"]).writer

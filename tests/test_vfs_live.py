@@ -8,6 +8,7 @@ import os
 import shutil
 import signal
 import sys
+import tempfile
 import threading
 import time
 
@@ -474,3 +475,110 @@ def test_a_hot_swap_hands_the_same_files_and_the_working_folder_to_the_new_engin
         es.close()
     assert saved(st)["/home/a"] == b"a\nb\n" and saved(st)[f"/home/{N255}"] == b"n\n" and saved(st)["/home/big"] == BIG
     assert U.load_userfs(st)[0].cwd == "/home"
+
+
+# ------------------------------------------------------------------ #42 slice D: tools that write
+TOOLS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tc_tools")
+ONLY_PRINTS = ("int pr(int argc, char **argv) {\n  char b[4];\n  int fd = open(argc > 1 ? argv[1] : \"/home/f\");\n  b[0] = 'x'; b[1] = 10;\n"
+               "  puti(write(0, b, 2)); puti(write(2, b, 2)); puti(write(fd, b, 2)); puti(write(fd + 5, b, 2)); puti(write(3, b, 0 - 1));\n"
+               "  fd = opendir(\"/home\"); puti(write(fd, b, 2)); putc(10);\n  return 0;\n}")
+UNLINKS = "int rmf(int c, char **v) {\n  if (c < 2) return 2;\n  if (unlink(v[1]) < 0) puts(\"no\");\n  return 0;\n}"
+MKDIRS = "int mkd(int c, char **v) {\n  if (c < 2) return 2;\n  if (mkdir(v[1]) < 0) puts(\"no\");\n  return 0;\n}"
+RENAMES = "int rnm(int c, char **v) {\n  if (c < 3) return 2;\n  if (rename(v[1], v[2]) < 0) puts(\"no\");\n  return 0;\n}"
+LISTS = ("char nm[300];\nint lsd(int c, char **v) {\n  int d, k;\n  if (c < 2) return 2;\n  d = opendir(v[1]);\n  if (d < 0) { puts(\"no\"); return 1; }\n"
+         "  while ((k = readdir(d, nm, 300)) > 0) { puti(k); putc(' '); puts(nm); }\n  close(d);\n  return 0;\n}")
+STAMPS = ("char b[2];\nint stamp(int c, char **v) {\n  int fd;\n  fd = fopen(\"/tmp/stamp\", 1);\n  if (fd < 0) return 1;\n  b[0] = 'x';\n  write(fd, b, 1);\n"
+          "  close(fd);\n  mkdir(\"/tmp/stamped\");\n  return 0;\n}")
+FLOOD = ("char b[40];\nint flood(int c, char **v) {\n  int i = 0, fd, n;\n  if (c < 2) return 2;\n  b[0] = '/'; b[1] = 't'; b[2] = 'm'; b[3] = 'p'; b[4] = '/';\n"
+         "  while (i < 10000) {\n    n = i; b[5] = 'a' + n % 26; n = n / 26; b[6] = 'a' + n % 26; n = n / 26; b[7] = 'a' + n % 26; n = n / 26; b[8] = 'a' + n % 26; b[9] = 0;\n"
+         "    fd = fopen(b, 1);\n    if (fd < 0) { puts(\"full\"); break; }\n    close(fd);\n    i++;\n  }\n  puti(i); putc(10);\n  return 0;\n}")
+
+
+def src_of(name):
+    with open(os.path.join(TOOLS, name + ".c")) as f:
+        return f.read()
+
+
+def snapshot(rt):
+    sh = rt.shell.sh
+    return {p: (d.bytes() if isinstance(d, U.BigFile) else d) for p, d in sh.vfs.snapshot(sh.cwd_node()).files().items()}
+
+
+def test_a_tool_is_a_writer_by_what_its_frame_calls_and_tmk_write_alone_reaches_no_file(tmp_path):
+    st = seed(tmp_path / "s", {"/home/f": b"keep\n"}, ("/home", "/tmp"))
+    with Runtime(st.path) as rt:
+        for name, source in (("pr", ONLY_PRINTS), ("rmf", UNLINKS), ("mkd", MKDIRS), ("rnm", RENAMES), ("lsd", LISTS), ("stamp", STAMPS),
+                             ("cp", src_of("cp")), ("mv", src_of("mv"))):
+            assert rt.build(name, source)["ok"], name
+        assert rt.writers() == {"rmf", "mkd", "rnm", "stamp", "cp", "mv"} and rt.tools() >= rt.writers() | {"pr", "lsd"}   # opendir and readdir only look
+        assert "cp" not in rt.reflex_commands() and "pr" in rt.reflex_commands() and "ls" in rt.reflex_commands()
+        before = snapshot(rt)
+        # tmk_write on a descriptor the tool did not open for writing: a read-only file (`<`, open), a folder, one that is not open and a bad length
+        # reach nothing (-1); standard input and error are the console, and standard output is the console, a pipe or the target of a `>` the line shows
+        assert rt.run("pr /home/f < /home/f")["text"] == "-1x\n2-1-1-1-1\n" and snapshot(rt) == before
+        assert rt.run("pr /home/f")["text"] == "x\n2x\n2-1-1-1-1\n" and snapshot(rt) == before
+        assert "x" in rt.run("pr /home/f | wc")["text"] and snapshot(rt) == before
+        assert rt.run("pr /home/f > /home/o")["text"] == "x\nx\n" and snapshot(rt)["/home/o"] == b"22-1-1-1-1\n"      # the `>` is what writes it
+        rt.shell.sh.vfs.remove("/home/o")
+        assert rt.run("lsd /home")["text"] == "1 f\n" and snapshot(rt) == before
+        assert rt.run("stamp")["text"] == "" and snapshot(rt)["/tmp/stamp"] == b"x" and rt.shell.sh.vfs.exists("/tmp/stamped")        # a writer writes
+    with Runtime(st.path) as rt:                                  # a new session reads the same answer from the journal's frames
+        assert rt.writers() == {"rmf", "mkd", "rnm", "stamp", "cp", "mv"}
+
+
+def test_building_a_tool_that_writes_touches_none_of_the_users_files_the_gate_ran_it_on_a_throwaway(tmp_path):
+    st = seed(tmp_path / "s", {"/home/f": b"keep\n"}, ("/home", "/tmp"))
+    with Runtime(st.path) as rt:
+        before, folders = snapshot(rt), rt.shell.sh.vfs.listing("/tmp")
+        gates = {n for n in os.listdir(tempfile.gettempdir()) if n.startswith("tmk_gate_")}
+        assert rt.build("stamp", STAMPS)["ok"]                    # its dry run, with no arguments, made /tmp/stamp and /tmp/stamped
+        assert snapshot(rt) == before and rt.shell.sh.vfs.listing("/tmp") == folders and not rt.shell.sh.vfs.exists("/tmp/stamped")
+        assert {n for n in os.listdir(tempfile.gettempdir()) if n.startswith("tmk_gate_")} == gates       # the throwaway state dir is gone
+    with Runtime(st.path) as rt:                                  # and the same through a swap (a rename or a replace builds in a copy and gates again)
+        res = rt.edit_tools([("build", "stamp2", STAMPS.replace("stamp", "stamp2"), "stamp2", None)])
+        assert res["ok"], res
+        assert not rt.shell.sh.vfs.exists("/tmp/stamp")
+
+
+def test_a_tool_is_held_to_the_scopes_for_every_file_call_it_makes(tmp_path):
+    st = seed(tmp_path / "s", {"/home/a": b"aaa\n", "/etc/x": b"secret\n"}, ("/home", "/tmp", "/etc"))
+    narrow(st, read=("/home", "/tmp"), write=("/tmp",))
+    with Runtime(st.path) as rt:
+        for name, source in (("cp", src_of("cp")), ("mv", src_of("mv")), ("rmf", UNLINKS), ("mkd", MKDIRS), ("lsd", LISTS)):
+            assert rt.build(name, source)["ok"], name              # a build is host work: no scope applies to its scratch
+        before = snapshot(rt)
+        assert rt.run("cp /home/a /home/b")["text"] == "cp: cannot write: /home/b\n"            # write scope
+        assert rt.run("cp /etc/x /tmp/x")["text"] == "cp: no such file: /etc/x\n"                # read scope
+        assert rt.run("mv /home/a /tmp/a")["text"] == "mv: cannot move /home/a\n"                # a rename needs the write scope on the old path too
+        assert rt.run("rmf /home/a")["text"] == "no\n" and rt.run("mkd /home/d")["text"] == "no\n" and rt.run("lsd /etc")["text"] == "no\n"
+        assert snapshot(rt) == before
+        assert rt.run("cp /home/a /tmp/a")["text"] == "" and snapshot(rt)["/tmp/a"] == b"aaa\n"
+        assert rt.run("mv /tmp/a /tmp/b")["text"] == "" and rt.run("mkd /tmp/d")["text"] == "" and rt.run("rmf /tmp/b")["text"] == ""
+        assert snapshot(rt) == before and rt.shell.sh.vfs.exists("/tmp/d")
+
+
+def test_a_tool_that_writes_ten_thousand_files_stops_at_the_quota_and_the_session_goes_on(tmp_path):
+    st = seed(tmp_path / "s", {"/home/a": b"aaa\n"}, ("/home", "/tmp"))
+    narrow(st, fs_files=100)
+    with Runtime(st.path) as rt:
+        assert rt.build("flood", FLOOD)["ok"]
+        used = rt.shell.sh.vfs.count
+        res = rt.run("flood go")
+        made = len([p for p in snapshot(rt) if p.startswith("/tmp/")])
+        assert res["text"].startswith("full\n") and made == 100 - used and rt.shell.sh.vfs.count == 100          # it stopped at the quota, not at 10000
+        assert rt.run("cat /home/a")["text"] == "aaa\n" and rt.run("rm /tmp/aaaa")["text"] == "" and rt.run("echo ok > /tmp/ok")["text"] == ""
+        assert "no space" in rt.run("echo no > /tmp/no")["text"] or rt.shell.sh.vfs.count <= 100          # the freed name was taken: the next one is refused
+
+
+def test_a_quota_hit_in_the_middle_of_a_write_keeps_what_was_written_and_a_copy_beside_the_old_file_keeps_the_old_one(tmp_path):
+    big = b"".join(b"line %05d of a file over 16 KiB\n" % i for i in range(1500))
+    st = seed(tmp_path / "s", {"/home/big": big, "/home/old": b"the old content\n"}, ("/home", "/tmp"))
+    narrow(st, fs_bytes=len(big) + 20_000)                       # room for one more copy of the half, not of the whole
+    with Runtime(st.path) as rt:
+        assert rt.build("cp", src_of("cp"))["ok"] and rt.build("mv", src_of("mv"))["ok"]
+        assert rt.run("cp /home/big /home/new")["text"] == "cp: write failed: /home/new\n"      # a copy beside the old file: the old one is whole
+        assert snapshot(rt)["/home/old"] == b"the old content\n" and snapshot(rt)["/home/big"] == big
+        rt.shell.sh.vfs.remove("/home/new")
+        assert rt.run("cp /home/big /home/old")["text"] == "cp: write failed: /home/old\n"      # in place: the open emptied it, what fitted stayed
+        got = snapshot(rt)["/home/old"]
+        assert 0 < len(got) < len(big) and big.startswith(got) and snapshot(rt)["/home/big"] == big
