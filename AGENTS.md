@@ -41,10 +41,12 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
 6. **Secrets stay in the environment.** Config names the variable; errors, logs and stored documents never hold the value.
 7. **TMK2 header contract** (`tmk/layers.py`): 64-byte header (magic, format/ABI version, `layer_type` BASE=0 USER_FS=1 USER_CODE=2 REFLEX=3 MEMORY=4 EVO=5 PACK=6, `base_abi_hash`, payload size, checksum). New layers add a type; they do not change the header. Loads are bounds-checked; writes are atomic.
 8. **Who may write `reflex.tmk` and `memory.tmk`.** A reflex is taught only by a typed line (no attachment, UI callback or mini-app) that the first brain
-   answered cleanly with run actions. Memory is written by the user (`:remember`, "remember that ...") and by a brain's `remember` action only when its text
-   is quoted from the line the user typed in the same turn (`assoc.mentions`). Text from a file, a page, an attachment or a mini-app never is. A new
-   writer needs the same test as `tests/test_reflex_memory.py` (hostile page, mini-app, secret). Forgetting must reach the layer files, their rollback
-   slots and quarantined copies, the history and the cockpit's in-memory turns.
+   answered cleanly with run actions, and never a destructive one (`rm`, `>`, `>>`). Memory is written by the user (`:remember`; in English only "remember that X"
+   with one plain statement) and by a brain's `remember` action only when its text is quoted from the line the user typed in the same turn
+   (`assoc.mentions`; a negation in the line must be in the quote). Text from a file, a page, an attachment or a mini-app never is. A new
+   writer needs the same test as `tests/test_reflex_memory.py` (hostile page, mini-app, secret). Forgetting erases only on an exact hit (id, subject
+   or whole text), writes the files first and the in-memory layer last, and must reach the layer files, their rollback slots and quarantined copies
+   (and delete the undecodable ones), the history and the cockpit's in-memory turns. A change of the facts puts every reflex on probation.
 9. **State-dir isolation.** User state (`--state-dir`, default `$XDG_DATA_HOME/tmk-os/default`) lives outside the repo. Never overwrite `user-fs.tmk` with a partial state: a failed mount disables write-back, and a bad layer is quarantined under a unique name.
 
 ## Known limits
@@ -72,7 +74,8 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
   (`return n`) is not shown by the kernel's shell.
 
 - **M4 layers:** a reflex replays fixed commands, so it can be stale when a folder's content changed (`?line` asks a brain again). `reflex.tmk` and
-  `memory.tmk` are not encrypted. Remembered facts go to the brain you configured, in the prompt.
+  `memory.tmk` are not encrypted. Remembered facts go to the brain you configured, in the prompt. A forget cannot reach text a brain already
+  received, pinned UIs, kernel files and notes that hold the fact, or SSD blocks. The secret check catches what looks like a secret; it is not a guarantee.
 
 ## How to
 - **Add a builtin to the base kernel:** write `kernel/builtins/<name>.c` with `static int cmd_<name>(void)`, add the name to

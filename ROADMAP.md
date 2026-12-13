@@ -203,15 +203,18 @@ M4: continual memory, reflex and consolidation layers. M5: autonomous self-evolu
 ### M4 status ([#11](https://github.com/bmaltais/transformer-microkernel/issues/11))
 Done: the shared associative layer (`tmk/assoc.py`: hashed features, hard-attention read, delta-rule write with surprise, half-life decay,
 eviction, `TMK2` file with quarantine and rollback slots), `reflex.tmk` (a line answered the same way three times is run without a
-brain; folder-aware; probation after a Base ROM change), `memory.tmk` (facts the user said, overwrite in place, selective forgetting
-that also scrubs rollback copies and the cockpit's history), cockpit routing dialect -> reflex -> memory -> brain, a `remember` action a
-brain may use only for words the user typed in that turn, telemetry (`reflexes`, `reflex_hits`, `brain_calls`, `memories`) and the
+brain; folder-aware; never a destructive command; probation after a Base ROM change or any change of the facts), `memory.tmk` (facts the
+user said, overwrite in place, selective forgetting on an exact hit that erases files first and memory last and also scrubs rollback
+copies, damaged copies, the learned lines that share a word and the cockpit's history), cockpit routing dialect -> reflex -> memory ->
+brain (a line that answers a brain's question skips the layers), a `remember` action a brain may use only for words the user typed in
+that turn, telemetry (`reflexes`, `reflex_hits`, `brain_calls`, `memories`) and the
 tests of each acceptance criterion (`tests/test_reflex_memory.py`: a reflex hit equals the brain-routed turn; base files and `post` unchanged).
 The lookup runs on the host, not in the engine (reasons in docs/ARCHITECTURE.md, "Reflexes and memory").
 Open:
 - [ ] `trace.tmk` and sleep consolidation into the layers (M5); `context.tmk` stays separate.
 - [ ] Encryption at rest of `memory.tmk` (with `security.tmk`, [#15](https://github.com/bmaltais/transformer-microkernel/issues/15)), and egress scrubbing of remembered facts.
 - [ ] Parameterised reflexes ("first N lines of F"); today a reflex replays fixed commands and can be stale when a folder changed.
+- [ ] A forget cannot reach text a brain already received, pinned UIs, kernel files and notes that hold the fact, or SSD blocks.
 - [ ] Arrow-style routing between several layers by a score, and a LoRA-Flow gate, are not needed with one hard-attention read per layer; revisit with M5 packs.
 - [ ] `vision.tmk` into the memory's latent space.
 

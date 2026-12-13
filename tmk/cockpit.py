@@ -14,10 +14,13 @@ Reflexes and memory (Milestone 4, both optional: None switches the feature off a
 is not a command goes dialect -> reflex.tmk -> a memory answer ("what is my X") -> a brain. A reflex is a line a brain has answered
 with the same run actions three times (tmk/reflex.py); a hit runs those commands through the same _perform() as a brain's, and one that
 fails is dropped and the brain gets the task. Only a typed line without an attachment teaches, and only a first answer of the first
-brain that was run actions alone, in one round. A line starting with ? never hits a reflex or a memory answer, so a brain can always
-be asked again. memory.tmk (tmk/memory.py) holds the facts the user said (`:remember`, "remember that X") and, through the remember
-action, facts a brain quotes from the line the user typed in the same turn: text from a file, a page or a mini-app can never be
-promoted. Forgetting removes a fact from the layer files and from this object's history, recent turns and events."""
+brain that was run actions alone, in one round; a brain answer that cannot be learned drops the reflex the line had. A line starting
+with ? never hits a reflex or a memory answer, so a brain can always be asked again. A line typed right after a brain's say held a "?"
+is its answer: no reflex, no memory answer, no learning, and English "forget X" goes to the brain. memory.tmk (tmk/memory.py) holds the
+facts the user said (`:remember`, "remember that X") and, through the remember action, facts a brain quotes from the line the user
+typed in the same turn: text from a file, a page or a mini-app can never be promoted. Any change of the facts puts every reflex on
+probation. Forgetting (exact id, subject or text only) removes a fact from the layer files and from this object's history, recent
+turns, events and drawn UIs. close() saves the layers only when no turn is still running."""
 
 from __future__ import annotations
 

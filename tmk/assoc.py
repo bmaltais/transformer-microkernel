@@ -21,7 +21,8 @@ logical (one tick per write or reinforcement), so being away for a month forgets
 
 LayerFile is the layer's file: a TMK2 container (tmk/layers.py), mode 0600, a rollback slot once per session, and a load that
 quarantines a bad file and restores the newest valid slot (tmk/userfs.py load_or_recover). purge() erases from the file, the slots
-and the quarantined copies, so a forgotten text leaves no trace in the family. Payload (little endian): "ASC1", capacity u32, clock
+and the quarantined copies (files first, the in-memory layer last), deletes the undecodable copies and the layer's leftover temp
+files, so a forgotten text leaves no trace in the family. Payload (little endian): "ASC1", capacity u32, clock
 u64, count u32; per slot: id u32, tick u64, strength f64, pinned u8, n_address u16, n_content u16, value_len u32, the address and the
 content as sorted u64 features, the value as UTF-8 JSON (ensure_ascii=False, so a raw scan of the file finds a text in any script).
 decode() checks every bound against the bytes left before it reads, and refuses everything odd with LayerError."""

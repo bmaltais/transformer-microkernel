@@ -162,7 +162,7 @@ interpret(line, known) -> Intent
 # kind: "run" (text = kernel line) | "details" (text = path) | "fetch" (text = curl arguments) | "ask" (text = prompt)
 #       | "remember" | "recall" | "forget" (M4; the cockpit acts on them only with a memory layer, else they are plain "ask" lines)
 # source: "native" | "bash" | "powershell" | "english" | "forced"
-memory_subject(line) -> str | None                     # "my editor" for "what is my editor?" (also what's, where is/are, who is; my or our)
+memory_subject(line) -> str | None                     # "my editor" for "what is my editor?" (also what's, who is/'s; my or our; not "where")
 ```
 `!cmd` always goes to the kernel, `?text` always goes to a brain.
 
@@ -202,21 +202,35 @@ exact address) -> brain. A reflex hit shows a status line (`reflex: ls  (?... as
 `_perform` as a brain's action, so the events and kernel calls equal those of the brain-routed turn apart from status, `say` and
 `brain`. A command that fails drops the reflex and gives the task to the brain, with what ran and the failure. A line starting with `?`
 never hits a reflex or a memory answer, but still teaches, so a different answer overwrites the reflex. Attachments, UI callbacks and
-mini-app asks skip both layers and teach nothing.
+mini-app asks skip both layers and teach nothing. **A line that answers a brain's question** (the previous turn's last `say` of a brain
+holds a `?`) is no command: no reflex lookup, no memory answer, no learning, and English "forget X" goes to the brain. A meta line
+(`:...`) and "remember that X" are unaffected.
 
 **What may be learned.** Only a typed line without an attachment, answered by the first brain with its first answer (no repair), in
 one round, with run actions only. A reflex is live after `REPEATS` = 3 identical answers, in the folder they came from (anywhere once
-the same answer came from a second folder). Never learned: lines that point at the conversation (it, that, again, undo, ...),
-corrections, secrets, commands the kernel does not know, `tc tas persist write post`, and a segment that deletes or redirects
-(`rm`, `>`) unless each operand stands in the line as typed ("delete a.txt" teaches `rm a.txt`, "clean up" never does). An explicit
-correction ("no, ...", "wrong") drops the reflex the previous turn used or taught. After a Base ROM change every reflex is on
-probation: one brain answer that agrees makes it live again. `say` is not replayed.
+the same answer came from a second folder). The key of a line is its words with spacing collapsed, a final `?` or `!` and one final
+full stop dropped (not the dots of a path: "files in .", "files in .." and "files in sub/.." keep them) and a leading capital lowered.
+Never learned: lines that point at the conversation (it, that, again, undo, "the second one", ...), reply words as a whole line (yes,
+ok, go on, continue, ...), corrections, what looks like a secret, commands the kernel does not know, `tc tas persist write post`, and
+**anything destructive**: no `rm` stage and no output redirect (`>`, `>>`; `<` only reads). A brain answer to a typed line that cannot
+be learned, or is not a clean first answer, drops the reflex that line had. An explicit correction ("no, ...", "wrong") drops the
+reflex the previous turn used or taught. **Probation:** after a Base ROM change, and after any change of the remembered facts (new,
+replaced or forgotten, by the user or a brain), every reflex needs one more agreeing brain answer to be live again, because the brain
+saw the facts when it chose the commands. `say` is not replayed.
 
-**Who may write memory.** The user (`:remember TEXT`, "remember that X", "remember: X"), and a brain through the `remember` action only
-when its text is quoted from the line the user typed in the same turn (`assoc.mentions`): text from a file, a page, an attachment or a
-mini-app can never be promoted. A brain's fact is stored unpinned and never replaces one the user said; a secret, a question and a text
-over 400 characters are refused. "X is Y" (is, are, =) has the address X, so "my editor is emacs" replaces "my editor is vim";
-anything else has its whole text as address. Addresses compare exact tokens (`assoc.tokens`: `c` and `c++`, `5` and `-5` differ).
+**Who may write memory.** The user (`:remember TEXT` takes any text; in English only "remember that X" or "remember: X", with an
+optional "please", where X is one plain statement: no `?`, `,` or `;`, no sentence end in the middle, none of and, then, also, but), and a
+brain through the `remember` action only when its text is quoted from the line the user typed in the same turn (`assoc.mentions`,
+articles ignored): text from a file, a page, an attachment or a mini-app can never be promoted. Everything else in English ("remember
+my cat is grey", "remember to buy milk", a compound statement) goes to a brain, which has the `remember` action. If the typed line holds
+not, never or a word ending in n't, the brain's quote must hold it too ("quote the negation as well"). A brain's fact is stored unpinned
+and never replaces one the user said; its status line names the text it replaced. A secret, a question and a text over 400 characters
+are refused: password, passphrase, passcode, pin, api/secret/private key, secret or token (singular or plural) followed within about
+six words by is/are/was/were or `:`/`=`, unless the next word makes it another thing (manager, budget, policy, length, limit, count,
+usage, prompt, store), and well-known key prefixes. That is what looks like a secret, not a guarantee. "X is Y" (is, are, or `=` with a
+space on both sides) has the address X, so "my editor is emacs" replaces "my editor is vim"; anything else has its whole text as
+address. Addresses compare exact tokens (`assoc.tokens`: `c` and `c++`, `5` and `-5` differ). A memory answer is for "what is/are/'s
+my X" and "who is/'s my X" only.
 
 **MIRAS, the four choices.** Architecture: a fixed-capacity slot matrix. Attentional bias: hard dot-product attention. Retention:
 half-life decay (`HALF_LIFE` = 200 writes) plus eviction of the weakest unpinned slot; the clock counts writes, so a month away forgets
@@ -224,12 +238,23 @@ nothing. Learning rule: the delta rule with a one-hot address, surprise-gated (a
 reinforces it). After every write the layer is encoded and decoded again and the fact must answer its own query from those bytes
 (the "Learning by Distilling Context" check). Pinned facts never decay; all pinned and full: `LayerFull`, never silent loss.
 
-**Forgetting.** `:forget WHAT` (an id, a subject, words of a fact or a learned line), "forget that X" and "forget X" (no match: the line
-goes on as usual) erase the fact from the layer, its rollback slots and its quarantined copies, including older values of the same
-subject, then from the history (file and memory), the recent turns, the prompt context and the events: every entry that mentions the
-text, and the forget line itself. An ambiguous word lists `id  text`. For a fact "X is Y", lines that say "X is ..." go
-too, so an older value leaves the history as well. Limits: text a brain already received in a prompt, a pinned UI or a kernel file
-that holds the fact is not touched.
+**Forgetting.** A fact is erased only on an exact hit: `:forget ID` (an id is for `:forget` only), its subject address ("my editor"), or
+its whole text; in English "forget that X" and "forget X" use the subject or the whole text, and with no exact hit the line goes on
+as usual (to a brain). Words never erase, not even a single one: `:forget WORDS` lists the candidates (`id  text`) and says to type
+`:forget ID`. A learned line is forgotten by its exact key. A forget erases the fact from the layer file, its rollback slots and its
+quarantined copies, including older values of the same subject. A value that only a copy still holds (a replaced one) is found there by
+its exact address or whole text (its whole text erases only that text, its subject everything of that subject); words that match only a
+copy are listed with `-` as the id, and the hint is to type the whole text. The files are written first (the layer file, then the
+slots, then the quarantined copies) and the in-memory layer changes last, so an `OSError` ("not forgotten: ... try again") leaves the
+fact found and a retry works. A successful forget also deletes every undecodable slot and quarantined copy of that layer (nobody can
+prove what is in them; the output line says so) and the layer's leftover `<file>.tmp.*` files, which are removed at load too. Every
+reflex whose line or commands share a distinctive word with the forgotten texts (three letters or more, not an article, a copula or a
+word of a small stop list) is erased too: over-erasing is harmless. Then the cockpit's own copies: the history file and the in-memory
+history lose every entry that mentions a forgotten text (whole tokens, articles ignored, so "the color of the car is X" goes with the
+subject "color of car is") and the forget line itself; the recent turns, the prompt context, the events, the drawn UIs and their
+events (every string of a payload) lose every entry that shares a distinctive word with them. All reflexes go on probation.
+Limits, honestly: text a brain already received in a prompt, pinned UIs, kernel files and notes that hold the fact (`/memory/`,
+`/notes/`, `cat` them), and SSD blocks (a forget unlinks and rewrites files; it does not wipe the device) are not touched.
 
 **Isolation from `base.tmk`.** A layer has its own key space (a direct sum with the base's residual space), so a write never reaches a
 base slot: the AlphaEdit projection onto the base keys is zero, and Sparse Memory Finetuning's criterion holds at zero usage. It is
@@ -242,6 +267,7 @@ the newest valid rollback slot comes back, the user is told) and `base_abi_hash`
 to 1500 characters. The saved notes are ordered by the same content scoring, so the clip drops the least relevant.
 
 **Limits.** A reflex can be stale when the folder's content changed (it replays commands, not results): `?line` asks a brain again.
+`close()` saves the two layers only when no turn is still running.
 The files are not encrypted (planned with `security.tmk`). Remembered facts go to the brain you configured, in the prompt.
 Not done: `trace.tmk` and sleep consolidation (M5), parameterised reflexes ("first N lines of F"), inference inside the engine.
 
