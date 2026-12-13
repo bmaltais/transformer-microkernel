@@ -597,15 +597,13 @@ def test_a_tool_that_writes_ten_thousand_files_stops_at_the_quota_and_the_sessio
         assert "no space" in rt.run("echo no > /tmp/no")["text"] or rt.shell.sh.vfs.count <= 100          # the freed name was taken: the next one is refused
 
 
-def test_a_quota_hit_in_the_middle_of_a_write_keeps_what_was_written_and_a_copy_beside_the_old_file_keeps_the_old_one(tmp_path):
+def test_a_quota_hit_in_the_middle_of_a_copy_leaves_the_target_whole_and_no_half_written_file(tmp_path):
     big = b"".join(b"line %05d of a file over 16 KiB\n" % i for i in range(1500))
     st = seed(tmp_path / "s", {"/home/big": big, "/home/old": b"the old content\n"}, ("/home", "/tmp"))
     narrow(st, fs_bytes=len(big) + 20_000)                       # room for one more copy of the half, not of the whole
     with Runtime(st.path) as rt:
         assert rt.build("cp", src_of("cp"))["ok"] and rt.build("mv", src_of("mv"))["ok"]
-        assert rt.run("cp /home/big /home/new")["text"] == "cp: write failed: /home/new\n"      # a copy beside the old file: the old one is whole
+        assert rt.run("cp /home/big /home/new")["text"] == "cp: write failed: /home/new\n"      # the copy is written beside and removed: nothing is left
+        assert not [p for p in snapshot(rt) if p.startswith("/home/new") or p.endswith(".cp~")]
+        assert rt.run("cp /home/big /home/old")["text"] == "cp: write failed: /home/old\n"      # over a file: the old one is whole, as is the source
         assert snapshot(rt)["/home/old"] == b"the old content\n" and snapshot(rt)["/home/big"] == big
-        rt.shell.sh.vfs.remove("/home/new")
-        assert rt.run("cp /home/big /home/old")["text"] == "cp: write failed: /home/old\n"      # in place: the open emptied it, what fitted stayed
-        got = snapshot(rt)["/home/old"]
-        assert 0 < len(got) < len(big) and big.startswith(got) and snapshot(rt)["/home/big"] == big

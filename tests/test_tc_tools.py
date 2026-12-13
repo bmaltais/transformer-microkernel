@@ -371,6 +371,15 @@ def test_cp_and_mv_copy_and_move_files_of_any_size_and_name(rt):
     assert out(rt, "mv /home/copy.txt /home/folder_with_a_long_name") == "" and files(rt)["/home/folder_with_a_long_name/copy.txt"] == b"do not touch\n"
     assert out(rt, "mv /home/folder_with_a_long_name /home/moved") == "" and files(rt)["/home/moved/big.txt"] == big
     assert out(rt, "cp /home/big.txt /home/big.txt") == "cp: the same file\n" and files(rt)["/home/big.txt"] == big      # not emptied by its own copy
+    assert out(rt, "cp /home/big.txt /home/./big.txt") == "" and files(rt)["/home/big.txt"] == big                          # the same file by another spelling: written beside, renamed over
+    assert not [p for p in files(rt) if p.endswith(".cp~")]
+    with rt.shell.sh.vfs.unscoped():
+        rt.shell.sh.vfs.write_file("/home/del.txt", b"a\x7fb\n")
+    assert out(rt, "cp /home/del.txt /home/del2.txt") == "" and files(rt)["/home/del2.txt"] == b"a\x7fb\n"                 # DEL is a file byte
+    sub = "/home/" + "p" * 150 + "/" + "q" * 140                                                                        # a folder at a path of 297 bytes
+    assert out(rt, f"mkdir {sub[:156]}") == "" and out(rt, f"mkdir {sub}") == ""
+    assert out(rt, f"cp /home/canary {sub}") == "" and files(rt)[f"{sub}/canary"] == b"do not touch\n"                    # 304 bytes: the old buffer cut it at 290
+    assert out(rt, f"mv /home/del2.txt {sub}") == "" and files(rt)[f"{sub}/del2.txt"] == b"a\x7fb\n" and "/home/del2.txt" not in files(rt)
     assert out(rt, "cp /home/nothing /home/x") == "cp: no such file: /home/nothing\n" and "/home/x" not in files(rt)
     assert out(rt, "mv /home/nothing /home/x") == "mv: cannot move /home/nothing\n" and "/home/x" not in files(rt)
     assert out(rt, "cp /home/big.txt /nowhere/x") == "cp: cannot write: /nowhere/x\n" and "/nowhere/x" not in files(rt)
