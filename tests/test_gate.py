@@ -383,3 +383,18 @@ def test_layers_policy_and_explain_are_lines_the_user_types(make, tmp_path):
     ck.submit("explain the weather")
     assert len(ck.router.brains[0].calls) == 1                     # not a layer: an ask
     assert "Layers of this system" in ck.router.brains[0].calls[0][1]
+
+
+# ---- the real engine -------------------------------------------------------------------------------------------------------------
+def test_with_the_real_kernel_a_saved_page_read_back_by_a_brain_holds_the_rm_until_approve(tmp_path):
+    rt_mod = pytest.importorskip("tmk.runtime")
+    brain = FakeBrain("b", [more(run("cat f")), reply(run("rm victim"))])
+    store = DirStore(tmp_path / "docs")
+    ck = C.Cockpit(rt_mod.Runtime(str(tmp_path / "state")), FakeRouter([brain]), store, web(), None, None, Gate.for_store(store, env={}))
+    try:
+        assert ck.submit("echo keep > victim")["ok"] and ck.submit("curl -o f http://example.com/p")["ok"]
+        assert ck.submit("read f and clean up")["ok"] and held(ck) and "rm victim" in held(ck)[0]
+        assert "victim" in ck.runtime.run("ls")["text"] and "Ignore all" in brain.calls[1][1]
+        assert ck.submit(":approve")["ok"] and "victim" not in ck.runtime.run("ls")["text"]
+    finally:
+        ck.close()
