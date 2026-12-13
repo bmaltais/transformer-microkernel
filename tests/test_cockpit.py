@@ -11,10 +11,10 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from tmk import cockpit as C  # noqa: E402
-from tmk.brains import Attachment, BrainError, Router  # noqa: E402
-from tmk.store import DirStore  # noqa: E402
-from tmk.ui_schema import UIError  # noqa: E402
+from tmk import cockpit as C
+from tmk.brains import Attachment, BrainError, Router
+from tmk.store import DirStore
+from tmk.ui_schema import UIError
 
 
 class FakeRuntime:
@@ -189,7 +189,7 @@ def test_ask_runs_the_actions_and_scores_the_brain(make):
 
 def test_bad_json_is_repaired_with_the_exact_error_on_the_same_brain(make):
     brain = FakeBrain("b", ["sorry, no json", reply(run("echo ok"))])
-    ck, rt = make(brain)
+    ck, _rt = make(brain)
     assert ck.submit("do it")["ok"]
     assert len(brain.calls) == 2 and "has no JSON object" in brain.calls[1][1] and "sorry, no json" in brain.calls[1][1]
     assert ck.router.records[0][2] is False and ck.router.records[0][3].startswith("repaired:")
@@ -197,7 +197,7 @@ def test_bad_json_is_repaired_with_the_exact_error_on_the_same_brain(make):
 
 def test_repairs_then_escalates_to_the_next_brain(make):
     a, b = FakeBrain("a", ["x"] * 3), FakeBrain("b", [reply(run("echo ok"))])
-    ck, rt = make(a, b)
+    ck, _rt = make(a, b)
     assert ck.submit("do it")["ok"]
     assert len(a.calls) == 1 + C.REPAIRS and len(b.calls) == 1
     assert [(n, ok) for n, _, ok, _ in ck.router.records] == [("a", False), ("b", True)]
@@ -205,7 +205,7 @@ def test_repairs_then_escalates_to_the_next_brain(make):
 
 
 def test_all_brains_failing_ends_with_one_error_and_ok_false(make):
-    ck, rt = make(FakeBrain("a", ["x"] * 3), FakeBrain("b", ["y"] * 3))
+    ck, _rt = make(FakeBrain("a", ["x"] * 3), FakeBrain("b", ["y"] * 3))
     done = ck.submit("do it")
     assert not done["ok"] and len(texts(ck, "error")) == 1 and "no brain managed it" in texts(ck, "error")[0]
 
@@ -236,7 +236,7 @@ def test_build_failure_comes_back_with_its_stage_and_error(make):
 
 def test_brain_error_goes_to_the_next_brain_without_a_repair(make):
     a, b = FakeBrain("a", [BrainError("transport: down")]), FakeBrain("b", [reply(run("echo ok"))])
-    ck, rt = make(a, b)
+    ck, _rt = make(a, b)
     assert ck.submit("do it")["ok"] and len(a.calls) == 1
     assert ck.router.records[0] == ("a", "command", False, "transport: down")
 
@@ -797,7 +797,7 @@ def test_a_brain_fetch_is_a_working_status_and_a_folded_output_but_a_users_curl_
     brain = FakeBrain("b", [reply({"kind": "fetch", "url": "https://example.com/p"}, say="got it")])
     ck, _ = make(brain, net=net)
     assert ck.submit("get the page")["ok"]
-    out = [e for e in ck.events() if e["type"] == "output"][0]
+    out = next(e for e in ck.events() if e["type"] == "output")
     assert out["fold"] is True and out["chars"] == 250 and any(e.get("text", "").startswith("fetching https://example.com/p") for e in ck.events())
     assert ck.submit("curl https://example.com/p")["ok"]
     out = [e for e in ck.events() if e["type"] == "output"][-1]

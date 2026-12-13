@@ -161,8 +161,10 @@ built dice (dice)
   use it and what changed last. No brain is asked. From the command line: `run.py --layers`, `run.py --explain memory`.
 - **Secrets stay here.** Keys, passwords, card numbers, e-mail addresses and the like are replaced by a placeholder before a brain sees them, and
   put back on this machine. It is a filter, not a guarantee.
-- **Web text cannot act.** Once a brain has read something from the web, what it wants to change, build or save is shown and waits: type
-  `:approve` to run exactly that, anything else drops it. `:trust PATH` clears the label of a file you saved from the web.
+- **Web text cannot act.** Once a brain has read something from the web (a page, a file you saved from it, a note it made), what it wants to
+  change, build or save is shown and waits, and the message says which file, note or page caused it: type `:approve` to run exactly that,
+  anything else drops it. Only what is *in* a file counts: its name, and `ls` or `ll`, do not. `:trust PATH` clears the label of a file
+  you saved from the web (`rm` ends it too). A brain's `remember` of such an answer is refused: type `:remember TEXT` yourself.
 - **Profiles:** `run.py --policy strict` limits where brains write, what they fetch and how often they are called; `offline` keeps everything on
   this machine; `dev` is the default. `:policy` shows the one in use. It applies from the next start.
 - **Network is off.** `--net` enables `curl URL` (public hosts, 256 KB, 15 s). A brain may only fetch hosts you name with `--net-allow HOST`.

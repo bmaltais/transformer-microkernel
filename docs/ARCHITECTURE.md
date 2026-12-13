@@ -375,7 +375,12 @@ Changing a file, building a tool or saving a note needs *model*, so a brain work
 action is **held**: nothing runs, the whole action is shown, and only a typed `:approve` runs it. Any other line drops it. A button, a mini-app
 or a brain cannot approve. A file saved from the web keeps its label (`/sys/provenance.json`) and passes it on to what is made from it. The
 label goes when the file is removed, or when you type `:trust PATH`. A damaged label
-document makes every file web until you type `:trust /`.
+document makes every file web until you type `:trust /`, and says so at every start while it is so. Only the *content* of a file taints:
+`ls`, `ll`, `stat` and `cd` only look at names, kinds and sizes (`Effects.listed`: the scopes bind them, the labels do not), because a name
+a page chose was shown in a line that was approved and a name has 15 characters. A hold says why ("/page.txt is from the web", "the note
+/notes/x is from the web", "a page was fetched in this turn", "web text is in the recent turns") and how to end it (`:trust PATH`, `rm`). A label is written
+before the data and dropped only when the ramfs no longer holds the path (after a failed write too); a note's label is dropped after its
+new text is stored, never before. An approved build whose author is web records only the tool's name as its usage.
 
 **Policy** (`policy.Policy`). `run.py --policy dev|strict|offline|FILE` writes `policy.tmk`; `:policy` shows it. It applies from the next start.
 
@@ -388,14 +393,22 @@ document makes every file web until you type `:trust /`.
 | kernel tokens a turn | no limit | 10M | no limit |
 | offload | yes | no | no |
 
-A profile can only narrow what the build allows (`CEILING.narrow`). What a line reads and writes is found before it runs (`policy.line_effects`, a
+A damaged `policy.tmk` stays where it is and reads as `strict` at every start; mounting a new one (`run.py --policy`) copies the damaged file aside
+just before the atomic replace, so a failure in between never leaves no file (which would read as `dev`). A profile can only narrow what the build allows (`CEILING.narrow`). What a line reads and writes is found before it runs (`policy.line_effects`, a
 port of the kernel's own parser); a line it cannot read is refused under a narrow scope. `:approve` never overrides the policy.
 
 **Packs** (`tmk/packs.py`). `python -m tmk.packs export DIR OUT` builds a pack only from declared source files and refuses, with file and line,
 when it finds a secret. An import is data: validated, re-encoded, mode 0444, trust *web*, no grants. `remove` leaves the state dir as it was.
 
 **Known limits**
-- One web file in the ramfs makes the output of every *grown* tool count as web, because such a tool may open any file.
+- One web file in the ramfs makes the output of every *grown* tool count as web, because such a tool may open any file. A brain's write is then
+  held while that output is in the recent turns: `rm` the file or `:trust` it.
+- A plain lower-case word in quotes after a label (a tool name after "password") is hidden where it stands but not remembered, so it is not hidden again
+  elsewhere; a value of another shape is. `passwd SECRET` typed at a prompt line is not found; `curl -uNAME:SECRET` is.
+- A typed `curl` may carry the URL's own query credential (`?token=`, `&X-Amz-Signature=`): you send it to the site it belongs to. Vendor
+  keys, environment values and placeholders are always refused, and so is every credential in a brain's fetch except paging parameters
+  (`page_token`, `nextPageToken`).
+- With a full vault (5,000 distinct values) a 256 KB page takes about 1.4 s to scrub, a turn that fetches one about 2 s (see `security.py`).
 - A rollback slot that brings back a deleted web file brings it back without its label. `--interactive` has no labels.
 - An allowlisted host can receive private text that is not a secret, in a URL a brain makes.
 - Notes, pins and files made before this gate count as local.

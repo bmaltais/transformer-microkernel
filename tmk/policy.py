@@ -13,6 +13,7 @@ splits at ';' and newline, run_line makes words (a '"' opens a quote only at a w
 '&' is a blank), '>' '>>' '<' take the next word, at most MAXARGS words reach a command, MAXSTAGE stages run one after another so a `cd`
 in stage 1 moves stage 2. Paths are resolved as namei() does: '.' and '..' and '//' are lexical, '..' stops at the root. A path that
 walks through something missing makes the operation fail, so the lexical result is always a superset of what can really change.
+`ls`, `stat` and `cd` only look: their paths are `Effects.listed`, not `reads` (a scope binds both, a label taints only what is read).
 What cannot be known is said, never guessed: `opaque` (a line the model does not cover) is refused under a narrow scope, a grown tool
 reads "/", a command the kernel does not have may be grown by the evolver and counts as code.
 
