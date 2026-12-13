@@ -7,11 +7,13 @@ import json
 import os
 import pathlib
 import random
+import re
 import stat
 import string
 import sys
 import threading
 import time
+import urllib.parse
 from hashlib import sha256
 from types import SimpleNamespace
 
@@ -43,6 +45,22 @@ CARD = "4111" + " 1111" * 3
 PEM_BODY = "MIIEowIBAAKCAQEA" + "x7Qz" * 20
 PEM = "-----BEGIN RSA PRIVATE KEY-----\n" + PEM_BODY + "\n-----END RSA PRIVATE KEY-----"
 PW = "hunter2" + "xyz"
+
+
+def _fake(n, alphabet, seed):
+    """n characters of `alphabet`, the same every run, with a digit, a capital and a lower-case letter when the alphabet has them."""
+    out = [alphabet[b % len(alphabet)] for b in sha256(f"{seed}".encode()).digest() * (n // 32 + 1)][:n]
+    for i, pool in enumerate((string.digits, string.ascii_uppercase, string.ascii_lowercase)):
+        if set(alphabet) & set(pool):
+            out[i * 3 + 1] = next(c for c in pool if c in alphabet)
+    return "".join(out)
+
+
+ALNUM = string.ascii_letters + string.digits
+B64 = ALNUM + "+/"
+HEX = "0123456789abcdef"
+DJANGO = "abcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*(-_=+)"
+
 
 
 def kinds(text, env=None):
@@ -367,6 +385,92 @@ def test_a_value_seen_once_is_hidden_later_without_its_label():
     assert v.leaks(f"say {PW}") == ["assignment"]
     assert PW in Vault(env={}).scrub(f"log in with {PW} then")                # another session never saw it
     assert v.scrub("hunter2 and xyz") == "hunter2 and xyz"                    # only the whole value
+
+
+KEY = "/" + _fake(40, B64, "known") + "="              # base64 with a slash, a plus perhaps, and a padding: no "run of ordinary characters"
+
+
+@pytest.mark.parametrize("fmt", ['"{}"', "'{}'", "x={}", "({})", "{}.", "{},", "a{}b", "q?e={}&f=1", '{{"k": "{}"}}', "line1\n{}\nline3", "{}{}", "[{}]", "<{}>",
+                                 "`{}`", "k:{}", "--k={}", "\\{}\\", "{}\t{}"])
+def test_a_value_hidden_once_is_hidden_again_wherever_it_stands(fmt):
+    v = Vault(env={})
+    v.scrub(f"ENCRYPTION_KEY={KEY}")
+    text = fmt.replace("{}", KEY)
+    out = v.scrub(text)
+    assert KEY not in out and "[secret-" in out and v.restore(out) == text
+    assert KEY in Vault(env={}).scrub(text)                                    # another session never saw it, and no detector sees a bare key
+
+
+def test_a_value_with_spaces_seen_once_is_hidden_later():
+    v = Vault(env={})
+    v.scrub("health card: 1234 567 890")
+    out = v.scrub("see 1234 567 890 ok")
+    assert "1234 567" not in out and out.startswith("see [secret-") and out.endswith(" ok")
+
+
+def test_json_and_url_forms_of_a_hidden_value_are_hidden_too():
+    weird = 'pa"ss\\w/ord\u00e9 x'
+    v = Vault(env={"MY_SECRET": weird})
+    for text in (json.dumps({"k": weird}), json.dumps({"k": weird}, ensure_ascii=False), json.dumps({"k": weird}).replace("/", "\\/"),
+                 "https://h/?p=" + urllib.parse.quote(weird, safe=""), "https://h/?p=" + urllib.parse.quote_plus(weird), weird):
+        out = v.scrub(text)
+        assert "ss" not in out.replace("[secret-", "").split("]")[0] or "[secret-" in out
+        assert "pa" + '"' not in out and "w/ord" not in out and "w%2Ford" not in out and "w\\/ord" not in out and "[secret-" in out, text
+        assert v.restore(out) == text, text
+    w = Vault(env={})
+    w.scrub(f"ENCRYPTION_KEY={KEY}")
+    for text in (json.dumps({"k": KEY}).replace("/", "\\/"), "https://h/?k=" + urllib.parse.quote(KEY, safe="")):
+        assert KEY[5:20] not in w.scrub(text) and w.leaks(text) == ["assignment"], text
+    m = Vault(env={})
+    m.scrub("mail bob@example.com")
+    assert m.leaks("https://x/?e=bob%40example.com") == ["email"]
+
+
+def test_a_short_value_is_hidden_only_as_a_whole_word():
+    v = Vault(env={})
+    v.scrub("password: x9Q7p2")
+    for text, hidden in (("use x9Q7p2 now", True), ("(x9Q7p2)", True), ("x9Q7p2.", True), ("x9Q7p2", True), ("'x9Q7p2'", True), ("ax9Q7p2", False),
+                         ("x9Q7p2z", False), ("x9Q7p2_", False), ("1x9Q7p2", False)):
+        assert ("x9Q7p2" not in v.scrub(text)) == hidden, text
+
+
+def test_a_hidden_value_is_hidden_inside_a_longer_token():
+    v = Vault(env={})
+    v.scrub(f"password={PW}")
+    assert PW not in v.scrub(f"pre{PW}post") and PW not in v.scrub(f"{PW}{PW}")
+
+
+def test_known_values_never_get_inside_a_placeholder():
+    v = Vault(env={})
+    v.scrub('password: "assignment"')                         # a value that is also a word of every placeholder
+    text = "password: secret-ab12 and assignment and secret"
+    out = v.scrub(text)
+    assert v.scrub(out) == out and v.restore(out) == text
+    assert len(re.findall(r"\[secret-[0-9a-f]{4}:\d+:[a-z0-9-]+\]", out)) == out.count("[secret-") == 2 and out.endswith(" and secret")
+
+
+def test_the_longest_known_value_wins_over_one_inside_it():
+    v = Vault(env={})
+    v.scrub("password: abcdefgh1")
+    v.scrub("password: abcdefgh1xyz99")
+    out = v.scrub("use abcdefgh1xyz99 now")
+    assert out.count("[secret-") == 1 and v.restore(out) == "use abcdefgh1xyz99 now"
+
+
+def test_many_known_values_scrub_fast():
+    n = S.MAX_SECRETS - 500
+    v = Vault(env={})
+    emails = " ".join(f"user{i}.name{i * 7}@example{i % 13}.com" for i in range(n))
+    t0 = time.perf_counter()
+    v.scrub(emails)
+    fill = time.perf_counter() - t0
+    assert n <= len(v._by_ph) <= S.MAX_SECRETS and fill < 30
+    doc = ("The quick brown fox jumps over 13 lazy dogs; token = getchar(); commit 9fceb02d0ae598e95dc970b74767f19372d61af8 at 2026-12-13 10:20.\n") * 230
+    assert 29_000 < len(doc) < 32_000
+    assert _time(v, doc) < 1.0 and v.scrub(doc) == doc
+    hostile = ("user1.name7@example1.co" * 9000)[:N * 40]
+    assert _time(v, hostile) < 3.0
+    assert v.scrub("write to user5.name35@example5.com now") == "write to " + v.scrub("user5.name35@example5.com") + " now"
 
 
 def test_nothing_the_vault_says_holds_a_secret(monkeypatch):
@@ -830,19 +934,6 @@ def test_what_is_enforced_is_the_code_not_the_file(tmp_path):
 
 
 # ------------------------------------------------------------------------------------------------------------------ everyday files (F2 10)
-def _fake(n, alphabet, seed):
-    """n characters of `alphabet`, the same every run, with a digit, a capital and a lower-case letter when the alphabet has them."""
-    out = [alphabet[b % len(alphabet)] for b in sha256(f"{seed}".encode()).digest() * (n // 32 + 1)][:n]
-    for i, pool in enumerate((string.digits, string.ascii_uppercase, string.ascii_lowercase)):
-        if set(alphabet) & set(pool):
-            out[i * 3 + 1] = next(c for c in pool if c in alphabet)
-    return "".join(out)
-
-
-ALNUM = string.ascii_letters + string.digits
-B64 = ALNUM + "+/"
-HEX = "0123456789abcdef"
-DJANGO = "abcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*(-_=+)"
 FAKE = {
     "alnum": _fake(32, ALNUM, "a"), "hex": _fake(32, HEX, "h"), "hex64": _fake(64, HEX, "h64"), "pw": "Tr0ub4" + "dor&3x", "b64": _fake(43, B64, "b") + "=",
     "b64slash": "/" + _fake(40, B64, "bs") + "=", "django": "django-insecure-" + _fake(50, DJANGO, "dj"), "rails": _fake(128, HEX, "r"),

@@ -40,6 +40,7 @@ from enum import IntEnum
 from hashlib import sha256
 from itertools import pairwise
 from types import MappingProxyType
+from urllib.parse import quote, quote_plus
 
 from .layers import (
     FLAG_READ_ONLY,
@@ -289,15 +290,13 @@ DETECTORS: tuple[Detector, ...] = (
     _d("phone", r"(?<![\w.+-])(?P<v>(?:\+\d{1,3}[ .-]?)?(?:\(\d{3}\)[ .-]?|\d{3}[ .-])\d{3}[ .-]\d{4})(?![\w-]|\.\d)", _phone_ok),
     _d("phone", r"(?<![\w+])(?P<v>\+\d{1,3}(?:[ .-]\d{1,4}){2,5})(?![\w]|[ .-]\d)", _phone_ok),
 )
-KINDS = tuple(dict.fromkeys(d.kind for d in DETECTORS)) + ("env", "known", "placeholder")
+KINDS = tuple(dict.fromkeys(d.kind for d in DETECTORS)) + ("env", "placeholder")
 
 _ENV_NAME = re.compile(r"(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS)$")
 ENV_MIN = 8
 MAX_PASSES = 3              # a secret hidden can unmask its neighbour (a phone glued to a card): scrub scans again, at most 3 times
-MAX_SECRETS = 100_000       # distinct values one Vault will hold; past it scrub refuses (fail closed) rather than grow without end
-_RUN = re.compile(r"(?<![A-Za-z0-9_!#$%^*@~+-])(?<![A-Za-z0-9_!#$%^*@~+-]\.)"
-                  r"(?P<v>[A-Za-z0-9_!#$%^*@~+-](?:[A-Za-z0-9_!#$%^*@~+.-]{4,}[A-Za-z0-9_!#$%^*@~+-]))"
-                  r"(?![A-Za-z0-9_!#$%^*@~+-]|\.[A-Za-z0-9_!#$%^*@~+-])")
+MAX_SECRETS = 5_000         # distinct values one Vault will hold; past it scrub refuses (fail closed). Every scan looks for every one of them
+                            # (about 25 ms per 30 KB at this size, linear in both), so the cap is a time limit as much as a memory one
 _PH = re.compile(r"\[secret-[0-9a-f]{4}:\d{1,9}:[a-z0-9-]{1,24}\]")
 
 
@@ -310,6 +309,7 @@ class _Hole:
     kind: str
     orig: str               # the text that stood here
     literal: bool = False   # a placeholder that was already in the text: kept as it is
+    derived: bool = False   # the JSON or URL spelling of a value, not the value itself
 
 
 def _start(m):
@@ -350,6 +350,17 @@ def _split(piece: str, d: Detector) -> list:
     return out + [piece[pos:]] if out else [piece]
 
 
+def _forms(value: str) -> set[str]:
+    """Other spellings of a value that a program makes of it: as the inside of a JSON string (`\\"`, `\\/`, `\\u00e9`), and URL-escaped."""
+    j = json.dumps(value)[1:-1]
+    k = json.dumps(value, ensure_ascii=False)[1:-1]
+    return {j, k, j.replace("/", "\\/"), k.replace("/", "\\/"), quote(value, safe=""), quote_plus(value)} - {value, ""}
+
+
+def _word(c: str) -> bool:
+    return c.isascii() and (c.isalnum() or c == "_")
+
+
 def _pieces(text: str, stages) -> list:
     """The text as strings and holes, in order: the holes are what the detectors found. A placeholder already in the text is a
     hole of its own first, so no detector looks inside it and scrubbing twice gives what scrubbing once gives."""
@@ -359,7 +370,7 @@ def _pieces(text: str, stages) -> list:
         pos = m.end()
     pieces.append(text[pos:])
     for d in stages:
-        pieces = [x for p in pieces for x in (_split(p, d) if type(p) is str else (p,))]
+        pieces = [x for p in pieces for x in ((d(p) if callable(d) else _split(p, d)) if type(p) is str else (p,))]
     return [p for p in pieces if type(p) is not str or p]
 
 
@@ -369,8 +380,9 @@ class Vault:
 
     One Vault per session: the tag is random, the same value always gets the same placeholder, and only a placeholder this Vault
     issued is restored (a forged one stays as written). `env` is read once: the exact values of variables named *KEY, *TOKEN,
-    *SECRET, *PASSWORD, *PASSWD, *CREDENTIALS (8+ characters) are secrets whatever they look like. A value seen once under a label is
-    also recognised later without it, when it is made of ordinary secret characters (no spaces, no quotes)."""
+    *SECRET, *PASSWORD, *PASSWD, *CREDENTIALS (8+ characters) are secrets whatever they look like. A value hidden once is hidden again
+    wherever it stands, with or without its label: by exact substring from 8 characters (inside quotes, glued to punctuation or to
+    other characters), as a whole word below that, and also spelled as the inside of a JSON string or URL-escaped."""
 
     def __init__(self, env=None):
         env = os.environ if env is None else env
@@ -378,25 +390,45 @@ class Vault:
         self._lock = threading.RLock()
         self._by_val: dict[str, tuple[str, str]] = {}
         self._by_ph: dict[str, str] = {}
-        vals = sorted({v for k, v in env.items() if isinstance(v, str) and len(v) >= ENV_MIN and _ENV_NAME.search(str(k).upper())},
-                      key=len, reverse=True)
+        self._known: dict[str, tuple[str, bool]] = {}       # text -> (kind, is it only a spelling of a value): what a scan looks for
+        vals = {v for k, v in env.items() if isinstance(v, str) and len(v) >= ENV_MIN and _ENV_NAME.search(str(k).upper())}
+        vals = sorted(vals | {f for v in vals for f in _forms(v)}, key=len, reverse=True)
         self._env = (Detector("env", re.compile("|".join(map(re.escape, vals)))),) if vals else ()
-        self._known = (Detector("known", _RUN, lambda m: m["v"] in self._by_val),)
 
     def __repr__(self):
         return f"Vault({len(self._by_ph)} values)"
+
+    def _split_known(self, piece, present):
+        """The values of `present` in `piece`, leftmost and longest first: a hole each. Below 8 characters only as a whole word."""
+        hits, end = [], len(piece)
+        for v in present:
+            n, i = len(v), piece.find(v)
+            while i >= 0:
+                j = i + n
+                if n >= 8 or not ((i and _word(piece[i - 1])) or (j < end and _word(piece[j]))):
+                    hits.append((i, j, v))
+                    i = piece.find(v, j)
+                else:
+                    i = piece.find(v, i + 1)
+        if not hits:
+            return [piece]
+        hits.sort(key=lambda h: (h[0], -h[1]))
+        out, pos = [], 0
+        for i, j, v in hits:
+            if i >= pos:
+                out += [piece[pos:i], _Hole(self._known[v][0], v, derived=self._known[v][1])]
+                pos = j
+        return out + [piece[pos:]]
 
     def _scan(self, text):
         if not isinstance(text, str):
             raise TypeError("text must be a string")
         with self._lock:
-            pieces = _pieces(text, self._env + (self._known if self._by_val else ()) + DETECTORS)
-            for p in pieces:
-                if type(p) is not str and p.kind == "known":
-                    p.kind = self._by_val[p.orig][1]            # a value seen before keeps the kind it was first found as
-            return pieces
+            present = [v for v in self._known if v in text]
+            known = (lambda piece: self._split_known(piece, present),) if present else ()
+            return _pieces(text, self._env + known + DETECTORS)
 
-    def _placeholder(self, kind, value):
+    def _placeholder(self, kind, value, derived=False):
         hit = self._by_val.get(value)
         if hit:
             return hit[0]
@@ -404,6 +436,10 @@ class Vault:
             raise VaultFull(f"more than {MAX_SECRETS} distinct secrets in one session")
         ph = f"[secret-{self._tag}:{len(self._by_ph) + 1}:{kind}]"
         self._by_ph[ph], self._by_val[value] = value, (ph, kind)
+        self._known.setdefault(value, (kind, derived))
+        if not derived:
+            for f in _forms(value):
+                self._known.setdefault(f, (kind, True))
         return ph
 
     def scrub(self, text: str) -> str:
@@ -413,7 +449,7 @@ class Vault:
                 pieces = self._scan(text)
                 if all(type(p) is str or p.literal for p in pieces):
                     break
-                text = "".join(p if type(p) is str else p.orig if p.literal else self._placeholder(p.kind, p.orig) for p in pieces)
+                text = "".join(p if type(p) is str else p.orig if p.literal else self._placeholder(p.kind, p.orig, p.derived) for p in pieces)
             return text
 
     def restore(self, text: str) -> str:
