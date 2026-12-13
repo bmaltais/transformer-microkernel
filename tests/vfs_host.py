@@ -206,8 +206,13 @@ class TinyHost:
             return -3, 0
         n = self.walk(old, d)
         got = self.walk(new, d, parent=True)
-        if n is None or n == 0 or got is None or self.walk(new, d) is not None:
+        was = self.walk(new, d)
+        if n is None or n == 0 or got is None:
             return -1, 0
+        if was == n:
+            return 0, 0
+        if was is not None and (self.nodes[was]["kind"] != T_FILE or self.nodes[n]["kind"] != T_FILE):
+            return -1, 0   # a file replaces a file, nothing else
         node = self.nodes[n]
         del self.nodes[node["parent"]]["kids"][node["name"]]
         node["parent"], node["name"] = got

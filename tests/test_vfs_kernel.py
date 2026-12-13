@@ -56,9 +56,44 @@ def test_the_program_has_one_host_stop_and_one_wait_input_and_no_tool_can_add_on
             T.verify_body(fr, {"funcs": {}})
 
 
-def test_no_function_of_the_kernel_shifts_by_31_the_way_the_lowering_gets_wrong():
-    """clang turns `r < 0 ? -1 : 0` into `r >> 31`, and the lowering makes an i32.shr_s by a non-multiple of 8 a logical shift: a failed mkdir
-    reported success (a name over 15 bytes), and so would a failed tmk_rename. tests/test_tc.py scans only the tmk_ functions; this is every one."""
+def _lowered(op, *params, const=None):
+    """what the lowered form of `params... op` (or `param const op`) leaves on the stack"""
+    from transformer_vm.compilation import decoder as D
+    from transformer_vm.compilation.lower import lower_hard_ops
+
+    ins = [D.WasmInstr(D.OP_LOCAL_GET, (i,)) for i in range(len(params))] + ([] if const is None else [D.WasmInstr(D.OP_I32_CONST, (const,))])
+    f = D.FuncBody(num_locals=0, locals=[], instructions=ins + [D.WasmInstr(op, ())])
+    loc, st = dict(enumerate(params)), []
+    for x in lower_hard_ops(f, len(params)).instructions:
+        if x.opcode == D.OP_LOCAL_GET:
+            st.append(loc[x.immediates[0]])
+        elif x.opcode == D.OP_LOCAL_SET:
+            loc[x.immediates[0]] = st.pop()
+        elif x.opcode == D.OP_I32_CONST:
+            st.append(x.immediates[0])
+        elif x.opcode == D.OP_I32_LT_S:
+            b, a = st.pop(), st.pop()
+            st.append(int(a < b))
+        elif x.opcode == D.OP_SELECT:
+            c, b, a = st.pop(), st.pop(), st.pop()
+            st.append(a if c else b)
+        else:
+            raise AssertionError(x)
+    assert len(st) == 1
+    return st[0]
+
+
+def test_the_lowering_of_or_and_of_a_sign_shift():
+    from transformer_vm.compilation import decoder as D
+
+    assert [_lowered(D.OP_I32_OR, a, b) for a in (0, 1) for b in (0, 1)] == [0, 1, 1, 1]
+    assert [_lowered(D.OP_I32_AND, a, b) for a in (0, 1) for b in (0, 1)] == [0, 0, 0, 1]
+    assert [_lowered(D.OP_I32_SHR_S, x, const=31) for x in (-5, -1, 0, 7)] == [-1, -1, 0, 0]
+
+
+def test_no_function_of_the_kernel_has_a_signed_shift_the_lowering_gets_wrong():
+    """the lowering makes an i32.shr_s by anything but a multiple of 8 or 31 a logical shift (31 too, before #42: clang turns `r < 0 ? -1 : 0` into
+    `r >> 31`, so a failed mkdir reported success). tests/test_tc.py scans only the tmk_ functions; this is every one."""
     from tmk.kernel import KERNEL_WASM
     from transformer_vm.compilation.decoder import decode
 
@@ -68,7 +103,7 @@ def test_no_function_of_the_kernel_shifts_by_31_the_way_the_lowering_gets_wrong(
         ins = func.instructions
         for j, x in enumerate(ins):
             if x.opcode == 0x75:   # i32.shr_s
-                assert ins[j - 1].opcode == 0x41 and (ins[j - 1].immediates[0] & 31) % 8 == 0, (fi, j)
+                assert ins[j - 1].opcode == 0x41 and ((ins[j - 1].immediates[0] & 31) % 8 == 0 or ins[j - 1].immediates[0] == 31), (fi, j)
 
 
 def test_a_failed_mkdir_says_so_on_the_ramfs_too():
@@ -220,9 +255,9 @@ def test_errors_are_said_in_words_and_a_write_that_fails_is_never_silent():
     h, sh = new(TinyHost(quota=100, deny=("/secret",)))
     h.put("/bad", b"data")
     h.fail_reads.add(h.walk(b"/bad", 0))
-    assert out(sh, "cat /secret/x") == "cat: /secret/x: no such file (denied by policy)\n"
-    assert out(sh, "mkdir /secret") == "mkdir: /secret: cannot create (denied by policy)\n"
-    assert out(sh, "echo x > /secret/y") == "sh: /secret/y: cannot write (denied by policy)\n"
+    assert out(sh, "cat /secret/x") == "cat: /secret/x: denied by policy\n"
+    assert out(sh, "mkdir /secret") == "mkdir: /secret: denied by policy\n"
+    assert out(sh, "echo x > /secret/y") == "sh: /secret/y: denied by policy\n"
     assert out(sh, "cat /bad") == "cat: /bad: read failed (stored data damaged)\n"
     assert out(sh, "wc /bad") == "wc: /bad: read failed (stored data damaged)\n"
     assert out(sh, "echo ok > /small") == "" and data_of(h, "/small") == b"ok\n"
@@ -513,6 +548,35 @@ def rw_tool(ram):
     return L
 
 
+def swap_tool(ram):
+    """writes the new version of /sw beside it and renames it over the old one, then shows what /sw starts with; a folder is not replaced.
+    Without /sw it does nothing: the splice gate runs a tool on the ramfs and refuses one that leaves a file there"""
+    p, n, d, data = ram, ram + 16, ram + 32, ram + 48
+    L = [".tool sw"] + put_str(p, b"/sw") + put_str(n, b"/sw.new") + put_str(d, b"/tmp") + put_str(data, b"new") + put_str(data + 8, b"\x7f")
+    L += [f"i32.const {p}", "i32.const 0", "call tmk_fopen", "local.set 0", "local.get 0", "i32.const 0", "i32.lt_s", "br_if done", "local.get 0", "call tmk_close", "drop"]
+    L += [f"i32.const {n}", "i32.const 1", "call tmk_fopen", "local.set 0", "local.get 0", f"i32.const {data}", "i32.const 3", "call tmk_write", "drop"]
+    L += show("local.get 0", f"i32.const {data + 8}", "i32.const 1", "call tmk_write")             # -1: DEL is a control byte too
+    L += ["local.get 0", "call tmk_close", "drop"]
+    L += show(f"i32.const {n}", f"i32.const {d}", "call tmk_rename")                               # -1: a file never replaces a folder
+    L += show(f"i32.const {n}", f"i32.const {p}", "call tmk_rename")                               # 0
+    L += show(f"i32.const {p}", f"i32.const {p}", "call tmk_rename")                               # 0: onto itself, nothing happens
+    L += show(f"i32.const {n}", "i32.const 0", "call tmk_fopen")                                   # -1: it moved
+    L += [f"i32.const {p}", "i32.const 0", "call tmk_fopen", "local.set 0"] + show("local.get 0", "call tmk_getc")   # 110
+    L += ["local.get 0", "call tmk_close", "drop", "done:", "i32.const 0", "return"]
+    return L
+
+
+def copy_tool(ram):
+    """copies /in to /out a byte at a time: one tmk_getc, one tmk_write"""
+    i, o, b = ram, ram + 16, ram + 32
+    L = [".tool cpy"] + put_str(i, b"/in") + put_str(o, b"/out") + put_str(b, b"")
+    L += [f"i32.const {i}", "i32.const 0", "call tmk_fopen", "local.set 0", "local.get 0", "i32.const 0", "i32.lt_s", "br_if none", f"i32.const {o}", "i32.const 1", "call tmk_fopen", "local.set 1",
+          "loop:", "local.get 0", f"i32.const {b}", "i32.const 1", "call tmk_read", "i32.const 1", "i32.ne", "br_if done",
+          "local.get 1", f"i32.const {b}", "i32.const 1", "call tmk_write", "drop", "br loop", "done:",
+          "local.get 0", "call tmk_close", "drop", "local.get 1", "call tmk_close", "drop", "none:", "i32.const 0", "return"]
+    return L
+
+
 def getc_tool(ram, n):
     """reads n bytes of /gc with tmk_getc, prints how many it got"""
     L = [".tool gc"] + put_str(ram, b"/gc")
@@ -523,6 +587,40 @@ def getc_tool(ram, n):
 
 
 WANT_ABI = "0 6 -1 0 0 0 -1 104 101 3 0 6 0 1 b 0 0 0 -1 -1 -2 0 0 -1 hello\n6 "
+
+
+@pytest.mark.slow
+def test_a_tool_replaces_a_file_by_rename_and_a_byte_copy_asks_the_host_once_per_buffer(monkeypatch):
+    from test_limits import _session, _tas
+    from tmk.shell import LiveShell
+
+    monkeypatch.setattr(LiveShell, "_read_until_wait", vfs_host.read_until_wait)
+    sess, tmp = _session()
+    try:
+        for name, body in (("sw", swap_tool), ("cpy", copy_tool)):
+            st = _tas(sess, name, body(ram_base()))["tas"]
+            assert st["pass"], f"{name}: {st}"
+        want = "-1 -1 0 0 -1 110 "
+        sess.run("echo old > /sw")
+        assert strip_echo(sess.run("sw")["stdout"]) == want
+        assert strip_echo(sess.run("cat /sw")["stdout"]) == "new"
+        h = TinyHost()
+        vfs_host.attach(sess.sh, h)
+        sess.run("mkdir /tmp")
+        sess.run("echo old > /sw")
+        assert strip_echo(sess.run("sw")["stdout"]) == want and data_of(h, "/sw") == b"new"
+        body = lines_of(3, 900)
+        assert len(body) > 16384
+        h.put("/in", body)
+        h.calls.clear()
+        sess.run("cpy")
+        assert data_of(h, "/out") == body
+        # one read per buffer plus the end, and at most one more after each flush: never one per byte
+        assert h.calls.count(2) <= 2 * (len(body) // 16384 + 2) and h.calls.count(3) <= len(body) // 16384 + 2, h.calls
+    finally:
+        sess.close()
+        import shutil
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 @pytest.mark.slow

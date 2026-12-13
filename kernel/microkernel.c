@@ -189,8 +189,8 @@ static int ialloc(int parent, const char *name, int n, int type) {
  * a store8: the engine stops there, the host peeks vfs[] (and paths, data), pokes the answer (no tokens) and says go. 1 = served; 0 = nobody
  * answers, so every call is -1. Ops: 1 open 2 read 3 write 4 mkdir 5 unlink 6 stat 7 readdir 8 path 9 rename 10 pipe (a b c d in, r r2 out).
  * Small reads fill the buffer, small writes collect in it, a transfer of 4 KiB or more goes straight between the host and the caller's buffer.
- * Dirty buffers are flushed at close, when full, and before any other host call or read, so the host sees every write in order; a flush drops the
- * read buffers of its node. A failed write sticks in file.err: the next write, the close and the shell's message report it. */
+ * Dirty buffers are flushed at close, when full, and before any other host call, so the host sees every write in order; the first write into an
+ * empty buffer and a flush drop the read buffers of the node (a loop of getc and putc on two files costs one call per 16 KiB, not per byte). A failed write sticks in file.err: the next write, the close and the shell's message report it. */
 #define V_OPEN 1
 #define V_READ 2
 #define V_WRITE 3
@@ -288,13 +288,12 @@ static int h_open(const char *path, int mode) {
 static int h_read(int f, char *buf, int n) {
     struct file *fp = &ftab[f];
     int m, r, o = fp->off;
-    if (vd) fl_all();
     if (n <= 0) return 0;
     if (fp->mode == M_READ) {
         m = fp->b0 + fp->bn - o;
         if (o >= fp->b0) if (m > 0) { if (m > n) m = n; blk(buf, hbuf(f) + (o - fp->b0), m); fp->off = o + m; return m; }
         if (n < HBIG) {   /* a small read fetches a whole buffer: the host is asked once per 16 KiB, not per byte */
-            r = hcall(V_READ, fp->ino, o, HBUF, (int)hbuf(f));
+            r = hc(V_READ, fp->ino, o, HBUF, (int)hbuf(f));
             if (r <= 0) { fp->bn = 0; return r; }
             fp->b0 = o; fp->bn = r;
             m = r < n ? r : n;
@@ -324,7 +323,7 @@ static int h_write(int f, const char *buf, int n) {
     if (fp->bn > 0) {
         if (fp->b0 + fp->bn != fp->off || fp->bn + n > HBUF) { fl(f); if (fp->err) return -1; }
     }
-    if (fp->bn == 0) { fp->b0 = fp->off; vd++; }
+    if (fp->bn == 0) { fp->b0 = fp->off; vd++; drop_reads(fp->ino); }   /* a node with unflushed writes has no read buffer, so a read never has to look */
     blk(hbuf(f) + fp->bn, buf, n);
     fp->bn = fp->bn + n; fp->off = fp->off + n;
     if (fp->bn >= HBUF) fl(f);
@@ -469,12 +468,12 @@ static int k_close(int fd) {
 }
 
 static int k_mkdir(const char *path) {
-    if (vfs[0]) return hc(V_MKDIR, (int)path, 0, 0, cwd);   /* 0, or why not (never "r < 0 ? -1 : 0": clang turns it into r >> 31, which the lowering gets wrong) */
+    if (vfs[0]) return hc(V_MKDIR, (int)path, 0, 0, cwd);   /* 0, or why not */
     if (namei(path, 0) >= 0) return -1;
     int dir = namei(path, 1);
     if (dir < 0) return -1;
     if (itab[dir].type != T_DIR) return -1;
-    if (ialloc(dir, leaf_name, leaf_len, T_DIR) == 0) return -1;   /* ialloc gives 0 for "none": a test of its sign becomes r >> 31, which the lowering gets wrong */
+    if (ialloc(dir, leaf_name, leaf_len, T_DIR) == 0) return -1;   /* ialloc gives 0 for "none" */
     return 0;
 }
 
@@ -537,12 +536,14 @@ static int k_pipe(int *fds) {
     return 0;
 }
 
-/* rename: never replaces, never moves a folder into itself, the new name must fit the ramfs (15 bytes) */
+/* rename: a file replaces a file (a tool writes a new version beside the old one and renames it), nothing else is replaced; a folder never goes into
+ * itself; in the ramfs the new name is at most 15 bytes */
 static int k_rename(const char *old, const char *nw) {
     if (vfs[0]) return hc(V_RENAME, (int)old, (int)nw, 0, cwd);
-    int ino = namei(old, 0), dir, i;
+    int ino = namei(old, 0), was = namei(nw, 0), dir, i;
     if (ino <= 0) return -1;
-    if (namei(nw, 0) >= 0) return -1;
+    if (was == ino) return 0;
+    if (was >= 0) { if (itab[was].type != T_FILE) return -1; if (itab[ino].type != T_FILE) return -1; }
     dir = namei(nw, 1);
     if (dir < 0) return -1;
     if (itab[dir].type != T_DIR) return -1;
@@ -550,6 +551,7 @@ static int k_rename(const char *old, const char *nw) {
     if (leaf_len >= NAMELEN) return -1;
     for (i = dir; i != 0; i = itab[i].parent) if (i == ino) return -1;
     if (dir == ino) return -1;
+    if (was > 0) itab[was].type = T_FREE;
     itab[ino].parent = dir;
     for (i = 0; i < leaf_len; i++) itab[ino].name[i] = leaf_name[i];
     itab[ino].name[leaf_len] = 0;
@@ -646,10 +648,9 @@ static int dm_divmod(int a, int b, int mod) {
 __attribute__((noinline, used, export_name("tmk_div"))) int tmk_div(int a, int b) { return dm_divmod(a, b, 0); }
 __attribute__((noinline, used, export_name("tmk_mod"))) int tmk_mod(int a, int b) { return dm_divmod(a, b, 1); }
 __attribute__((noinline, used, export_name("tmk_puti"))) void tmk_puti(int n) { putn_fd(1, n); }
-/* the reason a host call gave (verr) is said in words after the message: "cannot write (no space)" */
+/* the reason a host call gave (verr) is said in words: "cannot write (no space)"; a refusal by the policy stands in place of the message, which may say "no such file" */
 static void err(const char *cmd, const char *msg, const char *arg) {
-    puts_fd(2, cmd); puts_fd(2, ": "); if (arg) { puts_fd(2, arg); puts_fd(2, ": "); } puts_fd(2, msg);
-    if (verr == -3) puts_fd(2, " (denied by policy)");
+    puts_fd(2, cmd); puts_fd(2, ": "); if (arg) { puts_fd(2, arg); puts_fd(2, ": "); } puts_fd(2, verr == -3 ? "denied by policy" : msg);
     if (verr == -4) puts_fd(2, " (no space)");
     if (verr == -5) puts_fd(2, " (stored data damaged)");
     putc_fd(2, '\n');
@@ -781,7 +782,7 @@ ABI __attribute__((export_name("tmk_write"))) int tmk_write(int fd, const char *
     int i;
     if (n < 0) return -1;
     if (!in_ram((unsigned)buf, n)) return -1;
-    for (i = 0; i < n; i++) { unsigned char c = buf[i]; if (c < 32) { if (c != 10) { if (c != 9) return -1; } } }
+    for (i = 0; i < n; i++) { unsigned char c = buf[i]; if (c < 32) { if (c != 10) { if (c != 9) return -1; } } if (c == 127) return -1; }
     return k_write(fd, buf, n);
 }
 /* buf must lie inside tool RAM, else -1 */
@@ -856,6 +857,7 @@ static int run_cmd(void) {
         if (vfs[0]) {   /* the host knows the path, and may have removed the folder */
             int n = hc(V_PATH, cwd, 0, PIPECAP, (int)iobuf);
             if (n < 0) { err("pwd", "no such directory", 0); return 1; }
+            if (n > PIPECAP) n = PIPECAP;
             write(1, iobuf, n);
         } else if (cwd == 0) putc_fd(1, '/'); else pwd_rec(cwd);
         putc_fd(1, '\n'); return 0;

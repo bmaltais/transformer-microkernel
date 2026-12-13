@@ -674,9 +674,8 @@ class VFS:
             raise _Err(E_NO)
         self._guard(raw, False)
         raw = raw.encode("utf-8")
-        if len(raw) > cap:
-            raise _Err(E_NO)
-        self._mem(mem, "write", buf, raw + b"\0" if len(raw) < cap else raw)
+        if cap:
+            self._mem(mem, "write", buf, (raw + b"\0")[:cap])      # the length tells a caller that it was cut
         return len(raw)
 
     def _rename(self, a, b, c, d, mem):
