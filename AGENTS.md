@@ -122,7 +122,7 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
   RAM (a wild pointer, an index past an array, a write into `argv` change nothing); loads are not checked. The exit status
   (`return n`) is not shown by the kernel's shell.
 
-- **Evolution and `:forget`:** `:forget` does not reach what the brains wrote as tools: the Tiny C source in a journal entry (`"source"`), its rollback
+- **Evolution and `:forget`:** `:forget` does not reach a tool's usage line (the journal entry, the manifest of `user-code.tmk`, the layer list of a prompt) nor what the brains wrote as tools: the Tiny C source in a journal entry (`"source"`), its rollback
   slots (`slots/ext_tools.json.N`) and `evo.tmk` (which holds the entries before and after: no request or example the user typed, but a source may hold a value typed into a request). A fact that a source
   holds stays until that tool is removed.
 

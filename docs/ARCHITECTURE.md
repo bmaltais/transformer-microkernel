@@ -325,7 +325,7 @@ subject "color of car is"), the forget line itself and a learned line it named, 
 with them; the recent turns, the prompt context, the events, the drawn UIs and their
 events (every string of a payload) lose every entry that shares a distinctive word with them. All reflexes go on probation.
 Limits, honestly: history lines that use a word of the fact without stating it, text a brain already received in a prompt, pinned UIs, kernel files and notes that hold the fact (`/memory/`,
-`/notes/`, `cat` them), and SSD blocks (a forget unlinks and rewrites files; it does not wipe the device) are not touched.
+`/notes/`, `cat` them), a grown tool's usage line (the journal, the manifest of `user-code.tmk`, the layer list of a prompt) and its source (the journal, its rollback slots, `evo.tmk`), and SSD blocks (a forget unlinks and rewrites files; it does not wipe the device) are not touched.
 
 **Isolation from `base.tmk`.** A layer has its own key space (a direct sum with the base's residual space), so a write never reaches a
 base slot: the AlphaEdit projection onto the base keys is zero, and Sparse Memory Finetuning's criterion holds at zero usage. It is
