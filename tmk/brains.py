@@ -28,7 +28,7 @@ Registry (TOML, one [[brain]] table per brain; unknown keys are an error). cost 
     [[brain]]                                  # Gemini for images; the key stays in the environment
     name = "gemini"
     kind = "openai"
-    url = "https://generativelanguage.googleapis.com/v1beta/openai"
+    url = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
     model = "gemini-2.5-flash"
     api_key_env = "GEMINI_API_KEY"
     vision = true
@@ -71,6 +71,7 @@ IMAGE_TYPES = ("image/png", "image/jpeg", "image/gif", "image/webp")
 TRANSPORT = "transport:"            # BrainError text that starts like this means "could not reach it", not "answered badly"
 SCORECARD = "/sys/scorecard.json"
 KEEP_CALLS = 200
+CONNECT_TIMEOUT = 10.0              # a brain that is switched off should not hold up the prompt
 SIT_OUT = 60.0                      # seconds a brain that failed on transport is left out of rankings
 COST_PENALTY = 0.1                  # per unit of cost, against a Beta sample in 0..1
 LATENCY_PENALTY, LATENCY_CAP = 0.05, 30.0   # at most this much, reached at LATENCY_CAP average seconds
@@ -243,13 +244,18 @@ class OpenAIBrain(Brain):
 
     def _post(self, body, headers, cancel):
         """(status, body). The request runs in a thread; cancel or the deadline shuts its socket down, which ends the call at
-        once and tells the server to stop. Error text names the exception class only, never its message."""
+        once and tells the server to stop. A connect that hangs (host switched off) has no socket to shut: the thread is left to its
+        own short timeout, and never sends. Error text names the exception class only, never its message."""
         u = urlsplit(self.url)
-        conn = (HTTPSConnection if u.scheme == "https" else HTTPConnection)(u.hostname, u.port, timeout=self.timeout)
-        out = {}
+        conn = (HTTPSConnection if u.scheme == "https" else HTTPConnection)(u.hostname, u.port, timeout=min(CONNECT_TIMEOUT, self.timeout))
+        out, dropped = {}, threading.Event()
 
         def work():
             try:
+                conn.connect()
+                if dropped.is_set():
+                    return conn.close()
+                conn.sock.settimeout(self.timeout)
                 conn.request("POST", u.path + (f"?{u.query}" if u.query else ""), body, headers)
                 r = conn.getresponse()
                 out["res"] = (r.status, r.read(MAX_RESPONSE_BYTES + 1))
@@ -262,14 +268,12 @@ class OpenAIBrain(Brain):
         while t.is_alive():
             t.join(_POLL)
             if t.is_alive() and (cancel.is_set() or time.monotonic() > deadline):
-                while t.is_alive():     # repeat in case the socket was not open yet
-                    try:
-                        if conn.sock:
-                            conn.sock.shutdown(socket.SHUT_RDWR)
-                    except OSError:
-                        pass
-                    conn.close()
-                    t.join(_POLL)
+                dropped.set()
+                try:
+                    if conn.sock:
+                        conn.sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
                 if cancel.is_set():
                     raise BrainError(f"{self.name}: cancelled")
                 raise BrainError(f"{TRANSPORT} {self.name}: timed out after {self.timeout:g}s ({self.where})")

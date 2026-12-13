@@ -456,3 +456,29 @@ def test_router_is_thread_safe(tmp_path):
     [t.join() for t in ts]
     assert not errors and sum(s["tries"] for s in r.scores()) == 150
     assert len(json.loads(r.store.get(brains.SCORECARD))["calls"]) == 150
+
+
+def test_cancel_while_the_connect_hangs(monkeypatch):
+    """A host that is switched off swallows the connect: there is no socket to shut, and cancel must still return at once."""
+    sent = []
+    release = threading.Event()
+    monkeypatch.setattr(brains.HTTPConnection, "connect", lambda self: release.wait(5))
+    monkeypatch.setattr(brains.HTTPConnection, "request", lambda self, *a, **k: sent.append(a))
+    cancel = threading.Event()
+    threading.Timer(0.1, cancel.set).start()
+    t0 = time.monotonic()
+    with pytest.raises(brains.BrainError, match="cancelled"):
+        brains.OpenAIBrain("off", "http://127.0.0.1:9", "m").ask("s", "p", cancel=cancel)
+    assert time.monotonic() - t0 < 1
+    release.set()
+    time.sleep(0.1)
+    assert sent == []
+
+
+def test_the_documented_registry_example_loads(tmp_path):
+    doc = [ln[4:] for ln in brains.__doc__.splitlines() if ln.startswith("    ")]
+    f = tmp_path / "brains.toml"
+    f.write_text("\n".join(doc))
+    got = {b.name: b for b in brains.load_brains(str(f))}
+    assert list(got) == ["claude", "local", "ollama", "gemini"]
+    assert got["gemini"].url.endswith("/v1beta/openai/chat/completions") and got["ollama"].url.endswith(":11434/v1/chat/completions")
