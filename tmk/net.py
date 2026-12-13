@@ -23,6 +23,7 @@ TIMEOUT = 15.0
 MAX_REDIRECTS = 3
 USER_AGENT = "tmk-os"
 _HEADER_CAP = 64 * 1024
+_LINE_CAP = 1024      # a chunk-size line (hex digits and extensions) never needs more
 # ipaddress.is_global says yes to these (or differs between Python versions); they only ever reach private hosts
 _REFUSED = [ipaddress.ip_network(n) for n in ("100.64.0.0/10", "::ffff:0:0/96", "64:ff9b::/96", "64:ff9b:1::/48", "2002::/16")]
 
@@ -220,8 +221,12 @@ class Net:
 
         def line():
             while b"\r\n" not in state["buf"] and not state["eof"]:
+                if len(state["buf"]) > _LINE_CAP:
+                    raise NetError("the server sent a broken chunked body")
                 more()
             ln, _, state["buf"] = state["buf"].partition(b"\r\n")
+            if len(ln) > _LINE_CAP:
+                raise NetError("the server sent a broken chunked body")
             return ln
 
         if "chunked" in hdr.get("transfer-encoding", "").lower():

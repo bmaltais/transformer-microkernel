@@ -404,6 +404,7 @@ def test_html_blocks_are_served_as_a_sandboxed_frame_with_their_own_csp(ui):
     assert st == 200 and "sandbox allow-scripts" in csp and "default-src 'none'" in csp and "script-src 'unsafe-inline'" in csp
     assert "allow-same-origin" not in csp and "connect-src" not in csp and "img-src data:" in csp
     assert app.encode() in doc and b"parent.postMessage" in doc and doc.index(b"window.tmk") < doc.index(b"<button")
+    assert "webrtc 'block'" in csp and doc.index(b"RTCPeerConnection") < doc.index(b"<button")     # the head removes WebRTC first
     assert req(ui, "GET", "/frame/nope", token=False)[0] == 404
     assert post(ui, "frame", {"html": ""})[0] == 400
     for _ in range(webui.MAX_FRAMES + 2):

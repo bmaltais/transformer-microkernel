@@ -57,6 +57,16 @@ class Handler(BaseHTTPRequestHandler):
             for part in (b"abc", b"defgh"):
                 self.wfile.write(b"%x\r\n%s\r\n" % (len(part), part))
             self.wfile.write(b"0\r\n\r\n")
+        elif p == "/endless-chunk-line":
+            self.send_response(200)
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            try:
+                for _ in range(100_000):     # a chunk-size line that never ends
+                    self.wfile.write(b";" * 8192)
+                    self.wfile.flush()
+            except OSError:
+                pass
         elif p == "/drip":
             self.send_response(200)
             self.send_header("Content-Type", "text/plain")
@@ -128,6 +138,11 @@ def test_size_cut_and_exact_size(url):
     assert len(r.body) == 256 * 1024 and r.truncated
     assert not local(max_bytes=1000).fetch(url + "/exact").truncated
     assert local(max_bytes=999).fetch(url + "/exact").truncated
+
+
+def test_a_chunk_size_line_has_a_length_cap(url):
+    with pytest.raises(NetError, match="broken chunked body"):
+        local(timeout=3).fetch(url + "/endless-chunk-line")
 
 
 def test_chunked_body_and_cut(url):

@@ -26,14 +26,9 @@ function s(tag, props = {}, ...kids) {
 }
 
 // ---- token and API --------------------------------------------------------------------------------------------------
-// The token arrives once in the URL fragment (never sent to a server or a log), is kept per tab and leaves the address bar.
+// The token arrives in the URL fragment (never sent to a server or a log), is kept per tab and leaves the address bar.
+// takeToken() runs at load and on every hashchange: pasting a new URL into the same tab only changes the fragment.
 let token = sessionStorage.getItem("tmk-token") || "";
-const m = /[#&]token=([^&]+)/.exec(location.hash);
-if (m) {
-  token = decodeURIComponent(m[1]);
-  sessionStorage.setItem("tmk-token", token);
-  history.replaceState(null, "", location.pathname + location.search);
-}
 
 async function api(path, body) {
   const opt = { headers: { "X-TMK-Token": token } };
@@ -90,6 +85,27 @@ function setBusy(b) {
   if (!b && liveEl) { liveEl.remove(); liveEl = null; }
 }
 
+// A new token means a new server: its event ids and ui ids start again, so what this page remembers about the old one goes.
+function takeToken() {
+  const m = /[#&]token=([^&]+)/.exec(location.hash);
+  if (!m) return;
+  const next = decodeURIComponent(m[1]);
+  history.replaceState(null, "", location.pathname + location.search);
+  if (next === token) return;
+  token = next;
+  sessionStorage.setItem("tmk-token", token);
+  sessionStorage.removeItem("tmk-closed");
+  closed.clear();
+  last = 0;
+  ready = false;
+  for (const r of uis.values()) r.card.remove();
+  uis.clear();
+  transcript.replaceChildren();
+  paintEmpty();
+  stream();                                                  // a no-op while the loop runs: it picks the new token up itself
+}
+window.addEventListener("hashchange", takeToken);
+
 // ---- events ---------------------------------------------------------------------------------------------------------
 function onEvent(ev) {
   last = Math.max(last, ev.id || 0);
@@ -145,7 +161,14 @@ function parseSSE(chunk) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // fetch + a stream reader instead of EventSource: EventSource cannot send the token header, and the token never goes in a URL.
+let streaming = false;
 async function stream() {
+  if (streaming) return;
+  streaming = true;
+  try { await streamLoop(); } finally { streaming = false; }
+}
+
+async function streamLoop() {
   let wait = 500;
   for (;;) {
     try {
@@ -338,7 +361,7 @@ function form(b, onSubmit) {
 // /frame/<id> under its own CSP: no network, no cookies, no access to this page. It can only postMessage a named call up.
 function app(b, ui, i, title) {
   const iframe = h("iframe", { class: "app", sandbox: "allow-scripts", title: `${title}: app`, referrerpolicy: "no-referrer" });
-  frames.add({ iframe, ui, block: i, callbacks: b.callbacks || {} });
+  frames.add({ iframe, ui, block: i, callbacks: b.callbacks || {}, title });
   api("/api/frame", { html: b.html }).then((r) => iframe.setAttribute("src", "/frame/" + r.id), (e) => note(e.message, true));
   return iframe;
 }
@@ -349,6 +372,11 @@ window.addEventListener("message", (e) => {
     if (e.source !== f.iframe.contentWindow) continue;           // only the frame's own window, never another origin
     const d = e.data;
     if (!d || d.tmk !== "call" || typeof d.name !== "string" || !Object.hasOwn(f.callbacks, d.name)) return;
+    // Only a click inside the frame may act: its own script at load, or a replay after a reload, has no gesture and no focus.
+    if (!(navigator.userActivation && navigator.userActivation.isActive && document.activeElement === f.iframe)) {
+      if (!f.warned) { f.warned = true; note(`"${f.title}" tried to act without a click and was ignored.`, true); }
+      return;
+    }
     const values = d.values && typeof d.values === "object" && !Array.isArray(d.values) ? d.values : {};
     fire(f.ui, f.block, d.name, values);
     return;
@@ -370,7 +398,11 @@ function ticksFor(lo, hi, count = 5) {
   if (lo === hi) { lo -= 1; hi += 1; }
   const step = niceStep((hi - lo) / count), dec = Math.max(0, -Math.floor(Math.log10(step)) + 1);
   const out = [];
-  for (let v = Math.floor(lo / step) * step; v < hi + step * 0.999; v += step) out.push(Number(v.toFixed(dec)));
+  // a range of a few ulps (1e17 and 1e17+16) has a step that no longer moves v: stop there, and never past 50 ticks
+  for (let v = Math.floor(lo / step) * step; v < hi + step * 0.999 && out.length < 50; v += step) {
+    out.push(Number(v.toFixed(dec)));
+    if (v + step === v) break;
+  }
   return out.filter((v, k) => k === 0 || out[k - 1] < hi);
 }
 
@@ -650,6 +682,7 @@ document.addEventListener("paste", (e) => {
 });
 
 // ---- go -------------------------------------------------------------------------------------------------------------
+takeToken();
 paintEmpty();
 refreshState();
 stream();

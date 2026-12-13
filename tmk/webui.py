@@ -46,9 +46,12 @@ PAGE_CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 's
             "base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'")
 # What a mini-app may do: run its own inline script and style, show data: images, talk to nobody.
 FRAME_CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; "
-             "base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts")
+             "webrtc 'block'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts")
+# CSP has no working `webrtc` directive in Chromium 153 or 159 (it logs "unrecognized"), and ICE/STUN packets ignore connect-src, so
+# the frame's script loses RTCPeerConnection before any of its own code runs. A frame it makes is cross-origin (opaque) and cannot lend it back.
 FRAME_HEAD = ('<!doctype html><meta charset="utf-8"><script>window.tmk={call:function(n,v){parent.postMessage('
-              '{tmk:"call",name:String(n),values:v||{}},"*")}}</script>')
+              '{tmk:"call",name:String(n),values:v||{}},"*")}};'
+              'for(var n of["RTCPeerConnection","webkitRTCPeerConnection"])Object.defineProperty(window,n,{value:undefined})</script>')
 
 
 class HTTPError(Exception):

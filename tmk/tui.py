@@ -322,9 +322,9 @@ class Tui(App):
     Input { background: ansi_default; color: ansi_default; border: none; }
     """
 
-    def __init__(self, cockpit):
+    def __init__(self, cockpit, notice="", close=None):
         super().__init__(ansi_color=True)
-        self.cockpit = cockpit
+        self.cockpit, self.notice, self.closer, self.saving = cockpit, notice, close, False
         self.turn = None                 # the running turn's thread
         self.since, self.status, self.tele = 0.0, "", {}
         self.cc_at = 0.0                 # when the last idle Ctrl+C came
@@ -348,6 +348,8 @@ class Tui(App):
         self.query_one(Prompt).focus()
         for ev in self.cockpit.events():    # what was said before the screen existed (startup notes, a turn from --ui)
             self.show(ev)
+        if self.notice:                     # local to this screen, never a cockpit event: brains see events, and a URL holds a token
+            self.note(self.notice)
         self.unsubscribe = self.cockpit.subscribe(lambda ev: self.post_message(Incoming("event", ev)))
         threading.Thread(target=self.poll, daemon=True).start()
         self.set_interval(0.25, self.refresh_status)
@@ -432,6 +434,8 @@ class Tui(App):
     # -- telemetry
 
     def state(self) -> str:
+        if self.saving:
+            return "saving..."
         return f"BUSY {seconds(time.monotonic() - self.since)} {self.status}".rstrip() if self.turn else "idle"
 
     def refresh_status(self):
@@ -572,9 +576,15 @@ class Tui(App):
             end = time.monotonic() + LEAVE_WAIT
             while self.turn and time.monotonic() < end:
                 await asyncio.sleep(0.05)
+        if self.closer:                     # closing saves the files and can take seconds: say so, and keep the screen alive meanwhile
+            self.saving = True
+            self.note("saving...", "bold yellow")
+            self.refresh_status()
+            await asyncio.to_thread(self.closer)
         self.exit()
 
 
-def run_tui(cockpit) -> None:
-    """Runs until the user leaves. The caller owns the cockpit and closes it afterwards."""
-    Tui(cockpit).run()
+def run_tui(cockpit, notice="", close=None) -> None:
+    """Runs until the user leaves. The caller owns the cockpit and closes it afterwards; `close`, when given, is called on leaving
+    while the screen shows "saving...", and must be safe to call again. `notice` is a line for this screen only."""
+    Tui(cockpit, notice, close).run()

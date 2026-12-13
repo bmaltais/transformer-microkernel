@@ -107,16 +107,23 @@ def cockpit_main(a):
             from tmk.webui import WebUI
 
             web = WebUI(cockpit, a.ui_port).start()
-            print(f"tmk-os web UI: {web.url}", file=sys.stderr)
         if a.tui:
             from tmk.tui import run_tui
 
-            run_tui(cockpit)
+            def close():
+                if web:
+                    web.stop()
+                cockpit.close()
+
+            # the URL holds the token: it goes on the TUI's own screen (the terminal is taken over), not into a cockpit event
+            run_tui(cockpit, notice=f"web UI: {web.url}" if web else "", close=close)
         else:
             from tmk.webui import serve
 
             serve(cockpit, port=a.ui_port)
     finally:
+        if not a.tui:
+            print("saving...", file=sys.stderr, flush=True)     # closing writes the files and can take seconds
         if web:
             web.stop()
         cockpit.close()

@@ -69,8 +69,8 @@ class FakeCockpit:
 
 
 @contextlib.asynccontextmanager
-async def session(cockpit, size=(120, 40)):
-    app = tui.Tui(cockpit)
+async def session(cockpit, size=(120, 40), **kw):
+    app = tui.Tui(cockpit, **kw)
     async with app.run_test(size=size) as pilot:
         yield app, pilot
 
@@ -211,6 +211,33 @@ def test_ctrl_d_leaves_only_on_an_empty_line():
             await pilot.press("ctrl+k", "ctrl+d")
             await until(pilot, lambda: left, "the exit")
     left = []
+    run(go())
+
+
+def test_the_notice_is_local_to_the_screen_and_never_a_cockpit_event():
+    async def go():
+        fc = FakeCockpit()
+        async with session(fc, notice="web UI: http://127.0.0.1:1/#token=t") as (app, pilot):
+            assert "web UI: http://127.0.0.1:1/#token=t" in shown(app)
+            assert "token" not in str(fc.events())
+    run(go())
+
+
+def test_leaving_shows_saving_while_the_cockpit_closes():
+    async def go():
+        seen, gate = [], threading.Event()
+
+        def close():
+            seen.append(shown(app))
+            gate.wait(5)
+        async with session(FakeCockpit(), close=close) as (app, pilot):
+            app.exit = lambda *a, **k: seen.append("exit")
+            await typed(pilot, "")
+            await pilot.press("ctrl+d")
+            await until(pilot, lambda: len(seen) == 1, "the close")
+            assert "saving..." in seen[0] and "saving..." in str(app.query_one("#status").content)
+            gate.set()
+            await until(pilot, lambda: seen[-1] == "exit", "the exit")
     run(go())
 
 
