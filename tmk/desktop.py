@@ -230,8 +230,7 @@ class Desktop:
             win = self._named(name)
             new = win is None
             if new:
-                if len(self._windows()) >= MAX_WINDOWS:
-                    raise ValueError(f"{MAX_WINDOWS} windows are open: close one first")
+                self._room(name)
                 win, effects = self._card(name) if name.startswith(("pin:", "ui:")) else self._app(name, install)
                 with self._lock:
                     if self._closed:
@@ -249,6 +248,10 @@ class Desktop:
                 self._wake.set()
             self._announce(win)
         return win.id
+
+    def _room(self, name):
+        if self._named(name) is None and len(self._windows()) >= MAX_WINDOWS:
+            raise ValueError(f"{MAX_WINDOWS} windows are open: close one first")
 
     def _named(self, name):
         with self._lock:
@@ -619,9 +622,10 @@ class Desktop:
         return fresh, epoch, data
 
     # ---- changing the layers (the user's lines and the brain's actions: tmk/cockpit.py decides who may) -------------------------------
-    def put_app(self, name, defn, by, web=False):
+    def put_app(self, name, defn, by, web=False, key=None):
         """Make or replace an app (the layer checks it and runs its trial) and open it. Returns True when the definition changed."""
-        changed = self.ui.put_app(name, defn, by, web)
+        self._room(name)      # before the change: an app that cannot open is not installed
+        changed = self.ui.put_app(name, defn, by, web, key)
         self._last = "ui"
         self.sync()
         self.open(name, install=False)

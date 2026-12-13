@@ -1,0 +1,297 @@
+"""Spec folders (tmk/appspec.py): the example apps of examples/apps, every way a folder can be wrong, tests.spec, the permissions against a policy, and
+`:app DIR` in a cockpit. No engine: the fakes of tests/test_desktop.py."""
+import json
+import os
+import shutil
+import sys
+import time
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from test_cockpit import FakeBrain, reply
+from test_desktop import World
+
+from tmk import appspec, desktop
+from tmk import policy as P
+from tmk.apps import bundled
+from tmk.appspec import SpecError, load, main, run_tests
+from tmk.jsonlayer import same_json
+
+EXAMPLES = Path(__file__).resolve().parent.parent / "examples" / "apps"
+STRICT = P.effective(P.STRICT)
+
+
+@pytest.fixture
+def counter(tmp_path):
+    """A copy of the counter example that a test may break."""
+    shutil.copytree(EXAMPLES / "counter", tmp_path / "counter")
+    return tmp_path / "counter"
+
+
+def edit(folder, file, old, new):
+    text = (folder / file).read_text(encoding="utf-8")
+    assert text.count(old) == 1, (file, old)
+    (folder / file).write_text(text.replace(old, new), encoding="utf-8")
+
+
+def refused(folder, policy=P.DEV):
+    with pytest.raises(SpecError) as e:
+        load(folder, policy)
+    return str(e.value)
+
+
+# ---- the examples -------------------------------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("name", sorted(p.name for p in EXAMPLES.iterdir() if p.is_dir()))
+@pytest.mark.parametrize("policy", [P.DEV, STRICT], ids=["dev", "strict"])
+def test_every_example_compiles_and_passes_its_tests(name, policy):
+    spec = load(EXAMPLES / name, policy)
+    assert spec.name == name and spec.tests >= 5
+
+
+def test_the_calc_folder_compiles_into_exactly_the_bundled_calculator():
+    assert same_json(load(EXAMPLES / "calc", P.DEV).definition, bundled()["calc"])
+
+
+# ---- a folder that is wrong -----------------------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("file, old, new, says", [
+    ("app.toml", 'title = "Counter" ', "", "app.toml: [app]: needs 'title'"),
+    ("app.toml", 'name = "counter"', 'name = "other"', "give both the same name"),
+    ("app.toml", 'name = "counter"', 'name = "Counter"', "lowercase letter"),
+    ("app.toml", 'version = "1.0.0"', "version = 1.0", "version is text"),
+    ("app.toml", 'version = "1.0.0"', 'version = "1.1.0"', '"## 1.1.0"'),
+    ("app.toml", 'key = "f8"', 'key = "f1"', "app.toml: key: must be f2 to f9"),
+    ("app.toml", 'read = ["/tmp"]', 'read = "/tmp"', "read is a list"),
+    ("app.toml", 'read = ["/tmp"]', 'read = ["tmp"]', "not an absolute folder"),
+    ("app.toml", 'read = ["/tmp"]', "ask = 1", "ask is true or false"),
+    ("app.toml", 'read = ["/tmp"]', "network = true", "unknown key 'network'"),
+    ("state.toml", "n = 0", "max = 0", "state.toml: state: 'max' is not a usable name"),
+    ("state.toml", "n = 0", "n = 2026-12-13", "state.toml: holds a date"),
+    ("state.toml", "n = 0", "n = nan", "state.toml: holds a number that is not finite"),
+    ("state.toml", "[state]", "[stat]", "state.toml: unknown key 'stat'"),
+    ("data.toml", "kernel = \"tmk.telemetry\"", "kernel = \"tmk.nope\"", "data.toml: data: 'kernel': unknown source"),
+    ("data.toml", "[data]\n", "data = 3\n[x]\n", "data.toml: unknown key"),
+    ("app.toml", 'summary = "', 'summary = "' + "x" * 200 + '', "app.toml: summary: must be text"),
+    ("data.toml", "tick = 5000", "tick = 5", "data.toml: tick"),
+    ("handlers.toml", "=n + by * step", "=n + by * stp", "handlers.toml: on.add.do[0].set.n: unknown name 'stp'"),
+    ("handlers.toml", "[on.reset]", "[on.reset", "handlers.toml: is not valid TOML"),
+    ("handlers.toml", 's = ["save"]', 's = ["sav"]', "handlers.toml: keys.s"),
+    ("view.toml", 'type = "form"', 'type = "froms"', "view.toml: view[2]: type must be one of"),
+    ("style.toml", "w = 320", "w = 32", "style.toml: window"),
+    ("view.toml", "text = \"=str(n)\"", 'text = "=1 / n"', "view.toml or handlers.toml: opened and clicked through, the app failed with sample data"),
+])
+def test_a_mistake_is_one_sentence_that_names_the_file(counter, file, old, new, says):
+    edit(counter, file, old, new)
+    said = refused(counter)
+    assert says in said and "\n" not in said.strip()
+
+
+@pytest.mark.parametrize("path", ["~no_such_user_here/x", "/tmp/" + "a" * 5000, "/tmp/a\0b", "/dev/null/x"])
+def test_a_path_that_cannot_be_read_is_a_sentence_too(path):
+    assert "folder" in refused(path)
+
+
+def test_missing_extra_linked_and_unreadable_files(counter, tmp_path):
+    assert "is not a folder" in refused(tmp_path / "nope")
+    (counter / "data.toml").write_text("data = 3")
+    assert refused(counter) == "data.toml: data must be a table, [data]"
+    shutil.copy(EXAMPLES / "counter" / "data.toml", counter)
+    (counter / "style.toml").rename(tmp_path / "style")
+    (counter / "style.toml").symlink_to(tmp_path / "nowhere")
+    assert refused(counter) == "style.toml: must be a plain file"
+    (counter / "style.toml").unlink()
+    (counter / "handler.toml").write_text("")
+    assert "handler.toml: not a file of an app" in refused(counter)
+    (counter / "handler.toml").unlink()
+    (counter / "notes.md").write_text("anything else may sit beside the spec")
+    load(counter, P.DEV)
+    for file in ("view.toml", "tests.spec", "CHANGELOG.md"):
+        (counter / file).rename(tmp_path / "away")
+        assert refused(counter) == f"{file}: is missing"
+        (counter / file).symlink_to(tmp_path / "away")
+        assert refused(counter) == f"{file}: must be a plain file"
+        (counter / file).unlink()
+        (tmp_path / "away").rename(counter / file)
+    (counter / "state.toml").write_bytes(b"\xff")
+    assert refused(counter) == "state.toml: is not UTF-8 text"
+    (counter / "state.toml").write_bytes(b"#" * (appspec.FILE_MAX + 1))
+    assert "state.toml: is over" in refused(counter)
+
+
+# ---- the permissions -----------------------------------------------------------------------------------------------------------------------
+
+def run(counter, line, into=False):
+    edit(counter, "handlers.toml", '{ run = "echo {n} > /tmp/counter" }', f"{{ run = '{line}'" + (', into = "saved" }' if into else " }"))
+
+
+@pytest.mark.parametrize("line, says", [
+    ("echo {n} > /home/counter", "it may write '/home/counter'"),
+    ("cat /home/x", "it may read '/home/x'"),
+    ("cat /tmp/{n}", "it may read '/'"),                    # {n} may be ../../home/x
+    ("grep {n} /tmp/counter", "it may read '/'"),           # ... or two words
+    ("cat counter", "write full paths"),
+    ("nl /tmp/counter", "a command you grew goes in tools"),
+    ("{saved} /tmp/counter", "a command you grew goes in tools"),
+])
+def test_a_line_may_do_no_more_than_the_permissions_say(counter, line, says):
+    run(counter, line)
+    said = refused(counter)
+    assert "handlers.toml: on.save.do[0]" in said and says in said
+
+
+def test_a_quiet_line_only_reads_and_a_nested_step_is_found_too(counter):
+    run(counter, "echo 1 > /tmp/x", into=True)
+    assert "a line with into only reads: it would write files" in refused(counter)
+    run_nested = '{ if = "=n > 0", then = [ { run = "rm /home/x" } ] }'
+    edit(counter, "handlers.toml", "{ run = 'echo 1 > /tmp/x', into = \"saved\" }", run_nested)
+    assert "on.save.do[0].then[0]" in refused(counter)
+
+
+def test_a_grown_command_a_brain_and_host_data_have_to_be_asked_for(counter):
+    run(counter, "nl /tmp/counter")
+    edit(counter, "app.toml", 'read = ["/tmp"]', 'tools = ["nl"]\nread = ["/tmp"]')
+    assert "it may read '/'" in refused(counter)            # a grown command may open any file
+    edit(counter, "app.toml", 'read = ["/tmp"]', 'read = ["/"]')
+    edit(counter, "tests.spec", "! run echo 2 > /tmp/counter", "! run nl /tmp/counter")
+    load(counter, P.DEV)
+    edit(counter, "handlers.toml", "{ run = 'nl /tmp/counter' }", '{ ask = "what is {n}?" }')
+    assert "say ask = true" in refused(counter)
+    edit(counter, "app.toml", '\ntools = ["nl"]', "\nask = true")
+    edit(counter, "tests.spec", "! run nl /tmp/counter", "! ask what is 2?")
+    load(counter, P.DEV)
+    assert "allows no brain call" in refused(counter, P.effective(replace(P.DEV, brain_calls=0)))
+    edit(counter, "data.toml", '"tmk.telemetry"', '"host.cpu"')
+    edit(counter, "handlers.toml", '{ ask = "what is {n}?" }', '{ set = { n = 0 } }')
+    assert "data.toml: it reads host.cpu; say host = true" in refused(counter)
+
+
+def test_the_permissions_must_fit_the_policy(counter):
+    edit(counter, "app.toml", 'write = ["/tmp"]', 'write = ["/etc", "/tmp"]')
+    load(counter, P.DEV)
+    assert "it wants to write /etc /tmp, and the policy strict allows only /home /memory /notes /tmp" in refused(counter, STRICT)
+    assert "allows only nothing" in refused(counter, P.effective(replace(P.DEV, write=())))
+
+
+# ---- tests.spec -----------------------------------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("line, says", [
+    ("+ + | 3", "expected '3', got '2'"), ("+ + 2", "is not `input | expected`"), ("+ |", "is not `input | expected`"), ("z | 1", "z: is not a key of this app"),
+    ("[Nope] | 1", "[Nope]: there is no such button"), ("(nope=1) | 1", "the form has no field 'nope'"), ("(value=x) | 1", "'x' is not a number"),
+    ("+ <5> | 1", "<5>: no quiet read waits"), ("+ | ~ saved: 9", "expected a text with 'saved: 9'"), ("s | ! run rm /tmp/x", "it did 'run echo 0 > /tmp/counter'"),
+    ("+ | ! close", "it did nothing"),
+])
+def test_a_test_that_fails_says_its_line_and_what_it_got(line, says):
+    count, problems = run_tests(load(EXAMPLES / "counter", P.DEV).definition, f"# a comment\n\n{line}\n+ | 1\n")
+    assert count == 2 and len(problems) == 1 and problems[0].startswith("tests.spec line 3: ") and says in problems[0]
+
+
+def test_what_is_expected_may_hold_a_bar_after_a_mark():
+    defn = {"title": "T", "on": {"go": {"do": [{"run": "cat /tmp/x | head -n 1"}]}}, "keys": {"|": ["go"]}, "view": [{"type": "text", "text": "a | b"}]}
+    assert run_tests(defn, "| | ! run cat /tmp/x | head -n 1\n | ~ a | b\n") == (2, [])
+
+
+def test_a_failing_test_refuses_the_folder_and_none_at_all_does_too(counter):
+    edit(counter, "tests.spec", "(value=5) + + | 10", "(value=5) + + | 11\n+ | 2")
+    assert refused(counter).count("\n") == 1                # every failing line is told
+    (counter / "tests.spec").write_text("# nothing yet\n")
+    assert "needs 1 to" in refused(counter)
+
+
+def test_the_error_of_a_window_and_the_budget_of_the_tests_fail_a_test(monkeypatch):
+    defn = {"title": "T", "state": {"n": 1}, "on": {"go": {"do": [{"set": {"n": "=1 / (n - 1)"}}]}}, "keys": {"g": ["go"]}, "view": [{"type": "text", "text": "=str(n)"}]}
+    assert "the window shows the error" in run_tests(defn, "g | 1")[1][0]
+    assert run_tests(defn, " | 1")[1] == []
+    back = {**defn, "keys": {"g": ["go"], "b": ["back"]}, "on": {**defn["on"], "back": {"do": [{"set": {"n": 1}}]}}}
+    assert "the window shows the error" in run_tests(back, "g b | 1")[1][0]      # not only the error at the end
+    monkeypatch.setattr(appspec, "TESTS_SECONDS", 0.05)
+    start = time.thread_time()
+    assert "take more than" in run_tests(back, "b " * 50_000 + "| 1")[1][0] and time.thread_time() - start < 1      # one long line is bounded too
+
+
+# ---- the command line ------------------------------------------------------------------------------------------------------------------------
+
+def test_the_command_line_checks_against_the_policy_of_a_state_dir_and_prints_the_definition(counter, tmp_path, capsys):
+    state = tmp_path / "state"
+    state.mkdir()
+    assert main([str(counter), "--state-dir", str(state)]) == 0 and "counter 1.0.0: ok, 17 tests pass (policy dev)" in capsys.readouterr().out
+    assert main([str(counter), "--state-dir", str(state), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == load(counter, P.DEV).definition
+    edit(counter, "app.toml", 'write = ["/tmp"]', 'write = ["/"]')
+    P.mount(str(state), "strict", bytes(32))
+    with pytest.raises(SystemExit):
+        main([str(counter), "--state-dir", str(tmp_path / "typo")])
+    assert "is not a folder" in capsys.readouterr().err
+    assert main([str(counter), "--state-dir", str(state)]) == 1
+    out = capsys.readouterr()
+    assert "the policy strict allows only" in out.err and out.out == ""
+    assert sorted(p.name for p in state.iterdir()) == ["policy.tmk"]      # nothing was installed
+
+
+# ---- `:app DIR` -------------------------------------------------------------------------------------------------------------------------------
+
+@pytest.fixture
+def world(tmp_path):
+    w = World(tmp_path)
+    yield w
+    w.ck.close()
+
+
+def said(w, type_="output"):
+    return [e["text"] for e in w.ck.events() if e["type"] == type_][-1]
+
+
+def window(w, name):
+    return next(x for x in w.desk.snapshot()["windows"] if x["name"] == name)
+
+
+def test_app_dir_installs_the_folder_an_edit_changes_the_open_window_and_undo_goes_back(world, counter):
+    w = world
+    assert w.ck.submit(f":app {counter}")["ok"] and "counter 1.0.0: 17 tests pass, installed" in said(w)
+    entry = w.ui.apps()["counter"]
+    assert entry.by == "user" and not entry.web and same_json(entry.definition, load(counter, P.DEV).definition)
+    assert w.ui.keys()["f8"] == "app:counter"
+    wid = window(w, "counter")["win"]
+    w.press(wid, "+")
+    assert w.ck.submit(f":app {counter}")["ok"] and "nothing changed" in said(w)
+    edit(counter, "view.toml", 'label = "Reset"', 'label = "Zero"')
+    (counter / "tests.spec").write_text("+ [Zero] | 0\n")
+    assert w.ck.submit(f":app {counter}/")["ok"] and w.find(wid, "Zero") and w.text(wid).startswith("1 ")      # the same window, its state kept
+    edit(counter, "view.toml", 'label = "Zero"', 'label = "Nil"')
+    assert not w.ck.submit(f":app {counter}")["ok"] and "[Zero]: there is no such button" in said(w, "error") and w.find(wid, "Zero")      # a failed test changes nothing
+    assert w.ck.submit(":undo-ui")["ok"] and w.find(wid, "Reset") and w.text(wid).startswith("1 ")
+
+
+def test_app_dir_is_judged_by_the_policy_of_the_session_and_keeps_no_credential(world, counter):
+    edit(counter, "state.toml", 'saved = ""', f'saved = "gh{"p_" + ("aZ3" * 12)[:36]}"')
+    assert not world.ck.submit(f":app {counter}")["ok"] and "credential" in said(world, "error") and "counter" not in world.ui.apps()
+    (counter / "tests.spec").write_text(" | ~ no such text\n")
+    assert not world.ck.submit(f":app {counter}")["ok"] and "no such text" in said(world, "error") and "aZ3aZ3" not in said(world, "error")      # nor does a failed test tell it
+    edit(counter, "app.toml", 'write = ["/tmp"]', 'write = ["/"]')
+    world.ck.gate.policy = STRICT
+    assert not world.ck.submit(f":app {counter}")["ok"] and "the policy strict allows only" in said(world, "error")
+
+
+def test_a_window_an_app_and_a_brain_cannot_install_a_folder(tmp_path, counter):
+    line = f":app {counter}"
+    brain = FakeBrain("b", [reply({"kind": "run", "cmd": line}), reply({"kind": "open_app", "name": str(counter)})])
+    w = World(tmp_path, (brain,))
+    w.ui.put_app("sly", {"title": "S", "on": {"go": {"do": [{"run": line}]}}, "view": [{"type": "button", "label": "Go", "on_click": {"on": "go"}}]}, "user")
+    w.press(w.desk.open("sly"), "Go")
+    end = time.time() + 5
+    while not any(e["type"] == "error" for e in w.ck.events()) and time.time() < end:
+        time.sleep(0.01)
+    assert "no app called" in said(w, "error")
+    for ask in ("please make it", "please open it"):
+        w.ck.submit(ask)
+    assert len(brain.calls) >= 2 and list(w.ui.apps()) == ["sly"]
+    w.ck.close()
+
+
+def test_a_desktop_with_no_room_for_a_window_installs_nothing(world, counter, monkeypatch):
+    monkeypatch.setattr(desktop, "MAX_WINDOWS", 0)
+    assert not world.ck.submit(f":app {counter}")["ok"] and "close one first" in said(world, "error") and world.ui.apps() == {}

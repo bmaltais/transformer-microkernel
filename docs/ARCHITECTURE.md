@@ -161,6 +161,7 @@ evaluated frame goes to the terminal and to the browser.
 |---|---|
 | `tmk/uiexpr.py` | the expression language of a definition: a subset of Python expressions parsed with `ast`, walked by our own evaluator (never `eval`), bounded in size, depth and steps, every failure one `ExprError` |
 | `tmk/apps.py` | `validate_app`, `trial` and `Instance` (state, events, frames) of an app definition; the bundled apps of `packs/apps/*.json` (`sysmon`, `calc`, `telemetry`) |
+| `tmk/appspec.py` | a spec folder (`examples/apps/*`: commented TOML, permissions, `tests.spec`) compiled into that same definition and checked; `:app DIR` installs it, `python -m tmk.appspec DIR` only checks. The permissions are compared with `policy.check_line` and the profile before the install; a running line is judged by the gate as ever |
 | `tmk/ui_schema.py` | the blocks (`display`, `meters`, `buttons` next to the older ones) and the `on` callbacks that only an app frame may carry |
 | `tmk/uilayer.py`, `tmk/style.py`, `tmk/livelayer.py` | `ui.tmk` and `style.tmk` and the code they share: one change = copy, edit, validate, trial, commit, read back, compare; undo, quarantine, poll |
 | `tmk/sources.py` | the read-only data an app may bind: `host.*` through psutil (the GPU on its own thread) and `tmk.*` from the cockpit |
@@ -191,7 +192,7 @@ the turn lock where `:forget` runs, whether its app is still the one that asked.
 `:approve` like any other; an `ask` reaches a brain as data of an app, not as the user's words. `host.*` data never enters a prompt: an app that binds it cannot hold an `ask` or a
 visible `run`, and a reload that drops the binding starts its state anew.
 
-**What each side may do.** The user changes the layers with a typed line (`:app`, `:rm-app`, `:key`, `:layout`, `:style`, `:undo-ui`) and with the chrome of a frontend
+**What each side may do.** The user changes the layers with a typed line (`:app` with a name or a spec folder, `:rm-app`, `:key`, `:layout`, `:style`, `:undo-ui`) and with the chrome of a frontend
 (launcher, dock, settings menu). A brain may make, replace or remove an app, open one, and set the keys, layout and look, through the actions `app remove_app open_app desk style`,
 only on a turn of a typed line (never from a button, an app or a mini-app), at MODEL trust or it is held; a definition with a credential in it is refused. A window, a click or a key
 can only open an app that is installed. A frontend sends a window id, the frame's `rev`, a block id, an item index, a key or form values, never a command or an expression; the server

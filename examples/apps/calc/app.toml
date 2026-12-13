@@ -1,0 +1,11 @@
+# The calculator that ships with tmk-os (packs/apps/calc.json), written as a spec folder: both compile to the very same app.
+# To make a calculator of your own, copy the folder and give the copy and `name` a new name, else it replaces `calc`.
+
+[app]
+name = "calc"
+version = "1.0.0"
+summary = "A calculator: chained operations, repeated equals, percent, sign, history, keyboard."
+title = "Calculator"
+key = "f9"
+
+# No [permissions]: it runs no command, reads no file, shows nothing of this computer and asks no brain. (No data.toml either: it has no live values.)

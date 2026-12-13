@@ -1,0 +1,7 @@
+# What the app remembers while its window is open, with the value each one starts with. A handler can only set what is named here.
+# Names are a-z, 0-9 and _. A value is a number, text, true, false, a list or a table. (TOML has no null: start with "" or 0.)
+
+[state]
+n = 0
+step = 1
+saved = ""      # the number in /tmp/counter as text, "" when there is none

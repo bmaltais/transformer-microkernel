@@ -36,6 +36,7 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
 | `tmk/assoc.py`, `reflex.py`, `memory.py` | M4: the associative layer (`TMK2` files `reflex.tmk`, `memory.tmk` in the state dir) and the two layers on it. The lookup runs on the host. |
 | `tmk/trace.py`, `jsonlayer.py`, `sleep.py`, `evo.py`, `shadow.py` | M5: `trace.tmk` (typed turns, no outputs) and `evo.tmk` (the lineage) as JSON in a `TMK2` file; the idle pass that turns the trace into reflexes and facts; the arena where brains compete to improve a tool; a copy of the state to try things in. `packs/pseudo/pseudo.c` is the pseudocode compiler (Tiny C) that `:compile` builds. |
 | `tmk/uiexpr.py`, `apps.py`, `ui_schema.py` | M6: the expression language (`ast`, own evaluator, bounded), the app definition (`validate_app`, `trial`, `Instance`, the bundled `packs/apps/*.json`) and the blocks |
+| `tmk/appspec.py`, `examples/apps/` | an app as a folder of commented spec files, compiled into the definition of `apps.py` (never a second format: a file holds keys of the definition under their own names); the guide for users |
 | `tmk/livelayer.py`, `uilayer.py`, `style.py` | M6: `ui.tmk` (apps, keys, layout, autostart) and `style.tmk` (theme, font, density, window tokens): `PACK` layers with a subtype, one change at a time, undo, poll |
 | `tmk/sources.py`, `desktop.py` | M6: the read-only data an app binds (`host.*`, `tmk.*`) and the windows both frontends share (clock, trust, pop-out slots) |
 | `tmk/web/desktop.js`, `geometry.js`, `desktop.css` | the page's windows, dock, launcher and settings; `geometry.js` is pure and runs in node from `tests/test_webui_desktop.py`; `tests/test_web_page.py` drives the real page in headless chromium over the DevTools protocol (`tests/cdp_page.py`, standard library only; skipped without chromium) |
@@ -190,6 +191,7 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
   in both frontends, with the no-Omarchy look (`PLAIN_INK`) too, and add the block to a bundled app or a test app so a test draws it.
 - **Add a data source:** a name and a sample value in `apps.SOURCES` (the sample is what `trial` runs on), a reader in `tmk/sources.py` that returns None when it cannot read (never raises, never blocks a tick),
   and a test in `tests/test_sources.py`. A source is read only while an open app binds it. Text from it goes through `sources.text`. Never put a source's value in a prompt.
+- **Change or add an example app:** a folder in `examples/apps/`; `tests/test_appspec.py` runs them all. `examples/apps/calc` must compile to exactly `packs/apps/calc.json`: change both.
 - **Change or add a bundled app:** a JSON file in `packs/apps/`, no code. It must pass `validate_app` and `trial` (`tests/test_apps.py` runs every bundled file), fit the TUI at 80x24 and
   the web window at its suggested `window` size, and stay under the limits of the definition. Check it in both frontends and in a dark and a light look; a change to a shipped app is a new
   definition in `ui.tmk` only when the user asks (an installed copy is the user's).

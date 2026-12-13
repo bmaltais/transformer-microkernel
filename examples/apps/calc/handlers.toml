@@ -1,0 +1,104 @@
+# What the keys and buttons do. The steps are explained in ../counter/handlers.toml. Text in 'single quotes' is taken as it is, so an expression can
+# hold "double quotes".
+
+# A digit: starts a new number, or goes behind the one being typed (at most 15). All values of one `set` are worked out from the state as it was
+# before the step, so `fresh = false` here does not disturb the `fresh` that `cur` asks about.
+[on.digit]
+args = ["d"]
+do = [
+  { set = { cur = '=d if fresh or cur == "0" else (cur + d if len(cur) < 15 else cur)', fresh = false, expr = '=expr if op != "" else ""' } },
+]
+
+# A decimal point, once in a number.
+[on.dot]
+do = [
+  { set = { cur = '="0." if fresh else (cur if contains(cur, ".") else cur + ".")', fresh = false, expr = '=expr if op != "" else ""' } },
+]
+
+# + − × ÷: first works out an operation that is still waiting (1 + 2 + shows 3), then waits with the new one.
+[on.operator]
+args = ["o"]
+do = [
+  { if = '=op != "" and not fresh', then = [
+    { set = { res = '=(acc + if_none(num(cur), 0) if op == "+" else acc - if_none(num(cur), 0) if op == "−" else acc * if_none(num(cur), 0) if op == "×" else (acc / if_none(num(cur), 0) if if_none(num(cur), 0) != 0 else None))' } },
+    { set = { cur = '="Error" if res == None or abs(res) > 1e99 else str(round(res, 10))', acc = "=0 if res == None or abs(res) > 1e99 else res" } },
+  ], else = [
+    { set = { acc = "=if_none(num(cur), 0)" } },
+  ] },
+  { set = { op = '="" if cur == "Error" else o', fresh = true, rep_op = "", expr = '="" if cur == "Error" else str(round(acc, 10)) + " " + o' } },
+]
+
+# =: the waiting operation, or the last one again. Step 1 empties the scratch, step 2 says what to work out, step 3 works it out and keeps it in
+# the history. A division by zero gives None, which shows as Error.
+[on.equals]
+do = [
+  { set = { lo = "", la = 0, lb = 0 } },
+  { if = '=op != ""', then = [
+    { set = { la = "=acc", lo = "=op", lb = "=if_none(num(cur), 0)" } },
+  ], else = [
+    { if = '=rep_op != ""', then = [
+      { set = { la = "=if_none(num(cur), 0)", lo = "=rep_op", lb = "=rep_val" } },
+    ] },
+  ] },
+  { if = '=lo != ""', then = [
+    { set = { res = '=(la + lb if lo == "+" else la - lb if lo == "−" else la * lb if lo == "×" else (la / lb if lb != 0 else None))' } },
+    { set = { cur = '="Error" if res == None or abs(res) > 1e99 else str(round(res, 10))', acc = "=0 if res == None or abs(res) > 1e99 else res", op = "", fresh = true, rep_op = '="" if res == None or abs(res) > 1e99 else lo', rep_val = "=lb", expr = '=str(round(la, 10)) + " " + lo + " " + str(round(lb, 10)) + " ="', hist = '=slice([str(round(la, 10)) + " " + lo + " " + str(round(lb, 10)) + " = " + ("Error" if res == None or abs(res) > 1e99 else str(round(res, 10)))] + hist, 0, 6)' } },
+  ] },
+]
+
+# %: a percentage of the running result (200 + 10 % is 200 + 20), or a hundredth when nothing waits.
+[on.percent]
+do = [
+  { set = { cur = '=str(round(acc * if_none(num(cur), 0) / 100 if op != "" else if_none(num(cur), 0) / 100, 10))', fresh = '=op == ""' } },
+]
+
+# ±
+[on.sign]
+do = [
+  { set = { cur = '=cur if cur == "Error" or if_none(num(cur), 0) == 0 else (slice(cur, 1) if startswith(cur, "-") else "-" + cur)', fresh = '=fresh and op == ""' } },
+]
+
+# Backspace: the last digit goes; a result is not edited.
+[on.back]
+do = [
+  { set = { cur = '=cur if fresh else ("0" if len(cur) <= 1 or (len(cur) == 2 and startswith(cur, "-")) else slice(cur, 0, len(cur) - 1))' } },
+]
+
+# AC
+[on.clear]
+do = [
+  { set = { cur = "0", acc = 0, op = "", fresh = true, rep_op = "", rep_val = 0, expr = "" } },
+]
+
+# The button under the history.
+[on.clearhist]
+do = [
+  { set = { hist = [] } },
+]
+
+# key = [handler, its values ...]. The keyboard has no × ÷ −, so * / and - stand for them.
+[keys]
+"0" = ["digit", "0"]
+"1" = ["digit", "1"]
+"2" = ["digit", "2"]
+"3" = ["digit", "3"]
+"4" = ["digit", "4"]
+"5" = ["digit", "5"]
+"6" = ["digit", "6"]
+"7" = ["digit", "7"]
+"8" = ["digit", "8"]
+"9" = ["digit", "9"]
+"." = ["dot"]
+"," = ["dot"]
+"+" = ["operator", "+"]
+"-" = ["operator", "−"]
+"*" = ["operator", "×"]
+x = ["operator", "×"]
+"/" = ["operator", "÷"]
+enter = ["equals"]
+"=" = ["equals"]
+"%" = ["percent"]
+n = ["sign"]
+backspace = ["back"]
+c = ["clear"]
+delete = ["clear"]

@@ -1,0 +1,15 @@
+# The state of a pocket calculator. The last four are scratch: a handler has no local variables, so what one step works out for the next is state too.
+
+[state]
+cur = "0"         # the number being typed, as text, or "Error"
+acc = 0           # the running result
+op = ""           # the operation waiting for its second number: + − × ÷ or ""
+fresh = true      # the next digit starts a new number
+expr = ""         # the small line above the result
+hist = []         # the last six results, the newest first
+rep_op = ""       # what a second = repeats: the operation ...
+rep_val = 0       # ... and its number
+la = 0            # scratch: the left number of the operation that = works out,
+lo = ""           # the operation,
+lb = 0            # the right number
+res = 0           # and the result (None when it divides by zero)

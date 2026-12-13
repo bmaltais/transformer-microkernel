@@ -89,7 +89,7 @@ _TEXT_TYPES = {"application/json", "application/xml", "application/javascript", 
 _META = (":approve", ":trust PATH", ":layers", ":explain NAME", ":policy", ":pins", ":open NAME", ":pin NAME", ":unpin NAME", ":notes", ":brains", ":stats",
          ":help", ":remember TEXT", ":recall WORDS", ":forget WHAT", ":memory", ":reflexes",
          ":sleep", ":evolve NAME", ":evolution", ":devolve NAME", ":compile NAME FILE", ":rm-cmd NAME", ":mv-cmd OLD NEW",
-         ":apps", ":app NAME", ":rm-app NAME", ":close NAME", ":key F7 app:NAME", ":layout desktop", ":style [KEY VALUE]", ":undo-ui",
+         ":apps", ":app NAME", ":app DIR", ":rm-app NAME", ":close NAME", ":key F7 app:NAME", ":layout desktop", ":style [KEY VALUE]", ":undo-ui",
          ":pack list", ":pack add FILE", ":pack remove NAME")
 _MEMORY_KINDS = ("remember", "recall", "forget")
 _TOOL_KINDS = ("build", "remove_tool", "rename_tool")     # a run of these in one answer is one change of the tools
@@ -124,6 +124,7 @@ Type a command (ls -al, Get-ChildItem, cat f), plain English, or ! to force the 
 :rm-cmd NAME   delete a command that was grown here; its name is free at once
 :mv-cmd OLD NEW   rename a grown command (NEW may be a name that :rm-cmd just freed)
 :apps          the apps of the desktop    :app NAME   open one (an app that ships with tmk-os is installed first)    :close NAME|all   close windows
+:app DIR       make or update an app from its spec folder on this computer, after its checks and tests (the guide: examples/apps/README.md)
 :rm-app NAME   remove an app and its keys        :key F7 app:NAME|pin:NAME|none|default   what a function key (F2 to F9) opens
 :layout desktop|split   how the page lays out the windows    :style [KEY VALUE]   the look (alone: what is set)    :undo-ui   go back one change of ui.tmk or style.tmk
 :pack add FILE   install a pack (a .tmk file on this computer) and show its sources; :pack add NAME then builds its tools
@@ -1824,9 +1825,26 @@ class Cockpit:
                                                          "on_row": {"run": ":app {name}"}}]}, view="apps")
 
     def _m_app(self, args):
+        path = " ".join(args)
+        if "/" in path or os.sep in path:      # no app name holds one
+            return self._app_folder(path)
         name = self._one(args, ":app NAME")
         self._desk().open(name)
         self._say_out(f"opened {name}", ":app")
+
+    def _app_folder(self, path):
+        """`:app DIR`: the app of a spec folder of this computer (tmk/appspec.py), checked and tested against this session's policy, made or changed and opened."""
+        from . import appspec
+        desk = self._desk()
+        try:
+            spec = appspec.load(path, self.gate.policy)
+        except appspec.SpecError as e:
+            raise ValueError(self.gate.scrub(e)) from None      # a failed test quotes what the window shows
+        if self.gate.credential(json.dumps(spec.definition)):      # ui.tmk is not private (Gate.judge refuses a brain's app for the same)
+            raise ValueError(f"{spec.name} holds what looks like a credential, and ui.tmk is not private; nothing was changed")
+        key = None if spec.name in desk.ui.apps() else spec.definition.get("key")      # its suggested key, the first time only
+        changed = desk.put_app(spec.name, spec.definition, "user", key=key)
+        self._say_out(f"{spec.name} {spec.version}: {spec.tests} tests pass, " + ("installed (:undo-ui goes back)" if changed else "nothing changed"), ":app")
 
     def _m_rm_app(self, args):
         name = self._one(args, ":rm-app NAME")
