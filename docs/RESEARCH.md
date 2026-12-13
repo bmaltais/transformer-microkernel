@@ -66,6 +66,14 @@ Different from the sources: self-generated data can degrade a model. Every `evo.
 (executor, tests or the user), as the issue says. Sleep-time Compute is about prompts, not weights: we only use the
 scheduling idea.
 
+## Mechanisms noted, links not checked yet
+
+| Mechanism | Idea | Use here |
+|---|---|---|
+| Transformer Circuits; Percepta-style disjoint residual slots | Features live in identifiable residual-stream directions and circuits. Writing to disjoint slots avoids interference. | Allocate reflex/memory layers in residual dims and neurons the Base ROM does not read, so overlays cannot perturb bit-exact kernel execution. |
+| WISE | Dual parametric memory: a side memory for edits plus a router that picks main or side memory. | `memory.tmk` as side memory with a gate, never edits to `base.tmk`. |
+| SEAL; Absolute Zero; SkillWeaver; AlphaEvolve | Models that write their own fine-tuning data or edits, self-proposed tasks with verifiable rewards, skill/API synthesis from exploration, LLM-guided evolutionary code search with automatic evaluators. | M5 autonomous evolution: propose tools/edits, verify in-weights (`tc`/`tas` + `post`), keep lineage in `evo.tmk`, promote only verified winners. |
+
 ## Not fully read
 
 - Percepta's second post, "Constructing an LLM-computer": title and date only. Their first post names only Christos Tzamos, so the

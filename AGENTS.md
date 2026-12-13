@@ -22,6 +22,7 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
 | `kernel/microkernel.c`, `kernel/builtins/*.c` | the kernel and one file per command (`builtins.txt` is the dispatch order) |
 | `engine/` | the C++ inference engine |
 | `tmk/kernel.py`, `bake.py`, `splice.py`, `tas.py` | compile, bake, splice, verify |
+| `tmk/layers.py`, `userfs.py` | the `TMK2` container and the state directory (`user-fs.tmk`, `user-code.tmk`, `slots/`) |
 | `tmk/shell.py`, `session.py`, `console.py`, `ssh_server.py` | one live engine and its consoles |
 | `tmk/evolve.py`, `selfcheck.py` | growing code, its gates, and POST |
 | `tmk/cockpit.py` and its neighbours | the cockpit: see the diagram in ARCHITECTURE.md |
@@ -29,15 +30,20 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
 ## Rules that must hold
 1. **Bit-exact.** The engine's token trace equals the reference interpreter's. An engine change runs
    `tests/test_bit_exact.py` and `tests/test_fast_engine.py`.
-2. **The base kernel is read-only at run time.** Nothing writes to `build-out/` or `kernel/` while serving; grown code
-   goes to the state directory.
+2. **Base ROM is immutable.** `build-out/` (`base.tmk`) changes only through `git pull` + `./build.sh`. A user session never writes it; user tools go to the state dir (`code/`, `user-code.tmk`).
 3. **New code passes every gate**: `tc`, the `tas` verifier, the dry run, POST (`post <nonce>`), and it can be rolled back.
    `post` is a reserved name and `post.c` is pinned by hash.
 4. **A brain has no reach outside the action list** in `tmk/actions.py`. Do not give one a host tool, a file path or a raw splice.
 5. **Control bytes are protocol.** `0x01 0x04 0x05 0x15 0x1e` carry meaning between engine and host; text from outside goes
    through `sanitize()`.
 6. **Secrets stay in the environment.** Config names the variable; errors, logs and stored documents never hold the value.
-7. **The state format is versioned by its layer.** The `TMK2` container and its layer types belong to Milestone 2 (#7).
+7. **TMK2 header contract** (`tmk/layers.py`): 64-byte header (magic, format/ABI version, `layer_type` BASE=0 USER_FS=1 USER_CODE=2 REFLEX=3 MEMORY=4 EVO=5 PACK=6, `base_abi_hash`, payload size, checksum). New layers add a type; they do not change the header. Loads are bounds-checked; writes are atomic.
+8. **State-dir isolation.** User state (`--state-dir`, default `$XDG_DATA_HOME/tmk-os/default`) lives outside the repo. Never overwrite `user-fs.tmk` with a partial state: a failed mount disables write-back, and a bad layer is quarantined under a unique name.
+
+## Known limits
+- ramfs: 32 inodes x 1 KiB per file; command line 511 bytes.
+- A session ends at 50M generated tokens (the engine's `--max-gen`), about 25 KB of typed commands. The `user-fs.tmk` mount is capped at `MOUNT_BYTE_BUDGET` (`tmk/userfs.py`).
+- Context costs about 0.5 GB per million tokens. The cockpit reboots its session from the state directory before it grows large.
 
 ## How to
 - **Add a builtin to the base kernel:** write `kernel/builtins/<name>.c` with `static int cmd_<name>(void)`, add the name to

@@ -12,16 +12,19 @@ Each phase has a tracking issue on GitHub (titles as they appear on the tracker)
 | Phase 3.6 | [#6 Phase 3.6: Self-hosting in-weights Tiny C compiler (C4-style) for native weight executables](https://github.com/bmaltais/transformer-microkernel/issues/6) | done on `feat/phase3_6-tinyc` (pending review) |
 | Phase 4 | [#3 Phase 4: Natural-language TUI & app builder](https://github.com/bmaltais/transformer-microkernel/issues/3) | open |
 
-From here on the plan is organised in milestones ([#13](https://github.com/bmaltais/transformer-microkernel/issues/13)); they take over
-the open scope of Phase 4 (#3) and Phase 5 (#9).
+## Milestones (Umbrella Epic [#13](https://github.com/bmaltais/transformer-microkernel/issues/13))
 
 | Milestone | Issue | Status |
 |---|---|---|
-| 1: Fast CPU engine | [#8](https://github.com/bmaltais/transformer-microkernel/issues/8) | CPU part done on `main` (`6a85d7b`); SIMD and GPU open |
-| 2: Base ROM, `TMK2` layers, sparse `user-fs.tmk` | [#7](https://github.com/bmaltais/transformer-microkernel/issues/7) | in review |
-| 3: Cockpit, on-the-fly UI, multi-brain router | [#10](https://github.com/bmaltais/transformer-microkernel/issues/10) | built on `feat/m3-cockpit`; moves onto the Milestone 2 layers next |
-| 4: `reflex.tmk` and `memory.tmk` | [#11](https://github.com/bmaltais/transformer-microkernel/issues/11) | planned |
-| 5: Self-evolution, packs | [#12](https://github.com/bmaltais/transformer-microkernel/issues/12) | planned |
+| M1: Fast CPU engine | [#8](https://github.com/bmaltais/transformer-microkernel/issues/8) | done (on `main` at `6a85d7b`) |
+| M2: Base ROM + `TMK2` layers + `user-fs.tmk` | [#7](https://github.com/bmaltais/transformer-microkernel/issues/7) | done (on `main` at `cdb3422`) |
+| M3: AI cockpit (`--tui`/`--ui`) + multi-brain router | [#10](https://github.com/bmaltais/transformer-microkernel/issues/10) | in review on `feat/m3-cockpit` |
+| M4: Continual memory / reflex / consolidation layers | [#11](https://github.com/bmaltais/transformer-microkernel/issues/11) | planned |
+| M5: Autonomous self-evolution / packs | [#12](https://github.com/bmaltais/transformer-microkernel/issues/12) | planned |
+
+Planned layers: [#15 Planned TMK2 Layers: security.tmk, policy.tmk, voice.tmk, vision.tmk, and runtime/modality packs](https://github.com/bmaltais/transformer-microkernel/issues/15) (sub-issue of #13).
+
+Design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), research: [docs/RESEARCH.md](docs/RESEARCH.md), agent guide: [AGENTS.md](AGENTS.md).
 
 ## Phase 1 (done)
 The freestanding C microkernel (ramfs, syscalls, processes, pipes, shell) is compiled to wasm32,
@@ -135,7 +138,7 @@ Bit-exact engine speedups (token traces identical to the previous engine and the
   `build-out/ckpt/boot-<tag>.ckpt` by default (`TMK_BOOT_CHECKPOINT=0` disables). Cold boot 0.90 s -> 0.06 s.
 - [ ] Further hot-loop work (remaining profile: attention insert/query on the multiset memory heads, LM head, FFN).
 
-## Milestone 2: Base ROM + TMK2 layers + user-fs overlay ([#7](https://github.com/bmaltais/transformer-microkernel/issues/7), slim) - done on `feat/layer-fs-overlay` (pending review)
+## Milestone 2: Base ROM + TMK2 layers + user-fs overlay ([#7](https://github.com/bmaltais/transformer-microkernel/issues/7), slim) - done (on `main` at `cdb3422`)
 
 - [x] **TMK2 container** (`tmk/layers.py`): 64-byte header (magic, format/ABI version, `layer_type` BASE..PACK, 32-byte
   `base_abi_hash`, `payload_size`, 64-bit BLAKE2b checksum); size bounds-checked before the payload is read, checksum verified
@@ -160,8 +163,17 @@ Bit-exact engine speedups (token traces identical to the previous engine and the
 - Limits: ramfs is 32 inodes x 1 KiB; `write` refuses control bytes other than `\n`/`\t` (files never carry protocol bytes);
   `/src/builtins/*.c` are tc tools added to the ext chain, not replacements of the clang builtins.
 
-## Milestones 3-5 ([#10](https://github.com/bmaltais/transformer-microkernel/issues/10), [#11](https://github.com/bmaltais/transformer-microkernel/issues/11), [#12](https://github.com/bmaltais/transformer-microkernel/issues/12))
-M3: cockpit and multi-brain router. M4: continual memory, reflex and consolidation layers. M5: autonomous self-evolution and packs. See docs/ARCHITECTURE.md.
+## Milestone 3: cockpit ([#10](https://github.com/bmaltais/transformer-microkernel/issues/10))
+Design and contracts: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Works: both frontends on one core, the dialect layer, the brain
+router with its scorecard, images and files, growing commands through `tc`, two-way UIs and pins, `--net`, cancel with rollback.
+
+Open:
+- [ ] Replace a grown command under its own name. Today the first splice of a name wins, so `build` refuses it.
+- [ ] Cheaper mounts: a file byte costs about 2,200 tokens to load, so a few KB take most of a minute at start.
+- [ ] `ls -l` in the kernel itself. Today the host combines the kernel's `ls` and `stat`.
+
+## Milestones 4-5 ([#11](https://github.com/bmaltais/transformer-microkernel/issues/11), [#12](https://github.com/bmaltais/transformer-microkernel/issues/12))
+M4: continual memory, reflex and consolidation layers. M5: autonomous self-evolution and packs. See docs/ARCHITECTURE.md.
 
 ### Planned TMK2 layers & modality packs ([#15](https://github.com/bmaltais/transformer-microkernel/issues/15))
 Planned, not started. Details and security invariants: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#planned-tmk2-layers--modality-packs).
@@ -181,16 +193,6 @@ Planned, not started. Details and security invariants: [docs/ARCHITECTURE.md](do
 
 ## Phase 4 ([#3](https://github.com/bmaltais/transformer-microkernel/issues/3))
 A plain-English TUI and app builder on top of the live shell and the evolution loop.
-
-## Milestone 3: cockpit ([#10](https://github.com/bmaltais/transformer-microkernel/issues/10))
-Design and contracts: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Works: both frontends on one core, the dialect layer, the brain
-router with its scorecard, images and files, growing commands through `tc`, two-way UIs and pins, `--net`, cancel with rollback.
-
-Open:
-- [ ] Move state onto Milestone 2: `open_store()` in `tmk/store.py` returns a store on `user-fs.tmk` (pins become `/ui/...` there), and
-  `tmk/runtime.py` seeds from the layers instead of copying the kernel.
-- [ ] Replace a grown command under its own name. Today the first splice of a name wins, so `build` refuses it.
-- [ ] `ls -l` in the kernel itself. Today the host combines the kernel's `ls` and `stat`.
 
 ## Longitudinal benchmark
 `bench/phase_bench.py --phase <tag>` runs a fixed scenario in an isolated temp copy: boot, basic
