@@ -5,19 +5,23 @@ import hashlib
 import json
 import os
 import sys
+from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk import layers as L  # noqa: E402
-from tmk import runtime as RT  # noqa: E402
-from tmk import shadow as SH  # noqa: E402
-from tmk import userfs as U  # noqa: E402
-from tmk.evolve import EvolvingShell  # noqa: E402
-from tmk.kernel import BUILD, KERNEL_BIN, ROOT  # noqa: E402
-from tmk.runner import ENGINE  # noqa: E402
-from tmk.runtime import Runtime  # noqa: E402
-from tmk.shadow import Shadow  # noqa: E402
+from tmk import layers as L
+from tmk import manifest as MF
+from tmk import policy as P
+from tmk import runtime as RT
+from tmk import security as SEC
+from tmk import shadow as SH
+from tmk import userfs as U
+from tmk.evolve import EvolvingShell
+from tmk.kernel import BUILD, KERNEL_BIN, KERNEL_TXT, ROOT
+from tmk.runner import ENGINE
+from tmk.runtime import Runtime
+from tmk.shadow import Shadow
 
 pytestmark = [pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first"),
               pytest.mark.xdist_group("swap")]
@@ -53,7 +57,7 @@ def _files(state, skip=("cache",)):
         dirs[:] = [x for x in dirs if not (d == state and x in skip)]
         for n in names:
             p = os.path.join(d, n)
-            out[os.path.relpath(p, state)] = hashlib.sha256(open(p, "rb").read()).hexdigest()
+            out[os.path.relpath(p, state)] = hashlib.sha256(Path(p).read_bytes()).hexdigest()
     return out
 
 
@@ -284,7 +288,7 @@ def test_a_shadow_is_a_copy_in_which_anything_can_be_tried_and_the_live_state_is
         raise ZeroDivisionError
     assert not [n for n in os.listdir(cache) if n.startswith("shadow-")] and _files(rt.state.path) == live
     _alive(rt)
-    assert json.loads(open(os.path.join(rt.state.code_dir, "ext_tools.json")).read()) == grown["v1"]
+    assert json.loads(Path(rt.state.code_dir, "ext_tools.json").read_text()) == grown["v1"]
 
 
 @pytest.mark.slow
@@ -343,3 +347,82 @@ def test_a_runtime_deletes_the_shadow_copies_a_killed_process_left_and_not_those
         r.close()
     finally:
         SH._OWNED.discard(owned)
+
+
+def _described(state):
+    """(the manifest of user-code.tmk, {tool: usage}) as the file says it now."""
+    man = MF.describe(L.read_head(state.code_path))
+    return man, {c.name: c.example for c in man.capabilities}
+
+
+def test_the_description_of_the_tools_follows_a_swap_an_undo_and_a_failed_swap(rt, grown, monkeypatch):
+    v2 = {**grown["v2"], "usage": "hi FILE"}
+    _reset(rt, grown)
+    man, usage = _described(rt.state)
+    assert usage == {"hi": "hi", "keep": "keep"} and man.changelog[0].proposed_by != "brain:a"
+    assert rt.swap_tools([v2, grown["v1"][1]], by="brain:a", reason="evolved the tool hi")["ok"]
+    man, usage = _described(rt.state)
+    assert usage == {"hi": "hi FILE", "keep": "keep"} and (man.changelog[0].proposed_by, man.changelog[0].reason) == ("brain:a", "evolved the tool hi")
+    assert rt.swap_tools(grown["v1"], by="user", reason="put the tool hi back")["ok"]               # the way back: the earlier usage is back
+    man, usage = _described(rt.state)
+    assert usage == {"hi": "hi", "keep": "keep"} and (man.changelog[0].proposed_by, man.changelog[0].reason) == ("user", "put the tool hi back")
+    before = man.encode()
+    monkeypatch.setattr(RT, "resplice_live", lambda live: (_ for _ in ()).throw(RuntimeError("boom")))
+    assert not rt.swap_tools([v2, grown["v1"][1]], by="brain:a", reason="evolved the tool hi")["ok"]    # a failed swap: the old tools, described
+    monkeypatch.undo()
+    man, usage = _described(rt.state)
+    assert usage == {"hi": "hi", "keep": "keep"} and man.encode() == before
+    assert rt._repair is None
+    _reset(rt, grown)
+
+
+@pytest.mark.slow
+def test_a_kill_between_the_journal_and_the_description_is_repaired_at_the_next_open(tmp_path, grown, monkeypatch):
+    st = str(tmp_path / "s")
+    r = Runtime(st)
+    assert r.swap_tools(grown["v1"])["ok"]
+    v2 = {**grown["v2"], "usage": "hi FILE"}
+    real = EvolvingShell.usercode_manifest
+
+    def killed(self, by, *a, **k):                                          # the open that follows the swap dies before it describes the tools
+        raise Killed("manifest")
+    monkeypatch.setattr(EvolvingShell, "usercode_manifest", killed)
+    with pytest.raises(Killed):
+        r.swap_tools([v2, grown["v1"][1]], by="brain:a", reason="evolved the tool hi")
+    monkeypatch.undo()
+    assert _described(r.state)[1] == {"hi": "hi", "keep": "keep"}          # journal and description are apart
+    r._closed = True
+    r.shell.sh.kill()
+    r._release()
+    r = Runtime(st)
+    assert not r.notes and _described(r.state)[1] == {"hi": "hi FILE", "keep": "keep"} and r.run("hi")["text"] == "v2\nv2\n"
+    assert real is EvolvingShell.usercode_manifest
+    r.close()
+
+
+def _identity(state, names):
+    """{name: (inode, bytes, mtime)} of files of a state dir: a file written in place keeps its inode and changes its bytes, one replaced by
+    rename changes its inode."""
+    return {n: (os.stat(os.path.join(state, n)).st_ino, Path(state, n).read_bytes(), os.stat(os.path.join(state, n)).st_mtime_ns) for n in names}
+
+
+def test_a_shadow_has_the_turn_limits_of_the_live_runtime_and_never_touches_the_security_policy_and_pack_files(tmp_path, grown):
+    st = str(tmp_path / "s")
+    r = Runtime(st, turn_max_tokens=700_000, turn_timeout_ms=60_000)
+    try:
+        abi = L.compute_base_abi_hash(KERNEL_TXT)
+        SEC.install(r.state, abi)
+        P.mount(r.state, "strict", abi)
+        os.makedirs(os.path.join(st, "packs"))
+        Path(st, "packs", "p.tmk").write_bytes(b"a pack of the live state dir")
+        names = ["security.tmk", "policy.tmk", os.path.join("packs", "p.tmk")]
+        before = _identity(st, names)
+        with Shadow(r) as sh:
+            a = sh.open()
+            assert (a.turn_max, a.turn_ms) == (700_000, 60_000) and sh.open(turn_max_tokens=900_000).turn_max == 900_000
+            assert not [n for n in names if os.path.exists(os.path.join(a.state.path, n))]       # a copy needs none of them
+            a.build("fresh", 'int fresh() { puts("fresh"); return 0; }')
+            assert a.swap_tools([])["ok"]
+        assert _identity(st, names) == before and sorted(os.listdir(os.path.join(st, "packs"))) == ["p.tmk"]
+    finally:
+        r.close()

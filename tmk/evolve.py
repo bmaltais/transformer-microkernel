@@ -1279,6 +1279,7 @@ class EvolvingShell:
         self.post_check, self.post_max_tokens, self.post_timeout_ms = post_check, post_max_tokens, post_timeout_ms
         self.turn_max_tokens, self.turn_timeout_ms = gate.pop("turn_max_tokens", None), gate.pop("turn_timeout_ms", None)
         self.max_gen = gate.pop("max_gen", None)   # the live engine's session limit (--max-gen); None = the engine's default
+        repair = gate.pop("repair", None) or ("host", None)   # (by, reason) of the manifest commit at open: who changed the tools before it
 
         self.live = live
         self.ev = Evolver(live, proposer, log_path, min_gain=min_gain, **gate)
@@ -1333,7 +1334,7 @@ class EvolvingShell:
             if recovered:
                 os.unlink(self.state.marker)   # the recovery is finished
         elif self.state is not None:
-            self.usercode_manifest("host")   # a kill between a splice and its commit, or a layer of an older build
+            self.usercode_manifest(*repair)   # a swap (its author), a kill between a splice and its commit, or a layer of an older build
 
     # ---------------------------------------------------------------- Milestone 2: user-code.tmk
     USER_SRC_DIRS = ("/src/", "/src/builtins/")

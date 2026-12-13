@@ -235,7 +235,7 @@ class Runtime:
         self.pending = Pending(self.state.pending_path)
         self._tag = ""                      # UserFS.tag of the saved state the pending lines ran on
         self._npend = self._pend_tokens = 0
-        self.shell = None
+        self.shell, self._repair = None, None     # _repair: (by, reason) of the next open's description of the tools (swap_tools)
         self._lockfd = lock_state(self.state)
         try:
             from .shadow import sweep   # shadow.py imports this module
@@ -272,7 +272,7 @@ class Runtime:
         self.shell = EvolvingShell(live, NoProposer(), os.path.join(st.path, "evolution.jsonl"), workers=0, threads=self.threads,
                                    auto_optimize=False, state_dir=st, base_dir=BUILD,
                                    turn_max_tokens=self.turn_max or None, turn_timeout_ms=self.turn_ms or None,
-                                   max_gen=ENGINE_MAX_GEN)
+                                   max_gen=ENGINE_MAX_GEN, repair=self._repair)
         self.shell.ledger.max_failures = 0   # nothing is ever "ready" to grow or optimize
         sh = self.shell.sh
         if "bytes" in sh.mounted:   # the mount was refused: nothing is loaded, nothing may be written back
@@ -732,7 +732,7 @@ class Runtime:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(self.state.marker)
 
-    def swap_tools(self, entries):
+    def swap_tools(self, entries, by="host", reason=None):
         """code/ becomes the Base ROM plus exactly these journal entries (tool_entries() shape; build() makes them): a tool
         replaced, removed or added in one step, and the way back. {"ok", "error", "post", "seconds"}. The entries are refused
         before anything is touched when a name is twice, reserved or a base command, a kind is unknown, or a frame is broken.
@@ -740,7 +740,10 @@ class Runtime:
         live weights, POST) and put in place under the `splicing` marker, then the engine is reopened from the state dir and
         POST runs live. Any failure puts the old files back and reopens: the files, the cwd and the tools are as before. A kill
         at any point leaves a state dir that opens with the old or the new set (the next open rebuilds code/ from the journal).
-        The same entries as now do nothing. The weights are the same bytes for the same entries."""
+        The same entries as now do nothing. The weights are the same bytes for the same entries. The description of the tools in
+        user-code.tmk is renewed by the open that follows (so a kill between the two writes is repaired at the next open); `by` and
+        `reason` are what its changelog says, and a swap that fails and puts the old tools back is described as a repair of the host's.
+        The usage of an entry is its own: `build` keeps it in the journal."""
         t0 = time.time()
 
         def result(ok, error="", post=None):
@@ -771,6 +774,7 @@ class Runtime:
                         for f in TOOL_FILES:
                             os.replace(os.path.join(stage, f), os.path.join(st.code_dir, f))
                     self.shell.sh.kill()
+                    self._repair = (by, reason)
                     self._open()
                     post = self.shell.run_post()
                     if not post["ok"]:
@@ -778,6 +782,7 @@ class Runtime:
                 except Exception as e:  # noqa: BLE001  (anything: the old files and a session on them)
                     self.shell.sh.kill()
                     self._put_back(prev)
+                    self._repair = None
                     self._open()
                     return result(False, f"{e}; the old tools are back"[:400])
                 with self._st:
@@ -787,6 +792,7 @@ class Runtime:
                         st.rotate(os.path.join(prev, "ext_tools.json"))
                 return result(True, post=post)
             finally:
+                self._repair = None
                 shutil.rmtree(stage, ignore_errors=True)
                 shutil.rmtree(prev, ignore_errors=True)
 

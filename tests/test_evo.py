@@ -43,6 +43,7 @@ class World:
 
     def __init__(self):
         self.opened, self.log, self.hook, self.swap_fail, self.builds, self.n = [], [], None, set(), [], 0
+        self.authors, self.swaps = [], []     # (name, usage, by) of every build, (by, reason) of every swap
 
     def step(self, kind, rt):
         self.log.append((kind, rt.index))
@@ -82,20 +83,22 @@ class FakeRT:
     def close(self):
         self.closed = True
 
-    def build(self, name, source):
+    def build(self, name, source, usage="", by="user", tag=None):
         self.w.step("build", self)
         self.w.builds.append(name)
+        self.w.authors.append((name, usage, by))
         spec = json.loads(source.splitlines()[0][3:])
         if name in self.commands():
             return {"ok": False, "stage": "name", "error": "already a command", "post": None, "aborted": None}
         if spec.get("build"):
             return {"ok": False, "stage": "tc", "error": spec["build"], "post": None, "aborted": None}
         self.entries.append({"kind": "tas", "name": name, "frame": hashlib.sha256(source.encode()).hexdigest()[:8], "source": source,
-                             "generation": len(self.entries) + 1})
+                             "generation": len(self.entries) + 1, **({"usage": usage} if usage else {})})
         return {"ok": True, "stage": "done", "error": "", "post": None, "aborted": None}
 
-    def swap_tools(self, entries):
+    def swap_tools(self, entries, by="host", reason=None):
         self.w.step("swap", self)
+        self.w.swaps.append((by, reason))
         if "shadow" in self.w.swap_fail and self.is_shadow or "live" in self.w.swap_fail and not self.is_shadow:
             return {"ok": False, "error": "POST failed on the new weights", "post": None, "seconds": 0}
         self.entries = [{**e, "generation": i} for i, e in enumerate(copy.deepcopy(entries), 1)]
@@ -659,11 +662,11 @@ def test_an_engine_that_dies_in_the_live_check_is_a_failed_check_and_the_old_ver
 def test_a_swap_that_raises_is_judged_by_the_journal(ar, monkeypatch, after_install):
     real = FakeRT.swap_tools
 
-    def swap(self, entries):
+    def swap(self, entries, by="host", reason=None):
         if self.is_shadow:
-            return real(self, entries)
+            return real(self, entries, by, reason)
         if after_install:
-            real(self, entries)
+            real(self, entries, by, reason)
         raise OSError("disk full")
     monkeypatch.setattr(FakeRT, "swap_tools", swap)
     before = ar.live()

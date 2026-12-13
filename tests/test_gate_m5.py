@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from test_cockpit import FakeBrain, FakeNet, Resp, reply, run
 from test_evo import (
     ABI,
+    GOOD,
     INCUMBENT,
     Arena,
     ar,  # noqa: F401  (a fixture)
@@ -447,3 +448,29 @@ def test_4_forget_leaves_no_trace_of_the_text_in_any_file_of_the_state_dir(mk):
     assert any(b"Felix" in raw or b"felix" in raw for raw in state_files(ck.memory._file.state).values())
     assert ck.submit(":forget my cat is Felix")["ok"]
     assert not [p for p, raw in state_files(ck.memory._file.state).items() if b"felix" in raw.lower()]
+
+
+# ---- 5. what evolution builds and installs says who made it and how to use it ------------------------------------------------------------
+def test_5_a_candidate_is_built_by_its_brain_with_the_usage_of_the_tool_it_replaces_and_the_swaps_name_their_authors(ar):  # noqa: F811
+    ar.rt.entries[0]["usage"] = "lines FILE"
+    assert ar.run("lines", EvoBrain("claude", fenced(GOOD))).promoted
+    assert ("lines", "lines FILE", "brain:claude") in ar.w.authors and ("brain:claude", "evolved the tool lines") in ar.w.swaps
+    assert "back as it was" in ar.ev.undo("lines") and ar.w.swaps[-1] == ("user", "put the tool lines back")
+    assert ar.live()[0]["source"] == INCUMBENT
+
+
+def test_5_a_new_tool_is_described_by_its_name_alone_so_no_typed_example_reaches_a_manifest_or_evo_tmk(tmp_path, monkeypatch):
+    a = Arena(tmp_path, monkeypatch, entries=[])
+    a.run("tally tally the newlines -- tally /home/a => 3 lines -- tally /home/b => 1 lines", EvoBrain("a", fenced(src("3 lines\n", 5))))
+    assert a.w.authors[-1] == ("tally", "tally", "brain:a") and a.live()[0]["usage"] == "tally"
+
+
+def test_5_the_put_back_after_a_failed_live_check_is_the_hosts(ar):  # noqa: F811
+    def lies(kind, rt):
+        if kind == "run" and not rt.is_shadow:
+            for e in rt.entries:
+                if e["name"] == "lines":
+                    e["source"] = src("garbled\n", 1)
+    ar.w.hook = lies
+    assert not ar.run("lines", EvoBrain("a", fenced(GOOD))).promoted
+    assert ar.w.swaps[-1][0] == "host" and "after a failed check" in ar.w.swaps[-1][1]

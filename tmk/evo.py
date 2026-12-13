@@ -43,7 +43,7 @@ from .selfcheck import RESERVED
 from .session import changes_state
 from .shadow import Shadow
 from .trace import MODEL, calls
-from .userfs import quote
+from .userfs import quote, usage_ok
 
 NAME = "evo.tmk"
 MISSING = "/tmp/.nofile"       # a file that is not there
@@ -58,7 +58,7 @@ VERDICTS = ("brain", "build", "output", "benchmark", "won", "lost")
 SUMMARY = ("Which brains tried to make which grown tool cheaper or to write a new one, with the tokens and the verdict of each, and what is needed "
            "to put an evolved tool back. Holds no text you typed. Private: never exported.")
 _TOOL = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,14}")
-_FENCE = re.compile(r"```[A-Za-z+]*[ \t]*\n(.*?)```", re.S)
+_FENCE = re.compile(r"```[A-Za-z+]*[ \t]*\n(.*?)```", re.DOTALL)
 
 
 class Request(NamedTuple):
@@ -533,7 +533,7 @@ class Evolution:
                     swap = rt.swap_tools([e for e in rt.tool_entries() if e.get("name") != name])
                     if not swap["ok"]:
                         return self._fail(c, "build", f"the trial copy could not drop the old version: {swap['error']}")
-                built = rt.build(name, c.source)
+                built = rt.build(name, c.source, self._usage(request, incumbent), by=f"brain:{c.brain.name}")
                 if cancel.is_set() or built.get("aborted") == "cancelled":
                     raise _Cancelled
                 if not built["ok"]:
@@ -555,6 +555,13 @@ class Evolution:
         if incumbent and tokens * 100 > base * (100 - SAVING):
             return self._fail(c, "benchmark", f"{tokens} tokens against {base}: less than {SAVING}% saved")
         c.verdict, c.why = "won", ""
+
+    @staticmethod
+    def _usage(request, incumbent):
+        """The usage the manifest of user-code.tmk tells for the tool: an evolution keeps the one of the tool it replaces; a new tool has its
+        name alone (a line the user typed as an example stays out of evo.tmk and of every manifest)."""
+        usage = (incumbent or {}).get("usage")
+        return usage if usage_ok(request.name, usage) else request.name
 
     @staticmethod
     def _fail(c, verdict, why, detail=""):
@@ -579,7 +586,7 @@ class Evolution:
             return False, f"the record of this evolution could not be written ({err}), so nothing was installed"
         say(f"installing {winner.brain.name}'s version")
         try:
-            res = rt.swap_tools(new)
+            res = rt.swap_tools(new, by=f"brain:{winner.brain.name}", reason=f"{'evolved' if incumbent else 'wrote'} the tool {name}")
         except Exception as e:  # noqa: BLE001  (it may have gone in before it failed: the journal says)
             res = {"ok": self._holds(run), "error": f"{type(e).__name__}: {e}"[:200]}
         if not res["ok"]:
@@ -596,7 +603,7 @@ class Evolution:
             run["pending"] = False
             return True, ""
         try:
-            back = rt.swap_tools(live)
+            back = rt.swap_tools(live, reason=f"put the tool {name} back after a failed check")
         except Exception as e:  # noqa: BLE001
             back = {"ok": False, "error": f"{type(e).__name__}: {e}"[:200]}
         if back["ok"]:
@@ -716,7 +723,7 @@ class Evolution:
             if now is None or not _same_entries([now], [run["after"]]):
                 return f"{tool} is not the version that evolution installed any more (it was changed since), so it was not touched"
             new = _put(live, tool, run["before"])
-            res = self.rt.swap_tools(new)
+            res = self.rt.swap_tools(new, by="user", reason=f"put the tool {tool} back")
             if not res["ok"]:
                 return f"{tool} could not be put back ({res['error']}); it is as it was"
             removed = run["before"] is None
