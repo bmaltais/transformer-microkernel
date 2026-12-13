@@ -444,13 +444,32 @@ def commit_usercode(state: StateDir, journal, by, reason=None, base_abi_hash=Non
             tools = journal_tools(journal)
         except (OSError, ValueError):
             return None   # an unreadable journal says nothing: the layer stays as it is
-        body = json.dumps(meta, sort_keys=True).encode() if meta is not None else old.payload if old else b"{}"
         prev = describe(old) if old else None
+        doc = meta if meta is not None else _object(old.payload) if old else {}
+        body = json.dumps({**doc, "frames": _frames_digest(tools)}, sort_keys=True).encode() if doc is not None else old.payload
         caps = tool_capabilities(tools, prev)
         if reason is None:
-            reason = "repaired the list of tools" if prev else "described the layer, made by an older build"
+            older = doc is not None and "frames" not in doc      # a layer made before the digest
+            reason = "described the layer, made by an older build" if not prev else "recorded the digest of the tools" if older else "repaired the list of tools"
         change = Change(by, reason, USERCODE_SUMMARY, caps)
-        return _commit(state, state.code_path, LayerType.USER_CODE, body, abi, change, old, list(dict.fromkeys(t["name"] for t in tools)))
+        # The slot is for a change of the layer (a rebuild on a new ROM, a first manifest); a tool that is added or replaced moves the digest only
+        rotate = meta is not None or old is None or not old.manifest or old.base_abi_hash != bytes(abi)
+        return _commit(state, state.code_path, LayerType.USER_CODE, body, abi, change, old, list(dict.fromkeys(t["name"] for t in tools)), rotate)
+
+
+def _object(payload):
+    """The JSON object a payload holds, None when it holds anything else."""
+    try:
+        doc = json.loads(payload.decode())
+    except ValueError:
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def _frames_digest(tools) -> str:
+    """What the tools are, apart from how they are described: the body of user-code.tmk holds it, so a tool that is replaced by another with
+    the same usage still changes the layer and leaves a line in its changelog. A file made before the digest has none and loads as before."""
+    return hashlib.sha256(json.dumps([[t["name"], t.get("frame", t.get("text", ""))] for t in tools]).encode()).hexdigest()
 
 
 def code_artifacts_valid(state: StateDir, base_abi_hash) -> bool:

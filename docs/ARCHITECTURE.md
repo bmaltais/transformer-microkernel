@@ -385,7 +385,7 @@ journal entry kept for the last three promotions, on the entry that is live (the
 a tool that came from a pack, a base command or an entry without its source, or a tool built from web text (journal tag `web`). A policy without
 `build` refuses `:evolve` and `:compile` before any brain is asked. A trace case that read a web-labelled file, or came from a turn that web
 text shaped, is left out. The candidates are built as `brain:NAME` with the usage of the tool they replace, and the swap says who made it in the
-changelog of `user-code.tmk` (`brain:NAME`, `user` for `:devolve`, `host` for the put-back after a failed check).
+changelog of `user-code.tmk` (`brain:NAME`, `user` for `:devolve`, `host` for the put-back after a failed check). The body of that file holds a digest of the tools' frames, so an evolved tool that keeps its usage still leaves its line; a file made before the digest loads as before and records it at its next commit. A swap that fails puts the file back as it was.
 
 `swap_tools` accepts a name or a persisted path that the current journal already holds twice (the first splice of a name and the last persist
 of a path win, so the kernel behaves the same) and refuses a new repeat. Its last step, rotating the old journal into `slots/`, is best

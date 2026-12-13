@@ -37,6 +37,7 @@ from .shell import missing_commands, sanitize, split_records, strip_echo
 from .splice import read_program, verify_append
 from .tas import find_frame, frame_program, parse_frame
 from .userfs import (
+    CODE_NAME,
     FS_NAME,
     TOOL_KINDS,
     Pending,
@@ -722,7 +723,9 @@ class Runtime:
 
     def _put_back(self, prev):
         """The files `prev` holds back in code/ (a journal there was none before is removed), under the marker; then the marker
-        goes, because the files are whole again."""
+        goes, because the files are whole again. The description of the tools (user-code.tmk) the failed open renewed goes back too."""
+        with contextlib.suppress(FileNotFoundError):
+            os.replace(os.path.join(prev, CODE_NAME), self.state.code_path)
         with self.shell._splicing():
             for f in TOOL_FILES:
                 if os.path.exists(os.path.join(prev, f)):
@@ -770,12 +773,14 @@ class Runtime:
                 for f in TOOL_FILES:
                     if os.path.exists(os.path.join(st.code_dir, f)):
                         link_or_copy(os.path.join(st.code_dir, f), os.path.join(prev, f))   # the old inode stays when the name is replaced
+                if os.path.exists(st.code_path):
+                    link_or_copy(st.code_path, os.path.join(prev, CODE_NAME))
                 try:
                     with self.shell._splicing():
                         for f in TOOL_FILES:
                             os.replace(os.path.join(stage, f), os.path.join(st.code_dir, f))
                     self.shell.sh.kill()
-                    self._repair = (by, reason)
+                    self._repair = (by, reason or "replaced the tools")
                     self._open()
                     post = self.shell.run_post()
                     if not post["ok"]:

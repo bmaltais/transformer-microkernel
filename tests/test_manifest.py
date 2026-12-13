@@ -510,7 +510,7 @@ def test_user_code_lists_the_journal_with_usage_and_follows_it(tmp_path):
     m = U.commit_usercode(st, j, "user", "added the tool new")
     assert m.generation == 2 and list(caps_of(st)) == ["wc2", "plain", "new"]      # `old` left the journal: it leaves the manifest
     assert caps_of(st)["new"][0] == "new A B"
-    assert L.read_layer(st.code_path).payload == b'{"tools": []}' and L.read_layer(st.code_path).base_abi_hash == ABI
+    assert json.loads(L.read_layer(st.code_path).payload)["tools"] == [] and L.read_layer(st.code_path).base_abi_hash == ABI
 
 
 def test_user_code_usage_carries_over_when_the_journal_has_none(tmp_path):
@@ -538,6 +538,25 @@ def test_user_code_gives_an_older_layer_its_manifest_and_repairs_a_missing_tool(
     m = U.commit_usercode(st, j, "host")
     assert m.generation == 2 and caps_of(st)["b"][0] == "b X" and m.changelog[0].reason == "repaired the list of tools"
     assert len(st.slot_files(U.CODE_NAME)) == 1                                         # only the first manifest rotated: it was a new format
+
+
+def test_f4_9_a_tool_with_another_frame_and_the_same_usage_leaves_a_changelog_line_and_a_layer_without_the_digest_loads_as_before(tmp_path):
+    st = U.StateDir(tmp_path / "s")
+    j = journal_file(st, tool("a", "a FILE"))
+    L.write_layer(st.code_path, L.LayerType.USER_CODE, b'{"tools": []}', ABI)            # made before the digest existed
+    assert U.load_usercode(st) == (ABI, {"tools": []})                                   # it loads as before
+    U.commit_usercode(st, j, "host")
+    assert U.commit_usercode(st, j, "host", "x") is None                                 # the same journal again: nothing to say
+    man = M.describe(L.read_layer(st.code_path))
+    assert man.changelog[0].reason == "described the layer, made by an older build" and "frames" in json.loads(L.read_layer(st.code_path).payload)
+    L.write_layer(st.code_path, L.LayerType.USER_CODE, b'{"tools": []}', ABI, manifest=L.read_layer(st.code_path).manifest)     # a manifest, no digest
+    assert U.commit_usercode(st, j, "host").changelog[0].reason == "recorded the digest of the tools"
+    slots = len(st.slot_files(U.CODE_NAME))
+    journal_file(st, {**tool("a", "a FILE"), "frame": "y"})                              # replaced by another frame, the usage is the same
+    m = U.commit_usercode(st, j, "brain:claude", "replaced the tool a")
+    assert (m.changelog[0].proposed_by, m.changelog[0].reason) == ("brain:claude", "replaced the tool a") and caps_of(st)["a"][0] == "a FILE"
+    assert len(st.slot_files(U.CODE_NAME)) == slots                                      # a tool's change is not a change of the layer's stamp
+    assert U.commit_usercode(st, j, "host", "again") is None
 
 
 def test_user_code_manifest_refresh_does_not_push_out_the_previous_rom_slot(tmp_path):
