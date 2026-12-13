@@ -32,6 +32,7 @@ OPEN, READ, WRITE, MKDIR, UNLINK, STAT, READDIR, PATH, RENAME, PIPE = range(1, 1
 E_NO, E_NOTEMPTY, E_POLICY, E_FULL, E_DAMAGED = -1, -2, -3, -4, -5
 NAME_MAX = 255
 PATH_MAX = 4096           # bytes of a path the host reads from the kernel
+PATH_SAVED = 65535        # bytes of a path the index of user-fs.tmk can hold (a 16-bit length): a deeper one could never be saved
 XFER_MAX = 8 << 20        # the kernel's memory is 8 MiB: nothing it asks to move is more
 SPILL_AT = 8 << 20        # bytes of dirty chunks of big files kept in memory
 SLICE = 1 << 20           # a host write goes in pieces of this size, so memory stays near SPILL_AT
@@ -488,7 +489,7 @@ class VFS:
 
     # -------------------------------------------------------------- the primitives (every change is logged)
     def _create(self, parent, name, kind, path):
-        if parent is None or parent.kind != DIR or parent.gone or not _valid_name(name):
+        if parent is None or parent.kind != DIR or parent.gone or not _valid_name(name) or len(path.encode("utf-8", "surrogateescape")) > PATH_SAVED:
             raise _Err(E_NO)
         self._guard(path, True)
         if self.max_files is not None and parent.counted and self.count >= self.max_files and not self._unscoped:
@@ -734,6 +735,8 @@ class VFS:
             parent, name = new.parent, new.leaf
             if not isinstance(parent, MemDir) or parent.gone or not _valid_name(name):
                 raise _Err(E_NO)
+        if len(new.path.encode("utf-8", "surrogateescape")) + self._depth(node) > PATH_SAVED:
+            raise _Err(E_NO)
         up = parent
         while up is not None and node.kind == DIR:      # a folder never goes into itself
             if up is node:
@@ -746,6 +749,17 @@ class VFS:
             self._unlink(parent, target)
         self._move(node, parent, name)
         return 0
+
+    @staticmethod
+    def _depth(node):
+        """Bytes of the longest path under a folder, relative to it (0 for a file or an empty folder)."""
+        deepest, stack = 0, [(node, 0)]
+        while stack:
+            n, used = stack.pop()
+            deepest = max(deepest, used)
+            if n.kind == DIR:
+                stack.extend((child, used + 1 + len(name.encode("utf-8", "surrogateescape"))) for name, child in n.names(0))
+        return deepest
 
     def _pipe(self, a, b, c, d, mem):
         p = Pipe(self)

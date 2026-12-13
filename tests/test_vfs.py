@@ -266,6 +266,32 @@ def test_dot_dot_out_of_a_folder_that_may_not_be_read_answers_the_same_whether_o
     assert k.open("/notes/..")[0] == -3 and k.open("/../notes/a")[0] > 0                                                      # the root is the root
 
 
+def _chain(k, levels, fill):
+    """Folders of 255-byte names one inside the other, made by relative paths (a path argument is 4 KiB at most, a chain is not): the id of the deepest."""
+    here = 0
+    for _ in range(levels):
+        assert k.mkdir(chr(fill) * 255, here) == 0
+        here = k.stat(chr(fill) * 255, here)[0]
+    return here
+
+
+def test_a_path_the_index_cannot_hold_is_refused_and_the_state_still_saves(store):
+    v = V.VFS(None, store)
+    k = K(v)
+    deep = _chain(k, 255, 97)                                                       # 255 x 256 = 65280 bytes of path
+    assert k.mkdir("b" * 255, deep) == -1 and k.open("f" * 255, 1, deep)[0] == -1   # 65280 + 256 is over 65535
+    assert k.mkdir("d" * 200, deep) == 0                                            # 65481 fits
+    assert v.snapshot(deep).encode()                                                # and the whole state still encodes (a 16-bit length)
+    # a folder with deep children is not moved to where the children's paths would be too long
+    h = V.VFS(None, store)
+    j = K(h)
+    assert _chain(j, 100, 97) > 0                                                   # /a.../a.../... 100 deep: 25600 bytes
+    other = _chain(j, 160, 98)                                                      # 160 deep: 40960 bytes
+    assert j.rename("/" + "a" * 255, "a" * 255, other) == -1                        # 40960 + 256 + 25344 under it
+    assert j.mkdir("small", other) == 0 and j.mkdir("small/inner", other) == 0 and j.rename("small", "moved", other) == 0     # a small one goes
+    assert h.snapshot(other).encode()
+
+
 # ------------------------------------------------------------------ content
 def test_a_file_over_128_kib_and_one_of_tens_of_mb_streamed_by_128_kib_writes(k, store):
     data = pattern(300_000)
