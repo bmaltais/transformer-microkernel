@@ -820,7 +820,7 @@ def test_f3_6_curl_o_to_a_folder_is_refused_before_any_label(make, outfile):
 
 
 def test_f3_6_a_run_line_from_the_web_that_writes_to_a_folder_does_not_label_the_folder(make):
-    ck, rt, _ = tainted(make, reply(run("echo hi > sub"), run("echo hi > sub/new")))
+    ck, _rt, _ = tainted(make, reply(run("echo hi > sub"), run("echo hi > sub/new")))
     ck.submit("summarise it")
     assert ck.submit(":approve")["ok"]
     assert ck.gate.labels.of("/sub/other") == Trust.LOCAL and ck.gate.labels.of("/sub/new") == Trust.WEB      # the kernel refuses the first
