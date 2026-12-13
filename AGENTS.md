@@ -37,7 +37,8 @@ Run the full suite (`uv run pytest -n auto`) only when asked. Do not run `bench/
 
 ## Known limits
 - ramfs: 32 inodes x 1 KiB per file; command line 511 bytes.
-- A session ends at 50M generated tokens (the engine's `--max-gen`), about 25 KB of typed commands. The `user-fs.tmk` mount is capped at `MOUNT_BYTE_BUDGET` (`tmk/userfs.py`).
+- A session ends at 50M generated tokens (the engine's `--max-gen`), about 25 KB of typed commands. `user-fs.tmk` is mounted and read back by writing the ramfs tables in RAM (`tmk/dma.py`, no tokens, anything the ramfs holds). Only a state it cannot represent (name over 15 bytes, control bytes in a file, ...) is typed, capped at `MOUNT_BYTE_BUDGET` (`tmk/userfs.py`).
+- Engine `--no-fastpath` (dense): `peek` reads some written bytes as 0, so `tmk/dma.py` leaves that engine alone and the typed mount is used.
 
 ## Workflow
 Work on a feature branch, commit locally, and keep fast tests green. Push or merge only after review.
