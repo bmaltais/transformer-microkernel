@@ -78,17 +78,17 @@ class K:
         r = self.call(V.PATH, node, 0, cap, BUF)[0]
         return self.m.b[BUF:BUF + r].decode() if r >= 0 else r
 
-    def page(self, node, cookie=0, cap=4096):
-        r, nxt = self.call(V.READDIR, node, cookie, cap, BUF)
+    def page(self, node, cookie=0, until=1 << 30):
+        r, nxt = self.call(V.READDIR, node, cookie, until, BUF)
         if r <= 0:
             return r, nxt, []
         recs = bytes(self.m.b[BUF:BUF + r]).split(b"\0")[:-1]
         return r, nxt, [(rec[0], rec[1:].decode()) for rec in recs]
 
-    def names(self, node, cap=4096):
+    def names(self, node, until=1 << 30):
         out, cookie = [], 0
         while True:
-            r, cookie2, recs = self.page(node, cookie, cap)
+            r, cookie2, recs = self.page(node, cookie, until)
             if r <= 0:
                 return out
             out += recs
@@ -129,7 +129,7 @@ def test_the_ops_on_one_file(k):
     assert k.open("/home/u/a.txt", 0) == (node, 12) and k.open("/home/u/a.txt", 2) == (node, 12)
     assert k.open("/home/u/a.txt", 1) == (node, 0) and k.get(node, 0, 10) == 0
     assert k.open("/nope", 0)[0] == -1 and k.open("/home/u/a.txt/x", 1)[0] == -1 and k.open("/home/u", 1)[0] == -1
-    assert k.open("/home/u", 0)[1] == -1
+    assert k.open("/home/u", 0)[1] < 0                                        # a folder: no size, but where its listing ends
     assert k.unlink("/home/u/a.txt") == 0 and k.unlink("/home/u/a.txt") == -1 and k.unlink("/") == -1
 
 
@@ -161,25 +161,29 @@ def test_names(k):
     assert k.call(V.OPEN, k.at(b"x" * 5000, PATH_A), 0, 0, 0)[0] == -1       # a path of more than PATH_MAX bytes
 
 
-def test_more_than_256_files_in_a_folder_and_readdir_paging(k):
+def test_more_than_256_files_in_a_folder_and_readdir_paging(k, monkeypatch):
     k.mkdir("/home/many")
     d = k.stat("/home/many")[0]
     ids = [k.open(f"/home/many/f{i:04d}", 1)[0] for i in range(600)]
     assert ids == sorted(ids) and len(set(ids)) == 600
-    listed = k.names(d, cap=200)                                            # many small pages
+    monkeypatch.setattr(V, "PAGE", 200)                                      # many small pages
+    listed = k.names(d)
     assert [n for _, n in listed] == [f"f{i:04d}" for i in range(600)] and all(t == 1 for t, _ in listed)
-    r, nxt, recs = k.page(d, 0, 30)
+    monkeypatch.setattr(V, "PAGE", 30)
+    r, nxt, recs = k.page(d)
     assert nxt == ids[len(recs) - 1] and r == sum(len(n) + 2 for _, n in recs)
     assert k.page(d, ids[-1])[0] == 0 and k.page(d, 10**9)[0] == 0
-    assert k.call(V.READDIR, d, 0, 3, BUF)[0] == -1 and k.call(V.READDIR, ids[0], 0, 100, BUF)[0] == -1     # too small, not a folder
+    assert k.call(V.READDIR, ids[0], 0, 1 << 30, BUF)[0] == -1               # not a folder
+    assert k.names(d, ids[3]) == listed[:3]                                  # up to what open said
 
 
-def test_readdir_with_deletes_between_pages(k):
+def test_readdir_with_deletes_between_pages(k, monkeypatch):
+    monkeypatch.setattr(V, "PAGE", 60)
     k.mkdir("/home/d")
     d = k.stat("/home/d")[0]
     for i in range(20):
         k.open(f"/home/d/n{i:02d}", 1)
-    r, cookie, first = k.page(d, 0, 60)
+    r, cookie, first = k.page(d)
     got = [n for _, n in first]
     assert got and len(got) < 20
     for n in got[1:] + ["n19", "n18"]:                                      # the entries behind the cookie, and two ahead of it, are gone
@@ -187,7 +191,7 @@ def test_readdir_with_deletes_between_pages(k):
     k.open("/home/d/late", 1)                                               # a new one has a higher id: it is listed last
     rest = []
     while True:
-        r, cookie, recs = k.page(d, cookie, 60)
+        r, cookie, recs = k.page(d, cookie)
         if r <= 0:
             break
         rest += [n for _, n in recs]
@@ -231,16 +235,19 @@ def test_a_mount_rejects_an_entry_under_a_file_and_never_raises(store):
     assert sorted(v.rejected) == ["/d/e/f", "/d/f"] and v.read_file("/d") == b"mine\n"
 
 
-def test_a_listing_leaves_out_what_was_made_after_the_folder_was_opened_and_cookies_survive_deletes(k):
+def test_a_listing_leaves_out_what_was_made_after_the_folder_was_opened_and_cookies_survive_deletes(k, monkeypatch):
     for n in "abc":
         k.make(f"/home/{n}")
-    home = k.open("/home")[0]                                                   # the open is the mark
+    home, size = k.open("/home")                                                # the open says where its listing ends
+    until = -1 - size
     k.make("/home/d")
-    assert [n for _, n in k.names(home)] == ["a", "b", "c"]
-    r, cookie, recs = k.page(home, 0, 6)                                        # a page of two entries ("type name NUL")
+    later = -1 - k.open("/home")[1]                                             # another open moves nothing for the first
+    assert [n for _, n in k.names(home, until)] == ["a", "b", "c"] and [n for _, n in k.names(home, later)] == ["a", "b", "c", "d"]
+    monkeypatch.setattr(V, "PAGE", 6)                                           # a page of two entries ("type name NUL")
+    r, cookie, recs = k.page(home, 0, until)
     assert [n for _, n in recs] == ["a", "b"] and k.unlink("/home/a") == 0 and k.unlink("/home/c") == 0
-    assert [n for _, n in k.page(home, cookie)[2]] == []                       # c is gone, d is newer than the open
-    assert [n for _, n in k.names(k.open("/home")[0])] == ["b", "d"]           # a new open sees it
+    assert [n for _, n in k.page(home, cookie, until)[2]] == []                       # c is gone, d is newer than the open
+    assert [n for _, n in k.names(home, later)] == ["b", "d"]           # the later open sees it
 
 
 def test_a_working_folder_removed_in_this_turn_gives_no_relative_path_and_every_absolute_one_still_works(k):
@@ -388,7 +395,7 @@ def test_rename(k):
     assert k.rename("/home/b/f", "/home/" + "n" * 256) == -1 and k.rename("/home/b/f", "/home/a\x01") == -1
     assert k.rename("/home/b/f", "/home/b") == -1                                  # a file over a folder
     k.mkdir("/home/c")
-    assert k.rename("/home/c", "/home/b/f") == -1 and k.open("/home/c", 0)[1] == -1  # a folder over a file
+    assert k.rename("/home/c", "/home/b/f") == -1 and k.open("/home/c", 0)[1] < 0  # a folder over a file
     k.make("/home/a/deep", b"d")
     k.make("/home/c/inside", b"i")
     assert k.rename("/home/a", "/home/c") == -2                                    # over a folder that is not empty

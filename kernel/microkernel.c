@@ -284,7 +284,7 @@ static int h_open(const char *path, int mode) {
     fp = &ftab[f];
     if (node >= 0) {
         fp->ino = node; fp->mode = mode; fp->b0 = 0; fp->bn = 0; fp->err = 0;
-        if (size < 0) { if (mode == M_READ) { fp->kind = F_HDIR; fp->off = 0; return fd; } }
+        if (size < 0) { if (mode == M_READ) { fp->kind = F_HDIR; fp->off = 0; fp->err = -1 - size; return fd; } }
         else {
             fp->kind = F_HOST; fsize[f] = size;
             fp->off = mode == M_APPEND ? size : 0;
@@ -350,7 +350,7 @@ static int h_readdir(int f, char *name, int cap) {
     int n = 0, t, r;
     if (fp->b0 >= fp->bn) {
         fp->b0 = 0; fp->bn = 0;
-        r = hc(V_READDIR, fp->ino, fp->off, HBUF, (int)hbuf(f));
+        r = hc(V_READDIR, fp->ino, fp->off, fp->err, (int)hbuf(f));   /* err of a folder: the first node id made after this open, where its listing ends (at most HBUF bytes come) */
         if (r <= 0) return 0;
         fp->bn = r; fp->off = vfs[7];
     }

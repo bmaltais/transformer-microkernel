@@ -78,6 +78,7 @@ class Console:
         policy, note = P.load(self.state)
         self.policy = P.effective(policy)
         self.gate = Gate.for_store(open_store(self.state), policy)
+        self.gate.web_tools = lambda: frozenset(t["name"] for t in self._tools() if t.get("web"))
         for n in (security.install(self.state, compute_base_abi_hash(KERNEL_TXT)), note, *self.gate.notes()):
             if n:
                 self.log(f"[{n}]")
@@ -217,7 +218,7 @@ class Console:
             try:
                 with began.watch.hooked(self.live_shell.vfs) if began and began.watch else contextlib.nullcontext():
                     if self.evolve:
-                        st = self.sh.run(line)
+                        st = self.sh.run(line, {"web": True} if began and began.web else None)     # a tool it splices is as web as the line
                     else:   # C++ watchdog per line (0 = off): an aborted line leaves no trace in the engine state
                         st = self.sh.run(line, max_tokens=self._turn_cap(),
                                          timeout_ms=getattr(self.opts, "turn_timeout_ms", 0) or None)
@@ -234,14 +235,18 @@ class Console:
             self._save(line, st)
             return st
 
+    def _tools(self):
+        """The journal of the grown tools."""
+        from .userfs import journal_tools
+
+        return journal_tools(os.path.join(self.state.code_dir, "ext_tools.json"))
+
     def _begin(self, line):
         """The gate's reading of a typed line before it runs (None without a state dir): the same `Gate.begin` the cockpit calls, so a tool's
         rename or a write from a labelled file keeps its label here too."""
         if self.gate is None:
             return None
-        from .userfs import journal_tools
-
-        tools = journal_tools(os.path.join(self.state.code_dir, "ext_tools.json"))
+        tools = self._tools()
         fx = P.line_effects(line, self.live_shell.cwd_path(), tuple(t["name"] for t in tools), writers=tuple(t["name"] for t in tools if writes_files(t)))
         return self.gate.begin(line, fx, Trust.KEYBOARD, frozenset(self.live_shell.vfs.folders()) | {"/"})
 

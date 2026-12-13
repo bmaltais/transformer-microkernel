@@ -30,7 +30,6 @@ class TinyHost:
         self.next = 1
         self.quota, self.deny, self.fail_reads = quota, tuple(x.encode() if isinstance(x, str) else x for x in deny), set(fail_reads)
         self.calls = []
-        self.seen = {}   # folder id -> the first node id made after its last open: a listing leaves those out
 
     # ---- nodes
     def new(self, kind, parent, name):
@@ -121,7 +120,7 @@ class TinyHost:
         elif self.nodes[n]["kind"] == T_DIR and b != 0:
             return -1, 0
         if self.nodes[n]["kind"] == T_DIR:
-            self.seen[n] = self.next
+            return n, -1 - self.next   # where the ids made after this open start
         if b == 1 and self.nodes[n]["kind"] == T_FILE:
             self.nodes[n]["data"] = bytearray()
         return n, self.size(n)
@@ -180,7 +179,7 @@ class TinyHost:
         n = self.walk(path, d)
         return (-1, 0) if n is None else (n, self.size(n))
 
-    def op7(self, a, b, c, d, mem):   # READDIR node cookie cap buf
+    def op7(self, a, b, c, d, mem):   # READDIR node cookie until buf
         node = self.nodes.get(a)
         if node is None or node["kind"] != T_DIR:
             return -1, 0
@@ -188,10 +187,10 @@ class TinyHost:
         for n in sorted(node["kids"].values()):
             if n <= b:
                 continue
-            if n >= self.seen.get(a, n + 1):
+            if n >= c:
                 break
             ent = bytes([self.nodes[n]["kind"]]) + self.nodes[n]["name"] + b"\0"
-            if len(out) + len(ent) > c:
+            if len(out) + len(ent) > 16384:
                 break
             out += ent
             last = n

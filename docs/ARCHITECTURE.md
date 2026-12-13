@@ -244,7 +244,7 @@ exists. A path over 65535 bytes (the index holds its length in 16 bits) is refus
 what was asked or what is left of the file (never a short count in the middle), two writers of one file land in the order they wrote, and a truncating
 open sends the file's other writers back to offset 0 (no hole; the ramfs does the same). A command that streams its input (`head`, `tr`, `grep`, `cat` with no
 argument) reads a file only up to the size it had when the command began, so `head f >> f` ends; a pipe or the console has no bound. A folder listing leaves out
-what was made after the folder was last opened, so a tool that makes files beside what it lists comes to the end. DEL (0x7F) is a file byte, as for a typed line and
+what was made after it was opened (OPEN answers where the new ids start, the kernel hands that back with every READDIR of that descriptor), so a tool that makes files beside what it lists comes to the end. DEL (0x7F) is a file byte, as for a typed line and
 `write` (the console is not given it by `tmk_write`). At open a boot (weight-native) file under a path the user's index made a file is skipped, the user's name wins.
 A sync also collects the chunks that no index ever named (the spills of an aborted turn, a file made and removed in one turn), never mid-turn and never what the
 undo log holds, and writes `user-fs.tmk` again when it went missing.

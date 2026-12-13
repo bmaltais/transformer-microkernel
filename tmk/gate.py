@@ -59,9 +59,10 @@ class Verdict:
 
 
 def _literal(line) -> frozenset:
-    """The names a line spells out: each part of each word of it (cut at blanks, ; | < > & and quotes). A path whose last part is one of
-    them was chosen by whoever wrote the line."""
-    return frozenset(p for w in re.split(r"[\s;|<>&\"']+", line) for p in w.split("/") if p not in ("", ".", ".."))
+    """The names a line spells out: each part of each word of it (cut at blanks, ; | < > & and quotes), and of each quoted word whole. A path
+    whose last part is one of them was chosen by whoever wrote the line."""
+    words = re.split(r"[\s;|<>&\"']+", line) + re.findall(r'(?:^|[\s;|<>&])"([^"]*)"', line)
+    return frozenset(p for w in words for p in w.split("/") if p not in ("", ".", ".."))
 
 
 class Watch:

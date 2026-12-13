@@ -2,8 +2,10 @@
 scopes and quotas of a trial copy, and the typed console's labels. The rules themselves are tests/test_gate.py (fakes); here the VFS hooks,
 the policy and the files are the real ones."""
 import dataclasses
+import json
 import os
 import sys
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -143,8 +145,36 @@ def test_the_typed_console_keeps_a_label_across_a_tools_rename_and_a_write_from_
         assert both.of("/home/r.txt") == Trust.WEB and both.of("/home/q.txt") == Trust.LOCAL         # carried, and the old path's label went with it
         con.run("rm /home/r.txt")
         assert "/home/r.txt" not in labelled(st)._labels
+        con.run("rm /home/p.txt")
+        con.run("echo mine > /home/m.txt")
+        con.run("cp /home/m.txt /home/n.txt")
+        assert labelled(st).of("/home/n.txt") == Trust.LOCAL                                        # nothing is web any more
+        path = os.path.join(st.code_dir, "ext_tools.json")
+        with open(path) as f:
+            journal = json.load(f)
+        with open(path, "w") as f:
+            json.dump([{**t, "web": True} if t["name"] == "cp" else t for t in journal], f)
+        con.run("cp /home/m.txt /home/o.txt")
+        assert labelled(st).of("/home/o.txt") == Trust.WEB                                          # what a tool built from web text writes is web, here too
     finally:
         con.close()
+
+
+def test_a_tool_the_evolving_console_splices_from_a_web_file_is_journaled_as_web(tmp_path, monkeypatch):
+    tags = []
+    con = Console.__new__(Console)
+    began = SimpleNamespace(web=True, watch=None)
+    monkeypatch.setattr(con, "_begin", lambda line: began, raising=False)
+    monkeypatch.setattr(con, "_save", lambda line, st: None, raising=False)
+    vfs = SimpleNamespace(absent=None, folders=set)
+    con.lock, con.evolve, con.store, con.policy = threading.RLock(), True, None, SimpleNamespace(build=True, name="dev")
+    con.gate, con.log, con.opts = SimpleNamespace(end=lambda *a: []), None, SimpleNamespace()
+    con.sh = SimpleNamespace(run=lambda line, tag=None: tags.append(tag) or {"stdout": ""}, sh=SimpleNamespace(vfs=vfs, halted=None))
+    con.closed, con.state = False, None
+    con.run("tas /home/foo.tas")
+    began.web = False
+    con.run("tas /home/foo.tas")
+    assert tags == [{"web": True}, None]
 
 
 def test_a_web_line_that_names_an_existing_folder_and_copies_into_it_leaves_the_copy_labelled(tmp_path):

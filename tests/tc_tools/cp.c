@@ -1,5 +1,5 @@
 /* cp SRC DST: copy a file; into DST when it is a folder. A name or path of any length (up to 255 bytes a name, 4 KiB a path), a file of any
- * size, text only (tmk_write refuses a control byte). The copy is written beside DST and renamed over it, so DST is never left empty or half
+ * size, text only (tmk_write refuses a control byte). The copy is written beside DST, as .cp~, and renamed over it, so DST is never left empty or half
  * written, and `cp a ./a` keeps a. A path that does not fit the buffers is refused, never cut. Exit 0, 1 for a file that cannot be read or
  * written, 2 for usage. */
 char buf[4096];
@@ -36,6 +36,7 @@ int cp(int argc, char **argv) {
   n = target(argv[1], argv[2]);
   if (n < 0) { puts("cp: path too long"); close(in); return 1; }
   if (strcmp(to, argv[1]) == 0) { puts("cp: the same file"); close(in); return 1; }
+  n = base(to);
   for (i = 0; i < n; i++) tmp[i] = to[i];
   tmp[n] = '.'; tmp[n + 1] = 'c'; tmp[n + 2] = 'p'; tmp[n + 3] = '~'; tmp[n + 4] = 0;
   k = open(tmp);

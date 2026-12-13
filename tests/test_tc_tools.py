@@ -407,6 +407,6 @@ def test_two_writers_of_one_file_land_in_the_order_they_wrote_and_a_truncating_o
 def test_a_tool_that_makes_files_in_the_folder_it_lists_comes_to_the_end_of_the_listing(rt):
     built(rt, "dup", 'char nm[64]; char p[96];\nint main() {\n  int d, n, i, j, w, k = 0;\n  char *pre = "/home/lst/";\n  d = opendir("/home/lst");\n'
                      '  while ((n = readdir(d, nm, 64)) > 0) {\n    for (i = 0; pre[i]; i++) p[i] = pre[i];\n    for (j = 0; nm[j]; j++) p[i + j] = nm[j];\n'
-                     '    p[i + j] = 99; p[i + j + 1] = 0;\n    w = fopen(p, 1);\n    close(w);\n    k++;\n  }\n  close(d);\n  puti(k);\n  return 0;\n}')
+                     '    p[i + j] = 99; p[i + j + 1] = 0;\n    w = opendir("/home/lst");\n    close(w);\n    w = fopen(p, 1);\n    close(w);\n    k++;\n  }\n  close(d);\n  puti(k);\n  return 0;\n}')
     assert out(rt, "mkdir /home/lst; touch /home/lst/a /home/lst/b /home/lst/c") == ""
     assert out(rt, "dup") == "3" and out(rt, "ls /home/lst") == "a\nb\nc\nac\nbc\ncc\n"

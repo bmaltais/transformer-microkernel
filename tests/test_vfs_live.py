@@ -208,6 +208,17 @@ def test_a_persisted_file_under_a_path_the_user_made_a_file_does_not_stop_the_st
     assert saved(U.StateDir(state))["/d"] == b"mine\nmore\nmore\n"
 
 
+def test_a_file_in_the_place_of_a_folder_of_the_boot_is_loaded_and_saving_stays_on(tmp_path):
+    state = str(tmp_path / "s")
+    with Runtime(state) as rt:
+        assert rt.run("rm /tmp; echo mine > /tmp; rm /home; echo too > /home")["text"] == ""
+    for k in (1, 2):
+        with Runtime(state) as rt:
+            assert rt.run("cat /tmp /home")["text"] == "mine\ntoo\n" and not rt.shell.sh._mount_had_errors
+            assert rt.run(f"echo w > /work{k}")["text"] == ""
+    assert {"/tmp", "/home", "/work1", "/work2"} <= set(saved(U.StateDir(state)))
+
+
 def test_the_typed_console_saves_a_line_at_once_and_says_what_it_cannot_load(tmp_path):
     from types import SimpleNamespace
 

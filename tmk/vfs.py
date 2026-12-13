@@ -32,6 +32,7 @@ OPEN, READ, WRITE, MKDIR, UNLINK, STAT, READDIR, PATH, RENAME, PIPE = range(1, 1
 E_NO, E_NOTEMPTY, E_POLICY, E_FULL, E_DAMAGED = -1, -2, -3, -4, -5
 NAME_MAX = 255
 PATH_MAX = 4096           # bytes of a path the host reads from the kernel
+PAGE = 16384              # bytes of a READDIR answer at most: the kernel's buffer of a descriptor (HBUF)
 PATH_SAVED = 65535        # bytes of a path the index of user-fs.tmk can hold (a 16-bit length): a deeper one could never be saved
 XFER_MAX = 8 << 20        # the kernel's memory is 8 MiB: nothing it asks to move is more
 SPILL_AT = 8 << 20        # bytes of dirty chunks of big files kept in memory
@@ -70,7 +71,6 @@ class Node:
     nameless = False      # a pipe: no path, so no scope applies
     counted = False       # its bytes and its name count against max_bytes and max_files
     mount = False         # a mount point or the root: cannot be removed or renamed
-    seen = 1 << 62        # a folder: the ids from here on were made after its last open, and a listing leaves them out
 
     def __init__(self, vfs):
         self.vfs, self.parent, self.name, self.gone = vfs, None, "", False
@@ -289,8 +289,10 @@ class VFS:
         self.root = MemDir(self)
         self.root.mount = True
         self.cwd = 0
+        files = set() if root_fs is None else {p for p, (k, _) in root_fs.entries.items() if k != K_DIR}
         for d in BASE_DIRS:
-            self._mkdirs(d)
+            if d not in files:      # `rm /tmp; echo x > /tmp`: the user's file is there, not the folder
+                self._mkdirs(d)
         if root_fs is not None:
             self._mount_fs(root_fs)
         self.begin()
@@ -607,8 +609,7 @@ class VFS:
         if node.kind == DIR:
             if mode:
                 raise _Err(E_NO)
-            node.seen = self._next      # a tool that makes files in the folder it lists must come to the end of the listing
-            return node.id, -1
+            return node.id, -1 - self._next      # where the ids given from now on start: the opener's listing ends there (see _readdir)
         if mode == 1 and isinstance(node, MemFile):
             self._cut(node, res.path)
         elif mode == 1:
@@ -679,19 +680,19 @@ class VFS:
         return res.node.id, res.node.size
 
     def _readdir(self, a, b, c, d, mem):
+        """Up to PAGE bytes of entries after `cookie`, of ids below `until` (what open said: a tool that makes files in the folder it lists
+        must come to the end of its listing, whoever else opens the folder meanwhile)."""
         node = self._node(a, DIR)
-        cookie, cap, buf = _int(b), _int(c), _addr(d)
-        if cookie < 0 or not 0 <= cap <= XFER_MAX:
+        cookie, until, buf = _int(b), _int(c), _addr(d)
+        if cookie < 0:
             raise _Err(E_NO)
         self._guard(self._real(node), False)
         out, used, last = [], 0, cookie
         for name, child in node.names(cookie):
-            if child.id >= node.seen:
+            if child.id >= until:
                 break
             rec = bytes([child.kind]) + name.encode("utf-8") + b"\0"
-            if used + len(rec) > cap:
-                if not out:
-                    raise _Err(E_NO)
+            if used + len(rec) > PAGE:
                 break
             out.append(rec)
             used += len(rec)

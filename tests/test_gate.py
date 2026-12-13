@@ -1102,11 +1102,11 @@ def test_with_the_real_kernel_a_web_line_that_runs_a_writer_labels_what_it_write
             seen.append((path, labels.of(path)))
             return real(f, off, data, path)
         vfs._store = spy
-        assert ck.submit("cp m.txt n.txt")["ok"] and labels.of("/n.txt") == Trust.LOCAL and seen == [("/n.txt.cp~", Trust.LOCAL)]    # no web label anywhere: a plain line (cp writes beside its target, then renames)
+        assert ck.submit("cp m.txt n.txt")["ok"] and labels.of("/n.txt") == Trust.LOCAL and seen == [("/.cp~", Trust.LOCAL)]    # no web label anywhere: a plain line (cp writes beside its target, then renames)
         labels.mark("/p.txt", Trust.WEB)
         seen.clear()
-        assert ck.submit("cp m.txt q.txt")["ok"] and seen == [("/q.txt.cp~", Trust.WEB)] and labels.of("/q.txt") == Trust.WEB     # labelled when the data lands
-        assert "/q.txt.cp~" not in labels._labels and not ck.gate.names._labels                # nothing is left of the temporary name; the final one is in the line
+        assert ck.submit("cp m.txt q.txt")["ok"] and seen == [("/.cp~", Trust.WEB)] and labels.of("/q.txt") == Trust.WEB     # labelled when the data lands
+        assert "/.cp~" not in labels._labels and not ck.gate.names._labels                # nothing is left of the temporary name; the final one is in the line
         assert ck.submit("mkdir d")["ok"] and ck.submit("mv q.txt d")["ok"]
         assert labels.of("/d/q.txt") == Trust.WEB and labels.of("/q.txt") == Trust.LOCAL and not vfs.exists("/q.txt")            # it went with the file, the old path's label is gone
         assert ck.submit("mv d e")["ok"] and labels.of("/e/q.txt") == Trust.WEB and labels.of("/d") == Trust.LOCAL
@@ -1147,10 +1147,10 @@ def test_a_folder_removed_and_made_again_by_a_tool_in_one_web_line_keeps_its_lab
     assert ck.submit("mkdir /d; cp /page.txt /d/x")["ok"] and ck.gate.labels.of("/d") == Trust.WEB       # settle must not take the label of what the line made
 
 
-def test_a_path_that_cannot_be_labelled_is_refused_not_written(make):
+def test_a_path_that_cannot_be_labelled_is_refused_not_written(tmp_path):
     from tmk.gate import Watch
     from tmk.security import Labels
-    labels = Labels(DirStore(os.path.join(os.environ.get("TMPDIR", "/tmp"), "labels-unlabellable")))
+    labels = Labels(DirStore(tmp_path))
     long = "/" + "/".join(["n" * 200] * 25)                                                        # over 4096 characters
     for tainted_ in (True, False):
         with pytest.raises(ValueError):
@@ -1226,6 +1226,10 @@ def test_names_the_line_spelled_and_a_fetched_file_stay_clean(make):
     assert ck.submit("curl -o page.txt http://example.com/p")["ok"] and ck.submit("ls")["ok"] and kernel_trusts(ck)[-1] >= Trust.LOCAL
     assert ck.submit("cp page.txt d/")["ok"] and ck.gate.names.of("/d/page.txt") == Trust.LOCAL and ck.submit("ls /d")["ok"] and kernel_trusts(ck)[-1] >= Trust.LOCAL
     assert ck.gate.names.of("/d/page.txt.tmp") == Trust.LOCAL         # the temporary name was the tool's: the sweep found it gone
+    rt.on_run = lambda cmd: rt.watch.write("/d/my file")
+    ck.gate.labels.mark("/page.txt", Trust.WEB)
+    assert ck.submit('cp /page.txt "/d/my file"')["ok"] and ck.gate.names.of("/d/my file") == Trust.LOCAL       # a quoted name is spelled too
+    assert ck.submit("cp /page.txt /d/my")["ok"] and ck.gate.names.of("/d/my file") == Trust.WEB                # and this one is not
 
 
 def test_a_temporary_name_goes_when_the_tool_renames_it_to_a_name_the_line_spelled(make):
