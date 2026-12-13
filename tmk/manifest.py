@@ -173,9 +173,10 @@ def check(old: Manifest | None, new: Manifest, body: bytes, names=None):
                 if some))
 
 
-def commit(path, layer_type, body: bytes, base_abi_hash, change: Change, names=None, before_write=None, mode=None) -> Manifest | None:
+def commit(path, layer_type, body: bytes, base_abi_hash, change: Change, names=None, before_write=None, mode=None, before_replace=None) -> Manifest | None:
     """Write a layer of a state dir with its next manifest, atomically. None when nothing changed (no write). before_write() runs
-    after the checks and before the file is replaced (the rollback slot). LayerError: refused, the file is as it was."""
+    after the checks and before the file is replaced (the rollback slot). before_replace() runs later: when the new bytes are safe in a temp file (a
+    full disk fails before it), just before the rename. LayerError: refused, the file is as it was."""
     old = None
     if os.path.exists(path):
         try:
@@ -202,7 +203,7 @@ def commit(path, layer_type, body: bytes, base_abi_hash, change: Change, names=N
         raise LayerError(f"{os.path.basename(path)} would not read back as written")
     if before_write:
         before_write()
-    atomic_write(path, data, mode)
+    atomic_write(path, data, mode, before_replace)
     return new
 
 

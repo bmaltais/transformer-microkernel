@@ -167,7 +167,6 @@ class LiveLayer:
             try:
                 self._file.save(new, by, reason)
             except (LayerError, OSError) as e:
-                self._stamp = self._stat()
                 raise self.Error(f"{self.name} was not changed: it could not be written ({getattr(e, 'strerror', None) or e})") from None
             self._after(new)
             return True
@@ -194,8 +193,7 @@ class LiveLayer:
             said = one_line("undid: " + m.changelog[0].reason) if m else "undid the last change"
             try:
                 doc = self._file.undo(by, said)
-            except (LayerError, OSError) as e:
-                self._stamp = self._stat()
+            except (LayerError, OSError) as e:      # the stamp stays: a file that was put back differently is read again by the next poll, not taken for ours
                 raise self.Error(f"{self.name} was not changed: it could not be written ({getattr(e, 'strerror', None) or e})") from None
             if doc is None:
                 raise self.Error(f"there is nothing to undo in {self.name}")

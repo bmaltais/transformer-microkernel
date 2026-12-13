@@ -59,6 +59,11 @@ def _depth(doc):
     return deepest
 
 
+def _read(path):
+    with open(path, "rb") as f:
+        return f.read()
+
+
 SAVED = "saved a change"      # the one reason of its manifest: what changed is never said
 
 
@@ -126,7 +131,7 @@ class JsonLayer:
             before = self._snapshot() if self.per_change else None
             try:
                 written = commit(self.path, self.type, payload, self.abi, Change(by, reason, self.summary, caps), names=[c.name for c in caps],
-                                 before_write=self._rotate if rotate else None, mode=MODE) is not None
+                                 before_replace=self._rotate if rotate else None, mode=MODE) is not None
                 if written and self.per_change and self._decode(read_layer(self.path, self.type).payload) != doc:
                     raise LayerError(f"{self.name} would not read back as written")
             except BaseException:
@@ -141,8 +146,13 @@ class JsonLayer:
         one further back). The document, or None when no slot holds one."""
         with self.state.lock:
             for path, doc in self.slot_docs():
-                self._save(doc, by, reason, rotate=False)
-                self._drop_through(path)
+                before = self._snapshot()
+                try:
+                    self._save(doc, by, reason, rotate=False)
+                    self._drop_through(path)      # renumbering the slots can fail too: then nothing of the undo stays (file, slots and memory agree)
+                except BaseException:
+                    self._restore(before)
+                    raise
                 return doc
         return None
 
@@ -168,10 +178,7 @@ class JsonLayer:
 
     def _snapshot(self):
         """The bytes of the file and of every rollback slot, to put back after a write that failed halfway."""
-        def read(p):
-            with open(p, "rb") as f:
-                return f.read()
-        return (read(self.path) if os.path.exists(self.path) else None), {p: read(p) for p in self.state.slot_files(self.name)}
+        return (_read(self.path) if os.path.exists(self.path) else None), {p: _read(p) for p in self.state.slot_files(self.name)}
 
     def _restore(self, snap):
         if self._snapshot() == snap:
@@ -187,7 +194,8 @@ class JsonLayer:
                 if p not in slots:
                     os.unlink(p)
             for p, b in slots.items():
-                atomic_write(p, b, MODE)
+                if not os.path.exists(p) or _read(p) != b:      # a full disk cannot rewrite what is there already
+                    atomic_write(p, b, MODE)
 
     def _rotate(self):
         """The file as it is becomes rollback slot 1: once per session (a save after every line would fill the slots with the last few lines),

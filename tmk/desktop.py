@@ -565,14 +565,18 @@ class Desktop:
                 raise self.ui.Error(f"there is no app called {name}")
             del doc["apps"][name]
             cfg = doc["config"]
-            cfg["keys"] = {k: t for k, t in cfg.get("keys", {}).items() if t != f"app:{name}"}
-            if layout := cfg.get("layout"):
-                layout["panes"] = [p for p in layout.get("panes", []) if p != name]
-            cfg["autostart"] = [a for a in cfg.get("autostart", []) if a != name]
-            for k in [k for k in ("keys", "autostart") if not cfg.get(k)]:
+            if isinstance(cfg.get("keys"), dict):      # a value of a newer build that this one cannot use stays as it is
+                cfg["keys"] = {k: t for k, t in cfg["keys"].items() if t != f"app:{name}"}
+            if isinstance(cfg.get("layout"), dict) and isinstance(cfg["layout"].get("panes"), list):
+                cfg["layout"]["panes"] = [p for p in cfg["layout"]["panes"] if p != name]
+            if isinstance(cfg.get("autostart"), list):
+                cfg["autostart"] = [a for a in cfg["autostart"] if a != name]
+            for k in [k for k in ("keys", "autostart") if k in cfg and not cfg[k]]:
                 del cfg[k]
-            if layout and not layout.get("panes"):
-                layout.pop("panes", None)
+            layout = cfg.get("layout")
+            if isinstance(layout, dict):
+                if not layout.get("panes"):
+                    layout.pop("panes", None)
                 if not layout:
                     del cfg["layout"]
         self.ui.change(edit, by, f"removed {name}")

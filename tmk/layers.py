@@ -163,9 +163,10 @@ def unique_suffix():
     return f"{os.getpid()}.{_t.time_ns()}.{_u.uuid4().hex[:8]}"
 
 
-def atomic_write(path, data: bytes, mode=None):
+def atomic_write(path, data: bytes, mode=None, before_replace=None):
     """Temp file in the same directory + fsync + rename + directory fsync. mode (for example 0o600) is the permission the file is
-    created with, so a private layer is never readable by others, not even for a moment."""
+    created with, so a private layer is never readable by others, not even for a moment. before_replace() runs once the new bytes are safely
+    in the temp file and before the rename: a disk that is full fails before anything else has been touched."""
     d = os.path.dirname(os.path.abspath(path))
     os.makedirs(d, exist_ok=True)
     tmp = f"{path}.tmp.{unique_suffix()}"
@@ -175,6 +176,8 @@ def atomic_write(path, data: bytes, mode=None):
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
+        if before_replace:
+            before_replace()
         os.replace(tmp, path)
     except BaseException:
         try:

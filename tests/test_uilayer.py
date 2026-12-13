@@ -447,3 +447,58 @@ def test_the_real_apps_module_accepts_a_minimal_app_and_refuses_a_bad_one(st):
     with pytest.raises(U.UILayerError):
         ui.put_app("bad", {"title": "Bad", "nonsense": 1}, "user")
     assert apps.AppError.__mro__[1] is ValueError and list(U.UILayer(st, H).apps()) == ["hi"]
+
+
+# ---------------------------------------------------------------- review of #27: M7 and M8
+@both
+def test_m7_an_undo_whose_slots_cannot_be_renumbered_leaves_file_slots_and_memory_as_they_were(st, kind, monkeypatch):
+    _, make, step = KINDS[kind]
+    layer = make(st)
+    for i in (1, 2, 3, 4):
+        step(layer, i)
+    before, doc = files(st), layer.doc
+    real, failed = os.replace, []
+
+    def replace(src, dst, *a, **k):
+        if os.path.dirname(dst) == st.slots and not failed:      # the renumbering fails once; putting things back can then work
+            failed.append(dst)
+            raise OSError(5, "Input/output error")
+        return real(src, dst, *a, **k)
+    with monkeypatch.context() as m:
+        m.setattr(os, "replace", replace)
+        with pytest.raises(LL.LiveError, match="could not be written"):
+            layer.undo("user")
+    assert files(st) == before and layer.doc == doc and make(st).doc == doc      # the file was not left undone while memory says it is not
+    assert layer.poll() is False and layer.doc == doc
+    assert layer.undo("user") and make(st).doc == layer.doc != doc                # and the undo works once the disk does
+
+
+@both
+def test_m8_a_full_disk_during_a_change_costs_no_rollback_slot(st, kind, monkeypatch):
+    _, make, step = KINDS[kind]
+    layer = make(st)
+    for i in (1, 2, 3, 4):
+        step(layer, i)
+    before, doc = files(st), layer.doc
+    assert len(st.slot_files(KINDS[kind][0])) == 3
+    with monkeypatch.context() as m:
+        m.setattr(L.os, "fsync", lambda fd: (_ for _ in ()).throw(OSError(28, "No space left on device")))      # the new bytes cannot be made safe
+        with pytest.raises(LL.LiveError, match="could not be written"):
+            step(layer, 5)
+    assert files(st) == before and layer.doc == doc       # the oldest slot is still there, and the newest is still the one before the file
+
+
+def test_m9_a_config_value_of_a_newer_build_is_kept_and_not_used_and_takes_no_app_with_it(st):
+    ui = make_ui(st)
+    ui.put_app("a", APP, "user")
+    doc = ui.doc
+    doc["config"] = {"keys": {"f2": "stats", "f3": "newthing"}, "layout": {"side": 99, "web": "desktop"}, "wallpaper": "dots", "autostart": ["a"]}
+    ui._file.save(doc, "user", "a newer build wrote this")
+    again = make_ui(st)
+    assert set(again.apps()) == {"a"} and not [f for f in os.listdir(st.path) if ".corrupt-" in f]        # nothing was set aside
+    assert again.config["keys"]["f2"] == "stats" and again.config["keys"]["f3"] == "canvas" and again.config["layout"] == {"web": "desktop", "side": 30, "panes": []}
+    assert again.config["autostart"] == ["a"] and all(x in again.note for x in ("keys.f3", "layout.side", "wallpaper"))
+    again.configure({"keys": {"f4": "none"}}, "user")                                                  # the layer can still be changed ...
+    assert again.doc["config"]["keys"]["f3"] == "newthing" and again.doc["config"]["wallpaper"] == "dots"      # ... and keeps what it cannot use
+    with pytest.raises(U.UILayerError, match="no setting called f11"):
+        again.configure({"keys": {"f11": "help"}}, "user")                                             # a new bad value is still refused

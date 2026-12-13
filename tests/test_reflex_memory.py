@@ -519,11 +519,11 @@ def test_a_forget_that_fails_at_any_write_loses_nothing_is_still_found_and_a_ret
         ck, state = _forget_setup(mk, root)
         calls = []
 
-        def flaky(path, data, mode=None, calls=calls, fail_at=fail_at):
+        def flaky(path, data, mode=None, before_replace=None, calls=calls, fail_at=fail_at):
             calls.append(path)
             if len(calls) == fail_at:
                 raise OSError(errno.ENOSPC, "No space left on device")
-            return real(path, data, mode)
+            return real(path, data, mode, before_replace)
         monkeypatch.setattr(MF, "atomic_write", flaky)
         failed = not ck.submit(":forget my editor")["ok"]
         monkeypatch.setattr(MF, "atomic_write", real)

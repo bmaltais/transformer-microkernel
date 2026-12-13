@@ -6,7 +6,8 @@ holds what it shares with style.tmk: the change, the rollback slot per change, u
    "apps": {NAME: {"def": {the app definition}, "by": "user"|"host"|"brain:X", "web": false}},
    "config": {"keys": {"f7": "app:sysmon"}, "layout": {"web": "split"|"desktop", "side": 20..60, "panes": [NAME ...]}, "autostart": [NAME|"pin:NAME" ...]}}
 
-`config` is strict and every key is optional; config / keys() / layout fill in the defaults. A key is f2..f9 (F1 always helps, F10 always
+`config` is strict for a change (a new key or value that is not right is refused) and every key is optional; what a file already holds that this build cannot
+use (a key or a value of a newer build) stays in it, is not used, and is said in `note`, as an app that does not validate is; config / keys() / layout fill in the defaults. A key is f2..f9 (F1 always helps, F10 always
 quits) and goes to help stats canvas brains layers apps quit, `app:NAME`, `pin:NAME` or `none`. An app is checked by tmk.apps.validate_app,
 and a new or changed one by its trial (tmk.apps.trial) before anything is written; both are imported when first needed and can be handed in
 (`validate=`, `trial=`). An entry that fails validation in a document that is otherwise good (an older or newer build wrote it) stays in the
@@ -17,6 +18,7 @@ layout / autostart setting that is present, with who changed what and why."""
 from __future__ import annotations
 
 import copy
+import json
 import re
 from dataclasses import dataclass
 
@@ -79,6 +81,27 @@ def _config(cfg):
         _names("autostart", cfg["autostart"], lambda x: isinstance(x, str) and (APP_NAME.fullmatch(x) or (x.startswith("pin:") and PIN_NAME.fullmatch(x[4:]))))
 
 
+def _usable(cfg):
+    """(the part of a config this build can use, [(path, value, sentence)] for each part it cannot). A key or a value of a newer build is kept in
+    the file and not used, with a note, as an app that does not validate is: it must not take every app with it into quarantine."""
+    used, bad = {}, []
+    if not isinstance(cfg, dict):
+        return used, [("config", cfg, "config must be an object")]
+    for k, v in cfg.items():
+        parts = [(f"{k}.{x}", {x: y}) for x, y in v.items()] if k in ("keys", "layout") and isinstance(v, dict) else [(k, v)]
+        for path, part in parts:
+            try:
+                _config({k: part})
+            except ValueError as e:
+                bad.append((path, part, str(e)))
+                continue
+            if k in ("keys", "layout") and isinstance(v, dict):
+                used.setdefault(k, {}).update(part)
+            else:
+                used[k] = part
+    return used, bad
+
+
 def _check(doc):
     keys_in("the document", doc, ("subtype", "version", "apps", "config"))
     apps = doc.get("apps")
@@ -91,7 +114,8 @@ def _check(doc):
         if not (isinstance(e.get("def"), dict) and isinstance(e.get("by"), str) and re.fullmatch(r"user|host|brain:[A-Za-z0-9_.-]{1,40}", e["by"])
                 and type(e.get("web")) is bool):
             raise ValueError(f"app {n} needs a def (an object), by (user, host or brain:NAME) and web (true or false)")
-    _config(doc["config"])
+    if not isinstance(doc["config"], dict):
+        raise ValueError("config must be an object")  # noqa: TRY004 - a ValueError is the sentence for the user; what a build cannot use of it is `_usable`'s business
 
 
 def _about(e):
@@ -100,7 +124,7 @@ def _about(e):
 
 def _capabilities(doc):
     caps = [Capability("panel", n, f":app {n}", _about(e)) for n, e in sorted(doc["apps"].items())]
-    cfg = doc["config"]
+    cfg = _usable(doc["config"])[0]
     caps += [Capability("hotkey", k.upper(), f":key {k.upper()} {t}", "does nothing" if t == "none" else f"opens {t}")
              for k, t in sorted(cfg.get("keys", {}).items())]
     if layout := cfg.get("layout"):
@@ -146,9 +170,14 @@ class UILayer(LiveLayer):
             except ValueError as err:
                 bad.append(str(err))
         self._offered = offered
-        self._problems = ("not offered: " + "; ".join(bad)) if bad else ""
+        unused = [f"{path}: {why}" for path, _, why in _usable(self._doc["config"])[1]]
+        self._problems = "; ".join(filter(None, ["not offered: " + "; ".join(bad) if bad else "", "not used from config: " + "; ".join(unused) if unused else ""]))
 
     def _check_change(self, old, new):
+        kept = {(p, json.dumps(v, sort_keys=True, default=str)) for p, v, _ in _usable(old["config"])[1]}
+        for path, value, why in _usable(new["config"])[1]:
+            if (path, json.dumps(value, sort_keys=True, default=str)) not in kept:      # what is new must be right; what was kept from a newer build may stay
+                raise ValueError(why)
         validate, trial = self._checkers()
         for n, e in new["apps"].items():
             if n in old["apps"] and old["apps"][n]["def"] == e["def"]:
@@ -167,7 +196,7 @@ class UILayer(LiveLayer):
     def config(self):
         """The config as it is used: the document's, with the defaults filled in."""
         with self._lock:
-            cfg = self._doc["config"]
+            cfg = _usable(self._doc["config"])[0]
         return {"keys": {**DEFAULT_KEYS, **copy.deepcopy(cfg.get("keys", {}))}, "layout": {**copy.deepcopy(DEFAULT_LAYOUT), **copy.deepcopy(cfg.get("layout", {}))},
                 "autostart": list(cfg.get("autostart", []))}
 

@@ -345,11 +345,11 @@ def test_a_purge_that_fails_part_way_changes_nothing_in_memory_and_a_retry_finis
         Path(f.path + ".corrupt-3").write_bytes(Path(f.path).read_bytes())          # a decodable quarantined copy
         calls, real = [], MF.atomic_write
 
-        def flaky(path, data, mode=None, calls=calls, real=real, fail_at=fail_at):
+        def flaky(path, data, mode=None, before_replace=None, calls=calls, real=real, fail_at=fail_at):
             calls.append(path)
             if len(calls) == fail_at:
                 raise OSError(errno.ENOSPC, "No space left on device")
-            return real(path, data, mode)
+            return real(path, data, mode, before_replace)
         monkeypatch.setattr(MF, "atomic_write", flaky)
         with pytest.raises(OSError):
             f2.purge(a, lambda s: s.address == addr("subject"))
