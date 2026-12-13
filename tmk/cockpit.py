@@ -1455,7 +1455,10 @@ class Cockpit:
             raise ValueError(f"{e}\nusage: {EVOLVE_USAGE}") from None
         res = evo.run(request, self._cancel, lambda t: self._status(t, working=True, brain="evolve"))
         self._brain_calls += len(res.candidates)
-        outsider = Trust.WEB if any(c.get("verdict") == "brain" and c.get("why") for c in res.candidates) else None   # a brain's error can quote a server
+        cwd, tools = self.runtime.cwd(), self.runtime.tools()
+        failed = any(c.get("verdict") == "brain" and c.get("why") for c in res.candidates)       # a brain's error can quote a server
+        read = any(self.gate.read_trust(P.line_effects(cmd, cwd, tools)) < Trust.MODEL for cmd, _ in request.examples)     # a mismatch quotes what a typed case printed
+        outsider = Trust.WEB if failed or read else None
         self._say_out(res.text, ":evolve", outsider)
         if res.candidates:
             cols = ["brain", "verdict", "tokens", "seconds", "why"]
