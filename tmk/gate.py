@@ -20,6 +20,7 @@ No message here holds a secret's value: they name kinds and effects only."""
 from __future__ import annotations
 
 import ipaddress
+import re
 from dataclasses import dataclass, replace
 from urllib.parse import urlsplit
 
@@ -156,8 +157,10 @@ class Gate:
     def claim(self, fx, trust) -> None:
         """Before a line runs: label what it will write WEB when its author or anything it reads is WEB. The label is stored first, so a kill,
         a cancel, a failed write or a full disk cannot leave web text unlabelled; P.Denied when it cannot be stored (nothing runs). A line
-        never clears a label."""
-        if self.labels and fx and fx.writes and min(trust, self.read_trust(fx)) < Trust.MODEL:
+        never clears a label. A line that may write anywhere (opaque) and comes from the web does not run."""
+        if self.labels and fx and (fx.writes or fx.opaque) and min(trust, self.read_trust(fx)) < Trust.MODEL:
+            if fx.opaque:        # it may write anywhere: nothing can be labelled, so nothing runs
+                raise P.Denied(f"provenance: this line comes from the web and what it writes cannot be known ({fx.opaque}), so it cannot be labelled; nothing ran")
             self._mark(self.labels, fx.writes)
 
     def mark_file(self, path, trust) -> None:
@@ -194,6 +197,11 @@ class Gate:
     def path_trust(self, path, cwd="/") -> Trust:
         """How far what is at `path` (and under it) can be trusted: what a listing of it printed is as good as that."""
         return self.labels.lowest(P.norm(path, cwd)) if self.labels else Trust.KEYBOARD
+
+    def names_trust(self, names, cwd="/") -> Trust:
+        """How far the names of a listing of the current folder can be trusted: whoever wrote a file chose its name, so each name is as good as
+        the label of its file (or of a folder above it)."""
+        return min((self.labels.of(P.norm(n, cwd)) for n in names), default=Trust.KEYBOARD) if self.labels else Trust.KEYBOARD
 
     def doc_trust(self, path) -> Trust:
         return self.doc_labels.of(path) if self.doc_labels else Trust.LOCAL
@@ -267,10 +275,24 @@ class Gate:
 _TEXT = "\n\t"      # what a source or a note may hold besides printable characters
 
 
+def _escape(c) -> str:
+    n = ord(c)
+    return f"\\x{n:02x}" if n < 0x100 else f"\\u{n:04x}" if n < 0x10000 else f"\\U{n:08x}"
+
+
 def _show(text, keep="") -> str:
     """The text with every character that is not printable (control, C1, direction, zero width ...) as a visible escape; `keep` stays."""
-    return "".join(c if c.isprintable() or c in keep else f"\\x{ord(c):02x}" if ord(c) < 0x100 else f"\\u{ord(c):04x}" if ord(c) < 0x10000
-                   else f"\\U{ord(c):08x}" for c in str(text))
+    return "".join(c if c.isprintable() or c in keep else _escape(c) for c in str(text))
+
+
+_RISKY = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")    # all but \t and \n: terminal codes, C1, direction overrides
+
+
+def defang(text) -> str:
+    """Text of any origin as a screen may show it: the characters a terminal acts on (ESC, CR, C1) or that reorder what is read (direction
+    overrides) become visible escapes, so nothing hides inside a sequence the terminal swallows. Zero-width and no-break spaces stay: pages
+    are full of them (a held action shows them too: Gate.describe)."""
+    return _RISKY.sub(lambda m: _escape(m[0]), text)
 
 
 def clip(s, n) -> str:

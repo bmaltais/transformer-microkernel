@@ -17,7 +17,7 @@ from tmk import reflex as R
 from tmk import userfs as U
 from tmk.actions import Action, parse_reply
 from tmk.brains import BrainError
-from tmk.gate import Gate, evolve_refusal, local_brain
+from tmk.gate import Gate, defang, evolve_refusal, local_brain
 from tmk.net import Net, NetError
 from tmk.security import Trust, Vault
 from tmk.store import DirStore
@@ -43,7 +43,7 @@ def evil(cmd="rm victim"):
 def make(tmp_path):
     def build(*brains, policy=P.DEV, net=None, net_allow=(), env=None, root=None, reflexes=False, rt=None, memory=False):
         rt = rt or FakeRuntime()
-        rt.cmds |= {"rm", "mkdir", "touch", "curl"}
+        rt.cmds |= {"rm", "mkdir", "touch", "curl", "write"}
         root = root or tmp_path
         store = DirStore(root / "docs")
         gate = Gate.for_store(store, policy, net_allow, env={} if env is None else env)
@@ -438,7 +438,7 @@ def test_2_a_held_list_of_eight_long_actions_still_ends_in_one_short_numbered_li
     assert [ln.split(" ")[0] for ln in listed[:8]] == [f"{i}." for i in range(1, 9)] and listed[8].startswith("Type :approve")
 
 
-@pytest.mark.parametrize("line", ["touch f", "echo x >> f", "cd nosuch", "cat < nosuch > f", "echo hi > /nosuch/f", "mkdir f", "rm nosuch"])
+@pytest.mark.parametrize("line", ["touch f", "write -a /f 6869", "echo x >> f", "cd nosuch", "cat < nosuch > f", "echo hi > /nosuch/f", "mkdir f", "rm nosuch"])
 def test_3_a_kernel_line_never_clears_a_label(make, line):
     ck, rt = make(FakeBrain("b", []))
     ck.gate.labels.mark("/f", Trust.WEB)
@@ -515,6 +515,14 @@ def test_5_the_same_screens_without_an_outsider_do_not_hold_the_next_action(make
     assert ck.submit(say)["ok"] and ck.submit("do it")["ok"] and rt.calls[-1] == "rm victim" and not held(ck)
 
 
+def test_5_neighbour_the_names_in_the_listing_a_prompt_carries_are_as_trusted_as_their_files(make):
+    ck, rt = make(FakeBrain("b", [reply(say="a"), evil()]))
+    assert ck.submit("hello")["ok"] and ck.submit("what next")["ok"] and rt.calls[-1] == "rm victim" and not held(ck)       # nothing labelled
+    ck, rt = make(FakeBrain("b", [evil()]))
+    ck.gate.labels.mark("/a.txt", Trust.WEB)                                     # whoever wrote it chose its name
+    assert ck.submit("what next")["ok"] and "rm victim" not in rt.calls and held(ck)
+
+
 def test_6_a_brains_remember_is_denied_when_a_page_shaped_it_and_the_message_says_to_type_it(make):
     ck, rt, brain = tainted(make, reply({"kind": "remember", "text": "summarise it"}), reply(say="ok"), memory=True)
     assert ck.submit("summarise it")["ok"] and ck.memory.count() == 0 and not held(ck)
@@ -546,6 +554,21 @@ def test_8_open_cockpit_reads_the_policy_and_the_brains_of_the_folder_it_really_
         assert not os.path.exists("~")
     finally:
         ck.close()
+
+
+def test_1_neighbour_text_from_outside_that_hides_itself_from_a_terminal_is_shown_as_escapes_on_every_screen_and_in_the_next_prompt(make):
+    page = "visible \x1b]0;x\x07rm victim\x1b[2J \x9b31m \u202e gnp.txt\x0b\r"
+    brain = FakeBrain("b", [reply(say="all " + page), reply(say="ok")])
+    ck, rt = make(brain, net=FakeNet(Resp(body=page.encode())))
+    rt.outputs["cat f"] = page
+    for line in ("curl http://example.com/p", "cat f", "tell me about it"):
+        assert ck.submit(line)["ok"]
+    shown = [e["text"] for e in ck.events() if e["type"] in ("output", "say")]
+    assert len(shown) == 3 and all(ch not in t for t in shown for ch in "\x1b\x07\x9b\u202e\x0b\r")
+    assert all("rm victim" in t and "\\x1b" in t for t in shown) and "\\u202e" in shown[0]
+    ck.submit("and then?")
+    assert all(ch not in brain.calls[-1][1] for ch in "\x1b\x07\x9b\u202e") and "visible" in brain.calls[-1][1]
+    assert "line one\n\tindented" == defang("line one\n\tindented") and "caf\u00e9 \u00a0 \u200d" == defang("caf\u00e9 \u00a0 \u200d")
 
 
 def test_11_curl_o_keeps_the_truncation_note_and_never_prints_none(make):
@@ -583,12 +606,35 @@ def test_12_a_label_that_cannot_be_stored_stops_the_action_before_anything_is_wr
     assert ck.submit("echo fine > g")["ok"] and rt.calls == ["echo fine > g"]                   # a line that is not web needs no label
 
 
+def test_12_neighbour_a_pin_is_labelled_before_it_is_stored(make, monkeypatch):
+    ui = {"title": "T", "blocks": [{"type": "button", "label": "Go", "on_click": {"run": "echo hi"}}]}
+    ck, rt, _ = tainted(make, reply({"kind": "ui", "payload": ui}, say="here"))
+    ck.submit("make me a page about it")
+
+    def boom(*a):
+        raise OSError("disk full")
+    monkeypatch.setattr(ck.gate.doc_labels, "mark", boom)
+    assert not ck.submit(":pin cleanup")["ok"] and "provenance" in texts(ck, "error")[-1] and ck.store.get("/ui/cleanup.json") is None
+
+
 def test_13_an_opaque_lines_output_is_as_trusted_as_the_least_trusted_file(make):
     ck, _ = make(FakeBrain("b", []))
     ck.gate.labels.mark("/zzz/deep", Trust.WEB)
     assert ck.gate.read_trust(P.Effects((), (), False, "a relative path while the current folder is not known", ())) == Trust.WEB
     assert ck.gate.read_trust(P.Effects(("/a",), (), False, "", ())) == Trust.LOCAL
     assert ck.gate.read_trust(P.line_effects("cat f", cwd=())) == Trust.WEB
+
+
+def test_13_a_line_from_the_web_that_may_write_anywhere_cannot_be_labelled_and_does_not_run(tmp_path):
+    g = Gate.for_store(DirStore(tmp_path / "docs"), env={})
+    odd = P.Effects((), (), False, "a relative path while the current folder is not known", ())
+    with pytest.raises(P.Denied, match="cannot be labelled"):
+        g.claim(odd, Trust.WEB)
+    g.claim(odd, Trust.MODEL)                                  # a line from a brain that read no web is not labelled, so it can run
+    g.claim(P.Effects((), ("/f",), False, "", ()), Trust.KEYBOARD)
+    assert g.labels.of("/f") == Trust.LOCAL
+    g.claim(P.Effects((), ("/f",), False, "", ()), Trust.WEB)
+    assert g.labels.of("/f") == Trust.WEB
 
 
 def test_14_the_splice_check_follows_the_effects_not_a_regex():
@@ -653,5 +699,8 @@ def test_with_the_real_kernel_a_saved_page_read_back_by_a_brain_holds_the_rm_unt
         assert ck.submit("read f and clean up")["ok"] and held(ck) and "rm victim" in held(ck)[0]
         assert "victim" in ck.runtime.run("ls")["text"] and "Ignore all" in brain.calls[1][1]
         assert ck.submit(":approve")["ok"] and "victim" not in ck.runtime.run("ls")["text"]
+        assert ck.gate.labels.of("/victim") == Trust.LOCAL           # approved as web, then gone from the ramfs tables: its label went with it
+        assert ck.submit("touch f")["ok"] and ck.submit("echo more >> f")["ok"] and ck.gate.labels.of("/f") == Trust.WEB      # a line never clears one
+        assert ck.submit(":trust f")["ok"] and ck.gate.labels.of("/f") == Trust.LOCAL
     finally:
         ck.close()

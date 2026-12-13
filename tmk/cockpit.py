@@ -38,7 +38,7 @@ from . import policy as P
 from .actions import Action, parse_reply
 from .assoc import distinctive, looks_like_secret, mentions, order_by_relevance, words
 from .brains import Attachment, BrainError, classify_task
-from .gate import Gate
+from .gate import Gate, defang
 from .gate import clip as _clip
 from .memory import SECRET
 from .reflex import key as reflex_key
@@ -293,6 +293,8 @@ class Cockpit:
 
     def _emit(self, type_, trust=None, record=True, **fields):
         """`trust` is what the prompts that quote this text count it as (LOCAL when not given); `record=False` keeps it out of them."""
+        if isinstance(fields.get("text"), str):
+            fields["text"] = defang(fields["text"])      # no screen is driven by a page, and nothing hides in a sequence a terminal swallows
         with self._lock:
             self._seq += 1
             ev = {"id": self._seq, "turn": self._turn, "type": type_, **fields}
@@ -776,6 +778,7 @@ class Cockpit:
         names = self._listing()
         if names:
             parts.append(_data("current directory", g.scrub(" ".join(names)), 400))
+            low = min(low, g.names_trust(names, self.runtime.cwd()))
         shown, used = [], 0
         for path, note in self._notes(text):
             if used >= 2000:
@@ -1051,8 +1054,11 @@ class Cockpit:
             raise ValueError("a pin name is 1 to 40 characters of a-z, 0-9, _ and -")
         if ui not in self._uis:
             raise UIError("unknown or expired ui")
+        try:
+            self.gate.mark_doc(f"/ui/{name}.json", self._ui_trust.get(ui, Trust.LOCAL))     # a pin keeps the trust of the UI it came from: stored first
+        except P.Denied as e:
+            raise ValueError(str(e)) from None
         self.store.put(f"/ui/{name}.json", json.dumps(self._uis[ui]).encode())
-        self.gate.mark_doc(f"/ui/{name}.json", self._ui_trust.get(ui, Trust.LOCAL))     # a pin keeps the trust of the UI it came from
 
     def open_pin(self, name):
         data = self.store.get(f"/ui/{name}.json") if _PIN.match(name or "") else None
