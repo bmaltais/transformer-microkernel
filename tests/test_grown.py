@@ -122,6 +122,19 @@ def test_delete_then_rename_into_the_freed_name_and_rename_chains_and_a_swap_thr
     assert new[0]["source"] == "int main() { return 1; }" and new[1]["source"] == "int main() { return 2; }" 
 
 
+def test_f5_6_a_tool_renamed_into_a_freed_name_without_a_usage_is_described_by_its_name_not_by_the_usage_of_the_tool_that_had_it():
+    """`[remove aa, rename nou aa]`: the manifest takes a usage from the old description when the journal has none, and it is looked up by name."""
+    from tmk import manifest as MF
+    from tmk.userfs import tool_capabilities
+    old = MF.Manifest("s", tool_capabilities([tool("aa", usage="aa -x FILE"), tool("nou")], None), 1, (MF.Entry(1, "now", "user", "built"),), "x")
+    assert {c.name: c.example for c in old.capabilities} == {"aa": "aa -x FILE", "nou": "nou"}
+    cur = [tool("aa", usage="aa -x FILE"), tool("nou"), tool("kept", usage="kept FILE")]
+    new, why = G.plan(cur, [("remove", "aa"), ("rename", "nou", "aa")], BASE)
+    assert why == "" and {c.name: c.example for c in tool_capabilities(new, old)} == {"aa": "aa", "kept": "kept FILE"}
+    new, why = G.plan([tool("nou", usage="nou FILE")], [("rename", "nou", "aa")], BASE)           # a usage that it has still follows the name
+    assert why == "" and new[0]["usage"] == "aa FILE"
+
+
 def test_a_rename_is_marked_so_that_it_wins_over_a_src_file_and_so_does_an_entry_with_a_source():
     typed = {"kind": "tas", "name": "a", "frame": frame("a")}            # a typed `tas`: no source, nothing marks it
     assert not G.owns_name(typed) and G.owns_name(tool("a")) and not G.owns_name({"kind": "wfs", "path": "/f", "source": "x"})

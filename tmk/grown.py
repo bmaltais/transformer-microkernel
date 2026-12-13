@@ -98,7 +98,7 @@ def plan(entries, edits, base):
     later rename, a rename chain or a swap of two names through a third works, and a tool built earlier in the list can be renamed or
     removed. Edits: ("remove", name), ("rename", old, new), ("build", name, source).
     A build of a new name appends an entry that has no frame yet; a build of a grown name replaces it in place, and keeps none of its tags:
-    the entry is the source, the usage and the tag of the edit only. A rename keeps every key of the entry (its usage under the new name, the
+    the entry is the source, the usage and the tag of the edit only. A rename keeps every key of the entry (its usage under the new name, or the new name alone when it has none, the
     `web` tag, a key a later feature adds).
     A tool of a pack (`:compile` trusts that tag) can be removed, not renamed or replaced; an older text tool can be removed or replaced."""
     cur = [dict(e) for e in entries]
@@ -138,8 +138,10 @@ def plan(entries, edits, base):
             if e.get("kind") != "tas":
                 return None, f"{name} is an older tool without a frame: it can be removed, not renamed"
             moved = {**e, "name": to, "renamed": True}
-            if isinstance(e.get("usage"), str) and e["usage"].split()[:1] == [name]:    # the usage line starts with the tool's name
-                moved["usage"] = to + e["usage"][len(name):]
+            usage = e.get("usage")
+            # The usage line starts with the tool's name. A tool with none gets its new name: with no usage in its entry the manifest would look
+            # one up by name in the old description, and `remove aa, rename nou aa` would show the removed aa's.
+            moved["usage"] = to + usage[len(name):] if isinstance(usage, str) and usage.split()[:1] == [name] else to
             if "frame" in e:
                 moved["frame"] = rename_frame(e["frame"], to)
             if isinstance(e.get("source"), str):
