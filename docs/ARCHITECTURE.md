@@ -3,7 +3,8 @@
 ## Execution
 `kernel/microkernel.c` + builtins -> wasm32 -> lowered program -> FFN weights (template-MILP Futamura bake) ->
 `engine/tmk_engine` runs it one token per instruction step, using hard attention (convex-hull / exact vector heads)
-over the KV history as memory. The live shell keeps one engine process. Host lines are injected at wait_input
+over the KV history as memory. At build time `tmk/fuse.py` compiles those weights, all but the program ROM, to integer code
+with the same tokens (`engine/fused.h`); the engine uses it when the weights' hash matches. The live shell keeps one engine process. Host lines are injected at wait_input
 points; there is no replay. Tools are added by **zero-replay live splices**: new knot neurons plus a branch in the
 ext chain. Each splice is checked by the `post` self-test under the per-turn watchdog and rolled back on failure.
 
@@ -15,7 +16,7 @@ bounds-checked. Writes go through temp file + fsync + rename, and the previous g
 | Layer | Type | Status | Content |
 |---|---|---|---|
 | `base.tmk` (Base ROM) | BASE=0 | M2 | Immutable kernel + core builtins (`sh ls cat write rm post tc tas persist` ...), built from the repo (`build-out/`). Updated only by `git pull` + `./build.sh`. |
-| `user-fs.tmk` | USER_FS=1 | M2 | Sparse, address-keyed ramfs table (one entry per live path, plus cwd). Rewritten atomically from the live table on `:sync` and on clean exit. Mounted after the base boot checkpoint. A failed mount disables write-back. A layer that crashes the engine is quarantined, and the newest rollback slot is mounted. |
+| `user-fs.tmk` | USER_FS=1 | M2 | Sparse, address-keyed ramfs table (one entry per live path, plus cwd). Rewritten atomically from the live table on `:sync` and on clean exit. Written straight into the ramfs tables after the base boot checkpoint (`tmk/dma.py`; typed into the shell only if the ramfs cannot hold it as is). A failed mount disables write-back. A layer that crashes the engine is quarantined, and the newest rollback slot is mounted. |
 | `user-code.tmk` | USER_CODE=2 | M2 | Metadata for user tools compiled in-weights from `/src/*.c` and `/src/builtins/*.c` (`tc` -> `tas` -> splice), stamped with `base_abi_hash`. On a mismatch the working kernel and `<state>/kernel` are reset to the new ROM (user builtins kept) and the sources are rebuilt. |
 | `reflex.tmk` | REFLEX=3 | planned (M4) | Fast learned intent -> action reflexes in disjoint residual slots. |
 | `memory.tmk` | MEMORY=4 | planned (M4) | Continual side memory (episodic facts, `/etc/memory` consolidation). |
