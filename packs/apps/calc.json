@@ -1,0 +1,495 @@
+{
+ "name": "calc",
+ "def": {
+  "title": "Calculator",
+  "about": "A calculator: chained operations, repeated equals, percent, sign, history, keyboard.",
+  "icon": "calc",
+  "key": "f9",
+  "window": {
+   "w": 300,
+   "h": 480
+  },
+  "state": {
+   "cur": "0",
+   "acc": 0,
+   "op": "",
+   "fresh": true,
+   "rep_op": "",
+   "rep_val": 0,
+   "expr": "",
+   "hist": [],
+   "res": 0,
+   "la": 0,
+   "lo": "",
+   "lb": 0
+  },
+  "on": {
+   "digit": {
+    "args": [
+     "d"
+    ],
+    "do": [
+     {
+      "set": {
+       "cur": "=d if fresh or cur == \"0\" else (cur + d if len(cur) < 15 else cur)",
+       "fresh": false,
+       "expr": "=expr if op != \"\" else \"\""
+      }
+     }
+    ]
+   },
+   "dot": {
+    "do": [
+     {
+      "set": {
+       "cur": "=\"0.\" if fresh else (cur if contains(cur, \".\") else cur + \".\")",
+       "fresh": false,
+       "expr": "=expr if op != \"\" else \"\""
+      }
+     }
+    ]
+   },
+   "operator": {
+    "args": [
+     "o"
+    ],
+    "do": [
+     {
+      "if": "=op != \"\" and not fresh",
+      "then": [
+       {
+        "set": {
+         "res": "=(acc + if_none(num(cur), 0) if op == \"+\" else acc - if_none(num(cur), 0) if op == \"−\" else acc * if_none(num(cur), 0) if op == \"×\" else (acc / if_none(num(cur), 0) if if_none(num(cur), 0) != 0 else None))"
+        }
+       },
+       {
+        "set": {
+         "cur": "=\"Error\" if res == None or abs(res) > 1e99 else str(round(res, 10))",
+         "acc": "=0 if res == None or abs(res) > 1e99 else res"
+        }
+       }
+      ],
+      "else": [
+       {
+        "set": {
+         "acc": "=if_none(num(cur), 0)"
+        }
+       }
+      ]
+     },
+     {
+      "set": {
+       "op": "=\"\" if cur == \"Error\" else o",
+       "fresh": true,
+       "rep_op": "",
+       "expr": "=\"\" if cur == \"Error\" else str(round(acc, 10)) + \" \" + o"
+      }
+     }
+    ]
+   },
+   "equals": {
+    "do": [
+     {
+      "set": {
+       "lo": "",
+       "la": 0,
+       "lb": 0
+      }
+     },
+     {
+      "if": "=op != \"\"",
+      "then": [
+       {
+        "set": {
+         "la": "=acc",
+         "lo": "=op",
+         "lb": "=if_none(num(cur), 0)"
+        }
+       }
+      ],
+      "else": [
+       {
+        "if": "=rep_op != \"\"",
+        "then": [
+         {
+          "set": {
+           "la": "=if_none(num(cur), 0)",
+           "lo": "=rep_op",
+           "lb": "=rep_val"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "if": "=lo != \"\"",
+      "then": [
+       {
+        "set": {
+         "res": "=(la + lb if lo == \"+\" else la - lb if lo == \"−\" else la * lb if lo == \"×\" else (la / lb if lb != 0 else None))"
+        }
+       },
+       {
+        "set": {
+         "cur": "=\"Error\" if res == None or abs(res) > 1e99 else str(round(res, 10))",
+         "acc": "=0 if res == None or abs(res) > 1e99 else res",
+         "op": "",
+         "fresh": true,
+         "rep_op": "=\"\" if res == None or abs(res) > 1e99 else lo",
+         "rep_val": "=lb",
+         "expr": "=str(round(la, 10)) + \" \" + lo + \" \" + str(round(lb, 10)) + \" =\"",
+         "hist": "=slice([str(round(la, 10)) + \" \" + lo + \" \" + str(round(lb, 10)) + \" = \" + (\"Error\" if res == None or abs(res) > 1e99 else str(round(res, 10)))] + hist, 0, 6)"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "percent": {
+    "do": [
+     {
+      "set": {
+       "cur": "=str(round(acc * if_none(num(cur), 0) / 100 if op != \"\" else if_none(num(cur), 0) / 100, 10))",
+       "fresh": "=op == \"\""
+      }
+     }
+    ]
+   },
+   "sign": {
+    "do": [
+     {
+      "set": {
+       "cur": "=cur if cur == \"Error\" or if_none(num(cur), 0) == 0 else (slice(cur, 1) if startswith(cur, \"-\") else \"-\" + cur)",
+       "fresh": "=fresh and op == \"\""
+      }
+     }
+    ]
+   },
+   "back": {
+    "do": [
+     {
+      "set": {
+       "cur": "=cur if fresh else (\"0\" if len(cur) <= 1 or (len(cur) == 2 and startswith(cur, \"-\")) else slice(cur, 0, len(cur) - 1))"
+      }
+     }
+    ]
+   },
+   "clear": {
+    "do": [
+     {
+      "set": {
+       "cur": "0",
+       "acc": 0,
+       "op": "",
+       "fresh": true,
+       "rep_op": "",
+       "rep_val": 0,
+       "expr": ""
+      }
+     }
+    ]
+   },
+   "clearhist": {
+    "do": [
+     {
+      "set": {
+       "hist": []
+      }
+     }
+    ]
+   }
+  },
+  "keys": {
+   "0": [
+    "digit",
+    "0"
+   ],
+   "1": [
+    "digit",
+    "1"
+   ],
+   "2": [
+    "digit",
+    "2"
+   ],
+   "3": [
+    "digit",
+    "3"
+   ],
+   "4": [
+    "digit",
+    "4"
+   ],
+   "5": [
+    "digit",
+    "5"
+   ],
+   "6": [
+    "digit",
+    "6"
+   ],
+   "7": [
+    "digit",
+    "7"
+   ],
+   "8": [
+    "digit",
+    "8"
+   ],
+   "9": [
+    "digit",
+    "9"
+   ],
+   ".": [
+    "dot"
+   ],
+   ",": [
+    "dot"
+   ],
+   "+": [
+    "operator",
+    "+"
+   ],
+   "-": [
+    "operator",
+    "−"
+   ],
+   "*": [
+    "operator",
+    "×"
+   ],
+   "x": [
+    "operator",
+    "×"
+   ],
+   "/": [
+    "operator",
+    "÷"
+   ],
+   "enter": [
+    "equals"
+   ],
+   "=": [
+    "equals"
+   ],
+   "%": [
+    "percent"
+   ],
+   "n": [
+    "sign"
+   ],
+   "backspace": [
+    "back"
+   ],
+   "c": [
+    "clear"
+   ],
+   "delete": [
+    "clear"
+   ]
+  },
+  "view": [
+   {
+    "type": "display",
+    "text": "=cur",
+    "sub": "=expr",
+    "align": "right",
+    "tone": "=\"err\" if cur == \"Error\" else None"
+   },
+   {
+    "type": "buttons",
+    "columns": 4,
+    "items": [
+     {
+      "label": "AC",
+      "tone": "err",
+      "on_click": {
+       "on": "clear"
+      }
+     },
+     {
+      "label": "⌫",
+      "on_click": {
+       "on": "back"
+      }
+     },
+     {
+      "label": "%",
+      "on_click": {
+       "on": "percent"
+      }
+     },
+     {
+      "label": "÷",
+      "tone": "accent",
+      "on_click": {
+       "on": "operator",
+       "with": [
+        "÷"
+       ]
+      }
+     },
+     {
+      "label": "7",
+      "on_click": {
+       "on": "digit",
+       "with": [
+        "7"
+       ]
+      }
+     },
+     {
+      "label": "8",
+      "on_click": {
+       "on": "digit",
+       "with": [
+        "8"
+       ]
+      }
+     },
+     {
+      "label": "9",
+      "on_click": {
+       "on": "digit",
+       "with": [
+        "9"
+       ]
+      }
+     },
+     {
+      "label": "×",
+      "tone": "accent",
+      "on_click": {
+       "on": "operator",
+       "with": [
+        "×"
+       ]
+      }
+     },
+     {
+      "label": "4",
+      "on_click": {
+       "on": "digit",
+       "with": [
+        "4"
+       ]
+      }
+     },
+     {
+      "label": "5",
+      "on_click": {
+       "on": "digit",
+       "with": [
+        "5"
+       ]
+      }
+     },
+     {
+      "label": "6",
+      "on_click": {
+       "on": "digit",
+       "with": [
+        "6"
+       ]
+      }
+     },
+     {
+      "label": "−",
+      "tone": "accent",
+      "on_click": {
+       "on": "operator",
+       "with": [
+        "−"
+       ]
+      }
+     },
+     {
+      "label": "1",
+      "on_click": {
+       "on": "digit",
+       "with": [
+        "1"
+       ]
+      }
+     },
+     {
+      "label": "2",
+      "on_click": {
+       "on": "digit",
+       "with": [
+        "2"
+       ]
+      }
+     },
+     {
+      "label": "3",
+      "on_click": {
+       "on": "digit",
+       "with": [
+        "3"
+       ]
+      }
+     },
+     {
+      "label": "+",
+      "tone": "accent",
+      "on_click": {
+       "on": "operator",
+       "with": [
+        "+"
+       ]
+      }
+     },
+     {
+      "label": "±",
+      "on_click": {
+       "on": "sign"
+      }
+     },
+     {
+      "label": "0",
+      "on_click": {
+       "on": "digit",
+       "with": [
+        "0"
+       ]
+      }
+     },
+     {
+      "label": ".",
+      "on_click": {
+       "on": "dot"
+      }
+     },
+     {
+      "label": "=",
+      "tone": "ok",
+      "on_click": {
+       "on": "equals"
+      }
+     }
+    ]
+   },
+   {
+    "type": "text",
+    "text": "=\"History\\n\" + join(hist, \"\\n\")",
+    "tone": "dim",
+    "show": "=len(hist) > 0"
+   },
+   {
+    "type": "buttons",
+    "columns": 1,
+    "show": "=len(hist) > 0",
+    "items": [
+     {
+      "label": "Clear history",
+      "on_click": {
+       "on": "clearhist"
+      }
+     }
+    ]
+   }
+  ]
+ }
+}

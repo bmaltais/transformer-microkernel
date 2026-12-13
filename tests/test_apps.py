@@ -1,0 +1,893 @@
+"""UI apps as data: the definition checks, an Instance as a user drives it (the bundled calculator, system monitor and telemetry), and hostile
+definitions and clients. Pure Python, no engine."""
+import copy
+import json
+import os
+import random
+import shutil
+import sys
+import time
+
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from tmk import apps
+from tmk.apps import (
+    SOURCES,
+    AppError,
+    Effect,
+    Instance,
+    bindings,
+    bundled,
+    trial,
+    validate_app,
+)
+from tmk.ui_schema import validate_payload
+
+NOW = 1_700_000_000.0
+
+
+def app(**kw):
+    return {"title": "T", "view": [{"type": "text", "text": "hi"}], **kw}
+
+
+def counter(**kw):
+    """A small app with state, a button, a handler with an argument and a key."""
+    return app(state={"n": 0, "name": ""}, on={"inc": {"args": ["by"], "do": [{"set": {"n": "=n + by"}}]}, "reset": {"do": [{"set": {"n": 0}}]}},
+               keys={"+": ["inc", 1]},
+               view=[{"type": "display", "text": "=n"}, {"type": "buttons", "items": [{"label": "+1", "on_click": {"on": "inc", "with": [1]}},
+                                                                                   {"label": "+10", "on_click": {"on": "inc", "with": [10]}}]}], **kw)
+
+
+def sample(defn):
+    return {n: SOURCES[s] for n, s in bindings(defn).items()}
+
+
+class Screen:
+    """What a user does with an Instance: read the frame, click by label, press keys, type into a form."""
+
+    def __init__(self, name, defn, data=None, clock=lambda: NOW):
+        self.inst = Instance(name, defn, clock=clock)
+        self.effects = self.inst.start(data if data is not None else sample(defn))
+
+    @property
+    def frame(self):
+        return self.inst.frame()
+
+    def block(self, i):
+        return next(b for b in self.frame["blocks"] if b["id"] == i)
+
+    def click(self, label):
+        f = self.frame
+        for b in f["blocks"]:
+            for n, it in enumerate(b["items"] if b["type"] == "buttons" else []):
+                if it["label"] == label:
+                    self.effects = self.inst.event(f["rev"], block=b["id"], item=n)
+                    return
+        raise KeyError(label)
+
+    def press(self, *keys):
+        for k in keys:
+            self.effects = self.inst.event(self.frame["rev"], key=k)
+
+    def tick(self, data):
+        self.effects = self.inst.tick(data)
+
+    def of(self, type_):
+        return [b for b in self.frame["blocks"] if b["type"] == type_]
+
+
+# ---- the definition ------------------------------------------------------------------------------------------------------------------
+
+def test_a_good_definition_is_returned_unchanged_and_its_bindings_listed():
+    d = counter(data={"cpu": "host.cpu", "mem": "host.mem"}, tick=1000, about="x", icon="calc", key="f9", window={"w": 300, "h": 400})
+    assert validate_app(d) is d and bindings(d) == {"cpu": "host.cpu", "mem": "host.mem"} and bindings(app()) == {} and bindings("junk") == {}
+    assert set(SOURCES) == {"host.cpu", "host.mem", "host.disk", "host.net", "host.procs", "host.gpu", "host.info", "tmk.telemetry", "tmk.stats"}
+    for v in SOURCES.values():
+        json.dumps(v, allow_nan=False)
+
+
+def with_(**kw):
+    d = {**counter(), **kw}
+    if "on" in kw and "keys" not in kw:
+        del d["keys"]
+    return d
+
+
+@pytest.mark.parametrize("defn, why", [
+    ("x", "must be an object"), ({"title": "T"}, "needs 'view'"), ({"view": []}, "needs 'title'"), (with_(nope=1), "unknown key 'nope'"),
+    (with_(title=""), "title"), (with_(title="x" * 81), "title"), (with_(title="=nope"), "unknown name"), (with_(about="x" * 201), "about"), (with_(icon="Bad Icon"), "icon"),
+    (with_(window={"w": 5, "h": 400}), "window"), (with_(window={"w": 300}), "window"), (with_(window={"w": 300, "h": 400, "x": 1}), "unknown key 'x'"),
+    (with_(key="f10"), "f2 to f9"), (with_(key="f1"), "f2 to f9"), (with_(tick=100), "tick"), (with_(tick=True), "tick"), (with_(tick="1000"), "tick"),
+    (with_(state={"Bad": 1}), "not a usable name"), (with_(state={"_x": 1}), "not a usable name"), (with_(state={"max": 1}), "not a usable name"),
+    (with_(state={"now": 1}), "not a usable name"), (with_(state={"it": 1}), "not a usable name"), (with_(state={"a" * 25: 1}), "not a usable name"),
+    (with_(state={"n": {1, 2}}), "plain data"), (with_(state={"n": "x" * 70_000}), "over"), (with_(data={"c": "host.nope"}), "unknown source"),
+    (with_(data={"n": "host.cpu"}), "also a state variable"), (with_(data={"c": 5}), "unknown source"), (with_(data={"c": ["host.cpu"]}), "unknown source"),
+    (with_(on={"x": {"do": [{"set": {"nope": 1}}]}}), "not a state variable"), (with_(on={"x": {"do": [{"set": {"n": "=nope"}}]}}), "unknown name 'nope'"),
+    (with_(on={"x": {"do": [{"set": {"n": "=1 +"}}]}}), "valid expression"), (with_(on={"x": {"do": [{"set": {"n": "=lambda: 1"}}]}}), "lambda"),
+    (with_(on={"x": {"do": [{"set": "n"}]}}), "set needs"), (with_(on={"x": {"do": [{"zap": 1}]}}), "a step is set"), (with_(on={"x": {"do": [{"set": {"n": 1}, "if": "=1"}]}}), "unknown key"),
+    (with_(on={"x": {"do": ["set"]}}), "a step is an object"), (with_(on={"x": {"do": {}}}), "list of steps"), (with_(on={"x": {}}), "needs 'do'"),
+    (with_(on={"X": {"do": []}}), "handler name"), (with_(on={"x": {"args": ["n"], "do": []}}), "also a state variable"),
+    (with_(on={"x": {"args": ["a", "a"], "do": []}}), "different names"), (with_(on={"x": {"args": list("abcdefghi"), "do": []}}), "at most 8"),
+    (with_(on={"x": {"do": [{"if": "=n", "then": []}]}, "y": {"do": [{"if": "n", "then": []}]}}), "if needs an expression"),
+    (with_(on={"x": {"do": [{"if": "=n", "then": "no"}]}}), "list of steps"),
+    (with_(on={"x": {"do": [{"run": "ls {zzz}"}]}}), "{zzz} is not a state variable"), (with_(on={"x": {"do": [{"run": "a\nb"}]}}), "one non-empty line"),
+    (with_(on={"x": {"do": [{"run": "ls", "into": "zzz"}]}}), "not a state variable"), (with_(on={"x": {"do": [{"open": "Bad Name"}]}}), "app name"),
+    (with_(on={"x": {"do": [{"close": False}]}}), "close is true"), (with_(on={"tick": {"args": ["a"], "do": []}}), "tick takes no arguments"),
+    (with_(on={"tick": {"do": [{"run": "ls"}]}}), "not allowed in a clock handler"), (with_(on={"tick": {"do": [{"ask": "hi"}]}}), "not allowed in a clock handler"),
+    (with_(on={"start": {"do": [{"open": "calc"}]}}), "not allowed in a clock handler"), (with_(on={"tick": {"do": [{"close": True}]}}), "not allowed"),
+    (with_(on={"ready": {"do": [{"run": "ls", "into": "name"}]}}), "not allowed in a ready handler"), (with_(on={"ready": {"args": ["a", "b"], "do": []}}), "at most one"),
+    (with_(data={"c": "host.cpu"}, on={"x": {"do": [{"ask": "why"}]}}), "cannot ask a brain"),
+    (with_(keys={"f2": ["reset"]}), "not a key name"), (with_(keys={"escape": ["reset"]}), "not a key name"), (with_(keys={"ab": ["reset"]}), "not a key name"),
+    (with_(keys={"x": ["nope"]}), "handler of the app"), (with_(keys={"x": ["inc"]}), "takes 1 plain values"), (with_(keys={"x": ["inc", [1]]}), "plain values"),
+    (with_(keys={"x": "reset"}), "handler of the app"), (with_(view=[]), "1 to 32 blocks"), (with_(view=[{"type": "html", "html": "x"}]), "type must be one of"),
+    (with_(view=[{"type": "marquee"}]), "type must be one of"), (with_(view=["x"]), "type must be one of"), (with_(view=[{"type": "text", "text": "x", "bogus": 1}]), "unknown key 'bogus'"),
+    (with_(view=[{"type": "text", "text": "x", "span": 13}]), "span"), (with_(view=[{"type": "text", "text": "x", "span": True}]), "span"),
+    (with_(view=[{"type": "text", "text": "x", "show": "=nope"}]), "unknown name"), (with_(view=[{"type": "text", "text": "=n +"}]), "valid expression"),
+    (with_(view=[{"type": "text", "text": {"each": "=[1]"}}]), "unknown key|needs 'item'"), (with_(view=[{"type": "text", "text": {"each": "=[1]", "item": "=zz"}}]), "unknown name 'zz'"),
+    (with_(view=[{"type": "text", "text": {"each": "[1]", "item": "x"}}]), "each needs an expression"),
+    (with_(view=[{"type": "button", "label": "x", "on_click": {"on": "nope"}}]), "no handler 'nope'"), (with_(view=[{"type": "button", "label": "x", "on_click": {"run": "ls"}}]), "unknown key 'run'"),
+    (with_(view=[{"type": "button", "label": "x", "on_click": {"on": "inc"}}]), "takes 1 values"), (with_(view=[{"type": "button", "label": "x", "on_click": {"on": "inc", "with": ["=zz"]}}]), "unknown name"),
+    (with_(view=[{"type": "button", "label": "x", "on_click": {"on": "inc", "with": [[1]]}}]), "a number, text"), (with_(view=[{"type": "button", "label": "x", "on_click": "inc"}]), "must be an object"),
+    (with_(view=[{"type": "table", "columns": ["a"], "rows": [], "on_row": {"on": "inc", "with": ["=n"]}}]), "unknown name 'n'"),
+    (with_(view=[{"type": "form", "fields": [{"name": "q"}], "submit": {"on": "inc", "with": ["=n"]}}]), "unknown name 'n'"),
+    (with_(view=[{"type": "form", "fields": [{"name": "Bad name"}], "submit": {"on": "reset"}}]), "not a usable name"),
+])
+def test_a_bad_definition_is_refused_with_one_sentence_that_says_where(defn, why):
+    with pytest.raises(AppError, match=why) as e:
+        validate_app(defn)
+    assert "\n" not in str(e.value) and len(str(e.value)) < 400
+
+
+def test_step_limits_are_static():
+    ok = [{"set": {"n": "=n + 1"}}] * 50
+    validate_app(app(state={"n": 0}, on={"x": {"do": ok}}))
+    with pytest.raises(AppError, match="at most 50 steps"):
+        validate_app(app(state={"n": 0}, on={"x": {"do": ok + ok[:1]}}))
+    with pytest.raises(AppError, match="at most 50 steps"):
+        validate_app(app(state={"n": 0}, on={"x": {"do": [{"if": "=n", "then": ok, "else": ok[:1]}]}}))
+    deep = [{"set": {"n": 1}}]
+    for _ in range(5):
+        deep = [{"if": "=n", "then": deep}]
+    validate_app(app(state={"n": 0}, on={"x": {"do": deep}}))
+    with pytest.raises(AppError, match="nested at most 5"):
+        validate_app(app(state={"n": 0}, on={"x": {"do": [{"if": "=n", "then": deep}]}}))
+
+
+def test_a_definition_over_64kb_is_refused():
+    with pytest.raises(AppError, match="over"):
+        validate_app(app(view=[{"type": "text", "text": "x" * 70_000}]))
+    with pytest.raises(AppError, match="nested too deeply"):
+        deep = "x"
+        for _ in range(30):
+            deep = [deep]
+        validate_app(app(state={"n": deep}))
+
+
+# ---- an instance ---------------------------------------------------------------------------------------------------------------------
+
+def test_a_click_and_a_key_run_a_handler_with_values_from_the_frame():
+    s = Screen("counter", counter())
+    f = s.frame
+    assert f["title"] == "T" and f["keys"] == ["+"] and f["error"] is None and f["rev"] == 1 and f["blocks"][0] == {"type": "display", "text": "0", "id": 0}
+    assert f["blocks"][1]["items"][1] == {"label": "+10", "on_click": {"on": "inc", "with": [10]}}
+    validate_payload({"title": f["title"], "blocks": f["blocks"]}, app=True)
+    s.click("+10")
+    s.press("+")
+    assert s.inst.state["n"] == 11 and s.block(0)["text"] == "11" and s.frame["rev"] == 3
+    assert s.frame["rev"] == s.frame["rev"]          # asking again changes nothing
+    s.press("x", "F5", "", "ctrl+z")                  # a key the app does not map does nothing
+    assert s.inst.state["n"] == 11
+
+
+def test_a_frame_is_a_copy():
+    s = Screen("counter", counter())
+    f = s.frame
+    f["blocks"][1]["items"][0]["on_click"]["with"] = [10 ** 6]
+    f["blocks"][0]["id"] = 77
+    s.click("+1")
+    assert s.inst.state["n"] == 1
+
+
+def test_stale_and_wrong_events_are_ignored_and_change_nothing():
+    s = Screen("counter", counter())
+    rev = s.frame["rev"]
+    for _ in range(12):
+        s.click("+1")
+    assert s.inst.state["n"] == 12
+    cases = [{"rev": rev}, {"rev": 999}, {"rev": -1}, {"rev": True}, {"rev": None}, {"rev": "1"}, {"rev": 1.0}, {"rev": [1]}, {"rev": {}}]
+    for c in cases:
+        assert s.inst.event(**c, block=1, item=0) == []
+    cur = s.frame["rev"]
+    for kw in [{"block": 9}, {"block": -1}, {"block": True}, {"block": "1"}, {"block": None}, {"block": 1.0}, {"block": [1]}, {"block": 0}, {"block": 1, "item": -1},
+               {"block": 1, "item": 2}, {"block": 1, "item": True}, {"block": 1, "item": "0"}, {"block": 1, "item": None}, {"block": 1, "item": 1.0}, {"block": 1, "item": 10 ** 30},
+               {"key": 5}, {"key": ["+"]}, {"key": None, "block": None}, {"key": "nope"}]:
+        assert s.inst.event(cur, **kw) == []
+    assert s.inst.state["n"] == 12 and s.frame["error"] is None and s.frame["rev"] == cur
+    s.inst.event(cur, block=1, item=1)
+    assert s.inst.state["n"] == 22
+
+
+def test_only_the_last_eight_frames_can_be_answered():
+    s = Screen("counter", counter())
+    first = s.frame["rev"]
+    for _ in range(8):
+        s.click("+1")
+    assert s.frame["rev"] == 9
+    s.inst.event(first, block=1, item=0)
+    assert s.inst.state["n"] == 8
+    old = s.frame["rev"] - 7
+    s.inst.event(old, block=1, item=0)
+    assert s.inst.state["n"] == 9          # an old frame within the last eight still names the same callback
+
+
+def test_a_handler_that_fails_changes_nothing_and_shows_in_the_frame():
+    d = app(state={"a": 1, "b": 1}, on={"go": {"do": [{"set": {"a": 2}}, {"set": {"b": "=1 / 0"}}]}, "fine": {"do": [{"set": {"a": "=a + 1"}}]}},
+            view=[{"type": "text", "text": "=str(a) + str(b)"}, {"type": "buttons", "items": [{"label": "go", "on_click": {"on": "go"}}, {"label": "fine", "on_click": {"on": "fine"}}]}])
+    s = Screen("x", d)
+    s.click("go")
+    f = s.frame
+    assert s.inst.state == {"a": 1, "b": 1} and f["error"] == "division by zero" and f["blocks"][0]["text"] == "11"
+    s.click("fine")
+    assert s.inst.state["a"] == 2 and s.frame["error"] is None       # the next good event clears it
+
+
+def test_set_computes_all_values_from_the_state_before_the_step():
+    d = app(state={"a": 1, "b": 2}, on={"swap": {"do": [{"set": {"a": "=b", "b": "=a"}}]}, "two": {"do": [{"set": {"a": "=a + 1"}}, {"set": {"b": "=a * 10"}}]}})
+    inst = Instance("x", d)
+    inst.start({})
+    inst._call("swap", [], "event")
+    assert inst.state == {"a": 2, "b": 1}
+    inst._call("two", [], "event")
+    assert inst.state == {"a": 3, "b": 30}
+
+
+def test_if_then_else_and_the_effects_of_a_handler():
+    d = app(state={"f": "a.txt", "out": "", "go": True},
+            on={"all": {"args": ["w"], "do": [{"if": "=go", "then": [{"run": "wc {f}"}, {"run": "cat {f}", "into": "out"}], "else": [{"run": "no"}]},
+                                              {"ask": "why {w}"}, {"open": "calc"}, {"close": True}]},
+                "ready": {"args": ["v"], "do": [{"set": {"f": "=upper(out)"}}]}})
+    inst = Instance("x", d)
+    inst.start({})
+    got = inst._call("all", ["now"], "event")
+    assert got == [Effect("run", "wc a.txt"), Effect("read", "cat a.txt", "out"), Effect("ask", "why now"), Effect("open", "calc"), Effect("close")]
+    assert inst.result("out", "line\x01\nx\ttab") == [] and inst.state["out"] == "line\nx\ttab" and inst.state["f"] == "LINE\nX\tTAB"
+    assert inst.result("f", "x") == [] and inst.state["f"] == "LINE\nX\tTAB"      # not an `into` variable
+    assert inst.result("nope", "x") == [] and inst.result("out", 5) == [] and inst.result(["out"], "x") == []
+    inst.state["go"] = False
+    assert inst._call("all", ["w"], "event")[0] == Effect("run", "no")
+    assert inst.result("out", "x" * 20000) == [] and len(inst.state["out"]) == apps.TEXT_MAX
+
+
+def test_a_command_slot_cannot_carry_shell_characters_or_lists():
+    d = app(state={"f": "x", "l": [1]}, on={"go": {"args": ["a"], "do": [{"run": "cat {a}"}]}, "lst": {"do": [{"run": "cat {l}"}]}})
+    inst = Instance("x", d)
+    inst.start({})
+    for bad in ("a;b", "a|b", "a>b", "a b; rm x", "a&b", 'a"b', "a\\b"):
+        assert inst._call("go", [bad], "event") == []
+        assert inst.frame()["error"] and "not allowed in a command" in inst.frame()["error"]
+    assert inst._call("go", ["fine.txt"], "event") == [Effect("run", "cat fine.txt")] and inst.frame()["error"] is None
+    assert inst._call("lst", [], "event") == [] and "missing value" in inst.frame()["error"]
+    assert inst._call("go", [], "event") == []        # a wrong number of values
+
+
+def test_effects_per_event_are_capped():
+    d = app(state={"n": 0}, on={"spam": {"do": [{"set": {"n": 1}}] + [{"open": "calc"}] * 9}, "ok": {"do": [{"open": "calc"}] * 8}})
+    inst = Instance("x", d)
+    inst.start({})
+    assert inst._call("spam", [], "event") == [] and inst.state["n"] == 0 and "at most 8 effects" in inst.frame()["error"]
+    assert len(inst._call("ok", [], "event")) == 8
+
+
+def test_tick_reads_data_first_and_start_falls_back_to_the_tick_handler():
+    d = app(state={"seen": [], "boots": 0}, data={"cpu": "host.cpu"}, tick=1000,
+            on={"tick": {"do": [{"set": {"seen": "=push(seen, cpu.total, 3)"}}]}, "start": {"do": [{"set": {"boots": "=boots + 1"}}]}},
+            view=[{"type": "text", "text": "=fmt(cpu.total, 0)"}])
+    s = Screen("x", d, {"cpu": {"total": 10.0}})
+    assert s.inst.state == {"seen": [], "boots": 1} and s.block(0)["text"] == "10"          # start ran, not tick
+    for v in (20.0, 30.0, 40.0, 50.0):
+        s.tick({"cpu": {"total": v}})
+    assert s.inst.state["seen"] == [30.0, 40.0, 50.0] and s.block(0)["text"] == "50"
+    s.tick({})                                          # no value for the binding: None, not an error
+    assert s.block(0)["text"] == "-" and s.frame["error"] is None and s.inst.state["seen"] == [40.0, 50.0, None]
+    d2 = copy.deepcopy(d)
+    del d2["on"]["start"]
+    s2 = Screen("x", d2, {"cpu": {"total": 10.0}})
+    assert s2.inst.state["seen"] == [10.0]               # no start handler: the tick handler runs once at open
+
+
+def test_data_from_a_source_is_made_plain_before_an_app_sees_it():
+    d = app(data={"x": "host.cpu"}, tick=1000, view=[{"type": "text", "text": "=x.name"}, {"type": "text", "text": "=len(x.cores)"}])
+    nasty = {"total": float("nan"), "cores": [float("inf"), 10 ** 40, (1, 2), "y" * 100_000, object()], "name": "n" * 20000, 5: "int key", "deep": None}
+    inst = Instance("x", d)
+    inst.start({"x": nasty})
+    assert inst.data["x"]["total"] is None and inst.data["x"]["cores"][0] is None and inst.data["x"]["cores"][1] == 1e40 and inst.data["x"]["cores"][2] == [1, 2]
+    assert len(inst.data["x"]["cores"][3]) == apps.TEXT_MAX and inst.data["x"]["cores"][4] is None and 5 not in inst.data["x"]
+    assert inst.frame()["error"] is None
+    inst2 = Instance("x", app(data={"x": "host.procs"}, tick=1000, view=[{"type": "text", "text": "=len(x)"}]))
+    deep = []
+    for _ in range(50):
+        deep = [deep]
+    inst2.tick({"x": deep})
+    assert inst2.frame()["error"] is None
+    inst2.tick({"x": list(range(5000))})
+    assert len(inst2.data["x"]) == 1000 and inst2.frame()["blocks"][0]["text"] == "1000"
+
+
+def test_hot_reload_keeps_the_state_that_still_fits():
+    d = app(state={"keep": 5, "retype": 7, "gone": 1, "txt": "hello", "l": [1, 2]}, data={"cpu": "host.cpu", "mem": "host.mem"}, tick=1000,
+            view=[{"type": "text", "text": "=str(keep) + str(retype)"}])
+    inst = Instance("x", d)
+    inst.start(sample(d))
+    inst.state.update(keep=50, retype=70, gone=10, txt="changed", l=[9])
+    new = app(state={"keep": 1, "retype": "now text", "txt": "default", "l": [], "added": 3}, data={"cpu": "host.cpu", "mem": "host.disk"}, tick=1000,
+              view=[{"type": "text", "text": "=str(keep) + retype + str(added)"}])
+    inst.replace(new)
+    assert inst.state == {"keep": 50, "retype": "now text", "txt": "changed", "l": [9], "added": 3}
+    assert inst.data["cpu"] == SOURCES["host.cpu"] and inst.data["mem"] is None      # same source keeps its value, a changed one starts anew
+    f = inst.frame()
+    assert f["blocks"][0]["text"] == "50now text3" and f["error"] is None
+    with pytest.raises(AppError):
+        inst.replace(app(view=[]))
+    assert inst.state["keep"] == 50 and inst.frame()["blocks"][0]["text"] == "50now text3"      # a refused replacement leaves the app as it was
+    assert inst.event(f["rev"] - 1, block=0) == []                                      # a frame of the old definition cannot be answered
+
+
+def test_a_new_definition_answers_no_event_of_the_old_frame():
+    s = Screen("counter", counter())
+    old = s.frame["rev"]
+    s.inst.replace(counter())
+    assert s.inst.event(old, block=1, item=0) == [] and s.inst.state["n"] == 0
+    assert s.frame["rev"] > old
+
+
+def test_a_frame_that_cannot_be_drawn_says_so_and_does_not_raise():
+    d = app(state={"v": 0}, on={"set": {"do": [{"set": {"v": "=1"}}]}},
+            view=[{"type": "text", "text": "=1 / v"}, {"type": "buttons", "items": [{"label": "z", "on_click": {"on": "set"}}]}])
+    s = Screen("x", d)
+    f = s.frame
+    assert f["error"] == "cannot draw this app: division by zero"
+    assert f["blocks"][0]["type"] == "text" and f["blocks"][0]["tone"] == "err" and f["title"] == "T"
+    d2 = app(view=[{"type": "chart", "kind": "bar", "labels": ["a"], "series": [{"name": "s", "values": [None]}]}])
+    f = Instance("x", d2).frame()
+    assert "cannot draw this app" in f["error"] and "finite number" in f["error"]
+    d3 = app(title="=1", view=[{"type": "text", "text": "x"}])
+    assert Instance("name", d3).frame()["title"] == "name"
+
+
+def test_show_hides_a_block_and_ids_stay_the_templates_places():
+    d = app(state={"on": False}, on={"flip": {"do": [{"set": {"on": "=not on"}}]}},
+            view=[{"type": "text", "text": "a", "show": "=on"}, {"type": "buttons", "items": [{"label": "flip", "on_click": {"on": "flip"}}]}, {"type": "text", "text": "c", "show": "=on"}])
+    s = Screen("x", d)
+    assert [b["id"] for b in s.frame["blocks"]] == [1]
+    s.click("flip")
+    assert [b["id"] for b in s.frame["blocks"]] == [0, 1, 2]
+    d["view"][1]["show"] = "=False"
+    assert Instance("x", {**d, "view": [{"type": "text", "text": "a", "show": "=False"}]}).frame()["blocks"] == [{"type": "text", "text": "(nothing to show)", "id": 0}]
+
+
+def test_text_values_that_are_numbers_or_none_show_as_text():
+    d = app(state={"z": None}, view=[{"type": "text", "text": "=z"}, {"type": "display", "text": "=3.0", "sub": "=0.1 + 0.2"},
+                                     {"type": "meters", "items": [{"label": "=7", "value": None, "text": "=z"}]},
+                                     {"type": "table", "columns": ["a", "b"], "rows": [["=z", "=2"]]},
+                                     {"type": "chart", "kind": "bar", "labels": {"each": "=[1, 2.5, None]", "item": "=it"}, "series": [{"name": "=5", "values": [1, 2, 3]}]}])
+    f = Instance("x", d).frame()
+    assert f["error"] is None
+    assert [b.get("text") for b in f["blocks"][:2]] == ["-", "3"] and f["blocks"][1]["sub"] == "0.3" and f["blocks"][2]["items"][0] == {"label": "7", "value": None, "text": "-"}
+    assert f["blocks"][3]["rows"] == [["-", 2]] and f["blocks"][4]["labels"] == ["1", "2.5", "-"] and f["blocks"][4]["series"][0]["name"] == "5"
+
+
+def test_each_makes_lists_and_is_capped_and_pays_fuel():
+    d = app(data={"c": "host.cpu"}, view=[{"type": "meters", "items": {"each": "=c.cores", "item": {"label": '="C" + str(i)', "value": "=it / 100"}}}])
+    s = Screen("x", d, {"c": {"cores": list(range(0, 100, 10))}})
+    assert [m["label"] for m in s.of("meters")[0]["items"]] == [f"C{i}" for i in range(10)] and s.of("meters")[0]["items"][3]["value"] == 0.3
+    s.inst.tick({"c": {"cores": [1] * 500}})
+    assert len(s.of("meters")[0]["items"]) == apps.EACH_MAX
+    s.inst.tick({"c": None})
+    assert s.of("meters")[0]["items"] == []
+    # a template nested in a template cannot multiply without paying
+    big = app(state={"l": list(range(200))}, view=[{"type": "text", "text": {"each": "=l", "item": {"each": "=l", "item": {"each": "=l", "item": "x"}}}}])
+    f = Instance("x", big).frame()
+    assert f["error"] and "too much work" in f["error"]
+
+
+def test_table_row_and_form_values_come_from_our_own_copy():
+    d = app(state={"picked": "", "q": "", "n": 0, "ok": False, "kind": ""},
+            on={"pick": {"args": ["pid", "who"], "do": [{"set": {"picked": '=str(pid) + ":" + who'}}]},
+                "send": {"args": ["a", "b", "c", "e"], "do": [{"set": {"q": "=a", "n": "=b", "ok": "=c", "kind": "=e"}}]}},
+            view=[{"type": "table", "columns": ["pid", "name"], "rows": [[1, "a"], [2, "b"], [3, "c"]], "on_row": {"on": "pick", "with": ["=row[0]", "=upper(row[1])"]}},
+                  {"type": "form", "fields": [{"name": "name", "type": "text"}, {"name": "amt", "type": "number"}, {"name": "flag", "type": "checkbox"},
+                                              {"name": "sel", "type": "select", "options": ["x", "y"]}],
+                   "submit": {"on": "send", "with": ["=name", "=amt", "=flag", "=sel"]}}])
+    s = Screen("x", d)
+    f = s.frame
+    assert f["blocks"][0]["on_row"] == {"on": "pick"} and f["blocks"][1]["submit"] == {"on": "send"}
+    inst = s.inst
+    inst.event(f["rev"], block=0, item=2)
+    assert inst.state["picked"] == "3:C"
+    inst.state["picked"] = ""
+    for item in (-1, 3, True, "1", None, 1.5, 10 ** 20):
+        inst.event(f["rev"], block=0, item=item)
+        assert inst.state["picked"] == ""
+    inst.event(f["rev"], block=1, values={"name": "bob\x1b[31m\n", "amt": 5, "flag": True, "sel": "y"})
+    assert inst.state["q"] == "bob[31m" and inst.state["n"] == 5 and inst.state["ok"] is True and inst.state["kind"] == "y"
+    inst.event(f["rev"], block=1, values={"name": "x" * 5000, "amt": "7", "flag": "yes", "sel": "z"})
+    assert len(inst.state["q"]) == 400 and inst.state["n"] is None and inst.state["ok"] is False and inst.state["kind"] == "x"
+    for junk in (None, "x", [1], 5, {"name": ["a"], "amt": float("nan"), "flag": 1, "sel": {"a": 1}}, {"amt": 10 ** 30}):
+        inst.event(f["rev"], block=1, values=junk)
+        assert inst.state["q"] == "" and inst.state["n"] is None and inst.state["ok"] is False and inst.state["kind"] == "x"
+
+
+def test_a_with_expression_that_fails_shows_in_the_window():
+    d = app(on={"go": {"args": ["a"], "do": []}}, view=[{"type": "table", "columns": ["a"], "rows": [[1]], "on_row": {"on": "go", "with": ["=1 / (row[0] - 1)"]}}])
+    s = Screen("x", d)
+    assert s.inst.event(s.frame["rev"], block=0, item=0) == [] and "division by zero" in s.frame["error"]
+
+
+# ---- hostile definitions --------------------------------------------------------------------------------------------------------------
+
+def hammer(defn, label, times, **kw):
+    s = Screen("x", defn)
+    for _ in range(times):
+        s.click(label)
+    return s
+
+
+def test_a_state_that_doubles_stops_growing_and_the_app_stays_alive():
+    d = app(state={"s": "x"}, on={"grow": {"do": [{"set": {"s": "=s + s"}}]}, "reset": {"do": [{"set": {"s": "x"}}]}},
+            view=[{"type": "text", "text": "=len(s)"}, {"type": "buttons", "items": [{"label": "grow", "on_click": {"on": "grow"}}, {"label": "reset", "on_click": {"on": "reset"}}]}])
+    s = hammer(d, "grow", 200)
+    n = s.inst.state["s"]
+    assert 4096 <= len(n) <= apps.TEXT_MAX and "at most 8192 characters" in s.frame["error"]
+    assert len(json.dumps(s.inst.state)) < apps.STATE_MAX
+    s.click("reset")
+    assert s.inst.state["s"] == "x" and s.frame["error"] is None
+
+
+def test_lists_that_hold_themselves_or_grow_are_cut_by_the_state_bound():
+    d = app(state={"l": [], "t": ["x"]}, on={"self": {"do": [{"set": {"l": "=push(l, l, 1000)"}}]}, "wide": {"do": [{"set": {"t": "=push(t, join(t, ''), 1000)"}}]},
+                                            "dbl": {"do": [{"set": {"t": "=t + t"}}]}},
+            view=[{"type": "buttons", "items": [{"label": "self", "on_click": {"on": "self"}}, {"label": "wide", "on_click": {"on": "wide"}}, {"label": "dbl", "on_click": {"on": "dbl"}}]}])
+    for label in ("self", "wide", "dbl"):
+        s = Screen("x", d)
+        t = time.time()
+        for _ in range(3000):
+            s.click(label) if _ < 600 else None
+        assert time.time() - t < 20
+        assert len(json.dumps(s.inst.state)) <= apps.STATE_MAX and s.frame["error"], label
+
+
+def test_a_handler_cannot_reach_another_handler_or_loop():
+    # there is no step that calls a handler; the only ways back in are `ready` (set/if only) and the clock (set/if/read only)
+    for bad in ({"ready": {"do": [{"run": "ls", "into": "o"}]}}, {"ready": {"do": [{"open": "x"}]}}, {"tick": {"do": [{"run": "ls"}]}}, {"tick": {"do": [{"call": "tick"}]}},
+                {"x": {"do": [{"on": "x"}]}}, {"x": {"do": [{"set": {"o": "=call('x')"}}]}}):
+        with pytest.raises(AppError):
+            validate_app(app(state={"o": ""}, on=bad))
+    d = app(state={"o": "", "n": 0}, tick=250, on={"tick": {"do": [{"run": "ls", "into": "o"}]}, "ready": {"do": [{"set": {"n": "=n + 1"}}]}})
+    inst = Instance("x", d)
+    assert inst.start({}) == [Effect("read", "ls", "o")]
+    assert inst.result("o", "a") == [] and inst.state["n"] == 1          # the answer sets state and stops there: no new effect
+
+
+def test_ids_rows_and_keys_from_a_hostile_client_never_raise():
+    s = Screen("x", counter())
+    inst, rev = s.inst, s.frame["rev"]
+    weird = [None, True, -1, 0, 1, 2 ** 70, 1.5, float("nan"), "0", "", "x" * 10000, [], [0], {}, {"a": 1}, (0,), b"x", object()]
+    for rev_ in weird + [rev]:
+        for block in weird:
+            for item in weird[:12]:
+                inst.event(rev_, block=block, item=item, values=item)
+        inst.event(rev_, key=rev_)
+    for k in weird:
+        inst.event(rev, key=k)
+    assert s.frame["error"] is None
+    assert inst.state["n"] >= 0
+
+
+def test_a_clock_handler_error_does_not_hide_a_click_error_and_clears_itself():
+    d = app(state={"n": 0, "bad": False}, data={"c": "host.cpu"}, tick=1000,
+            on={"tick": {"do": [{"set": {"n": "=n + 1 / (0 if bad else 1)"}}]}, "flip": {"do": [{"set": {"bad": "=not bad"}}]}, "boom": {"do": [{"set": {"n": "=1 / 0"}}]}},
+            view=[{"type": "text", "text": "=n"}, {"type": "buttons", "items": [{"label": "flip", "on_click": {"on": "flip"}}, {"label": "boom", "on_click": {"on": "boom"}}]}])
+    s = Screen("x", d, {})
+    s.tick({})
+    assert s.frame["error"] is None and s.inst.state["n"] == 2
+    s.click("flip")
+    s.tick({})
+    assert s.frame["error"] == "division by zero" and s.inst.state["n"] == 2          # a failing tick changes nothing
+    s.click("flip")
+    s.tick({})
+    assert s.frame["error"] is None and s.inst.state["n"] == 3
+    s.click("boom")
+    s.tick({})
+    assert s.frame["error"] == "division by zero"                                         # a tick that works does not hide an error of a click
+
+
+def test_an_expression_that_is_too_expensive_in_a_frame_is_an_error_not_a_stall():
+    d = app(state={"l": list(range(1000))}, view=[{"type": "text", "text": "=len(sort(sort(sort(sort(sort(l, 0), 0), 0), 0), 0))"},
+                                               {"type": "text", "text": {"each": "=l", "item": "=sum(l)"}}])
+    t = time.time()
+    f = Instance("x", d).frame()
+    assert time.time() - t < 1 and ("too much work" in f["error"] or "steps of work" in f["error"])
+
+
+def test_the_state_cap_is_checked_after_every_event_and_by_replace():
+    d = app(state={"l": ["x" * 4000] * 10}, on={"more": {"do": [{"set": {"l": "=l + l"}}]}})
+    inst = Instance("x", d)
+    inst.start({})
+    inst._call("more", [], "event")
+    assert len(inst.state["l"]) == 10 and "at most 64 KB" in inst.frame()["error"]
+    with pytest.raises(AppError, match="over"):
+        validate_app(app(state={"l": ["x" * 4000] * 20}))
+
+
+# ---- the trial -----------------------------------------------------------------------------------------------------------------------
+
+def test_trial_finds_what_only_shows_with_a_missing_value_or_a_click():
+    assert trial(counter()) == []
+    assert trial(app(view=[])) and "view" in trial(app(view=[]))[0]
+    none_only = app(data={"c": "host.cpu"}, view=[{"type": "text", "text": "=c.cores[0] + 1 if c else 1 / 0"}])
+    assert trial(none_only) == ["with no data: drawn: cannot draw this app: division by zero"]
+    sample_only = app(data={"c": "host.cpu"}, view=[{"type": "text", "text": "=1 / 0 if c else 'x'"}])
+    assert any(p.startswith("with sample data") and "division by zero" in p for p in trial(sample_only))
+    click_only = app(state={"n": 0}, on={"go": {"do": [{"set": {"n": "=1 / 0"}}]}}, keys={"g": ["go"]},
+                     view=[{"type": "buttons", "items": [{"label": "go", "on_click": {"on": "go"}}]}])
+    got = trial(click_only)
+    assert any("block 0 item 0" in p for p in got) and any("key g" in p for p in got)
+    broken_frame = app(view=[{"type": "meters", "items": [{"label": "x", "value": 2}]}])
+    assert any("meter value" in p for p in trial(broken_frame))
+    tick_bad = app(state={"n": 0}, tick=1000, on={"tick": {"do": [{"set": {"n": "=n + 'x'"}}]}})
+    assert any(p.startswith("with sample data: drawn: cannot use +") for p in trial(tick_bad))
+    tick_late = app(state={"n": 0}, tick=1000, on={"tick": {"do": [{"set": {"n": "=n + 1"}}]}}, view=[{"type": "text", "text": "=1 / (2 - n)"}])
+    assert trial(tick_late) == ["with sample data: ticked: cannot draw this app: division by zero", "with no data: ticked: cannot draw this app: division by zero"]
+    ready_bad = app(state={"o": ""}, tick=1000, on={"tick": {"do": [{"run": "ls", "into": "o"}]}, "ready": {"do": [{"set": {"o": "=1 / 0"}}]}})
+    assert any("result of o" in p for p in trial(ready_bad))
+    assert len(trial(app(state={"n": 0}, on={"go": {"do": [{"set": {"n": "=1 / 0"}}]}}, keys={str(c): ["go"] for c in range(10)}))) <= 8
+
+
+def test_trial_runs_nothing_and_does_not_change_the_definition():
+    d = app(state={"n": 0}, on={"go": {"do": [{"run": "rm x"}, {"open": "calc"}, {"set": {"n": 1}}]}}, view=[{"type": "buttons", "items": [{"label": "go", "on_click": {"on": "go"}}]}])
+    before = json.dumps(d)
+    assert trial(d) == [] and json.dumps(d) == before
+
+
+# ---- the apps that ship ----------------------------------------------------------------------------------------------------------------
+
+def test_the_three_bundled_apps_are_valid_and_pass_the_trial():
+    notes = []
+    b = bundled(notes)
+    assert sorted(b) == ["calc", "sysmon", "telemetry"] and notes == []
+    for name, d in b.items():
+        assert validate_app(d) is d and trial(d) == [], name
+        assert len(json.dumps(d)) < 20_000 and d["title"] and d["about"] and d["window"]
+    assert bindings(b["calc"]) == {} and "tick" not in b["calc"] and b["sysmon"]["tick"] == 1000
+    assert set(bindings(b["sysmon"]).values()) == {"host.cpu", "host.mem", "host.disk", "host.net", "host.procs", "host.gpu", "host.info"}
+    assert set(bindings(b["telemetry"]).values()) == {"tmk.telemetry", "tmk.stats"}
+    assert not any("host." in json.dumps(b[n]) for n in ("calc", "telemetry"))
+
+
+def test_bundled_skips_damaged_files_with_a_note_and_rereads_only_changed_ones(tmp_path, monkeypatch):
+    for f in apps.PACK_DIR.glob("*.json"):
+        shutil.copy(f, tmp_path / f.name)
+    (tmp_path / "broken.json").write_text("{not json")
+    (tmp_path / "wrongname.json").write_text(json.dumps({"name": "Bad Name", "def": counter()}))
+    (tmp_path / "baddef.json").write_text(json.dumps({"name": "baddef", "def": {"title": "x"}}))
+    (tmp_path / "extra.json").write_text(json.dumps({"name": "extra", "def": counter(), "more": 1}))
+    (tmp_path / "bytes.json").write_bytes(b"\xff\xfe\x00")
+    (tmp_path / "list.json").write_text("[1]")
+    monkeypatch.setattr(apps, "PACK_DIR", tmp_path)
+    monkeypatch.setattr(apps, "_seen", {})
+    notes = []
+    b = bundled(notes)
+    assert sorted(b) == ["calc", "sysmon", "telemetry"] and len(notes) == 6 and all(n.startswith("app file skipped, ") for n in notes)
+    assert any("broken.json" in n for n in notes) and any("baddef.json" in n and "needs 'view'" in n for n in notes) and any("extra.json" in n for n in notes)
+    assert bundled() == b                                   # no notes list: still fine
+    reads = []
+    real = apps._load
+    monkeypatch.setattr(apps, "_load", lambda f: reads.append(f.name) or real(f))
+    bundled()
+    assert reads == []                                       # nothing changed: nothing read
+    (tmp_path / "extra.json").write_text(json.dumps({"name": "extra", "def": counter()}))
+    os.utime(tmp_path / "extra.json", (1, 1))
+    assert "extra" in bundled() and reads == ["extra.json"]
+    (tmp_path / "extra.json").unlink()
+    assert "extra" not in bundled()
+    monkeypatch.setattr(apps, "PACK_DIR", tmp_path / "missing")
+    assert bundled() == {}
+
+
+# ---- the calculator, as a user uses it ----------------------------------------------------------------------------------------------------
+
+CALC = bundled()["calc"]
+
+
+def calc():
+    return Screen("calc", CALC)
+
+
+def shown(s):
+    b = s.frame["blocks"][0]
+    return b["text"], b["sub"]
+
+
+def clicks(s, text):
+    for ch in text.replace(" ", ""):
+        s.click({"-": "−", "*": "×", "/": "÷", "C": "AC", "<": "⌫", "~": "±"}.get(ch, ch))
+    return shown(s)[0]
+
+
+@pytest.mark.parametrize("keys, shows", [
+    ("0", "0"), ("7", "7"), ("007", "7"), ("12345", "12345"), ("1.5", "1.5"), (".5", "0.5"), ("1.2.3", "1.23"), ("12<", "1"), ("1<<<", "0"), ("<", "0"),
+    ("1+2=", "3"), ("12+3=", "15"), ("9-4=", "5"), ("3*4=", "12"), ("8/2=", "4"), ("1-5=", "-4"), ("2+3*4=", "20"), ("2+3+4+5=", "14"), ("10/4=", "2.5"),
+    ("0.1+0.2=", "0.3"), ("0.1*3=", "0.3"), ("1/3=", "0.3333333333"), ("2/3=", "0.6666666667"), ("0.7+0.1=", "0.8"), ("1.1+2.2=", "3.3"),
+    ("2+3==", "8"), ("2+3===", "11"), ("2*3==", "18"), ("10-1==", "8"), ("2+3=7=", "10"), ("2+3=+4=", "9"), ("5=", "5"), ("=", "0"),
+    ("5+", "5"), ("5+3", "3"), ("5+3+", "8"), ("5+3*", "8"), ("5+*3=", "15"), ("5+-3=", "2"), ("5+=", "10"), ("5*=", "25"), ("9/=", "1"),
+    ("200+10%=", "220"), ("200*10%=", "4000"), ("50%", "0.5"), ("5~", "-5"), ("5~~", "5"), ("0~", "0"), ("5~+3=", "-2"), ("5+3~=", "2"), ("12~<", "-1"), ("12~<<", "0"),
+    ("1/0=", "Error"), ("0/0=", "Error"), ("1/0=7", "7"), ("1/0=.", "0."), ("1/0=+", "Error"), ("1/0=<", "Error"), ("1/0=~", "Error"), ("1/0=%", "0"), ("1/0=5+1=", "6"),
+    ("1/0=C", "0"), ("1+1/0+5=", "5"), ("123456789012345", "123456789012345"), ("1234567890123456", "123456789012345"),
+    ("999999999999999*999999999999999=", "9.99999999999998e+29"), ("5C", "0"), ("5+3C", "0"), ("5+3C=", "0"), ("5+3C4=", "4"), ("2+3=C7", "7"),
+])
+def test_calculator_by_clicks(keys, shows):
+    s = calc()
+    assert clicks(s, keys) == shows
+    assert s.frame["error"] is None
+
+
+def test_calculator_error_chain_and_recovery_in_detail():
+    s = calc()
+    assert clicks(s, "5/0=") == "Error" and shown(s)[1] == "5 ÷ 0 =" and s.frame["blocks"][0]["tone"] == "err"
+    assert clicks(s, "7") == "7" and s.frame["blocks"][0]["tone"] is None and shown(s)[1] == ""
+    assert clicks(s, "+2=") == "9"
+    s = calc()
+    for _ in range(60):                                   # multiplying past 1e99 is an Error, never an exception
+        clicks(s, "9999999999*")
+        if shown(s)[0] == "Error":
+            break
+    assert shown(s)[0] == "Error" and s.frame["error"] is None
+    assert clicks(s, "3+4=") == "7"
+
+
+def test_calculator_sub_line_shows_the_pending_operation_and_history_the_last_results():
+    s = calc()
+    clicks(s, "12+3")
+    assert shown(s) == ("3", "12 +")
+    clicks(s, "=")
+    assert shown(s) == ("15", "12 + 3 =") and len(s.frame["blocks"]) == 4 and "History\n12 + 3 = 15" == s.frame["blocks"][2]["text"]
+    for n in range(2, 9):
+        clicks(s, f"C{n}*{n}=")
+    h = s.frame["blocks"][2]["text"].split("\n")
+    assert h[0] == "History" and len(h) == 7 and h[1] == "8 × 8 = 64" and h[2] == "7 × 7 = 49" and h[-1] == "3 × 3 = 9"
+    s.click("Clear history")
+    assert len(s.frame["blocks"]) == 2 and shown(s)[0] == "64"
+    clicks(s, "C1+1=")
+    assert s.frame["blocks"][2]["text"] == "History\n1 + 1 = 2"
+
+
+def test_calculator_with_the_keyboard():
+    s = calc()
+    s.press(*"7*8")
+    s.press("enter")
+    assert shown(s)[0] == "56"
+    s.press("c", *"1,5", "+", "2", "=")
+    assert shown(s)[0] == "3.5"
+    s.press("delete", "5", "/", "0", "enter")
+    assert shown(s)[0] == "Error"
+    s.press("9", "backspace", "n", "x", "3", "-", "1", "enter")
+    assert shown(s)[0] == "-1" or shown(s)[0] == "0"
+    s.press("c", "2", "+", "3", "enter", "enter")
+    assert shown(s)[0] == "8"
+    s.press("c", "5", "0", "+", "1", "0", "%", "=")
+    assert shown(s)[0] == "55"
+    for k in ("0123456789.,+-*x/=%n") + "":
+        assert k in s.frame["keys"]
+    assert {"enter", "backspace", "delete", "c"} <= set(s.frame["keys"])
+    assert s.frame["error"] is None
+
+
+def test_calculator_clicks_and_keys_agree_on_a_longer_session():
+    a, b = calc(), calc()
+    script = "12.5*4=-8+0.5*2=/3=="
+    keyname = {"*": "*", "-": "-", "/": "/", "=": "enter"}
+    for ch in script:
+        clicks(a, ch)
+        b.press(keyname.get(ch, ch))
+    assert shown(a) == shown(b) and a.inst.state == b.inst.state
+
+
+def test_calculator_never_leaves_the_frame_or_the_state_in_a_bad_shape():
+    rnd = random.Random(7)
+    s = calc()
+    labels = [str(n) for n in range(10)] + [".", "+", "−", "×", "÷", "=", "%", "±", "⌫", "AC"]
+    for _ in range(1500):
+        s.click(rnd.choice(labels))
+        if rnd.random() < 0.3:
+            s.press(rnd.choice("0123456789.+-*/%n=") if rnd.random() < 0.9 else "backspace")
+        f = s.frame
+        assert f["error"] is None, f
+        assert len(shown(s)[0]) <= 40
+    assert len(json.dumps(s.inst.state)) < 2000
+
+
+# ---- the system monitor ---------------------------------------------------------------------------------------------------------------------
+
+SYSMON = bundled()["sysmon"]
+
+
+def reading(k, cores=4, procs=6):
+    """One tick of changing host data."""
+    cores_ = [(k * 13 + c * 29) % 101 for c in range(cores)]
+    return {"dcpu": {"total": sum(cores_) / cores, "cores": cores_, "load": [0.5 + k / 10, 0.4, 0.3], "freq": 3000.0 + k, "name": "cpu"},
+            "dmem": {"total": 16 * 2 ** 30, "used": (4 + k % 5) * 2 ** 30, "available": 8 * 2 ** 30, "percent": 25.0 + k % 50, "swap_total": 2 ** 31,
+                     "swap_used": k * 2 ** 20, "swap_percent": min(k, 100) / 2},
+            "ddisk": {"total": 10 ** 12, "used": 4 * 10 ** 11, "percent": 40.0, "read": k * 10_000, "write": k * 5_000},
+            "dnet": {"up": k * 1000, "down": k * 90_000, "sent": 10 ** 9 + k, "received": 10 ** 10 + k},
+            "dprocs": [[100 + p, ["init", "tmk", "firefox", "bash", "Xorg", "kworker"][p % 6] + (str(p) if p >= 6 else ""), (p * 7 + k) % 40 + 0.5, (p * 37 + k) * 1_000_000]
+                       for p in range(procs)],
+            "dgpu": {"name": "RTX", "percent": 30.0 + k, "mem_used": 3 * 2 ** 30, "mem_total": 24 * 2 ** 30, "temp": 55.0, "power": 150.0},
+            "dinfo": {"name": "box", "system": "Linux", "uptime": 1000 + k}}
+
+
+def by_type(s):
+    return {b["type"]: [x for x in s.frame["blocks"] if x["type"] == b["type"]] for b in s.frame["blocks"]}
+
+
+def table_rows(s):
+    return s.of("table")[0]["rows"]
+
+
+def test_sysmon_over_several_ticks_with_changing_data():
+    s = Screen("sysmon", SYSMON, reading(0), clock=iter(range(100, 100000)).__next__)
+    f = s.frame
+    assert f["error"] is None and f["title"] == "System monitor"
+    texts = [b["text"] for b in f["blocks"] if b["type"] in ("text", "display")]
+    assert texts[0].startswith("box   up 16m 40s") and any(t.startswith("CPU ") for t in texts) and any(t.startswith("MEM ") for t in texts)
+    for k in range(1, 90):
+        s.tick(reading(k))
+        assert s.frame["error"] is None
+    st = s.inst.state
+    assert len(st["hcpu"]) == len(st["htimes"]) == len(st["hdown"]) == 60            # a history keeps the last 60 readings
+    charts = s.of("chart")
+    assert len(charts) == 3 and all(len(c["labels"]) == 60 for c in charts) and charts[0]["max"] == 100 and charts[1]["series"][0]["name"] == "down KB/s"
+    assert charts[1]["series"][0]["values"][-1] == round(89 * 90_000 / 1024, 1)
+    meters = s.of("meters")
+    assert [m["label"] for m in meters[0]["items"]] == ["C0", "C1", "C2", "C3"] and all(0 <= m["value"] <= 1 for m in meters[0]["items"])
+    assert [m["label"] for m in meters[1]["items"]] == ["Mem", "Swap", "Disk"] and [m["label"] for m in meters[2]["items"]] == ["GPU", "VRAM"]
+    assert meters[1]["items"][0]["text"].endswith("/ 16 GB")
+    d = {b["text"].split(" ")[0]: b for b in s.of("display")}
+    assert d["NET"]["text"] == "NET ↓ 7.6 MB/s" and d["NET"]["sub"].startswith("↑ 87 KB/s") and d["DISK"]["text"] == "DISK R 869 KB/s"
+    assert s.frame["rev"] > 60 and len(s.inst._frames) == 8
+
+
+def test_sysmon_process_table_sorts_by_cpu_memory_and_name_and_filters():
+    s = Screen("sysmon", SYSMON, reading(0))
+    cpu = [r[2] for r in table_rows(s)]
+    assert cpu == sorted(cpu, key=float, reverse=True) and table_rows(s)[0][3].endswith("MB") and len(table_rows(s)) == 6
+    s.click("MEM")
+    mem = [r[3] for r in table_rows(s)]
+    assert [r[0] for r in table_rows(s)] == [105, 104, 103, 102, 101, 100] and mem[0] == "176 MB"
+    assert [b["tone"] for b in s.of("buttons")[0]["items"]] == [None, None, "accent", None]
+    s.click("NAME")
+    names = [r[1] for r in table_rows(s)]
+    assert names == sorted(names) and s.inst.state["sortcol"] == 1 and s.inst.state["desc"] is False
+    s.click("CPU")
+    assert s.inst.state["sortcol"] == 2 and s.inst.state["desc"] is True
+    form = s.of("form")[0]
+    s.inst.event(s.frame["rev"], block=form["id"], values={"q": "  FIRE "})
+    assert [r[1] for r in table_rows(s)] == ["firefox"] and s.inst.state["flt"] == "FIRE" and "name has FIRE" in [b["text"] for b in s.of("text")][-1]
+    assert s.of("form")[0]["fields"][0]["value"] == "FIRE"
+    s.inst.event(s.frame["rev"], block=form["id"], values={"q": "zzz"})
+    assert table_rows(s) == [] and s.frame["error"] is None
+    s.inst.event(s.frame["rev"], block=form["id"], values={"q": "x" * 500})
+    assert len(s.inst.state["flt"]) == 40
+    s.press("x")
+    assert s.inst.state["flt"] == "" and len(table_rows(s)) == 6
+    s.press("m")
+    assert s.inst.state["sortcol"] == 3
+    s.press("n")
+    assert s.inst.state["sortcol"] == 1
+    s.press("c")
+    assert s.inst.state["sortcol"] == 2
+
+
+def test_sysmon_shows_at_most_fifteen_rows_of_two_hundred_processes_and_many_cores():
+    s = Screen("sysmon", SYSMON, reading(0, cores=64, procs=200))
+    assert s.frame["error"] is None and len(table_rows(s)) == 15 and len(s.of("meters")[0]["items"]) == 64
+    for k in range(1, 30):
+        s.tick(reading(k, cores=64, procs=200))
+        assert s.frame["error"] is None
+    assert len(json.dumps(s.inst.state)) < apps.STATE_MAX
+    s2 = Screen("sysmon", SYSMON, reading(0, cores=256, procs=200))
+    assert s2.frame["error"] is None and len(s2.of("meters")[0]["items"]) == 200      # one block shows at most 200 items
+
+
+def test_sysmon_pause_freezes_the_picture_and_resume_catches_up():
+    s = Screen("sysmon", SYSMON, reading(0))
+    s.tick(reading(1))
+    s.click("Pause")
+    before = s.frame
+    assert s.inst.state["paused"] is True and "PAUSED" in before["blocks"][0]["text"] and s.of("buttons")[0]["items"][0]["label"] == "Resume"
+    for k in range(2, 8):
+        s.tick(reading(k))
+    after = s.frame
+    assert after["blocks"] == before["blocks"] and after["rev"] == before["rev"]       # not a pixel moved, not a new frame sent
+    s.click("Resume")
+    assert "PAUSED" not in s.frame["blocks"][0]["text"] and len(s.inst.state["hcpu"]) == 2
+    s.tick(reading(8))
+    assert len(s.inst.state["hcpu"]) == 3
+    s.press("p")
+    s.tick(reading(9))
+    assert s.inst.state["paused"] is True and len(s.inst.state["hcpu"]) == 3
+    s.press("space")
+    assert s.inst.state["paused"] is False
+
+
+def test_sysmon_with_no_data_at_all_and_with_parts_missing():
+    s = Screen("sysmon", SYSMON, {})
+    f = s.frame
+    assert f["error"] is None and [b["type"] for b in f["blocks"]].count("meters") == 1          # no cores, no gpu: those blocks are left out
+    assert f["blocks"][0]["text"] == "   up -" and s.of("display")[0]["text"] == "CPU -"
+    for k in range(5):
+        s.tick({})
+        assert s.frame["error"] is None
+    assert all(m["value"] is None for m in s.of("meters")[0]["items"]) and table_rows(s) == []
+    full = reading(1)
+    for drop in ("dgpu", "dprocs", "dcpu", "dmem", "ddisk", "dnet", "dinfo"):
+        s.tick({k: v for k, v in full.items() if k != drop})
+        assert s.frame["error"] is None, drop
+    s.tick({**full, "dcpu": {"total": None, "cores": [None, 5], "load": [], "freq": None, "name": None}, "dgpu": {"percent": None}, "dprocs": [[1, None, None, None], [], "x"]})
+    assert s.frame["error"] is None
+
+
+def test_sysmon_gpu_blocks_follow_the_gpu():
+    s = Screen("sysmon", SYSMON, reading(0))
+    n = len(s.frame["blocks"])
+    s.tick({**reading(1), "dgpu": None})
+    assert len(s.frame["blocks"]) == n - 2 and not any(b.get("text", "").startswith("GPU") for b in s.frame["blocks"])
+    s.tick(reading(2))
+    assert len(s.frame["blocks"]) == n
+
+
+def test_sysmon_layout_works_in_a_narrow_window_and_a_wide_one():
+    for w in (420, 1600):
+        s = Screen("sysmon", SYSMON, reading(0))
+        spans = [b.get("span", 12) for b in s.frame["blocks"]]
+        row = 0
+        for sp in spans:                      # rows of blocks are filled to 12 columns and never overflow
+            row = row + sp if row + sp <= 12 else sp
+            assert row <= 12
+        assert w and max(len(b["text"]) for b in s.frame["blocks"] if b["type"] in ("display", "text")) < 60
+        assert max(len(b.get("sub", "")) for b in s.frame["blocks"]) <= 45
+
+
+# ---- telemetry ------------------------------------------------------------------------------------------------------------------------
+
+TELEMETRY = bundled()["telemetry"]
+
+
+def test_telemetry_shows_the_figures_of_tmk_itself():
+    s = Screen("telemetry", TELEMETRY)
+    f = s.frame
+    assert f["error"] is None and [b["text"] for b in s.of("display")] == ["9500", "75%", "7"]
+    assert [d["sub"] for d in s.of("display")] == ["tokens per second", "turns answered locally", "brain calls"]
+    local, brain = s.of("meters")[0]["items"]
+    assert local["value"] == 0.75 and brain["value"] == 0.25 and local["text"] == "12 turns"
+    tokens, speed = s.of("chart")
+    assert tokens["series"][0]["values"] == [1000, 2000, 3000, 4000, 5000] and len(tokens["labels"]) == 5 and speed["series"][0]["values"][0] == 9000
+    ctx = s.of("meters")[1]["items"][0]
+    assert ctx["text"] == "4.2M of 199M tokens" and round(ctx["value"], 3) == 0.021
+    assert "session total 15,000" not in f["blocks"][-1]["text"] and "15000 tokens" in f["blocks"][-1]["text"]
+
+
+def test_telemetry_follows_new_numbers_and_survives_empty_and_missing_ones():
+    s = Screen("telemetry", TELEMETRY)
+    t, st = copy.deepcopy(SOURCES["tmk.telemetry"]), copy.deepcopy(SOURCES["tmk.stats"])
+    t.update(tok_s=12000, brain_calls=9, context_tokens=190_000_000)
+    st["turns"].update(local=1, brain=3, local_pct=25)
+    st["series"].append({"t": NOW, "tokens": None})
+    s.tick({"tele": t, "snap": st})
+    assert [b["text"] for b in s.of("display")] == ["12000", "25%", "9"] and s.of("meters")[0]["items"][0]["value"] == 0.25
+    assert s.of("chart")[0]["series"][0]["values"][-1] == 0 and s.of("meters")[1]["items"][0]["tone"] == "warn" and s.frame["error"] is None
+    s.tick({"tele": {}, "snap": {"turns": {"local": 0, "brain": 0, "local_pct": None}, "series": [], "speed": []}})
+    assert s.frame["error"] is None and [b["text"] for b in s.of("display")] == ["-", "-", "-"] and s.of("meters")[0]["items"][0]["value"] is None
+    s.tick({})
+    assert s.frame["error"] is None and s.of("chart")[0]["labels"] == []

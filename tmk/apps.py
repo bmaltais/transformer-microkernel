@@ -1,0 +1,714 @@
+"""UI apps as data: an app is a JSON definition (state, a view, event handlers, data bindings) that `Instance` makes live. Pure: no I/O, no clock of
+its own, no host name in it; the host feeds data in and carries effects out. Expressions are tmk/uiexpr.py's ("=expr" strings).
+
+Definition (strict: an unknown key is an error, at most 64 KB):
+  {"title": "=expr|text", "about"?, "icon"?, "window"?: {"w", "h"}, "key"?: "f2".."f9", "state"?: {var: json}, "data"?: {name: source},
+   "tick"?: 250..3600000 ms, "on"?: {handler: {"args"?: [names], "do": [steps]}}, "keys"?: {key: [handler, literal args...]}, "view": [blocks]}
+Names are [a-z][a-z0-9_]{0,23} and may not be a function, `now`, `it`, `i` or `row`. A state value is plain JSON (at most 64 KB in all, always). A data
+name holds the latest value of a source (see SOURCES; any value may be None) and is read at open and before every tick.
+Steps (at most 50 per event, `if` nested 5 deep): {"set": {var: value|"=expr"}} (every value is computed from the state before the step) |
+  {"if": "=expr", "then": [...], "else"?: [...]} | {"run": "cmd {name}", "into"?: var} (with into: a quiet read whose text comes back through
+  `result` and the handler `ready`; without: a visible turn) | {"ask": "text {name}"} | {"open": app} | {"close": true}. `{name}` is a state
+  variable or argument; its value may not carry shell characters. In `tick` and `start` only set, if and run with into; in `ready` (which
+  takes the variable's name, or nothing) only set and if. No `ask` in an app that binds host.* data. `start` runs at open (else `tick` does).
+  A step that fails changes nothing: the error shows in the window.
+Keys: one printable character ("7", "+", "/"), ctrl+x, or enter backspace delete tab space up down left right home end pageup pagedown.
+View: a list of blocks of ui_schema (not html), any value may be an expression; "show": "=expr" hides a block, "span": 1..12.
+  {"each": "=list", "item": template} makes a list of the first 200 items: the template sees `it` and `i`. A text value that is a number or None is shown as text or "-".
+  Callbacks are {"on": handler, "with": [values]}: in a button or buttons item the values are computed with the frame; in a table's on_row they
+  see `row` (the cells) and `i`; in a form's submit the field values by name. A client names a block id and an item, row or key: never a command.
+A frame is {"title", "blocks" (each with "id": its place in the view), "keys", "error", "rev"}; the last 8 are kept and an event on an older one is ignored."""
+
+from __future__ import annotations
+
+import copy
+import json
+import math
+import re
+import threading
+import time
+from collections import OrderedDict
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import ui_schema
+from .uiexpr import (
+    BIG,
+    FUNCS,
+    ExprError,
+    Fuel,
+    as_text,
+    check,
+    evaluate,
+    is_expr,
+    measure,
+)
+
+DEF_MAX = STATE_MAX = 64 * 1024
+DATA_NODES = 20_000
+FRAME_MAX, EACH_MAX, STEPS_MAX, EFFECTS_MAX, FRAMES_KEPT, IF_DEPTH, TEXT_MAX = 256 * 1024, 200, 50, 8, 8, 5, 8192
+NAME = re.compile(r"[a-z][a-z0-9_]{0,15}")
+VAR = re.compile(r"[a-z][a-z0-9_]{0,23}")
+KEY = re.compile(r"[!-~]|ctrl\+[a-z]|enter|backspace|delete|tab|space|up|down|left|right|home|end|pageup|pagedown")
+RESERVED = {*FUNCS, "now", "it", "i", "row"}
+TOP = {"title", "about", "icon", "window", "key", "state", "data", "tick", "on", "keys", "view"}
+CLOCKED = ("tick", "start")          # handlers of a clock: they only read
+_SAMPLE_NOW = 1_700_000_000.0
+_TEXTY = ("text", "sub", "label", "name")
+
+
+class AppError(ValueError):
+    """A definition that cannot run: one plain sentence that says where."""
+
+
+@dataclass(frozen=True)
+class Effect:
+    """What the host must do for an app: run (a visible turn), read (a quiet line whose text goes to `into`), ask (a brain turn), open, close."""
+    kind: str
+    text: str = ""
+    into: str = ""
+
+
+# ---- the data sources an app may bind: the one list of names and shapes (tmk/sources.py reads them from the machine) ------------------
+
+_G = 2 ** 30
+SOURCES = {
+    "host.cpu": {"total": 37.5, "cores": [12.0, 55.5, 81.0, 4.5], "load": [0.52, 0.48, 0.40], "freq": 3400.0, "name": "Sample CPU"},
+    "host.mem": {"total": 16 * _G, "used": 6 * _G, "available": 9 * _G, "percent": 37.5, "swap_total": 2 * _G, "swap_used": _G // 4, "swap_percent": 12.5},
+    "host.disk": {"total": 500 * _G, "used": 200 * _G, "percent": 40.0, "read": 1_200_000, "write": 350_000},
+    "host.net": {"up": 12_000, "down": 480_000, "sent": 3_000_000_000, "received": 90_000_000_000},
+    "host.procs": [[1, "systemd", 0.1, 12_000_000], [42, "tmk", 18.5, 900_000_000], [77, "firefox", 9.2, 2_500_000_000], [901, "bash", 0.0, 6_000_000]],
+    "host.gpu": {"name": "Sample GPU", "percent": 22.0, "mem_used": 2 * _G, "mem_total": 24 * _G, "temp": 51.0, "power": 120.0},
+    "host.info": {"name": "sample-host", "system": "Linux", "uptime": 93784},
+    "tmk.telemetry": {"tok_s": 9500, "instructions": 3000, "tools": 12, "weights_mb": 410.0, "post": None, "refreshes": 1, "context_tokens": 4_200_000,
+                      "busy": False, "notes": [], "engine_mb": 1900.0, "brain": "sample", "net": False, "reflexes": 3, "reflex_hits": 5,
+                      "brain_calls": 7, "memories": 2, "sleep": "waiting"},
+    "tmk.stats": {"turns": {"local": 12, "brain": 4, "other": 1, "local_pct": 75},
+                  "series": [{"t": _SAMPLE_NOW - 60 * (5 - k), "turn": k, "label": "ls", "tokens": 1000 * (k + 1), "seconds": 0.5, "kind": "local",
+                              "ok": True, "cancelled": False} for k in range(5)],
+                  "tokens": 15000, "speed": [{"t": _SAMPLE_NOW - 60 * (5 - k), "tok_s": 9000 + 100 * k} for k in range(5)], "latency": [],
+                  "brain_seconds": 2.1},
+}
+
+
+def _jtype(v):
+    return "null" if v is None else "bool" if isinstance(v, bool) else "number" if isinstance(v, (int, float)) else "text" if isinstance(v, str) else \
+        "list" if isinstance(v, list) else "object"
+
+
+def bindings(defn) -> dict:
+    """name -> source (such as "host.cpu") of the data an app binds."""
+    data = defn.get("data") if isinstance(defn, dict) else None
+    return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, str)} if isinstance(data, dict) else {}
+
+
+# ---- the definition ----------------------------------------------------------------------------------------------------------------
+
+def _fail(where, why):
+    raise AppError(f"{where}: {why}")
+
+
+def _only(d, allowed, where, required=()):
+    if not isinstance(d, dict):
+        _fail(where, "must be an object")
+    for k in d:
+        if k not in allowed:
+            _fail(where, f"unknown key {k!r}")
+    for k in required:
+        if k not in d:
+            _fail(where, f"needs {k!r}")
+
+
+def _var(n, where):
+    if not isinstance(n, str) or not VAR.fullmatch(n) or n in RESERVED:
+        _fail(where, f"{n!r} is not a usable name (a-z, 0-9 and _, at most 24 characters, not a function or now, it, i, row)")
+
+
+class _Check:
+    def __init__(self, d):
+        self.d = d
+        self.state, self.data, self.on = d.get("state", {}), d.get("data", {}), d.get("on", {})
+        self.names = {*self.state, *self.data, "now"}
+        self.host = any(isinstance(s, str) and s.startswith("host.") for s in self.data.values())
+        self.into = set()
+
+    def expr(self, v, names, where):
+        if is_expr(v):
+            try:
+                check(v, names)
+            except ExprError as e:
+                _fail(where, str(e))
+
+    def value(self, v, names, where):
+        """A value of a set step or a callback: an expression or plain JSON."""
+        if is_expr(v):
+            return self.expr(v, names, where)
+        try:
+            measure(v, STATE_MAX)
+        except ExprError as e:
+            _fail(where, str(e))
+
+    def template(self, tpl, names, where):
+        if not (isinstance(tpl, str) and tpl.strip() and "\n" not in tpl and len(tpl) <= 500):
+            _fail(where, "must be one non-empty line of at most 500 characters")
+        for slot in ui_schema.slots(tpl):
+            if slot not in names:
+                _fail(where, f"{{{slot}}} is not a state variable or argument")
+
+    def steps(self, steps, names, where, mode, depth, count):
+        if not isinstance(steps, list):
+            _fail(where, "must be a list of steps")
+        for n, s in enumerate(steps):
+            w = f"{where}[{n}]"
+            count[0] += 1
+            if count[0] > STEPS_MAX:
+                _fail(where, f"at most {STEPS_MAX} steps in a handler")
+            if not isinstance(s, dict) or not s:
+                _fail(w, "a step is an object")
+            kind = next((k for k in ("set", "if", "run", "ask", "open", "close") if k in s), None)
+            if kind is None:
+                _fail(w, "a step is set, if, run, ask, open or close")
+            _only(s, {"if": {"if", "then", "else"}, "run": {"run", "into"}}.get(kind, {kind}), w)
+            if mode != "full" and not (kind in ("set", "if") or kind == "run" and "into" in s and mode == "clock"):
+                _fail(w, f"{kind}{' without into' if kind == 'run' else ''} is not allowed in a {'clock handler (tick, start)' if mode == 'clock' else 'ready handler'}")
+            if kind == "set":
+                if not isinstance(s["set"], dict) or not s["set"]:
+                    _fail(w, "set needs an object of variables")
+                for var, v in s["set"].items():
+                    if var not in self.state:
+                        _fail(w, f"{var!r} is not a state variable")
+                    self.value(v, names, f"{w}.set.{var}")
+            elif kind == "if":
+                self.expr(s["if"], names, f"{w}.if")
+                if not is_expr(s["if"]):
+                    _fail(w, "if needs an expression")
+                if depth >= IF_DEPTH:
+                    _fail(w, f"if is nested at most {IF_DEPTH} deep")
+                for part in ("then", "else"):
+                    if part in s or part == "then":
+                        self.steps(s.get(part), names, f"{w}.{part}", mode, depth + 1, count)
+            elif kind in ("run", "ask"):
+                if kind == "ask" and self.host:
+                    _fail(w, "an app that binds host data cannot ask a brain")
+                self.template(s[kind], names, f"{w}.{kind}")
+                if "into" in s:
+                    if s["into"] not in self.state:
+                        _fail(w, f"into: {s['into']!r} is not a state variable")
+                    self.into.add(s["into"])
+            elif kind == "open":
+                if not isinstance(s["open"], str) or not NAME.fullmatch(s["open"]):
+                    _fail(w, "open needs an app name")
+            elif s["close"] is not True:
+                _fail(w, "close is true")
+
+    def callback(self, cb, with_names, where):
+        _only(cb, {"on", "with"}, where, ("on",))
+        h = self.on.get(cb["on"]) if isinstance(cb["on"], str) else None
+        if h is None:
+            _fail(where, f"no handler {cb['on']!r}")
+        w = cb.get("with", [])
+        if not isinstance(w, list) or len(w) != len(h.get("args", [])):
+            _fail(where, f"handler {cb['on']!r} takes {len(h.get('args', []))} values in 'with'")
+        for n, v in enumerate(w):
+            if is_expr(v):
+                self.expr(v, with_names, f"{where}.with[{n}]")
+            elif not (v is None or isinstance(v, (bool, int, float, str))):
+                _fail(where, "a 'with' value is a number, text, true, false or null")
+
+    def walk(self, v, names, where, fields):
+        if isinstance(v, str):
+            return self.expr(v, names, where)
+        if isinstance(v, list):
+            for n, x in enumerate(v):
+                self.walk(x, names, f"{where}[{n}]", fields)
+        elif isinstance(v, dict):
+            if "each" in v:
+                _only(v, {"each", "item"}, where, ("each", "item"))
+                self.expr(v["each"], names, f"{where}.each")
+                if not is_expr(v["each"]):
+                    _fail(where, "each needs an expression")
+                return self.walk(v["item"], names | {"it", "i"}, f"{where}.item", fields)
+            for k, x in v.items():
+                if k in ("on_click", "on_row", "submit"):
+                    self.callback(x, names if k == "on_click" else {"row", "i", "now"} if k == "on_row" else {*fields, "now"}, f"{where}.{k}")
+                else:
+                    self.walk(x, names, f"{where}.{k}", fields)
+
+    def handlers(self):
+        if not isinstance(self.on, dict):
+            _fail("on", "must be an object")
+        for name, h in self.on.items():
+            w = f"on.{name}"
+            if not isinstance(name, str) or not VAR.fullmatch(name):
+                _fail("on", f"{name!r} is not a usable handler name")
+            _only(h, {"args", "do"}, w, ("do",))
+            args = h.get("args", [])
+            if not isinstance(args, list) or len(args) > 8 or len(set(map(str, args))) != len(args):
+                _fail(w, "args is a list of at most 8 different names")
+            for a in args:
+                _var(a, f"{w}.args")
+                if a in self.names:
+                    _fail(w, f"argument {a!r} is also a state variable or data name")
+            if name == "tick" and args or name == "ready" and len(args) > 1:
+                _fail(w, "tick takes no arguments and ready at most one")
+            mode = "clock" if name in CLOCKED else "ready" if name == "ready" else "full"
+            self.steps(h["do"], {*self.names, *args}, f"{w}.do", mode, 0, [0])
+
+    def view(self):
+        view = self.d["view"]
+        if not isinstance(view, list) or not 1 <= len(view) <= ui_schema.MAX_BLOCKS:
+            _fail("view", f"must be a list of 1 to {ui_schema.MAX_BLOCKS} blocks")
+        for i, b in enumerate(view):
+            w = f"view[{i}]"
+            t = b.get("type") if isinstance(b, dict) else None
+            if t not in ui_schema.BLOCK_KEYS or t == "html":
+                _fail(w, f"type must be one of {', '.join(k for k in ui_schema.BLOCK_KEYS if k != 'html')}")
+            _only(b, ui_schema.BLOCK_KEYS[t] | {"type", "show", "span"}, w)
+            if "show" in b:
+                self.expr(b["show"], self.names, f"{w}.show")
+            if "span" in b and not (isinstance(b["span"], int) and not isinstance(b["span"], bool) and 1 <= b["span"] <= 12):
+                _fail(w, "span is a whole number from 1 to 12")
+            fields = set()
+            if t == "form":
+                fs = b.get("fields")
+                fields = {f.get("name") for f in fs if isinstance(f, dict)} if isinstance(fs, list) else set()
+                for n in fields:
+                    _var(n, f"{w}.fields")
+            self.walk({k: x for k, x in b.items() if k not in ("type", "show", "span")}, self.names, w, fields)
+
+    def keys(self):
+        keys = self.d.get("keys", {})
+        if not isinstance(keys, dict) or len(keys) > 64:
+            _fail("keys", "must be an object of at most 64 keys")
+        for k, call in keys.items():
+            w = f"keys.{k}"
+            if not isinstance(k, str) or not KEY.fullmatch(k):
+                _fail("keys", f"{k!r} is not a key name")
+            h = self.on.get(call[0]) if isinstance(call, list) and call and isinstance(call[0], str) else None
+            if h is None:
+                _fail(w, "must be [handler, literal values...] of a handler of the app")
+            if len(call) - 1 != len(h.get("args", [])) or not all(v is None or isinstance(v, (bool, int, float, str)) for v in call[1:]):
+                _fail(w, f"handler {call[0]!r} takes {len(h.get('args', []))} plain values")
+
+
+def validate_app(defn) -> dict:
+    """The definition unchanged, or AppError with one plain sentence that says where."""
+    _only(defn, TOP, "definition", ("title", "view"))
+    try:
+        measure(defn, DEF_MAX, depth=24)
+        json.dumps(defn, allow_nan=False)
+    except ExprError as e:
+        raise AppError(f"definition: {e}") from None
+    except ValueError:
+        raise AppError("definition: is not plain JSON") from None
+    t = defn["title"]
+    if not isinstance(t, str) or not (is_expr(t) or 0 < len(t) <= 80):
+        _fail("title", "must be 1 to 80 characters or an expression")
+    for k, limit in (("about", 200), ("icon", 16)):
+        if k in defn and not (isinstance(defn[k], str) and len(defn[k]) <= limit and (k == "about" or re.fullmatch(r"[a-z0-9_-]*", defn[k]))):
+            _fail(k, f"must be text of at most {limit} characters" + (" (a-z, 0-9, - and _)" if k == "icon" else ""))
+    if "window" in defn:
+        w = defn["window"]
+        _only(w, {"w", "h"}, "window", ("w", "h"))
+        if not all(isinstance(v, int) and not isinstance(v, bool) and 160 <= v <= 4000 for v in w.values()):
+            _fail("window", "w and h are whole numbers from 160 to 4000")
+    if "key" in defn and not (isinstance(defn["key"], str) and re.fullmatch(r"f[2-9]", defn["key"])):
+        _fail("key", "must be f2 to f9")
+    if not isinstance(defn.get("state", {}), dict) or not isinstance(defn.get("data", {}), dict):
+        _fail("state", "state and data are objects")
+    for n in defn.get("state", {}):
+        _var(n, "state")
+    for n, src in defn.get("data", {}).items():
+        _var(n, "data")
+        if n in defn.get("state", {}):
+            _fail("data", f"{n!r} is also a state variable")
+        if not isinstance(src, str) or src not in SOURCES:
+            _fail("data", f"{n!r}: unknown source {src!r}; the sources are {', '.join(SOURCES)}")
+    if "tick" in defn and not (isinstance(defn["tick"], int) and not isinstance(defn["tick"], bool) and 250 <= defn["tick"] <= 3_600_000):
+        _fail("tick", "must be a number of milliseconds from 250 to 3600000")
+    c = _Check(defn)
+    c.expr(t, c.names, "title")
+    c.handlers()
+    c.keys()
+    c.view()
+    return defn
+
+
+# ---- a running app -----------------------------------------------------------------------------------------------------------------
+
+def _clean(v, left, d=0):
+    """Data from a source as plain JSON: no NaN, no tuple, no huge int, nothing deeper than 8 levels or past 20,000 values in all (`left`), text cut."""
+    left[0] -= 1
+    if left[0] < 0:
+        return None
+    if isinstance(v, bool) or v is None:
+        return v
+    if isinstance(v, str):
+        return v[:TEXT_MAX]
+    if isinstance(v, int):
+        return float(v) if abs(v) > BIG else v
+    if isinstance(v, float):
+        return v if math.isfinite(v) else None
+    if d < 8 and isinstance(v, (list, tuple)):
+        return [_clean(x, left, d + 1) for x in v[:1000]]
+    if d < 8 and isinstance(v, dict):
+        return {k: _clean(x, left, d + 1) for k, x in list(v.items())[:200] if isinstance(k, str)}
+    return None
+
+
+def _tidy(out):
+    """A rendered dict with text where text belongs: a number or None in text, sub, label or name becomes text or "-"."""
+    for k in _TEXTY:
+        if k in out and not isinstance(out[k], str):
+            out[k] = "-" if out[k] is None else as_text(out[k]) if not isinstance(out[k], (list, dict)) else out[k]
+    if isinstance(out.get("labels"), list):
+        out["labels"] = [x if isinstance(x, (str, list, dict)) else "-" if x is None else as_text(x) for x in out["labels"]]
+    if isinstance(out.get("rows"), list):
+        out["rows"] = [[("-" if c is None else c) for c in r] if isinstance(r, list) else r for r in out["rows"]]
+    return out
+
+
+def _fits(state):
+    """ExprError unless the state is plain JSON of at most 64 KB and 12 levels."""
+    try:
+        measure(state, STATE_MAX)
+        ok = len(json.dumps(state)) <= STATE_MAX
+    except ExprError:
+        ok = False
+    if not ok:
+        raise ExprError(f"the state of an app is at most {STATE_MAX // 1024} KB and 12 levels deep")
+
+
+def _coerce(field, v):
+    """What a client sent for one form field, as that field's type: anything wrong becomes the field's empty value."""
+    kind = field.get("type", "text")
+    if kind == "number":
+        return v if isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) < BIG else None
+    if kind == "checkbox":
+        return v is True
+    if kind == "select":
+        return v if isinstance(v, str) and v in field.get("options", []) else (field.get("options") or [""])[0]
+    return "".join(c for c in v if c >= " " and c != "\x7f")[:400] if isinstance(v, str) else ""
+
+
+class Instance:
+    """One running app. Not a thread of its own: the host calls start/tick/event/result and reads frame(); a lock keeps the calls apart."""
+
+    def __init__(self, name, defn, clock=time.time):
+        validate_app(defn)
+        self.name, self._clock, self._lock = name, clock, threading.RLock()
+        self.defn = json.loads(json.dumps(defn))
+        self.state = copy.deepcopy(self.defn.get("state", {}))
+        self.data = {n: None for n in bindings(self.defn)}
+        self.error, self._error_from = None, ""
+        self._rev, self._frames, self._cur, self._dirty = 0, OrderedDict(), None, True
+
+    # -- the host's calls
+    def start(self, data) -> list:
+        with self._lock:
+            self._set_data(data)
+            return self._call("start" if "start" in self.defn.get("on", {}) else "tick", [], "tick")
+
+    def tick(self, data) -> list:
+        with self._lock:
+            self._set_data(data)
+            return self._call("tick", [], "tick")
+
+    def result(self, var, text) -> list:
+        """The text a quiet `run ... into var` read. Stored (cut to 8,192 characters, control characters out), then the handler `ready` runs."""
+        with self._lock:
+            if not isinstance(var, str) or not isinstance(text, str) or var not in self._into():
+                return []
+            text = "".join(c for c in text if c >= " " or c in "\n\t")[:TEXT_MAX]
+            try:
+                self._store({**self.state, var: text})
+            except ExprError as e:
+                return self._fail("tick", e)
+            self._dirty = True
+            h = self.defn.get("on", {}).get("ready")
+            return self._call("ready", [var] if h and h.get("args") else [], "tick") if h else []
+
+    def event(self, rev, block=None, item=None, key=None, values=None) -> list:
+        """A click, a row, a form submit or a key. The callback comes from the frame the client saw (`rev`), the values from our own copy of it:
+        a stale rev, an id that is not in that frame, an item out of range, a key the app does not map are ignored."""
+        with self._lock:
+            try:
+                if key is not None:
+                    call = self.defn.get("keys", {}).get(key) if isinstance(key, str) else None
+                    return self._call(call[0], call[1:], "event") if call else []
+                return self._click(rev, block, item, values)
+            except ExprError as e:
+                return self._fail("event", e)
+
+    def frame(self) -> dict:
+        """The window as the client sees it; a copy, so a caller cannot change what events are resolved against."""
+        with self._lock:
+            if self._dirty or self._cur is None:
+                self._build()
+            return copy.deepcopy(self._cur)
+
+    def replace(self, defn) -> None:
+        """Hot reload: a state variable keeps its value when the new definition has it with the same JSON type; the rest start anew."""
+        validate_app(defn)
+        with self._lock:
+            new = json.loads(json.dumps(defn))
+            start = new.get("state", {})
+            self.state = {k: self.state[k] if k in self.state and _jtype(self.state[k]) == _jtype(v) else copy.deepcopy(v) for k, v in start.items()}
+            bound = bindings(new)
+            self.data = {n: self.data.get(n) if bindings(self.defn).get(n) == s else None for n, s in bound.items()}
+            self.defn, self.error, self._frames, self._cur, self._dirty = new, None, OrderedDict(), None, True
+
+    # -- running a handler
+    def _into(self):
+        found = set()
+
+        def walk(steps):
+            for s in steps:
+                if "into" in s:
+                    found.add(s["into"])
+                for part in ("then", "else"):
+                    walk(s.get(part, []))
+        for h in self.defn.get("on", {}).values():
+            walk(h["do"])
+        return found
+
+    def _set_data(self, data):
+        data = data if isinstance(data, dict) else {}
+        self.data = {n: _clean(data.get(n), [DATA_NODES]) for n in self.data}
+        self._dirty = True
+
+    def _store(self, state):
+        _fits(state)
+        self.state = state
+
+    def _fail(self, origin, e):
+        self.error, self._error_from, self._dirty = str(e), origin, True
+        return []
+
+    def _call(self, name, args, origin):
+        h = self.defn.get("on", {}).get(name)
+        if h is None:
+            self._dirty = True
+            return []
+        try:
+            if len(args) != len(h.get("args", [])):
+                raise ExprError(f"{name} takes {len(h.get('args', []))} values")
+            state, effects = self._exec(h, args)
+            self._store(state)
+        except (ExprError, ui_schema.UIError) as e:
+            return self._fail(origin, e)
+        if origin == "event" or self._error_from == origin:
+            self.error = None
+        self._dirty = True
+        return effects
+
+    def _exec(self, h, args):
+        env = {**self.state, **self.data, "now": self._clock(), **dict(zip(h.get("args", []), args))}
+        state, effects, fuel, left = dict(self.state), [], Fuel(), [STEPS_MAX]
+
+        def slots(tpl, kind):
+            vals = {k: v for k, v in env.items() if v is None or isinstance(v, (bool, int, float, str))}
+            return ui_schema.resolve_callback({kind: tpl}, vals)[1]
+
+        def go(steps):
+            for s in steps:
+                left[0] -= 1
+                if left[0] < 0:
+                    raise ExprError(f"an event runs at most {STEPS_MAX} steps")
+                if "set" in s:
+                    vals = {k: evaluate(v, env, fuel) if is_expr(v) else copy.deepcopy(v) for k, v in s["set"].items()}
+                    state.update(vals)
+                    env.update(vals)
+                    _fits(state)
+                elif "if" in s:
+                    go(s["then"] if evaluate(s["if"], env, fuel) else s.get("else", []))
+                else:
+                    kind = next(k for k in ("run", "ask", "open", "close") if k in s)
+                    if len(effects) >= EFFECTS_MAX:
+                        raise ExprError(f"an event has at most {EFFECTS_MAX} effects")
+                    if kind == "run":
+                        effects.append(Effect("read" if "into" in s else "run", slots(s["run"], "run"), s.get("into", "")))
+                    elif kind == "ask":
+                        effects.append(Effect("ask", slots(s["ask"], "ask")))
+                    else:
+                        effects.append(Effect(kind, s["open"] if kind == "open" else ""))
+        go(h["do"])
+        return state, effects
+
+    # -- events from a client
+    def _click(self, rev, block, item, values):
+        frame = self._frames.get(rev) if isinstance(rev, int) and not isinstance(rev, bool) else None
+        if frame is None or not isinstance(block, int) or isinstance(block, bool):
+            return []
+        pos = next((n for n, b in enumerate(frame["blocks"]) if b["id"] == block), None)
+        if pos is None:
+            return []
+        b, tpl = frame["blocks"][pos], self.defn["view"][block]
+        payload = {"title": frame["title"], "blocks": frame["blocks"]}
+        names = {"now": self._clock()}
+        try:
+            if b["type"] == "buttons":
+                cb = ui_schema.callback_of(payload, pos, item)
+            elif b["type"] == "table":
+                if not (isinstance(item, int) and not isinstance(item, bool) and 0 <= item < len(b["rows"])):
+                    return []
+                cb = ui_schema.callback_of(payload, pos)
+                names.update(row=b["rows"][item], i=item)
+            elif b["type"] == "form":
+                cb = ui_schema.callback_of(payload, pos)
+                sent = values if isinstance(values, dict) else {}
+                names.update({f["name"]: _coerce(f, sent.get(f["name"])) for f in b["fields"]})
+            else:
+                cb = ui_schema.callback_of(payload, pos)
+        except ui_schema.UIError:
+            return []
+        if b["type"] in ("table", "form"):     # the values are computed now, from the cells or fields, not carried by the frame
+            call = tpl["on_row" if b["type"] == "table" else "submit"]
+            args = [evaluate(w, names, Fuel()) if is_expr(w) else w for w in call.get("with", [])]
+        else:
+            args = cb.get("with", [])
+        return self._call(cb["on"], args, "event")
+
+    # -- the frame
+    def _render(self, v, env, fuel):
+        fuel.spend()
+        if isinstance(v, str):
+            return evaluate(v, env, fuel) if is_expr(v) else v
+        if isinstance(v, list):
+            return [self._render(x, env, fuel) for x in v]
+        if not isinstance(v, dict):
+            return v
+        if "each" in v:
+            src = evaluate(v["each"], env, fuel)
+            return [self._render(v["item"], {**env, "it": it, "i": n}, fuel) for n, it in enumerate((src if isinstance(src, list) else [])[:EACH_MAX])]
+        out = {}
+        for k, x in v.items():
+            if k in ("on_row", "submit"):
+                out[k] = {"on": x["on"]}
+            elif k == "on_click":
+                out[k] = {"on": x["on"], "with": [self._render(w, env, fuel) for w in x.get("with", [])]}
+            else:
+                out[k] = self._render(x, env, fuel)
+        return _tidy(out)
+
+    def _build(self):
+        env, fuel, d = {**self.state, **self.data, "now": self._clock()}, Fuel(), self.defn
+        try:
+            blocks = []
+            for n, tpl in enumerate(d["view"]):
+                if "show" in tpl and not evaluate(tpl["show"], env, fuel):
+                    continue
+                b = self._render({k: x for k, x in tpl.items() if k != "show"}, env, fuel)
+                blocks.append({**b, "id": n})
+            title = self._render(d["title"], env, fuel)
+            if not blocks:
+                blocks = [{"type": "text", "text": "(nothing to show)", "id": 0}]
+            measure(blocks, FRAME_MAX)
+            ui_schema.validate_payload({"title": title, "blocks": blocks}, app=True)
+            error = self.error
+        except (ExprError, ui_schema.UIError) as e:
+            title, blocks, error = (d["title"] if not is_expr(d["title"]) else self.name), [{"type": "text", "text": f"cannot draw this app: {e}", "tone": "err", "id": 0}], f"cannot draw this app: {e}"
+        cur = {"title": title, "blocks": blocks, "keys": sorted(d.get("keys", {})), "error": error}
+        if self._cur is None or {k: self._cur[k] for k in cur} != cur:
+            self._rev += 1
+            self._cur = {**cur, "rev": self._rev}
+            self._frames[self._rev] = self._cur
+            while len(self._frames) > FRAMES_KEPT:
+                self._frames.popitem(last=False)
+        self._dirty = False
+
+
+# ---- the trial: what makes a definition safe to install ---------------------------------------------------------------------------------
+
+def _actions(frame, defn):
+    """Every way a user can act on this frame: each button, the first row of a table, each form, each key."""
+    acts = []
+    for b in frame["blocks"]:
+        if b["type"] == "buttons":
+            acts += [{"block": b["id"], "item": n} for n in range(len(b["items"]))]
+        elif b["type"] == "table" and b["rows"] and b.get("on_row"):
+            acts.append({"block": b["id"], "item": 0})
+        elif b["type"] in ("form", "button"):
+            acts.append({"block": b["id"]})
+    return acts + [{"key": k} for k in defn.get("keys", {})]
+
+
+def trial(defn) -> list:
+    """Problems (plain sentences; empty = fine) found by opening the app with sample data and with every binding None, drawing it, ticking twice,
+    and firing everything a user can click or press and every `ready`. Runs nothing outside: effects are dropped."""
+    try:
+        validate_app(defn)
+    except AppError as e:
+        return [str(e)]
+    problems = []
+    try:
+        for label, data in (("with sample data", {n: SOURCES[s] for n, s in bindings(defn).items()}), ("with no data", {n: None for n in bindings(defn)})):
+            found = _try(defn, data)
+            problems += [f"{label}: {p}" for p in found if f"{label}: {p}" not in problems]
+    except Exception as e:  # noqa: BLE001 - a trial must answer, whatever is wrong with the definition
+        problems.append(f"trial: failed with {type(e).__name__}: {str(e)[:100]}")
+    return problems[:8]
+
+
+def _try(defn, data):
+    def fresh():
+        inst = Instance("trial", defn, clock=lambda: _SAMPLE_NOW)
+        inst.start(data)
+        return inst
+
+    inst = fresh()
+    for step in ("drawn", "ticked", "ticked again"):
+        if step != "drawn":
+            inst.tick(data)
+        if inst.frame()["error"]:
+            return [f"{step}: {inst.frame()['error']}"]      # one problem is enough: every action below would repeat it
+    found = []
+    for act in _actions(inst.frame(), defn):
+        one = fresh()
+        one.event(one.frame()["rev"], **act)
+        one.tick(data)
+        if one.frame()["error"]:
+            where = f"key {act['key']}" if "key" in act else f"block {act['block']}" + (f" item {act['item']}" if "item" in act else "")
+            found.append(f"{where}: {one.frame()['error']}")
+    for var in sorted(inst._into()):
+        one = fresh()
+        one.result(var, "sample text")
+        if one.frame()["error"]:
+            found.append(f"result of {var}: {one.frame()['error']}")
+    return found
+
+
+# ---- the apps that ship ----------------------------------------------------------------------------------------------------------------
+
+PACK_DIR = Path(__file__).resolve().parent.parent / "packs" / "apps"
+_seen: dict = {}      # file -> (mtime_ns, size, (name, definition) or None, note)
+
+
+def bundled(notes=None) -> dict:
+    """name -> definition of every valid file of packs/apps (read again only when a file changed). A damaged one is skipped and says why in `notes`."""
+    found, files = {}, sorted(PACK_DIR.glob("*.json")) if PACK_DIR.is_dir() else []
+    for f in files:
+        try:
+            st = f.stat()
+            key = (st.st_mtime_ns, st.st_size)
+            if _seen.get(f, (None,))[:2] != key:
+                _seen[f] = (*key, *_load(f))
+            _, _, entry, note = _seen[f]
+        except OSError as e:
+            entry, note = None, f"{f.name}: {e.strerror or 'cannot be read'}"
+        if entry:
+            found[entry[0]] = entry[1]
+        elif notes is not None:
+            notes.append(f"app file skipped, {note}")
+    return found
+
+
+def _load(f):
+    try:
+        doc = json.loads(f.read_text(encoding="utf-8"))
+        _only(doc, {"name", "def"}, f.name, ("name", "def"))
+        if not isinstance(doc["name"], str) or not NAME.fullmatch(doc["name"]):
+            _fail(f.name, "name is not a usable app name")
+        return (doc["name"], validate_app(doc["def"])), ""
+    except (OSError, ValueError) as e:     # a JSON error, an AppError and a bad encoding are all ValueErrors
+        return None, f"{f.name}: {str(e)[:150]}"
