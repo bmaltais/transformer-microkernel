@@ -112,6 +112,7 @@ def cockpit_args(ap):
     ap.add_argument("--net-allow", action="append", default=[], metavar="HOST", help="host a brain may fetch (repeatable; needs --net)")
     ap.add_argument("--sleep", type=int, default=None, metavar="MINUTES",
                     help="when you have been away this long, learn from what you did (reflexes and facts); a pass may call a brain, so it is off without this")
+    ap.add_argument("--one-shot", action="store_true", help="a fresh brain call per question, no conversation (default: one conversation per brain until :clear)")
 
 
 def cockpit_main(a):
@@ -299,6 +300,8 @@ def main():
         ap.error("--sleep MINUTES must be at least 1")
     if a.sleep and not (a.tui or a.ui):
         ap.error("--sleep belongs to the cockpit: add --tui or --ui")
+    if a.one_shot and not (a.tui or a.ui):
+        ap.error("--one-shot belongs to the cockpit: add --tui or --ui")
     if not 0 <= a.ui_port <= 65535:
         ap.error("--ui-port must be between 0 and 65535")
     if not (0.0 < a.min_gain < 1.0):

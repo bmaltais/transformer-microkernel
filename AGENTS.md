@@ -32,6 +32,7 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
 | `tmk/hardware.py`, `scheduler.py`, `offload.py`, `hostos.py` | what the machine has and the `--cpu`/`--cuda`/`--no-fastpath` choice, batch lanes (cpu, cuda, remote), batches on a tailnet peer over ssh, what differs between Linux, macOS and Windows |
 | `tmk/evolve.py`, `selfcheck.py` | growing code, its gates, and POST |
 | `tmk/grown.py` | removing, renaming and replacing grown commands by name (`plan`, `renamed_source`, `followed_commands`: the command words of a UI callback, by `dialect.command_spans`); pure. `Runtime.edit_tools` compiles and swaps once |
+| `tmk/brains.py`, `conversation.py` | the brains (one-shot `ask`, and `chat` in a conversation: a claude process kept open, or the record resent) and the in-memory conversation per brain that `:clear` ends |
 | `tmk/cockpit.py` and its neighbours | the cockpit: see the diagram in ARCHITECTURE.md |
 | `tmk/assoc.py`, `reflex.py`, `memory.py` | M4: the associative layer (`TMK2` files `reflex.tmk`, `memory.tmk` in the state dir) and the two layers on it. The lookup runs on the host. |
 | `tmk/trace.py`, `jsonlayer.py`, `sleep.py`, `evo.py`, `shadow.py` | M5: `trace.tmk` (typed turns, no outputs) and `evo.tmk` (the lineage) as JSON in a `TMK2` file; the idle pass that turns the trace into reflexes and facts; the arena where brains compete to improve a tool; a copy of the state to try things in. `packs/pseudo/pseudo.c` is the pseudocode compiler (Tiny C) that `:compile` builds. |
@@ -108,10 +109,12 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
    per thing it offers, and a changelog line (`trace.tmk`: `:sleep`; `evo.tmk`: `:devolve NAME` per installed evolution; `ui.tmk`: `:app NAME` per app and `:key` per mapped key; `style.tmk`: `:style KEY VALUE` per setting; a user-code swap says who made it:
    `brain:NAME`, `user` or `host`; the body of `user-code.tmk` holds a digest of the tools' frames, so a tool replaced by another with the same usage still leaves one). No manifest or changelog text holds a line, a fact or a path of the user. Never call `write_layer` on the state dir: a layer that does not describe itself fails `commit`.
 14. **Everything to and from a brain passes `tmk/gate.py`.** `Gate.ask` is the one place that calls a brain (policy, the day's count, scrub,
-   restore); a test counts the `.ask(` calls. New text in a prompt is scrubbed before it is clipped and brings its trust
+   restore); a test counts the `.ask(` calls (a conversation is asked as a brain is: `.chat(` is called only inside a conversation). New text in a prompt is scrubbed before it is clipped and brings its trust
    (`Trust.WEB` for anything an outsider wrote). New text shown in the transcript brings its trust too, because the next prompt quotes it. A new
    action or side effect gets a row in `NEEDS`, a rule in `Gate.judge`, and a test that plays the hostile page. When something cannot be
    known (a damaged label file, a line that does not parse), take the lower trust.
+   A conversation's web mark is lowered before the question is sent (so a cancel keeps it) and only `:clear` raises it: not `:trust`, `:approve`, `:forget`, compaction
+   or a restart of the brain's process. Background work (sleep, `:evolve`, a reflex prompt) never gets a conversation, and `:clear` is a typed line only.
 15. **`security.tmk` is a copy to read.** Never load a rule from it. A policy may only narrow (`CEILING.narrow`).
 16. **Apps, `ui.tmk` and `style.tmk` are data under the user's hand.**
    - *Who changes them.* A typed line (`:app`, `:rm-app`, `:key`, `:layout`, `:style`, `:undo-ui`), the chrome of a frontend, and a brain on a turn of a typed

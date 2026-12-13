@@ -1,8 +1,10 @@
 """The multi-brain router: who answers a prompt the local weights cannot, and which brain has earned the next one.
 
 A Brain turns (system, prompt, attachments) into text. It has no tools and no shell: the claude brain runs `claude -p` with
-every tool off, no settings, no project context and an empty working directory, so what a brain can do is exactly what
-tmk/actions.py lets its answer ask for. Kinds: claude (the Claude CLI), openai (any /v1/chat/completions server: llama-server,
+every tool off, no settings, no project context, no session saved by the CLI and an empty working directory, so what a brain can do is exactly what
+tmk/actions.py lets its answer ask for. `ask` is one call that remembers nothing. `chat` is a question in a Conversation (tmk/conversation.py),
+which the cockpit keeps for each brain until `:clear`: the claude brain keeps one such process open for it (stream-json in and out; any failure, cancel
+or timeout kills it, and the next question starts a new one from tmk's own record), the others are sent the record every time. Kinds: claude (the Claude CLI), openai (any /v1/chat/completions server: llama-server,
 ollama, vLLM, Gemini's OpenAI-compatible endpoint), command (any CLI that reads the prompt on stdin).
 
 API keys are never in the config: `api_key_env` names an environment variable that is read at call time. The key is never
@@ -38,6 +40,8 @@ The Router keeps a scorecard per (task type, brain) and ranks by Thompson sampli
 expensive one wins, a clearly better brain wins nearly always, and one with few tries still gets probed now and then.
 A brain is remote (the prompt leaves this machine) unless its url is loopback or its entry says `local = true`; a policy may allow
 only local brains (tmk/policy.py remote_brains).
+Every brain also takes `context` (tokens, at least 8000): how big a conversation with it may grow, by tmk's estimate, before the cockpit
+starts it again from a summary. The default is 100000 for claude and 32000 for the others.
 """
 
 from __future__ import annotations
@@ -45,6 +49,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import queue
 import random
 import re
 import shlex
@@ -80,12 +85,17 @@ SIT_OUT = 60.0                      # seconds a brain that failed on transport i
 COST_PENALTY = 0.1                  # per unit of cost, against a Beta sample in 0..1
 LATENCY_PENALTY, LATENCY_CAP = 0.05, 30.0   # at most this much, reached at LATENCY_CAP average seconds
 _POLL = 0.05                        # how often a running call looks at `cancel`
+MIN_CONTEXT = 8000                  # tokens: the least a `context` key may say (the system text alone is about 3700, a recap up to 2000)
 
 
 class BrainError(RuntimeError):
     """A brain call or its config failed. The message is safe to show and log: it never holds a key. A message that starts
     with TRANSPORT ("transport: ...") means the brain could not be reached or ran out of time; Router.record() reads that
     from `why`, so the cockpit just passes str(error)."""
+
+
+class Cancelled(BrainError):
+    """The caller's cancel event ended the call: nothing the brain did counts for or against it."""
 
 
 @dataclass(frozen=True)
@@ -123,6 +133,12 @@ def _b64(a):
     return base64.b64encode(a.data).decode()
 
 
+def _content(prompt, images):
+    """The content of a chat-completions user message: the text, or the text and the pictures."""
+    return prompt if not images else [{"type": "text", "text": prompt}] + [
+        {"type": "image_url", "image_url": {"url": f"data:{a.mime};base64,{_b64(a)}"}} for a in images]
+
+
 def _run(cmd, data, cancel, timeout, who, cwd=None):
     """Run a CLI in its own process group, feed it `data`, return stdout. Cancel or timeout kills the whole group."""
     try:
@@ -139,7 +155,7 @@ def _run(cmd, data, cancel, timeout, who, cwd=None):
                 data = None
             if cancel.is_set():
                 _kill_group(p)
-                raise BrainError(f"{who}: cancelled")
+                raise Cancelled(f"{who}: cancelled")
             if time.monotonic() > deadline:
                 _kill_group(p)
                 raise BrainError(f"{TRANSPORT} {who}: timed out after {timeout:g}s")
@@ -149,39 +165,171 @@ def _run(cmd, data, cancel, timeout, who, cwd=None):
 
 
 class Brain:
-    def __init__(self, name, vision=False, cost=0.0, timeout=120.0, local=False):
+    def __init__(self, name, vision=False, cost=0.0, timeout=120.0, local=False, context=32_000):
         self.name, self.vision, self.cost, self.timeout = name, vision, float(cost), float(timeout)
         self.remote = not local
+        self.context = int(context)     # tokens a conversation with it may reach (tmk's estimate) before it is summarised
 
     def __repr__(self):
         return f"{type(self).__name__}({self.name!r})"
 
     def ask(self, system, prompt, attachments=(), cancel=None) -> str:
-        images, prompt = _prepare(self, prompt, attachments)
+        images, prompt = self.prepare(prompt, attachments)
         return self._call(system, prompt, images, cancel or threading.Event())
+
+    def prepare(self, prompt, attachments):
+        """(images, the prompt with the text files appended); BrainError for what this brain cannot take."""
+        return _prepare(self, prompt, attachments)
+
+    def chat(self, conversation, system, prompt, images, cancel) -> str:
+        """One question of a conversation. The default sends the record with the prompt, as one call: a brain that keeps something
+        open for the conversation (ClaudeBrain) or has its own message list (OpenAIBrain) overrides it."""
+        return self._call(system, conversation.opening(prompt), [*conversation.images(), *images], cancel)
 
     def _call(self, system, prompt, images, cancel):
         raise NotImplementedError
+
+
+def _line_of(prompt, images):
+    """One stream-json user message: the pictures, then the text."""
+    content = [{"type": "image", "source": {"type": "base64", "media_type": a.mime, "data": _b64(a)}} for a in images]
+    return json.dumps({"type": "user", "message": {"role": "user", "content": content + [{"type": "text", "text": prompt}]}}) + "\n"
+
+
+def _result(raw):
+    """The `result` event of one line of stream-json output, or None."""
+    try:
+        ev = json.loads(raw)
+    except ValueError:
+        return None
+    return ev if isinstance(ev, dict) and ev.get("type") == "result" else None
+
+
+class _Live:
+    """One open `claude -p` that takes several user lines and answers each with a `result` event, in a temporary folder of its own (its
+    cwd) that lives as long as it does. stdout is read and stdin written by threads, so a cancel or a timeout is seen whatever the pipes are
+    doing (a big picture does not fit a pipe); stderr goes to a file, where it cannot fill anything. The process group is killed on close()."""
+
+    def __init__(self, cmd, who):
+        self.who, self.closed, self._lock = who, False, threading.Lock()
+        self.dir, self.err = tempfile.mkdtemp(prefix="tmk-brain-"), tempfile.TemporaryFile()
+        try:
+            self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.err, cwd=self.dir, **group_kwargs())
+        except OSError as e:
+            self.err.close()
+            shutil.rmtree(self.dir, ignore_errors=True)
+            raise BrainError(f"{TRANSPORT} {who}: cannot start {cmd[0]!r} ({e.strerror})") from None
+        self.lines, self.outgoing = queue.Queue(), queue.Queue()
+        self._threads = [threading.Thread(target=self._read, daemon=True), threading.Thread(target=self._write, daemon=True)]
+        for t in self._threads:
+            t.start()
+
+    def _read(self):
+        try:
+            for raw in self.p.stdout:
+                self.lines.put(raw)
+        except (OSError, ValueError):       # closed under it
+            pass
+        self.lines.put(None)                # the process is gone
+
+    def _write(self):
+        while (data := self.outgoing.get()) is not None:
+            try:
+                self.p.stdin.write(data)
+                self.p.stdin.flush()
+            except (OSError, ValueError):   # the process died or was killed: turn() sees it
+                return
+
+    def alive(self):
+        return not self.closed and self.p.poll() is None
+
+    def in_step(self):
+        """False when a `result` or the end of stdout already waits in the queue: nothing was asked, so the process is out of step (a stray
+        result would answer the next question with the last one's) and must be replaced. Any other line waiting is dropped."""
+        in_step = True
+        while True:
+            try:
+                raw = self.lines.get_nowait()
+            except queue.Empty:
+                return in_step
+            if raw is None or _result(raw) is not None:
+                in_step = False
+
+    def turn(self, line, cancel, timeout):
+        """Send one user line; the `result` event it earns. Cancelled, BrainError (TRANSPORT after `timeout` seconds) or the process's end."""
+        self.outgoing.put(line.encode())
+        deadline = time.monotonic() + timeout
+        while True:
+            if cancel.is_set():
+                raise Cancelled(f"{self.who}: cancelled")
+            if time.monotonic() > deadline:
+                raise BrainError(f"{TRANSPORT} {self.who}: timed out after {timeout:g}s")
+            try:
+                raw = self.lines.get(timeout=_POLL)
+            except queue.Empty:
+                continue
+            if raw is None:
+                raise self._ended()
+            if (ev := _result(raw)) is not None:
+                return ev
+
+    def _ended(self):
+        """The error for a process that ended under a question (a close() racing it is a cancel, never a ValueError of a closed file)."""
+        try:
+            code = self.p.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            code = None
+        cancelled = Cancelled(f"{self.who}: cancelled")
+        if self.closed:
+            return cancelled
+        if not code:
+            return BrainError(f"{self.who}: claude sent no result")
+        try:
+            self.err.seek(0)
+            return BrainError(f"{self.who}: exited {code}: {self.err.read().decode(errors='replace').strip()[:200]}")
+        except ValueError:      # close() ran meanwhile
+            return cancelled
+
+    def close(self):
+        """Kill the group (a child of the CLI too), stop the threads, remove the folder. Safe twice and from another thread."""
+        with self._lock:
+            if self.closed:
+                return
+            self.closed = True
+        _kill_group(self.p)
+        self.outgoing.put(None)
+        pipes = [self.err]
+        for t, pipe in zip(self._threads, (self.p.stdout, self.p.stdin), strict=True):
+            t.join(0.5)
+            if not t.is_alive():        # a child that left the group and holds a pipe keeps its thread (both end with it): closing under it would block
+                pipes.append(pipe)
+        for f in pipes:
+            try:
+                f.close()
+            except (OSError, ValueError):
+                pass
+        shutil.rmtree(self.dir, ignore_errors=True)
 
 
 class ClaudeBrain(Brain):
     """`claude -p` with nothing to act with: no tools, no skills, no MCP, no settings files, no CLAUDE.md, no memory, no saved
     session, and an empty temporary directory as cwd. It always talks stream-json, because that is the only way in for images."""
 
-    def __init__(self, name, model=None, exe="claude", vision=True, cost=1.0, timeout=120.0, local=False):
-        super().__init__(name, vision, cost, timeout, local)
+    def __init__(self, name, model=None, exe="claude", vision=True, cost=1.0, timeout=120.0, local=False, context=100_000):
+        super().__init__(name, vision, cost, timeout, local, context)
         self.model, self.exe = model, exe
 
-    def _call(self, system, prompt, images, cancel):
+    def _argv(self, system):
+        """The command of every call, one-shot or conversation: the isolation is here once."""
         cmd = [self.exe, "-p", "--tools", "", "--no-session-persistence", "--disable-slash-commands", "--strict-mcp-config",
                "--setting-sources", "", "--system-prompt", system,
                "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
-        if self.model:
-            cmd += ["--model", self.model]
-        content = [{"type": "image", "source": {"type": "base64", "media_type": a.mime, "data": _b64(a)}} for a in images]
-        line = json.dumps({"type": "user", "message": {"role": "user", "content": content + [{"type": "text", "text": prompt}]}})
+        return cmd + ["--model", self.model] if self.model else cmd
+
+    def _call(self, system, prompt, images, cancel):
+        line = _line_of(prompt, images)
         with tempfile.TemporaryDirectory(prefix="tmk-brain-") as empty:
-            out = _run(cmd, (line + "\n").encode(), cancel, self.timeout, self.name, cwd=empty)
+            out = _run(self._argv(system), line.encode(), cancel, self.timeout, self.name, cwd=empty)
         result = None
         for raw in out.splitlines():
             try:
@@ -192,16 +340,35 @@ class ClaudeBrain(Brain):
                 result = ev
         if result is None:
             raise BrainError(f"{self.name}: claude sent no result")
+        return self._text(result)
+
+    def _text(self, result):
         if result.get("is_error") or not isinstance(result.get("result"), str):
             raise BrainError(f"{self.name}: claude failed: {str(result.get('result') or result.get('subtype'))[:200]}")
         return result["result"]
+
+    def chat(self, conversation, system, prompt, images, cancel):
+        """The conversation's own process takes the prompt. A process that is gone, or out of step (a result or the end of its output waits unasked), is replaced; one that fails, is cancelled or runs out of
+        time is killed: tmk's record is the truth, and a new process starts from it (conversation.opening) with the pictures of the record."""
+        live = conversation.process
+        if live is not None and not (live.alive() and live.in_step()):
+            conversation.drop()
+            live = None
+        if live is None:
+            live = conversation.keep(_Live(self._argv(system), self.name))
+            prompt, images = conversation.opening(prompt), [*conversation.images(), *images]
+        try:
+            return self._text(live.turn(_line_of(prompt, images), cancel, self.timeout))
+        except BrainError:
+            conversation.drop()
+            raise
 
 
 class CommandBrain(Brain):
     """Any CLI that reads the prompt on stdin and prints the answer. Text only."""
 
-    def __init__(self, name, command, cost=0.0, timeout=120.0, local=False):
-        super().__init__(name, False, cost, timeout, local)
+    def __init__(self, name, command, cost=0.0, timeout=120.0, local=False, context=32_000):
+        super().__init__(name, False, cost, timeout, local, context)
         self.argv = shlex.split(command)
 
     def _call(self, system, prompt, images, cancel):
@@ -212,23 +379,32 @@ class OpenAIBrain(Brain):
     """OpenAI-compatible /v1/chat/completions over http.client, so that a cancel can cut the connection and a local server stops
     generating. Redirects are refused: one could forward the key to another host."""
 
-    def __init__(self, name, url, model, api_key_env=None, vision=False, cost=0.0, timeout=120.0, local=False):
+    def __init__(self, name, url, model, api_key_env=None, vision=False, cost=0.0, timeout=120.0, local=False, context=32_000):
         url = chat_completions_url(check_http_url(url, "url"))
         u = urlsplit(url)
-        super().__init__(name, vision, cost, timeout, local or local_brain(url))
+        super().__init__(name, vision, cost, timeout, local or local_brain(url), context)
         self.url, self.model, self.api_key_env = url, model, api_key_env
         self.where = f"{u.scheme}://{u.hostname}{f':{u.port}' if u.port else ''}"   # no userinfo, no query: safe to print
 
     def _call(self, system, prompt, images, cancel):
+        return self._complete([{"role": "system", "content": system}, {"role": "user", "content": _content(prompt, images)}], cancel)
+
+    def chat(self, conversation, system, prompt, images, cancel):
+        """The whole record goes with every question: the recap in front of the first message, then each exchange, then the prompt."""
+        lead, messages = conversation.lead(), [{"role": "system", "content": system}]
+        for text, pictures, answer in conversation.history():
+            messages += [{"role": "user", "content": _content(lead + text, pictures)}, {"role": "assistant", "content": answer}]
+            lead = ""
+        messages.append({"role": "user", "content": _content(lead + prompt, images)})
+        return self._complete(messages, cancel)
+
+    def _complete(self, messages, cancel):
         key = None
         if self.api_key_env:
             key = os.environ.get(self.api_key_env)
             if not key:
                 raise BrainError(f"{self.name}: environment variable {self.api_key_env} is not set")
-        user = prompt if not images else [{"type": "text", "text": prompt}] + [
-            {"type": "image_url", "image_url": {"url": f"data:{a.mime};base64,{_b64(a)}"}} for a in images]
-        body = json.dumps({"model": self.model, "stream": False, "messages": [
-            {"role": "system", "content": system}, {"role": "user", "content": user}]}).encode()
+        body = json.dumps({"model": self.model, "stream": False, "messages": messages}).encode()
         headers = {"Content-Type": "application/json", "Accept": "application/json", "User-Agent": "tmk-brain/0.1"}
         if key:
             headers["Authorization"] = "Bearer " + key
@@ -281,7 +457,7 @@ class OpenAIBrain(Brain):
                 except OSError:
                     pass
                 if cancel.is_set():
-                    raise BrainError(f"{self.name}: cancelled")
+                    raise Cancelled(f"{self.name}: cancelled")
                 raise BrainError(f"{TRANSPORT} {self.name}: timed out after {self.timeout:g}s ({self.where})")
         conn.close()
         if "res" in out:
@@ -291,7 +467,7 @@ class OpenAIBrain(Brain):
         raise BrainError(f"{TRANSPORT} {self.name}: {what} ({self.where}): {e.__class__.__name__}")
 
 
-_COMMON = {"name", "kind", "cost", "timeout", "local"}
+_COMMON = {"name", "kind", "cost", "timeout", "local", "context"}
 _KEYS = {"claude": _COMMON | {"model", "exe", "vision"}, "openai": _COMMON | {"url", "model", "api_key_env", "vision"},
          "command": _COMMON | {"command"}}
 _REQUIRED = {"claude": (), "openai": ("url", "model"), "command": ("command",)}
@@ -324,6 +500,8 @@ def _brain_from(table, number, seen):
         v = table.get(key, 1)
         if isinstance(v, bool) or not isinstance(v, (int, float)) or v < (key == "timeout"):
             raise bad(key, "must be a number" + (" of at least 0" if key == "cost" else " of at least 1 second"))
+    if "context" in table and (isinstance(table["context"], bool) or not isinstance(table["context"], (int, float)) or table["context"] < MIN_CONTEXT):
+        raise bad("context", f"must be a number of tokens, at least {MIN_CONTEXT}")
     for key in ("vision", "local"):
         if key in table and not isinstance(table[key], bool):
             raise bad(key, "must be true or false")
