@@ -63,7 +63,7 @@ def test_a_line_that_does_not_fit_is_refused_whole_and_changes_nothing():
 
 def test_a_batch_script_refuses_a_long_statement_and_goes_on():
     script = (f"echo {numbers(15)}; echo " + "z" * 520 + " > /tmp/q; echo " + "z" * 50 + "\n   echo " + "y" * 500 + "\necho a|b|c|d|e;echo still\nls /tmp")
-    assert batch(script) == [numbers(15) + "\n", TOO_LONG, "z" * 50 + "\n", "y" * 500 + "\n", TOO_MANY, "still\n", "f\n"[:0] + "\n"[:0]]
+    assert batch(script) == [numbers(15) + "\n", TOO_LONG, "z" * 50 + "\n", "y" * 500 + "\n", TOO_MANY, "still\n", ""]
 
 
 def line_words(line):

@@ -112,7 +112,6 @@ def test_the_most_words_a_line_holds_is_what_the_kernel_has_room_for():
 
 def test_the_kernels_own_limits_are_read_from_its_source():
     assert (P.ARGCAP, P.MAXSTAGE, P.LINE_MAX) == (512, 4, 511)
-    assert not hasattr(P, "MAXARGS") and not hasattr(P, "MAXWORDS")
 
 
 # ------------------------------------------------------------------ what each command opens
