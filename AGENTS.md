@@ -65,7 +65,10 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
    question or an "if" line, and only ADDS (it never replaces or evicts); it makes a reflex live only when a fresh answer to the line gives the
    same commands, and nothing below MODEL trust. It writes only inside `Cockpit._commit`, which holds the turn lock for milliseconds and gives
    up when a turn is on, and checks again that the record it worked from still stands. A memory change it could not write is taken out again,
-   so memory says what the report says. A pass asks each line of the brain that answered it, never another. `:forget` reaches `trace.tmk`
+   so memory says what the report says. A pass asks each line of the brain that answered it, never another, and asks it with exactly the prompt an awake
+   turn sends for that line (`Cockpit.reflex_prompt`, the same `_compose`), secrets hidden by the same vault: a different wording made a real brain answer
+   differently. A question whose prompt would carry web text (a web-labelled note) is not asked, and a refusal by the gate (policy, a spent day, a full
+   vault) ends the stage quietly: nothing is confirmed or dropped. `:forget` reaches `trace.tmk`
    before it changes memory (the file has no rollback slot and a damaged one is deleted) and removes every record that mentions its text, fact or
    not, so a fact cannot come back from a trace record. Limits: a trace record keeps the line and commands the user typed in the clear, the
    file is not encrypted, and the last 3 seconds of turns are lost in a kill (the file is written on a timer, not per turn).
@@ -78,11 +81,17 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
    to `evo.tmk` before `swap_tools` (and the tool is not installed when that write fails); at the next start a pending run is settled against
    the live journal, so an installed tool always has its `:devolve`. Evo never touches a base command, a reserved name, an
    entry without its source or a tool of a pack, and `:evolve`, `:devolve`, `:sleep` and `:compile` are reached only by a typed meta line: never
-   a brain action, a UI callback or a mini-app. `:compile` builds the compiler `pseudo` only from `packs/pseudo/pseudo.c` and refuses a tool of
+   a brain action, a UI callback or a mini-app. A policy without `build` refuses `:evolve` and `:compile` with one line before any brain or compiler
+   is asked (`:devolve`, the put-back after a failed check and the settling of a cut-off run stay allowed: they only restore). Web text never shapes
+   an installed tool: a build that web text shaped (or a `:compile` of a web-labelled file) is tagged `web` in the journal and never evolved; a trace record
+   of a turn that web text shaped keeps that trust and is no case; a case whose lines read a web-labelled file is left out. What a brain reads in an
+   evolve prompt is: the system text (command names, UI document), the tool's source or the task and the first typed example. `:compile` builds the compiler `pseudo` only from `packs/pseudo/pseudo.c` and refuses a tool of
    that name that the user built.
 13. **One writer per layer.** A layer of the state dir is written by `manifest.commit()` only, with a summary, one capability with a usage line
-   per thing it offers, and a changelog line. Never call `write_layer` on the state dir: a layer that does not describe itself fails `commit`.
-14. **Everything to and from a brain passes `tmk/gate.py`.** New text in a prompt is scrubbed before it is clipped and brings its trust
+   per thing it offers, and a changelog line (`trace.tmk`: `:sleep`; `evo.tmk`: `:devolve NAME` per installed evolution; a user-code swap says who made it:
+   `brain:NAME`, `user` or `host`). No manifest or changelog text holds a line, a fact or a path of the user. Never call `write_layer` on the state dir: a layer that does not describe itself fails `commit`.
+14. **Everything to and from a brain passes `tmk/gate.py`.** `Gate.ask` is the one place that calls a brain (policy, the day's count, scrub,
+   restore); a test counts the `.ask(` calls. New text in a prompt is scrubbed before it is clipped and brings its trust
    (`Trust.WEB` for anything an outsider wrote). New text shown in the transcript brings its trust too, because the next prompt quotes it. A new
    action or side effect gets a row in `NEEDS`, a rule in `Gate.judge`, and a test that plays the hostile page. When something cannot be
    known (a damaged label file, a line that does not parse), take the lower trust.

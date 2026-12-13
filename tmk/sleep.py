@@ -9,7 +9,8 @@ A pass, in this order (a new fact puts every reflex on probation, so facts come 
      the awake cockpit (quoted from ONE typed line, a negation of the line kept, no secret), plus: the line is no question and holds no
      "if", "maybe" or the like, the line is KEYBOARD trust, and a fact only ADDS: it never replaces one (an old line could overwrite a newer fact).
   b. Reflexes one agreeing answer short (seen REPEATS-1: two seen, or on probation), at most MAX_REFLEXES: the line is asked again with
-     the facts and the folder listing and no conversation. The same commands (run actions alone, no `more`): live. Other commands: dropped.
+     exactly the prompt an awake turn sends (Cockpit.reflex_prompt: the facts, the folder listing, no
+     conversation). The same commands (run actions alone, no `more`): live. Other commands: dropped.
      No answer: untouched. So "three agreeing answers" is the awake rule and sleep supplies the third.
   c. Check. The files are read again from disk and must serve the line / answer the fact with no brain. What does not is taken out again.
   d. Records that were slept on and ran no grown tool are dropped from the trace.

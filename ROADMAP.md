@@ -252,7 +252,7 @@ Open:
 - [ ] Signed packs; running a pack's tools in a sandbox (M5).
 - [ ] Encryption at rest of the personal layers, and zeroization.
 - [ ] The tripwire that referees `evo.tmk` candidates (M5).
-- [ ] `context.tmk`, `trace.tmk`, and the modality packs.
+- [ ] `context.tmk` and the modality packs (`trace.tmk` is done: M5).
 
 Plan:
 

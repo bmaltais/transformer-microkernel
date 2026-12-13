@@ -33,8 +33,8 @@ Two more header flags: `FLAG_PRIVATE` (forced on `user-fs`, `reflex`, `memory`, 
 | `user-code.tmk` | USER_CODE=2 | M2 | Metadata for user tools compiled in-weights from `/src/*.c` and `/src/builtins/*.c` (`tc` -> `tas` -> splice), stamped with `base_abi_hash`. On a mismatch the working kernel and `<state>/kernel` are reset to the new ROM (user builtins kept) and the sources are rebuilt. |
 | `reflex.tmk` | REFLEX=3 | M4 | Lines a brain answered with the same run commands three times: the next time the cockpit runs those commands itself, with no brain call. 256 slots. |
 | `memory.tmk` | MEMORY=4 | M4 | Short facts the user asked to be remembered ("my editor is vim"), overwritten in place, forgettable on request. 512 slots, 400 characters each. Sleep adds facts from `trace.tmk` (M5). |
-| `trace.tmk` | TRACE=10 | M5 | One record per typed line that ran or was answered: line, folder, commands, brain, ok, corrected, trust, slept. No outputs. At most 500. No rollback slot (a forget has one file to clean). Mode 0600. |
-| `evo.tmk` | EVO=5 | M5 | The lineage of evolution rounds: per candidate brain, digest, tokens, verdict; the last three promotions keep the journal entry before and after. No text the user typed. |
+| `trace.tmk` | TRACE=10 | M5 | One record per typed line that ran or was answered: line, folder, commands, brain, ok, corrected, trust, slept. No outputs. At most 500. No rollback slot (a forget has one file to clean). Mode 0600. Offers `:sleep`. |
+| `evo.tmk` | EVO=5 | M5 | The lineage of evolution rounds: per candidate brain, digest, tokens, verdict; the last three promotions keep the journal entry before and after. No text the user typed. Offers `:devolve NAME` for every installed evolution. |
 | `packs/*.tmk` | PACK=6 | container: #15; use: M5 | Shareable tool packs. Today they can be exported, imported, listed and removed, as read-only data: nothing runs their tools. Not signed. |
 
 State dir (`--state-dir`, default `$XDG_DATA_HOME/tmk-os/default`): `user-fs.tmk`, `user-code.tmk`, `reflex.tmk`, `memory.tmk`, `trace.tmk`, `evo.tmk`, `code/` (working
@@ -356,7 +356,7 @@ failed save of a pass), and writes it before memory; a write that fails forgets 
 **Sleep** (`tmk/sleep.py`). `:sleep` is an ordinary turn (Ctrl+C cancels it); `--sleep MINUTES` runs the same pass on a thread when the user has
 been away that long and there is work (one pass per idle period). Order: facts (one brain call that may only answer `remember`, quoted from one
 KEYBOARD-trust line that is no question, with its negations; it only ADDS, never replaces, never evicts), then reflexes that lack one agreeing
-answer (asked again with the facts and the folder listing, no conversation; same commands make it live, others drop it), then a check that
+answer (asked again with exactly the prompt an awake turn sends for that line (the facts, the folder listing, the layers a brain may use, no conversation) and secrets hidden by the same vault; same commands make it live, others drop it; a refusal by the gate or an answer the policy forbids ends the stage with nothing confirmed or dropped), then a check that
 reads the files back and takes out what they do not hold, then the slept records are dropped unless they ran a grown tool. A line goes back to
 the brain its record names, never to whichever ranks first (a local brain's lines do not reach a cloud one): the facts call takes the brain of the
 newest eligible line and only that brain's lines, a reflex question the brain that gave its commands, and the records of a brain that is no
@@ -382,7 +382,10 @@ before the swap, then finalised or withdrawn; a kill leaves a pending run, which
 an undoable promotion marked unchecked; not installed: withdrawn). An exception in the live check is a failed check and the old version is
 put back. A candidate that fails says why (`build`, `output`, `benchmark`, `brain`). `:devolve` puts back the
 journal entry kept for the last three promotions, on the entry that is live (the kernel runs the first splice of a name). Evo never touches
-a tool that came from a pack, a base command or an entry without its source.
+a tool that came from a pack, a base command or an entry without its source, or a tool built from web text (journal tag `web`). A policy without
+`build` refuses `:evolve` and `:compile` before any brain is asked. A trace case that read a web-labelled file, or came from a turn that web
+text shaped, is left out. The candidates are built as `brain:NAME` with the usage of the tool they replace, and the swap says who made it in the
+changelog of `user-code.tmk` (`brain:NAME`, `user` for `:devolve`, `host` for the put-back after a failed check).
 
 `swap_tools` accepts a name or a persisted path that the current journal already holds twice (the first splice of a name and the last persist
 of a path win, so the kernel behaves the same) and refuses a new repeat. Its last step, rotating the old journal into `slots/`, is best
@@ -478,8 +481,8 @@ when it finds a secret. An import is data: validated, re-encoded, mode 0444, tru
 
 ## Planned `TMK2` Layers & Modality Packs
 Tracked in [#15](https://github.com/bmaltais/transformer-microkernel/issues/15) (sub-issue of epic [#13](https://github.com/bmaltais/transformer-microkernel/issues/13)).
-The core of `security.tmk` and `policy.tmk` is implemented (see "The gate" above, which says what is not done). The rest is planned, and
-recorded now so M5 is designed with its boundaries in mind. `CONTEXT=9` and `TRACE=10` are reserved; packs reuse `PACK=6` with a subtype.
+The core of `security.tmk` and `policy.tmk` is implemented (see "The gate" above, which says what is not done). `trace.tmk` and `evo.tmk` are implemented (M5, see "Sleep, evolution, pseudocode"). The rest is planned,
+recorded so it is designed with its boundaries in mind. `CONTEXT=9` is reserved; packs reuse `PACK=6` with a subtype.
 
 Target stack position (bottom to top): `base.tmk` -> `security.tmk` -> `policy.tmk` -> `user-code.tmk` ->
 `reflex.tmk` -> `memory.tmk` / `context.tmk` / `trace.tmk` -> `evo.tmk`, with `user-fs.tmk` as the overlay and
@@ -492,7 +495,7 @@ Target stack position (bottom to top): `base.tmk` -> `security.tmk` -> `policy.t
 | `security.tmk` | Security & privacy: egress DLP / secret scrubbing with local re-hydration; provenance & prompt-injection firewall (trust tags: keyboard, local file, web, remote model); signed, capability-scoped packs; encryption at rest for `user-fs.tmk`, `memory.tmk`, `trace.tmk` with real zeroization on forgetting; self-evolution tamper tripwire. | Right above `base.tmk`, deterministic and read-only. Nothing above it (`evo.tmk`, `memory.tmk`, imported packs, `--net`) can rewrite or bypass it. |
 | `policy.tmk` | Capability profiles (`strict.tmk`, `dev.tmk`, `offline.tmk`): filesystem scopes, network allowlists, compute/spend caps. | Mounted as one layer; the configurable profile that `security.tmk` enforces. A profile can only narrow, never widen, what `security.tmk` allows. |
 | `context.tmk` | Short-TTL live environment state: active repo, tailnet machines, running jobs, hardware metrics. | Kept separate from long-term `memory.tmk`; expires rather than consolidates. |
-| `trace.tmk` | Append-only, compressed episodic log of turns, tool outcomes and user corrections. | Raw fuel for idle 3090 "sleep" passes that distill into `reflex.tmk`, `memory.tmk`, `evo.tmk`; then pruned/archived. Trace content is data, never commands. |
+| `trace.tmk` | Implemented (M5), without compression: the log of typed turns (no outputs, 500 at most). Planned: tool outcomes, encryption. | Raw fuel for idle 3090 "sleep" passes that distill into `reflex.tmk`, `memory.tmk`, `evo.tmk`; then pruned/archived. Trace content is data, never commands. |
 
 **Typed modality & extension packs** (`PACK` subtypes)
 
@@ -509,5 +512,7 @@ Target stack position (bottom to top): `base.tmk` -> `security.tmk` -> `policy.t
 - Untrusted input may be read and summarized but is never promoted into commands, `user-code.tmk`, or writes to `memory.tmk` / `reflex.tmk`.
 - Anything leaving the machine (cloud brains, `--net`) passes egress scrubbing first; secrets are re-hydrated locally.
 - Imported packs load only with a verified signature and a capability manifest; packs cannot backdoor reflexes or widen permissions.
-- `evo.tmk` candidates that attempt exfiltration, permission widening or out-of-bounds drift are killed and rolled back by the tripwire.
+- `evo.tmk` candidates: today they are written by a brain that passed the gate, built and judged in a copy of the state, and installed only through
+  the gates every new code passes (`tc`, `tas`, the dry run, POST) with their source refused when web text shaped it. NOT enforced yet: the tripwire that
+  kills a candidate for exfiltration, permission widening or out-of-bounds drift (planned).
 - Personal layers are encrypted at rest, and selective forgetting zeroizes the data rather than hiding it.
