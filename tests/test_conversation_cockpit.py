@@ -610,6 +610,23 @@ def test_an_approval_that_fails_leaves_the_brain_told_that_something_failed(make
     ck.close()
 
 
+def test_an_approval_that_is_cancelled_half_way_is_told_as_cancelled_not_as_never_approved(make, fake):
+    fake.script(more(fetch()), reply(run("rm victim"), run("rm other")), say("x"))
+    ck, rt = make(fake.brain(), net=web())
+    ck.submit("summarise http://example.com/p")
+    assert held(ck)
+    orig = rt.run
+
+    def run_one(cmd, *a, **k):
+        out = orig(cmd, *a, **k)
+        ck.cancel()
+        return out
+    rt.run = run_one
+    assert ck.submit(":approve")["cancelled"]
+    assert "rm other" not in rt.calls and talk(ck).unfinished == UNFINISHED["cancelled"]
+    ck.close()
+
+
 def test_a_last_failure_after_the_repairs_is_told_but_the_repair_prompts_carry_their_own(make, fake):
     fake.script(*[reply(run("nosuchcmd"))] * 3, say("x"))
     ck, _ = make(fake.brain())

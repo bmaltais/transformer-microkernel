@@ -1800,6 +1800,8 @@ class Cockpit:
         if not held:
             raise ValueError("nothing is waiting for approval")
         talks = [t for t in (self._talks.get(b) for b in {b for _, _, b in held}) if t is not None]     # the brains whose answer was held
+        for t in talks:
+            t.unfinished = UNFINISHED["cancelled"]      # true if a cancel ends this before the last action
         try:
             at = 0
             for group in _groups([a for a, _, _ in held]):
