@@ -1,0 +1,136 @@
+"""tmk/dialect.py: one prompt line -> Intent. Pure, so the whole table runs in milliseconds."""
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from tmk.dialect import Intent, interpret  # noqa: E402
+
+KNOWN = set("help uname ls mkdir cd pwd echo cat wc rm grep head tr touch stat ps wait persist tas post tc".split())
+
+
+def got(line, known=KNOWN):
+    i = interpret(line, known)
+    return i.kind, i.text
+
+
+def run(text):
+    return "run", text
+
+
+ASK = "ask"
+
+
+def test_forced_prefixes():
+    assert interpret("!whatever -x", KNOWN) == Intent("run", "whatever -x", "forced")
+    assert interpret("?ls -al", KNOWN) == Intent("ask", "ls -al", "forced")
+    assert got("   ") == run("")
+
+
+@pytest.mark.parametrize("line", [
+    "ls", "ls /tmp", "cd ..", "pwd", "cat a.txt b.txt", "echo hello > f.txt", 'echo "a;b" ; pwd', "ls | grep x | head -n 3",
+    "echo what is this?", "grep the notes", "grep foo notes.txt", "head -n 5 f", "wc f", "rm a b", 'cat "my file"',
+    "# just a comment", "ls ; pwd ; ps",
+])
+def test_known_lines_go_native_unchanged(line):
+    assert interpret(line, KNOWN) == Intent("run", line, "native")
+
+
+@pytest.mark.parametrize("line", [
+    "head over to the tmp folder and tell me what is there?", "ls the files in my folder", "rm the old files please",
+    "cat the notes and tell me", "cd to the tmp folder", "help me with this", "grep what is this?",
+])
+def test_prose_that_starts_with_a_command_is_asked(line):
+    assert got(line) == (ASK, line)
+
+
+@pytest.mark.parametrize("line", ["rm -rf build", "cat -n f", "grep -i foo f", "wc -l f", "ls -R", "ls && pwd", "ls |", "tr -d a"])
+def test_flags_the_kernel_would_read_as_paths_are_never_run_as_typed(line):
+    assert got(line) == (ASK, line)
+
+
+def test_grown_tools_take_any_arguments():
+    known = KNOWN | {"roll", "dir"}
+    assert interpret("roll -v 3 dice", known) == Intent("run", "roll -v 3 dice", "native")
+    assert got("dir", known) == run("dir")  # a grown tool wins over the PowerShell alias
+
+
+def test_same_listing_in_every_dialect():
+    ls, ps, en = (interpret(x, KNOWN) for x in ("ls -al", "Get-ChildItem", "list the files with details"))
+    assert (ls.kind, ls.text) == (ps.kind, ps.text) == (en.kind, en.text) == ("details", ".")
+    assert (ls.source, ps.source, en.source) == ("bash", "powershell", "english")
+
+
+@pytest.mark.parametrize("line,want", [
+    ("ls -l", ("details", ".")), ("ls -la /tmp", ("details", "/tmp")), ("ls -alh /tmp", ("details", "/tmp")),
+    ("ll", ("details", ".")), ("ll /tmp", ("details", "/tmp")), ("dir", ("details", ".")), ("gci", ("details", ".")),
+    ("GET-CHILDITEM -Path /tmp", ("details", "/tmp")), ("get-childitem -LiteralPath /tmp -Force", ("details", "/tmp")),
+    ("Get-ChildItem .\\sub\\dir", ("details", "./sub/dir")), ('Get-ChildItem "my dir"', ("details", "my dir")),
+    ("ls -a", run("ls")), ("ls -1 /tmp", run("ls /tmp")), ("gci -Name", run("ls")),
+    ("list the files with details", ("details", ".")), ("show files in /tmp with details", ("details", "/tmp")),
+    ("Please show me all the files in the folder /tmp in long format.", ("details", "/tmp")),
+    ("list files with sizes in the current directory", ("details", ".")), ("list the files", run("ls")),
+    ("show files in /tmp", run("ls /tmp")), ("where am I?", run("pwd")), ("what files are here", run("ls")),
+    ("What is the current directory?", run("pwd")),
+])
+def test_listing_variants(line, want):
+    assert got(line) == want
+
+
+@pytest.mark.parametrize("line,want", [
+    ("Get-Content a.txt", "cat a.txt"), ("gc -Path a.txt", "cat a.txt"), ("type a.txt b.txt", "cat a.txt b.txt"),
+    ("Get-Content a.txt -TotalCount 3", "head -n 3 a.txt"), ("Get-Content -Head 3 -Path a.txt", "head -n 3 a.txt"),
+    ("Set-Location /tmp", "cd /tmp"), ("sl ..", "cd .."), ("Set-Location .\\sub", "cd ./sub"), ("Get-Location", "pwd"), ("gl", "pwd"),
+    ("New-Item -ItemType Directory -Path docs", "mkdir docs"), ("ni docs -ItemType Directory", "mkdir docs"),
+    ("New-Item -ItemType File -Name notes.txt", "touch notes.txt"), ("New-Item -Path sub -Name n.txt -ItemType File", "touch sub/n.txt"),
+    ("Remove-Item old.txt", "rm old.txt"), ("ri a b", "rm a b"), ("del .\\x\\y.txt", "rm ./x/y.txt"),
+    ("Write-Host hello world", "echo hello world"), ("Write-Output hello", "echo hello"), ('Write-Output "hi there"', 'echo "hi there"'),
+    ("Get-Process", "ps"), ("gps", "ps"),
+    ("Get-Content a.txt | Select-String foo -CaseSensitive", "cat a.txt | grep foo"),
+    ("gc a.txt | Select-Object -First 2", "cat a.txt | head -n 2"), ("Get-Content a.txt | head -n 1", "cat a.txt | head -n 1"),
+    ("Set-Location /tmp; Get-Location", "cd /tmp; pwd"),
+])
+def test_powershell_translations(line, want):
+    assert interpret(line, KNOWN) == Intent("run", want, "powershell")
+
+
+@pytest.mark.parametrize("line", [
+    "Get-ChildItem *.txt", "Get-ChildItem -Recurse", "Get-ChildItem C:\\Users", "Get-ChildItem \\\\srv\\share", "Get-ChildItem ~/x",
+    "Get-ChildItem $HOME", "ls -R /tmp", "ls -l a b", "ls -l | grep x", "ls -l; pwd", "Get-Content", "Get-Content a,b", "Get-Content $f",
+    "Get-Content a -Tail 3", "Get-Content a -Raw", "Set-Location", "Set-Location -", "Remove-Item -Recurse dir", "Remove-Item dir -Force",
+    "Remove-Item *.log", "rm -rf dir", "Copy-Item a b", "Move-Item a b", "cp a b", "mv a b", "New-Item x",
+    "New-Item -ItemType File x -Value 1",
+    "New-Item -ItemType Directory -Path a -Force", "Write-Output a b", "Write-Host -ForegroundColor Red hi", 'Write-Host "a\\b"',
+    "Write-Host $x", "Select-String foo", "Get-Content a | Select-String foo", "Get-Content a | Select-String 'a.c' -CaseSensitive",
+    "Get-Content a | Where-Object { $_ -match 'x' }", "Get-Process chrome", "Measure-Object", "gc a | Measure-Object -Line",
+    "Get-ChildItem | Sort-Object Name", "Get-Content a > b", "Get-Content a; Get-ChildItem", "Get-Content a |", "foo bar baz",
+    "make me a tool that rolls dice", "ls -al $HOME/x", "Invoke-WebRequest", "iwr http://a -Method Post", "Remove-Item 'it''s'",
+])
+def test_anything_not_certainly_right_is_asked(line):
+    assert got(line) == (ASK, line)
+
+
+def test_select_string_regex_only_when_simplematch():
+    assert got("gc a | Select-String 'a.c' -CaseSensitive -SimpleMatch") == run("cat a | grep a.c")
+
+
+def test_translation_needs_the_target_in_known():
+    assert got("Get-Process", {"ls"}) == (ASK, "Get-Process")
+
+
+@pytest.mark.parametrize("line,want", [
+    ("curl https://example.com", "https://example.com"), ("curl -s -L -o out.txt example.com/x", "-s -L -o out.txt example.com/x"),
+    ('curl "http://a.b/?q=1&r=2"', '"http://a.b/?q=1&r=2"'), ("curl", ""),
+    ("Invoke-WebRequest https://a.b/x", "https://a.b/x"), ("iwr -Uri https://a.b/x -OutFile .\\out.txt", "https://a.b/x -o ./out.txt"),
+    ("irm https://a.b -UseBasicParsing", "https://a.b"),
+])
+def test_curl_and_iwr_are_fetch(line, want):
+    assert got(line) == ("fetch", want)
+    assert got(line, KNOWN | {"curl"}) == ("fetch", want)  # curl is a fetch even when the kernel has a curl
+
+
+def test_curl_inside_a_longer_line_is_not_a_fetch():
+    assert got("curl http://a.b | head", KNOWN | {"curl"}) == run("curl http://a.b | head")
+    assert got("curl http://a.b | head")[0] == ASK
+    assert got("curl http://a.b > f")[0] == ASK

@@ -1,0 +1,224 @@
+"""tmk/net.py: caps, address rules, redirects and rebinding, against a local server and a patched resolver (no real network)."""
+import os
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from tmk.net import Net, NetError, on_allowlist, parse_curl, public  # noqa: E402
+
+SEEN = []
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *a):
+        pass
+
+    def reply(self, status, body=b"", ctype="text/plain; charset=utf-8", extra=()):
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        for k, v in extra:
+            self.send_header(k, v)
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        SEEN.append((self.path, dict(self.headers)))
+        p = self.path
+        if p == "/hello":
+            self.reply(200, b"hello", "text/html; charset=utf-8")
+        elif p == "/big":
+            self.reply(200, b"x" * 300_000)
+        elif p == "/exact":
+            self.reply(200, b"y" * 1000)
+        elif p == "/missing":
+            self.reply(404, b"nope")
+        elif p == "/loop":
+            self.reply(302, extra=[("Location", "/loop")])
+        elif p == "/a":
+            self.reply(301, extra=[("Location", "/b")])
+        elif p == "/b":
+            self.reply(302, extra=[("Location", "/hello")])
+        elif p == "/private":
+            self.reply(302, extra=[("Location", "http://10.0.0.5/secret")])
+        elif p == "/other":
+            self.reply(302, extra=[("Location", f"http://localhost:{self.server.server_port}/hello")])
+        elif p == "/chunked":
+            self.send_response(200)
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            for part in (b"abc", b"defgh"):
+                self.wfile.write(b"%x\r\n%s\r\n" % (len(part), part))
+            self.wfile.write(b"0\r\n\r\n")
+        elif p == "/drip":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.end_headers()
+            try:
+                for _ in range(200):
+                    self.wfile.write(b".")
+                    self.wfile.flush()
+                    time.sleep(0.05)
+            except OSError:
+                pass
+
+
+@pytest.fixture(scope="module")
+def server():
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield srv
+    srv.shutdown()
+    srv.server_close()
+
+
+@pytest.fixture
+def url(server):
+    SEEN.clear()
+    return f"http://127.0.0.1:{server.server_port}"
+
+
+def local(**kw):
+    return Net(allow=("127.0.0.1",), **kw)
+
+
+def test_fetch_returns_status_type_body_and_sends_ua_and_host(url):
+    r = local().fetch(url + "/hello")
+    assert (r.status, r.type, r.body, r.truncated) == (200, "text/html", b"hello", False)
+    assert SEEN[0][1]["User-Agent"] == "tmk-os" and SEEN[0][1]["Host"] == url.split("//")[1]
+    assert local().fetch(url + "/missing").status == 404
+
+
+def test_loopback_is_refused_unless_allowlisted(url):
+    with pytest.raises(NetError, match="not a public address"):
+        Net().fetch(url + "/hello")
+    assert SEEN == []
+
+
+@pytest.mark.parametrize("ip", ["127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "224.0.0.1",
+                                "0.0.0.0", "::1", "::", "fe80::1", "fd00::1", "ff02::1", "::ffff:8.8.8.8", "64:ff9b::808:808",
+                                "2002:7f00:1::1", "not-an-ip"])
+def test_non_public_addresses(ip):
+    assert not public(ip)
+
+
+@pytest.mark.parametrize("ip", ["8.8.8.8", "93.184.216.34", "2606:4700:4700::1111"])
+def test_public_addresses(ip):
+    assert public(ip)
+
+
+def test_allowlist_matching():
+    assert on_allowlist("example.com", ["example.com"]) and on_allowlist("EXAMPLE.com.", ["example.com"])
+    assert not on_allowlist("sub.example.com", ["example.com"])
+    assert on_allowlist("sub.example.com", [".example.com"]) and on_allowlist("example.com", [".example.com"])
+    assert not on_allowlist("badexample.com", [".example.com"]) and not on_allowlist("example.com.evil.org", [".example.com"])
+    assert on_allowlist("::1", ["[::1]"])
+
+
+def test_size_cut_and_exact_size(url):
+    r = local().fetch(url + "/big")
+    assert len(r.body) == 256 * 1024 and r.truncated
+    assert not local(max_bytes=1000).fetch(url + "/exact").truncated
+    assert local(max_bytes=999).fetch(url + "/exact").truncated
+
+
+def test_chunked_body_and_cut(url):
+    assert local().fetch(url + "/chunked").body == b"abcdefgh"
+    r = local(max_bytes=4).fetch(url + "/chunked")
+    assert r.body == b"abcd" and r.truncated
+
+
+def test_drip_feed_is_cut_by_the_total_time(url):
+    t = time.monotonic()
+    with pytest.raises(NetError, match="timed out"):
+        local(timeout=0.4).fetch(url + "/drip")
+    assert time.monotonic() - t < 1.5
+
+
+def test_redirects_are_followed_and_capped(url):
+    assert local().fetch(url + "/a").body == b"hello"
+    with pytest.raises(NetError, match="more than 3 redirects"):
+        local().fetch(url + "/loop")
+    assert len(SEEN) == 4 + 3  # the /loop hits (1 + 3 redirects) after the three hops of /a
+    with pytest.raises(NetError, match="more than 1 redirects"):
+        local(max_redirects=1).fetch(url + "/a")
+
+
+def test_redirect_to_a_private_address_is_refused(url):
+    with pytest.raises(NetError, match=r"10\.0\.0\.5 is not a public address"):
+        local().fetch(url + "/private")
+
+
+def test_allowlist_only_checks_every_hop(url):
+    assert local().fetch(url + "/hello", allowlist_only=True).status == 200
+    with pytest.raises(NetError, match="not on the allowlist"):
+        Net().fetch(url + "/hello", allowlist_only=True)
+    with pytest.raises(NetError, match="localhost is not on the allowlist"):
+        local(resolve=lambda h: ["127.0.0.1"]).fetch(url + "/other", allowlist_only=True)
+
+
+def test_dns_rebind_cannot_slip_through(server):
+    """The name resolves to a public address for the check and to loopback afterwards: we must connect to what we checked."""
+    answers, dialled = iter([["93.184.216.34"], ["127.0.0.1"], ["127.0.0.1"]]), []
+
+    def connect(ip, port, timeout):
+        dialled.append(ip)
+        raise ConnectionRefusedError(111, "refused")
+
+    net = Net(resolve=lambda h: next(answers), connect=connect)
+    with pytest.raises(NetError, match="cannot connect"):
+        net.fetch("http://rebind.test/x")
+    assert dialled == ["93.184.216.34"]
+
+
+def test_host_header_and_tls_name_follow_the_url_not_the_address(server):
+    SEEN.clear()
+    import socket
+
+    def connect(ip, port, timeout):
+        assert ip == "93.184.216.34"
+        return socket.create_connection(("127.0.0.1", server.server_port), timeout)
+
+    net = Net(resolve=lambda h: ["93.184.216.34"], connect=connect)
+    assert net.fetch("http://rebind.test:8080/hello").body == b"hello"
+    assert SEEN[0][1]["Host"] == "rebind.test:8080"
+
+
+def test_one_bad_answer_refuses_the_host():
+    net = Net(resolve=lambda h: ["93.184.216.34", "10.0.0.1"], connect=lambda *a: pytest.fail("connected"))
+    with pytest.raises(NetError, match="not a public address"):
+        net.fetch("http://mixed.test/")
+
+
+@pytest.mark.parametrize("bad", ["ftp://example.com/x", "file:///etc/passwd", "http://user:pw@example.com/", "http://example.com:99999/",
+                                 "http:///x", "http://exa mple.com/", "http://example.com/\r\nX: y", "http://[::1/"])
+def test_bad_urls(bad):
+    with pytest.raises(NetError):
+        Net(resolve=lambda h: ["93.184.216.34"], connect=lambda *a: pytest.fail("connected")).fetch(bad)
+
+
+def test_proxy_variables_are_ignored(url, monkeypatch):
+    for v in ("http_proxy", "HTTP_PROXY", "https_proxy", "all_proxy"):
+        monkeypatch.setenv(v, "http://127.0.0.1:9")
+    assert local().fetch(url + "/hello").body == b"hello"
+
+
+def test_parse_curl():
+    assert parse_curl("-s -L https://a.b/x") == ("https://a.b/x", None)
+    assert parse_curl('-sL -o "my file.txt" example.com/a') == ("https://example.com/a", "my file.txt")
+    assert parse_curl("-so out.bin http://a.b") == ("http://a.b", "out.bin")
+    assert parse_curl("http://a.b -ofile") == ("http://a.b", "file")
+    for args, word in [("-X POST http://a", "-X"), ("--silent http://a", "--silent"), ("-sk http://a", "-k")]:
+        with pytest.raises(NetError, match=word):
+            parse_curl(args)
+    for args in ["", "-s", "-o", "a b", '"unclosed']:
+        with pytest.raises(NetError):
+            parse_curl(args)
