@@ -37,8 +37,8 @@ from tmk import reflex as R
 from tmk import trace as T
 from tmk import userfs as U
 from tmk.actions import Action
-from tmk.brains import BrainError
 from tmk.brains import SCORECARD as BrainsScorecard
+from tmk.brains import BrainError
 from tmk.brains import Router as BrainRouter
 from tmk.gate import Gate
 from tmk.security import Trust, Vault, VaultFull
