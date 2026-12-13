@@ -18,7 +18,7 @@ Each phase has a tracking issue on GitHub (titles as they appear on the tracker)
 |---|---|---|
 | M1: Fast CPU engine | [#8](https://github.com/bmaltais/transformer-microkernel/issues/8) | done (on `main` at `6a85d7b`) |
 | M2: Base ROM + `TMK2` layers + `user-fs.tmk` | [#7](https://github.com/bmaltais/transformer-microkernel/issues/7) | done (on `main` at `cdb3422`) |
-| M3: AI cockpit (`--tui`/`--ui`) + multi-brain router | [#10](https://github.com/bmaltais/transformer-microkernel/issues/10) | in review on `feat/m3-cockpit` |
+| M3: AI cockpit (`--tui`/`--ui`) + multi-brain router | [#10](https://github.com/bmaltais/transformer-microkernel/issues/10) | done (PR #19) |
 | M4: Continual memory / reflex / consolidation layers | [#11](https://github.com/bmaltais/transformer-microkernel/issues/11) | planned |
 | M5: Autonomous self-evolution / packs | [#12](https://github.com/bmaltais/transformer-microkernel/issues/12) | planned |
 
