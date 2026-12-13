@@ -38,7 +38,7 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
 | `tmk/uiexpr.py`, `apps.py`, `ui_schema.py` | M6: the expression language (`ast`, own evaluator, bounded), the app definition (`validate_app`, `trial`, `Instance`, the bundled `packs/apps/*.json`) and the blocks |
 | `tmk/livelayer.py`, `uilayer.py`, `style.py` | M6: `ui.tmk` (apps, keys, layout, autostart) and `style.tmk` (theme, font, density, window tokens): `PACK` layers with a subtype, one change at a time, undo, poll |
 | `tmk/sources.py`, `desktop.py` | M6: the read-only data an app binds (`host.*`, `tmk.*`) and the windows both frontends share (clock, trust, pop-out slots) |
-| `tmk/web/desktop.js`, `geometry.js`, `desktop.css` | the page's windows, dock, launcher and settings; `geometry.js` is pure and runs in node from `tests/test_webui_desktop.py` |
+| `tmk/web/desktop.js`, `geometry.js`, `desktop.css` | the page's windows, dock, launcher and settings; `geometry.js` is pure and runs in node from `tests/test_webui_desktop.py`; `tests/test_web_page.py` drives the real page in headless chromium over the DevTools protocol (`tests/cdp_page.py`, standard library only; skipped without chromium) |
 | `tmk/tui_windows.py`, `tui_blocks.py` | the terminal's windows (`Desk`, `Pane`) and the blocks as widgets; `tests/test_tui_windows.py` drives them headless |
 
 ## Rules that must hold

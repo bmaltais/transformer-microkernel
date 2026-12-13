@@ -565,6 +565,9 @@ const desk = (() => {
     if (!m) return;
     if (typeof m.stamp === "string") paintTheme(m.stamp);
     if (!m.tokens) return;
+    const sig = JSON.stringify(m);                            // the poll says the same thing most of the time: nothing to redo then
+    if (sig === st.lookSig) return;
+    st.lookSig = sig;
     st.look = m;
     const b = document.body.dataset, t = m.tokens;
     Object.assign(b, { buttons: t.buttons, wallpaper: t.wallpaper, shadow: String(t.shadow), density: t.density, glass: t.opacity < 1 ? "1" : "0" });
@@ -710,14 +713,14 @@ const desk = (() => {
 
   // ---- the settings menu -----------------------------------------------------------------------------------------------------------------
   let settingsFrom = null;
-  const styleSet = (key, value) => api("/api/desk_style", { key, value });
+  const styleSet = (key, value) => inOrder("look", () => api("/api/desk_style", { key, value }));
   const CONTROLS = [
     ["Theme", (l) => l.theme || "auto", (l) => l.themes || ["auto"], (v) => styleSet("theme", v)],
     ["Density", (l) => tok("density", "normal"), () => ["compact", "normal", "roomy"], (v) => styleSet("density", v)],
     ["Font size", (l) => (l.size == null ? "default" : String(l.size)), (l) => ["default", "10", "11", "12", "13", "14", "16", "18", "20", ...(l.size == null ? [] : [String(l.size)])], (v) => styleSet("font-size", v)],
     ["Wallpaper", () => tok("wallpaper", "gradient"), () => ["plain", "gradient", "dots"], (v) => styleSet("wallpaper", v)],
     ["Buttons", () => tok("buttons", "right"), () => ["right", "left"], (v) => styleSet("buttons", v)],
-    ["Layout", () => st.config.layout.web, () => ["split", "desktop"], (v) => api("/api/desk_layout", { web: v })],
+    ["Layout", () => st.config.layout.web, () => ["split", "desktop"], (v) => inOrder("look", () => api("/api/desk_layout", { web: v }))],
   ];
 
   // The menu's selects are made once and updated where they stand: a poll or a choice that the server confirms must not take the focus from the one in use.

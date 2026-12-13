@@ -783,6 +783,7 @@ function paintPanel() {
   if (key === panelKey) return;
   panelKey = key;
   const same = panelShown === panelKind, top = p.scrollTop, open = same ? [...p.querySelectorAll("details")].map((d) => d.open) : [];
+  const FOCUSABLE = "button, summary, input, select, [tabindex='0']", held = same && p.contains(document.activeElement) ? [...p.querySelectorAll(FOCUSABLE)].indexOf(document.activeElement) : -1;
   panelShown = panelKind;
   if (panelKind === "pins") {
     const pins = state.pins || [];
@@ -798,12 +799,16 @@ function paintPanel() {
   }
   p.querySelectorAll("details").forEach((d, i) => { d.open = !!open[i]; });
   p.scrollTop = top;
+  if (held >= 0) ([...p.querySelectorAll(FOCUSABLE)][held] || p).focus({ preventScroll: true });          // what had the focus is rebuilt: its twin has it now
 }
 
+let statsSeq = 0, statsShown = 0;
 async function refreshStats() {
+  const mine = ++statsSeq;
   let d;
   try { d = await api("/api/stats"); } catch { return; }
-  if (panelKind !== "stats") return;
+  if (panelKind !== "stats" || mine < statsShown) return;
+  statsShown = mine;
   stats = d;
   paintPanel();
 }

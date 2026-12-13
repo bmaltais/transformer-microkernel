@@ -11,6 +11,7 @@ body[data-shadow="3"] { --sh: 0 20px 56px var(--shc-on); --sh-on: 0 30px 90px va
 [hidden] { display: none !important; }
 
 #desk { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+body.desktop { overflow: hidden; }                              /* a window at the page's edge has resize handles outside it: no scrollbar for them */
 body.desktop #app { display: none; }
 body.desktop #desk { overflow: visible; }                       /* the shadows of the windows run on behind the dock, so no band shows where the area ends */
 
