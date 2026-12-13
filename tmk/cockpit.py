@@ -1189,7 +1189,7 @@ class Cockpit:
     def _m_evolution(self, args):
         cols = ["run", "when", "tool", "brain", "verdict", "tokens", "digest", "state"]
         rows = [[r["run"], time.strftime("%Y-%m-%d %H:%M", time.localtime(r["time"])), r["tool"], r["brain"], r["verdict"],
-                 r["tokens"] if r["tokens"] is not None else "", r["digest"], "undone" if r["undone"] else "installed" if r["promoted"] else ""]
+                 r["tokens"] if r["tokens"] is not None else "", r["digest"], "undone" if r["undone"] else ("installed, not checked" if r.get("unchecked") else "installed") if r["promoted"] else ""]
                 for r in self._need(self.evolution).rows()]
         self._table("Evolution", "evolution", ":evolution", cols, rows, "no evolution yet: :evolve NAME")
 

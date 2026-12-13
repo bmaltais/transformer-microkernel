@@ -230,7 +230,7 @@ Open:
 
 ### M5 status ([#12](https://github.com/bmaltais/transformer-microkernel/issues/12))
 Done: `trace.tmk` (typed turns, no outputs, forgettable); sleep (`:sleep`, `--sleep MINUTES`: a third answer for reflexes, facts quoted from typed lines,
-a check from the files, never blocks a typed line); `Runtime.swap_tools` and copies of the state; the arena (`:evolve NAME`, `:evolve NAME TASK -- CMD => OUTPUT`,
+a check from the files, never blocks a typed line); `Runtime.swap_tools` and copies of the state; the arena (`:evolve NAME`, `:evolve NAME TASK -- CMD => OUTPUT -- CMD => OUTPUT`,
 `:evolution`, `:devolve`) with `evo.tmk`; the pseudocode compiler in Tiny C (`packs/pseudo/pseudo.c`, `:compile NAME FILE`, 0 brain tokens).
 Open:
 - [ ] Using packs (`:pack add|list|remove`, `tmk/packs.py` from #15): not built; `pseudo` is the first pack and is built from the repo.
