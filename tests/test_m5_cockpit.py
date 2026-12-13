@@ -621,3 +621,103 @@ def test_the_web_page_shows_a_status_outside_a_turn_as_a_line():
 
 # ---- the real engine -----------------------------------------------------------------------------------------------------------------
 real = pytest.mark.skipif(not os.path.exists(os.path.join(ROOT, "build-out", "microkernel.bin")), reason="run ./build.sh first")
+
+
+@pytest.fixture
+def engine(tmp_path):
+    from tmk.runtime import Runtime as Real
+    opened = []
+
+    def open_(*brains):
+        st = U.StateDir(str(tmp_path / "state"))
+        rt = Real(st.path)
+        ck = C.Cockpit(rt, Router(brains), DirStore(tmp_path / "docs"), None, R.Reflexes(st, H), M.Memory(st, H), T.Trace(st, H),
+                       lambda: (R.Reflexes(st, H), M.Memory(st, H)))
+        opened.append(ck)
+        return ck, rt
+    yield open_
+    for ck in opened:
+        ck.close()
+
+
+@real
+@pytest.mark.slow
+def test_compile_a_typed_file_to_a_working_tool_with_nothing_left_behind(engine):
+    ck, rt = engine()
+    program = 'set total to 0\nfor i from 1 to args\n  add arg i to total\nsay "the sum of" args "numbers is" total\n'
+    rt.write_file("/sum.txt", program)
+    rt.run("mkdir /work")
+    rt.run("cd /work")
+    def where():       # a reopened session lists a folder in another order: the names are what counts
+        return rt.cwd(), sorted(rt.run("ls /tmp")["text"].split()), sorted(rt.run("ls /")["text"].split())
+    before = where()
+    assert ck.submit(":compile addup /sum.txt")["ok"], errors(ck)
+    assert "pseudocode compiler" in " ".join(texts(ck)) and "built addup from /sum.txt" in texts(ck)[-1]
+    assert where() == before                                                                # no scratch file, the folder is the same
+    assert next(e for e in rt.tool_entries() if e["name"] == "pseudo")["pack"] == "pseudo" and "pack" not in next(e for e in rt.tool_entries() if e["name"] == "addup")
+    assert ck.submit("addup 4 5 6")["ok"] and "the sum of 3 numbers is 15" in texts(ck)[-1]
+    assert ck.submit(":compile again /sum.txt")["ok"] and len([e for e in rt.tool_entries() if e["name"] == "pseudo"]) == 1
+    rt.write_file("/bad.txt", "set x to 1\nsay y\n")
+    pending = rt._npend
+    assert not ck.submit(":compile broken /bad.txt")["ok"] and errors(ck)[-1].startswith("pseudo: line 2:") and "broken" not in rt.tools()
+    assert not ck.submit(":compile broken /nope.txt")["ok"] and "broken" not in rt.tools()
+    assert rt._npend == pending                                                             # the compiler's own runs are no pending lines
+
+
+@real
+@pytest.mark.slow
+def test_evolve_with_scripted_brains_installs_the_cheaper_tool_and_devolve_puts_the_old_one_back(tmp_path):
+    from test_evo import A_TXT, LINES_FAST, LINES_OFF_BY_ONE, LINES_SLOW, Brain as EvoBrain, fenced
+    from tmk import layers as L
+    from tmk.kernel import KERNEL_TXT
+    from tmk.runtime import Runtime as Real
+    st = U.StateDir(str(tmp_path / "state"))
+    fs = U.UserFS(cwd="/home")
+    for d in ("/home", "/tmp"):
+        fs.set_dir(d)
+    fs.set_file("/home/a.txt", A_TXT)
+    abi = L.compute_base_abi_hash(KERNEL_TXT)
+    U.save_userfs(st, fs, abi)
+    rt = Real(st.path)
+    chat = FakeBrain("chat", [reply(run("lines /home/a.txt"))] * 3)
+    trace = T.Trace(st, abi)
+    ck = C.Cockpit(rt, Router([chat]), DirStore(tmp_path / "docs"), None, R.Reflexes(st, H), M.Memory(st, H), trace,
+                   lambda: (R.Reflexes(st, H), M.Memory(st, H)))
+    try:
+        assert rt.build("lines", LINES_SLOW)["ok"]
+        ck.evolution = E.Evolution(rt, [EvoBrain("fast", fenced(LINES_FAST)), EvoBrain("off", fenced(LINES_OFF_BY_ONE))], Router([]), trace, st, abi, ck._system)
+        for _ in range(3):
+            assert ck.submit(LINE)["ok"]                                            # a reflex that runs the tool, and the trace that uses it
+        assert ck.reflexes.live() == 1 and len(chat.calls) == 3
+        slow_tokens = next(e["tokens"] for e in reversed(ck.events()) if e["type"] == "output" and e["cmd"] == "lines /home/a.txt")
+        before, texts_before = rt.tool_entries(), texts(ck)
+        assert ck.submit(":evolve lines")["ok"], errors(ck)
+        assert [e["source"].strip() for e in rt.tool_entries()] == [LINES_FAST.strip()] and "is installed" in texts(ck)[-1]
+        table = [e for e in ck.events() if e["type"] == "ui" and e["view"] == "evolve"][-1]["payload"]["blocks"][0]["rows"]
+        assert [(r[0], r[1]) for r in table] == [("fast", "won"), ("off", "output")]
+        assert any(e["type"] == "status" and e["working"] for e in ck.events() if e["turn"] == ck._turn)
+        assert ck.submit(LINE)["ok"] and len(chat.calls) == 3 and "3 lines" in texts(ck)[-1]          # the reflex still serves, with the new tool
+        fast_tokens = next(e["tokens"] for e in reversed(ck.events()) if e["type"] == "output" and e["cmd"] == "lines /home/a.txt")
+        assert fast_tokens < slow_tokens * 0.95 and "lines" in ck.complete("li") and "lines" in ck.layers()["tools"]
+        assert ck.submit(":evolution")["ok"] and "installed" in texts(ck)[-1]
+        assert ck.submit(":devolve")["ok"] and "back as it was" in texts(ck)[-1] and rt.tool_entries() == before
+        assert ck.submit(LINE)["ok"] and len(chat.calls) == 3 and "3 lines" in texts(ck)[-1] and "lines" in ck.complete("li")
+        assert texts_before == texts(ck)[:len(texts_before)]
+    finally:
+        ck.close()
+
+
+@real
+def test_sleep_on_the_real_runtime_reads_the_folder_from_the_cache_and_serves_the_line_with_no_brain(engine, tmp_path):
+    brain = FakeBrain("b", [reply(run("ls"))] * 2)
+    ck, rt = engine(brain)
+    rt.run("mkdir /docs")
+    assert ck._folder("/") == ["tmp/", "home/", "docs/"] or sorted(ck._folder("/")) == sorted(["tmp/", "home/", "docs/"])
+    assert ck._folder("/docs") == [] and ck._folder("/nope") is None
+    for _ in range(2):
+        assert ck.submit(LINE)["ok"]
+    brain.replies.append(reply(run("ls")))
+    assert ck.submit(":sleep")["ok"] and "1 reflex live" in texts(ck)[-1]
+    ck.close()
+    ck2, _ = engine(FakeBrain("b", []))
+    assert ck2.submit(LINE)["ok"] and ck2.router.brains[0].calls == []
