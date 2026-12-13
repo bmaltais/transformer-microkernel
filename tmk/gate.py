@@ -105,9 +105,9 @@ class Gate:
         return ""
 
     # ---- trust --------------------------------------------------------------------------------------------------------
-    def judge(self, action, trust, cwd="/", tools=(), typed=False) -> Verdict:
+    def judge(self, action, trust, cwd="/", tools=()) -> Verdict:
         """May `action`, authored with `trust`, run? Policy first (deny beats hold: nothing to approve), then the trust."""
-        k, a = action.kind, action.args
+        k, a, typed = action.kind, action.args, trust == Trust.KEYBOARD
         pol = replace(self.policy, read=_ALL, write=_ALL) if typed else self.policy      # a typed line is not bound by the file scopes
         fx, need = None, []
         try:
@@ -190,7 +190,8 @@ def _name(trust) -> str:
 
 def local_brain(url) -> bool:
     """A brain at this address stays on this machine."""
-    return (urlsplit(url).hostname or "") in ("localhost", "127.0.0.1", "::1") or (urlsplit(url).hostname or "").startswith("127.")
+    host = urlsplit(url).hostname or ""
+    return host in ("localhost", "::1") or host.startswith("127.")
 
 
 def evolve_refusal(policy, proposer, url=None) -> str:

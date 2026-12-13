@@ -35,7 +35,7 @@ from collections import OrderedDict, deque
 
 from . import dialect, introspect, ui_schema
 from . import policy as P
-from .actions import Action, ActionError, parse_reply
+from .actions import Action, parse_reply
 from .assoc import distinctive, looks_like_secret, mentions, order_by_relevance, words
 from .brains import Attachment, BrainError, classify_task
 from .gate import Gate
@@ -296,7 +296,7 @@ class Cockpit:
             self._said_q = "?" in fields.get("text", "")
         role = "app" if fields.get("app") else {"input": "user", "say": "assistant", "output": "kernel"}.get(type_)
         if role and record and fields.get("text"):
-            self._recent.append((role, self.gate.scrub(fields["text"]), Trust.WEB if fields.get("app") else trust or Trust.LOCAL))
+            self._recent.append((role, self.gate.scrub(fields["text"]), Trust.WEB if fields.get("app") else Trust.LOCAL if trust is None else trust))
         for fn in subs:
             with contextlib.suppress(Exception):   # a broken frontend must not break the turn or the other frontends
                 fn(ev)
@@ -823,7 +823,7 @@ class Cockpit:
         the user approved it), and a policy that forbids it is a _Fail too (nobody can approve it)."""
         self._check_cancel()
         trust = self._trust if trust is None else trust
-        v = self.gate.judge(action, trust, self.runtime.cwd(), self.runtime.tools(), typed=trust == Trust.KEYBOARD)
+        v = self.gate.judge(action, trust, self.runtime.cwd(), self.runtime.tools())
         if v.kind == "deny":
             raise _Fail(v.why)
         if v.kind == "hold" and not approved:

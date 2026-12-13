@@ -154,7 +154,7 @@ class MockProposer:
         if self.mode == "loop":
             src = src.replace("{\n", "{\n    { volatile int spin = 0; while (spin == 0) { spin = 0; } }\n", 1)
         cases = default_cases(name)
-        for c, exp in zip(cases, MOCK_EXPECTED.get(name, [])):
+        for c, exp in zip(cases, MOCK_EXPECTED.get(name, []), strict=False):
             c["expected_tail"] = exp
         return Proposal(name, _HDR.format(n=name, p=self.name) + src, cases)
 
@@ -554,7 +554,7 @@ def run_batch(model, program, scripts, inputs=None, max_gen=GATE_MAX_GEN, timeou
             procs.append(subprocess.Popen(a, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
         deadline = time.time() + timeout
         out = []
-        for (_, tr), p in zip(jobs, procs):
+        for (_, tr), p in zip(jobs, procs, strict=False):
             try:
                 so, se = p.communicate(timeout=max(1.0, deadline - time.time()))
             except subprocess.TimeoutExpired:
@@ -811,7 +811,7 @@ class Evolver:
                 if not r["halted"]:
                     rec["reason"] = f"did not halt within {self.gate_max_gen} tokens (session {i})"
                     return rec, stage
-            for i, (s, r) in enumerate(zip(scripts, cand)):
+            for i, (s, r) in enumerate(zip(scripts, cand, strict=False)):
                 ref, ref_out, wt_out = self._reference(cwasm, ctxt, s, inputs[i])
                 if rec["resplice"]:   # wasmtime runs the clang build: compare it with the clang-only program
                     _, clang_out, _ = self._reference(None, clang_txt, s, inputs[i])
@@ -901,7 +901,7 @@ class Evolver:
             return rec, stage
         rec["post_tokens"] = cand[-1]["generated_tokens"]
         cand = cand[:-1]
-        for i, (r, b) in enumerate(zip(cand, base)):
+        for i, (r, b) in enumerate(zip(cand, base, strict=False)):
             if i < n_reg:
                 if r["stdout"] != b["stdout"]:
                     rec["reason"] = f"regression: existing behaviour changed (session {i})"
