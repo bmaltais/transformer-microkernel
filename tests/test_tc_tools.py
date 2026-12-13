@@ -335,3 +335,33 @@ def test_a_refused_persist_says_so(rt, monkeypatch):
     monkeypatch.setattr(S, "MAX_PROGRAM", 1000)
     out = rt.run("persist /home/canary")["text"]
     assert "/home/canary: not added to the weights: " in out
+
+
+# ---- #42: Tiny C tools that write, grown through the normal path. The kernel has no cp and no mv, so these are the proof of the calls.
+def files(rt):
+    """{path: bytes} the session holds now (host reads, no tokens)."""
+    sh = rt.shell.sh
+    return {p: (d.bytes() if hasattr(d, "bytes") else d) for p, d in sh.vfs.snapshot(sh.cwd_node()).files().items()}
+
+
+def test_cp_and_mv_copy_and_move_files_of_any_size_and_name(rt):
+    big = b"".join(b"line %05d of a file over 16 KiB\n" % i for i in range(1500))   # 49 KB: three buffers of the kernel and twelve of the tool
+    assert len(big) > 16 * 1024
+    long = "n" * 100                                                                  # a name past the 15 bytes of the ramfs
+    with rt.shell.sh.vfs.unscoped():
+        rt.shell.sh.vfs.write_file("/home/big.txt", big)
+    built(rt, "cp", source("cp"))
+    built(rt, "mv", source("mv"))
+    assert out(rt, "cp /home/big.txt /home/copy.txt") == "" and files(rt)["/home/copy.txt"] == big
+    assert out(rt, f"cp /home/big.txt /home/{long}") == "" and files(rt)[f"/home/{long}"] == big
+    assert out(rt, "mkdir /home/folder_with_a_long_name") == ""
+    assert out(rt, "cp /home/big.txt /home/folder_with_a_long_name") == "" and files(rt)["/home/folder_with_a_long_name/big.txt"] == big
+    assert out(rt, "cp /home/canary /home/copy.txt") == "" and files(rt)["/home/copy.txt"] == b"do not touch\n"      # replaces, whole
+    assert out(rt, f"mv /home/{long} /home/{long}2") == "" and files(rt)[f"/home/{long}2"] == big and f"/home/{long}" not in files(rt)
+    assert out(rt, "mv /home/copy.txt /home/folder_with_a_long_name") == "" and files(rt)["/home/folder_with_a_long_name/copy.txt"] == b"do not touch\n"
+    assert out(rt, "mv /home/folder_with_a_long_name /home/moved") == "" and files(rt)["/home/moved/big.txt"] == big
+    assert out(rt, "cp /home/big.txt /home/big.txt") == "cp: the same file\n" and files(rt)["/home/big.txt"] == big      # not emptied by its own copy
+    assert out(rt, "cp /home/nothing /home/x") == "cp: no such file: /home/nothing\n" and "/home/x" not in files(rt)
+    assert out(rt, "mv /home/nothing /home/x") == "mv: cannot move /home/nothing\n" and "/home/x" not in files(rt)
+    assert out(rt, "cp /home/big.txt /nowhere/x") == "cp: cannot write: /nowhere/x\n" and "/nowhere/x" not in files(rt)
+    assert out(rt, "cp") == "usage: cp SRC DST\n" and out(rt, "cat /home/canary") == "do not touch\n"

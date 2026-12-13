@@ -764,3 +764,36 @@ def test_tc_more_than_a_thousand_labels():
     sh.close()
     assert out == "" and "/tmp/l.s" in files, out
     assert_same(src, files["/tmp/l.s"].decode())
+
+
+# #42 added builtins to tc (fopen write unlink mkdir rename opendir readdir). A source that does not use them must compile to the same bytes
+# as before: the sha256 (first 16 hex digits) of `tc SRC -n x -o OUT` for every Tiny C source in the repo, recorded with the compiler of
+# the commit before the change. A function of one of those names in a source still wins over the builtin.
+SAME_BYTES = {"packs/pseudo/pseudo.c": "63134df2a95f43fd", "packs/textkit/nl.c": "5b725ecb21b99f7a", "packs/textkit/rev.c": "9402a4071bb99652",
+              "tests/tc_tools/suite.c": "cd71fbeacecb4140", "tests/tc_tools/topwords.c": "d32fd6897eccad65"}
+SHADOWING = """int write(int fd, char *b, int n) { return n + 1; }
+int rename(char *a) { return 7; }
+int mkdir;
+int readdir() { return 3; }
+int main() { puti(write(1, "x", 2)); puti(rename("a")); puti(readdir()); return 0; }
+"""
+
+
+def test_old_sources_compile_to_the_same_bytes_and_a_function_of_a_new_name_wins(tmp_path):
+    import hashlib
+
+    from tmk.shell import LiveShell
+
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with LiveShell(state_dir=str(tmp_path / "s")) as sh:
+        def compile_(src):
+            with sh.vfs.unscoped():
+                sh.vfs.write_file("/tmp/g.c", src.encode())
+            err = strip_echo(sh.run("tc /tmp/g.c -n x -o /tmp/g.tas")["stdout"])
+            with sh.vfs.unscoped():
+                return err, sh.vfs.read_file("/tmp/g.tas") if not err else b""
+        for path, want in SAME_BYTES.items():
+            err, tas = compile_(open(os.path.join(root, path)).read())
+            assert err == "" and hashlib.sha256(tas).hexdigest()[:16] == want, path
+        err, tas = compile_(SHADOWING)
+        assert err == "" and b"call tmk_write" not in tas and b"call tmk_rename" not in tas and b"call tmk_readdir" not in tas   # the source's own ones
