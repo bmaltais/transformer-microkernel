@@ -117,7 +117,7 @@ class Sources:
         self._static = {}          # host name, CPU name: they do not change
         self._gpu = _Gpu(gpu, clock)
         self._readers = {"host.cpu": self._cpu, "host.mem": self._mem, "host.disk": self._disk, "host.net": self._net, "host.procs": self._procs,
-                         "host.gpu": self._gpu.value, "host.info": self._info, **{n: self._outer(n) for n in self._tmk}}
+                         "host.gpu": lambda now: self._gpu.value(), "host.info": self._info, **{n: self._outer(n) for n in self._tmk}}
 
     def close(self):
         self._gpu.close()
