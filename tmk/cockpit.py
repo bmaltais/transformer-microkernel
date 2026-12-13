@@ -16,7 +16,6 @@ import difflib
 import json
 import os
 import re
-import shlex
 import threading
 import time
 from collections import OrderedDict, deque
@@ -38,12 +37,13 @@ _SAFE_PATH = re.compile(r"^[\w./-]*$")
 _CORRECTION = re.compile(r"^(no[,.!]|wrong\b|that'?s not\b|that is not\b)", re.I)
 _BRAIN_PATHS = ("/memory/", "/notes/")   # where a brain may persist; /ui, /sys are the cockpit's
 _TEXT_TYPES = {"application/json", "application/xml", "application/javascript", "application/x-yaml", "application/toml"}
-_META = (":pins", ":open NAME", ":pin NAME", ":unpin NAME", ":brains", ":stats", ":help")
+_META = (":pins", ":open NAME", ":pin NAME", ":unpin NAME", ":notes", ":brains", ":stats", ":help")
 HELP = """Type a command (ls -al, Get-ChildItem, cat f), plain English, or ! to force the kernel and ? to force a brain.
 :pins          list pinned UIs        :open NAME   open a pinned UI
 :pin NAME      pin the last UI        :unpin NAME  remove a pin
 :brains        scorecard per brain    :stats       live telemetry
-:help          this text              Ctrl+C       cancel the running turn"""
+:notes         what brains saved      :help        this text
+Ctrl+C         cancel the running turn"""
 
 TINY_C_EXAMPLE = """int roll() {
   int i = 1;
@@ -145,7 +145,7 @@ class Cockpit:
         self._last_ask = None                  # (lowercased text, monotonic time) of the last brain-bound line
         self._history = self._load_history()
         self._meta = {"pins": self._m_pins, "open": self._m_open, "pin": self._m_pin, "unpin": self._m_unpin,
-                      "brains": self._m_brains, "stats": self._m_stats, "help": self._m_help}
+                      "notes": self._m_notes, "brains": self._m_brains, "stats": self._m_stats, "help": self._m_help}
         self._ui_verbs = {"open": self._open_entry, ":open": self._m_open_arg}   # the only local verbs a payload may call
 
     # ---- events ---------------------------------------------------------------------------------------------------------
@@ -356,6 +356,9 @@ class Cockpit:
         names = self._listing()
         if names:
             parts.append(_data("current directory", " ".join(names), 400))
+        notes = self._notes()
+        if notes:
+            parts.append(_data("notes you saved earlier", "\n".join(f"{p}: {t}" for p, t in notes), 2000))
         for a in atts:
             parts.append(_data(f"attachment {a.name}", a.data.decode("utf-8", "replace"), 8000) if _is_text(a)
                          else f"Attached: {a.name} ({a.mime})")
@@ -367,6 +370,10 @@ class Cockpit:
             parts.append(f"It failed: {fail}\nAnswer again with one JSON object holding only what is left to do.")
         parts.append("Request: " + text)
         return "\n\n".join(parts)
+
+    def _notes(self):
+        """What brains persisted, as (path, text). Milestone 4 replaces this with real recall."""
+        return [(p, (self.store.get(p) or b"").decode("utf-8", "replace")) for pre in _BRAIN_PATHS for p in self.store.list(pre)]
 
     def _listing(self):
         try:
@@ -460,22 +467,22 @@ class Cockpit:
         return f"fetch {url} -> " + _clip(text.strip(), 200)
 
     def _curl(self, args):
-        """curl [-o FILE] URL, as typed. Other flags (-s, -L, ...) are accepted and ignored."""
-        toks, out, url = shlex.split(args), None, None
-        i = 0
-        while i < len(toks):
-            if toks[i] == "-o" and i + 1 < len(toks):
-                out, i = toks[i + 1], i + 1
-            elif not toks[i].startswith("-"):
-                url = url or toks[i]
-            i += 1
-        if not url:
-            raise _Fail("usage: curl [-o FILE] URL")
+        from .net import NetError, parse_curl
+        try:
+            url, out = parse_curl(args)
+        except NetError as e:
+            raise _Fail(str(e)) from None
         self._fetch(url, out)
 
     # ---- ls with details ------------------------------------------------------------------------------------------------
+    def _rows(self, path):
+        try:
+            return self.runtime.details(path)
+        except FileNotFoundError:
+            raise _Fail(f"ls: {path}: no such file or directory") from None
+
     def _details(self, path):
-        rows = self.runtime.details(path)
+        rows = self._rows(path)
         self._check_cancel()
         table = [[r["name"], r["type"], r["size"]] for r in rows]
         text = _grid(["name", "type", "size"], table) if table else "(empty)"
@@ -488,7 +495,7 @@ class Cockpit:
     def _open_entry(self, path):
         """A directory lists with details; a file is shown with cat."""
         parent, _, base = path.rpartition("/")
-        rows = self.runtime.details(parent or ("/" if path.startswith("/") else "."))
+        rows = self._rows(parent or ("/" if path.startswith("/") else "."))
         if next((r["type"] for r in rows if r["name"] == base), None) == "dir":
             return self._details(path)
         self._perform(Action("run", {"cmd": f"cat {path}"}))
@@ -573,6 +580,9 @@ class Cockpit:
     def _m_unpin(self, args):
         name = self._one(args, ":unpin NAME")
         self._say_out(f"unpinned {name}" if self.unpin(name) else f"no pinned UI named {name!r}", ":unpin")
+
+    def _m_notes(self, args):
+        self._say_out("\n".join(f"{p}\n{t}" for p, t in self._notes()) or "no notes yet", ":notes")
 
     def _m_brains(self, args):
         rows = [{k: _cell(v) for k, v in r.items()} for r in self.router.scores()]

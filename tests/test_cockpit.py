@@ -426,6 +426,23 @@ def test_persist_is_limited_to_memory_and_notes(make):
     assert "must start with /memory/" in brain.calls[1][1]
 
 
+def test_saved_notes_reach_the_next_prompt_and_the_user(make):
+    b = FakeBrain("a", [reply({"kind": "persist", "path": "/memory/cat.txt", "text": "the cat is called Miso"}), reply(say="Miso")])
+    ck, _ = make(b)
+    assert ck.submit("remember that the cat is called Miso")["ok"] and ck.submit("what is the name of my pet")["ok"]
+    assert "Miso" not in b.calls[0][1].split("Request:")[0] and "/memory/cat.txt: the cat is called Miso" in b.calls[1][1]
+    assert ck.submit(":notes")["ok"] and "called Miso" in texts(ck)[-1]
+
+
+def test_a_missing_folder_is_a_plain_error(make):
+    ck, rt = make()
+
+    def gone(path="."):
+        raise FileNotFoundError(path)
+    rt.details = gone
+    assert not ck.submit("ls -al nope")["ok"] and texts(ck, "error") == ["ls: nope: no such file or directory"]
+
+
 def test_history_persists_is_bounded_and_complete_works(make, tmp_path):
     store = DirStore(tmp_path / "h")
     ck, rt = make(store=store)
@@ -489,7 +506,10 @@ def test_curl_shows_text_saves_with_o_and_refuses_binary(make):
     assert not ck.submit("curl http://example.com/i.png")["ok"] and "only text" in texts(ck, "error")[-1]
     net.resp = Resp(body=b"x" * 2000)
     assert not ck.submit("curl -o big.txt http://example.com/b")["ok"] and "cannot save big.txt" in texts(ck, "error")[-1]
-    assert not ck.submit("curl")["ok"] and "usage: curl" in texts(ck, "error")[-1]
+    assert not ck.submit("curl")["ok"] and "no URL" in texts(ck, "error")[-1]
+    assert not ck.submit("curl -X POST http://a")["ok"] and "not supported" in texts(ck, "error")[-1]
+    net.resp = Resp()
+    assert ck.submit("curl example.com")["ok"] and net.calls[-1][0] == "https://example.com"
 
 
 def test_a_brain_fetch_is_allowlist_only_and_its_failure_is_repaired(make):
