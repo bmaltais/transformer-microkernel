@@ -21,6 +21,8 @@
  *                   and when input is needed the engine writes 0x05 + a JSON
  *                   stats line, then blocks reading one line from stdin
  *                   (EOF = byte 0 = end of session). At halt: 0x04 + JSON.
+ *   - --probe [--device cpu]: prints one JSON line about this machine (SIMD, CUDA device) and exits; cpu leaves the GPU alone.
+ *   - --outputs-only : batch output files hold only the out(..) tokens, what decode_stdout needs (a full trace is megabytes).
  *   - --input FILE : non-interactive input bytes for wait_input (then 0).
  *   - fused circuit  (default when the engine was built with tmk_circuit.h and the model's non-ROM weights hash to
  *                   TMK_CIRCUIT_HASH; --no-fused disables): the same weights as straight-line integer code with
@@ -208,6 +210,7 @@ static void load(Model& m, const char* path) {
     int32_t h[6];
     if (fread(h, 4, 6, f) != 6) { fprintf(stderr, "bad header\n"); exit(1); }
     m.V = h[0]; m.D = h[1]; m.L = h[2]; m.H = h[3]; m.F = h[4]; m.stop = h[5];
+    if (m.V < 1 || m.V > 65536) { fprintf(stderr, "%s: a vocabulary of %d tokens is not supported\n", path, m.V); exit(1); }
     m.name.resize(m.V);
     for (int i = 0; i < m.V; i++) { uint32_t n; if (fread(&n, 4, 1, f) != 1) exit(1); m.name[i].resize(n); if (fread(&m.name[i][0], 1, n, f) != n) exit(1); m.id[m.name[i]] = i; }
     int D = m.D, L = m.L, F = m.F, V = m.V;
@@ -992,9 +995,50 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
     return r;
 }
 
+static std::string json_str(const std::string& s) {
+    std::string o = "\"";
+    for (char c : s) { if (c == '"' || c == '\\') o += '\\'; if ((unsigned char)c >= 0x20) o += c; }
+    return o + "\"";
+}
+
+// --probe: what tmk/hardware.py knows about the machine. "simd" is what this binary was compiled for, "cpu_simd" what the CPU has.
+static int probe(bool gpu) {
+#if defined(__x86_64__)
+    const char* arch = "x86_64";
+    const char* cpu = __builtin_cpu_supports("avx512f") ? "avx512" : __builtin_cpu_supports("avx2") ? "avx2" : "sse2";
+#elif defined(__aarch64__)
+    const char *arch = "aarch64", *cpu = "neon";
+#else
+    const char *arch = "other", *cpu = "none";
+#endif
+#if defined(__AVX512F__)
+    const char* built = "avx512";
+#elif defined(__AVX2__)
+    const char* built = "avx2";
+#elif defined(__x86_64__)
+    const char* built = "sse2";
+#else
+    const char* built = cpu;
+#endif
+    std::string hash = "none", why = "the engine has no compiled circuit"; TmkCudaInfo d{}; bool usable = false;
+#ifdef TMK_FUSED
+    hash = TMK_CIRCUIT_HASH; CudaLib lib;
+    if (!gpu) why = "not asked (--device cpu)";
+    else if (lib.open(TMK_CIRCUIT_HASH, why)) { usable = lib.info(&d) == 0; why = usable ? "" : "the CUDA device does not answer"; }
+#else
+    (void)gpu;
+#endif
+    printf("{\"arch\": \"%s\", \"simd\": \"%s\", \"cpu_simd\": \"%s\", \"circuit\": \"%s\", \"cuda\": {\"usable\": %s, \"why\": %s, \"count\": %d, "
+           "\"name\": %s, \"vram\": %lld, \"vram_free\": %lld, \"l2_kb\": %d}, \"cuda_auto_min\": {\"base\": %ld, \"per_job\": %ld}}\n",
+           arch, built, cpu, hash.c_str(), usable ? "true" : "false", json_str(why).c_str(), d.count, json_str(d.name).c_str(), d.vram, d.vram_free, d.l2_kb,
+           CUDA_AUTO_BASE, CUDA_AUTO_PER_JOB);
+    return 0;
+}
+
 int main(int argc, char** argv) {
+    if (argc > 1 && std::string(argv[1]) == "--probe") return probe(!(argc > 3 && std::string(argv[2]) == "--device" && std::string(argv[3]) == "cpu"));
     if (argc < 3) { fprintf(stderr, "usage: %s model.bin [--threads N] [--jobs N] [--max-gen N] [--par-min N] [--stream] in.tok out.trace ...\n", argv[0]); return 1; }
-    int threads = 1, jobs = 1, par_min = 1024; long max_gen = 50000000; bool stream = false, interactive = false, print_hash = false;
+    int threads = 1, jobs = 1, par_min = 1024; long max_gen = 50000000; bool stream = false, interactive = false, print_hash = false, outputs_only = false;
     std::string program, input_file;
     std::vector<std::pair<std::string, std::string>> io;
     std::vector<std::string> pos;
@@ -1016,6 +1060,7 @@ int main(int argc, char** argv) {
         else if (a == "--no-fused") g_fused = false;
         else if (a == "--device" && i + 1 < argc) g_device = argv[++i];
         else if (a == "--circuit-hash") print_hash = true;
+        else if (a == "--outputs-only") outputs_only = true;
         else if (a == "--mount-checkpoint" && i + 2 < argc) { g_mount_tag = argv[++i]; g_mount_path = argv[++i]; }
         else if (a == "--boot-checkpoint") g_ckpt_path = argv[++i];
         else pos.push_back(a);
@@ -1098,6 +1143,13 @@ int main(int argc, char** argv) {
                r.aborted ? "\"" : "", r.aborted ? r.aborted : "null", r.aborted ? "\"" : "");
         fflush(stdout);
     };
+    std::vector<char> is_out(m.name.size(), 1);
+    if (outputs_only) for (size_t i = 0; i < m.name.size(); i++) is_out[i] = m.name[i].compare(0, 4, "out(") == 0;
+    const TraceNames tnames(m.name);
+    auto write_tokens = [&](int j, std::vector<unsigned short>& toks) {   // drops what --outputs-only leaves out
+        if (outputs_only) toks.erase(std::remove_if(toks.begin(), toks.end(), [&](unsigned short t) { return !is_out[t]; }), toks.end());
+        write_trace(io[j].second.c_str(), tnames, m.name, toks.data(), (int)toks.size());
+    };
     std::vector<char> done(io.size(), 0);   // sessions the GPU finished
     long reruns = 0;
 #ifdef TMK_FUSED
@@ -1109,9 +1161,9 @@ int main(int argc, char** argv) {
             for (const Tok& t : batch_io.tk) { info.push_back((short)t.adv); info.push_back((short)t.jump); info.push_back((short)t.byte); info.push_back((short)t.out); }
             for (size_t pc = 0; pc < batch_io.store8.size(); pc++) pcf.push_back((unsigned char)(batch_io.store8[pc] | (batch_io.wait_pc[pc] << 1)));
         }
-        const TraceNames tnames(m.name);
         std::function<void(int, const TmkCudaResult*, const unsigned short*)> emit = [&](int j, const TmkCudaResult* cr, const unsigned short* toks) {
-            write_trace(io[j].second.c_str(), tnames, m.name, toks, cr->tokens);
+            if (outputs_only) { std::vector<unsigned short> v(toks, toks + cr->tokens); write_tokens(j, v); }
+            else write_trace(io[j].second.c_str(), tnames, m.name, toks, cr->tokens);
             Result r; r.prompt = (int)(off[j + 1] - off[j]); r.generated = cr->generated; r.seconds = cr->seconds;
             r.halted = cr->status == TMK_CUDA_HALTED; r.aborted = cr->status == TMK_CUDA_MAX_TOKENS ? "max_tokens" : nullptr;
             done[j] = 1;
@@ -1139,10 +1191,8 @@ int main(int argc, char** argv) {
             std::vector<int> ids = read_ids(j);
             LiveIO lio = batch_io;
             Result r = run_session(m, ids, max_gen, threads, par_min, stream && io.size() == 1, use_io ? &lio : nullptr);
-            FILE* fo = fopen(io[j].second.c_str(), "w");
-            if (!fo) { perror(io[j].second.c_str()); exit(1); }
-            for (size_t i = 0; i < ids.size(); i++) { fputs(m.name[ids[i]].c_str(), fo); fputc(i + 1 == ids.size() ? '\n' : ' ', fo); }
-            fclose(fo);
+            std::vector<unsigned short> toks(ids.begin(), ids.end());   // a vocabulary is under 2^16 tokens (checked at load)
+            write_tokens(j, toks);
             report(j, r);
         }
     };

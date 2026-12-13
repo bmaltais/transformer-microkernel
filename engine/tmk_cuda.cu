@@ -295,6 +295,15 @@ extern "C" int tmk_cuda_usable(void) {
     return cudaGetDeviceCount(&n) == cudaSuccess && n > 0 && cudaSetDevice(0) == cudaSuccess && cudaFree(nullptr) == cudaSuccess;
 }
 
+extern "C" int tmk_cuda_info(TmkCudaInfo* out) {
+    cudaDeviceProp d; size_t free_b = 0, total_b = 0;
+    if (cudaGetDeviceCount(&out->count) != cudaSuccess || cudaSetDevice(0) != cudaSuccess || cudaGetDeviceProperties(&d, 0) != cudaSuccess
+        || cudaMemGetInfo(&free_b, &total_b) != cudaSuccess) return 1;
+    snprintf(out->name, sizeof out->name, "%s", d.name);
+    out->vram = (long long)total_b; out->vram_free = (long long)free_b; out->l2_kb = d.l2CacheSize >> 10;
+    return 0;
+}
+
 extern "C" int tmk_cuda_run(const TmkCudaRun* run, TmkCudaResult* res, char* err, size_t err_n) {
     constexpr double TARGET_MS = 15;
     constexpr size_t RESERVE = (size_t)2 << 30;           // VRAM left to the desktop
