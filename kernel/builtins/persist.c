@@ -16,7 +16,7 @@ static int cmd_persist(void) {
         if (ino <= 0) { err("persist", "no such file", argv[i]); rc = 1; continue; }
         if (itab[ino].type != T_FILE) { err("persist", "not a file", argv[i]); rc = 1; continue; }
         int n = itab[ino].size, k, s1 = 0, s2 = 0;
-        char *d = fdata[ino];
+        char *d = fdata_of(ino);
         for (k = 0; k < n; k++) { s1 = s1 + (unsigned char)d[k]; s2 = s2 + s1; }
         puts_fd(1, "TMKW1 "); pwd_rec(ino); putc_fd(1, ' ');
         putn_fd(1, n); putc_fd(1, ' '); putn_fd(1, s1); putc_fd(1, ' '); putn_fd(1, s2); putc_fd(1, '\n');

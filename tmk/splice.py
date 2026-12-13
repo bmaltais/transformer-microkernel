@@ -371,6 +371,14 @@ def _ins(op, v=0):
     return {"opcode": op, "bytes": [(v >> (8 * j)) & 0xFF for j in range(4)]}
 
 
+MAX_PROGRAM = 1 << 17   # P2: N <= 2^17 on the dense path (docs/phase3-spec.md 2.6)
+
+
+def _check_size(new):
+    if len(new) > MAX_PROGRAM:
+        raise ValueError(f"splice refused: the program would hold {len(new)} instructions and the limit is {MAX_PROGRAM}")
+
+
 def check_guard(prog):
     from .link import check_guard as cg
 
@@ -425,6 +433,7 @@ def ext_tool_program(prog, ksyms, name, text):
     new = [dict(i, bytes=list(i["bytes"])) for i in prog] + reg
     new[stub_old] = _ins("br", R0 - stub_old - 1)
     check_guard(new)
+    _check_size(new)
     return new
 
 
@@ -469,10 +478,12 @@ def _region(prog, ksyms, name_bytes, body_fn, cont=False):
     new = [dict(i, bytes=list(i["bytes"])) for i in prog] + reg
     new[stub_old] = _ins("br", R0 - stub_old - 1)
     check_guard(new)
+    _check_size(new)
     return new
 
 
 WFS_BOOT_NAME = b"\x02wfs"   # the kernel's boot() calls ext_dispatch("\x02wfs"); users cannot type 0x02
+WFS_CHUNK = 8192              # words per store base (offsets up to 32 KiB)
 WFS_PATH_MAX = 60             # tmk_wbuf() is 64 bytes (path + NUL)
 
 
@@ -509,10 +520,13 @@ def wfs_program(prog, ksyms, path, data):
         b.append(_ins("call", wopen - pc() - 1))
         b.append(_ins("local.tee", 1))
         b.append(_ins("i32.eqz"))
-        nw = len(_words(data))
-        b.append(_ins("br_if", 3 * nw))            # open failed -> skip the data stores
+        skip = len(b)
+        b.append(None)                              # br_if: open failed -> skip the data stores
         for k, w in enumerate(_words(data)):
-            b += [_ins("local.get", 1), _ins("i32.const", w), _ins("i32.store", 4 * k)]
+            if k and k % WFS_CHUNK == 0:            # a store offset stays below 2^16 (P1): move the base on instead
+                b += [_ins("local.get", 1), _ins("i32.const", 4 * WFS_CHUNK), _ins("i32.add"), _ins("local.set", 1)]
+            b += [_ins("local.get", 1), _ins("i32.const", w), _ins("i32.store", 4 * (k % WFS_CHUNK))]
+        b[skip] = _ins("br_if", len(b) - skip - 1)
         b.append(_ins("i32.const", 0))
         b.append(_ins("return", ~(pc() - t0)))
         return b

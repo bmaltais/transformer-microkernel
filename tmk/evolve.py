@@ -65,7 +65,7 @@ def default_cases(name):
         {"script": f"echo hello world > /tmp/ev\necho abc def >> /tmp/ev\necho abc def >> /tmp/ev\n{name} /tmp/ev\n"},
         {"script": f"echo b > /tmp/q\necho a >> /tmp/q\necho a >> /tmp/q\ncat /tmp/q | {name}\n"},
         {"script": f"touch /tmp/empty\n{name} /tmp/empty\n"},  # boundary: empty input
-        # boundary: 3 x 502 bytes through a 1 KiB pipe -> exactly 1024 bytes, last line without newline
+        # 3 x 502 bytes concatenated through a pipe, last line without newline
         {"script": f"echo {_A250} > /tmp/big\necho {_A250} >> /tmp/big\ncat /tmp/big /tmp/big /tmp/big | {name}\n"},
     ]
 
@@ -165,7 +165,7 @@ that implements the Unix command '{name}' ({action}). It runs as a pipeline stag
 are the arguments; use slurp(1) to read the file argv[1] (or stdin) into iobuf (returns length, -1
 on error), write(fd, buf, n), puts_fd(fd, s), putc_fd(fd, c), putn_fd(fd, n), err(cmd, msg, arg),
 seq(a, b), slen(s), atoi_s(s). Return 0 on success. No libc, no function pointers, no
-multiplication/division/bit ops, no switch, keep string literals tiny, iobuf holds 1024 bytes.
+multiplication/division/bit ops, no switch, keep string literals tiny, iobuf holds 131072 bytes (FCAP).
 {extra}
 Answer with a single ```c code block.
 Here is an existing builtin for style:
@@ -1747,7 +1747,7 @@ class EvolvingShell:
                 "tokens": st["generated_tokens"], "seconds": round(time.time() - t0, 3), "seed": seed,
                 "restored": bool(rs.get("ok")), "restore_needed": False}
 
-    SPLICE_GATE_TOKENS = 2_000_000
+    SPLICE_GATE_TOKENS = 30_000_000   # a persisted 128 KiB file is checked with cat: 21M tokens (measured); zeroing tool RAM is 1/4 of a byte loop
 
     @classmethod
     def _reference_gate(cls, prog, script, check):

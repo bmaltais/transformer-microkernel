@@ -25,22 +25,22 @@ import time
 
 from .console import instruction_count
 from .evolve import EvolvingShell, LiveKernel
-from .kernel import BASE_HELP, BUILD, ROOT, builtin_names
+from .kernel import BASE_HELP, BUILD, FCAP, ROOT, builtin_names
 from .session import changes_state
 from .shell import missing_commands, sanitize, split_records, strip_echo
 from .tas import find_frame
-from . import userfs
-from .userfs import FS_NAME, Pending, StateDir, lock_state, quote, read_saved, refresh_code_dir
+from . import dma, userfs
+from .userfs import FS_NAME, Pending, StateDir, UserFS, lock_state, quote, read_saved, refresh_code_dir
 
-# kernel limits (kernel/microkernel.c): NINODE 32, NAMELEN 16, FCAP 1024, ARGCAP 512 (one input line, 511 bytes usable)
-LINE_MAX, FILE_MAX, NAME_MAX = 511, 1024, 15
+# kernel limits (kernel/microkernel.c): NINODE 32, NAMELEN 16, FCAP 131072, ARGCAP 512 (one input line, 511 bytes usable)
+LINE_MAX, FILE_MAX, NAME_MAX = 511, FCAP, 15
 # The engine ends a session at 50M tokens (--max-gen). Both limits count from the context right after the open and keep under it:
 # past REFRESH_TOKENS more the session is synced and reopened from the state dir, which drops the scratch turns (0.1 s); one
 # turn may add up to HARD_TOKENS (half a second). Memory is about 6 MB per million tokens on the compiled circuit (550 MB on
 # the generic engine, --no-fused). Pending lines that cost more than PENDING_SYNC_TOKENS are synced.
-REFRESH_TOKENS, HARD_TOKENS, PENDING_SYNC_TOKENS = 15_000_000, 25_000_000, 3_000_000
+REFRESH_TOKENS, HARD_TOKENS, PENDING_SYNC_TOKENS = 15_000_000, 35_000_000, 3_000_000
 SESSION_TOKENS = 49_000_000
-BUILD_FIXED_TOKENS, BUILD_LINE_TOKENS = 600_000, 90_000   # measured: tc ~150k, tas ~280k, one echo line ~25k + ~1k per char
+BUILD_FIXED_TOKENS, BUILD_LINE_TOKENS, BUILD_BYTE_TOKENS = 600_000, 90_000, 1_000   # measured: tc ~150k, tas ~280k, one echo line ~25k + ~1k per char
 MAX_SCAN_DIRS = 64                                        # the kernel has 32 inodes; a scan never lists more than this
 SCRATCH_C, SCRATCH_S = "/tmp/_b.c", "/tmp/_b.s"
 _PATH = re.compile(r"[A-Za-z0-9_./-]{1,200}")
@@ -78,10 +78,8 @@ def check_path(path):
         raise ValueError(f"path {path!r}: use letters, digits and _ . / - only, at most 200 characters")
 
 
-def write_cmds(path, text):
-    """Kernel lines that write `text` into `path`: echo per text line (`>` first, `>>` after), packed with `;` into as few
-    input lines as fit. The kernel's echo always adds a newline and cannot be given less, so a long text line cannot be split:
-    ValueError says what does not fit."""
+def check_text(path, text):
+    """The lines of `text` as a kernel file would hold them. ValueError when the kernel cannot hold or refuses it."""
     check_path(path)
     bad = sorted({c for c in text if not (" " <= c <= "~" or c in "\n\t")})
     if bad:
@@ -94,6 +92,14 @@ def write_cmds(path, text):
     size = sum(len(ln) + 1 for ln in lines)
     if size > FILE_MAX:
         raise ValueError(f"{size} bytes do not fit: a kernel file holds {FILE_MAX} bytes")
+    return lines
+
+
+def write_cmds(path, text):
+    """Kernel lines that write `text` into `path`: echo per text line (`>` first, `>>` after), packed with `;` into as few
+    input lines as fit. The kernel's echo always adds a newline and cannot be given less, so a long text line cannot be split:
+    ValueError says what does not fit."""
+    lines = check_text(path, text)
     segs = [f'echo {quote(ln)} {">" if i == 0 else ">>"} {path}' for i, ln in enumerate(lines)]
     out = []
     for i, s in enumerate(segs):
@@ -121,12 +127,12 @@ def _groups(parts, sep, room=LINE_MAX):
 
 
 class Runtime:
-    def __init__(self, state_dir, threads=1, turn_max_tokens=30_000_000, turn_timeout_ms=0):
+    def __init__(self, state_dir, threads=1, turn_max_tokens=HARD_TOKENS, turn_timeout_ms=0):
         self.state = StateDir(state_dir)
         self.notes: list[str] = []          # things the user should know (a damaged file, a failed upgrade)
         self.threads = threads
         # turn limits are always armed: only an armed turn has a snapshot to roll back, so only it can be cancelled
-        self.turn_max, self.turn_ms = (turn_max_tokens, turn_timeout_ms) if (turn_max_tokens or turn_timeout_ms) else (30_000_000, 0)
+        self.turn_max, self.turn_ms = (turn_max_tokens, turn_timeout_ms) if (turn_max_tokens or turn_timeout_ms) else (HARD_TOKENS, 0)
         self._lock = threading.Lock()       # one run / build / details / write_file at a time
         self._st = threading.Lock()         # tiny: what paths() / stats() / cancel() read, never held across the engine
         self._busy = None                   # name of the running operation
@@ -412,16 +418,27 @@ class Runtime:
         if not _NAME.fullmatch(name) or len(name) > NAME_MAX:
             return fail("name", f"{name!r}: a tool name is a letter or _ then letters, digits, _ or -, at most {NAME_MAX} characters")
         try:
-            cmds = write_cmds(SCRATCH_C, source)
+            check_text(SCRATCH_C, source)
         except ValueError as e:
             return fail("write", str(e))
         with self._op("build"):
             if name in self.commands():
                 return fail("name", f"{name!r} is already a command; a grown tool cannot be replaced (the first splice of a name "
                                     "wins), so build it under another name")
-            self._refresh(BUILD_FIXED_TOKENS + len(cmds) * BUILD_LINE_TOKENS)
+            self._refresh(BUILD_FIXED_TOKENS + len(source) * BUILD_BYTE_TOKENS)
             stage, res = "write", None
             try:
+                # the source goes into the ramfs tables directly (no tokens, no line limit); echo lines only when the tables cannot
+                # be written (an older kernel, a removed /tmp)
+                scratch = UserFS()
+                scratch.set_file(SCRATCH_C, source.encode())
+                if dma.mount(self.shell.sh, scratch) is None:
+                    try:
+                        cmds = write_cmds(SCRATCH_C, source)
+                    except ValueError as e:   # a text line over LINE_MAX
+                        return fail("write", str(e))
+                else:
+                    cmds = []
                 with self._armed() as sh, self._cancellable_turns():
                     for c in cmds:
                         self._stop_if_cancelled()

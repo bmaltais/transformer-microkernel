@@ -41,7 +41,7 @@ class FakeRuntime:
         return [{"name": n, "type": t, "size": s} for n, t, s in self.files]
 
     def write_file(self, path, text):
-        if len(text) > 1023 or not text.isascii():
+        if len(text) > 131071 or not text.isascii():
             raise ValueError("file too big or not ASCII")
         self.written[path] = text
 

@@ -10,7 +10,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tmk import dma
 from tmk import userfs as U
-from tmk.kernel import KERNEL_BIN, KERNEL_TXT
+from tmk.kernel import FCAP, KERNEL_BIN, KERNEL_TXT
 from tmk.layers import compute_base_abi_hash
 from tmk.runner import ENGINE
 from tmk.selfcheck import nonce, post_ok
@@ -24,7 +24,7 @@ TREE = {
     "/home/u/empty": b"",
     "/home/u/no-newline": b"tail without newline",
     "/home/u/deep/er/file": b"nested\n",
-    "/src/full": (b"x" * 63 + b"\n") * 16,   # exactly FCAP bytes
+    "/src/full": (b"x" * 63 + b"\n") * 16,   # 1 KiB: still typed in full by the typed mount of the comparison test
     "/src/bin": b"\xff\xfe raw \xc3(\n",
     "/etc/memory": b"user likes tabs\n",
 }
@@ -45,13 +45,13 @@ def make_fs(files, cwd="/home/u"):
 
 def ram(sh):
     """itab, each file's fdata within its size, and cwd, as raw bytes."""
-    itab, fdata, cwd = dma._tables(sh)
+    itab, fdata, cwd, fcap = dma._tables(sh)
     raw = bytes.fromhex(sh._meta(f"peek {itab} 1280")["hex"])
     out = [raw, bytes.fromhex(sh._meta(f"peek {cwd} 4")["hex"])]
     for i in range(32):
         t, _, size = struct.unpack_from("<iii", raw, i * 40)
         if t == 1:
-            out.append(bytes.fromhex(sh._meta(f"peek {fdata + i * 1024} {size}")["hex"]))
+            out.append(bytes.fromhex(sh._meta(f"peek {fdata + i * fcap} {size}")["hex"]))
     return out
 
 
@@ -104,6 +104,26 @@ def test_existing_paths_are_reused_and_content_replaced(shell, monkeypatch):
         typed.kill()
 
 
+def _big_fs():
+    text = b"".join(b"line %05d of a file that is far over the old 1 KiB cap\n" % i for i in range(1800))
+    assert 100_000 < len(text) < FCAP
+    return text, make_fs({"/home/big": text, "/home/full": b"y" * FCAP}, cwd="/home")
+
+
+def test_file_of_a_hundred_kib_survives_mount_pipe_and_dump(shell):
+    text, fs = _big_fs()
+    assert U.mount_live(shell, fs)["via"] == "dma"
+    assert strip_echo(shell.run("cat /home/big | cat")["stdout"]) == text.decode()   # a session is 50M tokens: one big read per test
+    assert f"size={FCAP}" in strip_echo(shell.run("stat /home/full")["stdout"])
+    assert dma.dump(shell) == fs
+
+
+def test_wc_counts_a_hundred_kib_file(shell):
+    text, fs = _big_fs()
+    U.mount_live(shell, fs)
+    assert strip_echo(shell.run("wc /home/big")["stdout"]).split() == ["1800", "25200", str(len(text)), "/home/big"]
+
+
 def test_full_ramfs_over_the_old_cap_round_trips(shell):
     files = {f"/home/f{i:02d}": bytes([65 + i]) * 1023 + b"\n" for i in range(29)}   # 29 KB, every inode used
     fs = make_fs(files, cwd="/home")
@@ -120,7 +140,7 @@ def _fallback_cases():
     return {
         "long name": make_fs({"/home/" + "n" * 16: b"x"}),
         "multibyte name": make_fs({"/home/" + "é" * 8: b"x"}),
-        "big file": make_fs({"/home/f": b"x" * 1025}),
+        "big file": make_fs({"/home/f": b"x" * (FCAP + 1)}),
         "too many inodes": make_fs(big),
         "missing parent": U.UserFS({"/home/u/f": (U.K_FILE, b"x")}),
         "control byte": make_fs({"/home/f": b"a\x01b"}),

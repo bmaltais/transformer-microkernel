@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
+import json
 import os
+import re
 import subprocess
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -87,7 +90,9 @@ def compile_kernel(c_path=KERNEL_C, wasm_path=KERNEL_WASM, txt_path=KERNEL_TXT, 
     from .link import compile_linked, write_ksyms
 
     prefix, input_base, ksyms = compile_linked(wasm_path)
-    ksyms["data"] = data_symbols(wasm_path + ".map")
+    defines = kernel_defines(c_path)
+    ksyms["data"] = data_symbols(wasm_path + ".map", defines)
+    ksyms["fcap"], ksyms["input_base"], ksyms["tool_ram"] = defines["FCAP"], input_base, [defines["TMK_RAM"], defines["TMK_RAMSZ"]]
     with open(txt_path, "w") as f:
         f.write(prefix)
     write_ksyms(ksyms, ksyms_path(txt_path))
@@ -95,19 +100,35 @@ def compile_kernel(c_path=KERNEL_C, wasm_path=KERNEL_WASM, txt_path=KERNEL_TXT, 
     return n, input_base
 
 
-DATA_SYMS = ("itab", "fdata", "cwd")
+MAP_SYMS = ("itab", "cwd")   # statics: their addresses come from the linker map
 
 
-def data_symbols(map_path):
-    """{name: [address, size]} of the ramfs tables, from the linker map (lines like '    15d0  0  500  itab'). The host
-    reads and writes them directly (tmk/dma.py)."""
+def kernel_defines(c_path=KERNEL_C):
+    """{NAME: int} of the #defines in the kernel source whose value is an integer expression over earlier ones (the memory
+    map: FCAP, FDATA_AT, ...). The one place the host learns these numbers."""
     out = {}
+    with open(c_path) as f:
+        for ln in f:
+            m = re.match(r"#define (\w+) ([^/]+)", ln)
+            if m and re.fullmatch(r"[\w\s+*()]+", m[2]):
+                with contextlib.suppress(NameError, SyntaxError):
+                    out[m[1]] = int(eval(m[2], {"__builtins__": {}}, out))
+    return out
+
+
+FCAP = kernel_defines()["FCAP"]   # bytes per ramfs file
+
+
+def data_symbols(map_path, defines):
+    """{name: [address, size]} of the ramfs tables: itab and cwd from the linker map (lines like '    15d0  0  500  itab'), fdata
+    from the memory map. The host reads and writes them directly (tmk/dma.py)."""
+    out = {"fdata": [defines["FDATA_AT"], defines["NINODE"] * defines["FCAP"]]}
     with open(map_path) as f:
         for ln in f:
             parts = ln.split()
-            if len(parts) == 4 and parts[3] in DATA_SYMS:
+            if len(parts) == 4 and parts[3] in MAP_SYMS:
                 out[parts[3]] = [int(parts[0], 16), int(parts[2], 16)]
-    missing = [n for n in DATA_SYMS if n not in out]
+    missing = [n for n in MAP_SYMS if n not in out]
     if missing:
         raise RuntimeError(f"linker map {map_path} has no entry for {missing}")
     return out
@@ -125,10 +146,25 @@ def load_program(txt_path=KERNEL_TXT):
     return program
 
 
+def script_room(txt_path=KERNEL_TXT):
+    """Bytes between input_base and tool RAM (the NUL included), or None when the kernel has no such record."""
+    try:
+        with open(ksyms_path(txt_path)) as f:
+            ks = json.load(f)
+        return ks["tool_ram"][0] - ks["input_base"]
+    except (OSError, KeyError, ValueError):
+        return None
+
+
 def input_tokens(script: str) -> list[str]:
-    """Specialized-model prompt: start + script bytes + NUL + commit."""
+    """Specialized-model prompt: start + script bytes + NUL + commit. The script sits from input_base up to tool RAM: ValueError
+    for a longer one."""
+    data = script.encode("utf-8") + b"\x00"
+    room = script_room()
+    if room is not None and len(data) > room:
+        raise ValueError(f"a batch script is at most {room - 1} bytes ({len(data) - 1} given): it must end below tool RAM")
     toks = ["start"]
-    for b in script.encode("utf-8") + b"\x00":
+    for b in data:
         if 0x20 < b < 0x7F and chr(b) not in ("{", "}"):
             toks.append(chr(b))
         else:

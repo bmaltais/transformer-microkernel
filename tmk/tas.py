@@ -14,6 +14,7 @@ builds the region that tmk/splice.py turns into knot rows. Frame:
 
 from __future__ import annotations
 
+import bisect
 import re
 
 from .splice import IMM_OPS, _ins, _region
@@ -28,7 +29,7 @@ BYTEOP = {v: k for k, v in OPBYTE.items()}
 _HDR = re.compile(r"TMKS1 ([A-Za-z0-9_-]{1,15}) (\d+) (\d+)\n")
 _END = re.compile(r"END (-?\d+) (-?\d+)")
 _LINE = re.compile(r"([0-9a-f]{2}) ([0-9a-f]{8})(?: R1:([A-Za-z0-9_]{1,15}))?")
-MAX_INS = 256
+MAX_INS = 16384
 
 
 def _s32(v):
@@ -82,30 +83,44 @@ def parse_frame(text):
 
 
 def verify_body(fr, ksyms):
-    """Host verifier (spec 3.6 steps 3-6) on the position-independent body."""
+    """Host verifier (spec 3.6 steps 3-6) on the position-independent body. A tool is one or more functions. The starts are
+    pc 0 and the start each `return` declares (return imm = ~(pc - start)); an internal call may only target a start, a return
+    must declare the nearest start at or before it, a branch stays in its function, and no function falls into the next."""
     ins = fr["ins"]
     n = len(ins)
     funcs = ksyms["funcs"]
+    declared = {i: i + _s32(imm) + 1 for i, (op, imm, _) in enumerate(ins) if op == "return"}
+    for i, d in declared.items():
+        if not 0 <= d <= i:
+            raise ValueError(f"tas verify: return at {i} has imm {_s32(ins[i][1])}, not ~({i} - a function start)")
+    starts = sorted({0, *declared.values()})
     for i, (op, imm, rel) in enumerate(ins):
         if op == "output":
             raise ValueError(f"tas verify: raw 'output' at {i} is not allowed (use call tmk_putc, which filters control bytes)")
+        k = bisect.bisect_right(starts, i)
+        mine, end = starts[k - 1], starts[k] if k < len(starts) else n
         if op in ("br", "br_if") or (op == "call" and rel is None):
             t = i + 1 + _s32(imm)
             if not 0 <= t < n:
                 raise ValueError(f"tas verify: pc {i} {op} target {t} outside the tool")
-            if op == "call" and t != 0:
-                raise ValueError(f"tas verify: internal call at {i} must target the tool entry")
+            if op == "call" and t not in starts:
+                raise ValueError(f"tas verify: internal call at {i} must target a function start")
+            if op != "call" and not mine <= t < end:
+                raise ValueError(f"tas verify: pc {i} {op} target {t} leaves its function")
         if op == "call" and rel is not None:
             if rel not in funcs or rel == "ext_dispatch":
                 raise ValueError(f"tas verify: unknown extern {rel}")
-        if op == "return" and _s32(imm) != -i - 1:
-            raise ValueError(f"tas verify: return at {i} has imm {_s32(imm)} != ~({i} - 0)")
+        if op == "return" and declared[i] != mine:
+            raise ValueError(f"tas verify: return at {i} has imm {_s32(imm)}, not ~({i} - {mine}) for its function")
         if op in ("local.get", "local.set", "local.tee") and imm >= 64:
             raise ValueError(f"tas verify: local {imm} >= 64 at {i}")
         if op in IMM_OPS and imm >= 1 << 16:
             raise ValueError(f"tas verify: P1 memory/local immediate {imm} >= 2^16 at {i}")
         if op.startswith("i32.store") and 0x200 <= imm < 0x208:
             raise ValueError("tas verify: store into INPORT/INBOX")
+    for s in starts:
+        if s > 0 and ins[s - 1][0] not in ("return", "br"):
+            raise ValueError(f"tas verify: the instruction before the function at {s} falls through (must be return or br)")
     if ins[-1][0] not in ("return", "br"):
         raise ValueError("tas verify: the last instruction falls through (must be return or br)")
     return True

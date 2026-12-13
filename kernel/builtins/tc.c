@@ -12,8 +12,8 @@
  * Size notes (every byte of a string literal costs ~3 baked instructions, every hard op a lowered loop): operator
  * tokens are numbered so one precedence level is one range (128 + 8*level), mnemonics share prefixes, no / % / << here. */
 #define TC_NV 16
-#define TC_OB 1024
-static char tc_ob[TC_OB + 16];
+#define TC_OB FCAP
+#define tc_ob hi(TC_OB_AT)
 static int tc_vs[TC_NV], tc_vl[TC_NV];
 static int tc_on, tc_p, tc_n, tc_line, tc_bad, tc_lab, tc_nv, tc_dep, tc_tk, tc_val, tc_ts, tc_tl;
 static void tc_put(int c) { if (tc_on < TC_OB) tc_ob[tc_on] = c; tc_on++; }
