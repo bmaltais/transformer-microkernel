@@ -31,8 +31,10 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
+from . import policy as P
 from .actions import ActionError, parse_reply
 from .brains import BrainError
+from .gate import Gate
 from .jsonlayer import JsonLayer
 from .layers import LayerType
 from .selfcheck import RESERVED
@@ -289,10 +291,12 @@ class _Cand:
 
 class Evolution:
     """The arena of one state dir. note: what the user should know about evo.tmk after a recovery, else "". `system()` gives the Tiny C
-    description a brain is told (tmk.cockpit.SYSTEM filled in); `trace` is a tmk.trace.Trace; `router` a tmk.brains.Router."""
+    description a brain is told (tmk.cockpit.SYSTEM filled in); `trace` is a tmk.trace.Trace; `router` a tmk.brains.Router; `gate` the
+    tmk.gate.Gate every brain call goes through (the policy, the day's calls, the secret check)."""
 
-    def __init__(self, runtime, brains, router, trace, state, base_abi, system):
+    def __init__(self, runtime, brains, router, trace, state, base_abi, system, gate=None):
         self.rt, self.brains, self.router, self.trace, self._system = runtime, list(brains), router, trace, system
+        self.gate = gate or Gate()     # the dev profile: there is no ungated way to ask a brain
         self._file = JsonLayer(state, NAME, LayerType.EVO, base_abi, _valid, _empty)
         self._doc, self.note = self._file.load()
         self._busy = threading.Lock()
@@ -394,14 +398,14 @@ class Evolution:
         def work(c):
             t0 = time.monotonic()
             try:
-                answer = c.brain.ask(system, prompt, cancel=cancel)
-            except BrainError as e:
-                c.why = str(e)
+                answer = self.gate.ask(c.brain, system, prompt, _code, (), cancel)     # the source comes back with its secrets put in
+            except (BrainError, P.Denied) as e:
+                c.why = self.gate.scrub(e)       # a CLI may echo what it was sent
             except Exception as e:  # noqa: BLE001  (a defective brain must not stop the others; its message may hold anything)
                 c.why = f"{c.brain.name}: failed ({type(e).__name__})"
             else:
-                c.source = _code(answer) or ""
-                c.why = "" if c.source else f"{c.brain.name}: " + ("empty answer" if not answer.strip() else "the answer holds no code")
+                c.source = answer.value or ""
+                c.why = "" if c.source else f"{c.brain.name}: " + ("empty answer" if not answer.raw.strip() else "the answer holds no code")
             c.seconds = time.monotonic() - t0
             if c.source and incumbent and _norm(c.source) == _norm(incumbent["source"]):
                 c.source, c.why = "", f"{c.brain.name}: returned the current source unchanged"

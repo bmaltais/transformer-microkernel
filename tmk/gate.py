@@ -22,6 +22,7 @@ from __future__ import annotations
 import ipaddress
 import re
 from dataclasses import dataclass, replace
+from typing import NamedTuple
 from urllib.parse import urlsplit
 
 from . import policy as P
@@ -36,6 +37,12 @@ HELD_EVENT = 14_000     # characters of one event of a held list: the TUI cuts a
 _PERSONAL = frozenset({"card", "iban", "ssn", "sin", "labelled-id", "email", "phone", "query"})   # in the URL the user typed, these are theirs to send
 _WHAT = {"read": "read files", "files": "write or remove files", "code": "build or splice code", "notes": "save a note",
          "fetch": "fetch a page", "show": "draw a UI", "memory": "remember a fact", "policy": "change the policy", "pack": "change a pack"}
+
+
+class Answer(NamedTuple):
+    raw: str        # what the brain said, with its placeholders: what a later prompt quotes
+    value: object   # parse(raw) with every secret put back (a Reply is validated again); None when parse refused the answer
+    problem: str    # why parse refused it, else ""
 
 
 @dataclass(frozen=True)
@@ -79,6 +86,32 @@ class Gate:
         """Count one brain call before it is made (a call that fails still counts); P.Denied past a cap."""
         if self.spend is not None:
             self.spend.charge(self.policy, getattr(brain, "cost", 0.0))
+
+    def ask(self, brain, system, prompt, parse, attachments=(), cancel=None, whole=True) -> Answer:
+        """THE call of a brain: every caller (a turn, a sleep pass, an evolution round) comes through here, so none can skip a step. The policy
+        first (P.Denied when it allows no remote brain), the secret check (the text is scrubbed whole, so a secret a clip would have cut is
+        found; `whole`: a full vault refuses the call with P.Denied, a turn that tells the user passes False and sends the withheld marker),
+        the day's calls (P.Denied past a cap; a call that fails still counts), then the brain: `system` goes as it is (it holds no user text).
+        The answer is parsed, and only then are the secrets put back, so a secret with a quote in it cannot break the JSON."""
+        if why := self.brain_problem(brain):
+            raise P.Denied(why)
+        try:
+            text = self.vault.scrub(str(prompt))
+        except VaultFull:
+            if whole:
+                raise P.Denied("the secret vault is full: this text is withheld from brains until a restart") from None
+            self.withheld, text = True, WITHHELD
+        files = tuple(replace(a, name=self.scrub(a.name)) for a in attachments)
+        self.charge(brain)
+        raw = brain.ask(system, text, files, cancel=cancel)
+        try:
+            return Answer(raw, self.restore(parse(raw)), "")
+        except ValueError as e:      # ActionError is one
+            return Answer(raw, None, str(e))
+
+    def restore(self, value):
+        """A parsed answer with its placeholders put back: a Reply is checked again (restore_reply), a text or a JSON value is not."""
+        return self.restore_reply(value) if isinstance(value, Reply) else self.vault.restore_all(value)
 
     # ---- from a brain -------------------------------------------------------------------------------------------------
     def restore_reply(self, reply: Reply) -> Reply:

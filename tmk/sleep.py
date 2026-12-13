@@ -25,9 +25,9 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-from .actions import ActionError, parse_reply
 from .assoc import mentions, tokens, words
 from .brains import BrainError
+from .policy import Denied
 from .reflex import REPEATS, key
 from .trace import KEYBOARD, MODEL
 
@@ -35,8 +35,6 @@ MAX_REFLEXES = 6        # reflexes asked again in one pass
 MAX_FACT_LINES = 12     # lines in the one facts call; the older ones wait for the next pass
 MAX_SECONDS = 600       # a pass that takes longer stops at the next step
 MIN_FACT_WORDS = 3
-FACTS_CHARS = 1500      # the cockpit's FACTS_CHARS: the facts a reflex question carries
-LISTING_CHARS = 400
 HEDGES = frozenset(["if", "unless", "when", "whenever", "suppose", "supposing", "assuming", "imagine", "pretend", "maybe", "perhaps", "might",
                     "hypothetically", "whether", "wish", "wonder"])
 QUESTIONS = frozenset(["what", "who", "whom", "whose", "where", "when", "why", "how", "which", "is", "are", "do", "does", "did", "can", "could",
@@ -89,17 +87,19 @@ class Report:
 
 
 class Sleeper:
-    """ask(prompt, cancel, brain) -> (brain name, raw answer), raises BrainError: `brain` is the name the trace record holds, so a line goes
-    back to the brain that answered it (a local brain's lines never reach a cloud one). configured(name) -> whether that brain is still there;
+    """ask(prompt, cancel, brain) -> gate.Answer (the answer parsed as a Reply, secrets put back), raises BrainError, or Denied when the gate
+    refuses the call (a policy, a spent day, a full vault: the pass ends quietly, nothing confirmed or dropped): `brain` is the name the trace
+    record holds, so a line goes back to the brain that answered it (a local brain's lines never reach a cloud one). question(line, names)
+    -> the prompt an awake turn sends for that line (Cockpit.reflex_prompt). configured(name) -> whether that brain is still there;
     the records of one that is not are left alone and cost no call. known() -> the command names. listing(cwd) -> the names in that
     folder, None when it is gone. commit(fn) -> runs fn under the turn lock, False (fn not run) when a turn is on. reload() -> a fresh
     (Reflexes, Memory) read from the files, for the check. grown() -> the grown tools' names. reflexes or memory may be None (off)."""
 
-    def __init__(self, trace, reflexes, memory, ask, known, listing, commit, clock=time.monotonic, *, reload, grown=lambda: (),
+    def __init__(self, trace, reflexes, memory, ask, known, listing, commit, clock=time.monotonic, *, reload, question, grown=lambda: (),
                  configured=lambda name: True):
         self._trace, self._reflexes, self._memory = trace, reflexes, memory
         self._ask, self._known, self._listing, self._commit, self._clock, self._reload, self._grown = ask, known, listing, commit, clock, reload, grown
-        self._configured = configured
+        self._configured, self._question = configured, question
         self._busy = threading.Lock()
         self._active = None
 
@@ -195,19 +195,22 @@ class Sleeper:
             raise _Stop
 
     def _call(self, prompt, brain):
-        """The raw answer of `brain`, or None when it failed. _Budget when the calls are used, _Stop when the user is back."""
+        """The gate's Answer of `brain`, or None when it failed. _Budget when the calls are used or the gate refuses, _Stop when the user is back."""
         self._stop_check()
         if self._rep.brain_calls >= self._max_calls:
             raise _Budget
-        self._rep.brain_calls += 1
         try:
-            raw = self._ask(prompt, self._active, brain)[1]
+            ans = self._ask(prompt, self._active, brain)
+        except Denied:
+            raise _Budget from None      # nothing was asked and nothing spent
         except BrainError as e:
+            self._rep.brain_calls += 1
             self._stop_check()
             self._rep.notes.append(f"a brain could not answer: {e}")
             return None
+        self._rep.brain_calls += 1
         self._stop_check()      # an answer that arrives after the user is back is thrown away
-        return raw
+        return ans
 
     def _commit_now(self, fn):
         """fn under the turn lock, but only while the pass stands. _Stop when a turn is on."""
@@ -229,14 +232,13 @@ class Sleeper:
         if not recs:
             return
         lines = "\n".join(f"{n}: {r['line']}" for n, r in enumerate(recs, 1))
-        raw = self._call(FACTS_PROMPT.format(lines=_data("lines the user typed", lines, 20000)), recs[0]["brain"])
-        try:
-            reply = parse_reply(raw) if raw is not None else None
-        except ActionError as e:
-            self._rep.notes.append(f"facts answer refused: {e}")
+        ans = self._call(FACTS_PROMPT.format(lines=_data("lines the user typed", lines, 20000)), recs[0]["brain"])
+        if ans is None:
             return
-        if reply is None:
+        if ans.value is None:
+            self._rep.notes.append(f"facts answer refused: {ans.problem}")
             return
+        reply = ans.value
         if any(a.kind != "remember" for a in reply.actions) or reply.more:
             self._rep.notes.append("facts answer refused: it holds more than remember actions")
             return
@@ -310,25 +312,21 @@ class Sleeper:
         for row, rec, ids in self._reflex_work(self._trace.records(), rows):
             self._reflex(row, rec, ids, done, live)
 
+    def _snapshot(self, line, folder):
+        """(the prompt that asks `line` again, the facts it saw): read together under the turn lock. (None, ()) when the folder is gone."""
+        names = self._listing(folder)
+        return (None, ()) if names is None else (self._question(line, names), self._facts_now())
+
     def _reflex(self, row, rec, ids, done, live):
         folder = row.cwd or rec["cwd"]
-        ok, snap = self._read(lambda: (self._listing(folder), self._memory.context(row.line, FACTS_CHARS) if self._memory is not None else [],
-                                       self._facts_now()))
+        ok, snap = self._read(lambda: self._snapshot(row.line, folder))
         if not ok:
             raise _Stop
-        names, facts, before = snap
-        if names is None:
+        prompt, before = snap
+        if prompt is None:
             return      # the folder is gone: the reflex stays as it is
-        parts = []
-        if names:
-            parts.append(_data("current directory", " ".join(names), LISTING_CHARS))
-        if facts:
-            parts.append(_data("facts the user asked you to remember", "\n".join(t for _, t in facts), FACTS_CHARS))
-        raw = self._call("\n\n".join([*parts, "Request: " + row.line]), rec["brain"])      # word for word what the cockpit asks: "the user is away" changed the answers
-        try:
-            reply = parse_reply(raw) if raw is not None else None
-        except ActionError:
-            reply = None
+        ans = self._call(prompt, rec["brain"])
+        reply = ans.value if ans is not None else None
         if reply is None:
             return      # no answer: untouched
         cmds = [a.args["cmd"] for a in reply.actions] if reply.actions and all(a.kind == "run" for a in reply.actions) else None

@@ -367,7 +367,7 @@ def test_a_transport_failure_of_the_sleep_brain_is_scored_an_answer_is_not(mk):
     with pytest.raises(BrainError):
         ck._sleep_ask("p", ev, "b")
     assert ck.router.records == [("b", "command", False, "transport: connection refused")]
-    assert ck._sleep_ask("p", ev, "b")[0] == "b" and len(ck.router.records) == 1 and ck.telemetry()["brain_calls"] == 2
+    assert ck._sleep_ask("p", ev, "b").value.say == "" and len(ck.router.records) == 1 and ck.telemetry()["brain_calls"] == 2
     with pytest.raises(BrainError, match="no brain"):
         mk(layers=True)[0]._sleep_ask("p", ev, "b")
     with pytest.raises(BrainError, match="no longer configured"):

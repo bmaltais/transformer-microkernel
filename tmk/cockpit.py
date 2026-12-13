@@ -45,7 +45,7 @@ from . import policy as P
 from .actions import Action, parse_reply
 from .assoc import distinctive, looks_like_secret, mentions, order_by_relevance, words
 from .actions import TOOL_NAME
-from .brains import TRANSPORT, Attachment, BrainError, classify_task
+from .brains import TRANSPORT, BrainError, classify_task
 from .gate import Gate, defang
 from .gate import clip as _clip
 from .memory import SECRET
@@ -291,7 +291,7 @@ class Cockpit:
         self._turn_thread = None                        # the thread that holds the turn lock as a turn
         self._idle, self._trace_timer = None, None      # the sleep loop (start_sleep); the pending write of the trace
         self._sleeper = (Sleeper(trace, reflexes, memory, self._sleep_ask, runtime.commands, self._folder, self._commit, reload=reload,
-                                 grown=runtime.tools, configured=self._has_brain) if trace is not None and reload is not None else None)
+                                 question=self.reflex_prompt, grown=runtime.tools, configured=self._has_brain) if trace is not None and reload is not None else None)
         self._hits = self._brain_calls = 0     # telemetry: reflex hits and brain.ask() calls
         self._typed = None                     # the line the user typed in this turn (None for a UI event): what a remember action may quote
         self._last_rx = None                   # the reflex line the previous turn used or taught: an explicit correction drops it
@@ -782,7 +782,7 @@ class Cockpit:
         what its own actions printed. Returns (worked, last failure, the commands of the answer when it was one clean first answer of
         run actions alone, else None)."""
         t0, first, raw, self._brain = time.monotonic(), "", None, brain.name
-        binary = tuple(Attachment(self.gate.scrub(a.name), a.mime, a.data) for a in atts if not _is_text(a))
+        binary = tuple(a for a in atts if not _is_text(a))      # the gate scrubs their names
         repairs = rounds = step = 0
         n0, reply = len(ran), None
         while True:
@@ -795,11 +795,9 @@ class Cockpit:
                           else "reading the results" if raw is not None else "")
             self._brain_calls += 1
             try:
-                self.gate.charge(brain)       # counted before the call: a call that fails still counts
+                ans = self.gate.ask(brain, self._system(), prompt, parse_reply, binary, self._cancel, whole=False)
             except P.Denied as e:
                 raise _Refused(str(e)) from None
-            try:
-                raw = brain.ask(self._system(), prompt, binary, cancel=self._cancel)
             except BrainError as e:
                 self._check_cancel()
                 # the scorecard gets it as is (the router reads its "transport:" prefix) but never a secret a CLI echoed back
@@ -807,7 +805,8 @@ class Cockpit:
                 fail, first = f"{brain.name} could not answer: {why}", first or why
                 break
             self._check_cancel()
-            fail, more, reply = self._carry_out(raw, brain, ran)
+            raw = ans.raw
+            fail, more, reply = self._carry_out(ans, brain, ran)
             if fail:
                 first = first or fail
                 self._status(f"{brain.name}: {_clip(fail, 200)}")
@@ -824,12 +823,12 @@ class Cockpit:
                  and bool(reply.actions) and all(a.kind == "run" for a in reply.actions))      # a prompt shaped by the web teaches nothing
         return not fail, fail, [a.args["cmd"] for a in reply.actions] if clean else None
 
-    def _carry_out(self, raw, brain, ran):
-        """Parse and run one answer. Returns (the failure text for the brain or "", whether it wants to see the results, the Reply)."""
-        try:
-            reply = self.gate.restore_reply(parse_reply(raw))     # parse, put the secrets back, validate again: the checks see what will run
-        except ValueError as e:      # ActionError is one
-            return self.gate.scrub(str(e)), False, None
+    def _carry_out(self, ans, brain, ran):
+        """Run one answer (parsed, secrets put back and validated again by the gate: the checks see what will run). Returns (the failure
+        text for the brain or "", whether it wants to see the results, the Reply)."""
+        reply = ans.value
+        if reply is None:
+            return self.gate.scrub(ans.problem), False, None
         trust = min(Trust.MODEL, self._turn_low)               # what a brain says is at most its own, and at most the lowest prompt of this turn
         if reply.say:
             self._emit("say", trust=trust, text=reply.say, brain=brain.name)
@@ -855,19 +854,34 @@ class Cockpit:
                              ui=ui_schema.__doc__.strip(), net=net, remember=remember)
 
     def _prompt(self, text, atts, ran, fail, prev=None):
-        """The text a brain gets. Every source is scrubbed BEFORE it is clipped (a clip can cut a secret so that no pattern sees it), the
-        whole is scrubbed once more, and its trust is the lowest of its blocks and of every earlier prompt of the turn (it quotes the earlier
+        """The text a brain gets, and its trust: the lowest of its blocks and of every earlier prompt of the turn (it quotes the earlier
         answers): a typed request, the recent turns, the notes shown, and what this turn already ran."""
-        g, low, parts = self.gate, min(self._trust, self._ran_low), []
-        turns = self._context
+        facts = self.memory.context(text, FACTS_CHARS) if self.memory is not None else []
+        prompt, low, causes = self._compose(text, atts, ran, fail, prev, self._context, self._listing(), facts, min(self._trust, self._ran_low))
+        for why in causes:
+            self._cause(why)
+        self._turn_low = min(self._turn_low, low)
+        return prompt
+
+    def reflex_prompt(self, line, names):
+        """The prompt an awake turn sends for `line` when it is the first thing said: sleep asks a reflex's line again with exactly this, so the
+        brain answers as it did awake (a different wording made a real brain answer differently and dropped good reflexes). `names` is the
+        folder's listing; the caller holds the turn lock, which the facts need."""
+        facts = self.memory.context(line, FACTS_CHARS) if self.memory is not None else []
+        return self._compose(line, (), (), "", None, [], names, facts, Trust.KEYBOARD)[0]
+
+    def _compose(self, text, atts, ran, fail, prev, turns, names, facts, low):
+        """(the prompt, its trust, why it is below MODEL) from what the turn knows. Every source is scrubbed BEFORE it is clipped (a clip can
+        cut a secret so that no pattern sees it) and the whole is scrubbed once more. It changes nothing of the cockpit: sleep calls it from
+        its own thread."""
+        g, parts, causes = self.gate, [], []
         if turns:
             label = {"kernel": "kernel output", "app": "mini-app message"}
             shown = [f"{r}: " + (_data(label[r], t, 400) if r in label else _clip(t, 400)) for r, t, _ in turns]    # stored scrubbed
             parts.append("Recent turns, oldest first:\n" + "\n".join(shown))
             low = min(low, *(tr for _, _, tr in turns))
             if any(tr < Trust.MODEL for _, _, tr in turns):
-                self._cause("web text (a page, a pack, a web file, a mini-app) is in the recent turns")
-        names = self._listing()
+                causes.append("web text (a page, a pack, a web file, a mini-app) is in the recent turns")
         if names:
             parts.append(_data("current directory", g.scrub(" ".join(names)), 400))      # a name is no text of its own: it counts as local
         shown, used = [], 0
@@ -878,10 +892,9 @@ class Cockpit:
             used += len(shown[-1]) + 1
             low = min(low, g.doc_trust(path))
             if why := g.doc_cause(path):
-                self._cause(why)
+                causes.append(why)
         if shown:
             parts.append(_data("notes you saved earlier", "\n".join(shown), 2000))
-        facts = self.memory.context(text, FACTS_CHARS) if self.memory is not None else []
         if facts:
             parts.append(_data("facts the user asked you to remember", g.scrub("\n".join(t for _, t in facts)), FACTS_CHARS))
         for a in atts:
@@ -896,18 +909,18 @@ class Cockpit:
         elif prev is not None:
             parts.append("You asked to see the results: they are above. Answer with one JSON object holding what is left to do.")
         parts.append("Request: " + g.scrub(text))
-        self._turn_low = min(self._turn_low, low)
-        return g.scrub("\n\n".join(self._layer_lines() + parts))
+        return g.scrub("\n\n".join(self._layer_lines() + parts)), low, causes
 
     def _layer_lines(self):
-        """One line per layer (name, summary, last change), packs left out: their text is an outsider's. [] when this runtime has no state dir."""
+        """One line per layer that holds no private data (name and summary), packs left out: their text is an outsider's. The data layers
+        (your files, reflexes, facts, trace, evolution) come and go as you use the system, and a reflex is asked again by sleep when you are
+        away: its prompt must read like the one the awake turns got, so nothing in it depends on which of them exist yet or when they changed.
+        [] when this runtime has no state dir."""
         try:
-            infos = [i for i in introspect.layers(self.runtime.state) if not i.name.startswith(introspect.PACKS + "/")]
+            infos = [i for i in introspect.layers(self.runtime.state) if not (i.private or i.name.startswith(introspect.PACKS + "/"))]
         except Exception:   # noqa: BLE001 - a prompt without the layer list beats no prompt
             return []
-        return ["Layers of this system, bottom to top:\n" + "\n".join(
-            f"{i.name}: {i.manifest.summary if i.manifest else i.note} (changed {i.manifest.changelog[0].updated_at[:10] if i.manifest else '-'})"
-            for i in infos)]
+        return ["Layers of this system, bottom to top:\n" + "\n".join(f"{i.name}: {i.manifest.summary if i.manifest else i.note}" for i in infos)]
 
     def _notes(self, query=""):
         """What brains persisted, as (path, text). With a query the notes that share words with it come first (the same content scoring
@@ -1361,12 +1374,13 @@ class Cockpit:
             self._idle.start()
 
     def _has_brain(self, name):
-        return any(b.name == name for b in self.router.rank("command"))
+        """The brain is configured and the policy lets it be asked (a record of a brain it forbids waits: no call, no note)."""
+        return any(b.name == name and not self.gate.brain_problem(b) for b in self.router.rank("command"))
 
     def _sleep_ask(self, prompt, cancel, name):
-        """(brain name, its raw answer) from the brain `name`, the one that answered the line (the record names it): a local brain's lines
-        never go to a cloud one. A transport failure counts against it on the scorecard; an answer does not (nobody judged it). BrainError
-        when there is no brain, it is no longer configured, or it fails."""
+        """The gate's Answer from the brain `name`, the one that answered the line (the record names it): a local brain's lines never go to a
+        cloud one. A transport failure counts against it on the scorecard; an answer does not (nobody judged it). BrainError when there is
+        no brain, it is no longer configured, or it fails; P.Denied when the gate refuses the call."""
         brains = self.router.rank("command")
         if not brains:
             raise BrainError(self._no_brain("command", False))
@@ -1378,7 +1392,7 @@ class Cockpit:
             self._working(brain.name, 1, "sleeping")
         self._brain_calls += 1
         try:
-            return brain.name, brain.ask(self._system(), prompt, (), cancel=cancel)
+            return self.gate.ask(brain, self._system(), prompt, parse_reply, (), cancel)
         except BrainError as e:
             if str(e).startswith(TRANSPORT):
                 self.router.record(brain, "command", False, round(time.monotonic() - t0, 3), str(e))
@@ -1390,7 +1404,7 @@ class Cockpit:
         parent, _, name = base.rpartition("/")
         if base and name + "/" not in (p[len(parent) + 1:] for p in self.runtime.paths(parent + "/")):
             return None
-        return [p[len(base) + 1:] for p in self.runtime.paths(base + "/")]
+        return [p[len(base) + 1:] for p in self.runtime.paths(base + "/")][:40]      # as the listing of an awake prompt
 
     def _commit(self, fn):
         """fn() under the turn lock; False (fn not run) when a turn is on. The turn that calls this IS the lock's holder: it just runs fn."""
@@ -1588,7 +1602,7 @@ def open_cockpit(opts):
     router = Router(brains, store)
     ck = Cockpit(runtime, router, store, net, reflexes, memory, trace, lambda: (Reflexes(runtime.state, abi), Memory(runtime.state, abi)),
                  gate=gate)
-    ck.evolution = evolution = Evolution(runtime, brains, router, trace, runtime.state, abi, ck._system)   # noqa: SLF001 - the same module
+    ck.evolution = evolution = Evolution(runtime, brains, router, trace, runtime.state, abi, ck._system, gate)   # noqa: SLF001 - the same module
     if getattr(opts, "sleep", 0):
         ck.start_sleep(opts.sleep)
     off = f"--net is ignored: the policy {gate.policy.name} forbids the network" if opts.net and net is None else None
