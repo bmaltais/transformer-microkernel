@@ -267,6 +267,49 @@ def test_forget_erases_the_trace_file_before_memory_and_a_failed_write_forgets_n
     assert FACT not in open(os.path.join(state(tmp_path).path, T.NAME), errors="replace").read()
 
 
+def test_forget_removes_a_fact_only_the_trace_holds_and_says_how_many_lines(mk, tmp_path):
+    ck, rt = mk(FakeBrain("b", [reply(say="ok")] * 3))
+    ck.submit("for the form, my salary is ninety thousand")
+    ck.submit("show the salary review")                                # shares a word only: it stays, in the trace and in the history
+    ck.trace.save()
+    assert ck.memory.count() == 0
+    assert ck.submit(":forget my salary is ninety thousand")["ok"] and "1 typed line" in texts(ck)[-1] and "nothing to forget" not in texts(ck)[-1]
+    assert [r["line"] for r in ck.trace.records()] == ["show the salary review"] and "ninety" not in open(
+        os.path.join(state(tmp_path).path, T.NAME), errors="replace").read()
+    assert ck.history == ["show the salary review"] and not any("ninety" in str(e) for e in ck.events())
+    brain = ck.router.brains[0]
+    n = len(brain.calls)
+    assert ck.submit(":sleep")["ok"] and "nothing learned" in texts(ck)[-1] and ck.memory.count() == 0 and len(brain.calls) == n   # no line left to ask about
+
+
+def test_forget_with_nothing_anywhere_still_says_so(mk):
+    ck, rt = mk(FakeBrain("b", []))
+    ck.submit("ls")
+    assert ck.submit(":forget my salary is ninety thousand")["ok"] and "nothing to forget" in texts(ck)[-1]
+    assert [r["line"] for r in ck.trace.records()] == ["ls"]
+
+
+def test_a_forget_that_cannot_write_the_trace_says_not_forgotten_and_keeps_the_record(mk, monkeypatch):
+    ck, rt = mk(FakeBrain("b", [reply(say="ok")]))
+    ck.submit("for the form, my salary is ninety thousand")
+
+    def full(doc):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(ck.trace._file, "save", full)
+    assert not ck.submit(":forget my salary is ninety thousand")["ok"] and "not forgotten" in errors(ck)[-1] and "try again" in errors(ck)[-1]
+    assert len(ck.trace.records()) == 1 and "for the form, my salary is ninety thousand" in ck.history
+
+
+def test_a_cut_emoji_from_a_web_page_is_text_the_files_can_hold(mk, tmp_path):
+    ck, rt = mk(FakeBrain("b", [reply(say="ok")]))
+    assert ck.submit("my editor is vim \ud83d")["ok"] and ck.submit(":remember my cat is Tom \ude00")["ok"]
+    ck.trace.save()
+    ck.memory.save()
+    assert all("\ud83d" not in h and "\ude00" not in h for h in ck.history) and ck.memory.count() == 1 and len(ck.trace.records()) == 1
+    assert fresh(tmp_path)[2].records()[0]["line"].startswith("my editor is vim")
+    assert ck.submit(f":forget {ck.memory.all()[0].text}")["ok"] and ck.memory.count() == 0
+
+
 def test_forgetting_a_learned_line_drops_its_records_too(mk, tmp_path):
     ck, rt = mk(FakeBrain("b", []))
     teach(ck, 3)
@@ -311,11 +354,14 @@ def test_a_transport_failure_of_the_sleep_brain_is_scored_an_answer_is_not(mk):
     ck, rt = mk(brain)
     ev = threading.Event()
     with pytest.raises(BrainError):
-        ck._sleep_ask("p", ev)
+        ck._sleep_ask("p", ev, "b")
     assert ck.router.records == [("b", "command", False, "transport: connection refused")]
-    assert ck._sleep_ask("p", ev)[0] == "b" and len(ck.router.records) == 1 and ck.telemetry()["brain_calls"] == 2
+    assert ck._sleep_ask("p", ev, "b")[0] == "b" and len(ck.router.records) == 1 and ck.telemetry()["brain_calls"] == 2
     with pytest.raises(BrainError, match="no brain"):
-        mk(layers=True)[0]._sleep_ask("p", ev)
+        mk(layers=True)[0]._sleep_ask("p", ev, "b")
+    with pytest.raises(BrainError, match="no longer configured"):
+        ck._sleep_ask("p", ev, "gone")
+    assert len(brain.calls) == 2
 
 
 def test_the_listing_of_a_folder_does_not_run_the_kernel(mk):
@@ -346,6 +392,26 @@ def test_sleep_keeps_memory_as_it_reports_on_a_full_disk(mk, tmp_path, monkeypat
     assert ck.memory.count() == 0 and len(ck.trace.records()) == 1
 
 
+def test_sleep_asks_the_brain_that_answered_the_line_not_the_one_ranked_first(mk):
+    first, second = FakeBrain("first", [BrainError("transport: down")]), FakeBrain("second", [reply(say="ok")])
+    ck, rt = mk(first, second)
+    assert ck.submit(FACT_LINE)["ok"] and ck.trace.records()[0]["brain"] == "second"       # the first one failed: the second answered
+    n = len(first.calls)
+    second.replies.append(json.dumps({"say": "", "actions": [{"kind": "remember", "text": FACT}]}))
+    assert ck.submit(":sleep")["ok"] and "1 fact remembered" in texts(ck)[-1]
+    assert len(first.calls) == n and len(second.calls) == 2
+
+
+def test_a_brain_that_is_not_configured_any_more_is_not_asked_by_sleep(mk):
+    first, second = FakeBrain("first", [BrainError("transport: down")]), FakeBrain("second", [reply(say="ok")])
+    ck, rt = mk(first, second)
+    assert ck.submit(FACT_LINE)["ok"]
+    ck.router.brains.remove(second)
+    n = len(first.calls)
+    assert ck.submit(":sleep")["ok"] and "nothing learned" in texts(ck)[-1] and len(first.calls) == n and len(second.calls) == 1
+    assert [r["line"] for r in ck.trace.records()] == [FACT_LINE]
+
+
 # ---- the idle loop and the user ------------------------------------------------------------------------------------------------------
 def idle(ck, seconds=0):
     """An IdleLoop of the cockpit that is not started: the test calls step() itself."""
@@ -373,6 +439,32 @@ def test_a_line_typed_during_an_idle_pass_is_served_at_once_and_the_pass_writes_
     assert open(os.path.join(state(tmp_path).path, R.NAME), "rb").read() == before and ck.reflexes.live() == 0
 
 
+def test_an_idle_pass_calls_no_brain_while_a_turn_runs_and_stops_asking_when_one_starts(mk):
+    brain = FakeBrain("b", [])
+    ck, rt = mk(brain)
+    teach(ck, 2)
+    teach(ck, 2, line="list some other stuff nearby")
+    n = len(brain.calls)
+    loop = idle(ck)
+    rt.block = True
+    turn = threading.Thread(target=ck.submit, args=("ls",))
+    turn.start()
+    assert rt.started.wait(5)
+    assert loop.step() is False and len(brain.calls) == n         # a turn is on: the pass does not even start
+    ck.cancel()
+    turn.join(5)
+    rt.block = None
+    brain.replies[:] = ["BLOCK", reply(run("ls"))]                # two reflexes are one answer short; the pass is blocked on the first
+    brain.asked.clear()
+    box = []
+    t = threading.Thread(target=lambda: box.append(loop.step()))
+    t.start()
+    assert brain.asked.wait(5)
+    assert ck.submit("ls")["ok"]                                  # a turn starts
+    t.join(5)
+    assert not t.is_alive() and len(brain.calls) == n + 1         # the second reflex was never asked
+
+
 def test_a_turn_waits_a_moment_for_a_commit_but_two_turns_are_busy(mk):
     ck, rt = mk(FakeBrain("b", []))
     inside, release = threading.Event(), threading.Event()
@@ -383,12 +475,58 @@ def test_a_turn_waits_a_moment_for_a_commit_but_two_turns_are_busy(mk):
     assert ck.submit("ls")["ok"]                          # no Busy: the commit held the lock for a moment
     t.join(5)
     rt.block = True
-    turn = threading.Thread(target=ck.submit, args=("sleepy",))
+    turn = threading.Thread(target=ck.submit, args=("ls",))
     turn.start()
     assert rt.started.wait(5)
+    t0 = time.monotonic()
     with pytest.raises(C.Busy):
         ck.submit("ls")
+    assert time.monotonic() - t0 < 1                      # at once: a turn is no commit to wait for
     assert ck._commit(lambda: 1 / 0) is False             # a commit gives up when a turn is on
+    ck.cancel()
+    turn.join(5)
+
+
+def test_a_commit_that_ends_between_the_failed_acquire_and_the_check_is_no_busy(mk):
+    ck, rt = mk(FakeBrain("b", []))
+    real = ck._turn_lock
+
+    class Late:
+        """The first try fails as if a commit held the lock, which is let go at once."""
+
+        def __init__(self):
+            self.n = 0
+
+        def acquire(self, blocking=True, timeout=-1):
+            self.n += 1
+            return False if self.n == 1 else real.acquire(blocking, timeout)
+
+        def release(self):
+            real.release()
+    ck._turn_lock = Late()
+    assert ck.submit("ls")["ok"]
+
+
+def test_four_lines_against_a_running_turn_are_all_busy_at_once(mk):
+    ck, rt = mk(FakeBrain("b", []))
+    rt.block = True
+    turn = threading.Thread(target=ck.submit, args=("ls",))
+    turn.start()
+    assert rt.started.wait(5)
+    errs = []
+
+    def other():
+        try:
+            ck.submit("ls")
+        except C.Busy:
+            errs.append(1)
+    ts = [threading.Thread(target=other) for _ in range(4)]
+    t0 = time.monotonic()
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(5)
+    assert errs == [1] * 4 and time.monotonic() - t0 < 1
     ck.cancel()
     turn.join(5)
 
@@ -538,6 +676,73 @@ def test_ctrl_c_cancels_an_evolution(mk):
     assert box[0]["cancelled"] and not box[0]["ok"]
 
 
+def test_close_in_the_middle_of_an_evolution_cancels_it_waits_for_it_and_leaves_no_trial(mk):
+    evo = Evolution()
+    evo.block = True
+    ck, rt = mk(FakeBrain("b", []), evolution=evo)
+    order = []
+    run_ = evo.run
+
+    def run_then_note(request, cancel, status=None):
+        out = run_(request, cancel, status)
+        time.sleep(0.2)                                         # a trial engine that takes a moment to stop
+        order.append("trial stopped")
+        return out
+    evo.run = run_then_note
+    rt.close = lambda: order.append("engine closed")
+    box = []
+    t = threading.Thread(target=lambda: box.append(ck.submit(":evolve dice")))
+    t.start()
+    assert evo.started.wait(5)
+    ck.close()
+    assert order == ["trial stopped", "engine closed"]
+    t.join(5)
+    assert not t.is_alive() and box[0]["cancelled"]
+
+
+def test_close_in_the_middle_of_a_sleep_pass_cancels_it(mk):
+    brain = FakeBrain("b", [])
+    ck, rt = mk(brain)
+    teach(ck, 2)
+    brain.replies.append("BLOCK")
+    brain.asked.clear()
+    order = []
+    rt.close = lambda: order.append("engine closed")
+    box = []
+    t = threading.Thread(target=lambda: box.append(ck.submit(":sleep")))
+    t.start()
+    assert brain.asked.wait(5)
+    t0 = time.monotonic()
+    ck.close()
+    t.join(5)
+    assert time.monotonic() - t0 < 5 and box[0]["cancelled"] and order == ["engine closed"] and not t.is_alive()
+
+
+def test_after_close_no_turn_and_no_sleep_loop_starts(mk):
+    ck, rt = mk(FakeBrain("b", []))
+    ck.close()
+    with pytest.raises(C.Busy):
+        ck.submit("ls")
+    ck.start_sleep(1)
+    assert rt.calls == [] and ck._idle is None
+
+
+def test_close_waits_a_bounded_time_for_a_turn_that_ignores_the_cancel(mk, monkeypatch):
+    monkeypatch.setattr(C, "CLOSE_WAIT", 0.3)
+    evo = Evolution()
+    ck, rt = mk(FakeBrain("b", []), evolution=evo)
+    release = threading.Event()
+    evo.run = lambda request, cancel, status=None: (release.wait(5), evo.result)[1]
+    t = threading.Thread(target=ck.submit, args=(":evolve dice",))
+    t.start()
+    time.sleep(0.1)
+    t0 = time.monotonic()
+    ck.close()
+    assert 0.25 < time.monotonic() - t0 < 2 and rt.closed
+    release.set()
+    t.join(5)
+
+
 def test_evolution_and_devolve(mk):
     evo = Evolution()
     ck, rt = mk(FakeBrain("b", []), evolution=evo)
@@ -610,6 +815,7 @@ def test_help_and_completion_know_the_new_lines(mk):
     rt.grown = {"dice"}
     for word in (":sleep", ":evolve", ":evolution", ":devolve", ":compile"):
         assert word in C.HELP
+    assert "two examples" in C.EVOLVE_USAGE and "different outputs" in C.HELP
     assert ck.complete(":ev") == [":evolution", ":evolve"] and ck.complete(":sl") == [":sleep"] and ck.complete(":co") == [":compile"]
     assert ck.complete(":evolve di") == ["dice"] and ck.complete(":devolve d") == ["dice"] and ck.complete(":compile sq a") == ["a.txt"]
     from tmk import panels

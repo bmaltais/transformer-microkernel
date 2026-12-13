@@ -1,5 +1,9 @@
 """Sleep: while the user is away, the OS turns what it did recently into reflexes and facts (Milestone 5, Issue #12, design section 3).
 
+A line goes back to the brain its trace record names (ask(prompt, cancel, brain)), never to whichever ranks first: a local brain's lines must not
+reach a cloud one. The facts call takes the brain of the newest eligible line and only that brain's lines (the others wait for another pass); a
+reflex question goes to the brain that gave the commands; the records of a brain that is no longer configured are left alone and cost no call.
+
 A pass, in this order (a new fact puts every reflex on probation, so facts come first):
   a. Facts. The lines a brain answered since the last pass, in ONE brain call that may only answer with `remember` actions. The tests of
      the awake cockpit (quoted from ONE typed line, a negation of the line kept, no secret), plus: the line is no question and holds no
@@ -85,13 +89,17 @@ class Report:
 
 
 class Sleeper:
-    """ask(prompt, cancel) -> (brain name, raw answer), raises BrainError. known() -> the command names. listing(cwd) -> the names in that
+    """ask(prompt, cancel, brain) -> (brain name, raw answer), raises BrainError: `brain` is the name the trace record holds, so a line goes
+    back to the brain that answered it (a local brain's lines never reach a cloud one). configured(name) -> whether that brain is still there;
+    the records of one that is not are left alone and cost no call. known() -> the command names. listing(cwd) -> the names in that
     folder, None when it is gone. commit(fn) -> runs fn under the turn lock, False (fn not run) when a turn is on. reload() -> a fresh
     (Reflexes, Memory) read from the files, for the check. grown() -> the grown tools' names. reflexes or memory may be None (off)."""
 
-    def __init__(self, trace, reflexes, memory, ask, known, listing, commit, clock=time.monotonic, *, reload, grown=lambda: ()):
+    def __init__(self, trace, reflexes, memory, ask, known, listing, commit, clock=time.monotonic, *, reload, grown=lambda: (),
+                 configured=lambda name: True):
         self._trace, self._reflexes, self._memory = trace, reflexes, memory
         self._ask, self._known, self._listing, self._commit, self._clock, self._reload, self._grown = ask, known, listing, commit, clock, reload, grown
+        self._configured = configured
         self._busy = threading.Lock()
         self._active = None
 
@@ -110,9 +118,13 @@ class Sleeper:
                     and ws[0] not in QUESTIONS and not HEDGES & set(ws) and STATEMENT & set(ws)
                     and not any(mentions(r["line"], t) for t in kept))
 
-    @staticmethod
-    def _reflex_record(r):
-        return bool(r["brain"] and r["ok"] and not r["corrected"] and not r["slept"] and r["trust"] >= MODEL)
+    def _fact_lines(self, recs, kept=()):
+        """The lines of ONE brain: the one that answered the newest line worth asking about, and still there. At most MAX_FACT_LINES."""
+        lines = [r for r in recs if self._fact_line(r, kept) and self._configured(r["brain"])]
+        return [r for r in lines if r["brain"] == lines[-1]["brain"]][-MAX_FACT_LINES:] if lines else []
+
+    def _reflex_record(self, r):
+        return bool(r["brain"] and r["ok"] and not r["corrected"] and not r["slept"] and r["trust"] >= MODEL and self._configured(r["brain"]))
 
     def _reflex_work(self, recs, rows):
         """[(row, newest usable record, [ids of every unslept record of the line])], newest line first, at most MAX_REFLEXES."""
@@ -136,7 +148,7 @@ class Sleeper:
         recs = self._trace.records()
         if any(self._fact_line(r) for r in recs):
             ok, kept = self._kept()
-            if ok and any(self._fact_line(r, kept) for r in recs):
+            if ok and self._fact_lines(recs, kept):
                 return True
         if self._reflexes is None or not any(self._reflex_record(r) for r in recs):
             return False
@@ -182,14 +194,14 @@ class Sleeper:
         if self._active.is_set() or self._clock() - self._start > MAX_SECONDS:
             raise _Stop
 
-    def _call(self, prompt):
-        """The raw answer of one brain call, or None when it failed. _Budget when the calls are used, _Stop when the user is back."""
+    def _call(self, prompt, brain):
+        """The raw answer of `brain`, or None when it failed. _Budget when the calls are used, _Stop when the user is back."""
         self._stop_check()
         if self._rep.brain_calls >= self._max_calls:
             raise _Budget
         self._rep.brain_calls += 1
         try:
-            raw = self._ask(prompt, self._active)[1]
+            raw = self._ask(prompt, self._active, brain)[1]
         except BrainError as e:
             self._stop_check()
             self._rep.notes.append(f"a brain could not answer: {e}")
@@ -213,11 +225,11 @@ class Sleeper:
         ok, kept = self._kept()
         if not ok:
             raise _Stop
-        recs = [r for r in self._trace.records() if self._fact_line(r, kept)][-MAX_FACT_LINES:]
+        recs = self._fact_lines(self._trace.records(), kept)
         if not recs:
             return
         lines = "\n".join(f"{n}: {r['line']}" for n, r in enumerate(recs, 1))
-        raw = self._call(FACTS_PROMPT.format(lines=_data("lines the user typed", lines, 20000)))
+        raw = self._call(FACTS_PROMPT.format(lines=_data("lines the user typed", lines, 20000)), recs[0]["brain"])
         try:
             reply = parse_reply(raw) if raw is not None else None
         except ActionError as e:
@@ -239,7 +251,7 @@ class Sleeper:
         def write():
             live_ids = {r["id"] for r in self._trace.records()}      # a :forget since the read drops the record: its fact must not come back
             ids = {}
-            for text, rid in picked.values():
+            for text, rid in sorted(picked.values(), key=lambda p: -p[1]):      # the newest line first: an older one never overwrites it
                 status, fact = self._add_fact(text) if rid in live_ids else (None, None)
                 if status == "new":
                     new[text], ids[text] = rid, fact
@@ -312,7 +324,7 @@ class Sleeper:
             parts.append(_data("current directory", " ".join(names), LISTING_CHARS))
         if facts:
             parts.append(_data("facts the user asked you to remember", "\n".join(t for _, t in facts), FACTS_CHARS))
-        raw = self._call("\n\n".join([*parts, "Request: " + row.line]))      # word for word what the cockpit asks: "the user is away" changed the answers
+        raw = self._call("\n\n".join([*parts, "Request: " + row.line]), rec["brain"])      # word for word what the cockpit asks: "the user is away" changed the answers
         try:
             reply = parse_reply(raw) if raw is not None else None
         except ActionError:
@@ -404,13 +416,16 @@ class Sleeper:
 
 class IdleLoop:
     """A daemon thread that runs one pass per idle period (idle_seconds since the last touch() or the last pass) when sleeper.work().
-    touch() on every user action interrupts a pass and restarts the clock. stop() joins quickly. notify(text) gets a pass's report line
-    when it did something, and the text of an error (a pass that raised is logged and the loop goes on)."""
+    touch() on every user action interrupts a pass and restarts the clock. After a pass that called a brain there is no other until the
+    user did something (a touch): lines a brain refused or did not answer stay unslept, and asking again every period would be a paid call a
+    minute all night. stop() joins quickly. notify(text) gets a pass's report line when it did something, and the text of an error
+    (a pass that raised is logged and the loop goes on)."""
 
     def __init__(self, sleeper, idle_seconds, clock=time.monotonic, max_brain_calls=MAX_REFLEXES + 1, notify=lambda text: None):
         self._sleeper, self._idle, self._clock, self._max_calls, self._notify = sleeper, float(idle_seconds), clock, max_brain_calls, notify
         self._lock = threading.Lock()
         self._mark = clock()                  # the last touch or pass: the idle period starts here
+        self._touches, self._spent = 0, None  # touches so far; the count a pass that called a brain saw: no pass until it changes
         self._cancel = threading.Event()
         self._wake, self._stopped = threading.Event(), threading.Event()
         self._thread = None
@@ -423,6 +438,7 @@ class IdleLoop:
         """The user did something: cancel the pass in flight and start the idle period again."""
         with self._lock:
             self._mark = self._clock()
+            self._touches += 1
             self._cancel.set()
         self._sleeper.interrupt()
         self._wake.set()
@@ -447,10 +463,13 @@ class IdleLoop:
             if self._mark + self._idle > self._clock():
                 return False
             self._cancel = cancel = threading.Event()
+            seen = self._touches
         try:
-            if not self._sleeper.work():
+            if self._spent == seen or not self._sleeper.work():
                 return False
             report = self._sleeper.run(cancel, self._max_calls)
+            if report.brain_calls:
+                self._spent = seen
             if report.brain_calls or report.facts or report.confirmed or report.dropped or report.interrupted or report.notes:
                 self._notify(report.text)
             return True

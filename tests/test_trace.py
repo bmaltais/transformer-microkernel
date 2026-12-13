@@ -68,11 +68,19 @@ def test_records_come_and_go_as_copies(st):
     ("show it", ["echo sk-" + "a" * 20], T.KEYBOARD),
     ("show it", ["ls"], 4),
     ("show it", ["ls"], -1),
+    ("my emoji is cut \ud83d", ["ls"], T.KEYBOARD),        # a lone surrogate (a cut emoji from a web page) cannot be written as UTF-8
+    ("show it", ["echo \ude00"], T.KEYBOARD),
 ])
 def test_what_may_not_be_stored_is_not(st, line, cmds, trust):
     t = T.Trace(st, H)
     assert t.add(line, "/", cmds, "b", True, trust) is None and t.records() == [] and not t.save()
     assert not os.path.exists(os.path.join(st.path, T.NAME))
+
+
+def test_a_folder_that_does_not_encode_is_refused_and_the_trace_still_saves(st):
+    t = T.Trace(st, H)
+    assert t.add("show it", "/\ud83d", ["ls"], "b", True, T.KEYBOARD) is None and t.add("show it", "/", ["ls"], "b\ud83d", True, T.KEYBOARD) is None
+    assert add(t) == 0 and t.save()
 
 
 def test_the_limits_are_allowed_exactly(st):
@@ -163,6 +171,29 @@ def test_a_failed_write_forgets_nothing(st, monkeypatch):
     assert len(t.records()) == 1
     monkeypatch.undo()
     assert t.forget(["Felix"]) == 1 and T.Trace(st, H).records() == []
+
+
+def test_forget_cleans_the_file_even_when_memory_no_longer_holds_the_record(st, monkeypatch):
+    t = T.Trace(st, H)
+    add(t, "tell me about Felix", ("ls",))
+    add(t, "unrelated", ("ls",))
+    t.save()
+    t.slept([0])
+    assert t.prune([]) == 1                                  # dropped in memory, its save failed (disk full): the file still holds it
+    assert b"Felix" in open(os.path.join(st.path, T.NAME), "rb").read()
+    assert t.forget(["Felix"]) == 0
+    assert b"Felix" not in open(os.path.join(st.path, T.NAME), "rb").read()
+
+
+def test_forget_with_an_exact_text_drops_only_the_records_that_mention_it(st):
+    t = T.Trace(st, H)
+    add(t, "for the form, my salary is ninety thousand", ("ls",))
+    add(t, "show the salary review", ("cat review",))
+    add(t, "unrelated", ("ls",))
+    t.save()
+    assert t.forget([], exact=["my salary is ninety thousand"]) == 1
+    assert [r["line"] for r in t.records()] == ["show the salary review", "unrelated"]
+    assert b"ninety" not in open(os.path.join(st.path, T.NAME), "rb").read()
 
 
 def test_prune_drops_slept_records_that_ran_no_grown_tool(st):

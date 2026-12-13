@@ -149,8 +149,10 @@ built dice (dice)
   kernel file or note that holds the fact, or SSD blocks. The files (`reflex.tmk`, `memory.tmk`, mode 0600) are not encrypted.
 - **Sleep:** `:sleep` (or `--sleep MINUTES`, once you have been away that long) looks at what you typed lately: a reflex one agreeing answer
   short gets its third answer asked for, and a fact you stated in passing ("my editor is vim") is kept, only when a brain quotes it word for word
-  from one of your lines. It calls one brain, at most 7 times a pass, and stops the moment you type. It never replaces a fact. `:forget` erases
-  from the record of your lines (`trace.tmk`) as well. Without `--sleep` nothing runs on its own.
+  from one of your lines. Each line goes back to the brain that answered it (one brain per pass for facts), at most 7 calls a pass, and it stops the
+  moment you type. After a pass that called a brain, `--sleep` waits until you did something before it asks again; `:sleep` can always retry. It
+  never replaces a fact, and on two facts about the same thing the newer line wins. `:forget TEXT` also removes every line of the record of
+  your lines (`trace.tmk`) that mentions the text, fact or not, and says how many. Without `--sleep` nothing runs on its own.
 - **Evolution:** `:evolve NAME` asks every brain for a cheaper version of a tool you grew; `:evolve NAME TASK -- COMMAND => OUTPUT` asks for a
   new one. Each answer is built and run in a throwaway copy of your state on your own commands (or your examples), and only a proven,
   cheaper winner is installed. `:evolution` lists the rounds and `:devolve [NAME]` puts the old tool back. No brain judges anything.

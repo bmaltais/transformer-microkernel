@@ -334,18 +334,26 @@ Not done: parameterised reflexes ("first N lines of F"), inference inside the en
 answer or a brain; the folder is the one from before the line ran. Never recorded: meta lines, UI callbacks, mini-apps, cancelled turns,
 lines refused as secrets, answers to a brain's question, English remember/recall/forget that the memory handled. A save of a full trace takes about 7 ms and a kernel
 line about 1, so the file is written 3 seconds after the first unsaved turn (`TRACE_SAVE_SECONDS`), at `:forget`, before a pass and at close:
-a kill loses the turns of the last 3 seconds. `:forget` drops the records that share a distinctive word with the forgotten texts (the file is
-written first, then memory); a write that fails forgets nothing ("try again").
+a kill loses the turns of the last 3 seconds. A line that does not encode as UTF-8 (a cut emoji: a lone surrogate) is never stored (the cockpit
+turns one into U+FFFD before anything sees it). `:forget` drops the records that share a distinctive word with the forgotten fact texts and,
+for an explicit `:forget TEXT`, every record that mentions TEXT (`assoc.mentions`), even when no fact matches: a fact only the trace holds
+would be stored by the next sleep. It says how many lines it removed, rewrites the file even when memory already dropped the record (a
+failed save of a pass), and writes it before memory; a write that fails forgets nothing ("try again").
 
 **Sleep** (`tmk/sleep.py`). `:sleep` is an ordinary turn (Ctrl+C cancels it); `--sleep MINUTES` runs the same pass on a thread when the user has
 been away that long and there is work (one pass per idle period). Order: facts (one brain call that may only answer `remember`, quoted from one
 KEYBOARD-trust line that is no question, with its negations; it only ADDS, never replaces, never evicts), then reflexes that lack one agreeing
 answer (asked again with the facts and the folder listing, no conversation; same commands make it live, others drop it), then a check that
-reads the files back and takes out what they do not hold, then the slept records are dropped unless they ran a grown tool. The brain is the one
-`router.rank("command")` puts first; a transport failure counts against it on the scorecard, an answer does not (nobody judged it).
+reads the files back and takes out what they do not hold, then the slept records are dropped unless they ran a grown tool. A line goes back to
+the brain its record names, never to whichever ranks first (a local brain's lines do not reach a cloud one): the facts call takes the brain of the
+newest eligible line and only that brain's lines, a reflex question the brain that gave its commands, and the records of a brain that is no
+longer configured are left alone, with no call. Of two quoted facts about the same thing the newer line wins. A transport failure counts against
+the brain on the scorecard, an answer does not (nobody judged it). The idle loop runs no second pass after one that called a brain until the user
+did something (`touch`): refused or unanswered lines would otherwise be asked again every period; `:sleep` can retry at any time.
 The pass writes only through `Cockpit._commit(fn)`: it takes the turn lock without waiting, runs `fn`, and gives up when a turn is on (the turn
 that IS the pass just runs it). A typed line, a UI event and `cancel()` stop the pass first (`IdleLoop.touch`); a turn that finds the lock taken
-waits up to 2 s only when a commit holds it, so two real turns are still `Busy`. A commit checks again that its record, reflex and facts still
+waits up to 2 s only when no turn is running (`_running`, set under the same small lock that takes the turn lock), so two real turns are still
+`Busy` at once. `close()` cancels a running `:evolve` or `:sleep` and waits for it (`CLOSE_WAIT`) before it closes the engine; after it no turn starts. A commit checks again that its record, reflex and facts still
 stand, so a `:forget` between the brain's answer and the write wins. An idle pass that learned nothing says nothing; one that did is a `status`
 event outside a turn (the TUI prints it as a line, the web page as a note, `Metrics` ignores it). `telemetry()["sleep"]` is `off`, `waiting`
 (the user was here lately) or `asleep` (idle long enough for a pass).

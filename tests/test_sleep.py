@@ -38,23 +38,24 @@ class World:
         self.st = U.StateDir(str(tmp_path / "s"))
         self.capacity = capacity
         self.rx, self.mem, self.tr = R.Reflexes(self.st, H), M.Memory(self.st, H, capacity), T.Trace(self.st, H)
-        self.prompts, self.listed, self.grown = [], [], []
+        self.prompts, self.asked, self.listed, self.grown, self.configured = [], [], [], [], None
         self.folders = {"/home": ["a.txt", "b.txt"], "/a": ["x"], "/b": ["y"]}
         self.busy = False
         self.on_ask = self.before_commit = None
         self.brain = lambda prompt: NOTHING
         self.cancel = threading.Event()
         self.sleeper = S.Sleeper(self.tr, self.rx, self.mem, self.ask, lambda: sorted(KNOWN), self.listing, self.commit, reload=self.reload,
-                                 grown=lambda: self.grown)
+                                 grown=lambda: self.grown, configured=lambda name: self.configured is None or name in self.configured)
 
-    def ask(self, prompt, cancel):
+    def ask(self, prompt, cancel, brain):
         self.prompts.append(prompt)
+        self.asked.append(brain)
         if self.on_ask:
             self.on_ask()
         raw = self.brain(prompt)
         if isinstance(raw, Exception):
             raise raw
-        return "scripted", raw
+        return brain, raw
 
     def listing(self, cwd):
         self.listed.append(cwd)
@@ -85,8 +86,8 @@ class World:
         self.rx.save()
         self.tr.save()
 
-    def say(self, line, cwd="/home", trust=T.KEYBOARD, cmds=("ls",), ok=True):
-        return self.tr.add(line, cwd, list(cmds), "scripted", ok, trust)
+    def say(self, line, cwd="/home", trust=T.KEYBOARD, cmds=("ls",), ok=True, brain="scripted"):
+        return self.tr.add(line, cwd, list(cmds), brain, ok, trust)
 
 
 @pytest.fixture
@@ -248,6 +249,38 @@ def test_a_fact_never_replaces_one(w, pinned, status):
     assert fresh_fact(w, "my editor") == "my editor is emacs"
 
 
+def test_the_newest_line_wins_when_two_quoted_facts_are_about_the_same_thing(w):
+    w.say("show the files, my editor is vim")
+    w.say("list them again, my editor is emacs now")
+    w.brain = lambda prompt: remember_reply("my editor is vim", "my editor is emacs now")      # the older first
+    rep = w.run()
+    assert rep.facts == 1 and fresh_fact(w, "my editor") == "my editor is emacs now"
+
+
+def test_facts_go_to_the_brain_that_answered_the_newest_line_and_only_its_lines(w):
+    w.say("show the files, my editor is vim", brain="local")
+    w.say("list them again, we release on mondays", brain="cloud")
+    w.say("one more, my shell is zsh", brain="local")
+    w.brain = lambda prompt: NOTHING
+    w.run()
+    assert w.asked == ["local"] and "my shell is zsh" in w.prompts[0] and "my editor is vim" in w.prompts[0] and "mondays" not in w.prompts[0]
+    assert [r["line"] for r in w.tr.records()] == ["list them again, we release on mondays"]      # the other brain's line waits for another pass
+    w.brain = lambda prompt: remember_reply("we release on mondays")
+    assert w.run().facts == 1 and w.asked == ["local", "cloud"]
+
+
+def test_a_brain_that_is_no_longer_configured_keeps_its_records_and_gets_no_call(w):
+    w.say("list them again, we deploy on fridays", brain="cloud")
+    w.say("show the files, my editor is vim", brain="gone")      # the newest line, but nobody can be asked
+    w.configured = {"cloud"}
+    w.brain = lambda prompt: NOTHING
+    rep = w.run()
+    assert w.asked == ["cloud"] and "[data:lines the user typed]\n1: list" in w.prompts[0] and rep.brain_calls == 1
+    assert [r["line"] for r in w.tr.records()] == ["show the files, my editor is vim"]
+    w.configured = set()
+    assert not w.sleeper.work() and w.run().brain_calls == 0 and len(w.asked) == 1
+
+
 def test_a_fact_already_known_is_not_counted(w):
     w.mem.tell("my editor is vim", pinned=False)
     w.mem.save()
@@ -355,6 +388,23 @@ def test_facts_that_change_during_the_pass_stop_the_reflex_from_going_live(w):
 
 
 # ---------------------------------------------------------------- reflexes
+def test_the_reflex_question_goes_to_the_brain_that_gave_the_commands(w):
+    w.reflex(brain="local")
+    w.say("a line of another brain, my editor is vim", brain="cloud")
+    w.brain = lambda prompt: run_reply("ls")
+    w.configured = {"local", "cloud"}
+    w.run()
+    assert w.asked == ["cloud", "local"]                         # the facts call, then the reflex question
+
+
+def test_a_reflex_of_a_brain_that_is_gone_is_untouched_and_costs_nothing(w):
+    w.reflex(brain="gone")
+    w.configured = {"cloud"}
+    w.brain = lambda prompt: run_reply("ls")
+    assert not w.sleeper.work() and w.run().brain_calls == 0 and w.asked == []
+    assert len(w.tr.records()) == 2 and fresh_lookup(w) is None and w.rx.list()[0].seen == 2
+
+
 def test_other_commands_drop_the_reflex(w):
     w.reflex()
     w.brain = lambda prompt: run_reply("ls", "pwd")
@@ -537,8 +587,8 @@ def test_work_with_memory_and_reflexes_off(w):
 class Fake:
     """A sleeper that records what the loop asks of it."""
 
-    def __init__(self, work=True, run=None):
-        self.work_result, self.runs, self.interrupts, self.cancel, self._run = work, 0, 0, None, run
+    def __init__(self, work=True, run=None, calls=0):
+        self.work_result, self.runs, self.interrupts, self.cancel, self._run, self.calls = work, 0, 0, None, run, calls
         self.ran = threading.Event()
 
     def work(self):
@@ -549,7 +599,7 @@ class Fake:
         if self._run:
             self._run(cancel)
         self.ran.set()
-        return S.Report(facts=1)
+        return S.Report(facts=1, brain_calls=self.calls)
 
     def interrupt(self):
         self.interrupts += 1
@@ -579,6 +629,44 @@ def test_the_loop_runs_one_pass_per_idle_period_and_only_with_work():
     assert not loop.step()
     clock.t = 180
     assert loop.step() and fake.runs == 2                    # still idle: the next period
+
+
+def test_a_pass_that_called_a_brain_is_not_followed_by_another_until_the_user_does_something():
+    clock, fake = Clock(), Fake(calls=1)
+    loop = S.IdleLoop(fake, 60, clock)
+    clock.t = 60
+    assert loop.step() and fake.runs == 1
+    for t in (120, 180, 10_000):
+        clock.t = t
+        assert not loop.step() and fake.runs == 1            # the lines are asked again only when somebody came back
+    loop.touch()
+    clock.t = 10_100
+    assert loop.step() and fake.runs == 2
+    clock.t = 20_000
+    assert not loop.step() and fake.runs == 2
+
+
+def test_a_touch_during_a_pass_lets_the_next_period_ask_again():
+    clock, fake = Clock(), Fake(calls=1)
+    loop = S.IdleLoop(fake, 60, clock)
+    clock.t = 100
+    fake._run = lambda cancel: loop.touch()
+    assert loop.step() and fake.runs == 1
+    clock.t = 200
+    fake._run = None
+    assert loop.step() and fake.runs == 2
+
+
+def test_a_real_pass_whose_answer_is_refused_is_not_asked_again_every_period(w):
+    w.say("show the files, my editor is vim")
+    w.brain = lambda prompt: "not json at all"
+    clock = Clock()
+    loop = S.IdleLoop(w.sleeper, 60, clock)
+    for t in (60, 120, 180):
+        clock.t = t
+        loop.step()
+    assert len(w.prompts) == 1
+    assert w.run().brain_calls == 1 and len(w.prompts) == 2    # :sleep can still try again
 
 
 def test_a_touch_cancels_the_pass_and_starts_the_clock_again():

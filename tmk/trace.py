@@ -6,9 +6,10 @@ most MAX_RECORDS: the oldest slept one goes first, else the oldest. A line or co
 characters and a turn of more than MAX_CMDS commands are never stored (a cut line would be another line).
 
 The file has NO rollback slot and a damaged file is deleted (tmk/jsonlayer.py), so a forget has one file to clean: forget() drops every record
-that shares a distinctive word with the text, or mentions it, and has written the file before it returns (an OSError drops nothing). Records
-are copies in and out; one lock covers the turn thread that adds and the thread that reads. A record is dropped once a pass has slept on it
-unless it ran a grown tool (prune): evolution needs those commands, nothing else needs to keep what the user typed."""
+that shares a distinctive word with the text, or mentions it, and has written the file (even when memory held no such record) before it
+returns (an OSError drops nothing). Records are copies in and out; one lock covers the turn thread that adds and the thread that reads.
+A record is dropped once a pass has slept on it unless it ran a grown tool (prune): evolution needs those commands, nothing else needs
+to keep what the user typed."""
 
 from __future__ import annotations
 
@@ -27,6 +28,16 @@ MAX_BRAIN = 100
 MAX_CWD = 1000
 WEB, MODEL, LOCAL, KEYBOARD = 0, 1, 2, 3   # trust of the line; the enum will be security.py's (#15), these are its values
 _FIELDS = {"id", "line", "cwd", "cmds", "brain", "ok", "corrected", "trust", "slept"}
+
+
+def _encodes(*texts):
+    """False when a text cannot be written as UTF-8 (a lone surrogate, a cut emoji of a web page): every save of the file would fail."""
+    try:
+        for t in texts:
+            t.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def _record_ok(r):
@@ -75,6 +86,8 @@ class Trace:
     def add(self, line, cwd, cmds, brain, ok, trust):
         """Record a turn. The id of the record, or None when it may not be stored (see the module doc)."""
         line, cmds = " ".join(str(line).split()), [str(c) for c in cmds]
+        if not _encodes(line, str(cwd), *cmds, str(brain or "")):
+            return None
         if (not line or len(line) > MAX_LINE or len(cwd) > MAX_CWD or len(cmds) > MAX_CMDS or sum(map(len, cmds)) > MAX_CMD_BYTES
                 or not WEB <= trust <= KEYBOARD or looks_like_secret(line) or any(looks_like_secret(c) for c in cmds)):
             return None
@@ -113,20 +126,21 @@ class Trace:
             out[k] = out.get(k, 0) + 1
         return out
 
-    def forget(self, texts):
-        """Drop every record that shares a distinctive word with one of the texts or mentions one of them, in its line or commands, and
-        write the file before returning. The number dropped. An OSError drops nothing: the caller says "not forgotten, try again"."""
-        texts = [t for t in texts if t and t.strip()]
+    def forget(self, texts, exact=()):
+        """Drop every record that shares a distinctive word with one of the texts or mentions one of texts or exact (in its line or
+        commands: `exact` is what the user typed to forget, whose words alone prove nothing), and write the file before returning, even when
+        nothing is dropped in memory (a pass may have pruned a record whose save failed). The number dropped. An OSError drops nothing:
+        the caller says "not forgotten, try again"."""
+        texts, exact = [t for t in texts if t and t.strip()], [t for t in exact if t and t.strip()]
         wanted = set().union(*map(distinctive, texts)) if texts else set()
 
         def hit(r):
-            return bool(wanted & distinctive(" ".join([r["line"], *r["cmds"]]))) or any(mentions(s, t) for t in texts for s in [r["line"], *r["cmds"]])
+            return bool(wanted & distinctive(" ".join([r["line"], *r["cmds"]]))) or any(mentions(s, t) for t in texts + exact for s in [r["line"], *r["cmds"]])
         with self._lock:
             kept = [r for r in self._doc["records"] if not hit(r)]
             dropped = len(self._doc["records"]) - len(kept)
-            if dropped:
-                self._file.save({**self._doc, "records": kept})
-                self._doc["records"] = kept
+            self._file.save({**self._doc, "records": kept})
+            self._doc["records"] = kept
             return dropped
 
     def slept(self, ids):

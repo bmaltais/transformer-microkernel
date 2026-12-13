@@ -60,8 +60,9 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
    question or an "if" line, and only ADDS (it never replaces or evicts); it makes a reflex live only when a fresh answer to the line gives the
    same commands, and nothing below MODEL trust. It writes only inside `Cockpit._commit`, which holds the turn lock for milliseconds and gives
    up when a turn is on, and checks again that the record it worked from still stands. A memory change it could not write is taken out again,
-   so memory says what the report says. `:forget` reaches `trace.tmk` before it changes memory (the file has no rollback slot and a damaged one is
-   deleted), so a fact cannot come back from a trace record. Limits: a trace record keeps the line and commands the user typed in the clear, the
+   so memory says what the report says. A pass asks each line of the brain that answered it, never another. `:forget` reaches `trace.tmk`
+   before it changes memory (the file has no rollback slot and a damaged one is deleted) and removes every record that mentions its text, fact or
+   not, so a fact cannot come back from a trace record. Limits: a trace record keeps the line and commands the user typed in the clear, the
    file is not encrypted, and the last 3 seconds of turns are lost in a kill (the file is written on a timer, not per turn).
 12. **Only proven winners reach the live tools** (`tmk/evo.py`). The judge is never a brain: a case is a command of the trace or an example the user
    typed, and the expected output is what the current tool prints or what the user wrote; nothing a brain says is evidence, and no brain sees the
