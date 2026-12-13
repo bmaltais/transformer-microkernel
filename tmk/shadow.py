@@ -5,8 +5,8 @@
         a.build(...); b.swap_tools(...)
     # both closed and deleted here, also after an exception
 
-The copies live in <state>/cache/shadow-*. A process that was killed leaves them there; the next Shadow removes what no live
-Shadow of this process owns (one process per state dir, so nobody else can).
+The copies live in <state>/cache/shadow-*. A process that was killed leaves them there; the next Runtime on that state dir removes
+them when it opens (`sweep`: it holds the lock, so nobody else can own them, and a copy that a Shadow of this process still owns stays).
 """
 
 from __future__ import annotations
@@ -23,17 +23,18 @@ _OWNED: set[str] = set()   # copies of the Shadows of this process that are open
 _LOCK = threading.Lock()
 
 
+def sweep(cache):
+    """Delete the shadow copies in a state dir's cache that no open Shadow of this process owns."""
+    with _LOCK:
+        for path in glob.glob(os.path.join(cache, "shadow-*")):
+            if path not in _OWNED:
+                shutil.rmtree(path, ignore_errors=True)
+
+
 class Shadow:
     def __init__(self, runtime):
         self.runtime = runtime
         self._copies: list[tuple[Runtime, str]] = []
-        self._sweep()
-
-    def _sweep(self):
-        with _LOCK:
-            for path in glob.glob(os.path.join(self.runtime.state.cache, "shadow-*")):
-                if path not in _OWNED:
-                    shutil.rmtree(path, ignore_errors=True)
 
     def open(self, turn_max_tokens=None):
         """A new Runtime on its own copy of the live state as of now (the live files are synced first, and not otherwise touched)."""

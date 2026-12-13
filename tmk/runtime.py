@@ -15,6 +15,7 @@ Syncing = write user-fs.tmk, then clear pending.json.
 
 from __future__ import annotations
 
+import collections
 import contextlib
 import copy
 import json
@@ -190,6 +191,16 @@ def _bare(entry):
     return {k: v for k, v in entry.items() if k != "generation"}
 
 
+def _key(entry):
+    """What a journal entry is about: the kernel runs the first splice of a name, and the last persist of a path overrides the others."""
+    return ("path", entry.get("path")) if entry.get("kind") == "wfs" else ("name", entry.get("name"))
+
+
+def _held(entries):
+    """How many entries of the journal are about each key. More than one is legal (persisting a file again, typing `tas` again)."""
+    return collections.Counter(_key(e) for e in entries)
+
+
 def link_or_copy(src, dst):
     """A hard link when the filesystem has them (the weights are 180 MB, and files of code/ are only ever replaced, never
     written in place), else a copy."""
@@ -225,6 +236,8 @@ class Runtime:
         self.shell = None
         self._lockfd = lock_state(self.state)
         try:
+            from .shadow import sweep   # shadow.py imports this module
+            sweep(self.state.cache)     # we hold the lock: what a killed trial left there belongs to nobody
             self._open()
         except BaseException:
             self._release()
@@ -633,7 +646,7 @@ class Runtime:
         """(the entries as new dicts numbered by position, "") or (None, what is wrong). The kernel dispatches the first splice of
         a name, so a name twice, a reserved or a base name would be dead or dangerous code. Only a frame builds a tool here: a
         text or wfs entry can only be kept as it is in the journal."""
-        keep, base, names, paths, out = [_bare(e) for e in current], self.commands() - self.tools(), set(), set(), []
+        keep, base, held, seen, out = [_bare(e) for e in current], self.commands() - self.tools(), _held(current), collections.Counter(), []
         for i, e in enumerate(entries):
             if not isinstance(e, dict):
                 return None, f"entry {i} is not a dict"
@@ -643,18 +656,16 @@ class Runtime:
                 return None, f"entry {i}: unknown kind {kind!r}"
             if kind != "tas" and e not in keep:
                 return None, f"entry {i}: a {kind} entry can only stay as it is in the journal"
-            if kind == "wfs":
-                if e.get("path") in paths:
-                    return None, f"the file {e.get('path')!r} is in the entries twice"
-                paths.add(e.get("path"))
-            else:
+            if kind != "wfs":
                 if not isinstance(name, str) or not _NAME.fullmatch(name) or len(name) > NAME_MAX:
                     return None, f"entry {i}: {name!r} is not a tool name"
                 if name in RESERVED or name in base:
                     return None, f"entry {i}: {name!r} is a reserved or base command name"
-                if name in names:
-                    return None, f"the tool {name!r} is in the entries twice"
-                names.add(name)
+            key = _key(e)
+            seen[key] += 1
+            if seen[key] > 1 and (seen[key] > held[key] or e not in keep):   # a repeat the journal holds already stays; a new one is refused
+                what = f"the file {e.get('path')!r}" if kind == "wfs" else f"the tool {name!r}"
+                return None, f"{what} is in the entries twice"
             if kind == "tas":
                 try:
                     framed = parse_frame(e.get("frame"))["name"]
@@ -752,7 +763,8 @@ class Runtime:
                 with self._st:
                     self._stats["post"] = {k: post.get(k) for k in ("ok", "why", "seed", "seconds")}
                 if os.path.exists(os.path.join(prev, "ext_tools.json")):
-                    st.rotate(os.path.join(prev, "ext_tools.json"))
+                    with contextlib.suppress(OSError):   # the swap is done: a full disk costs the rollback slot, not an error
+                        st.rotate(os.path.join(prev, "ext_tools.json"))
                 return result(True, post=post)
             finally:
                 shutil.rmtree(stage, ignore_errors=True)

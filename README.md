@@ -153,8 +153,9 @@ built dice (dice)
   moment you type. After a pass that called a brain, `--sleep` waits until you did something before it asks again; `:sleep` can always retry. It
   never replaces a fact, and on two facts about the same thing the newer line wins. `:forget TEXT` also removes every line of the record of
   your lines (`trace.tmk`) that mentions the text, fact or not, and says how many. Without `--sleep` nothing runs on its own.
-- **Evolution:** `:evolve NAME` asks every brain for a cheaper version of a tool you grew; `:evolve NAME TASK -- COMMAND => OUTPUT` asks for a
-  new one. Each answer is built and run in a throwaway copy of your state on your own commands (or your examples), and only a proven,
+- **Evolution:** `:evolve NAME` asks every brain for a cheaper version of a tool you grew; `:evolve NAME TASK -- COMMAND => OUTPUT -- COMMAND => OUTPUT` asks for a
+  new one (two examples with different outputs at least: a brain sees the first, never the others). A tool is made cheaper only when what
+  it prints on your commands and files has at least two different texts, so a program that prints one constant cannot win. Each answer is built and run in a throwaway copy of your state on your own commands (or your examples), and only a proven,
   cheaper winner is installed. `:evolution` lists the rounds and `:devolve [NAME]` puts the old tool back. No brain judges anything.
 - **Pseudocode:** `:compile NAME FILE` turns indentation-based pseudocode in a kernel file into a tool, with no brain: the compiler is itself a
   tool built from `packs/pseudo/pseudo.c` the first time.

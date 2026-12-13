@@ -121,7 +121,7 @@ open_cockpit(opts) -> Cockpit                          # builds the real ones fr
 .close()                                               # stops the sleep loop, saves the history and the layers; both frontends show "saving..." meanwhile
 ```
 Meta lines: `:pins :open :pin :unpin :notes :brains :stats :help`, for M4 `:remember TEXT :recall WORDS :forget WHAT :memory :reflexes`, and for M5
-`:sleep :evolve NAME [TASK -- CMD => OUTPUT ...] :evolution :devolve [NAME] :compile NAME FILE`. The M5 lines are reached only by a typed line:
+`:sleep :evolve NAME [TASK -- CMD => OUTPUT -- CMD => OUTPUT ...] :evolution :devolve [NAME] :compile NAME FILE`. The M5 lines are reached only by a typed line:
 no brain action, UI callback or mini-app can run them, because they change the tools or call brains.
 Documents go through `open_store(state)` (`tmk/store.py`): `/ui/...` and `/memory/...` live in `user-fs.tmk`, next to the files and
 never mounted; `/sys/...` (history, scorecard) is rewritten every turn and stays in `<state>/cockpit`.
@@ -361,10 +361,19 @@ event outside a turn (the TUI prints it as a line, the web page as a note, `Metr
 **Evolution** (`tmk/evo.py`, `tmk/shadow.py`, `Runtime.swap_tools`). `:evolve` is an ordinary turn: every brain is asked at once for Tiny C,
 each candidate is built in its own copy of the state and plays the same cases (the commands of `trace.tmk` that used the tool, the tool on files
 and standard input; or the user's examples). The judge is never a brain: the expected output is what the current tool prints, or the user's
-example. Fitness is generated tokens; an optimization must save 5 %. Only the winner reaches the live session, through `swap_tools`, and only
-if the tools did not change meanwhile. A candidate that fails says why (`build`, `output`, `benchmark`, `brain`). `:devolve` puts back the
-journal entry kept for the last three promotions. Evo never touches a tool that came from a pack, a base command or an entry without its
-source.
+example. Fitness is generated tokens; an optimization must save 5 %. The current tool is measured first and the round is refused, before any
+brain is asked, when what it prints on the cases has fewer than two different non-empty texts (a program printing one constant would pass);
+a new tool needs two examples with different outputs, and a brain sees the first only. Only the winner reaches the live session, through
+`swap_tools`, and only if the tools did not change meanwhile. The run is written to `evo.tmk` (pending, with its before and after entries)
+before the swap, then finalised or withdrawn; a kill leaves a pending run, which the next start settles against the live journal (installed:
+an undoable promotion marked unchecked; not installed: withdrawn). An exception in the live check is a failed check and the old version is
+put back. A candidate that fails says why (`build`, `output`, `benchmark`, `brain`). `:devolve` puts back the
+journal entry kept for the last three promotions, on the entry that is live (the kernel runs the first splice of a name). Evo never touches
+a tool that came from a pack, a base command or an entry without its source.
+
+`swap_tools` accepts a name or a persisted path that the current journal already holds twice (the first splice of a name and the last persist
+of a path win, so the kernel behaves the same) and refuses a new repeat. Its last step, rotating the old journal into `slots/`, is best
+effort. A Runtime deletes the `cache/shadow-*` copies a killed process left when it opens its state dir (it holds the lock).
 
 **Pseudocode** (`packs/pseudo/pseudo.c`, `Runtime.run_apart`). `:compile NAME FILE`: the compiler `pseudo` is a Tiny C tool built from the
 repo on first use with the tag `{"pack": "pseudo"}` (a tool named `pseudo` without that tag is the user's and is refused). It runs on FILE as a

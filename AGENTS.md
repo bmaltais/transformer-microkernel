@@ -65,9 +65,13 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
    not, so a fact cannot come back from a trace record. Limits: a trace record keeps the line and commands the user typed in the clear, the
    file is not encrypted, and the last 3 seconds of turns are lost in a kill (the file is written on a timer, not per turn).
 12. **Only proven winners reach the live tools** (`tmk/evo.py`). The judge is never a brain: a case is a command of the trace or an example the user
-   typed, and the expected output is what the current tool prints or what the user wrote; nothing a brain says is evidence, and no brain sees the
-   cases. A candidate is built and run in a copy of the state (`tmk/shadow.py`), never in the live one; the winner goes in through
-   `Runtime.swap_tools`, which checks it cold and puts the old files back on any failure. Evo never touches a base command, a reserved name, an
+   typed, and the expected output is what the current tool prints or what the user wrote; nothing a brain says is evidence. A brain sees the
+   source of the tool, or the task and the FIRST example, and no other case. A round whose expected outputs could not reject a program that
+   prints one constant is refused before a brain is asked: fewer than two different non-empty outputs for an optimization, fewer than two
+   examples with different outputs for a new tool. A candidate is built and run in a copy of the state (`tmk/shadow.py`), never in the live one; the winner goes in through
+   `Runtime.swap_tools`, which checks it cold and puts the old files back on any failure. The run, with its before and after entries, is written
+   to `evo.tmk` before `swap_tools` (and the tool is not installed when that write fails); at the next start a pending run is settled against
+   the live journal, so an installed tool always has its `:devolve`. Evo never touches a base command, a reserved name, an
    entry without its source or a tool of a pack, and `:evolve`, `:devolve`, `:sleep` and `:compile` are reached only by a typed meta line: never
    a brain action, a UI callback or a mini-app. `:compile` builds the compiler `pseudo` only from `packs/pseudo/pseudo.c` and refuses a tool of
    that name that the user built.
@@ -96,6 +100,10 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
   RAM (a wild pointer, an index past an array, a write into `argv` change nothing); loads are not checked. The exit status
   (`return n`) is not shown by the kernel's shell.
 
+- **Evolution and `:forget`:** `:forget` does not reach what the brains wrote as tools: the Tiny C source in a journal entry (`"source"`), its rollback
+  slots (`slots/ext_tools.json.N`) and `evo.tmk` (which holds the entries before and after, but no text the user typed). A fact that a source
+  holds stays until that tool is removed.
+
 - **M4 layers:** a reflex replays fixed commands, so it can be stale when a folder's content changed (`?line` asks a brain again). `reflex.tmk` and
   `memory.tmk` are not encrypted. Remembered facts go to the brain you configured, in the prompt. A forget cannot reach text a brain already
   received, pinned UIs, kernel files and notes that hold the fact, or SSD blocks. The secret check catches what looks like a secret; it is not a guarantee.
@@ -114,6 +122,8 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
 - **Add a kind of evolution case:** a `_Case` in `tmk/evo.py` has the kernel lines to run, which of them run the tool, the folder, and the expected
   output of each judged line. Its expectation must come from outside the brains (what the current tool prints, or what the user typed): add it
   in `_trace_cases` or `_own_cases`, never from a brain's text, then a test in `tests/test_evo.py` with a candidate that is wrong only on that case.
+- **Evolution on a journal with repeats:** a name or a persisted path may be in `ext_tools.json` twice (first splice of a name wins, last persist of
+  a path wins). `swap_tools` keeps such repeats as they are and refuses new ones; evo acts on the first entry of a name (`evo._put`).
 - **Add a kind of brain:** one class with `ask()` in `tmk/brains.py`, and its keys in the registry.
 - **Add an action or a UI block:** `tmk/actions.py` or `tmk/ui_schema.py` first (validation and a test), then `cockpit.py`,
   then both frontends.

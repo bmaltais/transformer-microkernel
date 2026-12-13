@@ -29,8 +29,9 @@ ABI = bytes(range(32))
 
 # ------------------------------------------------------------------ the fake world
 def src(out="3 lines\n", tokens=1000, **more):
-    """A fake Tiny C source: its first line says what the tool does, the rest is there to be a program."""
-    return "// " + json.dumps({"out": out, "tokens": tokens, **more}) + "\nint tool(int argc, char **argv) { return 0; }\n"
+    """A fake Tiny C source: its first line says what the tool does, the rest is there to be a program. By default it prints `out` for
+    /home/a and a different text for /home/b, as a tool that depends on its input does; by={} gives a tool that prints `out` always."""
+    return "// " + json.dumps({"out": out, "tokens": tokens, "by": {"/home/b": "1 lines\n"}, **more}) + "\nint tool(int argc, char **argv) { return 0; }\n"
 
 
 def fenced(source):
@@ -53,7 +54,7 @@ class FakeRT:
     def __init__(self, world, entries, files, cwd="/home", shadow=False):
         self.w, self.files, self._cwd, self.is_shadow = world, dict(files), cwd, shadow
         self.entries, self.closed, self.cancels, self.index = copy.deepcopy(entries), False, 0, 0
-        self.written = 0
+        self.written, self.lie = 0, False   # lie: every tool prints garbage
         for i, e in enumerate(self.entries, 1):
             e["generation"] = i
 
@@ -115,6 +116,10 @@ class FakeRT:
                 text = next((v for k, v in spec.get("by", {}).items() if k in cmd), spec["out"])
                 if spec.get("loop"):
                     aborted, text = "max_tokens", ""
+                if ">" in cmd:   # the output goes into a file
+                    text = ""
+                if self.lie:
+                    text = "garbled\n"
                 return {"text": text.replace("{n}", str(self.written)), "tokens": spec["tokens"], "missing": [], "aborted": aborted}
         if ">" in cmd:
             self.written += 1
@@ -226,10 +231,11 @@ def verdicts(res):
 @pytest.mark.parametrize("text, want", [
     ("lines", E.Request("lines", "", ())),
     ("  lines  ", E.Request("lines", "", ())),
-    ("lines count the lines of FILE -- lines /f => 3 lines", E.Request("lines", "count the lines of FILE", (("lines /f", "3 lines"),))),
+    ("lines count the lines of FILE -- lines /f => 3 lines -- lines /g => 1 lines",
+     E.Request("lines", "count the lines of FILE", (("lines /f", "3 lines"), ("lines /g", "1 lines")))),
     ("rev reverse a line -- echo ab | rev => ba -- echo a\\nb | rev => a\\nb",
      E.Request("rev", "reverse a line", (("echo ab | rev", "ba"), ("echo a\\nb | rev", "a\nb")))),
-    ("sq square -- sq 3 => 9", E.Request("sq", "square", (("sq 3", "9"),))),
+    ("sq square -- sq 3 => 9 -- sq 4 => 16", E.Request("sq", "square", (("sq 3", "9"), ("sq 4", "16")))),
 ])
 def test_parse_request_accepts(text, want):
     assert E.parse_request(text) == want
@@ -240,7 +246,9 @@ def test_parse_request_accepts(text, want):
     ("   ", "say which tool"),
     ("9lines", "not a tool name"),
     ("a-b", "not a tool name"),
-    ("lines count them", "at least one example"),
+    ("lines count them", "at least two examples"),
+    ("lines count -- lines /f => 3", "at least two examples with different outputs"),
+    ("lines count -- lines /f => 3 -- lines /g => 3", "different outputs"),
     ("lines -- lines /f => 3", "what the tool does"),
     ("lines count -- lines /f", "COMMAND => OUTPUT"),
     ("lines count -- => 3", "COMMAND => OUTPUT"),
@@ -269,9 +277,9 @@ def test_trailing_newlines_do_not_count_for_examples_but_do_for_the_current_tool
     ([], "wc", "base command"),
     ([], "nosuch", "no grown tool called nosuch"),
     ([], "post", "reserved"),
-    ([], "post make a self test -- post => x", "reserved"),
-    ([], "wc count words -- wc /f => 3", "base command"),
-    ([{"kind": "tas", "name": "lines", "frame": "f", "source": INCUMBENT}], "lines count lines -- lines /f => 3", "already a command"),
+    ([], "post make a self test -- post => x -- post 2 => y", "reserved"),
+    ([], "wc count words -- wc /f => 3 -- wc /g => 4", "base command"),
+    ([{"kind": "tas", "name": "lines", "frame": "f", "source": INCUMBENT}], "lines count lines -- lines /f => 3 -- lines /g => 4", "already a command"),
 ])
 def test_refusals(tmp_path, monkeypatch, entries, text, words):
     a = Arena(tmp_path, monkeypatch, entries=entries)
@@ -291,6 +299,25 @@ def test_an_optimization_with_nothing_in_the_trace_is_refused_before_a_brain_is_
     b = Brain("claude", fenced(GOOD))
     res = a.run("lines", b)
     assert not res.promoted and "nothing in the trace" in res.why and b.prompts == [] and a.w.opened == []
+
+
+@pytest.mark.parametrize("printed", ["", "lines: no such file\n"])
+def test_a_tool_that_prints_nothing_or_one_constant_is_refused_before_a_brain_is_asked(tmp_path, monkeypatch, printed):
+    """`cnt log.txt` is in the trace, the file is gone, and the tool says the same thing every time: `int cnt() { return 1; }` would win."""
+    inc = src(printed, 1000, by={})
+    a = Arena(tmp_path, monkeypatch, entries=[{"kind": "tas", "name": "lines", "frame": "f0", "source": inc}])
+    b = Brain("claude", fenced(src(printed, 10, by={})))
+    res = a.run("lines", b)
+    assert not res.promoted and "same text" in res.why and res.candidates == [] and b.prompts == []
+    assert a.live()[0]["source"] == inc and a.w.builds == [] and not a.ev.rows()
+
+
+def test_a_tool_whose_only_traced_use_is_redirected_to_a_file_is_refused_before_a_brain_is_asked(tmp_path, monkeypatch):
+    a = Arena(tmp_path, monkeypatch, files={"/home/x": "1\n"}, uses=False)   # everything it can be tried on prints the same
+    a.trace.add("tally into a file", "/home", ["lines /home/a > /home/out"], "claude", True, KEYBOARD)
+    b = Brain("claude", fenced(GOOD))
+    res = a.run("lines", b)
+    assert not res.promoted and "prints nothing" in res.why and "into a file" in res.why and b.prompts == []
 
 
 def test_a_second_round_while_one_runs_is_refused(ar):
@@ -364,9 +391,9 @@ def test_nothing_is_installed_when_no_candidate_is_right_and_cheaper(ar):
     assert not res.promoted and "no candidate" in res.why and "Nothing was installed" in res.text and ar.live() == before
 
 
-def test_all_brains_failing_costs_no_trial_copy(ar):
+def test_all_brains_failing_costs_no_trial_copy_of_a_candidate(ar):
     res = ar.run("lines", Brain("a", error=BrainError("a: HTTP 500")), Brain("b", ""))
-    assert not res.promoted and ar.w.opened == [] and "no brain gave a usable program" in res.why and verdicts(res) == {"a": "brain", "b": "brain"}
+    assert not res.promoted and len(ar.w.opened) == 1 and ar.w.builds == [] and "no brain gave a usable program" in res.why and verdicts(res) == {"a": "brain", "b": "brain"}
 
 
 def test_hidden_cases_catch_a_program_that_only_knows_the_trace(ar):
@@ -442,7 +469,7 @@ def test_a_trace_command_that_changes_files_does_not_disturb_the_next_case(tmp_p
 def test_the_live_check_runs_only_cases_that_read_and_leaves_the_folder_alone(tmp_path, monkeypatch):
     a = Arena(tmp_path, monkeypatch, uses=False)
     a.trace.add("writes", "/home/sub", ["echo x > /home/n", "lines /home/a"], "claude", True, KEYBOARD)
-    a.trace.add("reads", "/home", ["lines /home/a"], "claude", True, KEYBOARD)
+    a.trace.add("reads", "/home", ["lines /home/a", "lines /home/b"], "claude", True, KEYBOARD)
     a.rt._cwd = "/home/sub"
     live_runs = []
     a.w.hook = lambda kind, rt: live_runs.append(rt.index) if kind == "run" and not rt.is_shadow else None
@@ -454,7 +481,7 @@ def test_the_live_check_runs_only_cases_that_read_and_leaves_the_folder_alone(tm
 
 def test_examples_judge_a_new_tool_with_trailing_newlines_ignored(tmp_path, monkeypatch):
     a = Arena(tmp_path, monkeypatch, entries=[])
-    res = a.run("tally count -- tally /home/a => 3 lines", Brain("a", fenced(src("3 lines", 90))), Brain("b", fenced(src("3 lines\n\n", 50))))
+    res = a.run("tally count -- tally /home/a => 3 lines -- tally /home/b => 1 lines", Brain("a", fenced(src("3 lines", 90))), Brain("b", fenced(src("3 lines\n\n", 50))))
     assert res.promoted and verdicts(res) == {"a": "lost", "b": "won"}
     assert a.live()[-1]["name"] == "tally" and a.live()[-1]["source"] == src("3 lines\n\n", 50)
 
@@ -462,7 +489,7 @@ def test_examples_judge_a_new_tool_with_trailing_newlines_ignored(tmp_path, monk
 def test_a_new_tool_is_judged_by_the_examples_only(tmp_path, monkeypatch):
     a = Arena(tmp_path, monkeypatch, entries=[])
     res = a.run("tally count -- tally /home/a => 3 lines -- tally /home/b => 1 lines",
-                Brain("wrong", fenced(src("3 lines\n", 5))), Brain("right", fenced(src("3 lines\n", 50, by={"/home/b": "1 lines\n"}))))
+                Brain("wrong", fenced(src("3 lines\n", 5, by={}))), Brain("right", fenced(src("3 lines\n", 50))))
     assert verdicts(res) == {"wrong": "output", "right": "won"} and res.promoted
     assert [e["name"] for e in a.rt.entries] == ["tally"] and len(a.w.opened) == 2 and a.w.builds == ["tally", "tally"]
 
@@ -490,11 +517,24 @@ def test_undo_changes_only_that_tool_and_every_tool_built_since_stays(ar):
 
 def test_a_new_tool_is_appended_and_undo_removes_only_it(tmp_path, monkeypatch):
     a = Arena(tmp_path, monkeypatch, entries=[{"kind": "tas", "name": "old", "frame": "f1", "source": src("a")}])
-    res = a.run("tally count -- tally /home/a => 3 lines", Brain("a", fenced(src("3 lines\n", 5))))
+    res = a.run("tally count -- tally /home/a => 3 lines -- tally /home/b => 1 lines", Brain("a", fenced(src("3 lines\n", 5))))
     assert res.promoted and [e["name"] for e in a.rt.entries] == ["old", "tally"]
     a.rt.entries.append({"kind": "tas", "name": "later", "frame": "f9", "source": src("z")})
     assert "removed again" in a.ev.undo("tally")
     assert [e["name"] for e in a.rt.entries] == ["old", "later"]
+
+
+def test_a_name_that_the_journal_holds_twice_is_evolved_and_undone_where_it_is_live(tmp_path, monkeypatch):
+    """`tas` typed twice for one name: the kernel runs the first splice, the second is dead code that stays as it is."""
+    dead = {"kind": "tas", "name": "lines", "frame": "f9", "source": src("DEAD\n", 1)}
+    a = Arena(tmp_path, monkeypatch, entries=[{"kind": "tas", "name": "lines", "frame": "f0", "source": INCUMBENT},
+                                              {"kind": "tas", "name": "other", "frame": "f1", "source": src("o")}, dead])
+    before = copy.deepcopy(a.rt.entries)
+    assert a.run("lines", Brain("a", fenced(GOOD))).promoted
+    assert [(e["name"], e["source"]) for e in a.rt.entries] == [("lines", GOOD), ("other", src("o")), ("lines", dead["source"])]
+    a.rt.entries.append({**dead, "frame": "f10"})       # and another typed since
+    assert "back as it was" in a.ev.undo("lines")
+    assert [(e["name"], e["source"]) for e in a.rt.entries][:3] == [(e["name"], e["source"]) for e in before] and len(a.rt.entries) == 4
 
 
 def test_undo_refuses_a_tool_that_is_not_the_promoted_version_any_more(ar):
@@ -544,6 +584,93 @@ def test_a_failed_swap_of_the_live_tools_changes_nothing(ar):
     assert not res.promoted and "could not be installed" in res.why and "POST failed" in res.why and ar.live()[0]["source"] == INCUMBENT
 
 
+class Killed(BaseException):
+    """A kill -9 at this point: nothing runs after it, not even a handler of Exception."""
+
+
+def _disk(ar):
+    """What evo.tmk holds right now, as a new process would read it (without settling anything)."""
+    return E.JsonLayer(ar.state, E.NAME, L.LayerType.EVO, ABI, E._valid, E._empty).load()[0]["runs"]
+
+
+def _new_process(ar):
+    return E.Evolution(ar.rt, [], ar.router, ar.trace, ar.state, ABI, lambda: "")
+
+
+def test_the_run_is_on_disk_before_anything_is_installed(ar):
+    seen = []
+
+    def look(kind, rt):
+        if kind == "swap" and not rt.is_shadow:
+            seen.append(_disk(ar)[-1])
+    ar.w.hook = look
+    before = ar.live()
+    assert ar.run("lines", Brain("a", fenced(GOOD))).promoted
+    assert len(seen) == 1 and seen[0]["pending"] and seen[0]["promoted"] and seen[0]["tool"] == "lines"
+    assert [{k: v for k, v in seen[0][side].items() if k != "generation"} for side in ("before",)] == before
+    assert seen[0]["after"]["source"] == GOOD
+    done = _disk(ar)[-1]
+    assert done["promoted"] and not done["pending"] and not done["unchecked"]
+
+
+def test_a_kill_before_the_install_leaves_a_run_that_the_next_start_withdraws(ar):
+    def die(kind, rt):
+        if kind == "swap" and not rt.is_shadow:
+            raise Killed
+    ar.w.hook, before = die, ar.live()
+    with pytest.raises(Killed):
+        ar.run("lines", Brain("a", fenced(GOOD)))
+    assert _disk(ar)[-1]["pending"] and ar.live() == before
+    again = _new_process(ar)
+    assert again.note == "" and again.undo() == "no evolution to undo" and ar.live() == before
+    assert [(r["promoted"], r["pending"], r["unchecked"], r["after"]) for r in _disk(ar)] == [(False, False, False, None)]
+
+
+def test_a_kill_after_the_install_leaves_a_tool_that_devolve_knows(ar):
+    def die(kind, rt):
+        if kind == "run" and not rt.is_shadow:   # in the live check
+            raise Killed
+    ar.w.hook, before = die, ar.live()
+    with pytest.raises(Killed):
+        ar.run("lines", Brain("a", fenced(GOOD)))
+    assert ar.live()[0]["source"] == GOOD
+    again = _new_process(ar)
+    assert "devolve lines" in again.note and "before it was checked" in again.note
+    assert again.rows()[0]["promoted"] and again.rows()[0]["unchecked"] and not _disk(ar)[-1]["pending"]
+    ar.w.hook = None
+    assert "back as it was" in again.undo("lines") and ar.live() == before
+
+
+def test_an_engine_that_dies_in_the_live_check_is_a_failed_check_and_the_old_version_is_put_back(ar):
+    def dies(kind, rt):
+        if kind == "run" and not rt.is_shadow:
+            ar.w.hook = None
+            raise RuntimeError("the engine died")
+    ar.w.hook, before = dies, ar.live()
+    res = ar.run("lines", Brain("a", fenced(GOOD)))
+    assert not res.promoted and "old version was put back" in res.why and "RuntimeError" in res.why and ar.live() == before
+    assert not [r for r in _disk(ar) if r["pending"] or r["promoted"]] and ar.ev.undo() == "no evolution to undo"
+
+
+@pytest.mark.parametrize("after_install", [False, True])
+def test_a_swap_that_raises_is_judged_by_the_journal(ar, monkeypatch, after_install):
+    real = FakeRT.swap_tools
+
+    def swap(self, entries):
+        if self.is_shadow:
+            return real(self, entries)
+        if after_install:
+            real(self, entries)
+        raise OSError("disk full")
+    monkeypatch.setattr(FakeRT, "swap_tools", swap)
+    before = ar.live()
+    res = ar.run("lines", Brain("a", fenced(GOOD)))
+    assert res.promoted is after_install and (ar.live()[0]["source"] == GOOD) is after_install
+    if not after_install:
+        assert ar.live() == before and "could not be installed" in res.why
+    assert not [r for r in _disk(ar) if r["pending"]]
+
+
 def test_a_live_runtime_that_answers_differently_is_put_back_at_once(ar):
     def lies(kind, rt):   # the live tool answers wrongly after the swap
         if kind == "run" and not rt.is_shadow:
@@ -561,7 +688,7 @@ def test_when_putting_back_fails_the_text_says_what_to_run(ar):
 
     def lies(kind, rt):
         if kind == "run" and not rt.is_shadow:
-            rt.entries[0]["source"] = src("garbled\n", 1)
+            rt.lie = True
         if kind == "swap" and not rt.is_shadow:
             calls.append(1)
             if len(calls) == 2:
@@ -569,6 +696,10 @@ def test_when_putting_back_fails_the_text_says_what_to_run(ar):
     ar.w.hook = lies
     res = ar.run("lines", Brain("a", fenced(GOOD)))
     assert not res.promoted and "PUTTING THE OLD VERSION BACK FAILED" in res.why and "devolve lines" in res.why
+    assert ar.live()[0]["source"] == GOOD   # the new version is still in
+    ar.w.hook, ar.w.swap_fail = None, set()
+    assert ar.ev.rows()[0]["unchecked"] and "back as it was" in ar.ev.undo("lines")   # and :devolve has it
+    assert ar.live()[0]["source"] == INCUMBENT
 
 
 # ------------------------------------------------------------------ cancel at each stage
@@ -587,7 +718,7 @@ def _on(kind, index=None, shadow=None, nth=1):
     ("dropping the old version in a trial copy", _on("swap", 2)),
     ("building", _on("build")),
     ("running the cases of a candidate", _on("run", 2, nth=3)),
-    ("after the trials, before the install", _on("exit")),
+    ("after the trials, before the install", _on("exit", nth=2)),
 ])
 def test_cancel_at_each_stage_stops_everything_and_changes_nothing(ar, stage, when):
     before = ar.live()
@@ -603,7 +734,7 @@ def test_cancel_while_the_brains_think_stops_every_one_of_them(ar):
     threading.Timer(0.2, ar.cancel.set).start()
     t0 = time.monotonic()
     res = ar.ev.run(E.parse_request("lines"), ar.cancel, ar.said.append)
-    assert not res.promoted and res.why == "cancelled" and time.monotonic() - t0 < 3 and ar.w.opened == []
+    assert not res.promoted and res.why == "cancelled" and time.monotonic() - t0 < 3 and ar.w.builds == []
     assert all(b.prompts for b in brains)
 
 
@@ -655,12 +786,12 @@ def test_the_trial_runtime_is_told_to_cancel(ar):
 def test_the_lineage_holds_no_text_the_user_typed(tmp_path, monkeypatch):
     a = Arena(tmp_path, monkeypatch, entries=[])
     a.trace.add("please tally zebra.txt", "/home", ["tally /home/a"], "claude", True, KEYBOARD)
-    a.run("tally tally the newlines of the zebra -- tally /home/a => 3 lines", Brain("claude", fenced(src("3 lines\n", 5))))
+    a.run("tally tally the newlines of the zebra -- tally /home/a => 3 lines -- tally /home/b => 1 lines", Brain("claude", fenced(src("3 lines\n", 5))))
     raw = a.file()
     for text in (b"zebra", b"tally the newlines", b"tally /home/a", b"please"):
         assert text not in raw
     assert raw[:4] == L.MAGIC and int.from_bytes(raw[8:10], "little") == L.LayerType.EVO
-    assert [r["verdict"] for r in a.ev.rows()] == ["won"] and a.ev.rows()[0]["tokens"] == 5 and len(a.ev.rows()[0]["digest"]) == 12
+    assert [r["verdict"] for r in a.ev.rows()] == ["won"] and a.ev.rows()[0]["tokens"] == 10 and len(a.ev.rows()[0]["digest"]) == 12
 
 
 def test_rows_list_every_candidate_newest_run_first(ar):
@@ -721,11 +852,33 @@ def test_an_evo_tmk_of_the_wrong_shape_is_refused(tmp_path):
     assert ev.rows() == [] and ev.note
 
 
-def test_a_save_that_fails_is_a_note_and_the_round_still_reports(ar, monkeypatch):
+def _saves(ev, monkeypatch, fail_from):
+    """The nth save of evo.tmk and the ones after it fail (n from 1)."""
+    real, n = ev._file.save, []
+
+    def save(doc):
+        n.append(1)
+        if len(n) >= fail_from:
+            raise OSError("disk full")
+        real(doc)
+    monkeypatch.setattr(ev._file, "save", save)
+
+
+def test_a_save_that_fails_after_the_install_is_a_note_and_the_round_still_reports(ar, monkeypatch):
     ar.evo(Brain("a", fenced(GOOD)))
-    monkeypatch.setattr(ar.ev._file, "save", lambda doc: (_ for _ in ()).throw(OSError("disk full")))
+    _saves(ar.ev, monkeypatch, 2)    # the write-ahead is the first
     res = ar.ev.run(E.parse_request("lines"), ar.cancel)
     assert res.promoted and "could not be written" in ar.ev.note and ar.ev.rows()[0]["verdict"] == "won"
+
+
+def test_when_the_record_cannot_be_written_ahead_nothing_is_installed_and_it_is_said(ar, monkeypatch):
+    before = ar.live()
+    ar.evo(Brain("a", fenced(GOOD)))
+    _saves(ar.ev, monkeypatch, 1)
+    res = ar.ev.run(E.parse_request("lines"), ar.cancel)
+    assert not res.promoted and "nothing was installed" in res.why and "could not be written" in res.why
+    assert ar.live() == before and not any(k == "swap" and i == 0 for k, i in ar.w.log)
+    assert not [r for r in ar.ev._doc["runs"] if r["promoted"] or r["pending"]]
 
 
 # ------------------------------------------------------------------ the real engine, with scripted brains

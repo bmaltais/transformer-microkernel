@@ -11,6 +11,8 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tmk import layers as L  # noqa: E402
 from tmk import runtime as RT  # noqa: E402
+from tmk import shadow as SH  # noqa: E402
+from tmk import userfs as U  # noqa: E402
 from tmk.evolve import EvolvingShell  # noqa: E402
 from tmk.kernel import BUILD, KERNEL_BIN, ROOT  # noqa: E402
 from tmk.runner import ENGINE  # noqa: E402
@@ -261,11 +263,7 @@ def test_a_shadow_is_a_copy_in_which_anything_can_be_tried_and_the_live_state_is
     _reset(rt, grown)
     rt._sync()
     live, cache = _files(rt.state.path), rt.state.cache
-    dead = os.path.join(cache, "shadow-killed")                              # what a killed process leaves
-    os.makedirs(dead)
-    open(os.path.join(dead, "junk"), "w").close()
     with Shadow(rt) as sh:
-        assert not os.path.exists(dead)
         a, b = sh.open(), sh.open(turn_max_tokens=1_000_000)
         assert a.state.path != b.state.path and a.state.path.startswith(cache) and b.turn_max == 1_000_000
         assert a.run("pwd")["text"] == "/home/u\n" and a.run("cat a.txt")["text"] == "hello\n" and a.tools() == {"hi", "keep"}
@@ -287,3 +285,61 @@ def test_a_shadow_is_a_copy_in_which_anything_can_be_tried_and_the_live_state_is
     assert not [n for n in os.listdir(cache) if n.startswith("shadow-")] and _files(rt.state.path) == live
     _alive(rt)
     assert json.loads(open(os.path.join(rt.state.code_dir, "ext_tools.json")).read()) == grown["v1"]
+
+
+@pytest.mark.slow
+def test_a_swap_whose_last_step_cannot_save_the_old_journal_is_still_a_success(rt, grown, monkeypatch):
+    _reset(rt, grown)
+
+    def full(self, path):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(U.StateDir, "rotate", full)
+    r = rt.swap_tools([grown["v2"], grown["v1"][1]])
+    monkeypatch.undo()
+    assert r["ok"] and r["error"] == "" and rt.tool_entries()[0]["source"] == V2
+    _alive(rt, hi="v2\nv2\n")
+    _reset(rt, grown)
+
+
+@pytest.mark.slow
+def test_a_journal_that_holds_a_name_or_a_path_twice_still_swaps_and_a_new_repeat_is_refused(tmp_path):
+    r = Runtime(str(tmp_path / "s"))
+    r.write_file("/pf.txt", "one\n")
+    assert r.shell.persist_file("/pf.txt", b"one\n")["pass"]               # the later persist of a path overrides
+    r.write_file("/pf.txt", "two\n")
+    assert r.shell.persist_file("/pf.txt", b"two\n")["pass"]
+    assert r.build("hi", V1)["ok"] and r.shell.splice_frame(r.tool_entries()[-1]["frame"], {"source": "again"})["pass"]   # `tas` typed twice
+    entries = r.tool_entries()
+    assert [(e["kind"], e.get("name") or e["path"]) for e in entries] == [("wfs", "/pf.txt")] * 2 + [("tas", "hi")] * 2
+    assert r.build("keep", KEEP)["ok"]
+    keep = r.tool_entries()[-1]
+    swapped = r.swap_tools(entries)                                          # keep removed, the repeats stay as they are
+    assert swapped["ok"], swapped
+    assert r.tool_entries() == entries and r.tools() == {"hi"}
+    assert r.swap_tools([*entries, keep])["ok"] and r.tools() == {"hi", "keep"}
+    assert r.run("hi")["text"] == "v1\n" and r.run("keep")["text"] == "keep\n" and r.run("cat /pf.txt")["text"] == "two\n"
+    for more in ([*entries, keep, entries[0]], [*entries, keep, entries[-1]], [*entries, keep, keep]):   # a repeat that is new
+        bad = r.swap_tools(more)
+        assert not bad["ok"] and "twice" in bad["error"], more
+    gone = r.swap_tools([*entries[:3], keep])                                # the dead second `hi` can be dropped: same behaviour
+    assert gone["ok"], gone
+    assert r.run("hi")["text"] == "v1\n"
+    r.close()
+
+
+@pytest.mark.slow
+def test_a_runtime_deletes_the_shadow_copies_a_killed_process_left_and_not_those_of_an_open_shadow(tmp_path):
+    st = str(tmp_path / "s")
+    Runtime(st).close()
+    cache = os.path.join(st, "cache")
+    dead, owned = os.path.join(cache, "shadow-killed"), os.path.join(cache, "shadow-owned")
+    for d in (dead, owned):
+        os.makedirs(d)
+        open(os.path.join(d, "junk"), "w").close()
+    SH._OWNED.add(owned)
+    try:
+        r = Runtime(st)
+        assert not os.path.exists(dead) and os.path.exists(owned)
+        r.close()
+    finally:
+        SH._OWNED.discard(owned)
