@@ -30,6 +30,7 @@ import time
 import urllib.request
 from dataclasses import dataclass
 
+from .hostos import group_kwargs, kill_group
 from .kernel import ROOT, compile_kernel, input_tokens, session_input
 from .shell import missing_commands
 
@@ -230,7 +231,7 @@ class CommandProposer:
         prompt = build_prompt(action, name, current_source)
         try:  # own process group, so a timeout kills the whole CLI tree
             p = subprocess.Popen(shlex.split(self.cmd), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                 stderr=subprocess.PIPE, text=True, start_new_session=True)
+                                 stderr=subprocess.PIPE, text=True, **group_kwargs())
         except OSError:
             return None
         try:
@@ -456,10 +457,8 @@ class QueueProposer:
 
 
 def _kill_group(p):
-    import signal
-
     try:
-        os.killpg(p.pid, signal.SIGKILL)
+        kill_group(p)
     except (ProcessLookupError, PermissionError):
         pass
     try:

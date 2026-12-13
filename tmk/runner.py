@@ -10,9 +10,10 @@ import tempfile
 import time
 from dataclasses import dataclass, field
 
+from .hostos import engine_name
 from .kernel import BUILD, KERNEL_BIN, input_tokens
 
-ENGINE = os.path.join(BUILD, "tmk_engine")
+ENGINE = os.path.join(BUILD, engine_name())
 RS = "\x1e"
 NAK = "\x15"  # kernel marker before "command not found"
 
