@@ -425,3 +425,15 @@ def test_serve_prints_the_url_and_stops_on_ctrl_c(fake, capsys, monkeypatch):
     webui.serve(fake, port=0)
     out = capsys.readouterr().out
     assert re.search(r"http://127\.0\.0\.1:\d+/#token=\S+", out) and fake._subs == []
+
+
+def test_page_has_a_busy_indicator_and_the_script_drives_it_from_the_turn_events(ui):
+    """Issue #21: the spinner/clock element is in the page, the script shows it from input to done, and folds a brain's fetch."""
+    html = req(ui, "GET", "/", token=False)[2].decode()
+    assert 'id="working"' in html and 'role="status"' in html and 'id="spin"' in html and 'id="working-text"' in html
+    js = (WEB / "app.js").read_text()
+    assert '$("working").hidden = !b' in js and "setBusy(true)" in js and "setBusy(false)" in js and "ev.fold" in js
+    assert 'case "status":' in js and "workText = ev.text" in js
+    css = (WEB / "style.css").read_text()
+    assert "@keyframes tmk-spin" in css and "#working[hidden]" in css and "details.fold" in css
+
