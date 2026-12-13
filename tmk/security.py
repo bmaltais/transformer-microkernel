@@ -17,6 +17,8 @@ KNOWN LIMITS, stated so nobody counts on more than there is:
     only in the encoding that variable holds. Values with spaces after a label (a passphrase "correct horse ...") are cut at the space.
   - The placeholder carries 16 random bits of session tag. A page that guesses it could get an issued placeholder restored in the
     user's own say line or file, never in a URL (restore is not applied to fetch, and leaks() refuses a placeholder in one).
+  - A bare value after a label is cut at a space, a quote or a bracket; a text built so that hiding one secret unmasks the next, more
+    than twice over, keeps the third (MAX_PASSES). Neither happens in text a person wrote.
   - Detection is heuristic both ways: a number that looks like a card (Luhn, issuer prefix) is hidden, and a word after "password:"
     that looks like a plain word is not. A hidden false positive comes back through restore(), so it costs the brain some context,
     not the user's program; export refuses instead of hiding, because a hidden source file would be a broken tool.
@@ -235,7 +237,7 @@ KINDS = tuple(dict.fromkeys(d.kind for d in DETECTORS)) + ("env", "known", "plac
 
 _ENV_NAME = re.compile(r"(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS)$")
 ENV_MIN = 8
-MAX_PASSES = 3              # a secret hidden can unmask its neighbour (a phone number glued to a card): scrub scans again; hostile text pays at most 3 scans
+MAX_PASSES = 3              # a secret hidden can unmask its neighbour (a phone glued to a card): scrub scans again, at most 3 times
 MAX_SECRETS = 100_000       # distinct values one Vault will hold; past it scrub refuses (fail closed) rather than grow without end
 _RUN = re.compile(r"(?<![A-Za-z0-9_!#$%^*@~+-])(?<![A-Za-z0-9_!#$%^*@~+-]\.)"
                   r"(?P<v>[A-Za-z0-9_!#$%^*@~+-](?:[A-Za-z0-9_!#$%^*@~+.-]{4,}[A-Za-z0-9_!#$%^*@~+-]))"

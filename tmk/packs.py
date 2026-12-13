@@ -375,19 +375,24 @@ def export_pack(src, out, vault) -> Pack:
     if not isinstance(tools, list) or not isinstance(files, list) or len(tools) > MAX_TOOLS or len(files) > MAX_FILES:
         raise PackError(f"[[tool]] and [[file]] are lists of at most {MAX_TOOLS} and {MAX_FILES}")
     texts = {"pack.toml": toml}
+    named = set()
+
+    def once(rel):
+        if rel.casefold() in named:
+            raise PackError("one file is named twice")
+        named.add(rel.casefold())
+        return rel
     d = {"format": FORMAT, **meta, "tools": [], "files": []}
     for t in tools:
         _only(t, ("name", "source"), "[[tool]]", ("usage",))
-        rel = _path("a tool's source", t["source"], _SOURCE_EXT)
+        rel = once(_path("a tool's source", t["source"], _SOURCE_EXT))
         texts[rel] = _utf8(rel, _read_inside(root, rel, MAX_SOURCE))
         d["tools"].append({"name": t["name"], "usage": t.get("usage", t["name"]), "source": texts[rel]})
     for f in files:
         _only(f, ("path",), "[[file]]")
-        rel = _path("a file path", f["path"], _TEXT_EXT)
+        rel = once(_path("a file path", f["path"], _TEXT_EXT))
         texts[rel] = _utf8(rel, _read_inside(root, rel, MAX_TEXT * 4))
         d["files"].append({"path": rel, "text": texts[rel]})
-    if len({r.casefold() for r in texts}) != len(texts):
-        raise PackError("one file is named twice")
     pack = Pack.from_dict(d)
     found = [f"{rel} line {line}: {kind}" for rel, text in texts.items() for line, kind in vault.findings(text)]
     if found:
