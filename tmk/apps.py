@@ -420,6 +420,7 @@ class Instance:
         self.error, self._error_from = None, ""
         self._rev, self._frames, self._cur, self._dirty = 0, OrderedDict(), None, True
         self._entry, self._low, self.epoch, self._closed, self.since = trust, Trust.KEYBOARD, 0, False, 1      # since: the rev of this definition's first frame
+        self.started = -1       # the epoch `start` last ran in: a first read of an older epoch that was dropped is not made up for by it
 
     # -- the host's calls. `epoch` is the one `ticket()` gave when the host asked for what it hands back (None: the present one)
     @property
@@ -447,6 +448,7 @@ class Instance:
         with self._lock:
             if not self.live(epoch):
                 return []
+            self.started = self.epoch
             self._set_data(data)
             return self._call("start" if "start" in self.defn.get("on", {}) else "tick", [], "tick")
 

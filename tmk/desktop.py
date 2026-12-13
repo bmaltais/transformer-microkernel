@@ -18,7 +18,8 @@ Lock order, outermost first. The cockpit's turn lock is only ever TRY-taken by t
   1. the cockpit's turn lock    held by a turn; the actions `app`, `style` ... reach the layers and the desktop under it, and so does `:forget` (`scrub`)
   2. Desktop._sync_lock    (re-entrant) one `sync` at a time. It is the outermost lock of the desktop's own: the table of windows changes under it only (a window
      is made, put in the table, announced and closed under it), and the messages that carry a `gen` (config, look, open) and `close` are made and sent under it, so
-     their order is the order of what they say; `snapshot` is built and `fault` decided under it too. It calls the layers (3), the sources (4), the cockpit's data
+     their order is the order of what they say; `snapshot` is built, `fault` decided and `scrub` (`:forget`) done under it too: a window that is being made is in the table
+     before a forget looks, so what it was made of is forgotten with the rest. It calls the layers (3), the sources (4), the cockpit's data
      lock and the subscribers, never the turn lock (the reads a reload or an open asks for run after it is let go)
   3. a layer's lock (UILayer, StyleLayer)    held for one change or one poll: a stat, a trial and a write
   4. Sources._lock    held while a source is read (one reader at a time); a reader of `tmk.*` calls the cockpit's data lock (telemetry) or `_mlock` (stats)
@@ -26,7 +27,8 @@ Lock order, outermost first. The cockpit's turn lock is only ever TRY-taken by t
   6. Desktop._lock    a leaf: guards the window table, the subscribers, the pop-out slots and the `gen` counter; nothing is called while it is held (no layer, no
      instance, no subscriber, no cockpit), so it can be taken under any of the above and never waits for another lock
   7. an Instance's lock    a leaf of its own: taken with no other lock of this module held except 1 and 2 (the turn lock asks `live` of it before a turn starts)
-Subscribers are called after every lock of the desktop's is let go, except the sync lock. Evaluation of an app (up to SLOW seconds) never holds the cockpit's locks.
+Subscribers are called after every lock of the desktop's is let go, except the sync lock. A clock-less app whose first quiet reads were dropped (a turn was on, a reload
+or a forget came) is started again from the tick thread, at most RETRIES times, each later than the one before, and quietly. Evaluation of an app (up to SLOW seconds) never holds the cockpit's locks.
 
 What a window's trust is made of: the `Instance` owns it (tmk/apps.py), together with its `epoch`, because the host may never read a trust in one step and use
 it in another. Its trust is the lower of `entry` (what ui.tmk says of the app: WEB when the entry is tagged `web`) and `low` (what its state has been touched
@@ -64,6 +66,7 @@ MAX_WINDOWS = 16
 POLL = 1.0                  # seconds between two looks at the files of ui.tmk and style.tmk
 SLOW = 0.2                  # seconds a tick may take before the app is slowed down
 NOTES_KEPT = 20
+RETRIES, RETRY = 5, 0.5     # an app with no clock whose first reads were dropped is started again at most RETRIES times, the first after RETRY seconds, then twice as late
 
 
 def safe(v):
@@ -80,7 +83,8 @@ def safe(v):
 class _Win:
     def __init__(self, kind, name, inst=None, uid="", payload=None, trust=Trust.LOCAL):
         self.id, self.kind, self.name, self.inst, self.uid, self.payload, self._trust = "", kind, name, inst, uid, payload, trust
-        self.due, self.sent, self.rev = 0.0, 0, 1      # next tick; last frame sent; a card's frame
+        self.due, self.sent, self.rev = 0.0, 0, 1      # next tick (or retry); last frame sent; a card's frame
+        self.tries, self.redo = RETRIES, None          # retries left; the epoch of the first read to make up for, or None
 
     @property
     def defn(self):
@@ -230,7 +234,7 @@ class Desktop:
                     self._wins[win.id] = win
         try:
             if new and win.kind == "app":
-                self._apply(win, effects)      # the app's first reads, with the sync lock let go
+                self._apply(win, effects, True)      # the app's first reads, with the sync lock let go
         finally:      # the window is in the table: its `open` goes out whatever its first reads did
             if new:
                 if win.kind == "app":
@@ -370,28 +374,31 @@ class Desktop:
             return self._turns(w, [functools.partial(self.cockpit.ui_event, w.uid, block, item, values)])
         self._after(w, w.inst.event(rev, block=block, item=item, key=key, values=values))
 
-    def _apply(self, w, effects):
+    def _apply(self, w, effects, first=False):
         """What an app asked for, in order. Reads run at once and their text goes back to the app; `run` and `ask` are visible turns. An effect made
-        before the app was replaced, forgotten or closed is dropped: it asked of a state that is gone."""
+        before the app was replaced, forgotten or closed is dropped: it asked of a state that is gone. `first`: these are the reads of a `start`, which
+        an app with no clock has no other chance to make: one that was dropped is made up for (`_later`)."""
         visible = []
         for fx in effects:
             if not w.inst.live(fx.epoch):
+                if first and fx.kind == "read":
+                    self._later(w, fx)
                 break
             if fx.kind == "read":
-                self._read(w, fx)
+                self._read(w, fx, first)
             elif fx.kind == "open":
                 try:
                     self.open(fx.text, install=False)
                 except ValueError as e:
                     self._note(f"{w.name}: {e}")
-            elif fx.kind == "close":
-                self._close(w)
+            elif fx.kind == "close":      # what the app asked before is still its own: the last turn's guard closes the window once it passes
+                return self._visible(w, visible, close=True) if visible else self._close(w)
             else:
                 visible.append(fx)
         if visible:
             self._visible(w, visible)
 
-    def _read(self, w, fx):
+    def _read(self, w, fx, first=False):
         """A quiet line at the trust of the effect. The answer goes back with the epoch it was asked for, and with its trust, in one step: what the
         line read lowers the app and puts its text in the state, or neither happens (the app was replaced or forgotten while the kernel read)."""
         inst = w.inst
@@ -402,12 +409,30 @@ class Desktop:
         if q.problem:
             inst.refuse(q.problem, fx.epoch, q.trust)
         elif q.text is not None:
+            w.tries = RETRIES
             self._apply(w, inst.result(fx.into, q.text, fx.epoch, q.trust))
+        elif first:
+            self._later(w, fx)       # skipped: a turn is on, or the app was replaced or forgotten while it waited
 
-    def _visible(self, w, effects):
+    def _later(self, w, fx):
+        """The first read of an app with no clock was dropped (a turn was on, a reload or `:forget` came): the tick thread starts the app again, quietly, a
+        few times each later than the last, once nothing has started it since. An app with a clock reads again at its next tick."""
+        with self._lock:
+            if w.tick or w.redo is not None or w.tries <= 0 or w.inst.started > fx.epoch or w.id not in self._wins:
+                return
+            w.tries -= 1
+            w.redo, w.due = fx.epoch, self._mono() + RETRY * 2 ** (RETRIES - 1 - w.tries)
+        self._wake.set()
+
+    def _visible(self, w, effects, close=False):
         """The turns of an app's effects, in order, at the trust each had when it was made. Each starts only while its app is as it was: a turn that
-        replaced the app (a brain's answer) ends the ones after it."""
-        self._turns(w, [functools.partial(self.cockpit.app_event, fx.kind, fx.text, fx.trust, w.name, functools.partial(w.inst.live, fx.epoch)) for fx in effects])
+        replaced the app (a brain's answer) ends the ones after it. With `close`, the window closes where the last turn's guard passes (under the
+        turn lock), not before: a close grows the epoch, which is what the guards ask."""
+        guards = [functools.partial(w.inst.live, fx.epoch) for fx in effects]
+        if close:
+            last = guards[-1]
+            guards[-1] = lambda: last() and (self._close(w) or True)
+        self._turns(w, [functools.partial(self.cockpit.app_event, fx.kind, fx.text, fx.trust, w.name, g) for fx, g in zip(effects, guards, strict=True)])
 
     def _turns(self, w, steps):
         """`steps` in order on a thread of their own: a cockpit that is busy says so in the window and nothing is queued."""
@@ -423,11 +448,11 @@ class Desktop:
                     return self._note(f"{w.name}: {type(e).__name__}: {e}")
         threading.Thread(target=go, name=f"tmk-desktop-{w.id}", daemon=True).start()
 
-    def _after(self, w, effects):
+    def _after(self, w, effects, first=False):
         """What an app asked for after a call of its own (an event, a tick, a reload that started it anew, a reset), then its new frame. One window's
         failure is a note, never the end of the others' ticks."""
         try:
-            self._apply(w, effects)
+            self._apply(w, effects, first)
         except Exception as e:   # noqa: BLE001 - one window must not stop the clock of the others
             self._note(f"{w.name}: {type(e).__name__}: {e}")
         self._frame(w)
@@ -435,7 +460,7 @@ class Desktop:
     def _finish(self, todo):
         """The reads a sync asked for, with the sync lock let go."""
         for w, effects in todo:
-            self._after(w, effects)
+            self._after(w, effects, True)
 
     def _frame(self, w):
         """Send the window's frame when it changed since the last one sent."""
@@ -477,6 +502,9 @@ class Desktop:
             self.sync()
         with self._lock:
             due = [w for w in self._wins.values() if w.tick and w.due <= now]
+            again = [w for w in self._wins.values() if w.redo is not None and w.due <= now]
+        for w in again:
+            self._restart(w)
         if due:
             asked = [(w, *w.inst.ticket()) for w in due]
             names = {s for _, _, bound in asked for s in bound.values()}
@@ -491,8 +519,16 @@ class Desktop:
                 gap, after = max(w.tick / 1000, 10 * cost) if cost > SLOW else w.tick / 1000, self._mono()
                 w.due = w.due + gap if w.due + gap > after else after + gap       # a late tick is skipped, never queued
         with self._lock:
-            nxt = min([w.due for w in self._wins.values() if w.tick] + [self._synced + POLL])
+            nxt = min([w.due for w in self._wins.values() if w.tick or w.redo is not None] + [self._synced + POLL])
         return max(0.0, nxt - self._mono())
+
+    def _restart(self, w):
+        """The retry `_later` asked for: `start` again, unless something has started the app since the read that was dropped."""
+        with self._lock:
+            epoch, w.redo = w.redo, None
+        if w.id in self._wins and w.inst.live() and w.inst.started <= epoch:
+            now, data = self._readings(w.inst)
+            self._after(w, w.inst.start(data, now), True)
 
     # ---- the files ---------------------------------------------------------------------------------------------------------------
     def sync(self):
@@ -705,18 +741,21 @@ class Desktop:
         takes nothing that was asked of the world before this (its epoch grows): a reading or a quiet answer on its way may hold the text. The numbers
         of tmk.stats are rebuilt from the scrubbed events: the old figures go first, with what the sources cached of them, so an app that starts again
         cannot read the text back. A note that quotes it goes too."""
-        with self._mlock:
-            old, self._metrics = self._metrics, None
-        if old is not None:
-            old.close()
-        self.sources.drop("tmk.stats")
-        self._cards()
-        for w in self._windows():
-            if w.kind == "app" and w.inst.scrub(drawn):
-                epoch, data = self._readings(w.inst)
-                self._after(w, w.inst.start(data, epoch))
-        with self._lock:
-            self.notes = [n for n in self.notes if not drawn(n)]
+        with self._sync_lock:      # a window that is being made (its readings, its card) is in the table before this looks: it is scrubbed too
+            with self._mlock:
+                old, self._metrics = self._metrics, None
+            if old is not None:
+                old.close()
+            self.sources.drop("tmk.stats")
+            self._cards()
+            todo = []
+            for w in self._windows():
+                if w.kind == "app" and w.inst.scrub(drawn):
+                    epoch, data = self._readings(w.inst)
+                    todo.append((w, w.inst.start(data, epoch)))
+            with self._lock:
+                self.notes = [n for n in self.notes if not drawn(n)]
+        self._finish(todo)
 
     def _stats(self):
         with self._mlock:

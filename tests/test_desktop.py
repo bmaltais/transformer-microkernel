@@ -892,3 +892,115 @@ def test_a_shipped_app_and_its_key_are_installed_in_one_change_so_that_one_undo_
     assert w.ui.keys()["f9"] == "app:calc"
     w.desk.undo("user")
     assert "calc" not in w.ui.apps() and w.ui.keys()["f9"] == "none"
+
+
+# ---- third review of #27 --------------------------------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("kind", ["ask", "run"])
+def test_c1_a_visible_effect_followed_by_close_is_made_and_then_the_window_closes(world, kind):
+    w = world()
+    turns = w.ck.app_event = Turns()
+    step = {"ask": "say {note}"} if kind == "ask" else {"run": "ls {note}"}
+    w.ui.put_app("a", {**asker("plum"), "on": {"go": {"do": [step, {"close": True}]}}}, "user")
+    wid = w.desk.open("a")
+    click(w, wid)
+    assert turns.started == [(kind, f"{'say' if kind == 'ask' else 'ls'} plum", Trust.LOCAL)]       # it was dropped: the close grew the epoch before the turn asked
+    assert w.kinds().count("close") == 1 and w.desk.snapshot()["windows"] == []
+
+
+def test_c1_the_window_closes_when_the_last_turn_starts_and_not_when_a_turn_before_it_replaced_the_app(world):
+    w = world()
+    turns = w.ck.app_event = Turns()
+    w.ui.put_app("a", {**asker("plum"), "on": {"go": {"do": [{"ask": "one"}, {"ask": "two"}, {"close": True}]}}}, "user")
+    wid = w.desk.open("a")
+    click(w, wid)
+    assert [t[1] for t in turns.started] == ["one", "two"] and w.desk.snapshot()["windows"] == []
+    wid = w.desk.open("a")
+    turns.started.clear()
+    turns.each = lambda n: (w.ui.put_app("a", asker("plum", title="Ask 2"), "brain:x", web=True), w.desk.sync()) if n == 1 else None
+    click(w, wid)
+    assert [t[1] for t in turns.started] == ["one"]            # the first turn replaced the app: the rest, the close with them, is not the new app's
+    assert [x["name"] for x in w.desk.snapshot()["windows"]] == ["a"]
+
+
+def test_c2_a_forget_that_comes_while_a_window_is_being_made_reaches_the_window(world):
+    w = world()
+    w.sources.values = {"tmk.stats": {"series": [{"label": "plum"}]}}
+    w.ui.put_app("s", {"title": "S", "data": {"s": "tmk.stats"}, "view": [{"type": "text", "text": "=str(len(s.series))"}]}, "user")
+    real, other = w.desk._app, []
+
+    def app(name, install):
+        got = real(name, install)              # the readings are taken (with the plum) and the window is not in the table yet
+        w.sources.values = {"tmk.stats": {"series": []}}
+        t = threading.Thread(target=lambda: forget(w, "plum"))
+        t.start()
+        other.append(t)
+        t.join(0.3)                            # with the sync lock the forget waits here
+        return got
+    w.desk._app = app
+    wid = w.desk.open("s")
+    other[0].join(10)
+    assert "plum" not in json.dumps(w.desk._wins[wid].inst.data) and w.text(wid) == "0"
+
+
+def test_c2_a_forget_that_comes_while_a_card_is_being_opened_reaches_the_card(world):
+    w = world()
+    w.ck.pin_ui = None
+    seen = {"gone": False}
+    w.ck.ui_card = lambda ref: ("u1", {"title": "plum" if not seen["gone"] else "clean", "blocks": [{"type": "text", "text": "x"}]}, Trust.LOCAL)
+    w.ck.ui_payload = lambda uid: None if seen["gone"] else {"title": "plum", "blocks": [{"type": "text", "text": "x"}]}
+    real, other = w.desk._card, []
+
+    def card(ref):
+        got = real(ref)
+        seen["gone"] = True
+        t = threading.Thread(target=lambda: forget(w, "plum"))
+        t.start()
+        other.append(t)
+        t.join(0.3)
+        return got
+    w.desk._card = card
+    w.desk.open("ui:u1")
+    other[0].join(10)
+    assert w.desk.snapshot()["windows"] == []                 # the card's UI was dropped by the forget: its window closed, not left with the dropped text
+
+
+def test_c1_an_app_with_no_clock_whose_first_read_was_dropped_is_started_again_a_few_times_and_then_left(world):
+    w = world()
+    read = {"title": "R", "state": {"out": ""}, "on": {"start": {"do": [{"run": "wc f", "into": "out"}]}}, "view": [{"type": "text", "text": "=out"}]}
+    w.ui.put_app("r", read, "user")
+    w.ck._turn_lock.acquire()                                  # a turn is running: the quiet read is skipped
+    try:
+        wid = w.desk.open("r")
+        assert w.text(wid) == "" and w.rt.apart_calls == []
+    finally:
+        w.ck._turn_lock.release()
+    w.tick(0.6)
+    assert w.text(wid) == "read wc f\n".strip() or "read wc f" in w.text(wid)         # the way is free: it reads
+    calls = len(w.rt.apart_calls)
+    w.tick(5)
+    assert len(w.rt.apart_calls) == calls                      # and does not read again: nothing was dropped since
+
+
+def test_c1_the_retries_of_a_read_that_is_never_let_through_are_bounded_and_quiet(world):
+    w = world()
+    w.ui.put_app("r", {"title": "R", "state": {"out": ""}, "on": {"start": {"do": [{"run": "wc f", "into": "out"}]}}, "view": [{"type": "text", "text": "=out"}]}, "user")
+    asked = []
+    w.ck.peek = lambda cmd, trust, current=None: asked.append(cmd) or C.Quiet(None, trust)
+    wid = w.desk.open("r")
+    notes = len(w.desk.notes)
+    for _ in range(40):
+        w.tick(2)
+    assert 1 < len(asked) <= 8 and w.text(wid) == "" and len(w.desk.notes) == notes
+
+
+def test_c1_an_app_whose_first_read_was_dropped_by_a_reload_that_kept_its_state_reads_again(world):
+    w = world()
+    w.rt.apart_text["wc f"] = "the text"
+    read = {"title": "R", "state": {"out": ""}, "on": {"start": {"do": [{"run": "wc f", "into": "out"}]}}, "view": [{"type": "text", "text": "=out"}]}
+    w.ui.put_app("r", read, "user")
+    pause(w.ck, "peek", lambda: (w.ui.put_app("r", {**read, "title": "R2"}, "user"), w.desk.sync()), after=False)       # the reload comes before the read is let go
+    wid = w.desk.open("r")
+    assert w.text(wid) == ""
+    for _ in range(4):
+        w.tick(1)
+    assert w.text(wid) == "the text"
