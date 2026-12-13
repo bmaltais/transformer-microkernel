@@ -581,6 +581,18 @@ class Labels:
             below = p.rstrip("/") + "/"
             return min([self.of(p)] + [t for q, t in self._labels.items() if q.startswith(below)], default=Trust.LOCAL)
 
+    def culprit(self, path="/") -> str | None:
+        """The labelled path that makes `lowest(path)` what it is (a folder above, the path, or a file under it); None when nothing there
+        is below LOCAL. What a message names when it says why a line is held."""
+        try:
+            p = _norm(path)
+        except ValueError:
+            return "/"
+        with self._lock:
+            below = p.rstrip("/") + "/"
+            low = min(((t, q) for q, t in self._labels.items() if q == p or q.startswith(below) or p.startswith(q.rstrip("/") + "/")), default=None)
+            return low[1] if low and low[0] < Trust.LOCAL else None
+
     def mark(self, path, trust) -> None:
         """Label a file or a folder (and so everything in it). ValueError for no path or no trust. Past MAX_LABELS the document
         closes (see the class): nothing is lost to the user, every file is web. OSError when the document cannot be written."""

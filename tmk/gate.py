@@ -154,6 +154,15 @@ class Gate:
             return Trust.KEYBOARD
         return min((self.labels.lowest(p) for p in (("/",) if fx.opaque else fx.reads)), default=Trust.KEYBOARD)
 
+    def read_cause(self, fx) -> str:
+        """Why `read_trust(fx)` is below LOCAL, in words ("/page.txt is from the web ..."), or ''."""
+        if not (self.labels and fx):
+            return ""
+        for p in ("/",) if fx.opaque else fx.reads:
+            if (bad := self.labels.culprit(p)) is not None:
+                return f"{bad} is from the web (:trust {bad} ends that, or rm it)"
+        return ""
+
     def claim(self, fx, trust, folders=()) -> None:
         """Before a line runs: label what it will write WEB when its author or anything it reads is WEB. The label is stored first, so a kill,
         a cancel, a failed write or a full disk cannot leave web text unlabelled; P.Denied when it cannot be stored (nothing runs). A line
@@ -203,17 +212,12 @@ class Gate:
                 said.append(f"a folder above it still has a label in the {what}: type :trust on that folder")
         return f"{p}: " + ("; ".join(said) or "it has no label: nothing changed")
 
-    def path_trust(self, path, cwd="/") -> Trust:
-        """How far what is at `path` (and under it) can be trusted: what a listing of it printed is as good as that."""
-        return self.labels.lowest(P.norm(path, cwd)) if self.labels else Trust.KEYBOARD
-
-    def names_trust(self, names, cwd="/") -> Trust:
-        """How far the names of a listing of the current folder can be trusted: whoever wrote a file chose its name, so each name is as good as
-        the label of its file (or of a folder above it)."""
-        return min((self.labels.of(P.norm(n, cwd)) for n in names), default=Trust.KEYBOARD) if self.labels else Trust.KEYBOARD
-
     def doc_trust(self, path) -> Trust:
         return self.doc_labels.of(path) if self.doc_labels else Trust.LOCAL
+
+    def doc_cause(self, path) -> str:
+        """Why `doc_trust(path)` is below LOCAL, in words, or ''."""
+        return f"the note {path} is from the web (:trust {path} ends that)" if self.doc_trust(path) < Trust.LOCAL else ""
 
     def write_doc(self, path, trust, write) -> None:
         """Label a note or a pin and write it with `write()`. WEB is stored BEFORE the text is; any other trust drops the label only AFTER the

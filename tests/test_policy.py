@@ -93,8 +93,8 @@ def test_the_kernels_own_limits_are_read_from_its_source():
 
 # ------------------------------------------------------------------ what each command opens
 @pytest.mark.parametrize("line,r,w", [
-    ("cat a b", {"/a", "/b"}, set()), ("cat", set(), set()), ("ls", {"/"}, set()), ("ls /x/y", {"/x/y"}, set()),
-    ("ls a b", {"/a"}, set()), ("stat a b", {"/a", "/b"}, set()), ("wc a b", {"/a"}, set()), ("wc", set(), set()),
+    ("cat a b", {"/a", "/b"}, set()), ("cat", set(), set()), ("ls", set(), set()), ("ls /x/y", set(), set()),
+    ("ls a b", set(), set()), ("stat a b", set(), set()), ("wc a b", {"/a"}, set()), ("wc", set(), set()),
     ("grep pat f g", {"/f"}, set()), ("grep pat", set(), set()), ("grep", set(), set()),
     ("head f", {"/f"}, set()), ("head -n 3 f", {"/f"}, set()), ("head -n 3", set(), set()), ("head -n", {"/-n"}, set()),
     ("tr a b f", {"/f"}, set()), ("tr a b", set(), set()), ("tr a f", set(), set()),
@@ -180,7 +180,7 @@ def test_cd_moves_when_the_folder_is_there_and_stays_when_it_is_not():
     assert fx("cd /tmp > o | cat", dirs={"/tmp"}).cwd == ("/tmp",)                      # a '>' belongs to the last stage only
     assert fx("cd /tmp | touch f").writes == ("/f", "/tmp/f")                           # stages run one after another, the cd stays
     assert fx("touch f", "/", dirs=None).writes == ("/f",) and fx("touch f", ["/a", "/b"]).writes == ("/a/f", "/b/f")
-    assert fx("cd /tmp", dirs={"/tmp"}).reads == ("/tmp",)                              # looking for a folder reads
+    assert fx("cd /tmp", dirs={"/tmp"}).listed == ("/tmp",) and fx("cd /tmp").reads == ()   # looking for a folder reads no content
     assert fx("echo a > o; cd /tmp; touch f", dirs={"/tmp"}).writes == ("/f".replace("/f", "/o"), "/tmp/f")
 
 
@@ -700,3 +700,15 @@ def test_the_names_the_kernel_keeps_are_the_names_scopes_see():
             assert (f"/tmp/{name}" in dma.dump(sh).entries) == kept
             assert f"/tmp/{name}" in P.line_effects(f"touch /tmp/{name}").writes
             assert not P.in_scope(f"/tmp/{name}", ["/tmp/" + name[:14]])
+
+
+@pytest.mark.parametrize("line,listed", [("ls", {"/"}), ("ls /x/y", {"/x/y"}), ("ls a b", {"/a"}), ("stat a b", {"/a", "/b"}), ("cd /x", {"/x"}),
+                                         ("ls; cat f", {"/"}), ("cat f", set())])
+def test_what_a_line_only_lists_is_not_what_it_reads_but_the_scopes_still_apply_to_it(line, listed):
+    """ls, stat and cd show names, sizes and kinds, never content: what the gate calls read (and taints) is the content only."""
+    got = fx(line)
+    assert set(got.listed) == listed and set(got.reads) <= {"/f"}
+    narrow = P.replace(P.DEV, read=("/pub",), write=("/pub",))
+    if listed - {"/pub"}:
+        with pytest.raises(P.Denied, match="outside /pub"):
+            P.check_line(narrow, line)

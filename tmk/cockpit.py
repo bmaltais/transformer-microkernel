@@ -255,6 +255,7 @@ class Cockpit:
         self._trust = Trust.KEYBOARD           # the author trust of what this turn performs (a typed line; a UI's own for its callbacks)
         self._ran_low = self._turn_low = Trust.KEYBOARD   # lowest result this turn; lowest prompt this turn (what a brain says is as little trusted)
         self._res = self._cur = Trust.KEYBOARD  # trust of the last action's result, of the action being performed
+        self._causes = []                      # in words, what lowered the trust of this turn (a hold says it)
         self._fx, self._ui_trust = None, {}
         self.reflexes, self.memory = reflexes, memory
         self._hits = self._brain_calls = 0     # telemetry: reflex hits and brain.ask() calls
@@ -342,7 +343,9 @@ class Cockpit:
             t0, ok, cancelled = time.monotonic(), False, False
             self._context = list(self._recent)[-6:]          # what the prompt shows as "recent turns": before this input
             self._typed = None
-            self._trust, self._ran_low, self._turn_low = trust, Trust.KEYBOARD, Trust.KEYBOARD
+            self._trust, self._ran_low, self._turn_low, self._causes = trust, Trust.KEYBOARD, Trust.KEYBOARD, []
+            if trust < Trust.MODEL:
+                self._cause("a mini-app asked" if app else "this button belongs to a UI that web text drew")
             held = [] if approving else self._held     # any other line drops what was held
             if held:
                 self._held = []
@@ -777,10 +780,11 @@ class Cockpit:
             shown = [f"{r}: " + (_data(label[r], t, 400) if r in label else _clip(t, 400)) for r, t, _ in turns]    # stored scrubbed
             parts.append("Recent turns, oldest first:\n" + "\n".join(shown))
             low = min(low, *(tr for _, _, tr in turns))
+            if any(tr < Trust.MODEL for _, _, tr in turns):
+                self._cause("web text (a page, a pack, a web file, a mini-app) is in the recent turns")
         names = self._listing()
         if names:
-            parts.append(_data("current directory", g.scrub(" ".join(names)), 400))
-            low = min(low, g.names_trust(names, self.runtime.cwd()))
+            parts.append(_data("current directory", g.scrub(" ".join(names)), 400))      # a name is no text of its own: it counts as local
         shown, used = [], 0
         for path, note in self._notes(text):
             if used >= 2000:
@@ -788,6 +792,8 @@ class Cockpit:
             shown.append(f"{path}: {g.scrub(note)}")
             used += len(shown[-1]) + 1
             low = min(low, g.doc_trust(path))
+            if why := g.doc_cause(path):
+                self._cause(why)
         if shown:
             parts.append(_data("notes you saved earlier", "\n".join(shown), 2000))
         facts = self.memory.context(text, FACTS_CHARS) if self.memory is not None else []
@@ -843,13 +849,17 @@ class Cockpit:
         if v.kind == "deny":
             raise _Denied(v.why)
         if v.kind == "hold" and not approved:
-            raise _Hold(action, trust, v.why)
+            raise _Hold(action, trust, v.why + (", because " + "; ".join(self._causes) if self._causes else ""))
         self._cur, self._fx, self._res = trust, v.fx, trust
         try:
             record = getattr(self, "_do_" + action.kind)(**action.args)
         finally:
             self._ran_low = min(self._ran_low, self._res)     # a failure's text reaches the brain too, and may come from the page
         return self.gate.scrub(record)
+
+    def _cause(self, why):
+        if why not in self._causes:
+            self._causes.append(why)
 
     def _label(self, fn, *args):
         """Run a label write of the gate: one it cannot store stops the action (nobody can approve that: _Denied)."""
@@ -873,6 +883,8 @@ class Cockpit:
             if note := self.gate.swept(self._fx, self.runtime.absent):
                 self._status(note)
         self._res = min(self._cur, self.gate.read_trust(self._fx))      # its output is as trusted as the files it read
+        if self._res < Trust.MODEL and (why := self.gate.read_cause(self._fx)):
+            self._cause(why)
         res = {**res, "text": self._with_grown(cmd, res["text"])}
         bad = self._show(res["text"], cmd, res)
         if res.get("missing"):
@@ -974,6 +986,7 @@ class Cockpit:
         if why := self.gate.url_problem(url, typed=not allowlist_only):      # a typed curl too: no credential in a URL, only the hosts the policy allows
             raise _Fail(f"fetch refused: {why}")
         self._res = Trust.WEB
+        self._cause("a page was fetched in this turn")
         if allowlist_only:   # a brain's: the turn goes on after it, so say so (the spinner of a frontend must not look finished)
             self._status(f"fetching {_clip(url, 80)}", working=True, brain=self._brain)
         from .net import NetError
@@ -1027,8 +1040,7 @@ class Cockpit:
         self._check_cancel()
         table = [[r["name"], r["type"], r["size"]] for r in rows]
         text = _grid(["name", "type", "size"], table) if table else "(empty)"
-        self._emit("output", trust=self.gate.path_trust(path, self.runtime.cwd()), text=text, cmd="ls" if path == "." else f"ls {path}",
-                   tokens=0, seconds=0)       # the names in it are as trusted as the files under it
+        self._emit("output", text=text, cmd="ls" if path == "." else f"ls {path}", tokens=0, seconds=0)       # names, kinds and sizes: no content
         block = {"type": "table", "columns": ["name", "type", "size"], "rows": table}
         if _SAFE_PATH.match(path):
             block["on_row"] = {"run": "open " + ("" if path in (".", "") else path.rstrip("/") + "/") + "{name}"}

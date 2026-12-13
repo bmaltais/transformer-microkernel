@@ -440,9 +440,10 @@ def _write(a):
 
 
 _NONE = ((), ())
+_LISTS = {"ls": lambda a: a[:1] or ["."], "stat": lambda a: a}    # builtin -> operands -> the paths it only looks at: names, kinds and sizes, no content
 _OPS = {   # builtin -> operands (argv[1:]) -> (files read, files written): what the C of each builtin opens
-    **{c: lambda a: _NONE for c in ("echo", "pwd", "uname", "help", "wait", "ps", "post", "cd")},
-    "cat": lambda a: (a, ()), "stat": lambda a: (a, ()), "persist": lambda a: (a, ()), "ls": lambda a: (a[:1] or ["."], ()),
+    **{c: lambda a: _NONE for c in ("echo", "pwd", "uname", "help", "wait", "ps", "post", "cd", *_LISTS)},
+    "cat": lambda a: (a, ()), "persist": lambda a: (a, ()),
     "wc": lambda a: (a[:1], ()), "grep": lambda a: (a[1:2], ()), "tr": lambda a: (a[2:3], ()), "tas": lambda a: (a[:1], ()),
     "head": lambda a: (a[2:3] if len(a) > 1 and a[0] == "-n" else a[:1], ()),
     "mkdir": lambda a: ((), a), "rm": lambda a: ((), a), "touch": lambda a: ((), a), "tc": _tc, "write": _write,
@@ -465,6 +466,7 @@ class Effects:
     opaque: str                 # why the effects are NOT fully known ("" = known)
     cwd: tuple[str, ...]        # where the shell may stand after the line; () = not known (a line removed the folder it was in)
     splice: bool = False        # a frame in the output may be spliced: the kernel runs tas or persist, or the host's reading says so
+    listed: tuple[str, ...] = ()    # paths it only looks at (ls, stat, cd): names, kinds and sizes, never content. Scopes bind them, labels do not
 
 
 class _Eval:
@@ -474,7 +476,7 @@ class _Eval:
             raise ValueError("cwd must be absolute paths")
         self.cwd = frozenset(norm(c) for c in cwd)    # the places the shell may stand; empty = not known
         self.tools, self.dirs = frozenset(tools), None if dirs is None else frozenset(norm(d) for d in dirs)
-        self.reads, self.writes, self.added, self.removed = set(), set(), set(), set()
+        self.reads, self.listed, self.writes, self.added, self.removed = set(), set(), set(), set(), set()
         self.code, self.splice, self.opaque = False, False, ""
 
     def stop(self, why):
@@ -499,7 +501,7 @@ class _Eval:
     def cd(self, a):
         """cd: the shell moves when the folder is there and stays when it is not, and nothing static says which."""
         word = a[0] if a else "/"
-        self.reads |= self.at(word)
+        self.listed |= self.at(word)
         path, here = word.encode("latin-1").decode("utf-8", "surrogateescape"), set()
         for c in self.cwd:
             target = norm(path, c)
@@ -524,6 +526,8 @@ class _Eval:
             reads, writes = _OPS[cmd](a)
             for w in reads:
                 self.reads |= self.at(w)
+            for w in _LISTS[cmd](a) if cmd in _LISTS else ():
+                self.listed |= self.at(w)
             made = {p for w in writes for p in self.at(w)}
             self.writes |= made
             if cmd == "mkdir":
@@ -575,14 +579,15 @@ def line_effects(line: str, cwd="/", tools=(), dirs=None) -> Effects:
         ev.splice |= _host_sees_code(typed)
         for seg in shell_segments(typed):
             ev.segment(seg)
-    return Effects(tuple(sorted(ev.reads)), tuple(sorted(ev.writes)), ev.code or ev.splice, ev.opaque, tuple(sorted(ev.cwd)), ev.splice)
+    return Effects(tuple(sorted(ev.reads)), tuple(sorted(ev.writes)), ev.code or ev.splice, ev.opaque, tuple(sorted(ev.cwd)), ev.splice,
+                   tuple(sorted(ev.listed)))
 
 
 def check_line(policy: Policy, line: str, cwd="/", tools=(), dirs=None) -> Effects:
     """line_effects, or Denied when the policy does not allow them. Pass `effective(profile)`."""
     fx = line_effects(line, cwd, tools, dirs)
     why = [f"it may {verb} {p!r}, outside {' '.join(scope) or 'every folder'}"
-           for verb, scope, paths in (("read", policy.read, fx.reads), ("write", policy.write, fx.writes))
+           for verb, scope, paths in (("read", policy.read, (*fx.reads, *fx.listed)), ("write", policy.write, fx.writes))
            for p in paths if not in_scope(p, scope)]
     if fx.code and not policy.build:
         why.append("it may build code (tas, persist, or a command the kernel does not have) and this profile may not build")
