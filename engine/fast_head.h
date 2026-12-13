@@ -21,6 +21,9 @@
 
 #include "hull2d_cht.h"
 
+#ifndef FH_FULL_COPY
+#define FH_FULL_COPY 256
+#endif
 #ifndef FH_MAX_SHIFT
 #define FH_MAX_SHIFT 64
 #endif
@@ -36,7 +39,7 @@ struct FastHalf {
     _HullCHT ms;
     long conversions = 0;
     // undo log
-    bool armed = false; size_t base = 0; std::vector<Rec> log;
+    bool armed = false, full = false; size_t base = 0; std::vector<Rec> log;   // full: small envelope copied at arm, no log
     bool snap_vec_mode = true; std::vector<L> snap_v; _HullCHT snap_ms; bool snap_v_valid = false;
 
     explicit FastHalf(bool upper = true) : is_upper(upper) {}
@@ -45,19 +48,19 @@ struct FastHalf {
 
     // ---- logged primitive mutations (vector mode)
     void setp(size_t i, long double p) {
-        if (armed && i < base) log.push_back({2, (int)i, v[i]});
+        if (armed && !full && i < base) log.push_back({2, (int)i, v[i]});
         v[i].p = p;
     }
     void setline(size_t i, const L& l) {
-        if (armed && i < base) log.push_back({2, (int)i, v[i]});
+        if (armed && !full && i < base) log.push_back({2, (int)i, v[i]});
         v[i] = l;
     }
     void erase(size_t i) {
-        if (armed && i < base) { log.push_back({1, (int)i, v[i]}); base--; }
+        if (armed && !full && i < base) { log.push_back({1, (int)i, v[i]}); base--; }
         v.erase(v.begin() + i);
     }
     void insert_at(size_t i, const L& l) {
-        if (armed && i < base) { log.push_back({0, (int)i, L{}}); base++; }
+        if (armed && !full && i < base) { log.push_back({0, (int)i, L{}}); base++; }
         v.insert(v.begin() + i, l);
     }
 
@@ -182,14 +185,16 @@ struct FastHalf {
         }
     }
     void arm() {
-        log.clear(); armed = true; snap_v_valid = false; snap_v.clear();
+        log.clear(); armed = true; snap_v_valid = false; snap_v.clear(); full = false;
         snap_vec_mode = vec;
-        if (vec) { base = v.size(); snap_ms.clear(); }
+        if (vec && v.size() <= FH_FULL_COPY) { snap_v = v; snap_v_valid = true; full = true; snap_ms.clear(); }  // O(1): tiny envelope
+        else if (vec) { base = v.size(); snap_ms.clear(); }
         else snap_ms = ms;
     }
-    void disarm() { armed = false; log.clear(); log.shrink_to_fit(); snap_v.clear(); snap_v_valid = false; snap_ms.clear(); }
+    void disarm() { armed = false; full = false; log.clear(); log.shrink_to_fit(); snap_v.clear(); snap_v_valid = false; snap_ms.clear(); }
     void restore() {
         if (!armed) return;
+        if (snap_vec_mode && full) { v = snap_v; ms.clear(); vec = true; return; }
         if (snap_vec_mode) {
             if (vec) undo_into(v);
             else { v = snap_v; ms.clear(); vec = true; }

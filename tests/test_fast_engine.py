@@ -15,10 +15,10 @@ from tmk.runner import ENGINE  # noqa: E402
 INC = ["-I" + os.path.join(ROOT, "engine"), "-I" + os.path.join(ROOT, "vendor/transformer-vm/transformer_vm/attention")]
 
 
-@pytest.mark.parametrize("shift", [64, 3])   # 3: forces vector -> multiset conversions (also mid-turn)
-def test_fast_head_parity_vs_hull(tmp_path, shift):
+@pytest.mark.parametrize("shift,full", [(64, 256), (3, 256), (64, 0), (3, 0)])   # shift 3: forces vector -> multiset
+def test_fast_head_parity_vs_hull(tmp_path, shift, full):                         # conversions (also mid-turn); full 0: undo log only
     exe = tmp_path / "parity"
-    subprocess.run(["g++", "-O2", "-std=c++17", f"-DFH_MAX_SHIFT={shift}", *INC, "-o", str(exe),
+    subprocess.run(["g++", "-O2", "-std=c++17", f"-DFH_MAX_SHIFT={shift}", f"-DFH_FULL_COPY={full}", *INC, "-o", str(exe),
                     os.path.join(ROOT, "tests/fast_head_parity.cpp")], check=True)
     for seed in (1, 2):
         p = subprocess.run([str(exe), str(seed)], capture_output=True, text=True)
