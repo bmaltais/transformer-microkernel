@@ -192,7 +192,8 @@ def _grow_typed(r, name, src):
     assert name in r.tools(), name
 
 
-def test_a_base_rom_change_keeps_what_edit_tools_removed_replaced_and_renamed(tmp_path, monkeypatch):
+@pytest.mark.parametrize("how", ["new base rom", "kill under the splicing marker"])
+def test_a_base_rom_change_keeps_what_edit_tools_removed_replaced_and_renamed(tmp_path, how):
     """B1: refresh_code left out every journal entry that has a /src/NAME.c and rebuild_user_code compiled that file: removed tools came back
     and replaced or renamed ones were lost. An entry with its own source, or a renamed one, wins over /src; the files of /src stay."""
     from tmk import layers as L
@@ -210,8 +211,12 @@ def test_a_base_rom_change_keeps_what_edit_tools_removed_replaced_and_renamed(tm
         assert _out(r, "htop") == "new\n7\n" and _out(r, "rep") == "rep2\n" and "foo" not in r.tools()
         r._sync()
     sd = U.StateDir(state)
-    L.write_layer(sd.code_path, L.LayerType.USER_CODE, b'{"tools": []}', b"\x11" * 32)   # the Base ROM changed
-    assert L.compute_base_abi_hash(KERNEL_TXT) != b"\x11" * 32
+    if how == "new base rom":
+        L.write_layer(sd.code_path, L.LayerType.USER_CODE, b'{"tools": []}', b"\x11" * 32)   # the Base ROM changed
+        assert L.compute_base_abi_hash(KERNEL_TXT) != b"\x11" * 32
+    else:
+        with open(sd.marker, "w") as f:                                                       # a kill while the files of code/ were replaced
+            f.write("splicing\n")
     with Runtime(state) as again:
         assert _out(again, "htop") == "new\n7\n" and _out(again, "rep") == "rep2\n", again.notes
         assert _out(again, "cat /src/foo.c").startswith("int foo()") and _out(again, "cat /src/htop.c").startswith("int htop()")   # never touched
