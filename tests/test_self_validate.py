@@ -61,7 +61,8 @@ def test_post_builtin_checksum_matches_python_port():
 @pytest.mark.slow
 def test_watchdog_aborts_infinite_loop_and_restores_state_exactly():
     live, tmp = live_copy()
-    a = LiveShell(live.path("bin"), live.path("txt"))
+    slow = ("--no-fused",)   # the compiled circuit runs the whole 50M-token session in under a second: no wall-time budget to hit
+    a = LiveShell(live.path("bin"), live.path("txt"), extra_args=slow)
     a.run("mkdir /w")
     a.run("echo keep > /w/f")
     r = _splice_raw(a, live, LOOP, 1)
@@ -75,7 +76,7 @@ def test_watchdog_aborts_infinite_loop_and_restores_state_exactly():
     out = [strip_echo(a.run(x)["stdout"]) for x in ("cat /w/f", "pwd")]
     assert out == ["keep\n", "/\n"] and a.history == ["mkdir /w", "echo keep > /w/f", "cat /w/f", "pwd"]
     ta = a.close()["tokens"]
-    b = LiveShell(live.path("bin"), live.path("txt"))            # same lines, no loop/abort ever happened
+    b = LiveShell(live.path("bin"), live.path("txt"), extra_args=slow)   # same lines, no loop/abort ever happened
     for ln in ("mkdir /w", "echo keep > /w/f", "cat /w/f", "pwd"):
         b.run(ln)
     assert b.close()["tokens"] == ta                            # bit-identical token trace: the abort left no trace
