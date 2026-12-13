@@ -808,7 +808,7 @@ def test_f4_2_a_folder_that_a_line_only_named_keeps_no_label_of_its_own_and_one_
     ck.gate.labels.mark("/p.txt", Trust.WEB)
     ck.gate.labels.mark("/sub", Trust.WEB)                                         # the user had a web folder before
     assert ck.submit("cat p.txt > sub")["ok"] and ck.gate.labels.of("/sub") == Trust.WEB
-    ck, rt = make(net=web(), root=tmp_path / "two")
+    ck, _rt = make(net=web(), root=tmp_path / "two")
     ck.gate.labels.mark("/p.txt", Trust.WEB)
     assert ck.submit("cat p.txt > sub")["ok"] and ck.gate.labels.of("/sub") == Trust.LOCAL and ck.gate.labels.of("/sub/x") == Trust.LOCAL
 
