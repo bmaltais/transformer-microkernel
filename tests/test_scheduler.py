@@ -1,5 +1,6 @@
 """tmk/scheduler.py: placement as a table, lanes, priorities, cancel, close, the remote and its fallback, background priority;
 then the real engine: cpu, cuda and auto give the same tokens, and a live shell keeps answering while a batch runs."""
+import concurrent.futures
 import os
 import subprocess
 import sys
@@ -201,8 +202,8 @@ class FakeRemote:
     def __init__(self, fail=None):
         self.fail, self.calls = fail, []
 
-    def run_engine(self, scripts, *, model, tokens, max_gen, timeout, device):
-        self.calls.append(dict(scripts=list(scripts), model=model, tokens=tokens, max_gen=max_gen, timeout=timeout, device=device))
+    def run_engine(self, scripts, *, model, tokens, max_gen, timeout, device, fastpath):
+        self.calls.append(dict(scripts=list(scripts), model=model, tokens=tokens, max_gen=max_gen, timeout=timeout, device=device, fastpath=fastpath))
         if self.fail:
             raise self.fail
         return [{"stdout": "remote"}], {"wall_seconds": 1.0}
@@ -249,9 +250,46 @@ def test_cpu_flag_keeps_this_gpu_free_and_still_offloads():
     assert lanes == ["remote", "cpu", "remote", "cpu"] and [c["device"] for c in r.calls] == ["auto", "auto"]
 
 
-def test_a_batch_with_a_time_limit_is_not_placed_on_the_gpu():
-    with sched(hw=make_hw()) as s:
-        assert s.submit(["a"] * 5000, timeout=5).result(WAIT)[1]["lane"] == "cpu"
+def test_a_remote_gets_the_backend_flags_that_concern_it():
+    r = FakeRemote()
+    set_backend("cuda", fastpath=False)
+    with sched(remote=r, hw=make_hw()) as s:
+        s.run(["a"], device="remote")
+    assert (r.calls[0]["device"], r.calls[0]["fastpath"]) == ("cuda", False)
+
+
+def test_a_cancelled_close_resolves_every_future():
+    """wait() and as_completed() count a future only once its cancellation is notified."""
+    gate = threading.Event()
+    f = Fake(gate)
+    s = sched(runner=f)
+    futs = [s.submit([str(i)], device="cpu") for i in range(3)]
+    assert f.started.acquire(timeout=WAIT)
+    threading.Timer(0.1, gate.set).start()
+    s.close(cancel=True)
+    done, waiting = concurrent.futures.wait(futs, timeout=WAIT)
+    assert len(done) == 3 and not waiting and futs[1].cancelled() and futs[2].cancelled()
+
+
+def test_a_batch_that_meets_a_closing_lane_is_refused_not_lost():
+    s = sched()
+    place_it = s._lane_for
+
+    def close_in_between(*a):   # close() lands after submit() has chosen a lane
+        lane = place_it(*a)
+        s.close()
+        return lane
+
+    s._lane_for = close_in_between
+    with pytest.raises(RuntimeError, match="closed"):
+        s.submit(["a"], device="cpu")
+
+
+def test_timeout_is_for_the_whole_batch(tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    with pytest.raises(TimeoutError, match="longer than 0.2 s"):
+        runner.run_engine(["post 907\n" * 40] * 60, jobs=1, tokens=False, timeout=0.2, device="cpu")
+    assert os.listdir(tmp_path) == []
 
 
 def test_cuda_flag_places_every_batch_on_the_gpu():

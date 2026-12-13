@@ -34,7 +34,7 @@ def run_engine(scripts, threads=1, jobs=1, stream=False, model=KERNEL_BIN, *, to
     """Run each script as an independent kernel session. Returns (results, info).
     tokens=False asks the engine for the out(..) tokens only: results have no "tokens", stdout is the same (and the files are small).
     device (cpu | cuda | auto) is a placement; `--cpu` (hardware.set_backend) wins over it. max_gen is the engine's --max-gen, timeout
-    its per-session wall limit in seconds (a timeout keeps the batch off the GPU). on_start(process) lets a scheduler end the engine.
+    the seconds the whole batch may take (then TimeoutError). on_start(process) lets a scheduler end the engine.
     info["model"]["device"] is where the sessions really ran. The temp dir is gone when this returns, however it ends."""
     tmp = tempfile.mkdtemp(prefix="tmk_run_")
     p = None
@@ -44,8 +44,6 @@ def run_engine(scripts, threads=1, jobs=1, stream=False, model=KERNEL_BIN, *, to
             args.append("--stream")
         if max_gen:
             args += ["--max-gen", str(int(max_gen))]
-        if timeout:
-            args += ["--timeout-ms", str(int(timeout * 1000))]
         if not tokens:
             args.append("--outputs-only")
         for i, s in enumerate(scripts):
@@ -58,11 +56,11 @@ def run_engine(scripts, threads=1, jobs=1, stream=False, model=KERNEL_BIN, *, to
         if on_start:
             on_start(p)
         try:
-            out, err = p.communicate(timeout=timeout + 30 if timeout else None)
+            out, err = p.communicate(timeout=timeout or None)
         except subprocess.TimeoutExpired:
             p.kill()
             p.communicate()
-            raise TimeoutError(f"engine exceeded {timeout:.0f}s") from None
+            raise TimeoutError(f"the batch took longer than {timeout:g} s") from None
         info = {"jobs_meta": {}, "host_wall_seconds": time.time() - t0}
         for line in out.splitlines():
             d = json.loads(line)

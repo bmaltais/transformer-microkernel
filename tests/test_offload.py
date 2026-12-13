@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import stat
+import subprocess
 import sys
 import time
 
@@ -38,6 +39,8 @@ if host.startswith("dead"):
     sys.exit(255)
 if host.startswith("hang"):
     time.sleep(60)
+if host.startswith("leaky"):   # like a ProxyCommand or ControlPersist child: it outlives ssh and keeps its pipes
+    subprocess.Popen(["sleep", "20"])
 if host.startswith("garbage"):
     print("hello")
     sys.exit(0)
@@ -55,6 +58,9 @@ if host.startswith("x-"):
     elif how == "job":
         bump = lambda m: b'"prompt_tokens": %d' % (int(m[1]) + 1)
         members["engine.out"] = re.sub(rb'"prompt_tokens": (\\d+)', bump, members["engine.out"])
+    elif how == "device": members["engine.out"] = re.sub(rb'"device": "[a-z]+"', b'"device": "tpu"', members["engine.out"])
+    elif how == "nodevice": members["engine.out"] = members["engine.out"].replace(b'"device"', b'"devise"')
+    elif how == "wall": members["engine.out"] = re.sub(rb'"wall_seconds": [0-9.]+', b'"wall_seconds": "1"', members["engine.out"])
     elif how == "badhex": members["000000.trace"] = b"out(zz)"
     out = io.BytesIO()
     with tarfile.open(fileobj=out, mode="w:gz") as tf:
@@ -159,12 +165,52 @@ def test_cuda_asked_on_a_peer_without_a_gpu_still_gives_the_cpu_result(fake, gen
     assert [r["stdout"] for r in results] == [r["stdout"] for r in genuine[3][0][:2]]
 
 
-@pytest.mark.parametrize("how", ["extra", "traversal", "truncated", "circuit", "job", "notout", "badhex"])
+@pytest.mark.parametrize("how", ["extra", "traversal", "truncated", "circuit", "job", "notout", "badhex", "device", "nodevice", "wall"])
 def test_a_damaged_or_hostile_reply_is_refused(fake, genuine, how):
     peer = offload.Peer(f"x-{how}")
     with pytest.raises(OffloadError) as e:
         peer.run_engine(SCRIPTS, tokens=how != "notout")   # notout: the recorded full traces, though only outputs were asked for
     assert "\n" not in str(e.value) and str(e.value)
+
+
+def test_a_helper_that_keeps_the_pipes_does_not_hold_the_call(fake, genuine):
+    t = time.time()
+    results, _ = offload.Peer("leaky").run_engine(SCRIPTS, tokens=True)
+    assert time.time() - t < 15 and [r["stdout"] for r in results] == [r["stdout"] for r in genuine[3][0]]
+
+
+def test_a_dead_client_ends_the_engine_and_leaves_no_files(tmp_path, monkeypatch):
+    """The remote script alone, its reader gone in the middle of a batch (what sshd does when the client dies)."""
+    c = tmp_path / "tmk-os"
+    os.makedirs(c / "engine-aa")
+    script(c / "engine-aa" / "tmk_engine", f"#!/bin/sh\necho $$ > {tmp_path}/pid\nexec sleep 60\n")
+    (c / "model-bb.bin").write_bytes(b"x")
+    command = offload._command(offload._RUN.replace("sleep 5", "sleep 0.2"), "aa", "bb", "cpu", "-", "60", "1", "1")
+    with offload._batch_tar(["start"]) as stdin:
+        p = subprocess.Popen(["sh", "-c", command], stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             env={**os.environ, "XDG_CACHE_HOME": str(tmp_path)})
+    until = time.time() + 10
+    while not ((tmp_path / "pid").exists() and (tmp_path / "pid").read_text().strip()) and time.time() < until:
+        time.sleep(0.02)
+    pid = int((tmp_path / "pid").read_text())
+    p.stdout.close()
+    p.wait(timeout=10)
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+    assert sorted(os.listdir(c)) == ["engine-aa", "model-bb.bin"]
+
+
+def test_no_fastpath_reaches_the_peer(fake, genuine):
+    _, info = genuine[0].run_engine(["uname\n"], fastpath=False)
+    assert info["model"]["fastpath"] is False and info["model"]["circuit"] == "none"
+
+
+def test_a_build_that_changes_while_it_is_sent_is_not_sent(fake, monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    hashes = iter(["1" * 16, "2" * 16])
+    monkeypatch.setattr(offload, "_model_hash", lambda path: next(hashes))
+    with pytest.raises(OffloadError, match="changed while"):
+        offload.Peer("somehost").run_engine(["uname\n"])
 
 
 def test_noise_before_the_marker_is_skipped(fake, genuine):

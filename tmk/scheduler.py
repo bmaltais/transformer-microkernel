@@ -8,8 +8,8 @@ queue, so a CPU batch, a GPU batch and a remote batch run at the same time and n
   background work.
 * `place()` is the whole placement rule and is a pure function. A live shell is not placed: it always runs on the CPU (one GPU thread
   is about 60 times slower than a core), see tmk/shell.py.
-* The remote is any object with `.name` and `.run_engine(scripts, *, model, tokens, max_gen, timeout, device) -> (results, info)`
-  that raises when it fails (tmk/offload.py: `OffloadError`). A failed remote batch runs locally and `info["fallback"]` says why."""
+* The remote is any object with `.name` and `.run_engine(scripts, *, model, tokens, max_gen, timeout, device, fastpath) ->
+  (results, info)` that raises when it fails (tmk/offload.py: `OffloadError`). A failed remote batch runs locally and `info["fallback"]` says why."""
 
 from __future__ import annotations
 
@@ -83,7 +83,7 @@ class _Lane:
         self.q: queue.PriorityQueue = queue.PriorityQueue()
         self.seq = itertools.count()
         self.lock = threading.Lock()
-        self.pending, self.procs, self.killed = 0, set(), False
+        self.pending, self.procs, self.killed, self.stopped = 0, set(), False, False
         self.thread: threading.Thread | None = None
 
     @property
@@ -92,11 +92,13 @@ class _Lane:
 
     def put(self, priority: int, fut: Future, fn) -> None:
         with self.lock:
+            if self.stopped:   # checked where stop() sets it: a batch after the stop item would never run and never resolve
+                raise RuntimeError("the scheduler is closed")
             self.pending += 1
             if self.thread is None:
                 self.thread = threading.Thread(target=self._loop, name=f"tmk-lane-{self.name}", daemon=True)
                 self.thread.start()
-        self.q.put((priority, next(self.seq), fut, fn))
+            self.q.put((priority, next(self.seq), fut, fn))
 
     def track(self, proc) -> None:
         """run_engine's on_start: remember the engine, so stop(cancel=True) can end it."""
@@ -122,6 +124,8 @@ class _Lane:
                     self.pending -= 1
 
     def stop(self, cancel: bool) -> None:
+        with self.lock:
+            self.stopped = True
         if cancel:
             while True:   # first the queue (the worker is busy with the running batch, so nothing new starts), then the engines
                 try:
@@ -129,7 +133,8 @@ class _Lane:
                 except queue.Empty:
                     break
                 if fut is not None:
-                    fut.cancel()
+                    if fut.cancel():
+                        fut.set_running_or_notify_cancel()   # or wait() and as_completed() never count it as done
                     with self.lock:
                         self.pending -= 1
             with self.lock:
@@ -149,7 +154,6 @@ class Scheduler:
         bg = background_cpus(hw)
         self.lanes = {name: _Lane(name, bg) for name in LANES}
         self.bg_jobs = len(bg) if bg else None
-        self.closed = False
 
     # ------------------------------------------------------------------ placement
     def _hw(self, n: int, jobs: int) -> Hardware:
@@ -160,16 +164,21 @@ class Scheduler:
         hw = probe(gpu=False)
         return probe(gpu=True) if backend().device != "cpu" and n >= hw.cuda_min(jobs) else hw
 
-    def _lane_for(self, n: int, device: str | None, jobs: int, remote=None, timeout=None) -> str:
+    def _lane_for(self, n: int, device: str | None, jobs: int, remote=None) -> str:
         b = backend().device
         if device == "remote" and remote is None:
             raise ValueError("no remote is configured")
         if b == "cpu":   # this machine's GPU is never opened; a batch big enough for one may still go to the remote
             device = "cpu" if device == "cuda" else (device or "auto")
         device, hw = device or b, self._hw(n, jobs)
-        if b == "cpu" or timeout:   # the engine runs sessions with a wall-clock limit on the CPU
+        if b == "cpu":
             hw = replace(hw, gpu=None)
         return place(n, hw, device, jobs, self.lanes["cuda"].busy, remote)
+
+    @staticmethod
+    def _remote_device(device: str | None) -> str:
+        """The peer's --device: what was asked for, or --cuda. "remote" is our word, and --cpu is about this machine's GPU."""
+        return device if device in ("cpu", "cuda") else "cuda" if backend().device == "cuda" else "auto"
 
     def explain(self) -> str:
         return explain(self.hw or probe(gpu=backend().device != "cpu"), self.remote)
@@ -178,12 +187,10 @@ class Scheduler:
     def submit(self, scripts, *, model=KERNEL_BIN, tokens=False, max_gen=None, timeout=None, device=None, priority=NORMAL,
                threads=1, jobs=None) -> Future:
         """Queue a batch on its lane (background priority, off the foreground's core) and return a Future of (results, info).
-        tokens=True keeps each session's token trace in its result. Future.cancel() works until the batch starts."""
-        if self.closed:
-            raise RuntimeError("the scheduler is closed")
+        tokens=True keeps each session's token trace in its result; timeout is the seconds the whole batch may take. Future.cancel() works until the batch starts."""
         scripts = list(scripts)
         jobs = jobs or self.bg_jobs or self._hw(0, 1).logical_cores
-        lane = self._lane_for(len(scripts), device, jobs, self.remote, timeout)
+        lane = self._lane_for(len(scripts), device, jobs, self.remote)
         fut: Future = Future()
         self.lanes[lane].put(priority, fut, lambda: self._execute(lane, scripts, model, tokens, max_gen, timeout, device, threads, jobs))
         return fut
@@ -192,7 +199,7 @@ class Scheduler:
         """A foreground batch: runs now, on the caller's thread, at normal priority and with every core (not queued, not lowered)."""
         scripts = list(scripts)
         jobs = jobs or self._hw(0, 1).logical_cores
-        lane = self._lane_for(len(scripts), device, jobs, self.remote, timeout)
+        lane = self._lane_for(len(scripts), device, jobs, self.remote)
         return self._execute(lane, scripts, model, tokens, max_gen, timeout, device, threads, jobs)
 
     def _execute(self, lane, scripts, model, tokens, max_gen, timeout, device, threads, jobs):
@@ -201,12 +208,12 @@ class Scheduler:
         if lane == "remote":
             try:
                 res, info = self.remote.run_engine(scripts, model=model, tokens=tokens, max_gen=max_gen, timeout=timeout,
-                                                   device=device if device in ("cpu", "cuda") else "auto")   # "remote" is ours, not its
+                                                   device=self._remote_device(device), fastpath=backend().fastpath)
                 return res, {**info, "lane": "remote"}
             except Exception as e:   # noqa: BLE001 - OffloadError, or anything the remote's transport raises
                 fallback = f"{self.remote.name}: {e}"
                 log.warning("offload failed, running locally: %s", fallback)
-            lane = self._lane_for(len(scripts), device if device != "remote" else None, jobs, timeout=timeout)
+            lane = self._lane_for(len(scripts), device if device != "remote" else None, jobs)
         res, info = self.runner(scripts, threads=threads, jobs=jobs, model=model, tokens=tokens, max_gen=max_gen, timeout=timeout,
                                 device=lane, on_start=self.lanes[lane].track)
         info = {**info, "lane": lane, "device": (info.get("model") or {}).get("device", lane)}
@@ -219,7 +226,6 @@ class Scheduler:
         """Stop the lanes. cancel=False lets what is queued finish; cancel=True cancels the queued batches and kills the engines
         that run (their futures fail), so no process and no temp dir is left. A batch running on a remote cannot be ended from
         here: its lane thread is a daemon and its result is dropped."""
-        self.closed = True
         for lane in self.lanes.values():
             lane.stop(cancel)
         for lane in self.lanes.values():

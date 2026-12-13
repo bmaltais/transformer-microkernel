@@ -9,7 +9,7 @@ out=$1
 hull=${2:-$src/../vendor/transformer-vm/transformer_vm/attention}
 fused=
 [ -f "$out/tmk_circuit.h" ] && fused=-DTMK_FUSED
-cxx=${CXX:-g++}
+cxx=${CXX:-g++}   # unquoted below: it may be "ccache g++" or carry flags
 exe= ldl= link=
 case $(uname -s) in
   MINGW*|MSYS*|CYGWIN*) exe=.exe link="-static -Wl,--stack,8388608" ;;   # one self-contained exe; a thread gets the 8 MiB stack Linux gives
@@ -17,10 +17,10 @@ case $(uname -s) in
 esac
 march=${TMK_MARCH:-native}
 for flag in "-march=$march" "-mcpu=$march"; do   # Apple clang on arm64 only knows -mcpu=native
-  if echo 'int main() { return 0; }' | "$cxx" -x c++ "$flag" -fsyntax-only - 2>/dev/null; then arch=$flag; break; fi
+  if echo 'int main() { return 0; }' | $cxx -x c++ "$flag" -fsyntax-only - 2>/dev/null; then arch=$flag; break; fi
 done
 # shellcheck disable=SC2086
-"$cxx" -O3 ${arch:-} -std=c++17 -pthread -Wall -Wextra $fused -isystem "$hull" -I"$out" \
+$cxx -O3 ${arch:-} -std=c++17 -pthread -Wall -Wextra $fused -isystem "$hull" -I"$out" \
   -o "$out/tmk_engine.new$exe" "$src/tmk_engine.cpp" $link $ldl
 mv "$out/tmk_engine.new$exe" "$out/tmk_engine$exe"
 rm -f "$out/libtmk_cuda.so"

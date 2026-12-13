@@ -314,7 +314,7 @@ def main():
     stats = {
         "sessions": len(res), "prompt_tokens": sum(r["prompt_tokens"] for r in res),
         "generated_tokens": gen, "engine_wall_seconds": info["wall_seconds"],
-        "aggregate_tok_per_s": round(gen / info["wall_seconds"], 1), "threads_per_session": a.threads,
+        "aggregate_tok_per_s": round(gen / max(info["wall_seconds"], 1e-4), 1), "threads_per_session": a.threads,
         "workers": info["workers"], "ran_on": ran_on(info),
     }
     if a.verify:
