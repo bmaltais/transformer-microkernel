@@ -256,7 +256,7 @@ def test_the_dry_run_starts_a_tool_with_no_arguments_and_refuses_one_that_never_
     assert not res["ok"] and res["stage"] == "tas" and "dry run" in res["error"] and "end on empty input" in res["error"], res
     assert rt.tools() == tools and "spin" not in rt.commands() and state_of(rt) == before   # the session goes on, nothing changed
     assert out(rt, "twice yes") == "yes\nyes\n"
-    res = build(rt, "negret", "int negret() {\n  puts(\"x\");\n  return 0 - 1;\n}\n")     # a negative status reads as 'command not found'
+    res = build(rt, "negret", "int negret() {\n  puts(\"x\");\n  return 0 - 1;\n}\n")
     assert res["ok"] and "not found" not in rt.run("negret")["text"], res      # a negative exit status becomes 1
     hang = "int hang(int argc, char **argv) {\n  if (argc < 2) return 0;\n  while (1) argc = argc + 1;\n  return 0;\n}\n"
     built(rt, "hang", hang)                                         # ends on empty input, so the dry run lets it in
