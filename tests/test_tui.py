@@ -4,6 +4,7 @@ import contextlib
 import os
 import sys
 import threading
+import types
 
 import pytest
 
@@ -15,6 +16,13 @@ from textual.widgets import Button, Checkbox, DataTable, Input, Select, Static  
 from tmk import tui  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def home(tmp_path, monkeypatch):
+    """No Omarchy theme from the machine running the tests: the plain look unless a test writes one."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    return tmp_path / "home"
+
+
 class FakeCockpit:
     """The Cockpit contract of docs/ARCHITECTURE.md, with a turn that can be made to block."""
 
@@ -23,7 +31,9 @@ class FakeCockpit:
         self.subs, self.sent, self.ui_calls = [], [], []
         self.cancelled, self.release = threading.Event(), threading.Event()
         self.words = ["cat", "ls", "/home/", "/hub", "/home/a", "/home/b"]
-        self.n = 0
+        self.n = 1                                       # events() holds id 1
+        self.router = types.SimpleNamespace(scores=self.scores)
+        self.read_in = set()                             # the threads that read layers, pins and scores
 
     def events(self, since=0):
         return [{"id": 1, "turn": 0, "type": "output", "text": "a note from startup", "cmd": "startup"}]
@@ -65,7 +75,22 @@ class FakeCockpit:
 
     def telemetry(self):
         return {"busy": False, "tok_s": 12.5, "context_tokens": 1234, "instructions": 99000, "tools": ["roll"], "weights_mb": 45.2,
-                "brain": "claude", "post": "ok a1b2", "net": False}
+                "brain": "claude", "post": "ok a1b2", "net": False, "engine_mb": 212.4, "refreshes": 0, "dma_reads": 41,
+                "dma_read_bytes": 180234, "dma_writes": 9, "dma_write_bytes": 40211}
+
+    def scores(self):
+        self.read_in.add(threading.get_ident())
+        return [{"task": "command", "brain": "claude", "tries": 12, "passes": 11, "seconds": 60.2, "avg_seconds": 5.017, "why": ""},
+                {"task": "build", "brain": "gemma", "tries": 4, "passes": 2, "seconds": 80.0, "avg_seconds": 20.0, "why": "tc: bad type"}]
+
+    def pins(self):
+        self.read_in.add(threading.get_ident())
+        return ["dice", "files"]
+
+    def layers(self):
+        self.read_in.add(threading.get_ident())
+        return {"layers": [{"name": "base", "type": "BASE", "bytes": 179863987}, {"name": "user-fs.tmk", "type": "USER_FS", "bytes": 2310}],
+                "tools": ["dice", "roll"]}
 
 
 @contextlib.asynccontextmanager
@@ -435,3 +460,384 @@ def test_a_brains_fetch_is_folded_to_a_few_lines_but_the_users_own_output_is_who
             assert '{"commit": 6}' in out and "40 lines" in out and "the brain has the whole text" in out
     run(go())
 
+
+
+# ---- layout, function keys and panels --------------------------------------------------------------------------------------------
+SIZES = [(60, 15), (80, 24), (100, 30), (120, 36), (200, 50)]
+
+
+def words(w):
+    return "".join(str(s.content) for s in w.query(Static) if s.display).replace(" ", "")
+
+
+def panel_text(app):
+    return "\n".join(str(w.content) for w in app.query("#panel Static"))
+
+
+def write_theme(home, bg="#101820", fg="#e0e0e0", accent="#ff8800"):
+    cur = home / ".local" / "state" / "omarchy" / "current"
+    (cur / "theme").mkdir(parents=True, exist_ok=True)
+    (cur / "theme.name").write_text("test\n")
+    (cur / "theme" / "colors.toml").write_text(f'background = "{bg}"\nforeground = "{fg}"\naccent = "{accent}"\n')
+
+
+def unthemed(home):
+    cur = home / ".local" / "state" / "omarchy" / "current"
+    (cur / "theme.name").unlink()
+    (cur / "theme" / "colors.toml").unlink()
+
+
+@pytest.mark.parametrize("width", [60, 120])
+def test_the_key_bar_lists_all_six_keys_and_fits(width):
+    async def go():
+        async with session(FakeCockpit(), size=(width, 20)) as (app, pilot):
+            await pilot.pause(0.1)                                   # the breakpoint classes come with the first resize
+            keys = list(app.query(tui.Key))
+            labels = [words(k) for k in keys]
+            assert [k.key for k in keys] == ["f1", "f2", "f3", "f4", "f5", "f10"]
+            assert labels == ["F1Help", "F2Stats", "F3Canvas", "F4Brains", "F5Layers/Tools" if width >= tui.WIDE else "F5Layers", "F10Quit"]
+            assert max(k.region.right for k in keys) <= width and all(k.region.height == 1 for k in keys)
+    run(go())
+
+
+@pytest.mark.parametrize("size", SIZES)
+def test_nothing_leaves_the_screen_and_the_prompt_and_key_bar_stay_visible(size):
+    async def go():
+        async with session(FakeCockpit(), size=size) as (app, pilot):
+            w, h = size
+            for key in (None, "f1", "f2"):
+                if key:
+                    await pilot.press(key)
+                    await until(pilot, lambda: app.query("#panel > .body"), "the panel")
+                await pilot.pause(0.05)
+                for sel in ("#main", "#transcript", "#side", "#promptrow", "#status", "#keys", "#panel", "#prompt"):
+                    wd = app.query_one(sel)
+                    if wd.display and (sel != "#transcript" or not app.screen.has_class("-open") or w >= tui.WIDE):
+                        r = wd.region
+                        assert r.x >= 0 and r.y >= 0 and r.right <= w and r.bottom <= h and r.height > 0, (sel, r, size)
+                assert app.query_one("#keys").region.bottom == h and app.query_one("#prompt").region.height == 1
+                assert app.query_one("#telemetry").display == (w >= tui.WIDE and not app.panel)
+                assert app.screen.has_class("-compact" if w < 100 else "-roomy" if w >= 150 else "-wide")
+                assert app.screen.has_class("-short" if h < 20 else "-tall")
+    run(go())
+
+
+def test_f_keys_toggle_switch_and_esc_closes_with_the_focus_back_on_the_prompt():
+    async def go():
+        async with session(FakeCockpit()) as (app, pilot):
+            for key, name in (("f1", "help"), ("f2", "stats"), ("f3", "canvas"), ("f4", "brains"), ("f5", "layers")):
+                await pilot.press(key)
+                assert app.panel == name and app.screen.has_class("-open") and app.query_one("#panel").display
+                assert app.focused is prompt(app)
+                assert [k.name for k in app.query(".key.-on")] == [name]
+                await pilot.press(key)
+                assert app.panel is None and not app.query_one("#panel").display and not app.query(".key.-on")
+                assert app.focused is prompt(app)
+            await pilot.press("f1", "f2")
+            assert app.panel == "stats"
+            await pilot.press("escape")
+            assert app.panel is None and app.focused is prompt(app)
+            await pilot.press("f1", "ctrl+r")                  # Esc ends the search first, and only then closes the panel
+            await pilot.press("escape")
+            assert app.panel == "help" and not app.query_one("#search").display
+            await pilot.press("escape")
+            assert app.panel is None
+    run(go())
+
+
+def test_f_keys_work_while_a_turn_runs_and_with_the_focus_in_a_form():
+    async def go():
+        fc = FakeCockpit(block=True)
+        async with session(fc) as (app, pilot):
+            table_ui(fc)
+            await until(pilot, lambda: app.query(DataTable), "the table")
+            app.query_one(DataTable).focus()
+            await pilot.press("f4")
+            assert app.panel == "brains" and isinstance(app.focused, DataTable)
+            await pilot.press("f4")
+            await typed(pilot, "slow")
+            await pilot.press("enter")
+            await until(pilot, lambda: app.turn is not None, "the turn")
+            await pilot.press("f2")
+            assert app.panel == "stats"
+            await pilot.press("f5")
+            assert app.panel == "layers"
+            fc.cancelled.set()
+            await until(pilot, lambda: app.turn is None, "the end")
+    run(go())
+
+
+def test_f_keys_work_in_a_form_field():
+    async def go():
+        fc = FakeCockpit()
+        async with session(fc) as (app, pilot):
+            fc.emit("ui", ui="u2", pinned=None, payload={"title": "T", "blocks": [
+                {"type": "form", "submit": {"run": "x"}, "fields": [
+                    {"name": "who", "type": "text"}, {"name": "kind", "type": "select", "options": ["a", "b"]}]}]})
+            await until(pilot, lambda: app.query(Select), "the form")
+            for w in (app.query(Input).last(), app.query(Select).first()):
+                w.focus()
+                await pilot.pause()
+                await pilot.press("f2")
+                assert app.panel == "stats"
+                await pilot.press("f2")
+                assert app.panel is None
+    run(go())
+
+
+def test_clicking_a_key_does_what_the_key_does():
+    async def go():
+        async with session(FakeCockpit()) as (app, pilot):
+            r = app.query(tui.Key)[3].region
+            await pilot.click(offset=(r.x + 1, r.y))
+            assert app.panel == "brains" and app.focused is prompt(app)
+            await pilot.click(offset=(r.x + 1, r.y))
+            assert app.panel is None
+            app.exit = lambda *a, **k: left.append(1)
+            r = app.query(tui.Key)[5].region
+            await pilot.click(offset=(r.x + 1, r.y))
+            await until(pilot, lambda: left, "the exit")
+    left = []
+    run(go())
+
+
+def test_f10_leaves_even_with_text_on_the_line():
+    async def go():
+        async with session(FakeCockpit()) as (app, pilot):
+            app.exit = lambda *a, **k: left.append(1)
+            await typed(pilot, "half a line")
+            await pilot.press("f10")
+            await until(pilot, lambda: left, "the exit")
+    left = []
+    run(go())
+
+
+def test_a_compact_screen_gives_an_open_panel_the_whole_area_and_the_prompt_keeps_working():
+    async def go():
+        fc = FakeCockpit()
+        async with session(fc, size=(70, 20)) as (app, pilot):
+            await pilot.press("f2")
+            assert not app.query_one("#transcript").display and app.query_one("#side").region.width == 70 and app.focused is prompt(app)
+            await typed(pilot, "ls")
+            await pilot.press("enter")
+            await until(pilot, lambda: fc.sent and app.turn is None and app.panel is None, "the turn")
+            assert app.query_one("#transcript").display and "ran ls" in shown(app)       # the answer shows: the panel made room
+            await pilot.press("f2")
+            await until(pilot, lambda: "local 100%" in panel_text(app), "the stats")
+            await pilot.press("escape")
+            assert app.query_one("#transcript").display
+    run(go())
+
+
+def test_a_line_typed_over_a_compact_panel_closes_it_so_the_answer_shows_but_a_wide_panel_stays():
+    async def go():
+        for size, stays in (((80, 24), False), ((120, 36), True)):
+            async with session(FakeCockpit(), size=size) as (app, pilot):
+                await pilot.pause(0.1)
+                await pilot.press("f2")
+                await typed(pilot, "ls")
+                await pilot.press("enter")
+                await until(pilot, lambda: "ran ls" in shown(app) and app.turn is None, "the output")
+                await until(pilot, lambda stays=stays: (app.panel == "stats") is stays, "the panel")
+                assert app.query_one("#transcript").display and app.focused is prompt(app)
+    run(go())
+
+
+def test_page_keys_scroll_the_open_panel_else_the_transcript():
+    async def go():
+        async with session(FakeCockpit(), size=(60, 15)) as (app, pilot):
+            await pilot.press("f1")
+            await until(pilot, lambda: app.query("#panel > .body") and app.query_one("#panel").max_scroll_y > 0, "a long panel")
+            await pilot.press("pagedown")
+            await until(pilot, lambda: app.query_one("#panel").scroll_y > 0, "the scroll")
+            await pilot.press("pagedown", "pageup", "pageup", "pageup")
+            assert app.query_one("#panel").scroll_y == 0
+    run(go())
+
+
+def test_stats_show_the_turns_of_the_session_including_a_brain_turn():
+    async def go():
+        fc = FakeCockpit()
+        async with session(fc) as (app, pilot):
+            await pilot.press("f2")
+            await until(pilot, lambda: "no turns yet" in panel_text(app), "the empty state")
+            await typed(pilot, "ls")
+            await pilot.press("enter")
+            await until(pilot, lambda: app.turn is None and fc.sent, "the local turn")
+            fc.emit("input", text="?what")
+            fc.emit("status", text="claude is working", working=True, brain="claude")
+            fc.emit("output", text="x", cmd="cat f", tokens=4000, seconds=0.2)
+            fc.emit("done", ok=True, cancelled=False, seconds=5.0)
+            await until(pilot, lambda: "brain 50%  (1)" in panel_text(app), "the brain turn")
+            text = panel_text(app)
+            for part in ("Tokens per turn", "local 50%  (1)", "5.00 s on average", "Latency per command", "cat",
+                         "engine RSS", "212 MB", "41 (180 KB)", "9 (40.2 KB)", "context tokens  1,234", "dice, roll", "tok/s"):
+                assert part in text, part
+    run(go())
+
+
+def test_the_canvas_keeps_eight_cards_newest_first_updates_while_open_and_fires_callbacks():
+    async def go():
+        fc = FakeCockpit()
+        async with session(fc) as (app, pilot):
+            def card(i, view=None):
+                fc.emit("ui", ui=f"u{i}", pinned=None, view=view, payload={"title": f"card {i}", "blocks": [
+                    {"type": "button", "label": f"go {i}", "on_click": {"ask": "x"}}]})
+            await pilot.press("f3")
+            await until(pilot, lambda: "Nothing drawn yet" in panel_text(app), "the empty hint")
+            for i in range(10):
+                card(i)
+            card(20, view="brains")
+            card(21, view="brains")                              # the same view: the older card goes
+            await pilot.pause(0.2)
+            assert len(app.query("#transcript .ui")) == 10                       # the two views are not in the transcript
+            titles = lambda: [c.border_title for c in app.query("#cards > .ui")]   # noqa: E731
+            await until(pilot, lambda: titles()[:1] == ["card 21"], "the newest card on top")
+            assert titles() == ["card 21", "card 9", "card 8", "card 7", "card 6", "card 5", "card 4", "card 3"]
+            await pilot.press("escape", "f3")                    # reopened: the same eight, built again from the events
+            await until(pilot, lambda: len(titles()) == 8, "the cards")
+            assert titles()[:2] == ["card 21", "card 9"]
+            card(30)
+            await until(pilot, lambda: titles()[:1] == ["card 30"], "a card that came while open")
+            assert len(titles()) == 8
+            next(b for b in app.query("#cards Button")).press()
+            await until(pilot, lambda: fc.ui_calls, "the callback")
+            assert fc.ui_calls[0][:2] == ("u30", 0)
+            await until(pilot, lambda: [b.pin for b in app.query(".pinbtn")] == ["dice", "files"] and app.turn is None, "the pins")
+            list(app.query(".pinbtn"))[0].press()
+            await until(pilot, lambda: (":open dice", []) in fc.sent, "the pin opening")
+            await until(pilot, lambda: app.turn is None, "the end of the opening")
+            await pilot.press("shift+tab")                       # the panel's widgets are in the tab walk, before the prompt
+            assert app.focused is not prompt(app) and any(a.id == "panel" for a in app.focused.ancestors)
+    run(go())
+
+
+def test_brains_and_layers_panels_read_on_the_poller_thread():
+    async def go():
+        fc = FakeCockpit()
+        async with session(fc) as (app, pilot):
+            await pilot.press("f4")
+            await until(pilot, lambda: "92%" in panel_text(app), "the scorecard")
+            text = panel_text(app)
+            assert "active brain" in text and "command / claude" in text and "50%" in text and "last failure: tc: bad type" in text
+            await pilot.press("f5")
+            await until(pilot, lambda: "user-fs.tmk" in panel_text(app), "the layers")
+            text = panel_text(app)
+            assert "USER_FS" in text and "2.3 KB" in text and "180 MB" in text and "dice, roll" in text
+            assert fc.read_in and threading.get_ident() not in fc.read_in
+    run(go())
+
+
+class Bare(FakeCockpit):
+    """A cockpit that lacks a method (router, layers), or whose method fails."""
+    layers = None
+
+    def __init__(self):
+        super().__init__()
+        self.router = None
+
+    def pins(self):
+        raise RuntimeError("boom")
+
+
+def test_a_cockpit_without_layers_router_or_pins_shows_one_dim_line_and_no_exception():
+    async def go():
+        async with session(Bare()) as (app, pilot):
+            for key, part in (("f4", "scorecard: not available"), ("f5", "layers: unavailable"), ("f3", "pinned UIs: unavailable"),
+                              ("f2", "tools")):
+                await pilot.press(key)
+                await until(pilot, lambda part=part: part in panel_text(app), part)
+                await pilot.press(key)
+            assert app.is_running
+    run(go())
+
+
+def test_help_lists_the_keys_and_the_typed_commands():
+    async def go():
+        async with session(FakeCockpit()) as (app, pilot):
+            await pilot.press("f1")
+            await until(pilot, lambda: "Typed commands" in panel_text(app), "the help")
+            text = panel_text(app)
+            for part in ("F10", "Ctrl+R", "Ctrl+C", "@path", ":pins", "list pinned UIs", ":open NAME"):
+                assert part in text, part
+    run(go())
+
+
+def test_the_summary_pane_groups_its_rows_and_last_post_reads_as_a_verdict():
+    assert tui.fmt({"ok": True, "why": "", "seed": "a1b2", "seconds": 0.4}) == "ok (0.4 s)"
+    assert tui.fmt({"ok": False, "why": "tc: x"}) == "FAILED: tc: x" and tui.fmt({"ok": False}) == "FAILED"
+    assert tui.fmt({"ok": True}) == "ok"
+    assert tui.fmt("ok a1b2") == "ok a1b2" and tui.fmt({"a": 1}) == "a=1" and tui.fmt(None) == "-"
+
+    async def go():
+        async with session(FakeCockpit()) as (app, pilot):
+            await until(pilot, lambda: app.tele, "telemetry")
+            await pilot.pause(0.1)
+            rows = str(app.query_one("#telemetry").content).split("\n")
+            assert rows[0] == "idle" and rows[1] == "" and "" in rows[2:]
+            assert rows.index("") < rows.index(next(r for r in rows if r.startswith("grown tools")))
+    run(go())
+
+
+def test_the_transcript_lines_carry_classes_and_turns_are_apart():
+    async def go():
+        fc = FakeCockpit()
+        async with session(fc) as (app, pilot):
+            fc.emit("input", text="hi")
+            fc.emit("say", text="[b]yo[/b]", brain="claude")
+            fc.emit("error", text="bad")
+            fc.emit("done", ok=False, cancelled=False, seconds=1)
+            fc.emit("done", ok=True, cancelled=True, seconds=1)
+            await until(pilot, lambda: "cancelled after" in shown(app), "the events")
+            cls = lambda text: next(w for w in app.query("#transcript Static") if text in str(w.content)).classes   # noqa: E731
+            assert "me" in cls("> hi") and "err" in cls("error: bad") and "err" in cls("turn failed") and "warn" in cls("cancelled after")
+            say = next(w for w in app.query("#transcript Static") if "claude:" in str(w.content))
+            assert say.content.spans and str(say.content) == "claude: [b]yo[/b]"
+            assert app.query(".me").first().styles.margin.top == 1
+    run(go())
+
+
+def test_off_omarchy_the_terminal_owns_the_palette_and_on_omarchy_the_theme_does_live_both_ways(home):
+    async def go():
+        async with session(FakeCockpit()) as (app, pilot):
+            assert app.ansi_color is True and app.theme == "textual-dark"
+            assert app.screen.styles.background.ansi == -1 and "reverse" in str(app.query_one("#status").styles.text_style)
+            fc_say = app.cockpit
+            fc_say.emit("input", text="hi")
+            write_theme(home)
+            await app.poll_theme()
+            await pilot.pause(0.1)
+            th = tui.theme.load()
+            assert app.query(".me").first().styles.color.hex == th.ink["accent"].upper()
+            assert app.ansi_color is False and app.theme != "textual-dark" and app.ink == th.ink
+            assert app.screen.styles.background.hex == th.ink["bg"].upper()
+            assert app.query_one("#status").styles.background.hex == th.ink["raised"].upper()
+            assert "reverse" not in str(app.query_one("#status").styles.text_style)
+            write_theme(home, bg="#fdf6e3", fg="#222222", accent="#aa3300")      # a theme change recolours the running screen
+            await app.poll_theme()
+            await pilot.pause(0.1)
+            assert app.screen.styles.background.hex == tui.theme.load().ink["bg"].upper() != th.ink["bg"].upper()
+            await pilot.press("f2")
+            await app.poll_theme()
+            unthemed(home)
+            await app.poll_theme()
+            await pilot.pause(0.1)
+            assert app.ansi_color is True and app.theme == "textual-dark" and app.screen.styles.background.ansi == -1
+            assert app.panel == "stats" and "Tokens per turn" in panel_text(app)
+    run(go())
+
+
+def test_a_themed_start_uses_the_theme_from_the_first_frame(home):
+    write_theme(home)
+
+    async def go():
+        fc = FakeCockpit()
+        async with session(fc) as (app, pilot):
+            ink = tui.theme.load().ink
+            fc.emit("input", text="hi")
+            fc.emit("error", text="bad")
+            await until(pilot, lambda: "error: bad" in shown(app), "the lines")
+            assert app.ansi_color is False and app.screen.styles.background.hex == ink["bg"].upper()
+            assert app.query(".me").first().styles.color.hex == ink["accent"].upper()
+            assert app.query(".err").first().styles.color.hex == ink["err"].upper()
+    run(go())

@@ -1058,6 +1058,9 @@ class Cockpit:
             pool = set(self.runtime.paths(word))
         return sorted(p for p in pool if p.startswith(word))
 
+    def layers(self):
+        return {"layers": self.runtime.layers(), "tools": sorted(self.runtime.tools())}
+
     def telemetry(self):
         return {**self.runtime.stats(), "busy": self._running, "brain": self._brain, "net": self.net is not None,
                 "reflexes": self.reflexes.live() if self.reflexes is not None else 0, "reflex_hits": self._hits,

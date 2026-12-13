@@ -63,6 +63,9 @@ class FakeRuntime:
     def paths(self, prefix):
         return [n for n, _, _ in self.files if n.startswith(prefix)]
 
+    def layers(self):
+        return [{"name": "base", "type": "BASE", "bytes": 1}]
+
     def cwd(self):
         return self.where
 
@@ -139,6 +142,12 @@ def make(tmp_path):
 
 def texts(ck, type_="output"):
     return [e["text"] for e in ck.events() if e["type"] == type_]
+
+
+def test_layers_pairs_the_runtime_layers_with_the_sorted_tools(make):
+    ck, rt = make()
+    rt.grown = {"b", "a"}
+    assert ck.layers() == {"layers": [{"name": "base", "type": "BASE", "bytes": 1}], "tools": ["a", "b"]}
 
 
 def test_native_command_goes_to_the_kernel_without_a_brain(make):

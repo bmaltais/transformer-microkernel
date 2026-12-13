@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from tmk import webui
+from tmk import theme, webui
 from tmk.brains import Attachment
 from tmk.cockpit import Busy
 from tmk.ui_schema import UIError
@@ -93,6 +93,28 @@ class FakeCockpit:
 
     def complete(self, text):
         return [w for w in ("ls", "list", "cat") if w.startswith(text.split(" ")[-1])]
+
+
+@pytest.fixture(autouse=True)
+def home(tmp_path, monkeypatch):
+    """The host's Omarchy must never leak into a test: an empty $HOME, and no `omarchy font current` subprocess."""
+    h = tmp_path / "home"
+    h.mkdir()
+    monkeypatch.setenv("HOME", str(h))
+    monkeypatch.setattr(theme, "_family", lambda: None)
+    return h
+
+
+def write_theme(home, bg="#101418", fg="#e0e0e0", accent="#58a6ff", size=None):
+    """What Omarchy keeps in ~/.local/state/omarchy/current, plus a ghostty config with the font size."""
+    cur = home / ".local" / "state" / "omarchy" / "current"
+    (cur / "theme").mkdir(parents=True, exist_ok=True)
+    (cur / "theme.name").write_text("test-theme\n")
+    rest = 'blue = "#58a6ff"\nred = "#ff6b6b"\ngreen = "#7ee787"\nyellow = "#e3b341"\nmagenta = "#d2a8ff"\ncyan = "#76e3ea"\n'
+    (cur / "theme" / "colors.toml").write_text(f'background = "{bg}"\nforeground = "{fg}"\naccent = "{accent}"\n{rest}')
+    if size:
+        (home / ".config" / "ghostty").mkdir(parents=True, exist_ok=True)
+        (home / ".config" / "ghostty" / "config").write_text(f"font-size = {size}\n")
 
 
 @pytest.fixture
@@ -186,8 +208,9 @@ def test_page_is_served_with_a_strict_csp_and_no_inline_code(ui):
     assert ui.url == f"http://127.0.0.1:{ui.port}/#token={ui.token}"
 
 
-@pytest.mark.parametrize("path", ["/../tmk/webui.py", "/%2e%2e/webui.py", "/web/../webui.py", "//etc/passwd", "/app.js/../../webui.py",
-                                  "/..%2fwebui.py", "/static/app.js", "/index.html", "/frame/", "/frame/../app.js", "/api/../app.js"])
+@pytest.mark.parametrize("path", ["/../tmk/webui.py", "/theme.css/x", "/stats", "/theme.css%2f..", "/%2e%2e/webui.py", "/web/../webui.py",
+                                  "//etc/passwd", "/app.js/../../webui.py", "/..%2fwebui.py", "/static/app.js", "/index.html", "/frame/",
+                                  "/frame/../app.js", "/api/../app.js"])
 def test_static_paths_are_a_whitelist(ui, path):
     st, _, body = req(ui, "GET", path)
     assert st in (404, 401) and b"import" not in (body if isinstance(body, bytes) else b"")
@@ -195,8 +218,8 @@ def test_static_paths_are_a_whitelist(ui, path):
 
 # ---- token, Host, Origin, body ---------------------------------------------------------------------------------------------
 def test_every_api_call_needs_the_token(ui):
-    for method, path in (("GET", "/api/state"), ("GET", "/api/events"), ("GET", "/api/complete?text=l"), ("POST", "/api/submit"), ("POST", "/api/cancel"),
-                         ("POST", "/api/pin"), ("POST", "/api/frame")):
+    for method, path in (("GET", "/api/state"), ("GET", "/api/events"), ("GET", "/api/complete?text=l"), ("POST", "/api/submit"),
+                         ("POST", "/api/cancel"), ("POST", "/api/pin"), ("POST", "/api/frame"), ("GET", "/api/stats")):
         for tok in (False, "wrong", ui.token[:-1], ui.token + "x"):
             st, _, body = req(ui, method, path, {} if method == "POST" else None, token=tok)
             assert st == 401 and "token" in body["error"], (method, path, tok)
@@ -372,7 +395,8 @@ def test_ui_event_is_forwarded_and_undeclared_ones_are_refused(ui, fake):
     assert st == 400 and "no such callback" in body["error"]
     st, _, body = post(ui, "ui_event", {"ui": "u2", "block": 0})
     assert st == 400
-    for bad in ({"ui": "u1"}, {"ui": "u1", "block": "0"}, {"block": 0}, {"ui": "u1", "block": 0, "values": []}, {"ui": "u1", "block": 0, "event": 3}):
+    for bad in ({"ui": "u1"}, {"ui": "u1", "block": "0"}, {"block": 0}, {"ui": "u1", "block": 0, "values": []},
+                {"ui": "u1", "block": 0, "event": 3}):
         assert post(ui, "ui_event", bad)[0] == 400, bad
 
 
@@ -437,3 +461,106 @@ def test_page_has_a_busy_indicator_and_the_script_drives_it_from_the_turn_events
     css = (WEB / "style.css").read_text()
     assert "@keyframes tmk-spin" in css and "#working[hidden]" in css and "details.fold" in css
 
+
+
+# ---- the desktop theme ------------------------------------------------------------------------------------------------------
+def test_theme_css_is_empty_off_omarchy_and_has_the_static_headers(ui):
+    assert ui._watcher is None                                       # built on first use, not by the constructor
+    st, r, body = req(ui, "GET", "/theme.css", token=False)
+    assert st == 200 and body == b"" and r.getheader("Content-Type") == "text/css; charset=utf-8"
+    assert r.getheader("Cross-Origin-Resource-Policy") == "same-origin" and r.getheader("X-Frame-Options") == "DENY"
+    assert r.getheader("Content-Security-Policy") == webui.PAGE_CSP and r.getheader("Cache-Control") == "no-store"
+    assert r.getheader("X-Content-Type-Options") == "nosniff"
+    assert req(ui, "GET", "/theme.css?v=abc", token=False)[0] == 200
+    assert req(ui, "GET", "/theme.css", token=False, headers={"Host": "evil.example"})[0] == 403
+    assert req(ui, "GET", "/api/state")[2]["theme"] == ""
+
+
+def test_theme_css_carries_palette_font_and_size_of_the_desktop(ui, home, monkeypatch):
+    write_theme(home, size=11)
+    monkeypatch.setattr(theme, "_family", lambda: "Fira Code")
+    st, r, body = req(ui, "GET", "/theme.css", token=False)
+    css = body.decode()
+    assert st == 200 and r.getheader("Cross-Origin-Resource-Policy") == "same-origin"
+    assert css.startswith(":root {") and "--bg: #101418;" in css and "color-scheme: dark;" in css
+    assert '--mono: "Fira Code"' in css and "--size: 11pt;" in css and "--sans: var(--mono);" in css
+    stamp = req(ui, "GET", "/api/state")[2]["theme"]
+    assert re.fullmatch(r"[0-9a-f]{10}", stamp)
+
+
+def test_the_stamp_follows_a_theme_switch_and_is_polled_at_most_every_two_seconds(ui, home):
+    write_theme(home)
+    first = req(ui, "GET", "/api/state")[2]["theme"]
+    write_theme(home, bg="#fafafa", fg="#202020")                    # a switch right after: inside the poll interval, so not seen yet
+    assert req(ui, "GET", "/api/state")[2]["theme"] == first and webui.WebUI.theme_poll == 2.0
+    ui._theme_at -= 1.5                                              # the request above did not start the two seconds again
+    assert req(ui, "GET", "/api/state")[2]["theme"] == first
+    ui._theme_at -= 1.5
+    second = req(ui, "GET", "/api/state")[2]["theme"]
+    ui.theme_poll = 0
+    assert second != first and "color-scheme: light;" in req(ui, "GET", "/theme.css", token=False)[2].decode()
+    assert req(ui, "GET", "/api/state")[2]["theme"] == second        # unchanged files: the same stamp
+
+
+# ---- the stats panel -------------------------------------------------------------------------------------------------------
+def test_stats_needs_the_token_and_has_the_shape(ui, fake):
+    assert req(ui, "GET", "/api/stats", token=False)[0] == 401 and req(ui, "GET", "/api/stats", token="wrong")[0] == 401
+    assert req(ui, "POST", "/api/stats", {})[0] == 405
+    st, _, d = req(ui, "GET", "/api/stats")
+    assert st == 200 and set(d) == {"stats", "telemetry", "layers"}
+    assert d["stats"]["tokens"] == 0 and d["stats"]["series"] == [] and d["stats"]["turns"]["local_pct"] is None
+    assert d["telemetry"]["tok_s"] == 1.5 and d["layers"] == {"layers": [], "tools": []}     # a cockpit without layers() is fine
+    fake.layers = lambda: {"layers": [{"name": "base", "type": "BASE", "bytes": 5}], "tools": ["dice"]}
+    assert req(ui, "GET", "/api/stats")[2]["layers"]["tools"] == ["dice"]
+
+
+def test_stats_count_a_finished_turn_and_replay_the_session_so_far(ui, fake):
+    post(ui, "submit", {"line": "ls -l"})
+    wait_for(lambda: req(ui, "GET", "/api/stats")[2]["stats"]["turns"]["local"] == 1)
+    d = req(ui, "GET", "/api/stats")[2]["stats"]
+    assert d["tokens"] == 3 and d["turns"]["local_pct"] == 100 and d["series"][0]["label"] == "ls -l"
+    assert d["latency"][0]["cmd"] == "ls" and d["latency"][0]["runs"] == 1
+    late = webui.WebUI(fake, port=0).start()                       # a second page server sees the turn that already happened
+    try:
+        assert req(late, "GET", "/api/stats")[2]["stats"]["tokens"] == 3
+    finally:
+        late.stop()
+
+
+def test_metrics_follows_the_cockpit_only_while_the_server_runs(fake):
+    w = webui.WebUI(fake, port=0)
+    assert w.metrics is None and fake._subs == []
+    w.start()
+    assert w.metrics is not None and len(fake._subs) == 2
+    w.stop()
+    assert fake._subs == []
+
+
+# ---- page wiring -----------------------------------------------------------------------------------------------------------
+def test_page_links_the_theme_after_the_stylesheet_and_has_the_stats_button(ui):
+    html = req(ui, "GET", "/", token=False)[2].decode()
+    assert html.index('href="/style.css"') < html.index('href="/theme.css"')
+    assert 'id="stats-btn"' in html and 'aria-controls="panel"' in html and 'aria-expanded="false"' in html and "F2" in html
+    js = (WEB / "app.js").read_text()
+    for needle in ('"/api/stats"', 'e.key === "F2"', "e.preventDefault()", "paintTheme(state.theme)", "/theme.css?v=", "$(\"stats-btn\")"):
+        assert needle in js
+    assert not re.search(r'"F[135]"', js)                          # the browser owns F1, F3 and F5
+    assert "b.stacked" not in js and "stacked: true" in js          # only the stats panel stacks bars: a payload cannot ask for it
+    assert "opt.num" in js and "b.num" not in js
+
+
+def test_every_font_size_follows_the_base_size_and_the_default_is_unchanged():
+    css = (WEB / "style.css").read_text()
+    assert re.search(r":root \{[^}]*--size: 14px;", css) and "html { font-size: var(--size); }" in css
+    sizes = {k: v for k, v in re.findall(r"--(fs-[a-z]+): ([^;]+);", css)}
+    assert set(sizes) == {"fs-xs", "fs-s", "fs-m", "fs-big"} and "10px" in sizes["fs-xs"]    # the floor for small text
+    for ln in css.splitlines():
+        rest = re.sub(r"--[\w-]+:[^;]*;", "", ln)                  # the variables themselves may hold px
+        assert not re.search(r"\bfont(-size)?:[^;}]*\d(\.\d+)?px", rest), ln
+    for want in ("11rem / 14", "12rem / 14", "13rem / 14"):         # 14px base: the 11, 12 and 13 px of before
+        assert want in css
+
+
+def test_narrow_pages_keep_the_canvas_bar_when_nothing_is_drawn():
+    css = (WEB / "style.css").read_text()
+    assert "#app:not(.has-ui) #canvas-wrap { display: none; }" not in css and "#app:not(.has-ui) #canvas { display: none; }" in css

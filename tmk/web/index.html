@@ -8,6 +8,7 @@
 <title>tmk-os</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/theme.css" id="theme-link">
 <script src="/app.js" defer></script>
 </head>
 <body>
@@ -29,7 +30,7 @@
         <button type="submit" id="send">Send</button>
         <button type="button" id="stop" disabled>Stop</button>
       </div>
-      <p id="help">Enter sends. Up/Down history. Tab completes. Ctrl+R searches history. Ctrl+C stops the running turn. Drop or paste files to attach.</p>
+      <p id="help">Enter sends. Up/Down history. Tab completes. Ctrl+R searches history. Ctrl+C stops the running turn. Drop or paste files to attach. F2 shows live stats.</p>
     </form>
   </section>
   <section id="canvas-wrap" aria-label="Canvas">
@@ -38,6 +39,7 @@
       <span class="spacer"></span>
       <button type="button" id="pins-btn" aria-expanded="false" aria-controls="panel">Pins</button>
       <button type="button" id="brains-btn" aria-expanded="false" aria-controls="panel">Brains</button>
+      <button type="button" id="stats-btn" aria-expanded="false" aria-controls="panel" aria-keyshortcuts="F2" title="Live stats (F2)">Stats</button>
     </header>
     <div id="panel" hidden></div>
     <div id="canvas">

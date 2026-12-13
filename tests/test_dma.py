@@ -70,7 +70,10 @@ def shell():
 def test_dma_mount_equals_typed_mount(monkeypatch):
     fs = make_fs(TREE)
     with LiveShell(checkpoint="") as a, LiveShell(checkpoint="") as b:
+        c0 = dict(dma.COUNTS)
         ma, mb = U.mount_live(a, fs), typed_mount(b, fs, monkeypatch)
+        assert dma.COUNTS["reads"] > c0["reads"] and dma.COUNTS["read_bytes"] > c0["read_bytes"]   # the mount peeked, then poked once
+        assert dma.COUNTS["writes"] == c0["writes"] + 1 and dma.COUNTS["write_bytes"] > c0["write_bytes"] + 1000
         assert (ma["via"], ma["lines"], ma["tokens"], ma["errors"], ma["entries"]) == ("dma", 0, 0, [], len(fs.entries))
         assert mb["tokens"] > 0 and "via" not in mb and mb["errors"] == []
         assert ram(a) == ram(b)
@@ -189,8 +192,9 @@ def test_kind_clash_and_engine_refusals(shell):
 def test_poke_refusal_leaves_ram_alone(shell, monkeypatch):
     real = shell._meta
     monkeypatch.setattr(shell, "_meta", lambda cmd: {"ok": False} if cmd.startswith("poke") else real(cmd))
-    before = ram(shell)
+    before, c0 = ram(shell), dict(dma.COUNTS)
     assert dma.mount(shell, make_fs(TREE)) is None and ram(shell) == before
+    assert (dma.COUNTS["writes"], dma.COUNTS["write_bytes"]) == (c0["writes"], c0["write_bytes"])   # a refused poke is not counted
 
 
 def test_dump_refuses_a_ramfs_it_cannot_describe(shell):

@@ -5,7 +5,7 @@ service even though it listens on loopback only:
   * 127.0.0.1 only, a random token per start, `Host` and `Origin` checked (DNS rebinding, cross-site POST);
   * the token is handed over in the URL *fragment* (`/#token=...`): a fragment is never sent to the server, never in a
     Referer and never in a log. The page moves it into sessionStorage and strips it from the address bar. It travels in
-    an `X-TMK-Token` header, so no URL anywhere carries it. The three static files hold nothing secret and need no token;
+    an `X-TMK-Token` header, so no URL anywhere carries it. The static files and `/theme.css` hold nothing secret and need no token;
   * only `application/json` POSTs, 20 MB body cap, strict CSP, no inline script anywhere;
   * `html` blocks of a payload are served from `/frame/<id>`, not srcdoc: a srcdoc document inherits its parent's CSP, so
     the page's `script-src 'self'` would silence the mini-app's inline script. The frame has its own CSP (inline script
@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import hmac
 import json
 import queue
@@ -31,7 +32,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from . import theme as themes
 from .cockpit import Busy
+from .metrics import Metrics
 from .ui_schema import UIError
 
 WEB = Path(__file__).parent / "web"
@@ -48,7 +51,8 @@ PAGE_CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 's
 FRAME_CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; "
              "webrtc 'block'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts")
 # CSP has no working `webrtc` directive in Chromium 153 or 159 (it logs "unrecognized"), and ICE/STUN packets ignore connect-src, so
-# the frame's script loses RTCPeerConnection before any of its own code runs. A frame it makes is cross-origin (opaque) and cannot lend it back.
+# the frame's script loses RTCPeerConnection before any of its own code runs. A frame it makes is cross-origin (opaque) and cannot lend it
+# back.
 FRAME_HEAD = ('<!doctype html><meta charset="utf-8"><script>window.tmk={call:function(n,v){parent.postMessage('
               '{tmk:"call",name:String(n),values:v||{}},"*")}};'
               'for(var n of["RTCPeerConnection","webkitRTCPeerConnection"])Object.defineProperty(window,n,{value:undefined})</script>')
@@ -86,12 +90,16 @@ class WebUI:
 
     grace = 0.3        # how long a submit waits to learn that the turn was refused (busy, undeclared callback)
     heartbeat = 15.0   # seconds between SSE comments, so a vanished client is noticed
+    theme_poll = 2.0   # seconds between looks at the Omarchy theme files (a few stat() calls)
 
     def __init__(self, cockpit, port=8765):
         self.cockpit, self.token = cockpit, secrets.token_urlsafe(24)
         self._want_port, self._server, self._thread, self._unsub = port, None, None, None
         self._clients, self._lock, self._stopped = [], threading.Lock(), threading.Event()
         self._frames = OrderedDict()
+        self.metrics = None
+        # The theme watcher is built on first use: its first poll runs `omarchy font current`, which must not slow the constructor.
+        self._theme_lock, self._watcher, self._theme_at, self._theme = threading.Lock(), None, 0.0, ("", "")
 
     @property
     def port(self):
@@ -104,6 +112,7 @@ class WebUI:
     def start(self):
         self._server = ThreadingHTTPServer(("127.0.0.1", self._want_port), _Handler)
         self._server.daemon_threads, self._server.ui = True, self
+        self.metrics = Metrics(self.cockpit)       # before the fan-out: a page told of `done` finds its figures already counted
         self._unsub = self.cockpit.subscribe(self._fan_out)
         self._thread = threading.Thread(target=self._server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True, name="webui")
         self._thread.start()
@@ -113,6 +122,8 @@ class WebUI:
         self._stopped.set()
         if self._unsub:
             self._unsub()
+        if self.metrics:
+            self.metrics.close()
         with self._lock:
             for c in self._clients:
                 c.push(_STOP)
@@ -137,6 +148,22 @@ class WebUI:
         with self._lock:
             if c in self._clients:
                 self._clients.remove(c)
+
+    def theme(self):
+        """(stylesheet, stamp) of the Omarchy theme: ("", "") off Omarchy. The stamp changes when the stylesheet does."""
+        with self._theme_lock:
+            now = time.monotonic()
+            if self._watcher is not None and now - self._theme_at < self.theme_poll:
+                return self._theme
+            self._theme_at = now            # of the last look, not of the last request: several tabs must not keep postponing it
+            if self._watcher is None:
+                self._watcher, changed = themes.Watcher(fonts=True), True
+            else:
+                changed = self._watcher.poll()
+            if changed:
+                css = themes.css(self._watcher.theme)
+                self._theme = (css, hashlib.sha256(css.encode()).hexdigest()[:10] if css else "")
+            return self._theme
 
     def add_frame(self, html):
         fid = secrets.token_urlsafe(16)
@@ -192,7 +219,7 @@ def _attachments(raw):
     from .brains import Attachment
     out = []
     for a in raw:
-        if not (isinstance(a, dict) and isinstance(a.get("name"), str) and isinstance(a.get("mime"), str) and isinstance(a.get("data"), str)):
+        if not (isinstance(a, dict) and all(isinstance(a.get(k), str) for k in ("name", "mime", "data"))):
             raise HTTPError(400, "Each attachment needs a name, a mime type and base64 data.")
         if not _MIME.match(a["mime"]):
             raise HTTPError(400, f"{a['name'][:60]!r} has an invalid mime type.")
@@ -274,7 +301,11 @@ class _Handler(BaseHTTPRequestHandler):
             path, query = u.path, parse_qs(u.query)
             if method == "GET" and path in STATIC:
                 name, ctype = STATIC[path]
-                return self._send(200, (WEB / name).read_bytes(), ctype, [("Content-Security-Policy", PAGE_CSP), ("X-Frame-Options", "DENY")])
+                return self._send(200, (WEB / name).read_bytes(), ctype, [("Content-Security-Policy", PAGE_CSP),
+                                                                          ("X-Frame-Options", "DENY")])
+            if method == "GET" and path == "/theme.css":     # the palette and font of the desktop: nothing secret, but not for other sites
+                return self._send(200, self.ui.theme()[0].encode(), "text/css; charset=utf-8", [
+                    ("Content-Security-Policy", PAGE_CSP), ("X-Frame-Options", "DENY"), ("Cross-Origin-Resource-Policy", "same-origin")])
             if method == "GET" and path.startswith("/frame/"):
                 html = self.ui._frames.get(path[7:])
                 if html is None:
@@ -365,9 +396,18 @@ class _Handler(BaseHTTPRequestHandler):
     def api_state(self, q):
         c = self.ui.cockpit
         scores = getattr(c, "scores", None) or getattr(getattr(c, "router", None), "scores", None)   # the router owns the scorecard
-        self._json({"telemetry": c.telemetry(), "history": list(c.history), "pins": c.pins(), "scores": scores() if callable(scores) else []})
+        self._json({"telemetry": c.telemetry(), "history": list(c.history), "pins": c.pins(),
+                    "scores": scores() if callable(scores) else [], "theme": self.ui.theme()[1]})
 
     api_state.method = "GET"
+
+    def api_stats(self, q):
+        c = self.ui.cockpit
+        layers = getattr(c, "layers", None)
+        self._json({"stats": self.ui.metrics.snapshot(), "telemetry": c.telemetry(),
+                    "layers": layers() if callable(layers) else {"layers": [], "tools": []}})
+
+    api_stats.method = "GET"
 
     def api_complete(self, q):
         text = q.get("text", [""])[0][:MAX_LINE]

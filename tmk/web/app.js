@@ -228,11 +228,12 @@ function setConn(cls, text) {
 }
 
 // ---- status line ----------------------------------------------------------------------------------------------------
-const show = (v) => (v == null ? "–" : typeof v === "boolean" ? (v ? "ok" : "fail") : typeof v === "object" ? JSON.stringify(v) : String(v));
+const show = (v) => (v == null ? "–" : typeof v === "boolean" ? (v ? "ok" : "fail") : typeof v === "number" ? fmtN(v) :
+  typeof v === "object" ? ("ok" in v ? (v.ok ? `ok (${fmtSec(v.seconds)})` : `failed: ${v.why || "?"}`) : JSON.stringify(v)) : String(v));
 
 function paintStatus() {
   const t = state.telemetry || {};
-  $("st-tok").textContent = `${typeof t.tok_s === "number" ? t.tok_s.toFixed(1) : "–"} tok/s`;
+  $("st-tok").textContent = `${fmtN(t.tok_s)} tok/s`;
   $("st-ctx").textContent = `ctx ${show(t.context_tokens)}`;
   $("st-tools").textContent = `tools ${show(t.tools)}`;
   $("st-brain").textContent = `brain ${show(t.brain)}`;
@@ -248,7 +249,23 @@ async function refreshState() {
   } catch { return; }
   hist = state.history || hist;
   paintStatus();
-  if (!$("panel").hidden) paintPanel();
+  paintTheme(state.theme);
+  if (panelKind === "stats") refreshStats();
+  else if (!$("panel").hidden) paintPanel();
+}
+
+// The server's stamp of the desktop theme changes when /theme.css does: load the new sheet beside the old one and drop the old one when it
+// is in, so the page never shows unstyled. The first stamp is only remembered (the sheet in the page is at least as new).
+let themeStamp = null;
+function paintTheme(stamp) {
+  if (typeof stamp !== "string" || stamp === themeStamp) return;
+  const prev = themeStamp;
+  themeStamp = stamp;
+  if (prev === null) return;
+  const old = $("theme-link"), next = h("link", { rel: "stylesheet", href: `/theme.css?v=${encodeURIComponent(stamp)}` });
+  next.addEventListener("load", () => { old.remove(); next.id = "theme-link"; }, { once: true });
+  next.addEventListener("error", () => { next.remove(); themeStamp = prev; }, { once: true });
+  old.after(next);
 }
 setInterval(() => document.visibilityState === "visible" && refreshState(), 3000);
 
@@ -336,11 +353,13 @@ function block(b, i, ui, title) {
   }
 }
 
-function cell(v) { return h("td", { class: typeof v === "number" ? "num" : "", text: v == null ? "" : String(v) }); }
+function cell(v, num) { return h("td", { class: num ? "num" : "", text: v == null ? "" : String(v) }); }
 
-function table(b, onRow) {
+// opt.num: the right-aligned columns when their cells are text (units); never read from a payload.
+function table(b, onRow, opt = {}) {
+  const num = (k) => (opt.num ? opt.num.includes(k) : typeof b.rows[0]?.[k] === "number");
   const rows = b.rows.map((r) => {
-    const tr = h("tr", {}, r.map(cell));
+    const tr = h("tr", {}, r.map((v, k) => cell(v, typeof v === "number" || num(k))));
     if (onRow) {
       const values = {};
       r.forEach((v, k) => { values[k] = v; values[b.columns[k]] = v; });
@@ -353,7 +372,7 @@ function table(b, onRow) {
     }
     return tr;
   });
-  return h("div", { class: "tablewrap" }, h("table", { class: "data" }, h("thead", {}, h("tr", {}, b.columns.map((c, k) => h("th", { scope: "col", class: typeof b.rows[0]?.[k] === "number" ? "num" : "", text: c })))), h("tbody", {}, rows)));
+  return h("div", { class: "tablewrap" }, h("table", { class: "data" }, h("thead", {}, h("tr", {}, b.columns.map((c, k) => h("th", { scope: "col", class: num(k) ? "num" : "", text: c })))), h("tbody", {}, rows)));
 }
 
 function form(b, onSubmit) {
@@ -434,21 +453,23 @@ function ticksFor(lo, hi, count = 5) {
   return out.filter((v, k) => k === 0 || out[k - 1] < hi);
 }
 
-function chart(b) {
+// opt (set by this page, never by a payload): h = svg height, stacked bars, tips = tooltip and data-table row names, name = prefix of the aria-label.
+function chart(b, opt = {}) {
   const n = b.labels.length, ser = b.series;
   const wrap = h("div", { class: "chart" });
   if (!n) { wrap.append(h("p", { class: "textblock", text: "No data." })); return wrap; }
-  const W = 640, H = 300, bar = b.kind === "bar";
-  const all = ser.flatMap((x) => x.values);
+  const W = 640, H = opt.h || 300, bar = b.kind === "bar", stacked = bar && opt.stacked === true, tips = opt.tips || b.labels;
+  const fz = parseFloat(getComputedStyle(document.documentElement).fontSize) / 14 || 1;   // the svg text follows the page size: so do its margins
+  const all = stacked ? b.labels.map((_, k) => ser.reduce((a, x) => a + Math.max(0, x.values[k]), 0)) : ser.flatMap((x) => x.values);
   let lo = Math.min(...all), hi2 = Math.max(...all);
   if (bar) { lo = Math.min(lo, 0); hi2 = Math.max(hi2, 0); }
   const ticks = ticksFor(lo, hi2), y0 = ticks[0], y1 = ticks[ticks.length - 1];
-  const left = Math.max(...ticks.map((t) => tick(t).length)) * 6.6 + 14, top = 10, bottom = 30, right = 12;
+  const left = Math.max(...ticks.map((t) => tick(t).length)) * 6.6 * fz + 14, top = 10, bottom = 30 * fz, right = 12;
   const px0 = left, px1 = W - right, bw = (px1 - px0) / n;
   const cx = (k) => px0 + bw * (k + 0.5);
   const py = (v) => top + (1 - (v - y0) / (y1 - y0 || 1)) * (H - top - bottom);
   const svg = s("svg", { viewBox: `0 0 ${W} ${H}`, role: "group", tabindex: "0", "aria-roledescription": "chart",
-    "aria-label": `${b.kind} chart, ${ser.length} series, ${n} points. Use the arrow keys to read values.` });
+    "aria-label": `${opt.name ? opt.name + ": " : ""}${b.kind} chart, ${ser.length} series, ${n} points. Use the arrow keys to read values.` });
   for (const t of ticks) {
     svg.append(s("line", { class: "grid", x1: px0, x2: px1, y1: py(t), y2: py(t) }), s("text", { x: px0 - 6, y: py(t) + 4, "text-anchor": "end" }, tick(t)));
   }
@@ -456,17 +477,20 @@ function chart(b) {
   svg.append(s("line", { class: "axis", x1: px0, x2: px1, y1: base, y2: base }));
   const hl = s("rect", { class: "hl", x: 0, y: top, width: bw, height: H - top - bottom, visibility: "hidden" });
   svg.append(hl);
-  const per = Math.max(1, Math.floor((px1 - px0) / 64)), every = Math.ceil(n / per);
+  const per = Math.max(1, Math.floor((px1 - px0) / (64 * fz))), every = Math.ceil(n / per);
   b.labels.forEach((l, k) => {
-    if (k % every === 0) svg.append(s("text", { x: cx(k), y: H - bottom + 16, "text-anchor": "middle" }, l.length > 12 ? l.slice(0, 11) + "…" : l));
+    if (k % every === 0) svg.append(s("text", { x: cx(k), y: H - bottom + 16 * fz, "text-anchor": "middle" }, l.length > 12 ? l.slice(0, 11) + "…" : l));
   });
+  const acc = b.labels.map(() => 0);
   ser.forEach((x, si) => {
     const cls = "s" + (si % 8);
     if (bar) {
-      const gw = bw * 0.8, w = gw / ser.length;
+      const gw = bw * 0.8, w = stacked ? gw : gw / ser.length;
       x.values.forEach((v, k) => {
-        const a = py(Math.max(v, 0)), c = py(Math.min(v, 0));
-        svg.append(s("rect", { class: cls, x: px0 + bw * k + bw * 0.1 + si * w, y: a, width: Math.max(1, w - 1), height: Math.max(v ? 1 : 0, c - a) }));
+        const v0 = stacked ? Math.max(0, v) : v, from = stacked ? acc[k] : Math.min(v0, 0), to = stacked ? acc[k] + v0 : Math.max(v0, 0);
+        acc[k] += stacked ? v0 : 0;
+        const a = py(to), c = py(from);
+        svg.append(s("rect", { class: cls, x: px0 + bw * k + bw * 0.1 + (stacked ? 0 : si * w), y: a, width: Math.max(1, w - 1), height: Math.max(v0 ? 1 : 0, c - a) }));
       });
     } else {
       svg.append(s("path", { class: "line " + cls, d: x.values.map((v, k) => `${k ? "L" : "M"}${cx(k).toFixed(1)} ${py(v).toFixed(1)}`).join("") }));
@@ -480,7 +504,7 @@ function chart(b) {
     if (k < 0) { hl.setAttribute("visibility", "hidden"); tip.hidden = true; return; }
     hl.setAttribute("x", px0 + bw * k);
     hl.setAttribute("visibility", "visible");
-    tip.replaceChildren(h("b", { text: b.labels[k] }), ...ser.map((x, si) => h("div", {}, h("i", { class: "s" + (si % 8) }),
+    tip.replaceChildren(h("b", { text: tips[k] }), ...ser.map((x, si) => h("div", {}, h("i", { class: "s" + (si % 8) }),
       `${x.name}: ${fullFmt.format(x.values[k])}`)));
     tip.hidden = false;
     const r = svg.getBoundingClientRect(), x = (cx(k) / W) * r.width, tw = tip.offsetWidth;
@@ -499,7 +523,7 @@ function chart(b) {
     if (step) at(Math.min(n - 1, Math.max(0, cur + step)));
     else if (e.key === "Home") at(0);
     else if (e.key === "End") at(n - 1);
-    else if (e.key === "Escape") at(-1);
+    else if (e.key === "Escape" && cur >= 0) at(-1);
     else return;
     e.preventDefault();
   });
@@ -507,24 +531,34 @@ function chart(b) {
   if (ser.length > 1) {
     wrap.append(h("ul", { class: "legend", "aria-label": "Legend" }, ser.map((x, si) => h("li", {}, h("i", { class: "s" + (si % 8) }), x.name))));
   }
-  const rows = b.labels.map((l, k) => [l, ...ser.map((x) => x.values[k])]);
+  const rows = tips.map((l, k) => [l, ...ser.map((x) => x.values[k])]);
   wrap.append(h("details", {}, h("summary", { text: "Data table" }), table({ columns: ["", ...ser.map((x) => x.name)], rows }, null)));
   return wrap;
 }
 
-// ---- panel: pins and brain scores -----------------------------------------------------------------------------------
-let panelKind = null;
+// ---- panel: pins, brain scores and live stats ----------------------------------------------------------------------
+let panelKind = null, panelKey = "", panelShown = null, stats = null;
+const PANELS = { pins: "Pinned apps", brains: "Brain scores", stats: "Live stats" };
 
 function togglePanel(kind) {
   panelKind = panelKind === kind ? null : kind;
-  $("panel").hidden = !panelKind;
-  $("pins-btn").setAttribute("aria-expanded", String(panelKind === "pins"));
-  $("brains-btn").setAttribute("aria-expanded", String(panelKind === "brains"));
+  const p = $("panel");
+  p.hidden = !panelKind;
+  p.className = panelKind === "stats" ? "stats" : "";
+  p.setAttribute("aria-label", PANELS[panelKind] || "");
+  for (const k of Object.keys(PANELS)) $(k + "-btn").setAttribute("aria-expanded", String(panelKind === k));
+  panelKey = "";
   if (panelKind) { paintPanel(); refreshState(); }
 }
 
+// Repainted only when what it shows changed, so a scroll position, an open "Data table" or a tooltip survives the 3 s poll.
 function paintPanel() {
-  const p = $("panel");
+  const p = $("panel"), data = panelKind === "pins" ? state.pins : panelKind === "brains" ? state.scores : stats;
+  const key = panelKind + JSON.stringify(data ?? null);
+  if (key === panelKey) return;
+  panelKey = key;
+  const same = panelShown === panelKind, top = p.scrollTop, open = same ? [...p.querySelectorAll("details")].map((d) => d.open) : [];
+  panelShown = panelKind;
   if (panelKind === "pins") {
     const pins = state.pins || [];
     p.replaceChildren(pins.length ? h("ul", {}, pins.map((name) => h("li", {}, h("button", { type: "button", text: name, title: "Open", onclick: () => openPin(name) }),
@@ -534,7 +568,86 @@ function paintPanel() {
     const rows = state.scores || [], cols = [...new Set(rows.flatMap((r) => Object.keys(r)))];
     p.replaceChildren(rows.length ? table({ columns: cols, rows: rows.map((r) => cols.map((c) => (r[c] != null && typeof r[c] === "object" ? JSON.stringify(r[c]) : r[c]))) }, null) :
       h("span", { text: "No scores yet. They build up as brains answer." }));
+  } else if (panelKind === "stats") {
+    p.replaceChildren(...statsView(stats));
   }
+  p.querySelectorAll("details").forEach((d, i) => { d.open = !!open[i]; });
+  p.scrollTop = top;
+}
+
+async function refreshStats() {
+  let d;
+  try { d = await api("/api/stats"); } catch { return; }
+  if (panelKind !== "stats") return;
+  stats = d;
+  paintPanel();
+}
+
+// ---- stats view: figures from /api/stats (docs/ARCHITECTURE.md), shown with the same chart() and table() as a brain's canvas ----------
+const MISSING = "–";
+const isNum = (v) => typeof v === "number" && Number.isFinite(v);
+const fmtN = (v) => (isNum(v) ? (Math.abs(v) >= 10000 ? compactFmt : fullFmt).format(v) : MISSING);
+const fmtMB = (v) => (isNum(v) ? `${numFmt.format(v)} MB` : MISSING);
+const fmtSec = (v) => (!isNum(v) ? MISSING : v < 1 ? `${Math.round(v * 1000)} ms` : v < 100 ? `${v.toFixed(2)} s` : `${Math.round(v)} s`);
+
+function fmtBytes(v) {
+  if (!isNum(v)) return MISSING;
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return `${i ? numFmt.format(v) : v} ${units[i]}`;
+}
+
+const statNote = (text) => h("p", { class: "statnote", text });
+const section = (title, ...kids) => h("section", {}, h("h3", { text: title }), ...kids);
+const countBytes = (n, bytes) => (n == null && bytes == null ? MISSING : `${fmtN(n)} · ${fmtBytes(bytes)}`);
+
+function tile(name, value, sub, extra) {
+  return h("div", { class: "tile" }, h("dt", { text: name }), h("dd", { class: "big", text: value }), h("dd", { class: "sub", text: sub || "" }), extra);
+}
+
+function shareBar(pct) {
+  return h("dd", { class: "bar" }, s("svg", { class: "share", viewBox: "0 0 100 6", preserveAspectRatio: "none", "aria-hidden": "true" },
+    s("rect", { class: "track", x: 0, y: 0, width: 100, height: 6 }), s("rect", { class: "fill", x: 0, y: 0, width: pct, height: 6 })));
+}
+
+function statsView(d) {
+  if (!d) return [statNote("Loading…")];
+  const st = d.stats || {}, tel = d.telemetry || {}, ly = d.layers || {}, tn = st.turns || {}, series = st.series || [], latency = st.latency || [];
+  const local = tn.local || 0, brain = tn.brain || 0, total = local + brain + (tn.other || 0), pct = tn.local_pct;
+  const tiles = h("dl", { class: "tiles" },
+    tile("Tokens this session", fmtN(st.tokens), `${total} turn${total === 1 ? "" : "s"}`),
+    tile("tok/s now", isNum(tel.tok_s) ? compactFmt.format(tel.tok_s) : MISSING, ""),
+    tile("Local share", isNum(pct) ? `${pct}% local` : MISSING, local + brain ? `${local} of ${local + brain} turns` : "no turns yet", isNum(pct) ? shareBar(pct) : null),
+    tile("Brain turn, mean", fmtSec(st.brain_seconds), `${brain} brain turn${brain === 1 ? "" : "s"}`),
+    tile("Engine memory", fmtMB(tel.engine_mb), ""));
+  const out = [section("Session", tiles)];
+  if (!series.length && !latency.length) out.push(statNote("No turn has finished yet. Figures and charts appear after the first command."));
+  if (series.length) {
+    const recent = series.slice(-40), name = (t) => (t.turn ? `#${t.turn}` : "");
+    const tips = recent.map((t) => [name(t), t.label].filter(Boolean).join(" · ") || "turn");
+    out.push(section("Tokens per turn", chart({ kind: "bar", labels: recent.map((t) => name(t) || "·"),
+      series: [{ name: "local", values: recent.map((t) => (t.kind === "brain" ? 0 : t.tokens)) }, { name: "brain", values: recent.map((t) => (t.kind === "brain" ? t.tokens : 0)) }] },
+    { stacked: true, tips, h: 210, name: "Tokens per turn" })));
+    const byT = new Map(series.map((t) => [t.t, t])), sp = (st.speed || []).slice(-40);
+    if (sp.length) {
+      const hits = sp.map((x) => byT.get(x.t));
+      out.push(section("Speed per turn", chart({ kind: "line", labels: sp.map((x, k) => (hits[k] && name(hits[k])) || "·"), series: [{ name: "tok/s", values: sp.map((x) => x.tok_s) }] },
+        { tips: sp.map((x, k) => (hits[k] ? tips[recent.indexOf(hits[k])] : null) || new Date(x.t * 1000).toLocaleTimeString()), h: 210, name: "Speed per turn" })));
+    }
+  }
+  if (latency.length) {
+    out.push(section("Latency per command", table({ columns: ["Command", "Runs", "Last", "p50", "Max", "Tokens"],
+      rows: latency.map((r) => [r.cmd, fmtN(r.runs), fmtSec(r.last), fmtSec(r.p50), fmtSec(r.max), fmtN(r.tokens)]) }, null, { num: [1, 2, 3, 4, 5] })));
+  }
+  const facts = [["Context", isNum(tel.context_tokens) ? `${fmtN(tel.context_tokens)} tokens` : MISSING], ["Engine memory", fmtMB(tel.engine_mb)],
+    ["Weights", fmtMB(tel.weights_mb)], ["Context refreshes", fmtN(tel.refreshes)], ["DMA reads", countBytes(tel.dma_reads, tel.dma_read_bytes)],
+    ["DMA writes", countBytes(tel.dma_writes, tel.dma_write_bytes)]];
+  const layers = Array.isArray(ly.layers) ? ly.layers : [], tools = Array.isArray(ly.tools) ? ly.tools : [];
+  out.push(section("Memory and DMA", h("dl", { class: "facts" }, facts.flatMap(([k, v]) => [h("dt", { text: k }), h("dd", { text: v })])),
+    layers.length ? table({ columns: ["Layer", "Type", "Size"], rows: layers.map((l) => [l.name, l.type, fmtBytes(l.bytes)]) }, null, { num: [2] }) : statNote("No layers listed."),
+    statNote(tools.length ? `Grown tools: ${tools.join(", ")}` : "No tools grown yet.")));
+  return out;
 }
 
 async function openPin(name) {
@@ -554,6 +667,18 @@ async function unpinName(name) {
 
 $("pins-btn").addEventListener("click", () => togglePanel("pins"));
 $("brains-btn").addEventListener("click", () => togglePanel("brains"));
+$("stats-btn").addEventListener("click", () => togglePanel("stats"));
+// F2 anywhere (F1, F3 and F5 belong to the browser); Escape inside the panel closes it, unless a chart used it to hide its tooltip.
+document.addEventListener("keydown", (e) => {
+  if (e.key === "F2" && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) { e.preventDefault(); togglePanel("stats"); }
+});
+$("panel").addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || e.defaultPrevented || !panelKind) return;
+  e.preventDefault();
+  const btn = $(panelKind + "-btn");
+  togglePanel(panelKind);
+  btn.focus();
+});
 
 // ---- prompt ---------------------------------------------------------------------------------------------------------
 const hasSelection = () => (window.getSelection() || "").toString() !== "" || line.selectionStart !== line.selectionEnd;
