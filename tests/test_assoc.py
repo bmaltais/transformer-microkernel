@@ -269,7 +269,8 @@ def test_purge_leaves_no_trace_in_the_file_its_slots_or_quarantined_copies(tmp_p
     shutil.copy(f.path, f.path + ".corrupt-3")                                                    # a decodable copy
     Path(os.path.join(st.slots, "t.tmk.3")).write_bytes(b"bad slot " + b"\x00" * 9)               # an undecodable slot
     gone = f.purge(a, lambda s: s.address == addr("subject"), [secret])
-    assert gone == 1 and a.read(addr("other")) is not None
+    assert gone[0] == "old " + secret and set(gone) == {"old " + secret, "v0 " + secret, "v1 " + secret}   # the older values too, once each
+    assert a.read(addr("other")) is not None
     for root, _, files in os.walk(st.path):
         for n in files:
             raw = Path(os.path.join(root, n)).read_bytes()
@@ -292,3 +293,41 @@ def test_growth_is_bounded_by_the_capacity_and_the_file_size(tmp_path):
     f.save(a)
     assert len(a.slots) <= 64 and os.path.getsize(f.path) < 64 * 400
     assert sum(1 for s in a.slots.values() if s.pinned) > 0
+
+
+@pytest.mark.parametrize("text, want", [
+    ('Is "C++" ok? (x is -5.)', ["is", "c++", "ok", "x", "is", "-5"]), ("my folder is /src:", ["my", "folder", "is", "/src"]),
+    ("See .bashrc, don't", ["see", ".bashrc", "don't"]), ("cd ..", ["cd", ".."]), ("echo a > b", ["echo", "a", ">", "b"]), ("  ", []),
+])
+def test_tokens_keep_what_makes_two_things_different(text, want):
+    assert A.tokens(text) == want
+    assert A.tokens("c") != A.tokens("c++") and A.tokens("x is 5") != A.tokens("x is -5") and A.tokens("/src") != A.tokens("src")
+
+
+@pytest.mark.parametrize("haystack, text, yes", [
+    ("I have a dog", "a", True), ("show a.txt", "a", False), ("show a.txt", "A.TXT.", True), ("my editor is vim", "editor is", True),
+    ("my editor is vim", "is editor", False), ("my editor is vim", "", False), ("my editor is vim", "  ?", False),
+    ("zebra-vim", "zebra", False), ("ls zebra files", "zebra", True), ("", "x", False),
+])
+def test_mentions_is_a_contiguous_run_of_tokens_not_a_substring(haystack, text, yes):
+    assert A.mentions(haystack, text) is yes
+
+
+@pytest.mark.parametrize("text", [
+    "my password for github is x", "token for the api = x", "the passwd is x", "my token for github: x", "password of the vpn is x",
+])
+def test_more_secret_shapes_are_caught(text):
+    assert A.looks_like_secret(text)
+
+
+@pytest.mark.parametrize("text", ["my token budget is 35M", "my password manager is bitwarden", "the token for the api key rotation is monthly"])
+def test_and_these_still_pass(text):
+    assert not A.looks_like_secret(text)
+
+
+def test_a_slot_that_was_not_used_for_200_writes_has_lost_half_its_strength():
+    assert A.HALF_LIFE == 200
+    a = A.Assoc(8)
+    i, _ = a.write(addr("x"), (), val("x"), strength=2.0)
+    a.clock += 200
+    assert abs(a.effective(a.slots[i]) - 1.0) < 1e-9

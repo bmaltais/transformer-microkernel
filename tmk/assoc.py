@@ -7,8 +7,8 @@ A read fires only when the dot product equals both the query's and the slot's no
 vectors that is exactly set equality, so the read is a dict lookup on the sorted address, and the result is identical to the dot
 product. The content head ranks by IDF-weighted overlap and is used for recall.
 
-THE FORWARD PASS OF THESE LAYERS RUNS ON THE HOST (this file), NOT INSIDE tmk_engine. A reflex's command still runs in the weights as
-always. Why the layers are not spliced into the engine: a splice cannot be replaced or removed (the first splice of a name wins), so
+The forward pass of these layers runs on the host (this file), not inside tmk_engine; the command a reflex fires still runs in the
+weights as always. Why the layers are not spliced into the engine: a splice cannot be replaced or removed (the first splice of a name wins), so
 there would be no overwrite and no forgetting; the compiled circuit is valid only for the exact hash of the non-ROM weights; and a
 fact that passed through the engine stays in its KV history and checkpoints. The layer has its own key space, a direct sum with the
 base's residual space, so a write never touches a base slot: isolation from base.tmk is exact, not approximate (the files and the
@@ -47,7 +47,7 @@ MAX_CAPACITY = 4096
 MAX_FEATURES = 256        # per head and slot
 MAX_VALUE = 4096          # bytes of JSON per slot
 MAX_STRENGTH = 8.0
-HALF_LIFE = 1000.0        # ticks (writes and reinforcements) after which a slot has half its strength
+HALF_LIFE = 200.0         # ticks (writes and reinforcements) after which a slot has half its strength
 FLOOR = 0.05              # an unpinned slot below this effective strength is dropped
 MODE = 0o600              # private layers: the file, its slots and its quarantined copies
 
@@ -56,10 +56,36 @@ _WORD = re.compile(r"[^\W_]+(?:['’.\-][^\W_]+)*")
 ARTICLES = frozenset({"a", "an", "the"})
 COPULAS = frozenset({"is", "are", "am", "was", "were", "be", "been", "being"})
 _SECRET = re.compile(
-    r"\b(?:password|passphrase|api[ _-]?key|token)\s*(?:is\b|[:=])"
+    r"\b(?:password|passwd|passphrase|api[ _-]?key|token)(?:\s+(?:for|of|to|on|at)\s+\S+(?:\s+\S+)?)?\s*(?:is\b|[:=])"
     r"|\bsk-[A-Za-z0-9_-]{16,}|\bghp_[A-Za-z0-9]{16,}|\bgithub_pat_\w{16,}|\bAKIA[0-9A-Z]{16}"
     r"|\bxox[a-z]-[A-Za-z0-9-]{10,}|-----BEGIN",
     re.IGNORECASE)
+
+
+_OPEN = "\"'`“‘([{"
+_CLOSE = "\"'`”’)]}"
+_END = ".,;!?:"
+
+
+def tokens(text):
+    """The exact tokens of a text, for addresses and for "is this the same fact": split on whitespace, surrounding quotes and brackets
+    and sentence punctuation (. , ; ! ? and a trailing :) stripped, casefolded. Everything else stays, so `c` and `c++`, `5` and
+    `-5`, `/src` and `src` are different tokens. Use words() only for the content head, where a looser match is wanted."""
+    out = []
+    for raw in text.split():
+        t = raw.lstrip(_OPEN)
+        t = (t.rstrip(_CLOSE + _END) or t.rstrip(_CLOSE)).casefold()   # ".." stays a token, a lone quote is none
+        if t:
+            out.append(t)
+    return out
+
+
+def mentions(haystack, text):
+    """True when the tokens of text are a contiguous run in the tokens of haystack (empty text: False). It is what "this line talks
+    about that text" means everywhere a text is forgotten or checked, instead of a substring test ("a" is not in "a.txt")."""
+    want, have = tokens(text), tokens(haystack)
+    n = len(want)
+    return n > 0 and any(have[i:i + n] == want for i in range(len(have) - n + 1))
 
 
 def words(text):
@@ -301,7 +327,8 @@ class LayerFile:
         """Erase every slot with match(slot) from assoc, the file, the rollback slots and the quarantined copies (without a new
         rollback slot, which would copy the old text). A copy that cannot be decoded is deleted when it is a slot, and when it is a
         quarantined file and holds one of the texts: those of `texts`, and every string the erased slots held, in any copy (so an older
-        value of the same address goes too). Returns how many slots assoc lost."""
+        value of the same address goes too). Returns every text it erased, in any copy, once each, in the order found: the caller scrubs
+        the same texts from its own copies (a history, a prompt)."""
         gone = [i for i, s in assoc.slots.items() if match(s)]
         found = [text for i in gone for text in self.strings(assoc.slots[i].value)]
         for i in gone:
@@ -320,6 +347,7 @@ class LayerFile:
                 copies.append((path, layer, old, hit))
             if os.path.exists(self.path):
                 atomic_write(self.path, self._data(assoc), MODE)
+            found = list(dict.fromkeys(found))
             needles = needles_of(*texts, *found)
             for path, layer, old, hit in copies:
                 if old is None:
@@ -329,7 +357,7 @@ class LayerFile:
                     for i in hit:
                         old.erase(i)
                     atomic_write(path, encode_layer(self.type, old.encode(), layer.base_abi_hash), MODE)
-        return len(gone)
+        return found
 
 
 def _read(path):
