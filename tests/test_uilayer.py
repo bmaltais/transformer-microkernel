@@ -296,6 +296,23 @@ def test_the_first_change_can_be_undone_to_the_empty_document_and_then_there_is_
 
 
 @both
+def test_undo_takes_back_every_change_of_a_new_file_the_first_one_too(st, kind):
+    _, make, step = KINDS[kind]
+    layer = make(st)
+    empty, docs = layer.doc, []
+    for i in (1, 2):
+        step(layer, i)
+        docs.append(layer.doc)
+    layer.undo("user")
+    assert layer.doc == docs[0]
+    layer = make(st)                                                           # also after a restart
+    layer.undo("user")
+    assert layer.doc == empty
+    with pytest.raises(LL.LiveError, match="nothing to undo"):
+        layer.undo("user")
+
+
+@both
 def test_an_empty_document_is_not_offered_as_undo_after_a_quarantine_or_when_old_slots_rotated_out(st, kind):
     name, make, step = KINDS[kind]
     layer = make(st)
@@ -331,10 +348,12 @@ def test_undo_twice_goes_back_two_changes_and_each_is_a_change_of_its_own(st, ki
     assert m.generation == 6 and m.changelog[0].proposed_by == "user" and m.changelog[0].reason.startswith("undid: ")
     layer.undo("host")
     assert layer.doc == docs[0] and layer.generation > 0
-    with pytest.raises(LL.LiveError, match="nothing to undo"):
-        layer.undo("user")
     step(layer, 9)
     assert layer.undo("user") and layer.doc == docs[0]                        # a new change makes a new slot
+    layer.undo("user")                                                         # the first change itself: no slot, the empty document
+    assert layer.doc == make(type(st)(str(st.path) + "-new")).doc
+    with pytest.raises(LL.LiveError, match="nothing to undo"):
+        layer.undo("user")
     assert len(st.slot_files(KINDS[kind][0])) == 0
 
 

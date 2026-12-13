@@ -411,7 +411,8 @@ def test_typed_lines_for_the_desktop(world):
     assert ck.submit(":style")["ok"] and "density  compact" in texts(ck)[-1]
     assert not ck.submit(":style radius 99")["ok"] and w.style.doc["density"] == "compact"
     assert ck.submit(":undo-ui")["ok"] and "window" not in w.style.doc and w.style.doc["density"] == "compact"       # the newest change was the style's
-    assert ck.submit(":undo-ui")["ok"] and w.ui.config["layout"]["web"] == "split"
+    assert ck.submit(":undo-ui")["ok"] and "density" not in w.style.doc and w.ui.config["layout"]["web"] == "desktop"      # then the first one of the style
+    assert ck.submit(":undo-ui")["ok"] and w.ui.config["layout"]["web"] == "split"                                         # and only then the layout
     assert ck.submit(":close calc")["ok"] and w.desk.snapshot()["windows"] == [] and not ck.submit(":close calc")["ok"]
     assert ck.submit(":rm-app calc")["ok"] and "calc" not in w.ui.apps() and not ck.submit(":rm-app calc")["ok"]
     assert not ck.submit(":app nothere")["ok"] and "no app called nothere" in texts(ck, "error")[-1]

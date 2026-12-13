@@ -175,13 +175,17 @@ class JsonLayer:
         return None
 
     def _is_first_change(self):
-        """The file is the layer's very first write (manifest generation 1) and nothing was ever set aside: there is no slot because there was no
-        file before it, so going back is the empty document. Not after a quarantine, and not when older slots were merely rotated out."""
+        """The document is the one the layer's very first change made, written then or come back to by undos: there is no slot because there was no
+        file before it, so going back is the empty document. The changelog says so while it still holds every change: all but one were taken back.
+        Not after a quarantine, and not while a change whose slot was rotated out stands."""
         try:
             m = describe(read_layer(self.path, self.type))
         except (LayerError, OSError):
             return False
-        return m is not None and m.generation == 1 and not self._quarantined()
+        if m is None or len(m.changelog) != m.generation or self._quarantined():
+            return False
+        undos = sum(e.reason.startswith("undid") for e in m.changelog)      # the reasons LiveLayer.undo writes
+        return m.generation - 2 * undos == 1
 
     def slot_docs(self):
         """(path, document) of the rollback slots that are valid, newest first."""
