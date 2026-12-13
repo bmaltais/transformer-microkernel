@@ -5,9 +5,9 @@ import sys
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk.dialect import Intent, interpret, memory_subject  # noqa: E402
+from tmk.dialect import Intent, interpret, memory_subject
 
-KNOWN = set("help uname ls mkdir cd pwd echo cat wc rm grep head tr touch stat ps wait persist tas post tc write".split())
+KNOWN = set(["help", "uname", "ls", "mkdir", "cd", "pwd", "echo", "cat", "wc", "rm", "grep", "head", "tr", "touch", "stat", "ps", "wait", "persist", "tas", "post", "tc", "write"])
 
 
 def got(line, known=KNOWN):
