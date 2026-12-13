@@ -1004,3 +1004,40 @@ def test_c1_an_app_whose_first_read_was_dropped_by_a_reload_that_kept_its_state_
     for _ in range(4):
         w.tick(1)
     assert w.text(wid) == "the text"
+
+
+# ---------------------------------------------------------------- fourth core review
+def _start_app():
+    """No clock; `start` sets a mark and asks for one quiet read; a button adds to the mark."""
+    return {"title": "R", "state": {"out": "", "n": 0}, "on": {"start": {"do": [{"set": {"n": 0}}, {"run": "wc f", "into": "out"}]},
+                                                               "inc": {"do": [{"set": {"n": "=n + 1"}}]}},
+            "view": [{"type": "text", "text": "=out"}, {"type": "display", "text": "=str(n)"}, {"type": "buttons", "items": [{"label": "+1", "on_click": {"on": "inc"}}]}]}
+
+
+def test_d2_the_retry_of_a_dropped_first_read_makes_only_that_read_and_does_not_undo_what_the_user_did(world):
+    w = world()
+    w.ui.put_app("r", _start_app(), "user")
+    w.ck._turn_lock.acquire()
+    try:
+        wid = w.desk.open("r")
+    finally:
+        w.ck._turn_lock.release()
+    w.press(wid, "+1")                                          # the user acts before the retry comes
+    assert "1" in w.text(wid).split(" | ")
+    w.tick(0.6)
+    assert "read wc f" in w.text(wid) and w.text(wid).split(" | ")[1] == "1"      # the read was made up for; `start` did not set the mark to 0 again
+
+
+def test_d2_a_retry_spends_no_try_while_a_turn_runs(world):
+    w = world()
+    w.ui.put_app("r", _start_app(), "user")
+    w.ck._turn_lock.acquire()
+    try:
+        wid = w.desk.open("r")
+        for _ in range(40):                                     # 80 seconds under a long turn: far more than the retries would last
+            w.tick(2)
+        assert w.text(wid).split(" | ")[0] == ""
+    finally:
+        w.ck._turn_lock.release()
+    w.tick(2)
+    assert "read wc f" in w.text(wid)

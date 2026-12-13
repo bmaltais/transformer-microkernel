@@ -85,7 +85,7 @@ class _Win:
     def __init__(self, kind, name, inst=None, uid="", payload=None, trust=Trust.LOCAL):
         self.id, self.kind, self.name, self.inst, self.uid, self.payload, self._trust = "", kind, name, inst, uid, payload, trust
         self.due, self.sent, self.rev = 0.0, 0, 1      # next tick (or retry); last frame sent; a card's frame
-        self.tries, self.redo = RETRIES, None          # retries left; the epoch of the first read to make up for, or None
+        self.tries, self.redo = RETRIES, None          # retries left; the first read to make up for (an Effect), or None
 
     @property
     def defn(self):
@@ -413,16 +413,18 @@ class Desktop:
             w.tries = RETRIES
             self._apply(w, inst.result(fx.into, q.text, fx.epoch, q.trust, until))
         elif first:
-            self._later(w, fx)       # skipped: a turn is on, or the app was replaced or forgotten while it waited
+            self._later(w, fx, q.busy)       # skipped: a turn is on, or the app was replaced or forgotten while it waited
 
-    def _later(self, w, fx):
-        """The first read of an app with no clock was dropped (a turn was on, a reload or `:forget` came): the tick thread starts the app again, quietly, a
-        few times each later than the last, once nothing has started it since. An app with a clock reads again at its next tick."""
+    def _later(self, w, fx, busy=False):
+        """The first read of an app with no clock was dropped (a turn was on, a reload or `:forget` came): the tick thread makes up for it, quietly, a few
+        times each later than the last, once nothing has started the app since: the read itself while its epoch is live, else `start` again. A turn that is
+        on spends no try (it ends by itself). An app with a clock reads again at its next tick."""
         with self._lock:
             if w.tick or w.redo is not None or w.tries <= 0 or w.inst.started > fx.epoch or w.id not in self._wins:
                 return
-            w.tries -= 1
-            w.redo, w.due = fx.epoch, self._mono() + RETRY * 2 ** (RETRIES - 1 - w.tries)
+            if not busy:
+                w.tries -= 1
+            w.redo, w.due = fx, self._mono() + RETRY * 2 ** max(0, RETRIES - 1 - w.tries)
         self._wake.set()
 
     def _visible(self, w, effects, close=False):
@@ -524,10 +526,13 @@ class Desktop:
         return max(0.0, nxt - self._mono())
 
     def _restart(self, w):
-        """The retry `_later` asked for: `start` again, unless something has started the app since the read that was dropped."""
+        """The retry `_later` asked for, unless something has started the app since the read that was dropped: that read again while its epoch is live
+        (what the user did meanwhile stays), else `start` again (a reload or `:forget` has made the read stale)."""
         with self._lock:
-            epoch, w.redo = w.redo, None
-        if w.id in self._wins and w.inst.live() and w.inst.started <= epoch:
+            fx, w.redo = w.redo, None
+        if w.id in self._wins and w.inst.live() and w.inst.started <= fx.epoch:
+            if w.inst.live(fx.epoch):
+                return self._after(w, [fx], True)
             now, data = self._readings(w.inst)
             self._after(w, w.inst.start(data, now), True)
 

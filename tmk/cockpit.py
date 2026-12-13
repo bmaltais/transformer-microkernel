@@ -255,10 +255,11 @@ class _Denied(_Fail):
 
 class Quiet(NamedTuple):
     """What `Cockpit.peek` found: the text of the quiet line (None when it was skipped or refused), the trust of that text (the app's, lowered by
-    what the line read), and why it was refused ("" when it was not: a skip is no refusal, the old value stays)."""
+    what the line read), and why it was refused ("" when it was not: a skip is no refusal, the old value stays). `busy`: it was skipped because a turn is on."""
     text: str | None
     trust: Trust
     problem: str = ""
+    busy: bool = False
 
 
 _REMEMBER_LINE = re.compile(r"(?:please\s+)?remember\b", re.IGNORECASE)
@@ -517,7 +518,7 @@ class Cockpit:
             except Exception as e:   # noqa: BLE001 - an engine that died in a quiet line is that line's refusal, not a failure of whoever asked
                 return found.append(Quiet(None, low, f"the kernel could not answer ({type(e).__name__})"))
             found.append(Quiet(res["text"], low) if res["ok"] else Quiet(None, low, f"the line did not finish: it may use {QUIET_TOKENS // 10**6}M kernel tokens"))
-        return found[0] if self._commit(read) else Quiet(None, trust)
+        return found[0] if self._commit(read) else Quiet(None, trust, busy=True)
 
     def ui_payload(self, ui):
         """The payload of a drawn UI as the cockpit holds it now (a renamed command is followed), or None when it is gone."""
