@@ -208,7 +208,8 @@ def test_the_example_pack_goes_into_a_fresh_state_dir_works_survives_a_restart_a
     assert c.submit(f":pack add {foreign}")["ok"] and c.submit(":pack add textkit")["ok"], errors(c)
     c.submit("echo one two > /t.txt")
     c.submit("echo three >> /t.txt")
-    for line, want in (("nl /t.txt", "1 one two\n2 three\n"), ("rev /t.txt", "owt eno\neerht\n"), ("cat /t.txt | rev | nl", "1 owt eno\n2 eerht\n")):
+    for line, want in (("nl /t.txt", "1 one two\n2 three\n"), ("rev /t.txt", "owt eno\neerht\n"), ("cat /t.txt | rev | nl", "1 owt eno\n2 eerht\n"),
+                       ("nl /none", "nl: no such file\n"), ("rev /none", "rev: no such file\n")):
         assert c.submit(line)["ok"] and texts(c)[-1] == want
     c.close()
     c, rt = mk(runtime=Real(st))

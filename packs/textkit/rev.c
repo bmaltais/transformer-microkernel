@@ -3,7 +3,7 @@ int rev(int argc, char **argv) {
   int c, n = 0, fd = -1;
   if (argc > 1) {
     fd = open(argv[1]);
-    if (fd < 0) { puts("rev: no such file"); putchar('\n'); return 1; }
+    if (fd < 0) { puts("rev: no such file"); return 1; }
   }
   while (1) {
     if (argc > 1) c = getc(fd); else c = getchar();
