@@ -558,6 +558,9 @@ class Runtime:
             finally:
                 try:
                     return self.shell.sh.close()
+                except (RuntimeError, OSError):   # the engine is gone already (a terminal's Ctrl+C reaches it too): all is saved
+                    self.shell.sh.kill()
+                    return {}
                 finally:
                     self._release()
 

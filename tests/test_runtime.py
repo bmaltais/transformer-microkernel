@@ -213,6 +213,15 @@ def test_cancel_is_bit_exact(tmp_path):
     assert got == ref.close()["tokens"]
 
 
+def test_close_after_the_engine_was_killed(tmp_path):
+    """Ctrl+C in a terminal reaches the engine too: closing must still save, release the lock and not raise."""
+    r = Runtime(str(tmp_path / "s"))
+    r.shell.sh.p.kill()
+    r.shell.sh.p.wait(10)
+    assert r.close() == {} and r.close() == {}
+    os.close(r._acquire())
+
+
 @pytest.mark.slow
 def test_grown_tool_survives_restart_and_a_rebuilt_base(rt, state, monkeypatch):
     replay = rt.store.replay
