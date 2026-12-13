@@ -500,15 +500,27 @@ def test_a_version_that_changes_files_may_not_replace_or_become_a_tool_that_cann
     assert verdicts(res) == {"w": "build"} and "a new tool is not built here" in res.candidates[0]["why"] and a.live() == []
 
 
-def test_a_writer_that_is_evolved_is_tried_on_copies_and_none_of_its_cases_runs_on_the_users_files(tmp_path, monkeypatch):
+def test_a_tool_that_changes_files_is_never_evolved_and_no_brain_is_asked(tmp_path, monkeypatch):
+    """:evolve compares what a tool prints and costs, not which files it changes: a version that no longer wrote, or wrote another file, would win."""
     inc = src("3 lines\n", 1000, writes=True)
-    a = Arena(tmp_path, monkeypatch, entries=[{"kind": "tas", "name": "lines", "frame": "f0", "source": inc, "writes": True}], uses=False)
-    a.trace.add("reads", "/home", ["lines /home/a", "lines /home/b"], "claude", True, KEYBOARD)
-    live_runs = []
-    a.w.hook = lambda kind, rt: live_runs.append(rt.index) if kind == "run" and not rt.is_shadow else None
-    res = a.run("lines", Brain("a", fenced(src("3 lines\n", 400, writes=True))))
-    assert res.promoted and live_runs == []                          # the same cases ran live for a tool that only reads (test above): not for one that writes
-    assert all(c.is_shadow for c in a.w.opened) and a.live()[0]["writes"] is True
+    a = Arena(tmp_path, monkeypatch, entries=[{"kind": "tas", "name": "lines", "frame": "f0", "source": inc, "writes": True}])
+    lazy = Brain("lazy", fenced(src("3 lines\n", 400)))                                       # prints the same and costs less: it writes nothing any more
+    for text in ("lines", "lines count the lines -- lines /home/a => 3 lines -- lines /home/b => 1 lines"):
+        res = a.run(text, lazy)
+        assert not res.promoted and "can change files" in res.why and "compares only what a tool prints" in res.why, text
+    assert lazy.prompts == [] and a.w.opened == [] and a.w.builds == [] and a.live()[0]["source"] == inc          # nothing was asked, tried or built
+
+
+def test_a_writer_among_the_lines_of_a_case_keeps_the_case_off_the_live_files_whatever_its_name_is(tmp_path, monkeypatch):
+    """`rev` and `uniq` are not kernel commands: a grown writer of that name is as much a change of files as any other."""
+    a = Arena(tmp_path, monkeypatch, entries=[{"kind": "tas", "name": "lines", "frame": "f0", "source": INCUMBENT},
+                                                {"kind": "tas", "name": "rev", "frame": "f1", "source": src(writes=True), "writes": True}], uses=False)
+    a.trace.add("sets up with a writer", "/home", ["rev /home/a", "lines /home/a"], "claude", True, KEYBOARD)
+    a.trace.add("reads", "/home", ["lines /home/a"], "claude", True, KEYBOARD)
+    live, real = [], a.rt.run
+    a.rt.run = lambda cmd: (live.append(cmd), real(cmd))[1]
+    res = a.run("lines", Brain("a", fenced(GOOD)))
+    assert res.promoted and "lines /home/a" in live and "rev /home/a" not in live          # the case that reads ran live, the one that set up with `rev` did not
 
 
 def test_examples_judge_a_new_tool_with_trailing_newlines_ignored(tmp_path, monkeypatch):

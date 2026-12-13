@@ -46,6 +46,9 @@ class Runtime(FakeRuntime):
             self.where = cmd[3:].strip()
         return res
 
+    def names(self, folder):
+        return self.dirs.get(folder)
+
     def paths(self, prefix):
         head = prefix[:prefix.rfind("/") + 1]
         return [head + n for n in self.dirs.get(head.rstrip("/") or "/", []) if n.startswith(prefix[len(head):])]

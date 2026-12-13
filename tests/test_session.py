@@ -9,13 +9,21 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tmk.evolve import EvolvingShell, make_proposer  # noqa: E402
 from tmk.kernel import KERNEL_BIN  # noqa: E402
 from tmk.runner import ENGINE  # noqa: E402
-from tmk.session import SessionStore, changes_state, sha256  # noqa: E402
+from tmk.session import READ_ONLY, SessionStore, changes_state, sha256  # noqa: E402
 from tmk.shell import strip_echo  # noqa: E402
 
 from test_evolve import live_copy  # noqa: E402
 from tmk.shell import missing_commands  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
+
+
+def test_only_the_kernels_own_read_only_commands_are_read_only():
+    """`rev` and `uniq` are not kernel commands: a grown tool of that name may write files, so a line that runs one is a change (and is not
+    taken for a harmless line by the evolver's live check)."""
+    from tmk.kernel import BASE_HELP, builtin_names
+    assert set(READ_ONLY) - {""} <= set(BASE_HELP) | set(builtin_names())
+    assert changes_state("rev f") and changes_state("cat f | uniq") and not changes_state("rev f", missing=("rev",))
 
 
 def test_changes_state():

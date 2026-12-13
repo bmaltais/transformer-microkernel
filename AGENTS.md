@@ -153,7 +153,7 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
   missing file, `read(fd, buf, n)` needs a tool array. A tool changes files with `fopen(path, mode)` (1 truncate, 2 append; -1 refused), `write(fd, buf, n)` (a tool
   array, not an argument or a literal), `unlink`, `mkdir`, `rename`, `opendir` and `readdir(h, buf, n)` (0 end, 1 file, 2 folder); a tool whose frame calls `tmk_fopen`,
   `tmk_unlink`, `tmk_mkdir`, `tmk_rename` or `tmk_wfs_open` is a **writer** (`tas.writes_files`, the one place that says so): its line is judged as a `>` to anywhere, never a
-  reflex, and evolution keeps a writer a writer (docs/ARCHITECTURE.md, Files). A new file call in the kernel's tool ABI is a new row of `FILE_WRITERS` or a test that it cannot write. No bit operators, `struct`, `switch`, `do`, `sizeof`, casts, `printf`, `malloc`,
+  reflex, and `:evolve` never changes a writer nor makes one (docs/ARCHITECTURE.md, Files). A new file call in the kernel's tool ABI is a new row of `FILE_WRITERS` or a test that it cannot write. No bit operators, `struct`, `switch`, `do`, `sizeof`, casts, `printf`, `malloc`,
   `#include`. The whole subset is in the comment at the top of `kernel/builtins/tc.c`; the prompt for a model that writes tools is
   `SYSTEM` in `tmk/cockpit.py` (keep both true together: `tests/test_tc_tools.py` builds the prompt's example). Check a tool as
   `tests/test_tc_tools.py` does: compute the expected output in Python, run it through the real engine.

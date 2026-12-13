@@ -175,8 +175,8 @@ there is no such file; read(fd, buf, n) fills a tool array and gives the count; 
 for writing (mode 1 empties or creates the file, 2 appends; -1 when refused) and write(fd, buf, n) writes n bytes of a tool array (copy a string or an argument into an array first) and gives the count (below n when the
 disk or the quota is full, -1 for a byte below 32 but tab and newline); unlink(path), mkdir(path) and rename(old, new) give 0 or -1; opendir(path) gives a handle (or -1) and readdir(h, buf, n) puts the next
 name in buf and gives 1 for a file, 2 for a folder, 0 at the end; close(h) ends either. A tool that calls fopen, unlink, mkdir or rename may change any file, so a line
-that runs it is judged like a `>` to anywhere: what the user's policy or an approval holds back for `>` is held for it, it is never kept as a reflex, and an evolved
-version of a tool that only reads may not write. Write a new file and rename it over the old one, not over the old one in place. Example, a tool that makes a file:
+that runs it is judged like a `>` to anywhere: what the user's policy or an approval holds back for `>` is held for it, it is never kept as a reflex, and `:evolve` never
+changes a tool that writes (an evolved version of a tool that only reads may not write either). Write a new file and rename it over the old one, not over the old one in place. Example, a tool that makes a file:
 {writes}
 It has no bit operators or shifts,
 struct, switch, do, goto, sizeof, casts, floats, printf, malloc, #include or #define. Before a tool is accepted it runs once with no arguments and no input, and it
@@ -1083,10 +1083,18 @@ class Cockpit:
         return [notes[i] for i in order_by_relevance(query, [t for _, t in notes])]
 
     def _listing(self):
+        """The names in the folder the shell stands in, as the prompt shows them (`_shown`); none when they cannot be had."""
         try:
-            return self.runtime.paths("")[:40]   # the cached listing: free, never runs the kernel
+            return self._shown(self.runtime.cwd()) or []
         except Exception:   # noqa: BLE001 - the prompt is better without a listing than no prompt
             return []
+
+    def _shown(self, folder):
+        """The names in a folder for a brain's prompt, from the cached listing (free, the kernel is not asked): none that lie outside the
+        policy's read scope (`Runtime.names`), none that web text chose (`Gate.shown` says how many it left out). None when the folder is
+        not there any more."""
+        names = self.runtime.names(folder)
+        return None if names is None else self.gate.shown(folder, names)
 
     # ---- actions --------------------------------------------------------------------------------------------------------
     def _perform(self, action, trust=None, approved=False):
@@ -1136,13 +1144,11 @@ class Cockpit:
         except ValueError as e:
             self._check_cancel()
             raise _Fail(str(e)) from None
-        fresh = self._label(self.gate.claim, self._fx, self._cur, self.runtime.folders())       # before the line, so no failure leaves web text without its label
-        read, why = self.gate.read_trust(self._fx), self.gate.read_cause(self._fx)      # before the line: `cat page; rm page` drops the label
-        web = min(self._cur, read) < Trust.MODEL      # a tool it splices (tas) is shaped by what it reads
-        watch = self.gate.watch(web)     # what a grown tool writes is labelled by the VFS, before the data lands
+        began = self._label(self.gate.begin, cmd, self._fx, self._cur, self.runtime.folders())    # before the line, so no failure leaves web text without its label
+        read, why = began.read, began.why      # decided before the line: `cat page; rm page` drops the label
         try:
             try:
-                res = self.runtime.run(cmd, {"web": True} if web else None, watch)
+                res = self.runtime.run(cmd, {"web": True} if began.web else None, began.watch)    # what a grown tool writes is labelled by the VFS, before the data lands
             except ValueError as e:      # the line is over the kernel's limit: a plain error, and the brain can shorten it
                 self._check_cancel()
                 raise _Fail(str(e)) from None
@@ -1150,9 +1156,8 @@ class Cockpit:
             if res.get("aborted"):
                 raise _Fail(f"`{cmd}` was aborted ({res['aborted']}) and its state rolled back")
         finally:       # whatever happened, a path the ramfs does not hold takes its label with it (a line that failed wrote nothing)
-            for note in (self.gate.swept(self._fx, self.runtime.absent, watch), self.gate.settle(fresh, self.runtime.folders())):
-                if note:
-                    self._status(note)
+            for note in self.gate.end(began, self.runtime.absent, self.runtime.folders):
+                self._status(note)
         self._res = min(self._cur, read)      # its output is as trusted as the files it read
         if self._res < Trust.MODEL and why:
             self._cause(why)
@@ -1441,19 +1446,22 @@ class Cockpit:
             return self.runtime.details(path)
         except FileNotFoundError:
             raise _Fail(f"ls: {path}: no such file or directory") from None
+        except PermissionError as e:       # the policy's refusal, in the kernel's words
+            raise _Fail(f"ls: {path}: {e}") from None
 
     def _details(self, path):
         rows = self._rows(path)
         self._check_cancel()
         table = [[r["name"], r["type"], r["size"]] for r in rows]
         text = _grid(["name", "type", "size"], table) if table else "(empty)"
-        self._emit("output", text=text, cmd="ls" if path == "." else f"ls {path}", tokens=0, seconds=0)       # names, kinds and sizes: no content
+        web = self.gate.web_names(P.norm(path, self.runtime.cwd()))     # a name that web text chose is as little trusted as a page
+        self._emit("output", trust=Trust.WEB if web else None, text=text, cmd="ls" if path == "." else f"ls {path}", tokens=0, seconds=0)       # names, kinds and sizes: no content
         if self._rec is not None:
             self._rec["cmds"].append("ls" if path == "." else f"ls {path}")
         block = {"type": "table", "columns": ["name", "type", "size"], "rows": table}
         if _SAFE_PATH.match(path):
             block["on_row"] = {"run": "open " + ("" if path in (".", "") else path.rstrip("/") + "/") + "{name}"}
-        self._emit_ui({"title": f"Files: {path}", "blocks": [block]}, view="files")
+        self._emit_ui({"title": f"Files: {path}", "blocks": [block]}, view="files", **({"trust": Trust.WEB} if web else {}))
 
     def _open_entry(self, path):
         """A directory lists with details; a file is shown with cat."""
@@ -1708,12 +1716,8 @@ class Cockpit:
             raise
 
     def _folder(self, cwd):
-        """The names in a folder from the cached listing (the kernel is not asked), None when the folder is not there any more."""
-        base = cwd.rstrip("/")
-        parent, _, name = base.rpartition("/")
-        if base and name + "/" not in (p[len(parent) + 1:] for p in self.runtime.paths(parent + "/")):
-            return None
-        return [p[len(base) + 1:] for p in self.runtime.paths(base + "/")][:40]      # as the listing of an awake prompt
+        """The names in a folder as an awake prompt shows them (`_shown`), None when the folder is not there any more."""
+        return self._shown(cwd.rstrip("/") or "/")
 
     def _commit(self, fn):
         """fn() under the turn lock; False (fn not run) when a turn is on. The turn that calls this IS the lock's holder: it just runs fn."""
