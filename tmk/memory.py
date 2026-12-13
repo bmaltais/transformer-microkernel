@@ -58,7 +58,7 @@ class Row(NamedTuple):
 class Forgotten(NamedTuple):
     forgotten: list   # texts that are gone
     ambiguous: list   # [(id, text)]: more than one fact matches, say which
-    traces: list = ()   # every text erased in any copy (older values of the same subject included): the caller scrubs its own copies
+    traces: list = ()   # what the caller scrubs from its own copies: every text erased in any copy, and "<subject> is" for older values
     # nothing matched: forgotten and ambiguous are empty
 
 
@@ -91,7 +91,6 @@ class Memory:
     def __init__(self, state, base_abi, capacity=CAPACITY):
         self._file = LayerFile(state, NAME, LayerType.MEMORY, base_abi, capacity, _valid, lambda v: [v["text"]])
         self._assoc, _, self.note = self._file.load()
-        self._replaced = {}   # address -> the texts this session replaced: not in any file copy, but a history may still hold them
 
     def tell(self, text, pinned=True):
         """Remember a fact. Returns Told. ValueError (with the reason, never the secret) for a question, an empty or too long text, control
@@ -118,8 +117,6 @@ class Memory:
             return Told("kept", i, old, old)
         i, _ = a.write(address, content_of(content_words(text)), {"text": text}, pinned=pinned)
         self._check(i, address, text)
-        if old is not None:
-            self._replaced.setdefault(address, []).append(old)
         return Told("new" if old is None else "replaced", i, text, old)
 
     def _check(self, i, address, text):
@@ -188,7 +185,8 @@ class Memory:
         texts = [s[i].value["text"] for i in target]
         addresses = {s[i].address for i in target}
         traces = self._file.purge(self._assoc, lambda sl: sl.address in addresses or sl.value["text"] in texts)
-        older = [t for a in addresses for t in self._replaced.pop(a, [])]
+        # a replaced value may be in no copy any more, but a history can still hold "... my editor is nano"
+        older = [f"{' '.join(subject)} {verb}" for t in texts if (subject := _split(t)) != _subject(t) for verb in ("is", "are", "=")]
         return Forgotten(texts, [], list(dict.fromkeys([*traces, *older])))
 
     def save(self):

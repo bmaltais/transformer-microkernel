@@ -27,7 +27,7 @@ NAME = "reflex.tmk"
 REPEATS = 3
 CAPACITY = 256
 FORBIDDEN = frozenset(["tc", "tas", "persist", "write", "post"])
-POINTERS = frozenset(["it", "that", "this", "them", "those", "these", "again", "same", "previous", "above", "undo", "other", "instead"])
+POINTERS = frozenset(["it", "it's", "that", "that's", "this", "them", "those", "these", "again", "same", "previous", "above", "undo", "other", "instead"])
 CORRECTIONS = frozenset(["no", "nope", "wrong", "actually", "oops", "sorry", "stop", "cancel"])
 MAX_LINE, MAX_CMDS, MAX_CMD_BYTES = 400, 16, 2000
 
@@ -81,9 +81,9 @@ def learnable(line, cmds, known):
     segs = _segments(cmds, known)
     if not segs:
         return False
-    first = tokens(line)[0] if tokens(line) else ""
-    if first and any(first in tokens(c) for c in cmds):   # key() lowers a leading capital: "Makefile lines" and "makefile lines" are one key
-        return False
+    first = (tokens(line) or [""])[0]
+    if any(first in tokens(a) for stages, targets in segs for a in [*(a for st in stages for a in st[1:]), *targets]):
+        return False   # key() lowers a leading capital, so "Makefile lines" and "makefile lines" would be one reflex for two files
     typed = {w for raw in line.split() for w in (raw, raw.strip(".,;:!?\"'()"))}
     for stages, targets in segs:
         if "rm" in (st[0] for st in stages) or targets:
@@ -126,24 +126,27 @@ class Reflexes:
         self._assoc.write(address_of(k.split(" ")), (), value, strength)
         return value["seen"] >= REPEATS
 
+    def serves(self, line, cwd, known):
+        """True when lookup() would answer: live, same folder (or anywhere), every command still known."""
+        slot = self._slot(line)[1]
+        v = slot and slot.value
+        return bool(v) and v["seen"] >= REPEATS and v["cwd"] in (None, cwd) and bool(_segments(v["cmds"], known))
+
     def lookup(self, line, cwd, known):
-        """The commands to run for this line, or None. Live, same folder (or anywhere), every command still known. A hit reinforces."""
+        """The commands to run for this line, or None. A hit reinforces."""
+        if not self.serves(line, cwd, known):
+            return None
         i, slot, _ = self._slot(line)
-        if slot is None:
-            return None
-        v = slot.value
-        if v["seen"] < REPEATS or v["cwd"] not in (None, cwd) or not _segments(v["cmds"], known):
-            return None
         self._assoc.reinforce(i)
-        return list(v["cmds"])
+        return list(slot.value["cmds"])
 
     def drop(self, line):
         i, _, _ = self._slot(line)
         return i is not None and self._assoc.erase(i)
 
     def live(self):
-        """How many reflexes are live (for telemetry)."""
-        return sum(1 for s in self._assoc.slots.values() if s.value["seen"] >= REPEATS)
+        """How many reflexes are live. Telemetry asks from its own thread while a turn may learn, so it counts over a copy."""
+        return sum(1 for s in list(self._assoc.slots.values()) if s.value["seen"] >= REPEATS)
 
     def list(self, live_only=False):
         """Rows for display, by line."""

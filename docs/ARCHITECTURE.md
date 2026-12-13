@@ -227,8 +227,8 @@ reinforces it). After every write the layer is encoded and decoded again and the
 **Forgetting.** `:forget WHAT` (an id, a subject, words of a fact or a learned line), "forget that X" and "forget X" (no match: the line
 goes on as usual) erase the fact from the layer, its rollback slots and its quarantined copies, including older values of the same
 subject, then from the history (file and memory), the recent turns, the prompt context and the events: every entry that mentions the
-text, and the forget line itself. An ambiguous word lists `id  text`. Limits: an older value replaced in an earlier session is
-scrubbed from the history only if a layer copy still holds it; text a brain already received in a prompt, a pinned UI or a kernel file
+text, and the forget line itself. An ambiguous word lists `id  text`. For a fact "X is Y", lines that say "X is ..." go
+too, so an older value leaves the history as well. Limits: text a brain already received in a prompt, a pinned UI or a kernel file
 that holds the fact is not touched.
 
 **Isolation from `base.tmk`.** A layer has its own key space (a direct sum with the base's residual space), so a write never reaches a

@@ -368,7 +368,9 @@ class Cockpit:
         if prev is None:
             return
         retry = time.monotonic() - prev[1] <= RETRY_SECONDS and difflib.SequenceMatcher(None, prev[0], low).ratio() >= 0.8
-        if retry or explicit:
+        # a habit typed again is served by its reflex: no sign that the brain that taught it was wrong
+        habit = self.reflexes is not None and self.reflexes.serves(text.lstrip("? "), self.runtime.cwd(), self.runtime.commands())
+        if explicit or (retry and not habit):
             self.router.correct_last()
 
     # ---- reflexes and memory --------------------------------------------------------------------------------------------
@@ -480,7 +482,9 @@ class Cockpit:
         def hit(entry):
             return bool(entry) and (any(mentions(entry, t) for t in texts) or (line is not None and sanitize(entry).strip() == line))
         with self._lock:
-            kept = [e for e in self._events if not (hit(e.get("text")) or hit(e.get("cmd")))]
+            for e in [e for e in self._events if e.get("view") in ("memory", "reflexes")]:     # tables that may list it
+                self._uis.pop(e["ui"], None)
+            kept = [e for e in self._events if not (hit(e.get("text")) or hit(e.get("cmd")) or e.get("view") in ("memory", "reflexes"))]
             self._events.clear()
             self._events.extend(kept)
             kept = [r for r in self._recent if not hit(r[1])]
@@ -717,7 +721,7 @@ class Cockpit:
         attachment or a mini-app says can never be promoted into memory. Stored unpinned (the user's own facts are never replaced by it)."""
         if self.memory is None:
             raise _Fail("remember: memory is off")
-        if self._typed is None or not mentions(self._typed, text):
+        if self._typed is None or not mentions(self._typed.lstrip("? "), text):
             raise _Fail("remember: only words quoted from the line the user typed in this turn can be remembered; quote them as written, or do not remember")
         try:
             told = self.memory.tell(text, pinned=False)

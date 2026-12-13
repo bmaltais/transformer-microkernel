@@ -129,7 +129,7 @@ def test_forget_by_id_address_text_and_content_words(st):
     for t in ("my editor is vim", "my shell is fish", "my pet is a dog", "my other pet is a cat", "I like tea", "I like coffee"):
         m.tell(t)
     assert m.forget("nothing like it") == M.Forgotten([], [])
-    assert m.forget("my shell") == M.Forgotten(["my shell is fish"], [], ["my shell is fish"])                 # by address
+    assert m.forget("my shell") == M.Forgotten(["my shell is fish"], [], ["my shell is fish", "my shell is", "my shell are", "my shell ="])                 # by address
     assert m.forget("My Editor Is Vim.").forgotten == ["my editor is vim"]                                    # by text
     i = next(r.id for r in m.all() if r.text == "I like tea")
     assert m.forget(str(i)).forgotten == ["I like tea"]                                                      # by id
@@ -287,11 +287,11 @@ def test_forgotten_carries_every_text_erased_in_any_copy(st):
         m.save()
     m = M.Memory(st, H)
     f = m.forget("my editor")
-    assert f.forgotten == ["my editor is emacs"] and set(f.traces) == {"my editor is emacs", "my editor is vim"}
+    assert f.forgotten == ["my editor is emacs"] and set(f.traces) >= {"my editor is emacs", "my editor is vim", "my editor is"}
     assert m.forget("my editor") == M.Forgotten([], [])
-    m.tell("my shell is fish")                                                              # a value replaced in this session is a trace too
+    m.tell("my shell is fish")                                                              # a replaced value is covered by "my shell is"
     m.tell("my shell is zsh")
-    assert set(m.forget("my shell").traces) == {"my shell is zsh", "my shell is fish"}
+    assert set(m.forget("my shell").traces) == {"my shell is zsh", "my shell is", "my shell are", "my shell ="}
 
 
 def test_context_lists_ranked_facts_then_the_rest_newest_first_and_only_whole_facts(st):

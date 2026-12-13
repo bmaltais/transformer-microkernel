@@ -72,8 +72,7 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
   (`return n`) is not shown by the kernel's shell.
 
 - **M4 layers:** a reflex replays fixed commands, so it can be stale when a folder's content changed (`?line` asks a brain again). `reflex.tmk` and
-  `memory.tmk` are not encrypted. Remembered facts go to the brain you configured, in the prompt. An older value of a fact replaced in an earlier session leaves
-  the history only if a layer copy still holds it.
+  `memory.tmk` are not encrypted. Remembered facts go to the brain you configured, in the prompt.
 
 ## How to
 - **Add a builtin to the base kernel:** write `kernel/builtins/<name>.c` with `static int cmd_<name>(void)`, add the name to

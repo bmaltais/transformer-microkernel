@@ -52,6 +52,68 @@ def teach(ck, line=LINE, cmds=("ls",), n=3):
         assert ck.submit(line)["ok"]
 
 
+# ---- found in review -------------------------------------------------------------------------------------------------------------
+def test_a_line_that_starts_with_its_own_command_can_be_learned_but_not_one_that_starts_with_a_file(mk):
+    known = {"cat", "wc", "ls"}
+    assert R.learnable("cat the notes", ["cat notes.txt"], known)
+    assert not R.learnable("Makefile lines", ["wc Makefile"], known) and not R.learnable("makefile lines", ["ls > makefile"], known)
+
+
+def test_a_habit_typed_again_does_not_turn_the_brains_last_answer_into_a_fail(mk):
+    ck, _ = mk(FakeBrain("b", []))
+    teach(ck)
+    before = ck.router.corrections
+    assert ck.submit(LINE)["ok"] and ck.telemetry()["reflex_hits"] == 1 and ck.router.corrections == before
+
+
+def test_a_brain_may_quote_a_line_that_was_forced_with_a_question_mark(mk):
+    ck, _ = mk(FakeBrain("b", [reply(REMEMBER, say="ok")]))
+    assert ck.submit("?my editor is vim, so show me my config")["ok"] and ck.memory.answer("my editor") == "my editor is vim"
+
+
+def test_forgetting_removes_the_tables_that_listed_the_fact(mk):
+    ck, _ = mk(FakeBrain("b", []))
+    ck.submit("remember that my editor is vim")
+    ck.submit(":memory")
+    assert "vim" in json.dumps(ck.events()) and "vim" in json.dumps(ck._uis)
+    ck.submit(":forget my editor")
+    assert "vim" not in json.dumps(ck.events()) and "vim" not in json.dumps(ck._uis)
+
+
+def test_forgetting_also_scrubs_a_value_replaced_in_an_earlier_session_from_the_history(mk):
+    ck, _ = mk(FakeBrain("b", []))
+    ck.submit("remember that my editor is nano")
+    ck.close()
+    for value in ("vim", "emacs", "ed", "joe", "kak"):          # more sessions than there are rollback slots
+        ck, _ = mk(FakeBrain("b", []))
+        ck.submit(f"remember that my editor is {value}")
+        ck.close()
+    ck, _ = mk(FakeBrain("b", []))
+    assert "nano" in json.dumps(ck.history)
+    ck.submit("echo what is my editor")
+    ck.submit("forget my editor")
+    assert ck.history == ["echo what is my editor"]
+
+
+def test_telemetry_may_count_while_a_turn_learns(mk):
+    ck, _ = mk(FakeBrain("b", []))
+    stop, bad = threading.Event(), []
+
+    def poll():
+        while not stop.is_set():
+            try:
+                ck.telemetry()
+            except RuntimeError as e:
+                bad.append(e)
+    t = threading.Thread(target=poll)
+    t.start()
+    for i in range(3000):
+        ck.reflexes.observe(f"show number {i}", ["ls"], "/", {"ls"})
+    stop.set()
+    t.join(5)
+    assert not bad
+
+
 # ---- routing: a reflex answers, a brain is not asked ---------------------------------------------------------------------------
 def test_three_equal_answers_make_a_reflex_and_the_fourth_turn_calls_no_brain_and_does_the_same(mk):
     brain = FakeBrain("b", [])
