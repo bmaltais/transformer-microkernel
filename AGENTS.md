@@ -45,8 +45,8 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
 - ramfs: 32 inodes x 128 KiB per file (FCAP), pipes 128 KiB, command line 511 bytes. The buffers sit at fixed addresses from 0x20000
   (`kernel/microkernel.c`, "memory map": tool RAM, iobuf, pbuf, tc output, tas tables, fdata last; ends below 8 MiB) so every
   load/store immediate stays below 2^16. A byte through `cat` costs about 160 tokens and through `wc` about 240, so a full file is one
-  `cat` turn (21M tokens) and a session (50M) holds about two of them. `tas`: up to 16384 instructions and 4096 labels, but about 21k
-  tokens per instruction, so one session assembles about 2000. A splice may not take the program past 2^17 instructions.
+  `cat` turn (21M tokens) and a session (50M) holds about two of them. `tas`: up to 16384 instructions and 4096 labels, about 4700
+  tokens per instruction. A splice may not take the program past 2^17 instructions.
 - A session ends at the engine's `--max-gen`: 50M generated tokens by default (about 25 KB of typed commands), 200M for the engine of
   `Runtime` (the cockpit), which passes `max_gen` through `LiveShell`/`EvolvingShell`. `user-fs.tmk` is mounted and read back by writing
   the ramfs tables in RAM (`tmk/dma.py`, no tokens, anything the ramfs holds). Only a state it cannot represent (name over 15 bytes,
@@ -57,8 +57,8 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
   `--max-gen`). The cockpit reopens its session from the state directory after 15M tokens (`REFRESH_TOKENS`), and before a build that
   would not fit in what is left. Budgets are in `tmk/runtime.py`: a user command may use 35M (`HARD_TOKENS`), the `tc` turn and the `tas`
   turn of a build 150M each (`BUILD_TURN_TOKENS`), a whole session 199M. A build step that passes its budget is rolled back and says so.
-- **Tiny C tools** (`Runtime.build`): the source is at most about 24 KB (`BUILD_BYTE_TOKENS` = 8000 tokens per byte, estimated; measured
-  at 5889581: `tc` 1600 to 2000 tokens per source byte, `tas` 3900 to 5600; a dense 24 KB program took tc 48M + tas 136M = 7.6 s).
+- **Tiny C tools** (`Runtime.build`): a source file of up to 128 KiB, but `tc` writes at most 128 KiB of assembly ("program too big"): that is 24 KB of
+  dense code, about 34 KB of ordinary code, and comments are nearly free. The largest programs take about 100M tokens (2 s) in `tc` and `tas`.
   A tool is run once in the dry run with no arguments and no input and must end within 30M tokens (a `getchar` loop that waits for
   `x` never does: refused); the same tool on a user line is cut at 35M tokens and rolled back. Tool RAM (arrays, strings, globals) is
   128 KiB at `0x20000`, zeroed at every start. A compiled tool stores only through `tmk_sb`/`tmk_sw`, which drop a store outside tool

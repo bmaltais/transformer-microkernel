@@ -36,7 +36,7 @@ from .userfs import FS_NAME, Pending, StateDir, UserFS, lock_state, quote, read_
 LINE_MAX, FILE_MAX, NAME_MAX = 511, FCAP, 15
 TYPED_MAX = 1024   # text typed as echo lines costs about 1000 tokens a byte; a bigger file goes in through dma (Runtime.build)
 # The Runtime's engine ends a session at ENGINE_MAX_GEN generated tokens (--max-gen; other users of LiveShell keep the engine's 50M).
-# Why 200M: a tool of 25 KB of C needs about 25 to 40M tokens for tc and 30M or more for tas, in one session. The compiled circuit
+# Why 200M: the largest program tc can compile needs about 100M tokens for tc and tas, in one session. The compiled circuit
 # keeps its state in int64 arithmetic and the token positions are ints, and the memory is lazy at about 6 MB per million tokens
 # (1.2 GB when all of it is used); a session reopens at REFRESH_TOKENS, so only a build ever goes far. All counts below are
 # context tokens since boot and keep SESSION_TOKENS under that limit:
@@ -49,14 +49,14 @@ ENGINE_MAX_GEN = 200_000_000
 SESSION_TOKENS = ENGINE_MAX_GEN - 1_000_000
 REFRESH_TOKENS, HARD_TOKENS, PENDING_SYNC_TOKENS = 15_000_000, 35_000_000, 3_000_000
 BUILD_TURN_TOKENS = 150_000_000
-# Measured (tmk-os 5889581, a source written by dma): tc 1600 to 2000 tokens per source byte, tas 3900 to 5600 (14k to 21k per
-# instruction); the worst case, a dense 24 KB program, used tc 48M + tas 136M = 184M (7600 per byte) in 7.6 s, so that fits one
-# session and a source of about 25 KB is the most a build takes. A build is estimated at BUILD_BYTE_TOKENS per source byte and a
-# step may use up to BUILD_TURN_TOKENS (the tas step of that program, with a margin). Re-measure when tc or tas change: a faster
-# tc or tas only makes these numbers larger than they need to be. The dry run of the new tool has its own 30M.
+# Measured 2026-12-13 (a source written by dma): tc 1250 to 1900 tokens per source byte, tas about 4700 per instruction. The two together
+# take 4050 per byte for a dense program (24 KB: 98M), 2700 for an ordinary one (34 KB: 92M), 1200 for one that is half comments.
+# What stops a bigger program is tc's output (128 KiB of assembly, "program too big"), at about 100M; the rest of a longer source can only be
+# comments and blanks, so an estimate stops growing at BUILD_MAX_TOKENS. Each step may use up to BUILD_TURN_TOKENS. The dry run of the new
+# tool has its own 30M.
 # One echo line (the typed fallback) costs ~25k + ~1k per char.
-BUILD_FIXED_TOKENS, BUILD_LINE_TOKENS, BUILD_BYTE_TOKENS = 1_000_000, 90_000, 8_000
-assert REFRESH_TOKENS + HARD_TOKENS < SESSION_TOKENS and BUILD_TURN_TOKENS < SESSION_TOKENS
+BUILD_FIXED_TOKENS, BUILD_LINE_TOKENS, BUILD_BYTE_TOKENS, BUILD_MAX_TOKENS = 1_000_000, 90_000, 4_200, 150_000_000
+assert REFRESH_TOKENS + HARD_TOKENS < SESSION_TOKENS and max(BUILD_TURN_TOKENS, BUILD_MAX_TOKENS) < SESSION_TOKENS
 MAX_SCAN_DIRS = 64                                        # the kernel has 32 inodes; a scan never lists more than this
 SCRATCH_C, SCRATCH_S = "/tmp/_b.c", "/tmp/_b.s"
 _PATH = re.compile(r"[A-Za-z0-9_./-]{1,200}")
@@ -488,7 +488,7 @@ class Runtime:
             if name in self.commands():
                 return fail("name", f"{name!r} is already a command; a grown tool cannot be replaced (the first splice of a name "
                                     "wins), so build it under another name")
-            need = BUILD_FIXED_TOKENS + len(source) * BUILD_BYTE_TOKENS
+            need = min(BUILD_FIXED_TOKENS + len(source) * BUILD_BYTE_TOKENS, BUILD_MAX_TOKENS)
             self._refresh(need)   # a build never starts in a session it could not finish in
             if self._ctx + need > SESSION_TOKENS:
                 return fail("write", f"the source is {len(source)} bytes: building it takes about {need // 10**6}M tokens and a session "

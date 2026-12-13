@@ -1225,6 +1225,15 @@ class WorkerPool:
 # ------------------------------------------------------------------ evolving live shell
 
 
+def _install(files):
+    """Put each staged file {source: destination} in place, atomically. The stage is in the temp dir, which is often another
+    filesystem than the state dir (a tmpfs /tmp): a rename cannot cross that, so the bytes are copied beside the destination first."""
+    for src, dst in files.items():
+        shutil.copyfile(src, dst + ".tmp")
+    for dst in files.values():
+        os.replace(dst + ".tmp", dst)
+
+
 class EvolvingShell:
     """LiveShell + usage ledger + evolver.
 
@@ -1883,8 +1892,7 @@ class EvolvingShell:
                 journal = os.path.join(self.live.out_dir, "ext_tools.json")
                 tools = json.load(open(journal)) if os.path.exists(journal) else []
                 with self._splicing():
-                    os.replace(os.path.join(stage, "microkernel.bin"), binp)
-                    os.replace(os.path.join(stage, "microkernel.txt"), txt)
+                    _install({os.path.join(stage, "microkernel.bin"): binp, os.path.join(stage, "microkernel.txt"): txt})
                     self.live.generation += 1
                     tools.append({**entry, "generation": self.live.generation})
                     with open(journal + ".tmp", "w") as f:
@@ -1906,9 +1914,7 @@ class EvolvingShell:
                     with self.ev.lock:
                         if self.live.generation == splice_gen:   # nothing newer was promoted/spliced on top
                             with self._splicing():
-                                for k in ("bin", "txt"):
-                                    if os.path.exists(prev_files[k]):
-                                        os.replace(prev_files[k], self.live.path(k))
+                                _install({prev_files[k]: self.live.path(k) for k in ("bin", "txt") if os.path.exists(prev_files[k])})
                                 with open(journal + ".tmp", "w") as f:
                                     json.dump(tools[:-1], f)
                                 os.replace(journal + ".tmp", journal)

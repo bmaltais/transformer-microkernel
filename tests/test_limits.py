@@ -134,7 +134,7 @@ def test_tas_two_functions_over_256_instructions_splice_and_run(sess):
 
 @built
 def test_tas_a_thousand_instructions_and_three_hundred_labels(sess):
-    """A session is 50M tokens and tas costs about 21k per instruction: this is about what one session assembles."""
+    """A thousand instructions and 300 labels: far past the old limits of 200 and 64, in one turn."""
     n = 300
     lines = [".tool wide", "i32.const 0", "local.set 0"] + [x for k in range(n) for x in (f"lab{k}:", "local.get 0", "i32.const 1", "i32.add", "local.set 0")]
     lines += [f"br_if lab{k}" for k in (0, n - 1)] + ["local.get 0", "call tmk_puti", "i32.const 10", "call tmk_putc", "i32.const 0", "return"]

@@ -121,7 +121,7 @@ wait_input protocol and the `sanitize()` control-byte filter.
   the first fixture); it adds the reported helper-call program (`hc`: negative `/` `%`, `INT_MIN` printing, `x/0`, `x%0`)
   and a cross-session check that a tool spliced earlier still runs.
 
-## Real tools in Tiny C ([#23](https://github.com/bmaltais/transformer-microkernel/issues/23)) - on `feat/23-*` (pending review)
+## Real tools in Tiny C ([#23](https://github.com/bmaltais/transformer-microkernel/issues/23)) - done
 - A grown tool is a program, not a one-liner: `tc` takes functions in any order, `int` `char` `char *` `int *` `char **`, arrays,
   strings, `for`/`break`/`continue`, `argc`/`argv`, `open`/`read`/`getc`/`getchar`; `tas` takes functions, 16384 instructions and 4096 labels;
   a file or pipe holds 128 KiB (was 1 KiB). The big buffers sit at fixed addresses (memory map in `kernel/microkernel.c`).

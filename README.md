@@ -134,7 +134,7 @@ built dice (dice)
 
 Limits today: a kernel file holds 128 KiB and the file system 32 entries (a file typed in, by `write_file` or a brain's `persist`, is at most
 1 KiB: a typed byte costs about 1000 tokens); a grown command cannot be replaced under the same name. A grown command is a
-**Tiny C** program of up to about 24 KB: any number of functions, `int` `char` `char *` `int *` `char **`, arrays, strings, `if` `while`
+**Tiny C** program of up to about 24 to 34 KB of code (128 KiB with its comments): any number of functions, `int` `char` `char *` `int *` `char **`, arrays, strings, `if` `while`
 `for`, `argc`/`argv`, files (`open`, `read`, `getc`) and standard input (`getchar`), and no bit operators, `struct`, `switch`, `printf` or
 `malloc`. The kernel it grows into is protected: a compiled tool can only store into its own 128 KiB of RAM, so a wild pointer changes
 nothing else. The subset is in the comment at the top of `kernel/builtins/tc.c`. What

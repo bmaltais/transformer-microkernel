@@ -156,7 +156,7 @@ static int tc_inc(int w) {
     int k = 0;
     tc_w = w;
     if (!w) { b[0] = '1'; return tc_w; }
-    while (b[k + 1]) k++;
+    while (k < 3 && b[k + 1]) k++;
     while (k >= 0 && b[k] == '9') { b[k] = '0'; k--; }
     if (k >= 0) b[k]++; else { tc_w = tc_w * 256; b[0] = '1'; }
     return tc_w;
@@ -223,6 +223,8 @@ static int tc_esc(void) {
     if (c == 'n') return 10;
     if (c == 't') return 9;
     if (c == '0') return 0;
+    if (c == 'r') return 13;
+    if (tc_cls[(unsigned char)c] >= 4) tc_failat(tc_p, "bad literal", 0);     /* \x41, \a: not this subset, and never a silent letter */
     return c;
 }
 /* tokens: 1 number (tc_val), 2 name (tc_ts, tc_tl, tc_hv), 3 string, 128 + 8 * level + i binary operators (level 0: * / %,
@@ -292,9 +294,10 @@ static void tc_next(void) {
         tc_p++;
     } else if (d == c && (c == '+' || c == '-')) { tc_tk = 176 + (c == '-'); tc_p++; }
 }
+static int tc_at(void) { return tc_tk == 3 ? tc_ts - 1 : tc_ts; }      /* where the current token starts, the quote included */
 static void tc_want(int c) { if (tc_tk == c) tc_next(); else tc_fail("expected '", c); }
 /* the end of what starts at p: the first ) ] } at depth 0 (or ; when semi); stop is the table of the bytes worth a look;
- * sets tc_sor when || is met */
+ * sets tc_sor when || or ? is met */
 static int tc_skip(int p, const unsigned char *stop, int semi) {
     int c, d = 0;
     unsigned char *s = (unsigned char *)iobuf;
@@ -314,6 +317,7 @@ static int tc_skip(int p, const unsigned char *stop, int semi) {
         } else if (c == '(' || c == '[' || c == '{') d++;
         else if (c == ';') { if (semi && !d) return p; }
         else if (c == '|') { if (s[p + 1] == '|') tc_sor = 1; }
+        else if (c == '?') tc_sor = 1;
         else { if (!d) return p; d--; }
         p++;
     }
@@ -478,18 +482,18 @@ static void tc_prim(void) {
     } else tc_fail("syntax", 0);
 }
 static void tc_post(void) {
-    int ty, bc, bv, bl, k;
+    int ty, bc, bv, bl, be, k;
     tc_prim();
     while (tc_tk == '[' || tc_tk == 176 || tc_tk == 177) {
         if (tc_tk != '[') { tc_incdec(tc_tk == 176 ? 1 : -1, 1); tc_next(); continue; }
         tc_rv(); ty = tc_ty;
         if (!ty) { tc_fail("bad type", 0); return; }
-        bc = tc_lt == 1; bv = tc_cv; bl = tc_ls;
+        bc = tc_lt == 1; bv = tc_cv; bl = tc_ls; be = tc_on;
         tc_next(); tc_expr(); tc_rv(); tc_want(']');
         if (tc_lt == 1) {         /* a constant index is folded into the base */
             k = tc_cv; if (ty >= 2) { k = k + k; k = k + k; }
             tc_on = tc_ls;
-            if (bc) { tc_on = bl; tc_const(bv + k); }
+            if (bc && tc_on == be) { tc_on = bl; tc_const(bv + k); }
             else if (k) { tc_const(k); TI("i32.add\n"); }
         } else if (ty >= 2) TI("call tmk_ix\n"); else TI("i32.add\n");
         tc_lv = ty == 1 ? 2 : 3; tc_ty = ty == 3 ? 1 : 0;
@@ -540,7 +544,7 @@ static void tc_tail(void) {
     int t = tc_tk, lv = tc_lv, ty = tc_ty, la = tc_la, a, b;
     if (t == '?') {
         tc_rv(); a = tc_new(); b = tc_new(); tc_next(); tc_jf(a);
-        tc_expr(); tc_rv(); ty = tc_ty; TD("br L", b); tc_lb(a); tc_want(':'); tc_expr(); tc_rv(); tc_lb(b); tc_ty = ty;
+        tc_expr(); tc_rv(); ty = tc_ty; TD("br L", b); tc_lb(a); tc_want(':'); tc_expr(); tc_rv(); tc_lb(b); if (ty) tc_ty = ty;
     } else if (t == '=' || (t >= 192 && t < 202)) {
         if (lv < 1 || lv > 3) { tc_fail("not assignable", 0); return; }
         tc_next();
@@ -568,10 +572,10 @@ static void tc_disc(void) {
     } else { tc_rv(); TI("drop\n"); }
     tc_lv = 0; tc_lt = 0;
 }
-/* a condition: jump to l when false (&& chains jump directly; with || the value is computed) */
+/* a condition: jump to l when false (&& chains jump directly; with || or ?: the value is computed) */
 static void tc_cond(int l, int semi) {
     int n = 0;
-    tc_skip(tc_ts, tc_stq, semi);
+    tc_skip(tc_at(), tc_stq, semi);
     if (tc_sor) { tc_expr(); tc_rv(); tc_jf(l); return; }
     tc_bin(3);
     while (tc_tk == 160) { tc_rv(); tc_jf(l); tc_next(); tc_bin(3); n++; }
@@ -613,6 +617,7 @@ static void tc_dclr(int base, int stars, int ts, int tl, int hv, int glob) {    
         __asm__("" : "+r"(w));
         tc_next();
         if (tc_tk != 1 || !tc_val) { tc_fail("size expected", 0); return; }
+        if (tc_val > TMK_RAMSZ) { tc_fail("too big", 0); return; }      /* before 4 n can wrap */
         n = tc_val; tc_next(); tc_want(']');
         a = tc_alloc(w == 1 ? n : n + n + n + n);
         if (glob) tc_addg(iobuf + ts, tl, 2, ty, a, 0); else tc_local(ts, tl, hv, 2, ty, a);
@@ -681,7 +686,7 @@ static void tc_stmt(void) {
             if (tc_tk != ';') tc_cond(b, 1);
             tc_want(';');
             if (tc_tk != ')') {                 /* the step is compiled after the body: skip it now, come back later */
-                sp = tc_ts;
+                sp = tc_at();
                 tc_p = tc_skip(sp, tc_stq, 0); tc_next();
             }
             tc_want(')');
@@ -707,20 +712,19 @@ static void tc_stmt(void) {
     tc_dep--;
 }
 static int tc_params(void) {                  /* (type name, ...): locals 2.. in order; returns their number */
-    int n = 0, k, stars, ty;
+    int n = 0, k, stars, ty, named;
     tc_want('(');
     while (tc_tk != ')' && !tc_bad) {
         k = tc_kw(0);
         if (k < 1 || k > 3) { tc_fail("expected type", 0); return 0; }
         tc_next(); stars = tc_stars();
         if (k == 3 && !stars && tc_tk == ')') break;
-        if (tc_tk != 2) { tc_fail("expected name", 0); return 0; }
-        tc_local(tc_ts, tc_tl, tc_hv, 5, 0, tc_nv); tc_nv++; n++;
-        tc_next();
+        if (tc_tk == 2) { tc_local(tc_ts, tc_tl, tc_hv, 5, 0, tc_nv); tc_next(); named = 1; } else named = 0;      /* a prototype may leave the name out */
+        tc_nv++; n++;
         if (tc_tk == '[') { tc_next(); if (tc_tk == 1) tc_next(); tc_want(']'); stars++; }      /* T name[], T name[N]: a pointer */
         ty = tc_scal(k, stars);
         if (ty < 0) { tc_fail("bad type", 0); return 0; }
-        tc_sy[TC_NG + tc_nl - 1] = ty;
+        if (named) tc_sy[TC_NG + tc_nl - 1] = ty;
         if (tc_tk == ',') tc_next(); else break;
     }
     tc_want(')');
@@ -796,7 +800,7 @@ static int cmd_tc(void) {
         for (i = 0; i < 10; i++) tc_cls[(unsigned char)"(){}[];,?:"[i]] = 1;
         for (i = 0; i < 4; i++) tc_cls[(unsigned char)" \t\r\n"[i]] = 2;
         for (i = 0; i < 6; i++) tc_stb[(unsigned char)"\"'/{}"[i]] = 1;     /* the NUL too */
-        for (i = 0; i < 12; i++) tc_stq[(unsigned char)"\"'/([{)]};|"[i]] = 1;
+        for (i = 0; i < 12; i++) tc_stq[(unsigned char)"\"'/([{)]};|?"[i]] = 1;
         tc_stb[0] = 1; tc_stq[0] = 1;
     }
     tc_on = 0; tc_p = 0; tc_bad = 0; tc_lab = 0; tc_nlab = 0; tc_ng = 0; tc_nl = 0; tc_nv = 2; tc_sb = 0; tc_dep = 0; tc_ts = 0;

@@ -81,7 +81,7 @@ int *, char **; arrays `int a[100]`, `char b[256]` (a decimal size; all arrays a
 take a literal, or puts(s) for a char *); getchar() reads standard input and getc(fd) a file, both give -1 at the end; open(path) gives a file number, -1 if
 there is no such file; read(fd, buf, n) fills a tool array and gives the count; close(fd); strlen(s), strcmp(a, b), atoi(s). It has no bit operators or shifts,
 struct, switch, do, goto, sizeof, casts, floats, printf, malloc, #include or #define. Before a tool is accepted it runs once with no arguments and no input, and it
-must end then: check argc, stop at the end of the input. A wrong store cannot reach the kernel. Source at most 24000 bytes of ASCII. A name that is already a
+must end then: check argc, stop at the end of the input. A wrong store cannot reach the kernel. Source: ASCII, at most 131071 bytes, of which about 24000 to 34000 of code (comments are free). A name that is already a
 command cannot be built again: pick a new one. Example, build name "lines":
 {example}
 UI: {ui}

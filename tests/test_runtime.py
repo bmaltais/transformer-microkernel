@@ -236,7 +236,7 @@ def test_the_engine_gets_a_200m_session_and_other_shells_keep_the_default(rt):
     finally:
         other.kill()
     assert RT.REFRESH_TOKENS + RT.HARD_TOKENS < RT.SESSION_TOKENS < RT.ENGINE_MAX_GEN and RT.BUILD_TURN_TOKENS < RT.SESSION_TOKENS
-    assert RT.BUILD_FIXED_TOKENS + 24_000 * RT.BUILD_BYTE_TOKENS < RT.SESSION_TOKENS   # the 24000 bytes the brain's prompt allows
+    assert RT.BUILD_FIXED_TOKENS + 34_000 * RT.BUILD_BYTE_TOKENS <= RT.BUILD_MAX_TOKENS < RT.SESSION_TOKENS   # the largest code the prompt allows
 
 
 def test_a_build_stopped_by_its_budget_says_so_and_leaves_the_session_as_it_was(tmp_path, monkeypatch):
@@ -666,3 +666,20 @@ def test_write_file_makes_missing_folders_only_when_asked(tmp_path):
         assert _pending(r) == [ln for ln in _pending(r)] and sum(ln.startswith("mkdir") for ln in _pending(r)) == 2
     finally:
         r.close()
+
+
+def test_a_tool_is_built_when_the_temp_dir_is_another_filesystem(tmp_path, monkeypatch):
+    """A tmpfs /tmp and a state dir on disk: a rename from one to the other fails with EXDEV (simulated here, whatever this machine has)."""
+    import errno
+    real = os.replace
+
+    def replace(a, b, **k):
+        if (os.path.realpath(a) + os.sep).startswith(str(tmp_path)) != (os.path.realpath(b) + os.sep).startswith(str(tmp_path)):
+            raise OSError(errno.EXDEV, "Invalid cross-device link", a)
+        return real(a, b, **k)
+    monkeypatch.setattr(os, "replace", replace)
+    with Runtime(str(tmp_path / "state")) as rt:
+        r = rt.build("xdev", 'int xdev() { puts("ok"); return 0; }')
+        assert r["ok"] and rt.run("xdev")["text"] == "ok\n", r
+    with Runtime(str(tmp_path / "state")) as rt:
+        assert rt.run("xdev")["text"] == "ok\n"

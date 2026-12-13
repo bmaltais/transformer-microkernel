@@ -8,7 +8,7 @@ from unittest import mock
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk import kernel as K  # noqa: E402
+from tmk import dma, kernel as K, userfs as U  # noqa: E402
 from tmk.evolve import EvolvingShell, make_proposer  # noqa: E402
 from tmk.kernel import KERNEL_BIN, shell_segments  # noqa: E402
 from tmk.runner import ENGINE  # noqa: E402
@@ -713,3 +713,52 @@ def test_tc_negative_exit_code_becomes_1():
     srcs = ["int main() { return %d; }" % v for v in (-1, -300, 0, 5)]
     got = [TasRun(t[0][t[0].find("call F0\n"):]).run() for t in tc_batch(srcs)]
     assert got == [1, 1, 0, 5]
+
+
+# Found by reading and by fuzzing tc against a C compiler (random programs, 400 of 400 equal after the fixes)
+REVIEW_C = r"""int two(int, char *);
+int two(int a, char *s) { return a + strlen(s); }
+int hit;
+int arr[4] = {7, 8, 9};
+char *pick(int c) { char *p = "pear"; return c ? p : "plum"; }
+int main(int argc, char **argv) {
+  int i, n = 0;
+  for (i = 0; "abc)\"|"[i]; i++) n++;
+  while ("xy"[n - 6]) n++;
+  puti(n); putc(10);
+  if (n && i ? n > 100 : n) puts("wrong"); else puts("right");
+  if (n > 1 && i > 1 ? i : 0) puts("yes");
+  puti((argc > 9 ? 0 : pick(1))[1]); putc(10);
+  puti(arr[two(0, "") * 2 + 1]); puti(two(2, "abc")); putc(10);
+  puts(pick(0)); puti('\r'); putc(10);
+  return 0;
+}"""
+
+
+@GCC
+def test_tc_review_findings_match_gcc():
+    tas, err = tc_batch([REVIEW_C])[0]
+    assert tas is not None, err
+    assert_same(REVIEW_C, tas)
+
+
+def test_tc_refuses_what_it_would_get_wrong():
+    bad = [("int main() { puti('\\a'); return 0; }", "bad literal"), ('int main() { puts("\\x41"); return 0; }', "bad literal"),
+           ("int a[1073741825];\nint main() { return 0; }", "line 1: too big"), ("char a[131073];\nint main() { return 0; }", "line 1: too big")]
+    for (src, msg), (tas, err) in zip(bad, tc_batch([b[0] for b in bad])):
+        assert tas is None and msg in err, (src, err)
+
+
+@GCC
+def test_tc_more_than_a_thousand_labels():
+    """Ids are counted as text in one 4 byte word: the four-digit ones must not run into the next variable."""
+    src = "int f(int x) {\n  int n = 0;\n" + "".join("  if (x == %d) n += %d;\n" % (i, i % 7) for i in range(1300)) + "  return n;\n}\nint main() { puti(f(5)); putc(32); puti(f(998)); putc(32); puti(f(1299)); return 0; }"
+    sh = LiveShell(max_gen=200_000_000)
+    fs = U.UserFS()
+    fs.set_file("/tmp/l.c", src.encode())
+    assert dma.mount(sh, fs)["via"] == "dma"
+    out = strip_echo(sh.run("tc /tmp/l.c -o /tmp/l.s")["stdout"])
+    files = dma.dump(sh).files()
+    sh.close()
+    assert out == "" and "/tmp/l.s" in files, out
+    assert_same(src, files["/tmp/l.s"].decode())

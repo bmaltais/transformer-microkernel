@@ -125,7 +125,7 @@ Runtime(state_dir, threads=1, turn_max_tokens=35_000_000, turn_timeout_ms=0)
   after 15M tokens of growth (0.1 s). A user command may add 35M (`HARD_TOKENS`, half a second): a loop that never ends is cut there
   and rolled back. The `tc` turn and the `tas` turn of a build get 150M each (`BUILD_TURN_TOKENS`); before a build starts, `_refresh`
   asks whether its estimate (`BUILD_FIXED_TOKENS` + `BUILD_BYTE_TOKENS` per source byte) fits in what is left, and opens a new session
-  if not; a source whose estimate does not fit even a new session (about 24 KB) is refused at once. A step that goes over its budget is
+  if not (the estimate stops at `BUILD_MAX_TOKENS`, 150M, because `tc`'s output limit ends a larger program first). A step that goes over its budget is
   rolled back, and the result says which step, how many tokens, and that nothing was changed. Memory follows the tokens used, about
   6 MB per million on the compiled circuit (a 111M token session measured 744 MB, peak 988 MB).
 - A grown name cannot be replaced yet: the first splice of a name wins in the dispatch chain, so `build` refuses it.
@@ -145,9 +145,9 @@ stays under 2^16 for the compiled circuit): tool RAM at `0x20000` (128 KiB, a fr
 **A compiled tool can store only in tool RAM.** `tc` never emits a raw store: every write goes through the exported `tmk_sb` or `tmk_sw`,
 which write when the address is inside tool RAM and do nothing otherwise. A wild pointer, an index past an array, a write into `argv` or
 into the kernel's tables therefore changes nothing outside the tool. Loads are not checked (a tool can read kernel memory, and
-cannot write it). Tool RAM is zeroed at each start. Limits: a source of up to 128 KiB in the file (about 24 KB in one session, see above),
-1000 functions and globals, 16384 `tas` instructions, 4096 labels, a program under 2^17 instructions in all. Costs measured at
-`5889581`: `tc` 1600 to 2000 tokens and `tas` 3900 to 5600 tokens per source byte. An old tool (one function, no arguments) builds as it
+cannot write it). Tool RAM is zeroed at each start. Limits: a source file of up to 128 KiB, of which 24 KB (dense) to 34 KB (ordinary) of code, since `tc` writes at most 128 KiB of assembly,
+1000 functions and globals, 16384 `tas` instructions, 4096 labels, a program under 2^17 instructions in all. Cost of a build:
+`tc` and `tas` together 2700 to 4050 tokens per byte of code. An old tool (one function, no arguments) builds as it
 did, and a state dir made by the build before #23 keeps its files, built tools and `/src` tools on the new kernel
 (`tests/test_tc_tools.py`, `tests/fixtures/old_state`).
 
