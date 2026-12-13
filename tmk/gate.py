@@ -361,18 +361,23 @@ class Gate:
             lines += f"[{i}/{len(actions)}] {Gate.describe(action, tools)}".split("\n")
         tail = "\n".join(["Held, in order:", *(f"{i}. {Gate.brief(a, tools)}" for i, a in enumerate(actions, 1)),
                           "Type :approve to run exactly this; any other line drops it."])
-        events, cur = [], ""
-        for line in lines:
-            for piece in (line[i:i + HELD_EVENT - 1] for i in range(0, max(len(line), 1), HELD_EVENT - 1)):
-                if cur and len(cur) + len(piece) + 1 > HELD_EVENT:
-                    events.append(cur)
-                    cur = piece
-                else:
-                    cur = f"{cur}\n{piece}" if cur else piece
-        if len(cur) + len(tail) + 1 > HELD_EVENT:
-            events.append(cur)
-            cur = ""
-        return [*events, f"{cur}\n{tail}" if cur else tail]
+        return full_events(lines, tail)
+
+
+def full_events(lines, tail) -> list[str]:
+    """`lines` as the texts of as many output events as it takes, each under HELD_EVENT characters, with `tail` whole at the end of the last."""
+    events, cur = [], ""
+    for line in lines:
+        for piece in (line[i:i + HELD_EVENT - 1] for i in range(0, max(len(line), 1), HELD_EVENT - 1)):
+            if cur and len(cur) + len(piece) + 1 > HELD_EVENT:
+                events.append(cur)
+                cur = piece
+            else:
+                cur = f"{cur}\n{piece}" if cur else piece
+    if len(cur) + len(tail) + 1 > HELD_EVENT:
+        events.append(cur)
+        cur = ""
+    return [*events, f"{cur}\n{tail}" if cur else tail]
 
 
 _TEXT = "\n\t"      # what a source or a note may hold besides printable characters

@@ -1,0 +1,17 @@
+[pack]
+name = "textkit"
+version = "1.0"
+summary = "Number the lines of a text and turn each line around."
+
+[[tool]]
+name = "nl"
+source = "nl.c"
+usage = "nl [FILE]"
+
+[[tool]]
+name = "rev"
+source = "rev.c"
+usage = "rev [FILE]"
+
+[[file]]
+path = "README.md"

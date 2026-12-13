@@ -20,7 +20,8 @@ tools' source and the text files. Both ends treat the other as hostile.
     not a PACK or is marked private (a private layer renamed to a pack), then writes it again from the validated data as a read-only
     (FLAG_READ_ONLY, 0444) file with one more changelog line: "imported from <file>, unsigned". The pack's name is the file name, so
     it is validated strictly. A pack already installed under that name is never replaced: remove it first.
-A Pack is frozen data with web trust (Trust.WEB) and no grants. Nothing in this module splices, compiles or runs a pack's tools.
+A Pack is frozen data with web trust (Trust.WEB) and no grants. Nothing in this module splices, compiles or runs a pack's tools: the cockpit
+does, on a typed `:pack add NAME` after it showed the sources (Cockpit._pack_add). `remove` here deletes the file only; `:pack remove` the tools too.
 Signatures are not checked yet: a pack is "unsigned" and the changelog says so. Detectors are not run on import (the exporter's job):
 the text of a pack reaches a brain only through the Vault, as any web text does."""
 
@@ -81,6 +82,15 @@ _TEXT_EXT, _SOURCE_EXT = (".txt", ".md"), (".c",)
 
 class PackError(ValueError):
     """A pack that was refused, in plain words. Never holds the value of a secret or a dump of hostile text."""
+
+
+class NoPack(PackError):
+    """No pack of this name is installed."""
+
+
+def is_name(text) -> bool:
+    """`text` can be the name of a pack (else it is taken for a file)."""
+    return _NAME.fullmatch(text) is not None
 
 
 def _show(x, n=40) -> str:
@@ -318,7 +328,7 @@ def remove_pack(name, state_dir) -> None:
         if stat.S_ISDIR(os.lstat(path).st_mode):
             raise PackError("not a pack file")
     except FileNotFoundError:
-        raise PackError(f"no pack named {name}") from None
+        raise NoPack(f"no pack named {name}") from None
     try:
         os.chmod(path, stat.S_IWRITE | stat.S_IREAD)    # Windows will not delete a read-only file
     except OSError:

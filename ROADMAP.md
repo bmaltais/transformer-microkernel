@@ -20,7 +20,7 @@ Each phase has a tracking issue on GitHub (titles as they appear on the tracker)
 | M2: Base ROM + `TMK2` layers + `user-fs.tmk` | [#7](https://github.com/bmaltais/transformer-microkernel/issues/7) | done (on `main` at `cdb3422`) |
 | M3: AI cockpit (`--tui`/`--ui`) + multi-brain router | [#10](https://github.com/bmaltais/transformer-microkernel/issues/10) | done (PR #19) |
 | M4: Continual memory / reflex / consolidation layers | [#11](https://github.com/bmaltais/transformer-microkernel/issues/11) | done: `reflex.tmk` + `memory.tmk` in the cockpit; consolidation and encryption open |
-| M5: Autonomous self-evolution / packs | [#12](https://github.com/bmaltais/transformer-microkernel/issues/12) | in progress: trace, sleep, arena (`:evolve`), pseudocode compiler (`:compile`) done; using packs open |
+| M5: Autonomous self-evolution / packs | [#12](https://github.com/bmaltais/transformer-microkernel/issues/12) | done: trace, sleep, arena (`:evolve`), pseudocode compiler (`:compile`), packs (`:pack`) |
 
 Planned layers: [#15 Planned TMK2 Layers: security.tmk, policy.tmk, voice.tmk, vision.tmk, and runtime/modality packs](https://github.com/bmaltais/transformer-microkernel/issues/15) (sub-issue of #13).
 
@@ -231,9 +231,9 @@ Open:
 ### M5 status ([#12](https://github.com/bmaltais/transformer-microkernel/issues/12))
 Done: `trace.tmk` (typed turns, no outputs, forgettable); sleep (`:sleep`, `--sleep MINUTES`: a third answer for reflexes, facts quoted from typed lines,
 a check from the files, never blocks a typed line); `Runtime.swap_tools` and copies of the state; the arena (`:evolve NAME`, `:evolve NAME TASK -- CMD => OUTPUT -- CMD => OUTPUT`,
-`:evolution`, `:devolve`) with `evo.tmk`; the pseudocode compiler in Tiny C (`packs/pseudo/pseudo.c`, `:compile NAME FILE`, 0 brain tokens).
+`:evolution`, `:devolve`) with `evo.tmk`; the pseudocode compiler in Tiny C (`packs/pseudo/pseudo.c`, `:compile NAME FILE`, 0 brain tokens);
+using packs (`:pack add|list|remove`, example `packs/textkit`).
 Open:
-- [ ] Using packs (`:pack add|list|remove`, `tmk/packs.py` from #15): not built; `pseudo` is the first pack and is built from the repo.
 - [ ] Evolution without a typed command, and evolving a tool that has no kept source: refused on purpose.
 - [ ] A signature or tripwire for candidates (`security.tmk`, #15); today the gate is `tc`, `tas`, the dry run, POST and the user's own cases.
 - [ ] Doc-to-LoRA style weight deltas: not possible here (no gradient path through the associative layers).

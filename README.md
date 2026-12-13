@@ -159,6 +159,9 @@ built dice (dice)
   cheaper winner is installed. `:evolution` lists the rounds and `:devolve [NAME]` puts the old tool back. No brain judges anything.
 - **Pseudocode:** `:compile NAME FILE` turns indentation-based pseudocode in a kernel file into a tool, with no brain: the compiler is itself a
   tool built from `packs/pseudo/pseudo.c` the first time.
+- **Packs:** share tools as one file. `python -m tmk.packs export packs/textkit textkit.tmk` makes one (it refuses to pack a secret);
+  `:pack add textkit.tmk` installs it and shows every source, `:pack add textkit` then builds its tools (`nl`, `rev`), `:pack list` and `:pack remove textkit`
+  do what they say. Packs are not signed: read the sources. What a pack's tool prints counts as text from the web.
 - **Delete, rename and overwrite grown commands:** `:rm-cmd NAME` deletes one and frees its name at once, `:mv-cmd OLD NEW` renames one (into a name
   that `:rm-cmd` just freed too), and a brain does the same when you type it ("delete htop and rename htop2 to htop" is one answer: both happen, or neither).
   Asking a brain to change a command rebuilds it under the same name; a brain changes only commands you name in your own line. The kernel's own commands can never be touched. Reflexes that ran a changed
