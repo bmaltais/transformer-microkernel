@@ -10,7 +10,7 @@ const desk = (() => {
   const self = { on: false };
   const wins = new Map();                                     // id -> window record, in the order they opened
   const st = { apps: [], pins: [], config: { keys: {}, layout: { web: "split" } }, look: { tokens: {} }, popouts: 0, focus: "", top: 10, layout: "split",
-    syncing: false, queue: [], want: "", handles: new Map(), narrow: false, popped: "" };
+    syncing: false, queue: [], want: "", handles: new Map(), narrow: false, popped: "", gen: 0, gone: new Set() };
   const BUILTIN = { console: { title: "Console", icon: "console" }, canvas: { title: "Canvas", icon: "canvas" } };
   const FKEYS = ["F2", "F4", "F7", "F8", "F9"];                // F1, F3, F5, F6 and F10 to F12 belong to the browser
   let geo = {};
@@ -21,6 +21,9 @@ const desk = (() => {
   const gap = () => tok("gap", 8);
   const list = () => [...wins.values()];
   const shown = (w) => !w.min && !w.popped;
+  const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
+  // A node moves between two parents without being rebuilt where the browser can (`moveBefore` keeps an iframe's document and a focus); else it is appended.
+  const put = (parent, node) => { try { parent.moveBefore(node, null); } catch { parent.append(node); } };
 
   // ---- icons ------------------------------------------------------------------------------------------------------------------
   const PATHS = {
@@ -48,7 +51,7 @@ const desk = (() => {
   function save() {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
-      for (const w of list()) geo[key(w)] = { rect: w.rect, state: w.state, zone: w.zone, restore: w.restore, min: w.min };
+      for (const w of list()) geo[key(w)] = { rect: w.want || w.rect, state: w.state, zone: w.zone, restore: w.restore, min: w.min };
       try { sessionStorage.setItem("tmk-geo", JSON.stringify(geo)); } catch { /* full or private: the windows just start fresh next time */ }
     }, 300);
   }
@@ -84,6 +87,13 @@ const desk = (() => {
 
   function place(w) {
     const r = w.rect, o = w.el.style;
+    w.el.classList.toggle("docked", !!w.docked);
+    w.el.classList.toggle("tiled", !w.docked && (w.state === "zone" || !!w.tiled));      // tiled windows touch: they cast a small shadow
+    if (w.docked) {                                           // in the canvas column: its own width, the height of its definition
+      for (const k of ["left", "top", "width"]) o[k] = "";
+      o.height = `${Math.min(w.def.h, 520)}px`;
+      return;
+    }
     o.left = `${r.x}px`;
     o.top = `${r.y}px`;
     o.width = `${r.w}px`;
@@ -104,20 +114,31 @@ const desk = (() => {
     const a = area(), g = geo[key(w)];
     const size = { w: Math.min(w.def.w, a.w - 2 * gap()), h: Math.min(w.def.h, a.h - 2 * gap()) };      // the definition's size, but never bigger than the page
     let r = g && g.rect ? g.rect : (w.builtin ? defaultRect(w, a) : Geo.placeNew(wins.size, size, a, takenBy(w), canvasHalf(a), gap()));
-    r = Geo.clampRect(r, a);
-    w.rect = r;
+    w.want = r;                                               // where the window should be; `rect` is that, kept inside the page as it is now
+    w.rect = Geo.clampRect(r, a);
     if (g && g.state && g.state !== "normal") { w.state = g.state; w.zone = g.zone || ""; w.restore = g.restore || null; }
     w.min = !!(g && g.min && w.builtin);
+    home(w);
     fit(w);
     syncTitle(w);
     return w;
+  }
+
+  // The apps that ui.tmk lists in `layout.panes` sit in the canvas column above the cards, in the split layout; in the desktop layout they float.
+  function home(w) {
+    const dock = w.kind === "app" && !st.popped && st.layout === "split" && (st.config.layout.panes || []).includes(w.name);
+    if (dock === !!w.docked) return;
+    w.docked = dock;
+    w.bMax.hidden = dock || !!st.popped;
+    put(dock ? el("panes") : el("desk"), w.el);
+    paintEmpty();
   }
 
   // Where a new window may go: over the canvas half, with free room beside the open windows (and, in the split layout, clear of the prompt) before a cascade.
   const canvasHalf = (a) => ({ x: Math.round(a.w / 2), y: 0, w: a.w - Math.round(a.w / 2), h: a.h });
 
   function takenBy(self) {
-    const out = list().filter((o) => o !== self && shown(o) && o.rect).map((o) => o.rect);
+    const out = list().filter((o) => o !== self && shown(o) && !o.docked && o.rect).map((o) => o.rect);
     if (st.layout === "split") {
       const d = el("desk").getBoundingClientRect(), p = el("prompt").getBoundingClientRect();
       if (p.width) out.push({ x: p.left - d.left, y: p.top - d.top, w: p.width, h: p.height });
@@ -135,7 +156,7 @@ const desk = (() => {
     const a = area();
     if (w.state === "max") w.rect = Geo.zoneRect("max", a);
     else if (w.state === "zone") w.rect = Geo.zoneRect(w.zone, a, gap());
-    else w.rect = Geo.clampRect(w.rect, a);
+    else w.rect = Geo.clampRect(w.want || w.rect, a);
     place(w);
     w.el.hidden = !shown(w);
   }
@@ -198,18 +219,19 @@ const desk = (() => {
   }
 
   function toggleMax(w) {
-    if (st.narrow) return;
+    if (st.narrow || w.docked) return;
     setZone(w, w.state === "normal" ? "max" : "");
   }
 
   function setZone(w, zone) {
+    w.tiled = false;
     if (!zone) {
-      if (w.restore) w.rect = w.restore;
+      if (w.restore) w.want = w.restore;
       w.restore = null;
       w.state = "normal";
       w.zone = "";
     } else {
-      if (w.state === "normal") w.restore = { ...w.rect };
+      if (w.state === "normal") w.restore = { ...(w.want || w.rect) };
       w.state = zone === "max" ? "max" : "zone";
       w.zone = zone;
     }
@@ -220,9 +242,9 @@ const desk = (() => {
   }
 
   function tile() {
-    const todo = list().filter(shown);
+    const todo = list().filter((w) => shown(w) && !w.docked);
     Geo.tileRects(todo.length, area(), gap()).forEach((r, k) => {
-      Object.assign(todo[k], { rect: r, state: "normal", zone: "", restore: null });
+      Object.assign(todo[k], { rect: r, want: r, state: "normal", zone: "", restore: null, tiled: true });
       fit(todo[k]);
     });
     save();
@@ -261,7 +283,7 @@ const desk = (() => {
   }
 
   function startDrag(w, e) {
-    if (e.button !== 0 || st.narrow || e.target.closest("button")) return;
+    if (e.button !== 0 || st.narrow || w.docked || e.target.closest("button")) return;
     const bar = e.currentTarget, a0 = el("desk").getBoundingClientRect();
     const from = { x: e.clientX, y: e.clientY };
     let base = { ...w.rect }, moved = false, zone = "";
@@ -280,7 +302,8 @@ const desk = (() => {
           from.y = ev.clientY;
         }
       }
-      w.rect = Geo.clampRect({ ...base, x: base.x + ev.clientX - from.x, y: base.y + ev.clientY - from.y }, a);
+      w.rect = w.want = Geo.clampRect({ ...base, x: base.x + ev.clientX - from.x, y: base.y + ev.clientY - from.y }, a);
+      w.tiled = false;
       place(w);
       zone = Geo.snapZone(p, a);
       snapPreview(zone);
@@ -293,13 +316,14 @@ const desk = (() => {
   }
 
   function startResize(w, edge, e) {
-    if (e.button !== 0 || st.narrow) return;
+    if (e.button !== 0 || st.narrow || w.docked) return;
     e.preventDefault();
     const bar = e.target, from = { x: e.clientX, y: e.clientY }, base = { ...w.rect };
     bar.setPointerCapture(e.pointerId);
     const move = (ev) => {
       Object.assign(w, { state: "normal", zone: "", restore: null });
-      w.rect = Geo.resizeRect(base, edge, ev.clientX - from.x, ev.clientY - from.y, area());
+      w.rect = w.want = Geo.resizeRect(base, edge, ev.clientX - from.x, ev.clientY - from.y, area());
+      w.tiled = false;
       place(w);
     };
     const end = () => save();
@@ -311,8 +335,10 @@ const desk = (() => {
     return { title: w.title, byIndex: w.kind === "app", fit: true, fire: (block, item, values) => send(w, { block, item: item ?? null, values: values || {} }) };
   }
 
+  // The rev is the frame the person saw when they acted; the requests of one window go one after the other, so keys typed fast arrive in order.
   async function send(w, body) {
-    try { await api("/api/desk_event", { win: w.id, rev: w.rev, ...body }); } catch (e) { note(e.message, true); }
+    const rev = w.rev;
+    try { await inOrder(`win:${w.id}`, () => api("/api/desk_event", { win: w.id, rev, ...body })); } catch (e) { note(e.message, true); }
   }
 
   function frameIn(w, frame) {
@@ -332,7 +358,7 @@ const desk = (() => {
     const err = f.error || "";
     if (w.err.textContent !== err) w.err.textContent = err;
     w.err.hidden = !err;
-    const ctx = ctxOf(w), seen = new Set(), order = [];
+    const ctx = ctxOf(w), seen = new Set(), order = [], had = w.el.contains(document.activeElement);
     try {
       for (const [k, b] of f.blocks.entries()) {
         const id = Number.isInteger(b.id) ? b.id : k, sig = JSON.stringify(b);
@@ -352,7 +378,8 @@ const desk = (() => {
         order.push(v.el);
       }
     } catch (e) {
-      api("/api/desk_fault", { win: w.id, why: String(e && e.message || e) }).catch(() => {});
+      if (w.faulted !== f.rev) api("/api/desk_fault", { win: w.id, rev: f.rev, why: String(e && e.message || e) }).catch(() => {});   // once for a frame
+      w.faulted = f.rev;
       return;
     }
     for (const [id, v] of w.views) if (!seen.has(id)) { v.el.remove(); w.views.delete(id); }
@@ -361,6 +388,7 @@ const desk = (() => {
       if (node.parentNode !== w.grid || node.previousSibling !== prev) w.grid.insertBefore(node, prev ? prev.nextSibling : w.grid.firstChild);
       prev = node;
     }
+    if (had && (!document.activeElement || document.activeElement === document.body) && shown(w)) w.el.focus({ preventScroll: true });   // the row or button that had it is gone: the window keeps it
     fillLast(w);
     paintDock();
   }
@@ -374,11 +402,12 @@ const desk = (() => {
     w.grid.style.gridTemplateRows = "";
     if (!fill) return;
     const rows = getComputedStyle(w.grid).gridTemplateRows.split(" ").length;
-    w.grid.style.gridTemplateRows = (rows > 1 ? `repeat(${rows - 1}, auto) ` : "") + "minmax(min-content, 1fr)";
+    w.grid.style.gridTemplateRows = (rows > 1 ? `repeat(${rows - 1}, auto) ` : "") + "minmax(26px, 1fr)";
   }
 
   // ---- messages --------------------------------------------------------------------------------------------------------------------
   function openWin(rec, fromSnapshot) {
+    if (!fromSnapshot && !wins.has(rec.win) && st.gone.has(rec.win)) return null;     // closed here already: a late `open` of it is a ghost
     let w = wins.get(rec.win);
     if (w) {                                                  // asked for again: raise it
       if (!fromSnapshot) { show(w); focusWin(w.id, st.want === w.id); }
@@ -398,13 +427,35 @@ const desk = (() => {
   function closeWin(id) {
     const w = wins.get(id);
     if (!w) return;
-    const hnd = st.handles.get(id);
+    const hnd = st.handles.get(id), had = w.el.contains(document.activeElement);
     if (hnd) { if (!hnd.closed) hnd.close(); st.handles.delete(id); }
     w.el.remove();
     wins.delete(id);
-    if (st.focus === id) { st.focus = ""; const t = topmost(); if (t) focusWin(t.id); }
+    if (!w.builtin) { st.gone.add(id); if (st.gone.size > 500) st.gone.delete(st.gone.values().next().value); }
+    if (st.focus === id) st.focus = "";
+    if (!st.focus) {
+      const t = topmost();
+      if (t) focusWin(t.id, had);
+      else if (had) line.focus({ preventScroll: true });       // the focus was in the window that went: it goes to the next window, or to the prompt
+    }
     paintDock();
-    if (st.popped === id) { document.body.textContent = "This window was closed."; setTimeout(() => window.close(), 400); }
+    paintEmpty();
+    if (st.popped === id) { goneNote("This window was closed."); setTimeout(() => window.close(), 400); }
+  }
+
+  // A pop-out page whose window is not there (any more) says so and keeps its structure, so its observers have a desk to measure.
+  function goneNote(text) {
+    document.body.classList.add("gone");
+    if (!el("gone")) document.body.append(h("p", { id: "gone", role: "status", text }));
+    else el("gone").textContent = text;
+  }
+
+  // A new server (the page was pointed at another token): what it knows of the old one's windows and counters goes.
+  function reset() {
+    for (const id of [...wins.keys()]) if (!BUILTIN[id]) closeWin(id);
+    Object.assign(st, { gen: 0, queue: [], want: "" });
+    st.gone.clear();
+    paintDock();
   }
 
   function configIn(m) {
@@ -416,9 +467,15 @@ const desk = (() => {
     paintSettings();
   }
 
+  // A message that carries a `gen` is applied only when it is newer than what the page knows (the snapshot's gen, or the last message applied): the
+  // desktop makes and sends them in the order of their gens, but a snapshot or a reconnect can show them to the page late or twice.
   function message(m) {
+    if (st.syncing) { if (st.queue.length < 500) st.queue.push(m); return; }      // before the first snapshot has said there is a desktop, too
     if (!self.on) return;
-    if (st.syncing) { if (st.queue.length < 500) st.queue.push(m); return; }
+    if (typeof m.gen === "number") {
+      if (m.gen <= st.gen) return;
+      st.gen = m.gen;
+    }
     switch (m.type) {
       case "open": openWin(m.win, false); break;
       case "frame": { const w = wins.get(m.win); if (w) frameIn(w, m.frame); break; }
@@ -437,6 +494,7 @@ const desk = (() => {
       const d = await api("/api/desk");
       if (!d.desktop) { self.on = false; return; }
       if (!self.on) { self.on = true; el("apps-btn").hidden = false; }
+      st.gen = typeof d.gen === "number" ? d.gen : st.gen;
       st.popouts = d.popouts || 0;
       if (d.look) look(d.look);
       configIn(d);
@@ -447,7 +505,7 @@ const desk = (() => {
         const w = wins.get(rec.win);
         if (w) frameIn(w, rec.frame); else openWin(rec, true);
       }
-      if (st.popped && !wins.has(st.popped)) { document.body.textContent = "This window is not open any more."; return; }
+      if (st.popped && !wins.has(st.popped)) { goneNote("This window is not open any more."); return; }
       applyLayout();
       if (!st.focus && st.layout === "desktop") focusWin("console");
     } catch (e) {
@@ -464,18 +522,29 @@ const desk = (() => {
   // ---- layout: split (windows over today's page) or desktop (the console and the canvas are windows too) ---------------------------------
   function applyLayout() {
     if (st.popped) return;
-    const want = st.config.layout.web === "desktop" ? "desktop" : "split";
+    switchLayout(st.config.layout.web === "desktop" ? "desktop" : "split");
+    list().forEach(home);
+    paintEmpty();
+    // `layout.side`: the canvas's share of the split page in percent (30, the default, is the page as it was: half and half). The columns read two custom
+    // properties, which the narrow page's single column ignores.
+    const side = st.config.layout.side, share = Number.isFinite(side) && side !== 30 ? clamp(side, 20, 60) : 50;
+    el("app").style.setProperty("--left", `${100 - share}fr`);
+    el("app").style.setProperty("--right", `${share}fr`);
+  }
+
+  function switchLayout(want) {
     if (want === st.layout && (want === "split" || wins.has("console"))) return;
     const tr = el("transcript"), cv = el("canvas"), act = document.activeElement, keep = [[tr, tr.scrollTop], [cv, cv.scrollTop]];
     if (want === "desktop") {
       for (const id of Object.keys(BUILTIN)) {
         const w = newWin({ id, kind: "builtin", name: id, title: BUILTIN[id].title, icon: BUILTIN[id].icon, builtin: true });
-        w.body.append(el(id === "console" ? "term" : "canvas-wrap"));
-        w.z = ++st.top;
+        put(w.body, el(id === "console" ? "term" : "canvas-wrap"));
+        w.z = id === "console" ? 1 : 2;                          // under the windows that are open (theirs start above 10), not over them
         w.el.style.zIndex = String(w.z);
       }
     } else {
-      el("app").append(el("term"), el("canvas-wrap"));        // out of the windows first: removing a window removes what is in it
+      put(el("app"), el("term"));                                // out of the windows first: removing a window removes what is in it
+      put(el("app"), el("canvas-wrap"));
       for (const id of Object.keys(BUILTIN)) {
         const w = wins.get(id);
         if (w) { w.el.remove(); wins.delete(id); }
@@ -580,7 +649,7 @@ const desk = (() => {
   function paintLauncher() {
     rows = entries();
     sel = Math.min(sel, Math.max(0, rows.length - 1));
-    const q = el("lq");
+    const q = el("lq"), act = document.activeElement, held = el("llist").contains(act) ? act.getAttribute("aria-label") : null;
     el("llist").replaceChildren(...(rows.length ? rows.map((r, k) => {
       const a = r.app, own = a && a.installed, k0 = own ? keyOf(a.name) : "none";
       const li = h("li", { role: "option", id: `lo-${k}`, "aria-selected": String(k === sel), class: k === sel ? "sel" : "" },
@@ -594,6 +663,7 @@ const desk = (() => {
       return li;
     }) : [h("li", { class: "none", text: "Nothing matches." })]));
     q.setAttribute("aria-activedescendant", rows.length ? `lo-${sel}` : "");
+    if (held !== null) ([...el("llist").querySelectorAll("[aria-label]")].find((n) => n.getAttribute("aria-label") === held) || q).focus({ preventScroll: true });   // a repaint keeps the focus
   }
 
   function launcher(on = el("launcher").hidden) {
@@ -650,16 +720,26 @@ const desk = (() => {
     ["Layout", () => st.config.layout.web, () => ["split", "desktop"], (v) => api("/api/desk_layout", { web: v })],
   ];
 
-  function paintSettings() {
+  // The menu's selects are made once and updated where they stand: a poll or a choice that the server confirms must not take the focus from the one in use.
+  function paintSettings(force = false) {
     const box = el("settings");
     if (box.hidden) return;
-    const l = st.look;
-    box.querySelector("form").replaceChildren(...CONTROLS.flatMap(([label, get, opts, set], k) => {
-      const id = `set-${k}`, cur = get(l);
-      return [h("label", { for: id, text: label }), h("select", { id, onchange: async (e) => {
-        try { await set(e.target.value); } catch (er) { note(er.message, true); paintSettings(); }
-      } }, [...new Set(opts(l))].map((o) => h("option", { value: o, text: o === "default" ? "default" : o, selected: o === cur })))];
-    }));
+    const form = box.querySelector("form"), l = st.look;
+    CONTROLS.forEach(([label, get, opts, set], k) => {
+      const id = `set-${k}`, cur = get(l), choices = [...new Set(opts(l))];
+      let sel = el(id);
+      if (!sel) {
+        sel = h("select", { id, onchange: async (e) => {
+          try { await set(e.target.value); } catch (er) { note(er.message, true); paintSettings(true); }
+        } });
+        form.append(h("label", { for: id, text: label }), sel);
+      }
+      if (sel.dataset.options !== choices.join("\n")) {
+        sel.dataset.options = choices.join("\n");
+        sel.replaceChildren(...choices.map((o) => h("option", { value: o, text: o })));
+      }
+      if (sel.value !== cur && (force || document.activeElement !== sel)) sel.value = cur;
+    });
   }
 
   function settings(on = el("settings").hidden) {
@@ -683,12 +763,11 @@ const desk = (() => {
   }
 
   const typing = (n) => !!n && (/^(INPUT|TEXTAREA|SELECT)$/.test(n.tagName) || n.isContentEditable);
-  const pressable = (n) => !!n && (/^(BUTTON|SUMMARY|A)$/.test(n.tagName) || n.getAttribute("role") === "button" || n.classList.contains("click"));
 
   // Ctrl+Alt+...: the window chords of the design (never with AltGr, which types characters on many keyboards).
   function chord(e) {
     if (!e.ctrlKey || !e.altKey || e.metaKey || e.getModifierState("AltGraph")) return false;
-    const code = e.code, w = wins.get(st.focus), free = w && shown(w) && !st.narrow;
+    const code = e.code, w = wins.get(st.focus), free = w && shown(w) && !st.narrow && !w.docked;
     if (code === "Space") { launcher(); return true; }
     if (code === "KeyT") { if (st.narrow) return false; tile(); return true; }
     if (code === "KeyN") { next(); return true; }
@@ -712,7 +791,7 @@ const desk = (() => {
     if (!target.startsWith("app:") && !target.startsWith("pin:")) return false;
     const name = target.startsWith("app:") ? target.slice(4) : target, w = list().find((x) => x.name === name);
     if (!w) open(name);
-    else if (w.id === st.focus && shown(w)) closeIt(w);
+    else if (shown(w) && w.el.contains(document.activeElement)) closeIt(w);      // the key that opened it closes it from inside it only
     else activate(w);
     return true;
   }
@@ -722,13 +801,13 @@ const desk = (() => {
     const w = wins.get(st.focus);
     if (!w || w.kind !== "app" || !shown(w) || !w.frame || !w.el.contains(document.activeElement)) return;
     const n = document.activeElement, name = keyName(e);
-    if (!name || typing(n) || (pressable(n) && (name === "enter" || name === "space")) || !(w.frame.keys || []).includes(name)) return;
+    if (!name || typing(n) || !(w.frame.keys || []).includes(name)) return;           // a key the app declares beats Enter or Space of a focused button
     e.preventDefault();
     send(w, { key: name });
   }
 
   function onKey(e) {
-    if (e.key === "Escape" && !e.defaultPrevented) {
+    if (e.key === "Escape" && !e.defaultPrevented && !e.isComposing) {      // an Esc that ends an IME composition is not for us
       if (!el("launcher").hidden) { e.preventDefault(); launcher(false); return; }
       if (!el("settings").hidden) { e.preventDefault(); settings(false); return; }
       const w = list().find((x) => x.el.contains(document.activeElement));
@@ -737,6 +816,13 @@ const desk = (() => {
   }
 
   function toPrompt() {
+    if (st.narrow && st.layout === "split") {                 // a window fills the page there and covers the prompt: it steps aside (the dock brings it back)
+      for (const o of list()) o.el.classList.remove("cur", "focused");
+      st.focus = "";
+      paintDock();
+      line.focus({ preventScroll: true });
+      return;
+    }
     const c = wins.get("console");
     if (c) show(c);
     line.focus({ preventScroll: true });
@@ -756,6 +842,17 @@ const desk = (() => {
     new ResizeObserver(() => relayout()).observe(el("desk"));
     document.addEventListener("keydown", (e) => { if (self.on && chord(e)) { e.preventDefault(); e.stopPropagation(); } }, true);
     document.addEventListener("keydown", (e) => { appKey(e); onKey(e); });
+    document.addEventListener("keydown", (e) => {              // the launcher is modal: Tab goes round inside it
+      if (e.key !== "Tab" || el("launcher").hidden) return;
+      const all = [...el("launcher").querySelectorAll("input, select, button")].filter((n) => !n.disabled && n.getClientRects().length), act = document.activeElement;
+      if (!all.length) return;
+      const edge = e.shiftKey ? all[0] : all[all.length - 1];
+      if (!all.includes(act) || act === edge) { e.preventDefault(); (e.shiftKey ? all[all.length - 1] : all[0]).focus(); }
+    });
+    document.addEventListener("focusin", (e) => {              // the keys and chords act on the window that has the focus, however it got it
+      const w = e.target.closest && e.target.closest(".win");
+      if (w && w.dataset.win !== st.focus) focusWin(w.dataset.win);
+    });
     document.addEventListener("pointerdown", (e) => {
       const w = e.target.closest && e.target.closest(".win");
       if (w && w.dataset.win !== st.focus) focusWin(w.dataset.win);
@@ -764,6 +861,12 @@ const desk = (() => {
       const sb = el("settings");
       if (!sb.hidden && !sb.contains(e.target) && !e.target.closest("#dock-look")) settings(false);
     }, true);
+    // A button of an app is clicked without taking the focus (a tile that has it would answer the next Enter or Space too): the window has it.
+    document.addEventListener("mousedown", (e) => { if (e.button === 0 && e.target.closest && e.target.closest(".win .blocks button")) e.preventDefault(); });
+    document.addEventListener("click", (e) => {
+      const w = e.target.closest && e.target.closest(".win");
+      if (w && !w.contains(document.activeElement)) w.focus({ preventScroll: true });
+    });
     document.addEventListener("visibilitychange", () => { if (!document.hidden) list().forEach((w) => w.dirty && shown(w) && paint(w)); });
     window.addEventListener("message", (e) => {              // a pop-out page asking its opener for the token (same origin only)
       if (e.origin !== location.origin) return;
@@ -789,5 +892,5 @@ const desk = (() => {
     el("lundo").addEventListener("click", undo);
   }
 
-  return Object.assign(self, { init, sync, message, look, open, key: fkey });
+  return Object.assign(self, { init, sync, message, look, open, reset, key: fkey });
 })();

@@ -670,7 +670,7 @@ class _Handler(BaseHTTPRequestHandler):
         why = body.get("why")
         if not isinstance(why, str):
             raise HTTPError(400, "why must be a string.")
-        self._desk().fault(self._win(body), why[:200])
+        self._desk().fault(self._win(body), why[:200], self._opt_int(body, "rev", 10**9))      # the frame it failed on, if the page says
         self._json({"ok": True})
 
     api_desk_fault.method = "POST"

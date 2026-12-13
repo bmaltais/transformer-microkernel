@@ -169,7 +169,7 @@ built dice (dice)
 - **Keys:** Up/Down history, Ctrl+R search, Tab completion. Ctrl+C cancels the running turn and rolls the kernel back.
 - **Function keys** (`--tui`, listed in the bottom bar, also clickable): F1 help, F2 stats, F3 canvas (the UIs drawn so far and your pins),
   F4 brains, F5 layers and tools, F10 quit. The same key or Esc closes a panel. From 100 columns a panel opens beside the transcript,
-  below that it takes its place. In the browser, F2 or the Stats button opens the stats.
+  below that it takes its place. In the browser, F2 or the Stats button opens the stats (`:key F2 none` frees the key).
 - **Stats** are live: tokens per turn, tok/s, the share of turns the local weights did without a brain, latency per command, memory and
   direct memory access, active layers and tools.
 - **Omarchy:** on an [Omarchy](https://omarchy.org) desktop both frontends take the colours of the active theme and follow `omarchy theme set`
@@ -208,20 +208,26 @@ view, a little state and what each click or key does. Three ship with tmk-os and
   (Enter opens). In the browser the Apps button, Ctrl+Alt+Space or the Apps tile of the dock opens the launcher: type to search, Enter opens,
   Esc closes. A row can take a function key or be removed there. The **Look** tile of the dock (and a row of the launcher) opens the look and layout menu.
 - **Function keys:** `:key F7 app:sysmon` makes F7 open that app, focus it when it is open and close it when it has the focus. F2 to F9 can be
-  set (`pin:NAME`, a panel such as `stats`, `none` or `default` too). F1 (help) and F10 (quit) stay. The terminal bar shows them.
+  set (`pin:NAME`, a panel such as `stats`, `none` or `default` too). F1 (help) and F10 (quit) stay. The terminal bar shows them. In the browser only
+  F2, F4, F7, F8 and F9 are taken (and not from the browser: F7 does not start caret browsing); F1, F3, F5, F6 and F10 to F12 stay the browser's. F7 pressed in
+  the prompt opens the app or moves the focus into it, and closes it only when pressed inside it.
 - **Keys in the terminal:** click or Ctrl+N to focus a window, drag its title to move it, its bottom-right corner to resize it. While a window has
   the focus: Ctrl+Left and Ctrl+Right snap it to a half, Ctrl+Up maximizes, Ctrl+Down restores and then minimizes, Ctrl+T tiles every window,
   Ctrl+W closes it, Esc goes back to the prompt. The keys an app declares (the calculator takes digits, Enter and Backspace) go to it.
 - **Keys in the browser:** drag the title bar, resize from any edge, drag to an edge or a corner to snap, double-click to maximize.
   Ctrl+Alt with Left, Right (halves), Up (maximize), Down (restore, then minimize), 1 to 4 (quarters), T (tile), N (next), W (close), Space (launcher).
-  Esc goes from a window back to the prompt. New windows open over the canvas half, in free room beside the open ones.
+  Esc goes from a window back to the prompt (on a narrow page, where a window fills the page, it steps aside). A button you click does not keep the focus,
+  the window does, so the keys an app declares (the calculator's Enter) still reach it. New windows open over the canvas half, in free room beside the open ones.
+  A window keeps the size you gave it when the page goes narrow and wide again.
 - **Ask a brain:** `make me an app called disk that shows how full / is, with a refresh button` is a typed request like any other. A brain may
   make, replace or remove an app, open one, and change the keys, the layout and the look, only on a line you typed (never from a button or an app),
   and what it wants to change shows first when web text shaped it (`:approve`). `:rm-app NAME` removes one with its keys.
 - **Restyle:** `:style` shows the settings. `:style theme nord`, `:style density roomy`, `:style font-size 14`, `:style radius 4`, `:style opacity 0.9`
   and so on; `default` takes one out again. A few themes ship (mocha, latte, nord, gruvbox-dark, solarized-light, paper). `auto` follows the Omarchy theme
   when there is one. In the browser, `:layout desktop` turns the page into a desktop (the console and the canvas become windows over a wallpaper,
-  with a dock); `:layout split` goes back to the prompt on the left and the canvas on the right.
+  with a dock); `:layout split` goes back to the prompt on the left and the canvas on the right. In the split page of the browser `layout.side` (20 to 60, in
+  `ui.tmk`; the default 30 leaves the page half and half) is the share of the canvas column, and the apps listed in `layout.panes` sit in that column above
+  the cards instead of floating over the page. In the desktop layout neither applies: every window floats.
 - **Undo:** `:undo-ui` goes back one change of the apps, the keys, the layout or the look, up to three in a row.
 - **Kept in** `ui.tmk` (apps, keys, layout, apps that open at start) and `style.tmk` (the look) in the state directory, mode 0600, each change with a rollback copy,
   so a file that breaks is put aside and the last good one comes back. Edit one by hand and the open windows follow within a second.

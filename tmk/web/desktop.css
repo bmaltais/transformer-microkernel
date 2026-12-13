@@ -1,10 +1,13 @@
 /* The windows of the page (desktop.js), the dock, the launcher and the settings menu. Colours come from the tokens of style.css, which the Omarchy theme
    and style.tmk override in /theme.css; the window tokens (--win-radius, --win-title, --win-gap, --win-opacity) are set there too when style.tmk
    sets them, and have their defaults here. body[data-shadow|buttons|wallpaper|glass] are set by the page from the same tokens. No inline styles. */
-:root { --win-radius: 10px; --win-title: 34px; --win-gap: 8px; --win-opacity: 1; --sh: 0 14px 40px rgba(0, 0, 0, 0.28); --sh-on: 0 22px 64px rgba(0, 0, 0, 0.4); }
-body[data-shadow="0"] { --sh: none; --sh-on: none; }
-body[data-shadow="1"] { --sh: 0 3px 12px rgba(0, 0, 0, 0.18); --sh-on: 0 6px 20px rgba(0, 0, 0, 0.26); }
-body[data-shadow="3"] { --sh: 0 20px 56px rgba(0, 0, 0, 0.42); --sh-on: 0 30px 90px rgba(0, 0, 0, 0.55); }
+:root { --win-radius: 10px; --win-title: 34px; --win-gap: 8px; --win-opacity: 1;
+  /* a light theme gets a shadow that is a tint, not a stain; windows that touch (tiled) only a small one, the focused one a little larger */
+  --shc: light-dark(rgba(20, 30, 50, 0.13), rgba(0, 0, 0, 0.28)); --shc-on: light-dark(rgba(20, 30, 50, 0.2), rgba(0, 0, 0, 0.4));
+  --sh: 0 14px 40px var(--shc); --sh-on: 0 22px 64px var(--shc-on); --sh-tiled: 0 2px 8px var(--shc); --sh-tiled-on: 0 4px 14px var(--shc-on); }
+body[data-shadow="0"] { --sh: none; --sh-on: none; --sh-tiled: none; --sh-tiled-on: none; }
+body[data-shadow="1"] { --sh: 0 3px 12px var(--shc); --sh-on: 0 6px 20px var(--shc-on); --sh-tiled: 0 1px 4px var(--shc); --sh-tiled-on: 0 2px 8px var(--shc-on); }
+body[data-shadow="3"] { --sh: 0 20px 56px var(--shc-on); --sh-on: 0 30px 90px var(--shc-on); }
 [hidden] { display: none !important; }
 
 #desk { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
@@ -23,6 +26,8 @@ body.desktop[data-wallpaper="dots"] { background: radial-gradient(circle, color-
 body[data-glass="1"] .win { backdrop-filter: blur(14px) saturate(1.15); }
 .win.focused { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); box-shadow: var(--sh-on); }
 .win:focus, .win:focus-visible { outline: none; }                 /* the border says which window has the focus */
+.win.tiled { box-shadow: var(--sh-tiled); }
+.win.tiled.focused { box-shadow: var(--sh-tiled-on); }
 .win.max { border-radius: 0; border-width: 0; box-shadow: none; }
 .win.max .rz { display: none; }
 .wtitle { flex: none; height: var(--win-title); display: flex; align-items: center; gap: 8px; padding: 0 6px 0 10px; cursor: grab; user-select: none; touch-action: none;
@@ -48,7 +53,8 @@ body[data-buttons="left"] .wb.close { order: 0; } body[data-buttons="left"] .wb.
 /* A buttons block that ends a window grows with it (rows of 44 px or more): the window's grid gets all the height, its last row (set in desktop.js) takes the rest. */
 .wbody.fill { display: flex; flex-direction: column; }
 .wbody.fill > .blocks { flex: 1 0 auto; }
-.wbody.fill .blocks > .buttons:last-child { grid-auto-rows: minmax(44px, 1fr); }
+.wbody.fill .blocks > .buttons:last-child { grid-auto-rows: minmax(26px, 1fr); }
+.wbody.fill .buttons > button { padding-block: 0.15em; }
 .wbody .tablewrap { max-height: none; overflow-x: auto; overflow-y: visible; }
 .wbody table.data th, .wbody table.data td { padding: calc(var(--pad, 8px) * 0.4) 8px; }
 .wbody table.data th { position: static; }
@@ -56,6 +62,13 @@ body[data-buttons="left"] .wb.close { order: 0; } body[data-buttons="left"] .wb.
 .win[data-win="console"] .wbody, .win[data-win="canvas"] .wbody { padding: 0; container-type: normal; }
 .wbody > #term, .wbody > #canvas-wrap { height: 100%; border: 0; background: transparent; }
 body.desktop #prompt, body.desktop #canvas-bar { background: transparent; }
+
+/* An app that ui.tmk docks (layout.panes): in the canvas column above the cards, in the height of its definition; it does not move or resize. */
+#panes:empty { display: none; }
+#panes { display: flex; flex-direction: column; gap: 12px; margin: 0 0 12px; }
+#panes .win { position: relative; flex: none; box-shadow: none; }
+.win.docked .rz { display: none; }
+.win.docked .wtitle { cursor: default; }
 
 .rz { position: absolute; z-index: 3; touch-action: none; }
 .rz.n, .rz.s { left: 12px; right: 12px; height: 8px; cursor: ns-resize; } .rz.n { top: -4px; } .rz.s { bottom: -4px; }
@@ -74,7 +87,10 @@ body.desktop #prompt, body.desktop #canvas-bar { background: transparent; }
 #desk.narrow .rz, #desk.narrow .wb.max { display: none; }
 #desk.narrow .wtitle { cursor: default; border-radius: 0; }
 #desk.narrow .wbody { border-radius: 0; }
-body.popout #app, body.popout #dock, body.popout #status { display: none; }
+body.popout #app, body.popout #dock { display: none; }
+body.popout #status > :not(#st-conn):not(#st-note) { display: none; }       /* "no access", "reconnecting" and a note ("busy") are what a pop-out has to say */
+body.gone > :not(#gone) { display: none; }
+#gone { margin: 1rem; }
 
 /* The dock: a pill of the launcher, the open windows (minimized ones dimmed) and the settings. */
 #dock { flex: none; display: flex; justify-content: center; padding: 6px 8px 8px; background: transparent; }

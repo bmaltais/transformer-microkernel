@@ -119,6 +119,11 @@ function takeToken() {
   for (const r of uis.values()) r.card.remove();
   uis.clear();
   transcript.replaceChildren();
+  liveEl = null;
+  setBusy(false);
+  panelKey = "";
+  stats = null;
+  desk.reset();                                              // its windows, their ids and revs and the desktop's own counter are the old server's too
   paintEmpty();
   stream();                                                  // a no-op while the loop runs: it picks the new token up itself
 }
@@ -181,7 +186,7 @@ function parseSSE(chunk) {
     transcript.setAttribute("aria-busy", "false");
     transcript.scrollTop = transcript.scrollHeight;
     refreshState();
-    desk.sync();                                                // the desktop's messages are not replayed: a snapshot after every (re)connect
+    desk.sync().then(() => { for (const r of uis.values()) r.repaint(); });   // the desktop's messages are not replayed: a snapshot after every (re)connect; a card gets its Window button once it is known
   } else if (type === "desk") {
     try { desk.message(JSON.parse(data.join("\n"))); } catch (e) { console.error("bad desk message", e); }
   } else if (data.length) {
@@ -249,10 +254,16 @@ function paintStatus() {
   $("st-mem").textContent = `memories ${show(t.memories)}`;
 }
 
+let stateSeq = 0, stateShown = 0;
 async function refreshState() {
+  const mine = ++stateSeq;
+  let got;
   try {
-    state = await api("/api/state");
+    got = await api("/api/state");
   } catch { return; }
+  if (mine < stateShown) return;                               // a newer answer is in already
+  stateShown = mine;
+  state = got;
   hist = state.history || hist;
   paintStatus();
   paintTheme(state.theme);
@@ -277,9 +288,17 @@ function paintTheme(stamp) {
 setInterval(() => document.visibilityState === "visible" && refreshState(), 3000);
 
 // ---- canvas ---------------------------------------------------------------------------------------------------------
+// Requests that are one person's actions in a row (keys, clicks) go one after the other: each is sent when the one before has been answered.
+const lanes = new Map();
+function inOrder(lane, fn) {
+  const next = (lanes.get(lane) || Promise.resolve()).then(fn);
+  lanes.set(lane, next.catch(() => {}));
+  return next;
+}
+
 async function fire(ui, block, event, values) {
   try {
-    await api("/api/ui_event", { ui, block, event: event ?? null, values: values || {} });
+    await inOrder(`ui:${ui}`, () => api("/api/ui_event", { ui, block, event: event ?? null, values: values || {} }));
   } catch (e) {
     note(e.message, true);
   }
@@ -295,14 +314,15 @@ function showUI(id, payload, pinned, view) {
   const paint = () => {
     badge.hidden = !rec.pinned;
     badge.title = rec.pinned ? `Saved as ${rec.pinned}` : "";
-    ctl.replaceChildren(
+    ctl.replaceChildren(...[
       rec.pinned ? h("button", { type: "button", text: "Unpin", onclick: unpin }) : h("button", { type: "button", text: "Pin", onclick: askName }),
       " ",
       desk.on ? h("button", { type: "button", text: "Window", title: "Open this as a window", "aria-label": `Open ${payload.title} as a window`, onclick: toWindow }) : null,
       desk.on ? " " : null,
       h("button", { type: "button", text: "Close", "aria-label": `Close ${payload.title}`, onclick: close }),
-    );
+    ].filter((x) => x != null));                                // replaceChildren prints a null as the word "null"
   };
+  rec.repaint = () => { if (!ctl.querySelector(".pinform")) paint(); };
   const unpin = async () => {
     try { await api("/api/unpin", { name: rec.pinned }); rec.pinned = null; paint(); refreshState(); } catch (e) { note(e.message, true); }
   };
@@ -337,14 +357,15 @@ function showUI(id, payload, pinned, view) {
   const card = h("article", { class: "card", "aria-label": payload.title }, h("header", {}, h("h3", { text: payload.title }), badge, h("span", { class: "spacer" }), ctl), body);
   paint();
   rec.card = card;
-  if (old) { old.card.replaceWith(card); } else canvas.prepend(card);
+  if (old) { old.card.replaceWith(card); } else $("panes").after(card);                // the windows docked by ui.tmk stay above the cards
   uis.set(id, rec);
   paintEmpty();
 }
 
 function paintEmpty() {
-  $("empty").hidden = uis.size > 0;
-  $("app").classList.toggle("has-ui", uis.size > 0);
+  const any = uis.size > 0 || $("panes").childElementCount > 0;   // a window docked over the cards counts as something drawn
+  $("empty").hidden = any;
+  $("app").classList.toggle("has-ui", any);
 }
 
 // ctx (set by the page): {title, fire(block, item, values), byIndex}. A callback of a block is chosen by an index (a table row of an app, a
@@ -373,7 +394,7 @@ function makeBlock(b, i, ctx) {
     case "display": return display(b);
     case "meters": return meters(b);
     case "buttons": return buttons(b, (k) => ctx.fire(i, k, {}));
-    case "table": return table(b, b.on_row ? (values, k) => (ctx.byIndex ? ctx.fire(i, k, {}) : ctx.fire(i, null, values)) : null);
+    case "table": return table(b, (values, k) => (ctx.byIndex ? ctx.fire(i, k, {}) : ctx.fire(i, null, values)));
     case "chart": return chart(b, ctx.fit ? { fit: true } : {});
     case "form": return form(b, (values) => ctx.fire(i, null, values));
     case "button": {
@@ -468,30 +489,35 @@ function cell(v, num) {
 }
 
 // opt.num: the right-aligned columns when their cells are text (units); never read from a payload.
-// onRow(values, index) runs a row; `_patch(b)` keeps the table, its scroll and its rows, and changes only the cells that differ.
+// onRow(values, index) runs a row when the block has an `on_row` (a frame may add or drop it); `_patch(b)` keeps the table, its scroll and its rows,
+// and changes only the cells that differ.
 function table(b, onRow, opt = {}) {
   const head = h("thead"), body = h("tbody"), wrap = h("div", { class: "tablewrap" }, h("table", { class: "data" }, head, body));
   let cols = null;
   const isNum = (k) => (opt.num ? opt.num.includes(k) : typeof b.rows[0]?.[k] === "number");
+  const live = () => !!onRow && !!b.on_row;
   const row = () => {
     const tr = h("tr");
-    if (onRow) {
-      const go = () => {
-        const values = {};
-        tr._r.forEach((v, k) => { values[k] = v; values[b.columns[k]] = v; });
-        onRow(values, tr._k);
-      };
-      tr.className = "click";
-      tr.tabIndex = 0;
-      tr.title = "Click or press Enter to run";
-      tr.addEventListener("click", go);
-      tr.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } });
-    }
+    const go = () => {
+      if (!live()) return;
+      const values = {};
+      tr._r.forEach((v, k) => { values[k] = v; values[b.columns[k]] = v; });
+      onRow(values, tr._k);
+    };
+    tr.addEventListener("click", go);
+    tr.addEventListener("keydown", (e) => { if (live() && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); go(); } });
     return tr;
+  };
+  const dress = (tr) => {
+    const on = live();
+    if (tr.classList.contains("click") === on) return;
+    tr.classList.toggle("click", on);
+    if (on) { tr.tabIndex = 0; tr.title = "Click or press Enter to run"; } else { tr.removeAttribute("tabindex"); tr.removeAttribute("title"); }
   };
   const fill = (tr, r, k) => {
     tr._r = r;
     tr._k = k;
+    dress(tr);
     while (tr.children.length > r.length) tr.lastChild.remove();
     r.forEach((v, c) => {
       const text = v == null ? "" : String(v), cls = typeof v === "number" || isNum(c) ? "num" : text.length > 40 && text.includes(" ") ? "long" : "";
@@ -624,8 +650,9 @@ const DOTS = 20;                                   // a line chart marks each po
 function chart(b, opt = {}) {
   const wrap = h("div", { class: "chart" });
   let W = 640, sig = "", cur = -1, over = false;   // over: the pointer is on the chart, so a redraw keeps its tooltip
+  const tip = h("div", { class: "tip", role: "status", hidden: true });   // one for the life of the chart: a redraw that says the same is no new announcement
   const draw = () => {
-    const open = wrap.querySelector("details")?.open, focused = wrap.contains(document.activeElement);
+    const open = wrap.querySelector("details")?.open, at0 = document.activeElement, focused = wrap.contains(at0), onTable = focused && at0.tagName === "SUMMARY";
     const n = b.labels.length, ser = b.series;
     if (!n) { wrap.replaceChildren(h("p", { class: "textblock", text: "No data." })); return; }
     const H = opt.h || CHART_H[b.height] || 300, bar = b.kind === "bar", stacked = bar && opt.stacked === true, tips = opt.tips || b.labels;
@@ -672,14 +699,16 @@ function chart(b, opt = {}) {
         if (n <= DOTS) x.values.forEach((v, k) => svg.append(s("circle", { class: cls, cx: cx(k), cy: py(v), r: 3 })));
       }
     });
-    const tip = h("div", { class: "tip", role: "status", hidden: true });
     const at = (k) => {
       cur = k;
       if (k < 0) { hl.setAttribute("visibility", "hidden"); tip.hidden = true; return; }
       hl.setAttribute("x", px0 + bw * k);
       hl.setAttribute("visibility", "visible");
-      tip.replaceChildren(h("b", { text: tips[k] }), ...ser.map((x, si) => h("div", {}, h("i", { class: "s" + (si % 8) }),
-        `${x.name}: ${fullFmt.format(x.values[k])}`)));
+      const lines = [tips[k], ...ser.map((x) => `${x.name}: ${fullFmt.format(x.values[k])}`)], said = lines.join("\n");
+      if (tip.dataset.said !== said) {
+        tip.dataset.said = said;
+        tip.replaceChildren(h("b", { text: tips[k] }), ...ser.map((x, si) => h("div", {}, h("i", { class: "s" + (si % 8) }), lines[si + 1])));
+      }
       tip.hidden = false;
       const r = svg.getBoundingClientRect(), x = (cx(k) / W) * r.width, tw = tip.offsetWidth;
       tip.style.left = Math.max(0, x + 12 + tw > wrap.clientWidth ? x - 12 - tw : x + 12) + "px";
@@ -709,8 +738,9 @@ function chart(b, opt = {}) {
     }
     const rows = tips.map((l, k) => [l, ...ser.map((x) => x.values[k])]);
     if (!small) wrap.append(h("details", { open: open || null }, h("summary", { text: "Data table" }), table({ columns: ["", ...ser.map((x) => x.name)], rows }, null)));
-    if (focused) svg.focus({ preventScroll: true });
-    if ((focused || over) && cur >= 0) at(cur);
+    if (onTable) wrap.querySelector("summary")?.focus({ preventScroll: true });
+    else if (focused) svg.focus({ preventScroll: true });
+    if (((focused && !onTable) || over) && cur >= 0) at(cur);
   };
   wrap._patch = (nb) => {
     const next = JSON.stringify(nb);
@@ -865,8 +895,8 @@ $("brains-btn").addEventListener("click", () => togglePanel("brains"));
 $("stats-btn").addEventListener("click", () => togglePanel("stats"));
 // F2 anywhere (F1, F3 and F5 belong to the browser; desktop.js sees the keys first and takes only those ui.tmk maps); Escape inside the panel closes it, unless a chart used it to hide its tooltip.
 document.addEventListener("keydown", (e) => {
-  if (desk.key(e)) return;                                     // a function key that ui.tmk maps to an app, a pin or another panel
-  if (e.key === "F2" && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) { e.preventDefault(); togglePanel("stats"); }
+  if (desk.key(e)) { e.preventDefault(); return; }             // a function key that ui.tmk maps (the browser's own use of it, F7's caret browsing, is not wanted then)
+  if (!desk.on && e.key === "F2" && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) { e.preventDefault(); togglePanel("stats"); }   // with a desktop, ui.tmk says what F2 does
 });
 $("panel").addEventListener("keydown", (e) => {
   if (e.key !== "Escape" || e.defaultPrevented || !panelKind) return;
