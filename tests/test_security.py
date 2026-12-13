@@ -213,6 +213,16 @@ def test_tiny_c_sources_and_the_system_prompt_scrub_to_themselves():
         assert v.leaks(text) == [], name
 
 
+def test_the_sources_of_this_repo_scrub_to_themselves():
+    """Real code, kernel C and docs: a false positive here would be daily noise. (tmk/tui.py documents an e-mail address in its prose.)"""
+    files = [f for pat in ("tmk/*.py", "kernel/**/*.c", "docs/*.md", "*.md", "scripts/*.py") for f in glob.glob(os.path.join(ROOT, pat), recursive=True)]
+    assert len(files) > 40
+    for f in files:
+        if os.path.basename(f) != "tui.py":
+            text = pathlib.Path(f).read_text(encoding="utf-8", errors="replace")
+            assert Vault(env={}).scrub(text) == text, (os.path.relpath(f, ROOT), Vault(env={}).findings(text)[:3])
+
+
 def test_tiny_c_with_secretish_words_is_still_code():
     src = """int main(int argc, char **argv) {
   char key[16]; char *token = argv[1]; int password = 0; int secret = getchar();
@@ -537,7 +547,8 @@ def test_what_the_user_splits_up_passes_and_so_do_these_known_misses():
     """The honest limits (the docstring of security.py): these pass today. A test failing here means the gate got better; update the docs."""
     v = Vault(env={})
     for text in ("ghp_ then " + "A1b2" * 9, "4111 and 1111 and 1111 and 1111", "the code is " + PW, "password: " + "correcthorse", "k9Xq" * 6,
-                 "mysql -u root -p" + PW, "my password is 'correct horse battery staple'"):
+                 "mysql -u root -p" + PW, "my password is 'correct horse battery staple'",
+                 "localhost:5432:db:bob:" + PW, "password: -" + PW, "x = [1, 2]; call(" + PW + ")"):
         assert v.scrub(text) == text, text
 
 

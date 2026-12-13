@@ -11,20 +11,30 @@ means that no action, meta line, UI callback or pack can change it, and that a c
 KNOWN LIMITS, stated so nobody counts on more than there is:
   - Images and other binary attachments are not scanned. A secret inside a picture, a PDF or a compressed file leaves as it is.
   - A secret with no recognisable shape and no label passes: a bare random password, a key pasted after a sentence, a plain-word
-    passphrase after the word "password" without quotes. Shapes are matched, not meanings.
+    passphrase after the word "password" without quotes (`password: correcthorse`; quoted it is hidden). Shapes are matched, not meanings.
   - A secret the user splits up passes ("ghp_" in one message, the rest in the next; a card with words between the digit groups).
-    Encoded secrets (base64, URL-escaped, reversed) pass unless they are the exact value of an environment variable... and even then
-    only in the encoding that variable holds. Values with spaces after a label (a passphrase "correct horse ...") are cut at the space.
+    Encoded secrets (base64, reversed, hex) pass unless they are the exact value of an environment variable... and even then only in the
+    encoding that variable holds. What is covered: a value hidden once is hidden again by exact substring (from 8 characters; shorter
+    ones as whole words) in its JSON-escaped and URL-escaped spellings too. A value with spaces after a label is cut at the first space,
+    except on a line of a .env file (`NAME=...` at the start of the line, to its end) and in a .netrc line.
   - The placeholder carries 16 random bits of session tag. A page that guesses it could get an issued placeholder restored in the
     user's own say line or file, never in a URL (restore is not applied to fetch, and leaks() refuses a placeholder in one).
-  - A bare value after a label is cut at a space, a quote or a bracket; a text built so that hiding one secret unmasks the next, more
-    than twice over, keeps the third (MAX_PASSES). Neither happens in text a person wrote.
+  - A bare value after a label is cut at a space, a quote, a bracket, `&` or `;` (an unquoted Django key with `&` in it is cut at it, unless it
+    is on a .env line); a text built so that hiding one secret unmasks the next, more than twice over, keeps the third (MAX_PASSES).
+    A value that starts with `-` is taken for an option; one that starts with `/ ~ .` is a path unless it has a `+` or `=` or a long piece with
+    a digit, a capital and a small letter; one that starts with `$` or `%` is a variable unless it is no variable name. A value that looks like a
+    call (`name(`), a placeholder (`changeme`, `your-api-key`, `<token>`, `***`, `example`) or a URL is not hidden. `mysql -pSECRET`, `.pgpass`
+    lines and a value with spaces in JSON are not found.
   - Detection is heuristic both ways: a number that looks like a card (Luhn, issuer prefix) is hidden, and a word after "password:"
     that looks like a plain word is not. A hidden false positive comes back through restore(), so it costs the brain some context,
-    not the user's program; export refuses instead of hiding, because a hidden source file would be a broken tool.
+    not the user's program; but once a value is known it is hidden everywhere it appears as a substring, and a Vault holds at most
+    MAX_SECRETS (5,000) distinct values, past which scrub refuses. Export refuses instead of hiding, because a hidden source file would
+    be a broken tool.
 
 Everything here is pure: no engine, no brain, no network. Regexes use bounded repeats and anchors so that hostile text of 200 KB is
-scanned in time linear in its size (tests/test_security.py times them). No message, finding or exception holds a secret's value."""
+scanned in time linear in its size (tests/test_security.py times them: the worst shape takes 0.7 s, an ordinary 30 KB prompt 23 ms, or 61 ms
+with the maximum number of known values). A refused candidate stays cheap: the end of a long value is looked for only for an accepted one.
+No message, finding or exception holds a secret's value."""
 
 from __future__ import annotations
 
