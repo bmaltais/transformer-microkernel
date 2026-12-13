@@ -52,6 +52,8 @@
 #include <thread>
 #include <unordered_map>
 #include <vector>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "hull2d_cht.h"
 #include "fast_head.h"
@@ -501,6 +503,57 @@ struct TurnSnap {
     uint32_t last4[4] = {0, 0, 0, 0};
 };
 
+// ---------------------------------------------------------------- post-boot checkpoint (Issue #8)
+// --boot-checkpoint PATH (interactive): if PATH holds a checkpoint whose key matches (model + program size/mtime,
+// boot prompt, engine format), the session resumes at the first wait_input point without running boot(); otherwise the
+// session boots normally and writes PATH (tmp + rename) when it first blocks for input. The checkpoint is the exact
+// in-memory state (token ids, attention envelopes with their breakpoints, cursor tracking), so the resumed session is
+// bit-identical to a booted one. Live splices happen after the first wait point and never reach a checkpoint;
+// rebuilt/grown/hot-swapped weights or programs change the key.
+static std::string g_ckpt_path, g_ckpt_key;
+template <class T> static void wv(FILE* f, const std::vector<T>& v) { uint64_t n = v.size(); fwrite(&n, 8, 1, f); if (n) fwrite(v.data(), sizeof(T), n, f); }
+template <class T> static bool rv(FILE* f, std::vector<T>& v) { uint64_t n; if (fread(&n, 8, 1, f) != 1 || n > (1ull << 32)) return false; v.resize(n); return !n || fread(v.data(), sizeof(T), n, f) == n; }
+template <class T> static void wp(FILE* f, const T& x) { fwrite(&x, sizeof(T), 1, f); }
+template <class T> static bool rp(FILE* f, T& x) { return fread(&x, sizeof(T), 1, f) == 1; }
+static void w_half(FILE* f, const FastHalf& h) {
+    std::vector<FastHalf::L> v;
+    if (h.vec) v = h.v; else for (auto& l : h.ms.lines) { FastHalf::L x; x.m = l.m; x.b = l.b; x.p = l.p; x.meta = l.meta; v.push_back(x); }
+    char vec = h.vec; wp(f, vec); wv(f, v);
+}
+static bool r_half(FILE* f, FastHalf& h) {
+    char vec; std::vector<FastHalf::L> v;
+    if (!rp(f, vec) || !rv(f, v)) return false;
+    h.vec = vec; h.v.clear(); h.ms.clear();
+    if (vec) h.v = std::move(v);
+    else for (auto& x : v) { _HullCHT::Line nl; nl.m = x.m; nl.b = x.b; nl.p = x.p; nl.meta = x.meta; h.ms.lines.insert(h.ms.lines.end(), nl); }
+    return true;
+}
+struct CkptState { size_t pos; int seq, generated; long cursor; char at_start, awaiting; uint32_t last4[4]; };
+static void ckpt_save(const std::vector<int>& ids, const std::vector<FastHead>& hulls, const CkptState& st) {
+    std::string tmp = g_ckpt_path + ".tmp." + std::to_string((long)getpid());
+    FILE* f = fopen(tmp.c_str(), "wb"); if (!f) return;
+    wv(f, std::vector<char>(g_ckpt_key.begin(), g_ckpt_key.end())); wp(f, st); wv(f, ids);
+    uint64_t nh = hulls.size(); wp(f, nh);
+    for (auto& h : hulls) { wp(f, h.global); wp(f, h.left_meta); wp(f, h.right_meta); wp(f, h.min_kx); wp(f, h.max_kx); wp(f, h.n); w_half(f, h.upper); w_half(f, h.lower); }
+    const char end[8] = {'T', 'M', 'K', 'C', 'K', 'E', 'N', 'D'}; fwrite(end, 1, 8, f);
+    bool ok = fflush(f) == 0; ok = (fclose(f) == 0) && ok;
+    if (ok) rename(tmp.c_str(), g_ckpt_path.c_str()); else remove(tmp.c_str());
+}
+static bool ckpt_load(std::vector<int>& ids, std::vector<FastHead>& hulls, CkptState& st) {
+    FILE* f = fopen(g_ckpt_path.c_str(), "rb"); if (!f) return false;
+    std::vector<char> key; std::vector<int> nids; uint64_t nh = 0; bool ok = rv(f, key) && std::string(key.begin(), key.end()) == g_ckpt_key && rp(f, st) && rv(f, nids) && rp(f, nh) && nh == hulls.size();
+    std::vector<FastHead> nhulls(ok ? nh : 0);
+    for (size_t i = 0; ok && i < nhulls.size(); i++) {
+        FastHead& h = nhulls[i];
+        ok = rp(f, h.global) && rp(f, h.left_meta) && rp(f, h.right_meta) && rp(f, h.min_kx) && rp(f, h.max_kx) && rp(f, h.n) && r_half(f, h.upper) && r_half(f, h.lower);
+    }
+    char end[8]; ok = ok && fread(end, 1, 8, f) == 8 && memcmp(end, "TMKCKEND", 8) == 0 && st.pos + 1 == nids.size();
+    fclose(f);
+    if (!ok) return false;
+    ids = std::move(nids); hulls = std::move(nhulls);
+    return true;
+}
+
 static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, int threads, int par_min, bool stream, LiveIO* io = nullptr) {
     int D = m.D, L = m.L, H = m.H;
     std::vector<FastHead> hulls(L * H);
@@ -528,7 +581,18 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
         at_start = snap.at_start; awaiting = snap.awaiting; for (int i = 0; i < 4; i++) last4[i] = snap.last4[i]; pos = snap.pos;
         io->input.clear(); io->in_pos = 0; gen_mark = r.generated;
     };
-    for (size_t pos = 0; pos < ids.size(); pos++) {
+    bool resume = false; long emitted = 0; size_t pos0 = 0; double ckpt_seconds = 0; const char* ckpt_state = "off";
+    if (io && io->interactive && !g_ckpt_path.empty()) {
+        auto c0 = Clock::now(); CkptState st;
+        if (ckpt_load(ids, hulls, st)) {
+            resume = true; pos0 = st.pos; seq = st.seq; r.generated = st.generated; cursor = st.cursor;
+            at_start = st.at_start; awaiting = st.awaiting; for (int i = 0; i < 4; i++) last4[i] = st.last4[i];
+            ckpt_state = "loaded";
+        } else ckpt_state = "miss";
+        ckpt_seconds = secs(c0, Clock::now());
+    }
+    for (size_t pos = pos0; pos < ids.size(); pos++) {
+      if (!resume) {
         if (io) {
             const Tok& t = io->tk[ids[pos]];
             if (t.byte >= 0) { last4[0] = last4[1]; last4[1] = last4[2]; last4[2] = last4[3]; last4[3] = (uint32_t)t.byte; }
@@ -540,8 +604,8 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
                 cursor += 1 + off;
                 at_start = true;
             } else at_start = false;
-            if (t.out >= 0 && t.out != 5 && io->interactive) { fputc(t.out, stdout); }
-            if (t.out == 5 && !awaiting && io->interactive) { fputc(0x1a, stdout); }  // user data 0x05 -> SUB, never a wait signal
+            if (t.out >= 0 && t.out != 5 && io->interactive) { fputc(t.out, stdout); emitted++; }
+            if (t.out == 5 && !awaiting && io->interactive) { fputc(0x1a, stdout); emitted++; }  // user data 0x05 -> SUB, never a wait signal
         }
         const double* e = m.emb.data() + (size_t)ids[pos] * D;
         std::copy(e, e + D, x.data());
@@ -578,7 +642,10 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
             }
             for (int i = 0; i < D; i++) x[i] += fo[i];
         }
+      }
         if (pos + 1 == ids.size()) {
+            int best = 0;
+          if (!resume) {
             if (r.generated >= max_gen) { r.aborted = "max_tokens"; break; }
             if (g_timeout_ms > 0 && !(io && io->interactive) && secs(t0, Clock::now()) * 1000.0 > (double)g_timeout_ms) { r.aborted = "timeout"; break; }
             if (turn_armed && snap.valid) {
@@ -587,24 +654,30 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
                 else if (g_turn_timeout_ms > 0 && secs(turn_t0, Clock::now()) * 1000.0 > (double)g_turn_timeout_ms) why = "timeout";
                 if (why) { abort_why = why; aborts++; turn_armed = false; restore(pos); }
             }
-            int best = 0; double bs = -1e300;
+            double bs = -1e300;
             std::fill(hsc.begin(), hsc.end(), 0.0);
             for (int c = 0; c < D; c++) {
                 double xc = x[c]; if (xc == 0.0) continue;
                 for (int kk = m.hc_ptr[c]; kk < m.hc_ptr[c + 1]; kk++) hsc[m.hc_row[kk]] += m.hc_val[kk] * xc;
             }
             for (int i = 0; i < m.head.rows; i++) { double sc = hsc[i]; if (sc > bs) { bs = sc; best = i; } }
+          }
             if (io && awaiting && at_start && cursor >= 0 && cursor < (long)io->store8.size() && io->store8[cursor]) {
                 // wait_input: inject the next host byte as this store8's value token
                 if (io->in_pos >= io->input.size() && io->interactive) {
+                    if (io->waits == 0 && !resume && emitted == 0 && !g_ckpt_path.empty()) {
+                        auto c0 = Clock::now();
+                        CkptState st{pos, seq, r.generated, cursor, (char)at_start, (char)awaiting, {last4[0], last4[1], last4[2], last4[3]}};
+                        ckpt_save(ids, hulls, st); ckpt_state = "saved"; ckpt_seconds += secs(c0, Clock::now());
+                    }
                     auto b0 = Clock::now();
                     fputc(5, stdout);
                     if (abort_why)
                         printf("{\"wait\": %ld, \"generated\": %d, \"segment_generated\": 0, \"segment_seconds\": %.4f, \"context\": %zu, \"aborted\": \"%s\", \"turn_max_tokens\": %ld, \"turn_timeout_ms\": %ld, \"aborts\": %ld}\n",
                                io->waits, r.generated, secs(seg0, b0), ids.size(), abort_why, g_turn_max_tokens, g_turn_timeout_ms, aborts);
                     else
-                    printf("{\"wait\": %ld, \"generated\": %d, \"segment_generated\": %ld, \"segment_seconds\": %.4f, \"context\": %zu, \"snapshot_seconds\": %.6f}\n",
-                           io->waits, r.generated, r.generated - gen_mark, secs(seg0, b0) , ids.size(), snap_seconds);
+                    printf("{\"wait\": %ld, \"generated\": %d, \"segment_generated\": %ld, \"segment_seconds\": %.4f, \"context\": %zu, \"snapshot_seconds\": %.6f, \"checkpoint\": \"%s\", \"checkpoint_seconds\": %.4f}\n",
+                           io->waits, r.generated, r.generated - gen_mark, secs(seg0, b0) , ids.size(), snap_seconds, io->waits == 0 ? ckpt_state : "off", io->waits == 0 ? ckpt_seconds : 0.0);
                     abort_why = nullptr;
                     fflush(stdout);
                     io->waits++;
@@ -668,6 +741,7 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
                 awaiting = false;
                 io->injected++;
             }
+            resume = false;
             ids.push_back(best);
             r.generated++;
             if (stream) {
@@ -712,6 +786,7 @@ int main(int argc, char** argv) {
         else if (a == "--input") input_file = argv[++i];
         else if (a == "--no-fastpath") g_fastpath = false;
         else if (a == "--no-snap") g_snap = false;
+        else if (a == "--boot-checkpoint") g_ckpt_path = argv[++i];
         else pos.push_back(a);
     }
     if (pos.size() % 2) { fprintf(stderr, "inputs must be in.tok out.trace pairs\n"); return 1; }
@@ -724,6 +799,13 @@ int main(int argc, char** argv) {
     double tload = secs(tl, Clock::now());
     long neurons = 0; for (auto& s : m.ly) neurons += s.nr.size();
     if (interactive && (program.empty() || io.size() != 1)) { fprintf(stderr, "--interactive needs --program and exactly one in.tok out.trace pair\n"); return 1; }
+    if (interactive && !g_ckpt_path.empty()) {   // checkpoint key: format, model + program identity, boot prompt
+        auto ident = [](const std::string& p) { struct stat sb; if (stat(p.c_str(), &sb) != 0) return std::string("missing"); return std::to_string((long long)sb.st_size) + ":" + std::to_string((long long)sb.st_mtim.tv_sec) + "." + std::to_string((long long)sb.st_mtim.tv_nsec); };
+        std::ifstream tf(io[0].first); std::string tokf((std::istreambuf_iterator<char>(tf)), std::istreambuf_iterator<char>());
+        std::ifstream pf(program); std::string progf((std::istreambuf_iterator<char>(pf)), std::istreambuf_iterator<char>());
+        g_ckpt_key = "TMKCKPT1 model " + ident(argv[1]) + " program " + ident(program) + " " + sha256_hex(progf) + " boot " + sha256_hex(tokf)
+                   + " snap " + std::to_string(g_snap) + " fast " + std::to_string(g_fastpath) + " dims " + std::to_string(m.V) + "x" + std::to_string(m.D) + "x" + std::to_string(m.L) + "x" + std::to_string(m.H);
+    }
     if (interactive) {   // one live session; no banner on stdout (stdout carries kernel output)
         LiveIO lio; lio.interactive = true; load_program_ops(lio, program.c_str()); classify(lio, m);
         std::ifstream fin(io[0].first); std::vector<int> ids; std::string tok;

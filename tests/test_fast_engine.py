@@ -51,3 +51,39 @@ def test_live_armed_turns_bit_exact():
         r = s.close()
     _, ref, _ = reference_trace(load_program(), "", input_stream=session_input(hist))
     assert r["tokens"] == ref
+
+
+@pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
+def test_boot_checkpoint_resume_bit_exact_and_invalidation(tmp_path):
+    """Post-boot checkpoint: a resumed session is bit-identical to a booted one; a changed model/program (mtime) or a
+    corrupt file is never loaded (the engine boots normally and rewrites it)."""
+    import shutil
+    from tmk.kernel import KERNEL_TXT
+    from tmk.shell import LiveShell
+
+    model, prog = tmp_path / "m.bin", tmp_path / "m.txt"
+    shutil.copy(KERNEL_BIN, model)
+    shutil.copy(KERNEL_TXT, prog)
+    ck = str(tmp_path / "boot.ckpt")
+
+    def session(checkpoint):
+        with LiveShell(model=str(model), program=str(prog), checkpoint=checkpoint) as s:
+            state = s.boot.get("checkpoint")
+            outs = [s.run(ln)["stdout"] for ln in ("echo hi", "mkdir /tmp/c", "ls /tmp")]
+            r = s.close()
+        return state, outs, r["tokens"]
+
+    plain = session("")
+    first = session(ck)
+    second = session(ck)
+    assert (first[0], second[0]) == ("saved", "loaded")
+    assert first[1:] == plain[1:] and second[1:] == plain[1:]
+    os.utime(model, ns=(1, 1))                     # rebuilt / grown weights -> stale key
+    assert session(ck)[0] == "saved"
+    os.utime(prog, ns=(2, 2))
+    assert session(ck)[0] == "saved"
+    with open(ck, "r+b") as f:                     # corrupt / truncated file
+        f.truncate(1000)
+    stale = session(ck)
+    assert stale[0] == "saved" and stale[1:] == plain[1:]
+    assert session(ck)[0] == "loaded"

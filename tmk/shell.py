@@ -3,6 +3,7 @@ kept alive between commands (wait_input injection, no history replay)."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -48,12 +49,31 @@ def strip_echo(text: str) -> str:
     return clean("".join(out))
 
 
+def boot_checkpoint_path(model, program):
+    """Post-boot engine checkpoint file for this model/program (Issue #8). The engine only loads it when its embedded key
+    (model + program size/mtime, program sha256, boot prompt, engine format) matches, so rebuilt, grown or hot-swapped
+    weights never resume from a stale state; it rewrites the file after a normal boot. TMK_BOOT_CHECKPOINT=0 disables."""
+    if os.environ.get("TMK_BOOT_CHECKPOINT", "1") == "0":
+        return ""
+    model, program = os.path.abspath(model), os.path.abspath(program)
+    tag = hashlib.sha256((model + "\0" + program).encode()).hexdigest()[:16]
+    d = os.path.join(os.path.dirname(model), "ckpt")
+    try:
+        os.makedirs(d, exist_ok=True)
+    except OSError:
+        return ""
+    return os.path.join(d, f"boot-{tag}.ckpt")
+
+
 class LiveShell:
     """Drive tmk_engine --interactive. Each run(line) injects the line's bytes into
     the running session and returns when the kernel blocks for the next line."""
 
-    def __init__(self, model=KERNEL_BIN, program=KERNEL_TXT, threads=1, engine=ENGINE, extra_args=()):
+    def __init__(self, model=KERNEL_BIN, program=KERNEL_TXT, threads=1, engine=ENGINE, extra_args=(), checkpoint=None):
         self.model, self.program = model, program
+        ckpt = boot_checkpoint_path(model, program) if checkpoint is None else checkpoint
+        if ckpt:
+            extra_args = (*extra_args, "--boot-checkpoint", ckpt)
         self.tmp = tempfile.mkdtemp(prefix="tmk_live_")
         self.tok = os.path.join(self.tmp, "boot.tok")
         self.trace_path = os.path.join(self.tmp, "live.trace")

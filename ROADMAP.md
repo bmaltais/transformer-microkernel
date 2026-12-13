@@ -119,7 +119,9 @@ Bit-exact engine speedups (token traces identical to the previous engine and the
 - [x] LM head argmax via CSC accumulation (same additions in the same order, zero columns skipped).
 - [x] `tests/test_fast_engine.py`: fast_head parity vs hull2d_cht (both snapshot modes, forced conversions) + live
   armed/restore/abort trace == reference interpreter.
-- [ ] Post-boot KV/hull checkpoint (boot is now ~0.27 s of engine time, so this is a smaller win than planned).
+- [x] Post-boot checkpoint: `tmk_engine --boot-checkpoint PATH` resumes at the first wait point (key: model + program
+  size/mtime, program sha256, boot prompt, format; corrupt/stale files are ignored and rewritten); `LiveShell` uses
+  `build-out/ckpt/boot-<tag>.ckpt` by default (`TMK_BOOT_CHECKPOINT=0` disables). Cold boot 0.90 s -> 0.06 s.
 - [ ] Further hot-loop work (remaining profile: attention insert/query on the multiset memory heads, LM head, FFN).
 
 ## Phase 4 ([#3](https://github.com/bmaltais/transformer-microkernel/issues/3))
