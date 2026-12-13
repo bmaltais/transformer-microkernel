@@ -1,0 +1,654 @@
+"use strict";
+// tmk-os cockpit page: renders Cockpit events (docs/ARCHITECTURE.md) and sends back what the user does.
+// Everything the kernel or a brain wrote goes in with textContent; nothing here builds markup from a string.
+
+const $ = (id) => document.getElementById(id);
+
+function h(tag, props = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (v == null || v === false) continue;
+    if (k === "class") el.className = v;
+    else if (k === "text") el.textContent = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  el.append(...kids.flat().filter((x) => x != null && x !== false));
+  return el;
+}
+
+const NS = "http://www.w3.org/2000/svg";
+function s(tag, props = {}, ...kids) {
+  const el = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(props)) if (v != null) el.setAttribute(k, v);
+  el.append(...kids.filter((x) => x != null));
+  return el;
+}
+
+// ---- token and API --------------------------------------------------------------------------------------------------
+// The token arrives once in the URL fragment (never sent to a server or a log), is kept per tab and leaves the address bar.
+let token = sessionStorage.getItem("tmk-token") || "";
+const m = /[#&]token=([^&]+)/.exec(location.hash);
+if (m) {
+  token = decodeURIComponent(m[1]);
+  sessionStorage.setItem("tmk-token", token);
+  history.replaceState(null, "", location.pathname + location.search);
+}
+
+async function api(path, body) {
+  const opt = { headers: { "X-TMK-Token": token } };
+  if (body !== undefined) {
+    opt.method = "POST";
+    opt.headers["Content-Type"] = "application/json";
+    opt.body = JSON.stringify(body);
+  }
+  let r;
+  try {
+    r = await fetch(path, opt);
+  } catch {
+    throw new Error("The server is not reachable.");
+  }
+  let d = {};
+  try {
+    d = await r.json();
+  } catch { /* an empty body is fine */ }
+  if (!r.ok) throw Object.assign(new Error(d.error || `The request failed (${r.status}).`), { status: r.status });
+  return d;
+}
+
+// ---- state ----------------------------------------------------------------------------------------------------------
+let busy = false, last = 0, ready = false;
+let hist = [], hi = -1, draft = "";
+let pending = [];
+let state = { telemetry: {}, pins: [], scores: [] };
+const uis = new Map();                                       // ui id -> {id, payload, pinned, card, setPinned}
+const closed = new Set(JSON.parse(sessionStorage.getItem("tmk-closed") || "[]"));
+const frames = new Set();                                    // {iframe, ui, block, callbacks}
+let liveEl = null, noteTimer = null, uid = 0;
+
+const transcript = $("transcript"), line = $("line"), canvas = $("canvas");
+
+function add(cls, ...kids) {
+  const stick = transcript.scrollTop + transcript.clientHeight >= transcript.scrollHeight - 40;
+  const el = h("div", { class: "item " + cls }, ...kids);
+  transcript.append(el);
+  if (stick && ready) transcript.scrollTop = transcript.scrollHeight;
+  return el;
+}
+
+function note(text, isErr = false) {
+  add(isErr ? "err" : "note", text);
+  $("st-note").textContent = text;
+  clearTimeout(noteTimer);
+  noteTimer = setTimeout(() => ($("st-note").textContent = busy ? "working" : ""), 6000);
+}
+
+function setBusy(b) {
+  busy = b;
+  $("stop").disabled = !b;
+  $("st-note").textContent = b ? "working" : "";
+  if (!b && liveEl) { liveEl.remove(); liveEl = null; }
+}
+
+// ---- events ---------------------------------------------------------------------------------------------------------
+function onEvent(ev) {
+  last = Math.max(last, ev.id || 0);
+  switch (ev.type) {
+    case "input":
+      add("in", ev.text, ev.attachments && ev.attachments.length ? h("span", { class: "att", text: `  [${ev.attachments.join(", ")}]` }) : null);
+      setBusy(true);
+      break;
+    case "output": {
+      const bits = [ev.cmd, ev.tokens != null ? `${ev.tokens} tokens` : null, typeof ev.seconds === "number" ? `${ev.seconds.toFixed(2)} s` : null];
+      add("out", h("pre", { text: ev.text }), h("div", { class: "meta", text: bits.filter(Boolean).join(" · ") }));
+      break;
+    }
+    case "say":
+      add("say", h("span", { class: "who", text: ev.brain || "brain" }), ev.text);
+      break;
+    case "ui":
+      showUI(ev.ui, ev.payload, ev.pinned);
+      add("ui", `Canvas: ${ev.payload && ev.payload.title}`);
+      break;
+    case "status":
+      if (!liveEl) liveEl = add("live", "");
+      liveEl.textContent = ev.text;
+      break;
+    case "error":
+      add("err", ev.text);
+      break;
+    case "done":
+      setBusy(false);
+      if (ev.cancelled) add("note", "Cancelled.");
+      else if (ev.ok === false) add("note", "The turn did not finish cleanly.");
+      refreshState();
+      break;
+  }
+}
+
+function parseSSE(chunk) {
+  let type = "message", data = [];
+  for (const ln of chunk.split("\n")) {
+    if (ln.startsWith("event:")) type = ln.slice(6).trim();
+    else if (ln.startsWith("data:")) data.push(ln.slice(5).replace(/^ /, ""));
+  }
+  if (type === "ready") {
+    ready = true;
+    transcript.setAttribute("aria-busy", "false");
+    transcript.scrollTop = transcript.scrollHeight;
+    refreshState();
+  } else if (data.length) {
+    try { onEvent(JSON.parse(data.join("\n"))); } catch (e) { console.error("bad event", e); }
+  }
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// fetch + a stream reader instead of EventSource: EventSource cannot send the token header, and the token never goes in a URL.
+async function stream() {
+  let wait = 500;
+  for (;;) {
+    try {
+      const r = await fetch(`/api/events?since=${last}`, { headers: { "X-TMK-Token": token, "Last-Event-ID": String(last) } });
+      if (r.status === 401 || r.status === 403) return setConn("bad", "no access: open the URL printed at start");
+      if (!r.ok || !r.body) throw new Error(String(r.status));
+      setConn("ok", "live");
+      wait = 500;
+      const rd = r.body.getReader(), dec = new TextDecoder();
+      let buf = "";
+      for (;;) {
+        const { done, value } = await rd.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        for (let i; (i = buf.indexOf("\n\n")) >= 0;) {
+          parseSSE(buf.slice(0, i));
+          buf = buf.slice(i + 2);
+        }
+      }
+    } catch { /* fall through to the reconnect */ }
+    setConn("warn", "reconnecting");
+    await sleep(wait);
+    wait = Math.min(wait * 2, 5000);
+  }
+}
+
+function setConn(cls, text) {
+  const el = $("st-conn");
+  el.className = cls;
+  el.textContent = text;
+}
+
+// ---- status line ----------------------------------------------------------------------------------------------------
+const show = (v) => (v == null ? "–" : typeof v === "boolean" ? (v ? "ok" : "fail") : typeof v === "object" ? JSON.stringify(v) : String(v));
+
+function paintStatus() {
+  const t = state.telemetry || {};
+  $("st-tok").textContent = `${typeof t.tok_s === "number" ? t.tok_s.toFixed(1) : "–"} tok/s`;
+  $("st-ctx").textContent = `ctx ${show(t.context_tokens)}`;
+  $("st-tools").textContent = `tools ${show(t.tools)}`;
+  $("st-brain").textContent = `brain ${show(t.brain)}`;
+  $("st-post").textContent = `POST ${show(t.post)}`;
+  $("st-net").textContent = `net ${t.net ? "on" : "off"}`;
+}
+
+async function refreshState() {
+  try {
+    state = await api("/api/state");
+  } catch { return; }
+  hist = state.history || hist;
+  paintStatus();
+  if (!$("panel").hidden) paintPanel();
+}
+setInterval(() => document.visibilityState === "visible" && refreshState(), 3000);
+
+// ---- canvas ---------------------------------------------------------------------------------------------------------
+async function fire(ui, block, event, values) {
+  try {
+    await api("/api/ui_event", { ui, block, event: event ?? null, values: values || {} });
+  } catch (e) {
+    note(e.message, true);
+  }
+}
+
+function showUI(id, payload, pinned) {
+  if (!payload || !Array.isArray(payload.blocks) || closed.has(String(id))) return;
+  const old = uis.get(id);
+  const rec = { id, payload, pinned: pinned || null };
+  const ctl = h("span", { class: "ctl" });
+  const badge = h("span", { class: "badge", text: "pinned" });
+  const paint = () => {
+    badge.hidden = !rec.pinned;
+    badge.title = rec.pinned ? `Saved as ${rec.pinned}` : "";
+    ctl.replaceChildren(
+      rec.pinned ? h("button", { type: "button", text: "Unpin", onclick: unpin }) : h("button", { type: "button", text: "Pin", onclick: askName }),
+      " ",
+      h("button", { type: "button", text: "Close", "aria-label": `Close ${payload.title}`, onclick: close }),
+    );
+  };
+  const unpin = async () => {
+    try { await api("/api/unpin", { name: rec.pinned }); rec.pinned = null; paint(); refreshState(); } catch (e) { note(e.message, true); }
+  };
+  const close = () => {
+    card.remove();
+    uis.delete(id);
+    closed.add(String(id));
+    sessionStorage.setItem("tmk-closed", JSON.stringify([...closed].slice(-200)));
+    paintEmpty();
+  };
+  const askName = () => {
+    const input = h("input", { type: "text", "aria-label": "Name for this app", placeholder: "name", maxlength: "40" });
+    const err = h("span", { class: "fielderr", role: "alert" });
+    const save = async () => {
+      const name = input.value.trim();
+      if (!name) { err.textContent = "Give it a name."; return; }
+      try { await api("/api/pin", { ui: id, name }); rec.pinned = name; paint(); refreshState(); } catch (e) { err.textContent = e.message; }
+    };
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); save(); }
+      if (e.key === "Escape") { paint(); ctl.querySelector("button").focus(); }
+    });
+    ctl.replaceChildren(h("span", { class: "pinform" }, input, h("button", { type: "button", class: "primary", text: "Save", onclick: save }),
+      h("button", { type: "button", text: "Cancel", onclick: paint }), err));
+    input.focus();
+  };
+  const body = h("div", { class: "body" }, payload.blocks.map((b, i) => block(b, i, id, payload.title)));
+  const card = h("article", { class: "card", "aria-label": payload.title }, h("header", {}, h("h3", { text: payload.title }), badge, h("span", { class: "spacer" }), ctl), body);
+  paint();
+  rec.card = card;
+  if (old) { old.card.replaceWith(card); } else canvas.prepend(card);
+  uis.set(id, rec);
+  paintEmpty();
+}
+
+function paintEmpty() {
+  $("empty").hidden = uis.size > 0;
+  $("app").classList.toggle("has-ui", uis.size > 0);
+}
+
+function block(b, i, ui, title) {
+  switch (b.type) {
+    case "text": return h("p", { class: "textblock", text: b.text });
+    case "table": return table(b, b.on_row ? (values) => fire(ui, i, null, values) : null);
+    case "chart": return chart(b);
+    case "form": return form(b, (values) => fire(ui, i, null, values));
+    case "button": return h("div", {}, h("button", { type: "button", text: b.label, onclick: () => fire(ui, i, null, {}) }));
+    case "image": {
+      const img = h("img", { class: "shot", src: b.src, alt: b.alt || "", tabindex: "0", role: "button", "aria-label": `${b.alt || "Image"} (toggle full size)` });
+      const zoom = () => img.classList.toggle("zoom");
+      img.addEventListener("click", zoom);
+      img.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); zoom(); } });
+      return img;
+    }
+    case "html": return app(b, ui, i, title);
+    default: return h("p", { class: "textblock", text: `(unknown block type ${b.type})` });
+  }
+}
+
+function cell(v) { return h("td", { class: typeof v === "number" ? "num" : "", text: v == null ? "" : String(v) }); }
+
+function table(b, onRow) {
+  const rows = b.rows.map((r) => {
+    const tr = h("tr", {}, r.map(cell));
+    if (onRow) {
+      const values = {};
+      r.forEach((v, k) => { values[k] = v; values[b.columns[k]] = v; });
+      const go = () => onRow(values);
+      tr.className = "click";
+      tr.tabIndex = 0;
+      tr.title = "Click or press Enter to run";
+      tr.addEventListener("click", go);
+      tr.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } });
+    }
+    return tr;
+  });
+  return h("div", { class: "tablewrap" }, h("table", { class: "data" }, h("thead", {}, h("tr", {}, b.columns.map((c) => h("th", { scope: "col", text: c })))), h("tbody", {}, rows)));
+}
+
+function form(b, onSubmit) {
+  const n = ++uid, inputs = [];
+  const f = h("form", { class: "ui" });
+  for (const fld of b.fields) {
+    const id = `f${n}-${fld.name}`, type = fld.type || "text";
+    let el;
+    if (type === "select") {
+      el = h("select", { id }, fld.options.map((o) => h("option", { value: o, text: o, selected: o === fld.value })));
+    } else if (type === "checkbox") {
+      el = h("input", { id, type: "checkbox", checked: !!fld.value });
+    } else {
+      el = h("input", { id, type: type === "number" ? "number" : "text", step: type === "number" ? "any" : null, value: fld.value ?? "" });
+    }
+    inputs.push([fld, el]);
+    f.append(h("label", { for: id, text: fld.label || fld.name }), el);
+  }
+  f.append(h("div", { class: "actions" }, h("button", { type: "submit", class: "primary", text: b.submit_label || "Submit" })));
+  f.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const values = {};
+    for (const [fld, el] of inputs) {
+      const type = fld.type || "text";
+      values[fld.name] = type === "checkbox" ? el.checked : type === "number" ? (el.value === "" ? "" : Number(el.value)) : el.value;
+    }
+    onSubmit(values);
+  });
+  return f;
+}
+
+// An html block is an iframe with sandbox="allow-scripts" only (opaque origin) whose document the server serves from
+// /frame/<id> under its own CSP: no network, no cookies, no access to this page. It can only postMessage a named call up.
+function app(b, ui, i, title) {
+  const iframe = h("iframe", { class: "app", sandbox: "allow-scripts", title: `${title}: app`, referrerpolicy: "no-referrer" });
+  frames.add({ iframe, ui, block: i, callbacks: b.callbacks || {} });
+  api("/api/frame", { html: b.html }).then((r) => iframe.setAttribute("src", "/frame/" + r.id), (e) => note(e.message, true));
+  return iframe;
+}
+
+window.addEventListener("message", (e) => {
+  for (const f of frames) {
+    if (!f.iframe.isConnected) { frames.delete(f); continue; }
+    if (e.source !== f.iframe.contentWindow) continue;           // only the frame's own window, never another origin
+    const d = e.data;
+    if (!d || d.tmk !== "call" || typeof d.name !== "string" || !Object.hasOwn(f.callbacks, d.name)) return;
+    const values = d.values && typeof d.values === "object" && !Array.isArray(d.values) ? d.values : {};
+    fire(f.ui, f.block, d.name, values);
+    return;
+  }
+});
+
+// ---- charts (small, own SVG) ----------------------------------------------------------------------------------------
+const numFmt = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 4 });
+const compactFmt = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 2 });
+const fullFmt = new Intl.NumberFormat(undefined, { maximumFractionDigits: 6 });
+const tick = (v) => (Math.abs(v) >= 10000 ? compactFmt : numFmt).format(v);
+
+function niceStep(x) {
+  const e = Math.floor(Math.log10(x)), f = x / 10 ** e;
+  return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * 10 ** e;
+}
+
+function ticksFor(lo, hi, count = 5) {
+  if (lo === hi) { lo -= 1; hi += 1; }
+  const step = niceStep((hi - lo) / count), dec = Math.max(0, -Math.floor(Math.log10(step)) + 1);
+  const out = [];
+  for (let v = Math.floor(lo / step) * step; v < hi + step * 0.999; v += step) out.push(Number(v.toFixed(dec)));
+  return out.filter((v, k) => k === 0 || out[k - 1] < hi);
+}
+
+function chart(b) {
+  const n = b.labels.length, ser = b.series;
+  const wrap = h("div", { class: "chart" });
+  if (!n) { wrap.append(h("p", { class: "textblock", text: "No data." })); return wrap; }
+  const W = 640, H = 300, bar = b.kind === "bar";
+  const all = ser.flatMap((x) => x.values);
+  let lo = Math.min(...all), hi2 = Math.max(...all);
+  if (bar) { lo = Math.min(lo, 0); hi2 = Math.max(hi2, 0); }
+  const ticks = ticksFor(lo, hi2), y0 = ticks[0], y1 = ticks[ticks.length - 1];
+  const left = Math.max(...ticks.map((t) => tick(t).length)) * 6.6 + 14, top = 10, bottom = 30, right = 12;
+  const px0 = left, px1 = W - right, bw = (px1 - px0) / n;
+  const cx = (k) => px0 + bw * (k + 0.5);
+  const py = (v) => top + (1 - (v - y0) / (y1 - y0 || 1)) * (H - top - bottom);
+  const svg = s("svg", { viewBox: `0 0 ${W} ${H}`, role: "group", tabindex: "0", "aria-roledescription": "chart",
+    "aria-label": `${b.kind} chart, ${ser.length} series, ${n} points. Use the arrow keys to read values.` });
+  for (const t of ticks) {
+    svg.append(s("line", { class: "grid", x1: px0, x2: px1, y1: py(t), y2: py(t) }), s("text", { x: px0 - 6, y: py(t) + 4, "text-anchor": "end" }, tick(t)));
+  }
+  const base = py(Math.min(Math.max(0, y0), y1));
+  svg.append(s("line", { class: "axis", x1: px0, x2: px1, y1: base, y2: base }));
+  const hl = s("rect", { class: "hl", x: 0, y: top, width: bw, height: H - top - bottom, visibility: "hidden" });
+  svg.append(hl);
+  const per = Math.max(1, Math.floor((px1 - px0) / 64)), every = Math.ceil(n / per);
+  b.labels.forEach((l, k) => {
+    if (k % every === 0) svg.append(s("text", { x: cx(k), y: H - bottom + 16, "text-anchor": "middle" }, l.length > 12 ? l.slice(0, 11) + "…" : l));
+  });
+  ser.forEach((x, si) => {
+    const cls = "s" + (si % 8);
+    if (bar) {
+      const gw = bw * 0.8, w = gw / ser.length;
+      x.values.forEach((v, k) => {
+        const a = py(Math.max(v, 0)), c = py(Math.min(v, 0));
+        svg.append(s("rect", { class: cls, x: px0 + bw * k + bw * 0.1 + si * w, y: a, width: Math.max(1, w - 1), height: Math.max(v ? 1 : 0, c - a) }));
+      });
+    } else {
+      svg.append(s("path", { class: "line " + cls, d: x.values.map((v, k) => `${k ? "L" : "M"}${cx(k).toFixed(1)} ${py(v).toFixed(1)}`).join("") }));
+      if (n <= 60) x.values.forEach((v, k) => svg.append(s("circle", { class: cls, cx: cx(k), cy: py(v), r: 3 })));
+    }
+  });
+  const tip = h("div", { class: "tip", role: "status", hidden: true });
+  let cur = -1;
+  const at = (k) => {
+    cur = k;
+    if (k < 0) { hl.setAttribute("visibility", "hidden"); tip.hidden = true; return; }
+    hl.setAttribute("x", px0 + bw * k);
+    hl.setAttribute("visibility", "visible");
+    tip.replaceChildren(h("b", { text: b.labels[k] }), ...ser.map((x, si) => h("div", {}, h("i", { class: "s" + (si % 8) }),
+      `${x.name}: ${fullFmt.format(x.values[k])}`)));
+    tip.hidden = false;
+    const r = svg.getBoundingClientRect(), x = (cx(k) / W) * r.width, tw = tip.offsetWidth;
+    tip.style.left = Math.max(0, x + 12 + tw > wrap.clientWidth ? x - 12 - tw : x + 12) + "px";
+    tip.style.top = "8px";
+  };
+  svg.addEventListener("mousemove", (e) => {
+    const r = svg.getBoundingClientRect(), x = ((e.clientX - r.left) / r.width) * W, k = Math.floor((x - px0) / bw);
+    at(k >= 0 && k < n ? k : -1);
+  });
+  svg.addEventListener("mouseleave", () => at(-1));
+  svg.addEventListener("focus", () => at(cur < 0 ? 0 : cur));
+  svg.addEventListener("blur", () => at(-1));
+  svg.addEventListener("keydown", (e) => {
+    const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+    if (step) at(Math.min(n - 1, Math.max(0, cur + step)));
+    else if (e.key === "Home") at(0);
+    else if (e.key === "End") at(n - 1);
+    else if (e.key === "Escape") at(-1);
+    else return;
+    e.preventDefault();
+  });
+  wrap.append(svg, tip);
+  if (ser.length > 1) {
+    wrap.append(h("ul", { class: "legend", "aria-label": "Legend" }, ser.map((x, si) => h("li", {}, h("i", { class: "s" + (si % 8) }), x.name))));
+  }
+  const rows = b.labels.map((l, k) => [l, ...ser.map((x) => x.values[k])]);
+  wrap.append(h("details", {}, h("summary", { text: "Data table" }), table({ columns: ["", ...ser.map((x) => x.name)], rows }, null)));
+  return wrap;
+}
+
+// ---- panel: pins and brain scores -----------------------------------------------------------------------------------
+let panelKind = null;
+
+function togglePanel(kind) {
+  panelKind = panelKind === kind ? null : kind;
+  $("panel").hidden = !panelKind;
+  $("pins-btn").setAttribute("aria-expanded", String(panelKind === "pins"));
+  $("brains-btn").setAttribute("aria-expanded", String(panelKind === "brains"));
+  if (panelKind) { paintPanel(); refreshState(); }
+}
+
+function paintPanel() {
+  const p = $("panel");
+  if (panelKind === "pins") {
+    const pins = state.pins || [];
+    p.replaceChildren(pins.length ? h("ul", {}, pins.map((name) => h("li", {}, h("button", { type: "button", text: name, title: "Open", onclick: () => openPin(name) }),
+      h("span", { class: "spacer" }), h("button", { type: "button", text: "Unpin", "aria-label": `Unpin ${name}`, onclick: () => unpinName(name) })))) :
+      h("span", { text: "No pinned apps. Pin a UI on the canvas to keep it." }));
+  } else if (panelKind === "brains") {
+    const rows = state.scores || [], cols = [...new Set(rows.flatMap((r) => Object.keys(r)))];
+    p.replaceChildren(rows.length ? table({ columns: cols, rows: rows.map((r) => cols.map((c) => (r[c] != null && typeof r[c] === "object" ? JSON.stringify(r[c]) : r[c]))) }, null) :
+      h("span", { text: "No scores yet. They build up as brains answer." }));
+  }
+}
+
+async function openPin(name) {
+  try {
+    const d = await api("/api/open", { name });
+    if (d && d.payload) { closed.delete(String(d.ui ?? "pin:" + name)); showUI(d.ui ?? "pin:" + name, d.payload, name); }
+  } catch (e) { note(e.message, true); }
+}
+
+async function unpinName(name) {
+  try {
+    await api("/api/unpin", { name });
+    for (const r of uis.values()) if (r.pinned === name) r.pinned = null;
+    refreshState();
+  } catch (e) { note(e.message, true); }
+}
+
+$("pins-btn").addEventListener("click", () => togglePanel("pins"));
+$("brains-btn").addEventListener("click", () => togglePanel("brains"));
+
+// ---- prompt ---------------------------------------------------------------------------------------------------------
+const hasSelection = () => (window.getSelection() || "").toString() !== "" || line.selectionStart !== line.selectionEnd;
+const toEnd = () => line.setSelectionRange(line.value.length, line.value.length);
+const hints = $("hints");
+
+async function send() {
+  const text = line.value;
+  if (!text.trim()) return;
+  if (busy) { note("A turn is running. Wait for it or press Stop.", true); return; }
+  try {
+    await api("/api/submit", { line: text, attachments: pending.map(({ name, mime, data }) => ({ name, mime, data })) });
+    if (hist[hist.length - 1] !== text) hist.push(text);
+    line.value = "";
+    hi = -1;
+    pending = [];
+    paintChips();
+  } catch (e) {
+    note(e.message, true);
+  }
+}
+
+async function stop() {
+  try { await api("/api/cancel", {}); } catch (e) { note(e.message, true); }
+}
+
+$("prompt").addEventListener("submit", (e) => { e.preventDefault(); send(); });
+$("stop").addEventListener("click", stop);
+line.addEventListener("input", () => { hints.textContent = ""; });
+
+const lcp = (a) => a.reduce((p, c) => { let k = 0; while (k < p.length && p[k] === c[k]) k++; return p.slice(0, k); });
+
+async function complete() {
+  const v = line.value;
+  let c = [];
+  try { c = (await api("/api/complete?text=" + encodeURIComponent(v))).candidates || []; } catch (e) { note(e.message, true); return; }
+  if (line.value !== v) return;
+  hints.textContent = c.length > 1 ? c.slice(0, 40).join("  ") + (c.length > 40 ? "  …" : "") : "";
+  if (!c.length) return;
+  const word = /\S*$/.exec(v)[0], pre = lcp(c);
+  if (pre.length >= word.length) {
+    line.value = v.slice(0, v.length - word.length) + pre + (c.length === 1 && !pre.endsWith("/") ? " " : "");
+    toEnd();
+  }
+}
+
+// Ctrl+R: reverse incremental search through the history, like a shell. Enter keeps the match on the line (it does not send).
+const search = { on: false, q: "", at: 0, saved: "" };
+
+function searchPaint(found) {
+  hints.textContent = `(reverse search) '${search.q}'${found ? "" : "  no match"}`;
+}
+
+function searchFind(from) {
+  for (let k = Math.min(from, hist.length - 1); k >= 0; k--) {
+    if (hist[k].includes(search.q)) {
+      search.at = k;
+      line.value = hist[k];
+      return searchPaint(true);
+    }
+  }
+  searchPaint(false);
+}
+
+function searchEnd(restore) {
+  search.on = false;
+  hints.textContent = "";
+  if (restore) line.value = search.saved;
+  else hi = -1;
+  toEnd();
+}
+
+function searchKey(e) {
+  if (e.isComposing) return;
+  if (e.ctrlKey && e.key === "r") { e.preventDefault(); searchFind(search.at - 1); return; }
+  if (e.key === "Escape" || (e.ctrlKey && (e.key === "g" || e.key === "c"))) { e.preventDefault(); searchEnd(true); return; }
+  if (e.key === "Backspace") { e.preventDefault(); search.q = search.q.slice(0, -1); searchFind(search.at); return; }
+  if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); search.q += e.key; searchFind(search.at); return; }
+  if (["Shift", "Control", "Alt", "Meta"].includes(e.key)) return;
+  if (e.key === "Enter") e.preventDefault();
+  searchEnd(false);
+}
+
+line.addEventListener("keydown", (e) => {
+  if (search.on) return searchKey(e);
+  const plain = !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey;
+  if (e.ctrlKey && !e.altKey && !e.metaKey && e.key === "r") {
+    e.preventDefault();
+    Object.assign(search, { on: true, q: "", at: hist.length, saved: line.value });
+    searchPaint(true);
+  } else if (e.ctrlKey && !e.altKey && !e.metaKey && e.key === "c") {
+    if (hasSelection()) return;
+    e.preventDefault();
+    if (busy) stop(); else { line.value = ""; hi = -1; }
+  } else if (plain && e.key === "ArrowUp" && hist.length) {
+    e.preventDefault();
+    if (hi < 0) { draft = line.value; hi = hist.length; }
+    hi = Math.max(0, hi - 1);
+    line.value = hist[hi];
+    toEnd();
+  } else if (plain && e.key === "ArrowDown" && hi >= 0) {
+    e.preventDefault();
+    hi++;
+    if (hi >= hist.length) { hi = -1; line.value = draft; } else line.value = hist[hi];
+    toEnd();
+  } else if (plain && e.key === "Tab" && line.value.trim()) {
+    e.preventDefault();
+    complete();
+  }
+});
+line.addEventListener("blur", () => { if (search.on) searchEnd(false); });
+
+// ---- attachments ----------------------------------------------------------------------------------------------------
+const MAX_ATTACH = 8, MAX_BYTES = 15 * 1024 * 1024;
+
+const toBase64 = (f) => new Promise((ok, no) => {
+  const r = new FileReader();
+  r.onload = () => ok(String(r.result).split(",")[1] || "");
+  r.onerror = () => no(new Error(`Could not read ${f.name}.`));
+  r.readAsDataURL(f);
+});
+
+async function addFiles(files) {
+  for (const f of files) {
+    if (pending.length >= MAX_ATTACH) { note(`At most ${MAX_ATTACH} attachments.`, true); break; }
+    if (pending.reduce((a, p) => a + p.size, f.size) > MAX_BYTES) { note(`${f.name} would take the attachments over 15 MB.`, true); continue; }
+    try {
+      const ext = (f.type.split("/")[1] || "bin").split(";")[0];
+      pending.push({ name: f.name || `pasted-${Date.now()}.${ext}`, mime: f.type.split(";")[0] || "application/octet-stream", data: await toBase64(f), size: f.size });
+    } catch (e) { note(e.message, true); }
+  }
+  paintChips();
+}
+
+function paintChips() {
+  $("chips").replaceChildren(...pending.map((p, k) => h("span", { class: "chip" }, `${p.name} (${Math.max(1, Math.round(p.size / 1024))} KB)`,
+    h("button", { type: "button", text: "×", "aria-label": `Remove ${p.name}`, onclick: () => { pending.splice(k, 1); paintChips(); line.focus(); } }))));
+}
+
+$("attach").addEventListener("click", () => $("file").click());
+$("file").addEventListener("change", (e) => { addFiles([...e.target.files]); e.target.value = ""; });
+const hasFiles = (e) => e.dataTransfer && [...e.dataTransfer.types].includes("Files");
+document.addEventListener("dragover", (e) => { if (hasFiles(e)) { e.preventDefault(); $("prompt").classList.add("drop"); } });
+document.addEventListener("dragleave", (e) => { if (!e.relatedTarget) $("prompt").classList.remove("drop"); });
+document.addEventListener("drop", (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  $("prompt").classList.remove("drop");
+  addFiles([...e.dataTransfer.files]);
+});
+document.addEventListener("paste", (e) => {
+  const files = e.clipboardData ? [...e.clipboardData.files] : [];
+  if (files.length) { e.preventDefault(); addFiles(files); }
+});
+
+// ---- go -------------------------------------------------------------------------------------------------------------
+paintEmpty();
+refreshState();
+stream();
