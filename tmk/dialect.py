@@ -29,13 +29,17 @@ class Intent:
 # a file "the" or "me", is a sentence that happens to start with a command name ("head over to the tmp folder", "rm the old
 # files"). None = any number. grep, tr and echo take free text, so only their count (and echo never) is checked.
 _MAXARGS = {"ls": 1, "cd": 1, "pwd": 0, "wc": 1, "grep": 2, "tr": 3, "ps": 0, "uname": 0, "help": 0, "wait": 0,
-            "cat": None, "rm": None, "touch": None, "mkdir": None, "stat": None, "head": 1}
+            "post": 1, "persist": None, "cat": None, "rm": None, "touch": None, "mkdir": None, "stat": None, "head": 1}
 _FREE_TEXT = {"grep", "tr"}
+_HEX = re.compile(r"(?:[0-9A-Fa-f]{2})+")
 _STOP = set("the to of me my please and for is are what there tell about with from this that over into then".split())
 
 
 def _fits(cmd, args):
     """True when a known command with these arguments can be what the user meant; grown tools and echo are never doubted."""
+    if cmd == "write":   # write [-a] file hex: anything else is a wish ("write a haiku into poem.txt")
+        args = args[1:] if args[:1] == ["-a"] else args
+        return len(args) == 2 and _HEX.fullmatch(args[1]) is not None
     if cmd not in _MAXARGS:
         return True
     limit = _MAXARGS[cmd]

@@ -7,7 +7,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tmk.dialect import Intent, interpret  # noqa: E402
 
-KNOWN = set("help uname ls mkdir cd pwd echo cat wc rm grep head tr touch stat ps wait persist tas post tc".split())
+KNOWN = set("help uname ls mkdir cd pwd echo cat wc rm grep head tr touch stat ps wait persist tas post tc write".split())
 
 
 def got(line, known=KNOWN):
@@ -38,6 +38,7 @@ def test_known_lines_go_native_unchanged(line):
 
 
 @pytest.mark.parametrize("line", [
+    "write a haiku about kernels into haiku.txt", "write a poem", "post a note", "persist the notes",
     "head over to the tmp folder and tell me what is there?", "ls the files in my folder", "rm the old files please",
     "cat the notes and tell me", "cd to the tmp folder", "help me with this", "grep what is this?",
 ])
@@ -48,6 +49,11 @@ def test_prose_that_starts_with_a_command_is_asked(line):
 @pytest.mark.parametrize("line", ["rm -rf build", "cat -n f", "grep -i foo f", "wc -l f", "ls -R", "ls && pwd", "ls |", "tr -d a"])
 def test_flags_the_kernel_would_read_as_paths_are_never_run_as_typed(line):
     assert got(line) == (ASK, line)
+
+
+def test_the_hex_write_command_still_runs_as_typed():
+    for line in ("write f 6869", "write -a f 6869"):
+        assert interpret(line, KNOWN) == Intent("run", line, "native")
 
 
 def test_grown_tools_take_any_arguments():
