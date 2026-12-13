@@ -100,12 +100,47 @@ class LiveShell:
         out, st = self._read_until_wait()
         self.boot = {"stdout": out, **st, "wall_seconds": time.time() - t0}
         self.mounted = None
+        self._mount_had_errors = False
         if self.state is not None:
             try:
                 self._mount_state(base_abi)
+            except (RuntimeError, EOFError, BrokenPipeError, OSError, ValueError) as e:
+                # B3: engine died while mounting: quarantine user-fs.tmk (unique name) and reboot on the newest valid
+                # rollback slot (else an empty fs) instead of bricking the state dir.
+                self.kill()
+                if LiveShell._fallback_depth > 2 or not os.path.exists(self.state.fs_path):
+                    raise
+                self._fallback(model, program, threads, engine, extra_args, checkpoint, base_abi, str(e))
             except BaseException:
                 self.kill()
                 raise
+
+    _fallback_depth = 0
+
+    def _fallback(self, model, program, threads, engine, extra_args, checkpoint, base_abi, why):
+        from .layers import compute_base_abi_hash
+        from .userfs import FS_NAME, load_slot_userfs, log, quarantine, save_userfs
+
+        bad = quarantine(self.state, "crash")
+        fs, slot = load_slot_userfs(self.state)
+        if slot:
+            os.unlink(slot)   # a slot that crashes too is not retried: the next fallback takes the next slot
+        atomic = base_abi or compute_base_abi_hash(KERNEL_TXT)
+        save_userfs(self.state, fs, atomic)
+        warn = (f"{FS_NAME} crashed the engine during mount ({why[:160]}); moved to {bad}; mounted "
+                + (f"rollback slot {os.path.basename(slot)}" if slot else "an empty user fs"))
+        log(warn)
+        extra = tuple(extra_args)
+        if "--boot-checkpoint" in extra:
+            i = extra.index("--boot-checkpoint")
+            extra = extra[:i] + extra[i + 2:]
+        LiveShell._fallback_depth += 1
+        try:
+            self.__init__(model, program, threads, engine, extra, checkpoint, self.state, base_abi)
+        finally:
+            LiveShell._fallback_depth -= 1
+        if self.mounted is not None:
+            self.mounted["warning"], self.mounted["quarantined"] = warn, bad
 
     # ------------------------------------------------------------------ Milestone 2: user-fs.tmk overlay
     def _mount_state(self, base_abi=None):
@@ -117,6 +152,11 @@ class LiveShell:
         self.mounted = mount_live(self, fs)
         self.mounted["warning"] = warn
         self.userfs = fs
+        self._mount_had_errors = bool(self.mounted["errors"])
+        if self._mount_had_errors:
+            from .userfs import FS_NAME, log
+
+            log(f"{FS_NAME} mounted with errors {self.mounted['errors'][:3]}; automatic write-back disabled")
 
     def sync(self) -> dict:
         """Atomic write-back of the live ramfs into <state_dir>/user-fs.tmk (only rewritten when it changed)."""
@@ -208,11 +248,20 @@ class LiveShell:
     def rollback(self) -> dict:
         return self._meta("rollback")
 
-    def close(self) -> dict:
+    def close(self, sync=True) -> dict:
         """EOF -> kernel reads byte 0 and halts. Returns final stats + full token trace.
         With a state dir the ramfs is synced to user-fs.tmk first (clean exit = write-back)."""
-        if self.halted is None and self.state is not None and self.p.poll() is None:
-            self.sync()
+        try:
+            if sync and self.halted is None and self.state is not None and self.p.poll() is None:
+                if self._mount_had_errors:   # B1: never overwrite user-fs.tmk with a truncated ramfs
+                    from .userfs import FS_NAME, log
+
+                    log(f"WARNING: not writing back {FS_NAME}: boot mount had errors (stored state kept)")
+                else:
+                    self.sync()
+        except BaseException:
+            self.kill()
+            raise
         if self.halted is None:
             self.p.stdin.close()
             self._read_until_wait()

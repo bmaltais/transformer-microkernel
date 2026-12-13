@@ -1233,7 +1233,10 @@ class EvolvingShell:
             prev_hash, prev_meta = load_usercode(self.state)
             need_rebuild = prev_hash != self.base_abi
             if need_rebuild and base_dir and os.path.abspath(live.out_dir) == self.state.code_dir:
-                refresh_code_dir(self.state, base_dir)
+                from .kernel import ROOT as _ROOT
+
+                refresh_code_dir(self.state, base_dir,
+                                 os.path.join(_ROOT, "kernel") if os.path.exists(self.state.kernel_dir) else None)
                 live.generation = 0
         self.sh = LiveShell(live.path("bin"), live.path("txt"), threads=threads,
                             state_dir=self.state, base_abi=getattr(self, "base_abi", None))
@@ -1275,17 +1278,26 @@ class EvolvingShell:
 
         t0 = time.time()
         ok, failed = [], []
-        for src in self.user_sources():
+        srcs = self.user_sources()
+        top = {s.rsplit("/", 1)[1] for s in srcs if s.count("/") == 2}
+        tas = f"/tmp/.uc{time.time_ns() % 10**8}.tas"   # unique scratch path, never a user file
+        while tas in self.sh.userfs.files():
+            tas = tas[:-4] + "x.tas"
+        for src in srcs:
             name = src.rsplit("/", 1)[1][:-2]
             info = {"name": name, "src": src}
+            if src.startswith("/src/builtins/") and name + ".c" in top:   # /src/NAME.c takes precedence
+                info["reason"] = f"shadowed by /src/{name}.c (/src/NAME.c takes precedence)"
+                failed.append(info)
+                continue
             try:
                 if not valid_name(name) or name in RESERVED:
                     raise ValueError(f"invalid or reserved tool name '{name}'")
-                st = _raw(self.sh, f"tc {src} -n {name} -o /tmp/u.tas")
+                st = _raw(self.sh, f"tc {src} -n {name} -o {tas}")
                 out = strip_echo(st["stdout"])
                 if "tc:" in out:
                     raise ValueError(out.strip()[:200])
-                st = self.run("tas /tmp/u.tas")
+                st = self.run(f"tas {tas}")
                 rec = st.get("tas")
                 if not rec or not rec.get("pass"):
                     raise ValueError("tas/splice: " + str((rec or {}).get("reason", strip_echo(st["stdout"]).strip()[:200])))
@@ -1295,7 +1307,7 @@ class EvolvingShell:
                 failed.append(info)
             finally:
                 try:
-                    _raw(self.sh, "rm /tmp/u.tas")
+                    _raw(self.sh, f"rm {tas}")
                 except Exception:  # noqa: BLE001
                     pass
         meta = {"tools": ok, "failed": failed, "prev_base_abi_hash": prev_hash.hex() if prev_hash else None,
@@ -1361,6 +1373,8 @@ class EvolvingShell:
                 fs = dump_live(self.sh)
                 hist = []
                 m = mount_live(new, fs)
+                if m["errors"]:   # B1: never continue on a truncated ramfs
+                    raise RuntimeError(f"hot_swap: user-fs mount on the new weights failed: {m['errors'][:3]}")
                 replay = m["tokens"]
                 new.state, new.base_abi, new.userfs, new.mounted = self.state, self.base_abi, fs, m
             else:
@@ -1380,7 +1394,7 @@ class EvolvingShell:
             raise
         old, self.sh = self.sh, new
         try:
-            old.close()
+            old.close(sync=False)   # ramfs handed over by dump+mount; the new shell owns write-back
         except Exception:  # noqa: BLE001
             old.kill()
         self.gen = gen

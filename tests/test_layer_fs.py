@@ -1,3 +1,4 @@
+import pathlib
 """Milestone 2 (Issue #7): layer-typed TMK2 container, sparse user-fs.tmk overlay in a --state-dir outside the repo,
 :sync / clean-exit write-back, --boot-checkpoint interaction, and base-ABI upgrade auto-rebuild of /src/*.c."""
 import hashlib
@@ -135,6 +136,7 @@ def _sha(p):
 
 
 @needs_engine
+@pytest.mark.slow
 def test_live_sync_restart_isolation_and_boot_checkpoint(tmp_path, monkeypatch):
     from tmk.shell import LiveShell, strip_echo
 
@@ -202,6 +204,7 @@ BAD = ['int broken() {', '  return 1 +;', '}']
 
 
 @needs_engine
+@pytest.mark.slow
 def test_base_abi_upgrade_rebuilds_src_and_keeps_data(tmp_path):
     from test_self_validate import live_copy
     from tmk.evolve import EvolvingShell, make_proposer
@@ -240,3 +243,51 @@ def test_base_abi_upgrade_rebuilds_src_and_keeps_data(tmp_path):
     assert h == cur and [t["name"] for t in meta["tools"]] == ["hello"]
     assert L.read_layer(sd.slot_files(U.CODE_NAME)[0]).base_abi_hash == old  # previous user-code kept for rollback
     assert U.load_userfs(sd)[0] == fs_before                                 # user data mounted unchanged
+
+
+# ---- Reviewer B1/B2/B3 fast regressions (no engine)
+def test_b1_mount_errors_detects_kernel_write_failure():
+    from tmk.userfs import mount_errors
+    ok = "$ mkdir /home/x\n\x1e$ write /home/x/a 6869\n\x1e"
+    assert mount_errors(ok, 2) == []
+    bad = "$ write /home/zz 6869\nsh: /home/zz: cannot write\n\x1e"
+    assert any(": cannot write" in e for e in mount_errors(bad, 1))
+    assert mount_errors(ok, 3)   # dropped command
+
+
+def test_b3_mount_refuses_over_budget_without_running(tmp_path):
+    from tmk.userfs import MOUNT_BYTE_BUDGET, UserFS, mount_live
+    fs = UserFS(); fs.set_file("/home/big", b"\x01" * (MOUNT_BYTE_BUDGET))
+    class NoShell:
+        def run(self, *a, **k):
+            raise AssertionError("must not inject")
+    m = mount_live(NoShell(), fs)
+    assert m["errors"] and m["lines"] == 0
+
+
+def test_b3_quarantine_names_unique(tmp_path):
+    from tmk.userfs import StateDir, quarantine
+    st = StateDir(str(tmp_path / "s"))
+    names = set()
+    for _ in range(3):
+        pathlib.Path(st.fs_path).write_bytes(b"x")
+        names.add(quarantine(st, "crash"))
+    assert len(names) == 3
+
+
+def test_b2_refresh_kernel_dir_upgrades_rom_keeps_user_builtins(tmp_path):
+    from tmk.userfs import StateDir, refresh_kernel_dir
+    rom = tmp_path / "rom"; (rom / "builtins").mkdir(parents=True)
+    (rom / "microkernel.c").write_text("NEW")
+    (rom / "builtins" / "ls.c").write_text("NEWLS")
+    (rom / "builtins" / "builtins.txt").write_text("ls\n")
+    st = StateDir(str(tmp_path / "s"))
+    kb = pathlib.Path(st.kernel_dir) / "builtins"; kb.mkdir(parents=True)
+    (pathlib.Path(st.kernel_dir) / "microkernel.c").write_text("OLD")
+    (kb / "ls.c").write_text("OLDLS")
+    (kb / "mine.c").write_text("USER")
+    (kb / "builtins.txt").write_text("ls\nmine\n")
+    assert refresh_kernel_dir(st, str(rom)) == ["mine"]
+    assert (pathlib.Path(st.kernel_dir) / "microkernel.c").read_text() == "NEW"
+    assert (kb / "ls.c").read_text() == "NEWLS" and (kb / "mine.c").read_text() == "USER"
+    assert (kb / "builtins.txt").read_text().split() == ["ls", "mine"]

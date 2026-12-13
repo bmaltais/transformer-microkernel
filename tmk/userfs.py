@@ -27,7 +27,7 @@ import struct
 import sys
 import time
 
-from .layers import LayerError, LayerType, atomic_write, encode_layer, read_layer
+from .layers import LayerError, LayerType, atomic_write, encode_layer, read_layer, unique_suffix
 
 FS_NAME, CODE_NAME = "user-fs.tmk", "user-code.tmk"
 SLOTS = 3
@@ -35,6 +35,11 @@ K_DIR, K_FILE = 0, 1
 LINE_MAX = 440   # bytes per injected command line (kernel line buffer is 511)
 BASE_DIRS = ("/tmp", "/home")
 UFS_MAGIC = b"UFS1"
+# B3: the live session corrupts kernel state once ~1.5-2 KB of host bytes were injected through wait_input in one
+# session (150 x 10 B, 33 x 60 B, 10 x 200 B, 4 x 414 B 'write' lines; same on the pre-#8 engine and with
+# --no-fastpath), after which the kernel emits garbage and halts (engine exit). A mount that needs more injected bytes
+# than this budget is refused up front (user-fs.tmk untouched, no write-back) instead of corrupting the session.
+MOUNT_BYTE_BUDGET = 1200
 
 
 def default_state_dir():
@@ -136,6 +141,23 @@ class UserFS:
         return fs
 
 
+def quarantine(state: StateDir, tag="corrupt"):
+    """Move user-fs.tmk aside under a unique name (never overwrites an earlier quarantined copy)."""
+    bad = state.fs_path + f".{tag}-{unique_suffix()}"
+    os.replace(state.fs_path, bad)
+    return bad
+
+
+def load_slot_userfs(state: StateDir):
+    """(UserFS, slot path) of the newest decodable rollback slot, else (empty UserFS, None)."""
+    for s in state.slot_files(FS_NAME):
+        try:
+            return UserFS.decode(read_layer(s, LayerType.USER_FS).payload), s
+        except LayerError:
+            continue
+    return UserFS(), None
+
+
 def load_userfs(state: StateDir):
     """(UserFS, warning). A corrupt / truncated user-fs.tmk is moved aside and the newest valid rollback slot is
     used (else an empty fs); user data is never silently overwritten."""
@@ -144,8 +166,7 @@ def load_userfs(state: StateDir):
     try:
         return UserFS.decode(read_layer(state.fs_path, LayerType.USER_FS).payload), None
     except LayerError as e:
-        bad = state.fs_path + f".corrupt-{int(time.time())}"
-        os.replace(state.fs_path, bad)
+        bad = quarantine(state)
         warn = f"{FS_NAME} rejected ({e}); moved to {bad}"
         for s in state.slot_files(FS_NAME):
             try:
@@ -195,6 +216,43 @@ def code_artifacts_valid(state: StateDir, base_abi_hash) -> bool:
     return h == base_abi_hash and all(os.path.exists(os.path.join(state.code_dir, "microkernel." + e)) for e in ("txt", "bin", "ksyms.json"))
 
 
+def refresh_kernel_dir(state: StateDir, base_kernel):
+    """B2: <state>/kernel = the repo's kernel/ (upgraded ROM sources), keeping only user-created builtins (a
+    builtins/<name>.c the ROM does not ship, plus its builtins.txt entry). ROM files always win, so the next
+    grow/optimize builds against the new ROM. Returns the preserved builtin names."""
+    old_b, rom_b = os.path.join(state.kernel_dir, "builtins"), os.path.join(base_kernel, "builtins")
+    rom = set(os.listdir(rom_b)) if os.path.isdir(rom_b) else set()
+    keep, old_list = {}, []
+    if os.path.isdir(old_b):
+        for f in os.listdir(old_b):
+            if f.endswith(".c") and f not in rom:
+                with open(os.path.join(old_b, f), "rb") as fh:
+                    keep[f] = fh.read()
+        if os.path.exists(os.path.join(old_b, "builtins.txt")):
+            with open(os.path.join(old_b, "builtins.txt")) as fh:
+                old_list = [ln.strip() for ln in fh if ln.strip()]
+    tmp = state.kernel_dir + f".new-{unique_suffix()}"
+    shutil.copytree(base_kernel, tmp)
+    for f, data in keep.items():
+        with open(os.path.join(tmp, "builtins", f), "wb") as fh:
+            fh.write(data)
+    lst = os.path.join(tmp, "builtins", "builtins.txt")
+    if keep and os.path.exists(lst):
+        with open(lst) as fh:
+            names = [ln.strip() for ln in fh if ln.strip()]
+        names += [n for n in old_list if n + ".c" in keep and n not in names]
+        with open(lst, "w") as fh:
+            fh.write(chr(10).join(names) + chr(10))
+    if os.path.exists(state.kernel_dir):
+        trash = state.kernel_dir + f".old-{unique_suffix()}"
+        os.replace(state.kernel_dir, trash)
+        os.replace(tmp, state.kernel_dir)
+        shutil.rmtree(trash, ignore_errors=True)
+    else:
+        os.replace(tmp, state.kernel_dir)
+    return sorted(f[:-2] for f in keep)
+
+
 def refresh_code_dir(state: StateDir, base_out, base_kernel=None):
     """Fresh working kernel = Base ROM artifacts (drops tools spliced against an older ROM)."""
     shutil.rmtree(state.code_dir, ignore_errors=True)
@@ -202,8 +260,9 @@ def refresh_code_dir(state: StateDir, base_out, base_kernel=None):
     for f in ("microkernel.txt", "microkernel.bin", "microkernel.ksyms.json", "microkernel.wasm", "allocation.yaml"):
         if os.path.exists(os.path.join(base_out, f)):
             shutil.copy2(os.path.join(base_out, f), state.code_dir)
-    if base_kernel and not os.path.exists(state.kernel_dir):
-        shutil.copytree(base_kernel, state.kernel_dir)
+    if base_kernel:   # called on a base_abi_hash mismatch: refresh the kernel sources too (B2)
+        return refresh_kernel_dir(state, base_kernel)
+    return []
 
 
 # ------------------------------------------------------------------ live ramfs <-> UserFS
@@ -353,9 +412,27 @@ def mount_live(sh, fs: UserFS):
     if fs.cwd and fs.cwd != "/":
         cmds.append("cd " + quote(fs.cwd))
     tok, errors, groups = 0, [], _lines(cmds)
+    need = sum(len("; ".join(g).encode()) + 1 for g in groups)
+    if need > MOUNT_BYTE_BUDGET:
+        return {"entries": len(fs.entries), "lines": 0, "tokens": 0, "seconds": round(time.time() - t0, 3), "bytes": need,
+                "errors": [f"mount needs {need} injected bytes > safe session budget {MOUNT_BYTE_BUDGET} (not mounted)"]}
     for grp in groups:
         st = _raw(sh, "; ".join(grp))
         tok += st["generated_tokens"]
-        errors += [ln for ln in st["stdout"].split("\n") if ln.startswith(("write: ", "sh: cannot write", "mkdir: ", "cd: "))]
+        errors += mount_errors(st["stdout"], len(grp))
     return {"entries": len(fs.entries), "lines": len(groups), "tokens": tok, "seconds": round(time.time() - t0, 3),
             "errors": errors}
+
+
+def mount_errors(stdout: str, n_cmds: int):
+    """B1: mount commands print nothing on success, so every non-echo output line is an error (e.g.
+    'sh: /home/zz: cannot write', 'write: bad hex', not-found), and so is a record count != command count."""
+    from .shell import RS, clean
+
+    errs, recs = [], [r for r in stdout.split(RS) if r]
+    for r in recs:
+        body = r.split("\n", 1)[1] if r.startswith("$ ") and "\n" in r else ("" if r.startswith("$ ") else r)
+        errs += [ln for ln in clean(body).split("\n") if ln.strip()]
+    if len(recs) != n_cmds:
+        errs.append(f"mount batch: {len(recs)} records for {n_cmds} commands")
+    return errs

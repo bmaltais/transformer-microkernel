@@ -117,10 +117,18 @@ def fsync_dir(d):
         pass
 
 
+def unique_suffix():
+    """pid.time_ns.rand: never collides across processes, threads or same-second calls."""
+    import time as _t
+    import uuid as _u
+
+    return f"{os.getpid()}.{_t.time_ns()}.{_u.uuid4().hex[:8]}"
+
+
 def atomic_write(path, data: bytes):
     d = os.path.dirname(os.path.abspath(path))
     os.makedirs(d, exist_ok=True)
-    tmp = f"{path}.tmp.{os.getpid()}"
+    tmp = f"{path}.tmp.{unique_suffix()}"
     try:
         with open(tmp, "wb") as f:
             f.write(data)
