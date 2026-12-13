@@ -10,6 +10,7 @@
   uv run python run.py --interactive --evolve --proposer openai --proposer-url http://127.0.0.1:8080 --proposer-model qwen
   uv run python run.py --ssh                               # SSH console on 127.0.0.1:2222 (ssh -p 2222 127.0.0.1)
   uv run python run.py --tui                               # the cockpit in the terminal; --ui serves it in a browser (both: together)
+  uv run python run.py --tui --sleep 10                    # + learn from what you did when you have been away 10 minutes (calls a brain)
   uv run python run.py --hardware                          # what this machine has and what will run where
   uv run python run.py --cpu --interactive                 # never touch the GPU (--cuda: batches on the GPU; --no-fastpath: dense oracle)
 """
