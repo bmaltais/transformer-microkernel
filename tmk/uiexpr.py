@@ -666,6 +666,7 @@ def _pad(e, s, n):
     s, n = _txt(s, "pad"), _int(n, "pad")
     if abs(n) > MAX_TEXT:
         raise ExprError(f"a text is at most {MAX_TEXT} characters")
+    e.spend(abs(n) // 256)      # what it makes is paid for: a frame of 8,192-character pads made 163 MB
     return s.ljust(n) if n >= 0 else s.rjust(-n)
 
 

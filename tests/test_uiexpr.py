@@ -372,3 +372,17 @@ def test_a_step_that_walks_a_value_is_charged_by_what_it_walks():
         f = Fuel(10 ** 9)
         evaluate(src, {"big": big, "text": text, "tt": "needle", "d": {f"k{i}": i for i in range(3000)}}, f)
         assert 10 ** 9 - f.left >= 30, src
+
+
+def test_d6_pad_is_charged_by_its_length_so_a_frame_of_pads_cannot_make_gigabytes():
+    fuel = Fuel()
+    evaluate("=pad('a', 8192)", {}, fuel)
+    assert Fuel().left - fuel.left >= 8192 // 256
+    evaluate("=pad('a', -8192)", {}, fuel := Fuel())
+    assert Fuel().left - fuel.left >= 8192 // 256
+    made = 0
+    with pytest.raises(ExprError, match="too much work"):
+        for _ in range(10_000):                  # one frame's fuel: far fewer pads than it had before, so far fewer bytes
+            evaluate("=pad('a', 8192)", {}, fuel)
+            made += 8192
+    assert made <= 20_000_000
