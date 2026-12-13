@@ -146,7 +146,7 @@ def _slot_of(names, alloc_path):
     import yaml
 
     with open(alloc_path) as f:
-        sm = yaml.safe_load(f)["slot_map"]
+        sm = yaml.load(f, getattr(yaml, "CSafeLoader", yaml.SafeLoader))["slot_map"]   # libyaml reads its 780 KB ten times faster
     out = {}
     for slot, ns in sm.items():
         for n in ns:
