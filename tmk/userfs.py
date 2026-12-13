@@ -455,10 +455,10 @@ def dump_live(sh) -> UserFS:
     dump turn is read-only and restored away afterwards (zero net context growth). tmk/dma.py reads the tables directly
     when it can."""
     from . import dma
-    from .splice import parse_wfs_frames
 
     if (direct := dma.dump(sh)) is not None:
         return direct
+    from .splice import parse_wfs_frames   # numpy: only the typed fallback needs it
     fs = UserFS()
     queue = ["/"]
     while queue:
