@@ -60,8 +60,8 @@ def test_remember_action_takes_one_text():
             parse_reply(act(bad))
 
 
-def test_run_action_strips_protocol_bytes():
-    assert parse_reply(act({"kind": "run", "cmd": "ls\x04\r"})).actions[0].args["cmd"] == "ls"
+def test_run_action_strips_only_the_spaces_around_it():
+    assert parse_reply(act({"kind": "run", "cmd": "  ls \n"})).actions[0].args["cmd"] == "ls"
 
 
 def test_ui_payload_valid_and_each_rule():
@@ -144,3 +144,22 @@ def test_store_refuses_paths_that_could_escape(path, tmp_path):
         check_path(path)
     with pytest.raises(ValueError):
         DirStore(tmp_path).get(path)
+
+
+# ---- review of #15: what a run command may hold ---------------------------------------------------------------------------------
+@pytest.mark.parametrize("cmd", ["ls\x1b]0;x\x07 rm victim", "ls\u202e rm", "ls\u200b; rm victim", "ls\x9b31m", "ls\tfoo", "ls\x7f", "ls\x00; rm x",
+                                 "ls\x01", "ls\u2028rm x", "ls\u00a0x", "l\x0cs", "ls\x04\r"])
+def test_a_run_command_with_a_character_that_is_not_printable_is_refused_not_cleaned(cmd):
+    with pytest.raises(ActionError, match="printable"):
+        parse_reply(act({"kind": "run", "cmd": cmd}))
+
+
+def test_a_run_command_with_letters_of_other_alphabets_is_still_fine():
+    assert parse_reply(act({"kind": "run", "cmd": "echo h\u00e9llo \u65e5\u672c > f"})).actions[0].args["cmd"] == "echo h\u00e9llo \u65e5\u672c > f"
+
+
+@pytest.mark.parametrize("name", ["roll\n", "roll\n\n", "ro ll", "Roll", "r" * 13, "1roll", "ro-ll"])
+def test_a_tool_name_is_matched_whole_and_a_trailing_newline_is_not_part_of_it(name):
+    with pytest.raises(ActionError, match="name must match"):
+        parse_reply(act({"kind": "build", "name": name, "source": "int roll() { return 1; }", "usage": "roll"}))
+    assert parse_reply(act({"kind": "build", "name": "roll_2", "source": "int x() {}"})).actions[0].args["name"] == "roll_2"

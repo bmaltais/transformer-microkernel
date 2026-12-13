@@ -662,6 +662,15 @@ class Runtime:
         with self._st:
             return self._cwd
 
+    def absent(self, paths):
+        """The absolute paths the ramfs no longer holds, from its inode table (no tokens, no turn); None when it cannot be read. The gate drops
+        the label of a path that is gone, so a wrong answer must never say gone for a file that is there: when in doubt, None."""
+        try:
+            with self._op("absent"):
+                return dma.absent(self.shell.sh, paths)
+        except (OSError, RuntimeError, ValueError, EOFError):
+            return None
+
     def paths(self, prefix):
         """Completions of a path prefix from the cached listing (refreshed after every state-changing line)."""
         with self._st:

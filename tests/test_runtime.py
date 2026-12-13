@@ -132,6 +132,19 @@ def test_run_files_details_paths(rt, state):
     assert rss() == pytest.approx(rt.stats()["engine_mb"], rel=0.2)
 
 
+def test_absent_reads_the_ramfs_tables_and_not_the_cached_listing(rt, monkeypatch):
+    rt.run("mkdir /tmp/ab")
+    rt.write_file("/tmp/ab/f", "x")
+    assert rt.absent(["/tmp/ab/f", "/tmp/ab", "/", "/tmp/ab/none", "/nope/x", "/tmp/ab/f/deeper"]) == {"/tmp/ab/none", "/nope/x", "/tmp/ab/f/deeper"}
+    rt.run("rm /tmp/ab/f")
+    with rt._st:
+        rt._dirs = {**rt._dirs, "/tmp/ab": ["f"]}          # a stale listing that still shows it
+    assert rt.paths("/tmp/ab/") == ["/tmp/ab/f"] and rt.absent(["/tmp/ab/f", "/tmp/ab"]) == {"/tmp/ab/f"}
+    monkeypatch.setattr(RT.dma, "_tables", lambda sh: None)
+    assert rt.absent(["/tmp/ab/f"]) is None                 # unreadable: the caller must treat everything as still there
+    assert rt.run("rm /tmp/ab")["text"] == ""                # the shared session is left as it was
+
+
 def test_layers_lists_the_base_and_every_layer_file_from_introspect_with_its_summary_and_generation(rt):
     from tmk import introspect
     from tmk import memory as M

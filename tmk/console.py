@@ -201,7 +201,7 @@ class Console:
                     self.sh.pool.stop()
                 self.live_shell.kill()   # everything is saved; close() would read the whole trace back
                 self._start(self.opts, getattr(self.opts, "threads", 1))
-            if not self.policy.build and P.line_effects(line).code:     # tas and persist splice code; the build switch binds typed lines too
+            if not self.policy.build and P.line_effects(line).splice:   # tas and persist splice code, a grown tool or a typo does not; the build switch binds typed lines too
                 return {"stdout": f"tmk-os: {self.policy.name}: this profile may not build code (tas, persist)\n", "generated_tokens": 0,
                         "engine_seconds": 0.0, "wall_seconds": 0.0}
             if self.evolve:

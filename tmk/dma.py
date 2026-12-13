@@ -155,6 +155,19 @@ def mount(sh, fs):
     return {"entries": len(fs.entries), "lines": 0, "tokens": 0, "seconds": round(time.time() - t0, 3), "errors": [], "via": "dma"}
 
 
+def absent(sh, paths):
+    """The absolute paths (normalised) the ramfs does not hold, read from its inode table: no tokens, no turn. None when the table cannot be
+    read (no data symbols, a dead engine): a caller that acts on a path being gone must then act as if it were there."""
+    tables = _tables(sh)
+    nodes = _inodes(sh, tables) if tables else None
+    if nodes is None:
+        return None
+    try:
+        return {p for p in paths if p != "/" and ((parts := _parts(p)) is None or _find(nodes, parts) is None)}
+    except UnicodeEncodeError:      # a name that is not text (a stray byte): not told apart, so not called gone
+        return None
+
+
 def dump(sh):
     """Read the live ramfs into a UserFS, equal to userfs.dump_live's, or None."""
     tables = _tables(sh)

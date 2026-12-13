@@ -39,6 +39,7 @@ from .actions import Action, parse_reply
 from .assoc import distinctive, looks_like_secret, mentions, order_by_relevance, words
 from .brains import Attachment, BrainError, classify_task
 from .gate import Gate
+from .gate import clip as _clip
 from .memory import SECRET
 from .reflex import key as reflex_key
 from .security import Trust
@@ -66,12 +67,13 @@ _SAFE_PATH = re.compile(r"^[\w./-]*$")
 _CORRECTION = re.compile(r"^(no[,.!]|wrong\b|that'?s not\b|that is not\b)", re.IGNORECASE)
 _BRAIN_PATHS = ("/memory/", "/notes/")   # where a brain may persist; /ui, /sys are the cockpit's
 _TEXT_TYPES = {"application/json", "application/xml", "application/javascript", "application/x-yaml", "application/toml"}
-_META = (":approve", ":layers", ":explain NAME", ":policy", ":pins", ":open NAME", ":pin NAME", ":unpin NAME", ":notes", ":brains", ":stats", ":help",
+_META = (":approve", ":trust PATH", ":layers", ":explain NAME", ":policy", ":pins", ":open NAME", ":pin NAME", ":unpin NAME", ":notes", ":brains", ":stats", ":help",
          ":remember TEXT", ":recall WORDS", ":forget WHAT", ":memory", ":reflexes")
 _MEMORY_KINDS = ("remember", "recall", "forget")
 FACTS_CHARS = 1500                 # characters of remembered facts in a prompt
 CLOSE_WAIT = 10                    # seconds close() waits for a running turn before it leaves the layers as they are
 HELP = """:approve       run what was held because text from the web shaped it (shown above); any other line drops it
+:trust PATH    the file, folder, note or pin at PATH and what is under it are yours again (they were labelled as from the web)
 :layers :explain NAME :policy   what each layer offers, and the profile that limits a brain
 Type a command (ls -al, Get-ChildItem, cat f), plain English, or ! to force the kernel and ? to force a brain.
 :pins          list pinned UIs        :open NAME   open a pinned UI
@@ -156,6 +158,10 @@ class _Fail(Exception):
         self.text = text
 
 
+class _Denied(_Fail):
+    """The policy or the gate forbids an action: not a failure of the line, so a reflex that meets it is skipped, not deleted."""
+
+
 _REMEMBER_LINE = re.compile(r"(?:please\s+)?remember\b", re.IGNORECASE)
 
 
@@ -175,11 +181,6 @@ def _strings(v):
     elif isinstance(v, list):
         for x in v:
             yield from _strings(x)
-
-
-def _clip(s, n):
-    s = str(s)
-    return s if len(s) <= n else s[:n] + f"... [{len(s) - n} more characters]"
 
 
 def _data(label, text, n=1500):
@@ -207,6 +208,11 @@ def _compact_json(text, n):
         return [lean(x) for x in v] if isinstance(v, list) else v
     out = json.dumps(lean(data), ensure_ascii=False, separators=(",", ":"))
     return out + (f" [{dropped[0]} *_url members left out]" if dropped[0] else "")
+
+
+def _layers_trust(infos):
+    """WEB when a pack is among the layers a text speaks of (its summary is an outsider's), else None (the default)."""
+    return Trust.WEB if any(i.name.startswith(introspect.PACKS + "/") for i in infos) else None
 
 
 def _grid(columns, rows):
@@ -247,7 +253,7 @@ class Cockpit:
         self.gate = gate or Gate.for_store(store)
         self._held = []                        # (action, trust, brain name) waiting for :approve
         self._trust = Trust.KEYBOARD           # the author trust of what this turn performs (a typed line; a UI's own for its callbacks)
-        self._ptrust = self._ran_low = self._turn_low = Trust.KEYBOARD   # trust of the last prompt; lowest result this turn; lowest prompt this turn
+        self._ran_low = self._turn_low = Trust.KEYBOARD   # lowest result this turn; lowest prompt this turn (what a brain says is as little trusted)
         self._res = self._cur = Trust.KEYBOARD  # trust of the last action's result, of the action being performed
         self._fx, self._ui_trust = None, {}
         self.reflexes, self.memory = reflexes, memory
@@ -263,7 +269,7 @@ class Cockpit:
         self._last_ask = None                  # (lowercased text, monotonic time) of the last brain-bound line
         self._asked, self._said_q = False, False   # the previous turn's last brain say held a "?" (this line answers it); this turn's so far
         self._history = self._load_history()
-        self._meta = {"approve": self._m_approve, "layers": self._m_layers, "explain": self._m_explain, "policy": self._m_policy,
+        self._meta = {"approve": self._m_approve, "trust": self._m_trust, "layers": self._m_layers, "explain": self._m_explain, "policy": self._m_policy,
                       "pins": self._m_pins, "open": self._m_open, "pin": self._m_pin, "unpin": self._m_unpin,
                       "notes": self._m_notes, "brains": self._m_brains, "stats": self._m_stats, "help": self._m_help,
                       "remember": self._m_remember, "recall": self._m_recall, "forget": self._m_forget, "memory": self._m_memory,
@@ -312,7 +318,8 @@ class Cockpit:
     # ---- turns ----------------------------------------------------------------------------------------------------------
     def submit(self, line, attachments=()):
         atts = tuple(attachments)
-        return self._turn_of(line, [a.name for a in atts], lambda: self._line(line, atts), remember=line, trust=Trust.KEYBOARD)
+        approving = not atts and line.strip() == ":approve"       # only a bare :approve keeps what was held; with an attachment it is an ask
+        return self._turn_of(line, [a.name for a in atts], lambda: self._line(line, atts), remember=line, trust=Trust.KEYBOARD, approving=approving)
 
     def ui_event(self, ui, block, event=None, values=None):
         """A click, a filter or a form submit of a drawn UI. Only a callback the payload declared can fire (UIError otherwise)."""
@@ -324,7 +331,7 @@ class Cockpit:
         trust = Trust.WEB if app else self._ui_trust.get(ui, Trust.LOCAL)     # a callback has the trust of the UI it belongs to
         return self._turn_of(f"[ui] {text}", [], lambda: self._callback(kind, text, app), app=app, trust=trust)
 
-    def _turn_of(self, label, names, body, remember=None, app=False, trust=Trust.KEYBOARD):
+    def _turn_of(self, label, names, body, remember=None, app=False, trust=Trust.KEYBOARD, approving=False):
         if not self._turn_lock.acquire(blocking=False):
             raise Busy("a turn is already running")
         try:
@@ -334,13 +341,13 @@ class Cockpit:
             self._context = list(self._recent)[-6:]          # what the prompt shows as "recent turns": before this input
             self._typed = None
             self._trust, self._ran_low, self._turn_low = trust, Trust.KEYBOARD, Trust.KEYBOARD
-            held = [] if label.strip() == ":approve" else self._held     # any other line drops what was held
+            held = [] if approving else self._held     # any other line drops what was held
             if held:
                 self._held = []
             if not label.startswith(":"):      # a look at :stats does not answer the brain's question
                 self._asked, self._said_q = self._said_q, False
             self._emit("input", trust=trust, text=label, attachments=names, **({"app": True} if app else {}))
-            if held and label.strip() != ":approve":
+            if held:
                 self._status(f"dropped {len(held)} held action{'s' * (len(held) != 1)}: they were not approved")
             if remember is not None:
                 self._remember(remember)
@@ -384,7 +391,7 @@ class Cockpit:
         answering = self._asked and not atts       # the brain asked something last turn: this line is its answer, not a command to remember
         m = None if atts or intent.source == "forced" else re.fullmatch(r"explain\s+(\S+)", text, re.IGNORECASE)
         if m and (said := self._explain(m[1])) is not None:         # only when it names a layer: any other "explain" is an ask
-            self._say_out(said, "explain")
+            self._say_out(*said[:1], "explain", said[1])
             return True
         if intent.kind in _MEMORY_KINDS:
             done = self._english_memory(intent) if self.memory is not None and not (answering and intent.kind == "forget") else None
@@ -412,7 +419,11 @@ class Cockpit:
         verb, _, rest = text.partition(" ")
         if verb in self._ui_verbs:
             return self._guard_fn(lambda: self._ui_verbs[verb](rest.strip()))
-        return self._guard(Action("run", {"cmd": sanitize(text).strip()}))
+        cmd = text.strip()
+        if not cmd.isprintable():       # a button's command is read by nobody: it may not hide a character either (as a brain's run may not)
+            self._emit("error", text="a UI command may hold printable characters only")
+            return False
+        return self._guard(Action("run", {"cmd": cmd}))
 
     def _guard(self, action):
         return self._guard_fn(lambda: self._perform(action))
@@ -431,8 +442,8 @@ class Cockpit:
     def _hold(self, actions, trust, why):
         """Nothing of `actions` runs: they are shown in full and wait for the user's :approve (the turn ends ok)."""
         self._held = [(a, trust, self._brain) for a in actions]
-        self._emit("output", record=False, cmd="held", tokens=0, seconds=0, text="\n".join([
-            f"Held, nothing ran: {why}.", *map(Gate.describe, actions), "Type :approve to run exactly this; any other line drops it."]))
+        for text in Gate.held_events(actions, why):
+            self._emit("output", record=False, cmd="held", tokens=0, seconds=0, text=text)
 
     # ---- retry / correction heuristic -----------------------------------------------------------------------------------
     def _maybe_correct(self, text):
@@ -470,9 +481,10 @@ class Cockpit:
             for cmd in cmds:
                 ran.append(self._perform(Action("run", {"cmd": cmd}), Trust.MODEL))      # learned from a brain: the policy checks it at every run
         except _Fail as f:
-            rx.drop(text)
-            self._save(rx, "reflexes")
-            self._status(f"reflex dropped: {_clip(f.text, 200)}")
+            if not isinstance(f, _Denied):      # a policy denial skips the reflex (the policy may change); a command that failed drops it
+                rx.drop(text)
+                self._save(rx, "reflexes")
+            self._status(f"reflex {'skipped' if isinstance(f, _Denied) else 'dropped'}: {_clip(f.text, 200)}")
             return self._ask(text, (), ran=ran, fail=f.text)
         return True
 
@@ -728,7 +740,7 @@ class Cockpit:
             reply = self.gate.restore_reply(parse_reply(raw))     # parse, put the secrets back, validate again: the checks see what will run
         except ValueError as e:      # ActionError is one
             return self.gate.scrub(str(e)), False, None
-        trust = min(Trust.MODEL, self._ptrust)                 # what a brain says is at most its own, and at most its prompt's
+        trust = min(Trust.MODEL, self._turn_low)               # what a brain says is at most its own, and at most the lowest prompt of this turn
         if reply.say:
             self._emit("say", trust=trust, text=reply.say, brain=brain.name)
         if not (reply.say or reply.actions):
@@ -752,8 +764,8 @@ class Cockpit:
 
     def _prompt(self, text, atts, ran, fail, prev=None):
         """The text a brain gets. Every source is scrubbed BEFORE it is clipped (a clip can cut a secret so that no pattern sees it), the
-        whole is scrubbed once more, and its trust is the lowest of its blocks (self._ptrust): a typed request, the recent turns, the notes
-        shown, and what this turn already ran."""
+        whole is scrubbed once more, and its trust is the lowest of its blocks and of every earlier prompt of the turn (it quotes the earlier
+        answers): a typed request, the recent turns, the notes shown, and what this turn already ran."""
         g, low, parts = self.gate, min(self._trust, self._ran_low), []
         turns = self._context
         if turns:
@@ -788,7 +800,6 @@ class Cockpit:
         elif prev is not None:
             parts.append("You asked to see the results: they are above. Answer with one JSON object holding what is left to do.")
         parts.append("Request: " + g.scrub(text))
-        self._ptrust = low
         self._turn_low = min(self._turn_low, low)
         return g.scrub("\n\n".join(self._layer_lines() + parts))
 
@@ -825,15 +836,25 @@ class Cockpit:
         trust = self._trust if trust is None else trust
         v = self.gate.judge(action, trust, self.runtime.cwd(), self.runtime.tools())
         if v.kind == "deny":
-            raise _Fail(v.why)
+            raise _Denied(v.why)
         if v.kind == "hold" and not approved:
             raise _Hold(action, trust, v.why)
         self._cur, self._fx, self._res = trust, v.fx, trust
-        record = getattr(self, "_do_" + action.kind)(**action.args)
-        self._ran_low = min(self._ran_low, self._res)
+        try:
+            record = getattr(self, "_do_" + action.kind)(**action.args)
+        finally:
+            self._ran_low = min(self._ran_low, self._res)     # a failure's text reaches the brain too, and may come from the page
         return self.gate.scrub(record)
 
+    def _label(self, fn, *args):
+        """Run a label write of the gate: one it cannot store stops the action (nobody can approve that: _Denied)."""
+        try:
+            return fn(*args)
+        except P.Denied as e:
+            raise _Denied(str(e)) from None
+
     def _do_run(self, cmd):
+        self._label(self.gate.claim, self._fx, self._cur)       # before the line, so no failure leaves web text without its label
         try:
             res = self.runtime.run(cmd)
         except ValueError as e:      # the line is over the kernel's limit: a plain error, and the brain can shorten it
@@ -842,7 +863,7 @@ class Cockpit:
         self._check_cancel()
         if res.get("aborted"):
             raise _Fail(f"`{cmd}` was aborted ({res['aborted']}) and its state rolled back")
-        if note := self.gate.wrote(self._fx, self._cur, cmd):
+        if note := self.gate.swept(self._fx, self.runtime.absent):     # a path the ramfs no longer holds takes its label with it
             self._status(note)
         self._res = min(self._cur, self.gate.read_trust(self._fx))      # its output is as trusted as the files it read
         res = {**res, "text": self._with_grown(cmd, res["text"])}
@@ -899,14 +920,14 @@ class Cockpit:
             raise _Fail(f"persist: {e}") from None
         if not path.startswith(_BRAIN_PATHS):
             raise _Fail(f"persist: paths must start with {' or '.join(_BRAIN_PATHS)}")
+        self._label(self.gate.mark_doc, path, self._cur)        # labels first: a text that failed to store or write is never unlabelled
         self.store.put(path, text.encode())
-        self.gate.mark_doc(path, self._cur)
         # The store is the cockpit's own copy (:notes, the prompt, restarts). The kernel's files are what `cat` reads, so the
         # note is also written there, with its folders, and user-fs.tmk saves it with the other files. A kernel file holds 1023
         # bytes of printable ASCII: a longer or richer note stays in the store only, and the brain is told so.
+        self._label(self.gate.mark_file, path, self._cur)
         try:
             self.runtime.write_file(path, text, parents=True)
-            self.gate.mark_file(path, self._cur)
             kernel = ""
         except ValueError as e:
             self._check_cancel()
@@ -941,7 +962,7 @@ class Cockpit:
     def _fetch(self, url, outfile, allowlist_only=False):
         if self.net is None:
             raise _Fail("the network is off: start with --net (and --net-allow HOST for a brain's fetches)")
-        if why := self.gate.url_problem(url):      # a typed curl too: no secret in a URL, only the hosts the policy allows
+        if why := self.gate.url_problem(url, typed=not allowlist_only):      # a typed curl too: no credential in a URL, only the hosts the policy allows
             raise _Fail(f"fetch refused: {why}")
         self._res = Trust.WEB
         if allowlist_only:   # a brain's: the turn goes on after it, so say so (the spinner of a frontend must not look finished)
@@ -959,12 +980,11 @@ class Cockpit:
             raise _Fail(f"{url} is {resp.type or 'binary'} ({len(resp.body)} bytes): only text can be shown or saved")
         note = " (truncated at the size cap)" if resp.truncated else ""
         if outfile:
+            self._label(self.gate.mark_file, P.norm(outfile, self.runtime.cwd()), Trust.WEB)     # what came from the web is web, before it is written
             try:
                 self.runtime.write_file(outfile, text)
             except ValueError as e:
                 raise _Fail(f"cannot save {outfile}: {e}") from None
-            if note := self.gate.mark_file(P.norm(outfile, self.runtime.cwd()), Trust.WEB):     # what came from the web stays web
-                self._status(note)
             self._emit("output", trust=Trust.WEB, text=f"saved {len(text)} bytes to {outfile}{note}", cmd=f"curl -o {outfile}", tokens=0, seconds=0)
         else:
             shown = _clip(text, SHOW_MAX) + note
@@ -993,7 +1013,8 @@ class Cockpit:
         self._check_cancel()
         table = [[r["name"], r["type"], r["size"]] for r in rows]
         text = _grid(["name", "type", "size"], table) if table else "(empty)"
-        self._emit("output", text=text, cmd="ls" if path == "." else f"ls {path}", tokens=0, seconds=0)
+        self._emit("output", trust=self.gate.path_trust(path, self.runtime.cwd()), text=text, cmd="ls" if path == "." else f"ls {path}",
+                   tokens=0, seconds=0)       # the names in it are as trusted as the files under it
         block = {"type": "table", "columns": ["name", "type", "size"], "rows": table}
         if _SAFE_PATH.match(path):
             block["on_row"] = {"run": "open " + ("" if path in (".", "") else path.rstrip("/") + "/") + "{name}"}
@@ -1063,8 +1084,10 @@ class Cockpit:
             self._emit("error", text=str(e))
             return False
 
-    def _say_out(self, text, cmd):
-        self._emit("output", text=text, cmd=cmd, tokens=0, seconds=0)
+    def _say_out(self, text, cmd, trust=None):
+        """Print `text` as the answer to a typed line. `trust` is what the next prompt counts it as (LOCAL when not given): a pack's text
+        is an outsider's, a note's is its label's."""
+        self._emit("output", trust=trust, text=text, cmd=cmd, tokens=0, seconds=0)
 
     def _one(self, args, what):
         if len(args) != 1:
@@ -1084,6 +1107,10 @@ class Cockpit:
         except _Fail as f:
             raise ValueError(f.text) from None
 
+    def _m_trust(self, args):
+        """Typed only: the user says that a file, folder, note or pin is theirs again. No action, UI callback or kernel line can say it."""
+        self._say_out(self.gate.trust(self._one(args, ":trust PATH"), self.runtime.cwd()), ":trust")
+
     def _infos(self):
         state = getattr(self.runtime, "state", None)
         if state is None:
@@ -1091,14 +1118,17 @@ class Cockpit:
         return introspect.layers(state)
 
     def _explain(self, name):
+        """(the text, its trust) of a layer, or None when no layer has this name. A pack's text is the web's."""
         try:
-            return introspect.explain(self._infos(), name)
+            infos = self._infos()
         except ValueError:
             return None
+        said = introspect.explain(infos, name)
+        return None if said is None else (said, _layers_trust([introspect.find(infos, name)]))
 
     def _m_layers(self, args):
         infos = self._infos()
-        self._say_out(introspect.table(infos), ":layers")
+        self._say_out(introspect.table(infos), ":layers", _layers_trust(infos))
         rows = [[i.name, i.type.name.lower(), i.manifest.summary if i.manifest else i.note] for i in infos]
         self._emit_ui({"title": "Layers", "blocks": [{"type": "table", "columns": ["name", "type", "what it is"], "rows": rows,
                                                        "on_row": {"run": ":explain {name}"}}]}, view="layers")
@@ -1108,7 +1138,7 @@ class Cockpit:
         said = self._explain(name) if name else None
         if said is None:
             raise ValueError("usage: :explain NAME (a layer: :layers lists them)")
-        self._say_out(said, ":explain")
+        self._say_out(*said[:1], ":explain", said[1])
 
     def _m_policy(self, args):
         pol, used = self.gate.policy, self.gate.spend.used() if self.gate.spend else None
@@ -1143,7 +1173,8 @@ class Cockpit:
         self._say_out(f"unpinned {name}" if self.unpin(name) else f"no pinned UI named {name!r}", ":unpin")
 
     def _m_notes(self, args):
-        self._say_out("\n".join(f"{p}\n{t}" for p, t in self._notes()) or "no notes yet", ":notes")
+        notes = self._notes()
+        self._say_out("\n".join(f"{p}\n{t}" for p, t in notes) or "no notes yet", ":notes", min((self.gate.doc_trust(p) for p, _ in notes), default=None))
 
     def _m_brains(self, args):
         rows = [{k: _cell(v) for k, v in r.items()} for r in self.router.scores()]
@@ -1256,8 +1287,8 @@ def open_cockpit(opts):
     from .brains import Router, load_brains
     from .net import Net
     from .runtime import Runtime
-    from .userfs import default_state_dir
-    state = opts.state_dir or default_state_dir()
+    from .userfs import StateDir, default_state_dir
+    state = StateDir(opts.state_dir or default_state_dir()).path      # one reading of the folder (~ expanded) for every use of it below
     brains_file = opts.brains or next((p for p in [os.path.join(state, "brains.toml")] if os.path.exists(p)), None)
     policy, policy_note = P.load(state)
     brains = load_brains(brains_file)     # before the weights boot: a typo in the registry should fail at once

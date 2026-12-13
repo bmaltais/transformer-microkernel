@@ -111,3 +111,40 @@ def test_ctrl_c_in_the_interactive_loop_closes_without_a_traceback(monkeypatch, 
     monkeypatch.setattr(sys, "stdin", io.StringIO("ls\n"))
     run_py.interactive(type("A", (), {"evolve": False, "verbose": False})())
     assert log == ["close"] and "[interrupted]" in capsys.readouterr().err
+
+
+def test_a_strict_console_refuses_tas_and_persist_but_not_a_grown_tool_or_a_typo(tmp_path, monkeypatch):
+    """The build switch binds typed lines, and only for a line that splices (Effects.splice): `roll 3` and `lss` are not one."""
+    from types import SimpleNamespace
+
+    from tmk import policy as P
+    from tmk.console import Console
+    from tmk.userfs import StateDir
+    state, ran = StateDir(str(tmp_path / "s")), []
+    P.mount(state, "strict", bytes(32))
+
+    class Sh:
+        halted, _mount_had_errors = None, False
+
+        def run(self, line, max_tokens=None, timeout_ms=None):
+            ran.append(line)
+            return {"stdout": f"$ {line}\n", "generated_tokens": 1, "engine_seconds": 0.0, "wall_seconds": 0.0}
+
+        def sync(self, rotate=False):
+            return {"changed": False}
+
+        def close(self):
+            return {}
+
+    def start(self, opts, threads):
+        self.sh, self.live, self.restored, self._program = Sh(), None, None, lambda: ""
+    monkeypatch.setattr(Console, "_start", start)
+    con = Console(SimpleNamespace(state_dir=state.path, threads=1, evolve=False, session=None, turn_max_tokens=0), log=lambda m: None)
+    try:
+        for line in ("tas f", "echo a | tas", '"tas" f', "ls;persist f"):
+            assert "may not build code" in con.run(line)["stdout"]
+        for line in ("roll 3", "lss", "echo tas"):
+            assert con.run(line)["stdout"] == f"$ {line}\n"
+        assert ran == ["roll 3", "lss", "echo tas"]
+    finally:
+        con.close()

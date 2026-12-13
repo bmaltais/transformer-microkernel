@@ -327,6 +327,8 @@ def main():
         a.state_dir = default_state_dir()
     if a.state_dir and a.session:
         ap.error("--state-dir and --session are mutually exclusive")
+    if a.policy and (a.interactive or a.ssh) and not a.state_dir:
+        ap.error("--policy limits a console only through its state dir: add --state-dir (bare for the default one), or the policy is mounted and never read")
     if a.offload and (a.tui or a.ui or a.ssh or a.interactive or not a.parallel):
         ap.error("--offload applies to batch runs only (--parallel with a script, --file or --demo)")
     pol = layers_and_policy(a) if a.policy or a.layers or a.explain else None

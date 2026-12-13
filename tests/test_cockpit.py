@@ -25,11 +25,14 @@ class FakeRuntime:
         self.build_result = {"ok": True, "stage": "done", "error": "", "post": True}
         self.closed, self.grown, self.limit = False, set(), 511
         self.parents, self.where = {}, "/"
+        self.gone, self.on_run, self.on_write = set(), None, None      # paths the ramfs no longer holds (None: its tables cannot be read)
 
     def run(self, cmd):
         if len(cmd.encode()) > self.limit:
             raise ValueError(f"a line is at most {self.limit} bytes")
         self.calls.append(cmd)
+        if self.on_run:
+            self.on_run(cmd)
         self.started.set()
         if self.block:
             self.cancelled.wait(5)
@@ -44,8 +47,14 @@ class FakeRuntime:
     def write_file(self, path, text, parents=False):
         if len(text) > 1023 or not text.isascii():
             raise ValueError("file too big or not ASCII")
+        if self.on_write:
+            self.on_write(path)
         self.written[path] = text
         self.parents[path] = parents
+
+    def absent(self, paths):
+        """The paths the ramfs does not hold (the real one reads its inode table); None when that cannot be read."""
+        return None if self.gone is None else {p for p in paths if p in self.gone}
 
     def build(self, name, source, usage="", by="user"):
         self.builds.append(name)
@@ -822,3 +831,16 @@ def test_english_request_builds_a_tool_runs_it_and_it_survives_a_restart(tmp_pat
         assert ck.submit("lines /f")["ok"] and "3 lines" in texts(ck)[-1] and brain.calls and len(brain.calls) == 1
     finally:
         ck.close()
+
+
+def test_run_py_does_not_mount_a_policy_that_a_console_without_a_state_dir_would_never_read(monkeypatch, tmp_path, capsys):
+    import run as run_py
+    monkeypatch.delenv("TMK_STATE_DIR", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    for mode in ("--interactive", "--ssh"):
+        monkeypatch.setattr(sys, "argv", ["run.py", "--policy", "strict", mode])
+        with pytest.raises(SystemExit) as e:
+            run_py.main()
+        assert e.value.code == 2 and "--state-dir" in capsys.readouterr().err
+    assert not (tmp_path / "data").exists()                 # nothing was mounted in the default folder
