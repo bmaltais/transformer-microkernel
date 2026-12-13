@@ -9,6 +9,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from tmk import grown as G  # noqa: E402
 from tmk.actions import ActionError, parse_reply  # noqa: E402
+from tmk.dialect import kernel_parse  # noqa: E402
+from tmk.kernel import shell_segments  # noqa: E402
 from tmk.tas import parse_frame, rename_frame  # noqa: E402
 from tmk.ui_schema import rewrite_runs, run_templates  # noqa: E402
 
@@ -120,6 +122,32 @@ def test_delete_then_rename_into_the_freed_name_and_rename_chains_and_a_swap_thr
     assert new[0]["source"] == "int main() { return 1; }" and new[1]["source"] == "int main() { return 2; }" 
 
 
+def test_a_rename_is_marked_so_that_it_wins_over_a_src_file_and_so_does_an_entry_with_a_source():
+    typed = {"kind": "tas", "name": "a", "frame": frame("a")}            # a typed `tas`: no source, nothing marks it
+    assert not G.owns_name(typed) and G.owns_name(tool("a")) and not G.owns_name({"kind": "wfs", "path": "/f", "source": "x"})
+    new, _ = G.plan([typed], [("rename", "a", "b")], BASE)
+    assert new[0]["renamed"] is True and G.owns_name(new[0])
+    new, _ = G.plan([typed], [("build", "a", "S")], BASE)
+    assert "renamed" not in new[0] and G.owns_name(new[0])
+
+
+def test_only_the_definitions_and_prototypes_of_a_source_are_functions_not_a_call_in_a_global_initialiser():
+    src = 'int n = strlen("abc");\nchar *s = "x";\nint one(int a);\nint *two(char **v) { return n; }\nvoid three() { four(); }\nint arr[2] = {f(1), 2};'
+    assert G._functions(G._tokens(src)) == {"one", "two", "three"}
+    src = 'int n = strlen("abc");\nint main() { return n; }'     # `strlen` is the runtime's, not a function of the file: nothing to rename
+    assert G.renamed_source(src, "strlen", "x") == src
+
+
+def test_a_remove_of_an_entry_that_a_later_base_rom_has_the_name_of_is_allowed_and_a_rename_or_build_of_it_is_not():
+    later = BASE | {"cat2"}
+    cur = [tool("cat2"), tool("a")]
+    new, why = G.plan(cur, [("remove", "cat2")], later)
+    assert why == "" and names(new) == ["a"]                           # only the entry goes; the base command stays
+    assert G.plan(cur, [("rename", "cat2", "x")], later)[0] is None and G.plan(cur, [("build", "cat2", "S")], later)[0] is None
+    assert G.plan(cur, [("remove", "ls")], later)[0] is None            # no entry: a base name stays refused
+    assert G.plan(cur, [("remove", "cat2"), ("remove", "cat2")], later)[0] is None
+
+
 def test_rename_to_itself_and_to_a_bad_name_are_refused():
     cur = [tool("a")]
     assert "itself" in G.plan(cur, [("rename", "a", "a")], BASE)[1]
@@ -187,9 +215,32 @@ def test_a_failed_edit_refuses_the_whole_plan():
     ("echo htop", "echo htop"), ('echo "htop; htop"', 'echo "htop; htop"'), ("cat htop", "cat htop"), ("ls > htop; htop", "ls > htop; top"),
     ("ls # htop", "ls # htop"), ("htop;htop {name}", "top;top {name}"), ("{name}", "{name}"), ("htop2", "htop2"), ("", ""),
     ("ls\nhtop", "ls\ntop"), ('cat "htop" x', 'cat "htop" x'),
+    ("< f htop", "< f top"), ("> out htop", "> out top"), ('"htop" -a', '"top" -a'), ("ls # x; htop", "ls # x; top"), ("ls # htop; htop", "ls # htop; top"),
+    ("ls a#b; htop", "ls a#b; top"), ("ls && htop", "ls && htop"), ('"unterminated htop', '"unterminated htop'), ("ls &htop", "ls &htop"), ("&htop", "&top"),
 ])
 def test_only_a_command_word_is_renamed(line, out):
     assert G.renamed_command(line, "htop", "top") == out
+
+
+def test_the_rename_of_a_line_agrees_with_the_kernels_parse_of_every_generated_line():
+    """The parse of the renamed line equals the renamed parse (kernel_parse is what calls() reads): redirects, quotes, comments, `&` and pipes."""
+    import random
+
+    parts = ["htop", "top", "ls", "-a", "f", "|", ";", "\n", "<", ">", ">>", "&", "&&", "#", '"', '"htop"', '"a b"', "x#y", "\\", " ", " ", "{n}"]
+    rng = random.Random(32)
+    for _ in range(3000):
+        line = "".join(rng.choice(parts) + rng.choice(["", " ", " "]) for _ in range(rng.randint(1, 9)))
+        out = G.renamed_command(line, "htop", "top")
+        # every segment: the stages of the renamed segment are the stages of the segment with their command word renamed
+        got = [kernel_parse(s) for s in shell_segments(out)]
+        was = [kernel_parse(s) for s in shell_segments(line)]
+        assert len(got) == len(was), line
+        for g, w in zip(got, was):
+            if w is None:
+                assert g is None, (line, out)
+                continue
+            stages = [["top" if i == 0 and x == "htop" else x for i, x in enumerate(st)] for st in w[0]]
+            assert g == (stages, w[1], w[2]), (line, out)
 
 
 def test_a_payload_follows_a_rename_in_every_kind_of_callback_and_nothing_else_changes():

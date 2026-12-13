@@ -182,3 +182,38 @@ def test_names_the_kernel_owns_and_names_that_are_not_grown_are_refused_before_a
     assert "cat" in rt.commands() and rt.tools() == {"htop", "htop2", "keep"}
     assert not rt.edit_tools([("rename", "htop2", "htop")])["ok"] and "remove htop first" in rt.edit_tools([("rename", "htop2", "htop")])["error"]
     assert rt.build("cat", "int cat() { return 0; }")["stage"] == "name"        # build() on a taken name says to use edit_tools
+
+
+def _grow_typed(r, name, src):
+    """A tool the way a user grows one by hand: its source in /src, then typed tc and tas (the journal entry has no source)."""
+    r.write_file(f"/src/{name}.c", src, parents=True)
+    assert "error" not in _out(r, f"tc /src/{name}.c -n {name} -o /tmp/{name}.s").lower()
+    _out(r, f"tas /tmp/{name}.s")
+    assert name in r.tools(), name
+
+
+def test_a_base_rom_change_keeps_what_edit_tools_removed_replaced_and_renamed(tmp_path, monkeypatch):
+    """B1: refresh_code left out every journal entry that has a /src/NAME.c and rebuild_user_code compiled that file: removed tools came back
+    and replaced or renamed ones were lost. An entry with its own source, or a renamed one, wins over /src; the files of /src stay."""
+    from tmk import layers as L
+    from tmk import userfs as U
+    from tmk.kernel import KERNEL_TXT
+
+    state = str(tmp_path / "s")
+    rep2 = 'int rep() { puts("rep2"); return 0; }'
+    with Runtime(state) as r:
+        for name, text in (("htop", OLD), ("foo", 'int foo() { puts("foo"); return 0; }'), ("rep", 'int rep() { puts("rep1"); return 0; }')):
+            _grow_typed(r, name, text)
+        assert r.build("htop2", NEW)["ok"]
+        res = r.edit_tools([("remove", "htop"), ("rename", "htop2", "htop"), ("remove", "foo"), ("build", "rep", rep2)])
+        assert res["ok"], res
+        assert _out(r, "htop") == "new\n7\n" and _out(r, "rep") == "rep2\n" and "foo" not in r.tools()
+        r._sync()
+    sd = U.StateDir(state)
+    L.write_layer(sd.code_path, L.LayerType.USER_CODE, b'{"tools": []}', b"\x11" * 32)   # the Base ROM changed
+    assert L.compute_base_abi_hash(KERNEL_TXT) != b"\x11" * 32
+    with Runtime(state) as again:
+        assert _out(again, "htop") == "new\n7\n" and _out(again, "rep") == "rep2\n", again.notes
+        assert _out(again, "cat /src/foo.c").startswith("int foo()") and _out(again, "cat /src/htop.c").startswith("int htop()")   # never touched
+        # a removed tool with nothing of its own in the journal is built again from its file: the answer to the removal says so
+        assert _out(again, "foo") == "foo\n" and sorted(e["name"] for e in again.tool_entries()) == ["foo", "htop", "rep"]

@@ -10,8 +10,10 @@ from __future__ import annotations
 import re
 
 from .actions import TOOL_NAME
+from .dialect import command_spans
 from .tas import rename_frame
 
+_TYPES = ("int", "char", "void")
 _IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _TOKEN = re.compile(r"""//[^\n]*|/\*.*?(?:\*/|\Z)|"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?|[A-Za-z_][A-Za-z0-9_]*|[0-9][A-Za-z0-9_]*|\s+|.""",
                     re.DOTALL)
@@ -27,19 +29,24 @@ def _is_ident(tok):
 
 
 def _functions(toks):
-    """The names of the functions: identifiers at brace depth 0 whose next token (past blanks and comments) is `(`."""
-    found, depth = set(), 0
+    """The names of the functions tc sees: a definition or a prototype at brace depth 0, `int|char|void [*] name (`. A call in a global
+    initialiser (`int n = strlen("abc");`) is not one."""
+    found, depth, prev = set(), 0, ""
     for i, t in enumerate(toks):
+        if t.isspace() or t.startswith(("//", "/*")):
+            continue
         if t == "{":
             depth += 1
         elif t == "}":
             depth -= 1
-        elif depth == 0 and _is_ident(t):
+        elif depth == 0 and _is_ident(t) and prev in _TYPES:
             j = i + 1
             while j < len(toks) and (toks[j].isspace() or toks[j].startswith(("//", "/*"))):
                 j += 1
             if j < len(toks) and toks[j] == "(":
                 found.add(t)
+        if t != "*":      # a pointer star between the type and the name
+            prev = t
     return found
 
 
@@ -73,6 +80,12 @@ def _put(entries, name, entry):
     return [entry if i == first else e for i, e in enumerate(entries) if i == first or not _of(e, name)]
 
 
+def owns_name(entry):
+    """True for a tool entry that wins over a /src/NAME.c at a Base ROM change: it has its own source (it was built by a brain or by edit_tools),
+    or it was renamed (a typed `tas` tool has no source, so plan() marks the rename). Used by evolve.refresh_code and rebuild_user_code."""
+    return entry.get("kind") != "wfs" and bool(entry.get("source") or entry.get("renamed"))
+
+
 def _of(entry, name):
     """True for a tool entry (tas or text, not a persisted file) called `name`."""
     return entry.get("kind") != "wfs" and entry.get("name") == name
@@ -91,11 +104,11 @@ def plan(entries, edits, base):
         return next((e for e in cur if _of(e, name)), None)
     for edit in edits:
         verb, *names = edit
-        for n in names[:2 if verb == "rename" else 1]:
-            if n in base:
-                return None, f"{n} is a base command or a reserved name: it cannot be removed, renamed or replaced"
         name = names[0]
         e = grown(name)
+        for n in names[:2 if verb == "rename" else 1]:
+            if n in base and not (verb == "remove" and e is not None):   # a later Base ROM may have taken the name of an entry: only the entry goes
+                return None, f"{n} is a base command or a reserved name: it cannot be removed, renamed or replaced"
         if verb == "build":
             if e is not None and "pack" in e:
                 return None, f"{name} is a tool of a pack (:compile builds it): it can be removed, not replaced"
@@ -120,7 +133,7 @@ def plan(entries, edits, base):
                 return None, f"{name} is a tool of a pack (:compile builds it): it can be removed, not renamed"
             if e.get("kind") != "tas":
                 return None, f"{name} is an older tool without a frame: it can be removed, not renamed"
-            moved = {**e, "name": to}
+            moved = {**e, "name": to, "renamed": True}
             if "frame" in e:
                 moved["frame"] = rename_frame(e["frame"], to)
             if isinstance(e.get("source"), str):
@@ -131,43 +144,13 @@ def plan(entries, edits, base):
     return cur, ""
 
 
-def _command_words(line):
-    """(start, end) of every command word of a kernel line: the first word of the line and of each stage after a `;` or `|`. A word that
-    follows a redirect or sits in quotes is an argument. `#` starts a comment."""
-    spans, i, n, stage = [], 0, len(line), True
-    while i < n:
-        c = line[i]
-        if c in ";|\n":
-            stage, i = True, i + 1
-        elif c in " \t":
-            i += 1
-        elif c == "#":
-            break
-        elif c in "<>&":
-            stage, i = False, i + 1
-        else:
-            j = i
-            if c == '"':
-                j += 1
-                while j < n and line[j] != '"':
-                    j += 2 if line[j] == "\\" else 1
-                j += 1
-            else:
-                while j < n and line[j] not in " \t;|<>&\"#\n":
-                    j += 1
-            if stage and c != '"':
-                spans.append((i, j))
-            stage, i = False, j
-    return spans
-
-
 def renamed_command(line, old, new):
     """A kernel line (or a UI callback's template) with the command `old` run as `new`: only a command word changes, never an argument or
     quoted text."""
     out, at = [], 0
-    for a, b in _command_words(line):
-        if line[a:b] == old:
-            out += [line[at:a], new]
+    for a, b, word in command_spans(line):
+        if word == old:
+            out += [line[at:a], f'"{new}"' if line[a] == '"' else new]   # a quoted word stays quoted: `"htop"x` is two words
             at = b
     return "".join(out) + line[at:]
 
