@@ -449,6 +449,7 @@ class VFS:
                 continue
             if p == "..":
                 if names:
+                    self._guard("/" + "/".join(names), False)    # what is left must be readable, or `a/b/../..` tells whether b exists in a place that may not be read
                     names.pop()
                 if miss is None:
                     node = node.parent or node

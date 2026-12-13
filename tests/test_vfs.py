@@ -251,6 +251,21 @@ def test_a_working_folder_removed_in_this_turn_gives_no_relative_path_and_every_
     assert k.stat("/home", w)[0] > 0 and k.mkdir("/w2", w) == 0 and k.v.fault is None
 
 
+def test_dot_dot_out_of_a_folder_that_may_not_be_read_answers_the_same_whether_or_not_it_exists(store):
+    v = V.VFS(None, store, read=("/notes", "/home"), write=("/",))
+    k = K(v)
+    with v.unscoped():
+        v.write_file("/notes/a", b"mine")
+        v.write_file("/notes/x/y", b"y")
+        v.write_file("/secret/plan-b/x", b"hidden")
+    for gone in ("plan-b", "plan-z", "nothing/deeper"):
+        assert k.open(f"/secret/{gone}/../../notes/a")[0] == -3 and k.stat(f"/secret/{gone}/../../notes/a")[0] == -3        # one answer, a name that is there or not
+        assert k.mkdir(f"/secret/{gone}/../../notes/d") == -3
+    assert k.open("/secret/plan-b/..")[0] == -3
+    assert k.open("/notes/../notes/a")[0] > 0 and k.open("/notes/x/../a")[0] > 0 and k.open("/home/../notes/a")[0] > 0     # leaving a readable folder is as it was
+    assert k.open("/notes/..")[0] == -3 and k.open("/../notes/a")[0] > 0                                                      # the root is the root
+
+
 # ------------------------------------------------------------------ content
 def test_a_file_over_128_kib_and_one_of_tens_of_mb_streamed_by_128_kib_writes(k, store):
     data = pattern(300_000)
