@@ -1,12 +1,14 @@
-"""memory.tmk: short facts the user has told the assistant, kept in the weights' own associative layer (Milestone 4, Issue #11).
+"""memory.tmk: short facts the user has told the assistant, kept in their own associative layer (Milestone 4, Issue #11).
 
 Each fact is a slot of the shared layer in tmk/assoc.py: the key is the address of the fact's subject (and a content head for recall),
-the value is {"text"}. THE LOOKUP RUNS ON THE HOST (tmk/assoc.py), NOT INSIDE tmk_engine. A fact the user said is pinned and never decays; a
+the value is {"text"}. The lookup runs on the host (tmk/assoc.py), not inside tmk_engine. A fact the user said is pinned and never decays; a
 fact that was only observed (pinned=False) fades with use of the layer and is evicted first. The layer is not tied to the base ROM:
 after a ROM change the file is simply stamped again.
 
-"X is Y" (is, are, = or `:`) has the address X, anything else its whole text, so "my editor is emacs" replaces "my editor is vim", while
-"I prefer tabs over spaces" and "I prefer spaces over tabs" stay two facts. A question is never a fact, a secret is refused (the error
+"X is Y" (is, are or =) has the address X, anything else its whole text, so "my editor is emacs" replaces "my editor is vim", while
+"I prefer tabs over spaces" and "I prefer spaces over tabs" stay two facts. A subject that starts with when, if, because, after, before,
+while or unless is a condition, not a subject: the whole text is the address. Addresses and "the same fact" compare exact tokens
+(assoc.tokens: `c` and `c++`, `5` and `-5` differ). A question is never a fact, a secret is refused (the error
 never repeats it), and what is stored is plain UTF-8 text with no control characters. After each write the layer is encoded and
 decoded again and the fact must answer its own query from those bytes alone (the "Learning by Distilling Context" check).
 forget() erases a fact from the file, its rollback slots and its quarantined copies, by address too, so an older value of the same
@@ -26,14 +28,15 @@ from .assoc import (
     content_of,
     content_words,
     looks_like_secret,
-    words,
+    tokens,
 )
 from .layers import LayerError, LayerType
 
 NAME = "memory.tmk"
 CAPACITY = 512
 MAX_TEXT = 400
-_COPULA = re.compile(r"\s+(?:is|are)\s+|\s*=\s*|\s*:\s+", re.IGNORECASE)
+_COPULA = re.compile(r"\s+(?:is|are)\s+|\s*=\s*", re.IGNORECASE)
+_CONDITIONS = frozenset(["when", "if", "because", "after", "before", "while", "unless"])
 _NOT_SUBJECTS = frozenset(["this", "that", "it", "there", "here", "these", "those", "they", "he", "she", "we", "you", "what", "who", "which", "how", "why"])
 
 
@@ -55,7 +58,8 @@ class Row(NamedTuple):
 class Forgotten(NamedTuple):
     forgotten: list   # texts that are gone
     ambiguous: list   # [(id, text)]: more than one fact matches, say which
-    # nothing matched: both lists are empty
+    traces: list = ()   # every text erased in any copy (older values of the same subject included): the caller scrubs its own copies
+    # nothing matched: forgotten and ambiguous are empty
 
 
 def _valid(v):
@@ -63,7 +67,7 @@ def _valid(v):
 
 
 def _subject(text):
-    return [w for w in words(text) if w not in ARTICLES]
+    return [t for t in tokens(text) if t not in ARTICLES]
 
 
 def _split(text):
@@ -72,13 +76,13 @@ def _split(text):
     if m:
         left, right = text[:m.start()].strip(), text[m.end():].strip()
         subject = _subject(left)
-        if right and subject and " ".join(subject) not in _NOT_SUBJECTS:
+        if right and subject and " ".join(subject) not in _NOT_SUBJECTS and subject[0] not in _CONDITIONS:
             return subject
     return _subject(text)
 
 
 def _norm(text):
-    return " ".join(words(text))
+    return " ".join(tokens(text))
 
 
 class Memory:
@@ -137,6 +141,21 @@ class Memory:
         ranked = self._assoc.rank(content_of(content_words(query)))
         return [(i, self._assoc.slots[i].value["text"]) for _, i in ranked[:limit]]
 
+    def context(self, query, budget):
+        """[(id, text)] for a prompt: the facts that match the query first (best first), then the rest newest first, whole facts only,
+        as many as fit in `budget` characters (a fact costs its length and a newline; the first that does not fit ends the list)."""
+        ranked = [i for _, i in self._assoc.rank(content_of(content_words(query)))]
+        seen = set(ranked)
+        rest = [r.id for r in self.all() if r.id not in seen]
+        out, used = [], 0
+        for i in ranked + rest:
+            text = self._assoc.slots[i].value["text"]
+            if used + len(text) + 1 > budget:
+                break
+            out.append((i, text))
+            used += len(text) + 1
+        return out
+
     def all(self):
         """Every fact as Row(id, text, pinned), newest first."""
         s = self._assoc.slots
@@ -162,8 +181,8 @@ class Memory:
             return Forgotten([], [])
         texts = [s[i].value["text"] for i in target]
         addresses = {s[i].address for i in target}
-        self._file.purge(self._assoc, lambda sl: sl.address in addresses or sl.value["text"] in texts)
-        return Forgotten(texts, [])
+        traces = self._file.purge(self._assoc, lambda sl: sl.address in addresses or sl.value["text"] in texts)
+        return Forgotten(texts, [], traces)
 
     def save(self):
         """Write the layer if it changed. An OSError (disk full) leaves the previous file valid and this object usable."""

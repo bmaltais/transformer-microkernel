@@ -43,7 +43,7 @@ def test_the_same_address_is_replaced_and_different_facts_stay(st):
 
 @pytest.mark.parametrize("text, subject", [
     ("my editor is vim", "my editor"), ("my editors are vim and emacs", "my editors"), ("the colour = blue", "colour"),
-    ("city: Paris", "city"), ("The project is   big ", "project"), ("MY EDITOR IS vim", "my editor"),
+    ("The project is   big ", "project"), ("MY EDITOR IS vim", "my editor"),
 ])
 def test_x_is_y_splits_on_the_first_copula(st, text, subject):
     m = M.Memory(st, H)
@@ -129,10 +129,10 @@ def test_forget_by_id_address_text_and_content_words(st):
     for t in ("my editor is vim", "my shell is fish", "my pet is a dog", "my other pet is a cat", "I like tea", "I like coffee"):
         m.tell(t)
     assert m.forget("nothing like it") == M.Forgotten([], [])
-    assert m.forget("my shell") == M.Forgotten(["my shell is fish"], [])                 # by address
-    assert m.forget("My Editor Is Vim.") == M.Forgotten(["my editor is vim"], [])         # by text
+    assert m.forget("my shell") == M.Forgotten(["my shell is fish"], [], ["my shell is fish"])                 # by address
+    assert m.forget("My Editor Is Vim.").forgotten == ["my editor is vim"]                                    # by text
     i = next(r.id for r in m.all() if r.text == "I like tea")
-    assert m.forget(str(i)) == M.Forgotten(["I like tea"], [])                           # by id
+    assert m.forget(str(i)).forgotten == ["I like tea"]                                                      # by id
     amb = m.forget("pet")                                                                # two facts have this word: say which
     assert amb.forgotten == [] and sorted(t for _, t in amb.ambiguous) == ["my other pet is a cat", "my pet is a dog"]
     assert len(m.all()) == 3
@@ -258,3 +258,44 @@ def test_a_full_disk_on_save_keeps_the_old_file_and_the_memory_usable(st, monkey
     monkeypatch.undo()
     assert Path(m._file.path).read_bytes() == before and m.answer("my editor") == "my editor is vim"
     assert m.save() and texts(M.Memory(st, H)) == ["I like tea", "my editor is vim"]
+
+
+def test_exact_things_are_different_facts_not_the_same_one(st):
+    m = M.Memory(st, H)
+    assert m.tell("c is X").status == "new" and m.tell("c++ is X").status == "new" and len(m.all()) == 2   # two subjects
+    assert m.answer("c") == "c is X" and m.answer("c++") == "c++ is X"
+    for a, b in (("x is 5", "x is -5"), ("my folder is /src", "my folder is src")):                          # one subject, a new value
+        m.tell(a)
+        t = m.tell(b)
+        assert (t.status, t.text, t.old) == ("replaced", b, a)
+    assert m.tell("MY FOLDER IS src.").status == "already"                                                   # a case difference alone is no change
+
+
+def test_a_colon_is_not_a_copula_and_a_condition_is_not_a_subject(st):
+    m = M.Memory(st, H)
+    assert m.tell("todo: a").status == "new" and m.tell("todo: b").status == "new" and len(m.all()) == 2
+    for t in ("when I am tired my editor is vim", "if it rains my shell is fish", "because of x my pet is a dog", "after lunch my tea is hot",
+              "before noon my tea is cold", "while away my mail is off", "unless told my city is Paris"):
+        assert m.tell(t).status == "new" and m.answer(t) == t
+    assert m.answer("my editor") is None and len(m.all()) == 9
+
+
+def test_forgotten_carries_every_text_erased_in_any_copy(st):
+    for t in ("my editor is vim", "my editor is emacs"):
+        m = M.Memory(st, H)
+        m.tell(t)
+        m.save()
+    m = M.Memory(st, H)
+    f = m.forget("my editor")
+    assert f.forgotten == ["my editor is emacs"] and set(f.traces) == {"my editor is emacs", "my editor is vim"}
+    assert m.forget("my editor") == M.Forgotten([], [])
+
+
+def test_context_lists_ranked_facts_then_the_rest_newest_first_and_only_whole_facts(st):
+    m = M.Memory(st, H)
+    for t in ("my editor is vim", "my shell is fish", "I like tea", "my pet is a dog"):
+        m.tell(t)
+    assert [t for _, t in m.context("which editor", 1000)] == ["my editor is vim", "my pet is a dog", "I like tea", "my shell is fish"]
+    assert m.context("anything", 0) == [] and [t for _, t in m.context("editor", 18)] == ["my editor is vim"]    # 17 + newline
+    assert [t for _, t in m.context("editor", 36)] == ["my editor is vim", "my pet is a dog"]
+    assert M.Memory(U.StateDir(st.path + "-empty"), H).context("x", 100) == []
