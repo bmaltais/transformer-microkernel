@@ -375,7 +375,7 @@ def test_recall_lists_the_matching_facts_and_memory_and_reflexes_draw_tables(mk)
     assert all(w in C.HELP for w in (":remember", ":recall", ":forget", ":memory", ":reflexes"))
 
 
-@pytest.mark.parametrize("q", ["what is my editor", "What's my editor?", "where is my editor", "who is my editor", "what is my editor ?"])
+@pytest.mark.parametrize("q", ["what is my editor", "What's my editor?", "who is my editor", "what is my editor ?"])
 def test_a_memory_answer_is_a_say_from_memory_and_no_brain_is_asked(mk, q):
     brain = FakeBrain("b", [])
     ck, rt = mk(brain)
@@ -384,15 +384,16 @@ def test_a_memory_answer_is_a_say_from_memory_and_no_brain_is_asked(mk, q):
     assert ck.submit(q)["ok"] and brain.calls == [] and rt.calls == []
     say = [e for e in ck.events() if e["type"] == "say"][-1]
     assert (say["text"], say["brain"]) == ("my editor is vim", "memory")
-    assert ck.submit("where are our wifi")["ok"] and texts(ck, "say")[-1] == "our wifi is fast" and brain.calls == []
+    assert ck.submit("what are our wifi")["ok"] and texts(ck, "say")[-1] == "our wifi is fast" and brain.calls == []
 
 
 def test_a_miss_or_a_question_mark_goes_to_the_brain(mk):
-    brain = FakeBrain("b", [reply(say="no idea"), reply(say="a brain says")])
+    brain = FakeBrain("b", [reply(say="no idea"), reply(say="a brain says"), reply(say="somewhere")])
     ck, _ = mk(brain)
     ck.submit(":remember my editor is vim")
     assert ck.submit("what is my shell")["ok"] and len(brain.calls) == 1
     assert ck.submit("?what is my editor")["ok"] and len(brain.calls) == 2 and "a brain says" in texts(ck, "say")
+    assert ck.submit("where is my editor")["ok"] and len(brain.calls) == 3 and "my editor is vim" not in texts(ck, "say")   # "where" is not a memory question
 
 
 def test_forget_by_english_by_meta_and_by_id_and_the_ambiguous_ones_are_listed(mk):

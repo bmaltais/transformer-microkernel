@@ -397,11 +397,11 @@ _PRONOUN = frozenset(["it", "this", "that", "them", "these", "those"])
 _REMEMBER = re.compile(r"(?:please\s+)?remember(?:\s+that\b|\s*:|\s)\s*(.+)", re.IGNORECASE)
 _RECALL = re.compile(r"(?:please\s+)?what\s+do\s+you\s+remember(?:\s+about\s+(.+?))?\s*\??", re.IGNORECASE)
 _FORGET = re.compile(r"(?:please\s+)?forget(?:\s+(?:that|about))?\s+(.+)", re.IGNORECASE)
-_MEMORY_Q = re.compile(r"(?:what(?:'s|\s+is|\s+are)|where\s+(?:is|are)|who(?:'s|\s+is))\s+((?:my|our)\s+.+?)\s*\??", re.IGNORECASE)
+_MEMORY_Q = re.compile(r"(?:what(?:'s|\s+is|\s+are)|who(?:'s|\s+is))\s+((?:my|our)\s+.+?)\s*\??", re.IGNORECASE)
 
 
 def memory_subject(line):
-    """"my editor" for "what is my editor?" (what is/are, what's, where is/are, who is/'s, my or our): the subject of a question that
+    """"my editor" for "what is my editor?" (what is/are, what's, who is/'s, my or our; not "where"): the subject of a question that
     memory may answer from an exact address, else None."""
     m = _MEMORY_Q.fullmatch(re.sub(r"\s+", " ", line.strip()))
     return m and m.group(1)

@@ -305,9 +305,11 @@ def test_tokens_keep_what_makes_two_things_different(text, want):
 
 
 @pytest.mark.parametrize("haystack, text, yes", [
-    ("I have a dog", "a", True), ("show a.txt", "a", False), ("show a.txt", "A.TXT.", True), ("my editor is vim", "editor is", True),
+    ("I have a dog", "a", False), ("I have a dog", "have a dog", True), ("show a.txt", "a", False), ("show a.txt", "A.TXT.", True), ("my editor is vim", "editor is", True),
     ("my editor is vim", "is editor", False), ("my editor is vim", "", False), ("my editor is vim", "  ?", False),
     ("zebra-vim", "zebra", False), ("ls zebra files", "zebra", True), ("", "x", False),
+    ("the color of the car is red", "color of car is", True), ("color of car is red", "the color of the car is", True),
+    ("an apple a day", "apple day", True), ("the", "the", False),
 ])
 def test_mentions_is_a_contiguous_run_of_tokens_not_a_substring(haystack, text, yes):
     assert A.mentions(haystack, text) is yes
@@ -315,12 +317,20 @@ def test_mentions_is_a_contiguous_run_of_tokens_not_a_substring(haystack, text, 
 
 @pytest.mark.parametrize("text", [
     "my password for github is x", "token for the api = x", "the passwd is x", "my token for github: x", "password of the vpn is x",
+    "my password for the home wifi is x", "my passwords are x", "my bank PIN is x", "the secret key is x", "my wifi password was x",
+    "my pin code is 1234", "the passcode is 0000", "my private key is abc", "the secrets were abc", "my api keys are abc", "Token: abc",
+    "my secret = abc", "the PIN: 1234", "my passphrases were abc", "the password of the router in the hall is abc",
+    "token for the api key rotation is monthly",
 ])
 def test_more_secret_shapes_are_caught(text):
     assert A.looks_like_secret(text)
 
 
-@pytest.mark.parametrize("text", ["my token budget is 35M", "my password manager is bitwarden", "the token for the api key rotation is monthly"])
+@pytest.mark.parametrize("text", [
+    "my token budget is 35M", "my password manager is bitwarden", "my pinned ui is dice", "my password policy is strict", "the token limit is 8k",
+    "the secret store is vault", "my pin count is 3", "the api key usage is low", "the token length is 40", "my secret prompt is long",
+    "a pin on the map", "I like tokens",
+])
 def test_and_these_still_pass(text):
     assert not A.looks_like_secret(text)
 

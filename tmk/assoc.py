@@ -55,11 +55,12 @@ MODE = 0o600              # private layers: the file, its slots and its quaranti
 _WORD = re.compile(r"[^\W_]+(?:['’.\-][^\W_]+)*")
 ARTICLES = frozenset({"a", "an", "the"})
 COPULAS = frozenset({"is", "are", "am", "was", "were", "be", "been", "being"})
-_SECRET = re.compile(
-    r"\b(?:password|passwd|passphrase|api[ _-]?key|token)(?:\s+(?:for|of|to|on|at)\s+\S+(?:\s+\S+)?)?\s*(?:is\b|[:=])"
-    r"|\bsk-[A-Za-z0-9_-]{16,}|\bghp_[A-Za-z0-9]{16,}|\bgithub_pat_\w{16,}|\bAKIA[0-9A-Z]{16}"
-    r"|\bxox[a-z]-[A-Za-z0-9-]{10,}|-----BEGIN",
-    re.IGNORECASE)
+_TERM = re.compile(r"\b(?:pass(?:words?|wd|phrases?|codes?)|pins?|api[ _-]?keys?|secret[ _-]?keys?|private[ _-]?keys?|secrets?|tokens?)\b",
+                   re.IGNORECASE)
+_TAIL = re.compile(r"(?:\s+[\w'’.-]+){0,6}?\s*(?:[:=]|\s(?:is|are|was|were)\b)", re.IGNORECASE)   # up to 6 words, then is/are/was/were or : =
+_NOT_ONE = frozenset(["manager", "budget", "policy", "length", "limit", "count", "usage", "prompt", "store"])   # "password manager is x": another thing
+_KEYS = re.compile(r"\bsk-[A-Za-z0-9_-]{16,}|\bghp_[A-Za-z0-9]{16,}|\bgithub_pat_\w{16,}|\bAKIA[0-9A-Z]{16}|\bxox[a-z]-[A-Za-z0-9-]{10,}|-----BEGIN")
+_NEXT = re.compile(r"\s+(\w+)")
 
 
 _OPEN = "\"'`“‘([{"
@@ -81,9 +82,10 @@ def tokens(text):
 
 
 def mentions(haystack, text):
-    """True when the tokens of text are a contiguous run in the tokens of haystack (empty text: False). It is what "this line talks
-    about that text" means everywhere a text is forgotten or checked, instead of a substring test ("a" is not in "a.txt")."""
-    want, have = tokens(text), tokens(haystack)
+    """True when the tokens of text are a contiguous run in the tokens of haystack, articles ignored on both sides (empty text: False). It
+    is what "this line talks about that text" means when a text is checked or scrubbed from a history, instead of a substring test
+    ("a" is not in "a.txt")."""
+    want, have = [t for t in tokens(text) if t not in ARTICLES], [t for t in tokens(haystack) if t not in ARTICLES]
     n = len(want)
     return n > 0 and any(have[i:i + n] == want for i in range(len(have) - n + 1))
 
@@ -99,9 +101,15 @@ def content_words(text):
 
 
 def looks_like_secret(text):
-    """Narrow on purpose: `password is`, `api key:`, `token =`, `passphrase is` and well-known key prefixes. "my token budget is 35M"
-    passes."""
-    return _SECRET.search(text) is not None
+    """What looks like a secret, not a guarantee: password, passphrase, passcode, pin, api/secret/private key, secret or token (singular or
+    plural) followed within about 6 words by is/are/was/were or : or =, unless the next word makes it another thing ("password manager",
+    "token budget"); and well-known key prefixes. "my token budget is 35M" and "my pinned ui is dice" pass."""
+    for m in _TERM.finditer(text):
+        rest = text[m.end():]
+        nxt = _NEXT.match(rest)
+        if not (nxt and nxt.group(1).lower() in _NOT_ONE) and _TAIL.match(rest):
+            return True
+    return _KEYS.search(text) is not None
 
 
 def feature(name):

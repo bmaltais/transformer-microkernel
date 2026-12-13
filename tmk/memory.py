@@ -5,7 +5,7 @@ the value is {"text"}. The lookup runs on the host (tmk/assoc.py), not inside tm
 fact that was only observed (pinned=False) fades with use of the layer and is evicted first. The layer is not tied to the base ROM:
 after a ROM change the file is simply stamped again.
 
-"X is Y" (is, are or =) has the address X, anything else its whole text, so "my editor is emacs" replaces "my editor is vim", while
+"X is Y" (is, are, or = with a space on both sides) has the address X, anything else its whole text, so "my editor is emacs" replaces "my editor is vim", while
 "I prefer tabs over spaces" and "I prefer spaces over tabs" stay two facts. A subject that starts with when, if, because, after, before,
 while or unless is a condition, not a subject: the whole text is the address. Addresses and "the same fact" compare exact tokens
 (assoc.tokens: `c` and `c++`, `5` and `-5` differ). A question is never a fact, a secret is refused (the error
@@ -35,7 +35,7 @@ from .layers import LayerError, LayerType
 NAME = "memory.tmk"
 CAPACITY = 512
 MAX_TEXT = 400
-_COPULA = re.compile(r"\s+(?:is|are)\s+|\s*=\s*", re.IGNORECASE)
+_COPULA = re.compile(r"\s+(?:is|are)\s+|\s+=\s+", re.IGNORECASE)
 _CONDITIONS = frozenset(["when", "if", "because", "after", "before", "while", "unless"])
 _NOT_SUBJECTS = frozenset(["this", "that", "it", "there", "here", "these", "those", "they", "he", "she", "we", "you", "what", "who", "which", "how", "why"])
 

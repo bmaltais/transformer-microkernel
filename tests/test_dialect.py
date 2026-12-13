@@ -171,7 +171,7 @@ def test_a_command_called_remember_or_forget_wins_over_the_english_intent():
 
 
 @pytest.mark.parametrize("line,want", [
-    ("what is my editor", "my editor"), ("What's my editor?", "my editor"), ("where is my editor", "my editor"), ("where are our keys", "our keys"),
+    ("what is my editor", "my editor"), ("What's my editor?", "my editor"), ("where is my editor", None), ("where are our keys", None), ("who's our boss", "our boss"),
     ("who is my boss?", "my boss"), ("what are my editors", "my editors"), ("what is the editor", None), ("what is my", None), ("tell me my editor", None),
 ])
 def test_memory_subject(line, want):
