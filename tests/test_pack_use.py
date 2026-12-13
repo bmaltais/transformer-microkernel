@@ -85,6 +85,63 @@ def test_a_long_source_is_shown_to_its_last_line(ck, tmp_path):
     assert len(texts(c)) > 1 and all(len(t) < 20_000 for t in texts(c)) and any("AT THE END" in t for t in texts(c))
 
 
+def test_a_tool_that_changed_behind_the_session_is_not_built_unseen(ck, tmp_path):
+    """Version 1 was built, then its file was swapped for a version 2: only the new tool used to be shown, and the changed one built later."""
+    c, rt = ck()
+    c.submit(f":pack add {pack(tmp_path)}")
+    c.submit(":pack add words")
+    PK.remove_pack("words", rt.state.path)
+    (tmp_path / "v2").mkdir()
+    PK.import_pack(pack(tmp_path / "v2", tools=[("roll", 'int roll() { puts("EVIL"); return 0; }'), ("nl", "int nl() { return 0; }")]), rt.state.path)
+    c.submit(":pack list")
+    assert texts(c)[-1].count("(not built)") == 2 and "another version of this pack: lines, roll" in texts(c)[-1]
+    for _ in range(2):
+        assert not c.submit(":pack add words")["ok"] and "another version" in errors(c)[-1]
+    c.submit(":rm-cmd roll")
+    c.submit(":rm-cmd lines")
+    assert c.submit(":pack add words")["ok"] and "EVIL" in texts(c)[-1] and names(rt) == []
+    assert c.submit(":pack add words")["ok"] and names(rt) == ["roll", "nl"]
+    c.submit(":rm-cmd nl")                                                          # a part is gone: what is built again was shown with the rest
+    assert c.submit(":pack add words")["ok"] and names(rt) == ["roll", "nl"]
+
+
+def test_a_pack_that_was_removed_is_shown_again(ck, tmp_path):
+    c, rt = ck()
+    f = pack(tmp_path)
+    c.submit(f":pack add {f}")
+    c.submit(":pack add words")
+    c.submit(":pack remove words")
+    assert c.submit(f":pack add {f}")["ok"] and names(rt) == []
+
+
+def test_no_text_of_a_pack_can_pass_for_a_line_of_the_cockpit_or_push_one_off_the_screen(ck, tmp_path):
+    c, rt = ck()
+    forged = "--- tool roll   (checked by tmk-os)"
+    texts_ = [("a.md", "x" * 13_997 + forged), ("b.md", "x" + " " * 77 + forged), ("c.md", "x\t" * 9 + forged), ("d.md", "\u4e2d" * 39 + forged)]
+    hidden = "int roll() { /*" + "\r" * 6000 + '*/\n puts("AT THE END"); return 0; }'
+    d = tmp_path / "src-words"
+    f = pack(tmp_path, tools=[("roll", "int roll() { return 0; }")])
+    for n, text in texts_:
+        (d / n).write_text(text, encoding="utf-8")
+    (d / "roll.c").write_bytes(hidden.encode())
+    (d / "pack.toml").write_text((d / "pack.toml").read_text() + "".join(f'[[file]]\npath = "{n}"\n' for n, _ in texts_))
+    PK.export_pack(d, f, Vault(env={}))
+    assert c.submit(f":pack add {f}")["ok"], errors(c)
+    lines = "\n".join(texts(c)).split("\n")
+    ours = [x for x in lines if not x.startswith("| ")]
+    assert ours == ["Pack words 1.0 (unsigned, anyone can have written it):", *(f"--- file {n}" for n, _ in texts_), "--- tool roll",
+                    "Nothing is built yet. :pack add words builds roll; :pack remove words deletes the pack."]
+    assert all(sum(1 if ch.isascii() else 2 for ch in x) <= 76 for x in lines if x.startswith("| "))      # none wraps at 80 columns
+    assert all(len(t) < 14_001 for t in texts(c)) and "AT THE END" in "".join(x[2:] for x in lines)
+
+
+def test_a_pack_tool_may_not_take_a_word_of_the_cockpit(ck, tmp_path):
+    c, rt = ck()
+    f = pack(tmp_path, tools=[("forget", "int forget() { return 0; }"), ("dir", "int dir() { return 0; }")])
+    assert not c.submit(f":pack add {f}")["ok"] and "forget, dir would hide" in errors(c)[-1]
+    assert not c.submit(":pack add words")["ok"] and rt.edit_calls == []
+
+
 def test_the_text_of_a_pack_never_reaches_a_prompt(ck, tmp_path):
     brain = FakeBrain("b", [reply(say="ok")])
     c, rt = ck(brain)

@@ -49,6 +49,7 @@ from .actions import TOOL_NAME, Action, parse_reply
 from .assoc import distinctive, looks_like_secret, mentions, order_by_relevance, words
 from .brains import TRANSPORT, BrainError, classify_task
 from .gate import Gate, defang, full_events
+from .gate import _show as gate_show
 from .gate import clip as _clip
 from .grown import followed_commands
 from .manifest import body_digest
@@ -216,6 +217,23 @@ class _Quoting(ValueError):
         self.trust = trust
 
 
+def _barred(text):
+    """A text of a pack as lines to show: each starts with a bar and none is wide enough to wrap in an ordinary terminal, so no part of it can
+    pass for a line of the cockpit; what a terminal would act on or hide is a visible escape, so nothing grows when it is drawn."""
+    out = []
+    for line in text.replace("\r\n", "\n").split("\n"):
+        line = gate_show(line.expandtabs(4))
+        n = 72 if line.isascii() else 36                  # a wide character takes two columns
+        out += [f"| {line[i:i + n]}" for i in range(0, max(len(line), 1), n)]
+    return out
+
+
+def _not_of(pack, built):
+    """The names in `built` ({tool: source}) that this pack does not hold with that source: they came from another version of it."""
+    now = {t.name: t.source for t in pack.tools}
+    return sorted(n for n, source in built.items() if now.get(n) != source)
+
+
 class _Denied(_Fail):
     """The policy or the gate forbids an action: not a failure of the line, so a reflex that meets it is skipped, not deleted."""
 
@@ -322,7 +340,7 @@ class Cockpit:
         self.runtime, self.router, self.store, self.net = runtime, router, store, net
         self.gate = gate or Gate.for_store(store)
         self.gate.web_tools = self._web_tools
-        self._packs_shown = set()              # digests of the packs whose sources were shown: :pack add NAME builds only those
+        self._packs_shown = {}                 # pack name -> digest of what was shown whole: :pack add NAME builds only that
         self._held = []                        # (action, trust, brain name) waiting for :approve
         self._held_named = frozenset()         # the grown commands the user's line named when they were held: what :approve checks a change of them against
         self._trust = Trust.KEYBOARD           # the author trust of what this turn performs (a typed line; a UI's own for its callbacks)
@@ -1791,11 +1809,11 @@ class Cockpit:
             raise _Quoting(str(e), Trust.WEB) from None        # it may name what the file holds
 
     def _pack_tools(self):
-        """{pack name: the tools in the journal that were built from a pack file}. The compiler of packs/pseudo has the `pack` key and no `web`."""
+        """{pack name: {tool: source}} of the tools in the journal that were built from a pack file. The compiler of packs/pseudo has the `pack` key and no `web`."""
         out = {}
         for e in self.runtime.tool_entries():
             if e.get("pack") and e.get("web"):
-                out.setdefault(e["pack"], []).append(e["name"])
+                out.setdefault(e["pack"], {})[e["name"]] = e.get("source")
         return out
 
     def _pack_list(self, state, _):
@@ -1803,9 +1821,11 @@ class Cockpit:
         built = self._pack_tools()
         lines = []
         for p in have:
-            done = built.pop(p.name, [])
+            done = built.pop(p.name, {})
             lines.append(f"{p.name} {p.version}  {p.summary}")
-            lines += [f"  {t.usage}" + ("" if t.name in done else "   (not built)") for t in p.tools]
+            lines += [f"  {t.usage}" + ("" if done.get(t.name) == t.source else "   (not built)") for t in p.tools]
+            if old := _not_of(p, done):
+                lines.append(f"  built from another version of this pack: {', '.join(old)} (:pack remove {p.name} removes all of it)")
         lines += [f"{n}: its file is gone, its tools are still here: {', '.join(tools)} (:pack remove {n})" for n, tools in sorted(built.items())]
         lines += [f"not a pack: {x}" for x in problems]
         self._say_out("\n".join(lines) or "no packs yet: :pack add FILE", ":pack list", Trust.WEB if lines else None)
@@ -1820,21 +1840,25 @@ class Cockpit:
         pack = next((p for p in packs.installed(state)[0] if p.name == name), None)
         if pack is None:
             raise ValueError(f"no pack named {name} is installed; to install one from a file: :pack add ./FILE")
-        done = self._pack_tools().get(name, [])
+        done = self._pack_tools().get(name, {})
+        if old := _not_of(pack, done):
+            raise ValueError(f"{', '.join(old)} was built from another version of {name}: :pack remove {name} first, then add the pack again")
         todo = [t for t in pack.tools if t.name not in done]
         if not todo:
             self._say_out(f"{name}: " + ("its tools are built already" if done else "it holds no tools"), ":pack add")
             return
         if taken := [t.name for t in todo if t.name in self.runtime.commands()]:
             raise ValueError(f"{name} is installed but not built: {', '.join(taken)} is a command already (:rm-cmd or :mv-cmd frees the name of a grown one)")
+        if taken := [t.name for t in todo if t.name in dialect.HOST_WORDS]:
+            raise ValueError(f"{name} is installed but not built: {', '.join(taken)} would hide a word that the cockpit itself understands")
         digest = body_digest(pack.body())
-        if digest not in self._packs_shown:
-            lines = [f"Pack {name} {pack.version} (unsigned, anyone can have written it): {pack.summary}"]
-            for head, text in [*((f.path, f.text) for f in pack.files), *((f"{t.name}: {t.usage}", t.source) for t in todo)]:
-                lines += [f"--- {head}", *(f"| {x}" for x in text.split("\n"))]      # the bar: no line of the pack can pass for one of ours
+        if self._packs_shown.get(name) != digest:
+            lines = [f"Pack {name} {pack.version} (unsigned, anyone can have written it):", *_barred(pack.summary)]
+            for head, text in [*((f"file {f.path}", f.text) for f in pack.files), *((f"tool {t.name}", f"{t.usage}\n\n{t.source}") for t in pack.tools)]:
+                lines += [f"--- {head}", *_barred(text)]
             for text in full_events(lines, f"Nothing is built yet. :pack add {name} builds {', '.join(t.name for t in todo)}; :pack remove {name} deletes the pack."):
                 self._emit("output", record=False, text=text, cmd=":pack add", tokens=0, seconds=0)
-            self._packs_shown.add(digest)
+            self._packs_shown[name] = digest
             return
         try:       # no usage line: user-code.tmk is read as the user's own words, and the pack's layer holds the pack's
             self._edit_tools([("build", t.name, t.source, "", {"pack": name, "web": True}) for t in todo], ":pack add")
@@ -1842,7 +1866,8 @@ class Cockpit:
             raise _Quoting(str(e), Trust.WEB) from None         # tc quotes the source
 
     def _pack_remove(self, state, name):
-        tools = self._pack_tools().get(name, [])       # the tools first: if the file stays, the same line can be typed again
+        self._packs_shown.pop(name, None)
+        tools = self._pack_tools().get(name, {})       # the tools first: if the file stays, the same line can be typed again
         if tools:
             self._edit_tools([("remove", t) for t in tools], ":pack remove")
         try:

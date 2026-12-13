@@ -444,13 +444,13 @@ trace record keeps commands, not outputs, so an optimization with no use of the 
 brain, like the awake ones, and a reflex can still be stale when a folder changed. `trace.tmk` and `evo.tmk` are not encrypted.
 
 **Using a pack** (`Cockpit._m_pack`, the file itself: "Packs" below). `:pack add FILE` installs the pack file and shows it whole: its texts and every
-source, each line behind a bar so that no line of the pack can pass for the cockpit's. Nothing is built by that. `:pack add NAME` then builds all its tools in one
+source, each line behind a bar and short enough not to wrap, so that no part of the pack can pass for the cockpit's words. Nothing is built by that. `:pack add NAME` then builds all its tools in one
 `Runtime.edit_tools` (all or none), and only a pack this session has shown: one installed from the command line, or swapped for another of the same
-name, is shown first. A name that is a command already is refused, never replaced. The journal entries carry `pack` (its name) and `web`, so what the
+name, is shown first. A name that is a command already is refused, never replaced, and so is a word the cockpit itself acts on (`forget`, `dir`: `dialect.HOST_WORDS`). The journal entries carry `pack` (its name) and `web`, so what the
 tools print is web text, their source reaches a brain as web text, evolution leaves them alone, and `:pack remove NAME` finds them: it deletes
 the tools, then the file. The usage lines of a pack stay in the pack's own layer (`:explain NAME`). A pack holds source, not weights, so it is compiled for
 the Base ROM that is here and a new Base ROM keeps its tools. `packs/textkit` is an example.
-Limits: a pack is not signed and its tools are not sandboxed: they can read and write every file of the ramfs. The dry run of a build already runs them once.
+Limits: a pack is not signed and its tools are not sandboxed: they can read every file of the ramfs (a grown tool cannot open one to write; `>` on your line can). The dry run of a build already runs them once.
 
 ### Trust
 - A brain has no tools and no shell. Its whole reach is the action list, inside the kernel's ramfs. Its one write to a layer is

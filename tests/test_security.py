@@ -571,7 +571,7 @@ def test_what_the_user_splits_up_passes_and_so_do_these_known_misses():
 
 
 # ------------------------------------------------------------------------------------------------------------------ linear time
-N = 50_000
+N = 100_000
 SHAPES = {
     "run": "a" * N, "digits": "1" * N, "digit-space": "1 " * (N // 2), "digit-dash": "4-" * (N // 2), "dashes": "-" * N, "spaces": " " * N,
     "newlines": "\n" * N, "base64": "AB+/" * (N // 4), "unicode": "ü9" * (N // 2), "words": "hello world " * (N // 12),
