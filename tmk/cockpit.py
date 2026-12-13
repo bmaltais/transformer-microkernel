@@ -20,7 +20,14 @@ is its answer: no reflex, no memory answer, no learning, and English "forget X" 
 facts the user said (`:remember`, "remember that X") and, through the remember action, facts a brain quotes from the line the user
 typed in the same turn: text from a file, a page or a mini-app can never be promoted. Any change of the facts puts every reflex on
 probation. Forgetting (exact id, subject or text only) removes a fact from the layer files and from this object's history, recent
-turns, events and drawn UIs. close() saves the layers only when no turn is still running."""
+turns, events and drawn UIs. close() saves the layers only when no turn is still running.
+
+Milestone 5 (optional too: None switches each off). trace.tmk keeps one record per typed line without attachments that ran or was answered
+(never a meta line, a UI callback, a mini-app, a cancelled turn or a refused secret); `:forget` reaches it before it changes memory. `:sleep`
+runs a pass of tmk/sleep.py as an ordinary turn, and `start_sleep(minutes)` runs one per idle period on a thread: the pass reads and writes
+the layers only through _commit(), which takes the turn lock without waiting (a typed line, a UI event or cancel() stops the pass first, and a
+turn waits a moment for a commit that holds the lock rather than fail with Busy). `:evolve`, `:devolve`, `:evolution` and `:compile` are typed
+meta lines only: no brain action and no UI callback reaches them, because they change the tools."""
 
 from __future__ import annotations
 
@@ -36,11 +43,15 @@ from collections import OrderedDict, deque
 from . import dialect, ui_schema
 from .actions import Action, ActionError, parse_reply
 from .assoc import distinctive, looks_like_secret, mentions, order_by_relevance, words
-from .brains import BrainError, classify_task
+from .actions import TOOL_NAME
+from .brains import TRANSPORT, BrainError, classify_task
 from .memory import SECRET
 from .reflex import key as reflex_key
 from .shell import sanitize
+from .sleep import IdleLoop, Sleeper
 from .store import check_path, open_store
+from .trace import KEYBOARD
+from .userfs import quote
 from .ui_schema import (
     MARK,
     UIError,
@@ -64,10 +75,15 @@ _CORRECTION = re.compile(r"^(no[,.!]|wrong\b|that'?s not\b|that is not\b)", re.I
 _BRAIN_PATHS = ("/memory/", "/notes/")   # where a brain may persist; /ui, /sys are the cockpit's
 _TEXT_TYPES = {"application/json", "application/xml", "application/javascript", "application/x-yaml", "application/toml"}
 _META = (":pins", ":open NAME", ":pin NAME", ":unpin NAME", ":notes", ":brains", ":stats", ":help",
-         ":remember TEXT", ":recall WORDS", ":forget WHAT", ":memory", ":reflexes")
+         ":remember TEXT", ":recall WORDS", ":forget WHAT", ":memory", ":reflexes",
+         ":sleep", ":evolve NAME", ":evolution", ":devolve NAME", ":compile NAME FILE")
 _MEMORY_KINDS = ("remember", "recall", "forget")
 FACTS_CHARS = 1500                 # characters of remembered facts in a prompt
 CLOSE_WAIT = 10                    # seconds close() waits for a running turn before it leaves the layers as they are
+TRACE_SAVE_SECONDS = 3.0           # the longest the newest turns of the trace wait for their write
+COMMIT_WAIT = 2.0                  # seconds a turn waits for the commit of an idle pass that holds the turn lock (a few milliseconds)
+PSEUDO = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "packs", "pseudo", "pseudo.c")
+EVOLVE_USAGE = ":evolve NAME   (make a grown tool cheaper)   or   :evolve NAME TASK -- COMMAND => OUTPUT [-- COMMAND => OUTPUT ...]   (a new tool)"
 HELP = """Type a command (ls -al, Get-ChildItem, cat f), plain English, or ! to force the kernel and ? to force a brain.
 :pins          list pinned UIs        :open NAME   open a pinned UI
 :pin NAME      pin the last UI        :unpin NAME  remove a pin
@@ -76,6 +92,11 @@ HELP = """Type a command (ls -al, Get-ChildItem, cat f), plain English, or ! to 
 :remember TEXT keep a fact            :recall WORDS  what is remembered about them
 :forget WHAT   forget a fact (id, subject or whole text) or a learned line
 :memory        facts kept             :reflexes    lines answered without a brain
+:sleep         learn from recent turns (reflexes and facts) now; --sleep MINUTES does it when you are away
+:evolve NAME   every brain tries to make a grown tool cheaper; only a proven winner is installed
+:evolve NAME TASK -- COMMAND => OUTPUT   a new tool, written by every brain and judged on your examples (more examples: -- COMMAND => OUTPUT)
+:evolution     the tools evolved so far   :devolve [NAME]   put the tool back as it was before its last evolution
+:compile NAME FILE   build a tool from pseudocode in the kernel file FILE (no brain; builds the compiler the first time)
 Ctrl+C         cancel the running turn"""
 
 TINY_C_EXAMPLE = """int lines(int argc, char **argv) {
@@ -223,10 +244,16 @@ def _textual(resp):
 
 
 class Cockpit:
-    def __init__(self, runtime, router, store, net=None, reflexes=None, memory=None):
-        """reflexes: a tmk.reflex.Reflexes, memory: a tmk.memory.Memory; None switches that layer off."""
+    def __init__(self, runtime, router, store, net=None, reflexes=None, memory=None, trace=None, reload=None, evolution=None):
+        """reflexes: a tmk.reflex.Reflexes, memory: a tmk.memory.Memory, trace: a tmk.trace.Trace, evolution: a tmk.evo.Evolution; None switches
+        that part off. reload() gives a fresh (Reflexes, Memory) read from the files: the check at the end of a sleep pass. Sleep needs a trace and a reload."""
         self.runtime, self.router, self.store, self.net = runtime, router, store, net
-        self.reflexes, self.memory = reflexes, memory
+        self.reflexes, self.memory, self.trace, self.evolution = reflexes, memory, trace, evolution
+        self._rec = None                       # this turn's trace record while it is built: line, cwd (from before), commands, brain; None = none
+        self._turn_thread, self._commits = None, 0      # the thread that holds the turn lock as a turn; the commits waiting for or holding it
+        self._idle, self._trace_timer = None, None      # the sleep loop (start_sleep); the pending write of the trace
+        self._sleeper = (Sleeper(trace, reflexes, memory, self._sleep_ask, runtime.commands, self._folder, self._commit, reload=reload,
+                                 grown=runtime.tools) if trace is not None and reload is not None else None)
         self._hits = self._brain_calls = 0     # telemetry: reflex hits and brain.ask() calls
         self._typed = None                     # the line the user typed in this turn (None for a UI event): what a remember action may quote
         self._last_rx = None                   # the reflex line the previous turn used or taught: an explicit correction drops it
@@ -242,7 +269,8 @@ class Cockpit:
         self._meta = {"pins": self._m_pins, "open": self._m_open, "pin": self._m_pin, "unpin": self._m_unpin,
                       "notes": self._m_notes, "brains": self._m_brains, "stats": self._m_stats, "help": self._m_help,
                       "remember": self._m_remember, "recall": self._m_recall, "forget": self._m_forget, "memory": self._m_memory,
-                      "reflexes": self._m_reflexes}
+                      "reflexes": self._m_reflexes, "sleep": self._m_sleep, "evolution": self._m_evolution, "devolve": self._m_devolve}
+        self._raw = {"evolve": self._m_evolve, "compile": self._m_compile}   # these take the rest of the line as typed
         self._ui_verbs = {"open": self._open_entry, ":open": self._m_open_arg}   # the only local verbs a payload may call
 
     # ---- events ---------------------------------------------------------------------------------------------------------
@@ -298,10 +326,12 @@ class Cockpit:
         return self._turn_of(f"[ui] {text}", [], lambda: self._callback(kind, text, app), app=app)
 
     def _turn_of(self, label, names, body, remember=None, app=False):
-        if not self._turn_lock.acquire(blocking=False):
+        self._touch()      # the user is here: a sleep pass in flight stops before anything else
+        if not self._turn_lock.acquire(blocking=False) and not (self._commits and self._turn_lock.acquire(timeout=COMMIT_WAIT)):
             raise Busy("a turn is already running")
         try:
-            self._cancel, self._running = threading.Event(), True
+            self._turn_thread = threading.get_ident()
+            self._cancel, self._running, self._rec = threading.Event(), True, None
             self._turn += 1
             t0, ok, cancelled = time.monotonic(), False, False
             self._context = list(self._recent)[-6:]          # what the prompt shows as "recent turns": before this input
@@ -322,12 +352,34 @@ class Cockpit:
                     self._status("cancelled")
                 else:
                     self._emit("error", text=f"{type(e).__name__}: {e}")
+            if self._rec is not None and not cancelled:
+                self._record_turn(ok)
             return self._emit("done", ok=ok and not cancelled, cancelled=cancelled, seconds=round(time.monotonic() - t0, 3))
         finally:
-            self._running = False
+            self._running, self._turn_thread, self._rec = False, None, None
             self._turn_lock.release()
+            self._touch()      # the idle period starts when the turn ends
+
+    def _touch(self):
+        idle = self._idle
+        if idle is not None:
+            idle.touch()
+
+    def _record_turn(self, ok):
+        rec, self._rec = self._rec, None
+        if self.trace.add(rec["line"], rec["cwd"], rec["cmds"], rec["brain"], ok, KEYBOARD) is not None and self._trace_timer is None:
+            # A save of a full trace takes about 7 ms, a kernel line about 1: it is written a few seconds after the first turn it holds, at
+            # :forget, before a pass and at close. A kill loses at most what the last TRACE_SAVE_SECONDS saw.
+            self._trace_timer = threading.Timer(TRACE_SAVE_SECONDS, self._trace_flush)
+            self._trace_timer.daemon = True
+            self._trace_timer.start()
+
+    def _trace_flush(self):
+        self._trace_timer = None
+        self._save(self.trace, "trace")
 
     def cancel(self):
+        self._touch()
         if not self._running:
             return False
         self._cancel.set()
@@ -354,6 +406,8 @@ class Cockpit:
             if done is not None:
                 return done
             intent = dialect.Intent("ask", text)       # memory is off, or "forget X" matched nothing: the normal route
+        if self.trace is not None and not atts and not answering and intent.kind != "fetch":
+            self._rec = {"line": intent.text if intent.kind == "ask" else text, "cwd": self.runtime.cwd(), "cmds": [], "brain": ""}
         if intent.kind == "run":
             return self._guard(Action("run", {"cmd": intent.text}))
         if intent.kind == "details":
@@ -405,8 +459,8 @@ class Cockpit:
         retry = time.monotonic() - prev[1] <= RETRY_SECONDS and difflib.SequenceMatcher(None, prev[0], low).ratio() >= 0.8
         # a habit typed again is served by its reflex: no sign that the brain that taught it was wrong
         habit = self.reflexes is not None and self.reflexes.serves(text, self.runtime.cwd(), self.runtime.commands())
-        if explicit or (retry and not habit):
-            self.router.correct_last()
+        if (explicit or (retry and not habit)) and self.router.correct_last() and self.trace is not None:
+            self.trace.correct_last()
 
     # ---- reflexes and memory --------------------------------------------------------------------------------------------
     def _reflex_turn(self, text):
@@ -524,6 +578,8 @@ class Cockpit:
                 for gone in (rx.forget_line(what), rx.forget_words(traces) if traces else None):
                     if gone:
                         lines, damaged = lines + gone.lines, damaged + gone.damaged
+            if self.trace is not None and (traces or lines):
+                self.trace.forget([*traces, *([what] if lines else [])])      # the file before memory: the pass of sleep reads it
             facts = mem.forget(what, by_id=explicit) if traces else None    # the reflexes first: a failure leaves the fact found
         except OSError as e:
             raise ValueError(f"not forgotten: {e}; try again") from None
@@ -607,6 +663,8 @@ class Cockpit:
         teach = learn and self.reflexes is not None and not ran
         before = (self.runtime.cwd(), self.runtime.commands()) if teach else None
         for i, brain in enumerate(brains):
+            if self._rec is not None:
+                self._rec["brain"] = brain.name
             ok, fail, cmds = self._attempt(brain, task, text, atts, ran, fail)
             if ok:
                 if teach:
@@ -741,6 +799,8 @@ class Cockpit:
         self._check_cancel()
         if res.get("aborted"):
             raise _Fail(f"`{cmd}` was aborted ({res['aborted']}) and its state rolled back")
+        if self._rec is not None and not res.get("missing"):
+            self._rec["cmds"].append(cmd)
         res = {**res, "text": self._with_grown(cmd, res["text"])}
         bad = self._show(res["text"], cmd, res)
         if res.get("missing"):
@@ -882,6 +942,8 @@ class Cockpit:
         table = [[r["name"], r["type"], r["size"]] for r in rows]
         text = _grid(["name", "type", "size"], table) if table else "(empty)"
         self._emit("output", text=text, cmd="ls" if path == "." else f"ls {path}", tokens=0, seconds=0)
+        if self._rec is not None:
+            self._rec["cmds"].append("ls" if path == "." else f"ls {path}")
         block = {"type": "table", "columns": ["name", "type", "size"], "rows": table}
         if _SAFE_PATH.match(path):
             block["on_row"] = {"run": "open " + ("" if path in (".", "") else path.rstrip("/") + "/") + "{name}"}
@@ -935,6 +997,8 @@ class Cockpit:
     def _meta_line(self, text):
         name, *args = text[1:].split()
         fn = self._meta.get(name)
+        if fn is None and name in self._raw:
+            args, fn = text[1:].partition(" ")[2].strip(), self._raw[name]
         if fn is None:
             self._emit("error", text=f"unknown meta command :{name}; try :help")
             return False
@@ -1022,6 +1086,146 @@ class Cockpit:
         rows = [[r.line, "; ".join(r.cmds), r.cwd or "anywhere", r.seen, "live" if r.live else "learning"] for r in self.reflexes.list()]
         self._table("Reflexes", "reflexes", ":reflexes", ["line", "commands", "where", "seen", "state"], rows, "no reflexes yet: a line a brain answers the same way three times becomes one")
 
+    # ---- sleep ----------------------------------------------------------------------------------------------------------
+    def _m_sleep(self, args):
+        if self._sleeper is None:
+            raise ValueError("sleep needs the trace and the reflex layer or the memory: this session has none")
+        self._say_out(self._sleeper.run(self._cancel).text, ":sleep")
+
+    def start_sleep(self, minutes):
+        """Run a sleep pass whenever the user has been away for `minutes` and there is something to learn. A pass may call a brain."""
+        if self._sleeper is None:
+            raise ValueError("sleep needs the trace and the reflex layer or the memory: this session has none")
+        if self._idle is None:
+            self._idle = IdleLoop(self._sleeper, minutes * 60, notify=self._status)     # a status event outside a turn
+            self._idle.start()
+
+    def _sleep_ask(self, prompt, cancel):
+        """(brain name, its raw answer) from the brain the router puts first for a command. A transport failure counts against it on the
+        scorecard; an answer does not (nobody judged it). BrainError when there is none or it fails."""
+        brains = self.router.rank("command")
+        if not brains:
+            raise BrainError(self._no_brain("command", False))
+        brain, t0 = brains[0], time.monotonic()
+        self._save(self.trace, "trace")      # the pass marks records it has slept on: the file holds them first
+        if self._turn_thread == threading.get_ident():      # :sleep is a turn: the spinner says what it waits for
+            self._working(brain.name, 1, "sleeping")
+        self._brain_calls += 1
+        try:
+            return brain.name, brain.ask(self._system(), prompt, (), cancel=cancel)
+        except BrainError as e:
+            if str(e).startswith(TRANSPORT):
+                self.router.record(brain, "command", False, round(time.monotonic() - t0, 3), str(e))
+            raise
+
+    def _folder(self, cwd):
+        """The names in a folder from the cached listing (the kernel is not asked), None when the folder is not there any more."""
+        base = cwd.rstrip("/")
+        parent, _, name = base.rpartition("/")
+        if base and name + "/" not in (p[len(parent) + 1:] for p in self.runtime.paths(parent + "/")):
+            return None
+        return [p[len(base) + 1:] for p in self.runtime.paths(base + "/")]
+
+    def _commit(self, fn):
+        """fn() under the turn lock; False (fn not run) when a turn is on. The turn that calls this IS the lock's holder: it just runs fn."""
+        if self._turn_thread == threading.get_ident():
+            fn()
+            return True
+        with self._lock:
+            self._commits += 1      # a turn that finds the lock taken waits for a commit, but not for another turn
+        try:
+            if not self._turn_lock.acquire(blocking=False):
+                return False
+            try:
+                fn()
+                return True
+            finally:
+                self._turn_lock.release()
+        finally:
+            with self._lock:
+                self._commits -= 1
+
+    # ---- evolution and pseudocode ---------------------------------------------------------------------------------------
+    def _need(self, what):
+        if what is None:
+            raise ValueError("evolution is off in this session")
+        return what
+
+    def _m_evolve(self, rest):
+        from .evo import parse_request
+        evo = self._need(self.evolution)
+        try:
+            request = parse_request(rest)
+        except ValueError as e:
+            raise ValueError(f"{e}\nusage: {EVOLVE_USAGE}") from None
+        res = evo.run(request, self._cancel, lambda t: self._status(t, working=True, brain="evolve"))
+        self._say_out(res.text, ":evolve")
+        if res.candidates:
+            cols = ["brain", "verdict", "tokens", "seconds", "why"]
+            rows = [[_cell(c.get(k, "")) for k in cols] for c in res.candidates]
+            self._emit_ui({"title": f"Evolution of {request.name}", "blocks": [{"type": "table", "columns": cols, "rows": rows}]}, view="evolve")
+        self._check_cancel()
+
+    def _m_evolution(self, args):
+        cols = ["run", "when", "tool", "brain", "verdict", "tokens", "digest", "state"]
+        rows = [[r["run"], time.strftime("%Y-%m-%d %H:%M", time.localtime(r["time"])), r["tool"], r["brain"], r["verdict"],
+                 r["tokens"] if r["tokens"] is not None else "", r["digest"], "undone" if r["undone"] else "installed" if r["promoted"] else ""]
+                for r in self._need(self.evolution).rows()]
+        self._table("Evolution", "evolution", ":evolution", cols, rows, "no evolution yet: :evolve NAME")
+
+    def _m_devolve(self, args):
+        evo = self._need(self.evolution)
+        self._say_out(evo.undo(self._one(args, ":devolve [NAME]") if args else None), ":devolve")
+
+    def _m_compile(self, rest):
+        name, _, path = rest.partition(" ")
+        path = path.strip()
+        if not (name and path):
+            raise ValueError("usage: :compile NAME FILE   (FILE: a kernel file with pseudocode)")
+        if not TOOL_NAME.match(name):
+            raise ValueError(f"{name!r} is not a tool name: [a-z][a-z0-9_]{{0,11}}")
+        if path != sanitize(path) or any(ord(c) < 32 or ord(c) == 127 for c in path) or len(path) > 200:
+            raise ValueError("the file name holds control characters or is too long")
+        self._pseudo_ready()
+        self._status(f"compiling {path}", working=True, brain="compile")
+        out = self.runtime.run_apart(f"pseudo {quote(path)}")
+        self._check_cancel()
+        if not out["ok"]:
+            raise ValueError(out["error"])
+        text = out["text"]
+        if not text.strip():
+            raise ValueError(f"pseudo printed nothing for {path}: is it empty, or not there?")
+        if text.startswith("pseudo:"):
+            raise ValueError(text.strip().splitlines()[0])
+        self._status(f"building {name}", working=True, brain="compile")
+        built = self.runtime.build(name, text)
+        self._check_cancel()
+        if not built.get("ok"):
+            raise ValueError(f"the program from {path} did not build: {built.get('stage')}: {built.get('error')}")
+        self._say_out(f"built {name} from {path} ({len(text)} bytes of Tiny C, no brain)", ":compile")
+
+    def _pseudo_ready(self):
+        """The compiler is the grown tool `pseudo` of packs/pseudo, built once on the first :compile. One with that name that is not
+        that pack's is the user's own: never replaced."""
+        entry = next((e for e in self.runtime.tool_entries() if e.get("name") == "pseudo"), None)
+        if entry is not None:
+            if entry.get("pack") != "pseudo":
+                raise ValueError("a tool named pseudo that you built is in the way: :compile needs the pseudocode compiler under that name")
+            return
+        if "pseudo" in self.runtime.commands():
+            raise ValueError("pseudo is a command of the kernel: :compile needs the pseudocode compiler under that name")
+        try:
+            with open(PSEUDO, encoding="ascii") as f:
+                source = f.read()
+        except OSError as e:
+            raise ValueError(f"the pseudocode compiler (packs/pseudo/pseudo.c) cannot be read: {e}") from None
+        self._status("building the pseudocode compiler (once, from packs/pseudo/pseudo.c)", working=True, brain="compile")
+        built = self.runtime.build("pseudo", source, tag={"pack": "pseudo"})
+        self._check_cancel()
+        if not built.get("ok"):
+            raise ValueError(f"the pseudocode compiler did not build: {built.get('stage')}: {built.get('error')}")
+        self._say_out("built the pseudocode compiler (pseudo, from packs/pseudo/pseudo.c)", ":compile")
+
     # ---- history, completion, telemetry ---------------------------------------------------------------------------------
     @property
     def history(self):
@@ -1054,6 +1258,8 @@ class Cockpit:
                 pool |= {m.split()[0] for m in _META}
         elif words[0] in (":open", ":unpin", ":pin") and len(words) == 2:
             pool = set(self.pins())
+        elif words[0] in (":evolve", ":devolve") and len(words) == 2:
+            pool = set(self.runtime.tools())
         else:
             pool = set(self.runtime.paths(word))
         return sorted(p for p in pool if p.startswith(word))
@@ -1064,18 +1270,24 @@ class Cockpit:
     def telemetry(self):
         return {**self.runtime.stats(), "busy": self._running, "brain": self._brain, "net": self.net is not None,
                 "reflexes": self.reflexes.live() if self.reflexes is not None else 0, "reflex_hits": self._hits,
-                "brain_calls": self._brain_calls, "memories": self.memory.count() if self.memory is not None else 0}
+                "brain_calls": self._brain_calls, "memories": self.memory.count() if self.memory is not None else 0,
+                "sleep": "off" if self._idle is None else "asleep" if self._idle.due_in() <= 0 else "waiting"}
 
     def close(self):
         """Ends a running turn, saves the history and, once no turn is running, both layers; closes the weights. Safe to call twice."""
         if self._closed:
             return
         self._closed = True
+        if self._idle is not None:
+            self._idle.stop()      # before the layers are saved: a pass writes them
+        timer = self._trace_timer
+        if timer is not None:
+            timer.cancel()
         self.cancel()
         got = self._turn_lock.acquire(timeout=CLOSE_WAIT)
         try:
             self._save_history()
-            for layer in (self.reflexes, self.memory) if got else ():     # a turn still running may be changing them
+            for layer in (self.reflexes, self.memory, self.trace) if got else ():     # a turn still running may be changing them
                 if layer is not None:
                     self._save(layer, "", quiet=True)
         finally:
@@ -1097,12 +1309,18 @@ def open_cockpit(opts):
     runtime = Runtime(state, threads=getattr(opts, "threads", 1), **{k: v for k, v in (
         ("turn_max_tokens", getattr(opts, "turn_max_tokens", 0)), ("turn_timeout_ms", getattr(opts, "turn_timeout_ms", 0))) if v})
     store = open_store(runtime.state)     # after the mount: a damaged user-fs.tmk has been set aside by then
+    from .evo import Evolution
     from .memory import Memory
     from .reflex import Reflexes
+    from .trace import Trace
     abi = runtime.shell.base_abi     # the hash the runtime's shell computed for the kernel it runs: no second pass over the weights
-    reflexes, memory = Reflexes(runtime.state, abi), Memory(runtime.state, abi)
-    ck = Cockpit(runtime, Router(brains, store), store, net, reflexes, memory)
-    for note in (*runtime.notes, reflexes.note, memory.note):
+    reflexes, memory, trace = Reflexes(runtime.state, abi), Memory(runtime.state, abi), Trace(runtime.state, abi)
+    router = Router(brains, store)
+    ck = Cockpit(runtime, router, store, net, reflexes, memory, trace, lambda: (Reflexes(runtime.state, abi), Memory(runtime.state, abi)))
+    ck.evolution = evolution = Evolution(runtime, brains, router, trace, runtime.state, abi, ck._system)   # noqa: SLF001 - the same module
+    if getattr(opts, "sleep", 0):
+        ck.start_sleep(opts.sleep)
+    for note in (*runtime.notes, reflexes.note, memory.note, trace.note, evolution.note):
         if note:
             ck._say_out(note, "startup")
     return ck

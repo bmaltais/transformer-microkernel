@@ -108,6 +108,8 @@ def cockpit_args(ap):
     ap.add_argument("--brains", default=None, help="brain registry (TOML; default <state-dir>/brains.toml, else the claude CLI if installed)")
     ap.add_argument("--net", action="store_true", help="allow the cockpit's curl and a brain's fetch (off by default)")
     ap.add_argument("--net-allow", action="append", default=[], metavar="HOST", help="host a brain may fetch (repeatable; needs --net)")
+    ap.add_argument("--sleep", type=int, default=None, metavar="MINUTES",
+                    help="when you have been away this long, learn from what you did (reflexes and facts); a pass may call a brain, so it is off without this")
 
 
 def cockpit_main(a):
@@ -255,6 +257,10 @@ def main():
         return
     if a.net_allow and not a.net:
         ap.error("--net-allow needs --net")
+    if a.sleep is not None and a.sleep < 1:
+        ap.error("--sleep MINUTES must be at least 1")
+    if a.sleep and not (a.tui or a.ui):
+        ap.error("--sleep belongs to the cockpit: add --tui or --ui")
     if not 0 <= a.ui_port <= 65535:
         ap.error("--ui-port must be between 0 and 65535")
     if not (0.0 < a.min_gain < 1.0):

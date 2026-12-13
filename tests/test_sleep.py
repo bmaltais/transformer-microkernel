@@ -467,7 +467,8 @@ def test_a_full_disk_keeps_the_lines_of_a_fact_for_the_next_pass(w, monkeypatch)
     rep = w.run()
     assert rep.facts == 0 and "memory not saved" in rep.text and len(w.tr.records()) == 1 and M.NAME not in os.listdir(w.st.path)
     monkeypatch.undo()
-    assert w.run().facts == 0 and fresh_fact(w, "my editor") == "my editor is vim"          # asked again; the fact was in memory, now on disk
+    assert w.mem.count() == 0                                # told but not on disk: not in memory either
+    assert w.run().facts == 1 and fresh_fact(w, "my editor") == "my editor is vim"          # asked again
 
 
 def test_the_check_takes_out_a_reflex_the_file_does_not_hold(w, monkeypatch):

@@ -590,6 +590,23 @@ class Runtime:
                 self._cleanup()
             return res
 
+    def run_apart(self, line):
+        """The standard output of one kernel line that only reads (a compiler run on a file), as {"ok", "text", "error"}. The turn is
+        undone afterwards, like the scans of the completion cache: no scratch file, no pending line, no history, the cwd and the
+        files as they were. It may use a build step's tokens (BUILD_TURN_TOKENS), and a cancel stops it."""
+        if "\n" in line or len(line.encode()) > LINE_MAX:
+            return {"ok": False, "text": "", "error": f"one line of at most {LINE_MAX} bytes"}
+        with self._op("run_apart"):
+            self._refresh(BUILD_TURN_TOKENS)
+            try:
+                with self._armed(BUILD_TURN_TOKENS) as sh, self._cancellable_turns():
+                    self._stop_if_cancelled()
+                    self._step_limit(sh)
+                    text = strip_echo(self._peek(sh, sanitize(line)))
+            except Aborted as a:
+                return {"ok": False, "text": "", "error": _abort_text(a.reason, "tc", BUILD_TURN_TOKENS)}
+            return {"ok": True, "text": text, "error": ""}
+
     def _step_limit(self, sh):
         """Arm the watchdog for the next build step: BUILD_TURN_TOKENS, or what is left of the session. Returns the limit."""
         limit = self._budget(BUILD_TURN_TOKENS)

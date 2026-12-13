@@ -535,7 +535,10 @@ class Tui(App):
         elif kind == "error":
             self.note(f"error: {text}", "err")
         elif kind == "status":
-            self.status = clean(text)
+            if self.turn:
+                self.status = clean(text)
+            else:      # outside a turn (a sleep pass says what it learned): the bar shows nothing then, so it is a line
+                self.note(text)
         elif kind == "done":
             if ev.get("cancelled"):
                 self.note(f"cancelled after {ev.get('seconds') or 0:.1f} s", "warn")

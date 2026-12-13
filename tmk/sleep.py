@@ -24,7 +24,6 @@ from dataclasses import dataclass, field
 from .actions import ActionError, parse_reply
 from .assoc import mentions, tokens, words
 from .brains import BrainError
-from .memory import CAPACITY as MEMORY_CAPACITY
 from .reflex import REPEATS, key
 from .trace import KEYBOARD, MODEL
 
@@ -226,18 +225,24 @@ class Sleeper:
 
         def write():
             live_ids = {r["id"] for r in self._trace.records()}      # a :forget since the read drops the record: its fact must not come back
-            known = False
+            ids = {}
             for text, rid in picked.values():
-                status = self._add_fact(text) if rid in live_ids else None
+                status, fact = self._add_fact(text) if rid in live_ids else (None, None)
                 if status == "new":
-                    new[text] = rid
-                known = known or status == "already"      # in memory since a write that failed, maybe: write again
-            if new and self._reflexes is not None:
+                    new[text], ids[text] = rid, fact
+            if not new:
+                return
+            self._save(errors, self._memory)
+            if errors:      # told but not on disk: memory must say what the report says, so they come out again
+                for fact in ids.values():
+                    self._memory.erase(fact)
+                new.clear()
+                return
+            if self._reflexes is not None:
                 self._reflexes.probation()               # the facts changed: the commands were chosen knowing other things
-            if new or known:
-                self._save(errors, self._memory, self._reflexes if new else None)
+                self._save([], self._reflexes)           # a failure keeps the probation in memory: the cockpit's next save writes it
         self._commit_now(write)
-        if errors:      # in memory but not on disk: the cockpit's next save writes it; the lines are asked about again
+        if errors:      # the lines are asked about again
             self._rep.notes.append(f"memory not saved: {errors[0]}")
             return
         self._rep.facts += len(new)
@@ -260,18 +265,15 @@ class Sleeper:
                 and not (_negated(line) and not _negated(text)))
 
     def _add_fact(self, text):
-        """"new" or "already" when text is a fact now, else None. It never replaces a fact (the old one comes back at once, under the
-        turn lock) and never evicts one."""
+        """("new", id) or ("already", id) when text is a fact now, else (None, None). It never replaces a fact and never evicts one."""
         mem = self._memory
-        if mem.count() >= MEMORY_CAPACITY:
-            return None
+        if mem.full() or mem.would_replace(text):
+            return None, None
         try:
             told = mem.tell(text, pinned=False)
         except ValueError:      # a secret, a question, LayerFull (every slot pinned)
-            return None
-        if told.status == "replaced":
-            mem.tell(told.old, pinned=False)
-        return told.status if told.status in ("new", "already") else None
+            return None, None
+        return (told.status, told.id) if told.status in ("new", "already") else (None, None)
 
     # ---- b. reflexes -----------------------------------------------------------------------------------------------------
     def _reflex_stage(self, done, live, added):
