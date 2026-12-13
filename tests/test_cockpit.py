@@ -24,6 +24,7 @@ class FakeRuntime:
         self.outputs, self.block, self.started, self.cancelled = {}, None, threading.Event(), threading.Event()
         self.build_result = {"ok": True, "stage": "done", "error": "", "post": True}
         self.closed, self.grown, self.limit = False, set(), 511
+        self.parents = {}
 
     def run(self, cmd):
         if len(cmd.encode()) > self.limit:
@@ -40,10 +41,11 @@ class FakeRuntime:
     def details(self, path="."):
         return [{"name": n, "type": t, "size": s} for n, t, s in self.files]
 
-    def write_file(self, path, text):
-        if len(text) > 131071 or not text.isascii():
+    def write_file(self, path, text, parents=False):
+        if len(text) > 1023 or not text.isascii():
             raise ValueError("file too big or not ASCII")
         self.written[path] = text
+        self.parents[path] = parents
 
     def build(self, name, source):
         self.builds.append(name)
@@ -691,6 +693,95 @@ def test_real_router_and_real_store_keep_a_scorecard_across_cockpits(tmp_path):
     ck.submit("tell me a joke!")                       # a retry: the first pass turns into a fail
     row = Router([brain], store).scores()[0]
     assert (row["tries"], row["passes"]) == (2, 1)
+
+
+# ---- Issue #22: persist must reach the live kernel -------------------------------------------------------------------------
+def test_persist_also_writes_the_note_into_the_kernels_files_with_its_folders(make):
+    brain = FakeBrain("b", [reply({"kind": "persist", "path": "/notes/hello.txt", "text": "<h1>Hello, world!</h1>"})])
+    ck, rt = make(brain)
+    assert ck.submit("save a hello page")["ok"]
+    assert rt.written == {"/notes/hello.txt": "<h1>Hello, world!</h1>"} and rt.parents == {"/notes/hello.txt": True}
+    assert ck.store.get("/notes/hello.txt") == b"<h1>Hello, world!</h1>" and texts(ck) == ["saved /notes/hello.txt"]
+
+
+def test_a_note_the_kernel_cannot_hold_stays_a_note_and_the_brain_and_user_are_told(make):
+    brain = FakeBrain("b", [reply({"kind": "persist", "path": "/memory/long.txt", "text": "x" * 2000}, {"kind": "run", "cmd": "pwd"})])
+    ck, rt = make(brain)
+    assert ck.submit("remember this")["ok"]
+    assert ck.store.get("/memory/long.txt") == b"x" * 2000 and rt.written == {}
+    assert "not in the kernel's files" in texts(ck)[0] and "file too big" in texts(ck)[0]
+
+
+# ---- Issue #21 ------------------------------------------------------------------------------------------------------------
+def test_a_multi_round_turn_reports_a_working_status_with_the_step_until_done(make):
+    brain = FakeBrain("claude", [json.dumps({"say": "", "actions": [run("ls")], "more": True}), reply({"kind": "run", "cmd": "pwd"}),])
+    ck, _ = make(brain)
+    assert ck.submit("look around then tell me")["ok"]
+    ev = ck.events()
+    st = [e for e in ev if e["type"] == "status"]
+    assert [e["text"] for e in st] == ["claude is working… step 1", "claude is working… step 2: reading the results"]
+    assert all(e["working"] and e["brain"] == "claude" for e in st) and [e["step"] for e in st] == [1, 2]
+    assert ev[-1]["type"] == "done" and all(e["id"] < ev[-1]["id"] for e in st)
+
+
+def test_a_repair_round_says_so(make):
+    brain = FakeBrain("claude", ["not json", reply(say="ok")])
+    ck, _ = make(brain)
+    ck.submit("do it")
+    assert [e["text"] for e in ck.events() if e["type"] == "status"][-1] == "claude is working… step 2: fixing an error (1/2)"
+
+
+def github_commits(n=5, per=5200):
+    """What api.github.com/.../commits?per_page=n looks like: every commit carries dozens of *_url members."""
+    return json.dumps([{"sha": f"{i:040d}", "commit": {"message": f"commit number {i}", "pad": "p" * per}, "html_url": f"https://github.com/x/y/commit/{i}",
+                        "author": {"login": "bmaltais", "avatar_url": "https://a/" + "u" * 60}} for i in range(1, n + 1)], indent=2)
+
+
+def test_one_fetch_of_five_github_commits_fits_the_next_prompt_whole(make):
+    pytest.importorskip("tmk.net")
+    body = github_commits().encode()
+    assert 25_000 < len(body) < 40_000
+    net = FakeNet(Resp(type="application/json", body=body))
+    brain = FakeBrain("b", [json.dumps({"say": "", "actions": [{"kind": "fetch", "url": "https://api.github.com/repos/x/y/commits?per_page=5"}],
+                                         "more": True}), reply(say="table drawn")])
+    ck, _ = make(brain, net=net)
+    assert ck.submit("fetch the latest commits and draw a table")["ok"] and len(brain.calls) == 2 and len(net.calls) == 1
+    prompt = brain.calls[1][1]
+    for i in range(1, 6):
+        assert f"{i:040d}" in prompt and f"commit number {i}" in prompt     # none of the five is clipped
+    assert "more characters]" not in prompt
+
+
+def test_a_fetch_over_the_budget_loses_only_api_link_noise(make):
+    body = json.loads(github_commits(5, per=9000))
+    out = C._compact_json(json.dumps(body, indent=2), 32_000)
+    assert len(out) > 32_000 - 9_000 and "avatar_url" not in out and "html_url" in out and "*_url members left out" in out
+    assert all(f"commit number {i}" in out for i in range(1, 6))
+    assert C._compact_json("not json {", 10) == "not json {" and C._compact_json('{"a": [1, 2]}', 100) == '{"a":[1,2]}'
+
+
+def test_a_brain_fetch_is_a_working_status_and_a_folded_output_but_a_users_curl_is_neither(make):
+    pytest.importorskip("tmk.net")
+    net = FakeNet(Resp(body=b"line\n" * 50))
+    brain = FakeBrain("b", [reply({"kind": "fetch", "url": "https://example.com/p"}, say="got it")])
+    ck, _ = make(brain, net=net)
+    assert ck.submit("get the page")["ok"]
+    out = [e for e in ck.events() if e["type"] == "output"][0]
+    assert out["fold"] is True and out["chars"] == 250 and any(e.get("text", "").startswith("fetching https://example.com/p") for e in ck.events())
+    assert ck.submit("curl https://example.com/p")["ok"]
+    out = [e for e in ck.events() if e["type"] == "output"][-1]
+    assert "fold" not in out and [e["type"] for e in ck.events() if e["turn"] == 2] == ["input", "output", "done"]
+
+
+def test_help_lists_the_commands_grown_at_run_time_below_the_kernels_own(make):
+    ck, rt = make()
+    rt.cmds.add("help")
+    rt.outputs["help"] = "cmds: help uname ls\nops: ; | > >> < &\n"
+    assert ck.submit("help")["ok"] and texts(ck)[-1] == "cmds: help uname ls\nops: ; | > >> < &\n"     # nothing grown: as before
+    rt.grown.update({"primes", "hello"})
+    assert ck.submit("help")["ok"] and texts(ck)[-1] == "cmds: help uname ls\nops: ; | > >> < &\ngrown: hello primes\n"
+    rt.outputs["cat help"] = "grown: not mine"
+    assert ck.submit("cat help")["ok"] and texts(ck)[-1] == "grown: not mine"       # only the \`help\` command itself
 
 
 # ---- real Runtime, scripted brain ------------------------------------------------------------------------------------------

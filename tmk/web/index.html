@@ -15,6 +15,9 @@
   <section id="term" aria-label="Prompt and transcript">
     <div id="transcript" role="log" aria-live="polite" aria-relevant="additions" aria-busy="true" tabindex="0" aria-label="Transcript"></div>
     <form id="prompt" autocomplete="off">
+      <div id="working" role="status" aria-live="polite" hidden>
+        <span id="spin" aria-hidden="true"></span><span id="working-text"></span><span id="working-time"></span>
+      </div>
       <div id="chips" aria-label="Attachments"></div>
       <div id="hints" aria-live="polite"></div>
       <div id="row">

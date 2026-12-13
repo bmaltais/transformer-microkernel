@@ -78,10 +78,27 @@ function note(text, isErr = false) {
   noteTimer = setTimeout(() => ($("st-note").textContent = busy ? "working" : ""), 6000);
 }
 
+let busySince = 0, workTimer = null, workText = "working…";
+
+function paintWorking() {
+  const secs = Math.max(0, Math.floor((Date.now() - busySince) / 1000));
+  $("working-text").textContent = workText;
+  $("working-time").textContent = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
+}
+
 function setBusy(b) {
+  if (b && !busy) { busySince = Date.now(); workText = "working…"; }
   busy = b;
   $("stop").disabled = !b;
   $("st-note").textContent = b ? "working" : "";
+  // The unmistakable part: while a turn runs (a brain's several rounds, a fetch, a build) a spinner, what it is doing now and a
+  // clock stay above the prompt, in the title and in the placeholder; they go only with the `done` event.
+  $("working").hidden = !b;
+  line.placeholder = b ? "working… (Stop or Ctrl+C cancels)" : "";
+  document.title = (b ? "⏳ " : "") + "tmk-os";
+  clearInterval(workTimer);
+  workTimer = b ? setInterval(paintWorking, 1000) : null;
+  if (b) paintWorking();
   if (!b && liveEl) { liveEl.remove(); liveEl = null; }
 }
 
@@ -116,7 +133,15 @@ function onEvent(ev) {
       break;
     case "output": {
       const bits = [ev.cmd, ev.tokens != null ? `${ev.tokens} tokens` : null, typeof ev.seconds === "number" ? `${ev.seconds.toFixed(2)} s` : null];
-      add("out", h("pre", { text: ev.text }), h("div", { class: "meta", text: bits.filter(Boolean).join(" · ") }));
+      const meta = h("div", { class: "meta", text: bits.filter(Boolean).join(" · ") });
+      const lines = String(ev.text).split("\n").length;
+      // A page a brain fetched is its raw material, not the answer: a closed one-line summary, the text one click away.
+      if (ev.fold || (/^curl /.test(ev.cmd || "") && String(ev.text).length > 1500)) {
+        add("out", h("details", { class: "fold" }, h("summary", { text: `${ev.cmd} · ${lines} lines · ${ev.chars || String(ev.text).length} characters (click to show)` }),
+          h("pre", { text: ev.text })), meta);
+      } else {
+        add("out", h("pre", { text: ev.text }), meta);
+      }
       break;
     }
     case "say":
@@ -129,6 +154,7 @@ function onEvent(ev) {
     case "status":
       if (!liveEl) liveEl = add("live", "");
       liveEl.textContent = ev.text;
+      if (busy) { workText = ev.text; paintWorking(); }
       break;
     case "error":
       add("err", ev.text);

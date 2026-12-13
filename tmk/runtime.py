@@ -389,12 +389,26 @@ class Runtime:
         if self._pend_tokens > PENDING_SYNC_TOKENS:
             self._sync()
 
-    def write_file(self, path, text):
+    def write_file(self, path, text, parents=False):
         """Write text into a ramfs file (through echo lines, so the pending lines and the saved files have it).
+        parents=True first makes the folders of an absolute path that are missing (the kernel's mkdir takes one level at a time).
         ValueError when the kernel cannot hold it or refuses it."""
         cmds = write_cmds(path, text)
+        folders = [path.rsplit("/", i)[0] for i in range(path.count("/") - 1, 0, -1)] if parents and path.startswith("/") else []
         with self._op("write_file"):
-            self._refresh(len(cmds) * BUILD_LINE_TOKENS)
+            self._refresh((len(cmds) + len(folders)) * BUILD_LINE_TOKENS)
+            with self._st:
+                known = set(self._dirs)
+            for d in folders:
+                if d in known:
+                    continue
+                self.shell.turn_max_tokens = self._budget()
+                step = self.shell.run(f"mkdir {quote(d)}")
+                if step.get("aborted"):
+                    raise Aborted(step["aborted"])
+                if strip_echo(step["stdout"]).strip():   # it exists already (the cached listing can be short) or cannot be made
+                    continue
+                self._remember(f"mkdir {quote(d)}", step["generated_tokens"])
             for c in cmds:   # not cancellable: a cancel between the lines would leave half a file
                 self.shell.turn_max_tokens = self._budget()
                 step = self.shell.run(c)

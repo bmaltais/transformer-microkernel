@@ -29,6 +29,8 @@ LEAVE_WAIT = 2.0      # seconds to wait for a cancelled turn before leaving anyw
 MAX_ATTACH = 10 * 1024 * 1024
 MAX_CHARS = 20000     # per event: a runaway output must not freeze the transcript
 MAX_ROWS = 1000       # transcript widgets kept
+FOLD_LINES = 6        # lines of a page a brain fetched that the transcript keeps; the rest is one summary line
+SPIN = "|/-\\"          # the busy bar's spinner: plain ASCII, it must draw in any terminal
 HELP = "Enter sends, Tab completes, Ctrl+R searches history, Ctrl+C cancels, Ctrl+D leaves"
 _ESC = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[PX^_][^\x1b]*\x1b\\|\x1b.?")
 _CTRL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
@@ -393,7 +395,7 @@ class Tui(App):
             names = ev.get("attachments") or []
             self.note("> " + text + (f"   (attached: {', '.join(map(str, names))})" if names else ""), "bold")
         elif kind == "output":
-            self.note(text.rstrip("\n"), "")
+            self.note(self.folded(text.rstrip("\n"), ev) if ev.get("fold") else text.rstrip("\n"), "")
         elif kind == "say":
             self.note(f"{ev.get('brain') or 'brain'}: {text}", "")
         elif kind == "error":
@@ -407,6 +409,16 @@ class Tui(App):
                 self.note("turn failed", "bold red")
         elif kind == "ui" and not ev.get("view"):   # a view repeats what was just printed: the text is enough here
             self.show_ui(ev)
+
+    @staticmethod
+    def folded(text: str, ev: dict) -> str:
+        """A page a brain fetched is raw material for its next step: its first lines and a summary, not a screenful of JSON that
+        looks like an answer. The brain has all of it; `curl -o FILE URL` keeps a copy."""
+        rows = text.split("\n")
+        if len(rows) <= FOLD_LINES and len(text) <= 600:
+            return text
+        head = "\n".join(r if len(r) <= 160 else r[:160] + "..." for r in rows[:FOLD_LINES])
+        return f"{head}\n[... {ev.get('cmd') or 'fetch'}: {len(rows)} lines, {ev.get('chars') or len(text)} characters; the brain has the whole text]"
 
     def show_ui(self, ev: dict):
         p, uid = ev.get("payload") or {}, ev.get("ui")
@@ -436,7 +448,10 @@ class Tui(App):
     def state(self) -> str:
         if self.saving:
             return "saving..."
-        return f"BUSY {seconds(time.monotonic() - self.since)} {self.status}".rstrip() if self.turn else "idle"
+        if not self.turn:
+            return "idle"
+        spin = SPIN[int(time.monotonic() * 4) % len(SPIN)]    # turns while the turn runs: a still bar means a stuck screen, not a done turn
+        return f"BUSY {spin} {seconds(time.monotonic() - self.since)} {self.status}".rstrip()
 
     def refresh_status(self):
         try:
