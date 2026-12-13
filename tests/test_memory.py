@@ -289,6 +289,9 @@ def test_forgotten_carries_every_text_erased_in_any_copy(st):
     f = m.forget("my editor")
     assert f.forgotten == ["my editor is emacs"] and set(f.traces) == {"my editor is emacs", "my editor is vim"}
     assert m.forget("my editor") == M.Forgotten([], [])
+    m.tell("my shell is fish")                                                              # a value replaced in this session is a trace too
+    m.tell("my shell is zsh")
+    assert set(m.forget("my shell").traces) == {"my shell is zsh", "my shell is fish"}
 
 
 def test_context_lists_ranked_facts_then_the_rest_newest_first_and_only_whole_facts(st):

@@ -91,6 +91,7 @@ class Memory:
     def __init__(self, state, base_abi, capacity=CAPACITY):
         self._file = LayerFile(state, NAME, LayerType.MEMORY, base_abi, capacity, _valid, lambda v: [v["text"]])
         self._assoc, _, self.note = self._file.load()
+        self._replaced = {}   # address -> the texts this session replaced: not in any file copy, but a history may still hold them
 
     def tell(self, text, pinned=True):
         """Remember a fact. Returns Told. ValueError (with the reason, never the secret) for a question, an empty or too long text, control
@@ -117,6 +118,8 @@ class Memory:
             return Told("kept", i, old, old)
         i, _ = a.write(address, content_of(content_words(text)), {"text": text}, pinned=pinned)
         self._check(i, address, text)
+        if old is not None:
+            self._replaced.setdefault(address, []).append(old)
         return Told("new" if old is None else "replaced", i, text, old)
 
     def _check(self, i, address, text):
@@ -156,6 +159,9 @@ class Memory:
             used += len(text) + 1
         return out
 
+    def count(self):
+        return len(self._assoc.slots)
+
     def all(self):
         """Every fact as Row(id, text, pinned), newest first."""
         s = self._assoc.slots
@@ -182,7 +188,8 @@ class Memory:
         texts = [s[i].value["text"] for i in target]
         addresses = {s[i].address for i in target}
         traces = self._file.purge(self._assoc, lambda sl: sl.address in addresses or sl.value["text"] in texts)
-        return Forgotten(texts, [], traces)
+        older = [t for a in addresses for t in self._replaced.pop(a, [])]
+        return Forgotten(texts, [], list(dict.fromkeys([*traces, *older])))
 
     def save(self):
         """Write the layer if it changed. An OSError (disk full) leaves the previous file valid and this object usable."""

@@ -278,6 +278,17 @@ def _no_constant(name):
     raise ValueError(f"{name} in a value")
 
 
+def order_by_relevance(query, texts):
+    """The indexes of texts, those that share words with the query first (best first, the same IDF-weighted overlap as Assoc.rank), then
+    the others in the order given. Used to clip a prompt block so that what is cut is the least relevant."""
+    a = Assoc(max(len(texts), 1))
+    for i, t in enumerate(texts):
+        a.slots[i] = Slot((i,), content_of(content_words(t)), {})
+    ranked = [i for _, i in a.rank(content_of(content_words(query)))]
+    seen = set(ranked)
+    return ranked + [i for i in range(len(texts)) if i not in seen]
+
+
 class LayerFile:
     """One layer file in a state dir. load() -> (Assoc, stored base_abi_hash | None, note), save(assoc), purge(assoc, match, texts).
     Nothing is written until save() has something to write: an unused state dir gets no file."""
