@@ -195,7 +195,7 @@ def test_dump_refuses_a_ramfs_it_cannot_describe(shell):
 def test_engines_agree_after_a_dma_mount(args, monkeypatch):
     """After a DMA mount every engine gives the stdout, tokens and POST of a typed mount (typed on the fast engine only)."""
     seed, fs = nonce(), make_fs({"/home/u/q": TREE["/home/u/q"], "/home/u/empty": b"", "/home/u/deep/f": "é\n".encode()})
-    cmds = [f"post {seed}", "cat /home/u/q"][args == ("--no-fastpath",):]   # post takes 15 s on the dense engine; bench/engine_bench.py runs it there
+    cmds = [f"post {seed}", "cat /home/u/deep/f"][args == ("--no-fastpath",):]   # post takes 15 s on the dense engine; bench/engine_bench.py runs it there
     with LiveShell(checkpoint="", extra_args=args) as a, LiveShell(checkpoint="") as b:
         assert dma.mount(a, fs)["via"] == "dma"
         typed_mount(b, fs, monkeypatch)
