@@ -554,3 +554,26 @@ def test_c3_each_undo_names_the_change_it_takes_back_not_the_undo_before_it(st, 
         reasons.append(M.Manifest.decode(L.read_layer(path_of(st, kind)).manifest).changelog[0].reason)
     said = [layer.undo("user") for _ in range(2)]      # the first change has no slot: it was written to a file that did not exist
     assert said == [f"undid: {reasons[2]}", f"undid: {reasons[1]}"]
+
+
+def test_c2_a_change_checks_only_the_apps_it_changes(st):
+    """32 apps of 64 KB took 6 s to check again for one `:key`: an entry whose definition is unchanged is kept as it is."""
+    seen = []
+
+    def counting(defn):
+        seen.append(defn["title"])
+        fake_validate(defn)
+    ui = U.UILayer(st, H, validate=counting, trial=fake_trial)
+    for i in range(5):
+        step_ui(ui, i)
+    seen.clear()
+    ui.configure({"keys": {"f7": "app:a1"}}, "user")
+    assert seen == []
+    step_ui(ui, 2)
+    assert seen == []                                           # nothing changed: nothing is written, nothing is checked
+    ui.put_app("a3", {**APP, "title": "Three"}, "user")
+    assert sorted(seen) == ["Three", "Three"]                   # once for the change, once for what is offered
+    seen.clear()
+    ui.put_app("a3", {**APP, "title": "Three"}, "host")      # the same definition by another author: the entry is new, its definition is not checked again
+    assert seen == [] and ui.apps()["a3"].by == "host"
+    assert {n: e.definition["title"] for n, e in ui.apps().items()}["a4"] == "App 4"

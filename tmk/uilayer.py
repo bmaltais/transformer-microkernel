@@ -151,7 +151,7 @@ class UILayer(LiveLayer):
     Error = UILayerError
 
     def __init__(self, state, base_abi, validate=None, trial=None):
-        self._validate, self._trial, self._offered = validate, trial, {}
+        self._validate, self._trial, self._offered, self._verdicts = validate, trial, {}, {}
         super().__init__(state, base_abi, NAME, "ui", {"apps": {}, "config": {}}, _check, SUMMARY, _capabilities)
 
     def _checkers(self):
@@ -161,15 +161,26 @@ class UILayer(LiveLayer):
         return self._validate, self._trial
 
     def _reindex(self):
+        """What is offered, from the document. A definition is checked once: the verdict on one that is the same as at the last reindex is kept (a
+        change of one app, or of a key, does not check the other 31 again). The document is never changed in place, so it can be kept as the key."""
         validate, _ = self._checkers()
-        offered, bad = {}, []
+        offered, bad, verdicts = {}, [], {}
         for n, e in self._doc["apps"].items():
-            try:
-                _refuse(f"app {n}", validate, e["def"])
-                offered[n] = Entry(copy.deepcopy(e["def"]), e["by"], e["web"])
-            except ValueError as err:
-                bad.append(str(err))
-        self._offered = offered
+            seen = self._verdicts.get(n)
+            if seen is None or seen[0] != e["def"]:
+                try:
+                    _refuse(f"app {n}", validate, e["def"])
+                    seen = (e["def"], "", Entry(copy.deepcopy(e["def"]), e["by"], e["web"]))
+                except ValueError as err:
+                    seen = (e["def"], str(err), None)
+            elif seen[2] is not None and (seen[2].by, seen[2].web) != (e["by"], e["web"]):
+                seen = (e["def"], "", Entry(seen[2].definition, e["by"], e["web"]))
+            verdicts[n] = seen
+            if seen[2] is not None:
+                offered[n] = seen[2]
+            else:
+                bad.append(seen[1])
+        self._verdicts, self._offered = verdicts, offered
         unused = [f"{path}: {why}" for path, _, why in _usable(self._doc["config"])[1]]
         self._problems = "; ".join(filter(None, ["not offered: " + "; ".join(bad) if bad else "", "not used from config: " + "; ".join(unused) if unused else ""]))
 
