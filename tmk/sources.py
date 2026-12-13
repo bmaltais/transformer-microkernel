@@ -122,6 +122,12 @@ class Sources:
     def close(self):
         self._gpu.close()
 
+    def drop(self, *names):
+        """Forget the readings kept of these sources: the next read asks the reader again (`:forget`: a reading may hold the text that was forgotten)."""
+        with self._lock:
+            for n in names:
+                self._seen.pop(n, None)
+
     def read(self, names):
         """{name: value} of each source in `names`. One reader runs at a time (they keep what a rate needs), and none touches a cockpit lock."""
         out = {}

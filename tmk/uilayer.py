@@ -22,6 +22,7 @@ from dataclasses import dataclass
 
 from .livelayer import LiveError, LiveLayer, keys_in, merge, one_line, whole, word
 from .manifest import Capability
+from .security import Trust
 
 NAME = "ui.tmk"
 APP_NAME = re.compile(r"[a-z][a-z0-9_]{0,15}")
@@ -169,6 +170,15 @@ class UILayer(LiveLayer):
             cfg = self._doc["config"]
         return {"keys": {**DEFAULT_KEYS, **copy.deepcopy(cfg.get("keys", {}))}, "layout": {**copy.deepcopy(DEFAULT_LAYOUT), **copy.deepcopy(cfg.get("layout", {}))},
                 "autostart": list(cfg.get("autostart", []))}
+
+    def text_trust(self):
+        """What the text this layer puts in a manifest or a note is worth (an app's `about`, the sentence about an entry that is not offered, who changed
+        what), read from the raw document, so an entry that is not offered counts: WEB when any app is tagged web, MODEL when a brain wrote one, else
+        None (the user's and the host's own words)."""
+        with self._lock:
+            self.poll()
+            apps = list(self._doc["apps"].values())
+        return Trust.WEB if any(e["web"] for e in apps) else Trust.MODEL if any(e["by"].startswith("brain:") for e in apps) else None
 
     def keys(self):
         """f1..f10 -> what the key does (a built-in name, app:NAME, pin:NAME or none)."""

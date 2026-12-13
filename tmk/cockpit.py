@@ -320,9 +320,14 @@ def _compact_json(text, n):
     return out + (f" [{dropped[0]} *_url members left out]" if dropped[0] else "")
 
 
-def _layers_trust(infos):
-    """WEB when a pack is among the layers a text speaks of (its summary is an outsider's), else None (the default)."""
-    return Trust.WEB if any(i.name.startswith(introspect.PACKS + "/") for i in infos) else None
+def _layers_trust(infos, ui=None):
+    """The trust of a text that speaks of these layers: WEB when a pack is among them (its summary is an outsider's), and for ui.tmk what `ui` says
+    (UILayer.text_trust; WEB when this session has no such layer to ask: unknown); else None (the default)."""
+    if any(i.name.startswith(introspect.PACKS + "/") for i in infos):
+        return Trust.WEB
+    if any(i.name == "ui" for i in infos):
+        return ui() if ui else Trust.WEB
+    return None
 
 
 def _grid(columns, rows):
@@ -422,7 +427,13 @@ class Cockpit:
             return [e for e in self._events if e["id"] > since]
 
     def _emit(self, type_, trust=None, record=True, **fields):
-        """`trust` is what the prompts that quote this text count it as (LOCAL when not given); `record=False` keeps it out of them."""
+        """`trust` is what the prompts that quote this text count it as (LOCAL when not given); `record=False` keeps it out of them. An input and an
+        output carry `low`, the trust of whoever chose what they say (the turn's, and the action's): a panel an app reads (tmk/metrics.py) hides
+        the text of one below LOCAL."""
+        if type_ == "input":
+            fields.setdefault("low", int(trust))
+        elif type_ == "output":
+            fields.setdefault("low", int(self._cur))
         if isinstance(fields.get("text"), str):
             fields["text"] = defang(fields["text"])      # no screen is driven by a page, and nothing hides in a sequence a terminal swallows
         with self._lock:
@@ -473,31 +484,36 @@ class Cockpit:
         return self._turn_of(f"[ui] {text}", [], lambda: self._callback(kind, text, kind == "ask", f"the app {app}"), app=kind == "ask", trust=trust)
 
     def peek(self, cmd, trust):
-        """A quiet line of an app: a read of the kernel's files whose text goes to the app. The gate judges it first (`Gate.judge`, with the app's
-        trust); it must write nothing, redirect nothing, splice nothing, run none of tc tas persist write post, and be known (not opaque), else
+        """A quiet line of an app: a read of the kernel's files whose text goes to the app. The gate judges it (`Gate.judge`, with the app's
+        trust) under the turn lock, with the labels and the tools of that moment; it must write nothing, redirect nothing, splice nothing, run none of tc tas persist write post, and be known (not opaque), else
         the answer is a refusal that the window shows. It runs at most QUIET_TOKENS apart from the session (nothing stays in the context) under
         the turn lock, taken without waiting: a turn is on = skipped, and the app keeps its old value. A typed line that arrives meanwhile waits for
         the few milliseconds (as for a sleep pass); no event, history line, trace record, reflex or idle-timer touch is left. The trust of the
         answer is the app's lowered by what the line read, decided before it runs."""
         if self._closed:
             return Quiet(None, trust)
-        try:
-            if not isinstance(cmd, str) or not cmd.isprintable():
-                raise ValueError("a quiet line is one printable line")
-            self.runtime.check_line(cmd)
-            v = self.gate.judge(Action("run", {"cmd": cmd}), trust, self.runtime.cwd(), self.runtime.tools())
-        except ValueError as e:
-            return Quiet(None, trust, str(e))
-        fx = v.fx
-        why = (v.why if v.kind != "ok" else "it would write files" if fx.writes else "it would splice code" if fx.splice or fx.code
-               else f"what it does is not known ({fx.opaque})" if fx.opaque else P.quiet_problem(cmd))
-        if why:
-            return Quiet(None, trust, f"a quiet line only reads: {why}")
-        low, found = min(trust, self.gate.read_trust(fx)), []
-        if not self._commit(lambda: found.append(self.runtime.run_apart(cmd, QUIET_TOKENS, "read"))):
-            return Quiet(None, low)
-        res = found[0]
-        return Quiet(res["text"], low) if res["ok"] else Quiet(None, low, f"the line did not finish: it may use {QUIET_TOKENS // 10**6}M kernel tokens")
+        if not isinstance(cmd, str) or not cmd.isprintable():
+            return Quiet(None, trust, "a quiet line is one printable line")
+        found = []
+
+        def read():      # all of it under the turn lock: what the files, their labels, the tools and the folder are is what the line will read
+            try:
+                self.runtime.check_line(cmd)
+                v = self.gate.judge(Action("run", {"cmd": cmd}), trust, self.runtime.cwd(), self.runtime.tools())
+            except ValueError as e:
+                return found.append(Quiet(None, trust, str(e)))
+            fx = v.fx
+            why = (v.why if v.kind != "ok" else "it would write files" if fx.writes else "it would splice code" if fx.splice or fx.code
+                   else f"what it does is not known ({fx.opaque})" if fx.opaque else P.quiet_problem(cmd))
+            if why:
+                return found.append(Quiet(None, trust, f"a quiet line only reads: {why}"))
+            low = min(trust, self.gate.read_trust(fx))
+            try:
+                res = self.runtime.run_apart(cmd, QUIET_TOKENS, "read")
+            except Exception as e:   # noqa: BLE001 - an engine that died in a quiet line is that line's refusal, not a failure of whoever asked
+                return found.append(Quiet(None, low, f"the kernel could not answer ({type(e).__name__})"))
+            found.append(Quiet(res["text"], low) if res["ok"] else Quiet(None, low, f"the line did not finish: it may use {QUIET_TOKENS // 10**6}M kernel tokens"))
+        return found[0] if self._commit(read) else Quiet(None, trust)
 
     def ui_payload(self, ui):
         """The payload of a drawn UI as the cockpit holds it now (a renamed command is followed), or None when it is gone."""
@@ -1703,6 +1719,11 @@ class Cockpit:
         """Typed only: the user says that a file, folder, note or pin is theirs again. No action, UI callback or kernel line can say it."""
         self._say_out(self.gate.trust(self._one(args, ":trust PATH"), self.runtime.cwd()), ":trust")
 
+    def _ui_text_trust(self):
+        """What the text ui.tmk puts in a manifest is worth (an app's `about`, who changed what): the layer's own answer, None when this session has no
+        desktop (then _layers_trust says WEB: it cannot be known)."""
+        return self.desktop.ui.text_trust if self.desktop is not None else None
+
     def _infos(self):
         state = getattr(self.runtime, "state", None)
         if state is None:
@@ -1716,11 +1737,11 @@ class Cockpit:
         except ValueError:
             return None
         said = introspect.explain(infos, name)
-        return None if said is None else (said, _layers_trust([introspect.find(infos, name)]))
+        return None if said is None else (said, _layers_trust([introspect.find(infos, name)], self._ui_text_trust()))
 
     def _m_layers(self, args):
         infos = self._infos()
-        self._say_out(introspect.table(infos), ":layers", _layers_trust(infos))
+        self._say_out(introspect.table(infos), ":layers", _layers_trust(infos, self._ui_text_trust()))
         rows = [[i.name, i.type.name.lower(), i.manifest.summary if i.manifest else i.note] for i in infos]
         self._emit_ui({"title": "Layers", "blocks": [{"type": "table", "columns": ["name", "type", "what it is"], "rows": rows,
                                                        "on_row": {"run": ":explain {name}"}}]}, view="layers")
@@ -1785,7 +1806,7 @@ class Cockpit:
                  a["about"]] for a in found]
         notes = self._desk().ui.note
         self._say_out((_grid(["name", "title", "key", "", "by", "about"], rows) if rows else "no apps yet: ask for one, or :app NAME") + (f"\n{notes}" if notes else ""),
-                      ":apps", Trust.WEB if any(a["web"] for a in found) else Trust.MODEL if any(a["by"].startswith("brain:") for a in found) else None)
+                      ":apps", self._desk().ui.text_trust())      # the note quotes the entries that are not offered too: the raw document decides
         if rows:
             self._emit_ui({"title": "Apps", "blocks": [{"type": "table", "columns": ["name", "title", "key", "", "by", "about"], "rows": rows,
                                                          "on_row": {"run": ":app {name}"}}]}, view="apps")

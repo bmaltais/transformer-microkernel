@@ -59,6 +59,9 @@ class Sources:
     def close(self):
         pass
 
+    def drop(self, *names):
+        self.dropped = [*getattr(self, "dropped", []), *names]
+
 
 class Clock:
     def __init__(self):
@@ -273,14 +276,34 @@ def test_a_change_of_ui_tmk_by_anyone_replaces_the_definition_and_keeps_the_stat
 
 def test_a_definition_that_cannot_be_drawn_goes_back_with_a_note(world):
     w = world()
-    w.ui.put_app("c", {"title": "C", "state": {"d": 0}, "view": [{"type": "text", "text": "=str(d)"}]}, "user")
+    w.sources.values = {"host.cpu": {"total": 0.0}}
+    w.ui.put_app("c", {"title": "C", "view": [{"type": "text", "text": "fine"}]}, "user")
     wid = w.desk.open("c")
-    # a new definition whose trial passes (it starts from d = 1) but that cannot draw the state this window holds (d = 0, the same type, kept)
-    w.ui.put_app("c", {"title": "C2", "state": {"d": 1}, "view": [{"type": "text", "text": "=str(10 / d)"}]}, "user")
+    # the trial draws it with sample data and with none, and passes; the real reading is 0, and 10 / 0 cannot be drawn
+    w.ui.put_app("c", {"title": "C2", "data": {"c": "host.cpu"}, "view": [{"type": "text", "text": "=str(10 / if_none(c.total, 1))"}]}, "user")
     w.desk.sync()
     assert any("could not be drawn" in n and "went back" in n for n in w.desk.notes)
     assert w.ui.apps()["c"].definition["title"] == "C" and w.win(wid)["title"] == "C"          # the layer gave the previous definition back
     assert w.win(wid)["frame"]["error"] is None
+
+
+def test_a_good_change_is_not_reverted_for_a_state_that_does_not_fit_it(world):
+    """B5 of the review: a table of one column holding a stored row, a new definition of two columns. The trial passes (it starts from the new state)."""
+    w = world()
+    v1 = {"title": "Todo", "state": {"rows": []}, "on": {"add": {"args": ["t"], "do": [{"set": {"rows": "=push(rows, [t], 9)"}}]}}, "keys": {"a": ["add", "milk"]},
+          "view": [{"type": "table", "columns": ["task"], "rows": "=rows"}]}
+    v2 = {**v1, "title": "Todo 2", "on": {"add": {"args": ["t"], "do": [{"set": {"rows": "=push(rows, [t, 1], 9)"}}]}},
+          "view": [{"type": "table", "columns": ["task", "done"], "rows": "=rows"}]}
+    w.ui.put_app("todo", v1, "user")
+    wid = w.desk.open("todo")
+    w.desk.event(wid, w.win(wid)["frame"]["rev"], key="a")
+    assert w.win(wid)["frame"]["blocks"][0]["rows"] == [["milk"]]
+    assert w.ui.put_app("todo", v2, "user") is True
+    w.desk.sync()
+    assert w.ui.apps()["todo"].definition["title"] == "Todo 2"                  # the layer keeps the change
+    assert w.win(wid)["title"] == "Todo 2" and w.win(wid)["frame"]["error"] is None
+    assert w.win(wid)["frame"]["blocks"][0]["rows"] == []                         # drawn again from a fresh state
+    assert not any("went back" in n for n in w.desk.notes)
 
 
 def test_a_damaged_ui_tmk_while_a_window_is_open_does_not_hurt_it(world):
@@ -447,3 +470,124 @@ def test_threads_that_tick_open_change_the_layers_and_type_lines_never_deadlock(
         t.join(20)
     assert not any(t.is_alive() for t in threads), "a deadlock: a thread did not end"
     assert errors == []
+
+
+# ---- review of #27 (second pass): threads, changes and faults ---------------------------------------------------------------------------
+def test_b8_a_sync_that_read_an_older_version_cannot_put_it_over_a_newer_one(world):
+    """Thread A reads v2 from the layer and stops; v3 is written and another thread syncs; A goes on. The window must end on v3."""
+    w = world()
+    w.ui.put_app("c", tiny("v1"), "user")
+    wid = w.desk.open("c")
+    w.ui.put_app("c", tiny("v2"), "user")
+    read, go, real = threading.Event(), threading.Event(), w.ui.apps
+
+    def apps():
+        got = real()
+        if threading.current_thread().name == "A":
+            read.set()
+            assert go.wait(10)
+        return got
+    w.ui.apps = apps
+    a = threading.Thread(target=w.desk.sync, name="A")
+    a.start()
+    assert read.wait(10)
+    w.ui.put_app("c", tiny("v3"), "user")
+    b = threading.Thread(target=w.desk.sync, name="B")
+    b.start()
+    b.join(0.2)             # with the sync lock B waits for A here; without it B has finished: the result must be the same either way
+    go.set()
+    a.join(10)
+    b.join(10)
+    w.desk.sync()
+    assert not a.is_alive() and not b.is_alive()
+    assert w.win(wid)["title"] == "v3" and w.ui.apps()["c"].definition["title"] == "v3"
+    cfgs = [m for m in w.got if m["type"] == "config"]
+    assert [m["gen"] for m in cfgs] == sorted({m["gen"] for m in cfgs}) and cfgs[-1]["apps"][0]["title"] == "v3"      # the last config message is the newest
+
+
+def test_b8_messages_that_carry_a_gen_arrive_in_the_order_of_their_gens_under_threads(world):
+    w = world()
+    w.ui.put_app("c", tiny("v0"), "user")
+    wid = w.desk.open("c")
+    start, errors = threading.Barrier(4), []
+
+    def work(k):
+        try:
+            start.wait(10)
+            for n in range(25):
+                if k == 0:
+                    w.ui.put_app("c", tiny(f"v{n + 1}"), "user")
+                    w.ui.configure({"layout": {"side": 20 + n}}, "user")
+                else:
+                    w.desk.sync()
+                    w.desk.open("c")
+        except Exception as e:   # noqa: BLE001
+            errors.append(repr(e))
+    threads = [threading.Thread(target=work, args=(k,)) for k in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(30)
+    w.desk.sync()
+    gens = [m["gen"] for m in w.got if m["type"] in ("config", "open", "look")]
+    assert errors == [] and gens == sorted(gens) and len(set(gens)) == len(gens)
+    assert w.win(wid)["title"] == "v25" and [m for m in w.got if m["type"] == "config"][-1]["config"]["layout"]["side"] == 44
+
+
+def test_b9_a_fault_about_a_definition_no_longer_shown_is_ignored_and_one_change_is_sent_back_once(world):
+    w = world()
+    w.ui.put_app("c", tiny("A"), "user")
+    wid = w.desk.open("c")
+    w.ui.put_app("c", tiny("B"), "user")
+    w.desk.sync()
+    seen = w.win(wid)["frame"]["rev"]            # the frame two clients fail to draw
+    w.desk.fault(wid, "no canvas", rev=seen)     # the first goes back to A
+    assert w.ui.apps()["c"].definition["title"] == "A" and w.win(wid)["title"] == "A"
+    gen = w.ui.generation
+    w.desk.fault(wid, "no canvas", rev=seen)     # the second saw B: that is dealt with
+    assert w.ui.apps()["c"].definition["title"] == "A" and w.ui.generation == gen and w.win(wid)["title"] == "A"
+    w.desk.fault(wid, "no canvas")               # a client that does not say what it saw, and fails on A too: the window closes, B does not come back
+    assert w.ui.apps()["c"].definition["title"] == "A" and w.ui.generation == gen and w.desk.snapshot()["windows"] == []
+    wid = w.desk.open("c")
+    w.ui.put_app("c", tiny("C"), "user")         # a new change may be sent back again, once
+    w.desk.sync()
+    w.desk.fault(wid, "no canvas", rev=w.win(wid)["frame"]["rev"])
+    assert w.ui.apps()["c"].definition["title"] == "A"
+
+
+def test_m2_two_opens_of_one_app_at_once_make_one_window(world):
+    w = world()
+    w.ui.put_app("c", tiny("C"), "user")
+    both, real, ids = threading.Barrier(2), w.desk._app, []
+
+    def app(name, install):
+        win = real(name, install)
+        both.wait(10)            # both have made their window and neither has put it in the table
+        return win
+    w.desk._app = app
+    threads = [threading.Thread(target=lambda: ids.append(w.desk.open("c"))) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(10)
+    assert len(ids) == 2 and ids[0] == ids[1] and len(w.desk.snapshot()["windows"]) == 1
+
+
+def test_m5_the_quiet_reads_of_a_tick_count_in_its_cost(world, monkeypatch):
+    w = world()
+    w.ui.put_app("r", {"title": "R", "state": {"out": ""}, "tick": 250, "on": {"tick": {"do": [{"run": "wc f", "into": "out"}]}}, "view": [{"type": "text", "text": "=out"}]}, "user")
+    wid = w.desk.open("r")
+    monkeypatch.setattr(w.rt, "run_apart", lambda line, limit=0, stage="tc": (time.sleep(0.25), {"ok": True, "text": "x", "error": ""})[1])
+    w.clock.now += 0.3
+    w.desk.tick_once()
+    assert w.desk._wins[wid].due - w.clock.now >= 2.0
+
+
+def test_m6_a_hot_reload_that_adds_a_binding_reads_it_at_once_even_with_no_clock(world):
+    w = world()
+    w.sources.values = {"host.mem": {"percent": 41.5}}
+    w.ui.put_app("m", tiny("M"), "user")
+    wid = w.desk.open("m")
+    w.ui.put_app("m", {"title": "M", "data": {"mem": "host.mem"}, "view": [{"type": "text", "text": "=fmt(mem.percent, 1)"}]}, "user")
+    w.desk.sync()
+    assert w.text(wid) == "41.5"

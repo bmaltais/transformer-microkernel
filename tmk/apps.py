@@ -97,6 +97,10 @@ def _jtype(v):
         "list" if isinstance(v, list) else "object"
 
 
+def _host(defn) -> set:
+    return {s for s in bindings(defn).values() if s.startswith("host.")}
+
+
 def bindings(defn) -> dict:
     """name -> source (such as "host.cpu") of the data an app binds."""
     data = defn.get("data") if isinstance(defn, dict) else None
@@ -193,7 +197,7 @@ class _Check:
                     _fail(w, f"an app that binds host data cannot {'ask a brain' if kind == 'ask' else 'run a visible line (only a quiet read, with into)'}")
                 self.template(s[kind], names, f"{w}.{kind}")
                 if "into" in s:
-                    if s["into"] not in self.state:
+                    if not isinstance(s["into"], str) or s["into"] not in self.state:
                         _fail(w, f"into: {s['into']!r} is not a state variable")
                     self.into.add(s["into"])
             elif kind == "open":
@@ -262,7 +266,7 @@ class _Check:
         for i, b in enumerate(view):
             w = f"view[{i}]"
             t = b.get("type") if isinstance(b, dict) else None
-            if t not in ui_schema.BLOCK_KEYS or t == "html":
+            if not isinstance(t, str) or t not in ui_schema.BLOCK_KEYS or t == "html":
                 _fail(w, f"type must be one of {', '.join(k for k in ui_schema.BLOCK_KEYS if k != 'html')}")
             _only(b, ui_schema.BLOCK_KEYS[t] | {"type", "show", "span"}, w)
             if "show" in b:
@@ -272,9 +276,10 @@ class _Check:
             fields = set()
             if t == "form":
                 fs = b.get("fields")
-                fields = {f.get("name") for f in fs if isinstance(f, dict)} if isinstance(fs, list) else set()
-                for n in fields:
-                    _var(n, f"{w}.fields")
+                names = [f.get("name") for f in fs if isinstance(f, dict)] if isinstance(fs, list) else []
+                for n in names:
+                    _var(n, f"{w}.fields")      # before the set: an unhashable name would be a TypeError, not a sentence
+                fields = set(names)
             self.walk({k: x for k, x in b.items() if k not in ("type", "show", "span")}, self.names, w, fields)
 
     def keys(self):
@@ -395,8 +400,9 @@ def _coerce(field, v):
 class Instance:
     """One running app. Not a thread of its own: the host calls start/tick/event/result and reads frame(); a lock keeps the calls apart."""
 
-    def __init__(self, name, defn, clock=time.time):
-        validate_app(defn)
+    def __init__(self, name, defn, clock=time.time, checked=False):
+        if not checked:      # the trial makes hundreds of instances of one definition it has just validated
+            validate_app(defn)
         self.name, self._clock, self._lock = name, clock, threading.RLock()
         self.defn = json.loads(json.dumps(defn))
         self.state = copy.deepcopy(self.defn.get("state", {}))
@@ -459,16 +465,32 @@ class Instance:
                 self._build()
             return copy.deepcopy(self._cur)
 
-    def replace(self, defn) -> None:
-        """Hot reload: a state variable keeps its value when the new definition has it with the same JSON type; the rest start anew."""
+    def replace(self, defn, keep=True) -> bool:
+        """Hot reload: a state variable keeps its value when the new definition has it with the same JSON type; the rest start anew. True when
+        the whole state started anew: `keep=False` asks for it (the kept state cannot be drawn by the new definition), and it happens by itself
+        when the old definition bound host.* data that the new one does not (such data is only ever in an app that cannot ask a brain, so it
+        must not move into one that can). The host calls `start` after a fresh state."""
         validate_app(defn)
         with self._lock:
             new = json.loads(json.dumps(defn))
             start = new.get("state", {})
-            self.state = {k: self.state[k] if k in self.state and _jtype(self.state[k]) == _jtype(v) else copy.deepcopy(v) for k, v in start.items()}
+            fresh = not keep or not _host(self.defn) <= _host(new)
+            self.state = copy.deepcopy(start) if fresh else {k: self.state[k] if k in self.state and _jtype(self.state[k]) == _jtype(v) else copy.deepcopy(v)
+                                                              for k, v in start.items()}
             bound = bindings(new)
-            self.data = {n: self.data.get(n) if bindings(self.defn).get(n) == s else None for n, s in bound.items()}
+            self.data = {n: None if fresh else self.data.get(n) if bindings(self.defn).get(n) == s else None for n, s in bound.items()}
             self.defn, self.error, self._frames, self._cur, self._dirty = new, None, OrderedDict(), None, True
+            return fresh
+
+    def feed(self, data) -> None:
+        """New readings of the data sources, without running a handler (after a hot reload: an app with no clock would show none)."""
+        with self._lock:
+            self._set_data(data)
+
+    def holds(self, test) -> bool:
+        """True when `test(value)` is true of the state, the data, the error or any frame kept (`:forget` looks for a text everywhere the window keeps one)."""
+        with self._lock:
+            return any(test(v) for v in (self.state, self.data, self.error, *self._frames.values()))
 
     # -- running a handler
     def _into(self):
@@ -632,39 +654,70 @@ class Instance:
 
 # ---- the trial: what makes a definition safe to install ---------------------------------------------------------------------------------
 
+ACTIONS_MAX = 64          # distinct things a trial fires at most: what a definition asks of the layer's lock is bounded by us, not by its size
+TRIAL_SECONDS = 2.0       # a trial that takes longer refuses the app
+
+
+class _TooLong(Exception):
+    pass
+
+
 def _actions(frame, defn):
-    """Every way a user can act on this frame: each button, the first row of a table, each form, each key."""
-    acts = []
+    """Every way a user can act on this frame, one per distinct (handler, arguments): each button, the first row of a table, each form, each key.
+    256 buttons that call the same thing prove no more than one, and at most ACTIONS_MAX are tried."""
+    acts, seen = [], set()
+
+    def add(act, call):
+        key = json.dumps(call, sort_keys=True, default=str)
+        if key not in seen and len(acts) < ACTIONS_MAX:
+            seen.add(key)
+            acts.append(act)
     for b in frame["blocks"]:
         if b["type"] == "buttons":
-            acts += [{"block": b["id"], "item": n} for n in range(len(b["items"]))]
+            for n, item in enumerate(b["items"]):
+                add({"block": b["id"], "item": n}, item.get("on_click"))
         elif b["type"] == "table" and b["rows"] and b.get("on_row"):
-            acts.append({"block": b["id"], "item": 0})
+            add({"block": b["id"], "item": 0}, b["on_row"])
         elif b["type"] in ("form", "button"):
-            acts.append({"block": b["id"]})
-    return acts + [{"key": k} for k in defn.get("keys", {})]
+            add({"block": b["id"]}, b.get("submit") or b.get("on_click"))
+    for k, call in defn.get("keys", {}).items():
+        add({"key": k}, ["key", *call])
+    return acts
 
 
 def trial(defn) -> list:
     """Problems (plain sentences; empty = fine) found by opening the app with sample data and with every binding None, drawing it, ticking twice,
-    and firing everything a user can click or press and every `ready`. Runs nothing outside: effects are dropped."""
+    and firing everything a user can click or press (once per distinct handler and arguments) and every `ready`. Runs nothing outside: effects are
+    dropped. It runs under a layer's lock, so the work is bounded: TRIAL_SECONDS in all, and the app is refused when it takes longer."""
     try:
         validate_app(defn)
     except AppError as e:
         return [str(e)]
-    problems = []
+    problems, end = [], time.monotonic() + TRIAL_SECONDS
     try:
         for label, data in (("with sample data", {n: SOURCES[s] for n, s in bindings(defn).items()}), ("with no data", {n: None for n in bindings(defn)})):
-            found = _try(defn, data)
+            found = _try(defn, data, end)
             problems += [f"{label}: {p}" for p in found if f"{label}: {p}" not in problems]
+    except _TooLong:
+        problems.append(f"trial: it took more than {TRIAL_SECONDS:g} seconds to try, so the app does too much; make its view or its handlers smaller")
     except Exception as e:  # noqa: BLE001 - a trial must answer, whatever is wrong with the definition
         problems.append(f"trial: failed with {type(e).__name__}: {str(e)[:100]}")
     return problems[:8]
 
 
-def _try(defn, data):
+def _shown(inst):
+    """The frame as it is now, not a copy: a trial only reads it (a copy of a big frame is most of what a trial costs)."""
+    with inst._lock:
+        if inst._dirty or inst._cur is None:
+            inst._build()
+        return inst._cur
+
+
+def _try(defn, data, end):
     def fresh():
-        inst = Instance("trial", defn, clock=lambda: _SAMPLE_NOW)
+        if time.monotonic() > end:
+            raise _TooLong
+        inst = Instance("trial", defn, clock=lambda: _SAMPLE_NOW, checked=True)
         inst.start(data)
         return inst
 
@@ -672,21 +725,21 @@ def _try(defn, data):
     for step in ("drawn", "ticked", "ticked again"):
         if step != "drawn":
             inst.tick(data)
-        if inst.frame()["error"]:
-            return [f"{step}: {inst.frame()['error']}"]      # one problem is enough: every action below would repeat it
+        if _shown(inst)["error"]:
+            return [f"{step}: {_shown(inst)['error']}"]      # one problem is enough: every action below would repeat it
     found = []
-    for act in _actions(inst.frame(), defn):
+    for act in _actions(_shown(inst), defn):
         one = fresh()
-        one.event(one.frame()["rev"], **act)
+        one.event(_shown(one)["rev"], **act)
         one.tick(data)
-        if one.frame()["error"]:
+        if _shown(one)["error"]:
             where = f"key {act['key']}" if "key" in act else f"block {act['block']}" + (f" item {act['item']}" if "item" in act else "")
-            found.append(f"{where}: {one.frame()['error']}")
-    for var in sorted(inst._into()):
+            found.append(f"{where}: {_shown(one)['error']}")
+    for var in sorted(inst._into())[:ACTIONS_MAX]:
         one = fresh()
         one.result(var, "sample text")
-        if one.frame()["error"]:
-            found.append(f"result of {var}: {one.frame()['error']}")
+        if _shown(one)["error"]:
+            found.append(f"result of {var}: {_shown(one)['error']}")
     return found
 
 

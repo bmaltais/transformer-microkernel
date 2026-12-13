@@ -316,12 +316,12 @@ def test_data_from_a_source_is_made_plain_before_an_app_sees_it():
 
 
 def test_hot_reload_keeps_the_state_that_still_fits():
-    d = app(state={"keep": 5, "retype": 7, "gone": 1, "txt": "hello", "l": [1, 2]}, data={"cpu": "host.cpu", "mem": "host.mem"}, tick=1000,
+    d = app(state={"keep": 5, "retype": 7, "gone": 1, "txt": "hello", "l": [1, 2]}, data={"cpu": "host.cpu", "mem": "tmk.telemetry"}, tick=1000,
             view=[{"type": "text", "text": "=str(keep) + str(retype)"}])
     inst = Instance("x", d)
     inst.start(sample(d))
     inst.state.update(keep=50, retype=70, gone=10, txt="changed", l=[9])
-    new = app(state={"keep": 1, "retype": "now text", "txt": "default", "l": [], "added": 3}, data={"cpu": "host.cpu", "mem": "host.disk"}, tick=1000,
+    new = app(state={"keep": 1, "retype": "now text", "txt": "default", "l": [], "added": 3}, data={"cpu": "host.cpu", "mem": "tmk.stats"}, tick=1000,
               view=[{"type": "text", "text": "=str(keep) + retype + str(added)"}])
     inst.replace(new)
     assert inst.state == {"keep": 50, "retype": "now text", "txt": "changed", "l": [9], "added": 3}
@@ -891,3 +891,65 @@ def test_telemetry_follows_new_numbers_and_survives_empty_and_missing_ones():
     assert s.frame["error"] is None and [b["text"] for b in s.of("display")] == ["-", "-", "-"] and s.of("meters")[0]["items"][0]["value"] is None
     s.tick({})
     assert s.frame["error"] is None and s.of("chart")[0]["labels"] == []
+
+
+# ---- review of #27 (M1): a hostile value of any type in any place is a sentence, never another exception --------------------------------------
+_WEIRD = [None, 1.5, "x", [], ["x"], [[]], {}, {"x": []}]
+
+
+def _positions(v, path=()):
+    yield path
+    for k, x in (v.items() if isinstance(v, dict) else enumerate(v) if isinstance(v, list) else ()):
+        yield from _positions(x, (*path, k))
+
+
+def _put(v, path, new):
+    if not path:
+        return new
+    out = copy.deepcopy(v)
+    at = out
+    for k in path[:-1]:
+        at = at[k]
+    at[path[-1]] = new
+    return out
+
+
+def test_validate_app_gives_a_sentence_for_any_value_of_any_type_in_any_place():
+    form = {"title": "F", "state": {"a": 1, "out": ""}, "on": {"go": {"args": ["name"], "do": [{"set": {"a": "=a + 1"}}, {"run": "wc {a}", "into": "out"},
+                                                                                              {"if": "=a > 1", "then": [{"close": True}], "else": [{"open": "x"}]}]}},
+            "keys": {"g": ["go", "q"]}, "data": {"c": "host.cpu"},
+            "view": [{"type": "form", "fields": [{"name": "name", "type": "select", "options": ["a"]}], "submit": {"on": "go", "with": ["=name"]}},
+                     {"type": "table", "columns": ["a"], "rows": [[1]], "on_row": {"on": "go", "with": ["=row[0]"]}},
+                     {"type": "buttons", "columns": 2, "items": [{"label": "b", "on_click": {"on": "go", "with": ["z"]}}]},
+                     {"type": "button", "label": "B", "on_click": {"on": "go", "with": ["z"]}}]}
+    for base in (form, apps.EXAMPLE):
+        for path in _positions(base):
+            for new in _WEIRD:
+                try:
+                    validate_app(_put(base, path, new))
+                except AppError:
+                    pass
+
+
+# ---- review of #27 (B6): what a definition asks of the lock that holds a trial is bounded --------------------------------------------------
+def _many_buttons(args, n=200, blocks=4):
+    item = {"type": "buttons", "columns": 12, "items": {"each": "=l", "item": {"label": "=str(it)", "on_click": {"on": "hit", "with": [args]}}}}
+    return {"title": "Many", "state": {"c": 0, "l": list(range(n))}, "on": {"hit": {"args": ["n"], "do": [{"set": {"c": "=c + n"}}]}}, "view": [item] * blocks}
+
+
+def test_a_trial_fires_one_action_per_distinct_call_and_at_most_sixty_four(monkeypatch):
+    fired = []
+    real = Instance.event
+    monkeypatch.setattr(Instance, "event", lambda self, *a, **k: fired.append(k) or real(self, *a, **k))
+    t0 = time.monotonic()
+    assert trial(_many_buttons("=it", 80, 1)) == []              # 80 buttons, each with its own argument: 64 are tried (in each of the two passes)
+    assert len(fired) == 2 * apps.ACTIONS_MAX and time.monotonic() - t0 < apps.TRIAL_SECONDS
+    fired.clear()
+    assert trial(_many_buttons(1, 80, 4)) == [] and len(fired) == 2  # 320 buttons that call the same thing: one
+
+
+def test_a_trial_that_takes_too_long_refuses_the_app_with_a_sentence(monkeypatch):
+    monkeypatch.setattr(apps, "TRIAL_SECONDS", 0.3)               # the review's case: 4 blocks of 200 buttons took 18 s, under the layer's lock
+    t0 = time.monotonic()
+    assert any("took more than" in p for p in trial(_many_buttons("=it")))
+    assert time.monotonic() - t0 < 2
