@@ -159,6 +159,10 @@ built dice (dice)
   cheaper winner is installed. `:evolution` lists the rounds and `:devolve [NAME]` puts the old tool back. No brain judges anything.
 - **Pseudocode:** `:compile NAME FILE` turns indentation-based pseudocode in a kernel file into a tool, with no brain: the compiler is itself a
   tool built from `packs/pseudo/pseudo.c` the first time.
+- **Delete, rename and overwrite grown commands:** `:rm-cmd NAME` deletes one and frees its name at once, `:mv-cmd OLD NEW` renames one (into a name
+  that `:rm-cmd` just freed too), and a brain does the same when you type it ("delete htop and rename htop2 to htop" is one answer: both happen, or neither).
+  Asking a brain to change a command rebuilds it under the same name. The kernel's own commands can never be touched. Reflexes that ran a changed
+  command are forgotten, and pinned UIs follow a rename. There is no undo: the last journal is in `slots/`.
 - **Keys:** Up/Down history, Ctrl+R search, Tab completion. Ctrl+C cancels the running turn and rolls the kernel back.
 - **Function keys** (`--tui`, listed in the bottom bar, also clickable): F1 help, F2 stats, F3 canvas (the UIs drawn so far and your pins),
   F4 brains, F5 layers and tools, F10 quit. The same key or Esc closes a panel. From 100 columns a panel opens beside the transcript,
@@ -173,7 +177,7 @@ built dice (dice)
 - **Network is off.** `--net` enables `curl URL` (public hosts, 256 KB, 15 s). A brain may only fetch hosts you name with `--net-allow HOST`.
 
 Limits today: a kernel file holds 128 KiB and the file system 32 entries (a file typed in, by `write_file` or a brain's `persist`, is at most
-1 KiB: a typed byte costs about 1000 tokens); a grown command cannot be replaced under the same name. A grown command is a
+1 KiB: a typed byte costs about 1000 tokens). A grown command is a
 **Tiny C** program of up to about 24 to 34 KB of code (128 KiB with its comments): any number of functions, `int` `char` `char *` `int *` `char **`, arrays, strings, `if` `while`
 `for`, `argc`/`argv`, files (`open`, `read`, `getc`) and standard input (`getchar`), and no bit operators, `struct`, `switch`, `printf` or
 `malloc`. The kernel it grows into is protected: a compiled tool can only store into its own 128 KiB of RAM, so a wild pointer changes

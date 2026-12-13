@@ -1377,6 +1377,9 @@ class Cockpit:
         if path != sanitize(path) or any(ord(c) < 32 or ord(c) == 127 for c in path) or len(path) > 200:
             raise ValueError("the file name holds control characters or is too long")
         self._pseudo_ready()
+        if name in self.runtime.commands():
+            raise ValueError(f"{name} is " + (f"a grown command: :rm-cmd {name} first, then :compile again" if name in self.runtime.tools()
+                                              else "a command of the kernel: pick another name"))
         self._status(f"compiling {path}", working=True)
         out = self.runtime.run_apart(f"pseudo {quote(path)}")
         self._check_cancel()

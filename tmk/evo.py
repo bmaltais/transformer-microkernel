@@ -496,7 +496,7 @@ class Evolution:
         name, step = request.name, "build"
         try:
             with _trial(sh, cancel) as rt:
-                if incumbent:   # a grown tool cannot be replaced: the copy starts without it
+                if incumbent:   # build() cannot replace a grown tool: the copy starts without it
                     swap = rt.swap_tools([e for e in rt.tool_entries() if e.get("name") != name])
                     if not swap["ok"]:
                         return self._fail(c, "build", f"the trial copy could not drop the old version: {swap['error']}")

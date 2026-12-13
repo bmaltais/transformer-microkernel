@@ -121,8 +121,10 @@ open_cockpit(opts) -> Cockpit                          # builds the real ones fr
 .close()                                               # stops the sleep loop, saves the history and the layers; both frontends show "saving..." meanwhile
 ```
 Meta lines: `:pins :open :pin :unpin :notes :brains :stats :help`, for M4 `:remember TEXT :recall WORDS :forget WHAT :memory :reflexes`, and for M5
-`:sleep :evolve NAME [TASK -- CMD => OUTPUT -- CMD => OUTPUT ...] :evolution :devolve [NAME] :compile NAME FILE`. The M5 lines are reached only by a typed line:
-no brain action, UI callback or mini-app can run them, because they change the tools or call brains.
+`:sleep :evolve NAME [TASK -- CMD => OUTPUT -- CMD => OUTPUT ...] :evolution :devolve [NAME] :compile NAME FILE`, and for grown commands (#32)
+`:rm-cmd NAME :mv-cmd OLD NEW`. The M5 lines are reached only by a typed line: no brain action, UI callback or mini-app can run them, because they
+change the tools or call brains. A brain's `remove_tool`, `rename_tool` and `build` of a grown name do the same as `:rm-cmd`, `:mv-cmd` and a rebuild,
+but only on a turn of a line the user typed (a button or a mini-app asks the user to type it).
 Documents go through `open_store(state)` (`tmk/store.py`): `/ui/...` and `/memory/...` live in `user-fs.tmk`, next to the files and
 never mounted; `/sys/...` (history, scorecard) is rewritten every turn and stays in `<state>/cockpit`.
 
@@ -188,7 +190,8 @@ Runtime(state_dir, threads=1, turn_max_tokens=35_000_000, turn_timeout_ms=0)
   if not (the estimate stops at `BUILD_MAX_TOKENS`, 150M, because `tc`'s output limit ends a larger program first). A step that goes over its budget is
   rolled back, and the result says which step, how many tokens, and that nothing was changed. Memory follows the tokens used, about
   6 MB per million on the compiled circuit (a 111M token session measured 744 MB, peak 988 MB).
-- A grown name cannot be replaced yet: the first splice of a name wins in the dispatch chain, so `build` refuses it.
+- `build` refuses a name that is a command already: the first splice of a name wins in the dispatch chain, so a second one would be dead code.
+  A grown command is replaced, renamed and removed through `Runtime.edit_tools` (below).
 
 ### Tools grown in Tiny C
 `Runtime.build` writes the source into the ramfs tables (`dma`, no tokens, no line limit), then runs three kernel turns that are not
@@ -248,8 +251,8 @@ Two optional layers on the host, `tmk/reflex.py` and `tmk/memory.py`, over one a
 mechanism): a query is a sparse 0/1 vector of hashed features, a slot's score is its dot product with the query, and a slot fires
 when the score equals both norms, that is when every position matches. For 0/1 vectors that is set equality, so the read is a dict
 lookup with the same result. **The lookup runs on the host (`tmk/assoc.py`), not inside `tmk_engine`.** The commands a reflex fires run
-in the weights as always. The layers are not spliced into the engine because: a splice cannot be replaced or removed (the first
-splice of a name wins), so there would be no overwrite and no forgetting; the compiled circuit is valid only for the exact hash of the
+in the weights as always. The layers are not spliced into the engine because: a splice is replaced or removed only by a swap of the
+whole tool set (the first splice of a name wins), so there would be no cheap overwrite and no forgetting; the compiled circuit is valid only for the exact hash of the
 non-ROM weights, and the program is capped at 2^17 instructions; a fact that passed through the engine stays in its KV history and
 checkpoints. A lookup takes about 8 microseconds on 256 reflexes (the brain call it replaces takes seconds).
 
@@ -374,6 +377,22 @@ a tool that came from a pack, a base command or an entry without its source.
 `swap_tools` accepts a name or a persisted path that the current journal already holds twice (the first splice of a name and the last persist
 of a path win, so the kernel behaves the same) and refuses a new repeat. Its last step, rotating the old journal into `slots/`, is best
 effort. A Runtime deletes the `cache/shadow-*` copies a killed process left when it opens its state dir (it holds the lock).
+
+**Managing grown commands** (`tmk/grown.py`, `Runtime.edit_tools`, #32). `:rm-cmd NAME`, `:mv-cmd OLD NEW` and a brain's `remove_tool`,
+`rename_tool` and `build` of a grown name are edits of the journal by name: `grown.plan(entries, edits, base)` applies them in order to a copy
+(so a delete frees a name for a later rename, and a chain of renames or a swap of two names through a third works) and refuses, before anything is
+compiled, a base or reserved name (`Runtime.base_names()`), a name that is not grown, a rename onto a taken name, and a rename or replace of a tool of
+a pack. The journal may hold a name twice and the kernel runs the first, so a remove drops every entry of the name, and a rename or a replace puts the
+change in the first entry's place and drops the repeats. A rename changes the frame's header (the checksum covers the instructions, not the name) and
+the stored source: `tc -n NAME` starts the function called NAME, else `main`, so `grown.renamed_source` turns the function called like the old name
+into `main` (a `main` or a function called like the new name gets a fresh name), and a later rebuild starts the same function. `edit_tools` compiles each
+planned entry that has no frame yet (under its final name, once; one that a later edit removes is not compiled), looks for a cancel, then makes ONE
+`swap_tools`: any failure (compile, gate, POST) changes nothing. In the cockpit a run of consecutive `build`, `remove_tool` and `rename_tool` actions is
+one group: builds of new names alone still go through `build()` one by one, anything else is one `edit_tools` call, and a group that fails tells the brain
+that none of it happened. After a swap, reflexes that run a touched name are dropped (`Reflexes.drop_calls`), drawn and pinned UIs follow a rename in
+their `run` callbacks (command words only), and a delete names the pins that still run the command. The prompt lists the grown commands and carries
+the stored source of those the request names, as data. Not done: an undo (the old journal is in `slots/`), the usage texts inside a renamed tool,
+moving evolution history to a new name. `:devolve` of a tool that was removed, renamed or replaced refuses, as for any change since.
 
 **Pseudocode** (`packs/pseudo/pseudo.c`, `Runtime.run_apart`). `:compile NAME FILE`: the compiler `pseudo` is a Tiny C tool built from the
 repo on first use with the tag `{"pack": "pseudo"}` (a tool named `pseudo` without that tag is the user's and is refused). It runs on FILE as a
