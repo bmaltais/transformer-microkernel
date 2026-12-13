@@ -16,7 +16,9 @@
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
+#ifndef NOMINMAX
+#define NOMINMAX   // g++ on MinGW already defines it
+#endif
 #include <windows.h>
 #include <fcntl.h>
 #include <io.h>
