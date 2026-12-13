@@ -39,7 +39,6 @@ MAX_LINE, MAX_CMDS, MAX_CMD_BYTES = 400, 16, 2000
 
 class Gone(NamedTuple):
     lines: list     # the lines of the reflexes erased
-    strings: list   # every line and command erased in the layer or any copy: what the caller scrubs from its own copies
     damaged: int    # undecodable copies deleted with it
 
 
@@ -181,7 +180,7 @@ class Reflexes:
     def _forget(self, match):
         lines = [s.value["line"] for s in self._assoc.slots.values() if match(s)]
         purged = self._file.purge(self._assoc, match)
-        return Gone(lines, purged.found, purged.damaged)
+        return Gone(lines or purged.found[:1], purged.damaged)     # found only in an old copy: its line comes first
 
     def save(self):
         """Write the layer if it changed. An OSError (disk full) leaves the previous file valid and this object usable."""

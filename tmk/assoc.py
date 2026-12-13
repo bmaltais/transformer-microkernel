@@ -372,6 +372,11 @@ class LayerFile:
             out.append((path, layer, old, [i for i, s in old.slots.items() if match(s)]))
         return out
 
+    def unreadable(self):
+        """The names of the undecodable rollback slots and quarantined copies."""
+        with self.state.lock:
+            return [os.path.basename(path) for path, layer, _, _ in self._copies(lambda s: False) if layer is None]
+
     def find(self, match, assoc=None):
         """The strings of the slots with match(slot), in assoc (when given) and in every decodable copy, once each. Erases nothing."""
         with self.state.lock:

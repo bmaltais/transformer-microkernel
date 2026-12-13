@@ -117,6 +117,46 @@ def test_telemetry_may_count_while_a_turn_learns(mk):
     assert not bad
 
 
+def test_forgetting_never_removes_history_because_of_a_reflexs_commands(mk):
+    ck, _ = mk(FakeBrain("b", []))
+    typed = ["ls /tmp", "ls sub | wc", "cat a.txt"]
+    for line in typed:
+        ck.submit(line)
+    teach(ck)
+    ck.submit(f":forget {LINE}")
+    assert ck.reflexes.live() == 0 and ck.history == typed
+    ck.submit("remember that my cat is grey")
+    teach(ck, "print the readme", ["cat a.txt"])
+    ck.submit(":forget my cat")
+    assert ck.history == [*typed, "print the readme"] and ck.memory.count() == 0
+
+
+@pytest.mark.parametrize("line", ["remember my password is hunter2", "remember that my password is hunter2, please", "Please remember: my password is hunter2",
+                                  ":remember my password is hunter2"])
+def test_a_refused_secret_reaches_no_brain_and_stays_in_no_history(mk, line):
+    brain = FakeBrain("b", [])
+    ck, _ = mk(brain)
+    assert not ck.submit(line)["ok"] or line.startswith(":")
+    assert "looks like a secret" in texts(ck, "error")[-1] and not brain.calls and ck.history == []
+    assert "hunter2" not in json.dumps(ck.events()) and "hunter2" not in (ck.store.get("/sys/history.json") or b"").decode()
+
+
+def test_a_meta_line_does_not_answer_the_brains_question(mk):
+    ck, _ = mk(FakeBrain("b", []))
+    teach(ck)
+    ck.router.brains[0].replies += [reply(say="Shall I build it?"), reply(say="Built.")]
+    ck.submit("think about a dice tool")
+    ck.submit(":stats")
+    assert ck.submit(LINE)["ok"] and ck.telemetry()["reflex_hits"] == 0 and texts(ck, "say")[-1] == "Built."
+
+
+def test_forget_names_the_damaged_copies_it_could_not_search(mk, tmp_path):
+    ck, _ = mk(FakeBrain("b", []))
+    (tmp_path / "state" / "memory.tmk.corrupt-1").write_bytes(b"my editor is vim")
+    ck.submit(":forget my editor")
+    assert "memory.tmk.corrupt-1" in texts(ck)[-1]
+
+
 # ---- routing: a reflex answers, a brain is not asked ---------------------------------------------------------------------------
 def test_three_equal_answers_make_a_reflex_and_the_fourth_turn_calls_no_brain_and_does_the_same(mk):
     brain = FakeBrain("b", [])
@@ -499,7 +539,9 @@ def test_a_forget_that_fails_at_any_write_loses_nothing_is_still_found_and_a_ret
         ck.close()
         for d, _, names in os.walk(root):
             for n in names:
-                assert b"zebra" not in Path(d, n).read_bytes(), (fail_at, d, n)
+                if n != "history.json":     # a history keeps what only shares a word with the fact
+                    assert b"zebra" not in Path(d, n).read_bytes(), (fail_at, d, n)
+        assert not any("my editor is" in h for h in ck.history)
         assert M.Memory(U.StateDir(str(state)), H).answer("my shell") == "my shell is fish"
         if not failed:
             break
@@ -654,7 +696,9 @@ def test_a_reflex_that_shares_a_word_with_a_forgotten_fact_goes_with_it_and_the_
     ck.close()
     for root, _, files in os.walk(tmp_path):
         for n in files:
-            assert b"zebra" not in Path(root, n).read_bytes() and b"secret door" not in Path(root, n).read_bytes(), n
+            if n != "history.json":         # the history keeps lines that only share a word with the fact
+                assert b"zebra" not in Path(root, n).read_bytes() and b"secret door" not in Path(root, n).read_bytes(), n
+    assert "open the secret door" in ck.history and not any("zebra shelf is" in h for h in ck.history)
 
 
 def test_a_change_of_the_facts_puts_the_reflexes_on_probation_and_one_agreeing_answer_makes_each_live_again(mk):

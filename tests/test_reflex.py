@@ -174,8 +174,8 @@ def test_a_line_is_forgotten_by_its_exact_key(st):
     r = R.Reflexes(st, H)
     for line, cmds in (("show a.txt", ["cat a.txt"]), ("list the files", ["ls"]), ("where am I", ["pwd"])):
         teach(r, line, cmds)
-    assert r.forget_line("  LIST the files? ") == R.Gone([], [], 0) and r.forget_line("List the files.") == R.Gone(["list the files"], ["list the files", "ls"], 0)
-    assert r.forget_line("show") == R.Gone([], [], 0) and r.forget_line("") == R.Gone([], [], 0) and sorted(x.line for x in r.list()) == ["show a.txt", "where am I"]
+    assert r.forget_line("  LIST the files? ") == R.Gone([], 0) and r.forget_line("List the files.") == R.Gone(["list the files"], 0)
+    assert r.forget_line("show") == R.Gone([], 0) and r.forget_line("") == R.Gone([], 0) and sorted(x.line for x in r.list()) == ["show a.txt", "where am I"]
 
 
 def test_forget_words_erases_every_reflex_that_shares_a_distinctive_word_with_the_forgotten_texts(st):
@@ -185,7 +185,7 @@ def test_forget_words_erases_every_reflex_that_shares_a_distinctive_word_with_th
         teach(r, line, cmds)
     assert r.forget_words(["my files", "the file", "and with show list", "it is a"]).lines == []                      # only stop words and short ones
     gone = r.forget_words(["the alpha shelf is mine"])
-    assert sorted(gone.lines) == ["read the first page now", "show alpha notes"] and "cat alpha/notes" in gone.strings        # a command shares it too
+    assert sorted(gone.lines) == ["read the first page now", "show alpha notes"]        # a command shares it too
     assert sorted(r.forget_words(["a.txt is here", "zebra"]).lines) == ["go to the zebra", "open a.txt"] and r.forget_words([]).lines == []
     assert [x.line for x in r.list()] == ["list the files", "where am I"]
 

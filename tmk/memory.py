@@ -39,6 +39,7 @@ from .layers import LayerError, LayerType
 NAME = "memory.tmk"
 CAPACITY = 512
 MAX_TEXT = 400
+SECRET = "this looks like a secret (a password, key or token): memory keeps no secrets, so it was not stored"
 _COPULA = re.compile(r"\s+(?:is|are)\s+|\s+=\s+", re.IGNORECASE)
 _CONDITIONS = frozenset(["when", "if", "because", "after", "before", "while", "unless"])
 _NOT_SUBJECTS = frozenset(["this", "that", "it", "there", "here", "these", "those", "they", "he", "she", "we", "you", "what", "who", "which", "how", "why"])
@@ -116,7 +117,7 @@ class Memory:
         if any(ord(c) < 32 or ord(c) == 127 for c in text):
             raise ValueError("a fact cannot hold control characters")
         if looks_like_secret(text):
-            raise ValueError("this looks like a secret (a password, key or token): memory keeps no secrets, so it was not stored")
+            raise ValueError(SECRET)
         address = address_of(_split(text))
         a = self._assoc
         i = a.read(address)
@@ -202,6 +203,10 @@ class Memory:
         """The texts and, for a fact that was "X is Y", "X is": a history can still hold an older value that no copy has."""
         older = [f"{' '.join(subject)} {verb}" for t in texts if (subject := _split(t)) != _subject(t) for verb in ("is", "are", "=")]
         return list(dict.fromkeys([*texts, *older]))
+
+    def unreadable(self):
+        """The names of the copies a forget cannot search. A successful forget deletes them."""
+        return self._file.unreadable()
 
     def find(self, what, by_id=False):
         """Found(traces, candidates) for forget(what, by_id): erases nothing."""

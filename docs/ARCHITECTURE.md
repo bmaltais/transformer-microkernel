@@ -251,9 +251,10 @@ prove what is in them; the output line says so) and the layer's leftover `<file>
 reflex whose line or commands share a distinctive word with the forgotten texts (three letters or more, not an article, a copula or a
 word of a small stop list) is erased too: over-erasing is harmless. Then the cockpit's own copies: the history file and the in-memory
 history lose every entry that mentions a forgotten text (whole tokens, articles ignored, so "the color of the car is X" goes with the
-subject "color of car is") and the forget line itself; the recent turns, the prompt context, the events, the drawn UIs and their
+subject "color of car is"), the forget line itself and a learned line it named, never an entry that only shares a word or a command
+with them; the recent turns, the prompt context, the events, the drawn UIs and their
 events (every string of a payload) lose every entry that shares a distinctive word with them. All reflexes go on probation.
-Limits, honestly: text a brain already received in a prompt, pinned UIs, kernel files and notes that hold the fact (`/memory/`,
+Limits, honestly: history lines that use a word of the fact without stating it, text a brain already received in a prompt, pinned UIs, kernel files and notes that hold the fact (`/memory/`,
 `/notes/`, `cat` them), and SSD blocks (a forget unlinks and rewrites files; it does not wipe the device) are not touched.
 
 **Isolation from `base.tmk`.** A layer has its own key space (a direct sum with the base's residual space), so a write never reaches a
