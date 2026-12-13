@@ -19,7 +19,7 @@ from tmk.ui_schema import UIError  # noqa: E402
 
 class FakeRuntime:
     def __init__(self, files=(("a.txt", "file", 12), ("sub", "dir", 0))):
-        self.files, self.calls, self.written, self.builds = list(files), [], {}, []
+        self.files, self.calls, self.written, self.builds, self.build_args = list(files), [], {}, [], []
         self.cmds = {"ls", "cat", "echo", "pwd", "cd", "wc", "grep", "tc"}
         self.outputs, self.block, self.started, self.cancelled = {}, None, threading.Event(), threading.Event()
         self.build_result = {"ok": True, "stage": "done", "error": "", "post": True}
@@ -47,8 +47,11 @@ class FakeRuntime:
         self.written[path] = text
         self.parents[path] = parents
 
-    def build(self, name, source):
+    def build(self, name, source, usage="", by="user"):
         self.builds.append(name)
+        self.build_args.append((name, usage, by))
+        if by.startswith("brain:") and not usage:       # as Runtime.build: a brain's build says what the tool is for
+            return {"ok": False, "stage": "name", "error": f"{name}: a usage is required", "post": None, "aborted": None}
         if self.build_result["ok"]:
             self.cmds.add(name)
             self.grown.add(name)
@@ -201,13 +204,13 @@ def test_a_repair_does_not_run_finished_actions_again(make):
 
 
 def test_build_failure_comes_back_with_its_stage_and_error(make):
-    ck, rt = make(FakeBrain("b", [reply({"kind": "build", "name": "roll", "source": "int roll() {"}),
-                                  reply({"kind": "build", "name": "roll", "source": "int roll() { return 0; }"})]))
+    ck, rt = make(FakeBrain("b", [reply({"kind": "build", "name": "roll", "source": "int roll() {", "usage": "roll"}),
+                                  reply({"kind": "build", "name": "roll", "source": "int roll() { return 0; }", "usage": "roll"})]))
     rt.build_result = {"ok": False, "stage": "tc", "error": "tc: line 1: expected }", "post": None}
     orig = rt.build
 
-    def build(name, source):
-        r = orig(name, source)
+    def build(name, source, usage="", by="user"):
+        r = orig(name, source, usage, by)
         rt.build_result = {"ok": True, "stage": "done", "error": "", "post": True}
         return r
     rt.build = build

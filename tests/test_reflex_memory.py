@@ -670,7 +670,7 @@ def test_forgetting_leaves_the_text_in_no_history_recent_turn_context_or_event_a
     for line in ("echo before", "remember that my editor is zebra-vim", "what is my editor", ":recall editor", "echo between"):
         ck.submit(line)
     ck.submit(":remember my editor is zebra-emacs")                               # the older value is a trace too
-    assert "zebra-vim" in "".join(ck.history) and any("zebra" in t for _, t in ck._recent)
+    assert "zebra-vim" in "".join(ck.history) and any("zebra" in t for _, t, _ in ck._recent)
     ck.submit("echo after")
     assert ck.submit(":forget my editor")["ok"]                                   # by subject: the line does not say the text
     blob = json.dumps([ck.history, list(ck._recent), ck._context, ck.events(), ck.store.get("/sys/history.json").decode()])

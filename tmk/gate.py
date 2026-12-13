@@ -164,8 +164,9 @@ class Gate:
         return self.doc_labels.of(path) if self.doc_labels else Trust.LOCAL
 
     def mark_doc(self, path, trust):
+        """Label a note or a pin: WEB is stored, anything else clears the label."""
         if self.doc_labels:
-            (self.doc_labels.mark if trust < Trust.MODEL else self.doc_labels.forget)(path, *([Trust.WEB] if trust < Trust.MODEL else []))
+            self.doc_labels.mark(path, Trust.WEB) if trust < Trust.MODEL else self.doc_labels.forget(path)
 
     # ---- what the user is shown ---------------------------------------------------------------------------------------
     @staticmethod
