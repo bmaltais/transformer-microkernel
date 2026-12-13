@@ -1,5 +1,6 @@
 """Phase 3.6: in-weights Tiny C compiler 'tc' -> tas -> zero-replay live splice -> native weight-executable tool.
 clang, wasmtime and the reference interpreter are patched to raise for the whole pipeline (zero external oracle)."""
+import contextlib
 import json
 import os
 import sys
@@ -49,6 +50,24 @@ def boom(*a, **k):
     raise AssertionError("external compiler/oracle used")
 
 
+@contextlib.contextmanager
+def _no_wasmtime():
+    """`import wasmtime` fails inside. (mock.patch.dict(sys.modules) would also forget every module imported meanwhile, yaml's among them, and the
+    next import of it would break the C loader of the tests that run after this module.)"""
+    had = sys.modules.get("wasmtime", _ABSENT)
+    sys.modules["wasmtime"] = None
+    try:
+        yield
+    finally:
+        if had is _ABSENT:
+            sys.modules.pop("wasmtime", None)
+        else:
+            sys.modules["wasmtime"] = had
+
+
+_ABSENT = object()
+
+
 @pytest.fixture(scope="module")
 def tc_session():
     """Four consecutive sessions on one live kernel (each boots the spliced weights, no replay): keeps every session's
@@ -57,7 +76,7 @@ def tc_session():
     r = {"live": live, "tmp": tmp}
     with mock.patch.object(K, "compile_kernel", boom), mock.patch("tmk.evolve.compile_kernel", boom), \
             mock.patch.object(K, "reference_trace", boom), mock.patch.object(K, "wasmtime_stdout", boom), \
-            mock.patch.dict(sys.modules, {"wasmtime": None}):
+            _no_wasmtime():
         def session():
             sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9,
                                turn_max_tokens=30_000_000)
