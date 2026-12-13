@@ -71,6 +71,8 @@ struct FastHalf {
         return np >= v[y].p;
     }
     size_t lb_slope(double m) const {
+        if (v.empty() || v.back().m < m) return v.size();            // monotone fast paths (same answer)
+        if (v.front().m >= m) return 0;
         return (size_t)(std::lower_bound(v.begin(), v.end(), m, [](const L& a, double mm) { return a.m < mm; }) - v.begin());
     }
 
@@ -115,7 +117,13 @@ struct FastHalf {
     }
 
     size_t argmax(long double x) const {
-        size_t i = (size_t)(std::partition_point(v.begin(), v.end(), [x](const L& l) { return l.p < x; }) - v.begin());
+        // first i with !(p < x) (== std::partition_point on the sorted breakpoints); gallop from the back, where the
+        // position / latest heads look
+        size_t n = v.size(), hi = n, step = 1;
+        while (hi > 0 && !(v[hi - 1].p < x)) { size_t nh = hi > step ? hi - step : 0; if (!(v[nh].p < x)) { hi = nh; step <<= 1; } else break; }
+        size_t lo = 0;
+        if (hi > 0) lo = (size_t)(std::partition_point(v.begin(), v.begin() + hi, [x](const L& l) { return l.p < x; }) - v.begin());
+        size_t i = hi > 0 ? lo : 0;
         if (i == v.size()) i = v.size() - 1;
         return i;
     }

@@ -176,6 +176,10 @@ struct Model {
     std::vector<double> emb;
     std::vector<SLayer> ly;
     CSR head;
+    // head transposed (CSC): per column (ascending) the (row, val) entries; scores accumulate per row in ascending
+    // column order from 0.0, i.e. the same additions in the same order as CSR::dot (bit-identical scores). Columns
+    // with x == 0 are skipped: that only drops +-0 terms, which cannot change a '>' comparison.
+    std::vector<int> hc_ptr, hc_row; std::vector<double> hc_val;
     std::vector<std::vector<TieBreak>> head_tb;
     long nnz = 0;
 };
@@ -221,6 +225,9 @@ static void load(Model& m, const char* path) {
     std::vector<double> hd((size_t)V * D);
     if (fread(hd.data(), 8, hd.size(), f) != hd.size()) { fprintf(stderr, "truncated\n"); exit(1); }
     m.head.build(hd.data(), V, D);
+    m.hc_ptr.assign(D + 1, 0);
+    for (int c = 0; c < D; c++) { m.hc_ptr[c] = (int)m.hc_row.size(); for (int r = 0; r < V; r++) { double v = hd[(size_t)r * D + c]; if (v != 0.0) { m.hc_row.push_back(r); m.hc_val.push_back(v); } } }
+    m.hc_ptr[D] = (int)m.hc_row.size();
     m.nnz += m.head.val.size();
     int32_t has_erase = 0;
     if (fread(&has_erase, 4, 1, f) == 1 && has_erase) {   // erase lists: not needed at inference (baked into weights)
@@ -503,7 +510,7 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
         const CSR& c = m.ly[l].qkv; int r0 = 2 * D + hh * 2;
         dead[l * H + hh] = (c.ptr[r0] == c.ptr[r0 + 2]);
     }
-    std::vector<double> x(D), qkv(3 * D), ho(D), ao(D), fo(D);
+    std::vector<double> x(D), qkv(3 * D), ho(D), ao(D), fo(D), hsc(m.V);
     Pool pool;
     if (threads > 1) pool.start(threads, D);
     Result r; r.prompt = (int)ids.size();
@@ -581,7 +588,12 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
                 if (why) { abort_why = why; aborts++; turn_armed = false; restore(pos); }
             }
             int best = 0; double bs = -1e300;
-            for (int i = 0; i < m.head.rows; i++) { double sc = m.head.dot(i, x.data()); if (sc > bs) { bs = sc; best = i; } }
+            std::fill(hsc.begin(), hsc.end(), 0.0);
+            for (int c = 0; c < D; c++) {
+                double xc = x[c]; if (xc == 0.0) continue;
+                for (int kk = m.hc_ptr[c]; kk < m.hc_ptr[c + 1]; kk++) hsc[m.hc_row[kk]] += m.hc_val[kk] * xc;
+            }
+            for (int i = 0; i < m.head.rows; i++) { double sc = hsc[i]; if (sc > bs) { bs = sc; best = i; } }
             if (io && awaiting && at_start && cursor >= 0 && cursor < (long)io->store8.size() && io->store8[cursor]) {
                 // wait_input: inject the next host byte as this store8's value token
                 if (io->in_pos >= io->input.size() && io->interactive) {
