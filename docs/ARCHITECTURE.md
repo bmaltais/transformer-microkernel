@@ -263,7 +263,8 @@ not, never or a word ending in n't, the brain's quote must hold it too ("quote t
 and never replaces one the user said; its status line names the text it replaced. A secret, a question and a text over 400 characters
 are refused: password, passphrase, passcode, pin, api/secret/private key, secret or token (singular or plural) followed within about
 six words by is/are/was/were or `:`/`=`, unless the next word makes it another thing (manager, budget, policy, length, limit, count,
-usage, prompt, store), and well-known key prefixes. That is what looks like a secret, not a guarantee. "X is Y" (is, are, or `=` with a
+usage, prompt, store), and well-known key prefixes. That is what looks like a secret, not a guarantee. A "remember" line
+refused for a secret reaches no brain and leaves the history (`?line` insists). "X is Y" (is, are, or `=` with a
 space on both sides) has the address X, so "my editor is emacs" replaces "my editor is vim"; anything else has its whole text as
 address. Addresses compare exact tokens (`assoc.tokens`: `c` and `c++`, `5` and `-5` differ). A memory answer is for "what is/are/'s
 my X" and "who is/'s my X" only.
