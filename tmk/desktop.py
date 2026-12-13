@@ -734,7 +734,7 @@ class Desktop:
                     doc["apps"][name]["def"] = d
                     moved.add(name)
         try:
-            changed = self.ui.change(edit, "host", "followed a renamed command")
+            changed = self.ui.change(edit, "host", "followed a renamed command", proven=True)      # only a command's name changed in definitions that were tried: validated, not tried again
         except ValueError:
             return {n: sorted(a) for n, a in gone.items()}, sorted(moved)
         if changed:

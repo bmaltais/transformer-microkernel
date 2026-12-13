@@ -590,3 +590,18 @@ def test_a_rename_that_follows_into_the_apps_is_made_of_what_the_layer_holds_whe
     _, unsaved = w.desk.follow(lambda t: (t.replace("htop", "top"), set()))
     d = w.ui.apps()["c"].definition
     assert unsaved == [] and d["title"] == "Two" and d["on"]["go"]["do"] == [{"run": "top"}]
+
+
+def test_d5_following_a_renamed_command_checks_the_apps_but_does_not_try_them_again(world):
+    w = world()
+    w.rt.grown, w.rt.entries = {"htop"}, []
+    w.rt.cmds |= {"htop"}
+    for n in "mn":
+        w.ui.put_app(n, {"title": n, "state": {"out": ""}, "on": {"go": {"do": [{"run": "htop -a"}]}}, "keys": {"g": ["go"]}, "view": [{"type": "text", "text": "=out"}]}, "user")
+    trials, checks = [], []
+    real_validate, real_trial = w.ui._checkers()
+    w.ui._trial = lambda defn: trials.append(defn["title"]) or real_trial(defn)
+    w.ui._validate = lambda defn: checks.append(defn["title"]) or real_validate(defn)
+    still, unsaved = w.desk.follow(lambda t: (t.replace("htop", "top"), set()))
+    assert still == {} and unsaved == [] and trials == [] and "m" in checks and "n" in checks
+    assert w.ui.apps()["m"].definition["on"]["go"]["do"][0]["run"] == "top -a"
