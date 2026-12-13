@@ -840,10 +840,12 @@ def _open(state, monkeypatch, *brains):
 
 
 def _tree(*roots):
-    """sha256 of every file under the roots (the ones that exist)."""
+    """sha256 of every file under the roots (the ones that exist), without build-out/ckpt: the engine's boot cache, which any other test
+    running at the same time may rewrite after a rebuild. A session with a state dir keeps its own cache there."""
     out = {}
     for root in roots:
-        for d, _, names in os.walk(root):
+        for d, dirs, names in os.walk(root):
+            dirs[:] = [x for x in dirs if x != "ckpt"]
             for n in names:
                 out[os.path.join(d, n)] = hashlib.sha256(Path(d, n).read_bytes()).hexdigest()
     return out

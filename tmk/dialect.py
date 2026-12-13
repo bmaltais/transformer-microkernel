@@ -440,6 +440,8 @@ def _english(line):
     path = w and w.group("path")
     if not w or (path is not None and (path.lower() in ("folder", "directory", "dir", "the", "here") or _path(path) is None)):
         return None
+    if path and path[-1] != "/" and re.search(rf"\bcontents of (?:the )?{re.escape(path)}(?: |$)", t, re.IGNORECASE):
+        return None   # "the contents of X": X may be a file (cat) or a folder (ls), and only a brain, who sees the files, can tell
     if d:
         return Intent("details", path or ".", "english")
     return Intent("run", "ls" + (f" {_q(path)}" if path else ""), "english")

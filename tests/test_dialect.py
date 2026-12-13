@@ -181,3 +181,10 @@ def test_a_command_called_remember_or_forget_wins_over_the_english_intent():
 ])
 def test_memory_subject(line, want):
     assert memory_subject(line) == want
+
+
+def test_contents_of_a_name_is_a_brains_job_because_it_may_be_a_file_or_a_folder():
+    for line in ("show me the contents of a.txt", "list the contents of the Makefile", "show the contents of sub"):
+        assert interpret(line, KNOWN) == Intent("ask", line), line
+    for line, cmd in (("show the contents of the folder sub", "ls sub"), ("show the contents of sub/", "ls sub/"), ("show the contents of this folder", "ls")):
+        assert interpret(line, KNOWN) == Intent("run", cmd, "english"), line
