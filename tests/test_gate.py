@@ -804,7 +804,7 @@ def test_f4_2_a_line_that_removes_a_folder_and_writes_a_web_file_in_its_place_le
 
 
 def test_f4_2_a_folder_that_a_line_only_named_keeps_no_label_of_its_own_and_one_that_had_a_label_keeps_it(make, tmp_path):
-    ck, rt = make(net=web())
+    ck, _rt = make(net=web())
     ck.gate.labels.mark("/p.txt", Trust.WEB)
     ck.gate.labels.mark("/sub", Trust.WEB)                                         # the user had a web folder before
     assert ck.submit("cat p.txt > sub")["ok"] and ck.gate.labels.of("/sub") == Trust.WEB
