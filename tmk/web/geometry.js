@@ -65,11 +65,40 @@ const Geo = (() => {
     return out;
   }
 
-  // Where the n-th new window goes: stepped down and right so that titles stay visible, wrapped when it would leave the area.
-  function cascade(n, size, area, gap = 8, step = 30) {
-    const room = Math.max(1, Math.floor(Math.min(area.w - size.w, area.h - size.h) / step));
+  // Where the n-th new window goes when nothing is free: stepped down and right so that titles stay visible, wrapped when it would leave the region
+  // (the whole area when none is given).
+  function cascade(n, size, area, gap = 8, step = 30, region = null) {
+    const r = region || { x: 0, y: 0, w: area.w, h: area.h };
+    const room = Math.max(1, Math.floor(Math.min(r.w - size.w, r.h - size.h) / step));
     const k = n % (room + 1);
-    return clampRect({ x: gap + 40 + k * step, y: gap + k * step, w: size.w, h: size.h }, area);
+    return clampRect({ x: r.x + gap + 40 + k * step, y: r.y + gap + k * step, w: size.w, h: size.h }, area);
+  }
+
+  const apart = (a, b, gap) => a.x + a.w + gap <= b.x || b.x + b.w + gap <= a.x || a.y + a.h + gap <= b.y || b.y + b.h + gap <= a.y;
+
+  // The first place for a window of `size` inside `region` that touches none of the `taken` rectangles (a `gap` apart from each and from the
+  // region's edge): top to bottom, left to right, at the region's corner and beside the edges of the others. null when there is none.
+  function freeSpot(size, region, taken, gap = 8) {
+    const xs = [region.x + gap], ys = [region.y + gap];
+    for (const t of taken) { xs.push(t.x + t.w + gap); ys.push(t.y + t.h + gap); }
+    const fits = (x, y) => x + size.w + gap <= region.x + region.w && y + size.h + gap <= region.y + region.h
+      && taken.every((t) => apart({ x, y, w: size.w, h: size.h }, t, gap));
+    for (const y of [...new Set(ys)].sort((a, b) => a - b)) {
+      for (const x of [...new Set(xs)].sort((a, b) => a - b)) if (fits(x, y)) return { x, y, w: size.w, h: size.h };
+    }
+    return null;
+  }
+
+  // Where a new window goes: a free spot in the preferred region (the canvas half), else a free spot anywhere in the area, each first at its own size
+  // and then a little smaller (never under the minimum), else a cascade in the region.
+  function placeNew(n, size, area, taken, region = null, gap = 8) {
+    const pref = region || { x: 0, y: 0, w: area.w, h: area.h }, all = { x: 0, y: 0, w: area.w, h: area.h };
+    for (const k of [1, 0.85, 0.7]) {
+      const s = { w: Math.max(Math.min(MIN.w, size.w), Math.round(size.w * k)), h: Math.max(Math.min(MIN.h, size.h), Math.round(size.h * k)) };
+      const spot = freeSpot(s, pref, taken, gap) || freeSpot(s, all, taken, gap);
+      if (spot) return spot;
+    }
+    return cascade(n, size, area, gap, 30, pref);
   }
 
   // A rectangle the same size as `r` that sits under the pointer p at the same relative place (a maximized window taken off the edge).
@@ -78,7 +107,7 @@ const Geo = (() => {
     return { x: p.x - r.w * rx, y: p.y - 14, w: r.w, h: r.h };
   }
 
-  return { MIN, NARROW, clampRect, snapZone, zoneRect, resizeRect, tileRects, cascade, grabbed };
+  return { MIN, NARROW, clampRect, snapZone, zoneRect, resizeRect, tileRects, cascade, freeSpot, placeNew, grabbed };
 })();
 
 if (typeof module !== "undefined" && module.exports) module.exports = Geo;

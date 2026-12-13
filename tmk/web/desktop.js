@@ -66,6 +66,7 @@ const desk = (() => {
     w.bClose.hidden = !!w.builtin;
     if (st.popped) { w.bMin.hidden = true; w.bMax.hidden = true; }
     w.body = h("div", { class: "wbody" });
+    if (!w.builtin) new ResizeObserver(() => { if (w.grid && w.frame && !w.el.hidden) fillLast(w); }).observe(w.body);
     w.el = h("section", { class: "win", role: "region", "aria-labelledby": `wn-${w.id}`, tabindex: "-1", "data-win": w.id },
       h("header", { class: "wtitle" }, h("span", { class: "wicon" }, icon(w.icon || w.name, w.title)), w.titleEl, w.trustEl,
         h("span", { class: "wbtns" }, w.bPop, w.bMin, w.bMax, w.bClose)),
@@ -102,7 +103,7 @@ const desk = (() => {
     wins.set(w.id, w);
     const a = area(), g = geo[key(w)];
     const size = { w: Math.min(w.def.w, a.w - 2 * gap()), h: Math.min(w.def.h, a.h - 2 * gap()) };      // the definition's size, but never bigger than the page
-    let r = g && g.rect ? g.rect : (w.builtin ? defaultRect(w, a) : Geo.cascade(wins.size, size, a, gap()));
+    let r = g && g.rect ? g.rect : (w.builtin ? defaultRect(w, a) : Geo.placeNew(wins.size, size, a, takenBy(w), canvasHalf(a), gap()));
     r = Geo.clampRect(r, a);
     w.rect = r;
     if (g && g.state && g.state !== "normal") { w.state = g.state; w.zone = g.zone || ""; w.restore = g.restore || null; }
@@ -110,6 +111,18 @@ const desk = (() => {
     fit(w);
     syncTitle(w);
     return w;
+  }
+
+  // Where a new window may go: over the canvas half, with free room beside the open windows (and, in the split layout, clear of the prompt) before a cascade.
+  const canvasHalf = (a) => ({ x: Math.round(a.w / 2), y: 0, w: a.w - Math.round(a.w / 2), h: a.h });
+
+  function takenBy(self) {
+    const out = list().filter((o) => o !== self && shown(o) && o.rect).map((o) => o.rect);
+    if (st.layout === "split") {
+      const d = el("desk").getBoundingClientRect(), p = el("prompt").getBoundingClientRect();
+      if (p.width) out.push({ x: p.left - d.left, y: p.top - d.top, w: p.width, h: p.height });
+    }
+    return out;
   }
 
   function defaultRect(w, a) {
@@ -348,7 +361,20 @@ const desk = (() => {
       if (node.parentNode !== w.grid || node.previousSibling !== prev) w.grid.insertBefore(node, prev ? prev.nextSibling : w.grid.firstChild);
       prev = node;
     }
+    fillLast(w);
     paintDock();
+  }
+
+  // A buttons block that ends the window (and takes its whole width) is given the height that is left: the grid's last row is `1fr`. The rows of the grid are
+  // counted as the browser lays them out (a narrow window stacks the blocks), so this runs again when the window changes size.
+  function fillLast(w) {
+    const last = w.frame && w.frame.blocks[w.frame.blocks.length - 1];
+    const fill = !!last && last.type === "buttons" && (last.span || 12) === 12;
+    w.body.classList.toggle("fill", fill);
+    w.grid.style.gridTemplateRows = "";
+    if (!fill) return;
+    const rows = getComputedStyle(w.grid).gridTemplateRows.split(" ").length;
+    w.grid.style.gridTemplateRows = (rows > 1 ? `repeat(${rows - 1}, auto) ` : "") + "minmax(min-content, 1fr)";
   }
 
   // ---- messages --------------------------------------------------------------------------------------------------------------------
@@ -410,7 +436,7 @@ const desk = (() => {
     try {
       const d = await api("/api/desk");
       if (!d.desktop) { self.on = false; return; }
-      if (!self.on) { self.on = true; el("apps-btn").hidden = false; el("look-btn").hidden = false; }
+      if (!self.on) { self.on = true; el("apps-btn").hidden = false; }
       st.popouts = d.popouts || 0;
       if (d.look) look(d.look);
       configIn(d);
@@ -536,11 +562,14 @@ const desk = (() => {
   // ---- the launcher ----------------------------------------------------------------------------------------------------------------------
   let launchFrom = null, sel = 0, rows = [];
 
+  const LOOK = "look:";                                       // the launcher's own row for the settings menu: no app can have a name with a colon
+
   function entries() {
     const q = el("lq").value.trim().toLowerCase();
     const apps = st.apps.map((a) => ({ ref: a.name, title: a.title || a.name, about: a.about || "", icon: a.icon || a.name, app: a }));
     const pins = st.pins.map((p) => ({ ref: `pin:${p}`, title: p, about: "Pinned canvas", icon: "canvas", pin: p }));
-    return [...apps, ...pins].filter((e) => !q || `${e.title} ${e.ref} ${e.about}`.toLowerCase().includes(q));
+    const looks = { ref: LOOK, title: "Look", about: "Theme, density, font, wallpaper and layout", icon: "look" };
+    return [...apps, ...pins, looks].filter((e) => !q || `${e.title} ${e.ref} ${e.about}`.toLowerCase().includes(q));
   }
 
   function keyOf(name) {
@@ -587,6 +616,7 @@ const desk = (() => {
 
   async function launch(ref) {
     launcher(false);
+    if (ref === LOOK) { settings(true); return; }
     await open(ref);
   }
 
@@ -636,7 +666,7 @@ const desk = (() => {
     const box = el("settings");
     if (on === !box.hidden) return;
     box.hidden = !on;
-    el("look-btn").setAttribute("aria-expanded", String(on));
+    el("dock-look").setAttribute("aria-expanded", String(on));
     if (on) { settingsFrom = document.activeElement; paintSettings(); box.querySelector("select").focus(); } else if (settingsFrom && settingsFrom.isConnected) settingsFrom.focus({ preventScroll: true });
   }
 
@@ -732,7 +762,7 @@ const desk = (() => {
       const lb = el("launcher");
       if (!lb.hidden && e.target === lb) launcher(false);
       const sb = el("settings");
-      if (!sb.hidden && !sb.contains(e.target) && !e.target.closest("#look-btn")) settings(false);
+      if (!sb.hidden && !sb.contains(e.target) && !e.target.closest("#dock-look")) settings(false);
     }, true);
     document.addEventListener("visibilitychange", () => { if (!document.hidden) list().forEach((w) => w.dirty && shown(w) && paint(w)); });
     window.addEventListener("message", (e) => {              // a pop-out page asking its opener for the token (same origin only)
@@ -746,7 +776,7 @@ const desk = (() => {
       }
     });
     for (const id of ["apps-btn", "dock-apps"]) el(id).addEventListener("click", () => launcher());
-    for (const id of ["look-btn", "dock-look"]) el(id).addEventListener("click", () => settings());
+    el("dock-look").addEventListener("click", () => settings());
     el("lq").addEventListener("input", () => { sel = 0; paintLauncher(); });
     el("lq").addEventListener("keydown", (e) => {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {

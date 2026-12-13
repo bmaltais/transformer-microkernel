@@ -435,6 +435,7 @@ function meters(b) {
     return r;
   };
   el._patch = (nb) => {
+    el.classList.toggle("many", nb.items.length > 4);         // a long list flows into columns instead of one tall column
     while (el.children.length > nb.items.length) el.lastChild.remove();
     while (el.children.length < nb.items.length) el.append(row());
     nb.items.forEach((m, k) => el.children[k]._set(m));
@@ -618,6 +619,7 @@ function ticksFor(lo, hi, count = 5) {
 // fit = draw at the width the chart has (a window's chart, which is small and resizes) instead of scaling a 640 wide picture.
 // A payload's own `height` (s m l) and `max` (the axis reaches at least it) are read here. `_patch(b)` redraws only when the data changed.
 const CHART_H = { s: 130, m: 220, l: 380 };
+const DOTS = 20;                                   // a line chart marks each point only up to this many points
 
 function chart(b, opt = {}) {
   const wrap = h("div", { class: "chart" });
@@ -632,7 +634,8 @@ function chart(b, opt = {}) {
     let lo = Math.min(...all), hi2 = Math.max(...all);
     if (bar) { lo = Math.min(lo, 0); hi2 = Math.max(hi2, 0); }
     if (b.max != null) { hi2 = Math.max(hi2, b.max); if (lo >= 0) lo = 0; }
-    const ticks = ticksFor(lo, hi2), y0 = ticks[0], y1 = ticks[ticks.length - 1];
+    const small = b.height === "s";                  // a small chart is a glance: fewer grid lines, no table under it
+    const ticks = ticksFor(lo, hi2, small ? 3 : 5), y0 = ticks[0], y1 = ticks[ticks.length - 1];
     const left = Math.max(...ticks.map((t) => tick(t).length)) * 6.6 * fz + 14, top = 10, bottom = 30 * fz, right = 12;
     const px0 = left, px1 = W - right, bw = (px1 - px0) / n;
     const cx = (k) => px0 + bw * (k + 0.5);
@@ -646,6 +649,7 @@ function chart(b, opt = {}) {
     svg.append(s("line", { class: "axis", x1: px0, x2: px1, y1: base, y2: base }));
     const hl = s("rect", { class: "hl", x: 0, y: top, width: bw, height: H - top - bottom, visibility: "hidden" });
     svg.append(hl);
+    if (small) svg.classList.add("calm");
     const per = Math.max(1, Math.floor((px1 - px0) / (64 * fz))), every = Math.ceil(n / per);
     b.labels.forEach((l, k) => {
       if (k % every === 0) svg.append(s("text", { x: cx(k), y: H - bottom + 16 * fz, "text-anchor": "middle" }, l.length > 12 ? l.slice(0, 11) + "…" : l));
@@ -662,8 +666,10 @@ function chart(b, opt = {}) {
           svg.append(s("rect", { class: cls, x: px0 + bw * k + bw * 0.1 + (stacked ? 0 : si * w), y: a, width: Math.max(1, w - 1), height: Math.max(v0 ? 1 : 0, c - a) }));
         });
       } else {
-        svg.append(s("path", { class: "line " + cls, d: x.values.map((v, k) => `${k ? "L" : "M"}${cx(k).toFixed(1)} ${py(v).toFixed(1)}`).join("") }));
-        if (n <= 60) x.values.forEach((v, k) => svg.append(s("circle", { class: cls, cx: cx(k), cy: py(v), r: 3 })));
+        const pts = x.values.map((v, k) => `${k ? "L" : "M"}${cx(k).toFixed(1)} ${py(v).toFixed(1)}`).join("");
+        if (ser.length === 1) svg.append(s("path", { class: "area " + cls, d: `${pts}L${cx(n - 1).toFixed(1)} ${base.toFixed(1)}L${cx(0).toFixed(1)} ${base.toFixed(1)}Z` }));
+        svg.append(s("path", { class: "line " + cls, d: pts }));
+        if (n <= DOTS) x.values.forEach((v, k) => svg.append(s("circle", { class: cls, cx: cx(k), cy: py(v), r: 3 })));
       }
     });
     const tip = h("div", { class: "tip", role: "status", hidden: true });
@@ -702,7 +708,7 @@ function chart(b, opt = {}) {
       wrap.append(h("ul", { class: "legend", "aria-label": "Legend" }, ser.map((x, si) => h("li", {}, h("i", { class: "s" + (si % 8) }), x.name))));
     }
     const rows = tips.map((l, k) => [l, ...ser.map((x) => x.values[k])]);
-    wrap.append(h("details", { open: open || null }, h("summary", { text: "Data table" }), table({ columns: ["", ...ser.map((x) => x.name)], rows }, null)));
+    if (!small) wrap.append(h("details", { open: open || null }, h("summary", { text: "Data table" }), table({ columns: ["", ...ser.map((x) => x.name)], rows }, null)));
     if (focused) svg.focus({ preventScroll: true });
     if ((focused || over) && cur >= 0) at(cur);
   };

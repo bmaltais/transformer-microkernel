@@ -6,7 +6,7 @@ A window keeps its widgets between frames: `accepts(block)` says whether a new b
 `set_block(block)` puts it in place without touching the focus, the caret, a half typed field or the scroll position. Everything the widgets
 draw by themselves (display, meters, chart) is one rich Text for the width it has: a block that did not change draws nothing.
 
-Large figures are a 3 row font of box lines (BIG), shown when the window says there is room (`roomy`) and the figure fits, else bold text.
+Large figures are a 3 row font of box lines (BIG), shown when the window says there is room (`roomy`) and the figure fits with a column to spare, else bold text.
 Meters are bars of eighth blocks that flow into columns when there are many; charts are braille area/line plots with a scale on the left (btop's
 look), or horizontal bars. Text from outside passes `clean` before it is drawn."""
 
@@ -30,6 +30,7 @@ from .panels import Paint, caption, clean, num, short
 MAX_CHARS = 20000     # per text block: a runaway output must not freeze the screen
 CAP = {"card": 12, "window": 20}   # rows a table shows before it scrolls
 EIGHTHS = " ▏▎▍▌▋▊▉"
+MIN_BAR = 3                             # the narrowest bar of a meter
 HEIGHTS = {"s": 3, "m": 5, "l": 8}      # chart rows when there is room
 SMALL = {"s": 2, "m": 3, "l": 5}        # and when there is not
 TONES = ("accent", "ok", "warn", "err", "dim")
@@ -139,7 +140,7 @@ class Display(Drawn):
         text, sub, role = clean(b.get("text", "")), clean(b.get("sub", "")), _tone(b)
         label, fig = _figure(text)
         rows = big(fig) if fig and self.roomy else []
-        if rows and max(map(cell_len, rows)) <= width:
+        if rows and max(map(cell_len, rows)) < width:        # one column stays free, so the figure of the next block in a row is not read as its next digit
             lines = ([p(label, "dim")] if label else []) + [p(r, role, True) for r in rows]
         else:
             lines = [p(ln, role, True) for ln in textwrap.wrap(text, max(width, 4)) or [""]]
@@ -160,16 +161,19 @@ def eighths(value, n: int) -> str:
 
 
 def _cell(p, m, lw, tw, bw) -> Text:
-    """label, a bar of eighth blocks on a track, the text: `C0 ████▌    60%`."""
+    """label, a bar of eighth blocks on a track, the text: `C0 ████▌    60%`. On the Omarchy palette the empty part is a darker track; in the
+    terminal's own colours (no track colour to pick) it is a thin dim line, so it never looks as bright as the bar."""
     v, role = num(m.get("value")), _tone(m, "accent")
-    track = p.ink.get("raised") or p.ink.get("line")
+    track = p.ink.get("raised")
     k = round(max(0.0, min(1.0, v)) * bw * 8) if v is not None else 0
     k = max(k, 1) if v else k
+    color = p.ink.get(role) if role != "dim" else p.ink.get("dim") or p.ink.get("line")
     bar = Text(no_wrap=True)
-    bar.append("█" * (k // 8), Style(color=p.ink.get(role) if role != "dim" else p.ink.get("dim") or p.ink.get("line"), bgcolor=track))
+    bar.append("█" * (k // 8), Style(color=color, bgcolor=track))
     if k % 8:
         bar.append(EIGHTHS[k % 8], Style(color=p.ink.get(role), bgcolor=track))
-    bar.append(" " * (bw - cell_len(bar.plain)), Style(bgcolor=track))
+    rest = bw - cell_len(bar.plain)
+    bar.append(" " * rest if track else "─" * rest, Style(bgcolor=track) if track else Style(dim=True))
     text = clean(m.get("text") or (f"{round(v * 100)}%" if v is not None else "-"))
     return Text.assemble(p(f"{clean(m['label']):<{lw}}"[:lw], "dim"), " ", bar, " ", p(f"{text:>{tw}}"[-tw:]))
 
@@ -179,14 +183,15 @@ class Meters(Drawn):
 
     def draw(self, width, p):
         items = [m for m in self.b.get("items", []) if isinstance(m, dict)]
-        lw = min(max((cell_len(clean(m["label"])) for m in items), default=1), 14)
-        tw = min(max((cell_len(clean(m.get("text") or "-")) for m in items), default=3), 14)
-        tw = max(tw, 4)
+        need_l = min(max((cell_len(clean(m["label"])) for m in items), default=1), 14)
+        need_t = max(max((cell_len(clean(m.get("text") or "-")) for m in items), default=3), 4)
         cols = 1
-        while -(-len(items) // cols) > 6 and width // (cols + 1) >= 21:   # many meters flow into columns, like btop's cores
+        while -(-len(items) // cols) > 6 and width // (cols + 1) >= max(21, need_l + need_t + 2 + MIN_BAR):   # many meters flow into columns, like btop's cores
             cols += 1
         cw = (width - 2 * (cols - 1)) // cols
-        bw = max(cw - lw - tw - 2, 3)
+        tw = max(min(need_t, cw - 2 - MIN_BAR - min(need_l, 3)), 3)         # the text takes what it needs, then the label, and the bar gets the rest
+        lw = max(min(need_l, cw - 2 - MIN_BAR - tw), 0)
+        bw = max(cw - lw - tw - 2, MIN_BAR)
         per = -(-len(items) // cols) or 1
         lines = []
         for r in range(per):

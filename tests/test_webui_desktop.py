@@ -384,6 +384,16 @@ out.resize_wallnw = g.resizeRect({ x: 100, y: 100, w: 300, h: 200 }, "nw", -5000
 out.tile = Object.fromEntries([1, 2, 3, 4, 5, 7].map((n) => [n, g.tileRects(n, A, 8)]));
 out.tile0 = g.tileRects(0, A, 8);
 out.cascade = [0, 1, 2, 50].map((n) => g.cascade(n, { w: 400, h: 300 }, A));
+const half = { x: 500, y: 0, w: 500, h: 600 }, one = { x: 508, y: 8, w: 300, h: 400 };
+out.free_first = g.freeSpot({ w: 300, h: 400 }, half, []);
+out.free_beside = g.freeSpot({ w: 170, h: 400 }, half, [one]);
+out.free_below = g.freeSpot({ w: 300, h: 150 }, half, [one]);
+out.free_none = g.freeSpot({ w: 300, h: 400 }, half, [one]);
+out.place_canvas = g.placeNew(0, { w: 300, h: 400 }, A, [], half);
+out.place_beside_in_area = g.placeNew(1, { w: 400, h: 300 }, A, [one], half);
+out.place_clear_of_prompt = g.placeNew(1, { w: 400, h: 300 }, A, [one, { x: 0, y: 450, w: 500, h: 150 }], half);
+out.place_cascade = g.placeNew(2, { w: 400, h: 580 }, A, [{ x: 0, y: 0, w: 1000, h: 600 }], half);
+out.place_shrunk = g.placeNew(1, { w: 300, h: 580 }, A, [{ x: 500, y: 0, w: 500, h: 600 }, { x: 0, y: 470, w: 500, h: 130 }], half);
 out.grabbed = g.grabbed({ x: 0, y: 0, w: 300, h: 200 }, { x: 800, y: 3 }, { x: 0, y: 0, w: 1000, h: 600 });
 out.narrow = g.NARROW;
 console.log(JSON.stringify(out));
@@ -451,6 +461,28 @@ def test_new_windows_cascade_inside_the_area_and_a_grabbed_window_follows_the_po
     g = geo["grabbed"]
     assert g["w"] == 300 and g["x"] == 800 - 240 and g["y"] == 3 - 14                      # the pointer keeps its relative place on the title bar (0.8 of the width)
     assert geo["narrow"] == 700
+
+
+def test_a_new_window_takes_free_room_over_the_canvas_half_beside_the_open_ones_before_it_cascades(geo):
+    inside_half = lambda r: r["x"] >= 500 and inside(r)
+    assert geo["free_first"] == {"x": 508, "y": 8, "w": 300, "h": 400}
+    assert geo["place_canvas"] == geo["free_first"]                                    # the first one goes over the canvas half, not the console
+    assert geo["free_beside"]["x"] == 8 + 300 + 8 + 500 and geo["free_beside"]["y"] == 8      # beside the open one, top aligned
+    assert geo["free_below"] == {"x": 508, "y": 416, "w": 300, "h": 150}
+    assert geo["free_none"] is None
+    r = geo["place_beside_in_area"]                                                    # no room in the canvas half: free room elsewhere, never on the open window
+    assert not (r["x"] < 808 and r["x"] + r["w"] > 508 and r["y"] < 408 and r["y"] + r["h"] > 8) and inside(r)
+    r = geo["place_clear_of_prompt"]                                                   # the prompt (a taken box in the split layout) is not covered
+    assert not (r["x"] < 500 and r["y"] + r["h"] > 450) and inside(r)
+    r = geo["place_shrunk"]                                                            # a big window takes the free room a little smaller rather than cascade over the rest
+    assert 240 <= r["w"] < 300 and r["h"] < 580 and r["y"] + r["h"] <= 470 and r["x"] + r["w"] <= 500
+    assert inside_half(geo["place_cascade"])                                           # nothing is free: a cascade, still over the canvas half
+
+
+def test_the_look_button_is_in_the_dock_and_the_launcher_not_on_the_canvas_bar():
+    page = (WEB / "index.html").read_text()
+    assert 'id="look-btn"' not in page and 'id="dock-look"' in page and 'id="apps-btn"' in page
+    assert 'look:' in (WEB / "desktop.js").read_text()                                    # the launcher's own row for it
 
 
 @pytest.mark.skipif(NODE is None, reason="node is not installed")

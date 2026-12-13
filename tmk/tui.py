@@ -303,7 +303,7 @@ class Tui(App):
     .klab { width: auto; padding: 0 1; background: $tmk-bg; color: $tmk-fg; }
     .klab.-split { padding: 0 0 0 1; }
     .kmore { padding: 0 1 0 0; }
-    .key.-on .klab { background: $tmk-chip-bg; color: $tmk-chip-fg; text-style: $tmk-chip-style; }
+    .key.-on .klab { color: $tmk-accent; text-style: bold underline; }       /* the gap to the chip stays: an open key is marked by its label, not by one colour with the chip */
     Screen.-wide #keys.-tight .key, Screen.-roomy #keys.-tight .key { margin: 0; }
     Screen.-compact .key { margin: 0 1 0 0; }
     Screen.-compact .knum { padding: 0; }

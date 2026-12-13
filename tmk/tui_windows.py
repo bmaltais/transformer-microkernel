@@ -54,6 +54,17 @@ def inside(widget, kinds) -> bool:
     return widget is not None and any(isinstance(a, kinds) for a in widget.ancestors_with_self)
 
 
+def free_spot(w: int, h: int, area: tuple, taken: list) -> tuple | None:
+    """The first place for a w x h window in the area (top to bottom, left to right) where it touches none of the `taken` boxes (x, y, w, h): at the
+    corner or beside the right and bottom edges of the others. None when there is no room."""
+    xs, ys = sorted({0, *(x + tw for x, _, tw, _ in taken)}), sorted({0, *(y + th for _, y, _, th in taken)})
+    for y in ys:
+        for x in xs:
+            if x + w <= area[0] and y + h <= area[1] and all(x + w <= tx or tx + tw <= x or y + h <= ty or ty + th <= y for tx, ty, tw, th in taken):
+                return x, y
+    return None
+
+
 @dataclass
 class Geo:
     """Where a floating window is, in cells of the main area; `mode` is "" (free), "max", "left" or "right"; `prev` what restore goes back to."""
@@ -132,6 +143,8 @@ class Pane(Vertical):
     def show(self, frame: dict):
         """Put a frame in place: widgets of the same block id and type take the new block, others are made, the rest go."""
         self.frame, self.rev = frame, frame.get("rev", 0)
+        if not self.grid.is_mounted:      # a frame that comes before the window is on screen waits: on_mount draws the newest one
+            return None
         try:
             self.reconcile(frame["blocks"])
         except Exception as e:   # noqa: BLE001 - one frame the terminal cannot draw must not take the cockpit with it
@@ -402,12 +415,20 @@ class Desk:
             self.app.refocus()
 
     def first_geo(self, win) -> Geo:
+        """Where a new window opens: the middle for the first one; then the first free place beside the open windows (a wide screen has room for
+        several side by side); with none left, a step down and right from the middle, wrapping, so that every title stays in view."""
         w, h = self.area()
         n = sum(1 for p in self.panes.values() if not p.docked)
         gw, gh = round(win.get("w", 420) / CELL_W), round(win.get("h", 480) / CELL_H)
         g = Geo(w=max(MIN_W, min(gw, w or gw)), h=max(MIN_H, min(gh, h or gh)))
-        g.x, g.y = (w - g.w) // 2 + (n % 5) * 3 - 6, (h - g.h) // 2 + n % 5 - 2
+        taken = self.taken()
+        spot = free_spot(g.w, g.h, (w, h), taken) if taken and not self.compact() else None
+        g.x, g.y = spot or ((w - g.w) // 2 + (n % 5) * 3 - 6, (h - g.h) // 2 + n % 5 - 2)
         return g
+
+    def taken(self):
+        """The boxes of the floating windows that are on screen."""
+        return [self.snapped(g) or g.box() for p in self.panes.values() if not p.docked and (g := self.geo.get(p.wid)) and not g.hidden]
 
     # -- geometry
     def clamp(self, box):

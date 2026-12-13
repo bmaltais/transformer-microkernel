@@ -128,6 +128,7 @@ h2, #panel h3 { font-size: var(--fs-s); font-weight: 600; text-transform: upperc
 .display .ds { color: var(--dim); font-size: var(--fs-s); overflow-wrap: anywhere; }
 .display.al-center { text-align: center; } .display.al-right { text-align: right; }
 .meters { display: flex; flex-direction: column; gap: 6px; }
+.meters.many { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px 14px; }
 .meter .mrow { display: flex; justify-content: space-between; gap: 8px; font-size: var(--fs-s); }
 .meter .ml { color: var(--dim); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .meter .mv { font-family: var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -174,6 +175,8 @@ iframe.app { width: 100%; height: 320px; border: 1px solid var(--line); border-r
 .chart svg .grid { stroke: var(--line); stroke-width: 1; }
 .chart svg .axis { stroke: var(--dim); stroke-width: 1; }
 .chart svg .line { fill: none; stroke-width: 2; stroke-linejoin: round; }
+.chart svg .area { fill-opacity: 0.14; stroke: none; }
+.chart svg.calm .grid { stroke-opacity: 0.45; }
 .chart svg .hl { fill: var(--accent); opacity: 0.1; }
 .chart svg:focus-visible { outline-offset: 0; }
 .s0 { fill: var(--s0); stroke: var(--s0); } .s1 { fill: var(--s1); stroke: var(--s1); } .s2 { fill: var(--s2); stroke: var(--s2); }

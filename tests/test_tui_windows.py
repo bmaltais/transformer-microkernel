@@ -18,6 +18,7 @@ from tmk import panels, tui, tui_blocks, tui_windows
 from tmk.style import parse_setting
 
 G = 2 ** 30
+THEMED = {**panels.PLAIN_INK, "raised": "#222233", "accent": "#88aaff", "dim": "#778899", "ok": "#99cc99"}
 HOST = {"host.cpu": {"total": 37.5, "cores": [12.0, 55.5, 81.0, 4.5], "load": [0.5, 0.4, 0.3], "freq": 3400.0, "name": "cpu"},
         "host.mem": {"total": 16 * G, "used": 6 * G, "available": 9 * G, "percent": 37.5, "swap_total": 2 * G, "swap_used": G // 4, "swap_percent": 12.5},
         "host.disk": {"total": 500 * G, "used": 200 * G, "percent": 40.0, "read": 1_200_000, "write": 350_000},
@@ -362,6 +363,57 @@ def test_large_figures_eighth_bars_and_braille_plots():
     assert tui_windows.app_key(type("E", (), {"key": "plus", "character": "+"})()) == "+"
     assert tui_windows.app_key(type("E", (), {"key": "ctrl+x", "character": None})()) == "ctrl+x"
     assert tui_windows.app_key(type("E", (), {"key": "f5", "character": None})()) is None
+
+
+def test_a_figure_keeps_a_column_free_and_a_meter_gives_its_text_what_it_needs_and_its_empty_part_is_never_as_bright_as_the_bar():
+    big = tui_blocks.big("75%")
+    wid = max(map(len, big))
+    d = tui_blocks.Display({"type": "display", "text": "75%"})
+    d.roomy = True
+    drawn = lambda width, ink=None: d.draw(width, panels.Paint(ink)).plain.split("\n")
+    assert drawn(wid + 1) == [r.ljust(wid + 1) for r in big]                  # with a column to spare: the large figure
+    assert drawn(wid) == ["75%".ljust(wid)]                                   # with none: bold text, so the next block's figure is not read as more digits
+    m = tui_blocks.Meters({"type": "meters", "items": [{"label": "Disk", "value": 0.5, "text": "500 GB / 1000 GB"}, {"label": "Mem", "value": 0.2, "text": "6.0 GB / 16 GB"}]})
+    for width in (40, 30, 24):                                                # the text column takes what it needs, the bar gets the rest
+        lines = m.draw(width, panels.Paint(None)).plain.split("\n")
+        assert lines[0].endswith("500 GB / 1000 GB") and lines[1].endswith("6.0 GB / 16 GB") and all(len(ln) <= width for ln in lines)
+    assert "─" in m.draw(34, panels.Paint(None)).plain and "─" not in m.draw(34, panels.Paint(THEMED)).plain
+    spans = m.draw(34, panels.Paint(THEMED)).spans
+    assert any("on #222233" in str(s.style) for s in spans)                   # the Omarchy palette keeps its darker track
+
+
+def test_a_new_window_opens_in_free_room_beside_the_open_ones_before_it_cascades(world):
+    assert tui_windows.free_spot(30, 10, (100, 40), []) == (0, 0)
+    assert tui_windows.free_spot(30, 10, (100, 40), [(0, 0, 30, 10)]) == (30, 0)              # beside, then ...
+    assert tui_windows.free_spot(30, 10, (60, 40), [(0, 0, 30, 10), (30, 0, 30, 10)]) == (0, 10)   # ... below
+    assert tui_windows.free_spot(30, 10, (60, 20), [(0, 0, 30, 10), (30, 0, 30, 10), (0, 10, 30, 10), (30, 10, 30, 10)]) is None
+    w = world("calc", "telemetry", "sysmon")
+
+    async def go():
+        async with desktop(w, size=(200, 50)) as (app, _):
+            boxes = [p.region for p in app.desk.panes.values()]
+            assert len(boxes) == 3
+            for i, a in enumerate(boxes):
+                for b in boxes[i + 1:]:
+                    assert a.right <= b.x or b.right <= a.x or a.bottom <= b.y or b.bottom <= a.y, "windows on a wide screen overlap"
+    run(go())
+
+
+def test_a_frame_that_comes_before_the_window_is_on_screen_is_not_a_fault(world):
+    w = world()
+
+    async def go():
+        app = tui.Tui(w.ck)
+        async with app.run_test(size=(120, 35)) as pilot:
+            await pilot.pause(0.1)
+            w.desk.open("sysmon")
+            for _ in range(3):                                        # frames right behind the open, before the pane is mounted
+                w.tick(1.0)
+            await until(pilot, lambda: app.desk.panes, "the window")
+            await pilot.pause(0.3)
+            assert [x["name"] for x in w.desk.snapshot()["windows"]] == ["sysmon"] and len(app.desk.panes) == 1
+            assert "CPU" in str(next(iter(app.desk.panes.values())).query(tui_blocks.Display).first().content)
+    run(go())
 
 
 def test_outbox_runs_calls_in_order_off_the_caller_and_reports_a_failure():

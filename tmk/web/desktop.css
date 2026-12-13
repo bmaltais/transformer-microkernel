@@ -9,6 +9,7 @@ body[data-shadow="3"] { --sh: 0 20px 56px rgba(0, 0, 0, 0.42); --sh-on: 0 30px 9
 
 #desk { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
 body.desktop #app { display: none; }
+body.desktop #desk { overflow: visible; }                       /* the shadows of the windows run on behind the dock, so no band shows where the area ends */
 
 /* The wallpaper (desktop layout): computed from the palette, so it follows every theme. */
 body.desktop { background: radial-gradient(120% 90% at 12% 8%, color-mix(in srgb, var(--accent) 26%, var(--bg)), transparent 62%),
@@ -44,6 +45,10 @@ body[data-buttons="left"] .wb.close { order: 0; } body[data-buttons="left"] .wb.
   border-radius: 0 0 calc(var(--win-radius) - 1px) calc(var(--win-radius) - 1px); }
 .win.max .wbody { border-radius: 0; }
 .wbody .blocks { gap: calc(var(--pad, 8px) * 1.25); }
+/* A buttons block that ends a window grows with it (rows of 44 px or more): the window's grid gets all the height, its last row (set in desktop.js) takes the rest. */
+.wbody.fill { display: flex; flex-direction: column; }
+.wbody.fill > .blocks { flex: 1 0 auto; }
+.wbody.fill .blocks > .buttons:last-child { grid-auto-rows: minmax(44px, 1fr); }
 .wbody .tablewrap { max-height: none; overflow-x: auto; overflow-y: visible; }
 .wbody table.data th, .wbody table.data td { padding: calc(var(--pad, 8px) * 0.4) 8px; }
 .wbody table.data th { position: static; }
