@@ -73,12 +73,24 @@ open_cockpit(opts) -> Cockpit                          # builds the real ones fr
 .cancel() -> bool                                      # any thread; False when idle
 .history -> list[str]                                  # persisted in /sys/history.json (last 2000)
 .complete(text) -> list[str]                           # candidates for the last word of text
-.telemetry() -> dict                                   # busy, tok_s, context_tokens, instructions, tools, weights_mb, brain, post, net
+.telemetry() -> dict                                   # Runtime.stats() plus busy, brain, net
+.layers() -> dict                                      # {"layers": [{"name", "type", "bytes"}], "tools": [names]}
 .pins() -> list[str]; .pin(ui, name); .open_pin(name) -> dict; .unpin(name)   # /ui/<name>.json
 .close()                                               # saves; both frontends show "saving..." meanwhile
 ```
 Documents go through `open_store(state)` (`tmk/store.py`): `/ui/...` and `/memory/...` live in `user-fs.tmk`, next to the files and
 never mounted; `/sys/...` (history, scorecard) is rewritten every turn and stays in `<state>/cockpit`.
+
+### What the frontends share: `Metrics` (tmk/metrics.py) and `Theme` (tmk/theme.py)
+Neither is part of a turn. A frontend that does not use them loses its stats panel or its colours, nothing else.
+- `Metrics(cockpit).snapshot()` counts from the events, one object per frontend: turns by kind, tokens and tok/s per turn, latency per
+  command. A turn is `brain` when a brain was asked (a `status` with `working`), `local` when only the kernel printed, `other` for
+  `:meta` lines, `curl` and refused lines; the local share leaves `other` out. A turn's tokens are the larger of what its events
+  say and what the context grew by, since a build reports none.
+- `theme.Watcher().poll()` reads `~/.local/state/omarchy/current/`. The files are the user's, so only `#rrggbb` colours, a plain font name
+  and a size of 5 to 40 points get through, and `Theme.ink` corrects a text colour with less than 4.5:1 contrast. The terminal uses
+  `ink` (its font is the terminal's own); the web page loads it as `/theme.css`, after `style.css`.
+- The function keys of `--tui` are one table in `tmk/tui.py`; the panels are drawn by `tmk/panels.py`.
 
 ### `Runtime` (tmk/runtime.py)
 The live weights, on the state dir of Milestone 2.
@@ -94,7 +106,9 @@ Runtime(state_dir, threads=1, turn_max_tokens=35_000_000, turn_timeout_ms=0)
 .paths(prefix) -> list[str]           # for Tab completion, from a cached listing (never runs the kernel mid-keystroke)
 .cancel() -> bool                     # aborts the running kernel turn; its state is rolled back
 .notes -> list[str]                   # what the user should know (a damaged or set-aside file, a moved tool, re-run lines)
-.stats() -> dict                      # tok_s, context_tokens, instructions, tools, weights_mb, post
+.stats() -> dict                      # tok_s, context_tokens, instructions, tools, weights_mb, post, refreshes, engine_mb (None off Linux),
+                                      # dma_reads, dma_read_bytes, dma_writes, dma_write_bytes (this process, tmk/dma.py)
+.layers() -> list[dict]               # the Base ROM and every *.tmk of the state dir; type from the 64-byte header
 .close()
 ```
 - A cancelled turn reports `aborted: "cancelled"` (`run`, `build`) or raises (`details`). `write_file` cannot be cancelled: its lines

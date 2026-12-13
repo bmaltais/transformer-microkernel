@@ -127,6 +127,13 @@ built dice (dice)
 - **Interactive UIs** work both ways: a click or a form runs a kernel command (no LLM) or asks a brain. `:pin NAME` keeps one,
   `:open NAME` brings it back.
 - **Keys:** Up/Down history, Ctrl+R search, Tab completion. Ctrl+C cancels the running turn and rolls the kernel back.
+- **Function keys** (`--tui`, listed in the bottom bar, also clickable): F1 help, F2 stats, F3 canvas (the UIs drawn so far and your pins),
+  F4 brains, F5 layers and tools, F10 quit. The same key or Esc closes a panel. From 100 columns a panel opens beside the transcript,
+  below that it takes its place. In the browser, F2 or the Stats button opens the stats.
+- **Stats** are live: tokens per turn, tok/s, the share of turns the local weights did without a brain, latency per command, memory and
+  direct memory access, active layers and tools.
+- **Omarchy:** on an [Omarchy](https://omarchy.org) desktop both frontends take the colours of the active theme and follow `omarchy theme set`
+  while they run. `--ui` also takes the monospace font and the size from your terminal's config. Elsewhere they keep their own look.
 - `!text` forces the kernel, `?text` forces a brain, `:help` lists the rest.
 - **State** (files, folder, grown commands, pins, notes, history) lives in `~/.local/share/tmk-os/default`, the same `--state-dir` as
   `--interactive`. One cockpit at a time.
@@ -254,6 +261,7 @@ tmk/console.py           Unified Console wrapper (LiveShell / EvolvingShell / --
 tmk/evolve.py            Evolution loop, bit-exact gate, ledger, workers, proposers
 tmk/ssh_server.py        SSH console bridge (asyncssh)
 tmk/cockpit.py           The cockpit core behind --tui (tmk/tui.py) and --ui (tmk/webui.py, tmk/web/); see docs/ARCHITECTURE.md
+tmk/metrics.py, theme.py Figures of the stats panel; colours and font of an Omarchy desktop
 engine/tmk_engine.cpp    C++ inference engine (--threads / --jobs)
 engine/fused.h           Runtime of the compiled circuit
 engine/tmk_cuda.cu       The same circuit on the GPU, one thread per batch session (optional)
