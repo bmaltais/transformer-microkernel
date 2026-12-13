@@ -52,7 +52,7 @@ Both frontends only render events. An event is a JSON-able dict with `id` (incre
 
 | type | fields |
 |---|---|
-| `input` | `text`, `attachments` (names) |
+| `input` | `text`, `attachments` (names), `app` (true when a mini-app sent it) |
 | `output` | `text`, `cmd`, `tokens`, `seconds` |
 | `say` | `text`, `brain` |
 | `ui` | `ui` (id), `payload`, `pinned` (name or null), `view` (set when it repeats text just printed: the canvas keeps one per view, the terminal skips it) |
@@ -131,7 +131,14 @@ only fetch hosts on the allowlist; a typed `curl` may fetch any public host.
 - New code passes `tc`, the `tas` verifier, the dry-run gate and POST before it stays. `tas` checks structure, not memory
   safety: a grown tool is trusted code inside the kernel, not a sandbox.
 - A UI can only fire callbacks its payload declared. Values that go into a command may not hold shell metacharacters.
-- `html` blocks run in a sandboxed iframe with no network and no access to the page.
+- A tool draws a UI by printing a `UI1 {json}` line. It only counts when the last stage of the line is a grown tool; what `cat` or
+  `curl` prints is somebody else's text and stays text.
+- `html` blocks run in a sandboxed iframe with no network and no access to the page. Two policies hold together: the frame's own CSP
+  blocks requests, and the page's `frame-src 'self'` stops the frame from carrying data out by navigating. CSP does not cover
+  WebRTC in Chromium, so `FRAME_HEAD` removes `RTCPeerConnection` before the block's code runs.
+- A call from an `html` block only fires with a recent click or key press inside that frame, never at load or on a replay. Its `ask`
+  text reaches a brain as data, not as the user's request.
+- The web UI's URL holds the token, so it is never a cockpit event: brains see events.
 - `--ui` listens on loopback and needs the token printed at start; it checks `Host` and `Origin`.
 
 ### Where `security.tmk` and `policy.tmk` will sit
