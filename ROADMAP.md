@@ -21,6 +21,7 @@ Each phase has a tracking issue on GitHub (titles as they appear on the tracker)
 | M3: AI cockpit (`--tui`/`--ui`) + multi-brain router | [#10](https://github.com/bmaltais/transformer-microkernel/issues/10) | done (PR #19) |
 | M4: Continual memory / reflex / consolidation layers | [#11](https://github.com/bmaltais/transformer-microkernel/issues/11) | done: `reflex.tmk` + `memory.tmk` in the cockpit; consolidation and encryption open |
 | M5: Autonomous self-evolution / packs | [#12](https://github.com/bmaltais/transformer-microkernel/issues/12) | done: trace, sleep, arena (`:evolve`), pseudocode compiler (`:compile`), packs (`:pack`) |
+| M6: UI and style layers, app windows | [#27](https://github.com/bmaltais/transformer-microkernel/issues/27) | built on `feat/27-ui-style-layers`, in review: `ui.tmk`, `style.tmk`, apps as data, windows in both frontends |
 
 Planned layers: [#15 Planned TMK2 Layers: security.tmk, policy.tmk, voice.tmk, vision.tmk, and runtime/modality packs](https://github.com/bmaltais/transformer-microkernel/issues/15) (sub-issue of #13).
 
@@ -239,6 +240,20 @@ Open:
 - [ ] Doc-to-LoRA style weight deltas: not possible here (no gradient path through the associative layers).
 - [ ] Encryption of `trace.tmk` and `evo.tmk`; sleep with a local model on the idle 3090.
 
+### M6 status ([#27](https://github.com/bmaltais/transformer-microkernel/issues/27))
+Done: `ui.tmk` (the apps, the function keys, the layout, what opens at start) and `style.tmk` (theme, font, density, window tokens), both `PACK` layers with a
+rollback copy per change, undo (`:undo-ui`), quarantine of a damaged file and a poll for a file changed by hand; apps as data (`tmk/apps.py`, a bounded total expression language in
+`tmk/uiexpr.py`, `display`, `meters` and `buttons` blocks) with three that ship (`calc`, `sysmon`, `telemetry`); read-only data for them (`tmk/sources.py`: `host.*`, `tmk.*`); the
+`Desktop` shared by both frontends (windows, a clock for the apps, quiet reads through `Cockpit.peek`, trust of a window, pop-out slots under `Policy.popouts`); windows in the
+terminal (panes, the Apps panel, the key bar from `ui.tmk`) and in the browser (windows, dock, launcher, settings, a desktop layout); the actions `app remove_app open_app desk style`
+for a brain, on a typed line only; the typed lines `:apps :app :rm-app :close :key :layout :style :undo-ui`.
+Open:
+- [ ] Window positions are not kept across restarts (the browser keeps them for the tab, the terminal in memory).
+- [ ] `ui.tmk` and `style.tmk` are not encrypted at rest, and there is no way to share an app as a pack yet.
+- [ ] Apps are tried (`trial`) on sample data only; an app that is wrong on real data shows its error in its window and nothing else.
+- [ ] The terminal draws no `html` or `image` block.
+- [ ] `voice.tmk`, `vision.tmk`, `bridge.tmk` and `forge.tmk` stay planned.
+
 ### Planned TMK2 layers & modality packs ([#15](https://github.com/bmaltais/transformer-microkernel/issues/15))
 The foundation is done; the rest is planned. Details and security invariants: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#planned-tmk2-layers--modality-packs).
 
@@ -258,10 +273,10 @@ Plan:
 
 - Core / governance & runtime: `security.tmk` (security & privacy gate right above `base.tmk`), `policy.tmk`
   (`strict` / `dev` / `offline` capability profiles), `context.tmk` (short-TTL world state), `trace.tmk` (episodic log for sleep distillation).
-- Typed `PACK` subtypes: `voice.tmk`, `vision.tmk`, `style.tmk`, `bridge.tmk`, `forge.tmk`.
+- Typed `PACK` subtypes: `voice.tmk`, `vision.tmk`, `bridge.tmk`, `forge.tmk` (`ui.tmk` and `style.tmk` are done: M6).
 - **M3 (#10)**: design the cockpit and multi-brain router behind the `security.tmk` boundary. Remote brains and `--net`
   go through egress scrubbing, and inputs carry provenance/trust tags (done). `policy.tmk` profiles govern filesystem, network and
-  spend caps for cockpit actions. `style.tmk` shapes the cockpit/canvas, and `bridge.tmk` holds host-tool adapters.
+  spend caps for cockpit actions. `style.tmk` shapes the cockpit/canvas (done: M6), and `bridge.tmk` holds host-tool adapters.
 - **M4 (#11)**: `reflex.tmk` / `memory.tmk` consolidation reads `trace.tmk` (open; the layers themselves are done). `context.tmk` stays
   separate from `memory.tmk`. Untrusted inputs are never written into memory or reflexes (done). `memory.tmk` and `trace.tmk` are
   encrypted at rest (open).

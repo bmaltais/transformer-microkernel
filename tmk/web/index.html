@@ -8,10 +8,14 @@
 <title>tmk-os</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/desktop.css">
 <link rel="stylesheet" href="/theme.css" id="theme-link">
+<script src="/geometry.js" defer></script>
+<script src="/desktop.js" defer></script>
 <script src="/app.js" defer></script>
 </head>
 <body>
+<div id="stage">
 <div id="app">
   <section id="term" aria-label="Prompt and transcript">
     <div id="transcript" role="log" aria-live="polite" aria-relevant="additions" aria-busy="true" tabindex="0" aria-label="Transcript"></div>
@@ -40,13 +44,35 @@
       <button type="button" id="pins-btn" aria-expanded="false" aria-controls="panel">Pins</button>
       <button type="button" id="brains-btn" aria-expanded="false" aria-controls="panel">Brains</button>
       <button type="button" id="stats-btn" aria-expanded="false" aria-controls="panel" aria-keyshortcuts="F2" title="Live stats (F2)">Stats</button>
+      <button type="button" id="apps-btn" aria-expanded="false" aria-haspopup="dialog" aria-keyshortcuts="Control+Alt+Space" title="Apps (Ctrl+Alt+Space)" hidden>Apps</button>
     </header>
     <div id="panel" hidden></div>
     <div id="canvas">
+      <div id="panes"></div>
       <p id="empty">Nothing here yet. A command or a brain can draw a table, chart, form or app here. Try: <code>?show the files as a table</code></p>
     </div>
   </section>
 </div>
+<div id="desk"></div>
+<div id="snap" aria-hidden="true"></div>
+</div>
+<nav id="dock" aria-label="Apps and windows" hidden>
+  <div class="pill">
+    <button type="button" id="dock-apps" class="tile" aria-label="Apps" title="Apps (Ctrl+Alt+Space)"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 2.5h4.5v4.5H2.5z M9 2.5h4.5v4.5H9z M2.5 9h4.5v4.5H2.5z M9 9h4.5v4.5H9z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="tl">Apps</span></button>
+    <span class="sep" aria-hidden="true"></span>
+    <span id="dock-tiles"></span>
+    <span class="sep" aria-hidden="true"></span>
+    <button type="button" id="dock-look" class="tile" aria-label="Look" aria-expanded="false" aria-haspopup="dialog" title="Theme, density, font, wallpaper and layout"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5h7 M12 4.5h2 M2 8h2 M7 8h7 M2 11.5h8 M13 11.5h1 M10.5 3v3 M5.5 6.5v3 M11.5 10v3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="tl">Look</span></button>
+  </div>
+</nav>
+<div id="launcher" role="dialog" aria-modal="true" aria-label="Apps" hidden>
+  <div class="lbox">
+    <input id="lq" type="search" role="combobox" aria-expanded="true" aria-controls="llist" aria-autocomplete="list" aria-label="Search apps" placeholder="Search apps" autocomplete="off" spellcheck="false">
+    <ul id="llist" role="listbox" aria-label="Apps"></ul>
+    <div class="lfoot"><span id="lmsg" role="status"></span><span class="spacer"></span><button type="button" id="lundo" title="Undo the last change of ui.tmk or style.tmk">Undo last change</button><span class="hint">Enter opens, Esc closes</span></div>
+  </div>
+</div>
+<div id="settings" role="dialog" aria-label="Look and layout" hidden><h2>Look and layout</h2><form></form></div>
 <footer id="status" role="status">
   <span id="st-conn" class="warn">connecting</span>
   <span id="st-tok"></span><span id="st-ctx"></span><span id="st-tools"></span><span id="st-brain"></span><span id="st-post"></span><span id="st-net"></span><span id="st-rx"></span><span id="st-mem"></span>

@@ -35,6 +35,11 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
 | `tmk/cockpit.py` and its neighbours | the cockpit: see the diagram in ARCHITECTURE.md |
 | `tmk/assoc.py`, `reflex.py`, `memory.py` | M4: the associative layer (`TMK2` files `reflex.tmk`, `memory.tmk` in the state dir) and the two layers on it. The lookup runs on the host. |
 | `tmk/trace.py`, `jsonlayer.py`, `sleep.py`, `evo.py`, `shadow.py` | M5: `trace.tmk` (typed turns, no outputs) and `evo.tmk` (the lineage) as JSON in a `TMK2` file; the idle pass that turns the trace into reflexes and facts; the arena where brains compete to improve a tool; a copy of the state to try things in. `packs/pseudo/pseudo.c` is the pseudocode compiler (Tiny C) that `:compile` builds. |
+| `tmk/uiexpr.py`, `apps.py`, `ui_schema.py` | M6: the expression language (`ast`, own evaluator, bounded), the app definition (`validate_app`, `trial`, `Instance`, the bundled `packs/apps/*.json`) and the blocks |
+| `tmk/livelayer.py`, `uilayer.py`, `style.py` | M6: `ui.tmk` (apps, keys, layout, autostart) and `style.tmk` (theme, font, density, window tokens): `PACK` layers with a subtype, one change at a time, undo, poll |
+| `tmk/sources.py`, `desktop.py` | M6: the read-only data an app binds (`host.*`, `tmk.*`) and the windows both frontends share (clock, trust, pop-out slots) |
+| `tmk/web/desktop.js`, `geometry.js`, `desktop.css` | the page's windows, dock, launcher and settings; `geometry.js` is pure and runs in node from `tests/test_webui_desktop.py`; `tests/test_web_page.py` drives the real page in headless chromium over the DevTools protocol (`tests/cdp_page.py`, standard library only; skipped without chromium) |
+| `tmk/tui_windows.py`, `tui_blocks.py` | the terminal's windows (`Desk`, `Pane`) and the blocks as widgets; `tests/test_tui_windows.py` drives them headless |
 
 ## Rules that must hold
 1. **Bit-exact.** The engine's token trace equals the reference interpreter's, with and without `--no-fused` (the generic sparse path)
@@ -55,7 +60,7 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
 5. **Control bytes are protocol.** `0x01 0x04 0x05 0x15 0x1e` carry meaning between engine and host; text from outside goes
    through `sanitize()`.
 6. **Secrets stay in the environment.** Config names the variable; errors, logs and stored documents never hold the value.
-7. **TMK2 header contract** (`tmk/layers.py`): 64-byte header (magic, format/ABI version, `layer_type` BASE=0 USER_FS=1 USER_CODE=2 REFLEX=3 MEMORY=4 EVO=5 PACK=6 SECURITY=7 POLICY=8 CONTEXT=9 TRACE=10, flags, `base_abi_hash`, payload size, checksum). New layers add a type; they do not change the header. Loads are bounds-checked; writes are atomic.
+7. **TMK2 header contract** (`tmk/layers.py`): 64-byte header (magic, format/ABI version, `layer_type` BASE=0 USER_FS=1 USER_CODE=2 REFLEX=3 MEMORY=4 EVO=5 PACK=6 SECURITY=7 POLICY=8 CONTEXT=9 TRACE=10, flags, `base_abi_hash`, payload size, checksum). New layers add a type; they do not change the header. Loads are bounds-checked; writes are atomic. `PACK` has subtypes in its body (`ui` and `style` for `ui.tmk` and `style.tmk`, `pack` for `packs/*.tmk`); a new kind of pack is a subtype, not a new type.
 8. **State-dir isolation.** User state (`--state-dir`, default `$XDG_DATA_HOME/tmk-os/default`) lives outside the repo. Never overwrite `user-fs.tmk` with a partial state: a failed mount disables write-back, and a bad layer is quarantined under a unique name.
 9. **One place per machine question.** Every engine start takes its device and fastpath flags from `hardware.engine_args()`: never thread a
    parameter for them. An OS-specific call goes in `engine/platform.h` or `tmk/hostos.py`. The engine reads and writes files as bytes.
@@ -99,7 +104,7 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
    that name that the user built or a pack brought (`pack` together with `web`). A pack's tools are built only by a typed `:pack add NAME` after this session showed their
    sources, with the tags `pack` and `web`; their usage text never goes into `user-code.tmk`, which is read as the user's own words.
 13. **One writer per layer.** A layer of the state dir is written by `manifest.commit()` only, with a summary, one capability with a usage line
-   per thing it offers, and a changelog line (`trace.tmk`: `:sleep`; `evo.tmk`: `:devolve NAME` per installed evolution; a user-code swap says who made it:
+   per thing it offers, and a changelog line (`trace.tmk`: `:sleep`; `evo.tmk`: `:devolve NAME` per installed evolution; `ui.tmk`: `:app NAME` per app and `:key` per mapped key; `style.tmk`: `:style KEY VALUE` per setting; a user-code swap says who made it:
    `brain:NAME`, `user` or `host`; the body of `user-code.tmk` holds a digest of the tools' frames, so a tool replaced by another with the same usage still leaves one). No manifest or changelog text holds a line, a fact or a path of the user. Never call `write_layer` on the state dir: a layer that does not describe itself fails `commit`.
 14. **Everything to and from a brain passes `tmk/gate.py`.** `Gate.ask` is the one place that calls a brain (policy, the day's count, scrub,
    restore); a test counts the `.ask(` calls. New text in a prompt is scrubbed before it is clipped and brings its trust
@@ -107,6 +112,24 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
    action or side effect gets a row in `NEEDS`, a rule in `Gate.judge`, and a test that plays the hostile page. When something cannot be
    known (a damaged label file, a line that does not parse), take the lower trust.
 15. **`security.tmk` is a copy to read.** Never load a rule from it. A policy may only narrow (`CEILING.narrow`).
+16. **Apps, `ui.tmk` and `style.tmk` are data under the user's hand.**
+   - *Who changes them.* A typed line (`:app`, `:rm-app`, `:key`, `:layout`, `:style`, `:undo-ui`), the chrome of a frontend, and a brain on a turn of a typed
+     line (actions `app remove_app open_app desk style`, held at MODEL trust). Never a click in an app, a callback, a mini-app or a pop-out: an app's `open` opens
+     an app that is installed (`install=False`) and nothing else. A definition holding a credential is refused. One writer per layer (rule 13), one change at a time through `UILayer`/`StyleLayer`.
+   - *Quiet lines.* An app reads the kernel only through `Cockpit.peek`: judged by `Gate.judge` at the window's trust, no write, no splice, no unknown effect, no event, history, trace or reflex, the turn
+     lock only try-taken (busy = skipped). A visible `run` or `ask` goes through `Cockpit.app_event` and is held like any other line.
+   - *Host data.* `host.*` readings never enter a prompt: an app that binds one cannot `ask` or run a visible line, and a reload that drops the binding starts its state anew. Text from a source is cut and every string of a frame is defanged (`desktop.safe`).
+   - *Trust.* A window's trust is the lower of its entry's (`web` when web text shaped the definition) and what its state has touched; it only goes up when the state is fresh. The `Instance`
+     owns both and an `epoch`, in one lock: an effect carries the epoch and trust of the moment it was made and is judged by them, what the host asks of the world for an app (readings, a quiet
+     line) is handed back with its epoch, and anything of an older one is dropped (the guard of a turn or a quiet line runs under the turn lock). Never read a trust or a label in one step and
+     use it in another: read them together, or carry them with the thing.
+   - *Work a definition chooses is bounded where it is done.* One `Fuel` pays for an event or a frame, evaluation, render and the copies of what was drawn alike: units, charged by what a call walks
+     (a compare, like every walk over a value, spends fuel; a value an expression makes is capped as a tree), and `CPU_SECONDS` of the thread's own CPU (`thread_time`, never the wall clock) as
+     the bound under every charge. The quiet reads of one call and a trial share one budget each. A frame that runs out of time says so in its window and no installed app is sent back for it (a new definition whose trial runs out is refused, as for any other problem).
+     A new function or block that walks a value is charged and has a row in `tests/test_apps_bound.py`. The cockpit starts and answers whatever `ui.tmk` holds (`autostart` runs on a thread of its own).
+   - *No app name in the host.* `tmk/*.py`, `tmk/web/` and the frontends know how to run and draw *an* app, never which (tests may name the bundled ones). The bundled apps are files of `packs/apps/`; `tests/test_apps.py` checks every one.
+   - *Frontends* send a window id, a `rev`, a block id, an item index, a key or values: never a command, an expression or a handler name. The lock order is in the docstring of `tmk/desktop.py`; keep it true when you add a lock.
+   - *Pop-outs* need `Policy.popouts` above 0, which no built-in profile gives.
 
 ## Known limits
 - ramfs: 32 inodes x 128 KiB per file (FCAP), pipes 128 KiB, command line 511 bytes. The buffers sit at fixed addresses from 0x20000
@@ -162,6 +185,14 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
 - **Add a kind of brain:** one class with `ask()` in `tmk/brains.py`, and its keys in the registry.
 - **Add an action or a UI block:** `tmk/actions.py` or `tmk/ui_schema.py` first (validation and a test), then `cockpit.py`,
   then both frontends. An action also needs its rule in `Gate.judge` (rule 14).
+- **Add a block:** the shape and its checks in `tmk/ui_schema.py` (with a test that a malformed one is refused), a builder in `tmk/tui_blocks.py` (`BUILDERS`)
+  and a renderer in `tmk/web/app.js`, both drawing from the same block. A block that draws itself in the terminal returns one `rich` Text for its width. Check it
+  in both frontends, with the no-Omarchy look (`PLAIN_INK`) too, and add the block to a bundled app or a test app so a test draws it.
+- **Add a data source:** a name and a sample value in `apps.SOURCES` (the sample is what `trial` runs on), a reader in `tmk/sources.py` that returns None when it cannot read (never raises, never blocks a tick),
+  and a test in `tests/test_sources.py`. A source is read only while an open app binds it. Text from it goes through `sources.text`. Never put a source's value in a prompt.
+- **Change or add a bundled app:** a JSON file in `packs/apps/`, no code. It must pass `validate_app` and `trial` (`tests/test_apps.py` runs every bundled file), fit the TUI at 80x24 and
+  the web window at its suggested `window` size, and stay under the limits of the definition. Check it in both frontends and in a dark and a light look; a change to a shipped app is a new
+  definition in `ui.tmk` only when the user asks (an installed copy is the user's).
 - **Add a kind of secret:** a row in `DETECTORS` (`tmk/security.py`), with a line it must hide and an ordinary line it must leave alone in
   `tests/test_security.py`. Build the fake secret at run time: the repo holds nothing that looks like a key.
 - **Keep something across restarts:** a document in `DocStore` (`tmk/store.py`), never a new file format.

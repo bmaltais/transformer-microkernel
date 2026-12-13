@@ -1,0 +1,145 @@
+/* The windows of the page (desktop.js), the dock, the launcher and the settings menu. Colours come from the tokens of style.css, which the Omarchy theme
+   and style.tmk override in /theme.css; the window tokens (--win-radius, --win-title, --win-gap, --win-opacity) are set there too when style.tmk
+   sets them, and have their defaults here. body[data-shadow|buttons|wallpaper|glass] are set by the page from the same tokens. No inline styles. */
+:root { --win-radius: 10px; --win-title: 34px; --win-gap: 8px; --win-opacity: 1;
+  /* a light theme gets a shadow that is a tint, not a stain; windows that touch (tiled) only a small one, the focused one a little larger */
+  --shc: light-dark(rgba(20, 30, 50, 0.13), rgba(0, 0, 0, 0.28)); --shc-on: light-dark(rgba(20, 30, 50, 0.2), rgba(0, 0, 0, 0.4));
+  --sh: 0 14px 40px var(--shc); --sh-on: 0 22px 64px var(--shc-on); --sh-tiled: 0 2px 8px var(--shc); --sh-tiled-on: 0 4px 14px var(--shc-on); }
+body[data-shadow="0"] { --sh: none; --sh-on: none; --sh-tiled: none; --sh-tiled-on: none; }
+body[data-shadow="1"] { --sh: 0 3px 12px var(--shc); --sh-on: 0 6px 20px var(--shc-on); --sh-tiled: 0 1px 4px var(--shc); --sh-tiled-on: 0 2px 8px var(--shc-on); }
+body[data-shadow="3"] { --sh: 0 20px 56px var(--shc-on); --sh-on: 0 30px 90px var(--shc-on); }
+[hidden] { display: none !important; }
+
+#desk { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+body.desktop { overflow: hidden; }                              /* a window at the page's edge has resize handles outside it: no scrollbar for them */
+body.desktop #app { display: none; }
+body.desktop #desk { overflow: visible; }                       /* the shadows of the windows run on behind the dock, so no band shows where the area ends */
+
+/* The wallpaper (desktop layout): computed from the palette, so it follows every theme. */
+body.desktop { background: radial-gradient(120% 90% at 12% 8%, color-mix(in srgb, var(--accent) 26%, var(--bg)), transparent 62%),
+  radial-gradient(90% 80% at 92% 96%, color-mix(in srgb, var(--s6) 24%, var(--bg)), transparent 64%), var(--bg); }
+body.desktop[data-wallpaper="plain"] { background: var(--bg); }
+body.desktop[data-wallpaper="dots"] { background: radial-gradient(circle, color-mix(in srgb, var(--fg) 24%, transparent) 1px, transparent 1.5px) 0 0 / 22px 22px, var(--bg); }
+
+/* A window */
+.win { position: absolute; pointer-events: auto; display: flex; flex-direction: column; min-width: 0; min-height: 0; box-shadow: var(--sh);
+  border: 1px solid var(--line); border-radius: var(--win-radius); background: color-mix(in srgb, var(--panel) calc(var(--win-opacity) * 100%), transparent); }
+body[data-glass="1"] .win { backdrop-filter: blur(14px) saturate(1.15); }
+.win.focused { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); box-shadow: var(--sh-on); }
+.win:focus, .win:focus-visible { outline: none; }                 /* the border says which window has the focus */
+.win.tiled { box-shadow: var(--sh-tiled); }
+.win.tiled.focused { box-shadow: var(--sh-tiled-on); }
+.win.max { border-radius: 0; border-width: 0; box-shadow: none; }
+.win.max .rz { display: none; }
+.wtitle { flex: none; height: var(--win-title); display: flex; align-items: center; gap: 8px; padding: 0 6px 0 10px; cursor: grab; user-select: none; touch-action: none;
+  border-bottom: 1px solid var(--line); border-radius: calc(var(--win-radius) - 1px) calc(var(--win-radius) - 1px) 0 0;
+  background: color-mix(in srgb, var(--fg) 4%, transparent); color: var(--dim); }
+.win.focused .wtitle { background: color-mix(in srgb, var(--accent) 11%, transparent); color: var(--fg); }
+.win.max .wtitle { border-radius: 0; }
+.wicon { display: grid; place-items: center; flex: none; }
+.ico { width: 16px; height: 16px; display: block; }
+.wname { flex: 1; min-width: 0; margin: 0; font: 600 var(--fs-m)/1 var(--sans); text-transform: none; letter-spacing: 0; color: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wtrust { flex: none; font-size: var(--fs-xs); color: var(--warn); border: 1px solid var(--warn); border-radius: 8px; padding: 0 6px; }
+.wbtns { display: flex; gap: 2px; flex: none; }
+.wb { width: 28px; height: calc(var(--win-title) - 10px); max-height: 26px; padding: 0; display: grid; place-items: center; border: 0; background: transparent; color: var(--dim);
+  border-radius: calc(var(--win-radius) * 0.6); }
+.wb:hover:not(:disabled) { background: color-mix(in srgb, var(--fg) 12%, transparent); color: var(--fg); border: 0; }
+.wb.close:hover:not(:disabled) { background: var(--err); color: var(--on-accent); }
+body[data-buttons="left"] .wbtns { order: -1; }
+body[data-buttons="left"] .wb.close { order: 0; } body[data-buttons="left"] .wb.min { order: 1; } body[data-buttons="left"] .wb.max { order: 2; } body[data-buttons="left"] .wb.pop { order: 3; }
+.wbody { flex: 1; min-height: 0; overflow: auto; padding: calc(var(--pad, 8px) + 2px); container-type: inline-size; color: var(--fg); line-height: var(--row, 1.45);
+  border-radius: 0 0 calc(var(--win-radius) - 1px) calc(var(--win-radius) - 1px); }
+.win.max .wbody { border-radius: 0; }
+.wbody .blocks { gap: calc(var(--pad, 8px) * 1.25); }
+/* A buttons block that ends a window grows with it (rows of 44 px or more): the window's grid gets all the height, its last row (set in desktop.js) takes the rest. */
+.wbody.fill { display: flex; flex-direction: column; }
+.wbody.fill > .blocks { flex: 1 0 auto; }
+.wbody.fill .blocks > .buttons:last-child { grid-auto-rows: minmax(26px, 1fr); }
+.wbody.fill .buttons > button { padding-block: 0.15em; }
+.wbody .tablewrap { max-height: none; overflow-x: auto; overflow-y: visible; }
+.wbody table.data th, .wbody table.data td { padding: calc(var(--pad, 8px) * 0.4) 8px; }
+.wbody table.data th { position: static; }
+.werr { margin: 0 0 8px; padding: 6px 10px; border-left: 3px solid var(--err); color: var(--err); background: color-mix(in srgb, var(--err) 10%, transparent); border-radius: 4px; }
+.win[data-win="console"] .wbody, .win[data-win="canvas"] .wbody { padding: 0; container-type: normal; }
+.wbody > #term, .wbody > #canvas-wrap { height: 100%; border: 0; background: transparent; }
+body.desktop #prompt, body.desktop #canvas-bar { background: transparent; }
+
+/* An app that ui.tmk docks (layout.panes): in the canvas column above the cards, in the height of its definition; it does not move or resize. */
+#panes:empty { display: none; }
+#panes { display: flex; flex-direction: column; gap: 12px; margin: 0 0 12px; }
+#panes .win { position: relative; flex: none; box-shadow: none; }
+.win.docked .rz { display: none; }
+.win.docked .wtitle { cursor: default; }
+
+.rz { position: absolute; z-index: 3; touch-action: none; }
+.rz.n, .rz.s { left: 12px; right: 12px; height: 8px; cursor: ns-resize; } .rz.n { top: -4px; } .rz.s { bottom: -4px; }
+.rz.e, .rz.w { top: 12px; bottom: 12px; width: 8px; cursor: ew-resize; } .rz.e { right: -4px; } .rz.w { left: -4px; }
+.rz.ne, .rz.nw, .rz.se, .rz.sw { width: 16px; height: 16px; }
+.rz.ne { top: -4px; right: -4px; cursor: nesw-resize; } .rz.sw { bottom: -4px; left: -4px; cursor: nesw-resize; }
+.rz.nw { top: -4px; left: -4px; cursor: nwse-resize; } .rz.se { bottom: -4px; right: -4px; cursor: nwse-resize; }
+
+#snap { position: absolute; z-index: 999999; pointer-events: none; opacity: 0; transition: opacity 0.12s; border-radius: var(--win-radius);
+  border: 2px solid color-mix(in srgb, var(--accent) 70%, transparent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+#snap.on { opacity: 1; }
+
+/* Narrow pages and pop-outs: a window fills the page, the dock switches between them. */
+#desk.narrow .win { left: 0 !important; top: 0 !important; width: 100% !important; height: 100% !important; border-radius: 0; border-width: 0; box-shadow: none; }
+#desk.narrow .win:not(.cur) { display: none; }
+#desk.narrow .rz, #desk.narrow .wb.max { display: none; }
+#desk.narrow .wtitle { cursor: default; border-radius: 0; }
+#desk.narrow .wbody { border-radius: 0; }
+body.popout #app, body.popout #dock { display: none; }
+body.popout #status > :not(#st-conn):not(#st-note) { display: none; }       /* "no access", "reconnecting" and a note ("busy") are what a pop-out has to say */
+body.gone > :not(#gone) { display: none; }
+#gone { margin: 1rem; }
+
+/* The dock: a pill of the launcher, the open windows (minimized ones dimmed) and the settings. */
+#dock { flex: none; display: flex; justify-content: center; padding: 6px 8px 8px; background: transparent; }
+body:not(.desktop) #dock { background: var(--panel); border-top: 1px solid var(--line); padding: 4px 8px; }
+#dock .pill { display: flex; align-items: center; gap: 4px; padding: 4px; max-width: 100%; overflow-x: auto; border: 1px solid var(--line); border-radius: calc(var(--win-radius) + 6px);
+  background: color-mix(in srgb, var(--panel) 86%, transparent); backdrop-filter: blur(12px); box-shadow: 0 8px 26px rgba(0, 0, 0, 0.22); }
+body:not(.desktop) #dock .pill { box-shadow: none; background: transparent; border-color: transparent; }
+#dock-tiles { display: flex; gap: 4px; }
+#dock .sep { width: 1px; align-self: stretch; margin: 4px 2px; background: var(--line); }
+.tile { display: inline-flex; align-items: center; gap: 7px; height: 34px; min-width: 38px; padding: 0 10px; flex: none; color: var(--fg); background: transparent;
+  border: 1px solid transparent; border-radius: calc(var(--win-radius) * 0.8); }
+.tile:hover:not(:disabled) { background: color-mix(in srgb, var(--fg) 8%, transparent); border-color: transparent; }
+.tile .ico { width: 18px; height: 18px; flex: none; }
+.tile .tl { max-width: 12ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-s); }
+.tile.on { background: color-mix(in srgb, var(--accent) 20%, transparent); border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
+.tile.min { color: var(--dim); }
+.tile.min .tl { font-style: italic; }
+.tile.popped { color: var(--dim); border-style: dashed; border-color: var(--line); }
+
+/* The launcher and the settings menu */
+#launcher { position: fixed; inset: 0; z-index: 1000000; display: flex; justify-content: center; align-items: flex-start; padding: 12vh 12px 0;
+  background: color-mix(in srgb, var(--bg) 55%, transparent); backdrop-filter: blur(4px); }
+.lbox { width: min(640px, 100%); max-height: 70vh; display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--line);
+  border-radius: calc(var(--win-radius) + 4px); background: var(--panel); box-shadow: 0 24px 80px rgba(0, 0, 0, 0.45); }
+#lq { border: 0; border-bottom: 1px solid var(--line); border-radius: 0; padding: 14px 18px; font-size: 1.15rem; background: transparent; }
+#lq:focus-visible { outline: none; }
+#llist { list-style: none; margin: 0; padding: 6px; overflow: auto; flex: 1; }
+#llist li { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: calc(var(--win-radius) * 0.7); }
+#llist li.sel { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+#llist li.none { color: var(--dim); }
+.lmain { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; cursor: pointer; }
+.lmain .ico { width: 20px; height: 20px; flex: none; color: var(--accent); }
+.lt { font-weight: 600; white-space: nowrap; }
+.la { flex: 1; min-width: 0; color: var(--dim); font-size: var(--fs-s); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.badge.warn { color: var(--warn); border-color: var(--warn); }
+.lact { display: flex; gap: 6px; align-items: center; flex: none; }
+.lact select, .lact button { font-size: var(--fs-s); padding: 1px 6px; }
+.lfoot { display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-top: 1px solid var(--line); font-size: var(--fs-s); color: var(--dim); }
+.lfoot button { font-size: var(--fs-s); }
+#settings { position: fixed; right: 12px; bottom: 64px; z-index: 1000000; width: min(300px, calc(100vw - 24px)); padding: 14px; border: 1px solid var(--line);
+  border-radius: calc(var(--win-radius) + 2px); background: var(--panel); box-shadow: 0 18px 56px rgba(0, 0, 0, 0.4); }
+#settings form { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 10px 14px; align-items: center; }
+#settings label { color: var(--dim); }
+#settings h2 { margin: 0 0 10px; }
+
+@media (max-width: 700px) {
+  .tile .tl { display: none; }
+  #dock .pill { overflow-x: auto; }
+}
+
+.wbody, #llist, #dock .pill { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--fg) 30%, transparent) transparent; }

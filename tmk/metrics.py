@@ -3,14 +3,21 @@
 A turn is `input` ... `done`. Metrics replays cockpit.events() (so a frontend that opens late sees the session so far), then follows
 the live events; an event seen twice (by id) counts once. It reads telemetry() at the edges of a live turn for the context growth
 (a build reports 0 tokens in its event but grows the context) and the speed; replayed turns have no such readings, only their events.
-snapshot() is a JSON-able copy any thread may take. A broken event or a telemetry() that raises never reaches the cockpit."""
+snapshot() is a JSON-able copy any thread may take. A broken event or a telemetry() that raises never reaches the cockpit.
+
+Text of a turn is the turn's trust (the cockpit puts `low` on its input and output events). `neutral=True` is for what an app can read (tmk.stats):
+the label of a turn, and the command names of a run, whose `low` is below LOCAL (web text shaped it, or chose it) are the word WEB, so a page's
+words cannot pass through a figure panel into a prompt; the numbers stay."""
 
 from __future__ import annotations
 
+import contextlib
 import re
 import threading
 import time
 from collections import deque
+
+from .security import Trust
 
 SERIES_MAX = 120     # finished turns and speed readings kept
 TIMES_MAX = 50       # run times kept per command
@@ -19,6 +26,7 @@ LATENCY_ROWS = 20    # commands in a snapshot
 NAME_MAX = 40
 LABEL_MAX = 60
 NOT_BRAINS = ("memory", "reflex")   # `say`/`status` of the reflex and memory layers: the turn is still local
+NEUTRAL = "web"                     # what a text of low trust is called for an app
 
 
 def command_names(cmd):
@@ -37,8 +45,8 @@ def _kernel_output(cmd):
 
 
 class Metrics:
-    def __init__(self, cockpit, clock=time.time):
-        self._ck, self._clock, self._lock = cockpit, clock, threading.Lock()
+    def __init__(self, cockpit, clock=time.time, neutral=False):
+        self._ck, self._clock, self._lock, self._neutral = cockpit, clock, threading.Lock(), neutral
         self._last_id, self._pending, self._replaying = 0, [], True
         self._turns = {"local": 0, "brain": 0, "other": 0}
         self._tokens, self._brain_n, self._brain_s = 0, 0, 0.0
@@ -89,7 +97,7 @@ class Metrics:
             return {}
 
     def _process(self, ev, live):
-        try:
+        with contextlib.suppress(Exception):   # one odd event must not stop the others, nor reach the cockpit
             kind = ev.get("type")
             tel = self._telemetry() if live and kind in ("input", "done") else {}
             with self._lock:
@@ -101,12 +109,15 @@ class Metrics:
                 handler = {"input": self._ev_input, "output": self._ev_output, "status": self._ev_status, "done": self._ev_done}.get(kind)
                 if handler:
                     handler(ev, tel)
-        except Exception:   # noqa: BLE001 - one odd event must not stop the others, nor reach the cockpit
-            pass
+
+    def _hidden(self, ev):
+        """True when an app must not read the text of this event: it is below LOCAL (an event with no `low` is the user's, as a fake's is)."""
+        low = ev.get("low", Trust.KEYBOARD)
+        return self._neutral and not (isinstance(low, int) and not isinstance(low, bool) and low >= Trust.LOCAL)
 
     def _ev_input(self, ev, tel):
         ctx = tel.get("context_tokens")
-        self._open = {"label": str(ev.get("text") or "")[:LABEL_MAX], "ctx": ctx if isinstance(ctx, int) else None,
+        self._open = {"label": NEUTRAL if self._hidden(ev) else str(ev.get("text") or "")[:LABEL_MAX], "ctx": ctx if isinstance(ctx, int) else None,
                       "tokens": 0, "outputs": [], "brain": False}
 
     def _ev_output(self, ev, tel):
@@ -115,6 +126,8 @@ class Metrics:
             return
         tokens, seconds, cmd = int(_num(ev.get("tokens"))), _num(ev.get("seconds")), ev.get("cmd")
         t["tokens"] += tokens
+        if isinstance(cmd, str) and self._hidden(ev):
+            cmd = NEUTRAL
         if _kernel_output(cmd):
             t["outputs"].append((cmd, tokens, seconds))
         if seconds > 0 and isinstance(cmd, str):

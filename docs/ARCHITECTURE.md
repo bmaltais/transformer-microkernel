@@ -35,9 +35,11 @@ Two more header flags: `FLAG_PRIVATE` (forced on `user-fs`, `reflex`, `memory`, 
 | `memory.tmk` | MEMORY=4 | M4 | Short facts the user asked to be remembered ("my editor is vim"), overwritten in place, forgettable on request. 512 slots, 400 characters each. Sleep adds facts from `trace.tmk` (M5). |
 | `trace.tmk` | TRACE=10 | M5 | One record per typed line that ran or was answered: line, folder, commands, brain, ok, corrected (set by "no, wrong" or a retry only when the last brain turn was recorded), trust, slept. No outputs. At most 500. No rollback slot (a forget has one file to clean). Mode 0600. Offers `:sleep`. |
 | `evo.tmk` | EVO=5 | M5 | The lineage of evolution rounds: per candidate brain, digest, tokens, verdict; the last three promotions keep the journal entry before and after. No request or example the user typed, but a tool's source in an entry may hold a value typed into a request. Offers `:devolve NAME` for every installed evolution. |
+| `ui.tmk` | PACK=6, subtype `ui` | #27 (M6) | What the cockpit shows: the apps (each a definition, with who made it and whether web text shaped it), the function keys, the layout of the page and what opens at start. Canonical JSON, mode 0600, a rollback slot per change, offers `:app NAME` per app and `:key` per mapped key. |
+| `style.tmk` | PACK=6, subtype `style` | #27 (M6) | How the cockpit looks: the theme (a name, or `auto` for the Omarchy one), the font, the density, the window tokens. Canonical JSON, mode 0600, a rollback slot per change, offers `:style KEY VALUE` per thing that is set. |
 | `packs/*.tmk` | PACK=6 | container: #15; use: M5 | Shareable tool packs: source and texts, read-only. Their tools are built only by a typed `:pack add NAME`, after the sources were shown. Not signed. |
 
-State dir (`--state-dir`, default `$XDG_DATA_HOME/tmk-os/default`): `user-fs.tmk`, `user-code.tmk`, `reflex.tmk`, `memory.tmk`, `trace.tmk`, `evo.tmk`, `code/` (working
+State dir (`--state-dir`, default `$XDG_DATA_HOME/tmk-os/default`): `user-fs.tmk`, `user-code.tmk`, `reflex.tmk`, `memory.tmk`, `trace.tmk`, `evo.tmk`, `ui.tmk`, `style.tmk`, `code/` (working
 kernel = ROM + spliced user tools), `kernel/` (sources for clang grows), `slots/` (rollback), `cache/` (boot checkpoints).
 
 ## Where it runs ([#17](https://github.com/bmaltais/transformer-microkernel/issues/17))
@@ -79,14 +81,23 @@ Not done: files in host folders behind virtual mounts (goal 4's second tier) nee
 ## Cockpit (M3, [#10](https://github.com/bmaltais/transformer-microkernel/issues/10))
 
 ```
- --tui (tmk/tui.py)      --ui (tmk/webui.py + tmk/web/)
-            \              /
+ --tui (tmk/tui.py, tui_windows.py, tui_blocks.py)      --ui (tmk/webui.py + tmk/web/)
+            \                                            /
+             Desktop (tmk/desktop.py)      one per cockpit: the windows, the clock of the apps, the frames both frontends draw
+            /        |         \
+   apps.py + uiexpr.py   sources.py        ui.tmk (uilayer.py), style.tmk (style.py)
+   (an app: data, a      (host.* and       (what is shown, how it looks; one writer each)
+    total language)       tmk.* readings)
+             |
              Cockpit (tmk/cockpit.py)         one per process; owns the turn, the events, the history, the pins
             /      |       \        \
    dialect.py  brains.py  runtime.py  net.py  store.py
    (what did   (who       (live weights,(curl, (documents)
     they type)  answers)   tc/tas/POST)  opt-in)
 ```
+
+The frontends reach the cockpit for turns and events as before, and `cockpit.desktop` for windows. The desktop calls back into the cockpit only for quiet reads
+(`peek`), the visible effects of an app (`app_event`) and the cockpit's data (`tmk.*`).
 
 A **turn** is one prompt line. Local weights get the first try, a brain only sees what they cannot do:
 
@@ -140,6 +151,65 @@ change the tools or call brains. A brain's `remove_tool`, `rename_tool` and `bui
 but only on a turn of a line the user typed (a button or a mini-app asks the user to type it).
 Documents go through `open_store(state)` (`tmk/store.py`): `/ui/...` and `/memory/...` live in `user-fs.tmk`, next to the files and
 never mounted; `/sys/...` (history, scorecard) is rewritten every turn and stays in `<state>/cockpit`.
+
+### The desktop: app windows (M6, [#27](https://github.com/bmaltais/transformer-microkernel/issues/27))
+
+The host knows how to run and draw *an* app, never *which* one: no app name appears in `tmk/*.py` or `tmk/web/`. An app is JSON data and the same
+evaluated frame goes to the terminal and to the browser.
+
+| Module | Holds |
+|---|---|
+| `tmk/uiexpr.py` | the expression language of a definition: a subset of Python expressions parsed with `ast`, walked by our own evaluator (never `eval`), bounded in size, depth and steps, every failure one `ExprError` |
+| `tmk/apps.py` | `validate_app`, `trial` and `Instance` (state, events, frames) of an app definition; the bundled apps of `packs/apps/*.json` (`sysmon`, `calc`, `telemetry`) |
+| `tmk/ui_schema.py` | the blocks (`display`, `meters`, `buttons` next to the older ones) and the `on` callbacks that only an app frame may carry |
+| `tmk/uilayer.py`, `tmk/style.py`, `tmk/livelayer.py` | `ui.tmk` and `style.tmk` and the code they share: one change = copy, edit, validate, trial, commit, read back, compare; undo, quarantine, poll |
+| `tmk/sources.py` | the read-only data an app may bind: `host.*` through psutil (the GPU on its own thread) and `tmk.*` from the cockpit |
+| `tmk/desktop.py` | the windows, the clock, events in and frames out, shared by both frontends |
+| `tmk/webui.py`, `tmk/web/` | the page: window chrome (`desktop.js`, `geometry.js`), dock, launcher, settings menu; the `desk_*` endpoints and the named SSE event `desk` |
+| `tmk/tui.py`, `tmk/tui_windows.py`, `tmk/tui_blocks.py` | the terminal: panes over the main area (`Desk`, `Pane`), the blocks as widgets, the Apps panel and the key bar from `ui.tmk` |
+
+`ui.tmk` and `style.tmk` are `PACK` layers with a subtype in their body (`"ui"`, `"style"`), written through `jsonlayer`/`manifest.commit` like `trace.tmk`. A
+definition has at most 64 KB and state at most 64 KB; a tick handler may only `set`, `if` and quietly `run ... into`.
+
+**Threads and locks.** One daemon thread ticks every app that has a clock (a late tick is skipped, never queued; an app that is slow is slowed to ten times
+its cost) and, once a second, reads `ui.tmk` and `style.tmk` again. It does nothing while no frontend is subscribed. A visible effect of an app (`run`, `ask`) starts a
+turn on a thread of its own; a busy cockpit refuses it and the window gets a note. Frontends are subscribers: they are called from any thread after the
+desktop's locks are let go (except the sync lock) and must not block. Lock order, outermost first: the cockpit's turn lock (the desktop only ever *try*-takes it, for a
+quiet read and a turn, so a tick waits for nobody who waits for it); the sync lock (one `sync` at a time; the window table changes under it only, and the messages that carry a `gen`,
+`close` and the `snapshot` are made under it); a layer's lock; the sources' lock (held while one source is read); the metrics lock; the window table's lock, a leaf that calls nothing;
+an app instance's lock, a leaf. Evaluation of an app never holds a cockpit lock. `snapshot()` has a `gen`: a client ignores a `config`, `look` or `open` message whose gen is not above
+it, and a `frame` whose `rev` is not above the one it holds.
+
+**Quiet lines.** `Cockpit.peek(cmd, trust)` runs a read for a window: judged by `Gate.judge`, it must write nothing, splice nothing and not be opaque, and is capped at 2M tokens.
+It takes the turn lock without waiting (busy = skipped, the old value stays) and leaves no event, history, trace, reflex or idle-timer mark.
+
+**Trust.** A window starts at LOCAL, or at WEB when its entry in `ui.tmk` is tagged `web` (an app that web text shaped is tagged for good, until a definition that was not
+replaces it). A quiet read of a web file lowers the window for good: the trust is the lower of the entry's and of what the state has touched, and it goes up only when the state is
+fresh. The instance owns its trust and an `epoch` (it grows at every replace, reset, `:forget` and close); an effect carries both from the moment it was made and is judged by them,
+and what the host asks of the world for the app (a reading, a quiet line) comes back with its epoch: anything of an older one is dropped, and a turn asks the cockpit again, under
+the turn lock where `:forget` runs, whether its app is still the one that asked. A visible `run` or `ask` goes through `Cockpit.app_event` with the trust it was made with, so it is held for
+`:approve` like any other; an `ask` reaches a brain as data of an app, not as the user's words. `host.*` data never enters a prompt: an app that binds it cannot hold an `ask` or a
+visible `run`, and a reload that drops the binding starts its state anew.
+
+**What each side may do.** The user changes the layers with a typed line (`:app`, `:rm-app`, `:key`, `:layout`, `:style`, `:undo-ui`) and with the chrome of a frontend
+(launcher, dock, settings menu). A brain may make, replace or remove an app, open one, and set the keys, layout and look, through the actions `app remove_app open_app desk style`,
+only on a turn of a typed line (never from a button, an app or a mini-app), at MODEL trust or it is held; a definition with a credential in it is refused. A window, a click or a key
+can only open an app that is installed. A frontend sends a window id, the frame's `rev`, a block id, an item index, a key or form values, never a command or an expression; the server
+takes the callback from its own copy of the frame (the last eight are kept; an older `rev` is ignored). Every string of every frame is defanged before it is drawn. A frontend that
+cannot draw a frame calls `Desktop.fault`, which puts the app's previous definition back (`UILayer.revert`, from a rollback slot, so without a new trial) once for each change made in
+this session; a revert that cannot be made closes the window.
+
+**What a definition may make the host do is bounded where it is done.** One `Fuel` pays for an event or a frame, whatever evaluates, renders or copies in it: 20,000 units, where a
+step is one and a call that walks a value is charged by what it walks (a compare spends a step for each pair of values, a sort one for each row; a unit is a few microseconds), and a
+value an expression makes holds at most 20,000 values counted as a tree, so sharing parts cannot make a walk that never ends. Besides the units the fuel has a CPU budget
+(`CPU_SECONDS`, 0.25: the thread's own CPU, never the wall clock, looked at every 256 units and after a costly step), which holds whatever a charge missed: no step runs on past it,
+and a frame that runs out says so in its window (a frame that ran out of *time* is never a reason to send an installed app back). The quiet reads of one call share one budget;
+the trial's own limit (2 s) is checked through the same fuel. `tests/test_apps_bound.py` measures every function, operator and block at the size limits, hidden from the trial, and
+holds each event, frame, `open` and `snapshot` under about 0.5 s of CPU and 100 MB. The bundled apps use under a hundredth of the budget. What stays unbounded by the budget: the trial
+holds the layer's lock for up to its 2 s, and `:forget` and `snapshot` hold the sync lock for as long as the windows they walk take to draw.
+
+**Pop-outs** (`--ui` only). A window can move into a browser window of its own (`/#popout=w3`). The slot is held by that page's event stream and freed when it ends; the cap is
+`Policy.popouts`, 0 in `dev`, `strict` and `offline`, so it is opt-in with a policy file (README). Only the window's own title-bar button asks for one.
 
 ### What the frontends share: `Metrics` (tmk/metrics.py) and `Theme` (tmk/theme.py)
 Neither is part of a turn. A frontend that does not use them loses its stats panel or its colours, nothing else.
@@ -512,8 +582,9 @@ then a `; rm`). `:evolve` counts the requested name as a tool when it judges the
 | grows tools | yes | no | yes |
 | kernel tokens a turn | no limit | 10M | no limit |
 | offload | yes | no | no |
+| pop-out windows (`popouts`) | 0 | 0 | 0 |
 
-A damaged `policy.tmk` stays where it is and reads as `strict` at every start; mounting a new one (`run.py --policy`) copies the damaged file aside
+`popouts` is the number of app windows a frontend may take out of the page (0 to 8; the build's ceiling is 8, an older `policy.tmk` without the field reads as 0; a policy file of your own is how to allow some, see the README). A damaged `policy.tmk` stays where it is and reads as `strict` at every start; mounting a new one (`run.py --policy`) copies the damaged file aside
 just before the atomic replace, so a failure in between never leaves no file (which would read as `dev`). A profile can only narrow what the build allows (`CEILING.narrow`). What a line reads and writes is found before it runs (`policy.line_effects`, a
 port of the kernel's own parser); a line it cannot read is refused under a narrow scope. `:approve` never overrides the policy.
 
@@ -538,7 +609,7 @@ when it finds a secret. An import is data: validated, re-encoded, mode 0444, tru
 
 ## Planned `TMK2` Layers & Modality Packs
 Tracked in [#15](https://github.com/bmaltais/transformer-microkernel/issues/15) (sub-issue of epic [#13](https://github.com/bmaltais/transformer-microkernel/issues/13)).
-The core of `security.tmk` and `policy.tmk` is implemented (see "The gate" above, which says what is not done). `trace.tmk` and `evo.tmk` are implemented (M5, see "Sleep, evolution, pseudocode"). The rest is planned,
+The core of `security.tmk` and `policy.tmk` is implemented (see "The gate" above, which says what is not done). `trace.tmk` and `evo.tmk` are implemented (M5, see "Sleep, evolution, pseudocode"), and so are `ui.tmk` and `style.tmk` (M6, see "The desktop"). The rest is planned,
 recorded so it is designed with its boundaries in mind. `CONTEXT=9` is reserved; packs reuse `PACK=6` with a subtype.
 
 Target stack position (bottom to top): `base.tmk` -> `security.tmk` -> `policy.tmk` -> `user-code.tmk` ->
@@ -560,7 +631,6 @@ Target stack position (bottom to top): `base.tmk` -> `security.tmk` -> `policy.t
 |---|---|
 | `voice.tmk` | Local wake-word, speech-to-intent and TTS voiceprint on the 3090; user vocabulary, accent calibration, command aliases. |
 | `vision.tmk` | Lightweight image/screen encoder + projector into the same latent space as `memory.tmk`; searchable visual memory and visual reflexes. |
-| `style.tmk` | *How* the OS interacts: UI layouts, widget density, palette, dialect habits, tone for the cockpit/canvas. Separate from *what* `memory.tmk` stores. |
 | `bridge.tmk` | Typed, verified adapters for host Linux tools and remote services; learned parameter defaults and error-recovery recipes. |
 | `forge.tmk` | Compiler / Pack Forge | Converts scripts, compact C tools, or plain-English specs into signed `packs/<tool>.tmk` cartridges (deterministic `tc`/`tas` + `post` verification, splitting external I/O to `bridge.tmk` stubs, or distilling `trace.tmk` runs into `reflex.tmk` weights on the 3090). |
 

@@ -1,0 +1,619 @@
+"""The app windows of the desktop (tmk/desktop.py) in the terminal: bordered panes over the main area, or docked in the side column.
+
+`Desk` is the window manager the Tui holds: it opens a Pane for a window, hands it the frames, keeps its geometry, and does what the window
+keys ask. `Pane` is the window: a focusable bordered widget whose title sits in the border with a maximize and a close mark that take a click;
+drag the title to move it, the bottom-right corner to resize it, a click focuses and raises it. Keys, while a window has the focus (and none of
+its input fields): Ctrl+Left/Right snap to a half, Ctrl+Up maximizes, Ctrl+Down restores then minimizes, Ctrl+T tiles every window, Ctrl+N goes
+to the next, Ctrl+W closes, Esc goes back to the prompt (the Tui does that); the keys the app declares (apps.py: enter backspace delete tab space
+the arrows home end pageup pagedown, ctrl+x and printable characters) go to it. On a compact screen a window fills the main area.
+
+A frame updates the widgets of the pane in place by block id when the type is unchanged (tmk/tui_blocks.py), so the focus, the caret, a
+half typed field and the scroll position stay and nothing flickers. A frame the terminal cannot draw is `Desktop.fault`. Nothing here waits on
+the kernel: `Outbox` runs the calls that can take time (events, open, close, fault) in order on one daemon thread. Geometry is the terminal's
+own, in cells, in memory only; a default size is the definition's pixels over a cell of 8 x 17."""
+
+from __future__ import annotations
+
+import math
+import queue
+import threading
+from dataclasses import dataclass
+
+from rich.cells import cell_len
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.content import Content
+from textual.widgets import DataTable, Input, Select, Static
+
+from .panels import clean
+from .tui_blocks import BUILDERS, Activate
+
+CELL_W, CELL_H = 8, 17          # pixels of a cell, to turn a definition's size into cells
+MIN_W, MIN_H = 18, 6
+NARROW = 28                     # inner columns under which blocks stop standing side by side
+ROOMY_W, ROOMY_H = 30, 22       # inner size from which a window shows large figures, tall buttons and tall charts
+NAMED = ("enter", "backspace", "delete", "tab", "space", "up", "down", "left", "right", "home", "end", "pageup", "pagedown")
+NAV = ("enter", "space", "up", "down", "left", "right", "home", "end", "pageup", "pagedown")      # the keys a table or a list uses itself
+WINDOW_KEYS = {"ctrl+left": "left", "ctrl+right": "right", "ctrl+up": "max", "ctrl+down": "down", "ctrl+t": "tile", "ctrl+n": "next", "ctrl+w": "close"}
+FIELD_KEYS = ("ctrl+left", "ctrl+right", "ctrl+w")    # what a text field keeps for itself
+SCROLL = {"up": "scroll_up", "down": "scroll_down", "pageup": "scroll_page_up", "pagedown": "scroll_page_down", "home": "scroll_home", "end": "scroll_end"}
+MARK = {"max": "□", "close": "×"}
+
+
+def app_key(event) -> str | None:
+    """The name apps.py gives a key (enter, up, ctrl+x, 7, +), from a Textual key event; None for a key an app cannot name."""
+    k = event.key
+    if k in NAMED:
+        return k
+    if len(k) == 6 and k.startswith("ctrl+") and k[5].isalpha():
+        return k
+    c = event.character
+    return c if c and len(c) == 1 and c.isprintable() and c != " " else None
+
+
+def inside(widget, kinds) -> bool:
+    return widget is not None and any(isinstance(a, kinds) for a in widget.ancestors_with_self)
+
+
+def free_spot(w: int, h: int, area: tuple, taken: list) -> tuple | None:
+    """The first place for a w x h window in the area (top to bottom, left to right) where it touches none of the `taken` boxes (x, y, w, h): at the
+    corner or beside the right and bottom edges of the others. None when there is no room."""
+    xs, ys = sorted({0, *(x + tw for x, _, tw, _ in taken)}), sorted({0, *(y + th for _, y, _, th in taken)})
+    for y in ys:
+        for x in xs:
+            if x + w <= area[0] and y + h <= area[1] and all(x + w <= tx or tx + tw <= x or y + h <= ty or ty + th <= y for tx, ty, tw, th in taken):
+                return x, y
+    return None
+
+
+@dataclass
+class Geo:
+    """Where a floating window wants to be, in cells of the main area; `mode` is "" (free), "max", "left" or "right" (the box stays what it was, so
+    restore is `mode = ""`). What is shown comes from it by `Desk.shown`: a small screen or a panel shrinks the window for a while, never the wish."""
+    x: int = 0
+    y: int = 0
+    w: int = 40
+    h: int = 20
+    mode: str = ""
+    hidden: bool = False
+
+    def box(self):
+        return self.x, self.y, self.w, self.h
+
+
+class Outbox:
+    """Calls that can take time, one after the other on a daemon thread of their own: the screen never waits for them and keys keep their order.
+    A call that fails says so through `notify`."""
+
+    def __init__(self, notify):
+        self.q, self.notify = queue.Queue(), notify
+        threading.Thread(target=self.run, name="tmk-tui-outbox", daemon=True).start()
+
+    def put(self, fn, *args, **kw):
+        self.q.put((fn, args, kw))
+
+    def stop(self):
+        self.q.put(None)
+
+    def run(self):
+        while (job := self.q.get()) is not None:
+            try:
+                job[0](*job[1], **job[2])
+            except Exception as e:   # noqa: BLE001 - a thread must say what failed, not die silently
+                self.notify(f"{type(e).__name__}: {e}")
+
+
+# ---- the window -------------------------------------------------------------------------------------------------------------------------
+class Body(VerticalScroll):
+    can_focus = False
+
+
+class Blocks(Vertical):
+    """The rows of a frame."""
+
+
+class Row(Horizontal):
+    """Blocks that stand side by side (a block's `span` of 12 columns); `by` holds them by block id."""
+
+
+class Pane(Vertical):
+    """One window. Everything it draws is the frame the desktop last sent."""
+    can_focus = True
+
+    def __init__(self, desk, win: dict, docked: bool = False):
+        super().__init__(classes="pane" + (" -docked" if docked else ""))
+        self.desk, self.win, self.docked = desk, win, docked
+        self.wid, self.wname, self.rev, self.frame, self.widgets, self.narrow, self.roomy = win["win"], win["name"], 0, win["frame"], {}, False, False
+        self.hits = []
+        self.grab = None            # a drag in progress: (kind, screen x, screen y, geo at the start)
+        self.rows = {}
+        self.err = Static(classes="perr", markup=False)
+        self.err.display = False
+        self.grid = Blocks()
+
+    def compose(self):
+        yield self.err
+        with Body(classes="pbody"):
+            yield self.grid
+
+    def on_mount(self):
+        self.show(self.frame)
+        self.retitle()
+
+    # -- frames
+    def show(self, frame: dict):
+        """Put a frame in place: widgets of the same block id and type take the new block, others are made, the rest go."""
+        self.frame, self.rev = frame, frame.get("rev", 0)
+        if not self.grid.is_mounted:      # a frame that comes before the window is on screen waits: on_mount draws the newest one
+            return None
+        try:
+            self.reconcile(frame["blocks"])
+        except Exception as e:   # noqa: BLE001 - one frame the terminal cannot draw must not take the cockpit with it
+            self.widgets.clear()
+            self.rows.clear()
+            self.grid.remove_children()
+            self.err.update(f"this window could not be drawn: {type(e).__name__}")
+            self.err.display = True
+            return self.desk.fault(self, f"{type(e).__name__}: {e}", frame.get("rev"))
+        error = frame.get("error") or ""
+        self.err.display = bool(error) and not error.startswith("cannot draw")      # that one is already the text block
+        self.err.update(clean(error))
+        self.retitle()
+        return None
+
+    def groups(self, blocks):
+        """The blocks in rows: consecutive blocks whose spans fit in 12 stand side by side, unless the window is narrow."""
+        rows, used = [], 0
+        for b in blocks:
+            span = max(1, min(int(b.get("span") or 12), 12))
+            if self.narrow:
+                span = 12
+            if not rows or used + span > 12:
+                rows.append([])
+                used = 0
+            rows[-1].append((b, span))
+            used += span
+        return rows
+
+    def reconcile(self, blocks):
+        """A row whose blocks (id, type, span) are the same as before keeps its widgets, and each takes its new block (or is replaced when it
+        cannot); a row that is new is built, a row that is gone goes. So a frame that only changes values touches no widget but the changed ones."""
+        want, widgets = [], {}
+        for g in self.groups(blocks):
+            key = tuple((b["id"], b["type"], span) for b, span in g)
+            row = self.rows.get(key)
+            if row is None:
+                made = [self.make(b, span, i < len(g) - 1) for i, (b, span) in enumerate(g)]
+                row = Row(*made)
+                row.key, row.by = key, {b["id"]: w for (b, _), w in zip(g, made, strict=True)}
+            else:
+                for b, span in g:
+                    w = row.by[b["id"]]
+                    if w.accepts(b):
+                        w.set_block(b)
+                    else:
+                        new = self.make(b, span, w.styles.margin.right > 0)
+                        row.mount(new, before=w)
+                        w.remove()
+                        row.by[b["id"]] = new
+            widgets.update(row.by)
+            want.append(row)
+        for key in [k for k in self.rows if k not in {r.key for r in want}]:
+            self.rows.pop(key).remove()
+        for i, row in enumerate(want):
+            cur = list(self.grid.children)
+            if row.parent is None:
+                self.grid.mount(row, before=i if i < len(cur) else None)
+            elif cur[i] is not row:
+                self.grid.move_child(row, before=i)
+            self.rows[row.key] = row
+        self.widgets = widgets
+
+    def make(self, b, span, gap=False):
+        w = BUILDERS[b["type"]](b, (self.wid, b["id"]))
+        if b["type"] == "table":
+            w.cap = 16
+        if b["type"] != "button" or span < 12:      # a lone button keeps its own width; beside others it takes its share
+            w.styles.width = f"{span}fr"
+        if gap:
+            w.styles.margin = (0, 1, 0, 0)
+        w.set_roomy(self.roomy)
+        return w
+
+    def on_resize(self, event=None):
+        inner = self.grid.size.width
+        narrow, roomy = 0 < inner < NARROW, inner >= ROOMY_W and self.size.height - 2 >= ROOMY_H
+        if narrow != self.narrow:
+            self.narrow = narrow
+            self.show(self.frame)      # the rows stand side by side or not
+        if roomy != self.roomy:
+            self.roomy = roomy
+            self.set_class(roomy, "-roomy")
+            for w in self.widgets.values():
+                w.set_roomy(roomy)
+        self.retitle()
+
+    # -- the border: title, trust, marks
+    def marks(self):
+        return ("close",) if self.docked else ("max", "close")
+
+    def retitle(self):
+        """The label of the top border (Textual draws `─ ` before it and ` ─` after): `title ───── □  ×`, or `□  ×  title ─────` when the look
+        puts the marks on the left. The marks are 3 cells each and take a click (`hits`)."""
+        if self.size.width < 8:
+            return
+        room, marks = self.size.width - 6, self.marks()
+        left, on = self.app.look.tokens.get("buttons") == "left", self.desk.has_focus(self)
+        line, glyphs = "$tmk-accent" if on else "$tmk-line", "".join(f" {MARK[m]} " for m in marks)
+        title = clean(self.frame.get("title") or self.wname)
+        space = max(room - len(glyphs) - 2, 1)
+        title = title if cell_len(title) <= space else title[:space - 1] + "…"
+        fill = " " + "─" * max(room - len(glyphs) - cell_len(title) - 2, 0) + " "
+        x0 = 3 if left else 3 + room - len(glyphs)
+        self.hits = [(x0 + 3 * i, x0 + 3 * i + 3, m) for i, m in enumerate(marks)]
+        self.border_title = Content.assemble((glyphs, "$tmk-dim"), (title, "bold"), (fill, line)) if left else \
+            Content.assemble((title, "bold"), (fill, line), (glyphs, "$tmk-dim"))
+        self.border_subtitle = Content.assemble((" from the web ", "$tmk-warn")) if self.win.get("trust") == "web" else ""
+
+    def mark(self, trust: str):
+        """The trust the desktop says the window has now."""
+        if self.win.get("trust", "") != trust:
+            self.win = {**self.win, "trust": trust}
+            self.retitle()
+
+    def on_focus(self, event=None):
+        self.retitle()
+
+    on_blur = on_descendant_focus = on_descendant_blur = on_focus
+
+    # -- mouse
+    def local(self, event):
+        r = self.region
+        return event.screen_x - r.x, event.screen_y - r.y
+
+    def on_mouse_down(self, event):
+        x, y = self.local(event)
+        self.desk.raise_(self)
+        target = self.screen.get_widget_at(event.screen_x, event.screen_y)[0]
+        if not inside(target, (Input, Select, DataTable)):
+            self.focus()
+        if y == 0:
+            hit = next((m for a, b, m in self.hits if a <= x < b), None)
+            if hit:
+                event.stop()
+                return self.desk.act(self, hit)
+            if not self.docked and not self.desk.compact():
+                self.grab = ("move", event.screen_x, event.screen_y, self.desk.shown(self.wid))
+        elif not self.docked and not self.desk.compact() and x >= self.size.width - 2 and y >= self.size.height - 1:
+            self.grab = ("size", event.screen_x, event.screen_y, self.desk.shown(self.wid))
+        if self.grab:
+            self.capture_mouse()
+            event.stop()
+        return None
+
+    def on_mouse_move(self, event):
+        if self.grab:
+            kind, sx, sy, (x, y, w, h) = self.grab
+            dx, dy = event.screen_x - sx, event.screen_y - sy
+            self.desk.place(self, (x + dx, y + dy, w, h) if kind == "move" else (x, y, w + dx, h + dy))
+
+    def let_go(self):
+        """End a drag: the mouse goes back to the screen. A window that goes (closed, docked, minimized) during one must call it first, or the
+        captured mouse stays with a widget that is gone and no click works any more."""
+        if self.grab:
+            self.grab = None
+            self.release_mouse()
+
+    def on_mouse_up(self, event):
+        self.let_go()
+
+    def on_click(self, event):
+        if event.chain == 2 and self.local(event)[1] == 0 and not self.docked:
+            self.desk.act(self, "max")
+
+    # -- keys
+    def on_key(self, event):
+        focus = self.app.focused
+        typing = inside(focus, (Input, Select))
+        act = WINDOW_KEYS.get(event.key)
+        if act and not (typing and event.key in FIELD_KEYS):
+            event.stop()
+            return self.desk.act(self, act)
+        name = app_key(event)
+        if name and name in self.frame.get("keys", ()) and not typing and not (inside(focus, DataTable) and name in NAV):
+            event.stop()
+            return self.desk.key(self, name)
+        if focus is self and event.key in SCROLL:
+            event.stop()
+            return getattr(self.query_one(Body), SCROLL[event.key])(animate=False)
+        return None
+
+    def on_activate(self, m: Activate):
+        m.stop()
+        self.desk.use(self, m.ref[1], m.item if m.item is not None else m.row, m.values)
+
+
+# ---- the window manager --------------------------------------------------------------------------------------------------------------------
+class Main(Horizontal):
+    """The main area: the transcript and the side column, with the floating windows on a layer over them."""
+
+    def on_resize(self, event=None):
+        desk = getattr(self.app, "desk", None)
+        if desk is not None:
+            desk.fit()
+
+
+class Desk:
+    """The panes of the desktop, their geometry and the keys that act on them. `app` is the Tui."""
+
+    def __init__(self, app):
+        self.app, self.panes, self.geo, self.want, self.kept = app, {}, {}, set(), {}      # kept: the wish of a window that is docked now
+
+    # -- what is there
+    def area(self):
+        """(width, height) of the floating windows' room: the main area, less the side column while an F-key panel covers it."""
+        s = self.app.query_one("#main").size
+        side = self.app.query_one("#side").region.width if self.app.panel and not self.compact() else 0
+        return s.width - side, s.height
+
+    def compact(self) -> bool:
+        return self.app.screen.has_class("-compact")
+
+    def has_focus(self, pane) -> bool:
+        f = self.app.focused
+        return f is not None and pane in f.ancestors_with_self
+
+    def current(self):
+        return next((p for p in self.panes.values() if self.has_focus(p)), None)
+
+    def names(self):
+        return {p.wname for p in self.panes.values()}
+
+    def hidden(self):
+        return {p.wname for p in self.panes.values() if not p.docked and self.geo[p.wid].hidden}
+
+    def docks(self, win) -> bool:
+        return not self.compact() and win.get("kind") == "app" and win["name"] in self.app.lay.get("panes", ())
+
+    # -- messages of the desktop
+    def handle(self, msg: dict):
+        kind = msg.get("type")
+        if kind == "snapshot":
+            for win in msg["windows"]:
+                self.open(win)
+        elif kind == "open":
+            self.open(msg["win"])
+        elif kind == "frame":
+            pane = self.panes.get(msg["win"])
+            if pane is not None:
+                pane.mark(msg.get("trust", ""))
+                if msg["frame"].get("rev", 0) > pane.rev:
+                    pane.show(msg["frame"])
+        elif kind == "close":
+            self.drop(msg["win"])
+
+    def open(self, win: dict, again=False):
+        """`again`: a window docked or floated anew, which has the focus only when it had it."""
+        pane = self.panes.get(win["win"])
+        if pane is not None:
+            pane.mark(win.get("trust", ""))
+            if win["frame"].get("rev", 0) > pane.rev:
+                pane.show(win["frame"])
+            return self.raise_(pane, focus=self.wants(win))
+        docked = self.docks(win)
+        pane = Pane(self, win, docked)
+        self.panes[win["win"]] = pane
+        if docked:
+            pane.styles.height = max(MIN_H, min(round(win.get("h", 480) / CELL_H), 20))
+            self.app.query_one("#dock").mount(pane)
+        else:
+            self.geo[pane.wid] = self.kept.pop(pane.wid, None) or self.first_geo(win)
+            self.apply(pane)
+            self.app.query_one("#main").mount(pane)
+        if self.wants(win, again):
+            pane.call_after_refresh(pane.focus)
+        return None
+
+    def wants(self, win, again=False) -> bool:
+        """True when this window should take the focus: the user asked for it, or the focus is in a window already (not on the prompt), unless it is
+        only docked or floated anew."""
+        if win["name"] in self.want:
+            self.want.discard(win["name"])
+            return True
+        return not again and self.current() is not None
+
+    def drop(self, wid: str):
+        pane = self.panes.pop(wid, None)
+        if pane is None:
+            return
+        self.geo.pop(wid, None)
+        self.kept.pop(wid, None)
+        had = self.has_focus(pane)
+        pane.let_go()
+        pane.remove()
+        if had:
+            self.app.refocus()
+
+    def first_geo(self, win) -> Geo:
+        """Where a new window opens: the middle for the first one; then the first free place beside the open windows (a wide screen has room for
+        several side by side); with none left, a step down and right from the middle, wrapping, so that every title stays in view."""
+        w, h = self.area()
+        n = sum(1 for p in self.panes.values() if not p.docked)
+        gw, gh = round(win.get("w", 420) / CELL_W), round(win.get("h", 480) / CELL_H)
+        g = Geo(w=max(MIN_W, gw), h=max(MIN_H, gh))
+        cw, ch = min(g.w, w or g.w), min(g.h, h or g.h)       # the size it gets now; the wish stays
+        taken = self.taken()
+        spot = free_spot(cw, ch, (w, h), taken) if taken and not self.compact() else None
+        g.x, g.y = spot or ((w - cw) // 2 + (n % 5) * 3 - 6, (h - ch) // 2 + n % 5 - 2)
+        return g
+
+    def taken(self):
+        """The boxes of the floating windows that are on screen."""
+        return [self.shown(wid) for wid, g in self.geo.items() if not g.hidden]
+
+    # -- geometry
+    def clamp(self, box):
+        W, H = self.area()
+        if W <= 0 or H <= 0:
+            return box
+        x, y, w, h = box
+        w, h = max(min(MIN_W, W), min(w, W)), max(min(MIN_H, H), min(h, H))
+        return max(0, min(x, W - w)), max(0, min(y, H - h)), w, h
+
+    def shown(self, wid: str):
+        """The box a floating window has on screen now: its snapped place or its wish, kept inside the area."""
+        g = self.geo[wid]
+        W, H = self.area()
+        return self.clamp({"max": (0, 0, W, H), "left": (0, 0, W // 2, H), "right": (W // 2, 0, W - W // 2, H)}.get(g.mode) or g.box())
+
+    def place(self, pane, box):
+        """Put a floating window at `box` (kept inside the area): a move or a resize by hand, which leaves the snapped state."""
+        g = self.geo[pane.wid]
+        g.mode = ""
+        g.x, g.y, g.w, g.h = self.clamp(box)
+        self.apply(pane)
+
+    def apply(self, pane):
+        g = self.geo.get(pane.wid)
+        if g is None:
+            return
+        x, y, w, h = (0, 0, *self.area()) if self.compact() else self.shown(pane.wid)
+        w, h = max(w, 1), max(h, 1)
+        pane.styles.offset = (x, y)
+        pane.styles.width, pane.styles.height = w, h
+        pane.display = not g.hidden
+
+    def fit(self):
+        """The area or the breakpoint changed: show every window inside it, and dock or float the ones whose place changed."""
+        for p in list(self.panes.values()):
+            if p.docked != self.docks(p.win):
+                self.reopen(p)
+        for p in self.panes.values():
+            if not p.docked:
+                self.apply(p)
+
+    def reopen(self, pane):
+        """Dock or float a window again: it keeps its wish, and the focus when it had it."""
+        win, geo, had = {**pane.win, "frame": pane.frame}, self.geo.get(pane.wid) or self.kept.get(pane.wid), self.has_focus(pane)
+        self.drop(pane.wid)
+        if had:
+            self.want.add(win["name"])
+        if geo:
+            self.kept[pane.wid] = geo
+        self.open(win, again=True)
+
+    # -- doing things to a window
+    def raise_(self, pane, focus=False):
+        g = self.geo.get(pane.wid)
+        if g is not None and g.hidden:
+            g.hidden = False
+            self.apply(pane)
+        main = self.app.query_one("#main")
+        if pane.parent is main and main.children[-1] is not pane:
+            main.move_child(pane, after=main.children[-1])
+        if focus and not self.has_focus(pane):      # a field that has the focus keeps it
+            pane.call_after_refresh(pane.focus)
+
+    def act(self, pane, what: str):
+        g = self.geo.get(pane.wid)
+        if what == "close":
+            return self.close(pane)
+        if what == "next":
+            return self.next(pane)
+        if what == "tile":
+            return self.tile()
+        if g is None:      # a docked window only closes
+            return None
+        if what == "max":
+            self.snap(pane, "" if g.mode == "max" else "max")
+        elif what in ("left", "right"):
+            self.snap(pane, what)
+        elif what == "down":
+            if g.mode:
+                self.snap(pane, "")
+            else:
+                g.hidden = True
+                pane.let_go()
+                self.apply(pane)
+                self.app.refocus()
+        return None
+
+    def snap(self, pane, mode: str):
+        self.geo[pane.wid].mode = mode
+        self.apply(pane)
+
+    def tile(self):
+        """Every floating window in a grid over the area, minimized ones included; the shape that gives the least stretched cells."""
+        floating = [p for p in self.panes.values() if not p.docked]
+        n = len(floating)
+        if not n:
+            return
+        W, H = self.area()
+        cols = min(range(1, n + 1), key=lambda c: (abs(math.log((W / c) / (2.2 * H / math.ceil(n / c)))), c))
+        rows = math.ceil(n / cols)
+        for i, p in enumerate(floating):
+            r, c = divmod(i, cols)
+            x0, x1, y0, y1 = c * W // cols, (c + 1) * W // cols, r * H // rows, (r + 1) * H // rows
+            g = self.geo[p.wid]
+            g.mode, g.hidden = "", False
+            g.x, g.y, g.w, g.h = self.clamp((x0, y0, x1 - x0, y1 - y0))
+            self.apply(p)
+
+    def next(self, pane):
+        panes = list(self.panes.values())
+        if panes:
+            to = panes[(panes.index(pane) + 1) % len(panes)] if pane in panes else panes[0]
+            self.raise_(to, focus=True)
+
+    def close(self, pane):
+        self.app.outbox.put(self.app.desktop.close, pane.wid)
+        self.drop(pane.wid)
+
+    def show(self, name: str):
+        """Open the window of `name` (an app, `pin:NAME`), or raise and focus it when it is open."""
+        pane = next((p for p in self.panes.values() if p.wname == name), None)
+        if pane is not None:
+            return self.raise_(pane, focus=True)
+        self.want.add(name)
+        return self.app.outbox.put(self.app.desktop.open, name)
+
+    def toggle(self, name: str):
+        """A key mapped to an app: open it, focus it when it is open, close it when it has the focus."""
+        pane = next((p for p in self.panes.values() if p.wname == name), None)
+        return self.close(pane) if pane is not None and self.has_focus(pane) else self.show(name)
+
+    # -- to the desktop
+    def use(self, pane, block, item, values):
+        self.app.outbox.put(self.app.desktop.event, pane.wid, pane.rev, block=block, item=item, values=values)
+
+    def key(self, pane, name):
+        self.app.outbox.put(self.app.desktop.event, pane.wid, pane.rev, key=name)
+
+    def fault(self, pane, why, rev=None):
+        """The frame `rev` of this window could not be drawn: the desktop ignores it when the window shows a newer definition now."""
+        self.app.outbox.put(self.app.desktop.fault, pane.wid, why, rev)
+
+    def redraw(self):
+        """The theme or the tokens changed: every window draws again."""
+        for p in self.panes.values():
+            p.retitle()
+            for w in p.widgets.values():
+                if hasattr(w, "redraw"):
+                    w.redraw()
+
+
+CSS = """
+#main { layers: base float; }
+#transcript, #side { layer: base; }
+Pane { layer: float; position: absolute; border: round $tmk-line; border-title-align: left; border-subtitle-align: left; border-subtitle-color: $tmk-warn; border-title-color: $tmk-fg;
+       background: $tmk-bg; color: $tmk-fg; padding: 0; }
+Pane.-docked { layer: base; position: relative; width: 100%; }
+Pane:focus-within { border: heavy $tmk-accent; border-title-color: $tmk-accent; }
+Pane .pbody { height: 1fr; padding: 0 1; background: $tmk-bg; }
+Pane .perr { height: auto; padding: 0 1; color: $tmk-err; text-style: bold; }
+Pane Blocks { height: auto; }
+Pane Row { height: auto; }
+Pane.-roomy Row { margin-bottom: 1; }
+Screen.-d-compact Pane .pbody { padding: 0; }
+Screen.-d-roomy Pane .pbody { padding: 1 2; }
+#dock { height: auto; max-height: 70%; }
+"""

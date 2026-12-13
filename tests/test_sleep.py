@@ -520,10 +520,10 @@ def test_a_command_that_is_no_longer_known_drops_the_reflex(w):
 def full_disk(monkeypatch, name):
     real = MF.atomic_write       # every layer is written by manifest.commit
 
-    def write(path, data, mode=None):
+    def write(path, data, *a):
         if os.path.basename(path).startswith(name):
             raise OSError(28, "No space left on device")
-        return real(path, data, mode)
+        return real(path, data, *a)
     monkeypatch.setattr(MF, "atomic_write", write)
 
 

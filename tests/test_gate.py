@@ -982,3 +982,22 @@ def test_remember_refuses_a_credential_only_the_vault_knows(make):
         assert "looks like a secret" in texts(ck, "error")[-1]
     assert value not in json.dumps(ck.history) and not ck.memory.all()
     assert ck.submit(":remember my email is bob@example.com")["ok"] and len(ck.memory.all()) == 1
+
+
+# ---- the desktop (#27): apps, styles, keys --------------------------------------------------------------------------------------------
+def test_the_desktop_kinds_need_a_model_a_credential_in_one_is_refused_and_the_whole_definition_is_read_before_approve():
+    g = Gate()
+    secret = "gh" + "p_" + "a1B2" * 9                                     # built at run time
+    app = Action("app", {"name": "t", "def": {"title": "T\x1b[2J", "view": [{"type": "text", "text": "x"}], "about": "line\u202eend"}})
+    for a in (app, Action("remove_app", {"name": "t"}), Action("open_app", {"name": "t"}), Action("desk", {"set": {"keys": {"f6": "none"}}}),
+              Action("style", {"set": {"density": "compact"}})):
+        assert g.judge(a, Trust.KEYBOARD).kind == g.judge(a, Trust.MODEL).kind == "ok"
+        assert g.judge(a, Trust.WEB).kind == "hold" and "the function keys or the look" in g.judge(a, Trust.WEB).why
+    bad = Action("app", {"name": "t", "def": {"title": "T", "about": secret}})
+    assert g.judge(bad, Trust.KEYBOARD).kind == "deny" and "credential" in g.judge(bad, Trust.KEYBOARD).why
+    assert g.judge(Action("style", {"set": {"font": secret}}), Trust.MODEL).kind == "deny"
+    shown = Gate.describe(app)
+    assert "whole definition" in shown and '"view"' in shown and "\x1b" not in shown and chr(0x202e) not in shown and "\\u001b" in shown
+    assert "t" in Gate.brief(app) and "characters of definition" in Gate.brief(app) and "\x1b" not in Gate.brief(app)
+    out = "\n".join(Gate.held_events([app, Action("remove_app", {"name": "t"})], "it came from the web"))
+    assert "[1/2] make or replace the app t" in out and "[2/2] remove the app t" in out and ":approve" in out and "\x1b" not in out

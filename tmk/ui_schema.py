@@ -9,6 +9,11 @@ Payload: {"title": str, "blocks": [block, ...]}. Block types:
   button  {"label", "on_click": callback}
   image   {"src": "data:image/...;base64,...", "alt"?}
   html    {"html": str, "callbacks"?: {name: callback}}     runs in a sandboxed iframe; may only call its named callbacks
+  display {"text", "sub"?, "align"?: "left"|"center"|"right"}     one large value
+  meters  {"items": [{"label", "value": 0..1 or null, "text"?, "tone"?}]}
+  buttons {"columns"?: 1..12, "items": [{"label", "on_click": callback, "tone"?, "span"?}]}     a click runs the callback of that item
+Any block may carry "span": 1..12 (width on a 12-column row); text, display, button, meter and buttons items "tone": accent ok warn err dim;
+chart "height": s m l and "max": number.
 Callback: {"run": "<command template>"} (local, no brain) or {"ask": "<prompt template>"} (a brain turn). Templates
 name values as {field}; a table row gives {0}, {1}, ... and {column}. resolve_callback() fills them in.
 
@@ -20,7 +25,14 @@ import json
 import re
 
 MAX_BYTES = 256 * 1024
-MAX_BLOCKS, MAX_ROWS, MAX_FIELDS = 32, 1000, 32
+MAX_BLOCKS, MAX_ROWS, MAX_FIELDS, MAX_ITEMS = 32, 1000, 32, 256
+TONES = ("accent", "ok", "warn", "err", "dim")
+# the keys of each block type: an app definition is checked against them strictly (tmk/apps.py), a payload is not
+BLOCK_KEYS = {
+    "text": {"text", "tone"}, "display": {"text", "sub", "align", "tone"}, "table": {"columns", "rows", "on_row"},
+    "chart": {"kind", "labels", "series", "height", "max"}, "form": {"fields", "submit", "submit_label"}, "button": {"label", "on_click", "tone"},
+    "image": {"src", "alt"}, "html": {"html", "callbacks"}, "meters": {"items"}, "buttons": {"columns", "items"},
+}
 MARK = "UI1 "
 _SLOT = re.compile(r"\{([A-Za-z0-9_ -]{1,40})\}")
 _IMG = re.compile(r"^data:image/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=\s]+$")
@@ -44,26 +56,67 @@ def _strs(v):
     return isinstance(v, list) and all(isinstance(x, str) for x in v)
 
 
-def _callback(cb, where):
+def _callback(cb, where, app=False):
+    if app:     # an app's block calls one of its own handlers by name, with plain values; it names no command
+        _need(isinstance(cb, dict) and set(cb) <= {"on", "with"} and isinstance(cb.get("on"), str) and 0 < len(cb["on"]) <= 24,
+              f'{where}: callback must be {{"on": handler, "with"?: [values]}}')
+        w = cb.get("with", [])
+        _need(isinstance(w, list) and len(w) <= 8 and all(_scalar(x) and (not isinstance(x, str) or len(x) <= 400) for x in w), f"{where}: 'with' is a list of at most 8 values")
+        return
     _need(isinstance(cb, dict) and len(cb) == 1 and next(iter(cb)) in ("run", "ask"), f'{where}: callback must be {{"run": ...}} or {{"ask": ...}}')
     v = next(iter(cb.values()))
     _need(isinstance(v, str) and v.strip() and "\n" not in v and len(v) <= 500, f"{where}: callback template must be one non-empty line")
 
 
-def _block(b, i):
+def _tone(o, w):
+    _need(o.get("tone") is None or o["tone"] in TONES, f"{w}: tone must be one of {', '.join(TONES)}")
+
+
+def _int_in(v, lo, hi):
+    return isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi
+
+
+def _block(b, i, app=False):
     _need(isinstance(b, dict), f"block {i} is not an object")
     t, w = b.get("type"), f"block {i} ({b.get('type')})"
+    _need(b.get("span") is None or _int_in(b["span"], 1, 12), f"{w}: span must be a whole number from 1 to 12")
+    _need(not app or _int_in(b.get("id"), 0, 10_000), f"{w}: an app block needs its id")
+    _need(not (app and t == "html"), f"{w}: an app cannot show html")
+    if t in ("text", "display", "button"):
+        _tone(b, w)
     if t == "text":
         _need(isinstance(b.get("text"), str), f"{w}: text must be a string")
+    elif t == "display":
+        _need(isinstance(b.get("text"), str) and isinstance(b.get("sub", ""), str), f"{w}: text and sub must be strings")
+        _need(b.get("align", "left") in ("left", "center", "right"), f"{w}: align must be left, center or right")
+    elif t == "meters":
+        items = b.get("items")
+        _need(isinstance(items, list) and len(items) <= MAX_ITEMS, f"{w}: items must be a list of at most {MAX_ITEMS}")
+        for m in items:
+            _need(isinstance(m, dict) and isinstance(m.get("label"), str) and isinstance(m.get("text", ""), str), f"{w}: a meter needs a label")
+            _need(m.get("value") is None or isinstance(m["value"], (int, float)) and not isinstance(m["value"], bool) and 0 <= m["value"] <= 1,
+                  f"{w}: a meter value is a number from 0 to 1, or null")
+            _tone(m, w)
+    elif t == "buttons":
+        items = b.get("items")
+        _need(isinstance(items, list) and 1 <= len(items) <= MAX_ITEMS, f"{w}: 1 to {MAX_ITEMS} items")
+        _need(b.get("columns") is None or _int_in(b["columns"], 1, 12), f"{w}: columns must be a whole number from 1 to 12")
+        for it in items:
+            _need(isinstance(it, dict) and isinstance(it.get("label"), str) and it["label"], f"{w}: a button needs a label")
+            _need(it.get("span") is None or _int_in(it["span"], 1, 12), f"{w}: span must be a whole number from 1 to 12")
+            _tone(it, w)
+            _callback(it.get("on_click"), w, app)
     elif t == "table":
         cols, rows = b.get("columns"), b.get("rows")
         _need(_strs(cols) and cols, f"{w}: columns must be a list of strings")
         _need(isinstance(rows, list) and len(rows) <= MAX_ROWS, f"{w}: rows must be a list of at most {MAX_ROWS}")
         _need(all(isinstance(r, list) and len(r) == len(cols) and all(map(_scalar, r)) for r in rows), f"{w}: every row needs {len(cols)} scalars")
         if b.get("on_row") is not None:
-            _callback(b["on_row"], w)
+            _callback(b["on_row"], w, app)
     elif t == "chart":
         _need(b.get("kind") in ("bar", "line"), f"{w}: kind must be bar or line")
+        _need(b.get("height", "m") in ("s", "m", "l"), f"{w}: height must be s, m or l")
+        _need(b.get("max") is None or isinstance(b["max"], (int, float)) and not isinstance(b["max"], bool) and 0 < b["max"] < 1e300, f"{w}: max must be a positive number")
         _need(_strs(b.get("labels")) and len(b["labels"]) <= MAX_ROWS, f"{w}: labels must be strings")
         ser = b.get("series")
         _need(isinstance(ser, list) and 1 <= len(ser) <= 8, f"{w}: 1 to 8 series")
@@ -79,10 +132,10 @@ def _block(b, i):
             _need(isinstance(f, dict) and isinstance(f.get("name"), str) and _SLOT.fullmatch("{" + f["name"] + "}"), f"{w}: bad field name")
             _need(f.get("type", "text") in ("text", "number", "select", "checkbox"), f"{w}: bad field type")
             _need(f.get("type") != "select" or (_strs(f.get("options")) and f["options"]), f"{w}: select needs options")
-        _callback(b.get("submit"), w)
+        _callback(b.get("submit"), w, app)
     elif t == "button":
         _need(isinstance(b.get("label"), str) and b["label"], f"{w}: label must be a string")
-        _callback(b.get("on_click"), w)
+        _callback(b.get("on_click"), w, app)
     elif t == "image":
         _need(isinstance(b.get("src"), str) and _IMG.match(b["src"]), f"{w}: src must be a base64 data:image URL (png, jpeg, gif, webp)")
     elif t == "html":
@@ -95,14 +148,15 @@ def _block(b, i):
         raise UIError(f"block {i}: unknown type {t!r}")
 
 
-def validate_payload(p) -> dict:
-    """Returns the payload unchanged, or raises UIError."""
+def validate_payload(p, app=False) -> dict:
+    """Returns the payload unchanged, or raises UIError. app=True is the frame of an app (tmk/apps.py): its callbacks are {"on", "with"}
+    (a handler of the app) instead of run/ask, every block carries its template "id", and html is refused."""
     _need(isinstance(p, dict), "payload must be an object")
     _need(isinstance(p.get("title"), str) and 0 < len(p["title"]) <= 80, "title must be 1 to 80 characters")
     bl = p.get("blocks")
     _need(isinstance(bl, list) and 1 <= len(bl) <= MAX_BLOCKS, f"1 to {MAX_BLOCKS} blocks")
     for i, b in enumerate(bl):
-        _block(b, i)
+        _block(b, i, app)
     try:
         size = len(json.dumps(p, allow_nan=False).encode())
     except ValueError:
@@ -142,16 +196,25 @@ def run_templates(payload):
 
 
 def callback_of(payload, block, event=None):
-    """The callback declared at blocks[block] (event = the name inside an html block). UIError if there is none:
+    """The callback declared at blocks[block] (event = the name inside an html block, or the index of the item of a buttons block). UIError if there is none:
     a client can only trigger what the payload declared, never send its own command."""
     try:
         b = payload["blocks"][block]
     except (IndexError, TypeError, KeyError):
         raise UIError("no such block") from None
-    cb = (b.get("callbacks") or {}).get(event) if b["type"] == "html" else b.get({"table": "on_row", "form": "submit", "button": "on_click"}.get(b["type"], ""))
+    if b["type"] == "buttons":      # the event is the index of the item
+        items = b["items"]
+        cb = items[event].get("on_click") if _int_in(event, 0, len(items) - 1) else None
+    else:
+        cb = (b.get("callbacks") or {}).get(event) if b["type"] == "html" else b.get({"table": "on_row", "form": "submit", "button": "on_click"}.get(b["type"], ""))
     if not cb:
         raise UIError("this block declares no such callback")
     return cb
+
+
+def slots(template):
+    """The names of the {slots} of a command or prompt template."""
+    return _SLOT.findall(template)
 
 
 def resolve_callback(cb, values) -> tuple[str, str]:

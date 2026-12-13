@@ -20,13 +20,14 @@ No message here holds a secret's value: they name kinds and effects only."""
 from __future__ import annotations
 
 import ipaddress
+import json
 import re
 from dataclasses import dataclass, replace
 from typing import NamedTuple
 from urllib.parse import urlsplit
 
 from . import policy as P
-from .actions import Reply, validate
+from .actions import UI_KINDS, Reply, validate
 from .net import on_allowlist
 from .security import Labels, Trust, Vault, VaultFull, allowed, without_paging
 
@@ -37,7 +38,8 @@ HELD_EVENT = 14_000     # characters of one event of a held list: the TUI cuts a
 _PERSONAL = frozenset({"card", "iban", "ssn", "sin", "labelled-id", "email", "phone"})    # not credentials: a line or a reflex may hold them
 _URL_OWN = _PERSONAL | {"query"}      # in the URL the user typed, these are theirs to send: the URL's own `?token=` goes to the site it belongs to
 _WHAT = {"read": "read files", "files": "write or remove files", "code": "build, replace, rename or remove code", "notes": "save a note",
-         "fetch": "fetch a page", "show": "draw a UI", "memory": "remember a fact", "policy": "change the policy", "pack": "change a pack"}
+         "fetch": "fetch a page", "show": "draw a UI", "memory": "remember a fact", "policy": "change the policy", "pack": "change a pack",
+         "ui": "change the apps, the function keys or the look"}
 
 
 class Answer(NamedTuple):
@@ -189,6 +191,10 @@ class Gate:
                 need = ["fetch"]
             elif k == "ui":
                 need = ["show"]
+            elif k in UI_KINDS:
+                if k in ("app", "desk", "style") and self.credential(json.dumps(a.get("def", a.get("set")))):     # ui.tmk and style.tmk are not private
+                    raise P.Denied("it holds what looks like a credential, and the layer that would keep it is not private; nothing was changed")
+                need = ["ui"]
             elif k == "remember" and trust < Trust.MODEL:       # it cannot be held: the quote rule needs the line of this turn
                 raise P.Denied("a fact cannot be remembered by an answer that text from the web shaped: type :remember TEXT yourself")
         except P.Denied as e:
@@ -339,6 +345,12 @@ class Gate:
             return f"persist {_show(a['path'])}:\n{_show(a['text'], _TEXT)}"
         if action.kind == "fetch":
             return f"fetch: {_show(a['url'])}"
+        if action.kind == "app":
+            return f"make or replace the app {_show(a['name'])}, whole definition:\n{_show(json.dumps(a['def'], indent=1, ensure_ascii=False), _TEXT)}"
+        if action.kind in ("remove_app", "open_app"):
+            return f"{action.kind.replace('_app', '')} the app {_show(a['name'])}"
+        if action.kind in ("desk", "style"):
+            return f"change the {'look' if action.kind == 'style' else 'desk (keys, layout, start)'} with:\n{_show(json.dumps(a['set'], indent=1, ensure_ascii=False), _TEXT)}"
         return f"{action.kind}: {_show(a.get('payload', {}).get('title', '') if action.kind == 'ui' else a.get('text', ''))}"
 
     @staticmethod
@@ -349,6 +361,10 @@ class Gate:
             return f"{'replace the command' if a['name'] in tools else 'build'} {_show(a['name'])} ({clip(_show(a.get('usage') or 'no usage'), 100)}), {len(a['source'])} characters of source"
         if action.kind == "persist":
             return f"persist {clip(_show(a['path']), 100)}, {len(a['text'])} characters"
+        if action.kind == "app":
+            return f"make or replace the app {_show(a['name'])}, {len(json.dumps(a['def']))} characters of definition"
+        if action.kind in ("desk", "style"):
+            return clip(f"change the {'look' if action.kind == 'style' else 'desk'} with {_show(json.dumps(a['set'], ensure_ascii=False))}", 700)
         return clip(Gate.describe(action, tools).partition("\n")[0], 700)
 
     @staticmethod

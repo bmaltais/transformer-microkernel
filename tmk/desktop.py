@@ -1,0 +1,778 @@
+"""The desktop: the live windows of the cockpit, one object shared by both frontends (tmk/webui.py, tmk/tui.py), which only draw what it says and
+send what the user did. The host knows how to run and draw *an* app, never *which*: an app is data (tmk/apps.py), its place is ui.tmk
+(tmk/uilayer.py), its look is style.tmk (tmk/style.py), its data is tmk/sources.py.
+
+A window is an app (an `apps.Instance`) or a card (a drawn UI1 payload or a pin, whose callbacks go through `Cockpit.ui_event`). At most
+MAX_WINDOWS are open and an app opens once (asking again raises it). Messages go to the subscribers, from whatever thread caused them, and a
+subscriber must not block: open (a window dict, also when an open window is asked for again), frame, close, config, look, note. A frame is sent
+only when its `rev` changed; a client ignores a frame older than the one it holds. `open`, `config` and `look` carry a `gen`, and so does `snapshot()`: a client
+ignores one of these messages whose gen is not above the snapshot's, nor above the newest it has seen.
+
+Threads. One daemon thread ticks every app that has a clock (a late tick is skipped, never queued; an app whose ticks, with the quiet reads they ask
+for, take over SLOW seconds is slowed to ten times its cost) and, every POLL seconds, reads ui.tmk and style.tmk again. It does nothing while no frontend is subscribed. A
+visible effect of an app (`run`, `ask`) starts a turn on a thread of its own: a cockpit that is busy refuses it and the window gets a note,
+nothing is queued. A quiet read (`run ... into`) is `Cockpit.peek`: judged by the gate, it writes nothing, takes the turn lock without waiting
+(busy = skipped, the old value stays) and leaves no event, history, trace, reflex or idle-timer trace.
+
+Lock order, outermost first. The cockpit's turn lock is only ever TRY-taken by this module (peek, app_event), so a tick can wait for nobody who waits for it.
+  1. the cockpit's turn lock    held by a turn; the actions `app`, `style` ... reach the layers and the desktop under it, and so does `:forget` (`scrub`)
+  2. Desktop._sync_lock    (re-entrant) one `sync` at a time. It is the outermost lock of the desktop's own: the table of windows changes under it only (a window
+     is made, put in the table, announced and closed under it), and the messages that carry a `gen` (config, look, open) and `close` are made and sent under it, so
+     their order is the order of what they say; `snapshot` is built, `fault` decided and `scrub` (`:forget`) done under it too: a window that is being made is in the table
+     before a forget looks, so what it was made of is forgotten with the rest. It calls the layers (3), the sources (4), the cockpit's data
+     lock and the subscribers, never the turn lock (the reads a reload or an open asks for run after it is let go)
+  3. a layer's lock (UILayer, StyleLayer)    held for one change or one poll: a stat, a trial and a write
+  4. Sources._lock    held while a source is read (one reader at a time); a reader of `tmk.*` calls the cockpit's data lock (telemetry) or `_mlock` (stats)
+  5. Desktop._mlock    guards the metrics of `tmk.stats`; it calls the cockpit's data lock (the replay of its events) and nothing of this module
+  6. Desktop._lock    a leaf: guards the window table, the subscribers, the pop-out slots and the `gen` counter; nothing is called while it is held (no layer, no
+     instance, no subscriber, no cockpit), so it can be taken under any of the above and never waits for another lock
+  7. an Instance's lock    a leaf of its own: taken with no other lock of this module held except 1 and 2 (the turn lock asks `live` of it before a turn starts)
+Subscribers are called after every lock of the desktop's is let go, except the sync lock. A clock-less app whose first quiet reads were dropped (a turn was on, a reload
+or a forget came) is started again from the tick thread, at most RETRIES times, each later than the one before, and quietly. Evaluation of an app (up to SLOW seconds) never holds the cockpit's locks.
+
+What a window's trust is made of: the `Instance` owns it (tmk/apps.py), together with its `epoch`, because the host may never read a trust in one step and use
+it in another. Its trust is the lower of `entry` (what ui.tmk says of the app: WEB when the entry is tagged `web`) and `low` (what its state has been touched
+by: a quiet read of a web file lowers it, and so does the entry's trust before a reload changes it). What the state has touched stays with the window: `low`
+goes up again only when the state is fresh (the window reset by `:forget`, a hot reload that started the state anew, or a window opened again). An effect an
+app makes carries the epoch and the trust of that moment and is judged by them; what the desktop asks of the world for an app (readings, a quiet line) is
+handed back with the epoch it was asked for. The epoch grows at every replace, reset, `:forget` and close, and anything of an older one is dropped: nothing an
+app made or was told before is applied to what it is now. Host data (`host.*`) never goes into a prompt because an app that binds it cannot ask or run a
+visible line; a reload that drops such a binding starts the state anew, so the data cannot move into an app that can.
+
+Who changes the layers: the user (a typed `:line`, and the chrome of the frontend: launcher, dock, settings) and a brain on a turn of a typed line
+(tmk/cockpit.py checks that). A click in an app, a callback or a mini-app never installs, changes or removes an app, a key or the look: an app's
+`open` only opens an app that is installed (`install=False`).
+
+What reaches a frame: every string of every frame and message is cleaned by `safe()` (tmk/gate.defang): an escape sequence, a CR, a C1 or a direction
+override in a title, a state value or a source value shows as a visible \\x1b and never acts on a terminal or hides what is read."""
+
+from __future__ import annotations
+
+import contextlib
+import copy
+import functools
+import threading
+import time
+
+from . import apps as A
+from .cockpit import Busy
+from .gate import defang
+from .jsonlayer import same_json
+from .security import Trust
+from .sources import Sources
+from .style import Look
+from .ui_schema import UIError
+from .uiexpr import deadline
+
+MAX_WINDOWS = 16
+POLL = 1.0                  # seconds between two looks at the files of ui.tmk and style.tmk
+SLOW = 0.2                  # seconds a tick may take before the app is slowed down
+NOTES_KEPT = 20
+RETRIES, RETRY = 5, 0.5     # an app with no clock whose first reads were dropped is started again at most RETRIES times, the first after RETRY seconds, then twice as late
+
+
+def safe(v):
+    """The value with every string made harmless to draw (gate.defang); the shape and the numbers stay."""
+    if isinstance(v, str):
+        return defang(v)
+    if isinstance(v, list):
+        return [safe(x) for x in v]
+    if isinstance(v, dict):
+        return {k: safe(x) for k, x in v.items()}
+    return v
+
+
+def _mark(trust) -> str:
+    """What the clients show of a window's trust: "web" when web content has shaped it, else nothing."""
+    return "web" if trust < Trust.MODEL else ""
+
+
+class _Win:
+    def __init__(self, kind, name, inst=None, uid="", payload=None, trust=Trust.LOCAL):
+        self.id, self.kind, self.name, self.inst, self.uid, self.payload, self._trust = "", kind, name, inst, uid, payload, trust
+        self.due, self.sent, self.rev = 0.0, 0, 1      # next tick (or retry); last frame sent; a card's frame
+        self.tries, self.redo = RETRIES, None          # retries left; the first read to make up for (an Effect), or None
+
+    @property
+    def defn(self):
+        return self.inst.defn if self.inst else None
+
+    @property
+    def tick(self):
+        return self.inst.defn.get("tick") if self.inst else None
+
+    @property
+    def trust(self):
+        """An app's is its instance's (it changes as the state touches things); a card's is its UI's."""
+        return self.inst.trust if self.inst else self._trust
+
+
+class Desktop:
+    """`cockpit`: peek, app_event, ui_event, ui_card, ui_payload, pins, telemetry, subscribe and gate.policy; `ui`: a UILayer; `style`: a StyleLayer.
+    `clock` is epoch seconds (what an app's `now` is), `monotonic` drives the ticks; `thread=False` leaves the ticking to `tick_once()`."""
+
+    def __init__(self, cockpit, ui, style, sources=None, clock=time.time, monotonic=time.monotonic, thread=True):
+        self.cockpit, self.ui, self.style = cockpit, ui, style
+        self._clock, self._mono = clock, monotonic
+        self.look = Look(style)
+        self._lock, self._sync_lock, self._mlock = threading.Lock(), threading.RLock(), threading.Lock()
+        self._wins, self._n, self._subs, self._pop, self._closed, self._gen = {}, 0, [], set(), False, 0
+        self._metrics = None
+        self.sources = sources or Sources({"tmk.telemetry": cockpit.telemetry, "tmk.stats": lambda: self._stats()}, monotonic)
+        self.notes = []
+        self._seen = (ui.generation, style.generation)
+        self._known = {n: e.definition for n, e in ui.apps().items()}      # app -> its definition at the last sync
+        self._changed = set()                                             # the apps whose definition this session changed (a fault may send them back)
+        self._last, self._synced = "ui", 0.0
+        self._wake, self._thread = threading.Event(), None
+        if thread:
+            self._thread = threading.Thread(target=self._loop, name="tmk-desktop", daemon=True)
+            self._thread.start()
+        for note in (ui.note, style.note):
+            if note:
+                self._note(note)
+
+    # ---- messages ------------------------------------------------------------------------------------------------------------
+    def subscribe(self, fn):
+        with self._lock:
+            self._subs.append(fn)
+        self._wake.set()
+
+        def unsubscribe():
+            with self._lock:
+                if fn in self._subs:
+                    self._subs.remove(fn)
+        return unsubscribe
+
+    def _send(self, msg):
+        with self._lock:
+            subs = list(self._subs)
+        msg = safe(msg)
+        for fn in subs:
+            with contextlib.suppress(Exception):      # a broken frontend must not break the others, nor the tick
+                fn(msg)
+
+    def _note(self, text):
+        text = defang(str(text))[:400]
+        with self._lock:
+            self.notes = [*self.notes, text][-NOTES_KEPT:]
+        self._send({"type": "note", "text": text})
+
+    def _next_gen(self):
+        with self._lock:
+            self._gen += 1
+            return self._gen
+
+    # ---- what a frontend asks ---------------------------------------------------------------------------------------------------
+    def snapshot(self):
+        """Everything a frontend draws from, as of one moment: it is built under the sync lock, where every message that carries a `gen` is made, so `gen` is
+        the newest of them it says. A client ignores a `config`, `look` or `open` message whose gen is not above it (a `frame` has its `rev`)."""
+        with self._sync_lock:
+            todo = self._sync()
+            with self._lock:
+                wins, gen = list(self._wins.values()), self._gen
+            self.look.poll()
+            out = {"gen": gen, "windows": [self._public(w) for w in wins], "config": self.ui.config, "apps": self._apps(wins), "pins": self.cockpit.pins(),
+                   "look": dict(self.look.tokens), "popouts": self.cockpit.gate.policy.popouts}
+        self._finish(todo)
+        return safe(out)
+
+    def apps(self):
+        """The apps there are: installed ones and the ones that ship, with whether each is open (a list of dicts, as in `snapshot`)."""
+        self.sync()
+        return safe(self._apps(self._windows()))
+
+    def _apps(self, wins):
+        entries, shipped, open_ = self.ui.apps(), A.bundled(), {w.name for w in wins if w.kind == "app"}
+        out = []
+        for n in sorted({*entries, *shipped}):
+            d = entries[n].definition if n in entries else shipped[n]
+            title = d["title"]
+            out.append({"name": n, "title": n if A.is_expr(title) else title, "about": d.get("about", ""), "icon": d.get("icon", ""), "key": d.get("key"),
+                        "installed": n in entries, "open": n in open_, "by": entries[n].by if n in entries else "host", "web": n in entries and entries[n].web})
+        return out
+
+    def _public(self, w):
+        frame, trust, d = w.inst.shown() if w.kind == "app" else (self._card_frame(w), w.trust, {})
+        size = d.get("window") or {"w": 420, "h": 480}
+        return {"win": w.id, "kind": w.kind, "name": w.name, "title": frame["title"], "icon": d.get("icon", ""), "w": size["w"], "h": size["h"],
+                "trust": _mark(trust), "frame": frame}
+
+    def popout(self, win):
+        """True when this window may open in a browser window of its own: the policy's `popouts` slots are not all taken. Only the window's own
+        title-bar button asks; an app or a brain cannot."""
+        cap = self.cockpit.gate.policy.popouts
+        with self._lock:
+            if win not in self._wins:
+                return False
+            if win in self._pop:
+                return True
+            if len(self._pop) >= cap:
+                return False
+            self._pop.add(win)
+            return True
+
+    def popin(self, win):
+        with self._lock:
+            self._pop.discard(win)
+
+    # ---- windows ----------------------------------------------------------------------------------------------------------------
+    def open(self, name, install=True):
+        """The id of the window of `name` (an app; `pin:NAME`; `ui:u12` for a drawn UI), opened now or already open. An app that ships with
+        tmk-os and is not installed is installed first, by "host", with its suggested key when that key is free and the user has not mapped
+        it; only the user's own lines and the chrome do that (`install=False` for an app, a brain on a line the user did not type, a callback).
+        The entry is read, the window made and put in the table in one step under the sync lock: a change of ui.tmk that syncs meanwhile comes
+        before it (the window is made from it) or after (it is carried into the window), and two opens of one app make one window."""
+        if not isinstance(name, str):
+            raise ValueError("open needs the name of an app")  # noqa: TRY004 - a ValueError is the sentence for the user
+        effects = ()
+        with self._sync_lock:
+            win = self._named(name)
+            new = win is None
+            if new:
+                if len(self._windows()) >= MAX_WINDOWS:
+                    raise ValueError(f"{MAX_WINDOWS} windows are open: close one first")
+                win, effects = self._card(name) if name.startswith(("pin:", "ui:")) else self._app(name, install)
+                with self._lock:
+                    if self._closed:
+                        raise ValueError("the desktop is closed")
+                    self._n += 1
+                    win.id = f"w{self._n}"
+                    self._wins[win.id] = win
+        try:
+            if new and win.kind == "app":
+                self._apply(win, effects, True)      # the app's first reads, with the sync lock let go
+        finally:      # the window is in the table: its `open` goes out whatever its first reads did
+            if new:
+                if win.kind == "app":
+                    win.sent = win.inst.frame()["rev"]       # the `open` message carries this frame
+                self._wake.set()
+            self._announce(win)
+        return win.id
+
+    def _named(self, name):
+        with self._lock:
+            return next((w for w in self._wins.values() if w.name == name), None)
+
+    def _announce(self, w):
+        """The `open` message of a window (a new one, or an open one asked for again: the frontend raises it). Made and sent under the sync lock, with the
+        next `gen`, and only while the window is in the table (a close goes out under that lock too, so an `open` never follows its own `close`)."""
+        with self._sync_lock:
+            if w.id in self._wins:
+                self._send({"type": "open", "gen": self._next_gen(), "win": self._public(w)})
+
+    def _app(self, name, install):
+        entries = self.ui.apps()
+        if name not in entries:
+            if install and name in A.bundled():
+                self._install(name)
+                entries = self.ui.apps()
+            if name not in entries:
+                raise ValueError(f"there is no app called {name} (:apps lists them)" + (f"; {self.ui.note}" if self.ui.note else ""))
+        entry = entries[name]
+        inst = A.Instance(name, entry.definition, self._clock, trust=Trust.WEB if entry.web else Trust.LOCAL)
+        win = _Win("app", name, inst)
+        epoch, data = self._readings(inst)
+        effects = inst.start(data, epoch)
+        win.due = self._mono() + (win.tick or 0) / 1000
+        return win, effects
+
+    def _install(self, name):
+        """An app that ships, installed by "host" with its suggested key in one change (the layer maps the key only when nobody has said anything of it)."""
+        defn = A.bundled()[name]
+        self.ui.put_app(name, defn, "host", key=defn.get("key"))
+        self._last = "ui"
+
+    def _card(self, ref):
+        uid, payload, trust = self.cockpit.ui_card(ref)
+        return _Win("card", ref, uid=uid, payload=payload, trust=trust), ()
+
+    def _card_frame(self, w):
+        p = w.payload
+        return {"title": p["title"], "blocks": [{**b, "id": n} for n, b in enumerate(p["blocks"])], "keys": [], "error": None, "rev": w.rev, "ui": w.uid}
+
+    def close(self, which="all"):
+        """Close a window by its id or by the name of its app; `all` closes every one. True when something closed."""
+        if which == "all":
+            closed = [self._close(w) for w in self._windows()]
+            return any(closed)
+        with self._lock:
+            hit = self._wins.get(which) or next((w for w in self._wins.values() if w.name == which), None)
+        return hit is not None and self._close(hit)
+
+    def shutdown(self):
+        """The end of the desktop: no more ticks, no window, no subscriber, no reading."""
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+        self._wake.set()
+        thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(2)
+        self.close("all")
+        with self._lock:
+            self._subs.clear()
+        self.sources.close()
+        with self._mlock:
+            metrics, self._metrics = self._metrics, None
+        if metrics is not None:
+            metrics.close()
+
+    def _windows(self):
+        with self._lock:
+            return list(self._wins.values())
+
+    def _close(self, win):
+        with self._sync_lock:      # a close is one step with an `open` and a sync: the window is out of the table, its instance dead and its message sent
+            with self._lock:
+                gone = self._wins.pop(win.id, None)
+                self._pop.discard(win.id)
+            if gone is not None:
+                if gone.inst is not None:
+                    gone.inst.close()
+                self._send({"type": "close", "win": win.id})
+        return gone is not None
+
+    def fault(self, win, why, rev=None):
+        """A frontend could not draw this window. An app that was changed in this session goes back to its previous definition, once for each change
+        (the same definition failing again closes the window: two frontends that both fail on one definition can no more swing it between two for
+        ever); any other window is closed (it would stay blank). Either way the user is told. `rev` is the frame the frontend failed on: a fault about
+        a frame of an older definition than the one shown now is ignored (it has been dealt with)."""
+        with self._sync_lock:      # the look at the window and the change of the layer are one step
+            with self._lock:
+                w = self._wins.get(win)
+            if w is None or (w.kind == "app" and isinstance(rev, int) and not isinstance(rev, bool) and rev < w.inst.since):
+                return
+            self._note(f"{w.name}: this window could not be drawn ({why})")
+            todo = []
+            if w.kind == "app" and self._send_back(w.name):
+                self._note(f"{w.name} went back to its previous definition")
+                todo = self._sync()
+            else:
+                self._close(w)
+        self._finish(todo)
+
+    def _send_back(self, name):
+        """The layer takes an app back to its previous definition, once for each change of it made in this session (the definition it goes back to is
+        not a change). False when it did not: there is none, it was sent back already, or the layer could not be written; the caller closes the window.
+        Runs under the sync lock."""
+        if name not in self._changed:
+            return False
+        try:
+            went = self.ui.revert(name)
+        except Exception:   # noqa: BLE001 - a revert that cannot be done (a full disk, a definition this build refuses) closes the window, never fails a sync
+            went = False
+        if went:
+            self._changed.discard(name)
+            if back := self.ui.apps().get(name):
+                self._known[name] = back.definition
+        return went
+
+    # ---- events ------------------------------------------------------------------------------------------------------------------
+    def event(self, win, rev, block=None, item=None, key=None, values=None):
+        """A click, a row, a form or a key in a window. A client names a block and an item or row index, or a key: the callback comes from the
+        frame it saw (`rev`) and the values from our own copy of it. Ignored when the window is gone."""
+        with self._lock:
+            w = self._wins.get(win)
+        if w is None:
+            return
+        if w.kind == "card":
+            return self._turns(w, [functools.partial(self.cockpit.ui_event, w.uid, block, item, values)])
+        self._after(w, w.inst.event(rev, block=block, item=item, key=key, values=values))
+
+    def _apply(self, w, effects, first=False):
+        """What an app asked for, in order. Reads run at once and their text goes back to the app; `run` and `ask` are visible turns. An effect made
+        before the app was replaced, forgotten or closed is dropped: it asked of a state that is gone. `first`: these are the reads of a `start`, which
+        an app with no clock has no other chance to make: one that was dropped is made up for (`_later`)."""
+        visible, until = [], deadline()      # the quiet reads of one call share one CPU budget: eight of them are not eight events
+        for fx in effects:
+            if not w.inst.live(fx.epoch):
+                if first and fx.kind == "read":
+                    self._later(w, fx)
+                break
+            if fx.kind == "read":
+                self._read(w, fx, first, until)
+            elif fx.kind == "open":
+                try:
+                    self.open(fx.text, install=False)
+                except ValueError as e:
+                    self._note(f"{w.name}: {e}")
+            elif fx.kind == "close":      # what the app asked before is still its own: the last turn's guard closes the window once it passes
+                return self._visible(w, visible, close=True) if visible else self._close(w)
+            else:
+                visible.append(fx)
+        if visible:
+            self._visible(w, visible)
+
+    def _read(self, w, fx, first=False, until=None):
+        """A quiet line at the trust of the effect. The answer goes back with the epoch it was asked for, and with its trust, in one step: what the
+        line read lowers the app and puts its text in the state, or neither happens (the app was replaced or forgotten while the kernel read)."""
+        inst = w.inst
+        try:
+            q = self.cockpit.peek(fx.text, fx.trust, functools.partial(inst.live, fx.epoch))
+        except Exception as e:   # noqa: BLE001 - peek has its own answers; whatever else it raises must not end the window's first call, nor the tick
+            return inst.refuse(f"the quiet read failed ({type(e).__name__})", fx.epoch)
+        if q.problem:
+            inst.refuse(q.problem, fx.epoch, q.trust)
+        elif q.text is not None:
+            w.tries = RETRIES
+            self._apply(w, inst.result(fx.into, q.text, fx.epoch, q.trust, until))
+        elif first:
+            self._later(w, fx, q.busy)       # skipped: a turn is on, or the app was replaced or forgotten while it waited
+
+    def _later(self, w, fx, busy=False):
+        """The first read of an app with no clock was dropped (a turn was on, a reload or `:forget` came): the tick thread makes up for it, quietly, a few
+        times each later than the last, once nothing has started the app since: the read itself while its epoch is live, else `start` again. A turn that is
+        on spends no try (it ends by itself). An app with a clock reads again at its next tick."""
+        with self._lock:
+            if w.tick or w.redo is not None or w.tries <= 0 or w.inst.started > fx.epoch or w.id not in self._wins:
+                return
+            if not busy:
+                w.tries -= 1
+            w.redo, w.due = fx, self._mono() + RETRY * 2 ** max(0, RETRIES - 1 - w.tries)
+        self._wake.set()
+
+    def _visible(self, w, effects, close=False):
+        """The turns of an app's effects, in order, at the trust each had when it was made. Each starts only while its app is as it was: a turn that
+        replaced the app (a brain's answer) ends the ones after it. With `close`, the window closes where the last turn's guard passes (under the
+        turn lock), not before: a close grows the epoch, which is what the guards ask."""
+        guards = [functools.partial(w.inst.live, fx.epoch) for fx in effects]
+        if close:
+            last = guards[-1]
+            guards[-1] = lambda: last() and (self._close(w) or True)
+        self._turns(w, [functools.partial(self.cockpit.app_event, fx.kind, fx.text, fx.trust, w.name, g) for fx, g in zip(effects, guards, strict=True)])
+
+    def _turns(self, w, steps):
+        """`steps` in order on a thread of their own: a cockpit that is busy says so in the window and nothing is queued."""
+        def go():
+            for step in steps:
+                try:
+                    step()
+                except Busy as e:
+                    return self._note(f"busy: {e}")
+                except (UIError, ValueError) as e:
+                    return self._note(f"{w.name}: {e}")
+                except Exception as e:   # noqa: BLE001 - a thread must say what failed, not die silently
+                    return self._note(f"{w.name}: {type(e).__name__}: {e}")
+        threading.Thread(target=go, name=f"tmk-desktop-{w.id}", daemon=True).start()
+
+    def _after(self, w, effects, first=False):
+        """What an app asked for after a call of its own (an event, a tick, a reload that started it anew, a reset), then its new frame. One window's
+        failure is a note, never the end of the others' ticks."""
+        try:
+            self._apply(w, effects, first)
+        except Exception as e:   # noqa: BLE001 - one window must not stop the clock of the others
+            self._note(f"{w.name}: {type(e).__name__}: {e}")
+        self._frame(w)
+
+    def _finish(self, todo):
+        """The reads a sync asked for, with the sync lock let go."""
+        for w, effects in todo:
+            self._after(w, effects, True)
+
+    def _frame(self, w):
+        """Send the window's frame when it changed since the last one sent."""
+        frame, trust, _ = w.inst.shown()
+        with self._lock:
+            if frame["rev"] == w.sent or w.id not in self._wins:
+                return
+            w.sent = frame["rev"]
+        self._send({"type": "frame", "win": w.id, "frame": frame, "title": frame["title"], "trust": _mark(trust)})
+
+    # ---- the clock ---------------------------------------------------------------------------------------------------------------
+    def _readings(self, inst):
+        """(epoch, data): the latest reading of each source an app binds (None for what cannot be read), by the app's own names for them, asked for
+        the app as it is now. They go back to it with the epoch: an app replaced, forgotten or closed meanwhile takes none of them."""
+        epoch, bound = inst.ticket()
+        got = self.sources.read(bound.values()) if bound else {}
+        return epoch, {n: got.get(s) for n, s in bound.items()}
+
+    def _loop(self):
+        while not self._closed:
+            try:
+                wait = self.tick_once()
+            except Exception as e:   # noqa: BLE001 - the clock of every window must outlive one odd failure
+                self._note(f"desktop: {type(e).__name__}: {e}")
+                wait = POLL
+            self._wake.wait(wait)
+            self._wake.clear()
+
+    def tick_once(self):
+        """Tick every app whose time has come, and look at the files if it is time. Seconds until the next thing to do, or None when nobody is
+        subscribed (nothing is read then)."""
+        with self._lock:
+            idle = not self._subs or self._closed
+        if idle:
+            return None
+        now = self._mono()
+        if now - self._synced >= POLL:
+            self._synced = now
+            self.sync()
+        with self._lock:
+            due = [w for w in self._wins.values() if w.tick and w.due <= now]
+            again = [w for w in self._wins.values() if w.redo is not None and w.due <= now]
+        for w in again:
+            self._restart(w)
+        if due:
+            asked = [(w, *w.inst.ticket()) for w in due]
+            names = {s for _, _, bound in asked for s in bound.values()}
+            readings = self.sources.read(names) if names else {}
+            for w, epoch, bound in asked:
+                if w.id not in self._wins:      # closed since the list was made: nothing to tick
+                    continue
+                t0 = time.perf_counter()
+                effects = w.inst.tick({n: readings.get(s) for n, s in bound.items()}, epoch)
+                self._after(w, effects)
+                cost = time.perf_counter() - t0       # the quiet reads the tick asked for are part of what it costs
+                gap, after = max(w.tick / 1000, 10 * cost) if cost > SLOW else w.tick / 1000, self._mono()
+                w.due = w.due + gap if w.due + gap > after else after + gap       # a late tick is skipped, never queued
+        with self._lock:
+            nxt = min([w.due for w in self._wins.values() if w.tick or w.redo is not None] + [self._synced + POLL])
+        return max(0.0, nxt - self._mono())
+
+    def _restart(self, w):
+        """The retry `_later` asked for, unless something has started the app since the read that was dropped: that read again while its epoch is live
+        (what the user did meanwhile stays), else `start` again (a reload or `:forget` has made the read stale)."""
+        with self._lock:
+            fx, w.redo = w.redo, None
+        if w.id in self._wins and w.inst.live() and w.inst.started <= fx.epoch:
+            if w.inst.live(fx.epoch):
+                return self._after(w, [fx], True)
+            now, data = self._readings(w.inst)
+            self._after(w, w.inst.start(data, now), True)
+
+    # ---- the files ---------------------------------------------------------------------------------------------------------------
+    def sync(self):
+        """Pick up a change of ui.tmk or style.tmk (made by anyone) and carry it into the open windows: an app whose definition changed is
+        replaced in its window with its state kept; one that was removed closes; one that cannot be replaced or drawn goes back to its previous
+        definition, with a note (a second failure closes the window). The layers' own checks mean that is rare. One at a time (the sync lock): two
+        threads that each carried a different version into a window could leave the older one there, with no change left to notice."""
+        with self._sync_lock:
+            todo = self._sync()
+        self._finish(todo)
+
+    def _sync(self):
+        self.ui.poll()
+        self.style.poll()
+        todo = []
+        for _ in range(3):         # a revert is a change too: look again, at most twice more
+            gen = (self.ui.generation, self.style.generation)
+            before, self._seen = self._seen, gen
+            if gen[1] != before[1]:
+                self._send({"type": "look", "gen": self._next_gen()})
+            if gen[0] != before[0]:
+                entries = self.ui.apps()
+                self._track(entries)
+                for w in self._windows():
+                    if w.kind == "app":
+                        self._reload(w, entries.get(w.name), todo)
+                self._cards()
+                self._send({"type": "config", "gen": self._next_gen(), "config": self.ui.config, "apps": self._apps(self._windows()), "pins": self.cockpit.pins()})
+            if gen == (self.ui.generation, self.style.generation):
+                break
+        return todo
+
+    def _track(self, entries, undone=False):
+        """Which apps this session changed: those whose definition is not the one the last sync saw (a new one too; one that is gone is forgotten). An
+        undo is no change: it puts back a definition that was there before, which a fault must not take back again."""
+        now = {n: e.definition for n, e in entries.items()}
+        moved = {n for n, d in now.items() if n not in self._known or not same_json(self._known[n], d)}
+        self._changed = ({*self._changed} - moved if undone else {*self._changed} | moved) & now.keys()
+        self._known = now
+
+    def _reload(self, w, entry, todo):
+        """Carry the layer's definition of an app into its window, with the entry's trust. What the window must do afterwards (the reads of a state that
+        started anew) is added to `todo`. A definition that cannot be drawn goes back, or closes the window."""
+        if entry is None:
+            self._close(w)
+            self._note(f"{w.name} was removed, so its window closed")
+            return
+        inst, trust = w.inst, Trust.WEB if entry.web else Trust.LOCAL
+        if same_json(entry.definition, w.defn):
+            return inst.retrust(trust)
+        try:
+            fresh, epoch, data = self._fit(w, entry.definition, trust, True)
+            if inst.undrawable():      # the state this window holds does not fit the new definition: a good change is not refused for that
+                fresh, epoch, data = self._fit(w, entry.definition, trust, False)
+            bad = inst.undrawable()
+        except (ValueError, TypeError, KeyError) as e:      # AppError is one
+            bad = str(e)
+        if bad:
+            back = self._send_back(w.name)
+            self._note(f"{w.name}: its new definition could not be drawn ({bad}); " + ("it went back to the previous one" if back else "its window closed"))
+            if not back:
+                self._close(w)
+        else:
+            w.due = self._mono()
+            if fresh:
+                todo.append((w, inst.start(data, epoch)))
+            else:
+                self._frame(w)
+
+    def _fit(self, w, defn, trust, keep):
+        """The window's instance takes `defn` (True when its state started anew) and the latest readings of what it binds, which are handed back too:
+        a window with no clock would show no data until it was opened again."""
+        fresh = w.inst.replace(defn, trust, keep)
+        epoch, data = self._readings(w.inst)
+        w.inst.feed(data, epoch)
+        return fresh, epoch, data
+
+    # ---- changing the layers (the user's lines and the brain's actions: tmk/cockpit.py decides who may) -------------------------------
+    def put_app(self, name, defn, by, web=False):
+        """Make or replace an app (the layer checks it and runs its trial) and open it. Returns True when the definition changed."""
+        changed = self.ui.put_app(name, defn, by, web)
+        self._last = "ui"
+        self.sync()
+        self.open(name, install=False)
+        return changed
+
+    def remove_app(self, name, by):
+        """Remove an app and every key, pane and autostart entry that pointed at it: one change, so :undo-ui brings it all back."""
+        def edit(doc):
+            if name not in doc["apps"]:
+                raise self.ui.Error(f"there is no app called {name}")
+            del doc["apps"][name]
+            cfg = doc["config"]
+            if isinstance(cfg.get("keys"), dict):      # a value of a newer build that this one cannot use stays as it is
+                cfg["keys"] = {k: t for k, t in cfg["keys"].items() if t != f"app:{name}"}
+            if isinstance(cfg.get("layout"), dict) and isinstance(cfg["layout"].get("panes"), list):
+                cfg["layout"]["panes"] = [p for p in cfg["layout"]["panes"] if p != name]
+            if isinstance(cfg.get("autostart"), list):
+                cfg["autostart"] = [a for a in cfg["autostart"] if a != name]
+            for k in [k for k in ("keys", "autostart") if k in cfg and not cfg[k]]:
+                del cfg[k]
+            layout = cfg.get("layout")
+            if isinstance(layout, dict):
+                if not layout.get("panes"):
+                    layout.pop("panes", None)
+                if not layout:
+                    del cfg["layout"]
+        self.ui.change(edit, by, f"removed {name}")
+        self._last = "ui"
+        self.sync()
+
+    def configure(self, patch, by):
+        changed = self.ui.configure(patch, by)
+        self._last = "ui"
+        self.sync()
+        return changed
+
+    def restyle(self, patch, by):
+        changed = self.style.configure(patch, by)
+        self._last = "style"
+        self.sync()
+        return changed
+
+    def undo(self, by):
+        """Go back one change of the layer that was changed last in this session (else ui.tmk, then style.tmk). The sentence that says what. What it puts
+        back is no change of this session's: a window that cannot draw it is not sent back to the definition the user just left."""
+        with self._sync_lock:      # the undo and the note of what it undid are one step: a sync between them would call it a change
+            for layer in ((self.ui, self.style) if self._last == "ui" else (self.style, self.ui)):
+                try:
+                    said = layer.undo(by)
+                except layer.Error:
+                    continue
+                self._track(self.ui.apps(), undone=True)
+                todo = self._sync()
+                break
+            else:
+                raise self.ui.Error("there is nothing to undo in ui.tmk or style.tmk")
+        self._finish(todo)
+        return said
+
+    def autostart(self):
+        """Open what the config says opens at start (after the cockpit is ready); what cannot be opened is a note, not an error."""
+        for ref in self.ui.config["autostart"]:
+            try:
+                self.open(ref)
+            except ValueError as e:
+                self._note(f"autostart {ref}: {e}")
+            except Exception as e:   # noqa: BLE001 - an app that cannot start must not stop the cockpit from starting
+                self._note(f"autostart {ref}: {type(e).__name__}: {e}")
+
+    def autostart_soon(self):
+        """`autostart` on a thread of its own: the cockpit answers whatever ui.tmk holds, and an app's first quiet reads can take a while."""
+        threading.Thread(target=self.autostart, name="tmk-autostart", daemon=True).start()
+
+    # ---- what the cockpit tells us -----------------------------------------------------------------------------------------------
+    def _cards(self):
+        """A card follows its UI: gone from the cockpit = closed, rewritten (a renamed command) = a new frame."""
+        for w in self._windows():
+            if w.kind != "card":
+                continue
+            payload = self.cockpit.ui_payload(w.uid)
+            if payload is None:
+                self._close(w)
+            elif payload != w.payload:
+                w.payload, w.rev = payload, w.rev + 1
+                self._send({"type": "frame", "win": w.id, "frame": self._card_frame(w), "title": payload["title"], "trust": _mark(w.trust)})
+
+    def follow(self, follow):
+        """The `run` templates of the steps of every installed app follow a renamed or removed command (`follow(template)` gives the new template
+        and the command words that were removed). One change, by host, made of the definitions the document holds at the moment of the change (an app
+        the user changed a moment ago is not put back by a rewrite of the one before). Returns ({a removed command: the apps that still run it}, the
+        apps that could not be written)."""
+        gone, moved, offered = {}, set(), set(self.ui.apps())
+
+        def go(steps, name):
+            out = []
+            for s in steps:
+                s = dict(s)
+                if isinstance(s.get("run"), str):
+                    s["run"], dead = follow(s["run"])
+                    for n in dead:
+                        gone.setdefault(n, set()).add(name)
+                for part in ("then", "else"):
+                    if part in s:
+                        s[part] = go(s[part], name)
+                out.append(s)
+            return out
+
+        def edit(doc):
+            gone.clear()
+            moved.clear()
+            for name in offered & doc["apps"].keys():
+                d = copy.deepcopy(doc["apps"][name]["def"])
+                for h in d.get("on", {}).values():
+                    h["do"] = go(h["do"], name)
+                if d != doc["apps"][name]["def"]:
+                    doc["apps"][name]["def"] = d
+                    moved.add(name)
+        try:
+            changed = self.ui.change(edit, "host", "followed a renamed command", proven=True)      # only a command's name changed in definitions that were tried: validated, not tried again
+        except ValueError:
+            return {n: sorted(a) for n, a in gone.items()}, sorted(moved)
+        if changed:
+            self.sync()
+        return {n: sorted(a) for n, a in gone.items()}, []
+
+    def scrub(self, drawn):
+        """`:forget`: a card whose UI was dropped closes, and an app that holds a forgotten text anywhere (its state, its data, its error, a frame it
+        keeps) starts again from its definition and shows it (`drawn(value)` is the cockpit's own test, the one it applies to a drawn UI). Every app
+        takes nothing that was asked of the world before this (its epoch grows): a reading or a quiet answer on its way may hold the text. The numbers
+        of tmk.stats are rebuilt from the scrubbed events: the old figures go first, with what the sources cached of them, so an app that starts again
+        cannot read the text back. A note that quotes it goes too."""
+        with self._sync_lock:      # a window that is being made (its readings, its card) is in the table before this looks: it is scrubbed too
+            with self._mlock:
+                old, self._metrics = self._metrics, None
+            if old is not None:
+                old.close()
+            self.sources.drop("tmk.stats")
+            self._cards()
+            todo = []
+            for w in self._windows():
+                if w.kind == "app" and w.inst.scrub(drawn):
+                    epoch, data = self._readings(w.inst)
+                    todo.append((w, w.inst.start(data, epoch)))
+            with self._lock:
+                self.notes = [n for n in self.notes if not drawn(n)]
+        self._finish(todo)
+
+    def _stats(self):
+        with self._mlock:
+            if self._metrics is None:
+                from .metrics import Metrics
+                self._metrics = Metrics(self.cockpit, neutral=True)
+            metrics = self._metrics
+        return metrics.snapshot()

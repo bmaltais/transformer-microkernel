@@ -173,3 +173,32 @@ def test_a_warm_read_of_a_state_dir_is_fast(tmp_path):
     t = time.perf_counter()
     I.explain(infos, "user-code")
     assert time.perf_counter() - t < 0.005
+
+
+def test_ui_and_style_are_listed_and_explained_with_no_brain(tmp_path):
+    from tmk import style as S
+    from tmk import uilayer as UI
+    st = U.StateDir(tmp_path / "state")
+    assert names(I.layers(st)) == ["base"]                                     # no file, no layer
+    ui = UI.UILayer(st, ABI, validate=lambda d: None, trial=lambda d: [])
+    ui.put_app("calc", {"title": "Calculator", "about": "adds numbers"}, "brain:claude")
+    ui.configure({"keys": {"f7": "app:calc"}, "layout": {"web": "desktop"}}, "user")
+    style = S.StyleLayer(st, ABI)
+    style.configure(S.parse_setting("theme", "nord"), "user")
+    style.configure(S.parse_setting("density", "roomy"), "user")
+    infos = I.layers(st)
+    assert names(infos)[-2:] == ["ui", "style"] and all(i.type == L.LayerType.PACK and not i.private and i.note == "" for i in infos[-2:])
+    assert I.find(infos, "ui.tmk") is infos[-2] and I.find(infos, "style") is infos[-1]
+    table = I.table(infos)
+    assert "ui     pack" in table and "style  pack" in table and "(private)" not in table.splitlines()[-1]
+    text = I.explain(infos, "ui")
+    assert "calc" in text and "adds numbers" in text and ":app calc" in text and "F7" in text and "desk layout" in text
+    assert "brain:claude: added calc" in text and "user: config: keys, layout" in text and "generation 2" in text
+    text = I.explain(infos, "style")
+    assert ":style theme nord" in text and ":style density roomy" in text and "user: style: density" in text and "never exported" not in text
+    ui.undo("user")
+    assert "undid: config: keys, layout" in I.explain(I.layers(st), "ui")
+    with open(os.path.join(st.path, "ui.tmk"), "r+b") as f:                    # a truncated one is listed with a note, never an exception
+        f.truncate(100)
+    bad = {i.name: i for i in I.layers(st)}
+    assert "damaged or unreadable" in bad["ui"].note and "damaged or unreadable" in I.explain(list(bad.values()), "ui")

@@ -35,8 +35,26 @@ import threading
 import time
 
 from .hostos import try_lock
-from .layers import PRIVATE_TYPES, LayerError, LayerType, atomic_write, fsync_dir, read_layer, unique_suffix
-from .manifest import CAPABILITIES_MAX, TEXT_MAX, Capability, Change, Entry, Manifest, ManifestError, commit, describe
+from .layers import (
+    PRIVATE_TYPES,
+    LayerError,
+    LayerType,
+    atomic_write,
+    fsync_dir,
+    read_layer,
+    unique_suffix,
+)
+from .manifest import (
+    CAPABILITIES_MAX,
+    TEXT_MAX,
+    Capability,
+    Change,
+    Entry,
+    Manifest,
+    ManifestError,
+    commit,
+    describe,
+)
 
 FS_NAME, CODE_NAME = "user-fs.tmk", "user-code.tmk"
 SLOTS = 3
@@ -97,11 +115,18 @@ class StateDir:
         if not os.path.exists(path):
             return
         name = os.path.basename(path)
-        for i in range(SLOTS, 1, -1):
-            src = os.path.join(self.slots, f"{name}.{i - 1}")
-            if os.path.exists(src):
-                os.replace(src, os.path.join(self.slots, f"{name}.{i}"))
-        shutil.copy2(path, os.path.join(self.slots, f"{name}.1"))
+        new = os.path.join(self.slots, f"{name}.1.tmp.{os.getpid()}.{threading.get_ident()}")
+        try:
+            shutil.copy2(path, new)      # first: a full disk fails here, before any slot has moved (the shifts below are renames and need no room)
+            for i in range(SLOTS, 1, -1):
+                src = os.path.join(self.slots, f"{name}.{i - 1}")
+                if os.path.exists(src):
+                    os.replace(src, os.path.join(self.slots, f"{name}.{i}"))
+            os.replace(new, os.path.join(self.slots, f"{name}.1"))
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(new)
+            raise
 
     def slot_files(self, name):
         return [os.path.join(self.slots, f"{name}.{i}") for i in range(1, SLOTS + 1)
@@ -589,7 +614,7 @@ def dump_live(sh) -> UserFS:
 
     if (direct := dma.dump(sh)) is not None:
         return direct
-    from .splice import parse_wfs_frames   # numpy: only the typed fallback needs it
+    from .splice import parse_wfs_frames  # numpy: only the typed fallback needs it
     fs = UserFS()
     queue = ["/"]
     while queue:

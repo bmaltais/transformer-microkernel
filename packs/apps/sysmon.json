@@ -1,0 +1,355 @@
+{
+ "name": "sysmon",
+ "def": {
+  "title": "System monitor",
+  "about": "CPU, memory, disk, network and GPU with history, and a process table you can sort and filter.",
+  "icon": "monitor",
+  "key": "f7",
+  "window": {
+   "w": 420,
+   "h": 720
+  },
+  "tick": 1000,
+  "data": {
+   "dcpu": "host.cpu",
+   "dmem": "host.mem",
+   "ddisk": "host.disk",
+   "dnet": "host.net",
+   "dprocs": "host.procs",
+   "dgpu": "host.gpu",
+   "dinfo": "host.info"
+  },
+  "state": {
+   "paused": false,
+   "sortcol": 2,
+   "desc": true,
+   "flt": "",
+   "cpu": null,
+   "mem": null,
+   "disk": null,
+   "net": null,
+   "gpu": null,
+   "info": null,
+   "procs": [],
+   "htimes": [],
+   "hcpu": [],
+   "hdown": [],
+   "hup": [],
+   "hread": [],
+   "hwrite": []
+  },
+  "on": {
+   "tick": {
+    "do": [
+     {
+      "if": "=not paused",
+      "then": [
+       {
+        "set": {
+         "cpu": "=dcpu",
+         "mem": "=dmem",
+         "disk": "=ddisk",
+         "net": "=dnet",
+         "gpu": "=dgpu",
+         "info": "=dinfo",
+         "procs": "=if_none(dprocs, [])"
+        }
+       },
+       {
+        "set": {
+         "htimes": "=push(htimes, clock(now, \"%H:%M:%S\"), 60)",
+         "hcpu": "=push(hcpu, if_none(cpu.total, 0), 60)",
+         "hdown": "=push(hdown, round(if_none(net.down, 0) / 1024, 1), 60)",
+         "hup": "=push(hup, round(if_none(net.up, 0) / 1024, 1), 60)",
+         "hread": "=push(hread, round(if_none(disk.read, 0) / 1024, 1), 60)",
+         "hwrite": "=push(hwrite, round(if_none(disk.write, 0) / 1024, 1), 60)"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "pause": {
+    "do": [
+     {
+      "set": {
+       "paused": "=not paused"
+      }
+     }
+    ]
+   },
+   "sort": {
+    "args": [
+     "by"
+    ],
+    "do": [
+     {
+      "set": {
+       "sortcol": "=by",
+       "desc": "=by != 1"
+      }
+     }
+    ]
+   },
+   "setfilter": {
+    "args": [
+     "q"
+    ],
+    "do": [
+     {
+      "set": {
+       "flt": "=slice(strip(q), 0, 40)"
+      }
+     }
+    ]
+   }
+  },
+  "keys": {
+   "p": [
+    "pause"
+   ],
+   "space": [
+    "pause"
+   ],
+   "c": [
+    "sort",
+    2
+   ],
+   "m": [
+    "sort",
+    3
+   ],
+   "n": [
+    "sort",
+    1
+   ],
+   "x": [
+    "setfilter",
+    ""
+   ]
+  },
+  "view": [
+   {
+    "type": "text",
+    "text": "=str(info.name) + \"   up \" + dur(info.uptime) + (\"   PAUSED\" if paused else \"\")",
+    "tone": "dim"
+   },
+   {
+    "type": "display",
+    "span": 6,
+    "text": "=\"CPU \" + pct(cpu.total, 0)",
+    "sub": "=\"load \" + fmt(cpu.load[0], 2) + \" \" + fmt(cpu.load[1], 2) + \" \" + fmt(cpu.load[2], 2) + \"  \" + fmt(cpu.freq / 1000, 1) + \" GHz\"",
+    "tone": "=\"err\" if cpu.total > 90 else \"warn\" if cpu.total > 70 else \"ok\""
+   },
+   {
+    "type": "display",
+    "span": 6,
+    "text": "=\"MEM \" + pct(mem.percent, 0)",
+    "sub": "=bytes(mem.used) + \" of \" + bytes(mem.total)",
+    "tone": "=\"err\" if mem.percent > 90 else \"warn\" if mem.percent > 70 else \"ok\""
+   },
+   {
+    "type": "chart",
+    "kind": "line",
+    "height": "s",
+    "max": 100,
+    "labels": "=htimes",
+    "series": [
+     {
+      "name": "cpu %",
+      "values": "=hcpu"
+     }
+    ]
+   },
+   {
+    "type": "meters",
+    "show": "=len(cpu.cores) > 0",
+    "items": {
+     "each": "=cpu.cores",
+     "item": {
+      "label": "=\"C\" + str(i)",
+      "value": "=clamp(it / 100, 0, 1)",
+      "text": "=pct(it, 0)",
+      "tone": "=\"err\" if it > 90 else \"warn\" if it > 70 else \"ok\""
+     }
+    }
+   },
+   {
+    "type": "meters",
+    "items": [
+     {
+      "label": "Mem",
+      "value": "=clamp(mem.percent / 100, 0, 1)",
+      "text": "=bytes(mem.used) + \" / \" + bytes(mem.total)",
+      "tone": "=\"err\" if mem.percent > 90 else \"warn\" if mem.percent > 70 else \"ok\""
+     },
+     {
+      "label": "Swap",
+      "value": "=clamp(mem.swap_percent / 100, 0, 1)",
+      "text": "=bytes(mem.swap_used) + \" / \" + bytes(mem.swap_total)",
+      "tone": "=\"err\" if mem.swap_percent > 90 else \"warn\" if mem.swap_percent > 70 else \"ok\""
+     },
+     {
+      "label": "Disk",
+      "value": "=clamp(disk.percent / 100, 0, 1)",
+      "text": "=bytes(disk.used) + \" / \" + bytes(disk.total)",
+      "tone": "=\"err\" if disk.percent > 90 else \"warn\" if disk.percent > 70 else \"ok\""
+     }
+    ]
+   },
+   {
+    "type": "text",
+    "show": "=gpu != None",
+    "text": "=\"GPU \" + str(gpu.name) + \"   \" + fmt(gpu.temp, 0) + \" °C   \" + fmt(gpu.power, 0) + \" W\"",
+    "tone": "dim"
+   },
+   {
+    "type": "meters",
+    "show": "=gpu != None",
+    "items": [
+     {
+      "label": "GPU",
+      "value": "=clamp(gpu.percent / 100, 0, 1)",
+      "text": "=pct(gpu.percent, 0)",
+      "tone": "=\"err\" if gpu.percent > 90 else \"warn\" if gpu.percent > 70 else \"ok\""
+     },
+     {
+      "label": "VRAM",
+      "value": "=clamp(gpu.mem_used / gpu.mem_total, 0, 1) if gpu.mem_total else None",
+      "text": "=bytes(gpu.mem_used) + \" / \" + bytes(gpu.mem_total)"
+     }
+    ]
+   },
+   {
+    "type": "display",
+    "span": 6,
+    "text": "=\"NET ↓ \" + bytes(net.down) + \"/s\"",
+    "sub": "=\"↑ \" + bytes(net.up) + \"/s   total ↓ \" + bytes(net.received) + \" ↑ \" + bytes(net.sent)"
+   },
+   {
+    "type": "display",
+    "span": 6,
+    "text": "=\"DISK R \" + bytes(disk.read) + \"/s\"",
+    "sub": "=\"W \" + bytes(disk.write) + \"/s\""
+   },
+   {
+    "type": "chart",
+    "kind": "line",
+    "height": "s",
+    "span": 6,
+    "labels": "=htimes",
+    "series": [
+     {
+      "name": "down KB/s",
+      "values": "=hdown"
+     },
+     {
+      "name": "up KB/s",
+      "values": "=hup"
+     }
+    ]
+   },
+   {
+    "type": "chart",
+    "kind": "line",
+    "height": "s",
+    "span": 6,
+    "labels": "=htimes",
+    "series": [
+     {
+      "name": "read KB/s",
+      "values": "=hread"
+     },
+     {
+      "name": "write KB/s",
+      "values": "=hwrite"
+     }
+    ]
+   },
+   {
+    "type": "buttons",
+    "columns": 4,
+    "items": [
+     {
+      "label": "=\"Resume\" if paused else \"Pause\"",
+      "tone": "=\"warn\" if paused else None",
+      "on_click": {
+       "on": "pause"
+      }
+     },
+     {
+      "label": "CPU",
+      "tone": "=\"accent\" if sortcol == 2 else None",
+      "on_click": {
+       "on": "sort",
+       "with": [
+        2
+       ]
+      }
+     },
+     {
+      "label": "MEM",
+      "tone": "=\"accent\" if sortcol == 3 else None",
+      "on_click": {
+       "on": "sort",
+       "with": [
+        3
+       ]
+      }
+     },
+     {
+      "label": "NAME",
+      "tone": "=\"accent\" if sortcol == 1 else None",
+      "on_click": {
+       "on": "sort",
+       "with": [
+        1
+       ]
+      }
+     }
+    ]
+   },
+   {
+    "type": "form",
+    "fields": [
+     {
+      "name": "q",
+      "label": "filter processes",
+      "type": "text",
+      "value": "=flt"
+     }
+    ],
+    "submit": {
+     "on": "setfilter",
+     "with": [
+      "=q"
+     ]
+    },
+    "submit_label": "Filter"
+   },
+   {
+    "type": "text",
+    "tone": "dim",
+    "text": "=str(len(procs)) + \" processes\" + ((\", name has \" + flt) if flt else \"\")"
+   },
+   {
+    "type": "table",
+    "columns": [
+     "PID",
+     "Name",
+     "CPU %",
+     "Mem"
+    ],
+    "rows": {
+     "each": "=slice(sort(filter(procs, 1, flt), sortcol, desc), 0, 15)",
+     "item": [
+      "=it[0]",
+      "=it[1]",
+      "=fmt(it[2], 1)",
+      "=bytes(it[3])"
+     ]
+    }
+   }
+  ]
+ }
+}
