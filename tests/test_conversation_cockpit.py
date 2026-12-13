@@ -134,6 +134,7 @@ def test_a_fresh_conversations_first_prompt_is_the_one_sleep_asks_with_byte_for_
     ck.submit("what is lying around")
     prompt, _ = ck.reflex_prompt("what is lying around", ck._listing())
     assert fake.lines()[-1]["text"] == prompt and "Recent turns" not in prompt
+    ck.close()
 
 
 def test_clear_ends_the_conversations_forgets_the_recent_turns_and_keeps_the_rest(make, fake):
