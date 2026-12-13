@@ -10,10 +10,10 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 pytest.importorskip("textual")
-from textual.coordinate import Coordinate  # noqa: E402
-from textual.widgets import Button, Checkbox, DataTable, Input, Select, Static  # noqa: E402
+from textual.coordinate import Coordinate
+from textual.widgets import Button, Checkbox, DataTable, Input, Select, Static
 
-from tmk import tui  # noqa: E402
+from tmk import theme, tui
 
 
 @pytest.fixture(autouse=True)
@@ -242,7 +242,7 @@ def test_ctrl_d_leaves_only_on_an_empty_line():
 def test_the_notice_is_local_to_the_screen_and_never_a_cockpit_event():
     async def go():
         fc = FakeCockpit()
-        async with session(fc, notice="web UI: http://127.0.0.1:1/#token=t") as (app, pilot):
+        async with session(fc, notice="web UI: http://127.0.0.1:1/#token=t") as (app, _):
             assert "web UI: http://127.0.0.1:1/#token=t" in shown(app)
             assert "token" not in str(fc.events())
     run(go())
@@ -343,7 +343,7 @@ def test_ui_form_values_flow_back_on_enter_and_on_the_button():
             app.query(Button).first().press()
             await until(pilot, lambda: len(fc.ui_calls) == 2 and app.turn is None, "the button")
             assert fc.ui_calls[1][3]["loud"] is False
-            [b for b in app.query(Button) if "Reset" in b.label.plain][0].press()
+            next(b for b in app.query(Button) if "Reset" in b.label.plain).press()
             await until(pilot, lambda: len(fc.ui_calls) == 3, "the second button")
             assert fc.ui_calls[2][:2] == ("u2", 1)
     run(go())
@@ -359,7 +359,7 @@ def test_charts_images_and_html_become_text():
                 {"type": "image", "src": "data:image/png;base64,AA==", "alt": "cat"}, {"type": "html", "html": "<b>x</b>"}]})
             await until(pilot, lambda: "html mini-app" in everything(app), "ui")
             text = everything(app)
-            assert "█" * 24 in text and "min 1 max 5" in text and "x .. z" in text
+            assert "█" * 24 in text and "■ t 2" in text and "x .. z" in text and any("⠀" < c <= "⣿" for c in text)      # bars, a braille line chart
             assert "[image: cat] open it with --ui" in text and "open it with --ui" in text
     run(go())
 
@@ -702,7 +702,7 @@ def test_the_canvas_keeps_eight_cards_newest_first_updates_while_open_and_fires_
             card(21, view="brains")                              # the same view: the older card goes
             await pilot.pause(0.2)
             assert len(app.query("#transcript .ui")) == 10                       # the two views are not in the transcript
-            titles = lambda: [c.border_title for c in app.query("#cards > .ui")]   # noqa: E731
+            titles = lambda: [c.border_title for c in app.query("#cards > .ui")]
             await until(pilot, lambda: titles()[:1] == ["card 21"], "the newest card on top")
             assert titles() == ["card 21", "card 9", "card 8", "card 7", "card 6", "card 5", "card 4", "card 3"]
             await pilot.press("escape", "f3")                    # reopened: the same eight, built again from the events
@@ -715,7 +715,7 @@ def test_the_canvas_keeps_eight_cards_newest_first_updates_while_open_and_fires_
             await until(pilot, lambda: fc.ui_calls, "the callback")
             assert fc.ui_calls[0][:2] == ("u30", 0)
             await until(pilot, lambda: [b.pin for b in app.query(".pinbtn")] == ["dice", "files"] and app.turn is None, "the pins")
-            list(app.query(".pinbtn"))[0].press()
+            next(iter(app.query(".pinbtn"))).press()
             await until(pilot, lambda: (":open dice", []) in fc.sent, "the pin opening")
             await until(pilot, lambda: app.turn is None, "the end of the opening")
             await pilot.press("shift+tab")                       # the panel's widgets are in the tab walk, before the prompt
@@ -800,7 +800,7 @@ def test_the_transcript_lines_carry_classes_and_turns_are_apart():
             fc.emit("done", ok=False, cancelled=False, seconds=1)
             fc.emit("done", ok=True, cancelled=True, seconds=1)
             await until(pilot, lambda: "cancelled after" in shown(app), "the events")
-            cls = lambda text: next(w for w in app.query("#transcript Static") if text in str(w.content)).classes   # noqa: E731
+            cls = lambda text: next(w for w in app.query("#transcript Static") if text in str(w.content)).classes
             assert "me" in cls("> hi") and "err" in cls("error: bad") and "err" in cls("turn failed") and "warn" in cls("cancelled after")
             say = next(w for w in app.query("#transcript Static") if "claude:" in str(w.content))
             assert say.content.spans and str(say.content) == "claude: [b]yo[/b]"
@@ -818,7 +818,7 @@ def test_off_omarchy_the_terminal_owns_the_palette_and_on_omarchy_the_theme_does
             write_theme(home)
             await app.poll_theme()
             await pilot.pause(0.1)
-            th = tui.theme.load()
+            th = theme.load()
             assert app.query(".me").first().styles.color.hex == th.ink["accent"].upper()
             assert app.ansi_color is False and app.theme != "textual-dark" and app.ink == th.ink
             assert app.screen.styles.background.hex == th.ink["bg"].upper()
@@ -827,7 +827,7 @@ def test_off_omarchy_the_terminal_owns_the_palette_and_on_omarchy_the_theme_does
             write_theme(home, bg="#fdf6e3", fg="#222222", accent="#aa3300")      # a theme change recolours the running screen
             await app.poll_theme()
             await pilot.pause(0.1)
-            assert app.screen.styles.background.hex == tui.theme.load().ink["bg"].upper() != th.ink["bg"].upper()
+            assert app.screen.styles.background.hex == theme.load().ink["bg"].upper() != th.ink["bg"].upper()
             await pilot.press("f2")
             await app.poll_theme()
             unthemed(home)
@@ -844,7 +844,7 @@ def test_a_themed_start_uses_the_theme_from_the_first_frame(home):
     async def go():
         fc = FakeCockpit()
         async with session(fc) as (app, pilot):
-            ink = tui.theme.load().ink
+            ink = theme.load().ink
             fc.emit("input", text="hi")
             fc.emit("error", text="bad")
             await until(pilot, lambda: "error: bad" in shown(app), "the lines")

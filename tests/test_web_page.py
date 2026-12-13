@@ -1,0 +1,745 @@
+"""The real page (tmk/web/*) in headless chromium, driven over the DevTools protocol (tests/cdp_page.py): what the desktop's windows, the dock, the
+launcher and the Look menu do for a person with a mouse and a keyboard. One browser for the file, a tab and a Cockpit with a real Desktop for each
+test; every wait is on a condition. Skipped without chromium; slow only because a browser starts."""
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parent))
+from cdp_page import CHROMIUM, Browser
+from test_desktop import World, world  # noqa: F401 - the fixture
+from test_webui import home, post, req  # noqa: F401 - `home` is an autouse fixture: it keeps Omarchy out of the tests
+
+from tmk import policy as P
+from tmk import webui
+from tmk.security import Trust
+
+pytestmark = [pytest.mark.slow, pytest.mark.xdist_group("web-page"), pytest.mark.skipif(CHROMIUM is None, reason="chromium is not installed")]
+
+
+@pytest.fixture(scope="module")
+def browser():
+    cache = Path.home() / ".cache"
+    root = Path(tempfile.mkdtemp(prefix="tmk-chromium-", dir=cache if cache.is_dir() else Path.home()))     # the home disk, not the tmpfs
+    b = Browser(root / "profile")
+    yield b
+    b.close()
+    shutil.rmtree(root, ignore_errors=True)
+
+
+@pytest.fixture
+def page(browser):
+    p = browser.page()
+    yield p
+    p.pump()
+    errors = [e for e in p.errors if e]
+    browser.drop(p)
+    assert errors == [], errors
+
+
+@pytest.fixture
+def site(world):  # noqa: F811
+    w = world()
+    ui = webui.WebUI(w.ck, port=0)
+    ui.grace, ui.heartbeat, ui.popout_grace, ui.popout_wait = 0.05, 0.5, 0.3, 5.0
+    ui.start()
+    yield w, ui
+    ui.stop()
+
+
+def load(page, ui, width=1100, height=700):
+    page.goto(ui.url, width, height)
+    page.wait("typeof desk !== 'undefined' && desk.on && document.querySelector('#st-conn').textContent === 'live'", what="the page to connect")
+    page.wait("!document.querySelector('#apps-btn').hidden")
+
+
+def opened(page, w, name):
+    """Open an app and wait for its window in the page; its id."""
+    wid = w.desk.open(name)
+    page.wait(f"document.querySelector('.win[data-win={wid}]')", what=f"the window of {name}")
+    return wid
+
+
+def display(page, wid="w1"):
+    return page.eval(f"document.querySelector('.win[data-win={wid}] .display .dv').textContent")
+
+
+def shows(page, text, wid="w1"):
+    page.wait(f"document.querySelector('.win[data-win={wid}] .dv').textContent === {text!r}", what=f"the display to show {text}")
+
+
+def click_label(page, label, wid="w1"):
+    r = page.eval(f"(() => {{ const b = [...document.querySelectorAll('.win[data-win={wid}] button')].find((x) => x.textContent === {label!r}); "
+                  "const r = b.getBoundingClientRect(); return {x: r.x + r.width / 2, y: r.y + r.height / 2}; })()")
+    page.click(r["x"], r["y"])
+
+
+def focused_in(page, selector):
+    return page.eval(f"!!document.activeElement && !!document.activeElement.closest({selector!r})")
+
+
+def rect(page, wid):
+    r = page.rect(f".win[data-win={wid}]")
+    return {k: round(r[k]) for k in ("x", "y", "w", "h")}
+
+
+def counter(**kw):
+    return {"title": "Counter", "state": {"n": 0, "hist": []}, "tick": 250,
+            "on": {"tick": {"do": [{"set": {"n": "=n + 1", "hist": "=push(hist, n, 12)"}}]}}, "view": [{"type": "display", "text": "=str(n)"}], **kw}
+
+
+def ticks(w, page, n=2):
+    """Let the open apps tick n times and wait until the page shows what the last tick made."""
+    for _ in range(n):
+        w.tick()
+    want = w.text("w1")
+    page.wait(f"[...document.querySelectorAll('.win .dv')].some((d) => d.textContent === {want.split(' | ')[0]!r})", what="the page to show the new frame")
+
+
+def settle(page, ms=150):
+    """For the absence of something: give the page a moment and look (a wait on a condition cannot show that nothing happens)."""
+    page.eval(f"new Promise((ok) => setTimeout(ok, {ms}))")
+
+
+CARD = {"title": "Dice", "blocks": [{"type": "button", "label": "Roll", "on_click": {"run": "echo rolled"}}]}
+
+
+# ---- a card on the canvas, and the page as it was ---------------------------------------------------------------------------------------
+def test_a_card_that_is_on_the_canvas_when_the_page_loads_has_its_three_buttons_and_becomes_a_window(site, page):
+    w, ui = site
+    w.ck._emit_ui(CARD)
+    load(page, ui)
+    page.wait("document.querySelector('.card .ctl') && document.querySelector('.card .ctl').textContent === 'Pin Window Close'", what="the card's buttons, no 'null' in them")
+    page.click_on(".card .ctl button", 1)
+    page.wait("document.querySelector('.win .wname')")
+    assert page.eval("document.querySelectorAll('.card').length") == 0
+    assert page.eval("document.querySelector('.win .wname').textContent") == "Dice"
+    page.call("Page.reload")
+    page.wait("document.querySelector('.win .wname')")                  # the window comes back with the page (the server keeps it)
+    assert page.eval("document.querySelectorAll('.card').length") == 0
+
+
+LINE = {"type": "chart", "kind": "line", "labels": ["a", "b", "c"], "series": [{"name": "n", "values": [1, 3, 2]}]}
+
+
+def test_a_page_without_layers_is_the_page_as_it_was_and_the_intended_differences(site, page):
+    w, ui = site
+    w.ck._emit_ui({**CARD, "blocks": [*CARD["blocks"], LINE]})
+    load(page, ui)
+    page.wait("document.querySelector('.card .chart path.line')", what="the card's chart")
+    assert page.eval("document.querySelectorAll('.card .chart path.area').length") == 0, "a one-series line chart has no fill outside a window"
+    page.wait("document.querySelector('.card .ctl').textContent === 'Pin Window Close'")
+    # The intended differences: the Apps button on the canvas bar, the Window button on a card. Nothing else: no Look button there, no window, no dock,
+    # no desktop, the two columns of today, the prompt where it was, no docked pane.
+    assert page.eval("[...document.querySelectorAll('#canvas-bar button')].map((b) => b.textContent)") == ["Pins", "Brains", "Stats", "Apps"]
+    assert page.eval("[...document.querySelectorAll('#row button')].map((b) => b.textContent)") == ["Attach", "Send", "Stop"]
+    assert page.eval("[...document.querySelectorAll('.card .ctl button')].map((b) => b.textContent)") == ["Pin", "Window", "Close"]
+    assert page.eval("document.querySelectorAll('.win').length") == 0 and page.eval("document.getElementById('dock').hidden")
+    assert page.eval("document.body.classList.contains('desktop')") is False and page.eval("document.querySelector('#panes').offsetHeight") == 0
+    cols = page.eval("getComputedStyle(document.getElementById('app')).gridTemplateColumns.split(' ').map(parseFloat)")
+    assert len(cols) == 2 and abs(cols[0] - cols[1]) <= 1
+    term, canvas, prompt = page.rect("#term"), page.rect("#canvas-wrap"), page.rect("#prompt")
+    assert term["x"] == 0 and abs(canvas["x"] - term["w"]) <= 1 and abs(term["y"] - canvas["y"]) <= 1
+    assert prompt["y"] + prompt["h"] == pytest.approx(term["y"] + term["h"], abs=1)
+    assert page.eval("document.getElementById('empty').hidden") is True                  # a card is drawn: today's rule for the hint
+    assert page.eval("getComputedStyle(document.getElementById('status')).display") != "none"
+
+
+# ---- the calculator: clicks and keys ------------------------------------------------------------------------------------------------------
+def test_the_calculator_by_real_clicks(site, page):
+    w, ui = site
+    load(page, ui)
+    wid = opened(page, w, "calc")
+    for label in ("7", "+", "5", "="):
+        click_label(page, label, wid)
+    shows(page, "12", wid)
+    assert focused_in(page, ".win") and page.eval("document.activeElement.tagName") != "BUTTON", "the window keeps the focus, not the clicked button"
+
+
+def test_a_click_then_typing_goes_to_the_calculator_and_enter_does_not_press_the_clicked_button_again(site, page):
+    w, ui = site
+    load(page, ui)
+    wid = opened(page, w, "calc")
+    click_label(page, "7", wid)
+    page.type("+3\n")
+    shows(page, "10", wid)                                                              # not 37
+
+
+def test_keys_typed_fast_arrive_in_the_order_they_were_typed(site, page):
+    w, ui = site
+    load(page, ui)
+    wid = opened(page, w, "calc")
+    click_label(page, "AC", wid)
+    for burst in ("1234567890", "9876543210", "5555566666"):
+        page.type(burst)
+        shows(page, burst, wid)
+        page.type("c")
+        shows(page, "0", wid)
+
+
+def test_a_reload_keeps_where_the_window_was(site, page):
+    w, ui = site
+    load(page, ui)
+    wid = opened(page, w, "calc")
+    r = page.rect(f".win[data-win={wid}] .wtitle")
+    page.drag(r["x"] + 60, r["y"] + 10, r["x"] - 100, r["y"] + 120)
+    at = rect(page, wid)
+    page.wait("(async () => { await new Promise((ok) => setTimeout(ok, 350)); return !!sessionStorage.getItem('tmk-geo'); })()")      # saved 300 ms after a move
+    page.call("Page.reload")
+    page.wait(f"document.querySelector('.win[data-win={wid}]')")
+    assert rect(page, wid) == at
+
+
+# ---- a new server in the same tab -----------------------------------------------------------------------------------------------------------
+def test_a_new_server_in_the_same_tab_does_not_keep_the_old_ones_windows(site, page, world):  # noqa: F811
+    w, ui = site
+    load(page, ui)
+    wid = opened(page, w, "calc")
+    for label in ("1", "2", "3"):
+        click_label(page, label, wid)
+    shows(page, "123", wid)
+    port = ui.port
+    ui.stop()
+    w2 = world(root=w.root / "second")
+    w2.desk.open("sysmon")                                                              # w1 again, with a rev of 1: the old w1 had many more
+    ui2 = webui.WebUI(w2.ck, port=port)
+    ui2.start()
+    try:
+        page.call("Page.navigate", url=ui2.url)                                         # the person pastes the new address into the same tab
+        page.wait("document.querySelector('.win[data-win=w1] .wname') && document.querySelector('#st-conn').textContent === 'live'", 8, "the new server's window")
+        assert page.eval("document.querySelector('.win[data-win=w1] .wname').textContent") == "System monitor"
+        assert page.eval("document.querySelectorAll('.win').length") == 1
+    finally:
+        ui2.stop()
+
+
+# ---- hot reload ------------------------------------------------------------------------------------------------------------------------------
+def test_a_table_that_gains_on_row_in_a_hot_reload_has_clickable_rows_and_loses_them_again(site, page):
+    w, ui = site
+    base = {"title": "Pick", "state": {"hit": 0}, "on": {"pick": {"args": ["r"], "do": [{"set": {"hit": "=hit + 1"}}]}},
+            "view": [{"type": "text", "text": "=str(hit)"}, {"type": "table", "columns": ["a"], "rows": [["x"], ["y"]]}]}
+    withrow = {**base, "view": [base["view"][0], {**base["view"][1], "on_row": {"on": "pick", "with": ["=row[0]"]}}]}
+    w.ui.put_app("pick", base, "user")
+    load(page, ui)
+    opened(page, w, "pick")
+    assert page.eval("document.querySelectorAll('.win tbody tr.click').length") == 0
+    w.ui.put_app("pick", withrow, "user")
+    w.desk.sync()
+    page.wait("document.querySelectorAll('.win tbody tr.click').length === 2", what="rows that can be clicked")
+    page.click_on(".win tbody tr.click", 1)
+    page.wait("document.querySelector('.win .textblock').textContent === '1'", what="the row's handler")
+    w.ui.put_app("pick", base, "user")
+    w.desk.sync()
+    page.wait("document.querySelectorAll('.win tbody tr.click, .win tbody tr[tabindex]').length === 0")
+
+
+def test_a_form_field_keeps_its_text_and_caret_over_live_frames(site, page):
+    w, ui = site
+    w.ui.put_app("memo", counter(view=[{"type": "display", "text": "=str(n)"}, {"type": "form", "fields": [{"name": "note", "type": "text"}], "submit": {"on": "tick"}}]), "user")
+    load(page, ui)
+    opened(page, w, "memo")
+    page.click_on(".win input[type=text]")
+    page.type("abcdef")
+    page.eval("document.activeElement.setSelectionRange(2, 2)")
+    ticks(w, page, 3)
+    assert page.eval("[document.activeElement.tagName, document.activeElement.value, document.activeElement.selectionStart]") == ["INPUT", "abcdef", 2]
+
+
+def test_a_live_chart_keeps_the_focus_on_its_data_table_and_its_tooltip_element(site, page):
+    w, ui = site
+    chart = {"type": "chart", "kind": "line", "labels": {"each": "=hist", "item": "=str(it)"}, "series": [{"name": "n", "values": "=hist"}]}
+    w.ui.put_app("live", counter(view=[{"type": "display", "text": "=str(n)"}, chart]), "user")
+    load(page, ui)
+    opened(page, w, "live")
+    ticks(w, page, 3)
+    assert page.eval("document.querySelectorAll('.win .chart path.area').length") == 1, "a window's one-series line chart has its fill"
+    page.eval("window.__tip = document.querySelector('.win .tip'); document.querySelector('.win .chart summary').focus()")
+    ticks(w, page, 3)
+    assert page.eval("document.activeElement.tagName") == "SUMMARY"
+    page.eval("document.querySelector('.win .chart svg').focus()")
+    ticks(w, page, 2)
+    assert page.eval("document.activeElement.tagName.toLowerCase()") == "svg" and page.eval("document.querySelector('.win .tip') === window.__tip")
+
+
+# ---- windows with the pointer ------------------------------------------------------------------------------------------------------------
+def test_drag_snap_and_resize_with_the_pointer_and_going_narrow_and_back_keeps_the_size(site, page):
+    w, ui = site
+    load(page, ui)
+    wid = opened(page, w, "calc")
+    a = page.rect("#desk")
+    bar = page.rect(f".win[data-win={wid}] .wtitle")
+    page.drag(bar["x"] + 50, bar["y"] + 10, 3, 300, release=False)                      # to the left edge: the glass preview shows
+    page.wait("document.getElementById('snap').classList.contains('on')", what="the snap preview")
+    page.call("Input.dispatchMouseEvent", type="mouseReleased", x=3, y=300, button="left", clickCount=1)
+    page.wait(f"document.querySelector('.win[data-win={wid}]').offsetLeft < 20 && document.querySelector('.win[data-win={wid}]').offsetHeight > {a['h'] - 30}")
+    left = rect(page, wid)
+    assert left["w"] == pytest.approx((a["w"] - 3 * 8) / 2, abs=2) and left["x"] == 8
+    bar = page.rect(f".win[data-win={wid}] .wtitle")
+    page.drag(bar["x"] + 50, bar["y"] + 10, 500, 90)                                    # off the edge: its own size again, where the pointer let go
+    page.wait(f"document.querySelector('.win[data-win={wid}]').offsetHeight < {left['h']}")
+    free = rect(page, wid)
+    se = page.rect(f".win[data-win={wid}] .rz.se")
+    page.drag(se["cx"], se["cy"], se["cx"] + 80, se["cy"] + 60)
+    page.wait(f"document.querySelector('.win[data-win={wid}]').offsetWidth > {free['w'] + 70}")
+    big = rect(page, wid)
+    assert big["w"] == pytest.approx(free["w"] + 80, abs=2) and big["h"] == pytest.approx(free["h"] + 60, abs=2)
+    page.resize(600, 700)                                                               # a narrow page: the window fills it
+    page.wait(f"document.querySelector('.win[data-win={wid}]').offsetWidth === document.getElementById('desk').clientWidth")
+    page.resize(1100, 700)
+    page.wait(f"document.querySelector('.win[data-win={wid}]').offsetWidth < 700")
+    assert rect(page, wid) == big, "narrow and back: the window has the size it was given"
+
+
+def test_tiled_windows_cast_a_small_shadow_and_the_focused_one_a_little_larger(site, page):
+    w, ui = site
+    load(page, ui)
+    a, b = opened(page, w, "calc"), opened(page, w, "sysmon")
+    page.key("t", code="KeyT", mods=("ctrl", "alt"))
+    page.wait("document.querySelectorAll('.win.tiled').length === 2", what="both windows tiled")
+    ra, rb = rect(page, a), rect(page, b)
+    assert ra["x"] + ra["w"] <= rb["x"] or rb["x"] + rb["w"] <= ra["x"]
+    shadows = page.eval("[...document.querySelectorAll('.win')].map((e) => [e.classList.contains('focused'), getComputedStyle(e).boxShadow])")
+    on, off = [s for f, s in shadows if f], [s for f, s in shadows if not f]
+    assert len(on) == 1 and len(off) == 1 and "0px 2px 8px" in off[0] and "0px 4px 14px" in on[0]
+
+
+def test_a_calculator_tiled_into_one_of_three_windows_does_not_scroll(site, page):
+    w, ui = site
+    load(page, ui, 1100, 680)
+    calc = opened(page, w, "calc")
+    opened(page, w, "sysmon")
+    opened(page, w, "telemetry")
+    page.key("t", code="KeyT", mods=("ctrl", "alt"))
+    page.wait("document.querySelectorAll('.win.tiled').length === 3")
+    page.wait(f"(() => {{ const b = document.querySelector('.win[data-win={calc}] .wbody'); return b.scrollHeight <= b.clientHeight + 1; }})()", what="the buttons to shrink to fit")
+    assert page.eval(f"document.querySelector('.win[data-win={calc}] .buttons').getBoundingClientRect().height") > 140
+
+
+# ---- layouts --------------------------------------------------------------------------------------------------------------------------------
+def test_switching_to_the_desktop_layout_keeps_the_prompt_text_and_focus_and_does_not_reload_an_html_app_on_the_canvas(site, page, monkeypatch):
+    w, ui = site
+    served = []                                                                         # what the server was asked for: a reloaded iframe asks again
+    dispatch = webui._Handler._dispatch
+    monkeypatch.setattr(webui._Handler, "_dispatch", lambda self, method: (served.append(self.path), dispatch(self, method))[1])
+    frames = lambda: sum(1 for p in served if p.startswith("/frame/"))
+    w.ck._emit_ui({"title": "Mini", "blocks": [{"type": "html", "html": "<p>hi</p>", "callbacks": {}}]})
+    load(page, ui)
+    page.wait("document.querySelector('.card iframe[src]')", what="the mini-app's frame")
+    wid = opened(page, w, "calc")
+    page.click_on("#line")
+    page.type("echo half typed")
+    settle(page, 300)
+    before = frames()
+    assert before >= 1
+    post(ui, "desk_layout", {"web": "desktop"})
+    page.wait("document.body.classList.contains('desktop')", what="the desktop layout")
+    assert page.eval("[document.getElementById('line').value, document.activeElement.id]") == ["echo half typed", "line"]
+    c = rect(page, wid)                                                                 # the console and the canvas lie under the open app, not over it
+    assert page.eval(f"document.elementFromPoint({c['x'] + 50}, {c['y'] + 10}).closest('.win').dataset.win") == wid
+    post(ui, "desk_layout", {"web": "split"})
+    page.wait("!document.body.classList.contains('desktop')")
+    settle(page, 300)
+    assert page.eval("[document.getElementById('line').value, document.activeElement.id]") == ["echo half typed", "line"]
+    assert frames() == before, "the iframe is moved, not reloaded"
+    post(ui, "desk_layout", {"web": "desktop"})                                         # the desktop layout again, for its edge
+    page.wait("document.body.classList.contains('desktop')")
+    bar = page.rect(f".win[data-win={wid}] .wtitle")
+    page.drag(bar["x"] + 50, bar["y"] + 10, 1096, 300, release=False)                  # to the right edge, where its resize handles stick out of the page
+    page.wait("document.getElementById('snap').classList.contains('on')")
+    assert page.eval("innerHeight === document.documentElement.clientHeight"), "no scrollbar for the handles"
+    page.call("Input.dispatchMouseEvent", type="mouseReleased", x=1096, y=300, button="left", clickCount=1)
+
+
+def test_layout_side_and_panes_set_the_canvas_share_and_dock_apps_over_the_cards(site, page):
+    w, ui = site
+    w.ck._emit_ui(CARD)
+    load(page, ui)
+    w.ui.configure({"layout": {"side": 40, "panes": ["calc"]}}, "user")
+    wid = opened(page, w, "calc")
+    w.desk.sync()
+    page.wait(f"document.querySelector('#panes .win[data-win={wid}]')", what="the calculator docked in the canvas column")
+    assert page.rect("#canvas-wrap")["w"] == pytest.approx(0.4 * 1100, abs=3)
+    for side, share in ((30, 0.3), (None, 0.5)):      # 30 is a width like any other; taken out, the page is half and half
+        w.ui.configure({"layout": {"side": side}}, "user")
+        w.desk.sync()
+        page.wait(f"Math.abs(document.getElementById('canvas-wrap').getBoundingClientRect().width - {share * 1100}) < 3", what=f"the canvas column for side {side}")
+    assert page.rect("#panes .win")["y"] < page.rect(".card")["y"]
+    assert page.eval("document.getElementById('empty').hidden")
+    post(ui, "desk_layout", {"web": "desktop"})                                         # neither applies in the desktop layout: the window floats again
+    page.wait(f"document.querySelector('#desk .win[data-win={wid}]') && !document.querySelector('#panes .win')")
+
+
+def test_esc_on_a_narrow_page_gives_the_prompt_back_and_an_esc_inside_an_ime_composition_does_not(site, page):
+    w, ui = site
+    load(page, ui, 600, 700)
+    wid = opened(page, w, "calc")
+    page.eval(f"document.querySelector('.win[data-win={wid}]').focus()")
+    page.eval("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true }))")
+    assert focused_in(page, ".win")
+    page.key("Escape")
+    page.wait("document.activeElement.id === 'line'")
+    assert page.eval("getComputedStyle(document.querySelector('.win')).display") == "none", "the prompt is not under a window"
+
+
+# ---- keys, focus, the launcher, the menu -------------------------------------------------------------------------------------------------------
+def test_mapped_function_keys_are_taken_from_the_browser_and_f2_none_means_none(site, page):
+    _, ui = site
+    load(page, ui)
+    page.eval("window.__dp = []; window.addEventListener('keydown', (e) => __dp.push([e.key, e.defaultPrevented]))")
+    post(ui, "desk_key", {"key": "f7", "target": "app:calc"})
+    page.wait("true")
+    settle(page, 300)                                                                   # the page learns the key from the config message
+    page.key("F7")                                                                      # from the prompt: opens it, as the terminal does
+    page.wait("document.querySelector('.win') && document.activeElement.closest('.win')", what="the calculator, with the focus")
+    page.click_on("#line")
+    page.key("F7")                                                                      # from the prompt again: focuses it, does not close it
+    page.wait("document.activeElement.closest('.win')", what="the focus in the window")
+    assert page.eval("document.querySelectorAll('.win').length") == 1
+    page.key("F7")                                                                      # from inside it: closes it
+    page.wait("!document.querySelector('.win')", what="the window to close")
+    page.key("F2")
+    page.wait("!document.getElementById('panel').hidden", what="the stats panel")
+    page.key("F2")
+    page.wait("document.getElementById('panel').hidden")
+    post(ui, "desk_key", {"key": "f2", "target": "none"})
+    settle(page, 300)
+    page.key("F2")
+    settle(page, 100)
+    assert page.eval("document.getElementById('panel').hidden"), "F2 mapped to none opens nothing"
+    assert page.eval("__dp.filter(([k]) => k === 'F7').every(([, d]) => d) && __dp.filter(([k]) => k === 'F2').map(([, d]) => d).join()") == "true,true,false"
+    page.key("F3")                                                                      # the browser's own keys (find, F6 for the address bar) are never taken
+    page.key("F6")
+    settle(page, 100)
+    assert page.eval("__dp.filter(([k]) => k === 'F3' || k === 'F6').map(([, d]) => d).join()") == "false,false" and page.eval("document.getElementById('launcher').hidden")
+
+
+def test_holding_a_mapped_function_key_does_not_open_and_close_in_turn(site, page):
+    """e4 of the second front-end review: the key that opened a window closes it from inside it, but only a new press, not the repeat of a held one."""
+    _, ui = site
+    load(page, ui)
+    post(ui, "desk_key", {"key": "f7", "target": "app:calc"})
+    page.wait("true")
+    settle(page, 300)
+    page.eval("window.__rep = []; window.addEventListener('keydown', (e) => e.repeat && __rep.push(e.defaultPrevented))")
+    page.key("F7")
+    page.wait("document.querySelector('.win') && document.activeElement.closest('.win')", what="the calculator, with the focus")
+    for _ in range(3):                                                                  # the key is held: the browser sends repeats of the keydown
+        page.call("Input.dispatchKeyEvent", type="keyDown", key="F7", code="F7", windowsVirtualKeyCode=118, autoRepeat=True)
+    page.wait("__rep.length === 3", what="the repeats to arrive")
+    settle(page, 300)
+    assert page.eval("document.querySelectorAll('.win').length") == 1 and focused_in(page, ".win")
+    assert page.eval("__rep.every(Boolean)"), "the repeats are swallowed"
+
+
+def test_a_reconnect_while_a_snapshot_is_pending_asks_again_and_a_snapshot_that_never_comes_times_out(site, page):
+    """e5: the snapshot a reconnect asks for is not skipped because one is on its way (the answer it brings may be older than the reconnect), and a
+    snapshot that is never answered ends by a timeout, so the next reconnect can ask."""
+    _, ui = site
+    load(page, ui)
+    page.eval("""(() => {
+      const real = window.fetch, short = AbortSignal.timeout.bind(AbortSignal);
+      Object.assign(window, { __asked: 0, __hold: 0, __release: [], __short: false, __ms: 0 });
+      AbortSignal.timeout = (ms) => { window.__ms = ms; return short(window.__short ? 80 : ms); };
+      window.fetch = (u, o) => {
+        if (u !== '/api/desk') return real(u, o);
+        window.__asked += 1;
+        if (!window.__hold) return real(u, o);
+        window.__hold -= 1;
+        return new Promise((ok, no) => {
+          if (o.signal) o.signal.addEventListener('abort', () => no(new TypeError('aborted')));
+          window.__release.push(() => real(u, o).then(ok, no));
+        });
+      };
+    })()""")
+    page.eval("window.__hold = 1; void desk.sync(); void desk.sync()")                  # the second is the reconnect's, while the first is pending
+    page.wait("__release.length === 1", what="the first snapshot to be pending")
+    page.eval("__release.shift()()")
+    page.wait("__asked === 2", what="the snapshot to be asked for again")
+    assert page.eval("__ms") > 0, "the snapshot has a time limit"
+    page.eval("window.__short = true; window.__hold = 1; void desk.sync()")             # never answered: the limit ends it
+    page.wait("__asked === 3 && __release.length === 1")
+    page.wait("document.getElementById('st-note').textContent.includes('not reachable')", what="the timeout")
+    page.eval("window.__hold = 0; void desk.sync()")
+    page.wait("__asked === 4", what="a new snapshot to be asked for after the timeout")
+
+
+def test_the_focus_goes_to_the_next_window_when_one_closes_and_app_keys_keep_working(site, page):
+    w, ui = site
+    load(page, ui)
+    a = opened(page, w, "calc")
+    opened(page, w, "sysmon")
+    page.eval(f"document.querySelector('.win[data-win={a}]').focus()")
+    page.key("w", code="KeyW", mods=("ctrl", "alt"))                                    # closes the focused one
+    page.wait(f"!document.querySelector('.win[data-win={a}]')")
+    page.wait("!!document.activeElement.closest('.win')", what="the focus in the window that is left")
+    c = w.desk.open("calc")
+    page.wait(f"document.querySelector('.win[data-win={c}]')")
+    page.eval(f"document.querySelector('.win[data-win={c}]').focus()")
+    page.type("42")
+    shows(page, "42", c)
+
+
+PLACE = """(() => { const a = document.activeElement;
+  if (!a || a === document.body) return false;
+  if (a.id === 'line') return a.getClientRects().length > 0;
+  const w = a.closest('.win'); return !!w && w.getClientRects().length > 0; })()"""
+
+
+def in_place(page, step):
+    """The focus is in a window that is on the page, or on the prompt: not on the body, a window that is hidden or gone, or something else."""
+    assert page.eval(PLACE), f"{step}: the focus is on {page.eval('document.activeElement.outerHTML.slice(0, 90)')}"
+
+
+@pytest.mark.parametrize("move", ["moveBefore", "append"])
+def test_the_focus_is_in_a_window_or_on_the_prompt_after_every_way_a_window_loses_its_place(site, page, browser, move):
+    """e1 of the second front-end review: minimize (button, chord, dock tile), pop out and in, dock and float, a switch of layout, a narrow page, the
+    launcher and the menu closing over a window that went, and a window the server closes. `append`: a browser that cannot move a node keeps its focus."""
+    w, ui = site
+    w.ck.gate.policy = P.effective(P.replace(P.DEV, popouts=1))
+    load(page, ui)
+    if move == "append":
+        page.eval("Element.prototype.moveBefore = undefined")
+    focus = lambda wid: page.eval(f"document.querySelector('.win[data-win={wid}]').focus()")
+    on_page = lambda wid: f"document.querySelector('.win[data-win={wid}]') && document.querySelector('.win[data-win={wid}]').getClientRects().length > 0"
+    a, b = opened(page, w, "calc"), opened(page, w, "sysmon")
+    focus(a)
+    page.key("ArrowDown", mods=("ctrl", "alt"))                                         # Ctrl+Alt+Down minimizes it
+    page.wait(f"!({on_page(a)})", what="the calculator to go")
+    in_place(page, "minimize by the chord")
+    page.click_on(f".win[data-win={b}] .wb.min")                                        # nothing left: the prompt
+    page.wait(f"!({on_page(b)})")
+    in_place(page, "minimize by the button, the last one")
+    for wid in (a, b):                                                                  # the tiles bring them back
+        page.click_on(f"#dock-tiles .tile[data-win={wid}]")
+        page.wait(on_page(wid))
+        in_place(page, "a window from its tile")
+    page.click_on(f"#dock-tiles .tile[data-win={b}]")                                   # the tile of the window that has it: minimizes it
+    page.wait(f"!({on_page(b)})")
+    in_place(page, "minimize by the dock tile")
+    page.click_on(f"#dock-tiles .tile[data-win={b}]")
+    page.wait(on_page(b))
+    page.eval("document.querySelector('#dock-tiles .tile').focus()")                    # the dock is drawn again with a tile in focus: it keeps it
+    w.ui.put_app("c", counter(), "user")
+    c = opened(page, w, "c")
+    page.wait("document.querySelectorAll('#dock-tiles .tile').length === 3")
+    assert page.eval("!!document.activeElement.closest('#dock-tiles')"), "a repaint of the dock keeps the focus on its tile"
+    focus(c)
+    before = browser.targets()
+    page.click_on(f".win[data-win={c}] .wb.pop")
+    pop = browser.attach(before)
+    try:
+        page.wait(f"!({on_page(c)})", what="the window to leave the page")
+        in_place(page, "pop out")
+    finally:
+        browser.drop(pop)
+    page.wait(on_page(c), what="the window to come back when its page closes")
+    in_place(page, "pop in")
+    focus(a)
+    for panes, step in ((["calc"], "dock"), (None, "float")):
+        w.ui.configure({"layout": {"panes": panes}}, "user")
+        w.desk.sync()
+        page.wait(f"!!document.querySelector('{'#panes' if panes else '#desk'} .win[data-win={a}]')", what=step)
+        in_place(page, step)
+    post(ui, "desk_layout", {"web": "desktop"})
+    page.wait("document.body.classList.contains('desktop')", what="the desktop layout")
+    in_place(page, "a switch to the desktop layout")
+    focus("console")
+    post(ui, "desk_layout", {"web": "split"})
+    page.wait("!document.body.classList.contains('desktop')")
+    in_place(page, "a switch to split with the Console focused")
+    post(ui, "desk_layout", {"web": "desktop"})
+    page.wait("document.body.classList.contains('desktop')")
+    page.resize(600, 700)
+    page.wait("document.getElementById('desk').classList.contains('narrow')", what="the narrow page")
+
+    def bring(wid):                                                                     # only the window that has the focus is on a narrow page: its tile
+        if not page.eval(f"document.querySelector('.win[data-win={wid}]').classList.contains('cur')"):
+            page.click_on(f"#dock-tiles .tile[data-win={wid}]")
+        page.wait(on_page(wid))
+        focus(wid)
+    bring("console")
+    page.click_on(".win[data-win=console] .wb.min")                                     # the Console is minimized: Esc brings it back
+    page.wait(f"!({on_page('console')})")
+    in_place(page, "minimize on a narrow page")
+    bring(a)
+    page.key("Escape")
+    in_place(page, "Esc on a narrow page, the Console minimized")
+    assert page.eval("document.activeElement.id") == "line", "Esc gives the prompt back"
+    bring(a)
+    page.key("Escape")
+    in_place(page, "Esc on a narrow page, the Console hidden behind a window")
+    assert page.eval("document.activeElement.id") == "line", "Esc gives the prompt back"
+    page.resize(1100, 700)
+    page.wait("!document.getElementById('desk').classList.contains('narrow')")
+    for target, step in ((a, "the launcher"), (b, "the menu")):                         # closing over a window that the server closes meanwhile
+        focus(target)
+        page.key(" ", code="Space", mods=("ctrl", "alt"))
+        page.wait("!document.getElementById('launcher').hidden", what="the launcher")
+        if step == "the menu":
+            page.type("Look")
+            page.key("Enter")
+            page.wait("!document.getElementById('settings').hidden", what="the menu")
+        w.desk.close(target)
+        page.wait(f"!document.querySelector('.win[data-win={target}]')", what="the window to go")
+        page.key("Escape")
+        in_place(page, f"{step} closing")
+    focus(c)
+    w.desk.close(c)                                                                     # the server closes the window that has the focus
+    page.wait(f"!document.querySelector('.win[data-win={c}]')")
+    in_place(page, "a window the server closes")
+
+
+def test_the_web_mark_of_a_window_follows_the_desktop_in_a_frame_an_open_and_a_snapshot(site, page):
+    """e2: a window that is known already gets its trust from every message that carries one, and the mark goes both ways."""
+    w, ui = site
+    load(page, ui)
+    wid = opened(page, w, "calc")
+    marked = f"!document.querySelector('.win[data-win={wid}] .wtrust').hidden"
+    inst = w.desk._wins[wid].inst
+    page.wait(f"!({marked})")
+    for trust in ("web", ""):                                                           # a frame (the same rev: only the mark is new)
+        w.desk._send({"type": "frame", "win": wid, "frame": w.win(wid)["frame"], "title": "Calculator", "trust": trust})
+        page.wait(marked if trust else f"!({marked})", what=f"the mark to be {trust or 'off'} after a frame")
+    gen = req(ui, "GET", "/api/desk")[2]["gen"] + 100
+    w.desk._send({"type": "open", "gen": gen, "win": {**w.win(wid), "trust": "web"}})
+    page.wait(marked, what="the mark after an open")
+    w.desk._send({"type": "open", "gen": gen + 1, "win": {**w.win(wid), "trust": ""}})
+    page.wait(f"!({marked})")
+    inst.retrust(Trust.WEB)                                                           # the page asks for a snapshot (a reconnect) and finds it so
+    page.eval("void desk.sync()")
+    page.wait(marked, what="the mark after a snapshot")
+
+
+def test_a_row_that_goes_while_it_has_the_focus_leaves_the_focus_in_its_window(site, page):
+    w, ui = site
+    rows = {"title": "Rows", "state": {"n": 3}, "on": {"pick": {"args": ["r"], "do": [{"set": {"n": "=n - 1"}}]}},
+            "view": [{"type": "table", "columns": ["a"], "rows": "=slice([[1], [2], [3]], 0, n)", "on_row": {"on": "pick", "with": ["=row[0]"]}}]}
+    w.ui.put_app("rows", rows, "user")
+    load(page, ui)
+    opened(page, w, "rows")
+    page.click_on(".win tbody tr", 2)                                                   # the last row has the focus when it is clicked away
+    page.wait("document.querySelectorAll('.win tbody tr').length === 2")
+    assert focused_in(page, ".win"), "the focus stays in the window"
+
+
+def test_the_launcher_is_modal_and_a_repaint_does_not_drop_the_focus(site, page):
+    w, ui = site
+    load(page, ui)
+    opened(page, w, "calc")
+    w.desk.sync()                                                                       # the calculator was installed by opening it: the list shows its key
+    page.wait("typeof desk !== 'undefined'")
+    page.click_on("#apps-btn")
+    page.wait("!document.getElementById('launcher').hidden")
+    assert "Look" in page.eval("[...document.querySelectorAll('#llist .lt')].map((e) => e.textContent)")      # the settings are reached from here and from the dock
+    for _ in range(9):                                                                  # more steps than the dialog has controls: Tab never leaves it
+        page.key("Tab")
+        assert focused_in(page, "#launcher")
+    page.key("Tab", mods=("shift",))
+    assert focused_in(page, "#launcher")
+    page.eval("document.querySelector('#llist select').focus()")
+    w.ui.configure({"keys": {"f8": "app:sysmon"}}, "user")                              # a config message repaints the list
+    w.desk.sync()
+    page.wait("document.querySelector('#llist select')")
+    settle(page)
+    assert focused_in(page, "#launcher") and page.eval("document.activeElement !== document.body")
+
+
+def test_the_look_menu_keeps_its_selects_and_their_focus_over_polls_and_choices(site, page):
+    w, ui = site
+    load(page, ui)
+    opened(page, w, "calc")
+    page.click_on("#dock-look")
+    page.wait("!document.getElementById('settings').hidden")
+    page.eval("window.__sel = document.getElementById('set-1'); __sel.focus()")
+    page.eval("refreshState()")
+    page.key("ArrowDown")                                                               # density: a change event, a style on the server
+    page.wait("document.body.dataset.density !== 'normal'", what="the new density")
+    page.eval("refreshState()")
+    settle(page)
+    assert page.eval("document.activeElement === window.__sel && document.getElementById('set-1') === window.__sel")
+
+
+# ---- messages and the order of things -------------------------------------------------------------------------------------------------------
+def test_a_config_or_open_message_older_than_what_the_page_knows_is_ignored(site, page):
+    w, ui = site
+    load(page, ui)
+    snap = req(ui, "GET", "/api/desk")[2]
+    cfg = {"type": "config", "gen": int(snap.get("gen", 0)), "config": {**snap["config"], "layout": {**snap["config"]["layout"], "web": "desktop"}}, "apps": [], "pins": []}
+    w.desk._send(cfg)                                                                   # not newer than the snapshot: ignored
+    settle(page)
+    assert page.eval("document.body.classList.contains('desktop')") is False
+    post(ui, "desk_layout", {"web": "desktop"})
+    page.wait("document.body.classList.contains('desktop')", what="the desktop layout")
+    post(ui, "desk_layout", {"web": "split"})
+    page.wait("!document.body.classList.contains('desktop')")
+    old = next(m for m in w.got if m["type"] == "config" and m["config"]["layout"]["web"] == "desktop")
+    w.desk._send(old)                                                                   # the same config again, late: older than the one applied
+    settle(page)
+    assert page.eval("document.body.classList.contains('desktop')") is False
+    wid = opened(page, w, "calc")                                                       # a late `open` of a window that closed is a ghost, older or not
+    opening = next(m for m in w.got if m["type"] == "open")
+    w.desk.close(wid)
+    page.wait(f"!document.querySelector('.win[data-win={wid}]')")
+    w.desk._send(opening)
+    w.desk._send({**opening, "gen": opening["gen"] + 100})
+    settle(page)
+    assert page.eval(f"!document.querySelector('.win[data-win={wid}]')")
+
+
+def test_a_window_the_page_cannot_draw_is_reported_with_the_frame_it_failed_on(site, page):
+    w, ui = site
+    load(page, ui)
+    wid = opened(page, w, "calc")
+    seen, real = [], w.desk.fault
+    w.desk.fault = lambda win, why, rev=None: (seen.append((win, rev)), real(win, why, rev))[1]
+    bad = {"type": "chart", "id": 0, "kind": "line", "labels": ["a"], "series": [{"name": "s"}]}      # no values: the drawing throws
+    w.desk._send({"type": "frame", "win": wid, "frame": {"title": "x", "blocks": [bad], "keys": [], "error": None, "rev": 999}})
+    page.wait(f"!document.querySelector('.win[data-win={wid}]')", what="the window to be closed after the fault")
+    assert seen == [(wid, 999)]
+    page.pump(0.2)
+    page.errors.clear()                                                                 # the chart without values is logged by the browser as it fails
+
+
+# ---- pop-out ---------------------------------------------------------------------------------------------------------------------------------
+def test_a_popout_page_shows_its_window_and_the_connection_and_goes_quietly_when_the_window_closes(site, page, browser):
+    w, ui = site
+    w.ck.gate.policy = P.effective(P.replace(P.DEV, popouts=1))
+    load(page, ui)
+    wid = opened(page, w, "calc")
+    before = browser.targets()
+    page.click_on(f".win[data-win={wid}] .wb.pop")
+    pop = browser.attach(before)
+    try:
+        pop.wait("document.querySelector('.win') && document.querySelector('#st-conn').textContent === 'live'", what="the pop-out page")
+        assert pop.eval("[...document.querySelectorAll('#status > *')].filter((e) => getComputedStyle(e).display !== 'none').map((e) => e.id)") == ["st-conn", "st-note"]
+        pop.eval("window.close = () => { const g = document.getElementById('gone'); if (g) window.__said = g.textContent; }")     # it closes itself (and its opener closes it): look first
+        w.desk.close(wid)
+        pop.wait("document.body.classList.contains('gone') && window.__said === 'This window was closed.'")
+        pop.pump(0.3)
+        assert [e for e in pop.errors if e] == []
+    finally:
+        browser.drop(pop)
+
+
+# ---- the page does not leak ----------------------------------------------------------------------------------------------------------------
+def test_a_live_page_does_not_grow_its_dom_while_frames_come(site, page):
+    """The page's nodes: what is in the document stays the same, and what frames made and dropped is garbage that a collection takes (not a leak)."""
+    w, ui = site
+    chart = {"type": "chart", "kind": "line", "labels": {"each": "=hist", "item": "=str(it)"}, "series": [{"name": "n", "values": "=hist"}]}
+    w.ui.put_app("live", counter(view=[{"type": "display", "text": "=str(n)"}, {"type": "meters", "items": [{"label": "n", "value": 0.5}]}, chart,
+                                      {"type": "table", "columns": ["n"], "rows": [["x"]]}]), "user")
+    load(page, ui)
+    opened(page, w, "live")
+    ticks(w, page, 14)                                                                  # the chart has all its points: from here the shape is steady
+    page.call("HeapProfiler.enable")
+
+    def held():
+        page.call("HeapProfiler.collectGarbage")
+        return page.eval("document.getElementsByTagName('*').length"), page.call("Memory.getDOMCounters")["nodes"]
+    elements, nodes = held()
+    ticks(w, page, 60)
+    again, nodes2 = held()
+    assert again == elements and nodes2 <= nodes + 50, (elements, again, nodes, nodes2)

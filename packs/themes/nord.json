@@ -1,0 +1,25 @@
+{
+ "colors": {
+  "accent": "#88c0d0",
+  "background": "#2e3440",
+  "blue": "#81a1c1",
+  "bright_blue": "#5e81ac",
+  "bright_cyan": "#88c0d0",
+  "bright_green": "#b4d09e",
+  "bright_magenta": "#c895bf",
+  "bright_red": "#d57780",
+  "bright_yellow": "#f0d399",
+  "cyan": "#8fbcbb",
+  "dark_foreground": "#7b88a1",
+  "foreground": "#d8dee9",
+  "green": "#a3be8c",
+  "light_foreground": "#e5e9f0",
+  "lighter_background": "#3b4252",
+  "magenta": "#b48ead",
+  "muted": "#4c566a",
+  "orange": "#d08770",
+  "red": "#bf616a",
+  "yellow": "#ebcb8b"
+ },
+ "dark": true
+}

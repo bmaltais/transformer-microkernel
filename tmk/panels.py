@@ -11,12 +11,16 @@ import math
 import re
 import textwrap
 import time
+from typing import ClassVar
 
 from rich.cells import cell_len
 from rich.style import Style
 from rich.text import Text
+from textual.binding import Binding
 from textual.containers import Vertical
 from textual.content import Content
+from textual.geometry import Region
+from textual.message import Message
 from textual.widgets import Button, Static
 
 BLOCKS = "▁▂▃▄▅▆▇█"
@@ -143,12 +147,14 @@ def palette(ink=None) -> dict[str, str]:
                 "tmk-line": "ansi_bright_black",
                 "tmk-accent": "ansi_default", "tmk-on-accent": "ansi_default", "tmk-err": "ansi_red", "tmk-ok": "ansi_green",
                 "tmk-warn": "ansi_yellow", "tmk-brain": "ansi_default", "tmk-bar-bg": "ansi_default", "tmk-bar-style": "reverse",
-                "tmk-chip-bg": "ansi_default", "tmk-chip-fg": "ansi_default", "tmk-chip-style": "bold reverse"}
+                "tmk-chip-bg": "ansi_default", "tmk-chip-fg": "ansi_default", "tmk-chip-style": "bold reverse",
+                "tmk-raised": "ansi_default", "tmk-surface": "ansi_default", "tmk-tile-style": "bold", "tmk-tile-focus": "bold reverse"}
     return {"tmk-bg": ink["bg"], "tmk-fg": ink["fg"], "tmk-dim": ink["dim"], "tmk-dim-style": "none",
             "tmk-line": ink["line"], "tmk-accent": ink["accent"],
             "tmk-on-accent": ink["on_accent"], "tmk-err": ink["err"], "tmk-ok": ink["ok"], "tmk-warn": ink["warn"],
             "tmk-brain": ink["series"][1] if len(ink["series"]) > 1 else ink["accent"], "tmk-bar-bg": ink["raised"],
-            "tmk-bar-style": "none", "tmk-chip-bg": ink["accent"], "tmk-chip-fg": ink["on_accent"], "tmk-chip-style": "bold"}
+            "tmk-bar-style": "none", "tmk-chip-bg": ink["accent"], "tmk-chip-fg": ink["on_accent"], "tmk-chip-style": "bold",
+            "tmk-raised": ink["raised"], "tmk-surface": ink["surface"], "tmk-tile-style": "bold", "tmk-tile-focus": "bold underline"}
 
 
 class Paint:
@@ -206,9 +212,15 @@ def _pairs(p, rows, width, keyw=None, key_role="accent") -> list[Text]:
 HELP_ROWS = (
     ("Function keys", (("F1", "this help"), ("F2", "live stats: tokens, speed, brains, latency, memory"),
                        ("F3", "canvas: the UIs drawn this session, and the pinned ones"), ("F4", "the scorecard of the brains"),
-                       ("F5", "layers and grown tools"), ("F10", "leave, even with text on the line"),
+                       ("F5", "layers and grown tools"), ("F6", "apps: open one (with a desktop); F7-F9 can open an app or a pin"),
+                       ("F10", "leave, even with text on the line"),
                        ("Esc", "close the open panel (it ends a history search first)"),
                        ("PgUp PgDn", "scroll the open panel, else the transcript"))),
+    ("Windows", (("mouse", "click focuses and raises; drag the title to move, the corner to resize; the marks in the border maximize and close"),
+                 ("Ctrl+Left Right", "snap to the left / right half"), ("Ctrl+Up", "maximize, again to restore"),
+                 ("Ctrl+Down", "restore, then minimize"), ("Ctrl+T", "tile all windows"), ("Ctrl+N", "next window"),
+                 ("Ctrl+W", "close the window"), ("Esc", "back to the prompt"),
+                 ("keys of an app", "go to the app while its window has the focus"))),
     ("Editing", (("Left Right Home End", "move on the line"), ("Ctrl+A  Ctrl+E", "start / end of the line"),
                  ("Ctrl+W", "delete the word before the cursor"), ("Ctrl+U  Ctrl+K", "delete to the start / to the end"),
                  ("Tab", "complete a command, a path or a pin name"))),
@@ -542,3 +554,77 @@ class Canvas(Vertical):
                 b = Button(caption(name), compact=True, classes="pinbtn")
                 b.pin = name
                 box.mount(b)
+
+
+# ---- F6 apps ------------------------------------------------------------------------------------------------------------------
+def app_rows(apps, pins, opened=(), minimized=()) -> list[dict]:
+    """The rows of the Apps panel from `Desktop.apps()` and the pinned names: {"name" (what `Desktop.open` takes), "title", "key", "about", "state"}."""
+    rows = []
+    for a in apps or []:
+        if isinstance(a, dict) and a.get("name"):
+            state = "minimized" if a["name"] in minimized else "open" if a.get("open") else "installed" if a.get("installed") else "not installed"
+            rows.append({"name": a["name"], "title": a.get("title") or a["name"], "key": (a.get("key") or "").upper(), "about": a.get("about") or "",
+                         "state": state})
+    for n in pins or []:
+        ref = f"pin:{n}"
+        rows.append({"name": ref, "title": str(n), "key": "", "about": "a pinned UI", "state": "minimized" if ref in minimized else "open" if ref in opened else ""})
+    return rows
+
+
+def apps_text(rows, cursor, width, ink) -> tuple[Text, list[int]]:
+    """The Apps panel: a title and two lines an app (its name, key and state, then what it is for); the cursor row is a chip. Also the
+    line each row starts at, for clicks and scrolling."""
+    p, starts = Paint(ink), []
+    lines = _title(p, "Apps", "Enter opens, Esc closes", width)
+    if not rows:
+        return finish(lines + [p("no apps yet", "dim")], width), starts
+    for n, r in enumerate(rows):
+        starts.append(len(lines))
+        on = n == cursor
+        head = f"{'>' if on else ' '} {clean(r['title'])}"
+        tail = "  ".join(x for x in (clean(r["key"]), clean(r["state"])) if x)
+        gap = max(width - cell_len(head) - cell_len(tail), 2)
+        lines.append(Text.assemble(p(head, "accent" if on else None, True), p(" " * gap), p(tail, "ok" if r["state"] in ("open", "minimized") else "dim")))
+        lines += _wrap(p, r["about"], width - 4, indent="    ")[:2] if r["about"] else []
+        lines.append(Text(""))
+    return finish(lines, width), starts
+
+
+class AppsPanel(TextPanel):
+    """The F6 panel: apps and pins as a list that takes the arrows, Enter and a click (it asks to open one with `Open`)."""
+    can_focus = True
+    BINDINGS: ClassVar[list] = [Binding("up", "move(-1)", show=False), Binding("down", "move(1)", show=False), Binding("enter", "open", show=False),
+                Binding("home", "move(-999)", show=False), Binding("end", "move(999)", show=False)]
+
+    class Open(Message):
+        def __init__(self, name):
+            super().__init__()
+            self.name = name
+
+    def __init__(self, source, ink):
+        super().__init__(self.paint)
+        self.source, self.ink, self.cursor, self.rows, self.starts = source, ink, 0, [], []
+
+    def paint(self, width):
+        self.rows = self.source()
+        self.cursor = max(0, min(self.cursor, len(self.rows) - 1))
+        text, self.starts = apps_text(self.rows, self.cursor, width, self.ink)
+        return text
+
+    def action_move(self, step: int):
+        self.cursor = max(0, min(self.cursor + step, len(self.rows) - 1))
+        self.refresh_text()
+        if self.starts and self.parent is not None:
+            top = self.starts[self.cursor]
+            self.parent.scroll_to_region(Region(0, max(top - 1, 0), 1, 4), animate=False)
+
+    def action_open(self):
+        if self.rows:
+            self.post_message(self.Open(self.rows[self.cursor]["name"]))
+
+    def on_click(self, event):
+        below = [n for n, s in enumerate(self.starts) if s <= event.y]
+        if below:
+            self.cursor = below[-1]
+            self.refresh_text()
+            self.action_open()

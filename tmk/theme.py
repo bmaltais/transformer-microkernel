@@ -6,6 +6,7 @@ so nothing in the stylesheet css() writes can come from anywhere else. A palette
 `Theme.ink` is checked (WCAG contrast >= 4.5 against the background and the surface) and mixed toward the foreground until it passes, and
 the chart colours are picked for contrast and distance from each other (OKLab), as Omarchy themes repeat
 colours (retro-82 has magenta == blue).
+A palette can also come from tmk/style.py (style.tmk): from_palette() builds a Theme from a dict of the same keys, through the same checks.
 Everything here returns None or a default instead of raising: off Omarchy a frontend keeps its own look."""
 
 from __future__ import annotations
@@ -33,6 +34,10 @@ DEFAULT_SERIES = {True: ("#6fb1f2", "#f29a56", "#4fd1a5", "#e58cc0", "#e0b04a", 
                   False: ("#0b64c0", "#c4520a", "#00805f", "#b8508a", "#a67400", "#3a94c9", "#6d4bd8", "#5f6670")}
 DEFAULT_TEXT = {True: {"err": "#ff8a80", "ok": "#6fcf8c", "warn": "#e0b04a"}, False: {"err": "#b42318", "ok": "#1a7f37", "warn": "#8a5a00"}}
 SERIES_ORDER = ("accent", "blue", "red", "green", "yellow", "magenta", "cyan", "orange")
+SANS = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif'   # the other fallback of tmk/web/style.css
+# the keys of an Omarchy colors.toml that Theme.ink reads: the only ones a palette of style.tmk may hold
+PALETTE_KEYS = frozenset({"accent", "muted", "background", "lighter_background", "foreground", "dark_foreground", "light_foreground",
+                          *SERIES_ORDER[1:], *("bright_" + k for k in SERIES_ORDER[1:])})
 FAMILY = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._+-]{0,63}")
 HEX = re.compile(r"#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})")
 NUM = r"(\d{1,3}(?:\.\d{1,2})?)"
@@ -45,7 +50,7 @@ def _rgb(h):
 
 
 def _hex(rgb):
-    return "#%02x%02x%02x" % tuple(max(0, min(255, round(c))) for c in rgb)
+    return "#" + "".join(f"{max(0, min(255, round(c))):02x}" for c in rgb)
 
 
 def _norm(v):
@@ -93,7 +98,7 @@ def distance(a, b):
 def _pick(cands, fg, bgs, avoid=()):
     """The first candidate readable on every background; else the first one mixed toward fg until it is (fg is readable by now)."""
     cands = [c for c in cands if c and c not in avoid]
-    ok = lambda c: all(contrast(c, b) >= TEXT_CONTRAST for b in bgs)  # noqa: E731
+    ok = lambda c: all(contrast(c, b) >= TEXT_CONTRAST for b in bgs)
     for c in cands:
         if ok(c):
             return c
@@ -105,7 +110,7 @@ def _pick(cands, fg, bgs, avoid=()):
 
 def _readable_fg(fg, bgs, dark):
     """The foreground, or when it is not readable, moved toward white or black (the nearer end first) until it is."""
-    ok = lambda c: all(contrast(c, b) >= TEXT_CONTRAST for b in bgs)  # noqa: E731
+    ok = lambda c: all(contrast(c, b) >= TEXT_CONTRAST for b in bgs)
     ends = ("#ffffff", "#000000") if dark else ("#000000", "#ffffff")
     for end in ends:
         for i in range(21):
@@ -133,7 +138,7 @@ def _ink(p, dark):
         surface = mix(bg, p["foreground"], 0.06)
     bgs = (bg, surface)
     fg = _readable_fg(p["foreground"], bgs, dark)
-    text = lambda *keys: [p.get(k) for k in keys]  # noqa: E731
+    text = lambda *keys: [p.get(k) for k in keys]
     d = DEFAULT_TEXT[dark]
     accent = _pick(text("accent", "blue", "orange"), fg, bgs)
     line = next((c for c in text("muted") + [mix(bg, fg, 0.2)] if c and min(contrast(c, b) for b in bgs) >= LINE_CONTRAST),
@@ -189,6 +194,13 @@ def _colors(home):
     mode = data.get("mode")
     dark = mode == "dark" if mode in ("dark", "light") else contrast(p["background"], "#ffffff") > contrast(p["background"], "#000000")
     return Theme(_name(home) or "omarchy", dark, p)
+
+
+def from_palette(name, dark, colors) -> Theme | None:
+    """A Theme from a palette that does not come from Omarchy (style.tmk): the colours that pass the same checks as colors.toml, or None
+    when there is no valid background and foreground."""
+    p = {k: c for k, v in dict(colors).items() if k in PALETTE_KEYS and (c := _norm(v))}
+    return Theme(str(name), bool(dark), p) if "background" in p and "foreground" in p else None
 
 
 def _family():
@@ -289,6 +301,11 @@ class Watcher:
         self.fonts, self.theme, self._base, self._colors_stamp, self._fonts_stamp, self._fam = fonts, None, None, None, None, (None, None)
         self.poll()
 
+    @property
+    def fonts_found(self):
+        """(family, size) of the terminal, as of the last poll: (None, None) when fonts were not asked for."""
+        return self._fam if self.fonts else (None, None)
+
     def poll(self):
         """True when the theme changed since the last call (the first call included, when there is a theme)."""
         try:
@@ -313,18 +330,32 @@ class Watcher:
 
 
 # ---- the stylesheet -------------------------------------------------------------------------------------------------------
-def css(theme):
-    """A `:root` block that overrides the custom properties of tmk/web/style.css; "" for no theme. Only validated values go in."""
-    if theme is None:
-        return ""
-    ink = theme.ink
-    props = {"bg": ink["bg"], "panel": ink["surface"], "fg": ink["fg"], "dim": ink["dim"], "line": ink["line"], "accent": ink["accent"],
-             "on-accent": ink["on_accent"], "err": ink["err"], "ok": ink["ok"], "warn": ink["warn"], "chip": ink["raised"],
-             **{f"s{i}": c for i, c in enumerate(ink["series"])}}
-    if theme.font and FAMILY.fullmatch(theme.font):
-        props["mono"] = f'"{theme.font}", {MONO}'
+def font_props(mono=None, size=None, sans=None):
+    """The custom properties of a font family (monospace, and the sans that follows it unless one is given) and size in points; what
+    fails the checks is left out."""
+    props = {}
+    if isinstance(mono, str) and FAMILY.fullmatch(mono):
+        props["mono"] = f'"{mono}", {MONO}'
         props["sans"] = "var(--mono)"
-    if theme.size is not None and SIZE_RANGE[0] <= theme.size <= SIZE_RANGE[1]:
-        props["size"] = f"{theme.size:g}pt"
+    if isinstance(sans, str) and FAMILY.fullmatch(sans):
+        props["sans"] = f'"{sans}", {SANS}'
+    if isinstance(size, (int, float)) and not isinstance(size, bool) and SIZE_RANGE[0] <= size <= SIZE_RANGE[1]:
+        props["size"] = f"{size:g}pt"
+    return props
+
+
+def css(theme, extra=None):
+    """A `:root` block that overrides the custom properties of tmk/web/style.css; "" for no theme and no extra. Only validated values go in.
+    extra: more custom properties ({name: text}, written after the theme's own) that the caller has validated (tmk/style.py)."""
+    props, scheme = {}, ""
+    if theme is not None:
+        ink = theme.ink
+        props = {"bg": ink["bg"], "panel": ink["surface"], "fg": ink["fg"], "dim": ink["dim"], "line": ink["line"], "accent": ink["accent"],
+                 "on-accent": ink["on_accent"], "err": ink["err"], "ok": ink["ok"], "warn": ink["warn"], "chip": ink["raised"],
+                 **{f"s{i}": c for i, c in enumerate(ink["series"])}, **font_props(theme.font, theme.size)}
+        scheme = f"color-scheme: {'dark' if theme.dark else 'light'}; "
+    props.update(extra or {})
+    if not props and not scheme:
+        return ""
     body = " ".join(f"--{k}: {v};" for k, v in props.items())
-    return f":root {{ color-scheme: {'dark' if theme.dark else 'light'}; {body} }}\n"
+    return f":root {{ {scheme}{body} }}\n"

@@ -48,6 +48,7 @@ POLICY_FILE = "policy.tmk"
 VERSION = 1
 MAX_BODY = 64 * 1024
 NETS = ("off", "allowlist", "public")     # narrowest first
+POPOUTS_MAX = 8
 
 _K = kernel_defines()
 MAXARGS, ARGCAP, MAXSTAGE = _K["MAXARGS"], _K["ARGCAP"], _K["MAXSTAGE"]
@@ -147,6 +148,7 @@ class Policy:
     brain_cost: float | None    # per UTC day, in the `cost` unit of the brain registry
     fs_bytes: int | None = None     # bytes the session's files may hold (None = no limit; absent from policy.tmk then, so older files stay as they are)
     fs_files: int | None = None     # files and folders the session may hold (the same)
+    popouts: int = 0            # windows of the desktop that may be open in a browser window of their own at once (0 = none)
 
     def __post_init__(self):
         def put(k, v):
@@ -173,6 +175,8 @@ class Policy:
         put("brain_cost", _limit("brain_cost", self.brain_cost, 0, False))
         put("fs_bytes", _limit("fs_bytes", self.fs_bytes, 0, True))
         put("fs_files", _limit("fs_files", self.fs_files, 0, True))
+        if type(self.popouts) is not int or not 0 <= self.popouts <= POPOUTS_MAX:
+            raise PolicyError(f"popouts must be a whole number from 0 to {POPOUTS_MAX}")
 
     def narrow(self, other: Policy) -> Policy:
         """Never wider than either side, whichever order: scopes intersect, hosts intersect, switches are and-ed, limits take the
@@ -189,7 +193,8 @@ class Policy:
             remote_brains=self.remote_brains and other.remote_brains, offload=self.offload and other.offload,
             build=self.build and other.build, turn_tokens=_low(self.turn_tokens, other.turn_tokens),
             brain_calls=_low(self.brain_calls, other.brain_calls), brain_cost=_low(self.brain_cost, other.brain_cost),
-            fs_bytes=_low(self.fs_bytes, other.fs_bytes), fs_files=_low(self.fs_files, other.fs_files))
+            fs_bytes=_low(self.fs_bytes, other.fs_bytes), fs_files=_low(self.fs_files, other.fs_files),
+            popouts=min(self.popouts, other.popouts))
 
     def to_dict(self) -> dict:
         d = {f.name: getattr(self, f.name) for f in fields(self) if f.name not in QUOTAS or getattr(self, f.name) is not None}
@@ -202,6 +207,8 @@ class Policy:
         want = {f.name for f in fields(cls) if f.name not in QUOTAS} | {"version"}
         if not isinstance(d, dict):
             raise PolicyError("not a policy")
+        if "popouts" not in d:       # a policy.tmk written before the field existed: no pop-outs
+            d = {**d, "popouts": 0}
         if set(d) - set(QUOTAS) != want:      # the quotas may be there or not
             extra, miss = sorted(set(d) - want - set(QUOTAS)), sorted(want - set(d))
             raise PolicyError("; ".join(([f"unknown: {', '.join(extra)}"] if extra else [])
@@ -243,14 +250,14 @@ def _low(a, b):
 
 
 _ALL = ("/",)
-CEILING = Policy("ceiling", "the most this build allows: no limits", _ALL, _ALL, "public", None, True, True, True, None, None, None)
-DEV = replace(CEILING, name="dev", summary="what tmk-os does today: everything on, nothing counted")
+CEILING = Policy("ceiling", "the most this build allows: no limits", _ALL, _ALL, "public", None, True, True, True, None, None, None, popouts=POPOUTS_MAX)
+DEV = replace(CEILING, name="dev", summary="what tmk-os does today: everything on, nothing counted", popouts=0)
 STRICT = replace(
     CEILING, name="strict", summary="writes only /tmp /home /notes /memory, fetches only from the hosts of --net-allow, no building or offload",
     write=("/tmp", "/home", "/notes", "/memory"), net="allowlist", hosts=None, offload=False, build=False,
-    turn_tokens=10_000_000, brain_calls=200)
+    turn_tokens=10_000_000, brain_calls=200, popouts=0)
 OFFLINE = replace(CEILING, name="offline", summary="nothing leaves this machine: no fetches, no remote brain, no offload",
-                  net="off", remote_brains=False, offload=False)
+                  net="off", remote_brains=False, offload=False, popouts=0)
 PROFILES = {p.name: p for p in (DEV, STRICT, OFFLINE)}
 
 
@@ -266,7 +273,8 @@ _ABOUT = {
     "net": "which hosts a brain may fetch: public, allowlist or off", "hosts": "the hosts of an allowlist",
     "remote_brains": "brains that send the prompt off this machine", "offload": "batches on another machine",
     "build": "growing tools: tas, persist and the evolver", "turn_tokens": "kernel tokens one turn may use",
-    "brain_calls": "brain calls a UTC day", "brain_cost": "brain cost a UTC day, in the registry's unit"}
+    "brain_calls": "brain calls a UTC day", "brain_cost": "brain cost a UTC day, in the registry's unit",
+    "popouts": "windows of the desktop that may open in a browser window of their own at once"}
 _ABOUT_QUOTA = {"fs_bytes": "bytes the session's files may hold", "fs_files": "files and folders the session may hold"}
 
 
@@ -605,6 +613,21 @@ def line_effects(line: str, cwd="/", tools=(), dirs=None, writers=()) -> Effects
             ev.segment(seg)
     return Effects(tuple(sorted(ev.reads)), tuple(sorted(ev.writes)), ev.code or ev.splice, ev.opaque, tuple(sorted(ev.cwd)), ev.splice,
                    tuple(sorted(ev.listed)), tuple(sorted(ev.used)), ev.writer, tuple(sorted(ev.names)))
+
+
+QUIET_REFUSED = ("tc", "tas", "persist", "write", "post")      # commands that build, write or splice: not a read
+
+
+def quiet_problem(line: str) -> str:
+    """Why a line may not run quietly (an app's read, tmk/cockpit.py peek) beyond what its effects say, or "": it redirects, or one of its stages runs
+    a command of QUIET_REFUSED. Read as the kernel reads the line (`_parse`)."""
+    for seg in shell_segments(_typed(line)[0]):
+        stages, redir_in, redir_out, _ = _parse(seg)
+        if redir_in is not None or redir_out is not None:
+            return "it redirects input or output"
+        if bad := next((st[0] for st in stages if st and st[0] in QUIET_REFUSED), None):
+            return f"{bad} is not a read"
+    return ""
 
 
 def check_line(policy: Policy, line: str, cwd="/", tools=(), dirs=None, writers=()) -> Effects:

@@ -1,0 +1,36 @@
+# What the window shows, from top to bottom, one [[view]] for each block. Any value that starts with = is an expression over the state, the data
+# and `now`, best in 'single quotes' so it can hold "double" ones. Blocks: text display buttons button form table chart meters image.
+# show = "=..." hides a block when it is false, span = 6 makes it half as wide.
+
+[[view]]
+type = "display"
+text = "=str(n)"
+sub = '="saved: " + saved if saved != "" else "not saved yet"'
+
+[[view]]
+type = "buttons"
+columns = 3
+items = [
+  { label = "-", on_click = { on = "add", with = [-1] } },
+  { label = "Reset", tone = "err", on_click = { on = "reset" } },
+  { label = "+", tone = "ok", on_click = { on = "add", with = [1] } },
+]
+
+[[view]]
+type = "form"
+fields = [ { name = "value", label = "Step", type = "number" } ]
+submit_label = "Set step"
+submit = { on = "set_step", with = ["=value"] }       # the fields by name
+
+[[view]]
+type = "buttons"
+columns = 2
+items = [
+  { label = "Save", on_click = { on = "save" } },
+  { label = "Load", on_click = { on = "load" } },
+]
+
+[[view]]
+type = "text"
+tone = "dim"
+text = '="step " + str(step) + ", tmk-os has " + str(if_none(get(kernel, "tools"), 0)) + " grown commands"'

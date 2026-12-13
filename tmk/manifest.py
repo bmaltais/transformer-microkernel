@@ -130,6 +130,7 @@ class Change:
     reason: str
     summary: str | None = None
     capabilities: tuple[Capability, ...] | None = None
+    merge: bool = True      # a same author and reason as the newest entry takes its place; False for a layer that undoes one change at a time
 
 
 def body_digest(body: bytes) -> str:
@@ -142,10 +143,10 @@ def now() -> str:
 
 def advance(old: Manifest | None, body: bytes, change: Change) -> Manifest:
     """The next manifest. A change by the same author for the same reason as the last one takes its place in the changelog (a save
-    after every line must not push the other entries out)."""
+    after every line must not push the other entries out), unless `change.merge` is False."""
     gen = old.generation + 1 if old else 1
     log = old.changelog if old else ()
-    if log and (log[0].proposed_by, log[0].reason) == (change.by, change.reason):
+    if change.merge and log and (log[0].proposed_by, log[0].reason) == (change.by, change.reason):
         log = log[1:]
     summary = change.summary if change.summary is not None else old.summary if old else ""
     caps = change.capabilities if change.capabilities is not None else old.capabilities if old else ()
@@ -173,9 +174,10 @@ def check(old: Manifest | None, new: Manifest, body: bytes, names=None):
                 if some))
 
 
-def commit(path, layer_type, body: bytes, base_abi_hash, change: Change, names=None, before_write=None, mode=None) -> Manifest | None:
+def commit(path, layer_type, body: bytes, base_abi_hash, change: Change, names=None, before_write=None, mode=None, before_replace=None) -> Manifest | None:
     """Write a layer of a state dir with its next manifest, atomically. None when nothing changed (no write). before_write() runs
-    after the checks and before the file is replaced (the rollback slot). LayerError: refused, the file is as it was."""
+    after the checks and before the file is replaced (the rollback slot). before_replace() runs later: when the new bytes are safe in a temp file (a
+    full disk fails before it), just before the rename. LayerError: refused, the file is as it was."""
     old = None
     if os.path.exists(path):
         try:
@@ -202,7 +204,7 @@ def commit(path, layer_type, body: bytes, base_abi_hash, change: Change, names=N
         raise LayerError(f"{os.path.basename(path)} would not read back as written")
     if before_write:
         before_write()
-    atomic_write(path, data, mode)
+    atomic_write(path, data, mode, before_replace)
     return new
 
 

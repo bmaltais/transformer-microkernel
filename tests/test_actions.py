@@ -93,6 +93,67 @@ def test_ui_payload_valid_and_each_rule():
             validate_payload(p)
 
 
+NEW_BLOCKS = {"title": "T", "blocks": [
+    {"type": "display", "text": "42", "sub": "tokens", "align": "right", "tone": "ok", "span": 6},
+    {"type": "meters", "items": [{"label": "cpu", "value": 0.5, "text": "50%", "tone": "warn"}, {"label": "gpu", "value": None}], "span": 6},
+    {"type": "buttons", "columns": 2, "items": [{"label": "ls", "on_click": {"run": "ls"}, "tone": "accent", "span": 6}, {"label": "why", "on_click": {"ask": "why {x}"}}]},
+    {"type": "chart", "kind": "line", "labels": ["a"], "series": [{"name": "s", "values": [1]}], "height": "l", "max": 100},
+    {"type": "text", "text": "x", "tone": "dim", "span": 12}, {"type": "button", "label": "b", "on_click": {"run": "ls"}, "tone": "err"}]}
+
+
+def test_display_meters_buttons_tone_span_and_chart_size_are_valid_payloads():
+    assert validate_payload(NEW_BLOCKS) is NEW_BLOCKS
+    bad = [
+        {"type": "display", "text": 5}, {"type": "display", "text": "x", "align": "up"}, {"type": "display", "text": "x", "tone": "pink"}, {"type": "text", "text": "x", "tone": 5},
+        {"type": "text", "text": "x", "span": 0}, {"type": "text", "text": "x", "span": 13}, {"type": "text", "text": "x", "span": True}, {"type": "text", "text": "x", "span": 1.5},
+        {"type": "meters", "items": "x"}, {"type": "meters", "items": [{"value": 0.5}]}, {"type": "meters", "items": [{"label": "a", "value": 1.5}]},
+        {"type": "meters", "items": [{"label": "a", "value": -0.1}]}, {"type": "meters", "items": [{"label": "a", "value": True}]}, {"type": "meters", "items": [{"label": "a", "tone": "x"}]},
+        {"type": "meters", "items": [{"label": "a"}] * 257},
+        {"type": "buttons", "items": []}, {"type": "buttons", "items": [{"label": "", "on_click": {"run": "ls"}}]}, {"type": "buttons", "items": [{"label": "a"}]},
+        {"type": "buttons", "columns": 13, "items": [{"label": "a", "on_click": {"run": "ls"}}]}, {"type": "buttons", "items": [{"label": "a", "on_click": {"on": "h"}}]},
+        {"type": "buttons", "items": [{"label": "a", "on_click": {"run": "ls"}, "span": 99}]}, {"type": "buttons", "items": [{"label": "a", "on_click": {"run": "a\nb"}}]},
+        {"type": "chart", "kind": "bar", "labels": [], "series": [{"name": "s", "values": []}], "height": "xl"},
+        {"type": "chart", "kind": "bar", "labels": [], "series": [{"name": "s", "values": []}], "max": 0},
+        {"type": "chart", "kind": "bar", "labels": [], "series": [{"name": "s", "values": []}], "max": "9"},
+    ]
+    for b in bad:
+        with pytest.raises(UIError):
+            validate_payload({"title": "T", "blocks": [b]})
+
+
+def test_on_callbacks_exist_only_in_the_frame_of_an_app():
+    frame = {"title": "T", "blocks": [
+        {"type": "buttons", "id": 0, "items": [{"label": "a", "on_click": {"on": "h", "with": [1, "x", None, True]}}, {"label": "b", "on_click": {"on": "g"}}]},
+        {"type": "table", "id": 2, "columns": ["a"], "rows": [[1]], "on_row": {"on": "pick"}}, {"type": "form", "id": 3, "fields": [{"name": "q"}], "submit": {"on": "go"}},
+        {"type": "button", "id": 4, "label": "x", "on_click": {"on": "h"}}, {"type": "text", "id": 5, "text": "x"}]}
+    assert validate_payload(frame, app=True) is frame
+    with pytest.raises(UIError, match="run"):
+        validate_payload(frame)                                  # a tool or a brain turn cannot name a handler
+    for bad in (
+        {"type": "button", "id": 1, "label": "x", "on_click": {"run": "ls"}},                        # an app names no command
+        {"type": "button", "id": 1, "label": "x", "on_click": {"ask": "hi"}},
+        {"type": "button", "id": 1, "label": "x", "on_click": {"on": ""}},
+        {"type": "button", "id": 1, "label": "x", "on_click": {"on": "h", "with": [[1]]}},
+        {"type": "button", "id": 1, "label": "x", "on_click": {"on": "h", "with": [1] * 9}},
+        {"type": "button", "id": 1, "label": "x", "on_click": {"on": "h", "with": ["x" * 401]}},
+        {"type": "button", "id": 1, "label": "x", "on_click": {"on": "h", "run": "ls"}},
+        {"type": "button", "label": "x", "on_click": {"on": "h"}},                                    # every block carries the id of its template
+        {"type": "button", "id": True, "label": "x", "on_click": {"on": "h"}},
+        {"type": "html", "id": 1, "html": "<b>x</b>"},                                               # html never runs in an app
+    ):
+        with pytest.raises(UIError):
+            validate_payload({"title": "T", "blocks": [bad]}, app=True)
+
+
+def test_a_buttons_callback_is_chosen_by_item_index():
+    assert callback_of(NEW_BLOCKS, 2, 0) == {"run": "ls"} and callback_of(NEW_BLOCKS, 2, 1) == {"ask": "why {x}"}
+    for event in (None, -1, 2, True, "0", 1.0, 10 ** 20):
+        with pytest.raises(UIError):
+            callback_of(NEW_BLOCKS, 2, event)
+    assert resolve_callback(callback_of(NEW_BLOCKS, 2, 1), {"x": "y"}) == ("ask", "why y")
+    assert callback_of(NEW_BLOCKS, 5) == {"run": "ls"}                    # the other block types are as before
+
+
 def test_find_payload_and_ui1_convention():
     assert find_payload("hello\nUI1 " + json.dumps(GOOD) + "\nbye") == GOOD
     assert find_payload("no ui here") is None
@@ -178,3 +239,17 @@ def test_the_names_of_remove_and_rename_are_matched_whole_too(kind, field):
     for bad in ("htop\n", "top\n\n"):
         with pytest.raises(ActionError):
             parse_reply(act({**ok, field: bad}))
+
+
+def test_the_desktop_actions_are_checked_before_anything_judges_them():
+    good = {"kind": "app", "name": "tally", "def": {"title": "T", "state": {"n": 0}, "view": [{"type": "text", "text": "=str(n)"}]}}
+    acts = parse_reply(json.dumps({"say": "ok", "actions": [good, {"kind": "remove_app", "name": "tally"}, {"kind": "open_app", "name": "tally"},
+                                                            {"kind": "desk", "set": {"autostart": ["tally"]}}, {"kind": "style", "set": {"density": "compact"}}]})).actions
+    assert [a.kind for a in acts] == ["app", "remove_app", "open_app", "desk", "style"] and acts[0].args["def"]["title"] == "T"
+    bad = [({**good, "name": "Not A Name"}, "name"), ({**good, "name": ""}, "name"), ({**good, "def": {}}, "def"), ({**good, "def": "text"}, "def"),
+           ({**good, "def": {"title": "T", "view": "x"}}, "view"), ({"kind": "app", "name": "t"}, "def"), ({"kind": "remove_app"}, "name"),
+           ({"kind": "desk", "set": {}}, "set"), ({"kind": "style", "set": []}, "set"), ({"kind": "style"}, "set"),
+           ({**good, "def": {"title": "T", "view": [{"type": "text", "text": "x"}], "pad": "x" * 70000}}, "65536")]
+    for action, why in bad:
+        with pytest.raises(ActionError, match=why):
+            parse_reply(json.dumps({"say": "x", "actions": [action]}))

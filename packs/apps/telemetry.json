@@ -1,0 +1,118 @@
+{
+ "name": "telemetry",
+ "def": {
+  "title": "tmk telemetry",
+  "about": "How tmk is doing: tokens per turn, speed, local weights against brains, brain calls and context used.",
+  "icon": "chart",
+  "key": "f8",
+  "window": {
+   "w": 420,
+   "h": 620
+  },
+  "tick": 2000,
+  "data": {
+   "tele": "tmk.telemetry",
+   "snap": "tmk.stats"
+  },
+  "view": [
+   {
+    "type": "display",
+    "span": 4,
+    "text": "=fmt(tele.tok_s, 0)",
+    "sub": "tokens per second"
+   },
+   {
+    "type": "display",
+    "span": 4,
+    "text": "=pct(snap.turns.local_pct, 0)",
+    "sub": "turns answered locally",
+    "tone": "ok"
+   },
+   {
+    "type": "display",
+    "span": 4,
+    "text": "=fmt(tele.brain_calls, 0)",
+    "sub": "brain calls"
+   },
+   {
+    "type": "meters",
+    "items": [
+     {
+      "label": "local",
+      "value": "=snap.turns.local / (snap.turns.local + snap.turns.brain) if snap.turns.local + snap.turns.brain > 0 else None",
+      "text": "=fmt(snap.turns.local, 0) + \" turns\"",
+      "tone": "ok"
+     },
+     {
+      "label": "brains",
+      "value": "=snap.turns.brain / (snap.turns.local + snap.turns.brain) if snap.turns.local + snap.turns.brain > 0 else None",
+      "text": "=fmt(snap.turns.brain, 0) + \" turns\"",
+      "tone": "accent"
+     }
+    ]
+   },
+   {
+    "type": "text",
+    "text": "Tokens per turn",
+    "tone": "dim"
+   },
+   {
+    "type": "chart",
+    "kind": "line",
+    "height": "m",
+    "labels": {
+     "each": "=snap.series",
+     "item": "=clock(it.t, \"%H:%M:%S\")"
+    },
+    "series": [
+     {
+      "name": "tokens",
+      "values": {
+       "each": "=snap.series",
+       "item": "=if_none(it.tokens, 0)"
+      }
+     }
+    ]
+   },
+   {
+    "type": "text",
+    "text": "Speed (tokens per second)",
+    "tone": "dim"
+   },
+   {
+    "type": "chart",
+    "kind": "line",
+    "height": "s",
+    "labels": {
+     "each": "=snap.speed",
+     "item": "=clock(it.t, \"%H:%M:%S\")"
+    },
+    "series": [
+     {
+      "name": "tok/s",
+      "values": {
+       "each": "=snap.speed",
+       "item": "=if_none(it.tok_s, 0)"
+      }
+     }
+    ]
+   },
+   {
+    "type": "meters",
+    "items": [
+     {
+      "label": "context",
+      "value": "=clamp(tele.context_tokens / 199000000, 0, 1)",
+      "text": "=fmt(tele.context_tokens / 1000000, 1) + \"M of 199M tokens\"",
+      "tone": "=\"warn\" if tele.context_tokens > 150000000 else \"accent\""
+     }
+    ]
+   },
+   {
+    "type": "text",
+    "tone": "dim",
+    "text": "=\"session total \" + fmt(snap.tokens, 0) + \" tokens   brain \" + str(tele.brain) + \"   a brain turn takes \" + fmt(snap.brain_seconds, 1) + \" s\""
+   }
+  ]
+ }
+}

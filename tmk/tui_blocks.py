@@ -1,0 +1,551 @@
+"""The blocks of tmk/ui_schema.py as terminal widgets, for the transcript, the canvas and the app windows of tmk/tui_windows.py alike.
+
+A builder takes (block, ref) and makes one widget; `ref` says whose block it is ((uid, index) in a card, (window, block id) in a window). A
+widget that is used posts `Activate`; whoever owns the card or window turns it into a callback (the cockpit's `ui_event`, or `Desktop.event`).
+A window keeps its widgets between frames: `accepts(block)` says whether a new block of the same id can go into the widget it has, and
+`set_block(block)` puts it in place without touching the focus, the caret, a half typed field or the scroll position. Everything the widgets
+draw by themselves (display, meters, chart) is one rich Text for the width it has: a block that did not change draws nothing.
+
+Large figures are a 3 row font of box lines (BIG), shown when the window says there is room (`roomy`) and the figure fits with a column to spare, else bold text.
+Meters are bars of eighth blocks that flow into columns when there are many; charts are braille area/line plots with a scale on the left (btop's
+look), or horizontal bars. Text from outside passes `clean` before it is drawn."""
+
+from __future__ import annotations
+
+import re
+import textwrap
+from typing import ClassVar
+
+from rich.cells import cell_len, set_cell_size
+from rich.style import Style
+from rich.text import Text
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical
+from textual.content import Content
+from textual.message import Message
+from textual.widgets import Button, Checkbox, DataTable, Input, Label, Select, Static
+
+from .panels import Paint, caption, clean, num, short
+
+MAX_CHARS = 20000     # per text block: a runaway output must not freeze the screen
+CAP = {"card": 12, "window": 20}   # rows a table shows before it scrolls
+EIGHTHS = " ▏▎▍▌▋▊▉"
+MIN_BAR = 3                             # the narrowest bar of a meter
+HEIGHTS = {"s": 3, "m": 5, "l": 8}      # chart rows when there is room
+SMALL = {"s": 2, "m": 3, "l": 5}        # and when there is not
+TONES = ("accent", "ok", "warn", "err", "dim")
+_DOT = ((0x01, 0x08), (0x02, 0x10), (0x04, 0x20), (0x40, 0x80))   # braille dot bits by [row][column] of a cell
+
+BIG = {   # the large figures: 3 rows, 3 cells wide (a separator is narrower)
+    "0": ("┏━┓", "┃ ┃", "┗━┛"), "1": ("╺┓ ", " ┃ ", "╺┻╸"), "2": ("╺━┓", "┏━┛", "┗━╸"), "3": ("╺━┓", " ━┫", "╺━┛"),
+    "4": ("╻ ╻", "┗━┫", "  ╹"), "5": ("┏━╸", "┗━┓", "╺━┛"), "6": ("┏━╸", "┣━┓", "┗━┛"), "7": ("╺━┓", "  ┃", "  ╹"),
+    "8": ("┏━┓", "┣━┫", "┗━┛"), "9": ("┏━┓", "┗━┫", "╺━┛"), ".": (" ", " ", "▪"), ",": (" ", " ", "▝"), ":": (" ", "▪", "▪"),
+    "-": ("   ", "╺━╸", "   "), "+": ("   ", "╺╋╸", "   "), "%": ("o ╱", " ╱ ", "╱ o"), "/": ("  ╱", " ╱ ", "╱  "), " ": ("  ", "  ", "  "),
+}
+BIG["−"] = BIG["-"]
+
+
+def clip(s: str) -> str:
+    return s if len(s) <= MAX_CHARS else s[:MAX_CHARS] + f"\n[... {len(s) - MAX_CHARS} more characters]"
+
+
+class Activate(Message):
+    """A block was used: its `ref`, the `item` of a buttons block, the `row` of a table, the `values` of a form (or a table row's cells)."""
+
+    def __init__(self, ref, item=None, values=None, row=None):
+        super().__init__()
+        self.ref, self.item, self.values, self.row = ref, item, values, row
+
+
+# ---- text drawn for its width ------------------------------------------------------------------------------------------------------
+class Drawn(Static):
+    """A block that is one rich Text for the width it has: `draw(width, paint)`. `set_block` redraws only when the block changed, and the
+    owner calls `redraw()` when the theme does. `roomy` is the window's word that large things fit."""
+    btype = ""
+
+    def __init__(self, b, ref=None):
+        super().__init__(markup=False, classes="blk")
+        self.b, self.ref, self.roomy = b, ref, False
+
+    def accepts(self, b) -> bool:
+        return True
+
+    def set_block(self, b):
+        if b != self.b:
+            self.b = b
+            self.redraw()
+
+    def set_roomy(self, roomy: bool):
+        if roomy != self.roomy:
+            self.roomy = roomy
+            self.redraw()
+
+    def redraw(self):
+        if self.content_size.width > 0 and self.is_attached:
+            self.update(self.draw(self.content_size.width, Paint(getattr(self.app, "ink", None))))
+
+    def on_resize(self, event=None):
+        self.redraw()
+
+    def on_mount(self):
+        self.redraw()
+
+    def draw(self, width: int, p: Paint) -> Text:
+        raise NotImplementedError
+
+
+def _tone(b, default=None):
+    t = b.get("tone")
+    return t if t in TONES else default
+
+
+class TextBlock(Drawn):
+    btype = "text"
+
+    def draw(self, width, p):
+        t = p(clip(clean(self.b.get("text", ""))), _tone(self.b))
+        t.no_wrap = False      # a text block wraps
+        return t
+
+
+class Notice(Drawn):
+    """An image or an html mini-app: a terminal cannot show it."""
+    btype = "image"
+
+    def draw(self, width, p):
+        b = self.b
+        what = f"[image: {clean(b.get('alt') or 'no description')}]" if b.get("type") == "image" else "[html mini-app]"
+        return p(f"{what} open it with --ui")
+
+
+def _figure(text: str):
+    """(label, figure) when the text ends in something the large font can draw ("CPU 37%" -> "CPU", "37%"), else ("", "")."""
+    head, _, last = text.rpartition(" ")
+    for label, fig in ((head, last), ("", text)):
+        if fig and any(c.isdigit() for c in fig) and all(c in BIG for c in fig):
+            return label.strip(), fig
+    return "", ""
+
+
+def big(fig: str) -> list[str]:
+    """The three rows of a figure in the large font."""
+    return ["".join(BIG[c][r] + " " for c in fig).rstrip() for r in range(3)]
+
+
+class Display(Drawn):
+    btype = "display"
+
+    def draw(self, width, p):
+        b = self.b
+        text, sub, role = clean(b.get("text", "")), clean(b.get("sub", "")), _tone(b)
+        label, fig = _figure(text)
+        rows = big(fig) if fig and self.roomy else []
+        if rows and max(map(cell_len, rows)) < width:        # one column stays free, so the figure of the next block in a row is not read as its next digit
+            lines = ([p(label, "dim")] if label else []) + [p(r, role, True) for r in rows]
+        else:
+            lines = [p(ln, role, True) for ln in textwrap.wrap(text, max(width, 4)) or [""]]
+        lines += [p(ln, "dim") for ln in textwrap.wrap(sub, max(width, 4))]
+        for ln in lines:
+            ln.align(b.get("align", "left"), width)
+        out = Text("\n").join(lines)
+        out.no_wrap = True
+        return out
+
+
+# ---- meters ------------------------------------------------------------------------------------------------------------------------
+def eighths(value, n: int) -> str:
+    """A bar of `n` cells filled to `value` (0..1) in eighth blocks: a value above zero shows at least a sliver."""
+    k = round(max(0.0, min(1.0, value)) * n * 8)
+    k = max(k, 1) if value and value > 0 else k
+    return "█" * (k // 8) + EIGHTHS[k % 8] * (k % 8 > 0)
+
+
+def _cell(p, m, lw, tw, bw) -> Text:
+    """label, a bar of eighth blocks on a track, the text: `C0 ████▌    60%`. On the Omarchy palette the empty part is a darker track; in the
+    terminal's own colours (no track colour to pick) it is a thin dim line, so it never looks as bright as the bar."""
+    v, role = num(m.get("value")), _tone(m, "accent")
+    track = p.ink.get("raised")
+    k = round(max(0.0, min(1.0, v)) * bw * 8) if v is not None else 0
+    k = max(k, 1) if v else k
+    color = p.ink.get(role) if role != "dim" else p.ink.get("dim") or p.ink.get("line")
+    bar = Text(no_wrap=True)
+    bar.append("█" * (k // 8), Style(color=color, bgcolor=track))
+    if k % 8:
+        bar.append(EIGHTHS[k % 8], Style(color=p.ink.get(role), bgcolor=track))
+    rest = bw - cell_len(bar.plain)
+    bar.append(" " * rest if track else "─" * rest, Style(bgcolor=track) if track else Style(dim=True))
+    text = clean(m.get("text") or (f"{round(v * 100)}%" if v is not None else "-"))
+    text = " " * (tw - cell_len(text)) + text if cell_len(text) <= tw else set_cell_size(text, tw)
+    return Text.assemble(p(set_cell_size(clean(m["label"]), lw), "dim"), " ", bar, " ", p(text))
+
+
+class Meters(Drawn):
+    btype = "meters"
+
+    def draw(self, width, p):
+        items = [m for m in self.b.get("items", []) if isinstance(m, dict)]
+        need_l = min(max((cell_len(clean(m["label"])) for m in items), default=1), 14)
+        need_t = max(max((cell_len(clean(m.get("text") or "-")) for m in items), default=3), 4)
+        cols = 1
+        while -(-len(items) // cols) > 6 and width // (cols + 1) >= max(21, need_l + need_t + 2 + MIN_BAR):   # many meters flow into columns, like btop's cores
+            cols += 1
+        cw = (width - 2 * (cols - 1)) // cols
+        tw = max(min(need_t, cw - 2 - MIN_BAR - min(need_l, 3)), 3)         # the text takes what it needs, then the label, and the bar gets the rest
+        lw = max(min(need_l, cw - 2 - MIN_BAR - tw), 0)
+        bw = max(cw - lw - tw - 2, MIN_BAR)
+        per = -(-len(items) // cols) or 1
+        lines = []
+        for r in range(per):
+            cells = [_cell(p, items[c * per + r], lw, tw, bw) for c in range(cols) if c * per + r < len(items)]
+            lines.append(Text("  ").join(cells))
+        out = Text("\n").join(lines)
+        out.no_wrap = True
+        return out
+
+
+# ---- charts ------------------------------------------------------------------------------------------------------------------------
+def _resample(vals, n: int):
+    """`vals` stretched or thinned to n points by linear interpolation (None stays a gap)."""
+    if not vals:
+        return [None] * n
+    if len(vals) == 1 or n == 1:
+        return [vals[-1]] * n
+    out = []
+    for k in range(n):
+        t = k * (len(vals) - 1) / (n - 1)
+        i = min(int(t), len(vals) - 2)
+        a, b = vals[i], vals[i + 1]
+        out.append(None if a is None or b is None else a + (b - a) * (t - i))
+    return out
+
+
+def plot(series, cols: int, rows: int, lo: float, top: float, fill: bool):
+    """Braille cells for the series (lists of numbers or None): 2 x 4 dots a cell, newest right. Returns rows x cols of (bits, series index)."""
+    px, ph = 2 * cols, 4 * rows
+    cells = [[[0, 0] for _ in range(cols)] for _ in range(rows)]
+    span = (top - lo) or 1.0
+    for s, vals in enumerate(series):
+        prev = None
+        for x, v in enumerate(_resample(vals, px)):
+            if v is None:
+                prev = None
+                continue
+            h = max(0, min(ph, round((v - lo) / span * ph)))
+            ys = range(max(h, 1)) if fill else range(max(min(prev, h) if prev is not None else h, 0), max(prev or 0, h) + 1) if prev is not None else [max(h - 1, 0)]
+            prev = h
+            for y in ys:
+                ty = ph - 1 - min(y, ph - 1)
+                cell = cells[ty // 4][x // 2]
+                cell[0] |= _DOT[ty % 4][x % 2]
+                cell[1] = s
+    return cells
+
+
+def _legend(p, series, width) -> Text:
+    out = Text(no_wrap=True)
+    for s, ser in enumerate(series):
+        vals = [num(v) for v in ser["values"]]
+        last = next((v for v in reversed(vals) if v is not None), None)
+        out.append("■ ", Style(color=p.series(s)))
+        out.append(f"{clean(ser['name'])} {short(last)}   ", Style(dim=True) if not p.ink.get("dim") else Style(color=p.ink["dim"]))
+    out.truncate(width, overflow="ellipsis")
+    return out
+
+
+class Chart(Drawn):
+    btype = "chart"
+
+    def draw(self, width, p):
+        b = self.b
+        series = [{"name": s["name"], "values": s["values"]} for s in b.get("series", [])]
+        if not series:
+            return p("no data", "dim")
+        if b.get("kind") == "bar":
+            return self.bars(b, series, width, p)
+        vals = [[num(v) for v in s["values"]] for s in series]
+        flat = [v for ser in vals for v in ser if v is not None]
+        lo = min(0.0, min(flat, default=0.0))
+        top = num(b.get("max")) or max(flat, default=0.0) or 1.0
+        rows = (HEIGHTS if self.roomy else SMALL)[b.get("height", "m")]
+        gutter = max(len(short(top)), len(short(lo))) + 1 if width >= 24 else 0
+        cells = plot(vals, max(width - gutter, 4), rows, lo, top, fill=len(series) == 1)
+        lines = []
+        for r, row in enumerate(cells):
+            ln = Text(no_wrap=True)
+            if gutter:
+                ln.append((short(top) if r == 0 else short(lo) if r == rows - 1 else "").rjust(gutter - 1) + " ", Style(color=p.ink.get("dim"), dim=not p.ink.get("dim")))
+            for bits, s in row:
+                ln.append(chr(0x2800 + bits) if bits else " ", Style(color=p.series(s)) if bits else None)
+            lines.append(ln)
+        lines.append(_legend(p, series, width))
+        labels = [clean(x) for x in b.get("labels", [])]
+        span = f"{labels[0]} .. {labels[-1]}" if labels else ""
+        if span and lines[-1].cell_len + 1 + cell_len(span) <= width:      # at the right of the legend, when both fit
+            lines[-1].append(p(span.rjust(width - lines[-1].cell_len), "dim"))
+        out = Text("\n").join(lines)
+        out.no_wrap = True
+        return out
+
+    @staticmethod
+    def bars(b, series, width, p):
+        labels = [clean(x) for x in b.get("labels", [])]
+        out = []
+        for s, ser in enumerate(series):
+            vals = [num(v) or 0.0 for v in ser["values"]]
+            top = num(b.get("max")) or max((abs(v) for v in vals), default=0) or 1.0
+            out.append(p(clean(ser["name"]), "dim"))
+            vw = max(len(f"{v:g}") for v in vals) if vals else 0
+            lw = max(min(max(map(cell_len, labels), default=0), 16, width - vw - 4 - MIN_BAR), 0)      # `  name bar value`: 4 cells of margin and gaps
+            bw = max(width - lw - vw - 4, MIN_BAR)
+            for name, v in zip(labels, vals, strict=False):
+                out.append(Text.assemble(f"  {set_cell_size(name, lw)} ", Text(eighths(abs(v) / top, bw), Style(color=p.series(s))), f" {v:g}"))
+        out = Text("\n").join(out)
+        out.no_wrap = True
+        return out
+
+
+# ---- buttons -----------------------------------------------------------------------------------------------------------------------
+class Tile(Static):
+    """One button of a buttons block: a click, Enter or Space on it uses it, the arrows move to its neighbours. A click does not take the
+    focus (the window keeps it, so the keys an app declares go on working)."""
+    can_focus = True
+    BINDINGS: ClassVar[list] = [Binding("enter,space", "press", show=False), Binding("left", "move(-1, 0)", show=False), Binding("right", "move(1, 0)", show=False),
+                Binding("up", "move(0, -1)", show=False), Binding("down", "move(0, 1)", show=False)]
+
+    def __init__(self, item, index):
+        super().__init__(Content(clean(item["label"])), markup=False, classes="tile")
+        self.index, self.tiles = index, None
+        self.set_item(item)
+
+    def set_item(self, item):
+        self.update(Content(clean(item["label"])))
+        for t in TONES:
+            self.set_class(item.get("tone") == t, f"-{t}")
+
+    def focus_on_click(self) -> bool:
+        return False
+
+    def on_click(self, event):
+        event.stop()
+        self.action_press()
+
+    def action_press(self):
+        self.tiles.use(self.index)
+
+    def action_move(self, dx: int, dy: int):
+        to = self.index + dx + dy * self.tiles.cols
+        if 0 <= to < len(self.tiles.tiles):
+            self.tiles.tiles[to].focus()
+
+
+class Tiles(Vertical):
+    """The buttons block: rows of Tiles, `columns` to a row, an item's `span` of them wide."""
+    btype = "buttons"
+
+    def __init__(self, b, ref=None):
+        cols, tiles, rows, used = min(max(int(b.get("columns") or 1), 1), 12), [], [], []
+        for n, it in enumerate(b["items"]):
+            span = min(max(int(it.get("span") or 1), 1), cols)
+            if not rows or used[-1] + span > cols:
+                rows.append([])
+                used.append(0)
+            t = Tile(it, n)
+            t.styles.width = f"{span}fr"
+            rows[-1].append(t)
+            tiles.append(t)
+            used[-1] += span
+        for r, u in zip(rows, used, strict=True):
+            if u < cols:      # a short row keeps the columns of the others
+                gap = Static(classes="tgap")
+                gap.styles.width = f"{cols - u}fr"
+                r.append(gap)
+        super().__init__(*[Horizontal(*r, classes="trow") for r in rows], classes="blk tiles")
+        self.b, self.ref, self.roomy, self.cols, self.tiles = b, ref, False, cols, tiles
+        for t in tiles:
+            t.tiles = self
+
+    def accepts(self, b) -> bool:
+        return len(b["items"]) == len(self.b["items"]) and b.get("columns") == self.b.get("columns") \
+            and [i.get("span") for i in b["items"]] == [i.get("span") for i in self.b["items"]]
+
+    def set_block(self, b):
+        if b != self.b:
+            self.b = b
+            for t, it in zip(self.tiles, b["items"], strict=False):
+                t.set_item(it)
+
+    def set_roomy(self, roomy: bool):
+        self.roomy = roomy
+        self.set_class(roomy, "-tall")
+
+    def use(self, index: int):
+        self.post_message(Activate(self.ref, item=index))
+
+    def redraw(self):
+        pass
+
+
+# ---- tables, forms, one button -----------------------------------------------------------------------------------------------------
+class Rows(DataTable):
+    """A table block: cells are literal text; Enter or a click on a row fires `on_row`. A new block of the same columns refills it and keeps
+    the cursor row and the scroll position."""
+    btype = "table"
+
+    def __init__(self, b, ref=None, cap=CAP["card"]):
+        super().__init__(cursor_type="row", classes="blk")
+        self.ref, self.b, self.cap, self.roomy = ref, b, cap, False
+        self.add_columns(*[Text(clean(c)) for c in b["columns"]])
+        self.fill(b)
+
+    def fill(self, b):
+        for i, row in enumerate(b["rows"]):
+            self.add_row(*[Text(clean(c)) for c in row], key=str(i))
+        self.styles.height = min(len(b["rows"]) + 1, self.cap)
+
+    def accepts(self, b) -> bool:
+        return b["columns"] == self.b["columns"]
+
+    def set_block(self, b):
+        if b == self.b:
+            return
+        row, top = self.cursor_row, self.scroll_y
+        self.b = b
+        self.clear()
+        self.fill(b)
+        if b["rows"]:
+            self.move_cursor(row=min(row, len(b["rows"]) - 1), animate=False)
+        self.scroll_to(y=top, animate=False)
+
+    def set_roomy(self, roomy: bool):
+        self.roomy = roomy
+
+    def on_data_table_row_selected(self, event: DataTable.RowSelected):
+        event.stop()
+        if "on_row" in self.b:
+            i = int(event.row_key.value)
+            row = self.b["rows"][i]
+            self.post_message(Activate(self.ref, values={**{str(k): v for k, v in enumerate(row)}, **dict(zip(self.b["columns"], row, strict=False))}, row=i))
+
+
+class Btn(Button):
+    """A button block."""
+    btype = "button"
+
+    def __init__(self, b, ref=None):
+        super().__init__(caption(b["label"]), compact=True, classes="blk")
+        self.b, self.ref, self.roomy = b, ref, False
+        self.styles.width = "auto"      # one button is as wide as its label and stands at the left, as it always did
+
+    def accepts(self, b) -> bool:
+        return True
+
+    def set_block(self, b):
+        if b != self.b:
+            self.b = b
+            self.label = caption(b["label"])
+
+    def set_roomy(self, roomy: bool):
+        self.roomy = roomy
+
+    def on_button_pressed(self, event: Button.Pressed):
+        event.stop()
+        self.post_message(Activate(self.ref))
+
+
+class Form(Vertical):
+    """Fields and one submit button; `values()` is what the callback template is filled from."""
+    btype = "form"
+
+    def __init__(self, b, ref):
+        super().__init__(classes="form blk")
+        self.ref, self.fields, self.b, self.roomy = ref, {}, b, False
+        for f in b["fields"]:
+            kind, val = f.get("type", "text"), f.get("value")
+            if kind == "checkbox":
+                w = Checkbox(Content(clean(f.get("label") or f["name"])), bool(val), compact=True)
+            elif kind == "select":
+                opts = [clean(o) for o in f["options"]]
+                w = Select([(Text(o), o) for o in opts], allow_blank=False, compact=True,
+                           value=clean(val) if clean(val) in opts else opts[0])
+            else:
+                w = Input("" if val is None else clean(val), type="number" if kind == "number" else "text", compact=True)
+            self.fields[f["name"]] = (kind, w)
+
+    def compose(self):
+        for f in self.b["fields"]:
+            kind, w = self.fields[f["name"]]
+            if kind != "checkbox":
+                yield Label(Content(clean(f.get("label") or f["name"])))
+            yield w
+        yield Button(caption(self.b.get("submit_label") or "Submit"), compact=True)
+
+    @staticmethod
+    def shape(b):
+        return [(f["name"], f.get("type", "text"), tuple(f.get("options") or ()), f.get("label")) for f in b["fields"]]
+
+    def accepts(self, b) -> bool:
+        return self.shape(b) == self.shape(self.b)
+
+    def set_block(self, b):
+        """A field takes the value the app now says only when that changed since the last frame and the user is not typing in it."""
+        old = {f["name"]: f.get("value") for f in self.b["fields"]}
+        for f in b["fields"]:
+            kind, w = self.fields[f["name"]]
+            if f.get("value") != old[f["name"]] and not w.has_focus and kind in ("text", "number"):
+                w.value = "" if f.get("value") is None else clean(f["value"])
+        self.b = b
+
+    def set_roomy(self, roomy: bool):
+        self.roomy = roomy
+
+    def values(self) -> dict:
+        out = {}
+        for name, (kind, w) in self.fields.items():
+            v = w.value
+            if kind == "number":
+                v = int(v) if re.fullmatch(r"-?\d+", v or "") else float(v) if re.fullmatch(r"-?\d*\.\d+", v or "") else ""
+            out[name] = "" if kind == "select" and not isinstance(v, str) else v
+        return out
+
+    def on_button_pressed(self, event: Button.Pressed):
+        event.stop()
+        self.post_message(Activate(self.ref, values=self.values()))
+
+    def on_input_submitted(self, event: Input.Submitted):
+        event.stop()
+        self.post_message(Activate(self.ref, values=self.values()))
+
+
+def make_card(ev) -> Vertical:
+    """The widgets of a `ui` event as one bordered card, for the transcript and the canvas alike. Raises on a payload it cannot show."""
+    p, uid = ev.get("payload") or {}, ev.get("ui")
+    card = Vertical(*[BUILDERS[b["type"]](b, (uid, i)) for i, b in enumerate(p.get("blocks", []))], classes="ui")
+    card.border_title = clean(p.get("title", "ui")) + (f"  (pinned as {clean(ev['pinned'])})" if ev.get("pinned") else "")
+    return card
+
+
+BUILDERS = {"text": TextBlock, "display": Display, "meters": Meters, "chart": Chart, "buttons": Tiles, "table": Rows, "form": Form, "button": Btn,
+            "image": Notice, "html": Notice}
+
+CSS = """
+.blk { width: 1fr; height: auto; }
+.trow { height: auto; }
+.tile { height: 1; margin: 0 1 0 0; content-align: center middle; text-align: center; background: $tmk-raised; color: $tmk-fg; text-style: $tmk-tile-style; }
+.tgap { height: 1; }
+.tile:hover { background: $tmk-line; text-style: $tmk-tile-style; }
+.tile:focus { background: $tmk-chip-bg; color: $tmk-chip-fg; text-style: $tmk-tile-focus; }
+.tile.-accent { color: $tmk-accent; }
+.tile.-ok { color: $tmk-ok; }
+.tile.-warn { color: $tmk-warn; }
+.tile.-err { color: $tmk-err; }
+.tile.-dim { color: $tmk-dim; text-style: $tmk-dim-style; }
+.tiles.-tall .tile { height: 3; }
+.tiles.-tall .trow { margin-bottom: 1; }
+/* the terminal's own colours have no raised shade to fill a tile with, and a reverse bar is no tile: a bordered box, whose label is the default colour on
+   the default background and the border the one grey the lines have, shows on a dark and on a light terminal alike */
+Screen.-plain .tile { height: 3; border: round $tmk-line; padding: 0; }
+Screen.-plain .tile:hover { background: $tmk-raised; border: round $tmk-fg; }
+Screen.-plain .tile:focus { border: heavy $tmk-fg; }
+Screen.-plain .tgap { height: 3; }
+Screen.-plain .tiles.-tall .trow { margin-bottom: 0; }
+"""

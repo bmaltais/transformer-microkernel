@@ -82,7 +82,7 @@ class Trust(IntEnum):
 # effect -> the least trust that may cause it. Base ROM and security.tmk are in no row: nothing may change them.
 NEEDS = MappingProxyType({
     "read": Trust.WEB, "show": Trust.WEB, "fetch": Trust.WEB,
-    "files": Trust.MODEL, "code": Trust.MODEL, "notes": Trust.MODEL, "reflex": Trust.MODEL,
+    "files": Trust.MODEL, "code": Trust.MODEL, "notes": Trust.MODEL, "reflex": Trust.MODEL, "ui": Trust.MODEL,
     "memory": Trust.KEYBOARD, "policy": Trust.KEYBOARD, "pack": Trust.KEYBOARD,
 })
 
@@ -692,14 +692,15 @@ class Labels:
 # ------------------------------------------------------------------------------------------------------------------ security.tmk
 SECURITY_NAME = "security.tmk"
 # newest first; a change to the rules adds a line here, and the rules' body (which holds a digest of the detectors) changes with it
-HISTORY = (("2026-12-13T18:00:00Z", "names a tool chose from web text are marked (name_provenance): ls, ll and pwd that print one are web, a prompt leaves it out"),
+HISTORY = (("2026-12-13T20:00:00Z", "names a tool chose from web text are marked (name_provenance): ls, ll and pwd that print one are web, a prompt leaves it out"),
+           ("2026-12-13T18:00:00Z", "a new effect: ui (the apps, the function keys and the look) needs model trust, so a brain that web text shaped is held"),
            ("2026-12-13T12:00:00Z", "a query credential is its own kind (a typed curl may send its own), URL-escaped forms in both cases, curl -uNAME:SECRET"),
            ("2026-12-13T00:00:00Z", "first rules: trust levels, effects, secret detectors, provenance labels, pack isolation"),)
 SUMMARY = ("The rules that keep secrets on this machine and untrusted text from acting: trust levels, what each effect needs, "
            "what counts as a secret, file provenance, packs.")
 GROUPS = (
     ("trust", "Four levels: web 0, model 1, local 2, keyboard 3. An action has the lowest trust of its author and of all it had read."),
-    ("effects", "Each effect needs a least trust: read, show, fetch web; files, code, notes, reflex model; memory, policy, pack keyboard."),
+    ("effects", "Each effect needs a least trust: read, show, fetch web; files, code, notes, reflex, ui model; memory, policy, pack keyboard."),
     ("secrets", "Keys, tokens, passwords, cards, ids, emails and secret environment values never reach a brain as they are."),
     ("provenance", "Files carry a label (/sys/provenance.json); a file written from the web is web, and its readers are web too. So is a name a tool chose from web text."),
     ("export", "A pack is exported only when no secret is found in it; a hidden source would be a broken tool, so it is refused."),

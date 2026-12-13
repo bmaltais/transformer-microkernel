@@ -169,7 +169,7 @@ built dice (dice)
 - **Keys:** Up/Down history, Ctrl+R search, Tab completion. Ctrl+C cancels the running turn and rolls the kernel back.
 - **Function keys** (`--tui`, listed in the bottom bar, also clickable): F1 help, F2 stats, F3 canvas (the UIs drawn so far and your pins),
   F4 brains, F5 layers and tools, F10 quit. The same key or Esc closes a panel. From 100 columns a panel opens beside the transcript,
-  below that it takes its place. In the browser, F2 or the Stats button opens the stats.
+  below that it takes its place. In the browser, F2 or the Stats button opens the stats (`:key F2 none` frees the key).
 - **Stats** are live: tokens per turn, tok/s, the share of turns the local weights did without a brain, latency per command, memory and
   direct memory access, active layers and tools.
 - **Omarchy:** on an [Omarchy](https://omarchy.org) desktop both frontends take the colours of the active theme and follow `omarchy theme set`
@@ -197,6 +197,56 @@ set `fs_bytes` and `fs_files`. Without a state dir (the batch runner) the ramfs 
 `malloc`. The kernel it grows into is protected: a compiled tool can only store into its own 128 KiB of RAM, so a wild pointer changes
 nothing else. The subset is in the comment at the top of `kernel/builtins/tc.c`. What
 you type or attach goes to the brain you configured, with what looks like a secret hidden; pictures are sent as they are.
+
+### App windows (`--tui`, `--ui`)
+
+The cockpit can show small **apps** as windows next to the prompt, in the terminal and in the browser alike. An app is data, never code: a
+view, a little state and what each click or key does. Three ship with tmk-os and are installed the first time you open them: a calculator
+(`calc`), a system monitor (`sysmon`: CPU, memory, disk, network, GPU and processes) and `telemetry` (tokens, speed, brain calls). With no
+`ui.tmk` yet, the cockpit looks as it always did, plus one way in: F6 in the terminal, the **Apps** button in the browser.
+
+- **Open and close:** `:apps` lists them, `:app calc` opens one, `:close calc` (or `:close all`) closes. F6 opens the Apps list in the terminal
+  (Enter opens). In the browser the Apps button, Ctrl+Alt+Space or the Apps tile of the dock opens the launcher: type to search, Enter opens,
+  Esc closes. A row can take a function key or be removed there. The **Look** tile of the dock (and a row of the launcher) opens the look and layout menu.
+- **Function keys:** `:key F7 app:sysmon` makes F7 open that app, focus it when it is open and close it when it has the focus. F2 to F9 can be
+  set (`pin:NAME`, a panel such as `stats`, `none` or `default` too). F1 (help) and F10 (quit) stay. The terminal bar shows them. In the browser only
+  F2, F4, F7, F8 and F9 are taken (and not from the browser: F7 does not start caret browsing); F1, F3, F5, F6 and F10 to F12 stay the browser's. F7 pressed in
+  the prompt opens the app or moves the focus into it, and closes it only when pressed inside it.
+- **Keys in the terminal:** click or Ctrl+N to focus a window, drag its title to move it, its bottom-right corner to resize it. While a window has
+  the focus: Ctrl+Left and Ctrl+Right snap it to a half, Ctrl+Up maximizes, Ctrl+Down restores and then minimizes, Ctrl+T tiles every window,
+  Ctrl+W closes it, Esc goes back to the prompt. The keys an app declares (the calculator takes digits, Enter and Backspace) go to it.
+- **Keys in the browser:** drag the title bar, resize from any edge, drag to an edge or a corner to snap, double-click to maximize.
+  Ctrl+Alt with Left, Right (halves), Up (maximize), Down (restore, then minimize), 1 to 4 (quarters), T (tile), N (next), W (close), Space (launcher).
+  Esc goes from a window back to the prompt (on a narrow page, where a window fills the page, it steps aside). A button you click does not keep the focus,
+  the window does, so the keys an app declares (the calculator's Enter) still reach it. New windows open over the canvas half, in free room beside the open ones.
+  A window keeps the size you gave it when the page goes narrow and wide again.
+- **Ask a brain:** `make me an app called disk that shows how full / is, with a refresh button` is a typed request like any other. A brain may
+  make, replace or remove an app, open one, and change the keys, the layout and the look, only on a line you typed (never from a button or an app),
+  and what it wants to change shows first when web text shaped it (`:approve`). `:rm-app NAME` removes one with its keys.
+- **Write one yourself:** an app can be a folder of small commented files that stays its source: `:app examples/apps/counter` checks it, runs its tests and
+  installs it, and after an edit the same line updates the open window. The guide is [examples/apps](examples/apps/README.md).
+- **Restyle:** `:style` shows the settings. `:style theme nord`, `:style density roomy`, `:style font-size 14`, `:style radius 4`, `:style opacity 0.9`
+  and so on; `default` takes one out again. A few themes ship (mocha, latte, nord, gruvbox-dark, solarized-light, paper). `auto` follows the Omarchy theme
+  when there is one. In the browser, `:layout desktop` turns the page into a desktop (the console and the canvas become windows over a wallpaper,
+  with a dock); `:layout split` goes back to the prompt on the left and the canvas on the right. In the split page of the browser `layout.side` (20 to 60, in
+  `ui.tmk`; not set, the page is half and half) is the share of the canvas column, and the apps listed in `layout.panes` sit in that column above
+  the cards instead of floating over the page. In the desktop layout neither applies: every window floats.
+- **Undo:** `:undo-ui` goes back one change of the apps, the keys, the layout or the look, up to three in a row.
+- **Kept in** `ui.tmk` (apps, keys, layout, apps that open at start) and `style.tmk` (the look) in the state directory, mode 0600, each change with a rollback copy,
+  so a file that breaks is put aside and the last good one comes back. Edit one by hand and the open windows follow within a second.
+  `:layers` lists both; `explain ui` and `explain style` say what each offers and what changed last. Window positions are not kept in them: the browser
+  keeps them for the tab, the terminal until it ends.
+- **Data:** an app may show what this machine reads (`host.*`: CPU, memory, disk, network, processes, GPU) and tmk's own figures. Those readings never go to a
+  brain, so an app that shows them cannot ask one or run a command you can see. An app a brain made from web text runs as web text: what it asks to do waits for `:approve`.
+- **Pop-outs** (browser only): a window's title bar has a button that moves it into a browser window of its own. A policy decides how many at once, and none is
+  allowed until you say so. Make a policy file that is the `dev` profile with room for two, mount it, and start the browser cockpit with it:
+
+  ```bash
+  uv run python -c 'import json; from tmk.policy import DEV; print(json.dumps({**DEV.to_dict(), "name": "popouts", "summary": "dev, with pop-out windows", "popouts": 2}))' > popouts.json
+  uv run python run.py --policy popouts.json --ui      # prints "policy popouts: ..." and opens the cockpit; 0 to 8 windows
+  ```
+
+  The browser may ask you to allow pop-ups for the page. `--policy dev` (or `strict`, `offline`) takes the allowance away again from the next start.
 
 ### Self-Growing & Self-Optimizing Kernel (`--evolve`)
 
@@ -319,6 +369,11 @@ tmk/metrics.py, theme.py Figures of the stats panel; colours and font of an Omar
 tmk/security.py, policy.py, gate.py   Secrets, trust and the profiles that limit a brain
 tmk/manifest.py, introspect.py       What each layer says about itself; :layers and explain
 tmk/packs.py             Export, import, list and remove packs (python -m tmk.packs)
+tmk/uiexpr.py, apps.py   The expression language and the app definitions: apps are data, never code (M6)
+tmk/appspec.py           An app written as a folder of commented spec files, compiled into that definition (python -m tmk.appspec)
+tmk/uilayer.py, style.py ui.tmk and style.tmk: the apps, keys and layout; the look (M6)
+tmk/sources.py, desktop.py   What an app may read (host.*, tmk.*); the windows shared by both frontends (M6)
+tmk/tui_windows.py, tui_blocks.py   Terminal windows and the blocks as widgets (M6)
 tmk/assoc.py, reflex.py, memory.py   reflex.tmk and memory.tmk: the associative layer and the two layers on it (M4)
 tmk/trace.py, sleep.py, evo.py, shadow.py   trace.tmk, the idle passes, the arena and evo.tmk, copies of the state to try things in (M5)
 engine/tmk_engine.cpp    C++ inference engine (--threads / --jobs)

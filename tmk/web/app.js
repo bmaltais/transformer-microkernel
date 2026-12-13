@@ -29,9 +29,11 @@ function s(tag, props = {}, ...kids) {
 // The token arrives in the URL fragment (never sent to a server or a log), is kept per tab and leaves the address bar.
 // takeToken() runs at load and on every hashchange: pasting a new URL into the same tab only changes the fragment.
 let token = sessionStorage.getItem("tmk-token") || "";
+const popoutWin = (/[#&]popout=(w\d{1,9})/.exec(location.hash) || [])[1] || "";   // a pop-out page (desktop.js) shows this one window
 
-async function api(path, body) {
+async function api(path, body, ms) {                          // ms: give up on an answer that does not come in that time
   const opt = { headers: { "X-TMK-Token": token } };
+  if (ms) opt.signal = AbortSignal.timeout(ms);
   if (body !== undefined) {
     opt.method = "POST";
     opt.headers["Content-Type"] = "application/json";
@@ -118,6 +120,11 @@ function takeToken() {
   for (const r of uis.values()) r.card.remove();
   uis.clear();
   transcript.replaceChildren();
+  liveEl = null;
+  setBusy(false);
+  panelKey = "";
+  stats = null;
+  desk.reset();                                              // its windows, their ids and revs and the desktop's own counter are the old server's too
   paintEmpty();
   stream();                                                  // a no-op while the loop runs: it picks the new token up itself
 }
@@ -180,6 +187,9 @@ function parseSSE(chunk) {
     transcript.setAttribute("aria-busy", "false");
     transcript.scrollTop = transcript.scrollHeight;
     refreshState();
+    desk.sync().then(() => { for (const r of uis.values()) r.repaint(); });   // the desktop's messages are not replayed: a snapshot after every (re)connect; a card gets its Window button once it is known
+  } else if (type === "desk") {
+    try { desk.message(JSON.parse(data.join("\n"))); } catch (e) { console.error("bad desk message", e); }
   } else if (data.length) {
     try { onEvent(JSON.parse(data.join("\n"))); } catch (e) { console.error("bad event", e); }
   }
@@ -199,8 +209,9 @@ async function streamLoop() {
   let wait = 500;
   for (;;) {
     try {
-      const r = await fetch(`/api/events?since=${last}`, { headers: { "X-TMK-Token": token, "Last-Event-ID": String(last) } });
+      const r = await fetch(`/api/events?since=${last}${popoutWin ? "&popout=" + popoutWin : ""}`, { headers: { "X-TMK-Token": token, "Last-Event-ID": String(last) } });
       if (r.status === 401 || r.status === 403) return setConn("bad", "no access: open the URL printed at start");
+      if (r.status === 409) return setConn("bad", "this window cannot be popped out");
       if (!r.ok || !r.body) throw new Error(String(r.status));
       setConn("ok", "live");
       wait = 500;
@@ -244,13 +255,20 @@ function paintStatus() {
   $("st-mem").textContent = `memories ${show(t.memories)}`;
 }
 
+let stateSeq = 0, stateShown = 0;
 async function refreshState() {
+  const mine = ++stateSeq;
+  let got;
   try {
-    state = await api("/api/state");
+    got = await api("/api/state");
   } catch { return; }
+  if (mine < stateShown) return;                               // a newer answer is in already
+  stateShown = mine;
+  state = got;
   hist = state.history || hist;
   paintStatus();
   paintTheme(state.theme);
+  desk.look(state.look);
   if (panelKind === "stats") refreshStats();
   else if (!$("panel").hidden) paintPanel();
 }
@@ -271,9 +289,17 @@ function paintTheme(stamp) {
 setInterval(() => document.visibilityState === "visible" && refreshState(), 3000);
 
 // ---- canvas ---------------------------------------------------------------------------------------------------------
+// Requests that are one person's actions in a row (keys, clicks) go one after the other: each is sent when the one before has been answered.
+const lanes = new Map();
+function inOrder(lane, fn) {
+  const next = (lanes.get(lane) || Promise.resolve()).then(fn);
+  lanes.set(lane, next.catch(() => {}));
+  return next;
+}
+
 async function fire(ui, block, event, values) {
   try {
-    await api("/api/ui_event", { ui, block, event: event ?? null, values: values || {} });
+    await inOrder(`ui:${ui}`, () => api("/api/ui_event", { ui, block, event: event ?? null, values: values || {} }));
   } catch (e) {
     note(e.message, true);
   }
@@ -289,12 +315,15 @@ function showUI(id, payload, pinned, view) {
   const paint = () => {
     badge.hidden = !rec.pinned;
     badge.title = rec.pinned ? `Saved as ${rec.pinned}` : "";
-    ctl.replaceChildren(
+    ctl.replaceChildren(...[
       rec.pinned ? h("button", { type: "button", text: "Unpin", onclick: unpin }) : h("button", { type: "button", text: "Pin", onclick: askName }),
       " ",
+      desk.on ? h("button", { type: "button", text: "Window", title: "Open this as a window", "aria-label": `Open ${payload.title} as a window`, onclick: toWindow }) : null,
+      desk.on ? " " : null,
       h("button", { type: "button", text: "Close", "aria-label": `Close ${payload.title}`, onclick: close }),
-    );
+    ].filter((x) => x != null));                                // replaceChildren prints a null as the word "null"
   };
+  rec.repaint = () => { if (!ctl.querySelector(".pinform")) paint(); };
   const unpin = async () => {
     try { await api("/api/unpin", { name: rec.pinned }); rec.pinned = null; paint(); refreshState(); } catch (e) { note(e.message, true); }
   };
@@ -304,6 +333,9 @@ function showUI(id, payload, pinned, view) {
     closed.add(String(id));
     sessionStorage.setItem("tmk-closed", JSON.stringify([...closed].slice(-200)));
     paintEmpty();
+  };
+  const toWindow = async () => {
+    if (await desk.open(rec.pinned ? `pin:${rec.pinned}` : String(id).startsWith("pin:") ? String(id) : `ui:${id}`)) close();
   };
   const askName = () => {
     const input = h("input", { type: "text", "aria-label": "Name for this app", placeholder: "name", maxlength: "40" });
@@ -321,27 +353,57 @@ function showUI(id, payload, pinned, view) {
       h("button", { type: "button", text: "Cancel", onclick: paint }), err));
     input.focus();
   };
-  const body = h("div", { class: "body" }, payload.blocks.map((b, i) => block(b, i, id, payload.title)));
+  const ctx = { title: payload.title, fire: (i, item, values) => fire(id, i, item, values) };
+  const body = h("div", { class: "body blocks" }, payload.blocks.map((b, i) => block(b, i, ctx)));
   const card = h("article", { class: "card", "aria-label": payload.title }, h("header", {}, h("h3", { text: payload.title }), badge, h("span", { class: "spacer" }), ctl), body);
   paint();
   rec.card = card;
-  if (old) { old.card.replaceWith(card); } else canvas.prepend(card);
+  if (old) { old.card.replaceWith(card); } else $("panes").after(card);                // the windows docked by ui.tmk stay above the cards
   uis.set(id, rec);
   paintEmpty();
 }
 
 function paintEmpty() {
-  $("empty").hidden = uis.size > 0;
-  $("app").classList.toggle("has-ui", uis.size > 0);
+  const any = uis.size > 0 || $("panes").childElementCount > 0;   // a window docked over the cards counts as something drawn
+  $("empty").hidden = any;
+  $("app").classList.toggle("has-ui", any);
 }
 
-function block(b, i, ui, title) {
+// ctx (set by the page): {title, fire(block, item, values), byIndex}. A callback of a block is chosen by an index (a table row of an app, a
+// buttons item) or by a name (an html block), and a form or a card's table row gives its values: a block never names a command.
+// A renderer may leave `_patch(b)` on its element: the desktop's windows (desktop.js) update it in place when a frame brings the same type.
+const TONES = ["accent", "ok", "warn", "err", "dim"];
+const tone = (t) => (TONES.includes(t) ? ` tone-${t}` : "");
+
+function span(el, n) {
+  el.className = el.className.replace(/\s*\bsp\d+\b/g, "");
+  if (Number.isInteger(n) && n >= 1 && n < 12) el.classList.add(`sp${n}`);
+  return el;
+}
+
+function block(b, i, ctx) {
+  return span(makeBlock(b, i, ctx), b.span);
+}
+
+function makeBlock(b, i, ctx) {
   switch (b.type) {
-    case "text": return h("p", { class: "textblock", text: b.text });
-    case "table": return table(b, b.on_row ? (values) => fire(ui, i, null, values) : null);
-    case "chart": return chart(b);
-    case "form": return form(b, (values) => fire(ui, i, null, values));
-    case "button": return h("div", {}, h("button", { type: "button", text: b.label, onclick: () => fire(ui, i, null, {}) }));
+    case "text": {
+      const p = h("p", { class: "textblock" + tone(b.tone), text: b.text });
+      p._patch = (nb) => { p.className = "textblock" + tone(nb.tone); if (p.textContent !== nb.text) p.textContent = nb.text; };
+      return p;
+    }
+    case "display": return display(b);
+    case "meters": return meters(b);
+    case "buttons": return buttons(b, (k) => ctx.fire(i, k, {}));
+    case "table": return table(b, (values, k) => (ctx.byIndex ? ctx.fire(i, k, {}) : ctx.fire(i, null, values)));
+    case "chart": return chart(b, ctx.fit ? { fit: true } : {});
+    case "form": return form(b, (values) => ctx.fire(i, null, values));
+    case "button": {
+      const btn = h("button", { type: "button", class: tone(b.tone).trim(), text: b.label, onclick: () => ctx.fire(i, null, {}) });
+      const el = h("div", {}, btn);
+      el._patch = (nb) => { btn.className = tone(nb.tone).trim(); if (btn.textContent !== nb.label) btn.textContent = nb.label; };
+      return el;
+    }
     case "image": {
       const img = h("img", { class: "shot", src: b.src, alt: b.alt || "", tabindex: "0", role: "button", "aria-label": `${b.alt || "Image"} (toggle full size)` });
       const zoom = () => img.classList.toggle("zoom");
@@ -349,9 +411,77 @@ function block(b, i, ui, title) {
       img.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); zoom(); } });
       return img;
     }
-    case "html": return app(b, ui, i, title);
+    case "html": return app(b, i, ctx);
     default: return h("p", { class: "textblock", text: `(unknown block type ${b.type})` });
   }
+}
+
+function setText(el, text) {
+  const t = text == null ? "" : String(text);
+  if (el.textContent !== t) el.textContent = t;
+}
+
+function display(b) {
+  const v = h("div", { class: "dv" }), sub = h("div", { class: "ds" }), el = h("div", { class: "display" }, v, sub);
+  el._patch = (nb) => {
+    el.className = `display al-${nb.align || "left"}${tone(nb.tone)}`;
+    setText(v, nb.text);
+    setText(sub, nb.sub);
+    sub.hidden = !nb.sub;
+  };
+  el._patch(b);
+  return el;
+}
+
+// meters: a labelled bar per item; `value` 0..1 or null (no reading). The fill's width is set through the CSSOM (allowed by the CSP, unlike a style attribute).
+function meters(b) {
+  const el = h("div", { class: "meters" });
+  const row = () => {
+    const label = h("span", { class: "ml" }), text = h("span", { class: "mv" }), fill = h("i");
+    const track = h("div", { class: "track" }, fill);
+    const r = h("div", { class: "meter" }, h("div", { class: "mrow" }, label, text), track);
+    r._set = (m) => {
+      r.className = "meter" + tone(m.tone);
+      setText(label, m.label);
+      const pct = m.value == null ? null : Math.round(m.value * 100);
+      setText(text, m.text || (pct == null ? "-" : `${pct}%`));
+      fill.style.width = pct == null ? "0" : `${pct}%`;
+      if (pct == null) { track.removeAttribute("role"); track.removeAttribute("aria-valuenow"); } else {
+        track.setAttribute("role", "meter");
+        track.setAttribute("aria-valuemin", "0");
+        track.setAttribute("aria-valuemax", "100");
+        track.setAttribute("aria-valuenow", String(pct));
+      }
+      track.setAttribute("aria-label", m.label);
+    };
+    return r;
+  };
+  el._patch = (nb) => {
+    el.classList.toggle("many", nb.items.length > 4);         // a long list flows into columns instead of one tall column
+    while (el.children.length > nb.items.length) el.lastChild.remove();
+    while (el.children.length < nb.items.length) el.append(row());
+    nb.items.forEach((m, k) => el.children[k]._set(m));
+  };
+  el._patch(b);
+  return el;
+}
+
+// buttons: a grid of `columns`; a click names the item's index, and the server takes the callback from its own copy of the block.
+function buttons(b, onClick) {
+  const el = h("div", { class: "buttons" });
+  const one = (k) => {
+    const btn = h("button", { type: "button", onclick: () => onClick(k) });
+    btn._set = (it) => { btn.className = tone(it.tone).trim(); span(btn, it.span); setText(btn, it.label); };
+    return btn;
+  };
+  el._patch = (nb) => {
+    el.className = `buttons cols${nb.columns || 1}`;
+    while (el.children.length > nb.items.length) el.lastChild.remove();
+    while (el.children.length < nb.items.length) el.append(one(el.children.length));
+    nb.items.forEach((it, k) => el.children[k]._set(it));
+  };
+  el._patch(b);
+  return el;
 }
 
 function cell(v, num) {
@@ -360,59 +490,114 @@ function cell(v, num) {
 }
 
 // opt.num: the right-aligned columns when their cells are text (units); never read from a payload.
+// onRow(values, index) runs a row when the block has an `on_row` (a frame may add or drop it); `_patch(b)` keeps the table, its scroll and its rows,
+// and changes only the cells that differ.
 function table(b, onRow, opt = {}) {
-  const num = (k) => (opt.num ? opt.num.includes(k) : typeof b.rows[0]?.[k] === "number");
-  const rows = b.rows.map((r) => {
-    const tr = h("tr", {}, r.map((v, k) => cell(v, typeof v === "number" || num(k))));
-    if (onRow) {
+  const head = h("thead"), body = h("tbody"), wrap = h("div", { class: "tablewrap" }, h("table", { class: "data" }, head, body));
+  let cols = null;
+  const isNum = (k) => (opt.num ? opt.num.includes(k) : typeof b.rows[0]?.[k] === "number");
+  const live = () => !!onRow && !!b.on_row;
+  const row = () => {
+    const tr = h("tr");
+    const go = () => {
+      if (!live()) return;
       const values = {};
-      r.forEach((v, k) => { values[k] = v; values[b.columns[k]] = v; });
-      const go = () => onRow(values);
-      tr.className = "click";
-      tr.tabIndex = 0;
-      tr.title = "Click or press Enter to run";
-      tr.addEventListener("click", go);
-      tr.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } });
-    }
+      tr._r.forEach((v, k) => { values[k] = v; values[b.columns[k]] = v; });
+      onRow(values, tr._k);
+    };
+    tr.addEventListener("click", go);
+    tr.addEventListener("keydown", (e) => { if (live() && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); go(); } });
     return tr;
-  });
-  return h("div", { class: "tablewrap" }, h("table", { class: "data" }, h("thead", {}, h("tr", {}, b.columns.map((c, k) => h("th", { scope: "col", class: num(k) ? "num" : "", text: c })))), h("tbody", {}, rows)));
+  };
+  const dress = (tr) => {
+    const on = live();
+    if (tr.classList.contains("click") === on) return;
+    tr.classList.toggle("click", on);
+    if (on) { tr.tabIndex = 0; tr.title = "Click or press Enter to run"; } else { tr.removeAttribute("tabindex"); tr.removeAttribute("title"); }
+  };
+  const fill = (tr, r, k) => {
+    tr._r = r;
+    tr._k = k;
+    dress(tr);
+    while (tr.children.length > r.length) tr.lastChild.remove();
+    r.forEach((v, c) => {
+      const text = v == null ? "" : String(v), cls = typeof v === "number" || isNum(c) ? "num" : text.length > 40 && text.includes(" ") ? "long" : "";
+      const td = tr.children[c] || tr.appendChild(h("td"));
+      if (td.textContent !== text) td.textContent = text;
+      if (td.className !== cls) td.className = cls;
+    });
+  };
+  wrap._patch = (nb) => {
+    b = nb;
+    const key = JSON.stringify(b.columns);
+    if (key !== cols) {
+      cols = key;
+      head.replaceChildren(h("tr", {}, b.columns.map((c, k) => h("th", { scope: "col", class: isNum(k) ? "num" : "", text: c }))));
+      body.replaceChildren();
+    }
+    head.firstChild.childNodes.forEach((th, k) => { const cls = isNum(k) ? "num" : ""; if (th.className !== cls) th.className = cls; });
+    while (body.children.length > b.rows.length) body.lastChild.remove();
+    b.rows.forEach((r, k) => fill(body.children[k] || body.appendChild(row()), r, k));
+  };
+  wrap._patch(b);
+  return wrap;
 }
 
+// A form keeps what the user typed: a frame only changes a field whose value the server changed, and never the one being typed in.
 function form(b, onSubmit) {
-  const n = ++uid, inputs = [];
-  const f = h("form", { class: "ui" });
-  for (const fld of b.fields) {
-    const id = `f${n}-${fld.name}`, type = fld.type || "text";
-    let el;
-    if (type === "select") {
-      el = h("select", { id }, fld.options.map((o) => h("option", { value: o, text: o, selected: o === fld.value })));
-    } else if (type === "checkbox") {
-      el = h("input", { id, type: "checkbox", checked: !!fld.value });
-    } else {
-      el = h("input", { id, type: type === "number" ? "number" : "text", step: type === "number" ? "any" : null, value: fld.value ?? "" });
+  const n = ++uid, f = h("form", { class: "ui" }), actions = h("div", { class: "actions" }), submit = h("button", { type: "submit", class: "primary" });
+  let inputs = [], shape = null;
+  actions.append(submit);
+  const kind = (fld) => fld.type || "text";
+  const build = (nb) => {
+    inputs = [];
+    f.replaceChildren();
+    for (const fld of nb.fields) {
+      const id = `f${n}-${fld.name}`, type = kind(fld);
+      let el;
+      if (type === "select") {
+        el = h("select", { id }, fld.options.map((o) => h("option", { value: o, text: o })));
+      } else if (type === "checkbox") {
+        el = h("input", { id, type: "checkbox" });
+      } else {
+        el = h("input", { id, type: type === "number" ? "number" : "text", step: type === "number" ? "any" : null });
+      }
+      el._srv = undefined;
+      inputs.push([fld, el]);
+      f.append(h("label", { for: id, text: fld.label || fld.name }), el);
     }
-    inputs.push([fld, el]);
-    f.append(h("label", { for: id, text: fld.label || fld.name }), el);
-  }
-  f.append(h("div", { class: "actions" }, h("button", { type: "submit", class: "primary", text: b.submit_label || "Submit" })));
+    f.append(actions);
+  };
+  f._patch = (nb) => {
+    const key = JSON.stringify(nb.fields.map((x) => [x.name, x.label, kind(x), x.options]));
+    if (key !== shape) { shape = key; build(nb); }
+    submit.textContent = nb.submit_label || "Submit";
+    nb.fields.forEach((fld, k) => {
+      const el = inputs[k][1], v = fld.value;
+      inputs[k][0] = fld;
+      if (JSON.stringify(v) === JSON.stringify(el._srv) || document.activeElement === el) return;
+      el._srv = v;
+      if (kind(fld) === "checkbox") el.checked = !!v; else el.value = v ?? "";
+    });
+  };
   f.addEventListener("submit", (e) => {
     e.preventDefault();
     const values = {};
     for (const [fld, el] of inputs) {
-      const type = fld.type || "text";
+      const type = kind(fld);
       values[fld.name] = type === "checkbox" ? el.checked : type === "number" ? (el.value === "" ? "" : Number(el.value)) : el.value;
     }
     onSubmit(values);
   });
+  f._patch(b);
   return f;
 }
 
 // An html block is an iframe with sandbox="allow-scripts" only (opaque origin) whose document the server serves from
 // /frame/<id> under its own CSP: no network, no cookies, no access to this page. It can only postMessage a named call up.
-function app(b, ui, i, title) {
-  const iframe = h("iframe", { class: "app", sandbox: "allow-scripts", title: `${title}: app`, referrerpolicy: "no-referrer" });
-  frames.add({ iframe, ui, block: i, callbacks: b.callbacks || {}, title });
+function app(b, i, ctx) {
+  const iframe = h("iframe", { class: "app", sandbox: "allow-scripts", title: `${ctx.title}: app`, referrerpolicy: "no-referrer" });
+  frames.add({ iframe, ctx, block: i, callbacks: b.callbacks || {}, title: ctx.title });
   api("/api/frame", { html: b.html }).then((r) => iframe.setAttribute("src", "/frame/" + r.id), (e) => note(e.message, true));
   return iframe;
 }
@@ -429,7 +614,7 @@ window.addEventListener("message", (e) => {
       return;
     }
     const values = d.values && typeof d.values === "object" && !Array.isArray(d.values) ? d.values : {};
-    fire(f.ui, f.block, d.name, values);
+    f.ctx.fire(f.block, d.name, values);
     return;
   }
 });
@@ -457,86 +642,123 @@ function ticksFor(lo, hi, count = 5) {
   return out.filter((v, k) => k === 0 || out[k - 1] < hi);
 }
 
-// opt (set by this page, never by a payload): h = svg height, stacked bars, tips = tooltip and data-table row names, name = prefix of the aria-label.
+// opt (set by this page, never by a payload): h = svg height, stacked bars, tips = tooltip and data-table row names, name = prefix of the aria-label,
+// fit = draw at the width the chart has (a window's chart, which is small and resizes) instead of scaling a 640 wide picture.
+// A payload's own `height` (s m l) and `max` (the axis reaches at least it) are read here. `_patch(b)` redraws only when the data changed.
+const CHART_H = { s: 130, m: 220, l: 380 };
+const DOTS = 20;                                   // a line chart marks each point only up to this many points
+
 function chart(b, opt = {}) {
-  const n = b.labels.length, ser = b.series;
   const wrap = h("div", { class: "chart" });
-  if (!n) { wrap.append(h("p", { class: "textblock", text: "No data." })); return wrap; }
-  const W = 640, H = opt.h || 300, bar = b.kind === "bar", stacked = bar && opt.stacked === true, tips = opt.tips || b.labels;
-  const fz = parseFloat(getComputedStyle(document.documentElement).fontSize) / 14 || 1;   // the svg text follows the page size: so do its margins
-  const all = stacked ? b.labels.map((_, k) => ser.reduce((a, x) => a + Math.max(0, x.values[k]), 0)) : ser.flatMap((x) => x.values);
-  let lo = Math.min(...all), hi2 = Math.max(...all);
-  if (bar) { lo = Math.min(lo, 0); hi2 = Math.max(hi2, 0); }
-  const ticks = ticksFor(lo, hi2), y0 = ticks[0], y1 = ticks[ticks.length - 1];
-  const left = Math.max(...ticks.map((t) => tick(t).length)) * 6.6 * fz + 14, top = 10, bottom = 30 * fz, right = 12;
-  const px0 = left, px1 = W - right, bw = (px1 - px0) / n;
-  const cx = (k) => px0 + bw * (k + 0.5);
-  const py = (v) => top + (1 - (v - y0) / (y1 - y0 || 1)) * (H - top - bottom);
-  const svg = s("svg", { viewBox: `0 0 ${W} ${H}`, role: "group", tabindex: "0", "aria-roledescription": "chart",
-    "aria-label": `${opt.name ? opt.name + ": " : ""}${b.kind} chart, ${ser.length} series, ${n} points. Use the arrow keys to read values.` });
-  for (const t of ticks) {
-    svg.append(s("line", { class: "grid", x1: px0, x2: px1, y1: py(t), y2: py(t) }), s("text", { x: px0 - 6, y: py(t) + 4, "text-anchor": "end" }, tick(t)));
-  }
-  const base = py(Math.min(Math.max(0, y0), y1));
-  svg.append(s("line", { class: "axis", x1: px0, x2: px1, y1: base, y2: base }));
-  const hl = s("rect", { class: "hl", x: 0, y: top, width: bw, height: H - top - bottom, visibility: "hidden" });
-  svg.append(hl);
-  const per = Math.max(1, Math.floor((px1 - px0) / (64 * fz))), every = Math.ceil(n / per);
-  b.labels.forEach((l, k) => {
-    if (k % every === 0) svg.append(s("text", { x: cx(k), y: H - bottom + 16 * fz, "text-anchor": "middle" }, l.length > 12 ? l.slice(0, 11) + "…" : l));
-  });
-  const acc = b.labels.map(() => 0);
-  ser.forEach((x, si) => {
-    const cls = "s" + (si % 8);
-    if (bar) {
-      const gw = bw * 0.8, w = stacked ? gw : gw / ser.length;
-      x.values.forEach((v, k) => {
-        const v0 = stacked ? Math.max(0, v) : v, from = stacked ? acc[k] : Math.min(v0, 0), to = stacked ? acc[k] + v0 : Math.max(v0, 0);
-        acc[k] += stacked ? v0 : 0;
-        const a = py(to), c = py(from);
-        svg.append(s("rect", { class: cls, x: px0 + bw * k + bw * 0.1 + (stacked ? 0 : si * w), y: a, width: Math.max(1, w - 1), height: Math.max(v0 ? 1 : 0, c - a) }));
-      });
-    } else {
-      svg.append(s("path", { class: "line " + cls, d: x.values.map((v, k) => `${k ? "L" : "M"}${cx(k).toFixed(1)} ${py(v).toFixed(1)}`).join("") }));
-      if (n <= 60) x.values.forEach((v, k) => svg.append(s("circle", { class: cls, cx: cx(k), cy: py(v), r: 3 })));
+  let W = 640, sig = "", cur = -1, over = false;   // over: the pointer is on the chart, so a redraw keeps its tooltip
+  const tip = h("div", { class: "tip", role: "status", hidden: true });   // one for the life of the chart: a redraw that says the same is no new announcement
+  const draw = () => {
+    const open = wrap.querySelector("details")?.open, at0 = document.activeElement, focused = wrap.contains(at0), onTable = focused && at0.tagName === "SUMMARY";
+    const n = b.labels.length, ser = b.series;
+    if (!n) { wrap.replaceChildren(h("p", { class: "textblock", text: "No data." })); return; }
+    const H = opt.h || CHART_H[b.height] || 300, bar = b.kind === "bar", stacked = bar && opt.stacked === true, tips = opt.tips || b.labels;
+    const fz = parseFloat(getComputedStyle(document.documentElement).fontSize) / 14 || 1;   // the svg text follows the page size: so do its margins
+    const all = stacked ? b.labels.map((_, k) => ser.reduce((a, x) => a + Math.max(0, x.values[k]), 0)) : ser.flatMap((x) => x.values);
+    let lo = Math.min(...all), hi2 = Math.max(...all);
+    if (bar) { lo = Math.min(lo, 0); hi2 = Math.max(hi2, 0); }
+    if (b.max != null) { hi2 = Math.max(hi2, b.max); if (lo >= 0) lo = 0; }
+    const small = b.height === "s";                  // a small chart is a glance: fewer grid lines, no table under it
+    const ticks = ticksFor(lo, hi2, small ? 3 : 5), y0 = ticks[0], y1 = ticks[ticks.length - 1];
+    const left = Math.max(...ticks.map((t) => tick(t).length)) * 6.6 * fz + 14, top = 10, bottom = 30 * fz, right = 12;
+    const px0 = left, px1 = W - right, bw = (px1 - px0) / n;
+    const cx = (k) => px0 + bw * (k + 0.5);
+    const py = (v) => top + (1 - (v - y0) / (y1 - y0 || 1)) * (H - top - bottom);
+    const svg = s("svg", { viewBox: `0 0 ${W} ${H}`, role: "group", tabindex: "0", "aria-roledescription": "chart",
+      "aria-label": `${opt.name ? opt.name + ": " : ""}${b.kind} chart, ${ser.length} series, ${n} points. Use the arrow keys to read values.` });
+    for (const t of ticks) {
+      svg.append(s("line", { class: "grid", x1: px0, x2: px1, y1: py(t), y2: py(t) }), s("text", { x: px0 - 6, y: py(t) + 4, "text-anchor": "end" }, tick(t)));
     }
-  });
-  const tip = h("div", { class: "tip", role: "status", hidden: true });
-  let cur = -1;
-  const at = (k) => {
-    cur = k;
-    if (k < 0) { hl.setAttribute("visibility", "hidden"); tip.hidden = true; return; }
-    hl.setAttribute("x", px0 + bw * k);
-    hl.setAttribute("visibility", "visible");
-    tip.replaceChildren(h("b", { text: tips[k] }), ...ser.map((x, si) => h("div", {}, h("i", { class: "s" + (si % 8) }),
-      `${x.name}: ${fullFmt.format(x.values[k])}`)));
-    tip.hidden = false;
-    const r = svg.getBoundingClientRect(), x = (cx(k) / W) * r.width, tw = tip.offsetWidth;
-    tip.style.left = Math.max(0, x + 12 + tw > wrap.clientWidth ? x - 12 - tw : x + 12) + "px";
-    tip.style.top = "8px";
+    const base = py(Math.min(Math.max(0, y0), y1));
+    svg.append(s("line", { class: "axis", x1: px0, x2: px1, y1: base, y2: base }));
+    const hl = s("rect", { class: "hl", x: 0, y: top, width: bw, height: H - top - bottom, visibility: "hidden" });
+    svg.append(hl);
+    if (small) svg.classList.add("calm");
+    const per = Math.max(1, Math.floor((px1 - px0) / (64 * fz))), every = Math.ceil(n / per);
+    b.labels.forEach((l, k) => {
+      if (k % every === 0) svg.append(s("text", { x: cx(k), y: H - bottom + 16 * fz, "text-anchor": "middle" }, l.length > 12 ? l.slice(0, 11) + "…" : l));
+    });
+    const acc = b.labels.map(() => 0);
+    ser.forEach((x, si) => {
+      const cls = "s" + (si % 8);
+      if (bar) {
+        const gw = bw * 0.8, w = stacked ? gw : gw / ser.length;
+        x.values.forEach((v, k) => {
+          const v0 = stacked ? Math.max(0, v) : v, from = stacked ? acc[k] : Math.min(v0, 0), to = stacked ? acc[k] + v0 : Math.max(v0, 0);
+          acc[k] += stacked ? v0 : 0;
+          const a = py(to), c = py(from);
+          svg.append(s("rect", { class: cls, x: px0 + bw * k + bw * 0.1 + (stacked ? 0 : si * w), y: a, width: Math.max(1, w - 1), height: Math.max(v0 ? 1 : 0, c - a) }));
+        });
+      } else {
+        const pts = x.values.map((v, k) => `${k ? "L" : "M"}${cx(k).toFixed(1)} ${py(v).toFixed(1)}`).join("");
+        if (ser.length === 1 && opt.fit) svg.append(s("path", { class: "area " + cls, d: `${pts}L${cx(n - 1).toFixed(1)} ${base.toFixed(1)}L${cx(0).toFixed(1)} ${base.toFixed(1)}Z` }));
+        svg.append(s("path", { class: "line " + cls, d: pts }));
+        if (n <= DOTS) x.values.forEach((v, k) => svg.append(s("circle", { class: cls, cx: cx(k), cy: py(v), r: 3 })));
+      }
+    });
+    const at = (k) => {
+      cur = k;
+      if (k < 0) { hl.setAttribute("visibility", "hidden"); tip.hidden = true; return; }
+      hl.setAttribute("x", px0 + bw * k);
+      hl.setAttribute("visibility", "visible");
+      const lines = [tips[k], ...ser.map((x) => `${x.name}: ${fullFmt.format(x.values[k])}`)], said = lines.join("\n");
+      if (tip.dataset.said !== said) {
+        tip.dataset.said = said;
+        tip.replaceChildren(h("b", { text: tips[k] }), ...ser.map((x, si) => h("div", {}, h("i", { class: "s" + (si % 8) }), lines[si + 1])));
+      }
+      tip.hidden = false;
+      const r = svg.getBoundingClientRect(), x = (cx(k) / W) * r.width, tw = tip.offsetWidth;
+      tip.style.left = Math.max(0, x + 12 + tw > wrap.clientWidth ? x - 12 - tw : x + 12) + "px";
+      tip.style.top = "8px";
+    };
+    svg.addEventListener("mousemove", (e) => {
+      const r = svg.getBoundingClientRect(), x = ((e.clientX - r.left) / r.width) * W, k = Math.floor((x - px0) / bw);
+      over = k >= 0 && k < n;
+      at(over ? k : -1);
+    });
+    svg.addEventListener("mouseleave", () => { over = false; at(-1); });
+    svg.addEventListener("focus", () => at(cur < 0 ? 0 : Math.min(cur, n - 1)));
+    svg.addEventListener("blur", () => { if (svg.isConnected) at(-1); });
+    svg.addEventListener("keydown", (e) => {
+      const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+      if (step) at(Math.min(n - 1, Math.max(0, cur + step)));
+      else if (e.key === "Home") at(0);
+      else if (e.key === "End") at(n - 1);
+      else if (e.key === "Escape" && cur >= 0) at(-1);
+      else return;
+      e.preventDefault();
+    });
+    cur = Math.min(cur, n - 1);
+    wrap.replaceChildren(svg, tip);
+    if (ser.length > 1) {
+      wrap.append(h("ul", { class: "legend", "aria-label": "Legend" }, ser.map((x, si) => h("li", {}, h("i", { class: "s" + (si % 8) }), x.name))));
+    }
+    const rows = tips.map((l, k) => [l, ...ser.map((x) => x.values[k])]);
+    if (!small) wrap.append(h("details", { open: open || null }, h("summary", { text: "Data table" }), table({ columns: ["", ...ser.map((x) => x.name)], rows }, null)));
+    if (onTable) wrap.querySelector("summary")?.focus({ preventScroll: true });
+    else if (focused) svg.focus({ preventScroll: true });
+    if (((focused && !onTable) || over) && cur >= 0) at(cur);
   };
-  svg.addEventListener("mousemove", (e) => {
-    const r = svg.getBoundingClientRect(), x = ((e.clientX - r.left) / r.width) * W, k = Math.floor((x - px0) / bw);
-    at(k >= 0 && k < n ? k : -1);
-  });
-  svg.addEventListener("mouseleave", () => at(-1));
-  svg.addEventListener("focus", () => at(cur < 0 ? 0 : cur));
-  svg.addEventListener("blur", () => at(-1));
-  svg.addEventListener("keydown", (e) => {
-    const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
-    if (step) at(Math.min(n - 1, Math.max(0, cur + step)));
-    else if (e.key === "Home") at(0);
-    else if (e.key === "End") at(n - 1);
-    else if (e.key === "Escape" && cur >= 0) at(-1);
-    else return;
-    e.preventDefault();
-  });
-  wrap.append(svg, tip);
-  if (ser.length > 1) {
-    wrap.append(h("ul", { class: "legend", "aria-label": "Legend" }, ser.map((x, si) => h("li", {}, h("i", { class: "s" + (si % 8) }), x.name))));
+  wrap._patch = (nb) => {
+    const next = JSON.stringify(nb);
+    if (next === sig) return;
+    sig = next;
+    b = nb;
+    draw();
+  };
+  if (opt.fit) {
+    W = 320;
+    new ResizeObserver(() => {
+      const w = Math.max(160, Math.round(wrap.clientWidth));
+      if (wrap.isConnected && w !== W && Math.abs(w - W) > 2) { W = w; draw(); }
+    }).observe(wrap);
   }
-  const rows = tips.map((l, k) => [l, ...ser.map((x) => x.values[k])]);
-  wrap.append(h("details", {}, h("summary", { text: "Data table" }), table({ columns: ["", ...ser.map((x) => x.name)], rows }, null)));
+  sig = JSON.stringify(b);
+  draw();
   return wrap;
 }
 
@@ -562,6 +784,7 @@ function paintPanel() {
   if (key === panelKey) return;
   panelKey = key;
   const same = panelShown === panelKind, top = p.scrollTop, open = same ? [...p.querySelectorAll("details")].map((d) => d.open) : [];
+  const FOCUSABLE = "button, summary, input, select, [tabindex='0']", held = same && p.contains(document.activeElement) ? [...p.querySelectorAll(FOCUSABLE)].indexOf(document.activeElement) : -1;
   panelShown = panelKind;
   if (panelKind === "pins") {
     const pins = state.pins || [];
@@ -577,12 +800,16 @@ function paintPanel() {
   }
   p.querySelectorAll("details").forEach((d, i) => { d.open = !!open[i]; });
   p.scrollTop = top;
+  if (held >= 0) ([...p.querySelectorAll(FOCUSABLE)][held] || p).focus({ preventScroll: true });          // what had the focus is rebuilt: its twin has it now
 }
 
+let statsSeq = 0, statsShown = 0;
 async function refreshStats() {
+  const mine = ++statsSeq;
   let d;
   try { d = await api("/api/stats"); } catch { return; }
-  if (panelKind !== "stats") return;
+  if (panelKind !== "stats" || mine < statsShown) return;
+  statsShown = mine;
   stats = d;
   paintPanel();
 }
@@ -672,9 +899,10 @@ async function unpinName(name) {
 $("pins-btn").addEventListener("click", () => togglePanel("pins"));
 $("brains-btn").addEventListener("click", () => togglePanel("brains"));
 $("stats-btn").addEventListener("click", () => togglePanel("stats"));
-// F2 anywhere (F1, F3 and F5 belong to the browser); Escape inside the panel closes it, unless a chart used it to hide its tooltip.
+// F2 anywhere (F1, F3 and F5 belong to the browser; desktop.js sees the keys first and takes only those ui.tmk maps); Escape inside the panel closes it, unless a chart used it to hide its tooltip.
 document.addEventListener("keydown", (e) => {
-  if (e.key === "F2" && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) { e.preventDefault(); togglePanel("stats"); }
+  if (desk.key(e)) { e.preventDefault(); return; }             // a function key that ui.tmk maps (the browser's own use of it, F7's caret browsing, is not wanted then)
+  if (!desk.on && e.key === "F2" && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) { e.preventDefault(); togglePanel("stats"); }   // with a desktop, ui.tmk says what F2 does
 });
 $("panel").addEventListener("keydown", (e) => {
   if (e.key !== "Escape" || e.defaultPrevented || !panelKind) return;
@@ -841,5 +1069,6 @@ document.addEventListener("paste", (e) => {
 // ---- go -------------------------------------------------------------------------------------------------------------
 takeToken();
 paintEmpty();
+desk.init();
 refreshState();
 stream();
