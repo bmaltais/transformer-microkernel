@@ -423,3 +423,15 @@ def test_every_way_to_use_memory_that_the_manifest_lists_is_one_the_code_has(st)
     m = M.Memory(st, H)
     m.tell("my editor is vim")
     assert m.answer(dialect.memory_subject(english[0].example)) == "my editor is vim"      # the example question finds the fact it names
+
+
+def test_full_and_would_replace_let_a_writer_that_must_not_evict_or_overwrite_decide_first(tmp_path):
+    mem = M.Memory(U.StateDir(str(tmp_path / "s")), H, capacity=2)
+    assert not mem.full() and not mem.would_replace("my editor is vim")
+    told = mem.tell("my editor is vim")
+    assert not mem.would_replace("my editor is vim") and not mem.would_replace("MY editor  is vim") and mem.would_replace("my editor is emacs")
+    assert not mem.would_replace("my shell is fish")
+    mem.tell("my shell is fish")
+    assert mem.full()
+    mem.erase(told.id)                                  # memory only: the file never held it
+    assert not mem.full() and mem.answer("my editor") is None and M.Memory(U.StateDir(str(tmp_path / "s")), H).count() == 0

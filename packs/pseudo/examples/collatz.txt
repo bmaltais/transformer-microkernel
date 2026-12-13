@@ -1,0 +1,16 @@
+# a bar chart of how many steps the Collatz walk takes from each start
+to steps n
+  set count to 0
+  while n != 1
+    if n mod 2 = 0
+      set n to n / 2
+    else
+      set n to 3 * n + 1
+    add 1 to count
+  give count
+
+for n from 1 to 12
+  show n "|"
+  repeat steps(n) times
+    show "#"
+  say

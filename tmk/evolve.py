@@ -1236,6 +1236,14 @@ class WorkerPool:
 # ------------------------------------------------------------------ evolving live shell
 
 
+def dry_run_ok(out):
+    """The gate of a tool's dry run: it returned to the shell (within the watchdog budget) and printed no protocol/control
+    byte (B2: tmk_putc drops them; belt and braces)."""
+    if any(ord(ch) < 32 and ch not in "\n\t\x1e" or ord(ch) == 127 for ch in out):
+        return False
+    return out.endswith("\x1e") and "command not found" not in out
+
+
 def _install(files):
     """Put each staged file {source: destination} in place, atomically. The stage is in the temp dir, which is often another
     filesystem than the state dir (a tmpfs /tmp): a rename cannot cross that, so the bytes are copied beside the destination first."""
@@ -1714,9 +1722,10 @@ class EvolvingShell:
             return out.replace("\x1e", "") == "$ cat " + path + "\n" + data.decode("latin-1")
         return self._splice("persist", path, build, ("cat " + path + "\n", gate), {"kind": "wfs", "path": path, "data": data.hex()})
 
-    def splice_frame(self, frame_text, usage=None, by="user"):
-        """M6: splice a tool assembled INSIDE the weights by the 'tas' builtin (no host C compiler). `usage` (checked by
-        userfs.check_tool before this runs) goes into the journal with the tool, so a kill after the splice loses no description."""
+    def splice_frame(self, frame_text, extra=None, by="user"):
+        """M6: splice a tool assembled INSIDE the weights by the 'tas' builtin (no host C compiler). `extra`: more keys for the
+        journal entry (the Tiny C source, a tag, the `usage` that userfs.check_tool accepted: a kill after the splice loses no
+        description). `by` is who asked, for the manifest of user-code.tmk."""
         from .tas import frame_program, parse_frame
 
         try:
@@ -1736,12 +1745,8 @@ class EvolvingShell:
         def build(prog, ks):
             return frame_program(prog, ks, fr)
 
-        def gate(out):   # dry run: the tool must return to the shell within the watchdog budget
-            if any(ord(ch) < 32 and ch not in "\n\t\x1e" or ord(ch) == 127 for ch in out):
-                return False   # B2: a tool may not emit protocol/control bytes (tmk_putc drops them; belt and braces)
-            return out.endswith("\x1e") and "command not found" not in out
-        entry = {"kind": "tas", "name": fr["name"], "frame": frame_text, **({"usage": usage} if usage else {})}
-        return self._splice("tas", fr["name"], build, (fr["name"] + "\n", gate), entry, by)
+        return self._splice("tas", fr["name"], build, (fr["name"] + "\n", dry_run_ok),
+                            {"kind": "tas", "name": fr["name"], "frame": frame_text, **(extra or {})}, by)
 
     def run_post(self, sh=None):
         """In-weights POST on the live engine under the C++ watchdog. The turn is not part of history/replay."""

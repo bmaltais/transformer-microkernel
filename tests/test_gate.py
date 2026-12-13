@@ -58,7 +58,7 @@ def make(tmp_path):
         gate = Gate.for_store(store, policy, net_allow, env={} if env is None else env)
         rx = R.Reflexes(U.StateDir(str(root / "state")), bytes(range(32))) if reflexes else None
         mem = M.Memory(U.StateDir(str(root / "state")), bytes(range(32))) if memory else None
-        return C.Cockpit(rt, FakeRouter(brains), store, net, rx, mem, gate), rt
+        return C.Cockpit(rt, FakeRouter(brains), store, net, rx, mem, gate=gate), rt
     return build
 
 
@@ -752,7 +752,7 @@ def test_with_the_real_kernel_a_saved_page_read_back_by_a_brain_holds_the_rm_unt
     rt_mod = pytest.importorskip("tmk.runtime")
     brain = FakeBrain("b", [more(run("cat f")), reply(run("rm victim"))])
     store = DirStore(tmp_path / "docs")
-    ck = C.Cockpit(rt_mod.Runtime(str(tmp_path / "state")), FakeRouter([brain]), store, web(), None, None, Gate.for_store(store, env={}))
+    ck = C.Cockpit(rt_mod.Runtime(str(tmp_path / "state")), FakeRouter([brain]), store, web(), None, None, gate=Gate.for_store(store, env={}))
     try:
         assert ck.submit("echo keep > victim")["ok"] and ck.submit("curl -o f http://example.com/p")["ok"]
         assert ck.submit("read f and clean up")["ok"] and held(ck) and "rm victim" in held(ck)[0]

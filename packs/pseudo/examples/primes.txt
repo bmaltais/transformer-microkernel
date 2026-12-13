@@ -1,0 +1,12 @@
+# the primes below 60, by the sieve of Eratosthenes
+list composite 60
+set count to 0
+for n from 2 to 59
+  if composite[n] is 0
+    say n
+    add 1 to count
+    set m to n * n
+    while m < 60
+      set composite[m] to 1
+      add n to m
+say count "primes"
