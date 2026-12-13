@@ -425,3 +425,12 @@ class Peer:
             raise OffloadError(f"the reply from {self.name} is damaged: {_clean(str(e), 80)}") from e
         info = {"jobs_meta": meta, "host": self.name, "host_wall_seconds": time.time() - t0, **model_line, **wall}
         return results, info
+
+
+@dataclass(frozen=True)
+class LazyPeer:
+    """A peer that is offered but maybe never used ($TMK_OFFLOAD): the first contact is the first batch sent to it."""
+    name: str
+
+    def run_engine(self, scripts, **kw):
+        return connect(self.name).run_engine(scripts, **kw)

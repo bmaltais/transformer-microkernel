@@ -159,26 +159,32 @@ def backend_args(ap):
     ap.add_argument("--no-fastpath", action="store_true", help="the dense attention oracle instead of the exact fast path (benchmarks)")
     ap.add_argument("--hardware", action="store_true", help="print this machine and what will run where, then exit")
     ap.add_argument("--offload", default=None, metavar="HOST|auto",
-                    help="batch runs only (--parallel): send a batch big enough for a GPU to another machine over SSH when this one has no "
-                         "usable GPU or it is busy; the batch runs here if that fails ($TMK_OFFLOAD; default off)")
+                    help="batch runs only (--parallel): send this batch to another machine over SSH (auto: your first tailnet machine with a GPU); "
+                         "it runs here if that fails. With $TMK_OFFLOAD instead, only batches big enough for a GPU go there, and only when "
+                         "this machine has none to use")
 
 
-def connect_offload(a, ap):
-    """The remote of a batch run, or None. An explicit HOST that cannot be reached ends the run in one line; `auto` carries on locally."""
-    spec = a.offload or os.environ.get("TMK_OFFLOAD")
-    if not spec or spec.lower() in ("0", "off", "no"):
-        return None
+def connect_offload(flag):
+    """The remote of a batch run, or None. --offload asks for it now: a HOST that cannot be reached ends the run in one line, `auto`
+    that finds nothing carries on here. $TMK_OFFLOAD only offers one: no machine is contacted before a batch is sent to it."""
+    from tmk.offload import LazyPeer, OffloadError, connect
+
+    if not flag:
+        spec = os.environ.get("TMK_OFFLOAD")
+        return LazyPeer(spec) if spec else None
     try:
-        from tmk.offload import OffloadError, connect
-    except ImportError as e:
-        sys.exit(f"tmk-os: --offload is not available ({e})")
-    try:
-        return connect(spec)
+        return connect(flag)
     except OffloadError as e:
-        if spec == "auto":
-            print(f"[offload auto: {e}; running here]", file=sys.stderr)
-            return None
-        sys.exit(f"tmk-os: --offload {spec}: {e}")
+        if flag != "auto":
+            sys.exit(f"tmk-os: --offload {flag}: {e}")
+        print(f"[offload {e}; running here]", file=sys.stderr)
+        return None
+
+
+def ran_on(info):
+    """Where a batch really ran: "cpu", "cuda", "cuda on gx10", or "cpu (offload failed: ...)"."""
+    where = info["model"]["device"] + (f" on {info['host']}" if "host" in info else "")
+    return where + (f" (offload failed: {info['fallback']})" if "fallback" in info else "")
 
 
 def main():
@@ -296,10 +302,10 @@ def main():
     script = DEMO if a.demo else (open(a.file).read() if a.file else a.script)
     if not script:
         ap.error("give a script, --file or --demo")
-    remote = connect_offload(a, ap) if a.parallel else None
+    remote = connect_offload(a.offload) if a.parallel else None
     try:
         out, res, info, plan = run_script(script, threads=a.threads, jobs=a.jobs, parallel=a.parallel, stream=a.stream and not a.parallel,
-                                          tokens=a.verify, remote=remote)
+                                          tokens=a.verify, remote=remote, send=bool(a.offload and remote))
     except EngineError as e:
         sys.exit(f"tmk-os: {e}")
     if not (a.stream and not a.parallel):
@@ -309,7 +315,7 @@ def main():
         "sessions": len(res), "prompt_tokens": sum(r["prompt_tokens"] for r in res),
         "generated_tokens": gen, "engine_wall_seconds": info["wall_seconds"],
         "aggregate_tok_per_s": round(gen / info["wall_seconds"], 1), "threads_per_session": a.threads,
-        "workers": info["workers"],
+        "workers": info["workers"], "ran_on": ran_on(info),
     }
     if a.verify:
         scripts = plan.sessions if plan else [script]
@@ -317,7 +323,7 @@ def main():
         stats["verify"] = rep
         stats["all_bit_exact"] = all(r["trace_bit_exact"] and r["stdout_matches_reference"] and r["stdout_matches_wasmtime"] for r in rep)
     print(("\n" + json.dumps(stats, indent=2)) if a.json or a.verify else
-          f"\n[{stats['sessions']} session(s), {gen} tokens generated in {stats['engine_wall_seconds']:.2f}s, {stats['aggregate_tok_per_s']:.0f} tok/s]", file=sys.stderr)
+          f"\n[{stats['sessions']} session(s), {gen} tokens generated in {stats['engine_wall_seconds']:.2f}s, {stats['aggregate_tok_per_s']:.0f} tok/s, {stats['ran_on']}]", file=sys.stderr)
     if a.verify and not stats["all_bit_exact"]:
         sys.exit(1)
 

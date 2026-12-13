@@ -84,9 +84,9 @@ def test_submit_returns_the_runner_shape_and_info_carries_the_lane():
         assert [r["stdout"] for r in res] == ["a", "b"] and info["lane"] == "cpu" and info["device"] == "cpu"
         c = s.runner.calls[0]
         assert c["tokens"] is False and c["device"] == "cpu" and c["jobs"] == 10   # one physical core left: 5 of 6 cores, 10 threads
-        s.submit(["a"] * 280, tokens=True, max_gen=7, timeout=3).result(WAIT)
+        s.submit(["a"] * 280, tokens=True, max_gen=7).result(WAIT)
         c = s.runner.calls[1]
-        assert (c["device"], c["tokens"], c["max_gen"], c["timeout"]) == ("cuda", True, 7, 3)   # 280 from 10 jobs: 240 < 280
+        assert (c["device"], c["tokens"], c["max_gen"], c["timeout"]) == ("cuda", True, 7, None)   # 280 from 10 jobs: 240 < 280
 
 
 def test_lanes_run_at_the_same_time():
@@ -238,7 +238,20 @@ def test_cpu_flag_wins_over_everything():
     set_backend("cpu")
     with sched(remote=FakeRemote(), hw=make_hw()) as s:
         for dev in (None, "cuda", "auto"):
-            assert s.submit(["a"] * 5000, device=dev).result(WAIT)[1]["lane"] == "cpu"
+            assert s.submit(["a"] * 5000, device=dev).result(WAIT)[1]["lane"] != "cuda"
+
+
+def test_cpu_flag_keeps_this_gpu_free_and_still_offloads():
+    set_backend("cpu")
+    r = FakeRemote()
+    with sched(remote=r, hw=make_hw()) as s:
+        lanes = [s.submit(["a"] * n, device=d).result(WAIT)[1]["lane"] for n, d in ((5000, None), (5, None), (5, "remote"), (5000, "cpu"))]
+    assert lanes == ["remote", "cpu", "remote", "cpu"] and [c["device"] for c in r.calls] == ["auto", "auto"]
+
+
+def test_a_batch_with_a_time_limit_is_not_placed_on_the_gpu():
+    with sched(hw=make_hw()) as s:
+        assert s.submit(["a"] * 5000, timeout=5).result(WAIT)[1]["lane"] == "cpu"
 
 
 def test_cuda_flag_places_every_batch_on_the_gpu():
@@ -365,30 +378,25 @@ def test_a_live_shell_keeps_answering_while_a_background_batch_runs():
 
 
 # ------------------------------------------------------------------ run.py
-def _args(**kw):
-    import argparse
-
-    return argparse.Namespace(offload=kw.get("offload"))
-
-
 def test_connect_offload(monkeypatch):
-    import types
+    from tmk import offload
 
-    class OffloadError(Exception):
-        pass
+    def connect(spec):
+        if spec != "good":
+            raise offload.OffloadError(f"cannot reach {spec}")
+        return FakeRemote()
 
-    mod = types.ModuleType("tmk.offload")
-    mod.OffloadError = OffloadError
-    mod.connect = lambda spec: (_ for _ in ()).throw(OffloadError(f"cannot reach {spec}")) if spec != "good" else FakeRemote()
-    monkeypatch.setitem(sys.modules, "tmk.offload", mod)
+    monkeypatch.setattr(offload, "connect", connect)
     monkeypatch.delenv("TMK_OFFLOAD", raising=False)
-    assert run_py.connect_offload(_args(), None) is None                     # off by default
-    assert run_py.connect_offload(_args(offload="good"), None).name == "gx10"
-    monkeypatch.setenv("TMK_OFFLOAD", "good")
-    assert run_py.connect_offload(_args(), None).name == "gx10"              # the environment too
-    with pytest.raises(SystemExit, match="cannot reach box"):                # an explicit host that fails ends the run, in one line
-        run_py.connect_offload(_args(offload="box"), None)
-    assert run_py.connect_offload(_args(offload="auto"), None) is None       # auto carries on here
+    assert run_py.connect_offload(None) is None                      # off by default
+    assert run_py.connect_offload("good").name == "gx10"
+    with pytest.raises(SystemExit, match="cannot reach box"):        # an explicit host that fails ends the run, in one line
+        run_py.connect_offload("box")
+    assert run_py.connect_offload("auto") is None                    # auto carries on here
+    monkeypatch.setenv("TMK_OFFLOAD", "box")                         # the environment only offers: nobody is contacted yet,
+    with sched(remote=run_py.connect_offload(None), hw=make_hw(gpu=False)) as s:
+        assert "fallback" not in s.run(["a"])[1]
+        assert "cannot reach box" in s.run(["a"] * 300)[1]["fallback"]   # and a dead host never ends a run
 
 
 def _run_py(*args):

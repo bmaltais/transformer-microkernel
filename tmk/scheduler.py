@@ -20,6 +20,7 @@ import queue
 import sys
 import threading
 from concurrent.futures import Future
+from dataclasses import replace
 
 from .hardware import EngineError, Hardware, backend, probe
 from .kernel import KERNEL_BIN
@@ -77,8 +78,8 @@ def background_cpus(hw: Hardware | None = None):
 class _Lane:
     """One worker thread and its priority queue. `pending` counts what is queued or running."""
 
-    def __init__(self, name: str, background: bool, cpus=None):
-        self.name, self.background, self.cpus = name, background, cpus
+    def __init__(self, name: str, cpus=None):
+        self.name, self.cpus = name, cpus
         self.q: queue.PriorityQueue = queue.PriorityQueue()
         self.seq = itertools.count()
         self.lock = threading.Lock()
@@ -100,13 +101,12 @@ class _Lane:
     def track(self, proc) -> None:
         """run_engine's on_start: remember the engine, so stop(cancel=True) can end it."""
         with self.lock:
-            self.procs.add(proc)
+            self.procs = {p for p in self.procs if p.poll() is None} | {proc}
             if self.killed:
                 proc.kill()
 
     def _loop(self) -> None:
-        if self.background:
-            lower_priority(self.cpus)
+        lower_priority(self.cpus)   # every lane: a GPU or remote batch that fails ends on the CPU
         while True:
             _, _, fut, fn = self.q.get()
             if fut is None:
@@ -147,7 +147,7 @@ class Scheduler:
     def __init__(self, remote=None, *, hw: Hardware | None = None, runner=run_engine):
         self.remote, self.hw, self.runner = remote, hw, runner
         bg = background_cpus(hw)
-        self.lanes = {"cpu": _Lane("cpu", True, bg), "cuda": _Lane("cuda", True), "remote": _Lane("remote", True)}
+        self.lanes = {name: _Lane(name, bg) for name in LANES}
         self.bg_jobs = len(bg) if bg else None
         self.closed = False
 
@@ -160,14 +160,16 @@ class Scheduler:
         hw = probe(gpu=False)
         return probe(gpu=True) if backend().device != "cpu" and n >= hw.cuda_min(jobs) else hw
 
-    def _lane_for(self, n: int, device: str | None, jobs: int, remote=None) -> str:
+    def _lane_for(self, n: int, device: str | None, jobs: int, remote=None, timeout=None) -> str:
         b = backend().device
-        device = "cpu" if b == "cpu" else (device or b)   # --cpu is never overridden: it must never open CUDA
         if device == "remote" and remote is None:
             raise ValueError("no remote is configured")
-        if device != "auto":
-            return device
-        return place(n, self._hw(n, jobs), "auto", jobs, self.lanes["cuda"].busy, remote)
+        if b == "cpu":   # this machine's GPU is never opened; a batch big enough for one may still go to the remote
+            device = "cpu" if device == "cuda" else (device or "auto")
+        device, hw = device or b, self._hw(n, jobs)
+        if b == "cpu" or timeout:   # the engine runs sessions with a wall-clock limit on the CPU
+            hw = replace(hw, gpu=None)
+        return place(n, hw, device, jobs, self.lanes["cuda"].busy, remote)
 
     def explain(self) -> str:
         return explain(self.hw or probe(gpu=backend().device != "cpu"), self.remote)
@@ -181,7 +183,7 @@ class Scheduler:
             raise RuntimeError("the scheduler is closed")
         scripts = list(scripts)
         jobs = jobs or self.bg_jobs or self._hw(0, 1).logical_cores
-        lane = self._lane_for(len(scripts), device, jobs, self.remote)
+        lane = self._lane_for(len(scripts), device, jobs, self.remote, timeout)
         fut: Future = Future()
         self.lanes[lane].put(priority, fut, lambda: self._execute(lane, scripts, model, tokens, max_gen, timeout, device, threads, jobs))
         return fut
@@ -190,7 +192,7 @@ class Scheduler:
         """A foreground batch: runs now, on the caller's thread, at normal priority and with every core (not queued, not lowered)."""
         scripts = list(scripts)
         jobs = jobs or self._hw(0, 1).logical_cores
-        lane = self._lane_for(len(scripts), device, jobs, self.remote)
+        lane = self._lane_for(len(scripts), device, jobs, self.remote, timeout)
         return self._execute(lane, scripts, model, tokens, max_gen, timeout, device, threads, jobs)
 
     def _execute(self, lane, scripts, model, tokens, max_gen, timeout, device, threads, jobs):
@@ -199,12 +201,12 @@ class Scheduler:
         if lane == "remote":
             try:
                 res, info = self.remote.run_engine(scripts, model=model, tokens=tokens, max_gen=max_gen, timeout=timeout,
-                                                   device=device or "auto")
+                                                   device=device if device in ("cpu", "cuda") else "auto")   # "remote" is ours, not its
                 return res, {**info, "lane": "remote"}
             except Exception as e:   # noqa: BLE001 - OffloadError, or anything the remote's transport raises
                 fallback = f"{self.remote.name}: {e}"
                 log.warning("offload failed, running locally: %s", fallback)
-            lane = self._lane_for(len(scripts), device if device != "remote" else None, jobs)
+            lane = self._lane_for(len(scripts), device if device != "remote" else None, jobs, timeout=timeout)
         res, info = self.runner(scripts, threads=threads, jobs=jobs, model=model, tokens=tokens, max_gen=max_gen, timeout=timeout,
                                 device=lane, on_start=self.lanes[lane].track)
         info = {**info, "lane": lane, "device": (info.get("model") or {}).get("device", lane)}
@@ -237,7 +239,7 @@ def explain(hw: Hardware, remote=None) -> str:
     jobs = background_cpus(hw)
     lines = ["live shell, cockpit, evolution gates: the CPU, always (one GPU thread is about 60x slower than a core)"]
     if b.device == "cpu":
-        lines.append("batches: the CPU only (--cpu: CUDA is never opened)")
+        lines.append("batches: the CPU only (--cpu: CUDA is never opened here)")
     elif b.device == "cuda":
         lines.append("batches: the GPU (--cuda); the CPU if it fails")
     elif hw.gpu:

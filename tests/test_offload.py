@@ -134,6 +134,17 @@ def test_token_exact_and_cold_then_warm(fake, genuine):
     assert len([e for e in cache_entries(fake) if e.startswith(("engine-", "model-"))]) == 2
 
 
+def test_run_script_sends_a_batch_through_the_scheduler(fake, genuine):
+    """The real scheduler with the real peer: what `run.py --parallel --offload HOST` does."""
+    from tmk.runner import run_script
+
+    text = "echo a > /f\ncat /f &\nwc /f &\n"
+    out, res, info, _ = run_script(text, parallel=True, jobs=2, remote=genuine[0], send=True)
+    assert info["lane"] == "remote" and info["host"] == "somehost" and "fallback" not in info
+    here, lres, linfo, _ = run_script(text, parallel=True, jobs=2)
+    assert out == here and [r["tokens"] for r in res] == [r["tokens"] for r in lres] and linfo["lane"] == "cpu"
+
+
 def test_warm_call_is_one_small_call_and_leaves_only_the_cache(fake, genuine):
     n = len(calls(fake))
     results, info = genuine[0].run_engine(SCRIPTS[:1])   # outputs only

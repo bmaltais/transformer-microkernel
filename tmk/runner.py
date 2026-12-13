@@ -135,10 +135,10 @@ def assemble(plan: Plan, stdouts) -> str:
     return "".join(recs[si][ri] for si, ri in plan.owner).replace(NAK, "")
 
 
-def run_script(script, threads=1, jobs=1, parallel=False, stream=False, tokens=True, remote=None):
+def run_script(script, threads=1, jobs=1, parallel=False, stream=False, tokens=True, remote=None, send=False):
     """parallel=False: whole script in one kernel session ('&' ignored).
     parallel=True : fork-style job dispatch over 'jobs' worker threads, placed by the scheduler (CPU, GPU or `remote`: tmk/scheduler.py).
-    tokens=False keeps the token traces out of the results (--verify needs them)."""
+    send: the batch goes to `remote` whatever its size. tokens=False keeps the token traces out of the results (--verify needs them)."""
     if not parallel:
         res, info = run_engine([script], threads=threads, jobs=1, stream=stream, tokens=tokens)
         return res[0]["stdout"].replace(RS, "").replace(NAK, ""), res, info, None
@@ -147,7 +147,7 @@ def run_script(script, threads=1, jobs=1, parallel=False, stream=False, tokens=T
     plan = plan_script(script)
     sched = Scheduler(remote=remote)
     try:
-        res, info = sched.run(plan.sessions, threads=threads, jobs=jobs, tokens=tokens)
+        res, info = sched.run(plan.sessions, threads=threads, jobs=jobs, tokens=tokens, device="remote" if send else None)
     finally:
         sched.close()
     return assemble(plan, [r["stdout"] for r in res]), res, info, plan
