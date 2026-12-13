@@ -467,7 +467,9 @@ class Tui(App):
         self.query_one("#status").update(Text(bar.ljust(max(self.size.width - 2, 0))))
         rows = [("tok/s", fmt(t.get("tok_s"))), ("context tokens", fmt(t.get("context_tokens"))),
                 ("instructions", fmt(t.get("instructions"))), ("weights MB", fmt(t.get("weights_mb"))),
-                ("grown tools", fmt(t.get("tools"))), ("brain", fmt(t.get("brain"))), ("last POST", fmt(t.get("post"))), ("net", net)]
+                ("grown tools", fmt(t.get("tools"))), ("brain", fmt(t.get("brain"))), ("last POST", fmt(t.get("post"))), ("net", net),
+                ("reflexes", fmt(t.get("reflexes"))), ("reflex hits", fmt(t.get("reflex_hits"))), ("brain calls", fmt(t.get("brain_calls"))),
+                ("memories", fmt(t.get("memories")))]
         self.query_one("#telemetry").update(Text(f"{self.state()}\n\n" + "\n".join(f"{k:<15}{v}" for k, v in rows)))
 
     def on_resize(self, event=None):

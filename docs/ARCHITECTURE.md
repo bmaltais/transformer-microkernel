@@ -18,12 +18,12 @@ bounds-checked. Writes go through temp file + fsync + rename, and the previous g
 | `base.tmk` (Base ROM) | BASE=0 | M2 | Immutable kernel + core builtins (`sh ls cat write rm post tc tas persist` ...), built from the repo (`build-out/`). Updated only by `git pull` + `./build.sh`. |
 | `user-fs.tmk` | USER_FS=1 | M2 | Sparse, address-keyed ramfs table (one entry per live path, plus cwd), and the cockpit's documents (pins, notes), which are never mounted. Rewritten atomically from the live table on `:sync` and on clean exit. Written straight into the ramfs tables after the base boot checkpoint (`tmk/dma.py`; typed into the shell only if the ramfs cannot hold it as is). A failed mount disables write-back. A layer that crashes the engine is quarantined, and the newest rollback slot is mounted. |
 | `user-code.tmk` | USER_CODE=2 | M2 | Metadata for user tools compiled in-weights from `/src/*.c` and `/src/builtins/*.c` (`tc` -> `tas` -> splice), stamped with `base_abi_hash`. On a mismatch the working kernel and `<state>/kernel` are reset to the new ROM (user builtins kept) and the sources are rebuilt. |
-| `reflex.tmk` | REFLEX=3 | planned (M4) | Fast learned intent -> action reflexes in disjoint residual slots. |
-| `memory.tmk` | MEMORY=4 | planned (M4) | Continual side memory (episodic facts, `/etc/memory` consolidation). |
+| `reflex.tmk` | REFLEX=3 | M4 | Lines a brain answered with the same run commands three times: the next time the cockpit runs those commands itself, with no brain call. 256 slots. |
+| `memory.tmk` | MEMORY=4 | M4 | Short facts the user asked to be remembered ("my editor is vim"), overwritten in place, forgettable on request. 512 slots, 400 characters each. Consolidation from `trace.tmk` is M5. |
 | `evo.tmk` | EVO=5 | planned (M5) | Self-evolution lineage: candidates, fitness, promotions. |
 | `packs/*.tmk` | PACK=6 | planned (M5) | Shareable skill / tool packs, routed on demand. |
 
-State dir (`--state-dir`, default `$XDG_DATA_HOME/tmk-os/default`): `user-fs.tmk`, `user-code.tmk`, `code/` (working
+State dir (`--state-dir`, default `$XDG_DATA_HOME/tmk-os/default`): `user-fs.tmk`, `user-code.tmk`, `reflex.tmk`, `memory.tmk`, `code/` (working
 kernel = ROM + spliced user tools), `kernel/` (sources for clang grows), `slots/` (rollback), `cache/` (boot checkpoints).
 
 ## Where it runs ([#17](https://github.com/bmaltais/transformer-microkernel/issues/17))
@@ -77,12 +77,13 @@ Not done: files in host folders behind virtual mounts (goal 4's second tier) nee
 A **turn** is one prompt line. Local weights get the first try, a brain only sees what they cannot do:
 
 1. `dialect.interpret(line, known)` gives an `Intent`. Exact and translated commands go to the runtime.
-2. Anything else goes to the `Router`, which picks a brain for the task type. The brain answers with one JSON object
+2. Anything else, when the layers are on, tries `reflex.tmk`, then a memory answer ("what is my X"); see Reflexes and memory below.
+3. What is left goes to the `Router`, which picks a brain for the task type. The brain answers with one JSON object
    (`tmk/actions.py`). Nothing else it says is executed.
    With `"more": true` it is asked again (at most `ROUNDS` = 3 times) once the results of its actions are known.
-3. The cockpit runs the validated actions. A verifier failure (bad JSON, unknown command, `tc` error, failed POST) is sent
+4. The cockpit runs the validated actions. A verifier failure (bad JSON, unknown command, `tc` error, failed POST) is sent
    back to the same brain (at most `REPAIRS` = 2 times), then the next brain gets the task.
-4. The outcome goes to the scorecard.
+5. The outcome goes to the scorecard, and a clean typed answer may teach a reflex.
 
 ### Events
 Both frontends only render events. An event is a JSON-able dict with `id` (increasing), `turn` and `type`:
@@ -100,7 +101,7 @@ Both frontends only render events. An event is a JSON-able dict with `id` (incre
 ### `Cockpit` (tmk/cockpit.py)
 ```python
 class Busy(RuntimeError)                               # a turn is already running
-Cockpit(runtime, router, store, net=None)              # collaborators are passed in; tests pass fakes
+Cockpit(runtime, router, store, net=None, reflexes=None, memory=None)   # collaborators are passed in; tests pass fakes; None = layer off
 open_cockpit(opts) -> Cockpit                          # builds the real ones from run.py options
 .subscribe(fn) -> unsubscribe                          # fn(event), called from the turn's thread
 .events(since=0) -> list[dict]                         # the last 500 events
@@ -109,10 +110,12 @@ open_cockpit(opts) -> Cockpit                          # builds the real ones fr
 .cancel() -> bool                                      # any thread; False when idle
 .history -> list[str]                                  # persisted in /sys/history.json (last 2000)
 .complete(text) -> list[str]                           # candidates for the last word of text
-.telemetry() -> dict                                   # busy, tok_s, context_tokens, instructions, tools, weights_mb, brain, post, net
+.telemetry() -> dict                                   # busy, tok_s, context_tokens, instructions, tools, weights_mb, brain, post, net,
+                                                       # reflexes (live), reflex_hits, brain_calls (every brain.ask), memories
 .pins() -> list[str]; .pin(ui, name); .open_pin(name) -> dict; .unpin(name)   # /ui/<name>.json
-.close()                                               # saves; both frontends show "saving..." meanwhile
+.close()                                               # saves the history and both layers; both frontends show "saving..." meanwhile
 ```
+Meta lines: `:pins :open :pin :unpin :notes :brains :stats :help` and, for M4, `:remember TEXT :recall WORDS :forget WHAT :memory :reflexes`.
 Documents go through `open_store(state)` (`tmk/store.py`): `/ui/...` and `/memory/...` live in `user-fs.tmk`, next to the files and
 never mounted; `/sys/...` (history, scorecard) is rewritten every turn and stays in `<state>/cockpit`.
 
@@ -128,6 +131,7 @@ Runtime(state_dir, threads=1, turn_max_tokens=35_000_000, turn_timeout_ms=0)
 .tools() -> set[str]                  # grown tools only
 .commands() -> set[str]               # everything the kernel can dispatch now, grown tools included
 .paths(prefix) -> list[str]           # for Tab completion, from a cached listing (never runs the kernel mid-keystroke)
+.cwd() -> str                         # the kernel's working directory as of the last listing (instant, like paths())
 .cancel() -> bool                     # aborts the running kernel turn; its state is rolled back
 .notes -> list[str]                   # what the user should know (a damaged or set-aside file, a moved tool, re-run lines)
 .stats() -> dict                      # tok_s, context_tokens, instructions, tools, weights_mb, post
@@ -192,7 +196,9 @@ did, and a state dir made by the build before #23 keeps its files, built tools a
 @dataclass(frozen=True) class Intent: kind: str; text: str = ""; source: str = "native"
 interpret(line, known) -> Intent
 # kind: "run" (text = kernel line) | "details" (text = path) | "fetch" (text = curl arguments) | "ask" (text = prompt)
+#       | "remember" | "recall" | "forget" (M4; the cockpit acts on them only with a memory layer, else they are plain "ask" lines)
 # source: "native" | "bash" | "powershell" | "english" | "forced"
+memory_subject(line) -> str | None                     # "my editor" for "what is my editor?" (also what's, who is/'s; my or our; not "where")
 ```
 `!cmd` always goes to the kernel, `?text` always goes to a brain.
 
@@ -215,8 +221,97 @@ class Router(brains, store, rng=None)
 15 s, 3 redirects, GET only. Addresses that are not public are refused unless the host is on the allowlist. A brain may
 only fetch hosts on the allowlist; a typed `curl` may fetch any public host.
 
+### Reflexes and memory (M4, [#11](https://github.com/bmaltais/transformer-microkernel/issues/11))
+Two optional layers on the host, `tmk/reflex.py` and `tmk/memory.py`, over one associative layer, `tmk/assoc.py`.
+
+**What "weight-native" means here.** Each layer is a sparse key matrix plus a value table, read by hard attention (the base kernel's own
+mechanism): a query is a sparse 0/1 vector of hashed features, a slot's score is its dot product with the query, and a slot fires
+when the score equals both norms, that is when every position matches. For 0/1 vectors that is set equality, so the read is a dict
+lookup with the same result. **The lookup runs on the host (`tmk/assoc.py`), not inside `tmk_engine`.** The commands a reflex fires run
+in the weights as always. The layers are not spliced into the engine because: a splice cannot be replaced or removed (the first
+splice of a name wins), so there would be no overwrite and no forgetting; the compiled circuit is valid only for the exact hash of the
+non-ROM weights, and the program is capped at 2^17 instructions; a fact that passed through the engine stays in its KV history and
+checkpoints. A lookup takes about 8 microseconds on 256 reflexes (the brain call it replaces takes seconds).
+
+**Routing** (training-free: the score comes from the layer's own keys): dialect -> `reflex.tmk` -> `memory.tmk` (only "what is my X",
+exact address) -> brain. A reflex hit shows a status line (`reflex: ls  (?... asks a brain)`) and runs each command through the same
+`_perform` as a brain's action, so the events and kernel calls equal those of the brain-routed turn apart from status, `say` and
+`brain`. A command that fails drops the reflex and gives the task to the brain, with what ran and the failure. A line starting with `?`
+never hits a reflex or a memory answer, but still teaches, so a different answer overwrites the reflex. Attachments, UI callbacks and
+mini-app asks skip both layers and teach nothing. **A line that answers a brain's question** (the previous turn's last `say` of a brain
+holds a `?`) is no command: no reflex lookup, no memory answer, no learning, and English "forget X" goes to the brain. A meta line
+(`:...`) and "remember that X" are unaffected.
+
+**What may be learned.** Only a typed line without an attachment, answered by the first brain with its first answer (no repair), in
+one round, with run actions only. A reflex is live after `REPEATS` = 3 identical answers, in the folder they came from (anywhere once
+the same answer came from a second folder). The key of a line is its words with spacing collapsed, a final `?` or `!` and one final
+full stop dropped (not the dots of a path: "files in .", "files in .." and "files in sub/.." keep them) and a leading capital lowered.
+Never learned: lines that point at the conversation (it, that, again, undo, "the second one", ...), reply words as a whole line (yes,
+ok, go on, continue, ...), corrections, what looks like a secret, commands the kernel does not know, `tc tas persist write post`, and
+**anything destructive**: no `rm` stage and no output redirect (`>`, `>>`; `<` only reads). A brain answer to a typed line that cannot
+be learned, or is not a clean first answer, drops the reflex that line had. An explicit correction ("no, ...", "wrong") drops the
+reflex the previous turn used or taught. **Probation:** after a Base ROM change, and after any change of the remembered facts (new,
+replaced or forgotten, by the user or a brain), every reflex needs one more agreeing brain answer to be live again, because the brain
+saw the facts when it chose the commands. `say` is not replayed.
+
+**Who may write memory.** The user (`:remember TEXT` takes any text; in English only "remember that X" or "remember: X", with an
+optional "please", where X is one plain statement: no `?`, `,` or `;`, no sentence end in the middle, none of and, then, also, but), and a
+brain through the `remember` action only when its text is quoted from the line the user typed in the same turn (`assoc.mentions`,
+articles ignored): text from a file, a page, an attachment or a mini-app can never be promoted. Everything else in English ("remember
+my cat is grey", "remember to buy milk", a compound statement) goes to a brain, which has the `remember` action. If the typed line holds
+not, never or a word ending in n't, the brain's quote must hold it too ("quote the negation as well"). A brain's fact is stored unpinned
+and never replaces one the user said; its status line names the text it replaced. A secret, a question and a text over 400 characters
+are refused: password, passphrase, passcode, pin, api/secret/private key, secret or token (singular or plural) followed within about
+six words by is/are/was/were or `:`/`=`, unless the next word makes it another thing (manager, budget, policy, length, limit, count,
+usage, prompt, store), and well-known key prefixes. That is what looks like a secret, not a guarantee. A "remember" line
+refused for a secret reaches no brain and leaves the history (`?line` insists). "X is Y" (is, are, or `=` with a
+space on both sides) has the address X, so "my editor is emacs" replaces "my editor is vim"; anything else has its whole text as
+address. Addresses compare exact tokens (`assoc.tokens`: `c` and `c++`, `5` and `-5` differ). A memory answer is for "what is/are/'s
+my X" and "who is/'s my X" only.
+
+**MIRAS, the four choices.** Architecture: a fixed-capacity slot matrix. Attentional bias: hard dot-product attention. Retention:
+half-life decay (`HALF_LIFE` = 200 writes) plus eviction of the weakest unpinned slot; the clock counts writes, so a month away forgets
+nothing. Learning rule: the delta rule with a one-hot address, surprise-gated (a write of a value the slot already holds only
+reinforces it). After every write the layer is encoded and decoded again and the fact must answer its own query from those bytes
+(the "Learning by Distilling Context" check). Pinned facts never decay; all pinned and full: `LayerFull`, never silent loss.
+
+**Forgetting.** A fact is erased only on an exact hit: `:forget ID` (an id is for `:forget` only), its subject address ("my editor"), or
+its whole text; in English "forget that X" and "forget X" use the subject or the whole text, and with no exact hit the line goes on
+as usual (to a brain). Words never erase, not even a single one: `:forget WORDS` lists the candidates (`id  text`) and says to type
+`:forget ID`. A learned line is forgotten by its exact key. A forget erases the fact from the layer file, its rollback slots and its
+quarantined copies, including older values of the same subject. A value that only a copy still holds (a replaced one) is found there by
+its exact address or whole text (its whole text erases only that text, its subject everything of that subject); words that match only a
+copy are listed with `-` as the id, and the hint is to type the whole text. The files are written first (the layer file, then the
+slots, then the quarantined copies) and the in-memory layer changes last, so an `OSError` ("not forgotten: ... try again") leaves the
+fact found and a retry works. A successful forget also deletes every undecodable slot and quarantined copy of that layer (nobody can
+prove what is in them; the output line says so) and the layer's leftover `<file>.tmp.*` files, which are removed at load too. Every
+reflex whose line or commands share a distinctive word with the forgotten texts (three letters or more, not an article, a copula or a
+word of a small stop list) is erased too: over-erasing is harmless. Then the cockpit's own copies: the history file and the in-memory
+history lose every entry that mentions a forgotten text (whole tokens, articles ignored, so "the color of the car is X" goes with the
+subject "color of car is"), the forget line itself and a learned line it named, never an entry that only shares a word or a command
+with them; the recent turns, the prompt context, the events, the drawn UIs and their
+events (every string of a payload) lose every entry that shares a distinctive word with them. All reflexes go on probation.
+Limits, honestly: history lines that use a word of the fact without stating it, text a brain already received in a prompt, pinned UIs, kernel files and notes that hold the fact (`/memory/`,
+`/notes/`, `cat` them), and SSD blocks (a forget unlinks and rewrites files; it does not wipe the device) are not touched.
+
+**Isolation from `base.tmk`.** A layer has its own key space (a direct sum with the base's residual space), so a write never reaches a
+base slot: the AlphaEdit projection onto the base keys is zero, and Sparse Memory Finetuning's criterion holds at zero usage. It is
+tested as bit identity: the sha256 of every file under `build-out/` and `<state>/code` is the same before and after both layers are
+written and read, and `post 4242` gives the same text and token count with both layers full (`tests/test_reflex_memory.py`).
+Both files are `TMK2` containers (REFLEX=3, MEMORY=4), mode 0600, with the same recovery as `user-fs.tmk` (a damaged file is set aside,
+the newest valid rollback slot comes back, the user is told) and `base_abi_hash` stamped.
+
+**Prompt.** `[data:facts the user asked you to remember]`: the facts that match the request first, then the newest, whole facts only, up
+to 1500 characters. The saved notes are ordered by the same content scoring, so the clip drops the least relevant.
+
+**Limits.** A reflex can be stale when the folder's content changed (it replays commands, not results): `?line` asks a brain again.
+`close()` saves the two layers only when no turn is still running.
+The files are not encrypted (planned with `security.tmk`). Remembered facts go to the brain you configured, in the prompt.
+Not done: `trace.tmk` and sleep consolidation (M5), parameterised reflexes ("first N lines of F"), inference inside the engine.
+
 ### Trust
-- A brain has no tools and no shell. Its whole reach is the action list, inside the kernel's ramfs.
+- A brain has no tools and no shell. Its whole reach is the action list, inside the kernel's ramfs. Its one write to a layer is
+  `remember`, accepted only for words the user typed in that turn.
 - New code passes `tc`, the `tas` verifier, the dry-run gate and POST before it stays. `tas` checks structure, not memory
   safety; a tool compiled by `tc` is held in its 128 KiB of tool RAM because `tc` stores only through `tmk_sb`/`tmk_sw` (see Tools grown
   in Tiny C). Hand-written `tas` is trusted code inside the kernel, not a sandbox.
@@ -237,7 +332,7 @@ one place to put the gate:
 
 | Crossing | The one place | Today |
 |---|---|---|
-| To a brain | `Cockpit._attempt` -> `brain.ask` | sends what the prompt builder collected; attachments go to the brain you configured |
+| To a brain | `Cockpit._attempt` -> `brain.ask` | sends what the prompt builder collected, remembered facts included; attachments go to the brain you configured |
 | From a brain | `actions.parse_reply` | fixed action list, strict validation |
 | To and from the web | `Net.fetch` | off by default; public addresses only; allowlist for brains |
 | Outside text into a prompt | `[data:...]` blocks in `Cockpit._prompt` | marked as data; no trust tags yet |

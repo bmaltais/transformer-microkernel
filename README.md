@@ -135,6 +135,17 @@ built dice (dice)
 - **Files and images:** `@path` in the terminal; drop, paste or pick in the browser. They are sent to the brain you configured.
 - **Interactive UIs** work both ways: a click or a form runs a kernel command (no LLM) or asks a brain. `:pin NAME` keeps one,
   `:open NAME` brings it back.
+- **Reflexes:** a line you type that a brain answers with the same commands three times becomes a reflex: from then on the cockpit
+  runs those commands itself, with no brain call (`reflex: ...` shows it; `?line` asks a brain again; `no, ...` drops it).
+  `:reflexes` lists them. Only your typed lines teach, never an attachment or a mini-app's button, and never a destructive command
+  (`rm`, `>`, `>>`) or an answer to a brain's question ("yes", "the second one"). Changing a fact puts every reflex back on probation:
+  one agreeing brain answer makes each live again.
+- **Memory:** `remember that my editor is vim` (or `:remember ...`, which takes any text) keeps a fact across restarts; `what is my
+  editor` answers it with no brain call, and the facts go to the brain in its prompt. `:memory` and `:recall WORDS` list them;
+  `forget my editor` or `:forget ID` erases a fact (by its id, its subject or its whole text; words only list candidates) from its
+  files, the rollback copies and the history, and the learned lines that share a word with it. What looks like a secret (a password,
+  a key, a token) is refused; that is a filter, not a guarantee. A forget cannot reach text a brain already received, a pinned UI, a
+  kernel file or note that holds the fact, or SSD blocks. The files (`reflex.tmk`, `memory.tmk`, mode 0600) are not encrypted.
 - **Keys:** Up/Down history, Ctrl+R search, Tab completion. Ctrl+C cancels the running turn and rolls the kernel back.
 - `!text` forces the kernel, `?text` forces a brain, `:help` lists the rest.
 - **State** (files, folder, grown commands, pins, notes, history) lives in `~/.local/share/tmk-os/default`, the same `--state-dir` as
@@ -266,6 +277,7 @@ tmk/console.py           Unified Console wrapper (LiveShell / EvolvingShell / --
 tmk/evolve.py            Evolution loop, bit-exact gate, ledger, workers, proposers
 tmk/ssh_server.py        SSH console bridge (asyncssh)
 tmk/cockpit.py           The cockpit core behind --tui (tmk/tui.py) and --ui (tmk/webui.py, tmk/web/); see docs/ARCHITECTURE.md
+tmk/assoc.py, reflex.py, memory.py   reflex.tmk and memory.tmk: the associative layer and the two layers on it (M4)
 engine/tmk_engine.cpp    C++ inference engine (--threads / --jobs)
 engine/fused.h           Runtime of the compiled circuit
 engine/platform.h        Every OS call of the engine (Linux, macOS, Windows)

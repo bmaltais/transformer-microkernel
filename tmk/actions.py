@@ -11,6 +11,9 @@ Kinds (fields):
   ui       payload                    render an interactive UI (tmk/ui_schema.py)
   persist  path, text                 write a document to the state store
   fetch    url                        HTTP GET, only with --net
+  remember text                       keep a fact in memory.tmk; the cockpit accepts it only when the text is quoted from the line the
+                                      user typed in this turn (so nothing from a file, a page or a mini-app can be promoted), and only
+                                      when memory is on. Everything else about it (secrets, length) is memory.tell()'s to refuse.
 """
 
 from __future__ import annotations
@@ -29,7 +32,8 @@ MAX_CMD = 500           # kernel ARGCAP is 512
 MAX_SOURCE = FCAP - 1     # a kernel file holds FCAP bytes
 MAX_DOC = 64 * 1024
 TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]{0,11}$")   # "<name>.tas" must fit the kernel's 16-byte names
-_FIELDS = {"run": ("cmd",), "build": ("name", "source"), "ui": ("payload",), "persist": ("path", "text"), "fetch": ("url",)}
+_FIELDS = {"run": ("cmd",), "build": ("name", "source"), "ui": ("payload",), "persist": ("path", "text"), "fetch": ("url",),
+           "remember": ("text",)}
 _OPTIONAL = {"build": ("usage",)}
 
 
