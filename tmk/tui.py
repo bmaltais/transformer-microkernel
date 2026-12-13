@@ -52,6 +52,7 @@ LEAVE_WAIT = 2.0      # seconds to wait for a cancelled turn before leaving anyw
 MAX_ATTACH = 10 * 1024 * 1024
 MAX_ROWS = 1000       # transcript widgets kept
 FOLD_LINES = 6        # lines of a page a brain fetched that the transcript keeps; the rest is one summary line
+OTHER_TURN = object()   # `Tui.turn` while a turn runs that a window started (see `Tui.follow`)
 SPIN = "|/-\\"          # the busy bar's spinner: plain ASCII, it must draw in any terminal
 HELP = "Enter sends, Tab completes, Ctrl+R searches history, Ctrl+C cancels, F1 help"
 HELP_SHORT = "Enter sends, Tab completes, F1 help"
@@ -636,8 +637,21 @@ class Tui(App):
             return self.note(f"error: cannot show this ui: {type(e).__name__}", "err")
         self.add(card)
 
+    def follow(self, ev: dict):
+        """A turn this screen did not start (a window's `ask` or visible `run`) is bracketed by the cockpit's own `input` and `done` events: the
+        bar is busy between them, and Ctrl+C, a typed line and leaving treat it as a typed turn. A turn the screen started has `self.turn` already
+        and ends with `ended`."""
+        kind = ev.get("type")
+        if kind == "input" and not self.turn:
+            self.turn, self.since, self.status = OTHER_TURN, time.monotonic(), "asking" if ev.get("app") else "running"
+        elif kind == "done" and self.turn is OTHER_TURN:
+            self.turn, self.status = None, ""
+            self.poke.set()
+            self.refresh_panel()
+
     def on_incoming(self, m: Incoming):
         if m.kind == "event":
+            self.follow(m.value)
             self.show(m.value)
         elif m.kind == "tele":
             self.tele = m.value

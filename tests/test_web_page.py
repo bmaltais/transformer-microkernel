@@ -248,6 +248,29 @@ def test_a_form_field_keeps_its_text_and_caret_over_live_frames(site, page):
     assert page.eval("[document.activeElement.tagName, document.activeElement.value, document.activeElement.selectionStart]") == ["INPUT", "abcdef", 2]
 
 
+def test_a_form_the_app_took_empties_its_fields_without_a_value_and_one_it_refused_keeps_its_text(site, page):
+    w, ui = site
+    form = {"type": "form", "fields": [{"name": "t", "type": "text"}, {"name": "d", "type": "number"}, {"name": "k", "type": "text", "value": "=keep"}],
+            "submit": {"on": "add", "with": ["=t", "=d"]}}
+    w.ui.put_app("memo", {"title": "Memo", "state": {"items": [], "keep": "x", "n": 0},
+                          "on": {"add": {"args": ["t", "d"], "do": [{"set": {"items": "=push(items, [t], 9)", "n": "=10 // d"}}]}},
+                          "view": [{"type": "text", "text": "=str(len(items)) + ' items'"}, form]}, "user")
+    load(page, ui)
+    opened(page, w, "memo")
+    values = "[...document.querySelectorAll('.win input')].map((i) => i.value)"
+    page.click_on(".win input[type=text]")
+    page.type("milk")
+    page.eval("document.querySelectorAll('.win input')[1].value = '0'")
+    page.type("\n")                                                       # the app refuses it (a division by zero): the error shows, the text stays
+    page.wait("document.querySelector('.win .werr') && !document.querySelector('.win .werr').hidden && document.querySelector('.win .werr').textContent !== ''", what="the error")
+    assert page.eval(values) == ["milk", "0", "x"]
+    page.eval("document.querySelectorAll('.win input')[1].value = '2'")
+    page.click_on(".win input[type=text]")
+    page.type("\n")
+    page.wait(f"{values}.join('|') === '||x' && document.querySelector('.win .textblock').textContent === '1 items'", what="the empty fields")
+    assert page.eval("document.activeElement.type") == "text" and focused_in(page, ".win")      # the focus stays
+
+
 def test_a_live_chart_keeps_the_focus_on_its_data_table_and_its_tooltip_element(site, page):
     w, ui = site
     chart = {"type": "chart", "kind": "line", "labels": {"each": "=hist", "item": "=str(it)"}, "series": [{"name": "n", "values": "=hist"}]}

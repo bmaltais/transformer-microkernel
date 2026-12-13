@@ -4,7 +4,7 @@ the system runs, and that a bad change can never leave unusable.
 A change is one call, `change(edit, by, reason)`, under one lock: pick up an outside edit of the file first, edit a copy of the document,
 validate the whole copy (and, for a layer that needs it, what changed: `_check_change`), write it through JsonLayer (a rollback slot per
 change, written by manifest.commit(), read back from disk). Any failure leaves the previous file byte for byte and gives the caller one plain
-sentence (`Error`). `undo()` takes the newest valid slot back as a change of its own, so two undos go back two changes. A damaged file is
+sentence (`Error`). `undo()` takes the newest valid slot back as a change of its own, so two undos go back two changes (the first change of a new file goes back to the empty document). A damaged file is
 quarantined and the newest valid slot, else the defaults, take its place, with a `note` that says so. `poll()` (a stat) reloads a file that
 another process changed. `generation` counts the documents this process has served: a consumer that remembers it knows when to look again.
 

@@ -7,7 +7,8 @@ damaged file. save() writes nothing when the bytes on disk are already the docum
 slots=True (evo.tmk): a rollback slot once per session, and a damaged file is quarantined and the newest valid slot comes back
 (userfs.load_or_recover). per_change=True (ui.tmk, style.tmk): a rollback slot per change instead, the file is read back after every write
 (a mismatch puts the file and the slots back as they were), and undo() takes the newest valid slot back as a change of its own, so two
-undos go back two changes. slots=False (trace.tmk): no copy of the file exists anywhere, ever, so one forget has one file to clean:
+undos go back two changes (the very first change has no slot: its undo is the empty document, only while nothing was ever set aside).
+slots=False (trace.tmk): no copy of the file exists anywhere, ever, so one forget has one file to clean:
 a damaged file is deleted, and so is any rollback slot or quarantined copy of the name left by something else.
 
 The file is written by manifest.commit() only (Issue #15): it says what it is and offers (a summary and one capability per thing it offers,
@@ -21,7 +22,7 @@ import os
 from contextlib import suppress
 
 from .layers import LayerError, _norm_hash, atomic_write, read_layer
-from .manifest import Change, commit
+from .manifest import Change, commit, describe
 from .userfs import StateDir, load_or_recover
 
 MODE = 0o600
@@ -163,7 +164,28 @@ class JsonLayer:
                     self._restore(before)
                     raise
                 return doc
+            if self.per_change and self._is_first_change():
+                before = self._snapshot()
+                try:
+                    self._save(doc := self.empty(), by, reason, rotate=False)
+                except BaseException:
+                    self._restore(before)
+                    raise
+                return doc
         return None
+
+    def _is_first_change(self):
+        """The document is the one the layer's very first change made, written then or come back to by undos: there is no slot because there was no
+        file before it, so going back is the empty document. The changelog says so while it still holds every change: all but one were taken back.
+        Not after a quarantine, and not while a change whose slot was rotated out stands."""
+        try:
+            m = describe(read_layer(self.path, self.type))
+        except (LayerError, OSError):
+            return False
+        if m is None or len(m.changelog) != m.generation or self._quarantined():
+            return False
+        undos = sum(e.reason.startswith("undid") for e in m.changelog)      # the reasons LiveLayer.undo writes
+        return m.generation - 2 * undos == 1
 
     def slot_docs(self):
         """(path, document) of the rollback slots that are valid, newest first."""

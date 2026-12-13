@@ -15,7 +15,7 @@ pytest.importorskip("textual")
 from rich.cells import cell_len
 from test_desktop import World
 from test_tui import FakeCockpit, home, run, until  # noqa: F401
-from textual.widgets import DataTable, Input
+from textual.widgets import Button, DataTable, Input
 
 from tmk import panels, tui, tui_blocks, tui_windows
 from tmk.style import parse_setting
@@ -668,6 +668,43 @@ def test_the_help_of_main_is_kept_with_the_f6_row_and_the_window_keys_added():
     assert [t for t, r in MAIN_HELP_ROWS if now[t] != r] == ["Function keys"]      # the only group of main that changed ...
     keys = now["Function keys"]
     assert [r for r in keys if r[0] != "F6"] == list(MAIN_HELP_ROWS[0][1]) and keys[5][0] == "F6"      # ... by one row, after F5
+
+
+# ---- a form after it is sent ------------------------------------------------------------------------------------------------------------------
+FORM_APP = {"title": "Form", "state": {"items": [], "keep": "x", "n": 0},
+            "on": {"add": {"args": ["t", "d"], "do": [{"set": {"items": "=push(items, [t], 9)", "n": "=10 // d"}}]}},
+            "view": [{"type": "text", "text": "=str(len(items)) + ' items'"},
+                     {"type": "form", "fields": [{"name": "t", "type": "text"}, {"name": "d", "type": "number"}, {"name": "k", "type": "text", "value": "=keep"},
+                                                 {"name": "c", "type": "checkbox"}],
+                      "submit": {"on": "add", "with": ["=t", "=d"]}}]}
+
+
+def test_a_form_that_the_app_took_empties_its_fields_without_a_value_and_one_it_refused_keeps_its_text(world):
+    w = world()
+    w.desk.put_app("form", FORM_APP, "user")
+
+    async def go():
+        async with desktop(w) as (app, pilot):
+            p = pane(app, "form")
+            form = p.query_one(tui_blocks.Form)
+            t, d, k = (form.fields[n][1] for n in "tdk")
+            c = form.fields["c"][1]
+
+            async def send(text, divisor):
+                t.value, d.value, c.value = text, divisor, True
+                k.value = "typed"
+                t.focus()
+                await settle(pilot, 0.05)
+                form.query_one(Button).press()
+
+            await send("milk", "0")                                    # the app refuses it (a division by zero): the window says so and the text stays
+            await until(pilot, lambda: p.err.display, "the error")
+            await settle(pilot, 0.1)
+            assert (t.value, d.value) == ("milk", "0") and "0 items" in w.text(p.wid)
+            await send("milk", "2")
+            await until(pilot, lambda: "1 items" in w.text(p.wid) and t.value == "" and d.value == "", "the empty fields")
+            assert not p.err.display and k.value == "typed" and c.value is True and app.focused is t      # a field with a value follows the app (unchanged: x), a checkbox keeps its choice
+    run(go())
 
 
 # ---- the focus is not left behind by a widget that goes (the same shape as F3) -----------------------------------------------------------------

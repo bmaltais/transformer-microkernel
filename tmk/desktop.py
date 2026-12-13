@@ -184,11 +184,13 @@ class Desktop:
 
     def _apps(self, wins):
         entries, shipped, open_ = self.ui.apps(), A.bundled(), {w.name for w in wins if w.kind == "app"}
+        mapped = {t: k for k, t in sorted(self.ui.keys().items(), reverse=True)}      # app:NAME -> the key that opens it (the lowest when two do)
         out = []
         for n in sorted({*entries, *shipped}):
             d = entries[n].definition if n in entries else shipped[n]
             title = d["title"]
-            out.append({"name": n, "title": n if A.is_expr(title) else title, "about": d.get("about", ""), "icon": d.get("icon", ""), "key": d.get("key"),
+            out.append({"name": n, "title": n if A.is_expr(title) else title, "about": d.get("about", ""), "icon": d.get("icon", ""),
+                        "key": mapped.get(f"app:{n}") if n in entries else d.get("key"),      # an installed app: the key that really opens it, else the one it suggests
                         "installed": n in entries, "open": n in open_, "by": entries[n].by if n in entries else "host", "web": n in entries and entries[n].web})
         return out
 

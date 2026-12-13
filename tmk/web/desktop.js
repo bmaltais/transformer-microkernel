@@ -115,7 +115,7 @@ const desk = (() => {
 
   function newWin(rec) {
     const w = { id: rec.id, kind: rec.kind, name: rec.name, title: rec.title || rec.name, icon: rec.icon || "", trust: rec.trust || "", builtin: !!rec.builtin,
-      rev: 0, frame: null, views: new Map(), state: "normal", zone: "", restore: null, min: false, popped: false, dirty: false, z: 0, rect: null,
+      rev: 0, sent: null, frame: null, views: new Map(), state: "normal", zone: "", restore: null, min: false, popped: false, dirty: false, z: 0, rect: null,
       def: { w: rec.w || 420, h: rec.h || 480 }, uid: rec.uid || "" };
     build(w);
     wins.set(w.id, w);
@@ -371,7 +371,8 @@ const desk = (() => {
 
   // The rev is the frame the person saw when they acted; the requests of one window go one after the other, so keys typed fast arrive in order.
   async function send(w, body) {
-    const rev = w.rev;
+    const rev = w.rev, v = w.views.get(body.block);
+    if (v && v.type === "form") w.sent = { block: body.block, rev };      // the frame that answers it clears what it did not give a value
     try { await inOrder(`win:${w.id}`, () => api("/api/desk_event", { win: w.id, rev, ...body })); } catch (e) { note(e.message, true); }
   }
 
@@ -417,6 +418,11 @@ const desk = (() => {
       return;
     }
     for (const [id, v] of w.views) if (!seen.has(id)) { v.el.remove(); w.views.delete(id); }
+    if (w.sent && f.rev > w.sent.rev) {      // the answer to a form: the app took it (no error), so its fields with no value are empty again; with an error the text stays to be corrected
+      const { block: sent } = w.sent, v = w.views.get(sent), b = f.blocks.find((x) => x.id === sent);
+      w.sent = null;
+      if (!f.error && v && b && v.el._clear) v.el._clear(b);
+    }
     let prev = null;
     for (const node of order) {
       if (node.parentNode !== w.grid || node.previousSibling !== prev) w.grid.insertBefore(node, prev ? prev.nextSibling : w.grid.firstChild);
