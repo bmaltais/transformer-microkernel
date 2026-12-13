@@ -11,13 +11,16 @@ State dir = $TMK_STATE_DIR, else $XDG_DATA_HOME/tmk-os/default (XDG default ~/.l
                  journal with its usage (commit_usercode is the one writer)
   code/          working kernel = Base ROM + spliced user tools (evolve mode; ext_tools.json journal)
   kernel/        kernel sources for clang grows in evolve mode (copied from the repo once)
+  blobs/         chunks of the files over INLINE_MAX bytes (tmk/blobs.py)
   slots/         rollback slots: the previous user-fs.tmk / user-code.tmk generations (newest SLOTS kept)
   cache/         post-boot engine checkpoints of the base kernel (--boot-checkpoint)
   pending.json   write-ahead of the cockpit runtime (Pending); splicing: marker while the files of code/ are replaced
 
 user-fs.tmk payload is sparse and address-keyed: one entry per live path (the ramfs address), sorted. Overwriting a
 file replaces its entry, deleting removes it; each sync rewrites the layer atomically from the live table, so the
-file is always exactly the live state (no append log, tombstones or GC). Load = mount: the entries are written
+file is always exactly the live state (no append log, tombstones). A file over INLINE_MAX bytes is not in the index: the index
+names its 64 KiB chunks (K_BLOB) and the bytes sit in the chunk store (tmk/blobs.py, <state>/blobs), written before the index;
+gc_blobs removes the chunks no layer names. Load = mount: the entries are written
 straight into the live kernel ramfs after boot (base boot checkpoint first, untouched): by writing its tables in RAM
 (tmk/dma.py), else with the kernel's own mkdir / echo / write builtins; nothing is added to the shell history or replay
 log. cache/ also holds the post-mount checkpoints (mount-<tag>.ckpt, newest two)."""
@@ -34,16 +37,21 @@ import sys
 import threading
 import time
 
+from .blobs import CHUNK, BlobError, BlobStore, chunk_sizes, digest, split
 from .hostos import try_lock
-from .layers import PRIVATE_TYPES, LayerError, LayerType, atomic_write, fsync_dir, read_layer, unique_suffix
+from .layers import PRIVATE_TYPES, LayerError, LayerType, atomic_write, decode_layer, fsync_dir, read_layer, unique_suffix
 from .manifest import CAPABILITIES_MAX, TEXT_MAX, Capability, Change, Entry, Manifest, ManifestError, commit, describe
 
 FS_NAME, CODE_NAME = "user-fs.tmk", "user-code.tmk"
 SLOTS = 3
-K_DIR, K_FILE, K_DOC = 0, 1, 2   # K_DOC: a host document (cockpit /ui, /memory) that lives in the layer and is never mounted
+K_DIR, K_FILE, K_DOC, K_BLOB = 0, 1, 2, 3   # K_DOC: a host document (cockpit /ui, /memory) that lives in the layer and is never mounted
+                                           # K_BLOB: a file whose bytes are chunks in the blob store (the index holds size and hashes)
+INLINE_MAX = 4096         # a file up to this size is in the index, a bigger one is K_BLOB
+LAZY_MIN = 128 * 1024     # decode reads a K_BLOB file up to this size into memory (the ramfs holds no more); a bigger one stays a BigFile
+MAX_FILE = (1 << 31) - 1  # 32-bit offsets
 LINE_MAX = 440   # bytes per injected command line (kernel line buffer is 511)
 BASE_DIRS = ("/tmp", "/home")
-UFS_MAGIC = b"UFS1"
+UFS1, UFS2 = b"UFS1", b"UFS2"
 # Typed mount only (tmk/dma.py has no such limit): a typed byte costs about 2,000 tokens and a session ends at 50M
 # (--max-gen), so a larger mount is refused up front (user-fs.tmk untouched, no write-back).
 MOUNT_BYTE_BUDGET = 16_000
@@ -91,6 +99,7 @@ class StateDir:
         self.kernel_dir = os.path.join(self.path, "kernel")
         self.cache = os.path.join(self.path, "cache")
         self.slots = os.path.join(self.path, "slots")
+        self.blobs = BlobStore(os.path.join(self.path, "blobs"))
 
     def rotate(self, path):
         """Keep the current generation of a layer as rollback slot <name>.1 (older ones shift, SLOTS kept)."""
@@ -109,12 +118,52 @@ class StateDir:
 
 
 # ------------------------------------------------------------------ USER_FS payload
+class BigFile:
+    """A saved file whose bytes are in the chunk store: size and chunk hashes, nothing read until asked. Stands where bytes do in
+    UserFS.entries (len, ==, bytes()); read() and bytes() raise BlobError when a chunk is missing or damaged."""
+
+    def __init__(self, size, chunks, store=None):
+        self.size, self.chunks, self.store = size, list(chunks), store
+
+    def __len__(self):
+        return self.size
+
+    def read(self, off, n):
+        if self.store is None:
+            raise BlobError("no chunk store")
+        off, end = max(0, off), min(self.size, off + n)
+        out = []
+        for i in range(off // CHUNK, (end - 1) // CHUNK + 1 if end > off else 0):
+            base = i * CHUNK
+            out.append(self.store.get(self.chunks[i])[max(0, off - base):end - base])
+        return b"".join(out)
+
+    def bytes(self) -> bytes:
+        return self.read(0, self.size)
+
+    def __eq__(self, other):
+        if isinstance(other, BigFile):
+            return self.size == other.size and self.chunks == other.chunks
+        if isinstance(other, (bytes, bytearray)):
+            try:
+                return len(other) == self.size and self.bytes() == other
+            except BlobError:
+                return False
+        return NotImplemented
+
+    __hash__ = None
+
+
+def _chunks_of(content) -> list[bytes]:
+    return list(content.chunks) if isinstance(content, BigFile) else [digest(c) for c in split(content)]
+
+
 class UserFS:
-    """Sparse address-keyed ramfs table: path -> (kind, bytes), plus the host documents of the layer (never mounted).
+    """Sparse address-keyed ramfs table: path -> (kind, bytes or BigFile), plus the host documents of the layer (never mounted).
     docs None = unknown: save_userfs keeps the documents the file already holds."""
 
     def __init__(self, entries=None, cwd="/", docs=None):
-        self.entries: dict[str, tuple[int, bytes]] = dict(entries or {})
+        self.entries: dict[str, tuple[int, bytes | BigFile]] = dict(entries or {})
         self.cwd = cwd
         self.docs: dict[str, bytes] | None = None if docs is None else dict(docs)
 
@@ -136,21 +185,50 @@ class UserFS:
         return {p: d for p, (k, d) in self.entries.items() if k == K_FILE}
 
     def tag(self) -> str:
-        """Identity of the mountable state (files, dirs, cwd): what a write-ahead line was run on. Documents are not in it."""
+        """Identity of the mountable state (files, dirs, cwd): what a write-ahead line was run on. Documents are not in it. Needs no
+        store: a file's chunk hashes are in the index, or computed from its bytes."""
         return hashlib.sha256(UserFS(self.entries, self.cwd).encode()).hexdigest()
 
-    def encode(self) -> bytes:
+    def legacy_tag(self) -> str | None:
+        """The tag a UFS1 file had (every file whole in the index), for pending lines an older build wrote. None when a file is a
+        BigFile: such a file was never in a UFS1 one."""
+        if any(isinstance(d, BigFile) for _, d in self.entries.values()):
+            return None
+        return hashlib.sha256(UserFS(self.entries, self.cwd).encode(legacy=True)).hexdigest()
+
+    def tags(self) -> tuple[str, ...]:
+        """Every tag a write-ahead file may carry for this state: Pending.lines takes it."""
+        legacy = self.legacy_tag()
+        return (self.tag(),) if legacy in (None, self.tag()) else (self.tag(), legacy)
+
+    def encode(self, legacy=False) -> bytes:
+        """The payload: UFS1 when every file is whole in it (so a state of small files is the same bytes as before UFS2, and has the
+        same tag), UFS2 when a file is K_BLOB. legacy: every file whole, for legacy_tag only."""
         cw = self.cwd.encode()
-        items = [(p, k, d) for p, (k, d) in self.entries.items()] + [(p, K_DOC, d) for p, d in (self.docs or {}).items()]
-        out = [UFS_MAGIC, struct.pack("<IH", len(items), len(cw)), cw]
+        items = []
+        for p, (k, d) in self.entries.items():
+            if k == K_FILE and not legacy and len(d) > INLINE_MAX:
+                k, d = K_BLOB, struct.pack("<Q", len(d)) + b"".join(_chunks_of(d))
+            items.append((p, k, d))
+        items += [(p, K_DOC, d) for p, d in (self.docs or {}).items()]
+        out = [UFS2 if any(k == K_BLOB for _, k, _ in items) else UFS1, struct.pack("<IH", len(items), len(cw)), cw]
         for p, k, d in sorted(items, key=lambda i: i[:2]):
             pb = p.encode()
             out += [struct.pack("<BHI", k, len(pb), len(d)), pb, d]
         return b"".join(out)
 
+    def put_chunks(self, store: BlobStore):
+        """Write the chunks of the files that are bytes and big, as put(sync=False): the caller syncs the store before the index."""
+        for k, d in self.entries.values():
+            if k == K_FILE and not isinstance(d, BigFile) and len(d) > INLINE_MAX:
+                for c in split(d):
+                    store.put(c, sync=False)
+
     @classmethod
-    def decode(cls, b: bytes):
-        if b[:4] != UFS_MAGIC:
+    def decode(cls, b: bytes, blobs: BlobStore | None = None, lazy_min=LAZY_MIN):
+        """The state a payload holds (UFS1 or UFS2). A big file is read into bytes when it is at most lazy_min and the store has it, and
+        stays a BigFile else (a chunk that is missing is told when the file is read, not here). LayerError on anything odd."""
+        if b[:4] not in (UFS1, UFS2):
             raise LayerError("USER_FS payload: bad magic")
         try:
             n, cl = struct.unpack_from("<IH", b, 4)
@@ -158,17 +236,30 @@ class UserFS:
             cwd = b[o:o + cl].decode()
             o += cl
             fs = cls(cwd=cwd or "/", docs={})
+            kinds = (K_DIR, K_FILE, K_DOC) + ((K_BLOB,) if b[:4] == UFS2 else ())
             for _ in range(n):
                 k, pl, dl = struct.unpack_from("<BHI", b, o)
                 o += 7
-                if k not in (K_DIR, K_FILE, K_DOC) or o + pl + dl > len(b):
+                if k not in kinds or o + pl + dl > len(b):
                     raise LayerError("USER_FS payload: entry out of bounds")
                 p = b[o:o + pl].decode()
                 o += pl
+                d = b[o:o + dl]
+                if k == K_BLOB:
+                    size = struct.unpack_from("<Q", d)[0] if dl >= 8 else -1
+                    count = len(chunk_sizes(size)) if INLINE_MAX < size <= MAX_FILE else -1
+                    if count < 0 or dl != 8 + 32 * count:
+                        raise LayerError("USER_FS payload: bad file record")
+                    big = BigFile(size, [d[8 + 32 * i:40 + 32 * i] for i in range(count)], blobs)
+                    try:
+                        d = big.bytes() if blobs is not None and size <= lazy_min else big
+                    except BlobError:
+                        d = big
+                    k = K_FILE
                 if k == K_DOC:
-                    fs.docs[p] = b[o:o + dl]
+                    fs.docs[p] = d
                 else:
-                    fs.entries[p] = (k, b[o:o + dl])
+                    fs.entries[p] = (k, d)
                 o += dl
         except (struct.error, UnicodeDecodeError) as e:
             raise LayerError(f"USER_FS payload: {e}") from None
@@ -196,7 +287,7 @@ def load_slot_userfs(state: StateDir):
     """(UserFS, slot path) of the newest decodable rollback slot, else (empty UserFS, None)."""
     for s in state.slot_files(FS_NAME):
         try:
-            return UserFS.decode(read_layer(s, LayerType.USER_FS).payload), s
+            return UserFS.decode(read_layer(s, LayerType.USER_FS).payload, state.blobs), s
         except LayerError:
             continue
     return UserFS(), None
@@ -212,7 +303,7 @@ def load_userfs(state: StateDir):
 def read_saved(state: StateDir) -> UserFS:
     """What user-fs.tmk holds, read only: an empty UserFS when it is missing or damaged (load_userfs reports and repairs that)."""
     try:
-        return UserFS.decode(read_layer(state.fs_path, LayerType.USER_FS).payload)
+        return UserFS.decode(read_layer(state.fs_path, LayerType.USER_FS).payload, state.blobs)
     except (LayerError, OSError):
         return UserFS()
 
@@ -247,7 +338,7 @@ def load_or_recover(state: StateDir, path, layer_type, decode, empty, aside=None
 
 
 def _load_userfs(state: StateDir):
-    return load_or_recover(state, state.fs_path, LayerType.USER_FS, lambda layer: UserFS.decode(layer.payload), UserFS,
+    return load_or_recover(state, state.fs_path, LayerType.USER_FS, lambda layer: UserFS.decode(layer.payload, state.blobs), UserFS,
                            aside=lambda: quarantine(state)[1], mode=0o600)
 
 
@@ -287,18 +378,69 @@ def save_userfs(state: StateDir, fs: UserFS, base_abi_hash=None, rotate=True, by
     """Atomic write-back (temp + fsync + rename) when the content changed; the previous generation becomes slot 1 (not with
     rotate=False: a save after every line would fill the slots with the last few lines). The manifest (tmk/manifest.py) is
     renewed with the write; `by` and `reason` go into its changelog (the same pair twice in a row takes one entry).
-    fs.docs None keeps the documents the file holds; base_abi_hash None keeps its stamp."""
+    fs.docs None keeps the documents the file holds; base_abi_hash None keeps its stamp. The chunks of the big files are written
+    and flushed before the index that names them, so a crash in between leaves the old index whole (the chunks are garbage for gc_blobs)."""
     with state.lock:
         old = _read(state.fs_path, LayerType.USER_FS)
         if fs.docs is None:
             try:
-                docs = UserFS.decode(old.payload).docs if old else {}
+                docs = UserFS.decode(old.payload, None, 0).docs if old else {}
             except LayerError:
                 docs = {}
             fs = UserFS(fs.entries, fs.cwd, docs)
         abi = base_abi_hash if base_abi_hash is not None else _stored_abi(old)
         change = Change(by, reason, FS_SUMMARY, FS_CAPABILITIES)
-        return _commit(state, state.fs_path, LayerType.USER_FS, fs.encode(), abi, change, old, ["files"], rotate) is not None
+        body = fs.encode()
+        if old is None or old.payload != body:
+            fs.put_chunks(state.blobs)
+            state.blobs.sync()
+        return _commit(state, state.fs_path, LayerType.USER_FS, body, abi, change, old, ["files"], rotate) is not None
+
+
+def _fs_layers(state: StateDir):
+    """The saved states that name chunks: user-fs.tmk, its rollback slots and the copies set aside, as (path, must_read): a file that
+    is the live one or a slot must be read, a set-aside copy only counts when it can be (it is kept for the owner to look at)."""
+    out = [(state.fs_path, True)] if os.path.exists(state.fs_path) else []
+    out += [(s, True) for s in state.slot_files(FS_NAME)]
+    out += [(os.path.join(state.path, n), False) for n in sorted(os.listdir(state.path)) if n.startswith(FS_NAME + ".") and ".tmp." not in n]
+    return out
+
+
+def gc_blobs(state: StateDir, keep=()) -> int | None:
+    """Remove the chunks that no saved state names. Kept: what user-fs.tmk, its slots and the quarantined copies name, and `keep` (the
+    chunks a running session holds that no index names yet). Nothing is removed, and None is returned, when user-fs.tmk or a slot
+    cannot be read or decoded, or when a quarantined copy cannot be read (OSError): a chunk may be named by what is not understood.
+    A quarantined copy that is read but does not decode is ignored. Returns the number of chunks removed."""
+    with state.lock:
+        live = {bytes(h) for h in keep}
+        for path, must in _fs_layers(state):
+            try:
+                with open(path, "rb") as f:
+                    data = f.read()
+            except OSError as e:
+                log(f"blob gc skipped: {path} cannot be read ({e.strerror or e})")
+                return None
+            try:
+                fs = UserFS.decode(decode_layer(data, LayerType.USER_FS).payload, None, 0)
+            except LayerError as e:
+                if must:
+                    log(f"blob gc skipped: {path} is not understood ({e})")
+                    return None
+                continue
+            live.update(h for _, d in fs.files().items() if isinstance(d, BigFile) for h in d.chunks)
+        return state.blobs.gc(live)
+
+
+def missing_files(state: StateDir) -> list[str]:
+    """The files of user-fs.tmk that have a chunk missing from the store, or of another size than the index says (existence and size
+    only: no content is read, so this is cheap enough for every start). A file whose chunk is damaged but there shows at its first read."""
+    try:
+        fs = UserFS.decode(read_layer(state.fs_path, LayerType.USER_FS).payload, state.blobs, 0)
+    except (LayerError, OSError):
+        return []
+    return sorted(p for p, (k, d) in fs.entries.items()
+                  if k == K_FILE and isinstance(d, BigFile)
+                  and not all(state.blobs.has(h, n) for h, n in zip(d.chunks, chunk_sizes(d.size))))
 
 
 class PendingLines(RuntimeError):
@@ -314,7 +456,7 @@ class Pending:
         self.path = path
 
     def lines(self, tag):
-        """(lines to re-run, lines dropped)."""
+        """(lines to re-run, lines dropped). `tag` is one tag, or the tuple UserFS.tags() gives (a file written before UFS2 carries the old one)."""
         try:
             with open(self.path) as f:
                 rows = [ln for ln in f.read().split("\n") if ln.strip()]
@@ -327,7 +469,7 @@ class Pending:
             except ValueError:
                 pass
         try:
-            same = json.loads(rows[0]).get("tag") == tag
+            same = json.loads(rows[0]).get("tag") in ((tag,) if isinstance(tag, str) else tuple(tag))
         except (ValueError, IndexError, AttributeError):
             same = False
         return (lines, 0) if same else ([], len(lines))
@@ -589,7 +731,7 @@ def dump_live(sh) -> UserFS:
 
     if (direct := dma.dump(sh)) is not None:
         return direct
-    from .splice import parse_wfs_frames   # numpy: only the typed fallback needs it
+    from .splice import parse_wfs_frames  # numpy: only the typed fallback needs it
     fs = UserFS()
     queue = ["/"]
     while queue:
