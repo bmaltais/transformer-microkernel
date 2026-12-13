@@ -123,12 +123,7 @@ class _Lane:
 
     def stop(self, cancel: bool) -> None:
         if cancel:
-            with self.lock:
-                self.killed = True
-                for p in self.procs:
-                    if p.poll() is None:
-                        p.kill()
-            while True:
+            while True:   # first the queue (the worker is busy with the running batch, so nothing new starts), then the engines
                 try:
                     _, _, fut, _ = self.q.get_nowait()
                 except queue.Empty:
@@ -137,6 +132,11 @@ class _Lane:
                     fut.cancel()
                     with self.lock:
                         self.pending -= 1
+            with self.lock:
+                self.killed = True
+                for p in self.procs:
+                    if p.poll() is None:
+                        p.kill()
         if self.thread is not None:
             self.q.put((_END, next(self.seq), None, None))
 
