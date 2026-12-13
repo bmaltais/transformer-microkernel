@@ -423,9 +423,18 @@ class Tui(App):
                 break
         return rows
 
+    @staticmethod
+    async def empty(box) -> bool:
+        """Take the children out of `box` and wait until they are gone; False when the app is leaving and takes no widget any more. The wait is
+        shielded: Textual passes a cancel of it (a newer rebuild took over, the app leaves) on to the message loops of the widgets themselves. One
+        that ends that way never leaves the screen properly: it stays there dead, no later rebuild gets past it, and leaving raises CancelledError."""
+        await asyncio.shield(box.remove_children())
+        return box.is_attached
+
     async def rebuild_bar(self):
         bar = self.query_one("#keys")
-        await bar.remove_children()
+        if not await self.empty(bar):
+            return
         await bar.mount(*[Key(*k) for k in self.bar(self.size.width)])
         self.mark_bar()
 
@@ -745,7 +754,8 @@ class Tui(App):
 
     async def show_panel(self, name):
         box = self.query_one("#panel")
-        await box.remove_children()
+        if not await self.empty(box):
+            return
         self.panel = name
         self.screen.add_class("-open")
         self.poke.set()
@@ -764,7 +774,7 @@ class Tui(App):
             return
         self.panel = None
         self.screen.remove_class("-open")
-        await self.query_one("#panel").remove_children()
+        await self.empty(self.query_one("#panel"))
         self.mark_bar()
         if self.desk:
             self.call_after_refresh(self.desk.fit)      # the windows have the panel's room again

@@ -2,6 +2,7 @@
 in a scratch state dir, a fake clock, fake data sources), driven by Textual's pilot. No kernel, no brain, no terminal."""
 import asyncio
 import contextlib
+import functools
 import os
 import pathlib
 import sys
@@ -32,11 +33,17 @@ HOST = {"host.cpu": {"total": 37.5, "cores": [12.0, 55.5, 81.0, 4.5], "load": [0
 
 @contextlib.asynccontextmanager
 async def desktop(world, size=(120, 35), **kw):
-    """The Tui on a world's cockpit, with every window that is open already drawn."""
-    app = tui.Tui(world.ck, **kw)
+    """The Tui on a world's cockpit, with every window that is open already drawn and at rest: a widget that has no place yet is at 0,0, and a
+    click on it would land on the transcript."""
+    app, seen = tui.Tui(world.ck, **kw), []
+
+    def at_rest():
+        seen.append([w.region for p in app.desk.panes.values() for w in p.query("*")])
+        return len(seen) > 1 and seen[-1] == seen[-2] and all(any(w.region for w in p.widgets.values()) for p in app.desk.panes.values())
     async with app.run_test(size=size) as pilot:
         await until(pilot, lambda: app.desk is not None and len(app.desk.panes) == len(world.desk.snapshot()["windows"]), "the windows")
         await pilot.pause(0.1)
+        await until(pilot, at_rest, "the layout")
         yield app, pilot
 
 
@@ -84,6 +91,44 @@ def test_the_bar_is_todays_plus_apps_and_follows_ui_tmk_live_and_a_key_opens_foc
             await until(pilot, lambda: app.desk.has_focus(pane(app, "calc")), "the focus back")
             await pilot.press("f7")                                   # focused: close it
             await until(pilot, lambda: not app.desk.panes and not w.desk.snapshot()["windows"], "the close")
+    run(go())
+
+
+def test_a_bar_rebuild_that_a_newer_one_cancels_leaves_no_dead_key_and_the_pilot_does_not_wait_for_one(world):
+    """The second rebuild lands at every step of the first one's removal of the old keys, counted in turns of the event loop: no clock, no load."""
+    w = world()
+
+    async def go():
+        async with desktop(w) as (app, pilot):
+            for steps in range(12):
+                app.configure({**w.ui.config, "keys": {**w.ui.keys(), "f9": "none"}})
+                for _ in range(steps):
+                    await asyncio.sleep(0)
+                idle = asyncio.create_task(pilot.pause(0))            # what the test that timed out was doing
+                await asyncio.sleep(0)
+                app.configure({**w.ui.config, "keys": {**w.ui.keys(), "f9": "app:calc"}})
+                await asyncio.wait_for(idle, 5)
+                await until(pilot, lambda: [k.key for k in app.query(tui.Key) if k.is_running] == ["f1", "f2", "f3", "f4", "f5", "f6", "f9", "f10"],
+                            f"the newer bar, {steps} steps")
+                assert len(app.query(tui.Key)) == 8, steps
+    run(go())
+
+
+@pytest.mark.parametrize("change", ["bar", "panel"])
+def test_leaving_while_the_bar_or_a_panel_is_rebuilt_is_not_an_error(world, change):
+    w = world()
+
+    async def go():
+        for steps in range(8):
+            app = tui.Tui(w.ck)
+            async with app.run_test(size=(120, 35)) as pilot:         # its end raises what the app ended with
+                await app.show_panel("help")
+                await pilot.pause(0)
+                app.run_worker(app.rebuild_bar if change == "bar" else functools.partial(app.show_panel, "stats"))
+                for _ in range(steps):
+                    await asyncio.sleep(0)
+                app.exit()
+                await asyncio.sleep(0.02)
     run(go())
 
 
