@@ -152,3 +152,10 @@ def test_a_strict_console_refuses_tas_and_persist_but_not_a_grown_tool_or_a_typo
         assert ran == ["roll 3", "lss", "echo tas"]
     finally:
         con.close()
+
+
+def test_a_del_of_a_file_is_not_sent_to_the_terminal():
+    from tmk.console import Console
+
+    assert Console.render({"stdout": "\x1e$ cat f\na\x7fb\n"}) == "ab\n"
+    assert "\x7f" not in Console.render({"stdout": "", "notes": [{"rerun": {"stdout": "\x1e$ x\n\x7f\n"}}]})

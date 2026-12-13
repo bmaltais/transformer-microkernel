@@ -257,7 +257,8 @@ class Console:
 
     @staticmethod
     def render(st, notes=True):
-        """Human text of a step: evolution notes, re-run output, then the command output."""
+        """Human text of a step: evolution notes, re-run output, then the command output. DEL is a byte a file may hold (the kernel prints it);
+        a terminal does not get it."""
         out = []
         for n in st.get("notes", []) if notes else []:
             if "evolve" in n:
@@ -270,9 +271,9 @@ class Console:
                 out.append(strip_echo(n["rerun"]["stdout"]))
         if st.get("aborted"):
             out.append(f"[watchdog: command aborted ({st['aborted']}); state rolled back]\n")
-            return "".join(out)
-        out.append(strip_echo(st["stdout"]))
-        return "".join(out)
+        else:
+            out.append(strip_echo(st["stdout"]))
+        return "".join(out).replace("\x7f", "")
 
     def sync(self):
         """:sync (Milestone 2): write the live files back to <state-dir>/user-fs.tmk."""

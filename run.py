@@ -95,8 +95,8 @@ def repl(a, con, tty):
             if "hot_swap" in n:
                 print(f"[hot-swap -> generation {n['hot_swap']['generation']}, replayed {n['hot_swap']['replayed_lines']} lines in {n['hot_swap']['seconds']}s]", file=sys.stderr)
             if "rerun" in n:
-                sys.stdout.write(clean(n["rerun"]["stdout"]) if not tty else strip_echo(n["rerun"]["stdout"]))
-        sys.stdout.write(strip_echo(st["stdout"]) if tty else clean(st["stdout"]))
+                sys.stdout.write(clean(n["rerun"]["stdout"]) if not tty else strip_echo(n["rerun"]["stdout"]).replace("\x7f", ""))
+        sys.stdout.write(strip_echo(st["stdout"]).replace("\x7f", "") if tty else clean(st["stdout"]))    # DEL: a file byte, not for a terminal
         sys.stdout.flush()
         if a.verbose or tty:
             print(f"[{st['generated_tokens']} tokens, {st['engine_seconds']:.2f}s engine, {time.time() - t0:.2f}s wall{', re-run on grown weights' if st.get('rerun') else ''}]", file=sys.stderr)
