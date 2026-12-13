@@ -14,7 +14,7 @@ on:
       - scripts/portable_check.py
       - .github/workflows/portable.yml
   push:
-    branches: [main, feat/17-port]
+    branches: [main]
     paths:
       - engine/**
       - tmk/**
