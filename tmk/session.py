@@ -32,7 +32,9 @@ import os
 import sys
 import time
 
-READ_ONLY = {"cat", "ls", "pwd", "wc", "grep", "head", "tr", "stat", "ps", "uname", "help", "wait", "echo", "rev", "uniq", "persist", "tas", ""}  # persist/tas: frames only; splices are journaled in ext_tools.json
+# Kernel commands that never change the files, and nothing else: a grown tool is never on it, whatever its name (it may write files: a `rev` or
+# a `uniq` of the user's own would be run on the live files as if it only read). persist/tas: frames only; splices are journaled in ext_tools.json
+READ_ONLY = {"cat", "ls", "pwd", "wc", "grep", "head", "tr", "stat", "ps", "uname", "help", "wait", "echo", "persist", "tas", ""}
 
 
 def sha256(path):
