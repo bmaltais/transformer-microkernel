@@ -147,6 +147,8 @@ Runtime(state_dir, threads=1, turn_max_tokens=35_000_000, turn_timeout_ms=0)
 .details(path=".") -> list[dict]      # [{"name", "type": "dir"|"file", "size"}] from the kernel's own ls + stat
 .write_file(path, text)               # ramfs, through echo lines (about 1000 tokens a byte); ValueError over 1023 bytes or not printable ASCII
 .build(name, source) -> dict          # tc -> tas -> verifier -> dry run -> POST -> live splice: {"ok", "stage": "name"|"write"|"tc"|"tas"|"post"|"done", "error", "post", "aborted"}
+.edit_tools(edits) -> dict            # ("remove", name), ("rename", old, new), ("build", name, source) in order, one swap_tools: same result shape as build(), stage "plan"|"swap" too
+.swap_tools(entries) -> dict          # the whole journal replaced at once, checked cold, rolled back on any failure: {"ok", "error", "post", "seconds"}
 .state                                # the userfs.StateDir
 .tools() -> set[str]                  # grown tools only
 .commands() -> set[str]               # everything the kernel can dispatch now, grown tools included
@@ -159,7 +161,7 @@ Runtime(state_dir, threads=1, turn_max_tokens=35_000_000, turn_timeout_ms=0)
 .layers() -> list[dict]               # the Base ROM and every *.tmk of the state dir; type from the 64-byte header
 .close()
 ```
-- A cancelled turn reports `aborted: "cancelled"` (`run`, `build`) or raises (`details`). `write_file` cannot be cancelled: its lines
+- A cancelled turn reports `aborted: "cancelled"` (`run`, `build`, `edit_tools`) or raises (`details`). `write_file` cannot be cancelled: its lines
   run to the end, so a cancel never leaves half a file. A missing path raises `FileNotFoundError`; a state dir in use raises
   `StateLocked`; a saved `user-fs.tmk` too big to mount raises `MountTooBig`; a line over 511 bytes raises `ValueError`.
 - **One way in.** Opening, refreshing a long session and replacing a dead engine are the same step: boot, mount `user-fs.tmk`,
