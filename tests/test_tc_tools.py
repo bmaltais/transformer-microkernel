@@ -112,7 +112,7 @@ def out(rt, cmd):
 def state_of(rt):
     """Everything a tool could damage: the files, the process table, the listing, and the kernel's own self-test."""
     sh = rt.shell.sh
-    files = U.dump_live(sh).files()
+    files = sh.vfs.snapshot(sh.cwd_node()).files()
     seed = nonce()
     assert post_ok(sh.run(post_cmd(seed))["stdout"], seed)
     sh.history.pop(), sh.steps.pop()

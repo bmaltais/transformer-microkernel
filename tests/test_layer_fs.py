@@ -128,14 +128,6 @@ def test_corrupt_userfs_falls_back_to_rollback_slot(tmp_path):
         U.UserFS.decode(b"UFS1" + struct.pack("<IH", 5, 0))               # entry count beyond the payload
 
 
-def test_file_cmds_cover_text_tail_and_binary():
-    assert U.file_cmds("/a", b"hi\n") == ['echo "hi" > "/a"']
-    c = U.file_cmds("/a b", b'x "q" \\ ;\n\tno-newline')
-    assert c[0] == 'echo "x \\"q\\" \\\\ ;" > "/a b"' and c[1].startswith('write -a "/a b" 096e6f')
-    assert U.file_cmds("/z", b"") == ['write "/z" ""']
-    assert all(len(x) < 450 for x in U.file_cmds("/bin", bytes(range(256)) * 4))
-
-
 # ------------------------------------------------------------------ 3/4/6. live persistence, isolation, checkpoint
 def _repo_fingerprint():
     files = {f: hashlib.sha256(open(os.path.join(BUILD, f), "rb").read()).hexdigest()
@@ -287,35 +279,6 @@ def test_base_upgrade_keeps_spliced_tools_without_a_source(tmp_path):
 
 
 # ---- Reviewer B1/B2/B3 fast regressions (no engine)
-def test_b1_mount_errors_detects_kernel_write_failure():
-    from tmk.userfs import mount_errors
-    ok = "$ mkdir /home/x\n\x1e$ write /home/x/a 6869\n\x1e"
-    assert mount_errors(ok, 2) == []
-    bad = "$ write /home/zz 6869\nsh: /home/zz: cannot write\n\x1e"
-    assert any(": cannot write" in e for e in mount_errors(bad, 1))
-    assert mount_errors(ok, 3)   # dropped command
-
-
-def test_b3_mount_refuses_over_budget_without_running(tmp_path):
-    fs = U.UserFS()
-    fs.set_file("/home/big", b"\x01" * U.MOUNT_BYTE_BUDGET)
-
-    class NoShell:
-        def run(self, *a, **k):
-            raise AssertionError("must not inject")
-    m = U.mount_live(NoShell(), fs)
-    assert m["errors"] and m["lines"] == 0 and m["bytes"] > U.MOUNT_BYTE_BUDGET
-
-
-def test_a_typed_mount_reports_the_context_it_ended_with(monkeypatch):
-    fs = U.UserFS()
-    fs.set_file("/home/a", b"a\n")
-    monkeypatch.setattr(U, "_raw", lambda sh, line, undo=False: {"generated_tokens": 5, "context_tokens": 9, "stdout": ""})
-    monkeypatch.setattr(U, "mount_errors", lambda out, n: [])
-    m = U.mount_live(None, fs)
-    assert m["context"] == 9 and m["tokens"] == 5 and m["errors"] == [] and "bytes" not in m
-
-
 def test_a_slot_that_replaces_a_damaged_file_is_saved_as_the_file_again(tmp_path):
     st = U.StateDir(str(tmp_path / "s"))
     fs = U.UserFS(cwd="/home")
@@ -416,8 +379,7 @@ def test_an_incomplete_mount_is_never_written_back(tmp_path):
     st = U.StateDir(str(tmp_path / "s"))
     fs = U.UserFS()
     fs.set_file("/tmp/a", b"a\n")
-    for i in range(40):                                                         # more than the 32 inodes hold
-        fs.set_file(f"/tmp/f{i}", b"x\n")
+    fs.set_file("/tmp/bad\x01name", b"x\n")                                     # an entry the VFS cannot mount
     U.save_userfs(st, fs, L.compute_base_abi_hash(KERNEL_TXT))
     before = pathlib.Path(st.fs_path).read_bytes()
     U.refresh_code_dir(st, BUILD, os.path.join(ROOT, "kernel"))

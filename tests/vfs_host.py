@@ -7,7 +7,7 @@ peek and poke commands.
 
 `read_until_wait` / `HostShell` give a LiveShell the answer to the engine's 0x06 stop: the driver byte by byte
   1. read stdout; byte 0x06 (not followed by anything) = a host call is waiting, the engine is stopped before the store8 that takes the answer;
-  2. `\\x01peek <vfs> 32` -> the 8 words op a b c d r r2 (a=vfs[2] ... r=vfs[6], r2=vfs[7]); more peeks for the path or the data;
+  2. `\\x01peek <vfs_at> 32` -> the 8 words op a b c d r r2 (a=vfs[2] ... r=vfs[6], r2=vfs[7]); more peeks for the path or the data;
   3. one `\\x01poke <file>` with the answer (data, then r and r2 at vfs[6..7]); file = records (addr u32, len u32, bytes);
   4. one empty line `\\n` = go (EOF instead = the call fails with -1). Nothing else is served meanwhile: only peek and poke.
 """
@@ -286,7 +286,7 @@ def read_until_wait(self):
 
 def serve_stop(sh):
     mem = EngineMem(sh)
-    serve_call(sh.host, mem, sh.vfs)
+    serve_call(sh.host, mem, sh.vfs_at)
     mem.flush(sh.tmp)
     sh.p.stdin.write(b"\n")
     sh.p.stdin.flush()
@@ -296,9 +296,9 @@ def serve_stop(sh):
 def attach(sh, host):
     """Give a LiveShell a host: the files move to it with one poke after boot (vfs[0] = 1, cwd = the root)."""
     sh.host, sh.served = host, 0
-    sh.vfs, sh.cwd_at = vfs_addresses(sh.program)
+    sh.vfs_at, sh.cwd_at = vfs_addresses(sh.program)
     mem = EngineMem(sh)
-    mem[sh.vfs:sh.vfs + 4] = struct.pack("<i", 1)
+    mem[sh.vfs_at:sh.vfs_at + 4] = struct.pack("<i", 1)
     mem[sh.cwd_at:sh.cwd_at + 4] = struct.pack("<i", 0)
     mem.flush(sh.tmp)
     return sh

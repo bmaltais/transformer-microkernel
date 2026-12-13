@@ -200,11 +200,19 @@ class UserFS:
         return Tag(hashlib.sha256(state.encode()).hexdigest(), state)
 
     def legacy_tag(self) -> str | None:
-        """The tag a UFS1 file had (every file whole in the index), for pending lines an older build wrote. None when a file is a
-        BigFile: such a file was never in a UFS1 one."""
-        if any(isinstance(d, BigFile) for _, d in self.entries.values()):
-            return None
-        return hashlib.sha256(UserFS(self.entries, self.cwd).encode(legacy=True)).hexdigest()
+        """The tag a UFS1 file had (every file whole in the index), for pending lines an older build wrote. A BigFile is read for it (the
+        store must have it): a UFS1 file held at most LAZY_MIN bytes, so None when one is longer, or cannot be read."""
+        entries = {}
+        for p, (k, d) in self.entries.items():
+            if isinstance(d, BigFile):
+                try:
+                    d = d.bytes() if d.size <= LAZY_MIN else None
+                except BlobError:
+                    d = None
+                if d is None:
+                    return None
+            entries[p] = (k, d)
+        return hashlib.sha256(UserFS(entries, self.cwd).encode(legacy=True)).hexdigest()
 
     def encode(self, legacy=False) -> bytes:
         """The payload: UFS1 when every file is whole in it (so a state of small files is the same bytes as before UFS2, and has the
@@ -498,7 +506,8 @@ class Pending:
             if row is not None:
                 lines.append(row)
         try:
-            same = json.loads(rows[0]).get("tag") in (tag, *getattr(tag, "older", ()))
+            head = json.loads(rows[0]).get("tag")
+            same = head == tag or head in getattr(tag, "older", ())   # `older` is looked up only when the new tag does not match
         except (ValueError, IndexError, AttributeError):
             same = False
         return (lines, 0) if same else ([], len(lines))

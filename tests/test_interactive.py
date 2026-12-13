@@ -124,7 +124,7 @@ def test_a_strict_console_refuses_tas_and_persist_but_not_a_grown_tool_or_a_typo
     P.mount(state, "strict", bytes(32))
 
     class Sh:
-        halted, _mount_had_errors = None, False
+        halted, _mount_had_errors, vfs = None, False, SimpleNamespace(changed=False)
 
         def run(self, line, max_tokens=None, timeout_ms=None):
             ran.append(line)

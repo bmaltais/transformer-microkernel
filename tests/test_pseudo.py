@@ -12,7 +12,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tmk.cockpit import NO_PROGRAM  # noqa: E402
-from tmk import dma, layers as L, userfs as U  # noqa: E402
+from tmk import layers as L, userfs as U  # noqa: E402
 from tmk.kernel import KERNEL_BIN, KERNEL_TXT  # noqa: E402
 from tmk.runner import ENGINE  # noqa: E402
 from tmk.runtime import Runtime  # noqa: E402
@@ -61,10 +61,10 @@ def built(rt, name, src):
 
 
 def put(rt, path, text):
-    """A file into the live ramfs with no typed tokens (the way Runtime.build places its source)."""
-    fs = U.UserFS()
-    fs.set_file(path, text if isinstance(text, bytes) else text.encode())
-    assert dma.mount(rt.shell.sh, fs)
+    """A file into the live files with no typed tokens (the way Runtime.build places its source)."""
+    vfs = rt.shell.sh.vfs
+    with vfs.unscoped():
+        vfs.write_file(path, text if isinstance(text, bytes) else text.encode())
 
 
 def compile_text(rt, program):

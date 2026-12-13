@@ -226,7 +226,7 @@ class LiveShell:
         errors += [f"{p} cannot be mounted" for p in self.vfs.rejected]
         self._turn_on(self.vfs.cwd)
         self._saved_rev, self._saved_cwd = self.vfs.rev, self.vfs.cwd
-        self.mounted = {"entries": len(merged.entries), "lines": 0, "tokens": 0, "seconds": round(time.time() - t0, 3), "errors": errors,
+        self.mounted = {"entries": len(self.userfs.entries), "lines": 0, "tokens": 0, "seconds": round(time.time() - t0, 3), "errors": errors,
                         "via": "vfs", "warning": self.userfs_warning, "missing": missing_files(self.state)}
         self._mount_had_errors = bool(errors)
         if errors:
