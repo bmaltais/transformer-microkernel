@@ -193,6 +193,7 @@ def test_a_quiet_line_that_reads_a_web_file_lowers_the_instance_for_good(world):
     w.press(wid, "page")
     w.tick(0.6)                                                  # reads the page now
     assert w.win(wid)["trust"] == "web" and w.rt.apart_calls[-1][0] == "wc /page.txt"
+    assert w.frames(wid)[-1]["trust"] == "web" and all(m["trust"] == "" for m in w.frames(wid)[:-1])      # the page's mark follows the frame (#27 e2)
     w.desk.event(wid, w.win(wid)["frame"]["rev"], key="g")       # its visible run is held: it has web text in it
     assert wait_for(lambda: w.ck._held) and w.rt.calls == []
     w.ck._held = []

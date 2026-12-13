@@ -82,6 +82,11 @@ def safe(v):
     return v
 
 
+def _mark(trust) -> str:
+    """What the clients show of a window's trust: "web" when web content has shaped it, else nothing."""
+    return "web" if trust < Trust.MODEL else ""
+
+
 class _Win:
     def __init__(self, kind, name, inst=None, uid="", payload=None, trust=Trust.LOCAL):
         self.id, self.kind, self.name, self.inst, self.uid, self.payload, self._trust = "", kind, name, inst, uid, payload, trust
@@ -191,7 +196,7 @@ class Desktop:
         frame, trust, d = w.inst.shown() if w.kind == "app" else (self._card_frame(w), w.trust, {})
         size = d.get("window") or {"w": 420, "h": 480}
         return {"win": w.id, "kind": w.kind, "name": w.name, "title": frame["title"], "icon": d.get("icon", ""), "w": size["w"], "h": size["h"],
-                "trust": "web" if trust < Trust.MODEL else "", "frame": frame}
+                "trust": _mark(trust), "frame": frame}
 
     def popout(self, win):
         """True when this window may open in a browser window of its own: the policy's `popouts` slots are not all taken. Only the window's own
@@ -468,12 +473,12 @@ class Desktop:
 
     def _frame(self, w):
         """Send the window's frame when it changed since the last one sent."""
-        frame = w.inst.frame()
+        frame, trust, _ = w.inst.shown()
         with self._lock:
             if frame["rev"] == w.sent or w.id not in self._wins:
                 return
             w.sent = frame["rev"]
-        self._send({"type": "frame", "win": w.id, "frame": frame, "title": frame["title"]})
+        self._send({"type": "frame", "win": w.id, "frame": frame, "title": frame["title"], "trust": _mark(trust)})
 
     # ---- the clock ---------------------------------------------------------------------------------------------------------------
     def _readings(self, inst):
@@ -701,7 +706,7 @@ class Desktop:
                 self._close(w)
             elif payload != w.payload:
                 w.payload, w.rev = payload, w.rev + 1
-                self._send({"type": "frame", "win": w.id, "frame": self._card_frame(w), "title": payload["title"]})
+                self._send({"type": "frame", "win": w.id, "frame": self._card_frame(w), "title": payload["title"], "trust": _mark(w.trust)})
 
     def follow(self, follow):
         """The `run` templates of the steps of every installed app follow a renamed or removed command (`follow(template)` gives the new template

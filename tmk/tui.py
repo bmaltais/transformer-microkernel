@@ -459,6 +459,7 @@ class Tui(App):
         self.run_worker(self.rebuild_bar, exclusive=True, group="bar")
         if self.desk:
             self.desk.fit()
+            self.call_after_refresh(self.desk.fit)      # once the side column has its new width
         self.poke.set()
 
     def newest(self, msg: dict) -> bool:

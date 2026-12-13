@@ -254,6 +254,12 @@ class Pane(Vertical):
             Content.assemble((title, "bold"), (fill, line), (glyphs, "$tmk-dim"))
         self.border_subtitle = Content.assemble((" from the web ", "$tmk-warn")) if self.win.get("trust") == "web" else ""
 
+    def mark(self, trust: str):
+        """The trust the desktop says the window has now."""
+        if self.win.get("trust", "") != trust:
+            self.win = {**self.win, "trust": trust}
+            self.retitle()
+
     def on_focus(self, event=None):
         self.retitle()
 
@@ -378,14 +384,18 @@ class Desk:
             self.open(msg["win"])
         elif kind == "frame":
             pane = self.panes.get(msg["win"])
-            if pane is not None and msg["frame"].get("rev", 0) > pane.rev:
-                pane.show(msg["frame"])
+            if pane is not None:
+                pane.mark(msg.get("trust", ""))
+                if msg["frame"].get("rev", 0) > pane.rev:
+                    pane.show(msg["frame"])
         elif kind == "close":
             self.drop(msg["win"])
 
-    def open(self, win: dict):
+    def open(self, win: dict, again=False):
+        """`again`: a window docked or floated anew, which has the focus only when it had it."""
         pane = self.panes.get(win["win"])
         if pane is not None:
+            pane.mark(win.get("trust", ""))
             if win["frame"].get("rev", 0) > pane.rev:
                 pane.show(win["frame"])
             return self.raise_(pane, focus=self.wants(win))
@@ -399,16 +409,17 @@ class Desk:
             self.geo[pane.wid] = self.kept.pop(pane.wid, None) or self.first_geo(win)
             self.apply(pane)
             self.app.query_one("#main").mount(pane)
-        if self.wants(win) or self.current() is not None:
+        if self.wants(win, again):
             pane.call_after_refresh(pane.focus)
         return None
 
-    def wants(self, win) -> bool:
-        """True when this window should take the focus: the user asked for it, or the focus is in a window already (not on the prompt)."""
+    def wants(self, win, again=False) -> bool:
+        """True when this window should take the focus: the user asked for it, or the focus is in a window already (not on the prompt), unless it is
+        only docked or floated anew."""
         if win["name"] in self.want:
             self.want.discard(win["name"])
             return True
-        return self.current() is not None
+        return not again and self.current() is not None
 
     def drop(self, wid: str):
         pane = self.panes.pop(wid, None)
@@ -488,7 +499,7 @@ class Desk:
             self.want.add(win["name"])
         if geo:
             self.kept[pane.wid] = geo
-        self.open(win)
+        self.open(win, again=True)
 
     # -- doing things to a window
     def raise_(self, pane, focus=False):

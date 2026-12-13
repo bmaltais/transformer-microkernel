@@ -707,6 +707,64 @@ def test_a_window_that_docks_and_floats_again_keeps_its_focus_and_its_wanted_pla
     run(go())
 
 
+def test_docking_another_app_leaves_the_focus_where_it_was(world):
+    """e3 of the second front-end review: only the pane that had the focus gets it back after a dock or a float."""
+    w = world("calc", "telemetry")
+
+    async def go():
+        async with desktop(w) as (app, pilot):
+            pane(app, "calc").focus()
+            await until(pilot, lambda: app.desk.has_focus(pane(app, "calc")), "the calculator's focus")
+            w.desk.configure({"layout": {"panes": ["telemetry"]}}, "user")
+            await until(pilot, lambda: pane(app, "telemetry").docked, "the dock")
+            await settle(pilot, 0.1)
+            assert app.desk.has_focus(pane(app, "calc")) and not app.desk.has_focus(pane(app, "telemetry"))
+            app.query_one(tui.Prompt).focus()
+            w.desk.configure({"layout": {"panes": None}}, "user")
+            await until(pilot, lambda: not pane(app, "telemetry").docked, "the window floats again")
+            await settle(pilot, 0.1)
+            assert app.focused is app.query_one(tui.Prompt)
+    run(go())
+
+
+def test_layout_side_changed_while_a_panel_is_open_keeps_the_windows_off_the_panel(world):
+    """e6: the windows are fitted after the side column has its new width, not before."""
+    w = world("calc")
+
+    async def go():
+        async with desktop(w) as (app, pilot):
+            await pilot.press("f2")
+            await until(pilot, lambda: app.panel == "stats", "the panel")
+            calc = pane(app, "calc")
+            app.desk.act(calc, "max")
+            w.desk.configure({"layout": {"side": 55}}, "user")
+            main = app.query_one("#main").size.width
+            await until(pilot, lambda: app.query_one("#side").region.width == round(main * 0.55), "the wider column")
+            await until(pilot, lambda: calc.region.x + calc.region.width <= app.query_one("#side").region.x, "the window clear of the panel")
+    run(go())
+
+
+def test_the_web_mark_follows_the_desktop_in_an_open_a_snapshot_and_a_frame(world):
+    """e2: a known window's trust is updated by `open`, by a snapshot and by a `frame` message, and the mark goes both ways."""
+    w = world("calc")
+
+    async def go():
+        async with desktop(w) as (app, pilot):
+            p, win = pane(app, "calc"), w.desk.snapshot()["windows"][0]
+            marked = lambda: "web" in str(p.border_subtitle)
+            assert not marked()
+            send = lambda **m: app.post_message(tui.Incoming("desk", m))
+            send(type="frame", win=p.wid, frame={**p.frame, "rev": p.rev + 1}, trust="web")
+            await until(pilot, marked, "the mark from a frame")
+            send(type="frame", win=p.wid, frame={**p.frame, "rev": p.rev + 1}, trust="")
+            await until(pilot, lambda: not marked(), "the mark gone with a frame")
+            send(type="open", gen=app.gen + 1, win={**win, "trust": "web"})
+            await until(pilot, marked, "the mark from an open")
+            send(type="snapshot", gen=app.gen, config=w.desk.snapshot()["config"], windows=[{**win, "trust": ""}])
+            await until(pilot, lambda: not marked(), "the mark gone with a snapshot")
+    run(go())
+
+
 # ---- real tiles in the plain look, the single button at the left (review p3 and f17) -------------------------------------------------------------
 def test_in_the_terminals_own_colours_a_tile_is_a_bordered_box_and_on_a_palette_a_filled_row(world):
     w = world("calc")
