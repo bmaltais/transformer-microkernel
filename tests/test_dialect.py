@@ -5,7 +5,7 @@ import sys
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk.dialect import Intent, interpret, memory_subject
+from tmk.dialect import Intent, calls, command_spans, interpret, memory_subject
 
 KNOWN = {"help", "uname", "ls", "mkdir", "cd", "pwd", "echo", "cat", "wc", "rm", "grep", "head", "tr", "touch", "stat", "ps", "wait", "persist", "tas", "post", "tc", "write"}
 
@@ -49,6 +49,14 @@ def test_prose_that_starts_with_a_command_is_asked(line):
 @pytest.mark.parametrize("line", ["rm -rf build", "cat -n f", "grep -i foo f", "wc -l f", "ls -R", "ls && pwd", "ls |", "tr -d a"])
 def test_flags_the_kernel_would_read_as_paths_are_never_run_as_typed(line):
     assert got(line) == (ASK, line)
+
+
+@pytest.mark.parametrize("line", ["ls | | wc", "| ls", "cat a | wc >", "cat a > b > c", "cat < a < b", "ls | cat | cat | cat | cat", "ls; ls | | wc"])
+def test_a_line_the_kernel_refuses_is_never_run_as_typed(line):
+    """Issue #59: such a line is a line the kernel refuses whole (policy.refusal), so it is no "run": the brain is asked, and `calls` and
+    `command_spans` see no command in the part the kernel refuses."""
+    assert got(line) == (ASK, line)
+    assert not calls([line.split("; ")[-1]], "ls") and command_spans(line.split("; ")[-1]) == []
 
 
 def test_the_hex_write_command_still_runs_as_typed():

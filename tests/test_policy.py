@@ -58,9 +58,7 @@ def test_typed_line_as_the_live_shell_keeps_it():
     ('echo "open', [["echo", "open"]]),
     ("echo a#b #c d", [["echo", "a#b"]]),
     ("echo a & b && c", [["echo", "a", "b", "c"]]),                           # '&' is a blank
-    ("echo a|cat|", [["echo", "a"], ["cat"]]),
-    ("| cat", []),                                                            # an empty stage ends the line
-    ("echo a | | cat", [["echo", "a"]]),
+    ("echo a|cat", [["echo", "a"], ["cat"]]),
     ("a b c d e f g h i j k l m n", [list("abcdefghijklmn")]),                # every word reaches the command
     ("a | b | c | d", [["a"], ["b"], ["c"], ["d"]]),                          # four stages are the most
     ("", []), ("  \t ", []), ("# only a comment", []), ("> f", []),
@@ -74,8 +72,7 @@ def test_parse_redirections_like_run_line():
         return P._parse(line)[1:3]
 
     assert out("cat a > b") == (None, "b") and out("cat a >> b") == (None, "b") and out("cat < a") == ("a", None)
-    assert out("cat>b<a") == ("a", "b") and out("cat > a > b < c < d") == ("d", "b")        # the last one of each wins
-    assert out("echo > | cat") == (None, "cat")                                   # '>' waits through '|': cat becomes the target
+    assert out("cat>b<a") == ("a", "b") and out("cat a | wc < b") == ("b", None)
     assert out('echo > ""') == (None, "") and out("echo >") == (None, None)
     assert out("echo a b c d e f g h i j k l m n o p q r s t u v w x y z A B C D E F G H I J K L M N O P Q R S T > f")[1] == "f"
     assert len(P._parse(" ".join(f"w{i}" for i in range(60)))[0][0]) == 60
@@ -83,30 +80,49 @@ def test_parse_redirections_like_run_line():
 
 def test_parse_refuses_what_the_kernel_cannot_hold_whole():
     """A fifth stage and a line over LINE_MAX bytes are refused by the kernel before anything runs: no stage, no redirect, flagged."""
-    assert P._parse("a | b | c | d")[3] is False
+    assert P._parse("a | b | c | d")[3] == ""
     for line in ("a | b | c | d | e", "echo hi > /tmp/f | a | b | c | d", "a|b|c|d|", "x " * 256):
-        assert P._parse(line) == ([], None, None, True), line
-    assert P._parse("a" * 511)[3] is False and P._parse("a" * 512)[3] is True and P._parse(" " * 20 + "a" * 511)[3] is False
+        assert P._parse(line)[:3] == ([], None, None) and P._parse(line)[3], line
+    assert P._parse("a" * 511)[3] == "" and P._parse("a" * 512)[3] == P.TOO_LONG and P._parse(" " * 20 + "a" * 511)[3] == ""
     got = fx("touch /tmp/a; touch /tmp/b | touch /tmp/c | touch /tmp/d | touch /tmp/e | touch /tmp/f > /tmp/g; touch /tmp/h")
     assert set(got.writes) == {"/tmp/a", "/tmp/h"} and not got.opaque and not fx("a | b | c | d | e").code    # nothing of the refused segment ran
     assert "refuses" in fx("a " * 300).opaque
     assert "refuses" in P.quiet_problem("a | b | c | d | e")
 
 
+@pytest.mark.parametrize("line, why", [
+    ("echo a | | cat", P.EMPTY_STAGE), ("echo a |", P.EMPTY_STAGE), ("| echo a", P.EMPTY_STAGE), ("|", P.EMPTY_STAGE), ("a | > f | b", P.EMPTY_STAGE),
+    ("a | b | c | d |", "too many pipes (4 stages at most)"),
+    ("echo a >", P.NO_FILE), ("echo a > | b", P.NO_FILE), ("cat <", P.NO_FILE), ("cat < > f", P.NO_FILE), ("echo a > # x", P.NO_FILE), ("echo >>", P.NO_FILE),
+    ("echo a > x > y", "more than one > in a line"), ("echo a > x >> y", "more than one > in a line"), ("cat < x < y", "more than one < in a line"),
+])
+def test_a_line_the_shell_cannot_carry_out_as_written_is_refused_whole(line, why):
+    """An empty stage, a redirect with no file name, a second > or <, a < after the first stage and a > before the last: no stage, no effect."""
+    assert P._parse(line) == ([], None, None, why) and P.refusal(line) == why
+    assert fx(f"touch /tmp/a; {line}; touch /tmp/b").writes == ("/tmp/a", "/tmp/b")     # the other parts of a line still run
+    assert P.quiet_problem(line) == "the kernel refuses the line"
+
+
+@pytest.mark.parametrize("line", ["cat < a | wc > b", "cat < a > b", "cat >> b < a", "echo a | cat | cat > f", "> f", "echo > \"\"", "a|b|c|d", "echo a &", "echo > & f"])
+def test_what_the_shell_carries_out_as_written_is_not_refused(line):
+    assert P.refusal(line) == ""
+
+
 def test_the_most_words_a_line_holds_is_what_the_kernel_has_room_for():
     """The kernel keeps every word of a line of LINE_MAX bytes in ARGCAP / 2 slots (+ one 0 per stage) and ARGCAP bytes of text:
     nothing a line can say needs more, whatever the quoting, so no word is ever dropped."""
-    r, most = random.Random(7), 0
+    r, most, kept = random.Random(7), 0, 0
     pieces = ["a", "b", '""', '"a"', '"a b"', ' ', ' ', '\t', '>', '>>', '<', '|', '&', '#', 'ab', '"x"y', '\\"', '"\\""']
     for _ in range(4000):
         line = "".join(r.choice(pieces) for _ in range(r.randint(1, 400)))[:P.LINE_MAX]
-        stages, *_, over = P._parse(line)
-        assert not over or line.count("|") >= P.MAXSTAGE
+        stages, *_, refused = P._parse(line)
+        assert refused != P.TOO_LONG
+        kept += not refused
         most = max(most, sum(map(len, stages)))
         # one NUL per word and redirect target: they need no more bytes than the line has
         assert sum(len(w) + 1 for st in stages for w in st) <= P.ARGCAP
-    assert most <= P.ARGCAP // 2
-    assert len(P._parse(" ".join("a" * 256))[0][0]) == 256 and P._parse(" ".join("a" * 256))[3] is False    # 511 bytes: 256 words
+    assert most <= P.ARGCAP // 2 and kept > 500     # the operators are frequent in these lines, and a line that misuses one is refused
+    assert len(P._parse(" ".join("a" * 256))[0][0]) == 256 and P._parse(" ".join("a" * 256))[3] == ""    # 511 bytes: 256 words
     assert len(P._parse('""' * 255)[0][0]) == 255
 
 

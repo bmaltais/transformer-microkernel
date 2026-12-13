@@ -1,4 +1,5 @@
-"""Issue #53: a line typed into the kernel never loses a word. The kernel runs here as the original wasm in wasmtime (no engine: the engine's
+"""Issues #53 and #59: a line typed into the kernel never loses a word, and a line it cannot carry out as written (a fifth stage, an empty
+stage, a redirect with no file name, a second `>` or `<`) is refused whole, before any stage of it runs. The kernel runs here as the original wasm in wasmtime (no engine: the engine's
 bit-exactness has its own tests) and the host's copy of its parser, `policy._parse`, must read every line the same way: the gate judges a
 line as the kernel will read it."""
 import os
@@ -14,6 +15,9 @@ pytestmark = pytest.mark.skipif(not os.path.exists(KERNEL_WASM), reason="run ./b
 
 TOO_LONG = "sh: line too long (511 bytes at most)\n"
 TOO_MANY = "sh: too many pipes (4 stages at most)\n"
+EMPTY = "sh: empty pipe stage\n"
+NO_FILE = "sh: redirect with no file name\n"
+TWICE_OUT, TWICE_IN = "sh: more than one > in a line\n", "sh: more than one < in a line\n"
 
 
 def live(lines):
@@ -45,10 +49,10 @@ def test_echo_keeps_every_word_alone_redirected_and_in_a_pipe():
 
 
 def test_the_worst_line_for_the_word_buffer_fits_exactly():
-    """echo>a>a>...>aa: 511 bytes, 255 words and targets, the 512 bytes of text of the kernel are full to the last NUL."""
-    line = "echo" + ">a" * 252 + ">aa"
-    assert len(line) == 511
-    assert live([line, "ls", "cat aa"]) == ["", "tmp/\nhome/\naa\n", "\n"] and P._parse(line)[2] == "aa"
+    """echo&a&a&...&bb: 511 bytes, 254 words ('&' ends a word and is a blank), the 512 bytes of text of the kernel are full to the last NUL."""
+    line = "echo" + "&a" * 252 + "&bb"
+    assert len(line) == 511 and len(P._parse(line)[0][0]) == 254
+    assert live([line]) == [" ".join(["a"] * 252 + ["bb"]) + "\n"]
 
 
 def test_a_line_that_does_not_fit_is_refused_whole_and_changes_nothing():
@@ -66,48 +70,69 @@ def test_a_batch_script_refuses_a_long_statement_and_goes_on():
     assert batch(script) == [numbers(15) + "\n", TOO_LONG, "z" * 50 + "\n", "y" * 500 + "\n", TOO_MANY, "still\n", ""]
 
 
+def test_a_line_the_shell_cannot_carry_out_is_refused_before_anything_of_it_runs():
+    lines = ["echo keep > /tmp/f", "rm /tmp/f | | echo b", "rm /tmp/f |", "| rm /tmp/f", "rm /tmp/f | > /tmp/g | cat",
+             "echo hi > /tmp/x > /tmp/y", "echo hi > /tmp/x >> /tmp/y", "echo hi >", "echo hi > # /tmp/x", "echo hi > | cat", "cat < /tmp/f <", "cat < /tmp/f < /tmp/f",
+             "cat < /tmp/f > /tmp/g < /tmp/f", "rm /tmp/f > > /tmp/x", "ls /tmp", "cat /tmp/f", "> /tmp/z", "|", "&", "echo ok > /tmp/f", "cat /tmp/f"]
+    got = live(lines)
+    assert got[1] == got[2] == got[3] == got[4] == EMPTY                       # nothing before or after the empty stage runs
+    assert got[5] == got[6] == TWICE_OUT and got[7] == got[8] == got[9] == NO_FILE
+    assert got[10] == got[11] == got[12] == TWICE_IN and got[13] == NO_FILE
+    assert got[14] == "f\n" and got[15] == "keep\n"                            # no target was made or emptied, /tmp/f is still there
+    assert got[16] == "" and got[17] == EMPTY and got[18] == "" and got[19] == "" and got[20] == "ok\n"      # a lone "> f" and "&" stay quiet no-ops
+
+
+def test_a_refused_part_does_not_stop_the_other_parts_of_the_line():
+    script = "echo a; echo b | | cat; echo c > /tmp/x > /tmp/y; echo d >; echo e"
+    assert batch(script) == ["a\n", EMPTY, TWICE_OUT, NO_FILE, "e\n"]
+
+
 def line_words(line):
-    """What the host reads of a line for the kernel's last stage: its words, and its `>` target."""
-    stages, _, rout, over = P._parse(line)
-    return stages, rout, over
+    """What the host reads of a line for the kernel's last stage: its words, its `>` target and why the kernel refuses it ("" when it does not)."""
+    stages, _, rout, refused = P._parse(line)
+    return stages, rout, refused
 
 
 def random_line(r):
     pieces = ["a", "bb", "x1", '""', '"c d"', '"e|f"', "g\\h", '"\\""', '"i\\\\j"', "k#l", "m&n", "'", "$"]
+    redirects = ["> /tmp/t", ">> /tmp/t", "< /tmp/u", ">", "<", ">>", "> > /tmp/t", "> # c"]
     def stage():
         words = [r.choice(pieces) for _ in range(r.choice([0, 1, 2, 5, 14, 15, 16, 40, 120]))]
-        return "echo " + " ".join(words)
+        stage = "echo " + " ".join(words) if r.random() < 0.85 else r.choice(["", " ", "&"])      # sometimes an empty stage
+        return stage + (" " + r.choice(redirects) if r.random() < 0.2 else "")
     n = r.choice([1, 1, 1, 2, 3, 4, 4, 5])
     line = " | ".join([stage() for _ in range(n)])
-    return line if r.random() < 0.5 else line + " " + r.choice(["# tail", "> /tmp/t", "<", ""])
+    return line if r.random() < 0.5 else line + " " + r.choice(["# tail", "> /tmp/t", "<", "|", ">> /tmp/t < /tmp/u", ""])
 
 
 def test_the_hosts_reading_of_a_line_is_the_kernels():
     """Random lines, up to five stages and over the line limit: policy._parse says which are refused and what the last stage's words are,
     and the kernel's echo prints exactly those words (or says why it ran nothing)."""
-    r = random.Random(53)
-    lines = []
-    while len(lines) < 150:
+    r = random.Random(59)
+    lines = ["echo x > /tmp/u"]
+    while len(lines) < 400:
         line = random_line(r)
-        if "\n" not in line and "\x00" not in line and not line.rstrip().endswith("|"):
+        if "\n" not in line and "\x00" not in line:
             lines.append(line)
     typed = [P._typed(ln)[0] for ln in lines]
     got = live(lines)
-    refused = 0
-    for line, kept, out in zip(lines, typed, got):
+    refusals = {}
+    for line, kept, out in zip(lines[1:], typed[1:], got[1:]):
         _, cut = P._typed(line)
         segs = P.shell_segments(kept)
         assert len(segs) == 1, line                      # '#' ends the line and no ';' is generated
-        stages, rout, over = line_words(segs[0])
+        stages, rout, refused = line_words(segs[0])
         if cut:
             assert out == TOO_LONG, line
-        elif over:
-            assert out == TOO_MANY, line
+        elif refused:
+            assert out == f"sh: {refused}\n", line
+            refusals[refused] = refusals.get(refused, 0) + 1
         else:
-            assert out == ("" if rout is not None else " ".join(stages[-1][1:]) + "\n"), line
-        refused += out in (TOO_LONG, TOO_MANY)
-        assert kernel_parse(segs[0])[0] == stages or over, line      # the host's other reader agrees on the words
-    assert refused >= 5
+            assert out == ("" if rout is not None or not stages else " ".join(stages[-1][1:]) + "\n"), line
+        assert P.refusal(line) == (P.TOO_LONG if cut else refused), line
+        host = kernel_parse(segs[0])             # the host's other reader agrees on the words, and never keeps a line the kernel refuses
+        assert (host is None) == bool(refused) and (host is None or host[0] == stages), line
+    assert {P.EMPTY_STAGE, P.NO_FILE, "too many pipes (4 stages at most)", "more than one > in a line", "more than one < in a line"} <= set(refusals), refusals
 
 
 def test_every_word_of_a_line_is_in_the_other_host_reader_too():

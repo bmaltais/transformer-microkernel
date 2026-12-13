@@ -144,6 +144,19 @@ def test_a_line_may_do_no_more_than_the_permissions_say(counter, line, says):
     assert "handlers.toml: on.save.do[0]" in said and says in said
 
 
+@pytest.mark.parametrize("line, says", [
+    ("echo {n} | cat | cat | cat | cat > /tmp/counter", "sh: too many pipes (4 stages at most)"),
+    ("echo {n} | | cat", "sh: empty pipe stage"), ("echo {n} |", "sh: empty pipe stage"), ("cat /tmp/counter | > /tmp/counter", "sh: empty pipe stage"),
+    ("echo {n} >", "sh: redirect with no file name"), ("echo {n} > /tmp/counter > /tmp/counter", "sh: more than one > in a line"),
+    ("cat < /tmp/counter < /tmp/counter", "sh: more than one < in a line"), ("echo {n}; echo {n} | | cat", "sh: empty pipe stage"),
+])
+def test_a_line_the_kernel_always_refuses_is_refused_when_the_spec_is_checked(counter, line, says):
+    """Issue #59: such a line fails each time the app runs it, so it is no app."""
+    run(counter, line)
+    said = refused(counter)
+    assert "handlers.toml: on.save.do[0]" in said and f"the shell refuses it: {says}" in said
+
+
 def test_a_quiet_line_only_reads_and_a_nested_step_is_found_too(counter):
     run(counter, "echo 1 > /tmp/x", into=True)
     assert "a line with into only reads: it would write files" in refused(counter)

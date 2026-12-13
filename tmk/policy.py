@@ -11,8 +11,9 @@ may grow tools, and what a turn and a day may cost. policy.tmk (layer POLICY, wr
 The check is static and runs before the kernel sees the line, so the parser below is a port of the kernel's, not of bash: run_script
 splits at ';' and newline, run_line makes words (a '"' opens a quote only at a word start, '#' starts a comment only at a word start,
 '&' is a blank), '>' '>>' '<' take the next word, every word reaches its command (a line is at most LINE_MAX bytes), at most MAXSTAGE
-stages run one after another so a `cd` in stage 1 moves stage 2. A segment the kernel cannot hold whole (a fifth stage, more than LINE_MAX bytes) it refuses
-before anything runs or opens: `_parse` says so (`overflow`) and the segment has no effects. A typed line over LINE_MAX bytes is refused whole;
+stages run one after another so a `cd` in stage 1 moves stage 2. A segment the kernel cannot hold whole (a fifth stage, more than LINE_MAX bytes) or
+cannot carry out as written (an empty stage, a redirect with no file name, or a second `>` or `<`) it
+refuses before anything runs or opens: `_parse` says so (`refused`, the kernel's message) and the segment has no effects. A typed line over LINE_MAX bytes is refused whole;
 `line_effects` still calls it opaque, since only the host's count of its bytes says it is too long.
 Paths are resolved as namei() does: '.' and '..' and '//' are lexical, '..' stops at the root. A path that
 walks through something missing makes the operation fail, so the lexical result is always a superset of what can really change.
@@ -55,7 +56,9 @@ POPOUTS_MAX = 8
 
 _K = kernel_defines()
 ARGCAP, MAXSTAGE = _K["ARGCAP"], _K["MAXSTAGE"]
+NO_FILE, EMPTY_STAGE = "redirect with no file name", "empty pipe stage"      # the kernel's words (run_line)
 LINE_MAX = ARGCAP - 1                     # bytes of a line the kernel reads whole (lbuf, run_line); a longer one it refuses
+TOO_LONG = f"line too long ({LINE_MAX} bytes at most)"
 MAXPLACES = 16                            # places the shell may stand after a chain of cds that may fail
 
 
@@ -380,14 +383,16 @@ def _typed(text: str):
 
 
 def _parse(seg):
-    """kernel run_line on one segment: (stages, redir_in, redir_out, overflow). stages = the argv of each stage that will run (every
-    word; an empty stage ends the line, as "syntax error near |" does). overflow: the kernel refuses the segment before anything runs
-    (more than LINE_MAX bytes, or more than MAXSTAGE stages), so whatever else is returned is not what happens."""
-    words, first, count = [], [0], [0] * MAXSTAGE
+    """kernel run_line on one segment: (stages, redir_in, redir_out, refused). stages = the argv of each stage (every word). refused: the
+    message after "sh: " when the kernel refuses the segment before anything runs ("" when it does not); whatever else is returned is then
+    not what happens. The kernel's checks, in its order: more than LINE_MAX bytes; at each `|` and each redirect, from the left, a redirect
+    still waiting for its file name, a second `>` or `<`, an empty stage, a fifth stage."""
+    words, first = [], [0]       # first: where each stage starts in words
     pending, redir_in, redir_out = 0, None, None
     s, e = 0, len(seg)
+    nothing = [], None, None
     if len(seg.lstrip(" ")) > LINE_MAX:       # run_script starts the line after its leading spaces
-        return [], None, None, True
+        return *nothing, TOO_LONG
     while s < e:
         ch = seg[s]
         if ch in " \t&":
@@ -395,12 +400,19 @@ def _parse(seg):
         elif ch == "#":
             break
         elif ch == "|":
+            if pending:
+                return *nothing, NO_FILE
+            if len(words) == first[-1]:
+                return *nothing, EMPTY_STAGE
             if len(first) == MAXSTAGE:
-                return [], None, None, True
-            count[len(first) - 1] = len(words) - first[-1]
+                return *nothing, f"too many pipes ({MAXSTAGE} stages at most)"
             first.append(len(words))
             s += 1
         elif ch in "<>":
+            if pending:
+                return *nothing, NO_FILE
+            if (redir_out if ch == ">" else redir_in) is not None:
+                return *nothing, f"more than one {ch} in a line"
             s += 1
             pending = 3 if ch == "<" else 1
             if ch == ">" and s < e and seg[s] == ">":
@@ -429,15 +441,21 @@ def _parse(seg):
             else:
                 words.append(w)
             pending = 0
-    count[len(first) - 1] = len(words) - first[-1]
-    if not words:
-        return [], None, None, False     # nothing to run: a lone "> f" opens nothing
-    stages = []
-    for i, start in enumerate(first):
-        if not count[i]:
-            break
-        stages.append(words[start:start + count[i]])
-    return stages, redir_in, redir_out, False
+    if pending:
+        return *nothing, NO_FILE
+    if len(words) == first[-1]:       # the last stage has no word: nothing to run for a lone "> f" (it opens nothing), a refusal after a `|`
+        return *nothing, EMPTY_STAGE if len(first) > 1 else ""
+    return [words[a:b] for a, b in zip(first, [*first[1:], len(words)])], redir_in, redir_out, ""
+
+
+def refusal(line: str) -> str:
+    """Why the kernel refuses a line before anything of it runs, as its message after "sh: " ("" when it does not): a line over LINE_MAX bytes,
+    or a ';' part it cannot carry out as written (see `_parse`). The other parts of the line would still run."""
+    for text in line.split("\n"):
+        typed, cut = _typed(text)
+        if why := TOO_LONG if cut else next((r for seg in shell_segments(typed) if (r := _parse(seg)[3])), ""):
+            return why
+    return ""
 
 
 def _tc(a):
@@ -580,8 +598,8 @@ class _Eval:
     def segment(self, seg):
         """Every stage runs, in order. Two things stop the line before a stage's command: a '<' file that does not open ends the
         whole line, and a '>' file that does not open ends the last stage, so the shell may be where it was before them."""
-        stages, redir_in, redir_out, over = _parse(seg)
-        if over:
+        stages, redir_in, redir_out, refused = _parse(seg)
+        if refused:
             return      # the kernel says so and goes on with the next segment: nothing ran, nothing was opened
         start = self.cwd
         for i, argv in enumerate(stages):
@@ -623,8 +641,8 @@ def quiet_problem(line: str) -> str:
     """Why a line may not run quietly (an app's read, tmk/cockpit.py peek) beyond what its effects say, or "": it redirects, or one of its stages runs
     a command of QUIET_REFUSED. Read as the kernel reads the line (`_parse`)."""
     for seg in shell_segments(_typed(line)[0]):
-        stages, redir_in, redir_out, over = _parse(seg)
-        if over:
+        stages, redir_in, redir_out, refused = _parse(seg)
+        if refused:
             return "the kernel refuses the line"
         if redir_in is not None or redir_out is not None:
             return "it redirects input or output"

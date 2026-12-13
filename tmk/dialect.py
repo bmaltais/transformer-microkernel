@@ -12,6 +12,7 @@ import re
 from dataclasses import dataclass
 
 from .kernel import segment_spans, shell_segments
+from .policy import TOO_LONG, refusal
 
 
 @dataclass(frozen=True)
@@ -68,7 +69,7 @@ def _native(line, known):
 
 def _kernel_stages(seg):
     """Words of one ';' segment per pipe stage, parsed like the kernel's run_line. Returns (stages, redirected) or None for a
-    line the kernel would reject or read differently from bash ('&&', an empty pipe stage)."""
+    line the kernel would reject or read differently from bash ('&&')."""
     parsed = kernel_parse(seg)
     return None if parsed is None else (parsed[0], bool(parsed[1]))
 
@@ -82,7 +83,11 @@ def kernel_parse(seg):
 
 def _parse(seg):
     """(stages, targets, writes, spans) of one ';' segment, or None as kernel_parse says. spans: (start, end, word) of the first word of each
-    pipe stage in seg, the command the kernel runs (a quoted word spans its quotes; a redirect and its target never are one)."""
+    pipe stage in seg, the command the kernel runs (a quoted word spans its quotes; a redirect and its target never are one). A segment the
+    kernel refuses (policy.refusal: too many stages, an empty one, a redirect it cannot carry out) is None, and so is '&&'. A line over
+    the kernel's size is not: the cockpit says so in plain words (`Runtime.limit`) before any of this matters."""
+    if (why := refusal(seg)) and why != TOO_LONG:
+        return None
     stages, cur, targets, writes, spans, i, n = [], [], [], False, [], 0, len(seg)
     while i < n:
         c = seg[i]
@@ -91,8 +96,6 @@ def _parse(seg):
         elif c == "#":
             break
         elif c == "|":
-            if not cur:
-                return None
             stages.append(cur); cur = []; i += 1
         elif c == "&":
             if seg[i + 1:i + 2] == "&":
@@ -113,8 +116,6 @@ def _parse(seg):
             i = j
     if cur:
         stages.append(cur)
-    elif stages:
-        return None  # "ls |"
     return stages, targets, writes, spans
 
 

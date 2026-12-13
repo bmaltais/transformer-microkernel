@@ -190,6 +190,8 @@ def _line_problem(wants, step, tools, writers=()) -> str:
         line = step["run"]
         for slot in slots(line):
             line = line.replace(f"{{{slot}}}", fill)
+        if why := P.refusal(line):      # a part the kernel always refuses (and says so, each time the app runs it)
+            return f"the shell refuses it: sh: {why}"
         try:      # cwd=(): nobody knows where the shell stands when an app runs a line, so a path must be a full one
             fx = P.check_line(wants, line, (), tools, writers=writers)
         except P.Denied as e:
