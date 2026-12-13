@@ -177,9 +177,10 @@ def validate_layer(path, expected_type=None):
 
 
 def compute_base_abi_hash(program_txt) -> bytes:
-    """SHA-256 fingerprint of the Base ROM ABI: the lowered instruction layout (program .txt) and the exported kernel
-    symbol table (.ksyms.json: tmk_putc / tmk_wfs_open / ext_dispatch ... addresses spliced tools link against).
-    Any rebuild of the base kernel changes it; user tools compiled against the old ROM must then be rebuilt."""
+    """SHA-256 fingerprint of the Base ROM: the lowered instruction layout (program .txt), the exported kernel symbol
+    table (.ksyms.json: tmk_putc / tmk_wfs_open / ext_dispatch ... addresses spliced tools link against) and the baked
+    weights (.bin: a fix in the interpreter graph changes them and not the program, see #14). When it changes, the
+    user's working kernel is reset to the new ROM and their tools are rebuilt."""
     from .kernel import ksyms_path
 
     h = hashlib.sha256(b"tmk-base-abi\0")
@@ -189,4 +190,8 @@ def compute_base_abi_hash(program_txt) -> bytes:
     if os.path.exists(ks):
         with open(ks) as f:
             h.update(json.dumps(json.load(f), sort_keys=True).encode())
+    weights = os.path.splitext(program_txt)[0] + ".bin"
+    if os.path.exists(weights):
+        with open(weights, "rb") as f:
+            h.update(hashlib.file_digest(f, "sha256").digest())
     return h.digest()

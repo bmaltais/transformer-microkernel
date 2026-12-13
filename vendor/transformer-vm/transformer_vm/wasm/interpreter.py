@@ -252,8 +252,11 @@ def build(program=None):
             for bt in range(2)
         }
         | {
+            # [transformer-microkernel #14] `output` pops its operand. Without "- delta_stack" every output byte left
+            # stack_depth one higher for good; past a few thousand, depth**2 uses up a double's precision and the
+            # "latest write" lookup of a stack slot returns an older value.
             (f"out({chr(bv)})" if 0x20 < bv < 0x7F else f"out({bv:02x})"): delta_cursor
-            * 1
+            - delta_stack
             for bv in range(256)
         }
         | {

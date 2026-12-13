@@ -37,7 +37,7 @@ Run the full suite (`uv run pytest -n auto`) only when asked. Do not run `bench/
 
 ## Known limits
 - ramfs: 32 inodes x 1 KiB per file; command line 511 bytes.
-- A live session corrupts kernel state after about 1.5 to 2 KB of host bytes injected through wait_input (open issue, see ROADMAP Milestone 2). The `user-fs.tmk` mount is capped at `MOUNT_BYTE_BUDGET` (`tmk/userfs.py`).
+- A session ends at 50M generated tokens (the engine's `--max-gen`), about 25 KB of typed commands. The `user-fs.tmk` mount is capped at `MOUNT_BYTE_BUDGET` (`tmk/userfs.py`).
 
 ## Workflow
 Work on a feature branch, commit locally, and keep fast tests green. Push or merge only after review.
