@@ -93,10 +93,6 @@ class _Fail(Exception):
         self.text = text
 
 
-def default_state_dir():
-    return os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "tmk-os")
-
-
 def _clip(s, n):
     s = str(s)
     return s if len(s) <= n else s[:n] + f"... [{len(s) - n} more characters]"
@@ -672,13 +668,14 @@ def open_cockpit(opts):
     from .brains import Router, load_brains
     from .net import Net
     from .runtime import Runtime
+    from .userfs import default_state_dir
     state = opts.state_dir or default_state_dir()
-    store = open_store(state)
     brains_file = opts.brains or next((p for p in [os.path.join(state, "brains.toml")] if os.path.exists(p)), None)
     net = Net(allow=tuple(opts.net_allow or ())) if opts.net else None
     brains = load_brains(brains_file)     # before the weights boot: a typo in the registry should fail at once
     runtime = Runtime(state, threads=getattr(opts, "threads", 1), **{k: v for k, v in (
         ("turn_max_tokens", getattr(opts, "turn_max_tokens", 0)), ("turn_timeout_ms", getattr(opts, "turn_timeout_ms", 0))) if v})
+    store = open_store(runtime.state)     # after the mount: a damaged user-fs.tmk has been set aside by then
     ck = Cockpit(runtime, Router(brains, store), store, net)
     for note in runtime.notes:
         ck._say_out(note, "startup")

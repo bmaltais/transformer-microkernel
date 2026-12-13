@@ -82,11 +82,10 @@ def interactive(a):
 
 
 def cockpit_args(ap):
-    """The Milestone 3 cockpit options, in one place so a merge with another branch's options stays a one-line conflict."""
+    """The cockpit options (Milestone 3). Its state is the --state-dir of --interactive, which it always uses."""
     ap.add_argument("--tui", action="store_true", help="the cockpit in the terminal (Textual)")
     ap.add_argument("--ui", action="store_true", help="the cockpit as a local web app (loopback only; prints a URL with a token)")
     ap.add_argument("--ui-port", type=int, default=8765, help="--ui port (0 = pick a free one)")
-    ap.add_argument("--state-dir", default=None, help="where the cockpit keeps its state (default $XDG_STATE_HOME/tmk-os or ~/.local/state/tmk-os)")
     ap.add_argument("--brains", default=None, help="brain registry (TOML; default <state-dir>/brains.toml, else the claude CLI if installed)")
     ap.add_argument("--net", action="store_true", help="allow the cockpit's curl and a brain's fetch (off by default)")
     ap.add_argument("--net-allow", action="append", default=[], metavar="HOST", help="host a brain may fetch (repeatable; needs --net)")
@@ -206,6 +205,12 @@ def main():
             check_http_url(a.proposer_webhook, "--proposer-webhook")
         except ProposerError as e:
             ap.error(str(e))
+    if a.state_dir == "":
+        from tmk.userfs import default_state_dir
+
+        a.state_dir = default_state_dir()
+    if a.state_dir and a.session:
+        ap.error("--state-dir and --session are mutually exclusive")
     if a.tui or a.ui:
         return cockpit_main(a)
     if a.ssh:
