@@ -424,3 +424,24 @@ def test_a_ufs1_file_still_loads_and_its_pending_lines_still_match(state):
     plain.set_file("/s", b"s")                                               # a state with no file over INLINE_MAX keeps its tag
     assert plain.tag().older == () and plain.tag() == hashlib.sha256(plain.encode(legacy=True)).hexdigest()
     json.dumps(plain.tag())
+
+
+def test_saving_the_same_bytes_again_mends_a_damaged_chunk(tmp_path):
+    s = B.BlobStore(tmp_path / "b")
+    h = s.put(b"x" * 100)
+    with open(s.file(h), "wb") as f:
+        f.write(b"y" * 100)          # same size, other bytes
+    with pytest.raises(B.BlobDamaged):
+        s.get(h)
+    assert s.put(b"x" * 100) == h and s.get(h) == b"x" * 100
+
+
+def test_a_flush_the_disk_refuses_is_an_error(tmp_path, monkeypatch):
+    s = B.BlobStore(tmp_path / "b")
+    s.put(b"z" * 100, sync=False)
+
+    def refuse(fd):
+        raise OSError(5, "I/O error")
+    monkeypatch.setattr(B.os, "fsync", refuse)
+    with pytest.raises(OSError):
+        s.sync()

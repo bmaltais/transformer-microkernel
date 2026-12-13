@@ -681,6 +681,7 @@ class VFS:
 
     def _rename(self, a, b, c, d, mem):
         old, new = self._path_arg(mem, a, d), self._path_arg(mem, b, d)
+        self._guard(old.path, False)      # a move must not carry a file out of a place that may not be read
         self._guard(old.path, True)
         self._guard(new.path, True)
         node, target = old.node, new.node

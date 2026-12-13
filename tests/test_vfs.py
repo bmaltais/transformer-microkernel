@@ -448,7 +448,9 @@ def test_scopes_bind_every_op(store):
         assert k.stat("/pub/p")[0] == pub and k.stat("/secret/s")[0] == -3 and k.stat("/secret/nope")[0] == -3 and k.stat("/")[0] == -3
         assert k.path(pub) == "/pub/p" and k.path(secret) == -3 and k.path(0) == -3
         assert k.page(ids["/pub"])[0] > 0 and k.page(ids["/work"])[0] == -3 and k.page(0)[0] == -3
-        # rename needs both ends in the write scope, and what lies under a moved folder goes with it
+        assert k.rename("/work/w", "/work/w2") == -3                                                          # it may not be read, so it may not be moved
+    # rename needs both ends in the write scope and the old one in the read scope, and what lies under a moved folder goes with it
+    with v.scoped(("/pub", "/work"), ("/work",)):
         assert k.rename("/work/w", "/work/w2") == 0 and k.rename("/work/w2", "/pub/w") == -3 and k.rename("/work/w2", "/secret/w") == -3
         assert k.rename("/pub/p", "/work/p") == -3 and k.rename("/secret/s", "/work/s") == -3 and k.rename("/work/sub", "/work/sub2") == 0
         assert k.rename("/work/sub2", "/pub/sub2") == -3 and k.rename("/work/sub2", "/work/sub") == 0
@@ -992,3 +994,13 @@ def test_hostile_requests_that_reach_real_nodes_keep_the_counts_true(store):
     v.rollback()
     v.begin()
     assert v.total == sum(n.size for n in v.nodes.values() if isinstance(n, V.MemFile))
+
+
+def test_a_rename_does_not_carry_a_file_out_of_a_folder_that_may_not_be_read(store):
+    v = V.VFS(None, store)
+    v.write_file("/vault/key", b"hidden\n")
+    v.write_file("/home/x", b"x\n")
+    k = K(v)
+    with v.scoped(("/home",), ("/home", "/vault")):
+        assert k.call(V.RENAME, k.at("/vault/key", PATH_A), k.at("/home/key", PATH_B))[0] == -3
+    assert v.read_file("/vault/key") == b"hidden\n" and not v.exists("/home/key")

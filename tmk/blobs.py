@@ -65,12 +65,13 @@ class BlobStore:
         return size is None or st.st_size == size
 
     def put(self, data: bytes, sync=True) -> bytes:
-        """Store a chunk and return its hash. A chunk that is there already (same size) is not rewritten; with sync it is flushed
-        instead, since an earlier put(sync=False), maybe of another process, may not be. OSError: the disk refused."""
+        """Store a chunk and return its hash. A chunk that is there already and whole is not rewritten (a damaged one is: else the save
+        would name bad bytes); with sync it is flushed instead, since an earlier put(sync=False), maybe of another process, may not be.
+        OSError: the disk refused."""
         h = digest(data)
         path = self.file(h)
         with self.lock:
-            if self.has(h, len(data)):
+            if self._whole(h):
                 if sync:
                     self._flush(h, path)
                 return h
@@ -100,16 +101,20 @@ class BlobStore:
                 self._unsynced[h] = path
         return h
 
-    def _flush(self, h, path):
-        """fsync a chunk that is there, and its folder. Best effort on a system that will not flush a read-only handle."""
+    def _whole(self, h) -> bool:
         try:
-            fd = os.open(path, os.O_RDONLY)
-            try:
-                os.fsync(fd)
-            finally:
-                os.close(fd)
-        except OSError:
-            pass
+            self.get(h)
+        except BlobError:
+            return False
+        return True
+
+    def _flush(self, h, path):
+        """fsync a chunk that is there, and its folder. OSError when the disk refuses: the index that names it must not be written then."""
+        fd = os.open(path, os.O_RDWR)      # Windows flushes only a handle that may write
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
         fsync_dir(os.path.dirname(path))
         self._unsynced.pop(h, None)
 
