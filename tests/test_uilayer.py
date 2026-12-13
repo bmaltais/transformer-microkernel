@@ -542,3 +542,15 @@ def test_r5_a_config_value_this_build_cannot_use_does_not_make_the_install_of_an
     assert again.config["keys"]["f9"] == "none"
     again.put_app("a", APP, "host", key="f9")        # the config's keys is not an object: it is kept as it is, and the key is not mapped
     assert "a" in again.apps() and again.doc["config"] == {"keys": 5} and again.keys()["f9"] == "none"
+
+
+# ---------------------------------------------------------------- third core review
+@both
+def test_c3_each_undo_names_the_change_it_takes_back_not_the_undo_before_it(st, kind):
+    _, make, step = KINDS[kind]
+    layer, reasons = make(st), []
+    for i in (1, 2, 3):
+        step(layer, i)
+        reasons.append(M.Manifest.decode(L.read_layer(path_of(st, kind)).manifest).changelog[0].reason)
+    said = [layer.undo("user") for _ in range(2)]      # the first change has no slot: it was written to a file that did not exist
+    assert said == [f"undid: {reasons[2]}", f"undid: {reasons[1]}"]

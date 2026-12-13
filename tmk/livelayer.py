@@ -58,6 +58,21 @@ def merge(base, patch):
     return out
 
 
+def _undone(changelog):
+    """The reason of the change an undo takes back: the newest entry that no later undo has taken back already (each "undid: ..." entry cancels the
+    change before it). Equal reasons of one author are one entry (the changelog is cut short that way), so when every change has been cancelled, the
+    last one seen is it; None when there is no change in the changelog."""
+    skip, last = 0, None
+    for e in changelog:
+        if e.reason.startswith("undid: "):
+            skip += 1
+        elif skip:
+            skip, last = skip - 1, e.reason
+        else:
+            return e.reason
+    return last
+
+
 # ---- the checks both documents use: each raises ValueError with one sentence ---------------------------------------------------
 def keys_in(what, value, allowed):
     """`value` is an object whose keys are all in `allowed`."""
@@ -191,7 +206,7 @@ class LiveLayer:
             self.poll()
             head = self._head()
             m = describe(head) if head is not None else None
-            said = one_line("undid: " + m.changelog[0].reason) if m else "undid the last change"
+            said = one_line("undid: " + reason) if m and (reason := _undone(m.changelog)) else "undid the last change"
             try:
                 doc = self._file.undo(by, said)
             except (LayerError, OSError) as e:      # the stamp stays: a file that was put back differently is read again by the next poll, not taken for ours
