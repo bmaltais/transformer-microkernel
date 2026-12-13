@@ -26,7 +26,7 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
 | `tmk/kernel.py`, `bake.py`, `fuse.py`, `splice.py`, `tas.py` | compile, bake, compile the weights into a circuit, splice, verify |
 | `tmk/manifest.py`, `introspect.py` | what a layer says about itself (summary, capabilities, changelog), the one writer of a layer, and `:layers` / `explain` |
 | `tmk/security.py`, `policy.py`, `gate.py` | the rules (trust, secrets, labels), the profiles, and the one place that applies both to a turn of the cockpit |
-| `tmk/packs.py` | export, import, list and remove packs (hostile input; nothing runs them) |
+| `tmk/packs.py` | export, import, list and remove pack files (hostile input; nothing here runs them: `Cockpit._m_pack` builds their tools) |
 | `tmk/layers.py`, `userfs.py`, `dma.py` | the `TMK2` container and the state directory (`user-fs.tmk`, `user-code.tmk`, `slots/`), and direct access to the ramfs tables |
 | `tmk/shell.py`, `session.py`, `console.py`, `ssh_server.py` | one live engine and its consoles |
 | `tmk/hardware.py`, `scheduler.py`, `offload.py`, `hostos.py` | what the machine has and the `--cpu`/`--cuda`/`--no-fastpath` choice, batch lanes (cpu, cuda, remote), batches on a tailnet peer over ssh, what differs between Linux, macOS and Windows |
@@ -96,7 +96,8 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
    an installed tool: a build that web text shaped (or a `:compile` of a web-labelled file) is tagged `web` in the journal (a typed `tas` of a web file too), never evolved, and a line that runs it is web in output, files and UI (`Gate.read_trust`); what a line read is decided before it runs, so a line that also removes the file stays web; the rebuild of `/src` tools after a new Base ROM or a cut-off install keeps the tag (old entry `web`, or a `/src` file labelled in `/sys/provenance.json`; unreadable labels count as web) and builds no labelled file that was never a tool (`evolve.web_files`); a trace record
    of a turn that web text shaped keeps that trust and is no case; a case whose lines read a web-labelled file is left out (a typed example is not, but its report counts as web: it quotes what the tool printed). What a brain reads in an
    evolve prompt is: the system text (command names, UI document), the tool's source or the task and the first typed example. `:compile` builds the compiler `pseudo` only from `packs/pseudo/pseudo.c` and refuses a tool of
-   that name that the user built.
+   that name that the user built or a pack brought (`pack` together with `web`). A pack's tools are built only by a typed `:pack add NAME` after this session showed their
+   sources, with the tags `pack` and `web`; their usage text never goes into `user-code.tmk`, which is read as the user's own words.
 13. **One writer per layer.** A layer of the state dir is written by `manifest.commit()` only, with a summary, one capability with a usage line
    per thing it offers, and a changelog line (`trace.tmk`: `:sleep`; `evo.tmk`: `:devolve NAME` per installed evolution; a user-code swap says who made it:
    `brain:NAME`, `user` or `host`; the body of `user-code.tmk` holds a digest of the tools' frames, so a tool replaced by another with the same usage still leaves one). No manifest or changelog text holds a line, a fact or a path of the user. Never call `write_layer` on the state dir: a layer that does not describe itself fails `commit`.

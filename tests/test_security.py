@@ -571,7 +571,7 @@ def test_what_the_user_splits_up_passes_and_so_do_these_known_misses():
 
 
 # ------------------------------------------------------------------------------------------------------------------ linear time
-N = 200_000
+N = 100_000
 SHAPES = {
     "run": "a" * N, "digits": "1" * N, "digit-space": "1 " * (N // 2), "digit-dash": "4-" * (N // 2), "dashes": "-" * N, "spaces": " " * N,
     "newlines": "\n" * N, "base64": "AB+/" * (N // 4), "unicode": "ü9" * (N // 2), "words": "hello world " * (N // 12),
@@ -592,15 +592,16 @@ TRIGGERS = ["token", "password", "password is", "authorization", "Authorization:
 
 
 def _time(v, text):
-    """Seconds of one scrub; a second try only when the first was slow (a busy machine), so a pass is quick and a failure is real."""
-    best = 9.0
-    for _ in range(2):
-        t0 = time.perf_counter()
-        v.scrub(text)
-        best = min(best, time.perf_counter() - t0)
-        if best < 0.5:
-            break
-    return best
+    """CPU seconds of one scrub: other work on the machine does not count."""
+    t0 = time.thread_time()
+    v.scrub(text)
+    return time.thread_time() - t0
+
+
+def _linear(v, text):
+    """A scan of four times the text takes about four times as long, sixteen when it is quadratic. A ratio, as a full machine slows both; a scan
+    that is quick at full length needs no second one. A hiccup (a collection, another process) does not come three times; a slow pattern does."""
+    return any((t := _time(v, text)) < 0.3 or t < 8 * _time(v, text[:len(text) // 4]) for _ in range(3))
 
 
 @pytest.fixture(scope="module")
@@ -612,7 +613,7 @@ def busy_vault():
 
 @pytest.mark.parametrize("name", sorted(SHAPES))
 def test_hostile_shapes_scan_in_linear_time(name, busy_vault):
-    assert _time(busy_vault, SHAPES[name]) < 1.0
+    assert _linear(busy_vault, SHAPES[name])
 
 
 @pytest.mark.parametrize("w", TRIGGERS)
@@ -622,8 +623,7 @@ def test_hostile_triggers_scan_in_linear_time(w, busy_vault):
               "equals": w + "=" * N, "quote": (w + '="') * (N // (n + 2)), "run": w + "a" * N, "digits": w + "1" * N,
               "repeat-digit": (w + " 1") * (N // (n + 2)), "colon": (w + ":") * (N // (n + 1)), "is": (w + " is ") * (N // (n + 4)),
               "escaped": (w + '\\"') * (N // (n + 2))}
-    worst = max((_time(busy_vault, t), k) for k, t in shapes.items())
-    assert worst[0] < 1.0, worst
+    assert [k for k, t in shapes.items() if not _linear(busy_vault, t)] == []
 
 
 def test_a_long_real_looking_document_is_scanned_fast(busy_vault):

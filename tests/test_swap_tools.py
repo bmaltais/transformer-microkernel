@@ -381,7 +381,7 @@ def test_f4_9_a_tool_replaced_by_one_that_keeps_its_usage_still_leaves_a_changel
     _reset(rt, grown)
     man, usage = _described(rt.state)
     before = len(man.changelog)
-    slots = sorted(os.listdir(rt.state.slots)) if os.path.isdir(rt.state.slots) else []
+    slots = rt.state.slot_files("user-code.tmk")
     assert rt.swap_tools([grown["v2"], grown["v1"][1]], by="brain:a", reason="evolved the tool hi")["ok"]
     man, usage2 = _described(rt.state)
     assert usage2 == usage and len(man.changelog) == before + 1
@@ -389,7 +389,7 @@ def test_f4_9_a_tool_replaced_by_one_that_keeps_its_usage_still_leaves_a_changel
     assert rt.swap_tools(grown["v1"], by="user", reason="put the tool hi back")["ok"] and len(_described(rt.state)[0].changelog) == before + 2
     assert rt.swap_tools(grown["v1"])["ok"] and len(_described(rt.state)[0].changelog) == before + 2           # the same tools: nothing to say
     assert rt.swap_tools([grown["v2"], grown["v1"][1]])["ok"] and "replaced" in _described(rt.state)[0].changelog[0].reason    # no reason given: plain words
-    assert (sorted(os.listdir(rt.state.slots)) if os.path.isdir(rt.state.slots) else []) == slots             # a tool's change is no change of the layer's stamp
+    assert rt.state.slot_files("user-code.tmk") == slots             # a tool's change is no change of the layer's stamp
     _reset(rt, grown)
 
 

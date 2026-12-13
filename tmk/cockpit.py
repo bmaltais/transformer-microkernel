@@ -43,14 +43,16 @@ import threading
 import time
 from collections import OrderedDict, deque
 
-from . import dialect, introspect, ui_schema
+from . import dialect, introspect, packs, ui_schema
 from . import policy as P
 from .actions import TOOL_NAME, Action, parse_reply
 from .assoc import distinctive, looks_like_secret, mentions, order_by_relevance, words
 from .brains import TRANSPORT, BrainError, classify_task
-from .gate import Gate, defang
+from .gate import Gate, defang, full_events
+from .gate import _show as gate_show
 from .gate import clip as _clip
 from .grown import followed_commands
+from .manifest import body_digest
 from .memory import SECRET
 from .reflex import key as reflex_key
 from .security import Trust
@@ -84,7 +86,8 @@ _BRAIN_PATHS = ("/memory/", "/notes/")   # where a brain may persist; /ui, /sys 
 _TEXT_TYPES = {"application/json", "application/xml", "application/javascript", "application/x-yaml", "application/toml"}
 _META = (":approve", ":trust PATH", ":layers", ":explain NAME", ":policy", ":pins", ":open NAME", ":pin NAME", ":unpin NAME", ":notes", ":brains", ":stats",
          ":help", ":remember TEXT", ":recall WORDS", ":forget WHAT", ":memory", ":reflexes",
-         ":sleep", ":evolve NAME", ":evolution", ":devolve NAME", ":compile NAME FILE", ":rm-cmd NAME", ":mv-cmd OLD NEW")
+         ":sleep", ":evolve NAME", ":evolution", ":devolve NAME", ":compile NAME FILE", ":rm-cmd NAME", ":mv-cmd OLD NEW",
+         ":pack list", ":pack add FILE", ":pack remove NAME")
 _MEMORY_KINDS = ("remember", "recall", "forget")
 _TOOL_KINDS = ("build", "remove_tool", "rename_tool")     # a run of these in one answer is one change of the tools
 SOURCE_CHARS = 32000               # characters of grown sources in a prompt, for the commands the request names
@@ -92,6 +95,7 @@ FACTS_CHARS = 1500                 # characters of remembered facts in a prompt
 CLOSE_WAIT = 10                    # seconds close() waits for a running turn before it leaves the layers as they are
 TRACE_SAVE_SECONDS = 3.0           # the longest the newest turns of the trace wait for their write
 COMMIT_WAIT = 2.0                  # seconds a turn waits for the commit of an idle pass that holds the turn lock (a few milliseconds)
+PACK_USAGE = "usage: :pack list   or   :pack add FILE (a pack file on this computer), then :pack add NAME   or   :pack remove NAME"
 PSEUDO = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "packs", "pseudo", "pseudo.c")
 _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 EVOLVE_USAGE = (":evolve NAME   (make a grown tool cheaper)   or   :evolve NAME TASK -- COMMAND => OUTPUT -- COMMAND => OUTPUT [-- ...]   "
@@ -114,6 +118,8 @@ Type a command (ls -al, Get-ChildItem, cat f), plain English, or ! to force the 
 :compile NAME FILE   build a tool from pseudocode in the kernel file FILE (no brain; builds the compiler the first time)
 :rm-cmd NAME   delete a command that was grown here; its name is free at once
 :mv-cmd OLD NEW   rename a grown command (NEW may be a name that :rm-cmd just freed)
+:pack add FILE   install a pack (a .tmk file on this computer) and show its sources; :pack add NAME then builds its tools
+:pack list     the installed packs    :pack remove NAME   delete a pack and the tools built from it
 Ctrl+C         cancel the running turn"""
 
 TINY_C_EXAMPLE = """int lines(int argc, char **argv) {
@@ -209,6 +215,23 @@ class _Quoting(ValueError):
     def __init__(self, text, trust):
         super().__init__(text)
         self.trust = trust
+
+
+def _barred(text):
+    """A text of a pack as lines to show: each starts with a bar ("|+" goes on with the line above) and fits the narrowest transcript the TUI draws
+    (47 columns: 100 wide with the panel open), where a wrapped rest would have no bar, so no part of it can pass for a line of the cockpit; what a terminal would act on or hide is a visible escape, so nothing grows when it is drawn."""
+    out = []
+    for line in text.replace("\r\n", "\n").split("\n"):
+        line = gate_show(line.expandtabs(4))
+        n = 44 if line.isascii() else 22                  # a wide character takes two columns
+        out += [("|+" if i else "| ") + line[i:i + n] for i in range(0, max(len(line), 1), n)]
+    return out
+
+
+def _not_of(pack, built):
+    """The names in `built` ({tool: source}) that this pack does not hold with that source: they came from another version of it."""
+    now = {t.name: t.source for t in pack.tools}
+    return sorted(n for n, source in built.items() if now.get(n) != source)
 
 
 class _Denied(_Fail):
@@ -317,6 +340,7 @@ class Cockpit:
         self.runtime, self.router, self.store, self.net = runtime, router, store, net
         self.gate = gate or Gate.for_store(store)
         self.gate.web_tools = self._web_tools
+        self._packs_shown = {}                 # pack name -> digest of what was shown whole: :pack add NAME builds only that
         self._held = []                        # (action, trust, brain name) waiting for :approve
         self._held_named = frozenset()         # the grown commands the user's line named when they were held: what :approve checks a change of them against
         self._trust = Trust.KEYBOARD           # the author trust of what this turn performs (a typed line; a UI's own for its callbacks)
@@ -352,7 +376,7 @@ class Cockpit:
                       "remember": self._m_remember, "recall": self._m_recall, "forget": self._m_forget, "memory": self._m_memory,
                       "reflexes": self._m_reflexes, "sleep": self._m_sleep, "evolution": self._m_evolution, "devolve": self._m_devolve,
                       "rm-cmd": self._m_rm_cmd, "mv-cmd": self._m_mv_cmd}
-        self._raw = {"evolve": self._m_evolve, "compile": self._m_compile}   # these take the rest of the line as typed
+        self._raw = {"evolve": self._m_evolve, "compile": self._m_compile, "pack": self._m_pack}   # these take the rest of the line as typed
         self._ui_verbs = {"open": self._open_entry, ":open": self._m_open_arg, ":explain": lambda name: self._m_explain([name])}   # the only local verbs a payload may call
 
     # ---- events ---------------------------------------------------------------------------------------------------------
@@ -1770,13 +1794,96 @@ class Cockpit:
             raise _Quoting(f"the program from {path} did not build: {built.get('stage')}: {built.get('error')}", low)     # tc quotes the source
         self._say_out(f"built {name} from {path} ({len(text)} bytes of Tiny C, no brain)", ":compile", low)
 
+    def _m_pack(self, rest):
+        verb, _, what = rest.partition(" ")
+        what = what.strip()
+        do = {"list": self._pack_list, "add": self._pack_add, "remove": self._pack_remove}.get(verb)
+        if do is None or bool(what) != (verb != "list"):
+            raise ValueError(PACK_USAGE)
+        state = getattr(self.runtime, "state", None)
+        if state is None:
+            raise ValueError("this runtime has no state dir")
+        try:
+            do(state.path, what)
+        except packs.PackError as e:
+            raise _Quoting(str(e), Trust.WEB) from None        # it may name what the file holds
+
+    def _pack_tools(self):
+        """{pack name: {tool: source}} of the tools in the journal that were built from a pack file. The compiler of packs/pseudo has the `pack` key and no `web`."""
+        out = {}
+        for e in self.runtime.tool_entries():
+            if e.get("pack") and e.get("web"):
+                out.setdefault(e["pack"], {})[e["name"]] = e.get("source")
+        return out
+
+    def _pack_list(self, state, _):
+        have, problems = packs.installed(state)
+        built = self._pack_tools()
+        lines = []
+        for p in have:
+            done = built.pop(p.name, {})
+            lines.append(f"{p.name} {p.version}  {p.summary}")
+            lines += [f"  {t.usage}" + ("" if done.get(t.name) == t.source else "   (not built)") for t in p.tools]
+            if old := _not_of(p, done):
+                lines.append(f"  built from another version of this pack: {', '.join(old)} (:pack remove {p.name} removes all of it)")
+        lines += [f"{n}: its file is gone, its tools are still here: {', '.join(tools)} (:pack remove {n})" for n, tools in sorted(built.items())]
+        lines += [f"not a pack: {x}" for x in problems]
+        self._say_out("\n".join(lines) or "no packs yet: :pack add FILE", ":pack list", Trust.WEB if lines else None)
+
+    def _pack_add(self, state, what):
+        """FILE: installs the file. Then, and for a NAME: the first time the pack is shown whole, the next `:pack add NAME` builds its tools, so no
+        source is built that this session did not show. They are the pack's and web text's for good (the tags `pack` and `web`): what they print
+        is web text, and evolution leaves them alone. All of them are built or none."""
+        if why := self.gate.build_problem(":pack add"):
+            raise ValueError(why)
+        name = what if packs.is_name(what) else packs.import_pack(what, state).name
+        pack = next((p for p in packs.installed(state)[0] if p.name == name), None)
+        if pack is None:
+            raise ValueError(f"no pack named {name} is installed; to install one from a file: :pack add ./FILE")
+        done = self._pack_tools().get(name, {})
+        if old := _not_of(pack, done):
+            raise ValueError(f"{', '.join(old)} was built from another version of {name}: :pack remove {name} first, then add the pack again")
+        todo = [t for t in pack.tools if t.name not in done]
+        if not todo:
+            self._say_out(f"{name}: " + ("its tools are built already" if done else "it holds no tools"), ":pack add")
+            return
+        if taken := [t.name for t in todo if t.name in self.runtime.commands()]:
+            raise ValueError(f"{name} is installed but not built: {', '.join(taken)} is a command already (:rm-cmd or :mv-cmd frees the name of a grown one)")
+        if taken := [t.name for t in todo if t.name in dialect.HOST_WORDS]:
+            raise ValueError(f"{name} is installed but not built: {', '.join(taken)} would hide a word that the cockpit itself understands")
+        digest = body_digest(pack.body())
+        if self._packs_shown.get(name) != digest:
+            lines = [f"Pack {name} {pack.version} (unsigned, anyone can have written it):", *_barred(pack.summary)]
+            for head, text in [*((f"file {f.path}", f.text) for f in pack.files), *((f"tool {t.name}", f"{t.usage}\n\n{t.source}") for t in pack.tools)]:
+                lines += [f"--- {head}", *_barred(text)]
+            for text in full_events(lines, f"Nothing is built yet. :pack add {name} builds {', '.join(t.name for t in todo)}; :pack remove {name} deletes the pack."):
+                self._emit("output", record=False, text=text, cmd=":pack add", tokens=0, seconds=0)
+            self._packs_shown[name] = digest
+            return
+        try:       # no usage line: user-code.tmk is read as the user's own words, and the pack's layer holds the pack's
+            self._edit_tools([("build", t.name, t.source, "", {"pack": name, "web": True}) for t in todo], ":pack add")
+        except _Fail as e:
+            raise _Quoting(str(e), Trust.WEB) from None         # tc quotes the source
+
+    def _pack_remove(self, state, name):
+        self._packs_shown.pop(name, None)
+        tools = self._pack_tools().get(name, {})       # the tools first: if the file stays, the same line can be typed again
+        if tools:
+            self._edit_tools([("remove", t) for t in tools], ":pack remove")
+        try:
+            packs.remove_pack(name, state)
+        except packs.NoPack:
+            if not tools:
+                raise
+        self._say_out(f"removed the pack {name}", ":pack remove")
+
     def _pseudo_ready(self):
         """The compiler is the grown tool `pseudo` of packs/pseudo, built once on the first :compile. One with that name that is not
-        that pack's is the user's own: never replaced."""
+        that pack's is the user's own, or came in a pack file that calls itself pseudo (tagged `web`): never replaced and never used."""
         entry = next((e for e in self.runtime.tool_entries() if e.get("name") == "pseudo"), None)
         if entry is not None:
-            if entry.get("pack") != "pseudo":
-                raise ValueError("a tool named pseudo that you built is in the way: :compile needs the pseudocode compiler under that name")
+            if entry.get("pack") != "pseudo" or entry.get("web"):
+                raise ValueError("another tool named pseudo is in the way (:rm-cmd pseudo): :compile needs the pseudocode compiler under that name")
             return
         if "pseudo" in self.runtime.commands():
             raise ValueError("pseudo is a command of the kernel: :compile needs the pseudocode compiler under that name")

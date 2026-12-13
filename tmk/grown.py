@@ -100,7 +100,7 @@ def plan(entries, edits, base):
     A build of a new name appends an entry that has no frame yet; a build of a grown name replaces it in place, and keeps none of its tags:
     the entry is the source, the usage and the tag of the edit only. A rename keeps every key of the entry (its usage under the new name, or the new name alone when it has none, the
     `web` tag, a key a later feature adds).
-    A tool of a pack (`:compile` trusts that tag) can be removed, not renamed or replaced; an older text tool can be removed or replaced."""
+    A tool of a pack (`:compile` and `:pack remove` go by that tag) can be removed, not renamed or replaced; an older text tool can be removed or replaced."""
     cur = [dict(e) for e in entries]
 
     def grown(name):
@@ -114,7 +114,7 @@ def plan(entries, edits, base):
                 return None, f"{n} is a base command or a reserved name: it cannot be removed, renamed or replaced"
         if verb == "build":
             if e is not None and "pack" in e:
-                return None, f"{name} is a tool of a pack (:compile builds it): it can be removed, not replaced"
+                return None, f"{name} is a tool of the pack {e['pack']}: it can be removed, not replaced"
             if not TOOL_NAME.fullmatch(name):
                 return None, f"{name!r} is not a tool name: [a-z][a-z0-9_]{{0,11}}"
             _, source, usage, tag = (*names, "", None)[:4]
@@ -134,7 +134,7 @@ def plan(entries, edits, base):
             if grown(to) is not None:
                 return None, f"cannot rename {name} to {to}: {to} is taken; to take its name, remove {to} first, in the same request"
             if "pack" in e:
-                return None, f"{name} is a tool of a pack (:compile builds it): it can be removed, not renamed"
+                return None, f"{name} is a tool of the pack {e['pack']}: it can be removed, not renamed"
             if e.get("kind") != "tas":
                 return None, f"{name} is an older tool without a frame: it can be removed, not renamed"
             moved = {**e, "name": to, "renamed": True}

@@ -35,7 +35,7 @@ Two more header flags: `FLAG_PRIVATE` (forced on `user-fs`, `reflex`, `memory`, 
 | `memory.tmk` | MEMORY=4 | M4 | Short facts the user asked to be remembered ("my editor is vim"), overwritten in place, forgettable on request. 512 slots, 400 characters each. Sleep adds facts from `trace.tmk` (M5). |
 | `trace.tmk` | TRACE=10 | M5 | One record per typed line that ran or was answered: line, folder, commands, brain, ok, corrected (set by "no, wrong" or a retry only when the last brain turn was recorded), trust, slept. No outputs. At most 500. No rollback slot (a forget has one file to clean). Mode 0600. Offers `:sleep`. |
 | `evo.tmk` | EVO=5 | M5 | The lineage of evolution rounds: per candidate brain, digest, tokens, verdict; the last three promotions keep the journal entry before and after. No request or example the user typed, but a tool's source in an entry may hold a value typed into a request. Offers `:devolve NAME` for every installed evolution. |
-| `packs/*.tmk` | PACK=6 | container: #15; use: M5 | Shareable tool packs. Today they can be exported, imported, listed and removed, as read-only data: nothing runs their tools. Not signed. |
+| `packs/*.tmk` | PACK=6 | container: #15; use: M5 | Shareable tool packs: source and texts, read-only. Their tools are built only by a typed `:pack add NAME`, after the sources were shown. Not signed. |
 
 State dir (`--state-dir`, default `$XDG_DATA_HOME/tmk-os/default`): `user-fs.tmk`, `user-code.tmk`, `reflex.tmk`, `memory.tmk`, `trace.tmk`, `evo.tmk`, `code/` (working
 kernel = ROM + spliced user tools), `kernel/` (sources for clang grows), `slots/` (rollback), `cache/` (boot checkpoints).
@@ -442,7 +442,15 @@ by DMA, so it may be longer than a typed line. A line `pseudo: line N: ...` is t
 **Limits.** The same arena judges only what a command can show: a tool whose result depends on the clock or the network cannot be judged. A
 trace record keeps commands, not outputs, so an optimization with no use of the tool in the trace is refused. Sleep's third answer comes from one
 brain, like the awake ones, and a reflex can still be stale when a folder changed. `trace.tmk` and `evo.tmk` are not encrypted.
-Using packs (`:pack add`) is not built yet.
+
+**Using a pack** (`Cockpit._m_pack`, the file itself: "Packs" below). `:pack add FILE` installs the pack file and shows it whole: its texts and every
+source, each line behind a bar and short enough not to wrap, so that no part of the pack can pass for the cockpit's words. Nothing is built by that. `:pack add NAME` then builds all its tools in one
+`Runtime.edit_tools` (all or none), and only a pack this session has shown: one installed from the command line, or swapped for another of the same
+name, is shown first. A name that is a command already is refused, never replaced, and so is a word the cockpit itself acts on (`forget`, `dir`: `dialect.HOST_WORDS`). The journal entries carry `pack` (its name) and `web`, so what the
+tools print is web text, their source reaches a brain as web text, evolution leaves them alone, and `:pack remove NAME` finds them: it deletes
+the tools, then the file. The usage lines of a pack stay in the pack's own layer (`:explain NAME`). A pack holds source, not weights, so it is compiled for
+the Base ROM that is here and a new Base ROM keeps its tools. `packs/textkit` is an example.
+Limits: a pack is not signed and its tools are not sandboxed: they can read every file of the ramfs (a grown tool cannot open one to write; `>` on your line can). The dry run of a build already runs them once.
 
 ### Trust
 - A brain has no tools and no shell. Its whole reach is the action list, inside the kernel's ramfs. Its one write to a layer is
@@ -510,7 +518,8 @@ just before the atomic replace, so a failure in between never leaves no file (wh
 port of the kernel's own parser); a line it cannot read is refused under a narrow scope. `:approve` never overrides the policy.
 
 **Packs** (`tmk/packs.py`). `python -m tmk.packs export DIR OUT` builds a pack only from declared source files and refuses, with file and line,
-when it finds a secret. An import is data: validated, re-encoded, mode 0444, trust *web*, no grants. `remove` leaves the state dir as it was.
+when it finds a secret. An import is data: validated, re-encoded, mode 0444, trust *web*, no grants. `remove` leaves the state dir as it was
+(the command line deletes the file only; `:pack remove` in the cockpit also deletes the tools built from it).
 
 **Known limits**
 - One web file in the ramfs makes the output of every *grown* tool count as web, because such a tool may open any file. A brain's write is then
