@@ -115,6 +115,7 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
    known (a damaged label file, a line that does not parse), take the lower trust.
    A conversation's web mark is lowered before the question is sent (so a cancel keeps it) and only `:clear` raises it: not `:trust`, `:approve`, `:forget`, compaction
    or a restart of the brain's process. Background work (sleep, `:evolve`, a reflex prompt) never gets a conversation, and `:clear` is a typed line only.
+   A held text, and the note of an app or tool made with the web mark, say "type :clear and ask again" only when web text in the conversation or the recent turns is the only reason (`Cockpit._clear_would_help`).
 15. **`security.tmk` is a copy to read.** Never load a rule from it. A policy may only narrow (`CEILING.narrow`).
 16. **Apps, `ui.tmk` and `style.tmk` are data under the user's hand.**
    - *Who changes them.* A typed line (`:app`, `:rm-app`, `:key`, `:layout`, `:style`, `:undo-ui`), the chrome of a frontend, and a brain on a turn of a typed

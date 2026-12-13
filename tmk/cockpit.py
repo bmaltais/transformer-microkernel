@@ -95,6 +95,9 @@ _META = (":approve", ":trust PATH", ":layers", ":explain NAME", ":policy", ":pin
          ":apps", ":app NAME", ":app DIR", ":rm-app NAME", ":close NAME", ":key F7 app:NAME", ":layout desktop", ":style [KEY VALUE]", ":undo-ui",
          ":pack list", ":pack add FILE", ":pack remove NAME")
 _MEMORY_KINDS = ("remember", "recall", "forget")
+_TURNS_CAUSE = "web text (a page, a pack, a web file, a mini-app) is in the recent turns"      # the two reasons that `:clear` ends: when they are the only ones, say so
+_TALK_CAUSE = "web text entered the conversation with "
+CLEAR_WEB = "type :clear and ask again to have it without the web text"
 _TOOL_KINDS = ("build", "remove_tool", "rename_tool")     # a run of these in one answer is one change of the tools
 SOURCE_CHARS = 32000               # characters of grown sources in a prompt, for the commands the request names
 FACTS_CHARS = 1500                 # characters of remembered facts in a prompt
@@ -404,6 +407,7 @@ class Cockpit:
         self._ran_low = self._turn_low = Trust.KEYBOARD   # lowest result this turn; lowest prompt this turn (what a brain says is as little trusted)
         self._res = self._cur = Trust.KEYBOARD  # trust of the last action's result, of the action being performed
         self._causes = []                      # in words, what lowered the trust of this turn (a hold says it)
+        self._held_clear = self._clear_ok = False   # `:clear` is the only way out of what was held / of what `:approve` is making (see _clear_would_help)
         self._fx, self._ui_trust = None, {}
         self.desktop = None                    # the live windows (tmk/desktop.py): made by open_cockpit, None in a bare cockpit
         self.reflexes, self.memory, self.trace, self.evolution = reflexes, memory, trace, evolution
@@ -632,7 +636,7 @@ class Cockpit:
             t0, ok, cancelled = time.monotonic(), False, False
             self._context = list(self._recent)[-6:]          # what the prompt shows as "recent turns": before this input
             self._typed, self._had = None, frozenset(self.runtime.tools())
-            self._trust, self._ran_low, self._turn_low, self._causes = trust, Trust.KEYBOARD, Trust.KEYBOARD, []
+            self._trust, self._ran_low, self._turn_low, self._causes, self._clear_ok = trust, Trust.KEYBOARD, Trust.KEYBOARD, [], False
             if trust < Trust.MODEL:
                 self._cause("a mini-app asked" if app else "this button belongs to a UI that web text drew")
             self._apart = apart
@@ -862,6 +866,7 @@ class Cockpit:
         """Nothing of `actions` runs: they are shown in full and wait for the user's :approve (the turn ends ok)."""
         self._held = [(a, trust, self._brain) for a in actions]
         self._held_talk = talk      # the conversation whose answer this is; None for a button's
+        self._held_clear = self._clear_would_help()      # what `:approve` makes is marked web: it may say that `:clear` was the way out
         self._held_named = frozenset(self._named_tools(self._typed or "", self._context, self._had))     # what the user named when this was asked
         for text in Gate.held_events(actions, why, self.runtime.tools()):
             self._emit("output", record=False, cmd="held", tokens=0, seconds=0, text=text)
@@ -1266,7 +1271,7 @@ class Cockpit:
         mine = min(self._turn_low, low)
         if talk is not None:
             if talk.low < min(mine, Trust.MODEL):      # the mark comes from the conversation, not from this prompt
-                self._cause(f"web text entered the conversation with {talk.brain.name} earlier; :clear starts a fresh one")
+                self._cause(f"{_TALK_CAUSE}{talk.brain.name} earlier")
             elif mine < Trust.MODEL <= talk.low:
                 self._status(f"{talk.brain.name} has read web text in this conversation: what it asks for waits for :approve until :clear")
             mine = talk.low = min(mine, talk.low)
@@ -1299,7 +1304,7 @@ class Cockpit:
                 parts.append("Recent turns, oldest first:\n" + "\n".join(shown))
             low = min(low, *(tr for _, _, tr in turns))
             if any(tr < Trust.MODEL for _, _, tr in turns):
-                causes.append("web text (a page, a pack, a web file, a mini-app) is in the recent turns")
+                causes.append(_TURNS_CAUSE)
         if names:
             parts.append(_data("current directory", g.scrub(" ".join(names)), 400))      # a name is no text of its own: it counts as local
         shown_src, web = self._grown_sources(text, turns, had)
@@ -1456,12 +1461,16 @@ class Cockpit:
                 raise _Denied(v.why)
         for a, v in zip(actions, verdicts, strict=True):
             if v.kind == "hold" and not approved:
-                raise _Hold(a, trust, v.why + (", because " + "; ".join(self._causes) if self._causes else ""))
+                raise _Hold(a, trust, v.why + (", because " + "; ".join(self._causes) if self._causes else "") + (f"; {CLEAR_WEB}" if self._clear_would_help() else ""))
         return verdicts
 
     def _web_tools(self):
         """The grown tools whose journal entry says that web text shaped them (read from the journal each time, so a restart and a swap count)."""
         return frozenset(e["name"] for e in self.runtime.tool_entries() if e.get("web"))
+
+    def _clear_would_help(self) -> bool:
+        """True when web text in the conversation or in the recent turns is the only thing that lowered this turn: `:clear` ends both, so the user may ask again."""
+        return bool(self._causes) and all(c == _TURNS_CAUSE or c.startswith(_TALK_CAUSE) for c in self._causes)
 
     def _cause(self, why):
         if why not in self._causes:
@@ -1541,7 +1550,8 @@ class Cockpit:
         self._check_cancel()
         if not r.get("ok"):
             raise _Fail(f"build {name} failed at {r.get('stage')}: {r.get('error')}")
-        self._emit("output", trust=self._cur, text=f"built {name}" + (f" ({usage})" if usage else ""), cmd=f"build {name}", tokens=0, seconds=0)
+        web = f" (web; {CLEAR_WEB})" if self._cur < Trust.MODEL and self._clear_ok else ""
+        self._emit("output", trust=self._cur, text=f"built {name}" + (f" ({usage})" if usage else "") + web, cmd=f"build {name}", tokens=0, seconds=0)
         return f"build {name} -> ok"
 
     def _check_named(self, group, approved=False):
@@ -1615,6 +1625,8 @@ class Cockpit:
                 note = e[3] if len(e) > 3 else ""
                 lines.append(("replaced " if e[1] in have else "built ") + e[1] + (f" ({note})" if note else ""))
                 have.add(e[1])
+        if self._clear_ok and any(len(e) > 4 and e[4] for e in edits):      # a build that web text shaped (its tag), and `:clear` was the way out
+            lines.append(f"web text shaped this; {CLEAR_WEB}")
         lines += self._tools_changed(edits)
         self._emit("output", trust=trust, text="\n".join(lines), cmd=cmd, tokens=0, seconds=0)
         self._check_cancel()
@@ -1717,7 +1729,7 @@ class Cockpit:
 
     def _do_app(self, name, **a):
         web = self._cur < Trust.MODEL      # text from the web shaped it: the app keeps that tag until one that was not replaces it
-        return self._ui_change(f"app {name} made" + (" (web)" if web else ""), lambda: self._install_app(name, a["def"], self._by(), web)[1], "app")
+        return self._ui_change(f"app {name} made" + ((f" (web; {CLEAR_WEB})" if self._clear_ok else " (web)") if web else ""), lambda: self._install_app(name, a["def"], self._by(), web)[1], "app")
 
     def _do_remove_app(self, name):
         return self._ui_change(f"app {name} removed", lambda: self._desk().remove_app(name, self._by()), "remove_app")
@@ -1942,6 +1954,7 @@ class Cockpit:
         if not held:
             raise ValueError("nothing is waiting for approval")
         talk = self._held_talk
+        self._clear_ok = self._held_clear
         if talk is not None:
             talk.unfinished = UNFINISHED["cancelled"]      # true if a cancel ends this before the last action
         try:
