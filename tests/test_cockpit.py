@@ -24,7 +24,7 @@ class FakeRuntime:
         self.outputs, self.block, self.started, self.cancelled = {}, None, threading.Event(), threading.Event()
         self.build_result = {"ok": True, "stage": "done", "error": "", "post": True}
         self.closed, self.grown, self.limit = False, set(), 511
-        self.parents = {}
+        self.parents, self.where = {}, "/"
 
     def run(self, cmd):
         if len(cmd.encode()) > self.limit:
@@ -65,6 +65,9 @@ class FakeRuntime:
 
     def layers(self):
         return [{"name": "base", "type": "BASE", "bytes": 1}]
+
+    def cwd(self):
+        return self.where
 
     def cancel(self):
         self.cancelled.set()

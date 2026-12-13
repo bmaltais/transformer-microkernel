@@ -8,10 +8,23 @@ run again: every repair prompt lists what was done. A brain that raises BrainErr
 next brain gets the task. An unexpected exception (engine died) ends the turn with an error: asking a brain again cannot help.
 
 Scorecard: one record per brain per turn, ok = its first answer worked ("first-try pass rate", the issue's metric), why = what failed
-first, prefixed "repaired:" when a repair then succeeded. A cancelled turn records nothing."""
+first, prefixed "repaired:" when a repair then succeeded. A cancelled turn records nothing.
+
+Reflexes and memory (Milestone 4, both optional: None switches the feature off and the cockpit behaves as before). A typed line that
+is not a command goes dialect -> reflex.tmk -> a memory answer ("what is my X") -> a brain. A reflex is a line a brain has answered
+with the same run actions three times (tmk/reflex.py); a hit runs those commands through the same _perform() as a brain's, and one that
+fails is dropped and the brain gets the task. Only a typed line without an attachment teaches, and only a first answer of the first
+brain that was run actions alone, in one round; a brain answer that cannot be learned drops the reflex the line had. A line starting
+with ? never hits a reflex or a memory answer, so a brain can always be asked again. A line typed right after a brain's say held a "?"
+is its answer: no reflex, no memory answer, no learning, and English "forget X" goes to the brain. memory.tmk (tmk/memory.py) holds the
+facts the user said (`:remember`, "remember that X") and, through the remember action, facts a brain quotes from the line the user
+typed in the same turn: text from a file, a page or a mini-app can never be promoted. Any change of the facts puts every reflex on
+probation. Forgetting (exact id, subject or text only) removes a fact from the layer files and from this object's history, recent
+turns, events and drawn UIs. close() saves the layers only when no turn is still running."""
 
 from __future__ import annotations
 
+import contextlib
 import difflib
 import json
 import os
@@ -22,10 +35,20 @@ from collections import OrderedDict, deque
 
 from . import dialect, ui_schema
 from .actions import Action, ActionError, parse_reply
+from .assoc import distinctive, looks_like_secret, mentions, order_by_relevance, words
 from .brains import BrainError, classify_task
+from .memory import SECRET
+from .reflex import key as reflex_key
 from .shell import sanitize
 from .store import check_path, open_store
-from .ui_schema import MARK, UIError, callback_of, find_payload, resolve_callback, validate_payload
+from .ui_schema import (
+    MARK,
+    UIError,
+    callback_of,
+    find_payload,
+    resolve_callback,
+    validate_payload,
+)
 
 REPAIRS = 2
 ROUNDS = 3                         # times a brain may look at its results and go on
@@ -37,15 +60,22 @@ FETCH_FEEDBACK = 32_000            # characters of one fetched page that go back
 ACTIONS_MAX = 40_000               # characters of "what already ran" in a prompt (room for one full fetch plus the other results)
 _PIN = re.compile(r"^[a-z0-9_-]{1,40}$")
 _SAFE_PATH = re.compile(r"^[\w./-]*$")
-_CORRECTION = re.compile(r"^(no[,.!]|wrong\b|that'?s not\b|that is not\b)", re.I)
+_CORRECTION = re.compile(r"^(no[,.!]|wrong\b|that'?s not\b|that is not\b)", re.IGNORECASE)
 _BRAIN_PATHS = ("/memory/", "/notes/")   # where a brain may persist; /ui, /sys are the cockpit's
 _TEXT_TYPES = {"application/json", "application/xml", "application/javascript", "application/x-yaml", "application/toml"}
-_META = (":pins", ":open NAME", ":pin NAME", ":unpin NAME", ":notes", ":brains", ":stats", ":help")
+_META = (":pins", ":open NAME", ":pin NAME", ":unpin NAME", ":notes", ":brains", ":stats", ":help",
+         ":remember TEXT", ":recall WORDS", ":forget WHAT", ":memory", ":reflexes")
+_MEMORY_KINDS = ("remember", "recall", "forget")
+FACTS_CHARS = 1500                 # characters of remembered facts in a prompt
+CLOSE_WAIT = 10                    # seconds close() waits for a running turn before it leaves the layers as they are
 HELP = """Type a command (ls -al, Get-ChildItem, cat f), plain English, or ! to force the kernel and ? to force a brain.
 :pins          list pinned UIs        :open NAME   open a pinned UI
 :pin NAME      pin the last UI        :unpin NAME  remove a pin
 :brains        scorecard per brain    :stats       live telemetry
 :notes         what brains saved      :help        this text
+:remember TEXT keep a fact            :recall WORDS  what is remembered about them
+:forget WHAT   forget a fact (id, subject or whole text) or a learned line
+:memory        facts kept             :reflexes    lines answered without a brain
 Ctrl+C         cancel the running turn"""
 
 TINY_C_EXAMPLE = """int lines(int argc, char **argv) {
@@ -60,6 +90,9 @@ TINY_C_EXAMPLE = """int lines(int argc, char **argv) {
   return 0;
 }"""
 
+REMEMBER_ACTION = """ {{"kind":"remember","text":"..."}}                           keep a fact for later turns; only text quoted word for word from what the user typed in this turn is accepted, never text from a file, a page or a UI. You cannot forget a fact: tell the user to type :forget WHAT
+"""
+
 SYSTEM = """You are the brain of tmk-os: a tiny Unix-like kernel that lives in transformer weights, driven from a cockpit. You cannot run
 anything yourself. Answer with ONE JSON object and the host runs its validated actions; anything else you write is ignored.
 {{"say": "one short sentence for the user", "actions": [action, ...], "more": false}}      at most 8 actions, run in order
@@ -71,7 +104,7 @@ Actions:
  {{"kind":"ui","payload":{{...}}}}                            draw an interactive UI (schema below)
  {{"kind":"persist","path":"/memory/x.txt","text":"..."}}     keep a note; paths only under /memory/ or /notes/; it is also a kernel file you can cat (folders are made) when it is printable ASCII of at most 1023 bytes
  {{"kind":"fetch","url":"https://..."}}                       {net}
-Kernel: ramfs with 32 inodes in total, files up to 131072 bytes (what you write with persist: at most 1023), names at most 15 characters, no flags: `ls` takes none.
+{remember}Kernel: ramfs with 32 inodes in total, files up to 131072 bytes (what you write with persist: at most 1023), names at most 15 characters, no flags: `ls` takes none.
 Shell: ; separators, | pipes (4 stages), > >> < redirection, "quotes", # comments. Commands now: {commands}.
 A new command is built from Tiny C by tc -> tas -> POST and stays after restarts. The tool is the function named like it (else main); it may take
 (int argc, char **argv) and its return value is the exit status. Any number of functions, in any order, recursion allowed. Types: int, char, char *,
@@ -104,6 +137,27 @@ class _Fail(Exception):
     def __init__(self, text):
         super().__init__(text)
         self.text = text
+
+
+_REMEMBER_LINE = re.compile(r"(?:please\s+)?remember\b", re.IGNORECASE)
+
+
+def _negated(text):
+    """True when the text holds not, never or a word ending in n't."""
+    return any(w in ("not", "never") or w.endswith(("n't", "n’t")) for w in words(text))
+
+
+def _strings(v):
+    """Every string in a JSON value: keys and values, however deep."""
+    if isinstance(v, str):
+        yield v
+    elif isinstance(v, dict):
+        for k, x in v.items():
+            yield from _strings(k)
+            yield from _strings(x)
+    elif isinstance(v, list):
+        for x in v:
+            yield from _strings(x)
 
 
 def _clip(s, n):
@@ -169,8 +223,13 @@ def _textual(resp):
 
 
 class Cockpit:
-    def __init__(self, runtime, router, store, net=None):
+    def __init__(self, runtime, router, store, net=None, reflexes=None, memory=None):
+        """reflexes: a tmk.reflex.Reflexes, memory: a tmk.memory.Memory; None switches that layer off."""
         self.runtime, self.router, self.store, self.net = runtime, router, store, net
+        self.reflexes, self.memory = reflexes, memory
+        self._hits = self._brain_calls = 0     # telemetry: reflex hits and brain.ask() calls
+        self._typed = None                     # the line the user typed in this turn (None for a UI event): what a remember action may quote
+        self._last_rx = None                   # the reflex line the previous turn used or taught: an explicit correction drops it
         self._lock = threading.Lock()          # events and subscribers
         self._turn_lock = threading.Lock()     # one turn at a time
         self._events, self._subs, self._seq, self._turn = deque(maxlen=EVENTS_MAX), [], 0, 0
@@ -178,9 +237,12 @@ class Cockpit:
         self._uis, self._ui_n, self._last_ui = OrderedDict(), 0, None
         self._cancel, self._running, self._brain, self._closed = threading.Event(), False, None, False
         self._last_ask = None                  # (lowercased text, monotonic time) of the last brain-bound line
+        self._asked, self._said_q = False, False   # the previous turn's last brain say held a "?" (this line answers it); this turn's so far
         self._history = self._load_history()
         self._meta = {"pins": self._m_pins, "open": self._m_open, "pin": self._m_pin, "unpin": self._m_unpin,
-                      "notes": self._m_notes, "brains": self._m_brains, "stats": self._m_stats, "help": self._m_help}
+                      "notes": self._m_notes, "brains": self._m_brains, "stats": self._m_stats, "help": self._m_help,
+                      "remember": self._m_remember, "recall": self._m_recall, "forget": self._m_forget, "memory": self._m_memory,
+                      "reflexes": self._m_reflexes}
         self._ui_verbs = {"open": self._open_entry, ":open": self._m_open_arg}   # the only local verbs a payload may call
 
     # ---- events ---------------------------------------------------------------------------------------------------------
@@ -204,14 +266,14 @@ class Cockpit:
             ev = {"id": self._seq, "turn": self._turn, "type": type_, **fields}
             self._events.append(ev)
             subs = list(self._subs)
+        if type_ == "say" and fields.get("brain") != "memory":
+            self._said_q = "?" in fields.get("text", "")
         role = "app" if fields.get("app") else {"input": "user", "say": "assistant", "output": "kernel"}.get(type_)
         if role and fields.get("text"):
             self._recent.append((role, fields["text"]))
         for fn in subs:
-            try:
+            with contextlib.suppress(Exception):   # a broken frontend must not break the turn or the other frontends
                 fn(ev)
-            except Exception:   # noqa: BLE001 - a broken frontend must not break the turn or the other frontends
-                pass
         return ev
 
     def _status(self, text, **fields):
@@ -243,6 +305,9 @@ class Cockpit:
             self._turn += 1
             t0, ok, cancelled = time.monotonic(), False, False
             self._context = list(self._recent)[-6:]          # what the prompt shows as "recent turns": before this input
+            self._typed = None
+            if not label.startswith(":"):      # a look at :stats does not answer the brain's question
+                self._asked, self._said_q = self._said_q, False
             self._emit("input", text=label, attachments=names, **({"app": True} if app else {}))
             if remember is not None:
                 self._remember(remember)
@@ -274,20 +339,34 @@ class Cockpit:
             raise _Cancelled
 
     def _line(self, line, atts):
-        text = sanitize(line).strip()
+        text = self._typed = sanitize(line).strip()
         if text.startswith(":") and not atts:
             return self._meta_line(text)
         if not (text or atts):
             return True
         self._maybe_correct(text)
         intent = dialect.Intent("ask", text or "(see the attachments)") if atts else dialect.interpret(text, self.runtime.commands())
+        if self.memory is not None and intent.source != "forced" and _REMEMBER_LINE.match(text) and looks_like_secret(text):
+            return self._refuse_secret()           # not even a brain may see it: ?line is the way to insist
+        answering = self._asked and not atts       # the brain asked something last turn: this line is its answer, not a command to remember
+        if intent.kind in _MEMORY_KINDS:
+            done = self._english_memory(intent) if self.memory is not None and not (answering and intent.kind == "forget") else None
+            if done is not None:
+                return done
+            intent = dialect.Intent("ask", text)       # memory is off, or "forget X" matched nothing: the normal route
         if intent.kind == "run":
             return self._guard(Action("run", {"cmd": intent.text}))
         if intent.kind == "details":
             return self._guard_fn(lambda: self._details(intent.text or "."))
         if intent.kind == "fetch":
             return self._guard_fn(lambda: self._curl(intent.text))
-        return self._ask(intent.text, atts)
+        if not atts and not answering and intent.source != "forced":          # ?line asks a brain, always
+            served = self._reflex_turn(intent.text)
+            if served is not None:
+                return served
+            if self._memory_turn(intent.text):
+                return True
+        return self._ask(intent.text, atts, learn=not atts and not answering)
 
     def _callback(self, kind, text, app=False):
         if kind == "ask":
@@ -312,17 +391,209 @@ class Cockpit:
     # ---- retry / correction heuristic -----------------------------------------------------------------------------------
     def _maybe_correct(self, text):
         """The same (or nearly the same) ask within RETRY_SECONDS, or a line that starts like a correction, means the last brain
-        answer was not good: correct_last() once."""
+        answer was not good: correct_last() once. An explicit correction also drops the reflex the previous turn used or taught.
+        A reflex hit or a memory answer leaves no brain to blame (_last_ask is None after one), and typing the same line again after
+        a hit is normal use."""
+        low = text.lower()
+        explicit = bool(_CORRECTION.match(low))
+        rx, self._last_rx = self._last_rx, None
+        if explicit and rx is not None and self.reflexes is not None and self.reflexes.drop(rx):
+            self._save(self.reflexes, "reflexes")
         prev = self._last_ask
         if prev is None:
             return
-        low = text.lower()
         retry = time.monotonic() - prev[1] <= RETRY_SECONDS and difflib.SequenceMatcher(None, prev[0], low).ratio() >= 0.8
-        if retry or _CORRECTION.match(low):
+        # a habit typed again is served by its reflex: no sign that the brain that taught it was wrong
+        habit = self.reflexes is not None and self.reflexes.serves(text, self.runtime.cwd(), self.runtime.commands())
+        if explicit or (retry and not habit):
             self.router.correct_last()
 
+    # ---- reflexes and memory --------------------------------------------------------------------------------------------
+    def _reflex_turn(self, text):
+        """None when no live reflex fits this line. Else the turn's result: the reflex's commands run through the same _perform() as a
+        brain's. One that fails is dropped and the brain gets the task with what ran and the failure text. A cancel drops nothing."""
+        rx = self.reflexes
+        cmds = rx.lookup(text, self.runtime.cwd(), self.runtime.commands()) if rx is not None else None
+        if cmds is None:
+            return None
+        self._hits += 1
+        self._last_ask, self._last_rx = None, text
+        self._status(f"reflex: {_clip('; '.join(cmds), 80)}  (?... asks a brain)", reflex=True)
+        ran = []
+        try:
+            for cmd in cmds:
+                ran.append(self._perform(Action("run", {"cmd": cmd})))
+        except _Fail as f:
+            rx.drop(text)
+            self._save(rx, "reflexes")
+            self._status(f"reflex dropped: {_clip(f.text, 200)}")
+            return self._ask(text, (), ran=ran, fail=f.text)
+        return True
+
+    def _memory_turn(self, text):
+        """True when a remembered fact answers "what is my X" exactly (a miss goes on to a brain)."""
+        subject = dialect.memory_subject(text) if self.memory is not None else None
+        answer = self.memory.answer(subject) if subject else None
+        if answer is None:
+            return False
+        self._last_ask = None
+        self._emit("say", text=answer, brain="memory")
+        return True
+
+    def _learn(self, text, cmds, cwd, known):
+        """A brain answered `text` (cwd and known are from before the commands ran). `cmds`: its commands when it was one clean first
+        answer of the first brain, else None. The reflex layer learns the first; any other answer drops the reflex the line had."""
+        if cmds:
+            self._last_rx = text
+        try:
+            if cmds:
+                self.reflexes.observe(text, cmds, cwd, known)
+            else:
+                self.reflexes.drop(text)
+        except ValueError as e:     # LayerError is a ValueError
+            self._status(f"reflexes: {e}")
+            return
+        self._save(self.reflexes, "reflexes")
+
+    def _save(self, layer, name, quiet=False):
+        """Write a layer; a full disk or a refused file is a status line (nothing, when quiet), never a failed turn."""
+        try:
+            layer.save()
+        except (OSError, ValueError) as e:     # LayerError is a ValueError
+            if not quiet:
+                self._status(f"{name} not saved: {e}")
+
+    def _english_memory(self, intent):
+        """The turn's result for "remember that X", "what do you remember about X", "forget X"; None when a forget matched nothing."""
+        def go():
+            if intent.kind == "remember":
+                return self._user_remember(intent.text)
+            if intent.kind == "recall":
+                return self._user_recall(intent.text)
+            return self._user_forget(intent.text, explicit=False)
+        try:
+            return go()
+        except ValueError as e:
+            self._emit("error", text=str(e))
+            return False
+
+    def _refuse_secret(self):
+        """False, after saying why. The line leaves our copies, the history file included: "not stored" must be true."""
+        self._scrub((), self._typed)
+        self._emit("error", text=SECRET)
+        return False
+
+    def _user_remember(self, text):
+        if self.memory is None:
+            raise ValueError("memory is off in this session")
+        if looks_like_secret(text):
+            return self._refuse_secret()
+        told = self.memory.tell(text, pinned=True)     # ValueError: a secret, a question, too long; LayerFull: every slot is pinned
+        self._save(self.memory, "memory")
+        if told.status in ("new", "replaced"):
+            self._facts_changed()
+        self._say_out({"new": f"remembered: {told.text}", "replaced": f"remembered: {told.text} (instead of: {told.old})",
+                       "already": "already remembered"}[told.status], ":remember")
+        return True
+
+    def _facts_changed(self):
+        """The brain chose its commands knowing the facts as they were: every reflex needs one agreeing answer again."""
+        if self.reflexes is not None:
+            self.reflexes.probation()
+            self._save(self.reflexes, "reflexes")
+
+    def _user_recall(self, words):
+        if self.memory is None:
+            raise ValueError("memory is off in this session")
+        rows = self.memory.recall(words, limit=10) if words.strip() else [(r.id, r.text) for r in self.memory.all()[:10]]
+        self._say_out("\n".join(f"{i}  {t}" for i, t in rows) or "nothing remembered about that", ":recall")
+        return True
+
+    def _user_forget(self, what, explicit):
+        """Forget a fact on an exact hit (`:forget` also by id; English: its subject or whole text) and a learned line (its exact key).
+        Reflexes that share a distinctive word with the forgotten texts go too. True when something was erased. Nothing erased: words
+        that several facts hold are listed for `:forget ID` (never erased), and then False/True after saying so for `:forget`, None
+        for English, which goes on as an ordinary line. A write that fails erases nothing in memory: ValueError "not forgotten ... try again". The
+        confirmation never repeats the text."""
+        mem, rx = self.memory, self.reflexes
+        found = mem.find(what, by_id=explicit) if mem is not None else None
+        traces = found.traces if found else []
+        lines, damaged, facts = [], 0, None
+        try:
+            if rx is not None:
+                for gone in (rx.forget_line(what), rx.forget_words(traces) if traces else None):
+                    if gone:
+                        lines, damaged = lines + gone.lines, damaged + gone.damaged
+            facts = mem.forget(what, by_id=explicit) if traces else None    # the reflexes first: a failure leaves the fact found
+        except OSError as e:
+            raise ValueError(f"not forgotten: {e}; try again") from None
+        candidates = found.candidates if found else []
+        if not (facts or lines):
+            if candidates and explicit:
+                self._say_out(self._candidates(candidates), ":forget")
+            elif explicit:
+                bad = mem.unreadable() if mem is not None else []
+                self._say_out("nothing to forget: no remembered fact or learned line matches exactly"
+                              + (f"\nthese damaged copies could not be searched: {', '.join(bad)}" if bad else ""), ":forget")
+            return True if explicit else None
+        if facts:
+            self._facts_changed()
+        self._scrub(traces, self._typed, what)
+        damaged += facts.damaged if facts else 0
+        said = [f"forgot {facts.count} fact" + "s" * (facts.count != 1)] if facts else []
+        said += [f"forgot {len(lines)} learned line" + "s" * (len(lines) != 1)] if lines else []
+        if damaged:
+            said.append(f"removed {damaged} damaged file{'s' * (damaged != 1)} of the layers: unreadable, so nobody can say what was in it")
+        self._say_out("\n".join(said), ":forget")
+        return True
+
+    @staticmethod
+    def _candidates(rows):
+        copies = any(i == "-" for i, _ in rows)
+        return "\n".join(["nothing was erased: no fact has exactly this id, subject or text. These hold the words; type :forget ID"
+                          + (" (or the whole text for a -, which only an old copy holds):" if copies else ":"),
+                          *(f"{i}  {t}" for i, t in rows)])
+
+    def _scrub(self, texts, line=None, learned=None):
+        """Remove the forgotten texts from this object's own copies. The history (file and memory) loses every entry that mentions one
+        of them (assoc.mentions), the line that asked for it and the learned line it named, never the commands of a reflex: `ls` is in half
+        the history. The recent turns, the prompt's context, the events and the drawn UIs
+        (with every string of a payload) lose every entry that shares a distinctive word with them (assoc.distinctive): more than
+        needed, on purpose. The frontends read the history from here."""
+        texts = [t for t in dict.fromkeys(texts) if t.strip()]
+        line = sanitize(line).strip() if line else None
+        keys = set().union(*map(distinctive, texts))
+
+        def typed(entry):
+            return (line is not None and sanitize(entry).strip() == line) or (bool(learned) and reflex_key(entry) == reflex_key(learned))
+
+        def shares(entry):
+            return bool(entry) and (bool(keys & distinctive(entry)) or typed(entry))
+
+        def drawn(payload):
+            return any(shares(x) for x in _strings(payload))
+        with self._lock:
+            for e in [e for e in self._events if e.get("view") in ("memory", "reflexes")]:     # tables that list the facts and lines whole
+                self._uis.pop(e["ui"], None)
+            kept = [e for e in self._events if not (shares(e.get("text")) or shares(e.get("cmd")) or e.get("view") in ("memory", "reflexes")
+                                                      or (e["type"] == "ui" and drawn(e.get("payload"))))]
+            self._events.clear()
+            self._events.extend(kept)
+            for ui in [u for u, p in self._uis.items() if drawn(p)]:
+                self._uis.pop(ui)
+            kept = [r for r in self._recent if not shares(r[1])]
+            self._recent.clear()
+            self._recent.extend(kept)
+        self._context = [r for r in self._context if not shares(r[1])]
+        if self._last_ask is not None and shares(self._last_ask[0]):
+            self._last_ask = None
+        self._history = [h for h in self._history if not (typed(h) or any(mentions(h, t) for t in texts))]
+        self._save_history()
+
     # ---- brains ---------------------------------------------------------------------------------------------------------
-    def _ask(self, text, atts):
+    def _ask(self, text, atts, ran=(), fail="", learn=False):
+        """`ran` and `fail`: what a reflex did before it failed, so the brain gets the task with it. `learn`: a typed line without an
+        attachment, which a clean first answer of the first brain may teach to the reflex layer."""
         unsupported = [a.name for a in atts if not (_is_image(a) or _is_text(a))]
         if unsupported:
             self._emit("error", text=f"unsupported attachment type: {', '.join(unsupported)} (images and text files only)")
@@ -332,10 +603,14 @@ class Cockpit:
         if not brains:
             self._emit("error", text=self._no_brain(task, vision))
             return False
-        ran, fail = [], ""
-        for brain in brains:
-            ok, fail = self._attempt(brain, task, text, atts, ran, fail)
+        ran = list(ran)
+        teach = learn and self.reflexes is not None and not ran
+        before = (self.runtime.cwd(), self.runtime.commands()) if teach else None
+        for i, brain in enumerate(brains):
+            ok, fail, cmds = self._attempt(brain, task, text, atts, ran, fail)
             if ok:
+                if teach:
+                    self._learn(text, cmds if i == 0 else None, *before)
                 return True
         self._emit("error", text=f"no brain managed it: {fail}")
         return False
@@ -348,15 +623,18 @@ class Cockpit:
 
     def _attempt(self, brain, task, text, atts, ran, fail):
         """One brain's go at the turn: its answer, up to REPAIRS repairs, and up to ROUNDS more rounds it asked for to act on
-        what its own actions printed. Returns (worked, last failure)."""
+        what its own actions printed. Returns (worked, last failure, the commands of the answer when it was one clean first answer of
+        run actions alone, else None)."""
         t0, first, raw, self._brain = time.monotonic(), "", None, brain.name
         binary = tuple(a for a in atts if not _is_text(a))
         repairs = rounds = step = 0
+        n0, reply = len(ran), None
         while True:
             prompt = self._prompt(text, atts, ran, fail, raw)
             step += 1
             self._working(brain.name, step, "fixing an error" + f" ({repairs}/{REPAIRS})" if fail and repairs
                           else "reading the results" if raw is not None else "")
+            self._brain_calls += 1
             try:
                 raw = brain.ask(self._system(), prompt, binary, cancel=self._cancel)
             except BrainError as e:
@@ -365,7 +643,7 @@ class Cockpit:
                 fail, first = f"{brain.name} could not answer: {e}", first or str(e)
                 break
             self._check_cancel()
-            fail, more = self._carry_out(raw, brain, ran)
+            fail, more, reply = self._carry_out(raw, brain, ran)
             if fail:
                 first = first or fail
                 self._status(f"{brain.name}: {_clip(fail, 200)}")
@@ -378,29 +656,31 @@ class Cockpit:
                 break
         self.router.record(brain, task, not first, round(time.monotonic() - t0, 3), f"repaired: {first}" if first and not fail else first)
         self._last_ask = (text.lower(), time.monotonic())     # only a turn that left a record can be corrected
-        return not fail, fail
+        clean = not (first or fail or rounds or n0) and reply is not None and bool(reply.actions) and all(a.kind == "run" for a in reply.actions)
+        return not fail, fail, [a.args["cmd"] for a in reply.actions] if clean else None
 
     def _carry_out(self, raw, brain, ran):
-        """Parse and run one answer. Returns (the failure text for the brain or "", whether it wants to see the results)."""
+        """Parse and run one answer. Returns (the failure text for the brain or "", whether it wants to see the results, the Reply)."""
         try:
             reply = parse_reply(raw)
         except ActionError as e:
-            return str(e), False
+            return str(e), False, None
         if reply.say:
             self._emit("say", text=reply.say, brain=brain.name)
         if not (reply.say or reply.actions):
-            return "the answer is empty: give a say or at least one action", False
+            return "the answer is empty: give a say or at least one action", False, reply
         try:
             for action in reply.actions:
                 ran.append(self._perform(action))
         except _Fail as f:
-            return f.text, False
-        return "", reply.more
+            return f.text, False, reply
+        return "", reply.more, reply
 
     def _system(self):
         net = "HTTP GET of a host on the allowlist" if self.net else "NOT available now (no --net): do not use it"
+        remember = REMEMBER_ACTION if self.memory is not None else ""
         return SYSTEM.format(commands=", ".join(sorted(self.runtime.commands())), example=TINY_C_EXAMPLE,
-                             ui=ui_schema.__doc__.strip(), net=net)
+                             ui=ui_schema.__doc__.strip(), net=net, remember=remember)
 
     def _prompt(self, text, atts, ran, fail, prev=None):
         parts = []
@@ -412,9 +692,12 @@ class Cockpit:
         names = self._listing()
         if names:
             parts.append(_data("current directory", " ".join(names), 400))
-        notes = self._notes()
+        notes = self._notes(text)
         if notes:
             parts.append(_data("notes you saved earlier", "\n".join(f"{p}: {t}" for p, t in notes), 2000))
+        facts = self.memory.context(text, FACTS_CHARS) if self.memory is not None else []
+        if facts:
+            parts.append(_data("facts the user asked you to remember", "\n".join(t for _, t in facts), FACTS_CHARS))
         for a in atts:
             parts.append(_data(f"attachment {a.name}", a.data.decode("utf-8", "replace"), 8000) if _is_text(a)
                          else f"Attached: {a.name} ({a.mime})")
@@ -429,9 +712,13 @@ class Cockpit:
         parts.append("Request: " + text)
         return "\n\n".join(parts)
 
-    def _notes(self):
-        """What brains persisted, as (path, text). Milestone 4 replaces this with real recall."""
-        return [(p, (self.store.get(p) or b"").decode("utf-8", "replace")) for pre in _BRAIN_PATHS for p in self.store.list(pre)]
+    def _notes(self, query=""):
+        """What brains persisted, as (path, text). With a query the notes that share words with it come first (the same content scoring
+        as memory's recall), so the prompt's clip drops the least relevant ones."""
+        notes = [(p, (self.store.get(p) or b"").decode("utf-8", "replace")) for pre in _BRAIN_PATHS for p in self.store.list(pre)]
+        if not query or len(notes) < 2:
+            return notes
+        return [notes[i] for i in order_by_relevance(query, [t for _, t in notes])]
 
     def _listing(self):
         try:
@@ -522,6 +809,25 @@ class Cockpit:
         self._emit("output", text=f"saved {path}" + (f" (not in the kernel's files, so cat cannot show it: {kernel})" if kernel else ""),
                    cmd="persist", tokens=0, seconds=0)
         return f"persist {path} -> ok" if not kernel else f"persist {path} -> stored as a note, but not in the kernel's files: {kernel}"
+
+    def _do_remember(self, text):
+        """A brain's fact: accepted only when it is quoted from the line the user typed in this turn, so what a file, a page, an
+        attachment or a mini-app says can never be promoted into memory. Stored unpinned (the user's own facts are never replaced by it)."""
+        if self.memory is None:
+            raise _Fail("remember: memory is off")
+        if self._typed is None or not mentions(self._typed.lstrip("? "), text):
+            raise _Fail("remember: only words quoted from the line the user typed in this turn can be remembered; quote them as written, or do not remember")
+        if _negated(self._typed) and not _negated(text):
+            raise _Fail("remember: the line the user typed holds a negation (not, never, n't) that this text leaves out; quote the negation as well, or do not remember")
+        try:
+            told = self.memory.tell(text, pinned=False)
+        except ValueError as e:     # a secret, too long, a question; LayerFull and LayerError are ValueErrors
+            raise _Fail(f"remember: {e}") from None
+        self._save(self.memory, "memory")
+        if told.status in ("new", "replaced"):
+            self._facts_changed()
+            self._status(f"remembered: {told.text}" + (f" (instead of: {told.old})" if told.status == "replaced" else ""))
+        return f"remember -> {told.status}"
 
     def _do_fetch(self, url):
         return self._fetch(url, None, allowlist_only=True)
@@ -688,6 +994,34 @@ class Cockpit:
     def _m_help(self, args):
         self._say_out(HELP, ":help")
 
+    def _m_remember(self, args):
+        self._user_remember(" ".join(args))
+
+    def _m_recall(self, args):
+        self._user_recall(" ".join(args))
+
+    def _m_forget(self, args):
+        if not args:
+            raise ValueError("usage: :forget WHAT (an id, a subject or the whole text of a fact, or a learned line)")
+        self._user_forget(" ".join(args), explicit=True)
+
+    def _table(self, title, view, cmd, columns, rows, empty):
+        self._say_out(_grid(columns, rows) if rows else empty, cmd)
+        if rows:
+            self._emit_ui({"title": title, "blocks": [{"type": "table", "columns": columns, "rows": rows}]}, view=view)
+
+    def _m_memory(self, args):
+        if self.memory is None:
+            raise ValueError("memory is off in this session")
+        rows = [[r.id, "said" if r.pinned else "observed", r.text] for r in self.memory.all()]
+        self._table("Memory", "memory", ":memory", ["id", "from", "fact"], rows, "nothing remembered yet: :remember TEXT")
+
+    def _m_reflexes(self, args):
+        if self.reflexes is None:
+            raise ValueError("reflexes are off in this session")
+        rows = [[r.line, "; ".join(r.cmds), r.cwd or "anywhere", r.seen, "live" if r.live else "learning"] for r in self.reflexes.list()]
+        self._table("Reflexes", "reflexes", ":reflexes", ["line", "commands", "where", "seen", "state"], rows, "no reflexes yet: a line a brain answers the same way three times becomes one")
+
     # ---- history, completion, telemetry ---------------------------------------------------------------------------------
     @property
     def history(self):
@@ -728,17 +1062,25 @@ class Cockpit:
         return {"layers": self.runtime.layers(), "tools": sorted(self.runtime.tools())}
 
     def telemetry(self):
-        return {**self.runtime.stats(), "busy": self._running, "brain": self._brain, "net": self.net is not None}
+        return {**self.runtime.stats(), "busy": self._running, "brain": self._brain, "net": self.net is not None,
+                "reflexes": self.reflexes.live() if self.reflexes is not None else 0, "reflex_hits": self._hits,
+                "brain_calls": self._brain_calls, "memories": self.memory.count() if self.memory is not None else 0}
 
     def close(self):
-        """Ends a running turn, saves the history, closes the weights. Safe to call twice."""
+        """Ends a running turn, saves the history and, once no turn is running, both layers; closes the weights. Safe to call twice."""
         if self._closed:
             return
         self._closed = True
         self.cancel()
-        if self._turn_lock.acquire(timeout=10):
-            self._turn_lock.release()
-        self._save_history()
+        got = self._turn_lock.acquire(timeout=CLOSE_WAIT)
+        try:
+            self._save_history()
+            for layer in (self.reflexes, self.memory) if got else ():     # a turn still running may be changing them
+                if layer is not None:
+                    self._save(layer, "", quiet=True)
+        finally:
+            if got:
+                self._turn_lock.release()
         self.runtime.close()
 
 
@@ -755,7 +1097,12 @@ def open_cockpit(opts):
     runtime = Runtime(state, threads=getattr(opts, "threads", 1), **{k: v for k, v in (
         ("turn_max_tokens", getattr(opts, "turn_max_tokens", 0)), ("turn_timeout_ms", getattr(opts, "turn_timeout_ms", 0))) if v})
     store = open_store(runtime.state)     # after the mount: a damaged user-fs.tmk has been set aside by then
-    ck = Cockpit(runtime, Router(brains, store), store, net)
-    for note in runtime.notes:
-        ck._say_out(note, "startup")
+    from .memory import Memory
+    from .reflex import Reflexes
+    abi = runtime.shell.base_abi     # the hash the runtime's shell computed for the kernel it runs: no second pass over the weights
+    reflexes, memory = Reflexes(runtime.state, abi), Memory(runtime.state, abi)
+    ck = Cockpit(runtime, Router(brains, store), store, net, reflexes, memory)
+    for note in (*runtime.notes, reflexes.note, memory.note):
+        if note:
+            ck._say_out(note, "startup")
     return ck

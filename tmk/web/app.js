@@ -239,6 +239,8 @@ function paintStatus() {
   $("st-brain").textContent = `brain ${show(t.brain)}`;
   $("st-post").textContent = `POST ${show(t.post)}`;
   $("st-net").textContent = `net ${t.net ? "on" : "off"}`;
+  $("st-rx").textContent = `reflexes ${show(t.reflexes)} (${show(t.reflex_hits)} hits, ${show(t.brain_calls)} brain calls)`;
+  $("st-mem").textContent = `memories ${show(t.memories)}`;
 }
 
 async function refreshState() {

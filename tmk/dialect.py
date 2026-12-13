@@ -16,7 +16,8 @@ from .kernel import shell_segments
 
 @dataclass(frozen=True)
 class Intent:
-    """kind: "run" (text = kernel line) | "details" (text = path) | "fetch" (text = curl arguments) | "ask" (text = prompt).
+    """kind: "run" (text = kernel line) | "details" (text = path) | "fetch" (text = curl arguments) | "ask" (text = prompt) |
+    "remember" / "recall" / "forget" (text = the fact, the words, or what to forget; only the cockpit with a memory layer acts on them).
     source: "native" | "bash" | "powershell" | "english" | "forced" (where the words came from, for the frontend)."""
 
     kind: str
@@ -32,7 +33,8 @@ _MAXARGS = {"ls": 1, "cd": 1, "pwd": 0, "wc": 1, "grep": 2, "tr": 3, "ps": 0, "u
             "post": 1, "persist": None, "cat": None, "rm": None, "touch": None, "mkdir": None, "stat": None, "head": 1}
 _FREE_TEXT = {"grep", "tr"}
 _HEX = re.compile(r"(?:[0-9A-Fa-f]{2})+")
-_STOP = set("the to of me my please and for is are what there tell about with from this that over into then".split())
+_STOP = {"the", "to", "of", "me", "my", "please", "and", "for", "is", "are", "what", "there", "tell", "about", "with", "from", "this", "that",
+         "over", "into", "then"}
 
 
 def _fits(cmd, args):
@@ -67,7 +69,14 @@ def _native(line, known):
 def _kernel_stages(seg):
     """Words of one ';' segment per pipe stage, parsed like the kernel's run_line. Returns (stages, redirected) or None for a
     line the kernel would reject or read differently from bash ('&&', an empty pipe stage)."""
-    stages, cur, redirected, i, n = [], [], False, 0, len(seg)
+    parsed = kernel_parse(seg)
+    return None if parsed is None else (parsed[0], bool(parsed[1]))
+
+
+def kernel_parse(seg):
+    """Like _kernel_stages, but returns (stages, targets, writes): the word after each '<', '>' or '>>' ("" when none follows), in
+    order, so a caller can see what a redirect names, and whether one of them writes ('>' or '>>', not '<')."""
+    stages, cur, targets, writes, i, n = [], [], [], False, 0, len(seg)
     while i < n:
         c = seg[i]
         if c in " \t":
@@ -83,11 +92,12 @@ def _kernel_stages(seg):
                 return None
             i += 1
         elif c in "<>":
-            redirected = True
+            writes = writes or c == ">"
             i += 2 if seg[i:i + 2] == ">>" else 1
             while i < n and seg[i] in " \t":
                 i += 1
-            i = _word(seg, i)[1]
+            w, i = _word(seg, i)
+            targets.append(w)
         else:
             w, i = _word(seg, i)
             cur.append(w)
@@ -95,7 +105,7 @@ def _kernel_stages(seg):
         stages.append(cur)
     elif stages:
         return None  # "ls |"
-    return stages, redirected
+    return stages, targets, writes
 
 
 def _word(seg, i):
@@ -377,28 +387,61 @@ _LIST = (r"(?:please |can you |could you )*(?:list|show|display)(?: me)?(?: all)
 _DETAILS = r" (?:with (?:the |file )?(?:details|sizes)|in (?:long format|details?)|detailed|long format)"
 _WHERE = rf"(?: (?:in|of|under|inside|from|at) (?:the )?(?:(?:current|this) {_DIR}|here|(?:{_DIR} )?(?P<path>[\w./@+-]+)))?"
 _REFLEX = [
-    (r"where am i|what(?:'s| is) (?:the |my )?(?:current|working) (?:directory|folder)|what (?:directory|folder) am i in|"
-     r"print working directory", "pwd"),
+    ((r"where am i|what(?:'s| is) (?:the |my )?(?:current|working) (?:directory|folder)|what (?:directory|folder) am i in|"
+     "print working directory"), "pwd"),
     (rf"what files are (?:here|in {_HERE})|what(?:'s| is) (?:here|in {_HERE})", "ls"),
 ]
 
 
+_PRONOUN = frozenset(["it", "this", "that", "them", "these", "those"])
+_REMEMBER = re.compile(r"(?:please\s+)?remember(?:\s+that\b|\s*:)\s*(.+)", re.IGNORECASE)
+_NOT_PLAIN = re.compile(r"[?,;]|[.!]\s+\S|\b(?:and|then|also|but)\b", re.IGNORECASE)   # more than one statement, or a question: a brain's job
+_RECALL = re.compile(r"(?:please\s+)?what\s+do\s+you\s+remember(?:\s+about\s+(.+?))?\s*\??", re.IGNORECASE)
+_FORGET = re.compile(r"(?:please\s+)?forget(?:\s+(?:that|about))?\s+(.+)", re.IGNORECASE)
+_MEMORY_Q = re.compile(r"(?:what(?:'s|\s+is|\s+are)|who(?:'s|\s+is))\s+((?:my|our)\s+.+?)\s*\??", re.IGNORECASE)
+
+
+def memory_subject(line):
+    """"my editor" for "what is my editor?" (what is/are, what's, who is/'s, my or our; not "where"): the subject of a question that
+    memory may answer from an exact address, else None."""
+    m = _MEMORY_Q.fullmatch(re.sub(r"\s+", " ", line.strip()))
+    return m and m.group(1)
+
+
+def _memory_intent(line):
+    t = re.sub(r"\s+", " ", line.strip())
+    if m := _RECALL.fullmatch(t):
+        return Intent("recall", m.group(1) or "", "english")
+    for pat, kind in ((_REMEMBER, "remember"), (_FORGET, "forget")):
+        m = pat.fullmatch(t)
+        what = m and m.group(1).strip()
+        if what and not t.endswith("?") and what.lower().rstrip(".!") not in _PRONOUN:   # "remember this", "forget it": a brain's job
+            if kind == "remember" and _NOT_PLAIN.search(what):
+                return None   # only "remember that X" or "remember: X" with one plain statement is local; a brain has the remember action
+            return Intent(kind, what, "english")
+    return None
+
+
 def _english(line):
+    if (got := _memory_intent(line)) is not None:
+        return got
     t = re.sub(r"\s+", " ", line.strip()).rstrip(".?! ")   # case is kept: a path may need it
     for pat, cmd in _REFLEX:
-        if re.fullmatch(pat, t, re.I):
+        if re.fullmatch(pat, t, re.IGNORECASE):
             return Intent("run", cmd, "english")
-    m = re.fullmatch(_LIST + r"(.*)", t, re.I)
+    m = re.fullmatch(_LIST + r"(.*)", t, re.IGNORECASE)
     if not m:
         return None
     rest = m.group(1)
-    d = re.search(_DETAILS, rest, re.I)
+    d = re.search(_DETAILS, rest, re.IGNORECASE)
     if d:
         rest = rest[:d.start()] + rest[d.end():]
-    w = re.fullmatch(_WHERE, rest, re.I)
+    w = re.fullmatch(_WHERE, rest, re.IGNORECASE)
     path = w and w.group("path")
     if not w or (path is not None and (path.lower() in ("folder", "directory", "dir", "the", "here") or _path(path) is None)):
         return None
+    if path and path[-1] != "/" and re.search(rf"\bcontents of (?:the )?{re.escape(path)}(?: |$)", t, re.IGNORECASE):
+        return None   # "the contents of X": X may be a file (cat) or a folder (ls), and only a brain, who sees the files, can tell
     if d:
         return Intent("details", path or ".", "english")
     return Intent("run", "ls" + (f" {_q(path)}" if path else ""), "english")

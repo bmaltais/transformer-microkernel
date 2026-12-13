@@ -125,12 +125,15 @@ def unique_suffix():
     return f"{os.getpid()}.{_t.time_ns()}.{_u.uuid4().hex[:8]}"
 
 
-def atomic_write(path, data: bytes):
+def atomic_write(path, data: bytes, mode=None):
+    """Temp file in the same directory + fsync + rename + directory fsync. mode (for example 0o600) is the permission the file is
+    created with, so a private layer is never readable by others, not even for a moment."""
     d = os.path.dirname(os.path.abspath(path))
     os.makedirs(d, exist_ok=True)
     tmp = f"{path}.tmp.{unique_suffix()}"
     try:
-        with open(tmp, "wb") as f:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666 if mode is None else mode)
+        with os.fdopen(fd, "wb") as f:
             f.write(data)
             f.flush()
             os.fsync(f.fileno())

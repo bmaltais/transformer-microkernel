@@ -57,7 +57,7 @@ KEYS = (("f1", "help", "Help", ""), ("f2", "stats", "Stats", ""), ("f3", "canvas
         ("f5", "layers", "Layers", "/Tools"), ("f10", "quit", "Quit", ""))
 READ = {"layers": lambda c: c.layers(), "pins": lambda c: sorted(c.pins()), "scores": lambda c: list(c.router.scores())}
 WANT = {"stats": ("layers",), "canvas": ("pins",), "brains": ("scores",), "layers": ("layers",)}   # what a panel reads while it is open
-GROUPS = {"grown tools"}   # a summary row that starts a new group
+GROUPS = {"grown tools", "reflexes"}   # a summary row that starts a new group
 
 
 def clip(s: str) -> str:
@@ -618,7 +618,9 @@ class Tui(App):
         self.query_one("#status").update(Text(f" {bar}".ljust(self.size.width)))
         rows = [("tok/s", fmt(t.get("tok_s"))), ("context tokens", fmt(t.get("context_tokens"))),
                 ("instructions", fmt(t.get("instructions"))), ("weights MB", fmt(t.get("weights_mb"))),
-                ("grown tools", fmt(t.get("tools"))), ("brain", fmt(t.get("brain"))), ("last POST", fmt(t.get("post"))), ("net", net)]
+                ("grown tools", fmt(t.get("tools"))), ("brain", fmt(t.get("brain"))), ("last POST", fmt(t.get("post"))), ("net", net),
+                ("reflexes", fmt(t.get("reflexes"))), ("reflex hits", fmt(t.get("reflex_hits"))), ("brain calls", fmt(t.get("brain_calls"))),
+                ("memories", fmt(t.get("memories")))]
         self.query_one("#telemetry").update(self.summary(rows))
 
     def summary(self, rows) -> Text:
