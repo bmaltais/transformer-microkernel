@@ -133,7 +133,7 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
    - *Pop-outs* need `Policy.popouts` above 0, which no built-in profile gives.
 
 ## Known limits
-- ramfs (the batch engine and a `LiveShell` without a state dir; with one see the next bullet): 32 inodes x 128 KiB per file (FCAP), 15-byte names, pipes 128 KiB, command line 511 bytes. The buffers sit at fixed addresses from 0x20000
+- ramfs (the batch engine and a `LiveShell` without a state dir; with one see the next bullet): 32 inodes x 128 KiB per file (FCAP), 15-byte names, pipes 128 KiB, command line 511 bytes. A line is read whole or refused whole with one `sh:` error and no effect (nothing runs, no `>` target is made or emptied): a longer line, or one with more than 4 stages. A command gets every word of a line (up to 256); `tmk/policy.py` `_parse` is the host's copy of this reading and `tests/test_shell_words.py` compares them. The buffers sit at fixed addresses from 0x20000
   (`kernel/microkernel.c`, "memory map": tool RAM, iobuf, pbuf, tc output, tas tables, fdata last; ends below 8 MiB) so every
   load/store immediate stays below 2^16. A byte through `cat` costs about 160 tokens and through `wc` about 240, so a full file is one
   `cat` turn (21M tokens) and a session (50M) holds about two of them. `tas`: up to 16384 instructions and 4096 labels, about 4700

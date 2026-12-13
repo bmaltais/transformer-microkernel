@@ -113,7 +113,7 @@ def test_run_files_details_paths(rt, state):
     assert miss["missing"] == ["frobnicate"] and "not found" in miss["text"] and "frobnicate now" not in _pending(rt)
     assert _pending(rt)[:2] == ["mkdir /home/u", "cd /home/u"] and "cat a.txt" not in _pending(rt)
     assert {"ls", "tc", "tas", "persist"} <= rt.commands() and rt.tools() == set()
-    with pytest.raises(ValueError, match="cuts the rest"):   # the kernel would silently truncate it
+    with pytest.raises(ValueError, match="refuses a longer one"):   # the kernel would refuse it whole
         rt.run("echo " + "x" * 520)
     with pytest.raises(ValueError, match="do not fit"):
         rt.write_file("big", "x" * 1100)

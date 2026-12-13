@@ -188,7 +188,7 @@ def _play(rt, cases, cancel):
                     yield c, None
                     continue
             res = [_step(rt, line, cancel) for line in c.lines]
-        except ValueError:   # a line the kernel would cut
+        except ValueError:   # a line the kernel would refuse
             yield c, None
             continue
         yield c, [(res[i]["text"], res[i]["tokens"], not (res[i]["aborted"] or res[i]["missing"])) for i in c.judged]

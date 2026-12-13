@@ -455,16 +455,16 @@ class Runtime:
 
     @staticmethod
     def check_line(cmd):
-        """ValueError for a line `run` refuses: more than one line, or one the kernel would cut (over LINE_MAX bytes). The cockpit asks first,
+        """ValueError for a line `run` refuses: more than one line, or one the kernel would refuse (over LINE_MAX bytes). The cockpit asks first,
         so the user gets this error and not a message about a label that a line which never runs would have needed."""
         if "\n" in cmd:
             raise ValueError("one line at a time")
         if (n := len(sanitize(cmd).encode())) > LINE_MAX:
-            raise ValueError(f"the kernel reads {LINE_MAX} bytes per line and cuts the rest: shorten the line ({n} bytes)")
+            raise ValueError(f"the kernel reads {LINE_MAX} bytes per line and refuses a longer one: shorten the line ({n} bytes)")
 
     def run(self, cmd, tag=None, watch=None):
         """One kernel line. {"text", "tokens", "seconds", "missing": [names not found], "aborted": None | "cancelled" | ...}.
-        An aborted line was rolled back: it never happened. ValueError for a line the kernel would cut (over LINE_MAX bytes).
+        An aborted line was rolled back: it never happened. ValueError for a line the kernel would refuse (over LINE_MAX bytes).
         `tag`: keys for the journal entry of a tool that the line splices (a typed `tas` of a file from the web: {"web": True}).
         `watch` (gate.Watch): its write(path) and move(old, new) are called by the VFS before a file changes; an exception refuses the change."""
         self.check_line(cmd)

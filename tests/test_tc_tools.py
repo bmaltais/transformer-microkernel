@@ -249,6 +249,25 @@ def test_the_example_of_the_calls_that_write_compiles_runs_and_the_prompt_names_
     assert out(rt, name).startswith("usage") and out(rt, f"{name} /nodir/x y") == f"{name}: cannot write\n"
 
 
+def test_a_tool_gets_every_word_of_its_line_in_each_stage_of_a_pipe(rt):
+    """Issue #53: the kernel once kept 12 words per stage and dropped the rest without a word."""
+    last = """int lastw(int argc, char **argv) {
+  puti(argc);
+  putc(' ');
+  puts(argv[argc - 1]);
+  return 0;
+}
+"""
+    built(rt, "lastw", last)
+    words = " ".join(f"w{i}" for i in range(1, 41))
+    assert out(rt, f"lastw {words}") == "41 w40\n"
+    assert out(rt, f"echo x | lastw {words} | cat") == "41 w40\n"
+    assert out(rt, f"echo {words} | lastw {words}") == "41 w40\n"
+    assert out(rt, f"lastw {words} > /home/lw") == "" and out(rt, "cat /home/lw") == "41 w40\n"
+    long = " ".join(["a"] * 253)                                      # lastw + 253 words: 511 bytes
+    assert len("lastw " + long) == 511 and out(rt, "lastw " + long) == "254 a\n"
+
+
 def test_the_dry_run_starts_a_tool_with_no_arguments_and_refuses_one_that_never_ends(rt):
     twice = """int twice(int argc, char **argv) {
   if (argc != 2) { puts("usage: twice WORD"); return 1; }
