@@ -48,7 +48,8 @@
 #define TAS_SYM_AT (TAS_REF_AT + 4 * TAS_MAXI)
 #define TAS_VAL_AT (TAS_SYM_AT + 16 * TAS_NSYM)
 #define TAS_HASH_AT (TAS_VAL_AT + 4 * TAS_NSYM)
-#define FDATA_AT (TAS_HASH_AT + 4 * TAS_HSZ)      /* fdata[NINODE][FCAP]: last, low inodes first, so scripts touch the low part */
+#define TAS_SLOT_AT (TAS_HASH_AT + 4 * TAS_HSZ)
+#define FDATA_AT (TAS_SLOT_AT + 4 * TAS_NSYM)      /* fdata[NINODE][FCAP]: last, low inodes first, so scripts touch the low part */
 #define MAP_END (FDATA_AT + NINODE * FCAP)
 _Static_assert(MAP_END <= 0x800000, "memory map ends above 8 MiB");
 /* The empty asm hides the constant from clang, so an access stays "i32.const addr; load offset=0" and never becomes a

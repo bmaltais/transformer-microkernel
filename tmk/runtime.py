@@ -41,9 +41,9 @@ TYPED_MAX = 1024   # text typed as echo lines costs about 1000 tokens a byte; a 
 # the generic engine, --no-fused). Pending lines that cost more than PENDING_SYNC_TOKENS are synced.
 REFRESH_TOKENS, HARD_TOKENS, PENDING_SYNC_TOKENS = 15_000_000, 35_000_000, 3_000_000
 SESSION_TOKENS = 49_000_000
-# measured (source written by dma, tc of 2026-12-12): tc ~50k + 2k per source byte, tas ~650k + 14k per instruction (about 0.3 per
+# measured (source written by dma, tc of 2026-12-12): tc ~50k + 2k per source byte, tas ~65k + 14k to 21k per instruction (about 0.3 per
 # source byte); one echo line (the typed fallback) ~25k + ~1k per char
-BUILD_FIXED_TOKENS, BUILD_LINE_TOKENS, BUILD_BYTE_TOKENS = 700_000, 90_000, 6_000
+BUILD_FIXED_TOKENS, BUILD_LINE_TOKENS, BUILD_BYTE_TOKENS = 300_000, 90_000, 6_000
 MAX_SCAN_DIRS = 64                                        # the kernel has 32 inodes; a scan never lists more than this
 SCRATCH_C, SCRATCH_S = "/tmp/_b.c", "/tmp/_b.s"
 _PATH = re.compile(r"[A-Za-z0-9_./-]{1,200}")

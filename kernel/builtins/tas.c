@@ -17,6 +17,7 @@
 #define tas_sym ((char (*)[16])hi(TAS_SYM_AT))
 #define tas_val ((int *)hi(TAS_VAL_AT))
 #define tas_hash ((int *)hi(TAS_HASH_AT))   /* open addressing: symbol index + 1, 0 = free */
+#define tas_slot ((int *)hi(TAS_SLOT_AT))   /* the hash slot of each symbol, to free it at the next run */
 static int tas_nsym;
 static char tas_name[16];
 static int tas_w;
@@ -70,7 +71,7 @@ static int tas_symi(const char *s, int n) {
     }
     if (tas_nsym >= TAS_NSYM) return -1;
     i = tas_nsym; tas_nsym++;
-    tas_hash[h] = i + 1;
+    tas_hash[h] = i + 1; tas_slot[i] = h;
     for (k = 0; k < n; k++) tas_sym[i][k] = s[k];
     tas_sym[i][n] = 0; tas_val[i] = -1;
     return i;
@@ -110,8 +111,8 @@ static int cmd_tas(void) {
     if (argc < 2) { err("tas", "usage: tas file.s", 0); return 1; }
     n = slurp(1);
     if (n < 0) return 1;
+    for (k = 0; k < tas_nsym; k++) tas_hash[tas_slot[k]] = 0;
     tas_nsym = 0; tas_name[0] = 0;
-    for (k = 0; k < TAS_HSZ; k++) tas_hash[k] = 0;
     while (p < n) {
         int e = p, q, t1, l1, t2, l2, lt = -1, ll = 0;
         line++;

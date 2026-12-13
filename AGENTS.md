@@ -42,7 +42,11 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
 8. **State-dir isolation.** User state (`--state-dir`, default `$XDG_DATA_HOME/tmk-os/default`) lives outside the repo. Never overwrite `user-fs.tmk` with a partial state: a failed mount disables write-back, and a bad layer is quarantined under a unique name.
 
 ## Known limits
-- ramfs: 32 inodes x 1 KiB per file; command line 511 bytes.
+- ramfs: 32 inodes x 128 KiB per file (FCAP), pipes 128 KiB, command line 511 bytes. The buffers sit at fixed addresses from 0x20000
+  (`kernel/microkernel.c`, "memory map": tool RAM, iobuf, pbuf, tc output, tas tables, fdata last; ends below 8 MiB) so every
+  load/store immediate stays below 2^16. A byte through `cat` costs about 160 tokens and through `wc` about 240, so a full file is one
+  `cat` turn (21M tokens) and a session (50M) holds about two of them. `tas`: up to 16384 instructions and 4096 labels, but about 21k
+  tokens per instruction, so one session assembles about 2000. A splice may not take the program past 2^17 instructions.
 - A session ends at 50M generated tokens (the engine's `--max-gen`), about 25 KB of typed commands. `user-fs.tmk` is mounted and read back by writing the ramfs tables in RAM (`tmk/dma.py`, no tokens, anything the ramfs holds). Only a state it cannot represent (name over 15 bytes, control bytes in a file, ...) is typed, capped at `MOUNT_BYTE_BUDGET` (`tmk/userfs.py`).
 - Context costs about 6 MB per million tokens on the compiled circuit, 550 MB with `--no-fused`. The cockpit reopens its session
   from the state directory before it nears the 50M cap.

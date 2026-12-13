@@ -223,7 +223,7 @@ Freestanding C (no libc), compiling to ~5.7k lowered WASM instructions:
 
 - **ramfs:** inode table (32 inodes, up to 512 bytes/file) with directories, files, and `/`, `.`, `..`, and cwd-relative path resolution
 - **syscalls:** `read`, `write`, `open`, `close`, `mkdir`, `unlink`, `stat`, `readdir`, `pipe`, `chdir`, `getpid`, `uname`
-- **processes & pipes:** process table, per-process fd tables, pipeline stages spawned as separate PIDs (`ps`), 1 KiB buffered pipes (up to 4 stages)
+- **processes & pipes:** process table, per-process fd tables, pipeline stages spawned as separate PIDs (`ps`), 128 KiB buffered pipes (up to 4 stages)
 - **shell builtins:** `help`, `uname`, `ls`, `mkdir`, `cd`, `pwd`, `echo`, `cat`, `wc`, `rm`, `grep`, `head`, `tr`, `touch`, `stat`, `ps`, `wait`, plus `;`/newline separators, `|` pipelines, `>`/`>>`/`<` redirection, `"quoted args"`, `#` comments, and `cmd &` jobs. Builtins live in `kernel/builtins/<name>.c` (registered via `builtins.txt`).
 
 ### Compilation & Inference Pipeline

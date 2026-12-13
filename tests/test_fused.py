@@ -19,6 +19,7 @@ from tmk.shell import LiveShell
 
 pytestmark = pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
 ALLOC = os.path.join(BUILD, "allocation.yaml")
+INPUT_BASE = int.from_bytes(bytes.fromhex("".join(open(KERNEL_TXT).read().split("\n")[1].split()[1:5])), "little") if os.path.exists(KERNEL_TXT) else 0
 BINARY = ["add", "sub", "eq", "ne", "lt_s", "lt_u", "gt_s", "gt_u", "le_s", "le_u", "ge_s", "ge_u"]
 LOADS, STORES = ["load", "load8_s", "load8_u", "load16_s", "load16_u"], ["store", "store8", "store16"]
 
@@ -28,7 +29,7 @@ def random_program(seed, far=False, n=700, calls=True):
     far: RAM addresses anywhere in 32 bits. calls=False: for the reference interpreter (one flat set of locals) and the GPU
     (what a call leaves on the stack becomes a wild address, which it hands to the CPU)."""
     r = random.Random(seed)
-    code = [("input_base", 50000)]
+    code = [("input_base", INPUT_BASE)]   # the kernel's own: the base constants of its ROM stay in the model (write_model)
     nloc = 6
 
     def const():
@@ -240,7 +241,7 @@ def test_odd_prompts_run_on_the_generic_engine(tmp_path, prompt):
 def test_resume_equals_boot(tmp_path):
     """A session resumed from its boot checkpoint: same tokens even for a stack underflow (reads the first token's state), and a
     clean stop, not a heap overrun, when the stored context is longer than --max-gen allows."""
-    code = [("input_base", 50000)] + [("i32.const", i) for i in range(80)] + [("drop", 0)] * 80
+    code = [("input_base", INPUT_BASE)]   # the kernel's own: the base constants of its ROM stay in the model (write_model) + [("i32.const", i) for i in range(80)] + [("drop", 0)] * 80
     code += [("i32.const", 4096), ("i32.const", 0), ("i32.const", 5), ("output", 0), ("i32.store8", 0)]
     code += [("i32.const", 5), ("i32.add", 0), ("output", 0), ("halt", 0)]
     prog = [{"opcode": op, "bytes": [(v >> (8 * j)) & 255 for j in range(4)]} for op, v in code]

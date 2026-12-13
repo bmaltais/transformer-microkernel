@@ -368,7 +368,7 @@ label:
   ret                ; return with ~(pc - func_start)
 .end
 ```
-Limits: 64 labels per tool (16-byte names), 256 fixups, 1,024 instructions per tool, source ≤ FCAP.
+Limits (as built, #23): 4096 labels per tool (16-byte names, hashed), 16384 instructions per tool, source ≤ FCAP (128 KiB); `.func <label>` starts a function and `return` is relative to its function.
 
 ### 3.4 Kernel-resident layout (stage 0, `kernel/builtins/tas.c`)
 ```c
