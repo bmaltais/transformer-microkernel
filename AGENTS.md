@@ -56,7 +56,7 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
    through `sanitize()`.
 6. **Secrets stay in the environment.** Config names the variable; errors, logs and stored documents never hold the value.
 7. **TMK2 header contract** (`tmk/layers.py`): 64-byte header (magic, format/ABI version, `layer_type` BASE=0 USER_FS=1 USER_CODE=2 REFLEX=3 MEMORY=4 EVO=5 PACK=6 SECURITY=7 POLICY=8 CONTEXT=9 TRACE=10, flags, `base_abi_hash`, payload size, checksum). New layers add a type; they do not change the header. Loads are bounds-checked; writes are atomic.
-8. **State-dir isolation.** User state (`--state-dir`, default `$XDG_DATA_HOME/tmk-os/default`) lives outside the repo. Never overwrite `user-fs.tmk` with a partial state: a failed mount disables write-back, and a bad layer is quarantined under a unique name.
+8. **State-dir isolation.** User state (`--state-dir`, default `$XDG_DATA_HOME/tmk-os/default`) lives outside the repo. Never overwrite `user-fs.tmk` with a partial state: a file that did not load completely disables write-back, and a bad layer is quarantined under a unique name.
 9. **One place per machine question.** Every engine start takes its device and fastpath flags from `hardware.engine_args()`: never thread a
    parameter for them. An OS-specific call goes in `engine/platform.h` or `tmk/hostos.py`. The engine reads and writes files as bytes.
 10. **Offload is opt-in.** Nothing contacts another machine unless the user gave `--offload` or `$TMK_OFFLOAD`, and a peer's reply is checked
@@ -115,9 +115,9 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
   `cat` turn (21M tokens) and a session (50M) holds about two of them. `tas`: up to 16384 instructions and 4096 labels, about 4700
   tokens per instruction. A splice may not take the program past 2^17 instructions.
 - A session ends at the engine's `--max-gen`: 50M generated tokens by default (about 25 KB of typed commands), 200M for the engine of
-  `Runtime` (the cockpit), which passes `max_gen` through `LiveShell`/`EvolvingShell`. `user-fs.tmk` is mounted and read back by writing
-  the ramfs tables in RAM (`tmk/dma.py`, no tokens, anything the ramfs holds). Only a state it cannot represent (name over 15 bytes,
-  control bytes in a file, ...) is typed, capped at `MOUNT_BYTE_BUDGET` (`tmk/userfs.py`).
+  `Runtime` (the cockpit), which passes `max_gen` through `LiveShell`/`EvolvingShell`. With a state dir the files live in the host
+  VFS (`tmk/vfs.py`, served to the engine through its host-call stop, no mount and no size limit); `user-fs.tmk` is read at open and
+  written back by `LiveShell.sync`. Without one the ramfs is as before (`tmk/dma.py`).
 - **Typed text is at most 1 KiB** (`Runtime.write_file`, the `persist` action): a typed byte costs about 1000 tokens. Anything larger
   goes through `dma` (`Runtime.build` writes its source that way, up to 128 KiB).
 - Context costs about 6 MB per million tokens on the compiled circuit, 550 MB with `--no-fused` (memory follows the tokens used, never

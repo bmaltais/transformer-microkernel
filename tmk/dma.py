@@ -95,7 +95,7 @@ def _place(nodes, parts, kind):
 
 
 def _layout(nodes, fs, cwd, fcap):
-    """(nodes, {ino: bytes}, cwd inode) after mounting fs the way the typed mount does, or None."""
+    """(nodes, {ino: bytes}, cwd inode) after mounting fs into the ramfs, or None."""
     dirs = sorted((p for p, (k, _) in fs.entries.items() if k == K_DIR and p not in BASE_DIRS), key=lambda p: (p.count("/"), p))
     files = sorted(fs.files().items())
     data = {}

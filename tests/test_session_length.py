@@ -72,8 +72,7 @@ def _rss_mb(sh):
 @pytest.mark.slow
 def test_a_session_past_100m_tokens_is_still_right(tmp_path):
     """The Runtime's engine runs 200M tokens (--max-gen). Past 100M it must still run the kernel's self-test, read files back
-    byte for byte and take a new mount (the ramfs tables written in RAM), as it does at 1M."""
-    from tmk import dma
+    byte for byte and take a host write (the VFS), as it does at 1M."""
     from tmk.kernel import KERNEL_TXT
     from tmk.layers import compute_base_abi_hash
     from tmk.selfcheck import nonce, post_cmd, post_ok
@@ -101,14 +100,11 @@ def test_a_session_past_100m_tokens_is_still_right(tmp_path):
         assert strip_echo(sh.run("echo new > /home/new;cat /home/new")["stdout"]) == "new\n"
         saved = sh.sync()                                                   # dump of the live tables, past 100M tokens
         assert sh.userfs.files()["/home/big"] == big and sh.userfs.files()["/home/new"] == b"new\n" and saved["entries"] >= 3
-        again = UserFS(cwd="/home")                                         # a new mount over the live session
-        again.set_dir("/tmp")
-        again.set_dir("/home")
-        again.set_file("/home/other", b"mounted late\n")
-        again.set_file("/home/big", big[::-1])
-        assert dma.mount(sh, again) is not None
+        with sh.vfs.unscoped():                                             # a host write over the live session
+            sh.vfs.write_file("/home/other", b"mounted late\n")
+            sh.vfs.write_file("/home/big", big[::-1])
         assert strip_echo(sh.run("cat /home/other")["stdout"]) == "mounted late\n"
-        assert sorted(strip_echo(sh.run("ls /home")["stdout"]).split()) == ["big", "new", "other", "small"]   # a mount adds to what is there
+        assert sorted(strip_echo(sh.run("ls /home")["stdout"]).split()) == ["big", "new", "other", "small"]   # a host write adds to what is there
         assert strip_echo(sh.run("cat /home/big")["stdout"]).encode() == big[::-1]
         assert sh.steps[-1]["context_tokens"] < 200_000_000
         rss, peak = _rss_mb(sh)

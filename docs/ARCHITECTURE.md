@@ -29,7 +29,7 @@ Two more header flags: `FLAG_PRIVATE` (forced on `user-fs`, `reflex`, `memory`, 
 | `base.tmk` (Base ROM) | BASE=0 | M2 | Immutable kernel + core builtins (`sh ls cat write rm post tc tas persist` ...), built from the repo (`build-out/`). Updated only by `git pull` + `./build.sh`. |
 | `security.tmk` | SECURITY=7 | #15 | The security rules of this build, to read: trust levels, what each effect needs, what counts as a secret. Mode 0444. The rules in force are the code's: a changed file changes nothing and is set aside. |
 | `policy.tmk` | POLICY=8 | #15 | The profile that limits brains: `dev` (the default when there is no file), `strict`, `offline` or your own. Damaged = `strict`. |
-| `user-fs.tmk` | USER_FS=1 | M2 | Sparse, address-keyed ramfs table (one entry per live path, plus cwd), and the cockpit's documents (pins, notes), which are never mounted. Rewritten atomically from the live table on `:sync` and on clean exit. Written straight into the ramfs tables after the base boot checkpoint (`tmk/dma.py`; typed into the shell only if the ramfs cannot hold it as is). A failed mount disables write-back. A layer that crashes the engine is quarantined, and the newest rollback slot is mounted. |
+| `user-fs.tmk` | USER_FS=1 | M2 | Sparse, address-keyed ramfs table (one entry per live path, plus cwd), and the cockpit's documents (pins, notes), which are never mounted. Rewritten atomically from the live table on `:sync` and on clean exit. Read at open into the host VFS (`tmk/vfs.py`), which the engine reaches through its host-call stop; big files stay chunks in `blobs/` until read. An entry that did not load completely disables write-back. |
 | `user-code.tmk` | USER_CODE=2 | M2 | Metadata for user tools compiled in-weights from `/src/*.c` and `/src/builtins/*.c` (`tc` -> `tas` -> splice), stamped with `base_abi_hash`. On a mismatch the working kernel and `<state>/kernel` are reset to the new ROM (user builtins kept) and the sources are rebuilt. |
 | `reflex.tmk` | REFLEX=3 | M4 | Lines a brain answered with the same run commands three times: the next time the cockpit runs those commands itself, with no brain call. 256 slots. |
 | `memory.tmk` | MEMORY=4 | M4 | Short facts the user asked to be remembered ("my editor is vim"), overwritten in place, forgettable on request. 512 slots, 400 characters each. Sleep adds facts from `trace.tmk` (M5). |
@@ -176,8 +176,8 @@ Runtime(state_dir, threads=1, turn_max_tokens=35_000_000, turn_timeout_ms=0)
 ```
 - A cancelled turn reports `aborted: "cancelled"` (`run`, `build`, `edit_tools`) or raises (`details`). `write_file` cannot be cancelled: its lines
   run to the end, so a cancel never leaves half a file. A missing path raises `FileNotFoundError`; a state dir in use raises
-  `StateLocked`; a saved `user-fs.tmk` too big to mount raises `MountTooBig`; a line over 511 bytes raises `ValueError`.
-- **One way in.** Opening, refreshing a long session and replacing a dead engine are the same step: boot, mount `user-fs.tmk`,
+  `StateLocked`; a line over 511 bytes raises `ValueError`.
+- **One way in.** Opening, refreshing a long session and replacing a dead engine are the same step: boot, load `user-fs.tmk` into the VFS,
   re-run the pending lines. A refresh syncs first.
 - **Nothing is lost between syncs.** Every state-changing line goes to `<state>/pending.json` before its answer is shown. The file
   carries the tag of the saved files it ran on (`UserFS.tag`), so after a kill in the middle of a sync the lines are dropped
@@ -188,9 +188,8 @@ Runtime(state_dir, threads=1, turn_max_tokens=35_000_000, turn_timeout_ms=0)
   step, so `LiveShell.dead` (process ended or interrupted) is true, it is asked nothing more, and `close()` only kills it. The
   next operation opens a new engine and the pending lines bring the session back. A scan the watchdog aborts after a line that ran
   does not undo that line: the old completion cache stays.
-- **Too big to load.** Files are written straight into the ramfs tables, with no size limit. Only a layer that route cannot
-  represent is typed in, and that is capped by `MOUNT_BYTE_BUDGET`: over it the open raises `MountTooBig` and the file is left as
-  it is.
+- **No size limit on open.** The files are built into the host VFS, not typed or written into the ramfs; a big file costs no read
+  until a command reads it.
 - **The console saves after every line** that changes files, and reopens from them when the engine reaches its token limit. A layer that
   did not load completely is never written back, by anyone.
 - **The console shares the lock.** `--interactive` with a state dir takes the same `runtime.lock`, and stops with one line when
