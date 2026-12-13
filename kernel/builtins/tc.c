@@ -56,7 +56,7 @@ _Static_assert(TC_OB + 16 <= FCAP + 16 && TC_TAB_AT >= TC_OB_AT + TC_OB + 16, "t
 #define tc_sk TC_AT(O_SK, unsigned char)
 #define tc_sy TC_AT(O_SY, unsigned char)
 #define tc_sa TC_AT(O_SA, unsigned char)
-#define tc_cls TC_AT(O_CLS, unsigned char)       /* 1 letter, 2 digit, 3 a one-character token, 4 white space */
+#define tc_cls TC_AT(O_CLS, unsigned char)       /* 1 a one-character token, 2 white space, 4 letter, 5 digit */
 #define tc_stb TC_AT(O_STB, unsigned char)       /* 1 stops tc_skip over a function body */
 #define tc_stq TC_AT(O_STQ, unsigned char)       /* 1 stops tc_skip over an expression */
 #define tc_sh TC_AT(O_SH, int)                   /* hash of each local's name */
@@ -64,8 +64,8 @@ _Static_assert(TC_OB + 16 <= FCAP + 16 && TC_TAB_AT >= TC_OB_AT + TC_OB + 16, "t
 #define tc_hi TC_AT(O_HI, int)
 #define tc_st TC_AT(O_ST, int)                   /* string slots: address, source start, length */
 #define tc_ob hi(TC_OB_AT)
-static int tc_hv, tc_gen, tc_on, tc_p, tc_n, tc_bad, tc_lab, tc_ng, tc_nl, tc_sb, tc_nv, tc_dep, tc_tk, tc_val, tc_ts, tc_tl;
-static int tc_ram, tc_nstr, tc_nf, tc_pass, tc_ty, tc_lv, tc_la, tc_ls, tc_lt, tc_cv, tc_pq, tc_brk, tc_cnt, tc_sor, tc_lastf, tc_w;
+static int tc_hv, tc_gen, tc_on, tc_p, tc_n, tc_bad, tc_ng, tc_nl, tc_sb, tc_nv, tc_dep, tc_tk, tc_val, tc_ts, tc_tl;
+static int tc_fi, tc_fts, tc_lab, tc_nlab, tc_ram, tc_nstr, tc_nf, tc_pass, tc_ty, tc_lv, tc_la, tc_ls, tc_lt, tc_cv, tc_pq, tc_brk, tc_cnt, tc_sor, tc_lastf, tc_w;
 static void tc_fail(const char *m, int c) {
     int i, l = 1;
     if (!tc_bad) {
@@ -88,7 +88,7 @@ static void tc_m(const char *s, int n) {
     tc_on = tc_on + n;
 }
 #define TI(s) ({ _Static_assert(sizeof(s) <= 17, "mnemonic over 16 bytes"); tc_m(s, sizeof(s) - 1); })
-/* a number: below 100 by repeated subtraction, below 10000 by decimal digits, else hex (a shift by 4 is a division loop);
+/* a number: below 100 by four steps, below 10000 by decimal digits, else hex (a shift by 4 is a division loop);
  * the empty asm keeps clang from turning the loops into divisions or an add into an or, which the lowering gets wrong */
 static void tc_num(int v) {
     char *o = tc_ob + tc_on;
@@ -96,7 +96,13 @@ static void tc_num(int v) {
     if (v >= 0 && v < 10) { o[0] = '0' + v; tc_on++; return; }
     if (v >= 0 && v < 100) {
         d = 0;
-        while (v >= 10) { v = v - 10; d++; __asm__("" : "+r"(v)); }
+        if (v >= 80) { v = v - 80; d = 8; }
+        __asm__("" : "+r"(v), "+r"(d));
+        if (v >= 40) { v = v - 40; d = d + 4; }
+        __asm__("" : "+r"(v), "+r"(d));
+        if (v >= 20) { v = v - 20; d = d + 2; }
+        __asm__("" : "+r"(v), "+r"(d));
+        if (v >= 10) { v = v - 10; d = d + 1; }
         o[0] = '0' + d; o[1] = '0' + v; tc_on = tc_on + 2; return;
     }
     if (v < 0 && v > -10000) { o[0] = '-'; k = 1; v = 0 - v; }
@@ -135,15 +141,38 @@ static void tc_num(int v) {
 static void tc_eol(void) { tc_ob[tc_on] = '\n'; tc_on++; }
 static void tc_iv(const char *s, int n, int v) { tc_m(s, n); tc_num(v); tc_eol(); }
 #define TV(s, v) ({ _Static_assert(sizeof(s) <= 17, "mnemonic over 16 bytes"); tc_iv(s, sizeof(s) - 1, v); })
+/* An id (a label or function number) is its decimal text in the bytes of a word, the first digit lowest: 12 is 0x3231.
+ * tc_inc counts in that form and tc_id writes it, so no number is ever converted. 0 is no id yet; the first is 1. */
+static int tc_inc(int w) {
+    unsigned char *b = (unsigned char *)&tc_w;
+    int k = 0;
+    tc_w = w;
+    if (!w) { b[0] = '1'; return tc_w; }
+    while (b[k + 1]) k++;
+    while (k >= 0 && b[k] == '9') { b[k] = '0'; k--; }
+    if (k >= 0) b[k]++; else { tc_w = tc_w * 256; b[0] = '1'; }
+    return tc_w;
+}
+static void tc_id(int w) {
+    int n = 1;
+    *(int *)(tc_ob + tc_on) = w;
+    if (w >= 256) n++;
+    if (w >= 65536) n++;
+    if (w >= 16777216) n++;
+    tc_on = tc_on + n;
+}
+static void tc_idl(const char *s, int n, int id) { tc_m(s, n); tc_id(id); tc_eol(); }
+#define TD(s, id) ({ _Static_assert(sizeof(s) <= 17, "mnemonic over 16 bytes"); tc_idl(s, sizeof(s) - 1, id); })
 static void tc_const(int v) { TV("i32.const ", v); tc_lt = 1; tc_cv = v; }
-static void tc_lb(int l) { tc_m("L", 1); tc_num(l); tc_ob[tc_on] = ':'; tc_ob[tc_on + 1] = '\n'; tc_on = tc_on + 2; }
-static int tc_new(void) { if (tc_lab >= TC_LAB) tc_fail("too complex", 0); tc_lab++; return tc_lab - 1; }
+static void tc_lb(int l) { tc_m("L", 1); tc_id(l); tc_ob[tc_on] = ':'; tc_ob[tc_on + 1] = '\n'; tc_on = tc_on + 2; }
+static int tc_new(void) { if (tc_nlab >= TC_LAB) tc_fail("too complex", 0); tc_nlab++; tc_lab = tc_inc(tc_lab); return tc_lab; }
 __attribute__((noinline)) static int tc_same(const char *a, const char *b, int n) { while (n) { if (*a != *b) return 0; a++; b++; n--; } return 1; }
 /* ---- symbols: one hash table of buckets for all names; a bucket is a list, the newest first, so a local hides a global
  * and leaving a scope just pops its locals. The hash is the name's bytes folded into 8 bits, plus its length (at most 15) x 256 */
-#define HM(h, c) h = (unsigned char)(h + h + h + (c))
-static int tc_hx(int h, int n) {         /* the empty asm: clang would turn the add into an or, which the lowering gets wrong */
+#define HM(h, c) h = h + h + (c)
+static int tc_hx(int h, int n) {         /* h is folded to 8 bits here; the empty asm: clang would turn the add into an or, which the lowering gets wrong */
     n = (n < 15 ? n : 15) * 256;
+    h = (unsigned char)h;
     __asm__("" : "+r"(h), "+r"(n));
     return h + n;
 }
@@ -155,7 +184,7 @@ static int tc_find(const char *s, int n, int h) {
     for (i = tc_hi[h] - 1; i >= 0; i = tc_nx[i] - 1) if (tc_sl[i] == n && tc_same(tc_sn[i], s, n)) return i;
     return -1;
 }
-static void tc_ins(int i, int h) { tc_nx[i] = tc_hg[h] == tc_gen ? tc_hi[h] : 0; tc_hg[h] = tc_gen; tc_hi[h] = i + 1; }
+static void tc_ins(int i, int h) { tc_fts = -1; tc_nx[i] = tc_hg[h] == tc_gen ? tc_hi[h] : 0; tc_hg[h] = tc_gen; tc_hi[h] = i + 1; }
 static int tc_set(int i, int n, int kind, int ty, int val, int ar) { tc_sl[i] = n; tc_sk[i] = kind; tc_sy[i] = ty; tc_sa[i] = ar; tc_sv[i] = val; return i; }
 static int tc_addg(const char *s, int n, int kind, int ty, int val, int ar) {      /* a global; an old one of that name is replaced */
     int h = tc_hash(s, n), i = tc_find(s, n, h);
@@ -176,7 +205,7 @@ static void tc_local(int ts, int tl, int hv, int kind, int ty, int val) {
     if (tc_nl >= 62 || (kind == 5 && tc_nv >= 64)) { tc_fail("too many locals", 0); return; }
     k = TC_NG + tc_nl; tc_sn[k] = (char *)iobuf + ts; tc_sh[tc_nl] = hv; tc_set(k, tl, kind, ty, val, 0); tc_ins(k, hv); tc_nl++;
 }
-static void tc_pop(int to) { while (tc_nl > to) { tc_nl--; tc_hi[tc_sh[tc_nl]] = tc_nx[TC_NG + tc_nl]; } }
+static void tc_pop(int to) { tc_fts = -1; while (tc_nl > to) { tc_nl--; tc_hi[tc_sh[tc_nl]] = tc_nx[TC_NG + tc_nl]; } }
 /* ---- lexer */
 static int tc_esc(void) {
     int c = (unsigned char)iobuf[tc_p]; tc_p++;
@@ -197,8 +226,9 @@ static void tc_next(void) {
     tc_tk = 0;
     if (tc_bad) return;
     for (;;) {
-        while (tc_cls[s[p]] == 4) p++;
+        while (s[p] == ' ') p++;
         c = s[p];
+        if (tc_cls[c] == 2) { p++; continue; }
         if (c != '/') break;
         d = s[p + 1];
         if (d == '/') { p = p + 2; while (s[p] && s[p] != '\n') p++; continue; }
@@ -210,11 +240,11 @@ static void tc_next(void) {
     }
     tc_ts = p;
     k = tc_cls[c];
-    if (k == 1 || k == 2) {
+    if (k >= 4) {
         d = 0;
-        while (k == 1 || k == 2) { HM(d, c); p++; c = s[p]; k = tc_cls[c]; }
+        while (k >= 4) { HM(d, c); p++; c = s[p]; k = tc_cls[c]; }
         tc_p = p; tc_tl = p - tc_ts; tc_hv = tc_hx(d, tc_tl); tc_tk = 2;
-        if (tc_cls[s[tc_ts]] != 2) return;
+        if (tc_cls[s[tc_ts]] != 5) return;
         tc_val = 0; tc_tk = 1;          /* a decimal literal: digits only, then no identifier character */
         for (j = tc_ts; j < p; j++) {
             c = s[j] - '0';
@@ -224,7 +254,7 @@ static void tc_next(void) {
         }
         return;
     }
-    if (k == 3) { tc_tk = c; tc_p = p + 1; return; }
+    if (k == 1) { tc_tk = c; tc_p = p + 1; return; }
     if (!c) { tc_p = p; return; }
     d = s[p + 1];
     p++; tc_p = p;
@@ -262,6 +292,7 @@ static int tc_skip(int p, const unsigned char *stop, int semi) {
     unsigned char *s = (unsigned char *)iobuf;
     tc_sor = 0;
     for (;;) {
+        while (!stop[s[p]] && !stop[s[p + 1]] && !stop[s[p + 2]] && !stop[s[p + 3]]) p = p + 4;
         while (!stop[s[p]]) p++;
         c = s[p];
         if (!c) return p;
@@ -301,7 +332,7 @@ static void tc_jf(int l) {
         else { o[0] = 'e'; o[1] = 'q'; }
     } else if (tc_lt == 3) tc_on = tc_ls;
     else TI("i32.eqz\n");
-    TV("br_if L", l);
+    TD("br_if L", l);
 }
 static void tc_bool(void) { if (tc_lt != 2 && tc_lt != 3) { TI("i32.eqz\n"); TI("i32.eqz\n"); } }
 static void tc_dive(void) { tc_dep++; if (tc_dep > TC_DEP) tc_fail("too complex", 0); }
@@ -331,7 +362,7 @@ static int tc_kw(int glob) {
     int i, k;
     for (;;) {
         k = 0;
-        if (tc_tk == 2) { i = tc_find(iobuf + tc_ts, tc_tl, tc_hv); if (i >= 0 && tc_sk[i] == 6) k = tc_sv[i]; }
+        if (tc_tk == 2) { i = tc_find(iobuf + tc_ts, tc_tl, tc_hv); tc_fi = i; tc_fts = tc_ts; if (i >= 0 && tc_sk[i] == 6) k = tc_sv[i]; }
         if (k != 11 && !(k == 12 && glob)) return k;
         tc_next();
     }
@@ -365,7 +396,7 @@ static void tc_call(int i) {
     }
     n = tc_args();
     if (n != tc_sa[i]) { tc_fail("bad call", 0); return; }
-    if (kind == 3) { TV("call F", tc_sv[i]); tc_ty = tc_sy[i]; tc_lv = 0; return; }
+    if (kind == 3) { TD("call F", tc_sv[i]); tc_ty = tc_sy[i]; tc_lv = 0; return; }
     tc_lv = id <= 3 ? 4 : 0;
     if (id == 6) { tc_const(0); TI("call tmk_getc\n"); }
     else if (id == 2) TI("call tmk_putc\n");
@@ -423,7 +454,7 @@ static void tc_prim(void) {
     if (tc_tk == 1) { tc_const(tc_val); tc_next(); }
     else if (tc_tk == 2) {
         ts = tc_ts; tl = tc_tl; hv = tc_hv; tc_next();
-        i = tc_find(iobuf + ts, tl, hv);
+        i = tc_fts == ts ? tc_fi : tc_find(iobuf + ts, tl, hv);      /* tc_kw may have looked it up */
         if (i < 0) { tc_fail("undefined variable", 0); return; }
         k = tc_sk[i];
         if (k == 3 || k == 4 || k == 8) tc_call(i);
@@ -489,8 +520,8 @@ static void tc_bin(int lvl) {
         tc_next();
         if (l >= 4) {
             a = tc_new(); b = tc_new();
-            if (o == 160) tc_jf(a); else TV("br_if L", a);
-            tc_bin(l - 1); tc_rv(); tc_bool(); TV("br L", b);
+            if (o == 160) tc_jf(a); else TD("br_if L", a);
+            tc_bin(l - 1); tc_rv(); tc_bool(); TD("br L", b);
             tc_lb(a); tc_const(o == 160 ? 0 : 1); tc_lb(b);
             tc_ty = 0;
         } else { tc_pre(o, lt); tc_bin(l - 1); tc_rv(); tc_arith(o, lt); }
@@ -501,7 +532,7 @@ static void tc_tail(void) {
     int t = tc_tk, lv = tc_lv, ty = tc_ty, la = tc_la, a, b;
     if (t == '?') {
         tc_rv(); a = tc_new(); b = tc_new(); tc_next(); tc_jf(a);
-        tc_expr(); tc_rv(); ty = tc_ty; TV("br L", b); tc_lb(a); tc_want(':'); tc_expr(); tc_rv(); tc_lb(b); tc_ty = ty;
+        tc_expr(); tc_rv(); ty = tc_ty; TD("br L", b); tc_lb(a); tc_want(':'); tc_expr(); tc_rv(); tc_lb(b); tc_ty = ty;
     } else if (t == '=' || (t >= 192 && t < 202)) {
         if (lv < 1 || lv > 3) { tc_fail("not assignable", 0); return; }
         tc_next();
@@ -623,14 +654,14 @@ static void tc_stmt(void) {
                 tc_next(); tc_want('('); tc_cond(a, 0); tc_want(')'); tc_stmt();
                 if (tc_kw(0) != 5) { tc_lb(a); break; }
                 if (e < 0) e = tc_new();
-                TV("br L", e); tc_lb(a); tc_next();
+                TD("br L", e); tc_lb(a); tc_next();
                 if (tc_kw(0) != 4) { tc_stmt(); break; }
             }
             if (e >= 0) tc_lb(e);
         } else if (k == 6) {                    /* while */
             a = tc_new(); b = tc_new(); ob = tc_brk; oc = tc_cnt; tc_brk = b; tc_cnt = a;
             tc_lb(a); tc_next(); tc_want('('); tc_cond(b, 0); tc_want(')'); tc_stmt();
-            TV("br L", a); tc_lb(b); tc_brk = ob; tc_cnt = oc;
+            TD("br L", a); tc_lb(b); tc_brk = ob; tc_cnt = oc;
         } else if (k == 7) {                    /* for */
             sb = tc_sb; nl = tc_nl; nv = tc_nv; tc_sb = tc_nl;
             a = tc_new(); b = tc_new(); c = tc_new(); ob = tc_brk; oc = tc_cnt; tc_brk = b; tc_cnt = c;
@@ -653,7 +684,7 @@ static void tc_stmt(void) {
                 tc_p = sp; tc_next(); tc_expr(); tc_disc();
                 tc_p = sv[0]; tc_tk = sv[1]; tc_val = sv[2]; tc_ts = sv[3]; tc_tl = sv[4]; tc_hv = sv[5];
             }
-            TV("br L", a); tc_lb(b);
+            TD("br L", a); tc_lb(b);
             tc_brk = ob; tc_cnt = oc; tc_pop(nl); tc_sb = sb; tc_nv = nv;
         } else if (k == 8) {                    /* return */
             tc_next();
@@ -661,7 +692,7 @@ static void tc_stmt(void) {
             TI("return\n"); tc_lt = 6; tc_want(';');
         } else if (k == 9 || k == 10) {         /* break, continue */
             if (tc_brk < 0) tc_fail("not in a loop", 0);
-            TV("br L", k == 9 ? tc_brk : tc_cnt); tc_next(); tc_want(';');
+            TD("br L", k == 9 ? tc_brk : tc_cnt); tc_next(); tc_want(';');
         } else if (k == 12) tc_fail("no local static", 0);
         else { tc_expr(); tc_disc(); tc_want(';'); }
     }
@@ -693,7 +724,7 @@ static void tc_func(int ts, int tl, int hv, int ty, int n) {
     if (k == 6) { tc_fail("bad name", 0); return; }
     if (k == 1 || k == 2 || ((k == 3 || k == 8) && tc_sa[i] != n) || (k == 3 && def)) { tc_fail("duplicate name", 0); return; }
     if (k != 3) {
-        i = tc_addg(iobuf + ts, tl, def ? 3 : 8, ty, k == 8 ? tc_sv[i] : ++tc_nf, n);
+        i = tc_addg(iobuf + ts, tl, def ? 3 : 8, ty, k == 8 ? tc_sv[i] : (tc_nf = tc_inc(tc_nf)), n);
         if (def) tc_lastf = i;
     }
     if (tc_tk == ';') tc_next();
@@ -721,7 +752,7 @@ static void tc_item(void) {
     else if (tc_tk == ';') tc_next();
     else {
         i = tc_find(iobuf + ts, tl, hv);
-        TV(".func F", tc_sv[i]);
+        TD(".func F", tc_sv[i]);
         for (f = n - 1; f >= 0; f--) TV("local.set ", f + 2);
         if (tc_tk != '{') { tc_fail("expected '", '{'); return; }
         tc_stmt();
@@ -748,17 +779,17 @@ static int cmd_tc(void) {
     iobuf[tc_n] = 0;
     tc_gen++;
     if (!tc_cls['a']) {                        /* the byte tables are built once */
-        for (i = 'a'; i <= 'z'; i++) tc_cls[i] = 1;
-        for (i = 'A'; i <= 'Z'; i++) tc_cls[i] = 1;
-        for (i = '0'; i <= '9'; i++) tc_cls[i] = 2;
-        tc_cls['_'] = 1;
-        for (i = 0; i < 10; i++) tc_cls[(unsigned char)"(){}[];,?:"[i]] = 3;
-        for (i = 0; i < 4; i++) tc_cls[(unsigned char)" \t\r\n"[i]] = 4;
+        for (i = 'a'; i <= 'z'; i++) tc_cls[i] = 4;
+        for (i = 'A'; i <= 'Z'; i++) tc_cls[i] = 4;
+        for (i = '0'; i <= '9'; i++) tc_cls[i] = 5;
+        tc_cls['_'] = 4;
+        for (i = 0; i < 10; i++) tc_cls[(unsigned char)"(){}[];,?:"[i]] = 1;
+        for (i = 0; i < 4; i++) tc_cls[(unsigned char)" \t\r\n"[i]] = 2;
         for (i = 0; i < 6; i++) tc_stb[(unsigned char)"\"'/{}"[i]] = 1;     /* the NUL too */
         for (i = 0; i < 12; i++) tc_stq[(unsigned char)"\"'/([{)]};|"[i]] = 1;
         tc_stb[0] = 1; tc_stq[0] = 1;
     }
-    tc_on = 0; tc_p = 0; tc_bad = 0; tc_lab = 1; tc_ng = 0; tc_nl = 0; tc_nv = 2; tc_sb = 0; tc_dep = 0; tc_ts = 0;
+    tc_on = 0; tc_p = 0; tc_bad = 0; tc_lab = 0; tc_nlab = 0; tc_ng = 0; tc_nl = 0; tc_nv = 2; tc_sb = 0; tc_dep = 0; tc_ts = 0;
     tc_ram = TMK_RAM; tc_nstr = 0; tc_nf = 0; tc_pass = 1; tc_brk = -1; tc_lastf = -1;
     tc_reg("0int 0char 0void 0if 0else 0while 0for 0return 0break 0continue 0const 0static ", 6);
     tc_reg("1putc 1putchar 1puti 1puts 1print 0getchar 1open 3read 1getc 1close 1strlen 2strcmp 1atoi ", 4);
@@ -776,7 +807,7 @@ static int cmd_tc(void) {
             if (i > 2) tc_fail("bad main", 0);
             if (i) TI("call tmk_argc\n");
             if (i == 2) TI("call tmk_argv\n");
-            TV("call F", tc_sv[e]); TI("return\n");
+            TD("call F", tc_sv[e]); TI("return\n");
             if (!nm) nm = tc_sn[e];
             nl = nm == tc_sn[e] ? tc_sl[e] : slen(nm);
         }
@@ -786,11 +817,11 @@ static int cmd_tc(void) {
         while (tc_tk && !tc_bad) tc_item();
     }
     if (!tc_bad) {
-        TV(".func F", 0); tc_const(tc_ram - TMK_RAM); TI("call tmk_ram\n");
+        TI(".func F0\n"); tc_const(tc_ram - TMK_RAM); TI("call tmk_ram\n");
         for (i = 0; i < tc_nstr; i++) { tc_const(tc_st[3 * i]); TI("call tmk_seek\n"); tc_words(tc_st[3 * i + 1], tc_st[3 * i + 2], 0, "call tmk_lit\n", 13); }
         tc_const(0); TI("return\n");
         if (nl < 1 || nl > 15) tc_fail("bad name", 0);
-        for (i = 0; i < nl; i++) if (!(tc_cls[(unsigned char)nm[i]] == 1 || tc_cls[(unsigned char)nm[i]] == 2)) tc_fail("bad name", 0);
+        for (i = 0; i < nl; i++) if (tc_cls[(unsigned char)nm[i]] < 4) tc_fail("bad name", 0);
         if (nl == 4 && tc_same(nm, "post", 4)) tc_fail("reserved name 'post'", 0);
         if (!tc_bad) { TI(".tool "); for (i = 0; i < nl; i++) { tc_ob[tc_on] = nm[i]; tc_on++; } tc_eol(); }
     }
