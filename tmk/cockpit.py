@@ -393,7 +393,7 @@ class Cockpit:
         answering = self._asked and not atts       # the brain asked something last turn: this line is its answer, not a command to remember
         m = None if atts or intent.source == "forced" else re.fullmatch(r"explain\s+(\S+)", text, re.IGNORECASE)
         if m and (said := self._explain(m[1])) is not None:         # only when it names a layer: any other "explain" is an ask
-            self._say_out(*said[:1], "explain", said[1])
+            self._say_out(said[0], "explain", said[1])
             return True
         if intent.kind in _MEMORY_KINDS:
             done = self._english_memory(intent) if self.memory is not None and not (answering and intent.kind == "forget") else None
@@ -1144,7 +1144,7 @@ class Cockpit:
         said = self._explain(name) if name else None
         if said is None:
             raise ValueError("usage: :explain NAME (a layer: :layers lists them)")
-        self._say_out(*said[:1], ":explain", said[1])
+        self._say_out(said[0], ":explain", said[1])
 
     def _m_policy(self, args):
         pol, used = self.gate.policy, self.gate.spend.used() if self.gate.spend else None
