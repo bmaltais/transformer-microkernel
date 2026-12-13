@@ -456,9 +456,9 @@ class Evolution:
             return 0, f"a trial copy of the session could not be made or run ({e})"
         if base is None:
             return 0, "the current version gave no usable answer on any case, so a new one cannot be judged"
-        told = [(_unnamed(c.lines[i], w, name), w.strip(), c.blank) for c in cases if c.want is not None for i, w in zip(c.judged, c.want)]
-        idle = {shape for shape, _, blank in told if blank}
-        if len({text for shape, text, _ in told if shape not in idle} - {""}) < 2:
+        told = [(_unnamed(c.lines[i], w, name), c.blank) for c in cases if c.want is not None for i, w in zip(c.judged, c.want)]
+        idle = {shape for shape, blank in told if blank}
+        if len({shape for shape, _ in told} - idle - {""}) < 2:
             return 0, (f"the current {name} prints nothing, the same text, or only what it prints for a missing file, on every case it can be tried on (a use "
                        f"that sends its output into a file prints nothing), so a program that prints that one text would pass: use {name} on files with different content, "
                        "with its output on the screen, then try again")

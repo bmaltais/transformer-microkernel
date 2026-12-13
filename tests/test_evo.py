@@ -1014,6 +1014,13 @@ def test_usage_and_error_texts_are_no_evidence_for_a_version_that_lost_the_work(
         brain = Brain("claude", fenced(broken))
         res = lv.evolution(brain).run(E.parse_request("cnu"), threading.Event())
         assert not res.promoted and "missing file" in res.why and brain.prompts == [], res.text
+        # with two arguments no blank case reaches the error: the same complaint about two files is one piece of evidence
+        two = 'int cch(int argc, char **argv) { if (argc < 3) { puts("usage: cch CHAR FILE"); return 1; } puts("cch: "); puts(argv[2]); puts(": no such file"); return 1; }'
+        assert lv.rt.build("cch", two)["ok"]
+        for f in ("log.txt", "old.txt"):
+            lv.trace.add(f"count a in {f}", "/tmp", [f"cch a {f}"], "claude", True, KEYBOARD)
+        res = lv.evolution(brain).run(E.parse_request("cch"), threading.Event())
+        assert not res.promoted and "missing file" in res.why and brain.prompts == [], res.text
     finally:
         lv.rt.close()
 
