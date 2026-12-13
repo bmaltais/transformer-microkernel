@@ -10,8 +10,9 @@ const desk = (() => {
   const self = { on: false };
   const wins = new Map();                                     // id -> window record, in the order they opened
   const st = { apps: [], pins: [], config: { keys: {}, layout: { web: "split" } }, look: { tokens: {} }, popouts: 0, focus: "", top: 10, layout: "split",
-    syncing: false, queue: [], want: "", handles: new Map(), narrow: false, popped: "", gen: 0, gone: new Set() };
+    syncing: false, again: false, queue: [], want: "", handles: new Map(), narrow: false, popped: "", gen: 0, gone: new Set() };
   const BUILTIN = { console: { title: "Console", icon: "console" }, canvas: { title: "Canvas", icon: "canvas" } };
+  const SYNC_MS = 10000;                                      // the longest a snapshot may take: one that never comes must not keep the next one from being asked for
   const FKEYS = ["F2", "F4", "F7", "F8", "F9"];                // F1, F3, F5, F6 and F10 to F12 belong to the browser
   let geo = {};
   try { geo = JSON.parse(sessionStorage.getItem("tmk-geo") || "{}"); } catch { /* none kept */ }
@@ -23,7 +24,14 @@ const desk = (() => {
   const shown = (w) => !w.min && !w.popped;
   const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
   // A node moves between two parents without being rebuilt where the browser can (`moveBefore` keeps an iframe's document and a focus); else it is appended.
-  const put = (parent, node) => { try { parent.moveBefore(node, null); } catch { parent.append(node); } };
+  // Appending drops a focus inside the node, so that is put back.
+  const put = (parent, node) => {
+    try { parent.moveBefore(node, null); } catch {
+      const act = document.activeElement, held = !!act && node.contains(act);
+      parent.append(node);
+      if (held) act.focus({ preventScroll: true });
+    }
+  };
 
   // ---- icons ------------------------------------------------------------------------------------------------------------------
   const PATHS = {
@@ -161,6 +169,13 @@ const desk = (() => {
     w.el.hidden = !shown(w);
   }
 
+  // What the desktop says of the window's trust now ("web" or ""): every message about a window that is known has it.
+  function setTrust(w, trust) {
+    if (w.trust === trust) return;
+    w.trust = trust;
+    syncTitle(w);
+  }
+
   function syncTitle(w) {
     if (w.titleEl.textContent !== w.title) w.titleEl.textContent = w.title;
     w.trustEl.hidden = w.trust !== "web";
@@ -195,6 +210,24 @@ const desk = (() => {
     return list().filter(shown).sort((a, b) => b.z - a.z)[0];
   }
 
+  // The focus is in the window or on the dock tile of it (`w`), or was there when it went.
+  const holds = (w) => { const a = document.activeElement; return !!a && (w.el.contains(a) || (a.dataset.win === w.id && el("dock-tiles").contains(a))); };
+
+  // The window `gone` (minimized, popped out, closed, or none) had the focus: it goes to the next window, or to the prompt. The Console, which holds the prompt
+  // in the desktop layout, that was the last one to go is left in its tile, which brings it back.
+  function handOver(had, gone) {
+    const t = topmost();
+    if (t) { focusWin(t.id, had); return; }
+    if (!had) return;
+    if (gone && gone.id === "console") { paintDock(); [...el("dock-tiles").children].find((n) => n.dataset.win === "console")?.focus({ preventScroll: true }); } else toPrompt();
+  }
+
+  // Where the focus goes back to when the launcher or the menu closes: what had it, or, when that is gone or hidden meanwhile, the next window or the prompt.
+  function giveBack(from) {
+    if (!from || from === document.body) return;
+    if (from.isConnected && from.getClientRects().length) from.focus({ preventScroll: true }); else handOver(true);
+  }
+
   function activate(w) {
     if (w.popped) { const hnd = st.handles.get(w.id); if (hnd && !hnd.closed) hnd.focus(); return; }
     show(w);
@@ -210,10 +243,11 @@ const desk = (() => {
   }
 
   function minimize(w) {
+    const had = holds(w);
     w.min = true;
     w.el.hidden = true;
     w.el.classList.remove("focused", "cur");
-    if (st.focus === w.id) { st.focus = ""; const t = topmost(); if (t) focusWin(t.id); else { line.focus({ preventScroll: true }); paintDock(); } }
+    if (st.focus === w.id) { st.focus = ""; handOver(had, w); }
     save();
     paintDock();
   }
@@ -410,6 +444,7 @@ const desk = (() => {
     if (!fromSnapshot && !wins.has(rec.win) && st.gone.has(rec.win)) return null;     // closed here already: a late `open` of it is a ghost
     let w = wins.get(rec.win);
     if (w) {                                                  // asked for again: raise it
+      setTrust(w, rec.trust || "");
       if (!fromSnapshot) { show(w); focusWin(w.id, st.want === w.id); }
       if (st.want === w.id) st.want = "";
       if (rec.frame) frameIn(w, rec.frame);
@@ -427,17 +462,13 @@ const desk = (() => {
   function closeWin(id) {
     const w = wins.get(id);
     if (!w) return;
-    const hnd = st.handles.get(id), had = w.el.contains(document.activeElement);
+    const hnd = st.handles.get(id), had = holds(w);
     if (hnd) { if (!hnd.closed) hnd.close(); st.handles.delete(id); }
     w.el.remove();
     wins.delete(id);
     if (!w.builtin) { st.gone.add(id); if (st.gone.size > 500) st.gone.delete(st.gone.values().next().value); }
     if (st.focus === id) st.focus = "";
-    if (!st.focus) {
-      const t = topmost();
-      if (t) focusWin(t.id, had);
-      else if (had) line.focus({ preventScroll: true });       // the focus was in the window that went: it goes to the next window, or to the prompt
-    }
+    if (!st.focus) handOver(had, w);                           // the focus was in the window that went: it goes to the next window, or to the prompt
     paintDock();
     paintEmpty();
     if (st.popped === id) { goneNote("This window was closed."); setTimeout(() => window.close(), 400); }
@@ -478,7 +509,7 @@ const desk = (() => {
     }
     switch (m.type) {
       case "open": openWin(m.win, false); break;
-      case "frame": { const w = wins.get(m.win); if (w) frameIn(w, m.frame); break; }
+      case "frame": { const w = wins.get(m.win); if (w) { setTrust(w, m.trust ?? w.trust); frameIn(w, m.frame); } break; }
       case "close": closeWin(m.win); break;
       case "config": configIn(m); break;
       case "look": look(m); break;
@@ -487,11 +518,11 @@ const desk = (() => {
   }
 
   async function sync() {
-    if (st.syncing) return;
+    if (st.syncing) { st.again = true; return; }                // asked while one is on its way (a reconnect): its answer may be older than the ask, so once more
     st.syncing = true;
     st.queue = [];
     try {
-      const d = await api("/api/desk");
+      const d = await api("/api/desk", undefined, SYNC_MS);
       if (!d.desktop) { self.on = false; return; }
       if (!self.on) { self.on = true; el("apps-btn").hidden = false; }
       st.gen = typeof d.gen === "number" ? d.gen : st.gen;
@@ -503,7 +534,7 @@ const desk = (() => {
       for (const rec of d.windows) {
         if (st.popped && rec.win !== st.popped) continue;
         const w = wins.get(rec.win);
-        if (w) frameIn(w, rec.frame); else openWin(rec, true);
+        if (w) { setTrust(w, rec.trust || ""); frameIn(w, rec.frame); } else openWin(rec, true);
       }
       if (st.popped && !wins.has(st.popped)) { goneNote("This window is not open any more."); return; }
       applyLayout();
@@ -516,6 +547,7 @@ const desk = (() => {
       st.queue = [];
       todo.forEach(message);
       paintDock();
+      if (st.again) { st.again = false; sync(); }
     }
   }
 
@@ -556,6 +588,7 @@ const desk = (() => {
     try { sessionStorage.setItem("tmk-layout", want); } catch { /* the page just draws split first */ }
     for (const [node, top] of keep) node.scrollTop = top;
     if (act && act.isConnected && document.activeElement !== act) act.focus({ preventScroll: true });
+    else if (act && !act.isConnected) handOver(true);          // it was in a window that went with the layout
     relayout();
     paintDock();
   }
@@ -584,9 +617,11 @@ const desk = (() => {
     const sig = JSON.stringify([visible, all.map((w) => [w.id, w.title, w.icon, w.min, w.popped, w.id === st.focus])]);
     if (sig === dockSig) return;
     dockSig = sig;
-    el("dock-tiles").replaceChildren(...all.map((w) => h("button", { type: "button", class: "tile" + (w.id === st.focus && !w.min ? " on" : "") + (w.min ? " min" : "") + (w.popped ? " popped" : ""),
+    const act = document.activeElement, held = el("dock-tiles").contains(act) ? act.dataset.win : null;      // a tile with the focus keeps it over the repaint
+    el("dock-tiles").replaceChildren(...all.map((w) => h("button", { type: "button", "data-win": w.id, class: "tile" + (w.id === st.focus && !w.min ? " on" : "") + (w.min ? " min" : "") + (w.popped ? " popped" : ""),
       "aria-pressed": String(w.id === st.focus && !w.min), "aria-label": w.title + (w.min ? " (minimized)" : w.popped ? " (in its own window)" : ""), title: w.title,
       onclick: () => (w.id === st.focus && !w.min && !w.builtin ? minimize(w) : activate(w)) }, icon(w.icon || w.name, w.title), h("span", { class: "tl", text: w.title }))));
+    if (held) [...el("dock-tiles").children].find((n) => n.dataset.win === held)?.focus({ preventScroll: true });
   }
 
   // ---- opening, closing, pop-out ----------------------------------------------------------------------------------------------------
@@ -615,10 +650,10 @@ const desk = (() => {
     const a = w.rect, hnd = window.open(`/#popout=${w.id}`, `tmk-${w.id}`, `popup,width=${Math.round(a.w)},height=${Math.round(a.h + 40)}`);
     if (!hnd) { note("The browser blocked the pop-out window. Allow pop-ups for this page and try again.", true); return; }
     st.handles.set(w.id, hnd);
+    const had = holds(w);
     w.popped = true;
     fit(w);
-    const t = topmost();
-    if (st.focus === w.id) { st.focus = ""; if (t) focusWin(t.id); }
+    if (st.focus === w.id) { st.focus = ""; handOver(had, w); }
     paintDock();
   }
 
@@ -681,9 +716,7 @@ const desk = (() => {
       sel = 0;
       paintLauncher();
       el("lq").focus();
-    } else if (launchFrom && launchFrom.isConnected) {
-      launchFrom.focus({ preventScroll: true });
-    }
+    } else giveBack(launchFrom);
     el("apps-btn").setAttribute("aria-expanded", String(on));
   }
 
@@ -750,7 +783,7 @@ const desk = (() => {
     if (on === !box.hidden) return;
     box.hidden = !on;
     el("dock-look").setAttribute("aria-expanded", String(on));
-    if (on) { settingsFrom = document.activeElement; paintSettings(); box.querySelector("select").focus(); } else if (settingsFrom && settingsFrom.isConnected) settingsFrom.focus({ preventScroll: true });
+    if (on) { settingsFrom = document.activeElement; paintSettings(); box.querySelector("select").focus(); } else giveBack(settingsFrom);
   }
 
   // ---- keys -------------------------------------------------------------------------------------------------------------------------------
@@ -788,6 +821,7 @@ const desk = (() => {
   function fkey(e) {
     if (!self.on || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || !FKEYS.includes(e.key)) return false;
     const target = (st.config.keys || {})[e.key.toLowerCase()] || "none";
+    if (e.repeat && /^(stats|brains|apps|canvas)$|^(app|pin):/.test(target)) return true;      // a held key acts once: its repeats are swallowed
     if (target === "stats" || target === "brains") { togglePanel(target); return true; }
     if (target === "apps") { launcher(); return true; }
     if (target === "canvas") { const w = wins.get("canvas"); if (w) activate(w); return !!w; }
@@ -827,9 +861,8 @@ const desk = (() => {
       return;
     }
     const c = wins.get("console");
-    if (c) show(c);
+    if (c) { show(c); focusWin("console"); }                  // first: on a narrow page only the focused window is on screen, and the prompt is in it
     line.focus({ preventScroll: true });
-    if (c) focusWin("console");
   }
 
   // ---- go ---------------------------------------------------------------------------------------------------------------------------------

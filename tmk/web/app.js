@@ -31,8 +31,9 @@ function s(tag, props = {}, ...kids) {
 let token = sessionStorage.getItem("tmk-token") || "";
 const popoutWin = (/[#&]popout=(w\d{1,9})/.exec(location.hash) || [])[1] || "";   // a pop-out page (desktop.js) shows this one window
 
-async function api(path, body) {
+async function api(path, body, ms) {                          // ms: give up on an answer that does not come in that time
   const opt = { headers: { "X-TMK-Token": token } };
+  if (ms) opt.signal = AbortSignal.timeout(ms);
   if (body !== undefined) {
     opt.method = "POST";
     opt.headers["Content-Type"] = "application/json";
@@ -694,7 +695,7 @@ function chart(b, opt = {}) {
         });
       } else {
         const pts = x.values.map((v, k) => `${k ? "L" : "M"}${cx(k).toFixed(1)} ${py(v).toFixed(1)}`).join("");
-        if (ser.length === 1) svg.append(s("path", { class: "area " + cls, d: `${pts}L${cx(n - 1).toFixed(1)} ${base.toFixed(1)}L${cx(0).toFixed(1)} ${base.toFixed(1)}Z` }));
+        if (ser.length === 1 && opt.fit) svg.append(s("path", { class: "area " + cls, d: `${pts}L${cx(n - 1).toFixed(1)} ${base.toFixed(1)}L${cx(0).toFixed(1)} ${base.toFixed(1)}Z` }));
         svg.append(s("path", { class: "line " + cls, d: pts }));
         if (n <= DOTS) x.values.forEach((v, k) => svg.append(s("circle", { class: cls, cx: cx(k), cy: py(v), r: 3 })));
       }
