@@ -129,11 +129,11 @@ def live(work, res):
     assert strip_echo(outs[4]["stdout"]) == "portable\nmore\n", outs[4]
     saved = read(state.fs_path)
     res["live.userfs"] = body_sha(state.fs_path)
-    sh = LiveShell(state_dir=state)   # the same state dir again: the boot and mount checkpoints written above are read back
+    sh = LiveShell(state_dir=state)   # the same state dir again: the boot checkpoint written above is read back
     res["live.reboot"] = sha(sh.run("cat /w/f")["stdout"].encode())
-    assert sh.boot.get("checkpoint") in ("loaded", "mounted"), sh.boot   # not "miss": the checkpoint file reads back
+    assert sh.boot.get("checkpoint") == "loaded", sh.boot   # not "miss": the checkpoint file reads back
     sh.close()
-    assert read(state.fs_path) == saved, "mounting and closing changed user-fs.tmk"
+    assert read(state.fs_path) == saved, "opening and closing changed user-fs.tmk"
     return state
 
 

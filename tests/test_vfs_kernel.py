@@ -142,8 +142,9 @@ def test_files_over_128_kib_and_pipes_are_not_cut():
     h.put("/big", big)
     assert out(sh, "cat /big > /copy") == "" and data_of(h, "/copy") == big
     assert out(sh, "cat /big | cat > /piped") == "" and data_of(h, "/piped") == big      # the pipe is a nameless node, not 128 KiB of RAM
-    assert out(sh, "wc /big") == f"{big.count(b'\n')} {len(big.split())} {len(big)} /big\n"
-    assert out(sh, "cat /big | wc") == f"{big.count(b'\n')} {len(big.split())} {len(big)}\n"
+    nl = big.count(b"\n")
+    assert out(sh, "wc /big") == f"{nl} {len(big.split())} {len(big)} /big\n"
+    assert out(sh, "cat /big | wc") == f"{nl} {len(big.split())} {len(big)}\n"
     assert out(sh, "grep foo /big > /g") == ""
     assert data_of(h, "/g") == b"".join(x + b"\n" for x in big.split(b"\n") if b"foo" in x)
     first = b"".join(x + b"\n" for x in big.split(b"\n")[:3])
@@ -226,7 +227,8 @@ def test_four_stage_pipelines_two_pipes_alive_and_many_times():
     text = b"alpha beta\ngamma delta\nfoo bar\nbeta\n"
     h.put("/in", text)
     mapped = text.replace(b"a", b"A")
-    want = f"{mapped.count(b'\n')} {len(mapped.split())} {len(mapped)}\n"
+    nl = mapped.count(b"\n")
+    want = f"{nl} {len(mapped.split())} {len(mapped)}\n"
     for _ in range(12):   # 12 pipelines of 3 pipes: the ramfs has two, the host has no limit; no entry is left behind
         assert out(sh, "cat /in | tr a A | grep A | wc") == want
     assert out(sh, "cat /in | tr a A | grep gAmmA | wc") == "1 2 12\n"
@@ -386,7 +388,6 @@ def test_only_peek_and_poke_are_served_during_a_host_call_and_a_stop_is_not_a_wa
             seen.append(sh._meta("limit 5 5"))
         return orig(op, a, b, c, d, mem)
     h.call = probe
-    waits = sh.boot["wait"]
     assert out(sh, "echo x > /f") == ""
     assert [x["ok"] for x in seen] == [False, False] and "only peek and poke" in seen[0]["error"]
     assert sh.run("cat /f")["context_tokens"] > 0 and data_of(h, "/f") == b"x\n"

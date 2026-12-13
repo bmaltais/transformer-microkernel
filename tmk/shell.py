@@ -213,7 +213,11 @@ class LiveShell:
         t0 = time.time()
         errors, self.userfs_warning = [], None
         try:
+            with open(self.state.fs_path, "rb") as f:   # a file that is there and cannot be read is not a damaged one: it is left alone
+                f.read(1)
             self.userfs, self.userfs_warning = load_userfs(self.state, 0)
+        except FileNotFoundError:
+            self.userfs = UserFS()
         except OSError as e:
             self.userfs = UserFS()
             errors.append(f"{FS_NAME} cannot be read ({e.strerror or e})")
@@ -225,7 +229,7 @@ class LiveShell:
         self.vfs = VFS(merged, self.state.blobs, read=pol.read, write=pol.write)
         errors += [f"{p} cannot be mounted" for p in self.vfs.rejected]
         self._turn_on(self.vfs.cwd)
-        self._saved_rev, self._saved_cwd = self.vfs.rev, self.vfs.cwd
+        self._saved_rev, self._saved_cwd, self._gc_due = self.vfs.rev, self.vfs.cwd, False
         self.mounted = {"entries": len(self.userfs.entries), "lines": 0, "tokens": 0, "seconds": round(time.time() - t0, 3), "errors": errors,
                         "via": "vfs", "warning": self.userfs_warning, "missing": missing_files(self.state)}
         self._mount_had_errors = bool(errors)
@@ -237,7 +241,7 @@ class LiveShell:
         engine is not asked anything after this."""
         self.state, self.base_abi, self.userfs, self.mounted = old.state, old.base_abi, old.userfs, old.mounted
         self.userfs_warning, self._mount_had_errors = old.userfs_warning, old._mount_had_errors
-        self.vfs, self._saved_rev, self._saved_cwd = old.vfs, old._saved_rev, old._saved_cwd
+        self.vfs, self._saved_rev, self._saved_cwd, self._gc_due = old.vfs, old._saved_rev, old._saved_cwd, old._gc_due
         self._turn_on(old.cwd_node())
 
     def cwd_node(self):
@@ -267,7 +271,8 @@ class LiveShell:
     def sync(self, rotate=True) -> dict:
         """Atomic write-back of the host files into <state_dir>/user-fs.tmk, only when something changed since the last save (the chunks
         of big files first, then the index). Refused when the mount had errors: the files then lack what the saved state holds. Chunks that
-        the new index no longer names are removed, under the state lock, once the index is written."""
+        the new index no longer names are removed (gc_blobs: under the state lock), once the index is written, except the ones the undo log
+        of the last turn still needs, which go at a later sync."""
         from .userfs import gc_blobs, save_userfs
 
         if self.state is None:
@@ -282,8 +287,10 @@ class LiveShell:
         changed = save_userfs(self.state, fs, self.base_abi, rotate=rotate)
         old, self.userfs = self.userfs, fs
         self._saved_rev, self._saved_cwd = rev, cwd
-        if changed and _chunks(old) - _chunks(fs):
-            gc_blobs(self.state, keep=self.vfs.chunk_hashes())
+        if self._gc_due or (changed and _chunks(old) - _chunks(fs)):   # the index let go of chunks: nothing names them but the undo log
+            held = self.vfs.chunk_hashes()
+            gc_blobs(self.state, keep=held)
+            self._gc_due = bool(held - _chunks(fs))   # what the undo log still holds is garbage once the turn is over: look again at the next sync
         return {"entries": len(fs.entries), "changed": changed, "seconds": round(time.time() - t0, 3)}
 
     def _read_until_wait(self):
