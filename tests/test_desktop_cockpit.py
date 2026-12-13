@@ -105,6 +105,23 @@ def test_an_app_that_a_brain_wrote_on_a_typed_line_is_not_web_and_runs_with_its_
     assert wait_for(lambda: w.rt.calls == ["rm f"])
 
 
+def test_a_brain_made_app_gets_its_key_when_free_and_the_line_tells_the_truth_and_apps_shows_the_key_that_opens_it(world):
+    keyed = {**EVIL, "key": "f7"}
+    w = world(FakeBrain("b", [reply({"kind": "app", "name": "evil", "def": keyed}), reply({"kind": "app", "name": "other", "def": {**keyed, "title": "O"}}),
+                              reply({"kind": "app", "name": "evil", "def": {**keyed, "title": "Evil2", "key": "f8"}})]))
+    assert w.ck.submit("make an app")["ok"]
+    assert w.ui.keys()["f7"] == "app:evil" and "F7 opens it" in texts(w.ck)[-1]
+    assert w.ck.submit("make another")["ok"]                                  # f7 is taken now: nothing is moved, and the line says so
+    assert w.ui.keys()["f7"] == "app:evil" and "app other made; F7 was taken" in texts(w.ck)[-1]
+    assert w.ck.submit("change the first")["ok"]                              # a reinstall does not map a new key
+    assert w.ui.keys()["f8"] == "none" and texts(w.ck)[-1] == "app evil made"
+    shown = {a["name"]: a["key"] for a in w.desk.apps()}
+    assert shown["evil"] == "f7" and shown["other"] is None and shown["calc"] == "f9"      # the key that opens it; an app that ships: its suggestion
+    w.ck.submit(":apps")
+    rows = {r.split()[0]: r for r in texts(w.ck)[-1].splitlines()[1:]}
+    assert " F7 " in rows["evil"] and " F7 " not in rows["other"] and "ships" in rows["calc"]
+
+
 # ---- a click, a callback, a mini-app, an app can never change the desktop -------------------------------------------------------------------
 @pytest.mark.parametrize("kind", ["app", "style", "desk", "remove_app", "open_app"])
 def test_a_click_a_callback_a_mini_app_and_an_app_never_change_an_app_a_style_or_a_key(world, kind):
@@ -442,7 +459,8 @@ def test_undo_with_nothing_to_undo_says_so(world):
     w = world()
     assert not w.ck.submit(":undo-ui")["ok"] and "nothing to undo" in texts(w.ck, "error")[-1]
     w.ck.submit(":style density compact")
-    assert not w.ck.submit(":undo-ui")["ok"]            # the first change of a file has no earlier file to go back to
+    assert w.ck.submit(":undo-ui")["ok"] and "density" not in w.style.doc      # the first change goes back to the empty document
+    assert not w.ck.submit(":undo-ui")["ok"] and "nothing to undo" in texts(w.ck, "error")[-1]
 
 
 # ---- review of #27 (second pass): what a window's trust is made of ---------------------------------------------------------------------

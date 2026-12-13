@@ -1509,17 +1509,29 @@ class Cockpit:
         return "brain:" + re.sub(r"[^A-Za-z0-9_.-]", "_", str(self._brain))[:40] if self._brain else "brain:unknown"
 
     def _ui_change(self, what, fn, cmd):
-        """fn() changes ui.tmk or style.tmk: its refusal is one sentence the brain can fix; what is said carries the author's trust."""
+        """fn() changes ui.tmk or style.tmk: its refusal is one sentence the brain can fix; what is said carries the author's trust. A text fn
+        returns is added to what is said and to the brain's answer."""
         try:
-            fn()
+            more = fn()
         except ValueError as e:     # UILayerError and StyleError are ValueErrors
             raise _Fail(f"{cmd}: {e}") from None
-        self._emit("output", trust=self._cur, text=what, cmd=cmd, tokens=0, seconds=0)
-        return f"{cmd} -> ok"
+        more = more if isinstance(more, str) else ""
+        self._emit("output", trust=self._cur, text=what + more, cmd=cmd, tokens=0, seconds=0)
+        return f"{cmd} -> ok{more}"
+
+    def _install_app(self, name, defn, by, web=False):
+        """Make or replace an app with its suggested key, the first time only (the layer maps it only when nobody has said anything of it).
+        (changed, what to add to the line the user and the brain get: the key that opens it, or that the key was taken)"""
+        desk = self._desk()
+        key = None if name in desk.ui.apps() else defn.get("key")
+        changed = desk.put_app(name, defn, by, web, key=key)
+        if not key:
+            return changed, ""
+        return changed, f"; {key.upper()} opens it" if desk.ui.keys().get(key) == f"app:{name}" else f"; {key.upper()} was taken"
 
     def _do_app(self, name, **a):
         web = self._cur < Trust.MODEL      # text from the web shaped it: the app keeps that tag until one that was not replaces it
-        return self._ui_change(f"app {name} made" + (" (web)" if web else ""), lambda: self._desk().put_app(name, a["def"], self._by(), web), "app")
+        return self._ui_change(f"app {name} made" + (" (web)" if web else ""), lambda: self._install_app(name, a["def"], self._by(), web)[1], "app")
 
     def _do_remove_app(self, name):
         return self._ui_change(f"app {name} removed", lambda: self._desk().remove_app(name, self._by()), "remove_app")
@@ -1863,16 +1875,15 @@ class Cockpit:
     def _app_folder(self, path):
         """`:app DIR`: the app of a spec folder of this computer (tmk/appspec.py), checked and tested against this session's policy, made or changed and opened."""
         from . import appspec
-        desk = self._desk()
+        self._desk()      # no desktop: refused before the folder is read
         try:
             spec = appspec.load(path, self.gate.policy, self.runtime.writers())
         except appspec.SpecError as e:
             raise ValueError(self.gate.scrub(e)) from None      # a failed test quotes what the window shows
         if self.gate.credential(json.dumps(spec.definition)):      # ui.tmk is not private (Gate.judge refuses a brain's app for the same)
             raise ValueError(f"{spec.name} holds what looks like a credential, and ui.tmk is not private; nothing was changed")
-        key = None if spec.name in desk.ui.apps() else spec.definition.get("key")      # its suggested key, the first time only
-        changed = desk.put_app(spec.name, spec.definition, "user", key=key)
-        self._say_out(f"{spec.name} {spec.version}: {spec.tests} tests pass, " + ("installed (:undo-ui goes back)" if changed else "nothing changed"), ":app")
+        changed, key = self._install_app(spec.name, spec.definition, "user")
+        self._say_out(f"{spec.name} {spec.version}: {spec.tests} tests pass, " + (f"installed{key} (:undo-ui goes back)" if changed else "nothing changed"), ":app")
 
     def _m_rm_app(self, args):
         name = self._one(args, ":rm-app NAME")
