@@ -533,8 +533,8 @@ static RamHead find_ram(const Model& m) {
 }
 static int ram_peek(const FastHead& hd, const RamHead& r, long long addr) {
     double q[2] = {(double)addr, 1.0}, o[2] = {0, 0};
-    if (!hd.query(q, TieBreak::LATEST, o) || o[r.j] != (double)addr) return 0;   // never written
-    return (int)o[1 - r.j] & 255;
+    if (!hd.query(q, TieBreak::LATEST, o) || std::fabs(o[r.j] - (double)addr) > 0.25) return 0;   // never written
+    return (int)std::lround(o[1 - r.j]) & 255;
 }
 static void ram_poke(FastHead& hd, const RamHead& r, long long addr, int byte, int seq) {
     double v[2]; v[r.j] = (double)addr; v[1 - r.j] = byte;

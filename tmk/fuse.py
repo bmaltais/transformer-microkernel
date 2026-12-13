@@ -17,7 +17,6 @@ engine also compares a hash of the model's non-ROM weights with the one compiled
 
 from __future__ import annotations
 
-import re
 import struct
 import sys
 
@@ -260,7 +259,7 @@ class Circuit:
             gate = Lin(dict(g))
             if not (gate.integral() and all(float(k).is_integer() for k in ks)):
                 continue
-            def drop(k, c, out):
+            def drop(k, c, out, gate=gate, v=v):
                 return out.add(Lin({self.atom("relu", gate.add(Lin({0: k} if k else {})).key(), v): 1.0}), -c)
             for k in sorted(ks):
                 if all(q in ks for q in (k, k + 1, k + 2)) and ks[k] != 0 and ks[k + 1] == -2 * ks[k] and ks[k + 2] == ks[k]:

@@ -8,6 +8,7 @@ in that case."""
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -26,10 +27,8 @@ FILE_BYTES = bytes([9, 10, *range(32, 127), *range(128, 256)])   # the kernel dr
 
 
 def _tables(sh):
-    """(itab, fdata, cwd) addresses of the running program, or None (no data symbols, a layout this module does not
-    know, or the dense engine, whose peek reads some written bytes as 0)."""
-    if "--no-fastpath" in getattr(sh, "engine_args", ()):
-        return None
+    """(itab, fdata, cwd) addresses of the running program, or None (no data symbols, or a layout this module does not
+    know)."""
     try:
         with open(ksyms_path(sh.program)) as f:
             d = json.load(f)["data"]
@@ -198,7 +197,8 @@ def save_mount_checkpoint(sh):
     tag, path = sh._mount_ckpt
     if not sh._meta(f"save {tag} {path}").get("ok"):
         return
-    files = sorted((os.path.join(sh.state.cache, f) for f in os.listdir(sh.state.cache) if f.startswith("mount-") and f.endswith(".ckpt")),
-                   key=os.path.getmtime, reverse=True)
-    for f in files[KEEP_CHECKPOINTS:]:
-        os.unlink(f)
+    with contextlib.suppress(OSError):   # another session on the same state dir may be pruning too
+        files = sorted((os.path.join(sh.state.cache, f) for f in os.listdir(sh.state.cache) if f.startswith("mount-") and f.endswith(".ckpt")),
+                       key=os.path.getmtime, reverse=True)
+        for f in files[KEEP_CHECKPOINTS:]:
+            os.unlink(f)

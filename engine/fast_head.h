@@ -119,13 +119,15 @@ struct FastHalf {
         if (is_upper) add_line(kx, ky, meta); else add_line(-kx, -ky, meta);
     }
 
-    // DMA: replace what the line of slope m returns (its key, hence the envelope, stays). Not logged: never call while armed.
+    // DMA: replace what the lines of slope m return (their keys, hence the envelope, stay). Slopes are even integers; without
+    // --snap they carry rounding errors, so one address can own several lines. Not logged: never call while armed.
     bool set_meta(double m, const HullMeta& meta) {
-        if (vec) { size_t i = lb_slope(m); if (i == v.size() || v[i].m != m || v[i].b < -1e29) return false; v[i].meta = meta; return true; }
-        _HullCHT::Line k; k.m = m; auto it = ms.lines.find(k);
-        if (it == ms.lines.end() || it->b < -1e29) return false;
-        const_cast<HullMeta&>(it->meta) = meta;
-        return true;
+        bool found = false;
+        auto set = [&](double b, HullMeta& old) { if (b >= -1e29) { old = meta; found = true; } };
+        if (vec) { for (size_t i = lb_slope(m - 0.5); i < v.size() && v[i].m < m + 0.5; i++) set(v[i].b, v[i].meta); return found; }
+        _HullCHT::Line k; k.m = m - 0.5;
+        for (auto it = ms.lines.lower_bound(k); it != ms.lines.end() && it->m < m + 0.5; ++it) set(it->b, const_cast<HullMeta&>(it->meta));
+        return found;
     }
 
     size_t argmax(long double x) const {

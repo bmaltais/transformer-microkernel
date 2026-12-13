@@ -11,11 +11,11 @@ import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from tmk import fuse  # noqa: E402
-from tmk import splice as S  # noqa: E402
-from tmk.kernel import BUILD, KERNEL_BIN, KERNEL_TXT  # noqa: E402
-from tmk.runner import ENGINE  # noqa: E402
-from tmk.shell import LiveShell  # noqa: E402
+from tmk import fuse
+from tmk import splice as S
+from tmk.kernel import BUILD, KERNEL_BIN, KERNEL_TXT
+from tmk.runner import ENGINE
+from tmk.shell import LiveShell
 
 pytestmark = pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
 ALLOC = os.path.join(BUILD, "allocation.yaml")
@@ -107,7 +107,7 @@ def run(tmp, model, *args, prompt="start 00 commit(+0,sts=0,bt=0)"):
     tok, out = os.path.join(tmp, "in.tok"), os.path.join(tmp, "out.trace")
     with open(tok, "w") as f:
         f.write(prompt)
-    p = subprocess.run([ENGINE, model, "--max-gen", "60000", *args, tok, out], capture_output=True, text=True, timeout=60)
+    p = subprocess.run([ENGINE, model, "--max-gen", "60000", *args, tok, out], capture_output=True, text=True, timeout=60, check=False)
     assert p.returncode in (0, 2), p.stderr
     with open(out) as f:
         return f.read().split(), json.loads(p.stdout.splitlines()[0])["model"]["circuit"]
@@ -197,7 +197,7 @@ int main() {
 }
 """)
     subprocess.run(["g++", "-O1", "-std=c++17", "-fsanitize=address,undefined", "-I" + os.path.join(ROOT, "engine"), "-I" + BUILD, "-o", str(exe), str(src)], check=True)
-    p = subprocess.run([str(exe)], capture_output=True, text=True)
+    p = subprocess.run([str(exe)], capture_output=True, text=True, check=False)
     assert p.returncode == 0, p.stdout + p.stderr
 
 
@@ -251,7 +251,7 @@ def test_resume_equals_boot(tmp_path):
 
     def live(*args):
         out = str(tmp_path / "t.trace")
-        p = subprocess.run([ENGINE, model, *args, "--program", txt, "--interactive", tok, out], input=b"a\n", capture_output=True, timeout=60)
+        p = subprocess.run([ENGINE, model, *args, "--program", txt, "--interactive", tok, out], input=b"a\n", capture_output=True, timeout=60, check=False)
         assert p.returncode >= 0, p.stderr
         with open(out) as f:
             return f.read().split()

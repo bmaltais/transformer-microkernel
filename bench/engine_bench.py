@@ -17,18 +17,18 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from tmk import userfs as U  # noqa: E402
-from tmk.kernel import KERNEL_BIN, KERNEL_TXT, input_tokens  # noqa: E402
-from tmk.layers import compute_base_abi_hash  # noqa: E402
-from tmk.runner import ENGINE  # noqa: E402
-from tmk.shell import LiveShell, strip_echo  # noqa: E402
+from tmk import userfs as U
+from tmk.kernel import KERNEL_BIN, KERNEL_TXT, input_tokens
+from tmk.layers import compute_base_abi_hash
+from tmk.runner import ENGINE
+from tmk.shell import LiveShell, strip_echo
 
 SCRIPT = "mkdir /tmp/x\necho alpha beta gamma > /tmp/x/f\ncat /tmp/x/f | wc\nls /tmp/x\npwd\nuname\npost 907\n"
 LINES = ["mkdir /tmp/b", "echo hello there > /tmp/b/f", "cat /tmp/b/f | wc", "ls /tmp/b", "post 907"]
 
 
 def git(*a):
-    return subprocess.run(["git", *a], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+    return subprocess.run(["git", *a], cwd=ROOT, capture_output=True, text=True, check=False).stdout.strip()
 
 
 def fs_of(nbytes):
@@ -51,7 +51,7 @@ def mount(nbytes, tmp):
         t0 = time.time()
         sh = LiveShell(state_dir=st)
         wall = time.time() - t0
-        last = sorted(fs.files())[-1]
+        last = max(fs.files())
         ok = not sh.mounted["errors"] and strip_echo(sh.run("cat " + last)["stdout"]).encode() == fs.files()[last]
         out[name] = {"start_wall_s": round(wall, 4), "mount_s": sh.mounted["seconds"], "mount_tokens": sh.mounted["tokens"],
                      "via": sh.mounted.get("via", "wait_input"), "ok": ok, "errors": sh.mounted["errors"][:1]}
@@ -69,11 +69,11 @@ def batch(tmp, args, n=1, reps=3):
     pairs = [x for i in range(n) for x in (tok, os.path.join(tmp, f"b{i}.trace"))]
     best = None
     for _ in range(reps):
-        p = subprocess.run([ENGINE, KERNEL_BIN, "--program", KERNEL_TXT, *args, *pairs], capture_output=True, text=True)
+        p = subprocess.run([ENGINE, KERNEL_BIN, "--program", KERNEL_TXT, *args, *pairs], capture_output=True, text=True, check=False)
         if p.returncode:
             return {"error": (p.stderr or p.stdout)[-200:]}
         js = [json.loads(x) for x in p.stdout.splitlines() if x.startswith("{")]
-        wall = [j for j in js if "wall_seconds" in j][0]["wall_seconds"]
+        wall = next(j for j in js if "wall_seconds" in j)["wall_seconds"]
         tok_n = sum(j["generated_tokens"] for j in js if "job" in j)
         r = {"sessions": n, "tokens": tok_n, "seconds": round(wall, 4), "tok_per_s": round(tok_n / max(wall, 1e-9), 1)}
         best = r if best is None or r["tok_per_s"] > best["tok_per_s"] else best

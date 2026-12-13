@@ -95,7 +95,6 @@ class LiveShell:
             self.userfs, self.userfs_warning = load_userfs(self.state)
             self._mount_ckpt = mount_checkpoint(self.state, self.base_abi, self.userfs) if ckpt else None
             mount_args = ("--mount-checkpoint", *self._mount_ckpt) if self._mount_ckpt else ()
-        self.engine_args = tuple(extra_args)
         self.tmp = tempfile.mkdtemp(prefix="tmk_live_")
         self.tok = os.path.join(self.tmp, "boot.tok")
         self.trace_path = os.path.join(self.tmp, "live.trace")

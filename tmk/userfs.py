@@ -36,9 +36,8 @@ K_DIR, K_FILE = 0, 1
 LINE_MAX = 440   # bytes per injected command line (kernel line buffer is 511)
 BASE_DIRS = ("/tmp", "/home")
 UFS_MAGIC = b"UFS1"
-# Typed mount only (tmk/dma.py handles the rest): a mounted byte costs about 1,200 tokens, and the engine holds about 0.5 GB per million tokens and ends a session at 50M
-# (--max-gen): this budget is about 10 GB and two minutes. A larger mount is refused up front (user-fs.tmk untouched, no
-# write-back).
+# Typed mount only (tmk/dma.py has no such limit): a typed byte costs about 1,200 tokens and a session ends at 50M
+# (--max-gen), so a larger mount is refused up front (user-fs.tmk untouched, no write-back).
 MOUNT_BYTE_BUDGET = 16_000
 
 
