@@ -571,6 +571,17 @@ def test_a_tool_is_a_writer_by_what_its_frame_calls_and_tmk_write_alone_reaches_
         assert rt.writers() == {"rmf", "mkd", "rnm", "stamp", "cp", "mv"}
 
 
+def test_the_gate_session_needs_no_symlink(monkeypatch):
+    from tmk.evolve import run_with_files
+    from tmk.kernel import ksyms_path
+
+    def refuse(*a, **k):
+        raise OSError("a privilege is needed")      # Windows
+    monkeypatch.setattr(os, "symlink", refuse)
+    res = run_with_files(KERNEL_BIN, KERNEL_TXT, ksyms_path(KERNEL_TXT), ["echo hi"], ["echo again"], 5_000_000, 60)
+    assert res["halted"] and "hi\n" in res["stdout"] and "again\n" in res["stdout"], res
+
+
 def test_building_a_tool_that_writes_touches_none_of_the_users_files_the_gate_ran_it_on_a_throwaway(tmp_path, monkeypatch):
     (tmp_path / "tmp").mkdir()
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))                 # this test's own temporary folder: other tests run beside it

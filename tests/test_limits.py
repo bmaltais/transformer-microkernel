@@ -10,6 +10,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tmk import dma, kernel, splice as S, tas as T, userfs as U  # noqa: E402
+import dma_mount  # noqa: E402
 from tmk.evolve import EvolvingShell, LiveKernel, make_proposer  # noqa: E402
 from tmk.kernel import BUILD, KERNEL_BIN, KERNEL_TXT, ksyms_path  # noqa: E402
 from tmk.runner import ENGINE  # noqa: E402
@@ -112,7 +113,7 @@ def _tas(sh, name, lines, files=None):
     fs.set_file("/tmp/" + name + ".s", ("\n".join(lines) + "\n").encode())
     for p, d in (files or {}).items():
         fs.set_file(p, d)
-    assert dma.mount(sh.sh, fs)["via"] == "dma"
+    assert dma_mount.mount(sh.sh, fs)["via"] == "dma"
     return sh.run("tas /tmp/" + name + ".s")
 
 
@@ -196,7 +197,7 @@ def test_tas_of_a_full_size_source_leaves_the_next_file_it_writes_to_intact(sess
     fs = U.UserFS()
     fs.set_file("/tmp/full.s", src)
     fs.set_file("/tmp/full.t", b"old\n")
-    assert dma.mount(sess.sh, fs)["via"] == "dma"
+    assert dma_mount.mount(sess.sh, fs)["via"] == "dma"
     nodes = dma._inodes(sess.sh, dma._tables(sess.sh))
     ino = {dma._name(n): i for i, n in enumerate(nodes) if n[0] == dma.T_FILE}
     assert ino[b"full.t"] == ino[b"full.s"] + 1

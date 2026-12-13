@@ -8,6 +8,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tmk import dma
+import dma_mount
 from tmk import userfs as U
 from tmk.kernel import FCAP, KERNEL_BIN, KERNEL_TXT
 from tmk.runner import ENGINE
@@ -61,11 +62,11 @@ def shell():
 
 def test_existing_paths_are_reused_and_content_replaced(shell):
     fs = make_fs({"/home/u/a": b"one\ntwo\n", "/tmp/keep": b"x\n"})
-    dma.mount(shell, fs)
+    dma_mount.mount(shell, fs)
     shell.run("echo extra > /home/u/other; mkdir /home/u/d")
     fs.set_file("/home/u/a", b"short\n")
     fs.set_file("/tmp/keep", b"")
-    again = dma.mount(shell, fs)
+    again = dma_mount.mount(shell, fs)
     assert again["via"] == "dma"
     assert strip_echo(shell.run("cat /home/u/a")["stdout"]) == "short\n"
     assert strip_echo(shell.run("ls /home/u")["stdout"]) == "a\nother\nd/\n"
@@ -80,7 +81,7 @@ def _big_fs():
 
 def test_file_of_a_hundred_kib_survives_mount_pipe_and_dump(shell):
     text, fs = _big_fs()
-    assert dma.mount(shell, fs)["via"] == "dma"
+    assert dma_mount.mount(shell, fs)["via"] == "dma"
     assert strip_echo(shell.run("cat /home/big | cat")["stdout"]) == text.decode()   # a session is 50M tokens: one big read per test
     assert f"size={FCAP}" in strip_echo(shell.run("stat /home/full")["stdout"])
     assert dma.dump(shell) == fs
@@ -88,18 +89,18 @@ def test_file_of_a_hundred_kib_survives_mount_pipe_and_dump(shell):
 
 def test_wc_counts_a_hundred_kib_file(shell):
     text, fs = _big_fs()
-    dma.mount(shell, fs)
+    dma_mount.mount(shell, fs)
     assert strip_echo(shell.run("wc /home/big")["stdout"]).split() == ["1800", "25200", str(len(text)), "/home/big"]
 
 
 def test_full_ramfs_over_the_old_cap_round_trips(shell):
     files = {f"/home/f{i:02d}": bytes([65 + i]) * 1023 + b"\n" for i in range(29)}   # 29 KB, every inode used
     fs = make_fs(files, cwd="/home")
-    m = dma.mount(shell, fs)
+    m = dma_mount.mount(shell, fs)
     assert m["via"] == "dma" and m["errors"] == []
     assert strip_echo(shell.run("cat /home/f28")["stdout"]) == files["/home/f28"].decode()
     assert dma.dump(shell) == fs
-    assert dma.mount(shell, make_fs({**files, "/home/one-too-many": b"x"}, cwd="/home")) is None
+    assert dma_mount.mount(shell, make_fs({**files, "/home/one-too-many": b"x"}, cwd="/home")) is None
 
 
 def _fallback_cases():
@@ -124,7 +125,7 @@ def _fallback_cases():
 def test_unrepresentable_fs_falls_back_and_leaves_ram_alone(shell, name):
     fs = _fallback_cases()[name]
     before = ram(shell)
-    assert dma.mount(shell, fs) is None
+    assert dma_mount.mount(shell, fs) is None
     assert ram(shell) == before
 
 
@@ -133,31 +134,31 @@ def test_kind_clash_and_engine_refusals(shell):
     before = ram(shell)
     clash = make_fs({"/home/f/g": b"x"})
     clash.set_dir("/home/f")
-    assert dma.mount(shell, clash) is None and ram(shell) == before
+    assert dma_mount.mount(shell, clash) is None and ram(shell) == before
     clash = U.UserFS(cwd="/home/f")
     clash.set_dir("/home/f")
-    assert dma.mount(shell, clash) is None and ram(shell) == before
+    assert dma_mount.mount(shell, clash) is None and ram(shell) == before
 
     class Refuses:   # an engine that has no peek/poke, or a program without data symbols
         program = KERNEL_TXT
 
         def _meta(self, cmd):
             return {"ok": False}
-    assert dma.mount(Refuses(), make_fs(TREE)) is None and dma.dump(Refuses()) is None
+    assert dma_mount.mount(Refuses(), make_fs(TREE)) is None and dma.dump(Refuses()) is None
 
     class NoData:
         program = os.devnull
 
         def _meta(self, cmd):
             raise AssertionError("must not be called")
-    assert dma.mount(NoData(), make_fs(TREE)) is None and dma.dump(NoData()) is None
+    assert dma_mount.mount(NoData(), make_fs(TREE)) is None and dma.dump(NoData()) is None
 
 
 def test_poke_refusal_leaves_ram_alone(shell, monkeypatch):
     real = shell._meta
     monkeypatch.setattr(shell, "_meta", lambda cmd: {"ok": False} if cmd.startswith("poke") else real(cmd))
     before, c0 = ram(shell), dict(dma.COUNTS)
-    assert dma.mount(shell, make_fs(TREE)) is None and ram(shell) == before
+    assert dma_mount.mount(shell, make_fs(TREE)) is None and ram(shell) == before
     assert (dma.COUNTS["writes"], dma.COUNTS["write_bytes"]) == (c0["writes"], c0["write_bytes"])   # a refused poke is not counted
 
 
@@ -185,7 +186,7 @@ def test_engines_agree_after_a_dma_mount(args):
     seed, fs = nonce(), make_fs({"/home/u/q": TREE["/home/u/q"], "/home/u/empty": b"", "/home/u/deep/f": "é\n".encode()})
     cmds = [f"post {seed}", "cat /home/u/deep/f"][args == ("--no-fastpath",):]   # post takes 15 s on the dense engine; bench/engine_bench.py runs it there
     with LiveShell(checkpoint="", extra_args=args) as a, LiveShell(checkpoint="") as b:
-        assert dma.mount(a, fs)["via"] == "dma" and dma.mount(b, fs)["via"] == "dma"
+        assert dma_mount.mount(a, fs)["via"] == "dma" and dma_mount.mount(b, fs)["via"] == "dma"
         ra, rb = [a.run(c) for c in cmds], [b.run(c) for c in cmds]
         assert [(r["stdout"], r["generated_tokens"]) for r in ra] == [(r["stdout"], r["generated_tokens"]) for r in rb]
         assert len(cmds) == 1 or post_ok(ra[0]["stdout"], seed)
@@ -193,7 +194,7 @@ def test_engines_agree_after_a_dma_mount(args):
 
 
 def test_overwrite_and_delete_a_dma_mounted_file(shell):
-    dma.mount(shell, make_fs(TREE))
+    dma_mount.mount(shell, make_fs(TREE))
     out = lambda c: strip_echo(shell.run(c)["stdout"])
     assert out("echo changed > /home/u/notes; cat /home/u/notes") == "changed\n"
     assert out("echo more >> /home/u/q; wc /home/u/q").endswith("q\n")

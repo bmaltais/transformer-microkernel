@@ -697,12 +697,13 @@ def run_with_files(model, program, ksyms, script, after, max_gen, timeout):
     own, made here and removed), then the kernel's ramfs comes back and the lines of `after` run on it. `ksyms`: where the program's
     symbols are (a staged program has none beside it). Bounded as run_batch is: `max_gen` tokens and `timeout` seconds in all.
     Nothing of the user's is opened: the state dir is new. Same result shape as run_batch; "halted" is False after an abort."""
+    from .runtime import link_or_copy      # (a symlink needs a privilege on Windows)
     from .shell import LiveShell
 
     tmp = tempfile.mkdtemp(prefix="tmk_gate_")
     try:
         prog = os.path.join(tmp, "microkernel.txt")
-        os.symlink(os.path.abspath(program), prog)
+        link_or_copy(os.path.abspath(program), prog)
         shutil.copyfile(ksyms, os.path.splitext(prog)[0] + ".ksyms.json")
         out, aborted, used, deadline = [], None, 0, time.time() + timeout
         sh = LiveShell(model, prog, state_dir=os.path.join(tmp, "state"), max_gen=max_gen, checkpoint="")

@@ -107,6 +107,15 @@ def test_userfs_sparse_overwrite_delete_no_bloat(tmp_path):
     assert set(fs.entries) == {"/home/notes"}
 
 
+def test_the_post_mount_checkpoints_of_earlier_builds_are_removed_at_open(tmp_path):
+    cache = tmp_path / "s" / "cache"
+    cache.mkdir(parents=True)
+    for name in ("mount-0123456789abcdef.ckpt", "boot-0123456789abcdef.ckpt"):
+        (cache / name).write_bytes(b"x")
+    U.StateDir(str(tmp_path / "s"))
+    assert sorted(os.listdir(cache)) == ["boot-0123456789abcdef.ckpt"]
+
+
 def test_corrupt_userfs_falls_back_to_rollback_slot(tmp_path):
     st = U.StateDir(tmp_path / "s")
     a, b = U.UserFS(), U.UserFS()

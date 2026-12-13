@@ -27,6 +27,7 @@ poke: no ramfs table is written and no token is spent (tmk/shell.py)."""
 from __future__ import annotations
 
 import contextlib
+import glob
 import hashlib
 import json
 import os
@@ -84,6 +85,9 @@ class StateDir:
         self.path = os.path.abspath(os.path.expanduser(path or default_state_dir()))
         for d in ("", "slots", "cache"):
             os.makedirs(os.path.join(self.path, d), exist_ok=True)
+        for old in glob.glob(os.path.join(self.path, "cache", "mount-*.ckpt")):     # the post-mount checkpoints of earlier builds: nothing reads them now
+            with contextlib.suppress(OSError):
+                os.unlink(old)
         self.lock = threading.RLock()   # user-fs.tmk is read-modified-written by the runtime (sync) and by the document store
         self.marker = os.path.join(self.path, "splicing")   # present while the files of code/ are being replaced
         self.pending_path = os.path.join(self.path, "pending.json")
@@ -294,16 +298,6 @@ def quarantine(state: StateDir, tag="corrupt"):
     bad = quarantine_file(state.fs_path, tag)
     kept = Pending(state.pending_path).set_aside()
     return bad, f"moved to {bad}" + (f"; the commands run since the last save are kept in {kept}" if kept else "")
-
-
-def load_slot_userfs(state: StateDir, lazy_min=LAZY_MIN):
-    """(UserFS, slot path) of the newest decodable rollback slot, else (empty UserFS, None)."""
-    for s in state.slot_files(FS_NAME):
-        try:
-            return UserFS.decode(read_layer(s, LayerType.USER_FS).payload, state.blobs, lazy_min), s
-        except LayerError:
-            continue
-    return UserFS(), None
 
 
 def load_userfs(state: StateDir, lazy_min=LAZY_MIN):

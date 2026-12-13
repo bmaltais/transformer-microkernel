@@ -9,6 +9,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tmk import dma, kernel as K, userfs as U  # noqa: E402
+import dma_mount  # noqa: E402
 from tmk.evolve import EvolvingShell, make_proposer  # noqa: E402
 from tmk.kernel import KERNEL_BIN, shell_segments  # noqa: E402
 from tmk.runner import ENGINE  # noqa: E402
@@ -758,7 +759,7 @@ def test_tc_more_than_a_thousand_labels():
     sh = LiveShell(max_gen=200_000_000)
     fs = U.UserFS()
     fs.set_file("/tmp/l.c", src.encode())
-    assert dma.mount(sh, fs)["via"] == "dma"
+    assert dma_mount.mount(sh, fs)["via"] == "dma"
     out = strip_echo(sh.run("tc /tmp/l.c -o /tmp/l.s")["stdout"])
     files = dma.dump(sh).files()
     sh.close()
