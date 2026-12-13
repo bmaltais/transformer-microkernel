@@ -104,7 +104,7 @@ A **turn** is one prompt line. Local weights get the first try, a brain only see
 1. `dialect.interpret(line, known)` gives an `Intent`. Exact and translated commands go to the runtime.
 2. Anything else, when the layers are on, tries `reflex.tmk`, then a memory answer ("what is my X"); see Reflexes and memory below.
 3. What is left goes to the `Router`, which picks a brain for the task type. The brain answers with one JSON object
-   (`tmk/actions.py`). Nothing else it says is executed.
+   (`tmk/actions.py`). Nothing else it says is executed. It is asked in its conversation (see Conversations below), not from nothing.
    With `"more": true` it is asked again (at most `ROUNDS` = 3 times) once the results of its actions are known.
 4. The cockpit runs the validated actions. A verifier failure (bad JSON, unknown command, `tc` error, failed POST) is sent
    back to the same brain (at most `REPAIRS` = 2 times), then the next brain gets the task.
@@ -144,11 +144,11 @@ open_cockpit(opts) -> Cockpit                          # builds the real ones fr
 .start_sleep(minutes)                                  # an idle pass per idle period, on a thread (run.py --sleep); a status event says what it did
 .close()                                               # stops the sleep loop, saves the history and the layers; both frontends show "saving..." meanwhile
 ```
-Meta lines: `:pins :open :pin :unpin :notes :brains :stats :help`, for M4 `:remember TEXT :recall WORDS :forget WHAT :memory :reflexes`, and for M5
+Meta lines: `:pins :open :pin :unpin :notes :brains :stats :clear :help`, for M4 `:remember TEXT :recall WORDS :forget WHAT :memory :reflexes`, and for M5
 `:sleep :evolve NAME [TASK -- CMD => OUTPUT -- CMD => OUTPUT ...] :evolution :devolve [NAME] :compile NAME FILE`, and for grown commands (#32)
 `:rm-cmd NAME :mv-cmd OLD NEW`. The M5 lines are reached only by a typed line: no brain action, UI callback or mini-app can run them, because they
 change the tools or call brains. A brain's `remove_tool`, `rename_tool` and `build` of a grown name do the same as `:rm-cmd`, `:mv-cmd` and a rebuild,
-but only on a turn of a line the user typed (a button or a mini-app asks the user to type it).
+but only on a turn of a line the user typed (a button or a mini-app asks the user to type it). `:clear` is typed only too (see Conversations).
 Documents go through `open_store(state)` (`tmk/store.py`): `/ui/...` and `/memory/...` live in `user-fs.tmk`, next to the files and
 never mounted; `/sys/...` (history, scorecard) is rewritten every turn and stays in `<state>/cockpit`.
 
@@ -375,7 +375,8 @@ memory_subject(line) -> str | None                     # "my editor" for "what i
 ```python
 @dataclass(frozen=True) class Attachment: name: str; mime: str; data: bytes
 class BrainError(RuntimeError)                         # message never contains a secret
-class Brain: name, vision: bool, cost: float;  ask(system, prompt, attachments=(), cancel=None) -> str
+class Brain: name, vision: bool, cost: float, context: int;  ask(system, prompt, attachments=(), cancel=None) -> str   # one call, no memory
+                                                       # chat(conversation, system, prompt, images, cancel) -> str: one question of a Conversation
 load_brains(path=None) -> list[Brain]                  # TOML registry; without one: claude -p when it is on PATH
 classify_task(text, attachments=()) -> str             # "vision" | "build" | "ui" | "command"
 class Router(brains, store, rng=None, clock=time.time, scrub=None)   # scrub: the gate's; `record` stores nothing it did not scrub
@@ -384,6 +385,23 @@ class Router(brains, store, rng=None, clock=time.time, scrub=None)   # scrub: th
 .correct_last()                                        # the user retried or corrected: the last pass becomes a fail
 .scores() -> list[dict]
 ```
+
+**Conversations** (`tmk/conversation.py`). The cockpit keeps one `Conversation` per brain, made at that brain's first question and ended only by `:clear`
+(or `--one-shot`, which keeps today's fresh call per question). It lives in memory, never on disk. tmk's own list of exchanges is the truth; whatever the brain
+keeps open for it is a cache of that list. The claude brain keeps one `claude -p` process (stream-json in and out, the same isolation flags as a one-shot call, an empty folder of its
+own as cwd, a process group of its own); any failure, cancel or timeout kills the group, and so does a process found out of step (a `result` or the end of its output waiting unasked), and the next question starts a new process whose first message carries the record. An
+HTTP brain is sent the record as messages each time, a command brain as JSON lines (so quoted web text cannot forge a turn). A question that was cancelled, failed or timed out is not in the record.
+`Gate.ask` takes the conversation where it takes a brain, so the policy, the secret check and the count run for every question; what is sent again is scrubbed again, since the
+vault may have learned a secret since. The system text stays the one the conversation began with; when it changed (a grown command), the next prompt starts with the lines that are new.
+The "Recent turns" block shows only what the brain has not seen (the kernel output since its last answer, what another brain said); the trust still counts every turn.
+When the actions of a recorded answer did not all run (the user cancelled, a hold was not approved, a failure was not repaired), the next question that is not a follow-up of the same
+turn starts with one fixed host sentence that says so (`UNFINISHED`; no outside text in it); `:approve` that runs everything clears it. A brain's error text never goes to the next brain:
+it is told only "<name> could not answer" (the text is for the user and the scorecard), in one-shot mode too.
+Size is estimated the same way for every brain (bytes / 3, 1600 per picture) and compared with its `context` (at least 8000 tokens: the system text alone is about 3700); over it, or after two refusals in a row, the cockpit starts the turn
+by compacting: the record becomes a short recap written by the host (no brain is asked; it holds no kernel output, so the recent turns are shown again), with one status line. **The web mark belongs to the conversation**: it is lowered
+before the question is sent that carries web text, so a cancel keeps it, and it survives a restart of the process, compaction and `:forget`. Only `:clear` ends it; `:trust`, `:approve` and
+`:forget` do not. `:clear` also empties the recent turns (they would bring the old talk back); the screen, files, facts, reflexes and typed history stay. `:brains` shows a row per conversation.
+Sleep, `:evolve` and every other background call are one-shot and never use a conversation.
 
 ### `net` (tmk/net.py)
 `--net` is off by default. `Net(allow=())`, `.fetch(url) -> Response(status, type, body, truncated)`, `NetError`. Caps: 256 KB,

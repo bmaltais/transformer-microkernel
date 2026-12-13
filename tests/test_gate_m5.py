@@ -99,7 +99,19 @@ def test_1_only_the_gate_holds_a_call_of_a_brain():
             for n, line in enumerate(f, 1):
                 code = line.split("#")[0]
                 found += [(name, n, m[1]) for m in re.finditer(r"(\w+)\.ask\(", code) if m[1] != "gate" and not code.lstrip().startswith(("def ", '"""'))]
-    assert found == [("gate.py", found[0][1], "brain")], found
+    assert found == [("gate.py", found[0][1], "target")], found      # `target` is the brain, or its conversation: the gate's one line
+
+
+def test_1_only_a_conversation_chats_with_a_brain():
+    """`.chat(` asks a brain inside a conversation: only the conversation (which the gate asks) may call it, never a caller that has the brain."""
+    found = []
+    for name in sorted(os.listdir(os.path.join(ROOT, "tmk"))):
+        if name.endswith(".py") and name not in ("brains.py", "conversation.py"):
+            with open(os.path.join(ROOT, "tmk", name), encoding="utf-8") as f:
+                found += [(name, n) for n, line in enumerate(f, 1) if re.search(r"\.chat\(", line.split("#")[0])]
+    assert found == []
+    with open(os.path.join(ROOT, "tmk", "conversation.py"), encoding="utf-8") as f:
+        assert len(re.findall(r"\.chat\(", f.read())) == 1
 
 
 def test_1_the_gate_scrubs_the_prompt_puts_the_secret_back_into_the_parsed_answer_and_counts_the_call(tmp_path):

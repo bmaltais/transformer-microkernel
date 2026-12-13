@@ -10,15 +10,15 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk import layers as L  # noqa: E402
-from tmk import runtime as RT  # noqa: E402
-from tmk import userfs as U  # noqa: E402
-from tmk.kernel import BUILD, KERNEL_BIN, ROOT  # noqa: E402
-from tmk.runner import ENGINE  # noqa: E402
-from tmk.runtime import Runtime, write_cmds  # noqa: E402
-from tmk.shell import LiveShell  # noqa: E402
-from tmk.userfs import Pending, StateLocked  # noqa: E402
-from tmk.store import open_store  # noqa: E402
+from tmk import layers as L
+from tmk import runtime as RT
+from tmk import userfs as U
+from tmk.kernel import BUILD, KERNEL_BIN, ROOT
+from tmk.runner import ENGINE
+from tmk.runtime import Runtime, write_cmds
+from tmk.shell import LiveShell
+from tmk.store import open_store
+from tmk.userfs import Pending, StateLocked
 
 pytestmark = [pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first"),
               pytest.mark.xdist_group("runtime")]   # the tests share one live session, in order: one worker
@@ -83,7 +83,7 @@ def _running(r, cmd):
 def test_write_cmds_quote_pack_and_refuse():
     cmds = write_cmds("/tmp/x", 'a "q" \\ b\n\nlast')
     assert cmds == ['echo "a \\"q\\" \\\\ b" > /tmp/x;echo "" >> /tmp/x;echo "last" >> /tmp/x']
-    many = write_cmds("/tmp/x", "\n".join("line %02d of the file" % i for i in range(30)))
+    many = write_cmds("/tmp/x", "\n".join(f"line {i:02d} of the file" for i in range(30)))
     assert len(many) > 1 and all(len(c) <= 511 for c in many) and many[0].startswith("echo") and ">>" not in many[0].split(";")[0]
     for text, why in (("é", "printable ASCII"), ("x" * 600, "cannot be split"), ("\n".join(["a" * 100] * 11), "do not fit"),
                       ("", "nothing")):
@@ -113,7 +113,7 @@ def test_run_files_details_paths(rt, state):
     assert miss["missing"] == ["frobnicate"] and "not found" in miss["text"] and "frobnicate now" not in _pending(rt)
     assert _pending(rt)[:2] == ["mkdir /home/u", "cd /home/u"] and "cat a.txt" not in _pending(rt)
     assert {"ls", "tc", "tas", "persist"} <= rt.commands() and rt.tools() == set()
-    with pytest.raises(ValueError, match="cuts the rest"):   # the kernel would silently truncate it
+    with pytest.raises(ValueError, match="refuses a longer one"):   # the kernel would refuse it whole
         rt.run("echo " + "x" * 520)
     with pytest.raises(ValueError, match="do not fit"):
         rt.write_file("big", "x" * 1100)
@@ -244,7 +244,7 @@ def test_a_cancel_keeps_going_until_the_operation_ends():
 
 
 def test_stats_and_paths_answer_while_a_turn_runs(rt):
-    t, out = _running(rt, LONG)
+    t, _out = _running(rt, LONG)
     t0 = time.time()
     s, p, c = rt.stats(), rt.paths(""), rt.commands()
     assert time.time() - t0 < 0.1 and s["busy"] == "run" and p == ["a.txt", "sub/"] and "ls" in c
@@ -410,7 +410,9 @@ def test_a_line_that_kills_the_engine_does_not_block_every_start(tmp_path, monke
     monkeypatch.setattr(Runtime, "_raw", raw)
     with Runtime(str(tmp_path)) as r:
         assert r.run("echo ok")["text"] == "ok\n" and any("stopped the engine" in n for n in r.notes)
-    assert "poison" in open(st.pending_path + ".failed").read() and not os.path.exists(st.pending_path)
+    with open(st.pending_path + ".failed") as f:
+        assert "poison" in f.read()
+    assert not os.path.exists(st.pending_path)
 
 
 def test_cancel_is_bit_exact(tmp_path):
@@ -558,7 +560,7 @@ def _tools_told(state_path):
 
 def test_a_built_tool_is_described_and_a_kill_before_its_description_is_repaired(tmp_path, monkeypatch):
     sd = str(tmp_path / "s")
-    src = lambda n: 'int %s() {\n  puts("%s");\n  return 0;\n}' % (n, n)   # noqa: E731
+    src = lambda n: f'int {n}() {{\n  puts("{n}");\n  return 0;\n}}'
     r = Runtime(sd)
     journal = os.path.join(r.state.code_dir, "ext_tools.json")
     for usage, by in ((None, "brain:test"), ("", "brain:test"), ("other FILE", "user"), ("aa\nFILE", "user"), ("aa FILE", "b" * 70)):
@@ -650,7 +652,9 @@ def test_a_damaged_file_replaced_by_a_slot_keeps_the_unsaved_lines_it_drops(tmp_
         kept = [n for n in r.notes if "kept in" in n]
         assert kept and not os.path.exists(st.pending_path)
     failed = [f for f in os.listdir(st.path) if f.startswith("pending.json.failed")]
-    assert len(failed) == 1 and "lost" in open(os.path.join(st.path, failed[0])).read() and failed[0] in kept[0]
+    assert len(failed) == 1
+    with open(os.path.join(st.path, failed[0])) as f:
+        assert "lost" in f.read() and failed[0] in kept[0]
 
 
 def test_the_splicing_marker_stays_until_the_rebuild_is_done(tmp_path, monkeypatch):

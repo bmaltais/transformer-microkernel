@@ -17,6 +17,8 @@ import os
 import sys
 import tempfile
 
+import pytest
+
 ENGINE_GB = 1.8          # typical tmk_engine RSS (peaks near 2.2 GB late in long gates)
 GATE_CHUNK = 2           # gate engines started at once under pytest (production starts the whole batch)
 WORKER_BASE_GB = 0.5     # a pytest worker's own interpreter
@@ -85,3 +87,22 @@ def pytest_configure(config):
     for name, mod in list(sys.modules.items()):  # modules that did `from tmk.evolve import run_batch`
         if name != "tmk.evolve" and getattr(mod, "run_batch", None) is orig:
             mod.run_batch = run_batch
+
+
+@pytest.fixture
+def fake(tmp_path, monkeypatch):
+    """A fake `claude` that serves several lines per process (tests/fake_claude.py)."""
+    from fake_claude import Fake
+
+    f = Fake(tmp_path)
+    monkeypatch.setenv("FAKE_LOG", str(f.log))
+    monkeypatch.setenv("FAKE_ANSWERS", str(f.answers))
+    return f
+
+
+@pytest.fixture
+def server():
+    """A 127.0.0.1 chat-completions server. Set s.reply = (status, body) or s.hold = seconds; s.seen holds each request."""
+    from fake_http import serve
+
+    yield from serve()

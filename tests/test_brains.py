@@ -1,5 +1,4 @@
 """tmk/brains.py: brains (fake claude script, local http.server), TOML registry, scorecard and ranking. No real model, no network."""
-import http.server
 import json
 import os
 import random
@@ -52,40 +51,6 @@ def fake_claude(tmp_path, monkeypatch):
     exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
     monkeypatch.setenv("FAKE_LOG", str(tmp_path / "log.json"))
     return ClaudeBrain("claude", model="haiku", exe=str(exe), timeout=20), tmp_path / "log.json"
-
-
-class _Server(http.server.ThreadingHTTPServer):
-    daemon_threads = True
-    block_on_close = False
-
-
-@pytest.fixture
-def server():
-    """A 127.0.0.1 chat-completions server. Set s.reply = (status, body) or s.hold = seconds; s.seen holds each request."""
-    class H(http.server.BaseHTTPRequestHandler):
-        def do_POST(self):
-            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            s.seen.append({"path": self.path, "auth": self.headers.get("Authorization"), "body": body})
-            time.sleep(s.hold)
-            status, out = s.reply or (200, {"choices": [{"message": {"content": "pong"}}]})
-            data = out if isinstance(out, bytes) else json.dumps(out).encode()
-            self.send_response(status)
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            try:
-                self.wfile.write(data)
-            except OSError:
-                pass
-
-        def log_message(self, *a):
-            pass
-
-    s = _Server(("127.0.0.1", 0), H)
-    s.seen, s.reply, s.hold, s.url = [], None, 0, f"http://127.0.0.1:{s.server_address[1]}"
-    threading.Thread(target=s.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
-    yield s
-    s.shutdown()
-    s.server_close()
 
 
 def stopwatch_cancel(delay):
@@ -262,7 +227,7 @@ def _load(tmp_path, text):
 
 
 def test_docstring_example_loads(tmp_path):
-    example = "\n".join(l[4:] for l in brains.__doc__.split("Registry")[1].split("\n\n", 1)[1].split("\n\nThe Router")[0].splitlines())
+    example = "\n".join(row[4:] for row in brains.__doc__.split("Registry")[1].split("\n\n", 1)[1].split("\n\nThe Router")[0].splitlines())
     got = _load(tmp_path, example)
     assert [b.name for b in got] == ["claude", "local", "ollama", "gemini"]
     claude, local, ollama, gemini = got
