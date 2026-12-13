@@ -510,19 +510,37 @@ struct TurnSnap {
 // in-memory state (token ids, attention envelopes with their breakpoints, cursor tracking), so the resumed session is
 // bit-identical to a booted one. Live splices happen after the first wait point and never reach a checkpoint;
 // rebuilt/grown/hot-swapped weights or programs change the key.
+// Serialisation goes through an in-memory buffer so the whole body is covered by a trailing 64-bit checksum (word-wise
+// multiply/rotate mix: ~GB/s, so it does not eat the boot-time win) and every length is bounds-checked against the bytes
+// that are actually left before anything is allocated. Any problem -> ckpt_load returns false and the engine boots normally.
 static std::string g_ckpt_path, g_ckpt_key;
-template <class T> static void wv(FILE* f, const std::vector<T>& v) { uint64_t n = v.size(); fwrite(&n, 8, 1, f); if (n) fwrite(v.data(), sizeof(T), n, f); }
-template <class T> static bool rv(FILE* f, std::vector<T>& v) { uint64_t n; if (fread(&n, 8, 1, f) != 1 || n > (1ull << 32)) return false; v.resize(n); return !n || fread(v.data(), sizeof(T), n, f) == n; }
-template <class T> static void wp(FILE* f, const T& x) { fwrite(&x, sizeof(T), 1, f); }
-template <class T> static bool rp(FILE* f, T& x) { return fread(&x, sizeof(T), 1, f) == 1; }
-static void w_half(FILE* f, const FastHalf& h) {
+static uint64_t ckpt_hash(const char* p, size_t n) {
+    const uint64_t C1 = 0x9E3779B185EBCA87ull, C2 = 0xC2B2AE3D27D4EB4Full;
+    uint64_t h = 0x2545F4914F6CDD1Dull ^ (uint64_t)n; size_t i = 0;
+    for (; i + 8 <= n; i += 8) { uint64_t w; memcpy(&w, p + i, 8); h = (h ^ (w * C1)); h = ((h << 31) | (h >> 33)) * C2; }
+    if (i < n) { uint64_t w = 0; memcpy(&w, p + i, n - i); h = (h ^ (w * C1)); h = ((h << 31) | (h >> 33)) * C2; }
+    h ^= h >> 29; h *= C1; h ^= h >> 32;
+    return h;
+}
+struct CkptBuf { std::string b; };
+struct CkptRd { const char* p; const char* end; size_t rem() const { return (size_t)(end - p); } };
+template <class T> static void wp(CkptBuf& o, const T& x) { o.b.append(reinterpret_cast<const char*>(&x), sizeof(T)); }
+template <class T> static void wv(CkptBuf& o, const std::vector<T>& v) { uint64_t n = v.size(); wp(o, n); if (n) o.b.append(reinterpret_cast<const char*>(v.data()), sizeof(T) * n); }
+template <class T> static bool rp(CkptRd& r, T& x) { if (r.rem() < sizeof(T)) return false; memcpy(&x, r.p, sizeof(T)); r.p += sizeof(T); return true; }
+template <class T> static bool rv(CkptRd& r, std::vector<T>& v) {
+    uint64_t n; if (!rp(r, n)) return false;
+    if (n > r.rem() / sizeof(T)) return false;            // checked against the bytes left BEFORE any allocation
+    v.resize((size_t)n); if (n) memcpy(v.data(), r.p, sizeof(T) * (size_t)n);
+    r.p += sizeof(T) * (size_t)n; return true;
+}
+static void w_half(CkptBuf& o, const FastHalf& h) {
     std::vector<FastHalf::L> v;
     if (h.vec) v = h.v; else for (auto& l : h.ms.lines) { FastHalf::L x; x.m = l.m; x.b = l.b; x.p = l.p; x.meta = l.meta; v.push_back(x); }
-    char vec = h.vec; wp(f, vec); wv(f, v);
+    char vec = h.vec; wp(o, vec); wv(o, v);
 }
-static bool r_half(FILE* f, FastHalf& h) {
+static bool r_half(CkptRd& r, FastHalf& h) {
     char vec; std::vector<FastHalf::L> v;
-    if (!rp(f, vec) || !rv(f, v)) return false;
+    if (!rp(r, vec) || (vec != 0 && vec != 1) || !rv(r, v)) return false;
     h.vec = vec; h.v.clear(); h.ms.clear();
     if (vec) h.v = std::move(v);
     else for (auto& x : v) { _HullCHT::Line nl; nl.m = x.m; nl.b = x.b; nl.p = x.p; nl.meta = x.meta; h.ms.lines.insert(h.ms.lines.end(), nl); }
@@ -531,27 +549,48 @@ static bool r_half(FILE* f, FastHalf& h) {
 struct CkptState { size_t pos; int seq, generated; long cursor; char at_start, awaiting; uint32_t last4[4]; };
 static void ckpt_save(const std::vector<int>& ids, const std::vector<FastHead>& hulls, const CkptState& st) {
     std::string tmp = g_ckpt_path + ".tmp." + std::to_string((long)getpid());
+    CkptBuf o;
+    try {
+        wv(o, std::vector<char>(g_ckpt_key.begin(), g_ckpt_key.end())); wp(o, st); wv(o, ids);
+        uint64_t nh = hulls.size(); wp(o, nh);
+        for (auto& h : hulls) { wp(o, h.global); wp(o, h.left_meta); wp(o, h.right_meta); wp(o, h.min_kx); wp(o, h.max_kx); wp(o, h.n); w_half(o, h.upper); w_half(o, h.lower); }
+        const char end[8] = {'T', 'M', 'K', 'C', 'K', 'E', 'N', 'D'}; o.b.append(end, 8);
+        uint64_t hsh = ckpt_hash(o.b.data(), o.b.size()); wp(o, hsh);
+    } catch (...) { return; }
     FILE* f = fopen(tmp.c_str(), "wb"); if (!f) return;
-    wv(f, std::vector<char>(g_ckpt_key.begin(), g_ckpt_key.end())); wp(f, st); wv(f, ids);
-    uint64_t nh = hulls.size(); wp(f, nh);
-    for (auto& h : hulls) { wp(f, h.global); wp(f, h.left_meta); wp(f, h.right_meta); wp(f, h.min_kx); wp(f, h.max_kx); wp(f, h.n); w_half(f, h.upper); w_half(f, h.lower); }
-    const char end[8] = {'T', 'M', 'K', 'C', 'K', 'E', 'N', 'D'}; fwrite(end, 1, 8, f);
-    bool ok = fflush(f) == 0; ok = (fclose(f) == 0) && ok;
-    if (ok) rename(tmp.c_str(), g_ckpt_path.c_str()); else remove(tmp.c_str());
+    bool ok = fwrite(o.b.data(), 1, o.b.size(), f) == o.b.size();
+    ok = (fflush(f) == 0) && ok; ok = !ferror(f) && ok; ok = (fclose(f) == 0) && ok;
+    if (ok && rename(tmp.c_str(), g_ckpt_path.c_str()) == 0) return;
+    unlink(tmp.c_str());
 }
-static bool ckpt_load(std::vector<int>& ids, std::vector<FastHead>& hulls, CkptState& st) {
-    FILE* f = fopen(g_ckpt_path.c_str(), "rb"); if (!f) return false;
-    std::vector<char> key; std::vector<int> nids; uint64_t nh = 0; bool ok = rv(f, key) && std::string(key.begin(), key.end()) == g_ckpt_key && rp(f, st) && rv(f, nids) && rp(f, nh) && nh == hulls.size();
-    std::vector<FastHead> nhulls(ok ? nh : 0);
-    for (size_t i = 0; ok && i < nhulls.size(); i++) {
-        FastHead& h = nhulls[i];
-        ok = rp(f, h.global) && rp(f, h.left_meta) && rp(f, h.right_meta) && rp(f, h.min_kx) && rp(f, h.max_kx) && rp(f, h.n) && r_half(f, h.upper) && r_half(f, h.lower);
-    }
-    char end[8]; ok = ok && fread(end, 1, 8, f) == 8 && memcmp(end, "TMKCKEND", 8) == 0 && st.pos + 1 == nids.size();
-    fclose(f);
-    if (!ok) return false;
-    ids = std::move(nids); hulls = std::move(nhulls);
-    return true;
+// V = vocabulary size (every stored token id must be < V). The caller's ids/hulls are only touched on full success.
+static bool ckpt_load(std::vector<int>& ids, std::vector<FastHead>& hulls, CkptState& st, int V) {
+    try {
+        FILE* f = fopen(g_ckpt_path.c_str(), "rb"); if (!f) return false;
+        std::string buf; bool ok = false;
+        struct stat sb;
+        if (fstat(fileno(f), &sb) == 0 && S_ISREG(sb.st_mode) && sb.st_size > 8 && (uint64_t)sb.st_size < (1ull << 40)) {
+            buf.resize((size_t)sb.st_size);
+            ok = fread(&buf[0], 1, buf.size(), f) == buf.size();
+        }
+        fclose(f);
+        if (!ok) return false;
+        uint64_t want; memcpy(&want, buf.data() + buf.size() - 8, 8);
+        if (ckpt_hash(buf.data(), buf.size() - 8) != want) return false;          // bit-flip / truncation / garbage
+        CkptRd r{buf.data(), buf.data() + buf.size() - 8};
+        std::vector<char> key; std::vector<int> nids; CkptState nst; uint64_t nh = 0;
+        if (!(rv(r, key) && std::string(key.begin(), key.end()) == g_ckpt_key && rp(r, nst) && rv(r, nids) && rp(r, nh) && nh == hulls.size())) return false;
+        if (nst.pos + 1 != nids.size() || nst.at_start < 0 || nst.at_start > 1 || nst.awaiting < 0 || nst.awaiting > 1) return false;
+        for (int id : nids) if (id < 0 || id >= V) return false;
+        std::vector<FastHead> nhulls((size_t)nh);
+        for (auto& h : nhulls) {
+            if (!(rp(r, h.global) && rp(r, h.left_meta) && rp(r, h.right_meta) && rp(r, h.min_kx) && rp(r, h.max_kx) && rp(r, h.n) && r_half(r, h.upper) && r_half(r, h.lower))) return false;
+            if (h.n < 0 || (size_t)h.upper.size() > (size_t)h.n || (size_t)h.lower.size() > (size_t)h.n) return false;
+        }
+        char end[8]; if (!rp(r, end) || memcmp(end, "TMKCKEND", 8) != 0 || r.rem() != 0) return false;
+        st = nst; ids = std::move(nids); hulls = std::move(nhulls);
+        return true;
+    } catch (...) { return false; }
 }
 
 static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, int threads, int par_min, bool stream, LiveIO* io = nullptr) {
@@ -584,7 +623,7 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
     bool resume = false; long emitted = 0; size_t pos0 = 0; double ckpt_seconds = 0; const char* ckpt_state = "off";
     if (io && io->interactive && !g_ckpt_path.empty()) {
         auto c0 = Clock::now(); CkptState st;
-        if (ckpt_load(ids, hulls, st)) {
+        if (ckpt_load(ids, hulls, st, m.V)) {
             resume = true; pos0 = st.pos; seq = st.seq; r.generated = st.generated; cursor = st.cursor;
             at_start = st.at_start; awaiting = st.awaiting; for (int i = 0; i < 4; i++) last4[i] = st.last4[i];
             ckpt_state = "loaded";
@@ -803,7 +842,7 @@ int main(int argc, char** argv) {
         auto ident = [](const std::string& p) { struct stat sb; if (stat(p.c_str(), &sb) != 0) return std::string("missing"); return std::to_string((long long)sb.st_size) + ":" + std::to_string((long long)sb.st_mtim.tv_sec) + "." + std::to_string((long long)sb.st_mtim.tv_nsec); };
         std::ifstream tf(io[0].first); std::string tokf((std::istreambuf_iterator<char>(tf)), std::istreambuf_iterator<char>());
         std::ifstream pf(program); std::string progf((std::istreambuf_iterator<char>(pf)), std::istreambuf_iterator<char>());
-        g_ckpt_key = "TMKCKPT1 model " + ident(argv[1]) + " program " + ident(program) + " " + sha256_hex(progf) + " boot " + sha256_hex(tokf)
+        g_ckpt_key = "TMKCKPT2 engine " + ident("/proc/self/exe") + " model " + ident(argv[1]) + " program " + ident(program) + " " + sha256_hex(progf) + " boot " + sha256_hex(tokf)
                    + " snap " + std::to_string(g_snap) + " fast " + std::to_string(g_fastpath) + " dims " + std::to_string(m.V) + "x" + std::to_string(m.D) + "x" + std::to_string(m.L) + "x" + std::to_string(m.H);
     }
     if (interactive) {   // one live session; no banner on stdout (stdout carries kernel output)

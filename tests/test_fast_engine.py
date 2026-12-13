@@ -87,3 +87,110 @@ def test_boot_checkpoint_resume_bit_exact_and_invalidation(tmp_path):
     stale = session(ck)
     assert stale[0] == "saved" and stale[1:] == plain[1:]
     assert session(ck)[0] == "loaded"
+
+
+def _ckpt_hash(b):
+    """Python port of ckpt_hash() in engine/tmk_engine.cpp (so a test can forge a checkpoint with a VALID checksum)."""
+    import array
+    M = (1 << 64) - 1
+    C1, C2 = 0x9E3779B185EBCA87, 0xC2B2AE3D27D4EB4F
+    n = len(b)
+    h = 0x2545F4914F6CDD1D ^ n
+    words = array.array("Q")
+    words.frombytes(b[: n - n % 8])
+    for w in words:
+        h ^= (w * C1) & M
+        h = (((h << 31) | (h >> 33)) & M) * C2 & M
+    if n % 8:
+        w = int.from_bytes(b[n - n % 8:], "little")
+        h ^= (w * C1) & M
+        h = (((h << 31) | (h >> 33)) & M) * C2 & M
+    h ^= h >> 29
+    h = h * C1 & M
+    h ^= h >> 32
+    return h
+
+
+@pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
+def test_boot_checkpoint_corrupt_files_fall_back_to_normal_boot(tmp_path):
+    """Reviewer B2: a corrupt checkpoint (huge length fields, bit flips, bad checksum, out-of-range token ids, trailing
+    garbage, empty file) must never OOM/crash the engine: it boots normally, rewrites the file, and the next boot loads."""
+    import shutil
+    import struct
+    from tmk.kernel import KERNEL_TXT
+    from tmk.shell import LiveShell
+
+    model, prog = tmp_path / "m.bin", tmp_path / "m.txt"
+    shutil.copy(KERNEL_BIN, model)
+    shutil.copy(KERNEL_TXT, prog)
+    ck = tmp_path / "boot.ckpt"
+
+    def session():
+        with LiveShell(model=str(model), program=str(prog), checkpoint=str(ck)) as s:
+            state = s.boot.get("checkpoint")
+            out = s.run("echo hi")["stdout"]
+            s.close()
+        return state, out
+
+    state, good_out = session()
+    assert state == "saved"
+    good = ck.read_bytes()
+    assert session() == ("loaded", good_out)
+
+    def seal(body):                                    # valid trailing checksum over a (possibly forged) body
+        return body + struct.pack("<Q", _ckpt_hash(body))
+
+    body = good[:-8]
+    assert struct.pack("<Q", _ckpt_hash(body)) == good[-8:]   # the port matches the engine
+    klen = struct.unpack_from("<Q", body, 0)[0]
+    ids_off = 8 + klen + 48                                   # key vec, CkptState (48 bytes), then the token-id vector
+    n_ids = struct.unpack_from("<Q", body, ids_off)[0]
+    assert struct.unpack_from("<Q", body, 8 + klen)[0] + 1 == n_ids
+
+    forged = {}
+    forged["huge_key_len"] = seal(struct.pack("<Q", 0xFFFFFFFFFFFFFFFF) + body[8:])
+    forged["huge_ids_len"] = seal(body[:ids_off] + struct.pack("<Q", 0xFFFFFFFFFFFFFFFF) + body[ids_off + 8:])
+    forged["id_out_of_range"] = seal(body[: ids_off + 8] + struct.pack("<i", 0x7FFFFFFF) + body[ids_off + 12:])
+    forged["negative_id"] = seal(body[: ids_off + 8] + struct.pack("<i", -1) + body[ids_off + 12:])
+    forged["trailing_garbage"] = seal(body + b"junk")
+    flip = bytearray(good); flip[len(good) // 2] ^= 0x01
+    forged["bit_flip"] = bytes(flip)
+    forged["bad_checksum"] = good[:-8] + b"\0" * 8
+    forged["huge_len_no_checksum"] = struct.pack("<Q", 0xFFFFFFFFFFFFFFFF) + good[8:]
+    forged["truncated"] = good[: len(good) // 2]
+    forged["empty"] = b""
+    for name, data in forged.items():
+        ck.write_bytes(data)
+        state, out = session()
+        assert (state, out) == ("saved", good_out), name        # fell back to a normal boot and replaced the bad file
+        assert session() == ("loaded", good_out), name
+
+
+@pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
+def test_boot_checkpoint_key_includes_engine_binary_identity(tmp_path):
+    """Reviewer B1: rebuilding tmk_engine (a different binary at a different size/mtime) invalidates old checkpoints."""
+    import shutil
+    from tmk.kernel import KERNEL_TXT
+    from tmk.shell import LiveShell
+
+    model, prog, eng = tmp_path / "m.bin", tmp_path / "m.txt", tmp_path / "tmk_engine"
+    shutil.copy(KERNEL_BIN, model)
+    shutil.copy(KERNEL_TXT, prog)
+    shutil.copy(ENGINE, eng)
+    ck = str(tmp_path / "boot.ckpt")
+
+    def state():
+        with LiveShell(model=str(model), program=str(prog), engine=str(eng), checkpoint=ck) as s:
+            st = s.boot.get("checkpoint")
+            s.close()
+        return st
+
+    assert state() == "saved"
+    assert state() == "loaded"
+    os.utime(eng, ns=(1, 1))                        # same bytes, new mtime == a rebuilt engine binary
+    assert state() == "saved"
+    assert state() == "loaded"
+    with open(eng, "ab") as f:                      # different size
+        f.write(b"\0")
+    assert state() == "saved"
+
