@@ -94,6 +94,14 @@ def test_2_approve_checks_the_commands_against_what_was_held_and_a_later_typed_l
     assert not ck.submit(":approve")["ok"] and rt.edit_calls == [] and "did not name htop" in texts(ck, "error")[-1]
 
 
+def test_f5_4_a_group_that_names_no_command_of_the_user_is_refused_before_anything_before_it_is_held(make):
+    """`[run rm /v, remove_tool keep]` after "delete htop": :approve would run the `rm` and only then refuse `keep` as unnamed."""
+    ck, rt, brain = hostile(make, reply(run("rm /v"), remove("keep")), reply(say="ok"))
+    assert ck.submit("delete htop, then look at the page")["ok"]
+    assert not held(ck) and rt.calls == [] and rt.edit_calls == [] and names(rt) == ["htop", "htop2", "keep"]
+    assert "they did not name keep." in brain.calls[-1][1] and not ck.submit(":approve")["ok"]       # nothing waits: no half of it can run
+
+
 # ---- 3. policy build off --------------------------------------------------------------------------------------------------------
 def test_3_a_typed_rm_cmd_and_mv_cmd_are_allowed_when_the_policy_forbids_building(make):
     ck, rt = make(FakeBrain("b", []), policy=P.STRICT, rt=three())

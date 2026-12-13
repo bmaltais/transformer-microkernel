@@ -343,6 +343,7 @@ class Cockpit:
         self._uis, self._ui_n, self._last_ui = OrderedDict(), 0, None
         self._cancel, self._running, self._brain, self._closed = threading.Event(), False, None, False
         self._last_ask = None                  # (lowercased text, monotonic time) of the last brain-bound line
+        self._logged = False                   # the trace holds a record of that turn (a line with a credential, or an attachment, leaves none)
         self._asked, self._said_q = False, False   # the previous turn's last brain say held a "?" (this line answers it); this turn's so far
         self._history = self._load_history()
         self._meta = {"approve": self._m_approve, "trust": self._m_trust, "layers": self._m_layers, "explain": self._m_explain, "policy": self._m_policy,
@@ -475,7 +476,10 @@ class Cockpit:
         if self.gate.credential(rec["line"], *rec["cmds"]):      # trace.tmk is not encrypted: no credential goes in
             return
         trust = min(KEYBOARD, int(self._turn_low))      # a turn that web text shaped keeps that trust: sleep and :evolve learn nothing from it
-        if self.trace.add(rec["line"], rec["cwd"], rec["cmds"], rec["brain"], ok, trust) is not None and self._trace_timer is None:
+        added = self.trace.add(rec["line"], rec["cwd"], rec["cmds"], rec["brain"], ok, trust) is not None
+        if rec["brain"]:
+            self._logged = added
+        if added and self._trace_timer is None:
             # A save of a full trace takes about 7 ms, a kernel line about 1: it is written a few seconds after the first turn it holds, at
             # :forget, before a pass and at close. A kill loses at most what the last TRACE_SAVE_SECONDS saw.
             self._trace_timer = threading.Timer(TRACE_SAVE_SECONDS, self._trace_flush)
@@ -585,8 +589,8 @@ class Cockpit:
         retry = time.monotonic() - prev[1] <= RETRY_SECONDS and difflib.SequenceMatcher(None, prev[0], low).ratio() >= 0.8
         # a habit typed again is served by its reflex: no sign that the brain that taught it was wrong
         habit = self.reflexes is not None and self.reflexes.serves(text, self.runtime.cwd(), self.runtime.commands())
-        if (explicit or (retry and not habit)) and self.router.correct_last() and self.trace is not None:
-            self.trace.correct_last()
+        if (explicit or (retry and not habit)) and self.router.correct_last() and self.trace is not None and self._logged:
+            self.trace.correct_last()          # only when that turn is in the trace: else this marks an older, good record
 
     # ---- reflexes and memory --------------------------------------------------------------------------------------------
     def _reflex_turn(self, text):
@@ -869,7 +873,7 @@ class Cockpit:
             else:
                 break
         self.router.record(brain, task, not first, round(time.monotonic() - t0, 3), f"repaired: {first}" if first and not fail else first)
-        self._last_ask = (text.lower(), time.monotonic())     # only a turn that left a record can be corrected
+        self._last_ask, self._logged = (text.lower(), time.monotonic()), False     # only a turn that left a record can be corrected
         clean = (not (first or fail or rounds or n0 or self._held) and self._turn_low >= Trust.MODEL and reply is not None
                  and bool(reply.actions) and all(a.kind == "run" for a in reply.actions))      # a prompt shaped by the web teaches nothing
         return not fail, fail, [a.args["cmd"] for a in reply.actions] if clean else None
@@ -886,14 +890,17 @@ class Cockpit:
         if not (reply.say or reply.actions):
             return "the answer is empty: give a say or at least one action", False, reply
         try:
-            start = 0
-            for group in _groups(reply.actions):
+            start, groups = 0, _groups(reply.actions)
+            for n, group in enumerate(groups):
                 try:
                     if group[0].kind in _TOOL_KINDS:
                         self._tool_group(group, ran, trust)
                     else:
                         ran.append(self._perform(group[0], trust))
                 except _Hold as h:     # a group is held whole, with everything after it
+                    for later in groups[n + 1:]:     # :approve would run those too: one that names no command of the user's is refused now, not held
+                        if later[0].kind in _TOOL_KINDS:
+                            self._check_named(later)
                     self._hold(reply.actions[start:], trust, h.why)
                     return "", False, reply
                 start += len(group)
@@ -1088,9 +1095,10 @@ class Cockpit:
             self._check_cancel()
             raise _Fail(str(e)) from None
         fresh = self._label(self.gate.claim, self._fx, self._cur, self.runtime.folders())       # before the line, so no failure leaves web text without its label
+        read, why = self.gate.read_trust(self._fx), self.gate.read_cause(self._fx)      # before the line: `cat page; rm page` drops the label
         try:
             try:
-                web = min(self._cur, self.gate.read_trust(self._fx)) < Trust.MODEL      # a tool it splices (tas) is shaped by what it reads
+                web = min(self._cur, read) < Trust.MODEL      # a tool it splices (tas) is shaped by what it reads
                 res = self.runtime.run(cmd, {"web": True} if web else None)
             except ValueError as e:      # the line is over the kernel's limit: a plain error, and the brain can shorten it
                 self._check_cancel()
@@ -1102,8 +1110,8 @@ class Cockpit:
             for note in (self.gate.swept(self._fx, self.runtime.absent), self.gate.settle(fresh, self.runtime.folders())):
                 if note:
                     self._status(note)
-        self._res = min(self._cur, self.gate.read_trust(self._fx))      # its output is as trusted as the files it read
-        if self._res < Trust.MODEL and (why := self.gate.read_cause(self._fx)):
+        self._res = min(self._cur, read)      # its output is as trusted as the files it read
+        if self._res < Trust.MODEL and why:
             self._cause(why)
         if self._rec is not None and not res.get("missing"):
             self._rec["cmds"].append(cmd)
@@ -1152,16 +1160,9 @@ class Cockpit:
         self._emit("output", trust=self._cur, text=f"built {name}" + (f" ({usage})" if usage else ""), cmd=f"build {name}", tokens=0, seconds=0)
         return f"build {name} -> ok"
 
-    def _tool_group(self, group, ran, trust, approved=False):
-        """Carries out one group of build / remove_tool / rename_tool actions and adds its records to `ran`, each as soon as it is done. Builds of
-        new names only go through build(), one by one (a live splice, no engine restart). Anything else is one Runtime.edit_tools() call: all or
-        nothing, so on a failure the brain is told that none of the group happened. Removing, renaming or replacing a command there was when the turn
-        began needs a line the user typed (never a UI callback, a mini-app or a line that is only an attachment) that names it, checked when the answer
-        comes (an unnamed command is refused, not held) and, for a held group, against what the user's line named then (`approved`: the line now is
-        ":approve"); what the brain built in this turn it may correct. The whole group is judged first: a denied action denies it, a held one holds it."""
-        tools = self.runtime.tools()
-        names = [a.args["name"] for a in group]
-        changed = sorted(self._had.intersection(names))
+    def _check_named(self, group, approved=False):
+        """_Fail when `group` removes, renames or replaces a command that the user did not name (see _tool_group)."""
+        changed = sorted(self._had.intersection(a.args["name"] for a in group))
         if changed:
             if not approved:
                 if not self._typed:
@@ -1175,6 +1176,16 @@ class Cockpit:
                 raise _Fail(f"nothing happened: a command is removed, renamed or replaced only when the user names it (in their line, or, when that "
                             f"names no command of yours, in their newest line that does), and they did not name {', '.join(unnamed)}. "
                             f"Tell the user to type it, for example \"delete {unnamed[0]}\"")
+
+    def _tool_group(self, group, ran, trust, approved=False):
+        """Carries out one group of build / remove_tool / rename_tool actions and adds its records to `ran`, each as soon as it is done. Builds of
+        new names only go through build(), one by one (a live splice, no engine restart). Anything else is one Runtime.edit_tools() call: all or
+        nothing, so on a failure the brain is told that none of the group happened. Removing, renaming or replacing a command there was when the turn
+        began needs a line the user typed (never a UI callback, a mini-app or a line that is only an attachment) that names it, checked when the answer
+        comes (an unnamed command is refused, not held) and, for a held group, against what the user's line named then (`approved`: the line now is
+        ":approve"); what the brain built in this turn it may correct. The whole group is judged first: a denied action denies it, a held one holds it."""
+        self._check_named(group, approved)
+        tools, names = self.runtime.tools(), [a.args["name"] for a in group]
         self._judge(group, trust, approved)
         try:
             if all(a.kind == "build" for a in group) and not tools.intersection(names) and len(set(names)) == len(names):
@@ -1690,7 +1701,7 @@ class Cockpit:
             raise ValueError(f"{e}\nusage: {EVOLVE_USAGE}") from None
         res = evo.run(request, self._cancel, lambda t: self._status(t, working=True, brain="evolve"))
         self._brain_calls += len(res.candidates)
-        cwd, tools = self.runtime.cwd(), self.runtime.tools()
+        cwd, tools = self.runtime.cwd(), {*self.runtime.tools(), request.name}      # a typed example runs the tool, installed or not
         failed = any(c.get("verdict") == "brain" and c.get("why") for c in res.candidates)       # a brain's error can quote a server
         read = any(self.gate.read_trust(P.line_effects(cmd, cwd, tools)) < Trust.MODEL for cmd, _ in request.examples)     # a mismatch quotes what a typed case printed
         outsider = Trust.WEB if failed or read else None

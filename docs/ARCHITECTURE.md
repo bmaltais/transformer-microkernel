@@ -33,7 +33,7 @@ Two more header flags: `FLAG_PRIVATE` (forced on `user-fs`, `reflex`, `memory`, 
 | `user-code.tmk` | USER_CODE=2 | M2 | Metadata for user tools compiled in-weights from `/src/*.c` and `/src/builtins/*.c` (`tc` -> `tas` -> splice), stamped with `base_abi_hash`. On a mismatch the working kernel and `<state>/kernel` are reset to the new ROM (user builtins kept) and the sources are rebuilt. |
 | `reflex.tmk` | REFLEX=3 | M4 | Lines a brain answered with the same run commands three times: the next time the cockpit runs those commands itself, with no brain call. 256 slots. |
 | `memory.tmk` | MEMORY=4 | M4 | Short facts the user asked to be remembered ("my editor is vim"), overwritten in place, forgettable on request. 512 slots, 400 characters each. Sleep adds facts from `trace.tmk` (M5). |
-| `trace.tmk` | TRACE=10 | M5 | One record per typed line that ran or was answered: line, folder, commands, brain, ok, corrected, trust, slept. No outputs. At most 500. No rollback slot (a forget has one file to clean). Mode 0600. Offers `:sleep`. |
+| `trace.tmk` | TRACE=10 | M5 | One record per typed line that ran or was answered: line, folder, commands, brain, ok, corrected (set by "no, wrong" or a retry only when the last brain turn was recorded), trust, slept. No outputs. At most 500. No rollback slot (a forget has one file to clean). Mode 0600. Offers `:sleep`. |
 | `evo.tmk` | EVO=5 | M5 | The lineage of evolution rounds: per candidate brain, digest, tokens, verdict; the last three promotions keep the journal entry before and after. No request or example the user typed, but a tool's source in an entry may hold a value typed into a request. Offers `:devolve NAME` for every installed evolution. |
 | `packs/*.tmk` | PACK=6 | container: #15; use: M5 | Shareable tool packs. Today they can be exported, imported, listed and removed, as read-only data: nothing runs their tools. Not signed. |
 
@@ -415,9 +415,9 @@ source the prompt shows); otherwise nothing happens and the brain is told to ask
 (a typed `:rm-cmd` and `:mv-cmd` are allowed, like `:devolve`: nothing new is compiled, and a policy never blocks getting rid of a tool by a typed line), and a group is judged
 whole before the first action runs (`Cockpit._judge`): one denied denies it, one held holds it and everything after it. `describe` and `brief` say "remove the command htop",
 "rename the command htop2 to htop", "replace the command htop" (a build of a grown name). `:approve` runs a held group as one `edit_tools` call, with the trust and the brain it was
-asked with; the user's line must have named the commands when the answer came (else refused, not held) and `:approve` checks them again against what that line named, not against
+asked with; the user's line must have named the commands when the answer came (else refused, not held: this holds for every tool group of the answer, also one that comes after an action that is held, so `:approve` never runs half of an answer and then refuses the rest) and `:approve` checks them again against what that line named, not against
 its own text. A brain's build in a group needs a usage, as `build()` does; `usage` and the tag `web` (what web text shaped, from a group of WEB trust) are the build edit's, so a
-replacement has none of the old entry's keys, and a rename keeps all of them (the usage with the new name first, the `web` tag, any key a later feature adds). `edit_tools(edits, by)` makes
+replacement has none of the old entry's keys, and a rename keeps all of them (the usage with the new name first, or the new name alone when the tool has none, so the manifest does not find the removed tool's usage under the name it takes over; the `web` tag, any key a later feature adds). `edit_tools(edits, by)` makes
 `user-code.tmk` right in the same step (`swap_tools` renews it at the open that follows): a removed tool is gone, a renamed one has its usage, and the changelog says `by` and each edit
 ("removed the tool htop; renamed the tool a to b"), names only. What a group prints has its author's trust, and a pin that a rename rewrites keeps its label (`Gate.write_doc`).
 **Sources in a prompt** (`Cockpit._grown_sources`) are scrubbed before they are measured and shown; a tool tagged `web` makes the prompt WEB, with its cause, so what the brain
@@ -429,7 +429,8 @@ of a command that is gone (see below). The prompt lists the grown commands and c
 characters; a longer one is not shown, and the brain is told not to replace the command from memory but to ask whether to build a new one under another name.
 **A Base ROM change and these edits.** `refresh_code` and `rebuild_user_code` build a `/src/NAME.c` again after a new Base ROM, and drop the journal entry of that
 name. An entry with its own `source`, or one that `grown.plan` marked `"renamed"` (a typed `tas` tool has no source), wins instead (`grown.owns_name`, one
-predicate for both): it is kept and the `/src` file of that name is not compiled. The user's `/src` files are never touched, so a removed tool that has no entry of
+predicate for both): it is kept and the `/src` file of that name is not compiled. Web text keeps what it shaped across that rebuild: a tool whose old entry said `web`, or whose `/src` file is labelled in the file labels (`/sys/provenance.json` of the cockpit's document store in the state dir, read by `evolve.web_files`, and counted as all web when it cannot be read), is spliced with the `web` tag; a labelled file that was never a tool is not built and is named in the notes. (A start killed twice between the two steps loses the old entry, so a labelled file is then not built either.)
+The user's `/src` files are never touched, so a removed tool that has no entry of
 its own is built again from its file at the next update of the base kernel: the answer to the removal says so and that `rm /src/NAME.c` prevents it. Not done: an undo (the old journal is in `slots/`), the usage texts inside a renamed tool,
 moving evolution history to a new name. `:devolve` of a tool that was removed, renamed or replaced refuses, as for any change since.
 
@@ -490,6 +491,8 @@ before the data (a folder the line names too, since it may remove it and write a
 and dropped only when the ramfs no longer holds the path (after a failed write too); a note's label is dropped after its
 new text is stored, never before. An approved build whose author is web records only the tool's name as its usage. A tool whose journal entry says `web` (a build that web text shaped,
 a `:compile` or a typed `tas` of a file from the web) makes every line that runs it web, as a web file would: its output, the files it writes, the UI it draws.
+What a line read is decided before it runs: `cat /page.txt; rm /page.txt` removes the label with the file, but its output, and the turn, stay web (and so does a grown tool that read the page and
+then a `; rm`). `:evolve` counts the requested name as a tool when it judges the typed examples, so `peek /page.txt` reads the page though `peek` is not installed.
 
 **Policy** (`policy.Policy`). `run.py --policy dev|strict|offline|FILE` writes `policy.tmk`; `:policy` shows it. It applies from the next start.
 
