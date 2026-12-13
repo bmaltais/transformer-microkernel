@@ -133,6 +133,8 @@ built dice (dice)
 - **Brains:** with no setup it uses the `claude` CLI if you have it. To add a local server (llama-server, ollama, vLLM) or Gemini,
   write `brains.toml` in the state directory; the top of [`tmk/brains.py`](tmk/brains.py) has an example. With several, the
   router learns from a scorecard (`:brains`) which one to ask for which kind of task.
+  Each brain keeps one conversation until you type `:clear` (in memory only; `:brains` shows its size; `--one-shot` asks a fresh brain per question instead).
+  A conversation that has read web text stays held for `:approve` until `:clear`.
 - **Files and images:** `@path` in the terminal; drop, paste or pick in the browser. They are sent to the brain you configured.
 - **Interactive UIs** work both ways: a click or a form runs a kernel command (no LLM) or asks a brain. `:pin NAME` keeps one,
   `:open NAME` brings it back.

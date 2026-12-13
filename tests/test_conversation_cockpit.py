@@ -299,8 +299,9 @@ def test_approve_runs_what_was_held_but_does_not_clean_the_conversation(make, fa
     assert held(ck) and "rm victim" not in rt.calls
     assert ck.submit(":approve")["ok"] and "rm victim" in rt.calls
     rt.calls.clear()
+    push_out(ck)                          # what the approval ran is in the recent turns too: let it leave them
     ck.submit("and again")
-    assert "rm victim" not in rt.calls and talk(ck).low == Trust.WEB
+    assert "rm victim" not in rt.calls and talk(ck).low == Trust.WEB and held(ck)
     ck.close()
 
 

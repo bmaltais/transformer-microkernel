@@ -2,7 +2,9 @@
 render its events and call submit() / ui_event() / cancel(); nothing about how a line is understood lives in them.
 
 A turn (docs/ARCHITECTURE.md): dialect.interpret() -> runtime for exact and translated commands, else router -> brain -> parse_reply
--> the actions. A failure the brain can fix (bad JSON, unknown command, tc error, failed POST, rejected UI1 line, bad path or URL) goes
+-> the actions. A brain is asked in its Conversation (tmk/conversation.py), one per brain, kept until the user types `:clear` (`one_shot`: a fresh
+call each time): the prompt shows it only the recent turns it has not seen, and the web mark of its conversation counts in the trust of every turn
+that asks it. Sleep, `:evolve` and the reflex prompt are one-shot, never in the conversation. A failure the brain can fix (bad JSON, unknown command, tc error, failed POST, rejected UI1 line, bad path or URL) goes
 back to the same brain with the exact error (REPAIRS times), then to the next brain in router.rank(). Actions that already ran are not
 run again: every repair prompt lists what was done. A brain that raises BrainError is not repaired (nothing it said is wrong): the
 next brain gets the task. An unexpected exception (engine died) ends the turn with an error: asking a brain again cannot help.
