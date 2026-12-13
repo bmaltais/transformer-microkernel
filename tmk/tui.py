@@ -337,7 +337,7 @@ class Tui(App):
         self.ink, self.skin_name, self.skins = panels.PLAIN_INK, None, itertools.count()   # each theme gets a name: same name, no repaint
         self.skin(self.look.theme)
         self.desk, self.outbox, self.unsub_desk = None, None, None      # the window manager, its thread, and the desktop's subscription
-        self.keymap, self.lay, self.apps_info = dict(PLAIN_KEYS), {}, {}
+        self.keymap, self.lay, self.apps_info, self.gen = dict(PLAIN_KEYS), {}, {}, 0      # gen: the newest message of the desktop applied
         if self.desktop:
             with contextlib.suppress(Exception):      # a layer that cannot be read leaves the plain bar, the desktop's own note says why
                 self.keymap, self.lay = self.desktop.ui.keys(), self.desktop.ui.config["layout"]
@@ -375,6 +375,7 @@ class Tui(App):
 
     def apply_look(self):
         """What style.tmk says besides colours: the density (padding), the marks of a window, and the widgets that draw themselves again."""
+        self.screen.set_class(self.look.theme is None, "-plain")      # the terminal's own colours: some things need other shapes than on a palette
         dense = self.look.tokens.get("density")
         for name in ("compact", "roomy"):
             self.screen.set_class(dense == name, f"-d-{name}")
@@ -451,11 +452,24 @@ class Tui(App):
             self.desk.fit()
         self.poke.set()
 
+    def newest(self, msg: dict) -> bool:
+        """False for a message of the desktop that is older than one already applied (`gen` counts them: `open`, `config`, `look`)."""
+        gen = msg.get("gen")
+        if gen is None:
+            return True
+        if gen < self.gen:
+            return False
+        self.gen = gen
+        return True
+
     def on_desk(self, msg: dict):
         """A message of the desktop (it arrives through post_message, from any thread)."""
         kind = msg.get("type")
         if kind == "note":
             self.note(msg.get("text", ""))
+        elif kind in ("look", "config", "open", "snapshot") and not self.newest(msg):
+            if kind == "snapshot" and self.desk:      # its windows count, whatever it knew of the layers
+                self.desk.handle(msg)
         elif kind == "look":
             self.run_worker(self.poll_theme())
         elif kind == "config":
@@ -752,6 +766,8 @@ class Tui(App):
         self.screen.remove_class("-open")
         await self.query_one("#panel").remove_children()
         self.mark_bar()
+        if self.desk:
+            self.call_after_refresh(self.desk.fit)      # the windows have the panel's room again
         self.query_one("#transcript").anchor()
         self.query_one(Prompt).focus()
 

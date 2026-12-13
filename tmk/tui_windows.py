@@ -67,13 +67,13 @@ def free_spot(w: int, h: int, area: tuple, taken: list) -> tuple | None:
 
 @dataclass
 class Geo:
-    """Where a floating window is, in cells of the main area; `mode` is "" (free), "max", "left" or "right"; `prev` what restore goes back to."""
+    """Where a floating window wants to be, in cells of the main area; `mode` is "" (free), "max", "left" or "right" (the box stays what it was, so
+    restore is `mode = ""`). What is shown comes from it by `Desk.shown`: a small screen or a panel shrinks the window for a while, never the wish."""
     x: int = 0
     y: int = 0
     w: int = 40
     h: int = 20
     mode: str = ""
-    prev: tuple | None = None
     hidden: bool = False
 
     def box(self):
@@ -153,7 +153,7 @@ class Pane(Vertical):
             self.grid.remove_children()
             self.err.update(f"this window could not be drawn: {type(e).__name__}")
             self.err.display = True
-            return self.desk.fault(self, f"{type(e).__name__}: {e}")
+            return self.desk.fault(self, f"{type(e).__name__}: {e}", frame.get("rev"))
         error = frame.get("error") or ""
         self.err.display = bool(error) and not error.startswith("cannot draw")      # that one is already the text block
         self.err.update(clean(error))
@@ -212,7 +212,8 @@ class Pane(Vertical):
         w = BUILDERS[b["type"]](b, (self.wid, b["id"]))
         if b["type"] == "table":
             w.cap = 16
-        w.styles.width = f"{span}fr"
+        if b["type"] != "button" or span < 12:      # a lone button keeps its own width; beside others it takes its share
+            w.styles.width = f"{span}fr"
         if gap:
             w.styles.margin = (0, 1, 0, 0)
         w.set_roomy(self.roomy)
@@ -275,9 +276,9 @@ class Pane(Vertical):
                 event.stop()
                 return self.desk.act(self, hit)
             if not self.docked and not self.desk.compact():
-                self.grab = ("move", event.screen_x, event.screen_y, self.desk.geo[self.wid].box())
+                self.grab = ("move", event.screen_x, event.screen_y, self.desk.shown(self.wid))
         elif not self.docked and not self.desk.compact() and x >= self.size.width - 2 and y >= self.size.height - 1:
-            self.grab = ("size", event.screen_x, event.screen_y, self.desk.geo[self.wid].box())
+            self.grab = ("size", event.screen_x, event.screen_y, self.desk.shown(self.wid))
         if self.grab:
             self.capture_mouse()
             event.stop()
@@ -289,10 +290,15 @@ class Pane(Vertical):
             dx, dy = event.screen_x - sx, event.screen_y - sy
             self.desk.place(self, (x + dx, y + dy, w, h) if kind == "move" else (x, y, w + dx, h + dy))
 
-    def on_mouse_up(self, event):
+    def let_go(self):
+        """End a drag: the mouse goes back to the screen. A window that goes (closed, docked, minimized) during one must call it first, or the
+        captured mouse stays with a widget that is gone and no click works any more."""
         if self.grab:
             self.grab = None
             self.release_mouse()
+
+    def on_mouse_up(self, event):
+        self.let_go()
 
     def on_click(self, event):
         if event.chain == 2 and self.local(event)[1] == 0 and not self.docked:
@@ -334,7 +340,7 @@ class Desk:
     """The panes of the desktop, their geometry and the keys that act on them. `app` is the Tui."""
 
     def __init__(self, app):
-        self.app, self.panes, self.geo, self.want = app, {}, {}, set()
+        self.app, self.panes, self.geo, self.want, self.kept = app, {}, {}, set(), {}      # kept: the wish of a window that is docked now
 
     # -- what is there
     def area(self):
@@ -390,8 +396,8 @@ class Desk:
             pane.styles.height = max(MIN_H, min(round(win.get("h", 480) / CELL_H), 20))
             self.app.query_one("#dock").mount(pane)
         else:
-            self.geo[pane.wid] = self.first_geo(win)
-            self.place(pane, self.geo[pane.wid].box(), keep=True)
+            self.geo[pane.wid] = self.kept.pop(pane.wid, None) or self.first_geo(win)
+            self.apply(pane)
             self.app.query_one("#main").mount(pane)
         if self.wants(win) or self.current() is not None:
             pane.call_after_refresh(pane.focus)
@@ -409,7 +415,9 @@ class Desk:
         if pane is None:
             return
         self.geo.pop(wid, None)
+        self.kept.pop(wid, None)
         had = self.has_focus(pane)
+        pane.let_go()
         pane.remove()
         if had:
             self.app.refocus()
@@ -420,15 +428,16 @@ class Desk:
         w, h = self.area()
         n = sum(1 for p in self.panes.values() if not p.docked)
         gw, gh = round(win.get("w", 420) / CELL_W), round(win.get("h", 480) / CELL_H)
-        g = Geo(w=max(MIN_W, min(gw, w or gw)), h=max(MIN_H, min(gh, h or gh)))
+        g = Geo(w=max(MIN_W, gw), h=max(MIN_H, gh))
+        cw, ch = min(g.w, w or g.w), min(g.h, h or g.h)       # the size it gets now; the wish stays
         taken = self.taken()
-        spot = free_spot(g.w, g.h, (w, h), taken) if taken and not self.compact() else None
-        g.x, g.y = spot or ((w - g.w) // 2 + (n % 5) * 3 - 6, (h - g.h) // 2 + n % 5 - 2)
+        spot = free_spot(cw, ch, (w, h), taken) if taken and not self.compact() else None
+        g.x, g.y = spot or ((w - cw) // 2 + (n % 5) * 3 - 6, (h - ch) // 2 + n % 5 - 2)
         return g
 
     def taken(self):
         """The boxes of the floating windows that are on screen."""
-        return [self.snapped(g) or g.box() for p in self.panes.values() if not p.docked and (g := self.geo.get(p.wid)) and not g.hidden]
+        return [self.shown(wid) for wid, g in self.geo.items() if not g.hidden]
 
     # -- geometry
     def clamp(self, box):
@@ -439,15 +448,16 @@ class Desk:
         w, h = max(min(MIN_W, W), min(w, W)), max(min(MIN_H, H), min(h, H))
         return max(0, min(x, W - w)), max(0, min(y, H - h)), w, h
 
-    def snapped(self, g: Geo):
+    def shown(self, wid: str):
+        """The box a floating window has on screen now: its snapped place or its wish, kept inside the area."""
+        g = self.geo[wid]
         W, H = self.area()
-        return {"max": (0, 0, W, H), "left": (0, 0, W // 2, H), "right": (W // 2, 0, W - W // 2, H)}.get(g.mode)
+        return self.clamp({"max": (0, 0, W, H), "left": (0, 0, W // 2, H), "right": (W // 2, 0, W - W // 2, H)}.get(g.mode) or g.box())
 
-    def place(self, pane, box, keep=False):
-        """Put a floating window at `box` (kept inside the area). A move or a resize by hand leaves the snapped state."""
+    def place(self, pane, box):
+        """Put a floating window at `box` (kept inside the area): a move or a resize by hand, which leaves the snapped state."""
         g = self.geo[pane.wid]
-        if not keep:
-            g.mode, g.prev = "", None
+        g.mode = ""
         g.x, g.y, g.w, g.h = self.clamp(box)
         self.apply(pane)
 
@@ -455,26 +465,29 @@ class Desk:
         g = self.geo.get(pane.wid)
         if g is None:
             return
-        x, y, w, h = (0, 0, *self.area()) if self.compact() else self.snapped(g) or g.box()
+        x, y, w, h = (0, 0, *self.area()) if self.compact() else self.shown(pane.wid)
         w, h = max(w, 1), max(h, 1)
         pane.styles.offset = (x, y)
         pane.styles.width, pane.styles.height = w, h
         pane.display = not g.hidden
 
     def fit(self):
-        """The area or the breakpoint changed: keep every window inside, and dock or float the ones whose place changed."""
+        """The area or the breakpoint changed: show every window inside it, and dock or float the ones whose place changed."""
         for p in list(self.panes.values()):
             if p.docked != self.docks(p.win):
                 self.reopen(p)
         for p in self.panes.values():
             if not p.docked:
-                g = self.geo[p.wid]
-                g.x, g.y, g.w, g.h = self.clamp(self.snapped(g) or g.box())
                 self.apply(p)
 
     def reopen(self, pane):
-        win = {**pane.win, "frame": pane.frame}
+        """Dock or float a window again: it keeps its wish, and the focus when it had it."""
+        win, geo, had = {**pane.win, "frame": pane.frame}, self.geo.get(pane.wid) or self.kept.get(pane.wid), self.has_focus(pane)
         self.drop(pane.wid)
+        if had:
+            self.want.add(win["name"])
+        if geo:
+            self.kept[pane.wid] = geo
         self.open(win)
 
     # -- doing things to a window
@@ -508,19 +521,13 @@ class Desk:
                 self.snap(pane, "")
             else:
                 g.hidden = True
+                pane.let_go()
                 self.apply(pane)
                 self.app.refocus()
         return None
 
     def snap(self, pane, mode: str):
-        g = self.geo[pane.wid]
-        if mode and not g.mode:
-            g.prev = g.box()
-        if not mode and g.prev:
-            g.x, g.y, g.w, g.h = g.prev
-            g.prev = None
-        g.mode = mode
-        g.x, g.y, g.w, g.h = self.clamp(self.snapped(g) or g.box())
+        self.geo[pane.wid].mode = mode
         self.apply(pane)
 
     def tile(self):
@@ -536,7 +543,7 @@ class Desk:
             r, c = divmod(i, cols)
             x0, x1, y0, y1 = c * W // cols, (c + 1) * W // cols, r * H // rows, (r + 1) * H // rows
             g = self.geo[p.wid]
-            g.mode, g.prev, g.hidden = "", None, False
+            g.mode, g.hidden = "", False
             g.x, g.y, g.w, g.h = self.clamp((x0, y0, x1 - x0, y1 - y0))
             self.apply(p)
 
@@ -570,8 +577,9 @@ class Desk:
     def key(self, pane, name):
         self.app.outbox.put(self.app.desktop.event, pane.wid, pane.rev, key=name)
 
-    def fault(self, pane, why):
-        self.app.outbox.put(self.app.desktop.fault, pane.wid, why)
+    def fault(self, pane, why, rev=None):
+        """The frame `rev` of this window could not be drawn: the desktop ignores it when the window shows a newer definition now."""
+        self.app.outbox.put(self.app.desktop.fault, pane.wid, why, rev)
 
     def redraw(self):
         """The theme or the tokens changed: every window draws again."""

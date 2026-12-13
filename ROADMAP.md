@@ -251,7 +251,7 @@ Open:
 - [ ] Window positions are not kept across restarts (the browser keeps them for the tab, the terminal in memory).
 - [ ] `ui.tmk` and `style.tmk` are not encrypted at rest, and there is no way to share an app as a pack yet.
 - [ ] Apps are tried (`trial`) on sample data only; an app that is wrong on real data shows its error in its window and nothing else.
-- [ ] The terminal draws no `html` or `image` block; in the plain look (no Omarchy theme) the buttons of an app are reverse text, not filled boxes.
+- [ ] The terminal draws no `html` or `image` block.
 - [ ] `voice.tmk`, `vision.tmk`, `bridge.tmk` and `forge.tmk` stay planned.
 
 ### Planned TMK2 layers & modality packs ([#15](https://github.com/bmaltais/transformer-microkernel/issues/15))

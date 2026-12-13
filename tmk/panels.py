@@ -148,7 +148,7 @@ def palette(ink=None) -> dict[str, str]:
                 "tmk-accent": "ansi_default", "tmk-on-accent": "ansi_default", "tmk-err": "ansi_red", "tmk-ok": "ansi_green",
                 "tmk-warn": "ansi_yellow", "tmk-brain": "ansi_default", "tmk-bar-bg": "ansi_default", "tmk-bar-style": "reverse",
                 "tmk-chip-bg": "ansi_default", "tmk-chip-fg": "ansi_default", "tmk-chip-style": "bold reverse",
-                "tmk-raised": "ansi_default", "tmk-surface": "ansi_default", "tmk-tile-style": "bold reverse", "tmk-tile-focus": "bold reverse underline"}
+                "tmk-raised": "ansi_default", "tmk-surface": "ansi_default", "tmk-tile-style": "bold", "tmk-tile-focus": "bold reverse"}
     return {"tmk-bg": ink["bg"], "tmk-fg": ink["fg"], "tmk-dim": ink["dim"], "tmk-dim-style": "none",
             "tmk-line": ink["line"], "tmk-accent": ink["accent"],
             "tmk-on-accent": ink["on_accent"], "tmk-err": ink["err"], "tmk-ok": ink["ok"], "tmk-warn": ink["warn"],
@@ -216,7 +216,7 @@ HELP_ROWS = (
                        ("F10", "leave, even with text on the line"),
                        ("Esc", "close the open panel (it ends a history search first)"),
                        ("PgUp PgDn", "scroll the open panel, else the transcript"))),
-    ("Windows", (("click, drag the title", "focus and raise, move; drag the corner to resize; the marks in the border maximize and close"),
+    ("Windows", (("mouse", "click focuses and raises; drag the title to move, the corner to resize; the marks in the border maximize and close"),
                  ("Ctrl+Left Right", "snap to the left / right half"), ("Ctrl+Up", "maximize, again to restore"),
                  ("Ctrl+Down", "restore, then minimize"), ("Ctrl+T", "tile all windows"), ("Ctrl+N", "next window"),
                  ("Ctrl+W", "close the window"), ("Esc", "back to the prompt"),

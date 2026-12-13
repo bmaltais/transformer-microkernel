@@ -16,7 +16,7 @@ import re
 import textwrap
 from typing import ClassVar
 
-from rich.cells import cell_len
+from rich.cells import cell_len, set_cell_size
 from rich.style import Style
 from rich.text import Text
 from textual.binding import Binding
@@ -175,7 +175,8 @@ def _cell(p, m, lw, tw, bw) -> Text:
     rest = bw - cell_len(bar.plain)
     bar.append(" " * rest if track else "─" * rest, Style(bgcolor=track) if track else Style(dim=True))
     text = clean(m.get("text") or (f"{round(v * 100)}%" if v is not None else "-"))
-    return Text.assemble(p(f"{clean(m['label']):<{lw}}"[:lw], "dim"), " ", bar, " ", p(f"{text:>{tw}}"[-tw:]))
+    text = " " * (tw - cell_len(text)) + text if cell_len(text) <= tw else set_cell_size(text, tw)
+    return Text.assemble(p(set_cell_size(clean(m["label"]), lw), "dim"), " ", bar, " ", p(text))
 
 
 class Meters(Drawn):
@@ -278,8 +279,9 @@ class Chart(Drawn):
             lines.append(ln)
         lines.append(_legend(p, series, width))
         labels = [clean(x) for x in b.get("labels", [])]
-        if labels and width >= 36:
-            lines[-1].append(p(f"{labels[0]} .. {labels[-1]}".rjust(max(width - lines[-1].cell_len, 0)), "dim"))
+        span = f"{labels[0]} .. {labels[-1]}" if labels else ""
+        if span and lines[-1].cell_len + 1 + cell_len(span) <= width:      # at the right of the legend, when both fit
+            lines[-1].append(p(span.rjust(width - lines[-1].cell_len), "dim"))
         out = Text("\n").join(lines)
         out.no_wrap = True
         return out
@@ -287,16 +289,16 @@ class Chart(Drawn):
     @staticmethod
     def bars(b, series, width, p):
         labels = [clean(x) for x in b.get("labels", [])]
-        lw = min(max(map(cell_len, labels), default=0), 16)
         out = []
         for s, ser in enumerate(series):
             vals = [num(v) or 0.0 for v in ser["values"]]
             top = num(b.get("max")) or max((abs(v) for v in vals), default=0) or 1.0
             out.append(p(clean(ser["name"]), "dim"))
             vw = max(len(f"{v:g}") for v in vals) if vals else 0
-            bw = max(width - lw - vw - 3, 3)
+            lw = max(min(max(map(cell_len, labels), default=0), 16, width - vw - 4 - MIN_BAR), 0)      # `  name bar value`: 4 cells of margin and gaps
+            bw = max(width - lw - vw - 4, MIN_BAR)
             for name, v in zip(labels, vals, strict=False):
-                out.append(Text.assemble(f"  {name[:lw]:<{lw}} ", Text(eighths(abs(v) / top, bw), Style(color=p.series(s))), f" {v:g}"))
+                out.append(Text.assemble(f"  {set_cell_size(name, lw)} ", Text(eighths(abs(v) / top, bw), Style(color=p.series(s))), f" {v:g}"))
         out = Text("\n").join(out)
         out.no_wrap = True
         return out
@@ -432,6 +434,7 @@ class Btn(Button):
     def __init__(self, b, ref=None):
         super().__init__(caption(b["label"]), compact=True, classes="blk")
         self.b, self.ref, self.roomy = b, ref, False
+        self.styles.width = "auto"      # one button is as wide as its label and stands at the left, as it always did
 
     def accepts(self, b) -> bool:
         return True
@@ -538,4 +541,11 @@ CSS = """
 .tile.-dim { color: $tmk-dim; text-style: $tmk-dim-style; }
 .tiles.-tall .tile { height: 3; }
 .tiles.-tall .trow { margin-bottom: 1; }
+/* the terminal's own colours have no raised shade to fill a tile with, and a reverse bar is no tile: a bordered box, whose label is the default colour on
+   the default background and the border the one grey the lines have, shows on a dark and on a light terminal alike */
+Screen.-plain .tile { height: 3; border: round $tmk-line; padding: 0; }
+Screen.-plain .tile:hover { background: $tmk-raised; border: round $tmk-fg; }
+Screen.-plain .tile:focus { border: heavy $tmk-fg; }
+Screen.-plain .tgap { height: 3; }
+Screen.-plain .tiles.-tall .trow { margin-bottom: 0; }
 """

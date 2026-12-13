@@ -3,6 +3,7 @@ in a scratch state dir, a fake clock, fake data sources), driven by Textual's pi
 import asyncio
 import contextlib
 import os
+import pathlib
 import sys
 
 import pytest
@@ -10,6 +11,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 pytest.importorskip("textual")
+from rich.cells import cell_len
 from test_desktop import World
 from test_tui import FakeCockpit, home, run, until  # noqa: F401
 from textual.widgets import DataTable, Input
@@ -195,7 +197,7 @@ def test_a_hot_reload_of_the_app_keeps_a_half_typed_field(world):
 def test_a_frame_the_terminal_cannot_draw_is_a_fault_and_the_cockpit_stays_usable(world, monkeypatch):
     w = world("calc")
     faults = []
-    monkeypatch.setattr(w.desk, "fault", lambda win, why: faults.append((win, why)))
+    monkeypatch.setattr(w.desk, "fault", lambda win, why, rev=None: faults.append((win, why, rev)))
 
     async def go():
         async with desktop(w) as (app, pilot):
@@ -203,7 +205,7 @@ def test_a_frame_the_terminal_cannot_draw_is_a_fault_and_the_cockpit_stays_usabl
             p = pane(app, "calc")
             w.desk.event(p.wid, p.rev, key="5")                       # a new frame with a display: the builder fails
             await until(pilot, lambda: faults, "the fault")
-            assert faults[0][0] == p.wid and "ZeroDivision" in faults[0][1]
+            assert faults[0][0] == p.wid and "ZeroDivision" in faults[0][1] and faults[0][2] == p.rev > 1
             await until(pilot, lambda: p.err.display, "the message in the window")
             await pilot.press("f1")                                   # the cockpit still answers
             assert app.panel == "help"
@@ -428,3 +430,245 @@ def test_outbox_runs_calls_in_order_off_the_caller_and_reports_a_failure():
             break
         asyncio.run(asyncio.sleep(0.01))
     assert out == [1, 2] and "ZeroDivision" in notes[0]
+
+
+# ---- the mouse is given back when a window goes in the middle of a drag (review F3) ----------------------------------------------------------------
+@pytest.mark.parametrize("how", ["closed by the desktop", "docked by the layout", "closed by its key", "minimized by the key"])
+def test_a_window_that_goes_during_a_title_drag_does_not_keep_the_mouse(world, how):
+    w = world("calc", "telemetry")
+
+    async def go():
+        async with desktop(w, size=(140, 40)) as (app, pilot):
+            calc = pane(app, "calc")
+            app.desk.raise_(calc)
+            await pilot.pause(0.05)
+            await pilot.mouse_down(calc, offset=(10, 0))
+            assert app.mouse_captured is calc
+            if how == "closed by the desktop":
+                w.desk.close("calc")
+                await until(pilot, lambda: calc.wid not in app.desk.panes, "the close")
+            elif how == "docked by the layout":
+                w.desk.configure({"layout": {"panes": ["calc"]}}, "user")
+                await until(pilot, lambda: calc.wid not in app.desk.panes or app.desk.panes[calc.wid] is not calc, "the dock")
+            elif how == "closed by its key":
+                await pilot.press("ctrl+w")
+                await until(pilot, lambda: calc.wid not in app.desk.panes, "the close")
+            else:
+                await pilot.press("ctrl+down", "ctrl+down")
+                await until(pilot, lambda: not calc.display, "the minimize")
+            assert app.mouse_captured is None and calc.grab is None
+            tele = pane(app, "telemetry")
+            await pilot.mouse_down(tele, offset=(10, 0))             # a click on another window works: it takes the drag
+            assert app.mouse_captured is tele
+            await pilot.mouse_up(tele, offset=(10, 0))
+    run(go())
+
+
+# ---- the wanted geometry survives a temporary one (review f11) -----------------------------------------------------------------------------------
+def test_going_narrow_or_opening_a_panel_and_back_leaves_every_window_where_it_was(world):
+    w = world("sysmon", "calc")
+
+    async def go():
+        async with desktop(w, size=(160, 45)) as (app, pilot):
+            calc, sysmon = pane(app, "calc"), pane(app, "sysmon")
+            sysmon.focus()
+            await pilot.press("ctrl+left")                            # a snapped window comes back as a half, not as what the narrow screen made of it
+            await pilot.pause(0.1)
+            boxes = lambda: {p.wname: (p.region.x, p.region.y, p.region.width, p.region.height) for p in (calc, sysmon)}
+            before = boxes()
+            await pilot.resize_terminal(70, 20)
+            await until(pilot, lambda: calc.region.width <= 70 and app.screen.has_class("-compact"), "the narrow screen")
+            await pilot.resize_terminal(160, 45)
+            await until(pilot, lambda: not app.screen.has_class("-compact") and calc.region.width < 100, "the wide screen")
+            await until(pilot, lambda: boxes() == before, "the windows where they were")
+            await pilot.press("f2")                                   # a panel takes the side column's room, and gives it back
+            await until(pilot, lambda: app.panel == "stats" and app.desk.area()[0] < 160, "the panel")
+            await pilot.press("f2")
+            await until(pilot, lambda: app.panel is None, "the panel closed")
+            await until(pilot, lambda: boxes() == before, "the windows where they were, again")
+    run(go())
+
+
+# ---- no row of a block is wider than the block (review f1) --------------------------------------------------------------------------------------
+def test_no_row_of_a_chart_a_meter_or_a_figure_is_wider_than_its_width_even_with_wide_letters():
+    chart = tui_blocks.Chart({"type": "chart", "kind": "bar", "labels": ["alpha", "日本語の名前", "c"], "series": [{"name": "s", "values": [3, 10, -12.5]}]})
+    meters = tui_blocks.Meters({"type": "meters", "items": [{"label": "日本語のラベル", "value": 0.5, "text": "50% 日本"}, {"label": "b", "value": 1.0}]})
+    line = tui_blocks.Chart({"type": "chart", "kind": "line", "labels": ["a", "z"], "series": [{"name": "日本語の系列", "values": [1, 5, 3, 1234.5]}, {"name": "b", "values": [2, 2, None, 4]}]})
+    dated = tui_blocks.Chart({"type": "chart", "kind": "line", "labels": ["2026-12-13 10:00:00", "2026-12-13 11:00:00"], "series": [{"name": "requests per second", "values": [1, 2, 3]}]})
+    shown = tui_blocks.Display({"type": "display", "text": "日本語の値 12%", "sub": "日本語の説明がとても長い"})
+    for roomy in (False, True):
+        line.roomy = dated.roomy = shown.roomy = roomy
+        for width in range(12, 61):
+            for block in (chart, meters, line, dated, shown):
+                for ln in block.draw(width, panels.Paint(None)).plain.split("\n"):
+                    assert cell_len(ln) <= width, (type(block).__name__, roomy, width, ln)
+    rows = chart.draw(40, panels.Paint(None)).plain.split("\n")
+    assert max(cell_len(r) for r in rows) == 40                  # the longest bar uses the whole width, no less
+
+
+# ---- the order of the desktop's messages (design 27, second pass) ---------------------------------------------------------------------------------
+def test_a_config_look_or_open_older_than_one_already_applied_is_ignored(world):
+    w = world("calc")
+
+    async def go():
+        async with desktop(w) as (app, pilot):
+            snap = w.desk.snapshot()
+            keys = lambda f7: {**snap["config"], "keys": {**snap["config"]["keys"], "f7": f7}}
+            send = lambda **m: app.post_message(tui.Incoming("desk", m))
+            send(type="config", gen=10, config=keys("app:calc"), apps=snap["apps"])
+            await until(pilot, lambda: app.gen == 10 and "f7" in [k.key for k in app.query(tui.Key)], "the newer config")
+            send(type="config", gen=9, config=keys("none"), apps=snap["apps"])      # an older one that arrives late
+            send(type="open", gen=8, win={**snap["windows"][0], "win": "w99", "name": "late"})
+            looks = []
+
+            async def poll():
+                looks.append(1)
+            app.poll_theme = poll
+            send(type="look", gen=7)
+            send(type="note", text="sentinel")                                        # messages are taken in order: the old ones are done with
+            await until(pilot, lambda: "sentinel" in "\n".join(str(x.content) for x in app.query("#transcript Static")), "the note")
+            await pilot.pause(0.1)
+            assert "f7" in [k.key for k in app.query(tui.Key)] and "w99" not in app.desk.panes and not looks
+            send(type="config", gen=11, config=keys("none"), apps=snap["apps"])
+            await until(pilot, lambda: app.gen == 11 and "f7" not in [k.key for k in app.query(tui.Key)], "the newest config")
+            send(type="look", gen=12)
+            await until(pilot, lambda: looks, "a newer look")
+            send(type="open", gen=13, win={**snap["windows"][0], "win": "w99", "name": "late"})
+            await until(pilot, lambda: "w99" in app.desk.panes, "a newer open")
+    run(go())
+
+
+# ---- no layers: the screen is main's, but for what was meant to change (review f17) ------------------------------------------------------------
+MAIN_HELP_ROWS = (   # tmk/panels.py HELP_ROWS on origin/main
+    ("Function keys", (("F1", "this help"), ("F2", "live stats: tokens, speed, brains, latency, memory"),
+                       ("F3", "canvas: the UIs drawn this session, and the pinned ones"), ("F4", "the scorecard of the brains"),
+                       ("F5", "layers and grown tools"), ("F10", "leave, even with text on the line"),
+                       ("Esc", "close the open panel (it ends a history search first)"),
+                       ("PgUp PgDn", "scroll the open panel, else the transcript"))),
+    ("Editing", (("Left Right Home End", "move on the line"), ("Ctrl+A  Ctrl+E", "start / end of the line"),
+                 ("Ctrl+W", "delete the word before the cursor"), ("Ctrl+U  Ctrl+K", "delete to the start / to the end"),
+                 ("Tab", "complete a command, a path or a pin name"))),
+    ("History", (("Up Down  Ctrl+P N", "older / newer line; the unsent line is kept"),
+                 ("Ctrl+R", "search: type, Ctrl+R again for an older match, Enter takes it, Esc cancels"))),
+    ("Attachments", (("@path", "attach an image or a text file (up to 10 MB) to a line for a brain; `@someone` stays plain text"),)),
+    ("Ctrl+C", (("selection", "copies it (Shift+drag uses the terminal's own selection)"), ("a turn runs", "cancels it"),
+                ("otherwise", "clears the line; twice on an empty line leaves, like Ctrl+D"))),
+)
+
+
+def intended(name: str, text: str, desktop: bool) -> str:
+    """What main showed, with the changes a screen with no layers is meant to show: F6 to F9 are keys (they open nothing but F6 with a desktop),
+    and with a desktop the key bar has the F6 Apps entry."""
+    if name == "bindings":
+        return text + " f6 f7 f8 f9"
+    if desktop:
+        return text.replace("F5  Layers/Tools    F10  Quit", "F5  Layers/Tools    F6  Apps    F10  Quit").replace("F5 Layers F10 Quit", "F5 Layers F6 Apps F10 Quit")
+    return text
+
+
+@pytest.mark.parametrize("with_desktop", [True, False], ids=["a desktop with no layers", "a cockpit without a desktop"])
+def test_with_no_layers_the_screen_is_the_one_on_main_but_for_the_apps_entry_and_the_charts(world, with_desktop):
+    from tui_screens import load, screens
+    main = load((pathlib.Path(__file__).parent / "fixtures" / "tui_main_screens.txt").read_text())
+
+    def make():
+        fc = FakeCockpit()
+        if with_desktop:
+            fc.desktop = world().desk
+        return tui.Tui(fc)
+    now = asyncio.run(asyncio.wait_for(screens(make), 60))
+    charts = "a card of charts 100x50"
+    assert now.keys() == main.keys()
+    for name in main:
+        if name != charts:
+            assert now[name] == intended(name, main[name], with_desktop), f"{name}:\n{now[name]}"
+    # the charts are meant to differ. Main drew a sparkline of one line ("min 1 max 3 mon .. wed") and bars 24 cells wide whatever the room
+    assert "▁█▅  min 1 max 3" in main[charts]
+    rows = now[charts].splitlines()
+    top = next(i for i, r in enumerate(rows) if "Charts" in r)
+    edge = rows[top].index("╮")
+    card = [r for r in rows[top + 1:] if r.count("│") == 2][:16]
+    assert card and all(r.index("│", 3) == edge for r in card), "a row of the card is wider than the card"
+    inner = [r.split("│")[1] for r in card]
+    plot = [r for r in inner if "⣀" in r or "⣿" in r]
+    assert len(plot) == 3 and plot[0].strip().startswith("3 ") and plot[-1].strip().startswith("0 ")      # a plot with its scale
+    assert any("■ cpu 2" in r and r.rstrip().endswith("mon .. wed") for r in inner)                         # the legend, the labels to the right
+    bars = [r for r in inner if r.startswith(("   a ", "   bb "))]
+    assert len(bars) == 2 and bars[1].rstrip().endswith(" 10") and bars[1].count("█") > bars[0].count("█") > 0       # in the room there is
+    assert len(bars[1].rstrip()) == max(len(r.rstrip()) for r in plot)                                                                # and the longest fills the row, not one cell more
+
+
+def test_the_help_of_main_is_kept_with_the_f6_row_and_the_window_keys_added():
+    now = dict(panels.HELP_ROWS)
+    assert [t for t, _ in panels.HELP_ROWS if t not in dict(MAIN_HELP_ROWS)] == ["Windows"]
+    assert [t for t, r in MAIN_HELP_ROWS if now[t] != r] == ["Function keys"]      # the only group of main that changed ...
+    keys = now["Function keys"]
+    assert [r for r in keys if r[0] != "F6"] == list(MAIN_HELP_ROWS[0][1]) and keys[5][0] == "F6"      # ... by one row, after F5
+
+
+# ---- the focus is not left behind by a widget that goes (the same shape as F3) -----------------------------------------------------------------
+def test_a_hot_reload_that_removes_the_widget_with_the_focus_keeps_the_focus_in_its_window(world):
+    w = world("sysmon")
+
+    async def go():
+        async with desktop(w) as (app, pilot):
+            p = pane(app, "sysmon")
+            p.query_one(Input).focus()
+            await pilot.pause(0.05)
+            defn = w.ui.apps()["sysmon"].definition
+            w.desk.put_app("sysmon", {**defn, "view": [b for b in defn["view"] if b.get("type") != "form"]}, "user")
+            await until(pilot, lambda: not p.query(Input), "the form gone")
+            await until(pilot, lambda: app.desk.has_focus(p), "the focus in the window")
+            await pilot.press("p")                                    # the window has it, so it still takes the keys it declares
+            await until(pilot, lambda: "PAUSED" in w.text(p.wid), "the key")
+    run(go())
+
+
+def test_a_window_that_docks_and_floats_again_keeps_its_focus_and_its_wanted_place(world):
+    w = world("calc", "telemetry")
+
+    async def go():
+        async with desktop(w) as (app, pilot):
+            calc = pane(app, "calc")
+            app.desk.place(calc, (7, 3, 30, 20))
+            await until(pilot, lambda: (calc.region.x, calc.region.y, calc.region.width) == (7, 3, 30), "the place")
+            before = calc.region
+            calc.focus()
+            await pilot.pause(0.05)
+            w.desk.configure({"layout": {"panes": ["calc"]}}, "user")
+            await until(pilot, lambda: pane(app, "calc").docked and app.desk.has_focus(pane(app, "calc")), "the dock, with the focus")
+            w.desk.configure({"layout": {"panes": None}}, "user")
+            await until(pilot, lambda: not pane(app, "calc").docked and app.desk.has_focus(pane(app, "calc")), "the window floats again, with the focus")
+            await until(pilot, lambda: pane(app, "calc").region == before, "the place it had")
+    run(go())
+
+
+# ---- real tiles in the plain look, the single button at the left (review p3 and f17) -------------------------------------------------------------
+def test_in_the_terminals_own_colours_a_tile_is_a_bordered_box_and_on_a_palette_a_filled_row(world):
+    w = world("calc")
+
+    async def go():
+        async with desktop(w, size=(100, 24)) as (app, pilot):      # a window that is not tall: the palette's tile is one row
+            tile = lambda: next(t for t in app.query(tui_blocks.Tile) if str(t.content) == "7")
+            await until(pilot, lambda: tile().region.height == 3, "the plain tiles")
+            assert tile().styles.border.top[0] == "round" and "reverse" not in str(tile().styles.text_style)      # the label is the default colour on the default one
+            tile().focus()
+            await pilot.pause(0.1)
+            assert tile().styles.border.top[0] == "heavy" and "reverse" in str(tile().styles.text_style)           # the one with the focus is filled
+            w.desk.restyle(parse_setting("theme", "nord"), "user")
+            await until(pilot, lambda: app.ansi_color is False and tile().region.height == 1 and not tile().styles.border.top[0], "the palette's tiles")
+            w.desk.restyle(parse_setting("theme", "auto"), "user")
+            await until(pilot, lambda: app.ansi_color is True and tile().region.height == 3, "the plain tiles again")
+    run(go())
+
+
+def test_a_single_button_is_as_wide_as_its_label_and_stands_at_the_left_in_a_card_and_alone_in_a_window():
+    async def go():
+        fc = FakeCockpit()
+        app = tui.Tui(fc)
+        async with app.run_test(size=(100, 30)) as pilot:
+            fc.emit("ui", ui="u3", pinned=None, payload={"title": "One", "blocks": [{"type": "button", "label": "Reset", "on_click": {"ask": "x"}}]})
+            await until(pilot, lambda: app.query(tui_blocks.Btn), "the card")
+            card, btn = app.query_one(".ui"), app.query_one(tui_blocks.Btn)
+            assert btn.region.x - card.region.x <= 2 and btn.region.width < 14 and btn.region.width < card.region.width // 2
+    run(go())
