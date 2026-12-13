@@ -526,7 +526,9 @@ def test_a_tool_is_a_writer_by_what_its_frame_calls_and_tmk_write_alone_reaches_
         assert rt.writers() == {"rmf", "mkd", "rnm", "stamp", "cp", "mv"}
 
 
-def test_building_a_tool_that_writes_touches_none_of_the_users_files_the_gate_ran_it_on_a_throwaway(tmp_path):
+def test_building_a_tool_that_writes_touches_none_of_the_users_files_the_gate_ran_it_on_a_throwaway(tmp_path, monkeypatch):
+    (tmp_path / "tmp").mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))                 # this test's own temporary folder: other tests run beside it
     st = seed(tmp_path / "s", {"/home/f": b"keep\n"}, ("/home", "/tmp"))
     with Runtime(st.path) as rt:
         before, folders = snapshot(rt), rt.shell.sh.vfs.listing("/tmp")
