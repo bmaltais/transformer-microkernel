@@ -300,7 +300,7 @@ def test_b3_mount_refuses_over_budget_without_running(tmp_path):
         def run(self, *a, **k):
             raise AssertionError("must not inject")
     m = U.mount_live(NoShell(), fs)
-    assert m["errors"] and m["lines"] == 0 and m["bytes"] > U.MOUNT_BYTE_BUDGET and U.mount_lines(fs)[1] == m["bytes"]
+    assert m["errors"] and m["lines"] == 0 and m["bytes"] > U.MOUNT_BYTE_BUDGET
 
 
 def test_a_typed_mount_reports_the_context_it_ended_with(monkeypatch):

@@ -30,15 +30,15 @@ from .session import changes_state
 from .shell import missing_commands, sanitize, split_records, strip_echo
 from .tas import find_frame
 from . import userfs
-from .userfs import FS_NAME, Pending, StateDir, lock_state, mount_lines, quote, read_saved, refresh_code_dir
+from .userfs import FS_NAME, Pending, StateDir, lock_state, quote, read_saved, refresh_code_dir
 
 # kernel limits (kernel/microkernel.c): NINODE 32, NAMELEN 16, FCAP 1024, ARGCAP 512 (one input line, 511 bytes usable)
 LINE_MAX, FILE_MAX, NAME_MAX = 511, 1024, 15
-# What limits a session is memory: the engine holds about 0.55 GB per million context tokens (the misread past 3.7M tokens
-# was fixed in #14). Both limits count from the context right after the open, so a big mount does not refresh at every line:
-# past REFRESH_TOKENS more (about 2 GB) the session is synced and reopened from the state dir, which drops the scratch turns;
-# one turn may add up to HARD_TOKENS (about 5.5 GB). Pending lines that cost more than PENDING_SYNC_TOKENS are synced.
-REFRESH_TOKENS, HARD_TOKENS, PENDING_SYNC_TOKENS = 4_000_000, 10_000_000, 3_000_000
+# The engine ends a session at 50M tokens (--max-gen). Both limits count from the context right after the open and keep under it:
+# past REFRESH_TOKENS more the session is synced and reopened from the state dir, which drops the scratch turns (0.1 s); one
+# turn may add up to HARD_TOKENS (half a second). Memory is about 6 MB per million tokens on the compiled circuit (550 MB on
+# the generic engine, --no-fused). Pending lines that cost more than PENDING_SYNC_TOKENS are synced.
+REFRESH_TOKENS, HARD_TOKENS, PENDING_SYNC_TOKENS = 15_000_000, 25_000_000, 3_000_000
 BUILD_FIXED_TOKENS, BUILD_LINE_TOKENS = 600_000, 90_000   # measured: tc ~150k, tas ~280k, one echo line ~25k + ~1k per char
 MAX_SCAN_DIRS = 64                                        # the kernel has 32 inodes; a scan never lists more than this
 SCRATCH_C, SCRATCH_S = "/tmp/_b.c", "/tmp/_b.s"
@@ -130,6 +130,7 @@ class Runtime:
         self._st = threading.Lock()         # tiny: what paths() / stats() / cancel() read, never held across the engine
         self._busy = None                   # name of the running operation
         self._op_id = 0
+        self._cancelled = 0                 # id of the last operation a cancel was asked for
         self._cancellable = False           # True while a user-visible kernel turn may be aborted by cancel()
         self._closed = False
         self._dirs: dict[str, list[str]] = {}
@@ -140,7 +141,6 @@ class Runtime:
         self._ctx = self._base_ctx = 0
         self.pending = Pending(self.state.pending_path)
         self._tag = ""                      # UserFS.tag of the saved state the pending lines ran on
-        self._keep_engine = False           # the saved files are too big to load again: no refresh
         self._npend = self._pend_tokens = 0
         self.shell = None
         self._lockfd = lock_state(self.state)
@@ -327,14 +327,10 @@ class Runtime:
         return st["stdout"]
 
     def _budget(self):
-        """Tokens one turn may use: the user's limit, but never past HARD_TOKENS (memory). A tool that loops for ever would
-        otherwise fill the machine long before a larger limit stops it."""
+        """Tokens one turn may use: the user's limit, but never past HARD_TOKENS: a tool that loops for ever must not end
+        the session at the engine's --max-gen."""
         room = max(self._base_ctx + HARD_TOKENS - self._ctx, 100_000)
         return min(self.turn_max, room) if self.turn_max else room
-
-    def _saved_bytes(self):
-        """What mounting the saved user-fs.tmk would inject."""
-        return mount_lines(read_saved(self.state))[1]
 
     def _refresh(self, extra=0):
         """Sync and open a fresh engine on the state dir when the context has grown past REFRESH_TOKENS, or when the engine
@@ -342,22 +338,14 @@ class Runtime:
         sh = self.shell.sh
         grown = self._ctx - self._base_ctx
         dead = sh.dead
-        if not dead and (self._keep_engine or grown <= 0 or (grown <= REFRESH_TOKENS and grown + extra <= HARD_TOKENS)):
+        if not dead and (grown <= 0 or (grown <= REFRESH_TOKENS and grown + extra <= HARD_TOKENS)):
             return
         if dead:
-            sh.kill()   # an interrupted engine is still running
-            if (need := self._saved_bytes()) > userfs.MOUNT_BYTE_BUDGET:
-                raise MountTooBig(self.state, need)
             self._note("the engine had stopped; the session was restored from the saved files and the commands run since")
         else:
             with contextlib.suppress(RuntimeError, OSError, ValueError, EOFError):
                 self._sync()   # a failed sync leaves the pending lines, which the new engine runs again
-            if (need := self._saved_bytes()) > userfs.MOUNT_BYTE_BUDGET:
-                self._keep_engine = True
-                self._note(f"the saved files are too big to load again ({need} bytes, the limit is {userfs.MOUNT_BYTE_BUDGET}), so "
-                           "the session keeps its engine and is not refreshed: its memory keeps growing")
-                return
-            sh.kill()
+        sh.kill()   # an interrupted engine is still running
         self._open()
         with self._st:
             self._stats["refreshes"] += 1
@@ -440,18 +428,22 @@ class Runtime:
             try:
                 with self._armed() as sh, self._cancellable_turns():
                     for c in cmds:
+                        self._stop_if_cancelled()
                         err = strip_echo(self._raw(sh, c)["stdout"]).strip()
                         if err:
                             return fail("write", err)
                     stage = "tc"
+                    self._stop_if_cancelled()
                     err = strip_echo(self._raw(sh, f"tc {SCRATCH_C} -n {name} -o {SCRATCH_S}")["stdout"]).strip()
                     if err:
                         return fail("tc", err)
                     stage = "tas"
+                    self._stop_if_cancelled()
                     out = self._raw(sh, f"tas {SCRATCH_S}")["stdout"]
                     frame = find_frame(out)
                     if frame is None:
                         return fail("tas", strip_echo(out).strip() or "tas produced no frame")
+                    self._stop_if_cancelled()
                     rec = self.shell.splice_frame(frame)   # verifier + dry-run gate + POST + live splice, journaled
                     post = rec.get("post")
                     if post is not None:
@@ -570,13 +562,18 @@ class Runtime:
         """Abort the running kernel turn from any thread; its state is rolled back and run() reports aborted == "cancelled".
         False when nothing is running. A cancel never hits a later operation, but it does not end with one turn: it keeps
         going until the operation does, so a cancel that arrives between two turns of a build, or just as one ends, stops the
-        next turn of that same build."""
+        next turn of that same build. A turn can be over before the signal reaches it, so build() also asks between its steps."""
         with self._st:
             if self._busy is None:
                 return False
-            op = self._op_id
+            op = self._cancelled = self._op_id
         threading.Thread(target=self._cancel_until_taken, args=(op,), daemon=True).start()
         return True
+
+    def _stop_if_cancelled(self):
+        with self._st:
+            if self._cancelled == self._op_id:
+                raise Aborted("cancelled")
 
     def _cancel_until_taken(self, op):
         while True:

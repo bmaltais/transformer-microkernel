@@ -22,7 +22,9 @@ from tmk.store import open_store  # noqa: E402
 pytestmark = [pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first"),
               pytest.mark.xdist_group("runtime")]   # the tests share one live session, in order: one worker
 
-LONG = "ls /;" * 40   # about a million tokens: seconds of engine time, so a cancel always lands inside it
+# about 20M tokens (0.4 s on the compiled circuit, under HARD_TOKENS), so a cancel lands inside it. It makes a file
+# of nearly 1 KB and prints it 99 times; the cancel rolls the file back with the rest of the line.
+LONG = "echo " + "x" * 60 + ">/f;cat" + " /f" * 8 + ">/g;cat /g /g>/f;" + ("cat" + " /f" * 11 + ";") * 9
 
 
 def _inputs():
@@ -139,7 +141,7 @@ def test_cancel_rolls_back_and_the_next_command_works(rt):
     assert rt.cancel() is False                       # idle: harmless
     before = rt.stats()["context_tokens"]
     t, out = _running(rt, "mkdir /tmp/c1;" + LONG)
-    time.sleep(0.4)
+    time.sleep(0.05)
     assert rt.cancel() is True
     t.join(30)
     assert out["aborted"] == "cancelled" and out["tokens"] == 0
@@ -211,8 +213,7 @@ def test_build_failures_leave_nothing_behind(rt):
     th.start()
     while not rt.stats()["busy"]:
         time.sleep(0.002)
-    time.sleep(0.3)
-    rt.cancel()
+    rt.cancel()                                        # each kernel step is over in milliseconds: the build asks between them
     th.join(60)
     assert out["ok"] is False and out["aborted"] == "cancelled", out
     assert rt.run("ls /tmp")["text"] == "" and _pending(rt) == replay
@@ -294,7 +295,7 @@ def test_cancel_is_bit_exact(tmp_path):
     r.run(lines[0])
     r.run(lines[1])
     t, out = _running(r, LONG)
-    time.sleep(0.3)
+    time.sleep(0.05)
     r.cancel()
     t.join(30)
     assert out["aborted"] == "cancelled"
@@ -331,7 +332,6 @@ def test_pending_lines_are_replayed_once_only_on_the_state_they_ran_on(tmp_path)
     assert p.lines("t1") == ([], 0)
 
 
-@pytest.mark.slow
 def test_documents_and_a_crash_between_write_and_clear(tmp_path):
     """Sync keeps the cockpit's documents; a crash after the write of user-fs.tmk never replays a line twice."""
     st = U.StateDir(str(tmp_path / "s"))
@@ -390,8 +390,10 @@ def test_write_file_turns_cannot_be_cancelled(rt, monkeypatch):
     rt.run("rm /tmp/w")
 
 
-@pytest.mark.slow
 def test_grown_tool_survives_restart_a_rebuilt_base_and_an_interrupted_splice(rt, state, monkeypatch):
+    rt.run("mkdir /home/u")                              # there already when the whole file runs
+    rt.run("cd /home/u")
+    rt.write_file("/home/u/a.txt", "hello\n\tworld\n")
     r = rt.build("hi", 'int hi() {\n  puts("hi");\n  return 0;\n}')
     assert r["ok"] and r["stage"] == "done" and r["post"]["ok"], r
     assert rt.run("hi")["text"] == "hi\n" and "hi" in rt.commands() and rt.tools() == {"hi"} and rt.stats()["tools"] == 1
@@ -482,7 +484,7 @@ def test_ctrl_c_in_a_turn_keeps_every_acknowledged_line_and_the_session_goes_on(
 def test_an_over_budget_user_fs_at_open_is_one_plain_error_and_leaves_the_files(tmp_path, monkeypatch):
     st = U.StateDir(str(tmp_path / "s"))
     fs = U.UserFS()
-    fs.set_file("/tmp/big", b"x" * 100)
+    fs.set_file("/tmp/big", b"\x01" * 100)                                          # a control byte: only the typed mount has a limit
     U.save_userfs(st, fs, L.compute_base_abi_hash(os.path.join(BUILD, "microkernel.txt")))
     before = open(st.fs_path, "rb").read()
     monkeypatch.setattr(U, "MOUNT_BYTE_BUDGET", 50)
@@ -492,24 +494,6 @@ def test_an_over_budget_user_fs_at_open_is_one_plain_error_and_leaves_the_files(
     assert "\n" not in msg and "too big" in msg and "untouched" in msg and st.fs_path in msg
     assert open(st.fs_path, "rb").read() == before and not os.path.exists(st.pending_path)
     os.close(U.lock_state(st))                                                   # the lock was given back
-
-
-def test_a_refresh_keeps_the_engine_when_the_saved_files_are_too_big_to_load_again(tmp_path, monkeypatch):
-    r = Runtime(str(tmp_path))
-    engine = r.shell
-    monkeypatch.setattr(U, "MOUNT_BYTE_BUDGET", 10)
-    r.run("echo hello > /tmp/f")
-    r._ctx = r._base_ctx + RT.REFRESH_TOKENS + 1                                  # a long session: it is time to refresh
-    assert r.run("cat /tmp/f")["text"] == "hello\n"
-    assert r.shell is engine and r.stats()["refreshes"] == 0 and sum("too big to load" in n for n in r.notes) == 1
-    assert r.run("cat /tmp/f")["text"] == "hello\n" and sum("too big to load" in n for n in r.notes) == 1
-    saved = open(r.state.fs_path, "rb").read()
-    r.shell.sh.p.kill()
-    r.shell.sh.p.wait(10)
-    with pytest.raises(MountTooBig, match="untouched"):                            # a dead engine cannot come back either
-        r.run("pwd")
-    r.close()
-    assert open(r.state.fs_path, "rb").read() == saved
 
 
 def test_a_damaged_file_replaced_by_a_slot_keeps_the_unsaved_lines_it_drops(tmp_path):

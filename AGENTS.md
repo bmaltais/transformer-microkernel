@@ -20,16 +20,17 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
 | Path | What |
 |---|---|
 | `kernel/microkernel.c`, `kernel/builtins/*.c` | the kernel and one file per command (`builtins.txt` is the dispatch order) |
-| `engine/` | the C++ inference engine |
-| `tmk/kernel.py`, `bake.py`, `splice.py`, `tas.py` | compile, bake, splice, verify |
-| `tmk/layers.py`, `userfs.py` | the `TMK2` container and the state directory (`user-fs.tmk`, `user-code.tmk`, `slots/`) |
+| `engine/` | `tmk_engine.cpp` (sparse engine, wait_input, live splice, watchdog, `--boot-checkpoint`, `peek`/`poke`), `fused.h` (runtime of the circuit that `tmk/fuse.py` compiles from the weights), `tmk_cuda.cu` + `cuda_host.h` (the same circuit on the GPU for batch sessions, `--device cpu\|cuda\|auto`), `fast_head.h` (exact vector CHT attention) |
+| `tmk/kernel.py`, `bake.py`, `fuse.py`, `splice.py`, `tas.py` | compile, bake, compile the weights into a circuit, splice, verify |
+| `tmk/layers.py`, `userfs.py`, `dma.py` | the `TMK2` container and the state directory (`user-fs.tmk`, `user-code.tmk`, `slots/`), and direct access to the ramfs tables |
 | `tmk/shell.py`, `session.py`, `console.py`, `ssh_server.py` | one live engine and its consoles |
 | `tmk/evolve.py`, `selfcheck.py` | growing code, its gates, and POST |
 | `tmk/cockpit.py` and its neighbours | the cockpit: see the diagram in ARCHITECTURE.md |
 
 ## Rules that must hold
-1. **Bit-exact.** The engine's token trace equals the reference interpreter's. An engine change runs
-   `tests/test_bit_exact.py` and `tests/test_fast_engine.py`.
+1. **Bit-exact.** The engine's token trace equals the reference interpreter's, with and without `--no-fused` (the generic sparse path)
+   and `--no-fastpath` (the dense oracle). An engine change runs
+   `tests/test_bit_exact.py`, `tests/test_fast_engine.py` and `tests/test_fused.py`.
 2. **Base ROM is immutable.** `build-out/` (`base.tmk`) changes only through `git pull` + `./build.sh`. A user session never writes it; user tools go to the state dir (`code/`, `user-code.tmk`).
 3. **New code passes every gate**: `tc`, the `tas` verifier, the dry run, POST (`post <nonce>`), and it can be rolled back.
    `post` is a reserved name and `post.c` is pinned by hash.
@@ -42,8 +43,9 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
 
 ## Known limits
 - ramfs: 32 inodes x 1 KiB per file; command line 511 bytes.
-- A session ends at 50M generated tokens (the engine's `--max-gen`), about 25 KB of typed commands. The `user-fs.tmk` mount is capped at `MOUNT_BYTE_BUDGET` (`tmk/userfs.py`): over it the mount is refused up front and nothing is written back.
-- Context costs about 0.5 GB per million tokens. The cockpit reboots its session from the state directory before it grows large.
+- A session ends at 50M generated tokens (the engine's `--max-gen`), about 25 KB of typed commands. `user-fs.tmk` is mounted and read back by writing the ramfs tables in RAM (`tmk/dma.py`, no tokens, anything the ramfs holds). Only a state it cannot represent (name over 15 bytes, control bytes in a file, ...) is typed, capped at `MOUNT_BYTE_BUDGET` (`tmk/userfs.py`).
+- Context costs about 6 MB per million tokens on the compiled circuit, 550 MB with `--no-fused`. The cockpit reopens its session
+  from the state directory before it nears the 50M cap.
 
 ## How to
 - **Add a builtin to the base kernel:** write `kernel/builtins/<name>.c` with `static int cmd_<name>(void)`, add the name to

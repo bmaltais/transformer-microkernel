@@ -30,12 +30,13 @@ def test_fast_head_parity_vs_hull(tmp_path, shift, full):                       
 
 
 @pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
-def test_live_armed_turns_bit_exact():
+@pytest.mark.parametrize("engine_args", [(), ("--no-fused",)])
+def test_live_armed_turns_bit_exact(engine_args):
     """Armed turns committed, restored (\x01restore) and aborted (watchdog) leave the live session exactly where the
     reference interpreter says the surviving lines put it."""
     from tmk.shell import LiveShell
 
-    with LiveShell() as s:
+    with LiveShell(extra_args=engine_args) as s:
         s.run("mkdir /tmp/a")
         s.set_limit(10_000_000, 0)
         s.run("echo kept > /tmp/a/f")        # armed, committed by the next armed line
@@ -54,7 +55,8 @@ def test_live_armed_turns_bit_exact():
 
 
 @pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
-def test_boot_checkpoint_resume_bit_exact_and_invalidation(tmp_path):
+@pytest.mark.parametrize("engine_args", [(), ("--no-fused",)])
+def test_boot_checkpoint_resume_bit_exact_and_invalidation(tmp_path, engine_args):
     """Post-boot checkpoint: a resumed session is bit-identical to a booted one; a changed model/program (mtime) or a
     corrupt file is never loaded (the engine boots normally and rewrites it)."""
     import shutil
@@ -67,7 +69,7 @@ def test_boot_checkpoint_resume_bit_exact_and_invalidation(tmp_path):
     ck = str(tmp_path / "boot.ckpt")
 
     def session(checkpoint):
-        with LiveShell(model=str(model), program=str(prog), checkpoint=checkpoint) as s:
+        with LiveShell(model=str(model), program=str(prog), checkpoint=checkpoint, extra_args=engine_args) as s:
             state = s.boot.get("checkpoint")
             outs = [s.run(ln)["stdout"] for ln in ("echo hi", "mkdir /tmp/c", "ls /tmp")]
             r = s.close()

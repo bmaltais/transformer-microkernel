@@ -17,8 +17,9 @@ State dir = $TMK_STATE_DIR, else $XDG_DATA_HOME/tmk-os/default (XDG default ~/.l
 user-fs.tmk payload is sparse and address-keyed: one entry per live path (the ramfs address), sorted. Overwriting a
 file replaces its entry, deleting removes it; each sync rewrites the layer atomically from the live table, so the
 file is always exactly the live state (no append log, tombstones or GC). Load = mount: the entries are written
-straight into the live kernel ramfs after boot (base boot checkpoint first, untouched) with the kernel's own
-mkdir / echo / write builtins; nothing is added to the shell history or replay log."""
+straight into the live kernel ramfs after boot (base boot checkpoint first, untouched): by writing its tables in RAM
+(tmk/dma.py), else with the kernel's own mkdir / echo / write builtins; nothing is added to the shell history or replay
+log. cache/ also holds the post-mount checkpoints (mount-<tag>.ckpt, newest two)."""
 
 from __future__ import annotations
 
@@ -41,9 +42,8 @@ K_DIR, K_FILE, K_DOC = 0, 1, 2   # K_DOC: a host document (cockpit /ui, /memory)
 LINE_MAX = 440   # bytes per injected command line (kernel line buffer is 511)
 BASE_DIRS = ("/tmp", "/home")
 UFS_MAGIC = b"UFS1"
-# A mounted byte costs about 1,200 tokens, and the engine holds about 0.5 GB per million tokens and ends a session at 50M
-# (--max-gen): this budget is about 10 GB and two minutes. A larger mount is refused up front (user-fs.tmk untouched, no
-# write-back).
+# Typed mount only (tmk/dma.py has no such limit): a typed byte costs about 2,000 tokens and a session ends at 50M
+# (--max-gen), so a larger mount is refused up front (user-fs.tmk untouched, no write-back).
 MOUNT_BYTE_BUDGET = 16_000
 
 
@@ -449,9 +449,13 @@ def _batch(sh, cmds):
 
 def dump_live(sh) -> UserFS:
     """Read the live kernel ramfs (ls walk + stat + cat; 'persist' hex for anything that is not plain text). Every
-    dump turn is read-only and restored away afterwards (zero net context growth)."""
+    dump turn is read-only and restored away afterwards (zero net context growth). tmk/dma.py reads the tables directly
+    when it can."""
+    from . import dma
     from .splice import parse_wfs_frames
 
+    if (direct := dma.dump(sh)) is not None:
+        return direct
     fs = UserFS()
     queue = ["/"]
     while queue:
@@ -529,8 +533,14 @@ def file_cmds(path, data: bytes):
     return cmds
 
 
-def mount_lines(fs: UserFS):
-    """(the mount's input lines, the bytes they inject)."""
+def mount_live(sh, fs: UserFS):
+    """Write the overlay into the live ramfs on top of the post-boot base state. Returns stats. Typed into the shell
+    (about 2,000 tokens a byte) only when tmk/dma.py cannot write the tables directly."""
+    from . import dma
+
+    if (stats := dma.mount(sh, fs)) is not None:
+        return stats
+    t0 = time.time()
     dirs = sorted((p for p, (k, _) in fs.entries.items() if k == K_DIR and p not in BASE_DIRS), key=lambda p: (p.count("/"), p))
     cmds = ["mkdir " + quote(d) for d in dirs]
     for p, d in sorted(fs.files().items()):
@@ -538,15 +548,8 @@ def mount_lines(fs: UserFS):
     if fs.cwd and fs.cwd != "/":
         cmds.append("cd " + quote(fs.cwd))
     groups = _lines(cmds)
-    return groups, sum(len("; ".join(g).encode()) + 1 for g in groups)
-
-
-def mount_live(sh, fs: UserFS):
-    """Write the overlay into the live ramfs on top of the post-boot base state. Returns stats. An over-budget mount is refused
-    before anything is written: errors says so and "bytes" holds what it needs."""
-    t0 = time.time()
-    groups, need = mount_lines(fs)
-    if need > MOUNT_BYTE_BUDGET:
+    need = sum(len("; ".join(g).encode()) + 1 for g in groups)
+    if need > MOUNT_BYTE_BUDGET:   # refused before anything is written
         return {"entries": len(fs.entries), "lines": 0, "tokens": 0, "seconds": round(time.time() - t0, 3), "bytes": need,
                 "errors": [f"mount needs {need} injected bytes > session budget {MOUNT_BYTE_BUDGET} (not mounted)"]}
     tok, errors, ctx = 0, [], None

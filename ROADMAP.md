@@ -136,7 +136,19 @@ Bit-exact engine speedups (token traces identical to the previous engine and the
 - [x] Post-boot checkpoint: `tmk_engine --boot-checkpoint PATH` resumes at the first wait point (key: model + program
   size/mtime, program sha256, boot prompt, format; corrupt/stale files are ignored and rewritten); `LiveShell` uses
   `build-out/ckpt/boot-<tag>.ckpt` by default (`TMK_BOOT_CHECKPOINT=0` disables). Cold boot 0.90 s -> 0.06 s.
-- [ ] Further hot-loop work (remaining profile: attention insert/query on the multiset memory heads, LM head, FFN).
+- [x] **Circuit engine** (`tmk/fuse.py`, `engine/fused.h`): `build.sh` executes the non-ROM weights symbolically, checks the
+  structure it relies on, and emits integer code specialised per opcode (about 115 operations and 8 lookup tables). The engine
+  uses it only when the hash of the loaded weights matches; otherwise, and with `--no-fused`, the generic sparse path runs.
+  One core: 137k -> 53M tokens/s. Same tokens as `--no-fastpath`; far addresses, where the dense engine's float64 runs out, are
+  checked against the reference interpreter (`tests/test_fused.py`).
+- [x] **Direct mount** (`tmk/dma.py`, engine commands `peek` / `poke` / `save`): `user-fs.tmk` is written into the ramfs tables in
+  RAM and read back the same way, with no tokens and no size cap below the ramfs itself. 16 KB: 360 s typed -> 1 ms. A
+  post-mount checkpoint (`cache/mount-<tag>.ckpt`, tag = base ABI + mounted state) resumes a warm start.
+- [x] **CUDA kernel** (`engine/tmk_cuda.cu`, optional `build-out/libtmk_cuda.so`): the same circuit with one GPU thread per batch
+  session and all state in VRAM; launches stay near 15 ms because the desktop shares the GPU. `--device auto` uses it only for
+  large batches (from about 230 sessions at 12 jobs), since one GPU thread is about 60 times slower than a CPU core. A session
+  that outgrows its VRAM window runs again on the CPU.
+- [ ] Additive 32-bit word operations and superinstructions (Workstream 2 of #8): changes the Base ROM, so on its own.
 
 ## Milestone 2: Base ROM + TMK2 layers + user-fs overlay ([#7](https://github.com/bmaltais/transformer-microkernel/issues/7), slim) - done (on `main` at `cdb3422`)
 
@@ -169,8 +181,8 @@ router with its scorecard, images and files, growing commands through `tc`, two-
 
 Open:
 - [ ] Replace a grown command under its own name. Today the first splice of a name wins, so `build` refuses it.
-- [ ] Once the direct memory mount of #8 lands (no tokens per file byte), drop the mount budget's use in the cockpit and simplify
-  `pending.json` and the directory scan.
+- [ ] A save now takes 1 ms: save after every line instead of keeping `pending.json`, and read the directory tables instead of
+  running `ls` for completion.
 - [ ] `ls -l` in the kernel itself. Today the host combines the kernel's `ls` and `stat`.
 
 ## Milestones 4-5 ([#11](https://github.com/bmaltais/transformer-microkernel/issues/11), [#12](https://github.com/bmaltais/transformer-microkernel/issues/12))
@@ -181,7 +193,7 @@ Planned, not started. Details and security invariants: [docs/ARCHITECTURE.md](do
 
 - Core / governance & runtime: `security.tmk` (security & privacy gate right above `base.tmk`), `policy.tmk`
   (`strict` / `dev` / `offline` capability profiles), `context.tmk` (short-TTL world state), `trace.tmk` (episodic log for sleep distillation).
-- Typed `PACK` subtypes: `voice.tmk`, `vision.tmk`, `style.tmk`, `bridge.tmk`.
+- Typed `PACK` subtypes: `voice.tmk`, `vision.tmk`, `style.tmk`, `bridge.tmk`, `forge.tmk`.
 - **M3 (#10)**: design the cockpit and multi-brain router behind the `security.tmk` boundary. Remote brains and `--net`
   go through egress scrubbing, and inputs carry provenance/trust tags. `policy.tmk` profiles govern filesystem, network and
   spend caps for cockpit actions. `style.tmk` shapes the cockpit/canvas, and `bridge.tmk` holds host-tool adapters.
