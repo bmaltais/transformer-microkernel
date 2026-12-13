@@ -30,6 +30,7 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
 | `tmk/evolve.py`, `selfcheck.py` | growing code, its gates, and POST |
 | `tmk/cockpit.py` and its neighbours | the cockpit: see the diagram in ARCHITECTURE.md |
 | `tmk/assoc.py`, `reflex.py`, `memory.py` | M4: the associative layer (`TMK2` files `reflex.tmk`, `memory.tmk` in the state dir) and the two layers on it. The lookup runs on the host. |
+| `tmk/trace.py`, `jsonlayer.py`, `sleep.py`, `evo.py`, `shadow.py` | M5: `trace.tmk` (typed turns, no outputs) and `evo.tmk` (the lineage) as JSON in a `TMK2` file; the idle pass that turns the trace into reflexes and facts; the arena where brains compete to improve a tool; a copy of the state to try things in. `packs/pseudo/pseudo.c` is the pseudocode compiler (Tiny C) that `:compile` builds. |
 
 ## Rules that must hold
 1. **Bit-exact.** The engine's token trace equals the reference interpreter's, with and without `--no-fused` (the generic sparse path)
@@ -42,7 +43,7 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
 5. **Control bytes are protocol.** `0x01 0x04 0x05 0x15 0x1e` carry meaning between engine and host; text from outside goes
    through `sanitize()`.
 6. **Secrets stay in the environment.** Config names the variable; errors, logs and stored documents never hold the value.
-7. **TMK2 header contract** (`tmk/layers.py`): 64-byte header (magic, format/ABI version, `layer_type` BASE=0 USER_FS=1 USER_CODE=2 REFLEX=3 MEMORY=4 EVO=5 PACK=6, `base_abi_hash`, payload size, checksum). New layers add a type; they do not change the header. Loads are bounds-checked; writes are atomic.
+7. **TMK2 header contract** (`tmk/layers.py`): 64-byte header (magic, format/ABI version, `layer_type` BASE=0 USER_FS=1 USER_CODE=2 REFLEX=3 MEMORY=4 EVO=5 PACK=6 TRACE=10, `base_abi_hash`, payload size, checksum). New layers add a type; they do not change the header. Loads are bounds-checked; writes are atomic.
 8. **State-dir isolation.** User state (`--state-dir`, default `$XDG_DATA_HOME/tmk-os/default`) lives outside the repo. Never overwrite `user-fs.tmk` with a partial state: a failed mount disables write-back, and a bad layer is quarantined under a unique name.
 9. **One place per machine question.** Every engine start takes its device and fastpath flags from `hardware.engine_args()`: never thread a
    parameter for them. An OS-specific call goes in `engine/platform.h` or `tmk/hostos.py`. The engine reads and writes files as bytes.
@@ -55,6 +56,27 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
    writer needs the same test as `tests/test_reflex_memory.py` (hostile page, mini-app, secret). Forgetting erases only on an exact hit (id, subject
    or whole text), writes the files first and the in-memory layer last, and must reach the layer files, their rollback slots and quarantined copies
    (and delete the undecodable ones), the history and the cockpit's in-memory turns. A change of the facts puts every reflex on probation.
+   `:forget TEXT` also removes the trace records that mention the text; English "forget X" acts only on a stored fact or learned line (it may be a
+   request for the brain: "forget the last commit"), so a text only the trace holds needs `:forget`.
+   **Sleep is a writer too** (`tmk/sleep.py`): it adds a fact only from one KEYBOARD-trust typed line, quoted word for word with its negation, never a
+   question or an "if" line, and only ADDS (it never replaces or evicts); it makes a reflex live only when a fresh answer to the line gives the
+   same commands, and nothing below MODEL trust. It writes only inside `Cockpit._commit`, which holds the turn lock for milliseconds and gives
+   up when a turn is on, and checks again that the record it worked from still stands. A memory change it could not write is taken out again,
+   so memory says what the report says. A pass asks each line of the brain that answered it, never another. `:forget` reaches `trace.tmk`
+   before it changes memory (the file has no rollback slot and a damaged one is deleted) and removes every record that mentions its text, fact or
+   not, so a fact cannot come back from a trace record. Limits: a trace record keeps the line and commands the user typed in the clear, the
+   file is not encrypted, and the last 3 seconds of turns are lost in a kill (the file is written on a timer, not per turn).
+12. **Only proven winners reach the live tools** (`tmk/evo.py`). The judge is never a brain: a case is a command of the trace or an example the user
+   typed, and the expected output is what the current tool prints or what the user wrote; nothing a brain says is evidence. A brain sees the
+   source of the tool, or the task and the FIRST example, and no other case. A round whose expected outputs could not reject a program that
+   prints one constant is refused before a brain is asked: fewer than two different non-empty outputs for an optimization, fewer than two
+   examples with different outputs for a new tool. A candidate is built and run in a copy of the state (`tmk/shadow.py`), never in the live one; the winner goes in through
+   `Runtime.swap_tools`, which checks it cold and puts the old files back on any failure. The run, with its before and after entries, is written
+   to `evo.tmk` before `swap_tools` (and the tool is not installed when that write fails); at the next start a pending run is settled against
+   the live journal, so an installed tool always has its `:devolve`. Evo never touches a base command, a reserved name, an
+   entry without its source or a tool of a pack, and `:evolve`, `:devolve`, `:sleep` and `:compile` are reached only by a typed meta line: never
+   a brain action, a UI callback or a mini-app. `:compile` builds the compiler `pseudo` only from `packs/pseudo/pseudo.c` and refuses a tool of
+   that name that the user built.
 
 ## Known limits
 - ramfs: 32 inodes x 128 KiB per file (FCAP), pipes 128 KiB, command line 511 bytes. The buffers sit at fixed addresses from 0x20000
@@ -80,6 +102,10 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
   RAM (a wild pointer, an index past an array, a write into `argv` change nothing); loads are not checked. The exit status
   (`return n`) is not shown by the kernel's shell.
 
+- **Evolution and `:forget`:** `:forget` does not reach what the brains wrote as tools: the Tiny C source in a journal entry (`"source"`), its rollback
+  slots (`slots/ext_tools.json.N`) and `evo.tmk` (which holds the entries before and after, but no text the user typed). A fact that a source
+  holds stays until that tool is removed.
+
 - **M4 layers:** a reflex replays fixed commands, so it can be stale when a folder's content changed (`?line` asks a brain again). `reflex.tmk` and
   `memory.tmk` are not encrypted. Remembered facts go to the brain you configured, in the prompt. A forget cannot reach text a brain already
   received, pinned UIs, kernel files and notes that hold the fact, or SSD blocks. The secret check catches what looks like a secret; it is not a guarantee.
@@ -95,6 +121,11 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
   `#include`. The whole subset is in the comment at the top of `kernel/builtins/tc.c`; the prompt for a model that writes tools is
   `SYSTEM` in `tmk/cockpit.py` (keep both true together: `tests/test_tc_tools.py` builds the prompt's example). Check a tool as
   `tests/test_tc_tools.py` does: compute the expected output in Python, run it through the real engine.
+- **Add a kind of evolution case:** a `_Case` in `tmk/evo.py` has the kernel lines to run, which of them run the tool, the folder, and the expected
+  output of each judged line. Its expectation must come from outside the brains (what the current tool prints, or what the user typed): add it
+  in `_trace_cases` or `_own_cases`, never from a brain's text, then a test in `tests/test_evo.py` with a candidate that is wrong only on that case.
+- **Evolution on a journal with repeats:** a name or a persisted path may be in `ext_tools.json` twice (first splice of a name wins, last persist of
+  a path wins). `swap_tools` keeps such repeats as they are and refuses new ones; evo acts on the first entry of a name (`evo._put`).
 - **Add a kind of brain:** one class with `ask()` in `tmk/brains.py`, and its keys in the registry.
 - **Add an action or a UI block:** `tmk/actions.py` or `tmk/ui_schema.py` first (validation and a test), then `cockpit.py`,
   then both frontends.

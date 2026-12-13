@@ -10,6 +10,7 @@
   uv run python run.py --interactive --evolve --proposer openai --proposer-url http://127.0.0.1:8080 --proposer-model qwen
   uv run python run.py --ssh                               # SSH console on 127.0.0.1:2222 (ssh -p 2222 127.0.0.1)
   uv run python run.py --tui                               # the cockpit in the terminal; --ui serves it in a browser (both: together)
+  uv run python run.py --tui --sleep 10                    # + learn from what you did when you have been away 10 minutes (calls a brain)
   uv run python run.py --hardware                          # what this machine has and what will run where
   uv run python run.py --cpu --interactive                 # never touch the GPU (--cuda: batches on the GPU; --no-fastpath: dense oracle)
 """
@@ -108,6 +109,8 @@ def cockpit_args(ap):
     ap.add_argument("--brains", default=None, help="brain registry (TOML; default <state-dir>/brains.toml, else the claude CLI if installed)")
     ap.add_argument("--net", action="store_true", help="allow the cockpit's curl and a brain's fetch (off by default)")
     ap.add_argument("--net-allow", action="append", default=[], metavar="HOST", help="host a brain may fetch (repeatable; needs --net)")
+    ap.add_argument("--sleep", type=int, default=None, metavar="MINUTES",
+                    help="when you have been away this long, learn from what you did (reflexes and facts); a pass may call a brain, so it is off without this")
 
 
 def cockpit_main(a):
@@ -255,6 +258,10 @@ def main():
         return
     if a.net_allow and not a.net:
         ap.error("--net-allow needs --net")
+    if a.sleep is not None and a.sleep < 1:
+        ap.error("--sleep MINUTES must be at least 1")
+    if a.sleep and not (a.tui or a.ui):
+        ap.error("--sleep belongs to the cockpit: add --tui or --ui")
     if not 0 <= a.ui_port <= 65535:
         ap.error("--ui-port must be between 0 and 65535")
     if not (0.0 < a.min_gain < 1.0):

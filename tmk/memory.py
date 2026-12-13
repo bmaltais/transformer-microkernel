@@ -104,6 +104,20 @@ class Memory:
         self._file = LayerFile(state, NAME, LayerType.MEMORY, base_abi, capacity, _valid, lambda v: [v["text"]])
         self._assoc, _, self.note = self._file.load()
 
+    def full(self):
+        """True when every slot holds a fact: the next new fact would evict one."""
+        return self.count() >= self._assoc.capacity
+
+    def would_replace(self, text):
+        """True when a fact with the subject of `text` exists and says something else: tell() would overwrite it."""
+        text = " ".join(text.split())
+        i = self._assoc.read(address_of(_split(text)))
+        return i is not None and _norm(self._assoc.slots[i].value["text"]) != _norm(text)
+
+    def erase(self, i):
+        """Take the fact with this id out of memory only (the layer file is not touched): for a fact whose write to the file failed."""
+        self._assoc.erase(i)
+
     def tell(self, text, pinned=True):
         """Remember a fact. Returns Told. ValueError (with the reason, never the secret) for a question, an empty or too long text, control
         characters or something that looks like a secret; LayerFull when every slot is pinned."""

@@ -368,3 +368,15 @@ def test_context_lists_ranked_facts_then_the_rest_newest_first_and_only_whole_fa
     assert m.context("anything", 0) == [] and [t for _, t in m.context("editor", 18)] == ["my editor is vim"]    # 17 + newline
     assert [t for _, t in m.context("editor", 36)] == ["my editor is vim", "my pet is a dog"]
     assert M.Memory(U.StateDir(st.path + "-empty"), H).context("x", 100) == []
+
+
+def test_full_and_would_replace_let_a_writer_that_must_not_evict_or_overwrite_decide_first(tmp_path):
+    mem = M.Memory(U.StateDir(str(tmp_path / "s")), H, capacity=2)
+    assert not mem.full() and not mem.would_replace("my editor is vim")
+    told = mem.tell("my editor is vim")
+    assert not mem.would_replace("my editor is vim") and not mem.would_replace("MY editor  is vim") and mem.would_replace("my editor is emacs")
+    assert not mem.would_replace("my shell is fish")
+    mem.tell("my shell is fish")
+    assert mem.full()
+    mem.erase(told.id)                                  # memory only: the file never held it
+    assert not mem.full() and mem.answer("my editor") is None and M.Memory(U.StateDir(str(tmp_path / "s")), H).count() == 0

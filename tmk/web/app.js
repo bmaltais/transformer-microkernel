@@ -152,6 +152,7 @@ function onEvent(ev) {
       add("ui", `Canvas: ${ev.payload && ev.payload.title}`);
       break;
     case "status":
+      if (!busy) { add("note", ev.text); break; }      // outside a turn (a sleep pass says what it learned): a line of its own
       if (!liveEl) liveEl = add("live", "");
       liveEl.textContent = ev.text;
       if (busy) { workText = ev.text; paintWorking(); }

@@ -447,6 +447,17 @@ def test_a_working_status_shows_a_moving_spinner_the_clock_and_what_the_brain_is
     run(go())
 
 
+def test_a_status_outside_a_turn_is_a_line_of_the_transcript():
+    """A sleep pass says what it learned while the user is away: the bar shows nothing when idle, so it must be a line."""
+    async def go():
+        c = FakeCockpit()
+        async with session(c) as (app, pilot):
+            c.emit("status", text="sleep: 1 reflex live (1 brain call)")
+            await until(pilot, lambda: "sleep: 1 reflex live" in shown(app), "the line")
+            assert app.status == "" and app.state() == "idle"
+    run(go())
+
+
 def test_a_brains_fetch_is_folded_to_a_few_lines_but_the_users_own_output_is_whole():
     async def go():
         c = FakeCockpit()

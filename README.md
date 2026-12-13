@@ -115,6 +115,7 @@ Interactive meta commands: `:stats`, `:ledger`, `:optimize NAME`, `:wait` (block
 uv run python run.py --tui          # in the terminal
 uv run python run.py --ui           # in a browser on this machine: open the URL it prints
 uv run python run.py --tui --ui     # both, on one session
+uv run python run.py --tui --sleep 10   # also learn from what you did after 10 minutes away (a pass may call a brain)
 ```
 
 Type what you like: `ls -al`, `Get-ChildItem` and `list the files with details` give the same listing without any LLM. What
@@ -146,6 +147,18 @@ built dice (dice)
   files, the rollback copies and the history, and the learned lines that share a word with it. What looks like a secret (a password,
   a key, a token) is refused; that is a filter, not a guarantee. A forget cannot reach text a brain already received, a pinned UI, a
   kernel file or note that holds the fact, or SSD blocks. The files (`reflex.tmk`, `memory.tmk`, mode 0600) are not encrypted.
+- **Sleep:** `:sleep` (or `--sleep MINUTES`, once you have been away that long) looks at what you typed lately: a reflex one agreeing answer
+  short gets its third answer asked for, and a fact you stated in passing ("my editor is vim") is kept, only when a brain quotes it word for word
+  from one of your lines. Each line goes back to the brain that answered it (one brain per pass for facts), at most 7 calls a pass, and it stops the
+  moment you type. After a pass that called a brain, `--sleep` waits until you did something before it asks again; `:sleep` can always retry. It
+  never replaces a fact, and on two facts about the same thing the newer line wins. `:forget TEXT` also removes every line of the record of
+  your lines (`trace.tmk`) that mentions the text, fact or not, and says how many. Without `--sleep` nothing runs on its own.
+- **Evolution:** `:evolve NAME` asks every brain for a cheaper version of a tool you grew; `:evolve NAME TASK -- COMMAND => OUTPUT -- COMMAND => OUTPUT` asks for a
+  new one (two examples with different outputs at least: a brain sees the first, never the others). A tool is made cheaper only when what
+  it prints on your commands and files has at least two different texts, so a program that prints one constant cannot win. Each answer is built and run in a throwaway copy of your state on your own commands (or your examples), and only a proven,
+  cheaper winner is installed. `:evolution` lists the rounds and `:devolve [NAME]` puts the old tool back. No brain judges anything.
+- **Pseudocode:** `:compile NAME FILE` turns indentation-based pseudocode in a kernel file into a tool, with no brain: the compiler is itself a
+  tool built from `packs/pseudo/pseudo.c` the first time.
 - **Keys:** Up/Down history, Ctrl+R search, Tab completion. Ctrl+C cancels the running turn and rolls the kernel back.
 - **Function keys** (`--tui`, listed in the bottom bar, also clickable): F1 help, F2 stats, F3 canvas (the UIs drawn so far and your pins),
   F4 brains, F5 layers and tools, F10 quit. The same key or Esc closes a panel. From 100 columns a panel opens beside the transcript,
@@ -286,6 +299,7 @@ tmk/ssh_server.py        SSH console bridge (asyncssh)
 tmk/cockpit.py           The cockpit core behind --tui (tmk/tui.py) and --ui (tmk/webui.py, tmk/web/); see docs/ARCHITECTURE.md
 tmk/metrics.py, theme.py Figures of the stats panel; colours and font of an Omarchy desktop
 tmk/assoc.py, reflex.py, memory.py   reflex.tmk and memory.tmk: the associative layer and the two layers on it (M4)
+tmk/trace.py, sleep.py, evo.py, shadow.py   trace.tmk, the idle passes, the arena and evo.tmk, copies of the state to try things in (M5)
 engine/tmk_engine.cpp    C++ inference engine (--threads / --jobs)
 engine/fused.h           Runtime of the compiled circuit
 engine/platform.h        Every OS call of the engine (Linux, macOS, Windows)

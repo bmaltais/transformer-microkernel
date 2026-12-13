@@ -19,11 +19,12 @@ bounds-checked. Writes go through temp file + fsync + rename, and the previous g
 | `user-fs.tmk` | USER_FS=1 | M2 | Sparse, address-keyed ramfs table (one entry per live path, plus cwd), and the cockpit's documents (pins, notes), which are never mounted. Rewritten atomically from the live table on `:sync` and on clean exit. Written straight into the ramfs tables after the base boot checkpoint (`tmk/dma.py`; typed into the shell only if the ramfs cannot hold it as is). A failed mount disables write-back. A layer that crashes the engine is quarantined, and the newest rollback slot is mounted. |
 | `user-code.tmk` | USER_CODE=2 | M2 | Metadata for user tools compiled in-weights from `/src/*.c` and `/src/builtins/*.c` (`tc` -> `tas` -> splice), stamped with `base_abi_hash`. On a mismatch the working kernel and `<state>/kernel` are reset to the new ROM (user builtins kept) and the sources are rebuilt. |
 | `reflex.tmk` | REFLEX=3 | M4 | Lines a brain answered with the same run commands three times: the next time the cockpit runs those commands itself, with no brain call. 256 slots. |
-| `memory.tmk` | MEMORY=4 | M4 | Short facts the user asked to be remembered ("my editor is vim"), overwritten in place, forgettable on request. 512 slots, 400 characters each. Consolidation from `trace.tmk` is M5. |
-| `evo.tmk` | EVO=5 | planned (M5) | Self-evolution lineage: candidates, fitness, promotions. |
+| `memory.tmk` | MEMORY=4 | M4 | Short facts the user asked to be remembered ("my editor is vim"), overwritten in place, forgettable on request. 512 slots, 400 characters each. Sleep adds facts from `trace.tmk` (M5). |
+| `trace.tmk` | TRACE=10 | M5 | One record per typed line that ran or was answered: line, folder, commands, brain, ok, corrected, trust, slept. No outputs. At most 500. No rollback slot (a forget has one file to clean). Mode 0600. |
+| `evo.tmk` | EVO=5 | M5 | The lineage of evolution rounds: per candidate brain, digest, tokens, verdict; the last three promotions keep the journal entry before and after. No text the user typed. |
 | `packs/*.tmk` | PACK=6 | planned (M5) | Shareable skill / tool packs, routed on demand. |
 
-State dir (`--state-dir`, default `$XDG_DATA_HOME/tmk-os/default`): `user-fs.tmk`, `user-code.tmk`, `reflex.tmk`, `memory.tmk`, `code/` (working
+State dir (`--state-dir`, default `$XDG_DATA_HOME/tmk-os/default`): `user-fs.tmk`, `user-code.tmk`, `reflex.tmk`, `memory.tmk`, `trace.tmk`, `evo.tmk`, `code/` (working
 kernel = ROM + spliced user tools), `kernel/` (sources for clang grows), `slots/` (rollback), `cache/` (boot checkpoints).
 
 ## Where it runs ([#17](https://github.com/bmaltais/transformer-microkernel/issues/17))
@@ -101,7 +102,9 @@ Both frontends only render events. An event is a JSON-able dict with `id` (incre
 ### `Cockpit` (tmk/cockpit.py)
 ```python
 class Busy(RuntimeError)                               # a turn is already running
-Cockpit(runtime, router, store, net=None, reflexes=None, memory=None)   # collaborators are passed in; tests pass fakes; None = layer off
+Cockpit(runtime, router, store, net=None, reflexes=None, memory=None, trace=None, reload=None, evolution=None)
+                                                       # collaborators are passed in; tests pass fakes; None = layer off.
+                                                       # Sleep needs trace and reload (a fresh (Reflexes, Memory) read from the files)
 open_cockpit(opts) -> Cockpit                          # builds the real ones from run.py options
 .subscribe(fn) -> unsubscribe                          # fn(event), called from the turn's thread
 .events(since=0) -> list[dict]                         # the last 500 events
@@ -111,12 +114,15 @@ open_cockpit(opts) -> Cockpit                          # builds the real ones fr
 .history -> list[str]                                  # persisted in /sys/history.json (last 2000)
 .complete(text) -> list[str]                           # candidates for the last word of text
 .telemetry() -> dict                                   # Runtime.stats() plus busy, brain, net, reflexes (live), reflex_hits,
-                                                       # brain_calls (every brain.ask), memories
+                                                       # brain_calls (every brain.ask), memories, sleep ("off", "waiting", "asleep")
 .layers() -> dict                                      # {"layers": [{"name", "type", "bytes"}], "tools": [names]}
 .pins() -> list[str]; .pin(ui, name); .open_pin(name) -> dict; .unpin(name)   # /ui/<name>.json
-.close()                                               # saves the history and both layers; both frontends show "saving..." meanwhile
+.start_sleep(minutes)                                  # an idle pass per idle period, on a thread (run.py --sleep); a status event says what it did
+.close()                                               # stops the sleep loop, saves the history and the layers; both frontends show "saving..." meanwhile
 ```
-Meta lines: `:pins :open :pin :unpin :notes :brains :stats :help` and, for M4, `:remember TEXT :recall WORDS :forget WHAT :memory :reflexes`.
+Meta lines: `:pins :open :pin :unpin :notes :brains :stats :help`, for M4 `:remember TEXT :recall WORDS :forget WHAT :memory :reflexes`, and for M5
+`:sleep :evolve NAME [TASK -- CMD => OUTPUT -- CMD => OUTPUT ...] :evolution :devolve [NAME] :compile NAME FILE`. The M5 lines are reached only by a typed line:
+no brain action, UI callback or mini-app can run them, because they change the tools or call brains.
 Documents go through `open_store(state)` (`tmk/store.py`): `/ui/...` and `/memory/...` live in `user-fs.tmk`, next to the files and
 never mounted; `/sys/...` (history, scorecard) is rewritten every turn and stays in `<state>/cockpit`.
 
@@ -321,7 +327,63 @@ to 1500 characters. The saved notes are ordered by the same content scoring, so 
 **Limits.** A reflex can be stale when the folder's content changed (it replays commands, not results): `?line` asks a brain again.
 `close()` saves the two layers only when no turn is still running.
 The files are not encrypted (planned with `security.tmk`). Remembered facts go to the brain you configured, in the prompt.
-Not done: `trace.tmk` and sleep consolidation (M5), parameterised reflexes ("first N lines of F"), inference inside the engine.
+Not done: parameterised reflexes ("first N lines of F"), inference inside the engine.
+
+### Sleep, evolution, pseudocode (M5, [#12](https://github.com/bmaltais/transformer-microkernel/issues/12))
+**Trace** (`tmk/trace.py`). `Cockpit._line` starts a record for a typed line without attachments that goes to the kernel, a reflex, a memory
+answer or a brain; the folder is the one from before the line ran. Never recorded: meta lines, UI callbacks, mini-apps, cancelled turns,
+lines refused as secrets, answers to a brain's question, English remember/recall/forget that the memory handled. A save of a full trace takes about 7 ms and a kernel
+line about 1, so the file is written 3 seconds after the first unsaved turn (`TRACE_SAVE_SECONDS`), at `:forget`, before a pass and at close:
+a kill loses the turns of the last 3 seconds. A line that does not encode as UTF-8 (a cut emoji: a lone surrogate) is never stored (the cockpit
+turns one into U+FFFD before anything sees it). `:forget` drops the records that share a distinctive word with the forgotten fact texts and,
+for an explicit `:forget TEXT`, every record that mentions TEXT (`assoc.mentions`), even when no fact matches: a fact only the trace holds
+would be stored by the next sleep. It says how many lines it removed, rewrites the file even when memory already dropped the record (a
+failed save of a pass), and writes it before memory; a write that fails forgets nothing ("try again").
+
+**Sleep** (`tmk/sleep.py`). `:sleep` is an ordinary turn (Ctrl+C cancels it); `--sleep MINUTES` runs the same pass on a thread when the user has
+been away that long and there is work (one pass per idle period). Order: facts (one brain call that may only answer `remember`, quoted from one
+KEYBOARD-trust line that is no question, with its negations; it only ADDS, never replaces, never evicts), then reflexes that lack one agreeing
+answer (asked again with the facts and the folder listing, no conversation; same commands make it live, others drop it), then a check that
+reads the files back and takes out what they do not hold, then the slept records are dropped unless they ran a grown tool. A line goes back to
+the brain its record names, never to whichever ranks first (a local brain's lines do not reach a cloud one): the facts call takes the brain of the
+newest eligible line and only that brain's lines, a reflex question the brain that gave its commands, and the records of a brain that is no
+longer configured are left alone, with no call. Of two quoted facts about the same thing the newer line wins. A transport failure counts against
+the brain on the scorecard, an answer does not (nobody judged it). The idle loop runs no second pass after one that called a brain until the user
+did something (`touch`): refused or unanswered lines would otherwise be asked again every period; `:sleep` can retry at any time.
+The pass writes only through `Cockpit._commit(fn)`: it takes the turn lock without waiting, runs `fn`, and gives up when a turn is on (the turn
+that IS the pass just runs it). A typed line, a UI event and `cancel()` stop the pass first (`IdleLoop.touch`); a turn that finds the lock taken
+waits up to 2 s only when no turn is running (`_running`, set under the same small lock that takes the turn lock), so two real turns are still
+`Busy` at once. `close()` cancels a running `:evolve` or `:sleep` and waits for it (`CLOSE_WAIT`) before it closes the engine; after it no turn starts. A commit checks again that its record, reflex and facts still
+stand, so a `:forget` between the brain's answer and the write wins. An idle pass that learned nothing says nothing; one that did is a `status`
+event outside a turn (the TUI prints it as a line, the web page as a note, `Metrics` ignores it). `telemetry()["sleep"]` is `off`, `waiting`
+(the user was here lately) or `asleep` (idle long enough for a pass).
+
+**Evolution** (`tmk/evo.py`, `tmk/shadow.py`, `Runtime.swap_tools`). `:evolve` is an ordinary turn: every brain is asked at once for Tiny C,
+each candidate is built in its own copy of the state and plays the same cases (the commands of `trace.tmk` that used the tool, the tool on files
+and standard input; or the user's examples). The judge is never a brain: the expected output is what the current tool prints, or the user's
+example. Fitness is generated tokens; an optimization must save 5 %. The current tool is measured first and the round is refused, before any
+brain is asked, when what it prints on the cases has fewer than two different non-empty texts (a program printing one constant would pass);
+a new tool needs two examples with different outputs, and a brain sees the first only. Only the winner reaches the live session, through
+`swap_tools`, and only if the tools did not change meanwhile. The run is written to `evo.tmk` (pending, with its before and after entries)
+before the swap, then finalised or withdrawn; a kill leaves a pending run, which the next start settles against the live journal (installed:
+an undoable promotion marked unchecked; not installed: withdrawn). An exception in the live check is a failed check and the old version is
+put back. A candidate that fails says why (`build`, `output`, `benchmark`, `brain`). `:devolve` puts back the
+journal entry kept for the last three promotions, on the entry that is live (the kernel runs the first splice of a name). Evo never touches
+a tool that came from a pack, a base command or an entry without its source.
+
+`swap_tools` accepts a name or a persisted path that the current journal already holds twice (the first splice of a name and the last persist
+of a path win, so the kernel behaves the same) and refuses a new repeat. Its last step, rotating the old journal into `slots/`, is best
+effort. A Runtime deletes the `cache/shadow-*` copies a killed process left when it opens its state dir (it holds the lock).
+
+**Pseudocode** (`packs/pseudo/pseudo.c`, `Runtime.run_apart`). `:compile NAME FILE`: the compiler `pseudo` is a Tiny C tool built from the
+repo on first use with the tag `{"pack": "pseudo"}` (a tool named `pseudo` without that tag is the user's and is refused). It runs on FILE as a
+read-only turn that is undone afterwards (no scratch file, same folder, no pending line), its standard output goes to `Runtime.build(NAME, ...)`
+by DMA, so it may be longer than a typed line. A line `pseudo: line N: ...` is the error shown. 0 brain tokens.
+
+**Limits.** The same arena judges only what a command can show: a tool whose result depends on the clock or the network cannot be judged. A
+trace record keeps commands, not outputs, so an optimization with no use of the tool in the trace is refused. Sleep's third answer comes from one
+brain, like the awake ones, and a reflex can still be stale when a folder changed. `trace.tmk` and `evo.tmk` are not encrypted.
+Using packs (`:pack add`) is not built yet.
 
 ### Trust
 - A brain has no tools and no shell. Its whole reach is the action list, inside the kernel's ramfs. Its one write to a layer is

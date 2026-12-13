@@ -20,7 +20,7 @@ Each phase has a tracking issue on GitHub (titles as they appear on the tracker)
 | M2: Base ROM + `TMK2` layers + `user-fs.tmk` | [#7](https://github.com/bmaltais/transformer-microkernel/issues/7) | done (on `main` at `cdb3422`) |
 | M3: AI cockpit (`--tui`/`--ui`) + multi-brain router | [#10](https://github.com/bmaltais/transformer-microkernel/issues/10) | done (PR #19) |
 | M4: Continual memory / reflex / consolidation layers | [#11](https://github.com/bmaltais/transformer-microkernel/issues/11) | done: `reflex.tmk` + `memory.tmk` in the cockpit; consolidation, encryption and egress scrubbing open |
-| M5: Autonomous self-evolution / packs | [#12](https://github.com/bmaltais/transformer-microkernel/issues/12) | planned |
+| M5: Autonomous self-evolution / packs | [#12](https://github.com/bmaltais/transformer-microkernel/issues/12) | in progress: trace, sleep, arena (`:evolve`), pseudocode compiler (`:compile`) done; using packs open |
 
 Planned layers: [#15 Planned TMK2 Layers: security.tmk, policy.tmk, voice.tmk, vision.tmk, and runtime/modality packs](https://github.com/bmaltais/transformer-microkernel/issues/15) (sub-issue of #13).
 
@@ -221,12 +221,23 @@ that turn, telemetry (`reflexes`, `reflex_hits`, `brain_calls`, `memories`) and 
 tests of each acceptance criterion (`tests/test_reflex_memory.py`: a reflex hit equals the brain-routed turn; base files and `post` unchanged).
 The lookup runs on the host, not in the engine (reasons in docs/ARCHITECTURE.md, "Reflexes and memory").
 Open:
-- [ ] `trace.tmk` and sleep consolidation into the layers (M5); `context.tmk` stays separate.
+- [x] `trace.tmk` and sleep consolidation into the layers (M5, below); `context.tmk` stays separate.
 - [ ] Encryption at rest of `memory.tmk` (with `security.tmk`, [#15](https://github.com/bmaltais/transformer-microkernel/issues/15)), and egress scrubbing of remembered facts.
 - [ ] Parameterised reflexes ("first N lines of F"); today a reflex replays fixed commands and can be stale when a folder changed.
 - [ ] A forget cannot reach text a brain already received, pinned UIs, kernel files and notes that hold the fact, or SSD blocks.
 - [ ] Arrow-style routing between several layers by a score, and a LoRA-Flow gate, are not needed with one hard-attention read per layer; revisit with M5 packs.
 - [ ] `vision.tmk` into the memory's latent space.
+
+### M5 status ([#12](https://github.com/bmaltais/transformer-microkernel/issues/12))
+Done: `trace.tmk` (typed turns, no outputs, forgettable); sleep (`:sleep`, `--sleep MINUTES`: a third answer for reflexes, facts quoted from typed lines,
+a check from the files, never blocks a typed line); `Runtime.swap_tools` and copies of the state; the arena (`:evolve NAME`, `:evolve NAME TASK -- CMD => OUTPUT -- CMD => OUTPUT`,
+`:evolution`, `:devolve`) with `evo.tmk`; the pseudocode compiler in Tiny C (`packs/pseudo/pseudo.c`, `:compile NAME FILE`, 0 brain tokens).
+Open:
+- [ ] Using packs (`:pack add|list|remove`, `tmk/packs.py` from #15): not built; `pseudo` is the first pack and is built from the repo.
+- [ ] Evolution without a typed command, and evolving a tool that has no kept source: refused on purpose.
+- [ ] A signature or tripwire for candidates (`security.tmk`, #15); today the gate is `tc`, `tas`, the dry run, POST and the user's own cases.
+- [ ] Doc-to-LoRA style weight deltas: not possible here (no gradient path through the associative layers).
+- [ ] Encryption of `trace.tmk` and `evo.tmk`; sleep with a local model on the idle 3090.
 
 ### Planned TMK2 layers & modality packs ([#15](https://github.com/bmaltais/transformer-microkernel/issues/15))
 Planned, not started. Details and security invariants: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#planned-tmk2-layers--modality-packs).
