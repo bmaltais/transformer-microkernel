@@ -325,8 +325,10 @@ class Desk:
 
     # -- what is there
     def area(self):
+        """(width, height) of the floating windows' room: the main area, less the side column while an F-key panel covers it."""
         s = self.app.query_one("#main").size
-        return s.width, s.height
+        side = self.app.query_one("#side").region.width if self.app.panel and not self.compact() else 0
+        return s.width - side, s.height
 
     def compact(self) -> bool:
         return self.app.screen.has_class("-compact")

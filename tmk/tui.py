@@ -304,7 +304,7 @@ class Tui(App):
     .klab.-split { padding: 0 0 0 1; }
     .kmore { padding: 0 1 0 0; }
     .key.-on .klab { background: $tmk-chip-bg; color: $tmk-chip-fg; text-style: $tmk-chip-style; }
-    #keys.-tight .key { margin: 0; }
+    Screen.-wide #keys.-tight .key, Screen.-roomy #keys.-tight .key { margin: 0; }
     Screen.-compact .key { margin: 0 1 0 0; }
     Screen.-compact .knum { padding: 0; }
     Screen.-compact .klab { padding: 0 0 0 1; }
@@ -738,6 +738,8 @@ class Tui(App):
         await box.mount(self.body(name))
         box.scroll_home(animate=False)
         self.mark_bar()
+        if self.desk:
+            self.call_after_refresh(self.desk.fit)      # the windows leave the panel's room
         if name == "apps":                       # a list that takes the arrows and Enter
             self.query_one(AppsPanel).focus()
         elif self.focused is None or self.size.width < WIDE:   # the prompt keeps the focus; a hidden transcript cannot hold it
