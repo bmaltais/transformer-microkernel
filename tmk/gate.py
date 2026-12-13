@@ -34,7 +34,8 @@ DOC_LABELS = "/sys/doc-provenance.json"
 WITHHELD = "[withheld: too many distinct secrets in this session]"
 _ALL = ("/",)
 HELD_EVENT = 14_000     # characters of one event of a held list: the TUI cuts an event at 20,000 and does not say what it hides
-_PERSONAL = frozenset({"card", "iban", "ssn", "sin", "labelled-id", "email", "phone", "query"})   # in the URL the user typed, these are theirs to send
+_PERSONAL = frozenset({"card", "iban", "ssn", "sin", "labelled-id", "email", "phone"})    # not credentials: a line or a reflex may hold them
+_URL_OWN = _PERSONAL | {"query"}      # in the URL the user typed, these are theirs to send: the URL's own `?token=` goes to the site it belongs to
 _WHAT = {"read": "read files", "files": "write or remove files", "code": "build or splice code", "notes": "save a note",
          "fetch": "fetch a page", "show": "draw a UI", "memory": "remember a fact", "policy": "change the policy", "pack": "change a pack"}
 
@@ -78,6 +79,12 @@ class Gate:
         except VaultFull:
             self.withheld = True
             return WITHHELD
+
+    def credential(self, *texts) -> bool:
+        """True when the vault finds a credential in a text (a key, a token, a password, a URL's own `?token=`, an environment value, a
+        placeholder): every kind but the personal ones (an e-mail address, a phone number, a card number: `_PERSONAL`). The files that keep
+        what the user typed (trace.tmk, reflex.tmk) are not encrypted, so what holds a credential is not kept in them."""
+        return any(k not in _PERSONAL for text in texts for k in self.vault.leaks(text))
 
     def brain_problem(self, brain) -> str:
         """Why this brain may not be asked under the policy, or ''. A brain is remote unless its URL is loopback or its entry says local."""
@@ -142,7 +149,7 @@ class Gate:
         """Why a URL may not be fetched (a secret or a placeholder in it, a host or the network the policy forbids), or ''. A URL the user
         typed is refused for credentials only: a phone number, a card number, an e-mail, an id or the URL's own `?token=` in it is what they
         chose to send to that site; a vendor key, an environment value and a placeholder are never sent."""
-        kinds = [k for k in self.vault.leaks(without_paging(url)) if not (typed and k in _PERSONAL)]
+        kinds = [k for k in self.vault.leaks(without_paging(url)) if not (typed and k in _URL_OWN)]
         if kinds:
             return f"the URL holds a secret ({', '.join(kinds)}): it stays on this machine"
         if self.policy.net == "off":

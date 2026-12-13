@@ -280,7 +280,7 @@ one round, with run actions only. A reflex is live after `REPEATS` = 3 identical
 the same answer came from a second folder). The key of a line is its words with spacing collapsed, a final `?` or `!` and one final
 full stop dropped (not the dots of a path: "files in .", "files in .." and "files in sub/.." keep them) and a leading capital lowered.
 Never learned: lines that point at the conversation (it, that, again, undo, "the second one", ...), reply words as a whole line (yes,
-ok, go on, continue, ...), corrections, what looks like a secret, commands the kernel does not know, `tc tas persist write post`, and
+ok, go on, continue, ...), corrections, what looks like a secret or holds a credential the vault finds (an e-mail address or a phone number does not count), commands the kernel does not know, `tc tas persist write post`, and
 **anything destructive**: no `rm` stage and no output redirect (`>`, `>>`; `<` only reads). A brain answer to a typed line that cannot
 be learned, or is not a clean first answer, drops the reflex that line had. An explicit correction ("no, ...", "wrong") drops the
 reflex the previous turn used or taught. **Probation:** after a Base ROM change, and after any change of the remembered facts (new,

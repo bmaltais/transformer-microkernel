@@ -94,13 +94,14 @@ class Sleeper:
     -> (the prompt an awake turn sends for that line, its trust: Cockpit.reflex_prompt). configured(name) -> whether that brain is still there;
     the records of one that is not are left alone and cost no call. known() -> the command names. listing(cwd) -> the names in that
     folder, None when it is gone. commit(fn) -> runs fn under the turn lock, False (fn not run) when a turn is on. reload() -> a fresh
-    (Reflexes, Memory) read from the files, for the check. grown() -> the grown tools' names. reflexes or memory may be None (off)."""
+    (Reflexes, Memory) read from the files, for the check. grown() -> the grown tools' names. credential(*texts) -> whether a text holds a credential:
+    a reflex whose line or commands do is dropped, never confirmed. reflexes or memory may be None (off)."""
 
     def __init__(self, trace, reflexes, memory, ask, known, listing, commit, clock=time.monotonic, *, reload, question, grown=lambda: (),
-                 configured=lambda name: True):
+                 configured=lambda name: True, credential=lambda *texts: False):
         self._trace, self._reflexes, self._memory = trace, reflexes, memory
         self._ask, self._known, self._listing, self._commit, self._clock, self._reload, self._grown = ask, known, listing, commit, clock, reload, grown
-        self._configured, self._question = configured, question
+        self._configured, self._question, self._credential = configured, question, credential
         self._busy = threading.Lock()
         self._active = None
 
@@ -335,6 +336,8 @@ class Sleeper:
         if reply is None:
             return      # no answer: untouched
         cmds = [a.args["cmd"] for a in reply.actions] if reply.actions and all(a.kind == "run" for a in reply.actions) else None
+        if cmds and self._credential(row.line, *cmds):
+            cmds = None
         if reply.more and cmds == row.cmds:     # it agrees and wants to see the output: no third clean answer, and no sign against the reflex
             done.update(ids)
             return

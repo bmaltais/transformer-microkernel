@@ -155,13 +155,14 @@ def test_1_sleep_with_the_days_calls_used_up_ends_quietly(mk):
 
 # ---- 11. sleep asks a reflex the way an awake turn does -------------------------------------------------------------------------------------
 def test_11_the_question_of_sleep_is_the_awake_prompt_word_for_word_with_the_same_secret_hidden_the_same_way(mk):
-    line = f"list the stuff, then think about {SECRET}"
+    mail = "bob@example.com"        # a personal kind: hidden from a brain, but a reflex may hold it (a credential is never kept in reflex.tmk)
+    line = f"list the stuff, then think about {mail}"
     brain = Brain()
-    ck, _ = mk(brain, env={"MY_TOKEN": SECRET})
+    ck, _ = mk(brain)
     ck.memory.tell("my editor is vim")
-    assert ck.submit(line)["ok"]                                 # a fact, a folder listing, a secret, no conversation before it
+    assert ck.submit(line)["ok"]                                 # a fact, a folder listing, an address, no conversation before it
     awake = brain.calls[0][1]
-    assert "my editor is vim" in awake and "a.txt" in awake and SECRET not in awake and "[secret-" in awake
+    assert "my editor is vim" in awake and "a.txt" in awake and mail not in awake and "[secret-" in awake
     ck.reflexes.observe(line, ["ls"], "/", ck.runtime.commands())      # two answers seen: sleep brings the third; reflex.tmk and trace.tmk are new
     ck.reflexes.save()
     ck.trace.save()
@@ -569,3 +570,33 @@ def test_f4_4_the_router_scrubs_whatever_it_stores_and_a_router_made_without_a_g
     for router in (BrainRouter([], store, scrub=Gate(vault=Vault({})).scrub), BrainRouter([], store)):
         router.record("b", "command", False, 0.1, f"transport: the server said {key}")
         assert key not in store.get(BrainsScorecard).decode() and "[secret-" in router.scores()[0]["why"]
+
+
+def stored(ck, text):
+    """True when a file of the state dir holds `text` in the clear."""
+    root = ck.runtime.state.path
+    return any(text.encode() in open(os.path.join(d, f), "rb").read() for d, _, names in os.walk(root) for f in names)
+
+
+def test_f4_5_a_line_with_a_credential_the_vault_finds_is_in_neither_trace_nor_reflex_and_a_line_with_an_address_still_teaches(mk):
+    ck, _rt = mk(Brain(), env={"MY_SECRET": SECRET})
+    line = f"list the stuff under {SECRET}"
+    for _ in range(4):
+        assert ck.submit(line)["ok"]
+    ck._trace_flush()
+    assert ck.trace.records() == [] and ck.reflexes.list() == [] and not stored(ck, SECRET)
+    assert ck.submit(f"echo {SECRET}")["ok"] and ck.trace.records() == []                       # a typed line is a record too
+    mail = "list the stuff for bob@example.com"
+    for _ in range(4):
+        assert ck.submit(mail)["ok"]
+    assert [r["line"] for r in ck.trace.records()].count(mail) == 4 and [r.line for r in ck.reflexes.list()] == [mail]
+
+
+def test_f4_5_sleep_drops_a_reflex_whose_line_holds_a_credential_instead_of_confirming_it(mk):
+    ck, _ = mk(Brain(), env={"MY_SECRET": SECRET})
+    line = f"list the stuff under {SECRET}"
+    for _ in range(2):
+        ck.reflexes.observe(line, ["ls"], "/", ck.runtime.commands())                           # as an older version of the file may hold it
+    ck.trace.add(line, "/", ["ls"], "b", True, T.KEYBOARD)
+    assert [r.line for r in ck.reflexes.list()] == [line]
+    assert ck.submit(":sleep")["ok"] and ck.reflexes.list() == []

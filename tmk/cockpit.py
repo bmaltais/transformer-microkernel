@@ -300,7 +300,8 @@ class Cockpit:
         self._turn_thread = None                        # the thread that holds the turn lock as a turn
         self._idle, self._trace_timer = None, None      # the sleep loop (start_sleep); the pending write of the trace
         self._sleeper = (Sleeper(trace, reflexes, memory, self._sleep_ask, runtime.commands, self._folder, self._commit, reload=reload,
-                                 question=self.reflex_prompt, grown=runtime.tools, configured=self._has_brain) if trace is not None and reload is not None else None)
+                                 question=self.reflex_prompt, grown=runtime.tools, configured=self._has_brain,
+                                 credential=self.gate.credential) if trace is not None and reload is not None else None)
         self._hits = self._brain_calls = 0     # telemetry: reflex hits and brain.ask() calls
         self._typed = None                     # the line the user typed in this turn (None for a UI event): what a remember action may quote
         self._last_rx = None                   # the reflex line the previous turn used or taught: an explicit correction drops it
@@ -440,6 +441,8 @@ class Cockpit:
 
     def _record_turn(self, ok):
         rec, self._rec = self._rec, None
+        if self.gate.credential(rec["line"], *rec["cmds"]):      # trace.tmk is not encrypted: no credential goes in
+            return
         trust = min(KEYBOARD, int(self._turn_low))      # a turn that web text shaped keeps that trust: sleep and :evolve learn nothing from it
         if self.trace.add(rec["line"], rec["cwd"], rec["cmds"], rec["brain"], ok, trust) is not None and self._trace_timer is None:
             # A save of a full trace takes about 7 ms, a kernel line about 1: it is written a few seconds after the first turn it holds, at
@@ -589,6 +592,8 @@ class Cockpit:
     def _learn(self, text, cmds, cwd, known):
         """A brain answered `text` (cwd and known are from before the commands ran). `cmds`: its commands when it was one clean first
         answer of the first brain, else None. The reflex layer learns the first; any other answer drops the reflex the line had."""
+        if cmds and self.gate.credential(text, *cmds):      # reflex.tmk is not encrypted: no credential goes in
+            cmds = None
         if cmds:
             self._last_rx = text
         try:
