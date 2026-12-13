@@ -12,6 +12,18 @@ Each phase has a tracking issue on GitHub (titles as they appear on the tracker)
 | Phase 3.6 | [#6 Phase 3.6: Self-hosting in-weights Tiny C compiler (C4-style) for native weight executables](https://github.com/bmaltais/transformer-microkernel/issues/6) | done on `feat/phase3_6-tinyc` (pending review) |
 | Phase 4 | [#3 Phase 4: Natural-language TUI & app builder](https://github.com/bmaltais/transformer-microkernel/issues/3) | open |
 
+## Milestones (Umbrella Epic [#13](https://github.com/bmaltais/transformer-microkernel/issues/13))
+
+| Milestone | Issue | Status |
+|---|---|---|
+| M1: Fast CPU engine | [#8](https://github.com/bmaltais/transformer-microkernel/issues/8) | done (on `main` at `6a85d7b`) |
+| M2: Base ROM + `TMK2` layers + `user-fs.tmk` | [#7](https://github.com/bmaltais/transformer-microkernel/issues/7) | review fixes on `feat/layer-fs-overlay` |
+| M3: AI cockpit (`--tui`/`--ui`) + multi-brain router | [#10](https://github.com/bmaltais/transformer-microkernel/issues/10) | next |
+| M4: Continual memory / reflex / consolidation layers | [#11](https://github.com/bmaltais/transformer-microkernel/issues/11) | planned |
+| M5: Autonomous self-evolution / packs | [#12](https://github.com/bmaltais/transformer-microkernel/issues/12) | planned |
+
+Design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), research: [docs/RESEARCH.md](docs/RESEARCH.md), agent guide: [AGENTS.md](AGENTS.md).
+
 ## Phase 1 (done)
 The freestanding C microkernel (ramfs, syscalls, processes, pipes, shell) is compiled to wasm32,
 lowered, and baked into the FFN weights with the template-MILP Futamura bake. It runs on the
@@ -107,7 +119,7 @@ wait_input protocol and the `sanitize()` control-byte filter.
   the first fixture); it adds the reported helper-call program (`hc`: negative `/` `%`, `INT_MIN` printing, `x/0`, `x%0`)
   and a cross-session check that a tool spliced earlier still runs.
 
-## Fast CPU engine ([#8](https://github.com/bmaltais/transformer-microkernel/issues/8)) - in progress on `feat/fast-cpu-engine`
+## Milestone 1: Fast CPU engine ([#8](https://github.com/bmaltais/transformer-microkernel/issues/8)) - done (on `main` at `6a85d7b`)
 
 Bit-exact engine speedups (token traces identical to the previous engine and the reference interpreter):
 
@@ -137,11 +149,16 @@ Bit-exact engine speedups (token traces identical to the previous engine and the
   turns restored away by the watchdog (0 net context); mount = `mkdir`/`echo`/new `write [-a] file hex` builtin after boot,
   outside history/replay. Hot-swaps in state-dir mode carry the ramfs by dump+mount. Corrupt layer -> newest valid slot.
 - [x] **`--boot-checkpoint`**: the checkpoint holds the pristine base boot; user-fs mounts on top and never invalidates or rewrites it.
+- [x] **Review fixes (B1-B3)**: mount errors (any output line or record mismatch) fail hot_swap and disable write-back on close; <state>/kernel is refreshed from the repo ROM on a base-ABI mismatch (user builtins kept); mount is refused above MOUNT_BYTE_BUDGET injected bytes; an engine crash during mount quarantines user-fs.tmk and mounts the newest rollback slot.
+- **Open (B3 root cause)**: a live session corrupts kernel state after about 1.5-2 KB of injected host bytes (independent of command type, file size, context length, the #8 engine and the knot fast path). Until this is fixed, large user-fs overlays cannot be mounted.
 - [x] **Base-ABI upgrade**: `user-code.tmk` hash != ROM hash -> working kernel reset to the ROM, data mounted unchanged, every
   `/src/*.c` and `/src/builtins/*.c` rebuilt in-weights (`tc` -> `tas` -> gated live splice); failures are reported and skipped,
   the previous `user-code.tmk` stays in `slots/`.
 - Limits: ramfs is 32 inodes x 1 KiB; `write` refuses control bytes other than `\n`/`\t` (files never carry protocol bytes);
   `/src/builtins/*.c` are tc tools added to the ext chain, not replacements of the clang builtins.
+
+## Milestones 3-5 ([#10](https://github.com/bmaltais/transformer-microkernel/issues/10), [#11](https://github.com/bmaltais/transformer-microkernel/issues/11), [#12](https://github.com/bmaltais/transformer-microkernel/issues/12))
+M3: cockpit and multi-brain router. M4: continual memory, reflex and consolidation layers. M5: autonomous self-evolution and packs. See docs/ARCHITECTURE.md.
 
 ## Phase 4 ([#3](https://github.com/bmaltais/transformer-microkernel/issues/3))
 A plain-English TUI and app builder on top of the live shell and the evolution loop.
