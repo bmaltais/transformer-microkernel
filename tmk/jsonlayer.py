@@ -19,6 +19,7 @@ from .userfs import StateDir, atomic_write, load_or_recover
 
 MODE = 0o600
 MAX_BYTES = 4 << 20
+MAX_DEPTH = 32
 
 
 def _dump(doc):
@@ -38,6 +39,19 @@ def _no_duplicates(pairs):
     return out
 
 
+def _depth(doc):
+    """How deeply the lists and objects nest (a scalar is 0). Walks with a stack: a hostile file must not cost the recursion limit."""
+    deepest, stack = 0, [(doc, 0)]
+    while stack:
+        v, d = stack.pop()
+        if isinstance(v, (dict, list)):
+            deepest = max(deepest, d + 1)
+            if deepest > MAX_DEPTH:
+                break
+            stack.extend((x, d + 1) for x in (v.values() if isinstance(v, dict) else v))
+    return deepest
+
+
 class JsonLayer:
     def __init__(self, state: StateDir, name, layer_type, base_abi, valid, empty, slots=True):
         self.state, self.name, self.type, self.abi = state, name, layer_type, _norm_hash(base_abi)
@@ -51,7 +65,7 @@ class JsonLayer:
             if len(payload) > MAX_BYTES:
                 raise ValueError("document too big")
             doc = json.loads(payload.decode("utf-8"), object_pairs_hook=_no_duplicates, parse_constant=_no_constant)
-            if not self.valid(doc):
+            if _depth(doc) > MAX_DEPTH or not self.valid(doc):
                 raise ValueError("a value has the wrong shape")
             if _dump(doc) != payload:
                 raise ValueError("not the canonical encoding")
