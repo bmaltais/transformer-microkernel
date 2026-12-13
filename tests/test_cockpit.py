@@ -454,6 +454,25 @@ def test_a_cancelled_listing_is_a_cancelled_turn_not_an_error(make):
     assert done["cancelled"] and not done["ok"] and texts(ck, "error") == []
 
 
+def test_a_brain_may_look_at_its_results_and_go_on(make):
+    b = FakeBrain("a", [json.dumps({"actions": [run("wc a.txt")], "more": True}), reply({"kind": "ui", "payload": PAYLOAD}, say="here")])
+    ck, rt = make(b)
+    rt.outputs["wc a.txt"] = "1 1 6 a.txt\n"
+    assert ck.submit("chart the sizes")["ok"] and rt.calls == ["wc a.txt"] and len(b.calls) == 2
+    assert "run wc a.txt -> 1 1 6 a.txt" in b.calls[1][1] and "Answer with one JSON object holding what is left" in b.calls[1][1]
+    assert [e["type"] for e in ck.events() if e["type"] == "ui"] == ["ui"]
+    assert ck.router.records == [("a", "ui", True, "")]
+    again = json.dumps({"actions": [run("ls")], "more": True})     # a brain that never finishes is stopped
+    b.replies = [again] * 20
+    assert ck.submit("draw another chart")["ok"] and len(b.calls) == 2 + 1 + C.ROUNDS
+
+
+def test_views_mark_what_repeats_printed_text(make):
+    ck, _ = make()
+    ck.submit("ls -al")
+    assert [e["view"] for e in ck.events() if e["type"] == "ui"] == ["files"]
+
+
 def test_history_persists_is_bounded_and_complete_works(make, tmp_path):
     store = DirStore(tmp_path / "h")
     ck, rt = make(store=store)

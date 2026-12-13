@@ -28,6 +28,7 @@ from .store import check_path, open_store
 from .ui_schema import MARK, UIError, callback_of, find_payload, resolve_callback, validate_payload
 
 REPAIRS = 2
+ROUNDS = 3                         # times a brain may look at its results and go on
 HISTORY_MAX = 2000
 EVENTS_MAX = 500
 RETRY_SECONDS = 60
@@ -54,7 +55,9 @@ TINY_C_EXAMPLE = """int roll() {
 
 SYSTEM = """You are the brain of tmk-os: a tiny Unix-like kernel that lives in transformer weights, driven from a cockpit. You cannot run
 anything yourself. Answer with ONE JSON object and the host runs its validated actions; anything else you write is ignored.
-{{"say": "one short sentence for the user", "actions": [action, ...]}}      at most 8 actions, run in order
+{{"say": "one short sentence for the user", "actions": [action, ...], "more": false}}      at most 8 actions, run in order
+Set "more" to true when you must see what these actions print before you can finish (measure first, then draw): you are asked again
+with the results. Never make the user click to continue.
 Actions:
  {{"kind":"run","cmd":"ls"}}                                one kernel shell line (one line, at most 500 bytes)
  {{"kind":"build","name":"roll","source":"<Tiny C>","usage":"roll"}}   grow a new command; name matches [a-z][a-z0-9_]{{0,11}}
@@ -307,12 +310,14 @@ class Cockpit:
                 "~/.local/state/tmk-os/brains.toml) with at least one [[brain]] entry; commands the kernel knows still work")
 
     def _attempt(self, brain, task, text, atts, ran, fail):
-        """One brain's go at the turn: its answer, then up to REPAIRS repairs. Returns (worked, last failure)."""
+        """One brain's go at the turn: its answer, up to REPAIRS repairs, and up to ROUNDS more rounds it asked for to act on
+        what its own actions printed. Returns (worked, last failure)."""
         t0, first, raw, self._brain = time.monotonic(), "", None, brain.name
         binary = tuple(a for a in atts if not _is_text(a))
-        for n in range(REPAIRS + 1):
+        repairs = rounds = 0
+        while True:
             prompt = self._prompt(text, atts, ran, fail, raw)
-            self._status(f"asking {brain.name}" if n == 0 else f"asking {brain.name} again ({n}/{REPAIRS})")
+            self._status(f"asking {brain.name}" + (f" again ({repairs}/{REPAIRS})" if fail and repairs else ""))
             try:
                 raw = brain.ask(self._system(), prompt, binary, cancel=self._cancel)
             except BrainError as e:
@@ -321,30 +326,36 @@ class Cockpit:
                 fail, first = f"{brain.name} could not answer: {e}", first or str(e)
                 break
             self._check_cancel()
-            fail = self._carry_out(raw, brain, ran)
-            if not fail:
+            fail, more = self._carry_out(raw, brain, ran)
+            if fail:
+                first = first or fail
+                self._status(f"{brain.name}: {_clip(fail, 200)}")
+                repairs += 1
+                if repairs > REPAIRS:
+                    break
+            elif more and rounds < ROUNDS:
+                rounds += 1
+            else:
                 break
-            first = first or fail
-            self._status(f"{brain.name}: {_clip(fail, 200)}")
         self.router.record(brain, task, not first, round(time.monotonic() - t0, 3), f"repaired: {first}" if first and not fail else first)
         return not fail, fail
 
     def _carry_out(self, raw, brain, ran):
-        """Parse and run one answer. Returns "" or the failure text for the brain."""
+        """Parse and run one answer. Returns (the failure text for the brain or "", whether it wants to see the results)."""
         try:
             reply = parse_reply(raw)
         except ActionError as e:
-            return str(e)
+            return str(e), False
         if reply.say:
             self._emit("say", text=reply.say, brain=brain.name)
         if not (reply.say or reply.actions):
-            return "the answer is empty: give a say or at least one action"
+            return "the answer is empty: give a say or at least one action", False
         try:
             for action in reply.actions:
                 ran.append(self._perform(action))
         except _Fail as f:
-            return f.text
-        return ""
+            return f.text, False
+        return "", reply.more
 
     def _system(self):
         net = "HTTP GET of a host on the allowlist" if self.net else "NOT available now (no --net): do not use it"
@@ -367,11 +378,13 @@ class Cockpit:
             parts.append(_data(f"attachment {a.name}", a.data.decode("utf-8", "replace"), 8000) if _is_text(a)
                          else f"Attached: {a.name} ({a.mime})")
         if ran:
-            parts.append("Already done in this turn; do not repeat it:\n" + _data("actions", "\n".join(ran), 3000))
+            parts.append("Already done in this turn; do not repeat it:\n" + _data("actions", "\n".join(ran), 6000))
         if prev is not None:
             parts.append("Your previous answer:\n" + _clip(prev, 1500))
         if fail:
             parts.append(f"It failed: {fail}\nAnswer again with one JSON object holding only what is left to do.")
+        elif prev is not None:
+            parts.append("You asked to see the results: they are above. Answer with one JSON object holding what is left to do.")
         parts.append("Request: " + text)
         return "\n\n".join(parts)
 
@@ -401,7 +414,7 @@ class Cockpit:
             raise _Fail(f"unknown command: {', '.join(res['missing'])}")
         if bad:
             raise _Fail(f"`{cmd}` printed a UI1 line that was rejected: {bad}")
-        return f"run {cmd} -> " + _clip(res["text"].strip(), 200)
+        return f"run {cmd} -> " + _clip(res["text"].strip(), 1500)
 
     def _show(self, text, cmd, res=None):
         """Output event (UI1 lines removed) and a ui event for the payload; returns the UI1 problem, or ""."""
@@ -468,7 +481,7 @@ class Cockpit:
             self._emit("output", text=f"saved {len(text)} bytes to {outfile}{note}", cmd=f"curl -o {outfile}", tokens=0, seconds=0)
         else:
             self._emit("output", text=_clip(text, SHOW_MAX) + note, cmd=f"curl {url}", tokens=0, seconds=0)
-        return f"fetch {url} -> " + _clip(text.strip(), 200)
+        return f"fetch {url} -> " + _clip(text.strip(), 4000)
 
     def _curl(self, args):
         from .net import NetError, parse_curl
@@ -494,7 +507,7 @@ class Cockpit:
         block = {"type": "table", "columns": ["name", "type", "size"], "rows": table}
         if _SAFE_PATH.match(path):
             block["on_row"] = {"run": "open " + ("" if path in (".", "") else path.rstrip("/") + "/") + "{name}"}
-        self._emit_ui({"title": f"Files: {path}", "blocks": [block]})
+        self._emit_ui({"title": f"Files: {path}", "blocks": [block]}, view="files")
 
     def _open_entry(self, path):
         """A directory lists with details; a file is shown with cat."""
@@ -505,7 +518,8 @@ class Cockpit:
         self._perform(Action("run", {"cmd": f"cat {path}"}))
 
     # ---- UI -------------------------------------------------------------------------------------------------------------
-    def _emit_ui(self, payload, pinned=None):
+    def _emit_ui(self, payload, pinned=None, view=None):
+        """`view` names a drawing that repeats what was just printed as text: a canvas keeps one per view, a terminal skips it."""
         validate_payload(payload)
         with self._lock:
             self._ui_n += 1
@@ -514,7 +528,7 @@ class Cockpit:
             while len(self._uis) > 50:
                 self._uis.popitem(last=False)
         self._last_ui = uid
-        return self._emit("ui", ui=uid, payload=payload, pinned=pinned)
+        return self._emit("ui", ui=uid, payload=payload, pinned=pinned, view=view)
 
     def pins(self):
         return sorted(p[len("/ui/"):-len(".json")] for p in self.store.list("/ui/") if p.endswith(".json") and _PIN.match(p[4:-5]))
@@ -566,7 +580,7 @@ class Cockpit:
         self._say_out("\n".join(names) if names else "no pinned UIs yet: draw one, then :pin NAME", ":pins")
         if names:
             self._emit_ui({"title": "Pinned UIs", "blocks": [{"type": "table", "columns": ["name"], "rows": [[n] for n in names],
-                                                                "on_row": {"run": ":open {name}"}}]})
+                                                                "on_row": {"run": ":open {name}"}}]}, view="pins")
 
     def _m_open(self, args):
         self.open_pin(self._one(args, ":open NAME"))
@@ -594,7 +608,7 @@ class Cockpit:
         table = [[r.get(c, "") for c in cols] for r in rows]
         self._say_out(_grid(cols, table) if rows else "no scores yet: ask a brain something first", ":brains")
         if rows:
-            self._emit_ui({"title": "Brains", "blocks": [{"type": "table", "columns": cols, "rows": table}]})
+            self._emit_ui({"title": "Brains", "blocks": [{"type": "table", "columns": cols, "rows": table}]}, view="brains")
 
     def _m_stats(self, args):
         self._say_out("\n".join(f"{k}: {v}" for k, v in self.telemetry().items()), ":stats")

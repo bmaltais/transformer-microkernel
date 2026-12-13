@@ -1,6 +1,7 @@
 """Structured OS actions: the only thing a brain can ask the OS to do.
 
-A brain answers with one JSON object {"say": str?, "actions": [...]}. parse_reply() turns the raw text into validated
+A brain answers with one JSON object {"say": str?, "actions": [...], "more": bool?}; "more" asks for another round once the
+results of these actions are known. parse_reply() turns the raw text into validated
 Action objects or raises ActionError with a reason that can be sent back to the brain for a repair turn. Nothing here
 executes anything; tmk/cockpit.py does, and new code always goes through tc -> tas -> POST -> splice.
 
@@ -45,6 +46,7 @@ class Action:
 class Reply:
     say: str = ""
     actions: tuple[Action, ...] = ()
+    more: bool = False
 
 
 def _json_object(text):
@@ -100,4 +102,4 @@ def parse_reply(text) -> Reply:
         raise ActionError('"say" must be a string and "actions" a list')
     if len(actions) > MAX_ACTIONS:
         raise ActionError(f"at most {MAX_ACTIONS} actions per answer")
-    return Reply(say, tuple(validate(a) for a in actions))
+    return Reply(say, tuple(validate(a) for a in actions), more=obj.get("more") is True and bool(actions))

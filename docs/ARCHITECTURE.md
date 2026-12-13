@@ -31,6 +31,7 @@ A **turn** is one prompt line. Local weights get the first try, a brain only see
 1. `dialect.interpret(line, known)` gives an `Intent`. Exact and translated commands go to the runtime.
 2. Anything else goes to the `Router`, which picks a brain for the task type. The brain answers with one JSON object
    (`tmk/actions.py`). Nothing else it says is executed.
+   With `"more": true` it is asked again (at most `ROUNDS` = 3 times) once the results of its actions are known.
 3. The cockpit runs the validated actions. A verifier failure (bad JSON, unknown command, `tc` error, failed POST) is sent
    back to the same brain (at most `REPAIRS` = 2 times), then the next brain gets the task.
 4. The outcome goes to the scorecard.
@@ -43,7 +44,7 @@ Both frontends only render events. An event is a JSON-able dict with `id` (incre
 | `input` | `text`, `attachments` (names) |
 | `output` | `text`, `cmd`, `tokens`, `seconds` |
 | `say` | `text`, `brain` |
-| `ui` | `ui` (id), `payload`, `pinned` (name or null) |
+| `ui` | `ui` (id), `payload`, `pinned` (name or null), `view` (set when it repeats text just printed: the canvas keeps one per view, the terminal skips it) |
 | `status` | `text` (progress: "asking claude", "compiling roll") |
 | `error` | `text` |
 | `done` | `ok`, `cancelled`, `seconds` |

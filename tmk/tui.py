@@ -403,7 +403,7 @@ class Tui(App):
                 self.note(f"cancelled after {ev.get('seconds') or 0:.1f} s", "bold yellow")
             elif ev.get("ok") is False:
                 self.note("turn failed", "bold red")
-        elif kind == "ui":
+        elif kind == "ui" and not ev.get("view"):   # a view repeats what was just printed: the text is enough here
             self.show_ui(ev)
 
     def show_ui(self, ev: dict):

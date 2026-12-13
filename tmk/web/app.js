@@ -107,7 +107,7 @@ function onEvent(ev) {
       add("say", h("span", { class: "who", text: ev.brain || "brain" }), ev.text);
       break;
     case "ui":
-      showUI(ev.ui, ev.payload, ev.pinned);
+      showUI(ev.ui, ev.payload, ev.pinned, ev.view);
       add("ui", `Canvas: ${ev.payload && ev.payload.title}`);
       break;
     case "status":
@@ -210,10 +210,11 @@ async function fire(ui, block, event, values) {
   }
 }
 
-function showUI(id, payload, pinned) {
+function showUI(id, payload, pinned, view) {
   if (!payload || !Array.isArray(payload.blocks) || closed.has(String(id))) return;
   const old = uis.get(id);
-  const rec = { id, payload, pinned: pinned || null };
+  for (const r of [...uis.values()]) if (view && r.view === view && r.id !== id && !r.pinned) { r.card.remove(); uis.delete(r.id); }
+  const rec = { id, payload, pinned: pinned || null, view };
   const ctl = h("span", { class: "ctl" });
   const badge = h("span", { class: "badge", text: "pinned" });
   const paint = () => {
