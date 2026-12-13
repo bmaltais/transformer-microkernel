@@ -42,7 +42,9 @@
 #define IOBUF_AT (TMK_RAM + TMK_RAMSZ)            /* iobuf[FCAP + 4] */
 #define PBUF_AT (IOBUF_AT + FCAP + 16)            /* pbuf[2][PIPECAP] */
 #define TC_OB_AT (PBUF_AT + 2 * PIPECAP)          /* tc output buffer, FCAP + 16 */
-#define TAS_OP_AT (TC_OB_AT + FCAP + 16)          /* tas: op bytes, immediates, symbol refs, names, values, hash slots */
+#define TC_TAB_AT (TC_OB_AT + FCAP + 16)          /* tc symbol tables, hash, character classes, string slots (kernel/builtins/tc.c) */
+#define TC_TAB_SZ 0x10000
+#define TAS_OP_AT (TC_TAB_AT + TC_TAB_SZ)         /* tas: op bytes, immediates, symbol refs, names, values, hash slots */
 #define TAS_IMM_AT (TAS_OP_AT + TAS_MAXI)
 #define TAS_REF_AT (TAS_IMM_AT + 4 * TAS_MAXI)
 #define TAS_SYM_AT (TAS_REF_AT + 4 * TAS_MAXI)

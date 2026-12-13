@@ -132,7 +132,7 @@ def test_tiny_c_runtime_avoids_unlowerable_sign_idioms():
     checked = set()
     for fi, func in enumerate(mod.functions):
         nm = names.get(fi + nimp, "")
-        if not (nm.startswith(("tmk_", "dm_", "tc_", "fmt_int", "putn_fd")) or nm == "cmd_tc"):
+        if not (nm.startswith(("tmk_", "dm_", "tc_", "fmt_int", "putn_fd", "in_ram")) or nm == "cmd_tc"):
             continue
         checked.add(nm)
         ins = func.instructions
@@ -142,6 +142,8 @@ def test_tiny_c_runtime_avoids_unlowerable_sign_idioms():
                 assert prev.opcode == 0x41 and (prev.immediates[0] & 31) % 8 == 0, (nm, j)
             if x.opcode == 0x73:   # i32.xor
                 assert prev.opcode == 0x41, (nm, j)
+            if x.opcode in (0x71, 0x72):   # i32.and / i32.or: lowered as select(), exact only for 0/1 operands or a constant mask
+                assert prev.opcode == 0x41 or 0x45 <= prev.opcode <= 0x4F, (nm, j)
     abi = {"tmk_ram", "tmk_sb", "tmk_sw", "tmk_ix", "tmk_p4", "tmk_seek", "tmk_lit", "tmk_puts", "tmk_argc", "tmk_argv", "tmk_open",
            "tmk_read", "tmk_getc", "tmk_close", "tmk_strlen", "tmk_strcmp", "tmk_atoi"}
     assert len(checked) >= 10 and abi <= checked, abi - checked
