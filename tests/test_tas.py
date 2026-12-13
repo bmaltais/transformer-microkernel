@@ -253,7 +253,8 @@ def _mix(n, seed=1):
 def test_tas_costs_at_most_5000_tokens_per_instruction_on_a_realistic_mix():
     """35M tokens a turn, 5000 instructions a program: the assembler's budget. The host's parser checks the frame (hex form, counts,
     checksum)."""
-    from tmk import dma, userfs as U
+    import dma_mount
+    from tmk import userfs as U
     from tmk.tas import find_frame, parse_frame
 
     sh = LiveShell(KERNEL_BIN, KERNEL_TXT, checkpoint="")
@@ -261,7 +262,7 @@ def test_tas_costs_at_most_5000_tokens_per_instruction_on_a_realistic_mix():
     for n in (1000, 4000):
         fs = U.UserFS()
         fs.set_file("/tmp/mix.s", ("\n".join(_mix(n, seed=n)) + "\n").encode())
-        assert dma.mount(sh, fs)["via"] == "dma"
+        assert dma_mount.mount(sh, fs)["via"] == "dma"
         st = sh.run("tas /tmp/mix.s")
         fr = parse_frame(find_frame(st["stdout"]))
         assert len(fr["ins"]) >= n

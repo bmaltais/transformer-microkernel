@@ -268,7 +268,7 @@ def _addr(x):
 
 class VFS:
     def __init__(self, root_fs: UserFS | None, blobs: BlobStore, max_bytes=None, max_files=None, on_write=None, on_move=None, read=("/",), write=("/",)):
-        """`root_fs` is the state to mount, in the order dma._layout gives (folders by depth then name, then files by name), after the
+        """`root_fs` is the state to mount, in the order the mount makes them (folders by depth then name, then files by name), after the
         folders the ramfs has at boot; its cwd is `self.cwd` (a node id). max_bytes / max_files: None = no limit (a quota refuses growth only,
         never the host's own work inside `unscoped()`, and a state that is over it when opened loads whole). on_write(path) is called
         before the first change of a path in a turn, on_move(old, new) before a rename changes anything; an exception in either denies
