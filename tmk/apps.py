@@ -19,6 +19,8 @@ View: a list of blocks of ui_schema (not html), any value may be an expression; 
   Callbacks are {"on": handler, "with": [values]}: in a button or buttons item the values are computed with the frame; in a table's on_row they
   see `row` (the cells) and `i`; in a form's submit the field values by name. A client names a block id and an item, row or key: never a command.
 A frame is {"title", "blocks" (each with "id": its place in the view), "keys", "error", "rev"}; the last 8 are kept and an event on an older one is ignored.
+Work is paid for by one `Fuel` (tmk/uiexpr.py) for each event and each frame, evaluation, render and the copies `_tidy` makes alike, and by one CPU budget for the quiet
+reads of one host call (`result(until=)`); a trial's own limit is `cap`. A definition does at most that, whatever it holds.
 
 An Instance owns what the host must never read in one step and use in another: its `epoch` (it grows when the definition is replaced, the state started anew
 or forgotten, or the instance closed) and its trust (the lower of the entry's, `web` when web text shaped the definition, and `low`, what the state has
@@ -44,6 +46,7 @@ from .uiexpr import (
     FUNCS,
     ExprError,
     Fuel,
+    Late,
     as_text,
     check,
     evaluate,
@@ -371,14 +374,17 @@ def _clean(v, left, d=0):
     return None
 
 
-def _tidy(out):
-    """A rendered dict with text where text belongs: a number or None in text, sub, label or name becomes text or "-"."""
+def _tidy(out, fuel):
+    """A rendered dict with text where text belongs: a number or None in text, sub, label or name becomes text or "-". The lists it copies are
+    charged to `fuel` (before the copy) by what they hold."""
     for k in _TEXTY:
         if k in out and not isinstance(out[k], str):
             out[k] = "-" if out[k] is None else as_text(out[k]) if not isinstance(out[k], (list, dict)) else out[k]
     if isinstance(out.get("labels"), list):
+        fuel.spend(len(out["labels"]) // 8 + 1)
         out["labels"] = [x if isinstance(x, (str, list, dict)) else "-" if x is None else as_text(x) for x in out["labels"]]
     if isinstance(out.get("rows"), list):
+        fuel.spend(len(out["rows"]) // 8 + sum(len(r) for r in out["rows"] if isinstance(r, list)) // 16 + 1)
         out["rows"] = [[("-" if c is None else c) for c in r] if isinstance(r, list) else r for r in out["rows"]]
     return out
 
@@ -410,14 +416,14 @@ class Instance:
     """One running app. Not a thread of its own: the host calls start/tick/event/result and reads frame(); a lock keeps the calls apart. `trust` is what
     the entry in ui.tmk says of the definition (WEB when web text shaped it)."""
 
-    def __init__(self, name, defn, clock=time.time, checked=False, trust=Trust.LOCAL):
+    def __init__(self, name, defn, clock=time.time, checked=False, trust=Trust.LOCAL, cap=None):
         if not checked:      # the trial makes hundreds of instances of one definition it has just validated
             validate_app(defn)
-        self.name, self._clock, self._lock = name, clock, threading.RLock()
+        self.name, self._clock, self._lock, self._cap = name, clock, threading.RLock(), cap      # cap: a trial's limit, a reading of thread_time
         self.defn = json.loads(json.dumps(defn))
         self.state = copy.deepcopy(self.defn.get("state", {}))
         self.data = {n: None for n in bindings(self.defn)}
-        self.error, self._error_from = None, ""
+        self.error, self._error_from, self._late = None, "", False
         self._rev, self._frames, self._cur, self._dirty = 0, OrderedDict(), None, True
         self._entry, self._low, self.epoch, self._closed, self.since = trust, Trust.KEYBOARD, 0, False, 1      # since: the rev of this definition's first frame
         self.started = -1       # the epoch `start` last ran in: a first read of an older epoch that was dropped is not made up for by it
@@ -459,9 +465,10 @@ class Instance:
             self._set_data(data)
             return self._call("tick", [], "tick")
 
-    def result(self, var, text, epoch=None, trust=None) -> list:
+    def result(self, var, text, epoch=None, trust=None, until=None) -> list:
         """The text a quiet `run ... into var` read, with the trust it was read at (what that read touched lowers the instance for good, in the same
-        step that stores it). Stored (cut to 8,192 characters, control characters out), then the handler `ready` runs."""
+        step that stores it). Stored (cut to 8,192 characters, control characters out), then the handler `ready` runs. `until`: the CPU budget (a reading
+        of thread_time) that the reads of one call of the host share."""
         with self._lock:
             if not self.live(epoch):
                 return []
@@ -475,7 +482,7 @@ class Instance:
                 return self._fail("tick", e)
             self._dirty = True
             h = self.defn.get("on", {}).get("ready")
-            return self._call("ready", [var] if h and h.get("args") else [], "tick") if h else []
+            return self._call("ready", [var] if h and h.get("args") else [], "tick", until) if h else []
 
     def event(self, rev, block=None, item=None, key=None, values=None) -> list:
         """A click, a row, a form submit or a key. The callback comes from the frame the client saw (`rev`), the values from our own copy of it:
@@ -553,7 +560,7 @@ class Instance:
     def undrawable(self) -> str:
         """The sentence of why the definition cannot draw the state it holds (after a replace and a feed), else ''."""
         error = self.frame()["error"] or ""
-        return error if error.startswith("cannot draw") else ""
+        return error if error.startswith("cannot draw") and not self._late else ""      # a frame that ran out of CPU time says so, but is no reason to go back
 
     def feed(self, data, epoch=None) -> None:
         """New readings of the data sources, without running a handler (after a hot reload: an app with no clock would show none)."""
@@ -589,8 +596,11 @@ class Instance:
         return found
 
     def _set_data(self, data):
-        data = data if isinstance(data, dict) else {}
-        self.data = {n: _clean(data.get(n), [DATA_NODES]) for n in self.data}
+        data, clean = data if isinstance(data, dict) else {}, {}
+        for n in self.data:      # a source bound under a hundred names is cleaned once (the names are the definition's, the source's size is not)
+            if id(data.get(n)) not in clean:
+                clean[id(data.get(n))] = _clean(data.get(n), [DATA_NODES])
+        self.data = {n: clean[id(data.get(n))] for n in self.data}
         self._dirty = True
 
     def _store(self, state):
@@ -601,7 +611,10 @@ class Instance:
         self.error, self._error_from, self._dirty = str(e), origin, True
         return []
 
-    def _call(self, name, args, origin):
+    def _fuel(self, until=None):
+        return Fuel(until=until, cap=self._cap)
+
+    def _call(self, name, args, origin, until=None):
         h = self.defn.get("on", {}).get(name)
         if h is None:
             self._dirty = True
@@ -609,7 +622,7 @@ class Instance:
         try:
             if len(args) != len(h.get("args", [])):
                 raise ExprError(f"{name} takes {len(h.get('args', []))} values")
-            state, effects = self._exec(h, args)
+            state, effects = self._exec(h, args, until)
             self._store(state)
         except (ExprError, ui_schema.UIError) as e:
             return self._fail(origin, e)
@@ -618,9 +631,9 @@ class Instance:
         self._dirty = True
         return effects
 
-    def _exec(self, h, args):
+    def _exec(self, h, args, until=None):
         env = {**self.state, **self.data, "now": self._clock(), **dict(zip(h.get("args", []), args))}
-        state, effects, fuel, left = dict(self.state), [], Fuel(), [STEPS_MAX]
+        state, effects, fuel, left = dict(self.state), [], self._fuel(until), [STEPS_MAX]
 
         def slots(tpl, kind):
             vals = {k: v for k, v in env.items() if v is None or isinstance(v, (bool, int, float, str))}
@@ -632,10 +645,9 @@ class Instance:
                 if left[0] < 0:
                     raise ExprError(f"an event runs at most {STEPS_MAX} steps")
                 if "set" in s:
-                    vals = {k: evaluate(v, env, fuel) if is_expr(v) else copy.deepcopy(v) for k, v in s["set"].items()}
+                    vals = {k: evaluate(v, env, fuel) if is_expr(v) else v for k, v in s["set"].items()}      # (a literal is the definition's own: nothing changes a value in place)
                     state.update(vals)
                     env.update(vals)
-                    _fits(state)
                 elif "if" in s:
                     go(s["then"] if evaluate(s["if"], env, fuel) else s.get("else", []))
                 else:
@@ -680,7 +692,8 @@ class Instance:
             return []
         if b["type"] in ("table", "form"):     # the values are computed now, from the cells or fields, not carried by the frame
             call = tpl["on_row" if b["type"] == "table" else "submit"]
-            args = [evaluate(w, names, Fuel()) if is_expr(w) else w for w in call.get("with", [])]
+            fuel = self._fuel()
+            args = [evaluate(w, names, fuel) if is_expr(w) else w for w in call.get("with", [])]
         else:
             args = cb.get("with", [])
         return self._call(cb["on"], args, "event")
@@ -705,10 +718,10 @@ class Instance:
                 out[k] = {"on": x["on"], "with": [self._render(w, env, fuel) for w in x.get("with", [])]}
             else:
                 out[k] = self._render(x, env, fuel)
-        return _tidy(out)
+        return _tidy(out, fuel)
 
     def _build(self):
-        env, fuel, d = {**self.state, **self.data, "now": self._clock()}, Fuel(), self.defn
+        env, fuel, d = {**self.state, **self.data, "now": self._clock()}, self._fuel(), self.defn
         try:
             blocks = []
             for n, tpl in enumerate(d["view"]):
@@ -721,8 +734,9 @@ class Instance:
                 blocks = [{"type": "text", "text": "(nothing to show)", "id": 0}]
             measure(blocks, FRAME_MAX)
             ui_schema.validate_payload({"title": title, "blocks": blocks}, app=True)
-            error = self.error
+            error, self._late = self.error, False
         except (ExprError, ui_schema.UIError) as e:
+            self._late = isinstance(e, Late)
             title, blocks, error = (d["title"] if not is_expr(d["title"]) else self.name), [{"type": "text", "text": f"cannot draw this app: {e}", "tone": "err", "id": 0}], f"cannot draw this app: {e}"
         cur = {"title": title, "blocks": blocks, "keys": sorted(d.get("keys", {})), "error": error}
         if self._cur is None or {k: self._cur[k] for k in cur} != cur:
@@ -770,7 +784,8 @@ def _actions(frame, defn):
 def trial(defn) -> list:
     """Problems (plain sentences; empty = fine) found by opening the app with sample data and with every binding None, drawing it, ticking twice,
     and firing everything a user can click or press (once per distinct handler and arguments) and every `ready`. Runs nothing outside: effects are
-    dropped. It runs under a layer's lock, so the work is bounded: TRIAL_SECONDS in all, and the app is refused when it takes longer."""
+    dropped. It runs under a layer's lock, so the work is bounded: TRIAL_SECONDS of the thread's CPU in all (every fuel carries the limit, so no step runs on past it
+    by more than itself), and the app is refused when it takes longer."""
     try:
         validate_app(defn)
     except AppError as e:
@@ -799,28 +814,35 @@ def _try(defn, data, end):
     def fresh():
         if time.thread_time() > end:
             raise _TooLong
-        inst = Instance("trial", defn, clock=lambda: _SAMPLE_NOW, checked=True)
+        inst = Instance("trial", defn, clock=lambda: _SAMPLE_NOW, checked=True, cap=end)       # the same limit is in every fuel: no step runs on past it
         inst.start(data)
         return inst
+
+    def error(inst):
+        """The error of the frame, but a step that ran into the limit is the trial's end, not a finding about the app."""
+        got = _shown(inst)["error"]
+        if got and time.thread_time() > end:
+            raise _TooLong
+        return got
 
     inst = fresh()
     for step in ("drawn", "ticked", "ticked again"):
         if step != "drawn":
             inst.tick(data)
-        if _shown(inst)["error"]:
+        if error(inst):
             return [f"{step}: {_shown(inst)['error']}"]      # one problem is enough: every action below would repeat it
     found = []
     for act in _actions(_shown(inst), defn):
         one = fresh()
         one.event(_shown(one)["rev"], **act)
         one.tick(data)
-        if _shown(one)["error"]:
+        if error(one):
             where = f"key {act['key']}" if "key" in act else f"block {act['block']}" + (f" item {act['item']}" if "item" in act else "")
             found.append(f"{where}: {_shown(one)['error']}")
     for var in sorted(inst._into())[:ACTIONS_MAX]:
         one = fresh()
         one.result(var, "sample text")
-        if _shown(one)["error"]:
+        if error(one):
             found.append(f"result of {var}: {_shown(one)['error']}")
     return found
 

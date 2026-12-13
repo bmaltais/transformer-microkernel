@@ -13,6 +13,7 @@ from tmk.uiexpr import (
     MAX_TEXT,
     ExprError,
     Fuel,
+    Late,
     check,
     evaluate,
     is_expr,
@@ -194,7 +195,7 @@ def test_repeated_growth_through_events_is_cut_by_the_bounds():
 
 
 def test_fuel_bounds_the_work_of_an_expression_and_of_an_event():
-    with pytest.raises(ExprError, match="at most 2000 steps"):
+    with pytest.raises(ExprError, match="too much work"):
         evaluate("=sum([" + ", ".join(["sum(l)"] * 30) + "])", {"l": list(range(1000))})
     fuel = Fuel(60)
     evaluate("=1 + 1", N, fuel)
@@ -348,3 +349,26 @@ def test_r3_every_function_and_operator_on_values_that_share_parts_ends_in_an_er
             for combo in stack:
                 run(f"={name}(" + ", ".join(f"v{i}" for i in range(len(combo))) + ")", **{f"v{i}": v for i, v in enumerate(combo)})
     assert slow == []
+
+
+def test_the_cpu_budget_of_a_fuel_stops_what_the_charges_missed_and_is_looked_at_often_enough():
+    f = Fuel(until=time.thread_time() - 1)               # the time is already out: the first look says so (every LOOK units, or at once for a costly step)
+    with pytest.raises(Late, match="too long"):
+        for _ in range(1000):
+            f.spend()
+    assert 20_000 - f.left <= 300
+    with pytest.raises(ExprError, match="too long"):
+        Fuel(until=time.thread_time() - 1).spend(40)
+    with pytest.raises(ExprError, match="too long"):     # a trial's own limit comes in as `cap`, and the nearer of the two counts
+        Fuel(until=time.thread_time() + 100, cap=time.thread_time() - 1).spend(40)
+    ok = Fuel(until=time.thread_time() + 100)
+    ok.spend(40)
+    assert issubclass(Late, ExprError) and ok.left == 20_000 - 40
+
+
+def test_a_step_that_walks_a_value_is_charged_by_what_it_walks():
+    big, text = list(range(1000)), "a" * 8192
+    for src in ("=min(big)", "=max(big)", "=len(keys(d))", "=len(upper(text))", "=tt in text", "=len(push(big, 1, 1000))"):
+        f = Fuel(10 ** 9)
+        evaluate(src, {"big": big, "text": text, "tt": "needle", "d": {f"k{i}": i for i in range(3000)}}, f)
+        assert 10 ** 9 - f.left >= 30, src

@@ -1053,3 +1053,18 @@ def test_a_trial_counts_the_work_of_its_own_thread_not_the_wall_clock(monkeypatc
     calls = iter(range(10_000))
     monkeypatch.setattr(apps.time, "thread_time", lambda: next(calls) * 0.04)                                                  # work is
     assert any("took more than" in p for p in trial(counter(tick=500)))
+
+
+def test_a_frame_that_runs_out_of_cpu_time_says_so_and_is_no_reason_to_go_back(monkeypatch):
+    """The fuel is the same on every machine, the CPU is not: only the first is a fault of the definition (`undrawable`, which sends an app back)."""
+    from tmk import uiexpr
+    heavy = app(state={"n": 1}, view=[{"type": "table", "columns": ["a"], "rows": {"each": "=[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]", "item": ["=n + 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8 + 9"]}}] * 20)
+    inst = Instance("h", heavy)
+    assert not inst.frame()["error"] and inst.undrawable() == ""
+    monkeypatch.setattr(uiexpr, "CPU_SECONDS", -1.0)
+    inst.replace({**heavy, "title": "T2"})
+    assert "too long" in inst.frame()["error"] and inst.undrawable() == ""
+    monkeypatch.undo()
+    monkeypatch.setattr(uiexpr, "EVENT_FUEL", 100)
+    inst.replace({**heavy, "title": "T3"})
+    assert "too much work" in inst.undrawable()

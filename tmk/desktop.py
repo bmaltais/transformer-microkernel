@@ -61,6 +61,7 @@ from .security import Trust
 from .sources import Sources
 from .style import Look
 from .ui_schema import UIError
+from .uiexpr import deadline
 
 MAX_WINDOWS = 16
 POLL = 1.0                  # seconds between two looks at the files of ui.tmk and style.tmk
@@ -378,14 +379,14 @@ class Desktop:
         """What an app asked for, in order. Reads run at once and their text goes back to the app; `run` and `ask` are visible turns. An effect made
         before the app was replaced, forgotten or closed is dropped: it asked of a state that is gone. `first`: these are the reads of a `start`, which
         an app with no clock has no other chance to make: one that was dropped is made up for (`_later`)."""
-        visible = []
+        visible, until = [], deadline()      # the quiet reads of one call share one CPU budget: eight of them are not eight events
         for fx in effects:
             if not w.inst.live(fx.epoch):
                 if first and fx.kind == "read":
                     self._later(w, fx)
                 break
             if fx.kind == "read":
-                self._read(w, fx, first)
+                self._read(w, fx, first, until)
             elif fx.kind == "open":
                 try:
                     self.open(fx.text, install=False)
@@ -398,7 +399,7 @@ class Desktop:
         if visible:
             self._visible(w, visible)
 
-    def _read(self, w, fx, first=False):
+    def _read(self, w, fx, first=False, until=None):
         """A quiet line at the trust of the effect. The answer goes back with the epoch it was asked for, and with its trust, in one step: what the
         line read lowers the app and puts its text in the state, or neither happens (the app was replaced or forgotten while the kernel read)."""
         inst = w.inst
@@ -410,7 +411,7 @@ class Desktop:
             inst.refuse(q.problem, fx.epoch, q.trust)
         elif q.text is not None:
             w.tries = RETRIES
-            self._apply(w, inst.result(fx.into, q.text, fx.epoch, q.trust))
+            self._apply(w, inst.result(fx.into, q.text, fx.epoch, q.trust, until))
         elif first:
             self._later(w, fx)       # skipped: a turn is on, or the app was replaced or forgotten while it waited
 

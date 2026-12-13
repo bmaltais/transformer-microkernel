@@ -123,8 +123,10 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
      owns both and an `epoch`, in one lock: an effect carries the epoch and trust of the moment it was made and is judged by them, what the host asks of the world for an app (readings, a quiet
      line) is handed back with its epoch, and anything of an older one is dropped (the guard of a turn or a quiet line runs under the turn lock). Never read a trust or a label in one step and
      use it in another: read them together, or carry them with the thing.
-   - *Work a definition chooses is bounded where it is done.* A compare, like every walk over a value, spends fuel; a value an expression makes is capped as a tree; a trial counts the CPU of its
-     own thread; the cockpit starts and answers whatever `ui.tmk` holds (`autostart` runs on a thread of its own).
+   - *Work a definition chooses is bounded where it is done.* One `Fuel` pays for an event or a frame, evaluation, render and the copies of what was drawn alike: units, charged by what a call walks
+     (a compare, like every walk over a value, spends fuel; a value an expression makes is capped as a tree), and `CPU_SECONDS` of the thread's own CPU (`thread_time`, never the wall clock) as
+     the bound under every charge. The quiet reads of one call and a trial share one budget each. A frame that runs out of time says so in its window and no installed app is sent back for it (a new definition whose trial runs out is refused, as for any other problem).
+     A new function or block that walks a value is charged and has a row in `tests/test_apps_bound.py`. The cockpit starts and answers whatever `ui.tmk` holds (`autostart` runs on a thread of its own).
    - *No app name in the host.* `tmk/*.py`, `tmk/web/` and the frontends know how to run and draw *an* app, never which (tests may name the bundled ones). The bundled apps are files of `packs/apps/`; `tests/test_apps.py` checks every one.
    - *Frontends* send a window id, a `rev`, a block id, an item index, a key or values: never a command, an expression or a handler name. The lock order is in the docstring of `tmk/desktop.py`; keep it true when you add a lock.
    - *Pop-outs* need `Policy.popouts` above 0, which no built-in profile gives.

@@ -14,11 +14,14 @@ upper lower strip replace(s, a, b) split(s, sep) join(list[, sep]) contains(x, y
 push(list, item, max) col(rows, i) sort(rows, i[, desc]) filter(rows, i, text) (i: a column number, or a key for rows that are objects) get(x, key[, default]) keys(dict) if_none(x, d).
 str(0.1 + 0.2) is "0.3" (15 significant digits). Functions return new values and never change their arguments.
 
-Bounds: source 500 characters, depth 40, 2,000 steps per expression and 20,000 per event or frame (one Fuel), text 8,192 characters,
-lists 1,000 items, and a value an expression makes is at most MAX_VALUE values counted as a tree (a list that holds one part twice counts it twice,
-so a list of lists of shared parts cannot grow past what any later walk can bear). Every bound is checked before the big value is made. A compare
-(`==`, `!=`, `in`, contains) is our own walk that spends a step per pair of values (and per 64 characters), never a C call that runs to the end of
-a structure that shares its parts. Every failure is an ExprError with one plain sentence; nothing else leaves this module."""
+Bounds: source 500 characters, depth 40, text 8,192 characters, lists 1,000 items, and a value an expression makes is at most MAX_VALUE values counted as a
+tree (a list that holds one part twice counts it twice, so a list of lists of shared parts cannot grow past what any later walk can bear). Every bound
+is checked before the big value is made. A compare (`==`, `!=`, `in`, contains) is our own walk that spends a step per pair of values (and per 64
+characters), never a C call that runs to the end of a structure that shares its parts.
+The work is bounded twice, by one `Fuel` for an event or a frame (evaluation, rendering and the copies the host makes of what it drew): 20,000 units, where
+a step is one and a call that walks a value is charged by what it walks (a unit is a few microseconds, whatever it is spent on), and CPU_SECONDS of the
+thread's own CPU time (`time.thread_time`), looked at every LOOK units and after a costly step, which holds whatever a charge missed and is never the wall
+clock. Every failure is an ExprError with one plain sentence (`Late` for the clock); nothing else leaves this module."""
 
 from __future__ import annotations
 
@@ -31,10 +34,12 @@ import warnings
 from decimal import ROUND_HALF_UP, Decimal
 from functools import lru_cache
 
-MAX_SRC, MAX_DEPTH, MAX_NODES, MAX_OWN = 500, 40, 2000, 2000
+MAX_SRC, MAX_DEPTH, MAX_NODES = 500, 40, 2000
 MAX_TEXT, MAX_LIST, BIG = 8192, 1000, 1e15
 MAX_VALUE = 20_000          # values in a value an expression makes, counted as a tree (the cap on the data of a source is the same)
 EVENT_FUEL = 20_000
+CPU_SECONDS = 0.25          # of its own thread's CPU that one event, one frame or the first reads of one call may take (the units of fuel are charged to stay under it)
+LOOK = 256                  # units of fuel between two looks at the clock
 _CLOCK = re.compile(r"(%[HMSdmYyjaAbBpI%]|[^%])*")
 _NUMBER = re.compile(r"\s*[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?\s*")
 
@@ -43,16 +48,36 @@ class ExprError(ValueError):
     """The one error of this module: a plain sentence that says what is wrong."""
 
 
-class Fuel:
-    """Work left for one event or one frame, shared by every expression it evaluates, and the sizes of the values it has seen."""
+def deadline() -> float:
+    """The reading of `time.thread_time()` that CPU_SECONDS of this thread's work from now will reach."""
+    return time.thread_time() + CPU_SECONDS
 
-    def __init__(self, n=EVENT_FUEL):
-        self.left, self._sizes = n, {}
+
+class Late(ExprError):
+    """The CPU budget ran out (not the fuel): what that says of a definition depends on the machine, so nothing is reverted or refused for it by a host."""
+
+
+class Fuel:
+    """Work left for one event or one frame, shared by every expression it evaluates, and the sizes of the values it has seen. Two limits, both
+    ExprError: `left` units of fuel (a step is one, and a step that walks a value is charged by what it walks, so that a unit is a few microseconds
+    whatever it is spent on) and `until`, a reading of `time.thread_time()` (default: `deadline()`) that the clock is compared with every LOOK
+    units and after every costly step. The first stops what a definition asks for; the second is what makes the bound hold for a step nobody charged
+    well: the CPU of this thread, never the wall clock, so a loaded machine refuses nothing. `until` is passed in to share one budget among the
+    calls of one host step (the quiet reads of an `open`); `cap` is a trial's own limit, checked through the same fuel."""
+
+    def __init__(self, n=None, until=None, cap=None):
+        self.left, self._sizes = EVENT_FUEL if n is None else n, {}
+        self.until = min(until if until is not None else deadline(), math.inf if cap is None else cap)
+        self._look = self.left - LOOK
 
     def spend(self, n=1):
         self.left -= n
         if self.left < 0:
             raise ExprError("this takes too much work to compute")
+        if self.left <= self._look or n >= LOOK // 8:
+            self._look = self.left - LOOK
+            if time.thread_time() > self.until:
+                raise Late("this takes too long to compute")
 
     def size(self, v) -> int:
         """How many values `v` holds counted as a tree (a part that is used twice counts twice), ExprError past MAX_VALUE. Each distinct list or
@@ -158,7 +183,8 @@ def _strip(src):
 
 @lru_cache(maxsize=2048)
 def _parse(src):
-    """The checked tree of an expression: syntax, allowed nodes, depth, size, functions and their argument counts. Names are checked by the caller."""
+    """(the checked tree of an expression, the names it reads that are not functions it calls, in the order they come): syntax, allowed nodes, depth, size,
+    functions and their argument counts. The names are checked by the caller. A definition says the same few expressions many times: this is cached."""
     if len(src) > MAX_SRC:
         raise ExprError(f"an expression is at most {MAX_SRC} characters")
     try:
@@ -169,7 +195,7 @@ def _parse(src):
         raise ExprError(f"this is not a valid expression ({str(e.msg)[:60]})") from None
     except Exception:  # noqa: BLE001 - RecursionError, MemoryError, a null byte: one answer
         raise ExprError("this is not a valid expression") from None
-    count = [0]
+    count, names = [0], {}
 
     def walk(n, depth):
         count[0] += 1
@@ -182,6 +208,8 @@ def _parse(src):
             raise ExprError("only numbers, text, True, False and None are allowed as values")
         if isinstance(n, ast.Name) and n.id.startswith("_") or isinstance(n, ast.Attribute) and n.attr.startswith("_"):
             raise ExprError("a name starting with _ cannot be used")
+        if isinstance(n, ast.Name):
+            names[n.id] = None
         if isinstance(n, ast.Call):
             f = n.func
             if not isinstance(f, ast.Name):
@@ -198,17 +226,15 @@ def _parse(src):
             walk(c, depth + 1)
 
     walk(tree, 0)
-    return tree.body
+    return tree.body, tuple(names)
 
 
 def check(src, names) -> None:
     """Static check of an expression (with or without the leading "="): ExprError for a syntax error, a refused construct, an unknown function,
     a wrong argument count or a name that is not in `names`. Computes nothing."""
-    allowed, tree = set(names), _parse(_strip(src))
-    called = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
-    for n in ast.walk(tree):
-        if isinstance(n, ast.Name) and id(n) not in called and n.id not in allowed:
-            raise ExprError(f"unknown name {n.id!r}")
+    for n in _parse(_strip(src))[1]:
+        if n not in names:
+            raise ExprError(f"unknown name {n!r}")
 
 
 # ---- computing ----------------------------------------------------------------------------------------------------------------------
@@ -321,6 +347,7 @@ def _in(e, a, b):
     if isinstance(b, str):
         if not isinstance(a, str):
             raise ExprError("'in' on text needs a text")
+        e.spend(len(b) // 128)
         return a in b
     if isinstance(b, dict):
         return isinstance(a, str) and a in b
@@ -332,13 +359,7 @@ def _in(e, a, b):
 
 class _Eval:
     def __init__(self, names, fuel):
-        self.names, self.fuel, self.own = names, fuel, 0
-
-    def spend(self, n=1):
-        self.own += n
-        if self.own > MAX_OWN:
-            raise ExprError(f"an expression is at most {MAX_OWN} steps of work")
-        self.fuel.spend(n)
+        self.names, self.fuel, self.spend = names, fuel, fuel.spend
 
     def value(self, n):
         self.spend()
@@ -449,7 +470,7 @@ class _Eval:
 def evaluate(src, names, fuel=None):
     """The value of an expression (with or without the leading "=") over `names` (a dict). ExprError for anything wrong; nothing else escapes."""
     try:
-        return _Eval(names, fuel if fuel is not None else Fuel()).value(_parse(_strip(src)))
+        return _Eval(names, fuel if fuel is not None else Fuel()).value(_parse(_strip(src))[0])
     except ExprError:
         raise
     except Exception as e:  # noqa: BLE001 - the contract is one error type, whatever a value or the platform does
@@ -500,21 +521,19 @@ def _num_of(e, x):
     return None if x is None else _norm(_num(x, "num"))
 
 
-def _picks(name, args):
+def _picks(e, name, args):
     items = args[0] if len(args) == 1 and isinstance(args[0], (list, tuple)) else args
-    vals = [_num(v, name) for v in items if v is not None]
-    return vals
+    e.spend(len(items) // 4 + len(args))
+    return [_num(v, name) for v in items if v is not None]
 
 
 def _min(e, *args):
-    e.spend(len(args))
-    v = _picks("min", args)
+    v = _picks(e, "min", args)
     return min(v) if v else None
 
 
 def _max(e, *args):
-    e.spend(len(args))
-    v = _picks("max", args)
+    v = _picks(e, "max", args)
     return max(v) if v else None
 
 
@@ -590,7 +609,11 @@ def _clock(e, t, fmt="%H:%M:%S"):
 
 
 def _case(name, fn):
-    return lambda e, s: fn(_txt(s, name))
+    def call(e, s):
+        s = _txt(s, name)
+        e.spend(len(s) // 256)      # (a text of capitals that become two letters costs more than a plain one)
+        return fn(s)
+    return call
 
 
 def _replace(e, s, a, b):
@@ -650,7 +673,7 @@ def _push(e, x, item, most):
     x, most = _list(x, "push"), _int(most, "push's max")
     if not 1 <= most <= MAX_LIST:
         raise ExprError(f"push keeps 1 to {MAX_LIST} items")
-    e.spend(len(x) // 8 + 1)
+    e.spend(len(x) // 4 + 1)
     return e.fuel.made([*x, item][-most:])
 
 
@@ -689,6 +712,7 @@ def _keys(e, x):
         return []
     if not isinstance(x, dict):
         raise ExprError(f"keys needs an object, not {_kind(x)}")
+    e.spend(len(x) // 16)
     return sorted(x)[:MAX_LIST]
 
 
