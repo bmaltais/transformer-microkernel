@@ -4,10 +4,12 @@
  * declares the globals, registers the functions and compiles the global initialisers; pass 2 compiles the bodies.
  * Subset (C semantics unless said):
  *   types     int, char (a char scalar is an int; char in memory is an unsigned byte), void (as a return type), char *, int *,
- *             char ** (no other pointer type, no struct, enum, typedef, sizeof, cast, function pointer)
- *   items     int|char|void [*] name(params) { body }   functions: any number, any order, recursion allowed, up to 8 params
- *             (a call needs no prototype; a prototype is accepted); the tool is the function named like the tool (-n), else
- *             main, else the last one; it may take (int argc, char **argv); its return value is the exit code (the end gives 0)
+ *             char ** (no other pointer type, no struct, enum, typedef, sizeof, cast, function pointer); const is skipped wherever a
+ *             type may start, static at file scope (static in a function is an error)
+ *   items     int|char|void [*] name(params) { body }   functions: any order, recursion allowed, params and locals share the 62 slots
+ *             of a function (a call needs no prototype; a prototype is accepted; a second body or global of a name is an error);
+ *             a parameter may be written T name[], T name[N], char *argv[] (a pointer); the tool is the function named like the tool (-n), else
+ *             main, else the last one; it may take (int argc, char **argv); its return value is the exit code (the end gives 0, a negative one 1)
  *             int g; int g = e; char *s = "..."; globals (the initialiser runs at tool start, in file order)
  *   arrays    char b[N]; int a[N]; char *p[N]; N a decimal number, at file or function scope, optional = {e, e, ...}.
  *             Storage is static (tool RAM, 128 KiB for all arrays, strings and globals, zero at every tool start), so a
@@ -22,12 +24,16 @@
  *             variable use puts(s). / % and puti call the kernel exports tmk_div tmk_mod tmk_puti (C semantics, truncating
  *             division, x/0 = 0, x%0 = x). Tool memory is written only through tmk_sb/tmk_sw (tool RAM only): a wild store
  *             changes nothing outside it. All output goes through tmk_putc (control bytes are dropped).
- *   limits    source up to 128 KiB, 1000 functions and globals, 3500 labels, expression nesting 40, output up to 128 KiB.
+ *   limits    source up to 128 KiB, 999 functions and globals, 3000 labels (labels and functions stay within tas's 4096 symbols),
+ *             600 string literals, 62 local slots per function, nesting 400 (each level of block, bracket or prefix operator is a
+ *             few calls, not C stack: no tc function has a stack frame), output under 128 KiB ("program too big"). A
+ *             static assert below keeps the tables within TC_TAB_SZ.
  * Errors: "tc: line N: <reason>" on stderr, exit 1, and the output file is not written.
  * Output: tas text, one function per .func F<n>; the init code (F0: zero the used RAM, fill string literals) runs first.
+ * Line numbers are counted only for a message, from the position of the fault (tc_ts, or tc_eat when the lexer has read on).
  * Cost notes: every byte of a kernel string costs ~3 baked instructions, every hard op a lowered loop, every executed
- * instruction ~5 tokens. So: mnemonics are copied a word at a time, numbers below 10000 are written without division and
- * larger ones in hex, characters are classified through a table, names are looked up through a hash, and the generated
+ * instruction ~5 tokens. So: mnemonics are copied as 4 words, labels and function numbers are counted as text and never
+ * converted, characters are classified through a table, names are looked up through a bucket hash, and the generated
  * code is kept short (lvalues are loaded late, the last compare is inverted for a jump, a discarded value is not stored). */
 #define TC_NSTR 600
 #define TC_NG 1024                       /* global symbols: keywords, builtins, functions, globals; the locals follow */
@@ -35,7 +41,7 @@
 #define TC_NS (TC_NG + TC_NL)
 #define TC_LAB 3000                      /* labels; with the functions they stay within tas's TAS_NSYM symbols */
 #define TC_HB 4096                       /* hash buckets: 16 name lengths x 256 */
-#define TC_DEP 200                       /* nesting of statements and expressions (calls, not C stack: see the header) */
+#define TC_DEP 400                       /* nesting of statements and expressions: every level is a few calls, never C stack (see the header) */
 #define TC_OB FCAP
 /* The tables, one after the other from TC_TAB_AT. Per symbol: name, value (address, function or local number, id), next symbol
  * in its bucket + 1, name length, kind, type, arity (bytes: no shifts). Kinds: 1 global variable, 2 array (the value is its
@@ -65,17 +71,19 @@ _Static_assert(TC_OB + 16 <= FCAP + 16 && TC_TAB_AT >= TC_OB_AT + TC_OB + 16, "t
 #define tc_st TC_AT(O_ST, int)                   /* string slots: address, source start, length */
 #define tc_ob hi(TC_OB_AT)
 static int tc_hv, tc_gen, tc_on, tc_p, tc_n, tc_bad, tc_ng, tc_nl, tc_sb, tc_nv, tc_dep, tc_tk, tc_val, tc_ts, tc_tl;
-static int tc_fi, tc_fts, tc_lab, tc_nlab, tc_ram, tc_nstr, tc_nf, tc_pass, tc_ty, tc_lv, tc_la, tc_ls, tc_lt, tc_cv, tc_pq, tc_brk, tc_cnt, tc_sor, tc_lastf, tc_w;
+static int tc_eat, tc_fi, tc_fts, tc_lab, tc_nlab, tc_ram, tc_nstr, tc_nf, tc_pass, tc_ty, tc_lv, tc_la, tc_ls, tc_lt, tc_cv, tc_pq, tc_brk, tc_cnt, tc_sor, tc_lastf, tc_w;
+/* tc_eat: where the fault is, when the lexer has already read past it (-1: at the current token) */
 static void tc_fail(const char *m, int c) {
     int i, l = 1;
     if (!tc_bad) {
-        for (i = 0; i < tc_ts; i++) if (iobuf[i] == '\n') l++;
+        for (i = 0; i < (tc_eat >= 0 ? tc_eat : tc_ts); i++) if (iobuf[i] == '\n') l++;
         puts_fd(2, "tc: line "); putn_fd(2, l); puts_fd(2, ": "); puts_fd(2, m);
         if (c) { putc_fd(2, c); putc_fd(2, 39); }
         putc_fd(2, '\n');
     }
     tc_bad = 1; tc_tk = 0;
 }
+static void tc_failat(int at, const char *m, int c) { tc_eat = at; tc_fail(m, c); tc_eat = -1; }
 /* ---- output. A line is a mnemonic literal of at most 16 bytes (copied as 4 words: the copy may read and write past it),
  * an operand, a newline. tc_ls is where the last line starts, tc_lt what it is: 1 constant, 2 compare, 3 eqz, 4 local.tee,
  * 5 post-increment (local.set), 6 return, 0 anything else */
@@ -170,7 +178,7 @@ __attribute__((noinline)) static int tc_same(const char *a, const char *b, int n
 /* ---- symbols: one hash table of buckets for all names; a bucket is a list, the newest first, so a local hides a global
  * and leaving a scope just pops its locals. The hash is the name's bytes folded into 8 bits, plus its length (at most 15) x 256 */
 #define HM(h, c) h = h + h + (c)
-static int tc_hx(int h, int n) {         /* h is folded to 8 bits here; the empty asm: clang would turn the add into an or, which the lowering gets wrong */
+static int tc_hx(int h, int n) {         /* h is folded to 8 bits; the empty asm stops clang turning the add into an or (the lowering gets it wrong) */
     n = (n < 15 ? n : 15) * 256;
     h = (unsigned char)h;
     __asm__("" : "+r"(h), "+r"(n));
@@ -200,9 +208,9 @@ static void tc_reg(const char *l, int kind) {      /* "<arity digit><name> " ite
 }
 static void tc_local(int ts, int tl, int hv, int kind, int ty, int val) {
     int i = tc_find((char *)iobuf + ts, tl, hv), k;
-    if (i >= 0 && tc_sk[i] == 6) { tc_fail("bad name", 0); return; }
-    if (i >= TC_NG + tc_sb) { tc_fail("duplicate variable", 0); return; }
-    if (tc_nl >= 62 || (kind == 5 && tc_nv >= 64)) { tc_fail("too many locals", 0); return; }
+    if (i >= 0 && tc_sk[i] == 6) { tc_failat(ts, "bad name", 0); return; }
+    if (i >= TC_NG + tc_sb) { tc_failat(ts, "duplicate variable", 0); return; }
+    if (tc_nl >= 62 || (kind == 5 && tc_nv >= 64)) { tc_failat(ts, "too many locals", 0); return; }
     k = TC_NG + tc_nl; tc_sn[k] = (char *)iobuf + ts; tc_sh[tc_nl] = hv; tc_set(k, tl, kind, ty, val, 0); tc_ins(k, hv); tc_nl++;
 }
 static void tc_pop(int to) { tc_fts = -1; while (tc_nl > to) { tc_nl--; tc_hi[tc_sh[tc_nl]] = tc_nx[TC_NG + tc_nl]; } }
@@ -381,12 +389,12 @@ static int tc_args(void) {
     return n;
 }
 /* builtin ids: 1 putc 2 putchar 3 puti (void) 4 puts 5 print 6 getchar 7 open 8 read 9 getc 10 close 11 strlen 12 strcmp 13 atoi */
-static void tc_call(int i) {
+static void tc_call(int i, int at) {
     int kind = tc_sk[i], id = tc_sv[i], n, l = tc_sl[i];
     char *o;
     tc_ty = 0;
-    if (tc_tk != '(') { tc_fail("expected '", '('); return; }
-    if (kind == 8) { tc_fail("undefined function", 0); return; }
+    if (tc_tk != '(') { tc_failat(at, "expected '", '('); return; }
+    if (kind == 8) { tc_failat(at, "undefined function", 0); return; }
     if (kind == 4 && (id == 4 || id == 5)) {
         tc_next();
         if (tc_tk == 3) { tc_words(tc_ts, tc_tl, id == 4, "call tmk_p4\n", 12); tc_next(); }
@@ -395,7 +403,7 @@ static void tc_call(int i) {
         return;
     }
     n = tc_args();
-    if (n != tc_sa[i]) { tc_fail("bad call", 0); return; }
+    if (n != tc_sa[i]) { tc_failat(at, "bad call", 0); return; }
     if (kind == 3) { TD("call F", tc_sv[i]); tc_ty = tc_sy[i]; tc_lv = 0; return; }
     tc_lv = id <= 3 ? 4 : 0;
     if (id == 6) { tc_const(0); TI("call tmk_getc\n"); }
@@ -455,12 +463,12 @@ static void tc_prim(void) {
     else if (tc_tk == 2) {
         ts = tc_ts; tl = tc_tl; hv = tc_hv; tc_next();
         i = tc_fts == ts ? tc_fi : tc_find(iobuf + ts, tl, hv);      /* tc_kw may have looked it up */
-        if (i < 0) { tc_fail("undefined variable", 0); return; }
+        if (i < 0) { tc_failat(ts, "undefined variable", 0); return; }
         k = tc_sk[i];
-        if (k == 3 || k == 4 || k == 8) tc_call(i);
+        if (k == 3 || k == 4 || k == 8) tc_call(i, ts);
         else if (k == 5) { tc_lv = 1; tc_la = tc_sv[i]; tc_ty = tc_sy[i]; }
         else if (k == 1 || k == 2) { tc_const(tc_sv[i]); tc_ty = tc_sy[i]; if (k == 1) tc_lv = 3; }
-        else tc_fail("syntax", 0);
+        else tc_failat(ts, "syntax", 0);
     } else if (tc_tk == '(') { tc_next(); tc_expr(); tc_want(')'); }
     else if (tc_tk == 3) {
         if (tc_nstr >= TC_NSTR) { tc_fail("too complex", 0); return; }
@@ -594,7 +602,7 @@ static void tc_dclr(int base, int stars, int ts, int tl, int hv, int glob) {    
     if (ty < 0) { tc_fail("bad type", 0); return; }
     if (glob) {
         i = tc_find((char *)iobuf + ts, tl, hv);
-        if (i >= 0 && tc_sk[i] != 4) { tc_fail(tc_sk[i] == 6 ? "bad name" : "duplicate name", 0); return; }
+        if (i >= 0 && tc_sk[i] != 4) { tc_failat(ts, tc_sk[i] == 6 ? "bad name" : "duplicate name", 0); return; }
     }
     if (tc_tk == '[') {
         if (stars > 1 || (stars && base == 1)) { tc_fail("bad type", 0); return; }
@@ -720,9 +728,11 @@ static int tc_params(void) {                  /* (type name, ...): locals 2.. in
 }
 /* a function seen in pass 1: its number and arity are known before any body is compiled */
 static void tc_func(int ts, int tl, int hv, int ty, int n) {
+    tc_eat = ts;
     int i = tc_find(iobuf + ts, tl, hv), k = i < 0 ? 0 : tc_sk[i], def = tc_tk == '{';
-    if (k == 6) { tc_fail("bad name", 0); return; }
-    if (k == 1 || k == 2 || ((k == 3 || k == 8) && tc_sa[i] != n) || (k == 3 && def)) { tc_fail("duplicate name", 0); return; }
+    if (k == 6) { tc_fail("bad name", 0); tc_eat = -1; return; }
+    if (k == 1 || k == 2 || ((k == 3 || k == 8) && tc_sa[i] != n) || (k == 3 && def)) { tc_fail("duplicate name", 0); tc_eat = -1; return; }
+    tc_eat = -1;
     if (k != 3) {
         i = tc_addg(iobuf + ts, tl, def ? 3 : 8, ty, k == 8 ? tc_sv[i] : (tc_nf = tc_inc(tc_nf)), n);
         if (def) tc_lastf = i;
@@ -766,7 +776,7 @@ static int tc_entry(const char *nm, int n) {  /* the function of that name, else
 }
 static int cmd_tc(void) {
     char *out = 0, *nm = 0;
-    int i, nl = 0, e = -1, fd;
+    int i, nl = 0, e = -1, fd, a;
     for (i = 2; i < argc; i++) {
         if (i + 1 < argc && seq(argv[i], "-o")) { i++; out = argv[i]; }
         else if (i + 1 < argc && seq(argv[i], "-n")) { i++; nm = argv[i]; }
@@ -777,7 +787,7 @@ static int cmd_tc(void) {
     if (tc_n < 0) return 1;
     if (tc_n >= PIPECAP) tc_n = PIPECAP - 1;
     iobuf[tc_n] = 0;
-    tc_gen++;
+    tc_gen++; tc_eat = -1;
     if (!tc_cls['a']) {                        /* the byte tables are built once */
         for (i = 'a'; i <= 'z'; i++) tc_cls[i] = 4;
         for (i = 'A'; i <= 'Z'; i++) tc_cls[i] = 4;
@@ -807,7 +817,8 @@ static int cmd_tc(void) {
             if (i > 2) tc_fail("bad main", 0);
             if (i) TI("call tmk_argc\n");
             if (i == 2) TI("call tmk_argv\n");
-            TD("call F", tc_sv[e]); TI("return\n");
+            TD("call F", tc_sv[e]); TI("local.tee 0\n"); TI("i32.const 0\n"); TI("i32.lt_s\n"); a = tc_new(); TD("br_if L", a);
+            TI("local.get 0\n"); TI("return\n"); tc_lb(a); TI("i32.const 1\n"); TI("return\n");   /* a negative exit code is 1: the shell reads it as no such tool */
             if (!nm) nm = tc_sn[e];
             nl = nm == tc_sn[e] ? tc_sl[e] : slen(nm);
         }
