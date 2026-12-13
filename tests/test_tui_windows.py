@@ -31,19 +31,28 @@ HOST = {"host.cpu": {"total": 37.5, "cores": [12.0, 55.5, 81.0, 4.5], "load": [0
         "host.info": {"name": "box", "system": "Linux", "uptime": 93784}}
 
 
+async def settle(pilot, least):
+    """At least `least` seconds (for what must not happen), then until no widget comes, goes or moves between two looks: a busy machine needs longer."""
+    def look():
+        return [(id(w), w.region) for w in pilot.app.screen.query("*")]
+    await pilot.pause(least)
+    seen = [look()]
+
+    def at_rest():
+        seen.append(look())
+        return seen[-1] == seen[-2]
+    await until(pilot, at_rest, "the screen to rest")
+
+
 @contextlib.asynccontextmanager
 async def desktop(world, size=(120, 35), **kw):
     """The Tui on a world's cockpit, with every window that is open already drawn and at rest: a widget that has no place yet is at 0,0, and a
     click on it would land on the transcript."""
-    app, seen = tui.Tui(world.ck, **kw), []
-
-    def at_rest():
-        seen.append([w.region for p in app.desk.panes.values() for w in p.query("*")])
-        return len(seen) > 1 and seen[-1] == seen[-2] and all(any(w.region for w in p.widgets.values()) for p in app.desk.panes.values())
+    app = tui.Tui(world.ck, **kw)
     async with app.run_test(size=size) as pilot:
         await until(pilot, lambda: app.desk is not None and len(app.desk.panes) == len(world.desk.snapshot()["windows"]), "the windows")
-        await pilot.pause(0.1)
-        await until(pilot, at_rest, "the layout")
+        await settle(pilot, 0.1)
+        await until(pilot, lambda: all(any(w.region for w in p.widgets.values()) for p in app.desk.panes.values()), "the layout")
         yield app, pilot
 
 
@@ -136,7 +145,7 @@ def test_a_cockpit_without_a_desktop_keeps_todays_screen():
     async def go():
         app = tui.Tui(FakeCockpit())
         async with app.run_test(size=(100, 30)) as pilot:
-            await pilot.pause(0.1)
+            await settle(pilot, 0.1)
             assert app.desk is None and not app.query("#dock") and [k.key for k in app.query(tui.Key)] == ["f1", "f2", "f3", "f4", "f5", "f10"]
             await pilot.press("f6", "f7")
             assert app.panel is None
@@ -185,12 +194,12 @@ def test_keys_go_to_the_prompt_unless_a_window_has_the_focus_and_no_field_does(w
             await pilot.press("p")                                    # the prompt has the focus: `p` is text
             assert p.value == "p" and "PAUSED" not in w.text(wid)
             pane(app, "sysmon").focus()
-            await pilot.pause(0.05)
+            await settle(pilot, 0.05)
             await pilot.press("p")                                    # the window has it: the declared key
             await until(pilot, lambda: "PAUSED" in w.text(wid), "the pause")
             field = pane(app, "sysmon").query_one(Input)
             field.focus()
-            await pilot.pause(0.05)
+            await settle(pilot, 0.05)
             await pilot.press("p")                                    # a field has it: text again
             assert field.value == "p" and "PAUSED" in w.text(wid)
     run(go())
@@ -206,7 +215,7 @@ def test_a_frame_updates_widgets_in_place_and_keeps_the_caret_the_half_typed_fie
             before = {id(x) for x in p.query(tui_blocks.Display)} | {id(x) for x in p.query(tui_blocks.Meters)} | {id(x) for x in p.query(DataTable)}
             field = p.query_one(Input)
             field.focus()
-            await pilot.pause(0.05)
+            await settle(pilot, 0.05)
             await pilot.press("f", "i")
             cpu = lambda: p.query(tui_blocks.Display).first().b["text"]
             old = cpu()
@@ -229,7 +238,7 @@ def test_a_hot_reload_of_the_app_keeps_a_half_typed_field(world):
             p = pane(app, "sysmon")
             field = p.query_one(Input)
             field.focus()
-            await pilot.pause(0.05)
+            await settle(pilot, 0.05)
             await pilot.press("a", "b")
             entry = w.ui.apps()["sysmon"]
             defn = {**entry.definition, "title": "Monitor two"}
@@ -277,41 +286,41 @@ def test_drag_resize_snap_maximize_restore_minimize_tile_next_and_close(world):
             calc, tele = pane(app, "calc"), pane(app, "telemetry")
             x0, y0, w0, h0 = calc.region.x, calc.region.y, calc.region.width, calc.region.height
             app.desk.raise_(calc)                                     # the windows overlap: the one that is clicked must be on top
-            await pilot.pause(0.05)
+            await settle(pilot, 0.05)
             await pilot.mouse_down(calc, offset=(10, 0))              # the title bar
             await pilot.hover(calc, offset=(10 + 6, 0 + 2))
-            await pilot.pause(0.1)
+            await settle(pilot, 0.1)
             assert (calc.region.x, calc.region.y) == (x0 + 6, y0 + 2)
             await pilot.mouse_up(calc, offset=(10, 0))                # offsets are the moved window's own
-            await pilot.pause(0.1)
+            await settle(pilot, 0.1)
             assert (calc.region.x, calc.region.y) == (x0 + 6, y0 + 2)
             await pilot.mouse_down(calc, offset=(w0 - 1, h0 - 1))     # the corner
             await pilot.hover(calc, offset=(w0 - 1 + 8, h0 - 1))
-            await pilot.pause(0.1)
+            await settle(pilot, 0.1)
             await pilot.mouse_up(calc, offset=(w0 + 7, h0 - 1))
-            await pilot.pause(0.1)
+            await settle(pilot, 0.1)
             assert calc.region.width == min(w0 + 8, area[0] - (x0 + 6))
             calc.focus()
             await pilot.press("ctrl+left")
-            await pilot.pause(0.1)
+            await settle(pilot, 0.1)
             assert (calc.region.x, calc.region.width) == (app.query_one("#main").region.x, area[0] // 2)
             await pilot.press("ctrl+right")
-            await pilot.pause(0.1)
+            await settle(pilot, 0.1)
             assert calc.region.right == app.query_one("#main").region.right
             await pilot.press("ctrl+up")
-            await pilot.pause(0.1)
+            await settle(pilot, 0.1)
             assert (calc.region.width, calc.region.height) == area
             await pilot.press("ctrl+down")                            # restore first ...
-            await pilot.pause(0.1)
+            await settle(pilot, 0.1)
             assert calc.region.width < area[0] and calc.display
             await pilot.press("ctrl+down")                            # ... then minimize
-            await pilot.pause(0.1)
+            await settle(pilot, 0.1)
             assert not calc.display and app.focused is app.query_one(tui.Prompt)
             tele.focus()
             await pilot.press("ctrl+n")                               # the next one comes back
             await until(pilot, lambda: calc.display and app.desk.has_focus(calc), "the next window")
             await pilot.press("ctrl+t")
-            await pilot.pause(0.1)
+            await settle(pilot, 0.1)
             assert tele.region.right <= calc.region.x or calc.region.right <= tele.region.x
             assert not (set(range(*(calc.region.x, calc.region.right))) & set(range(tele.region.x, tele.region.right))) or calc.region.y != tele.region.y
             await pilot.press("ctrl+w")
@@ -328,7 +337,7 @@ def test_the_marks_in_the_border_close_and_maximize_and_window_keys_leave_the_pr
             await pilot.press("ctrl+w", "ctrl+t", "ctrl+left")        # the prompt has the focus: readline's, not the windows'
             assert app.desk.panes and p.region.x != 0
             await pilot.click(p, offset=(p.hits[0][0] + 1, 0))        # maximize
-            await pilot.pause(0.1)
+            await settle(pilot, 0.1)
             assert p.region.width == app.desk.area()[0]
             await pilot.click(p, offset=(p.hits[1][0] + 1, 0))        # close
             await until(pilot, lambda: not app.desk.panes and not w.desk.snapshot()["windows"], "the close")
@@ -341,12 +350,12 @@ def test_a_resize_keeps_windows_inside_and_a_compact_screen_gives_one_the_whole_
     async def go():
         async with desktop(w, size=(160, 45)) as (app, pilot):
             await pilot.resize_terminal(70, 20)
-            await pilot.pause(0.3)
+            await settle(pilot, 0.3)
             area = app.query_one("#main").region
             for p in app.desk.panes.values():
                 assert p.region.x >= area.x and p.region.right <= area.right and p.region.bottom <= area.bottom and (p.region.width, p.region.height) == (area.width, area.height)
             await pilot.resize_terminal(150, 40)
-            await pilot.pause(0.3)
+            await settle(pilot, 0.3)
             for p in app.desk.panes.values():
                 assert p.region.width < app.query_one("#main").size.width
     run(go())
@@ -393,7 +402,8 @@ def test_the_new_blocks_work_in_a_card_of_the_transcript_and_fire_their_callback
                 {"type": "display", "text": "CPU 37%", "sub": "load"}, {"type": "meters", "items": [{"label": "a", "value": 0.5, "tone": "ok"}, {"label": "b", "value": None}]},
                 {"type": "buttons", "columns": 2, "items": [{"label": "Go", "on_click": {"run": "ls"}}, {"label": "Stop", "on_click": {"ask": "why"}}]},
                 {"type": "chart", "kind": "line", "height": "s", "labels": ["a", "b"], "series": [{"name": "s", "values": [1, 3]}], "max": 4}]})
-            await until(pilot, lambda: app.query(tui_blocks.Tile), "the card")
+            await until(pilot, lambda: app.query(tui_blocks.Tile) and app.query(tui_blocks.Display) and app.query(tui_blocks.Meters) and app.query(tui_blocks.Tile)[1].region, "the card")
+            await settle(pilot, 0.05)
             assert "CPU 37%" in str(app.query_one(tui_blocks.Display).content) and "50%" in str(app.query_one(tui_blocks.Meters).content)
             await pilot.click(list(app.query(tui_blocks.Tile))[1])
             await until(pilot, lambda: fc.ui_calls, "the callback")
@@ -452,12 +462,12 @@ def test_a_frame_that_comes_before_the_window_is_on_screen_is_not_a_fault(world)
     async def go():
         app = tui.Tui(w.ck)
         async with app.run_test(size=(120, 35)) as pilot:
-            await pilot.pause(0.1)
+            await settle(pilot, 0.1)
             w.desk.open("sysmon")
             for _ in range(3):                                        # frames right behind the open, before the pane is mounted
                 w.tick(1.0)
             await until(pilot, lambda: app.desk.panes, "the window")
-            await pilot.pause(0.3)
+            await settle(pilot, 0.3)
             assert [x["name"] for x in w.desk.snapshot()["windows"]] == ["sysmon"] and len(app.desk.panes) == 1
             assert "CPU" in str(next(iter(app.desk.panes.values())).query(tui_blocks.Display).first().content)
     run(go())
@@ -486,7 +496,7 @@ def test_a_window_that_goes_during_a_title_drag_does_not_keep_the_mouse(world, h
         async with desktop(w, size=(140, 40)) as (app, pilot):
             calc = pane(app, "calc")
             app.desk.raise_(calc)
-            await pilot.pause(0.05)
+            await settle(pilot, 0.05)
             await pilot.mouse_down(calc, offset=(10, 0))
             assert app.mouse_captured is calc
             if how == "closed by the desktop":
@@ -518,7 +528,7 @@ def test_going_narrow_or_opening_a_panel_and_back_leaves_every_window_where_it_w
             calc, sysmon = pane(app, "calc"), pane(app, "sysmon")
             sysmon.focus()
             await pilot.press("ctrl+left")                            # a snapped window comes back as a half, not as what the narrow screen made of it
-            await pilot.pause(0.1)
+            await settle(pilot, 0.1)
             boxes = lambda: {p.wname: (p.region.x, p.region.y, p.region.width, p.region.height) for p in (calc, sysmon)}
             before = boxes()
             await pilot.resize_terminal(70, 20)
@@ -572,7 +582,7 @@ def test_a_config_look_or_open_older_than_one_already_applied_is_ignored(world):
             send(type="look", gen=7)
             send(type="note", text="sentinel")                                        # messages are taken in order: the old ones are done with
             await until(pilot, lambda: "sentinel" in "\n".join(str(x.content) for x in app.query("#transcript Static")), "the note")
-            await pilot.pause(0.1)
+            await settle(pilot, 0.1)
             assert "f7" in [k.key for k in app.query(tui.Key)] and "w99" not in app.desk.panes and not looks
             send(type="config", gen=11, config=keys("none"), apps=snap["apps"])
             await until(pilot, lambda: app.gen == 11 and "f7" not in [k.key for k in app.query(tui.Key)], "the newest config")
@@ -659,7 +669,7 @@ def test_a_hot_reload_that_removes_the_widget_with_the_focus_keeps_the_focus_in_
         async with desktop(w) as (app, pilot):
             p = pane(app, "sysmon")
             p.query_one(Input).focus()
-            await pilot.pause(0.05)
+            await settle(pilot, 0.05)
             defn = w.ui.apps()["sysmon"].definition
             w.desk.put_app("sysmon", {**defn, "view": [b for b in defn["view"] if b.get("type") != "form"]}, "user")
             await until(pilot, lambda: not p.query(Input), "the form gone")
@@ -679,7 +689,7 @@ def test_a_window_that_docks_and_floats_again_keeps_its_focus_and_its_wanted_pla
             await until(pilot, lambda: (calc.region.x, calc.region.y, calc.region.width) == (7, 3, 30), "the place")
             before = calc.region
             calc.focus()
-            await pilot.pause(0.05)
+            await settle(pilot, 0.05)
             w.desk.configure({"layout": {"panes": ["calc"]}}, "user")
             await until(pilot, lambda: pane(app, "calc").docked and app.desk.has_focus(pane(app, "calc")), "the dock, with the focus")
             w.desk.configure({"layout": {"panes": None}}, "user")
@@ -698,7 +708,7 @@ def test_in_the_terminals_own_colours_a_tile_is_a_bordered_box_and_on_a_palette_
             await until(pilot, lambda: tile().region.height == 3, "the plain tiles")
             assert tile().styles.border.top[0] == "round" and "reverse" not in str(tile().styles.text_style)      # the label is the default colour on the default one
             tile().focus()
-            await pilot.pause(0.1)
+            await settle(pilot, 0.1)
             assert tile().styles.border.top[0] == "heavy" and "reverse" in str(tile().styles.text_style)           # the one with the focus is filled
             w.desk.restyle(parse_setting("theme", "nord"), "user")
             await until(pilot, lambda: app.ansi_color is False and tile().region.height == 1 and not tile().styles.border.top[0], "the palette's tiles")
@@ -713,7 +723,7 @@ def test_a_single_button_is_as_wide_as_its_label_and_stands_at_the_left_in_a_car
         app = tui.Tui(fc)
         async with app.run_test(size=(100, 30)) as pilot:
             fc.emit("ui", ui="u3", pinned=None, payload={"title": "One", "blocks": [{"type": "button", "label": "Reset", "on_click": {"ask": "x"}}]})
-            await until(pilot, lambda: app.query(tui_blocks.Btn), "the card")
+            await until(pilot, lambda: app.query(tui_blocks.Btn) and app.query_one(tui_blocks.Btn).region, "the card")
             card, btn = app.query_one(".ui"), app.query_one(tui_blocks.Btn)
             assert btn.region.x - card.region.x <= 2 and btn.region.width < 14 and btn.region.width < card.region.width // 2
     run(go())
