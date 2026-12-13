@@ -22,6 +22,8 @@ Each phase has a tracking issue on GitHub (titles as they appear on the tracker)
 | M4: Continual memory / reflex / consolidation layers | [#11](https://github.com/bmaltais/transformer-microkernel/issues/11) | planned |
 | M5: Autonomous self-evolution / packs | [#12](https://github.com/bmaltais/transformer-microkernel/issues/12) | planned |
 
+Planned layers: [#15 Planned TMK2 Layers: security.tmk, policy.tmk, voice.tmk, vision.tmk, and runtime/modality packs](https://github.com/bmaltais/transformer-microkernel/issues/15) (sub-issue of #13).
+
 Design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), research: [docs/RESEARCH.md](docs/RESEARCH.md), agent guide: [AGENTS.md](AGENTS.md).
 
 ## Phase 1 (done)
@@ -159,6 +161,22 @@ Bit-exact engine speedups (token traces identical to the previous engine and the
 
 ## Milestones 3-5 ([#10](https://github.com/bmaltais/transformer-microkernel/issues/10), [#11](https://github.com/bmaltais/transformer-microkernel/issues/11), [#12](https://github.com/bmaltais/transformer-microkernel/issues/12))
 M3: cockpit and multi-brain router. M4: continual memory, reflex and consolidation layers. M5: autonomous self-evolution and packs. See docs/ARCHITECTURE.md.
+
+### Planned TMK2 layers & modality packs ([#15](https://github.com/bmaltais/transformer-microkernel/issues/15))
+Planned, not started. Details and security invariants: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#planned-tmk2-layers--modality-packs).
+
+- Core / governance & runtime: `security.tmk` (security & privacy gate right above `base.tmk`), `policy.tmk`
+  (`strict` / `dev` / `offline` capability profiles), `context.tmk` (short-TTL world state), `trace.tmk` (episodic log for sleep distillation).
+- Typed `PACK` subtypes: `voice.tmk`, `vision.tmk`, `style.tmk`, `bridge.tmk`.
+- **M3 (#10)**: design the cockpit and multi-brain router behind the `security.tmk` boundary. Remote brains and `--net`
+  go through egress scrubbing, and inputs carry provenance/trust tags. `policy.tmk` profiles govern filesystem, network and
+  spend caps for cockpit actions. `style.tmk` shapes the cockpit/canvas, and `bridge.tmk` holds host-tool adapters.
+- **M4 (#11)**: `reflex.tmk` / `memory.tmk` consolidation reads `trace.tmk`. `context.tmk` stays separate from `memory.tmk`.
+  Untrusted inputs are never written into memory or reflexes. `memory.tmk` and `trace.tmk` are encrypted at rest.
+  `vision.tmk` maps images into `memory.tmk`'s latent space.
+- **M5 (#12)**: the `security.tmk` tripwire referees `evo.tmk` candidates (kills/rolls back exfiltration, permission widening,
+  out-of-bounds drift). `packs/*.tmk`, including the modality packs, are signed and capability-scoped. Sleep passes distill
+  and then prune `trace.tmk`.
 
 ## Phase 4 ([#3](https://github.com/bmaltais/transformer-microkernel/issues/3))
 A plain-English TUI and app builder on top of the live shell and the evolution loop.
