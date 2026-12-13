@@ -1187,7 +1187,7 @@ class Cockpit:
         if path != sanitize(path) or any(ord(c) < 32 or ord(c) == 127 for c in path) or len(path) > 200:
             raise ValueError("the file name holds control characters or is too long")
         self._pseudo_ready()
-        self._status(f"compiling {path}", working=True, brain="compile")
+        self._status(f"compiling {path}", working=True)
         out = self.runtime.run_apart(f"pseudo {quote(path)}")
         self._check_cancel()
         if not out["ok"]:
@@ -1197,7 +1197,7 @@ class Cockpit:
             raise ValueError(f"pseudo printed nothing for {path}: is it empty, or not there?")
         if text.startswith("pseudo:"):
             raise ValueError(text.strip().splitlines()[0])
-        self._status(f"building {name}", working=True, brain="compile")
+        self._status(f"building {name}", working=True)
         built = self.runtime.build(name, text)
         self._check_cancel()
         if not built.get("ok"):
@@ -1219,7 +1219,7 @@ class Cockpit:
                 source = f.read()
         except OSError as e:
             raise ValueError(f"the pseudocode compiler (packs/pseudo/pseudo.c) cannot be read: {e}") from None
-        self._status("building the pseudocode compiler (once, from packs/pseudo/pseudo.c)", working=True, brain="compile")
+        self._status("building the pseudocode compiler (once, from packs/pseudo/pseudo.c)", working=True)
         built = self.runtime.build("pseudo", source, tag={"pack": "pseudo"})
         self._check_cancel()
         if not built.get("ok"):

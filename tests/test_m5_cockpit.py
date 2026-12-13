@@ -565,6 +565,9 @@ def test_compile_builds_the_compiler_once_then_the_tool_from_its_output(mk):
     assert any("pseudocode compiler" in t for t in texts(ck)) and "built sq from /home/sq.txt" in texts(ck)[-1]
     assert ck.submit(":compile sq2 f.txt")["ok"] and [n for n in rt.builds].count("pseudo") == 1       # the compiler is there already
     assert rt.calls == [] and ck.trace.records() == []                                                 # nothing ran as a user line
+    m = Metrics(ck)                                                                                     # no brain was asked: not a brain turn
+    assert m.snapshot()["turns"]["brain"] == 0
+    m.close()
 
 
 def test_a_compile_error_is_the_one_line_the_compiler_printed_and_builds_nothing(mk):
