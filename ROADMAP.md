@@ -124,6 +124,26 @@ Bit-exact engine speedups (token traces identical to the previous engine and the
   `build-out/ckpt/boot-<tag>.ckpt` by default (`TMK_BOOT_CHECKPOINT=0` disables). Cold boot 0.90 s -> 0.06 s.
 - [ ] Further hot-loop work (remaining profile: attention insert/query on the multiset memory heads, LM head, FFN).
 
+## Milestone 2: Base ROM + TMK2 layers + user-fs overlay ([#7](https://github.com/bmaltais/transformer-microkernel/issues/7), slim) - done on `feat/layer-fs-overlay` (pending review)
+
+- [x] **TMK2 container** (`tmk/layers.py`): 64-byte header (magic, format/ABI version, `layer_type` BASE..PACK, 32-byte
+  `base_abi_hash`, `payload_size`, 64-bit BLAKE2b checksum); size bounds-checked before the payload is read, checksum verified
+  before it is trusted; atomic temp+fsync+rename writes. `compute_base_abi_hash` = SHA-256 over the ROM program + ksyms.
+- [x] **State dir** (`--state-dir [PATH]` / `$TMK_STATE_DIR`, default `$XDG_DATA_HOME/tmk-os/default`): `user-fs.tmk`,
+  `user-code.tmk`, `code/` (ROM + spliced user tools), `slots/` (3 rollback generations), `cache/` (boot checkpoints).
+  The Base ROM (`build-out/`) is never written in state-dir mode. Opt-in, so existing runs/tests are unchanged.
+- [x] **Sparse `user-fs.tmk`**: one address-keyed entry per live path (+ cwd), rewritten atomically on `:sync` / clean exit
+  only when it changed; overwrite/delete never grows it (no log, no tombstones). Dump = read-only `ls/stat/cat` (+ `persist` hex)
+  turns restored away by the watchdog (0 net context); mount = `mkdir`/`echo`/new `write [-a] file hex` builtin after boot,
+  outside history/replay. Hot-swaps in state-dir mode carry the ramfs by dump+mount. Corrupt layer -> newest valid slot.
+- [x] **`--boot-checkpoint`**: the checkpoint holds the pristine base boot; user-fs mounts on top and never invalidates or rewrites it.
+- [x] **Base-ABI upgrade**: `user-code.tmk` hash != ROM hash -> working kernel reset to the ROM, data mounted unchanged, every
+  `/src/*.c` and `/src/builtins/*.c` rebuilt in-weights (`tc` -> `tas` -> gated live splice); failures are reported and skipped,
+  the previous `user-code.tmk` stays in `slots/`.
+- Limits: ramfs is 32 inodes x 1 KiB; `write` refuses control bytes other than 
+/	 (files never carry protocol bytes);
+  `/src/builtins/*.c` are tc tools added to the ext chain, not replacements of the clang builtins.
+
 ## Phase 4 ([#3](https://github.com/bmaltais/transformer-microkernel/issues/3))
 A plain-English TUI and app builder on top of the live shell and the evolution loop.
 

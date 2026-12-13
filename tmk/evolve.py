@@ -1200,7 +1200,13 @@ class EvolvingShell:
 
     def __init__(self, live: LiveKernel, proposer, log_path, workers=0, threads=1, hot_threshold=3,
                  auto_optimize=True, min_gain=0.05, cooldown=60.0, fail_cooldown=300.0, session=None, post_check=True,
-                 post_max_tokens=POST_MAX_TOKENS, post_timeout_ms=POST_TIMEOUT_MS, **gate):
+                 post_max_tokens=POST_MAX_TOKENS, post_timeout_ms=POST_TIMEOUT_MS, state_dir=None, base_abi=None,
+                 base_dir=None, **gate):
+        """state_dir (Milestone 2): user state lives in a TMK2 overlay dir instead of a session replay: user-fs.tmk is
+        mounted after boot and synced on sync()/close(); hot-swaps carry the ramfs by dump + mount (no replay). When
+        user-code.tmk was built against another Base ROM (base_abi_hash mismatch; base_abi defaults to the repo ROM)
+        the working kernel is reset to the Base ROM (base_dir, when live.out_dir is the state dir's code/) and every
+        /src/*.c and /src/builtins/*.c is rebuilt in-weights (tc -> tas -> live splice)."""
         from .shell import LiveShell
 
         self.post_check, self.post_max_tokens, self.post_timeout_ms = post_check, post_max_tokens, post_timeout_ms
@@ -1212,7 +1218,27 @@ class EvolvingShell:
         self.ledger.optimizable = lambda n: valid_name(n) and os.path.exists(os.path.join(live.builtins, n + ".c"))
         self.threads = threads
         self._LS = LiveShell
-        self.sh = LiveShell(live.path("bin"), live.path("txt"), threads=threads)
+        self.state, self.upgrade = None, None
+        need_rebuild, prev_hash, prev_meta = False, None, {}
+        if state_dir is not None:
+            from .layers import compute_base_abi_hash
+            from .userfs import StateDir, load_usercode, refresh_code_dir
+
+            if session is not None:
+                raise ValueError("state_dir and session are mutually exclusive")
+            from .kernel import KERNEL_TXT
+
+            self.state = state_dir if hasattr(state_dir, "fs_path") else StateDir(state_dir)
+            self.base_abi = base_abi or compute_base_abi_hash(KERNEL_TXT)
+            prev_hash, prev_meta = load_usercode(self.state)
+            need_rebuild = prev_hash != self.base_abi
+            if need_rebuild and base_dir and os.path.abspath(live.out_dir) == self.state.code_dir:
+                refresh_code_dir(self.state, base_dir)
+                live.generation = 0
+        self.sh = LiveShell(live.path("bin"), live.path("txt"), threads=threads,
+                            state_dir=self.state, base_abi=getattr(self, "base_abi", None))
+        if self.state is not None:
+            self.restored = {"mount": self.sh.mounted}
         self.gen = live.generation
         self.swaps: list[dict] = []
         self.pending_rerun: list[str] = []
@@ -1228,6 +1254,58 @@ class EvolvingShell:
             self.restored = rehydrate(self.sh, session)
             self.restored["wfs_clear_tokens"] = wfs_tok
         self.pool = WorkerPool(self.ev, self.ledger, workers).start() if workers > 0 else None
+        if need_rebuild:
+            self.upgrade = self.rebuild_user_code(prev_hash, prev_meta)
+
+    # ---------------------------------------------------------------- Milestone 2: user-code.tmk
+    USER_SRC_DIRS = ("/src/", "/src/builtins/")
+
+    def user_sources(self):
+        fs = self.sh.userfs
+        return sorted(p for p in fs.files() if p.endswith(".c") and p.rsplit("/", 1)[0] + "/" in self.USER_SRC_DIRS)
+
+    def rebuild_user_code(self, prev_hash=None, prev_meta=None):
+        """Rebuild every user tool source against the current Base ROM, inside the weights: 'tc SRC -n NAME -o
+        /tmp/u.tas' then 'tas /tmp/u.tas' (self-validated live splice + POST, so a bad tool never lands). A source
+        that fails is reported and skipped; user data is never touched. user-code.tmk is re-stamped with the new
+        base_abi_hash (the previous one stays in slots/ for rollback)."""
+        from .selfcheck import RESERVED
+        from .shell import strip_echo
+        from .userfs import _raw, save_usercode
+
+        t0 = time.time()
+        ok, failed = [], []
+        for src in self.user_sources():
+            name = src.rsplit("/", 1)[1][:-2]
+            info = {"name": name, "src": src}
+            try:
+                if not valid_name(name) or name in RESERVED:
+                    raise ValueError(f"invalid or reserved tool name '{name}'")
+                st = _raw(self.sh, f"tc {src} -n {name} -o /tmp/u.tas")
+                out = strip_echo(st["stdout"])
+                if "tc:" in out:
+                    raise ValueError(out.strip()[:200])
+                st = self.run("tas /tmp/u.tas")
+                rec = st.get("tas")
+                if not rec or not rec.get("pass"):
+                    raise ValueError("tas/splice: " + str((rec or {}).get("reason", strip_echo(st["stdout"]).strip()[:200])))
+                ok.append(info)
+            except Exception as e:  # noqa: BLE001  (a broken tool never wedges the shell or touches user data)
+                info["reason"] = str(e)[:300]
+                failed.append(info)
+            finally:
+                try:
+                    _raw(self.sh, "rm /tmp/u.tas")
+                except Exception:  # noqa: BLE001
+                    pass
+        meta = {"tools": ok, "failed": failed, "prev_base_abi_hash": prev_hash.hex() if prev_hash else None,
+                "prev_tools": (prev_meta or {}).get("tools", []), "generation": self.live.generation}
+        save_usercode(self.state, self.base_abi, meta)
+        return {**meta, "seconds": round(time.time() - t0, 3)}
+
+    def sync(self):
+        """:sync - atomic write-back of the live ramfs into user-fs.tmk."""
+        return self.sh.sync()
 
     # ---------------------------------------------------------------- persistence
     def _replay(self):
@@ -1277,10 +1355,19 @@ class EvolvingShell:
             with self.ev.lock:  # artifacts are consistent while we start the new engine
                 gen = self.live.generation
                 new = self._LS(self.live.path("bin"), self.live.path("txt"), threads=self.threads)
-            hist = self._without(self._replay(), skip)
-            replay = self._clear_wfs(new) if hist else 0
-            for ln in hist:
-                replay += new.run(ln)["generated_tokens"]
+            if self.state is not None:   # Milestone 2: carry the ramfs by dump + mount (no replay log)
+                from .userfs import dump_live, mount_live
+
+                fs = dump_live(self.sh)
+                hist = []
+                m = mount_live(new, fs)
+                replay = m["tokens"]
+                new.state, new.base_abi, new.userfs, new.mounted = self.state, self.base_abi, fs, m
+            else:
+                hist = self._without(self._replay(), skip)
+                replay = self._clear_wfs(new) if hist else 0
+                for ln in hist:
+                    replay += new.run(ln)["generated_tokens"]
             new.steps = []
             post = None
             if check_post and self.post_check:   # POST on the promoted weights before the old engine is retired

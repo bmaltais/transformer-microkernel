@@ -49,7 +49,7 @@ def strip_echo(text: str) -> str:
     return clean("".join(out))
 
 
-def boot_checkpoint_path(model, program):
+def boot_checkpoint_path(model, program, ckpt_dir=None):
     """Post-boot engine checkpoint file for this model/program (Issue #8). The engine only loads it when its embedded key
     (model + program size/mtime, program sha256, boot prompt, engine format) matches, so rebuilt, grown or hot-swapped
     weights never resume from a stale state; it rewrites the file after a normal boot. TMK_BOOT_CHECKPOINT=0 disables."""
@@ -57,7 +57,7 @@ def boot_checkpoint_path(model, program):
         return ""
     model, program = os.path.abspath(model), os.path.abspath(program)
     tag = hashlib.sha256((model + "\0" + program).encode()).hexdigest()[:16]
-    d = os.path.join(os.path.dirname(model), "ckpt")
+    d = ckpt_dir or os.path.join(os.path.dirname(model), "ckpt")
     try:
         os.makedirs(d, exist_ok=True)
     except OSError:
@@ -69,9 +69,19 @@ class LiveShell:
     """Drive tmk_engine --interactive. Each run(line) injects the line's bytes into
     the running session and returns when the kernel blocks for the next line."""
 
-    def __init__(self, model=KERNEL_BIN, program=KERNEL_TXT, threads=1, engine=ENGINE, extra_args=(), checkpoint=None):
+    def __init__(self, model=KERNEL_BIN, program=KERNEL_TXT, threads=1, engine=ENGINE, extra_args=(), checkpoint=None,
+                 state_dir=None, base_abi=None):
+        """state_dir (Milestone 2): mount <state_dir>/user-fs.tmk on top of the post-boot base state and write it back
+        on sync() / clean close(); the boot checkpoint then lives in <state_dir>/cache (nothing written next to the
+        Base ROM)."""
         self.model, self.program = model, program
-        ckpt = boot_checkpoint_path(model, program) if checkpoint is None else checkpoint
+        self.state = None
+        if state_dir is not None:
+            from .userfs import StateDir
+
+            self.state = state_dir if hasattr(state_dir, "fs_path") else StateDir(state_dir)
+        ckpt = (boot_checkpoint_path(model, program, self.state.cache if self.state else None)
+                if checkpoint is None else checkpoint)
         if ckpt:
             extra_args = (*extra_args, "--boot-checkpoint", ckpt)
         self.tmp = tempfile.mkdtemp(prefix="tmk_live_")
@@ -89,6 +99,36 @@ class LiveShell:
         self.halted = None
         out, st = self._read_until_wait()
         self.boot = {"stdout": out, **st, "wall_seconds": time.time() - t0}
+        self.mounted = None
+        if self.state is not None:
+            try:
+                self._mount_state(base_abi)
+            except BaseException:
+                self.kill()
+                raise
+
+    # ------------------------------------------------------------------ Milestone 2: user-fs.tmk overlay
+    def _mount_state(self, base_abi=None):
+        from .layers import compute_base_abi_hash
+        from .userfs import load_userfs, mount_live
+
+        self.base_abi = base_abi or compute_base_abi_hash(KERNEL_TXT)
+        fs, warn = load_userfs(self.state)
+        self.mounted = mount_live(self, fs)
+        self.mounted["warning"] = warn
+        self.userfs = fs
+
+    def sync(self) -> dict:
+        """Atomic write-back of the live ramfs into <state_dir>/user-fs.tmk (only rewritten when it changed)."""
+        from .userfs import dump_live, save_userfs
+
+        if self.state is None:
+            raise RuntimeError("no state dir")
+        t0 = time.time()
+        fs = dump_live(self)
+        changed = save_userfs(self.state, fs, self.base_abi)
+        self.userfs = fs
+        return {"entries": len(fs.entries), "changed": changed, "seconds": round(time.time() - t0, 3)}
 
     def _read_until_wait(self):
         buf = bytearray()
@@ -169,7 +209,10 @@ class LiveShell:
         return self._meta("rollback")
 
     def close(self) -> dict:
-        """EOF -> kernel reads byte 0 and halts. Returns final stats + full token trace."""
+        """EOF -> kernel reads byte 0 and halts. Returns final stats + full token trace.
+        With a state dir the ramfs is synced to user-fs.tmk first (clean exit = write-back)."""
+        if self.halted is None and self.state is not None and self.p.poll() is None:
+            self.sync()
         if self.halted is None:
             self.p.stdin.close()
             self._read_until_wait()

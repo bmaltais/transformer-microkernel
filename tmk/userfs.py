@@ -1,0 +1,361 @@
+"""Milestone 2 (Issue #7): Base ROM + user state dir + sparse user-fs.tmk overlay + user-code.tmk.
+
+Base ROM  = the repo-owned build (build-out/microkernel.{txt,bin,ksyms.json}): immutable kernel + core builtins,
+            updated by 'git pull' + ./build.sh. Never written by a user session in state-dir mode.
+State dir = $TMK_STATE_DIR, else $XDG_DATA_HOME/tmk-os/default (XDG default ~/.local/share), or --state-dir PATH;
+            outside the repo:
+  user-fs.tmk    TMK2 USER_FS layer: the ramfs (dirs, files incl. /src/*.c, /src/builtins/*.c, /etc/memory) + cwd
+  user-code.tmk  TMK2 USER_CODE layer: user tools compiled in-weights from /src (tc -> tas -> live splice), stamped
+                 with the base_abi_hash of the ROM they were built against
+  code/          working kernel = Base ROM + spliced user tools (evolve mode; ext_tools.json journal)
+  kernel/        kernel sources for clang grows in evolve mode (copied from the repo once)
+  slots/         rollback slots: the previous user-fs.tmk / user-code.tmk generations (newest SLOTS kept)
+  cache/         post-boot engine checkpoints of the base kernel (--boot-checkpoint)
+
+user-fs.tmk payload is sparse and address-keyed: one entry per live path (the ramfs address), sorted. Overwriting a
+file replaces its entry, deleting removes it; each sync rewrites the layer atomically from the live table, so the
+file is always exactly the live state (no append log, tombstones or GC). Load = mount: the entries are written
+straight into the live kernel ramfs after boot (base boot checkpoint first, untouched) with the kernel's own
+mkdir / echo / write builtins; nothing is added to the shell history or replay log."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import struct
+import sys
+import time
+
+from .layers import LayerError, LayerType, atomic_write, encode_layer, read_layer
+
+FS_NAME, CODE_NAME = "user-fs.tmk", "user-code.tmk"
+SLOTS = 3
+K_DIR, K_FILE = 0, 1
+LINE_MAX = 440   # bytes per injected command line (kernel line buffer is 511)
+BASE_DIRS = ("/tmp", "/home")
+UFS_MAGIC = b"UFS1"
+
+
+def default_state_dir():
+    env = os.environ.get("TMK_STATE_DIR")
+    if env:
+        return os.path.abspath(os.path.expanduser(env))
+    data = os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
+    return os.path.join(os.path.abspath(data), "tmk-os", "default")
+
+
+def log(msg):
+    print("[tmk] " + msg, file=sys.stderr)
+
+
+class StateDir:
+    def __init__(self, path=None):
+        self.path = os.path.abspath(os.path.expanduser(path or default_state_dir()))
+        for d in ("", "slots", "cache"):
+            os.makedirs(os.path.join(self.path, d), exist_ok=True)
+        self.fs_path = os.path.join(self.path, FS_NAME)
+        self.code_path = os.path.join(self.path, CODE_NAME)
+        self.code_dir = os.path.join(self.path, "code")
+        self.kernel_dir = os.path.join(self.path, "kernel")
+        self.cache = os.path.join(self.path, "cache")
+        self.slots = os.path.join(self.path, "slots")
+
+    def rotate(self, path):
+        """Keep the current generation of a layer as rollback slot <name>.1 (older ones shift, SLOTS kept)."""
+        if not os.path.exists(path):
+            return
+        name = os.path.basename(path)
+        for i in range(SLOTS, 1, -1):
+            src = os.path.join(self.slots, f"{name}.{i - 1}")
+            if os.path.exists(src):
+                os.replace(src, os.path.join(self.slots, f"{name}.{i}"))
+        shutil.copy2(path, os.path.join(self.slots, f"{name}.1"))
+
+    def slot_files(self, name):
+        return [os.path.join(self.slots, f"{name}.{i}") for i in range(1, SLOTS + 1)
+                if os.path.exists(os.path.join(self.slots, f"{name}.{i}"))]
+
+
+# ------------------------------------------------------------------ USER_FS payload
+class UserFS:
+    """Sparse address-keyed ramfs table: path -> (kind, bytes)."""
+
+    def __init__(self, entries=None, cwd="/"):
+        self.entries: dict[str, tuple[int, bytes]] = dict(entries or {})
+        self.cwd = cwd
+
+    def __eq__(self, other):
+        return isinstance(other, UserFS) and self.entries == other.entries and self.cwd == other.cwd
+
+    def set_file(self, path, data: bytes):
+        self.entries[path] = (K_FILE, bytes(data))
+
+    def set_dir(self, path):
+        self.entries[path] = (K_DIR, b"")
+
+    def delete(self, path):
+        for p in [p for p in self.entries if p == path or p.startswith(path.rstrip("/") + "/")]:
+            del self.entries[p]
+
+    def files(self):
+        return {p: d for p, (k, d) in self.entries.items() if k == K_FILE}
+
+    def encode(self) -> bytes:
+        cw = self.cwd.encode()
+        out = [UFS_MAGIC, struct.pack("<IH", len(self.entries), len(cw)), cw]
+        for p in sorted(self.entries):
+            k, d = self.entries[p]
+            pb = p.encode()
+            out += [struct.pack("<BHI", k, len(pb), len(d)), pb, d]
+        return b"".join(out)
+
+    @classmethod
+    def decode(cls, b: bytes):
+        if b[:4] != UFS_MAGIC:
+            raise LayerError("USER_FS payload: bad magic")
+        try:
+            n, cl = struct.unpack_from("<IH", b, 4)
+            o = 10
+            cwd = b[o:o + cl].decode()
+            o += cl
+            fs = cls(cwd=cwd or "/")
+            for _ in range(n):
+                k, pl, dl = struct.unpack_from("<BHI", b, o)
+                o += 7
+                if k not in (K_DIR, K_FILE) or o + pl + dl > len(b):
+                    raise LayerError("USER_FS payload: entry out of bounds")
+                p = b[o:o + pl].decode()
+                o += pl
+                fs.entries[p] = (k, b[o:o + dl])
+                o += dl
+        except (struct.error, UnicodeDecodeError) as e:
+            raise LayerError(f"USER_FS payload: {e}") from None
+        if o != len(b):
+            raise LayerError("USER_FS payload: trailing bytes")
+        return fs
+
+
+def load_userfs(state: StateDir):
+    """(UserFS, warning). A corrupt / truncated user-fs.tmk is moved aside and the newest valid rollback slot is
+    used (else an empty fs); user data is never silently overwritten."""
+    if not os.path.exists(state.fs_path):
+        return UserFS(), None
+    try:
+        return UserFS.decode(read_layer(state.fs_path, LayerType.USER_FS).payload), None
+    except LayerError as e:
+        bad = state.fs_path + f".corrupt-{int(time.time())}"
+        os.replace(state.fs_path, bad)
+        warn = f"{FS_NAME} rejected ({e}); moved to {bad}"
+        for s in state.slot_files(FS_NAME):
+            try:
+                fs = UserFS.decode(read_layer(s, LayerType.USER_FS).payload)
+                warn += f"; mounted rollback slot {os.path.basename(s)}"
+                log(warn)
+                return fs, warn
+            except LayerError:
+                continue
+        warn += "; starting with an empty user fs"
+        log(warn)
+        return UserFS(), warn
+
+
+def save_userfs(state: StateDir, fs: UserFS, base_abi_hash) -> bool:
+    """Atomic write-back (temp + fsync + rename) when the content changed; the previous generation becomes slot 1."""
+    data = encode_layer(LayerType.USER_FS, fs.encode(), base_abi_hash)
+    if os.path.exists(state.fs_path):
+        with open(state.fs_path, "rb") as f:
+            if f.read() == data:
+                return False
+        state.rotate(state.fs_path)
+    atomic_write(state.fs_path, data)
+    return True
+
+
+# ------------------------------------------------------------------ USER_CODE payload
+def load_usercode(state: StateDir):
+    """(base_abi_hash bytes | None, meta dict). Missing / corrupt -> (None, {}) = must rebuild."""
+    if not os.path.exists(state.code_path):
+        return None, {}
+    try:
+        lay = read_layer(state.code_path, LayerType.USER_CODE)
+        return lay.base_abi_hash, json.loads(lay.payload.decode())
+    except (LayerError, ValueError) as e:
+        log(f"{CODE_NAME} rejected ({e}); user tools will be rebuilt from /src")
+        return None, {}
+
+
+def save_usercode(state: StateDir, base_abi_hash, meta):
+    state.rotate(state.code_path)
+    atomic_write(state.code_path, encode_layer(LayerType.USER_CODE, json.dumps(meta, sort_keys=True).encode(), base_abi_hash))
+
+
+def code_artifacts_valid(state: StateDir, base_abi_hash) -> bool:
+    h, _ = load_usercode(state)
+    return h == base_abi_hash and all(os.path.exists(os.path.join(state.code_dir, "microkernel." + e)) for e in ("txt", "bin", "ksyms.json"))
+
+
+def refresh_code_dir(state: StateDir, base_out, base_kernel=None):
+    """Fresh working kernel = Base ROM artifacts (drops tools spliced against an older ROM)."""
+    shutil.rmtree(state.code_dir, ignore_errors=True)
+    os.makedirs(state.code_dir)
+    for f in ("microkernel.txt", "microkernel.bin", "microkernel.ksyms.json", "microkernel.wasm", "allocation.yaml"):
+        if os.path.exists(os.path.join(base_out, f)):
+            shutil.copy2(os.path.join(base_out, f), state.code_dir)
+    if base_kernel and not os.path.exists(state.kernel_dir):
+        shutil.copytree(base_kernel, state.kernel_dir)
+
+
+# ------------------------------------------------------------------ live ramfs <-> UserFS
+def quote(s: str) -> str:
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+DUMP_MAX_TOKENS = 50_000_000
+
+
+def _raw(sh, line, undo=False):
+    """Run a host-internal line on a LiveShell without recording it (history / steps / replay untouched).
+    undo=True (read-only lines): the turn runs under the engine watchdog and is then restored away, so a dump adds
+    nothing to the live KV/hull context (or the pid counter)."""
+    if undo:
+        st = sh.run(line, max_tokens=DUMP_MAX_TOKENS)
+        if st.get("aborted"):
+            raise RuntimeError(f"user-fs dump aborted by the watchdog ({st['aborted']})")
+        if sh.history and sh.history[-1] == line:
+            sh.history.pop()
+        if sh.steps and sh.steps[-1] is st:
+            sh.steps.pop()
+        rs = sh.restore()
+        if not rs.get("ok"):
+            raise RuntimeError(f"user-fs dump turn not restored: {rs}")
+        return st
+    st = sh.run(line)
+    if sh.history and sh.history[-1] == line:
+        sh.history.pop()
+    if sh.steps and sh.steps[-1] is st:
+        sh.steps.pop()
+    return st
+
+
+def _lines(cmds):
+    out, cur = [], []
+    for c in cmds:
+        if cur and len("; ".join(cur + [c]).encode()) > LINE_MAX:
+            out.append(cur)
+            cur = []
+        cur.append(c)
+    if cur:
+        out.append(cur)
+    return out
+
+
+def _batch(sh, cmds):
+    """Run commands joined by ';' in lines of <= LINE_MAX bytes; returns per-command record bodies, in order."""
+    from .shell import RS, clean
+
+    out = []
+    for grp in _lines(cmds):
+        recs = [r for r in _raw(sh, "; ".join(grp), undo=True)["stdout"].split(RS) if r]
+        out += [clean(r.split("\n", 1)[1]) if "\n" in r else "" for r in recs]
+    return out
+
+
+def dump_live(sh) -> UserFS:
+    """Read the live kernel ramfs (ls walk + stat + cat; 'persist' hex for anything that is not plain text). Every
+    dump turn is read-only and restored away afterwards (zero net context growth)."""
+    from .splice import parse_wfs_frames
+
+    fs = UserFS()
+    queue = ["/"]
+    while queue:
+        nxt = []
+        for d, body in zip(queue, _batch(sh, ["ls " + quote(d) for d in queue])):
+            for name in body.split("\n"):
+                if not name:
+                    continue
+                p = d.rstrip("/") + "/" + name.rstrip("/")
+                if name.endswith("/"):
+                    fs.set_dir(p)
+                    nxt.append(p)
+                else:
+                    fs.set_file(p, b"")
+        queue = nxt
+    files = sorted(fs.files())
+    sizes = {}
+    for body in _batch(sh, ["stat " + quote(p) for p in files]):
+        head, _, tail = body.rstrip("\n").rpartition(": file inode=")
+        if head and "size=" in tail:
+            sizes[head] = int(tail.split("size=")[1])
+    hexed = []
+    for p, body in zip(files, _batch(sh, ["cat " + quote(p) for p in files])):
+        data = body.encode("utf-8")
+        if "\ufffd" in body or len(data) != sizes.get(p, -1):
+            hexed.append(p)
+        else:
+            fs.set_file(p, data)
+    for body in _batch(sh, ["persist " + quote(p) for p in hexed]):
+        for path, data in parse_wfs_frames(body + "\n"):
+            fs.set_file(path, data)
+    cwd = _batch(sh, ["pwd"])
+    fs.cwd = (cwd[0].strip() if cwd else "") or "/"
+    return fs
+
+
+def _texty(data: bytes):
+    try:
+        t = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    if any((ord(ch) < 32 and ch not in "\t\n") or ord(ch) == 127 for ch in t):
+        return None
+    return t
+
+
+def file_cmds(path, data: bytes):
+    """Kernel commands that recreate one file exactly: echo per text line (fast path); 'write [-a] hex' for a tail
+    without newline, overlong lines and non-text bytes."""
+    qp = quote(path)
+    room = LINE_MAX - len(qp.encode()) - 12
+    if not data:
+        return [f'write {qp} ""']
+    t = _texty(data)
+    chunks = []
+    if t is not None:
+        lines = t.split("\n")
+        tail = lines.pop()
+        for ln in lines:
+            chunks.append(("echo", ln) if len(quote(ln).encode()) <= room else ("hex", (ln + "\n").encode()))
+        if tail:
+            chunks.append(("hex", tail.encode()))
+    else:
+        chunks.append(("hex", data))
+    cmds, first = [], True
+    for kind, v in chunks:
+        if kind == "echo":
+            cmds.append(f"echo {quote(v)} {'>' if first else '>>'} {qp}")
+            first = False
+            continue
+        step = max(1, room // 2)
+        for i in range(0, len(v), step):
+            cmds.append(f"write {'' if first else '-a '}{qp} {v[i:i + step].hex()}")
+            first = False
+    return cmds
+
+
+def mount_live(sh, fs: UserFS):
+    """Write the overlay into the live ramfs on top of the post-boot base state. Returns stats."""
+    t0 = time.time()
+    dirs = sorted((p for p, (k, _) in fs.entries.items() if k == K_DIR and p not in BASE_DIRS), key=lambda p: (p.count("/"), p))
+    cmds = ["mkdir " + quote(d) for d in dirs]
+    for p, d in sorted(fs.files().items()):
+        cmds += file_cmds(p, d)
+    if fs.cwd and fs.cwd != "/":
+        cmds.append("cd " + quote(fs.cwd))
+    tok, errors, groups = 0, [], _lines(cmds)
+    for grp in groups:
+        st = _raw(sh, "; ".join(grp))
+        tok += st["generated_tokens"]
+        errors += [ln for ln in st["stdout"].split("\n") if ln.startswith(("write: ", "sh: cannot write", "mkdir: ", "cd: "))]
+    return {"entries": len(fs.entries), "lines": len(groups), "tokens": tok, "seconds": round(time.time() - t0, 3),
+            "errors": errors}

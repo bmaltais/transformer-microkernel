@@ -40,10 +40,32 @@ class Console:
         self.restored = None
         self.store = None
         threads = getattr(opts, "threads", 1)
+        self.state = None
+        if getattr(opts, "state_dir", None):
+            from .userfs import StateDir
+
+            if self.session_path:
+                raise ValueError("--state-dir and --session are mutually exclusive")
+            self.state = StateDir(opts.state_dir)
         if self.evolve:
             from .evolve import EvolvingShell, LiveKernel, make_proposer
 
-            self.live = LiveKernel(os.path.join(ROOT, "kernel"), BUILD)
+            if self.state is not None:   # Milestone 2: working kernel + kernel sources live in the state dir
+                from .userfs import refresh_code_dir
+
+                if not os.path.exists(os.path.join(self.state.code_dir, "microkernel.bin")):
+                    refresh_code_dir(self.state, BUILD, os.path.join(ROOT, "kernel"))
+                elif not os.path.exists(self.state.kernel_dir):
+                    import shutil
+
+                    shutil.copytree(os.path.join(ROOT, "kernel"), self.state.kernel_dir)
+                self.live = LiveKernel(self.state.kernel_dir, self.state.code_dir)
+                evo_log = opts.evolve_log
+                if os.path.abspath(evo_log) == os.path.abspath(os.path.join(BUILD, "evolution.jsonl")):
+                    evo_log = os.path.join(self.state.path, "evolution.jsonl")
+            else:
+                self.live = LiveKernel(os.path.join(ROOT, "kernel"), BUILD)
+                evo_log = opts.evolve_log
             if self.session_path:
                 from .session import SessionStore
 
@@ -52,7 +74,8 @@ class Console:
                                  model=getattr(opts, "proposer_model", None), api_key_env=getattr(opts, "proposer_api_key_env", None),
                                  timeout=getattr(opts, "proposer_timeout", None), queue_dir=getattr(opts, "proposer_dir", None),
                                  webhook=getattr(opts, "proposer_webhook", None))
-            self.sh = EvolvingShell(self.live, prop, opts.evolve_log, workers=opts.evolve_workers, threads=threads,
+            st_kw = {"state_dir": self.state, "base_dir": BUILD} if self.state is not None else {}
+            self.sh = EvolvingShell(self.live, prop, evo_log, workers=opts.evolve_workers, threads=threads, **st_kw,
                                     hot_threshold=opts.hot_threshold, min_gain=opts.min_gain, cooldown=opts.cooldown,
                                     session=self.store, oracle=getattr(opts, "oracle", "self") or "self",
                                     turn_max_tokens=getattr(opts, "turn_max_tokens", 0) or None,
@@ -61,9 +84,20 @@ class Console:
             self._program = lambda: self.live.path("txt")
         else:
             self.live = None
-            self.sh = LiveShell(threads=threads)
-            self._program = lambda: KERNEL_TXT
-            self._bin = KERNEL_BIN
+            model, program = KERNEL_BIN, KERNEL_TXT
+            if self.state is not None:
+                from .layers import compute_base_abi_hash
+                from .userfs import code_artifacts_valid
+
+                abi = compute_base_abi_hash(KERNEL_TXT)
+                if code_artifacts_valid(self.state, abi):   # user tools spliced against this ROM (evolve mode built them)
+                    model, program = (os.path.join(self.state.code_dir, "microkernel." + e) for e in ("bin", "txt"))
+                self.sh = LiveShell(model, program, threads=threads, state_dir=self.state, base_abi=abi)
+                self.restored = {"mount": self.sh.mounted}
+            else:
+                self.sh = LiveShell(threads=threads)
+            self._program = lambda: program
+            self._bin = model
             if self.session_path:
                 from .session import SessionStore, rehydrate
 
@@ -74,7 +108,7 @@ class Console:
                     self.sh.kill()
                     raise
         if self.restored is not None:
-            self.log(f"[session restored from {self.session_path}: {self.restored}]")
+            self.log(f"[session restored from {self.session_path or self.state.path}: {self.restored}]")
 
     # ------------------------------------------------------------------ info
     @property
@@ -141,8 +175,15 @@ class Console:
         out.append(strip_echo(st["stdout"]))
         return "".join(out)
 
+    def sync(self):
+        """:sync (Milestone 2): write the live ramfs back to <state-dir>/user-fs.tmk."""
+        with self.lock:
+            if self.state is None:
+                return {"error": "no --state-dir"}
+            return self.sh.sync()
+
     def close(self):
-        """Persist (--session) and stop the engine + workers. Idempotent."""
+        """Persist (--session / --state-dir) and stop the engine + workers. Idempotent."""
         with self.lock:
             if self.closed:
                 return {}

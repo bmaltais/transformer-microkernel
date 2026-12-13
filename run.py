@@ -22,7 +22,7 @@ from tmk.scripts import DEMO
 
 def interactive(a):
     """Live persistent shell. Reads lines from a TTY or a pipe; meta commands:
-    :stats  :ledger  :optimize NAME  :wait (block until background workers are idle)  :quit"""
+    :stats  :ledger  :optimize NAME  :wait (block until background workers are idle)  :sync (write user-fs.tmk)  :quit"""
     import time
 
     from tmk.console import Console
@@ -49,6 +49,8 @@ def interactive(a):
                 print(json.dumps(sh.optimize(cmd[1])), file=sys.stderr)
             elif a.evolve and cmd[:1] == ["ledger"]:
                 print(json.dumps(sh.ledger.snapshot(), indent=1), file=sys.stderr)
+            elif cmd[:1] == ["sync"]:
+                print(json.dumps(con.sync()), file=sys.stderr)
             elif a.evolve and cmd[:1] == ["wait"] and sh.pool:
                 sh.pool.wait_idle()
                 for n in sh.poll():
@@ -109,6 +111,9 @@ def main():
     ap.add_argument("--min-gain", type=float, default=0.05, help="required token reduction for optimize")
     ap.add_argument("--session", nargs="?", const=".tmk_session", default=None,
                     help="persist ramfs/cwd/history/ledger across restarts + weight upgrades (default dir .tmk_session)")
+    ap.add_argument("--state-dir", nargs="?", const="", default=os.environ.get("TMK_STATE_DIR"),
+                    help="Milestone 2 user state dir (user-fs.tmk overlay + user-code.tmk + rollback slots), outside the repo; "
+                         "bare flag = $XDG_DATA_HOME/tmk-os/default (~/.local/share/...); also $TMK_STATE_DIR")
     ap.add_argument("--cooldown", type=float, default=60.0, help="seconds before a command is retried after an attempt")
     ap.add_argument("--oracle", choices=("self", "reference"), default="self",
                     help="evolution/splice gate: self = zero-oracle self-validation in the engine (default); "
@@ -153,6 +158,12 @@ def main():
             check_http_url(a.proposer_webhook, "--proposer-webhook")
         except ProposerError as e:
             ap.error(str(e))
+    if a.state_dir == "":
+        from tmk.userfs import default_state_dir
+
+        a.state_dir = default_state_dir()
+    if a.state_dir and a.session:
+        ap.error("--state-dir and --session are mutually exclusive")
     if a.ssh:
         from tmk.ssh_server import main_ssh
 

@@ -1,0 +1,184 @@
+"""Universal layer-typed TMK2 container (Milestone 2, Issue #7).
+
+Every persistent tmk-os layer (the repo-owned Base ROM, the user's file overlay, compiled user code, and future
+reflex / memory / evolution / pack layers) is one file: a fixed 64-byte little-endian header + an opaque payload.
+
+  offset size field
+       0    4 magic          b"TMK2"
+       4    2 format_version FORMAT_VERSION (container layout)
+       6    2 abi_version    ABI_VERSION (payload/kernel ABI generation)
+       8    2 layer_type     LayerType (BASE=0 USER_FS=1 USER_CODE=2 REFLEX=3 MEMORY=4 EVO=5 PACK=6)
+      10    2 flags          reserved, 0
+      12    4 reserved       0
+      16   32 base_abi_hash  SHA-256 of the Base ROM ABI the layer was built against (compute_base_abi_hash)
+      48    8 payload_size   uint64, must equal file size - 64
+      56    8 checksum       uint64 = first 8 bytes of BLAKE2b over header (checksum field zeroed) + payload
+
+read_layer() bounds-checks the size against the file before reading the payload and verifies the checksum before
+the payload is trusted; any mismatch raises LayerError with a clear reason (callers fall back safely).
+write_layer() is atomic: temp file in the same dir + fsync + rename + dir fsync."""
+
+from __future__ import annotations
+
+import enum
+import hashlib
+import json
+import os
+import struct
+from dataclasses import dataclass
+
+MAGIC = b"TMK2"
+FORMAT_VERSION = 1
+ABI_VERSION = 1
+HEADER = struct.Struct("<4sHHHHI32sQQ")
+HEADER_SIZE = HEADER.size   # 64
+MAX_PAYLOAD = 1 << 32       # sanity bound (4 GiB) before anything is allocated
+
+
+class LayerType(enum.IntEnum):
+    BASE = 0
+    USER_FS = 1
+    USER_CODE = 2
+    REFLEX = 3
+    MEMORY = 4
+    EVO = 5
+    PACK = 6
+
+
+class LayerError(ValueError):
+    pass
+
+
+@dataclass
+class Layer:
+    layer_type: LayerType
+    base_abi_hash: bytes
+    payload: bytes
+    format_version: int = FORMAT_VERSION
+    abi_version: int = ABI_VERSION
+    flags: int = 0
+
+
+def _checksum(header_zeroed: bytes, payload: bytes) -> int:
+    h = hashlib.blake2b(digest_size=8)
+    h.update(header_zeroed)
+    h.update(payload)
+    return int.from_bytes(h.digest(), "little")
+
+
+def _norm_hash(base_abi_hash) -> bytes:
+    if isinstance(base_abi_hash, str):
+        base_abi_hash = bytes.fromhex(base_abi_hash)
+    base_abi_hash = bytes(base_abi_hash or b"")
+    if len(base_abi_hash) != 32:
+        raise LayerError(f"base_abi_hash must be 32 bytes, got {len(base_abi_hash)}")
+    return base_abi_hash
+
+
+def encode_layer(layer_type, payload: bytes, base_abi_hash, flags=0) -> bytes:
+    lt = LayerType(layer_type)
+    bh = _norm_hash(base_abi_hash)
+    payload = bytes(payload)
+    hdr0 = HEADER.pack(MAGIC, FORMAT_VERSION, ABI_VERSION, int(lt), flags, 0, bh, len(payload), 0)
+    return HEADER.pack(MAGIC, FORMAT_VERSION, ABI_VERSION, int(lt), flags, 0, bh, len(payload), _checksum(hdr0, payload)) + payload
+
+
+def decode_layer(data: bytes, expected_type=None) -> Layer:
+    if len(data) < HEADER_SIZE:
+        raise LayerError(f"truncated header ({len(data)} < {HEADER_SIZE} bytes)")
+    magic, fv, av, lt, flags, _res, bh, size, csum = HEADER.unpack_from(data, 0)
+    if magic != MAGIC:
+        raise LayerError(f"bad magic {magic!r}")
+    if fv != FORMAT_VERSION:
+        raise LayerError(f"unsupported format version {fv}")
+    try:
+        lt = LayerType(lt)
+    except ValueError:
+        raise LayerError(f"unknown layer_type {lt}") from None
+    if expected_type is not None and lt != LayerType(expected_type):
+        raise LayerError(f"layer_type {lt.name}, expected {LayerType(expected_type).name}")
+    if size > MAX_PAYLOAD or HEADER_SIZE + size != len(data):
+        raise LayerError(f"payload_size {size} does not match file size {len(data)}")
+    payload = data[HEADER_SIZE:]
+    hdr0 = HEADER.pack(magic, fv, av, int(lt), flags, _res, bh, size, 0)
+    if _checksum(hdr0, payload) != csum:
+        raise LayerError("checksum mismatch")
+    return Layer(lt, bh, payload, fv, av, flags)
+
+
+def fsync_dir(d):
+    try:
+        fd = os.open(d, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
+def atomic_write(path, data: bytes):
+    d = os.path.dirname(os.path.abspath(path))
+    os.makedirs(d, exist_ok=True)
+    tmp = f"{path}.tmp.{os.getpid()}"
+    try:
+        with open(tmp, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    fsync_dir(d)
+
+
+def write_layer(path, layer_type, payload: bytes, base_abi_hash, flags=0) -> int:
+    data = encode_layer(layer_type, payload, base_abi_hash, flags)
+    atomic_write(path, data)
+    return len(data)
+
+
+def read_layer(path, expected_type=None) -> Layer:
+    """Bounds-checked load: the header is read first and payload_size checked against the file size before the
+    payload is read (a corrupt huge size never allocates)."""
+    try:
+        with open(path, "rb") as f:
+            st = os.fstat(f.fileno())
+            head = f.read(HEADER_SIZE)
+            if len(head) == HEADER_SIZE:
+                size = HEADER.unpack_from(head, 0)[7]
+                if HEADER_SIZE + size != st.st_size:
+                    raise LayerError(f"payload_size {size} does not match file size {st.st_size}")
+            data = head + f.read()
+    except OSError as e:
+        raise LayerError(f"unreadable: {e}") from None
+    return decode_layer(data, expected_type)
+
+
+def validate_layer(path, expected_type=None):
+    """(ok, reason)."""
+    try:
+        read_layer(path, expected_type)
+        return True, ""
+    except LayerError as e:
+        return False, str(e)
+
+
+def compute_base_abi_hash(program_txt) -> bytes:
+    """SHA-256 fingerprint of the Base ROM ABI: the lowered instruction layout (program .txt) and the exported kernel
+    symbol table (.ksyms.json: tmk_putc / tmk_wfs_open / ext_dispatch ... addresses spliced tools link against).
+    Any rebuild of the base kernel changes it; user tools compiled against the old ROM must then be rebuilt."""
+    from .kernel import ksyms_path
+
+    h = hashlib.sha256(b"tmk-base-abi\0")
+    with open(program_txt, "rb") as f:
+        h.update(hashlib.sha256(f.read()).digest())
+    ks = ksyms_path(program_txt)
+    if os.path.exists(ks):
+        with open(ks) as f:
+            h.update(json.dumps(json.load(f), sort_keys=True).encode())
+    return h.digest()
