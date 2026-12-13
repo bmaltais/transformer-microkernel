@@ -282,16 +282,14 @@ def test_a_pipe_is_a_nameless_stream_that_may_hold_any_byte(k):
     assert k.get(p, 0, 1) == -1 and k.v.total == 0                           # a pipe lives for the turn
 
 
-def test_node_ids_grow_and_are_never_reused(k):
+def test_node_ids_grow_and_are_reused_only_by_a_rollback(k):
     a = k.open("/tmp/a", 1)[0]
     k.unlink("/tmp/a")
     b = k.open("/tmp/a", 1)[0]
     assert b > a
-    k.v.rollback()
+    k.v.rollback()                                                           # the turn is undone, with the ids it gave
     c = k.open("/tmp/a", 1)[0]
-    assert c > b
-    k.v.begin()
-    assert k.get(a, 0, 1) == -1
+    assert c == a
 
 
 def test_a_removed_node_stays_readable_until_the_next_begin(k):
@@ -381,7 +379,7 @@ def test_rollback_puts_back_every_kind_of_change(k):
     assert state(v) == before and not v.changed and k.get(a, 0, 20) == b"alpha"
     assert k.path(k.stat("/home/keep/sub")[0]) == "/home/keep/sub" and k.stat("/home/keep/big")[1] == 200_000 and v.total == before[1]
     assert set(v.nodes) == ids and v.folders() == ["/home", "/tmp", "/home/keep", "/home/keep/sub"]
-    assert k.open("/home/new", 1)[0] > max(ids)                              # the ids that were given stay used
+    assert k.open("/home/new", 1)[0] == n                                   # the ids the turn gave are given again: the kernel went back too
     v.rollback()
     v.rollback()
     assert state(v) == before

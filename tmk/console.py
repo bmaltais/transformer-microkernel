@@ -223,7 +223,7 @@ class Console:
         from .session import changes_state
 
         sh = self.live_shell
-        if self.state is None or sh.halted is not None or sh._mount_had_errors or not changes_state(line, missing_commands(st["stdout"])):
+        if self.state is None or sh.halted is not None or sh._mount_had_errors or not (changes_state(line, missing_commands(st["stdout"])) or sh.vfs.changed):
             return
         self._saved |= sh.sync(rotate=not self._saved)["changed"]
 
@@ -247,7 +247,7 @@ class Console:
         return "".join(out)
 
     def sync(self):
-        """:sync (Milestone 2): write the live ramfs back to <state-dir>/user-fs.tmk."""
+        """:sync (Milestone 2): write the live files back to <state-dir>/user-fs.tmk."""
         with self.lock:
             if self.state is None:
                 return {"error": "no --state-dir"}

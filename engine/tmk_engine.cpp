@@ -38,7 +38,6 @@
  *                   It is not a turn boundary: no snapshot, no gen_mark, g_cancel, limits and waits untouched, the blocked time is not
  *                   counted, and a poke is logged in the armed turn, so a cancel or a limit undoes it with the turn. Batch sessions have no
  *                   host: the store gets 0 and no input byte is consumed. User output of 0x06 elsewhere goes to the host as SUB (0x1a).
- *   - mount checkpoint: '\\x01save <tag> <path>' stores the session at a wait point; --mount-checkpoint <tag> <path> resumes it.
  *   - watchdog     : --max-tokens/--timeout-ms (batch), --turn-max-tokens/--turn-timeout-ms or
  *                   '\\x01limit T MS' (interactive, per turn: abort = restore the turn's KV snapshot);
  *                   '\\x01restore' undoes the last armed turn. See "watchdog (Phase 3.5)" below.
@@ -578,9 +577,7 @@ static void ram_poke(FastHead& hd, const RamHead& r, long long addr, int byte, i
 // Serialisation goes through an in-memory buffer so the whole body is covered by a trailing 64-bit checksum (word-wise
 // multiply/rotate mix: ~GB/s, so it does not eat the boot-time win) and every length is bounds-checked against the bytes
 // that are actually left before anything is allocated. Any problem -> ckpt_load returns false and the engine boots normally.
-// --mount-checkpoint TAG PATH: the same file format with TAG in the key, written on request ('\x01save TAG PATH', after a DMA
-// mount). It is tried before --boot-checkpoint; the host names it by (base ABI hash, user-fs hash).
-static std::string g_ckpt_path, g_ckpt_key, g_mount_tag, g_mount_path;
+static std::string g_ckpt_path, g_ckpt_key;
 static uint64_t ckpt_hash(const char* p, size_t n) {
     const uint64_t C1 = 0x9E3779B185EBCA87ull, C2 = 0xC2B2AE3D27D4EB4Full;
     uint64_t h = 0x2545F4914F6CDD1Dull ^ (uint64_t)n; size_t i = 0;
@@ -763,14 +760,12 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
     auto drop_snap = [&]() { if (snap.valid) { for (auto& hd : hulls) hd.disarm(); if (fx) fx->disarm(); } snap.valid = false; };
     bool resume = false; long emitted = 0; size_t pos0 = 0; double ckpt_seconds = 0; const char* ckpt_state = "off";
     const bool ckpt = io && io->interactive && !g_ckpt_path.empty();
-    if (ckpt || (io && io->interactive && !g_mount_path.empty())) {
+    if (ckpt) {
         auto c0 = Clock::now(); CkptState st;
-        bool mounted = !g_mount_path.empty() && ckpt_load(g_mount_path, g_ckpt_key + " mount " + g_mount_tag, ids, hulls, fx.get(), st, m.V);
-        if (!mounted && fx && !g_mount_path.empty()) make_fused();
-        if (mounted || (ckpt && ckpt_load(g_ckpt_path, g_ckpt_key, ids, hulls, fx.get(), st, m.V))) {
+        if (ckpt_load(g_ckpt_path, g_ckpt_key, ids, hulls, fx.get(), st, m.V)) {
             resume = true; pos0 = st.pos; seq = st.seq; r.generated = st.generated; cursor = st.cursor;
             at_start = st.at_start; awaiting = st.awaiting; for (int i = 0; i < 4; i++) last4[i] = st.last4[i];
-            ckpt_state = mounted ? "mounted" : "loaded";
+            ckpt_state = "loaded";
         } else { ckpt_state = "miss"; if (fx) make_fused(); }
         ckpt_seconds = secs(c0, Clock::now());
     }
@@ -981,12 +976,7 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
                                    printf("{\"ok\": true, \"restored_context\": %zu, \"dropped_tokens\": %ld}\n", ids.size(), drop); }
                         } else if (line.compare(1, 5, "peek ") == 0) meta_peek(line);
                         else if (line.compare(1, 5, "poke ") == 0) meta_poke(line, pos, s0, false);
-                        else if (line.compare(1, 5, "save ") == 0) {       // save <tag> <path>: a checkpoint --mount-checkpoint <tag> <path> resumes
-                            size_t sp = line.find(' ', 6);
-                            bool ok = sp != std::string::npos && !g_ckpt_key.empty() && g_undo.empty()
-                                      && ckpt_save(line.substr(sp + 1), g_ckpt_key + " mount " + line.substr(6, sp - 6), ids, hulls, fx.get(), state(pos));
-                            printf("{\"ok\": %s, \"seconds\": %.6f}\n", ok ? "true" : "false", secs(s0, Clock::now()));
-                        } else printf("{\"ok\": false, \"error\": \"unknown meta command\"}\n");
+                        else printf("{\"ok\": false, \"error\": \"unknown meta command\"}\n");
                         fflush(stdout);
                     }
                     if (!eof) { io->input = line; io->input.push_back('\n'); }
@@ -1103,7 +1093,6 @@ int main(int argc, char** argv) {
         else if (a == "--device" && i + 1 < argc) g_device = argv[++i];
         else if (a == "--circuit-hash") print_hash = true;
         else if (a == "--outputs-only") outputs_only = true;
-        else if (a == "--mount-checkpoint" && i + 2 < argc) { g_mount_tag = argv[++i]; g_mount_path = argv[++i]; }
         else if (a == "--boot-checkpoint") g_ckpt_path = argv[++i];
         else pos.push_back(a);
     }

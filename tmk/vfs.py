@@ -6,7 +6,7 @@ MKDIR UNLINK STAT READDIR PATH RENAME PIPE). `call` never raises: a bad request,
   -1 missing or not possible    -2 folder not empty    -3 the policy forbids it    -4 no space (quota, disk)    -5 the stored data is damaged
 
 A path is read as the kernel's namei() does: '/' and the cwd start it, '' and '.' parts vanish, '..' of the root is the root, every part but
-the last is a folder. Node ids grow and are never reused, so a readdir cookie (the last id given) survives deletes. A node that was removed
+the last is a folder. Node ids grow and are not reused (but by a rollback), so a readdir cookie (the last id given) survives deletes. A node that was removed
 stays readable by id until the next begin(). Nodes are objects with the small interface of `Node`: a mount (`VFS.mount`) grafts any other
 kind of node at a path. Nothing here is thread safe: one thread (the engine's) calls it.
 
@@ -274,9 +274,10 @@ class VFS:
         self.total = self.count = 0       # bytes of the files (pipes too), and named files and folders, in memory nodes
         self.hot, self.hotset = 0, set()  # dirty bytes of big files, and the files that hold them
         self.changed = False              # the files differ from what begin() found
+        self.rev = 0                      # counts every change and every rollback: a saved state is current while it has not moved
         self.fault = None                 # the last exception `call` did not expect (a bug, never a bad request)
         self.rejected: list[str] = []     # entries of root_fs that could not be mounted
-        self._next, self._unscoped = 0, 0
+        self._next, self._next_at, self._unscoped = 0, 0, 0
         self._undo, self._logged, self._held, self._noted, self._gone, self._pipes = [], set(), [], set(), [], []
         self._cache = (None, b"")
         self.root = MemDir(self)
@@ -321,17 +322,27 @@ class VFS:
                 self._forget(n)
         self._undo, self._logged, self._held, self._noted, self._gone, self._pipes = [], set(), [], set(), [], []
         self.changed = False
+        self._next_at = self._next
 
     def rollback(self):
-        """Put everything the turn did back (files, folders, names), by the undo log. Ids already given stay used."""
+        """Put everything the turn did back (files, folders, names), by the undo log. The ids it gave are free again: the kernel went
+        back to before the turn too, so nothing holds them, and a cancelled turn leaves no trace in the ids the next one gets."""
+        self.rev += bool(self._undo)
         while self._undo:
             self._undo.pop()()
         self._logged, self._held = set(), []
         self.changed = False
+        self._next = self._next_at
+
+    def _touch(self):
+        """The files changed (a pipe is no file)."""
+        self.changed = True
+        self.rev += 1
 
     def _log(self, undo, persists=True):
         self._undo.append(undo)
-        self.changed = self.changed or persists
+        if persists:
+            self._touch()
 
     def chunk_hashes(self):
         """The hashes of every chunk a node holds in the store, and the turn's undo log holds: what gc_blobs must keep for a running session."""
@@ -531,7 +542,8 @@ class VFS:
         was = f.size
         f.write(off, data)
         self.total += f.size - was
-        self.changed = self.changed or not f.nameless
+        if not f.nameless:
+            self._touch()
 
     def _cut(self, f, path):
         """Truncate a file to nothing (open for write)."""
@@ -541,7 +553,8 @@ class VFS:
             was = f.size
             f.truncate(0)
             self.total -= was
-            self.changed = self.changed or not f.nameless
+            if not f.nameless:
+                self._touch()
 
     # -------------------------------------------------------------- the ops
     def call(self, op, a, b, c, d, mem):
@@ -862,6 +875,13 @@ class VFS:
 
     def exists(self, path) -> bool:
         return self._find(path).node is not None
+
+    def stat(self, path):
+        """(type, size) of a file (1) or a folder (2, size -1), None when there is nothing there. VFSError -3 when the scope forbids it."""
+        with self._host():
+            res = self._find(path)
+            self._guard(res.path, False)
+        return None if res.node is None else (res.node.kind, res.node.size)
 
     def absent(self, paths) -> set:
         """The given paths that hold nothing (the root is never absent)."""

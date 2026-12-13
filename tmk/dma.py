@@ -1,15 +1,14 @@
 """Direct ramfs access (Issue #8): mount and dump the kernel's ramfs by reading and writing its tables in RAM through
-the engine's peek/poke meta commands, with no tokens generated, plus the post-mount engine checkpoint.
+the engine's peek/poke meta commands, with no tokens generated. A live session with a state dir does not use the ramfs for the
+user's files: they are in the host file system (tmk/vfs.py, tmk/shell.py). This module is for a session without one (the ramfs
+is all it has: a batch, a dry run, a test) and for the boot files, which the host reads once at the start of a live session.
 
 Layout (kernel/microkernel.c): itab = 32 x inode(type, parent, size, pad : int32, name[16], pad2[2] : int32), fdata =
 32 x FCAP bytes (FCAP is in the kernel's ksyms), cwd = one int32 inode number. The host only ever writes inside those three tables. mount and dump
-return None whenever the typed route (userfs.mount_live / dump_live) must handle the state instead; nothing is written
-in that case."""
+return None whenever the state does not fit the tables (a name over 15 bytes, a file over FCAP, more than 32 inodes): nothing is written."""
 
 from __future__ import annotations
 
-import contextlib
-import hashlib
 import json
 import os
 import struct
@@ -22,7 +21,6 @@ from .userfs import BASE_DIRS, K_DIR, UserFS
 NINODE, NAMELEN = 32, 16
 INODE = struct.Struct("<iiii16s8s")
 T_FREE, T_FILE, T_DIR = 0, 1, 2
-KEEP_CHECKPOINTS = 2
 FILE_BYTES = bytes([9, 10, *range(32, 127), *range(128, 256)])   # the kernel drops every other control byte
 # successful peeks and pokes of this process (a stats panel reads them)
 COUNTS = {"reads": 0, "read_bytes": 0, "writes": 0, "write_bytes": 0}
@@ -120,7 +118,7 @@ def _layout(nodes, fs, cwd, fcap):
 
 
 def mount(sh, fs):
-    """Write fs into the live ramfs. Returns the stats of userfs.mount_live (+ "via": "dma"), or None."""
+    """Write fs into the live ramfs. Returns {"entries", "lines", "tokens", "seconds", "errors", "via": "dma"}, or None."""
     t0 = time.time()
     tables = _tables(sh)
     if tables is None:
@@ -155,21 +153,8 @@ def mount(sh, fs):
     return {"entries": len(fs.entries), "lines": 0, "tokens": 0, "seconds": round(time.time() - t0, 3), "errors": [], "via": "dma"}
 
 
-def absent(sh, paths):
-    """The absolute paths (normalised) the ramfs does not hold, read from its inode table: no tokens, no turn. None when the table cannot be
-    read (no data symbols, a dead engine): a caller that acts on a path being gone must then act as if it were there."""
-    tables = _tables(sh)
-    nodes = _inodes(sh, tables) if tables else None
-    if nodes is None:
-        return None
-    try:
-        return {p for p in paths if p != "/" and ((parts := _parts(p)) is None or _find(nodes, parts) is None)}
-    except UnicodeEncodeError:      # a name that is not text (a stray byte): not told apart, so not called gone
-        return None
-
-
 def dump(sh):
-    """Read the live ramfs into a UserFS, equal to userfs.dump_live's, or None."""
+    """Read the live ramfs into a UserFS, or None."""
     tables = _tables(sh)
     if tables is None:
         return None
@@ -203,28 +188,3 @@ def dump(sh):
         return None
     fs.cwd = paths[cwd] or "/"
     return fs
-
-
-# ------------------------------------------------------------------ mount checkpoint
-def mount_checkpoint(state, base_abi, fs):
-    """(tag, path) of the engine checkpoint that holds the ramfs mounted from fs, or None when there is nothing to
-    mount. The engine only resumes it when its own key (engine, model, program, boot prompt) matches too."""
-    if not fs.entries:
-        return None
-    tag = hashlib.sha256(bytes(base_abi) + fs.tag().encode()).hexdigest()[:32]   # files, dirs, cwd: a pin or a note does not change it
-    return tag, os.path.join(state.cache, f"mount-{tag}.ckpt")
-
-
-def save_mount_checkpoint(sh):
-    """After a clean DMA mount: save the engine state under the mount's tag (a failed save only costs the speed-up);
-    keep the newest KEEP_CHECKPOINTS files."""
-    if not sh._mount_ckpt or sh.mounted.get("via") != "dma" or sh.mounted["errors"]:
-        return
-    tag, path = sh._mount_ckpt
-    if not sh._meta(f"save {tag} {path}").get("ok"):
-        return
-    with contextlib.suppress(OSError):   # another session on the same state dir may be pruning too
-        files = sorted((os.path.join(sh.state.cache, f) for f in os.listdir(sh.state.cache) if f.startswith("mount-") and f.endswith(".ckpt")),
-                       key=os.path.getmtime, reverse=True)
-        for f in files[KEEP_CHECKPOINTS:]:
-            os.unlink(f)

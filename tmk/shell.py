@@ -7,14 +7,16 @@ import hashlib
 import json
 import os
 import re
+import struct
 import subprocess
 import tempfile
 import threading
 import time
 
+from . import dma
 from .hardware import engine_args
 from .hostos import cancel, engine_kwargs
-from .kernel import KERNEL_BIN, KERNEL_TXT, input_tokens
+from .kernel import KERNEL_BIN, KERNEL_TXT, input_tokens, ksyms_path
 from .runner import ENGINE, RS
 
 
@@ -53,6 +55,13 @@ def strip_echo(text: str) -> str:
     return clean("".join(out))
 
 
+def _chunks(fs):
+    """The chunk hashes the index of `fs` names."""
+    from .userfs import BigFile
+
+    return {h for _, d in fs.files().items() if isinstance(d, BigFile) for h in d.chunks}
+
+
 def boot_checkpoint_path(model, program, ckpt_dir=None):
     """Post-boot engine checkpoint file for this model/program (Issue #8). The engine only loads it when its embedded key
     (model + program size/mtime, program sha256, boot prompt, engine format) matches, so rebuilt, grown or hot-swapped
@@ -69,6 +78,54 @@ def boot_checkpoint_path(model, program, ckpt_dir=None):
     return os.path.join(d, f"boot-{tag}.ckpt")
 
 
+class EngineMem:
+    """The engine's memory as VFS.call wants it, during a host call (the engine is stopped at byte 0x06 and serves peek and poke only).
+    Reads are peeks. Writes wait for `flush`, which sends them, with the answer, in ONE poke."""
+
+    def __init__(self, sh):
+        self.sh, self.writes = sh, []
+
+    def read(self, addr, n):
+        if n <= 0:
+            return b""
+        r = self.sh._meta(f"peek {addr} {n}")
+        if not r.get("ok"):
+            raise OSError("peek refused")
+        data = bytes.fromhex(r["hex"])
+        dma.COUNTS["reads"] += 1
+        dma.COUNTS["read_bytes"] += len(data)
+        return data
+
+    def cstr(self, addr, limit):
+        """The bytes before the NUL, None when there is none within `limit` bytes."""
+        out = b""
+        while len(out) < limit:
+            piece = self.read(addr + len(out), min(256, limit - len(out)))
+            head, nul, _ = piece.partition(b"\0")
+            out += head
+            if nul:
+                return out
+        return None
+
+    def write(self, addr, data):
+        if len(data):
+            self.writes.append((addr, bytes(data)))
+
+    def flush(self):
+        """Poke every write, in order, and forget them."""
+        writes, self.writes = self.writes, []
+        if not writes:
+            return
+        body = b"".join(struct.pack("<II", a, len(d)) + d for a, d in writes)
+        path = os.path.join(self.sh.tmp, "host.poke")
+        with open(path, "wb") as f:
+            f.write(body)
+        if not self.sh._meta("poke " + path).get("ok"):
+            raise OSError("poke refused")
+        dma.COUNTS["writes"] += 1
+        dma.COUNTS["write_bytes"] += sum(len(d) for _, d in writes)
+
+
 class LiveShell:
     """Drive tmk_engine --interactive. Each run(line) injects the line's bytes into
     the running session and returns when the kernel blocks for the next line."""
@@ -76,9 +133,9 @@ class LiveShell:
     def __init__(self, model=KERNEL_BIN, program=KERNEL_TXT, threads=1, engine=ENGINE, extra_args=(), checkpoint=None,
                  state_dir=None, base_abi=None, max_gen=None):
         """max_gen: the engine's session limit in generated tokens (--max-gen); None keeps the engine's own (50M).
-        state_dir (Milestone 2): mount <state_dir>/user-fs.tmk on top of the post-boot base state and write it back
-        on sync() / clean close(); the boot checkpoint then lives in <state_dir>/cache (nothing written next to the
-        Base ROM)."""
+        state_dir (Milestone 2): the files of the session are the host's (tmk/vfs.py), built after boot from the boot ramfs and
+        <state_dir>/user-fs.tmk, and written back on sync() / clean close(); the boot checkpoint then lives in <state_dir>/cache
+        (nothing written next to the Base ROM). Without a state dir the files are the kernel's ramfs and `vfs` is None."""
         self.model, self.program = model, program
         self.state = None
         if state_dir is not None:
@@ -89,17 +146,10 @@ class LiveShell:
                 if checkpoint is None else checkpoint)
         if ckpt:
             extra_args = (*extra_args, "--boot-checkpoint", ckpt)
-        mount_args = ()
-        self._mount_ckpt = None
-        if self.state is not None:   # the engine names its mount checkpoint by the user fs, so load it before the engine starts
-            from .dma import mount_checkpoint
+        if self.state is not None:
             from .layers import compute_base_abi_hash
-            from .userfs import load_userfs
 
             self.base_abi = base_abi or compute_base_abi_hash(KERNEL_TXT)
-            self.userfs, self.userfs_warning = load_userfs(self.state)
-            self._mount_ckpt = mount_checkpoint(self.state, self.base_abi, self.userfs) if ckpt else None
-            mount_args = ("--mount-checkpoint", *self._mount_ckpt) if self._mount_ckpt else ()
         self.max_gen = max_gen
         gen_args = ("--max-gen", str(int(max_gen))) if max_gen else ()
         self.tmp = tempfile.mkdtemp(prefix="tmk_live_")
@@ -109,7 +159,7 @@ class LiveShell:
             f.write(" ".join(input_tokens("")))  # empty prompt = boot the live shell
         t0 = time.time()
         self.p = subprocess.Popen(
-            [engine, model, "--threads", str(threads), *engine_args(batch=False), *extra_args, *gen_args, *mount_args, "--program", program, "--interactive", self.tok, self.trace_path],
+            [engine, model, "--threads", str(threads), *engine_args(batch=False), *extra_args, *gen_args, "--program", program, "--interactive", self.tok, self.trace_path],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **engine_kwargs(),
         )
         self.history: list[str] = []
@@ -120,87 +170,120 @@ class LiveShell:
         self._turn_armed = False
         self._limits = (0, 0)
         self._desync = False   # an interrupted read: the engine is mid-line, so nothing it prints can be trusted
+        self.vfs = None        # the host file system, with a state dir
+        self.mounted = None
+        self._mount_had_errors = False
+        self._cancel_turn = None
         try:
             out, st = self._read_until_wait()
         except BaseException:   # Ctrl+C while booting: never leave the engine behind
             self.kill()
             raise
         self.boot = {"stdout": out, **st, "wall_seconds": time.time() - t0}
-        self.mounted = None
-        self._mount_had_errors = False
-        self._cancel_turn = None
         if self.state is not None:
             try:
-                self._mount_state(base_abi)
-            except (RuntimeError, EOFError, BrokenPipeError, OSError, ValueError) as e:
-                # B3: engine died while mounting: quarantine user-fs.tmk (unique name) and reboot on the newest valid
-                # rollback slot (else an empty fs) instead of bricking the state dir.
-                self.kill()
-                if LiveShell._fallback_depth > 2 or not os.path.exists(self.state.fs_path):
-                    raise
-                self._fallback(model, program, threads, engine, extra_args, checkpoint, base_abi, str(e), max_gen)
+                self._open_vfs()
             except BaseException:
                 self.kill()
                 raise
 
-    _fallback_depth = 0
+    # ------------------------------------------------------------------ the host file system
+    def _addresses(self):
+        """(vfs, cwd): where the kernel keeps the host-call words and the working folder."""
+        with open(ksyms_path(self.program)) as f:
+            data = json.load(f)["data"]
+        return data["vfs"][0], data["cwd"][0]
 
-    def _fallback(self, model, program, threads, engine, extra_args, checkpoint, base_abi, why, max_gen=None):
-        from .layers import compute_base_abi_hash
-        from .userfs import FS_NAME, load_slot_userfs, log, quarantine, save_userfs
+    def _turn_on(self, cwd):
+        """Tell the kernel to use the host for its files (vfs[0] = 1) and which folder it is in (a node id): ONE poke."""
+        self._vfs_at, self._cwd_at = self._addresses()
+        mem = EngineMem(self)
+        mem.write(self._vfs_at, struct.pack("<i", 1))
+        mem.write(self._cwd_at, struct.pack("<i", cwd))
+        mem.flush()
 
-        bad, moved = quarantine(self.state, "crash")
-        fs, slot = load_slot_userfs(self.state)
-        if slot:
-            os.unlink(slot)   # a slot that crashes too is not retried: the next fallback takes the next slot
-        atomic = base_abi or compute_base_abi_hash(KERNEL_TXT)
-        save_userfs(self.state, fs, atomic)
-        warn = (f"{FS_NAME} crashed the engine during mount ({why[:160]}); {moved}; mounted "
-                + (f"rollback slot {os.path.basename(slot)}" if slot else "an empty user fs"))
-        log(warn)
-        extra = tuple(extra_args)
-        if "--boot-checkpoint" in extra:
-            i = extra.index("--boot-checkpoint")
-            extra = extra[:i] + extra[i + 2:]
-        LiveShell._fallback_depth += 1
+    def _open_vfs(self):
+        """The files of the session: the boot ramfs (the weight-native files) with user-fs.tmk over it, as the host's VFS, turned on with
+        one poke. No chunk is read (a big file stays in the store until it is read). A user-fs.tmk that cannot be read, or an entry that
+        cannot be mounted, leaves everything where it is and disables write-back: the session is for looking, and says so."""
+        from . import policy
+        from .userfs import FS_NAME, UserFS, load_userfs, log, missing_files
+        from .vfs import VFS
+
+        t0 = time.time()
+        errors, self.userfs_warning = [], None
         try:
-            self.__init__(model, program, threads, engine, extra, checkpoint, self.state, base_abi, max_gen)
-        finally:
-            LiveShell._fallback_depth -= 1
-        if self.mounted is not None:
-            self.mounted["warning"], self.mounted["quarantined"] = warn, bad
+            self.userfs, self.userfs_warning = load_userfs(self.state, 0)
+        except OSError as e:
+            self.userfs = UserFS()
+            errors.append(f"{FS_NAME} cannot be read ({e.strerror or e})")
+        boot = dma.dump(self)
+        if boot is None:
+            raise RuntimeError("the kernel's boot files cannot be read")
+        merged = UserFS({**boot.entries, **self.userfs.entries}, self.userfs.cwd)
+        pol = policy.effective(policy.load(self.state)[0])
+        self.vfs = VFS(merged, self.state.blobs, read=pol.read, write=pol.write)
+        errors += [f"{p} cannot be mounted" for p in self.vfs.rejected]
+        self._turn_on(self.vfs.cwd)
+        self._saved_rev, self._saved_cwd = self.vfs.rev, self.vfs.cwd
+        self.mounted = {"entries": len(merged.entries), "lines": 0, "tokens": 0, "seconds": round(time.time() - t0, 3), "errors": errors,
+                        "via": "vfs", "warning": self.userfs_warning, "missing": missing_files(self.state)}
+        self._mount_had_errors = bool(errors)
+        if errors:
+            log(f"{FS_NAME} mounted with errors {errors[:3]}; automatic write-back disabled")
 
-    # ------------------------------------------------------------------ Milestone 2: user-fs.tmk overlay
-    def _mount_state(self, base_abi=None):
-        from .dma import save_mount_checkpoint
-        from .userfs import mount_live
+    def adopt(self, old):
+        """Take the files of another shell of this state dir (a hot swap): the same VFS, its cwd and what it still has to save. The old
+        engine is not asked anything after this."""
+        self.state, self.base_abi, self.userfs, self.mounted = old.state, old.base_abi, old.userfs, old.mounted
+        self.userfs_warning, self._mount_had_errors = old.userfs_warning, old._mount_had_errors
+        self.vfs, self._saved_rev, self._saved_cwd = old.vfs, old._saved_rev, old._saved_cwd
+        self._turn_on(old.cwd_node())
 
-        fs = self.userfs
-        if self.boot.get("checkpoint") == "mounted":   # the engine resumed the state this fs mounts to
-            self.mounted = {"entries": len(fs.entries), "lines": 0, "tokens": 0, "seconds": 0.0, "errors": [], "via": "checkpoint"}
-        else:
-            self.mounted = mount_live(self, fs)
-            save_mount_checkpoint(self)
-        self.mounted["warning"] = self.userfs_warning
-        self._mount_had_errors = bool(self.mounted["errors"])
-        if self._mount_had_errors:
-            from .userfs import FS_NAME, log
+    def cwd_node(self):
+        """The node id of the kernel's working folder."""
+        return struct.unpack("<i", EngineMem(self).read(self._cwd_at, 4))[0]
 
-            log(f"{FS_NAME} mounted with errors {self.mounted['errors'][:3]}; automatic write-back disabled")
+    def cwd_path(self):
+        """The kernel's working folder as a path ("/" when it was removed)."""
+        return self.vfs.path_of(self.cwd_node()) or "/"
+
+    def scopes(self):
+        """The (read, write) scopes the next turn runs under."""
+        return self.vfs.read, self.vfs.write
+
+    def _serve_host(self):
+        """The engine stopped at byte 0x06: a file call is waiting. Read it, answer it, send the empty line that lets the kernel go on."""
+        if self.vfs is None:
+            raise RuntimeError("the kernel asked for a host file, and this shell has none")
+        mem = EngineMem(self)
+        op, a, b, c, d = struct.unpack("<5i", mem.read(self._vfs_at + 4, 20))
+        r, r2 = self.vfs.call(op, a, b, c, d, mem)
+        mem.write(self._vfs_at + 24, struct.pack("<ii", r, r2))
+        mem.flush()
+        self.p.stdin.write(b"\n")
+        self.p.stdin.flush()
 
     def sync(self, rotate=True) -> dict:
-        """Atomic write-back of the live ramfs into <state_dir>/user-fs.tmk (only rewritten when it changed). Refused when the
-        boot mount had errors: the ramfs then lacks files the saved state holds."""
-        from .userfs import dump_live, save_userfs
+        """Atomic write-back of the host files into <state_dir>/user-fs.tmk, only when something changed since the last save (the chunks
+        of big files first, then the index). Refused when the mount had errors: the files then lack what the saved state holds. Chunks that
+        the new index no longer names are removed, under the state lock, once the index is written."""
+        from .userfs import gc_blobs, save_userfs
 
         if self.state is None:
             raise RuntimeError("no state dir")
         if self._mount_had_errors:
             raise RuntimeError("not saved: the saved files did not load completely, so they are kept as they are")
         t0 = time.time()
-        fs = dump_live(self)
+        cwd, rev = self.cwd_node(), self.vfs.rev
+        if rev == self._saved_rev and cwd == self._saved_cwd:
+            return {"entries": len(self.userfs.entries), "changed": False, "seconds": 0.0}
+        fs = self.vfs.snapshot(cwd)
         changed = save_userfs(self.state, fs, self.base_abi, rotate=rotate)
-        self.userfs = fs
+        old, self.userfs = self.userfs, fs
+        self._saved_rev, self._saved_cwd = rev, cwd
+        if changed and _chunks(old) - _chunks(fs):
+            gc_blobs(self.state, keep=self.vfs.chunk_hashes())
         return {"entries": len(fs.entries), "changed": changed, "seconds": round(time.time() - t0, 3)}
 
     def _read_until_wait(self):
@@ -209,6 +292,9 @@ class LiveShell:
             b = self.p.stdout.read(1)
             if not b:
                 raise RuntimeError(f"engine exited: {self.p.stderr.read().decode(errors='replace')}")
+            if b == b"\x06":   # a host call is not a turn boundary: serve it and go on reading the turn's output
+                self._serve_host()
+                continue
             if b in (b"\x05", b"\x04"):
                 st = json.loads(self.p.stdout.readline())
                 if b == b"\x04":
@@ -263,8 +349,11 @@ class LiveShell:
                 self._signal()
 
     def restore(self) -> dict:
-        """Undo the last watchdog-armed turn (KV/hull state back to before that line)."""
-        return self._meta("restore")   # callers drop the undone line from history/steps themselves
+        """Undo the last watchdog-armed turn (KV/hull state back to before that line, and the files with it)."""
+        r = self._meta("restore")   # callers drop the undone line from history/steps themselves
+        if r.get("ok") and self.vfs is not None:
+            self.vfs.rollback()
+        return r
 
     def run(self, line: str, max_tokens=None, timeout_ms=None) -> dict:
         """Run one command line in the live session. Returns stdout (raw records,
@@ -290,6 +379,8 @@ class LiveShell:
         turn = threading.Event()
         with self._tl:
             self._turn, self._turn_armed = turn, self._limits != (0, 0)
+        if self.vfs is not None:
+            self.vfs.begin()
         try:
             self.p.stdin.write(line.encode("utf-8") + b"\n")
             self.p.stdin.flush()
@@ -304,6 +395,8 @@ class LiveShell:
         step = {"line": line, "stdout": out, "generated_tokens": st["segment_generated"],
                 "engine_seconds": st["segment_seconds"], "context_tokens": st["context"],
                 "wall_seconds": time.time() - t0}
+        if self.vfs is not None and (st.get("aborted") or self.halted is not None):   # the engine took the turn back, or never finished it
+            self.vfs.rollback()
         if st.get("aborted"):
             step["aborted"] = st["aborted"]
             step["generated_tokens"] = 0
@@ -343,14 +436,14 @@ class LiveShell:
 
     def close(self, sync=True) -> dict:
         """EOF -> kernel reads byte 0 and halts. Returns final stats + full token trace.
-        With a state dir the ramfs is synced to user-fs.tmk first (clean exit = write-back). After an interrupted line the
-        engine is only killed: a dump would read that line's output as file contents."""
+        With a state dir the files are synced to user-fs.tmk first (clean exit = write-back). After an interrupted line the
+        engine is only killed: its working folder cannot be read, and what the line did is not known."""
         if self.dead and self.halted is None:   # interrupted or gone: nothing can be asked of it, so only end it
             self.kill()
             return {}
         try:
             if sync and self.halted is None and self.state is not None and not self.dead:
-                if self._mount_had_errors:   # B1: never overwrite user-fs.tmk with a truncated ramfs
+                if self._mount_had_errors:   # B1: never overwrite user-fs.tmk with files that did not all load
                     from .userfs import FS_NAME, log
 
                     log(f"WARNING: not writing back {FS_NAME}: boot mount had errors (stored state kept)")

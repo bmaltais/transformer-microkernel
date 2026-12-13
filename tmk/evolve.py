@@ -1292,7 +1292,7 @@ class EvolvingShell:
                  post_max_tokens=POST_MAX_TOKENS, post_timeout_ms=POST_TIMEOUT_MS, state_dir=None, base_abi=None,
                  base_dir=None, **gate):
         """state_dir (Milestone 2): user state lives in a TMK2 overlay dir instead of a session replay: user-fs.tmk is
-        mounted after boot and synced on sync()/close(); hot-swaps carry the ramfs by dump + mount (no replay). When
+        the host's file system, built after boot and synced on sync()/close(); hot-swaps hand the same files to the new engine (no replay). When
         user-code.tmk was built against another Base ROM (base_abi_hash mismatch; base_abi defaults to the repo ROM)
         the working kernel is reset to the Base ROM (base_dir, when live.out_dir is the state dir's code/) and every
         /src/*.c and /src/builtins/*.c is rebuilt in-weights (tc -> tas -> live splice)."""
@@ -1347,7 +1347,7 @@ class EvolvingShell:
             self.restored = rehydrate(self.sh, session)
             self.restored["wfs_clear_tokens"] = wfs_tok
         self.pool = WorkerPool(self.ev, self.ledger, workers).start() if workers > 0 else None
-        if need_rebuild and "bytes" not in self.sh.mounted:   # a refused mount has no sources to rebuild from: try again next start
+        if need_rebuild:
             try:
                 self.upgrade = self.rebuild_user_code(prev_hash, prev_meta, lost, left)
             except BaseException:   # Ctrl+C in the rebuild: the caller never gets this object, so the engine ends here
@@ -1396,7 +1396,7 @@ class EvolvingShell:
         tas = f"/tmp/.uc{time.time_ns() % 10**8}.tas"   # unique scratch path, never a user file
         while tas in self.sh.userfs.files():
             tas = tas[:-4] + "x.tas"
-        with self._manifest_follows_rebuild():
+        with self._manifest_follows_rebuild(), self.sh.vfs.unscoped():   # host work: the policy's scopes are for the user's lines
             for src in srcs:
                 name = src.rsplit("/", 1)[1][:-2]
                 info = {"name": name, "src": src}
@@ -1439,7 +1439,7 @@ class EvolvingShell:
         return {**meta, "seconds": round(time.time() - t0, 3)}
 
     def sync(self):
-        """:sync - atomic write-back of the live ramfs into user-fs.tmk."""
+        """:sync - atomic write-back of the live files into user-fs.tmk."""
         return self.sh.sync()
 
     # ---------------------------------------------------------------- persistence
@@ -1485,23 +1485,15 @@ class EvolvingShell:
         re-runs itself on the new weights), then retire the old engine.
         On any failure the new engine is killed and the old session stays live."""
         t0 = time.time()
-        new = None
+        new, adopted = None, False
         try:
             with self.ev.lock:  # artifacts are consistent while we start the new engine
                 gen = self.live.generation
                 new = self._LS(self.live.path("bin"), self.live.path("txt"), threads=self.threads, max_gen=self.max_gen)
-            if self.state is not None:   # Milestone 2: carry the ramfs by dump + mount (no replay log)
-                from .userfs import dump_live, mount_live
-
-                fs = dump_live(self.sh)
-                hist = []
-                m = mount_live(new, fs)
-                if m["errors"]:   # B1: never continue on a truncated ramfs
-                    raise RuntimeError(f"hot_swap: user-fs mount on the new weights failed: {m['errors'][:3]}")
-                replay = m["tokens"]
-                new.state, new.base_abi, new.userfs, new.mounted = self.state, self.base_abi, fs, m
-                if self.sh._mount_had_errors:   # the ramfs was never complete, so the new engine may not write it back either
-                    new._mount_had_errors, m["errors"] = True, self.sh.mounted["errors"]
+            if self.state is not None:   # Milestone 2: the files are the host's: the new engine gets the same VFS (no replay log, no tokens)
+                hist, replay = [], 0
+                new.adopt(self.sh)
+                adopted = True
             else:
                 hist = self._without(self._replay(), skip)
                 replay = self._clear_wfs(new) if hist else 0
@@ -1516,10 +1508,12 @@ class EvolvingShell:
         except BaseException:
             if new is not None:
                 new.kill()
+            if adopted:
+                self.sh.vfs.rollback()   # what the new engine did to the files before it failed
             raise
         old, self.sh = self.sh, new
         try:
-            old.close(sync=False)   # ramfs handed over by dump+mount; the new shell owns write-back
+            old.close(sync=False)   # the files were handed over; the new shell owns write-back
         except Exception:  # noqa: BLE001
             old.kill()
         self.gen = gen

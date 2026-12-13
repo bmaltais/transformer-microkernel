@@ -118,12 +118,11 @@ def cockpit_main(a):
     """--tui and/or --ui on one cockpit. Always closes it, so the session is saved."""
     from tmk.brains import BrainError
     from tmk.cockpit import open_cockpit
-    from tmk.runtime import MountTooBig
     from tmk.userfs import StateLocked
 
     try:
         cockpit = open_cockpit(a)
-    except (BrainError, StateLocked, MountTooBig) as e:
+    except (BrainError, StateLocked) as e:
         sys.exit(f"tmk-os: {e}")
     except KeyboardInterrupt:   # the runtime ends its engine when its open is interrupted
         sys.exit("tmk-os: interrupted")

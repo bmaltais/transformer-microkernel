@@ -15,7 +15,7 @@ from tmk import runtime as RT  # noqa: E402
 from tmk import userfs as U  # noqa: E402
 from tmk.kernel import BUILD, KERNEL_BIN, ROOT  # noqa: E402
 from tmk.runner import ENGINE  # noqa: E402
-from tmk.runtime import MountTooBig, Runtime, write_cmds  # noqa: E402
+from tmk.runtime import Runtime, write_cmds  # noqa: E402
 from tmk.shell import LiveShell  # noqa: E402
 from tmk.userfs import Pending, StateLocked  # noqa: E402
 from tmk.store import open_store  # noqa: E402
@@ -132,7 +132,7 @@ def test_run_files_details_paths(rt, state):
     assert rss() == pytest.approx(rt.stats()["engine_mb"], rel=0.2)
 
 
-def test_absent_reads_the_ramfs_tables_and_not_the_cached_listing(rt, monkeypatch):
+def test_absent_reads_the_host_files_and_not_the_cached_listing(rt):
     rt.run("mkdir /tmp/ab")
     rt.write_file("/tmp/ab/f", "x")
     assert rt.absent(["/tmp/ab/f", "/tmp/ab", "/", "/tmp/ab/none", "/nope/x", "/tmp/ab/f/deeper"]) == {"/tmp/ab/none", "/nope/x", "/tmp/ab/f/deeper"}
@@ -140,8 +140,11 @@ def test_absent_reads_the_ramfs_tables_and_not_the_cached_listing(rt, monkeypatc
     with rt._st:
         rt._dirs = {**rt._dirs, "/tmp/ab": ["f"]}          # a stale listing that still shows it
     assert rt.paths("/tmp/ab/") == ["/tmp/ab/f"] and rt.absent(["/tmp/ab/f", "/tmp/ab"]) == {"/tmp/ab/f"}
-    monkeypatch.setattr(RT.dma, "_tables", lambda sh: None)
-    assert rt.absent(["/tmp/ab/f"]) is None                 # unreadable: the caller must treat everything as still there
+    rt._closed = True
+    try:
+        assert rt.absent(["/tmp/ab/f"]) is None             # cannot be asked: the caller must treat everything as still there
+    finally:
+        rt._closed = False
     assert rt.run("rm /tmp/ab")["text"] == ""                # the shared session is left as it was
 
 
@@ -257,11 +260,8 @@ def test_build_failures_leave_nothing_behind(rt, monkeypatch):
         r = rt.build(name, "int f() { return 0; }")
         assert r["stage"] == "name" and why in r["error"]
     wide = "int wide() {\n" + "  " + "x" * 520 + "\n}"
-    r = rt.build("wide", wide)   # the source is written through the ramfs tables, so a 520-byte line gets as far as tc
+    r = rt.build("wide", wide)   # the source is written by the host, so a 520-byte line gets as far as tc
     assert (r["stage"], r["error"].startswith("tc: line")) == ("tc", True)   # (tc blames line 3, the one after the long name)
-    with monkeypatch.context() as m:   # without the tables it is typed as echo lines, which cannot hold it
-        m.setattr(RT.dma, "mount", lambda *a: None)
-        assert rt.build("wide", wide)["stage"] == "write"
     # a cancel in the middle of a build: aborted, nothing changed
     src = "int ar() {\n  int a = 7, b = 3;\n  puti(a + b * 2 - (a - b) / 2); putc(' ');\n  puti(-a % b); print(\" \");\n  return 0;\n}"
     out = {}
@@ -427,7 +427,7 @@ def test_cancel_is_bit_exact(tmp_path):
     r.run(lines[2])
     assert r.run(lines[3])["text"] == "hi\n"
     got = r.close()["tokens"]
-    ref = LiveShell(checkpoint="")
+    ref = LiveShell(checkpoint="", state_dir=str(tmp_path / "ref"))   # the same files: the host's
     for ln in lines:
         ref.run(ln)
     assert got == ref.close()["tokens"]
@@ -493,16 +493,6 @@ def test_documents_and_a_crash_between_write_and_clear(tmp_path):
     saved = U.load_userfs(st)[0]
     assert saved.files()["/home/u/log"] == b"0\n1\n2\n" and not os.path.exists(st.pending_path)
     assert docs.get("/ui/pin.json") == b"{}" and docs.list("/") == ["/sys/history.json", "/ui/pin.json"]
-
-
-def test_a_scan_the_watchdog_aborts_after_a_recorded_line_is_not_an_abort_of_that_line(rt, monkeypatch):
-    dirs = dict(rt._dirs)
-    monkeypatch.setattr(Runtime, "_scan", lambda self, sh: (_ for _ in ()).throw(RT.Aborted("max_tokens")))
-    r = rt.run("echo kept > /tmp/scan")
-    monkeypatch.undo()
-    assert r["aborted"] is None and r["text"] == "" and rt._dirs == dirs                # the line ran: its answer stands
-    assert rt.run("cat /tmp/scan")["text"] == "kept\n" and "echo kept > /tmp/scan" in _pending(rt)
-    rt.run("rm /tmp/scan")
 
 
 def test_write_file_turns_cannot_be_cancelled(rt, monkeypatch):
@@ -643,21 +633,6 @@ def test_ctrl_c_in_a_turn_keeps_every_acknowledged_line_and_the_session_goes_on(
         assert r2.run("cat /tmp/k")["text"] == "kept\n" and any("run again" in n for n in r2.notes)
 
 
-def test_an_over_budget_user_fs_at_open_is_one_plain_error_and_leaves_the_files(tmp_path, monkeypatch):
-    st = U.StateDir(str(tmp_path / "s"))
-    fs = U.UserFS()
-    fs.set_file("/tmp/big", b"\x01" * 100)                                          # a control byte: only the typed mount has a limit
-    U.save_userfs(st, fs, L.compute_base_abi_hash(os.path.join(BUILD, "microkernel.txt")))
-    before = open(st.fs_path, "rb").read()
-    monkeypatch.setattr(U, "MOUNT_BYTE_BUDGET", 50)
-    with pytest.raises(MountTooBig) as e:
-        Runtime(st.path)
-    msg = str(e.value)
-    assert "\n" not in msg and "too big" in msg and "untouched" in msg and st.fs_path in msg
-    assert open(st.fs_path, "rb").read() == before and not os.path.exists(st.pending_path)
-    os.close(U.lock_state(st))                                                   # the lock was given back
-
-
 def test_a_damaged_file_replaced_by_a_slot_keeps_the_unsaved_lines_it_drops(tmp_path):
     st = U.StateDir(str(tmp_path / "s"))
     abi = L.compute_base_abi_hash(os.path.join(BUILD, "microkernel.txt"))
@@ -676,14 +651,6 @@ def test_a_damaged_file_replaced_by_a_slot_keeps_the_unsaved_lines_it_drops(tmp_
         assert kept and not os.path.exists(st.pending_path)
     failed = [f for f in os.listdir(st.path) if f.startswith("pending.json.failed")]
     assert len(failed) == 1 and "lost" in open(os.path.join(st.path, failed[0])).read() and failed[0] in kept[0]
-
-
-def test_the_tag_at_open_is_the_saved_file_not_a_dump_a_hot_swap_left(tmp_path, monkeypatch):
-    def hot_swap_left_a_dump(self, mounted, shell):
-        shell.sh.userfs = U.UserFS(cwd="/not/saved")
-    monkeypatch.setattr(Runtime, "_announce", hot_swap_left_a_dump)
-    with Runtime(str(tmp_path)) as r:
-        assert r._tag == U.read_saved(r.state).tag() != U.UserFS(cwd="/not/saved").tag()
 
 
 def test_the_splicing_marker_stays_until_the_rebuild_is_done(tmp_path, monkeypatch):
