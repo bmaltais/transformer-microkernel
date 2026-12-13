@@ -1,0 +1,294 @@
+"""tmk.assoc: the associative layer of reflex.tmk and memory.tmk, and its file. No engine."""
+import errno
+import os
+import random
+import shutil
+import struct
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from tmk import assoc as A
+from tmk import layers as L
+from tmk import userfs as U
+
+H = bytes(range(32))
+H2 = bytes(range(1, 33))
+
+
+def addr(text):
+    return A.address_of(text.split())
+
+
+def val(text):
+    return {"text": text}
+
+
+def ok(v):
+    return isinstance(v, dict) and isinstance(v.get("text"), str)
+
+
+def test_a_read_fires_only_when_every_position_matches():
+    a = A.Assoc(8)
+    i, surprise = a.write(addr("my editor"), (), val("vim"))
+    assert (i, surprise) == (0, 1)
+    assert a.read(addr("my editor")) == 0
+    assert a.read(addr("editor my")) is None and a.read(addr("my editor x")) is None and a.read(addr("my")) is None
+    assert a.write(addr("a b"), (), val("x"))[0] == 1                  # a new address takes the lowest free slot
+
+
+def test_write_overwrites_in_place_and_surprise_is_the_prediction_error():
+    a = A.Assoc(8)
+    i, _ = a.write(addr("my editor"), (), val("vim"))
+    a.write(addr("other"), (), val("o"))
+    j, s = a.write(addr("my editor"), (), val("emacs"))
+    assert (j, s) == (i, 1) and a.slots[i].value == val("emacs") and len(a.slots) == 2
+    before = a.slots[i].strength
+    j, s = a.write(addr("my editor"), (), val("emacs"))                # the same value again: reinforce only
+    assert (j, s) == (i, 0) and a.slots[i].strength > before and len(a.slots) == 2
+    a.write(addr("my editor"), (), val("emacs"), pinned=True)
+    a.write(addr("my editor"), (), val("emacs"), pinned=False)
+    assert a.slots[i].pinned                                           # reinforcing never unpins
+
+
+def test_a_full_layer_evicts_the_weakest_unpinned_slot_and_never_a_pinned_one():
+    a = A.Assoc(3)
+    a.write(addr("p"), (), val("p"), pinned=True)
+    a.write(addr("old"), (), val("1"))
+    a.write(addr("new"), (), val("2"))
+    a.reinforce(a.read(addr("old")))                                   # old is now stronger than new
+    a.write(addr("third"), (), val("3"))
+    assert a.read(addr("new")) is None and a.read(addr("old")) is not None and a.read(addr("p")) is not None
+    for t in ("old", "third"):
+        a.slots[a.read(addr(t))].pinned = True
+    clock = a.clock
+    with pytest.raises(A.LayerFull, match="all 3 slots are pinned"):
+        a.write(addr("fourth"), (), val("4"))
+    assert len(a.slots) == 3 and a.clock == clock and a.write(addr("p"), (), val("p2"))[1] == 1   # nothing lost; overwrites still work
+
+
+def test_decay_drops_faded_unpinned_slots_and_keeps_pinned_ones():
+    a = A.Assoc(8)
+    a.write(addr("keep"), (), val("k"), pinned=True)
+    a.write(addr("fade"), (), val("f"))
+    a.clock += int(A.HALF_LIFE * 6)                                    # far more than log2(1 / FLOOR) half lives
+    a.write(addr("now"), (), val("n"))
+    assert a.read(addr("fade")) is None and a.read(addr("keep")) is not None and a.read(addr("now")) is not None
+
+
+def test_rank_weights_rare_words_and_breaks_ties_by_strength_then_age():
+    a = A.Assoc(8)
+    for i, text in enumerate(("my editor is vim", "my shell is fish", "my editor theme is dark")):
+        a.write(addr(text), A.content_of(A.content_words(text)), val(text))
+    texts = lambda q: [a.slots[i].value["text"] for _, i in a.rank(A.content_of(A.content_words(q)))]
+    assert texts("theme") == ["my editor theme is dark"]
+    assert texts("my editor theme")[0] == "my editor theme is dark"
+    assert texts("editor") == ["my editor theme is dark", "my editor is vim"]      # a tie: the newer one first
+    assert texts("nothing here") == []
+    a.reinforce(a.read(addr("my editor is vim")))
+    assert texts("editor")[0] == "my editor is vim"                                 # a tie: the stronger one first
+
+
+def _filled():
+    a = A.Assoc(16)
+    for t in ("my editor is vim", "naïve café: 東京 ☃", 'quote " and \\ slash'):
+        a.write(addr(t), A.content_of(A.content_words(t)), val(t), pinned=t.startswith("my"))
+    return a
+
+
+def test_encode_decode_round_trips_and_stores_plain_utf8():
+    a = _filled()
+    b = a.encode()
+    assert A.Assoc.decode(b, ok) == a and A.Assoc.decode(b, ok).read(addr("my editor is vim")) == 0
+    assert "東京".encode() in b and "naïve café".encode() in b            # a raw scan finds a text in any script
+
+
+def _payload(count=1, capacity=8, clock=10, rows=()):
+    return struct.pack("<4sIQI", b"ASC1", capacity, clock, count) + b"".join(rows)
+
+
+def _row(i=0, tick=5, strength=1.0, pinned=0, address=(1,), content=(), value=b'{"text":"x"}', na=None, nc=None, vl=None):
+    head = struct.pack("<IQdBHHI", i, tick, strength, pinned, len(address) if na is None else na,
+                       len(content) if nc is None else nc, len(value) if vl is None else vl)
+    return head + struct.pack(f"<{len(address) + len(content)}Q", *address, *content) + value
+
+
+@pytest.mark.parametrize("raw", [
+    b"", b"ASC1", b"XXXX" + bytes(16), _payload(count=1 << 31), _payload(count=9, capacity=8), _payload(capacity=0),
+    _payload(capacity=1 << 31), _payload(clock=1 << 60), _payload(count=1),                                # no rows at all
+    _payload(rows=[_row(strength=float("nan"))]), _payload(rows=[_row(strength=float("inf"))]), _payload(rows=[_row(strength=-1.0)]),
+    _payload(rows=[_row(strength=1e9)]), _payload(rows=[_row(tick=11)]), _payload(rows=[_row(i=8)]),
+    _payload(count=2, rows=[_row(i=1), _row(i=1, address=(2,))]), _payload(count=2, rows=[_row(i=2), _row(i=1, address=(2,))]),
+    _payload(count=2, rows=[_row(i=0), _row(i=1)]),                                                       # the same address twice
+    _payload(rows=[_row(pinned=2)]), _payload(rows=[_row(address=())]), _payload(rows=[_row(address=(5, 3))]),
+    _payload(rows=[_row(address=(3, 3))]), _payload(rows=[_row(na=60000)]), _payload(rows=[_row(nc=60000)]),
+    _payload(rows=[_row(vl=1 << 31)]), _payload(rows=[_row(value=b"\xff\xfe")]), _payload(rows=[_row(value=b"[1,2]")]),
+    _payload(rows=[_row(value=b'{"text":NaN}')]), _payload(rows=[_row(value=b"[" * 100000)]), _payload(rows=[_row(value=b'{"text":1}')]),
+    _payload(rows=[_row()]) + b"x",
+])
+def test_decode_refuses_hostile_bytes_with_layererror_only(raw):
+    with pytest.raises(L.LayerError):
+        A.Assoc.decode(raw, ok)
+
+
+def test_decode_accepts_the_well_formed_minimum():
+    a = A.Assoc.decode(_payload(rows=[_row()]), ok)
+    assert a.slots[0].value == val("x") and a.read((1,)) == 0
+
+
+def test_decode_survives_random_byte_flips_and_truncations():
+    good = _filled().encode()
+    rng = random.Random(20261213)
+    survived = 0
+    for n in range(600):
+        b = bytearray(good)
+        if n % 3 == 0:
+            b = b[:rng.randrange(len(b))]
+        else:
+            for _ in range(rng.randrange(1, 4)):
+                b[rng.randrange(len(b))] = rng.randrange(256)
+        try:
+            a = A.Assoc.decode(bytes(b), ok)
+        except L.LayerError:
+            continue
+        survived += 1
+        assert len(a.slots) <= a.capacity and all(ok(s.value) for s in a.slots.values())   # a flip in a text is still a valid layer
+    assert survived < 600
+
+
+# ------------------------------------------------------------------ the file
+def _lf(tmp_path, abi=H, capacity=16, name="t.tmk"):
+    st = U.StateDir(str(tmp_path / "s"))
+    return st, A.LayerFile(st, name, L.LayerType.MEMORY, abi, capacity, ok, lambda v: [v["text"]])
+
+
+def test_nothing_is_written_until_something_is_learned_and_an_unchanged_layer_is_not_rewritten(tmp_path):
+    _, f = _lf(tmp_path)
+    a, abi, note = f.load()
+    assert (len(a.slots), abi, note) == (0, None, "") and not f.save(a) and not os.path.exists(f.path)
+    a.write(addr("x"), (), val("1"))
+    assert f.save(a) and not f.save(a)
+    assert os.stat(f.path).st_mode & 0o777 == 0o600 and L.read_layer(f.path, L.LayerType.MEMORY).base_abi_hash == H
+    a2, abi, note = f.load()
+    assert a2 == a and abi == H and note == ""
+
+
+def test_the_previous_generation_becomes_a_private_slot_once_per_session(tmp_path):
+    st, f = _lf(tmp_path)
+    a, _, _ = f.load()
+    for n in range(3):
+        a.write(addr("x"), (), val(str(n)))
+        f.save(a)
+    assert st.slot_files("t.tmk") == []                                   # this session's own saves are not rollback points
+    f2 = A.LayerFile(st, "t.tmk", L.LayerType.MEMORY, H, 16, ok)          # a new session
+    b, _, _ = f2.load()
+    for n in range(3, 6):
+        b.write(addr("x"), (), val(str(n)))
+        f2.save(b)
+    assert len(st.slot_files("t.tmk")) == 1                               # one slot per session, not one per save
+    assert A.Assoc.decode(L.read_layer(st.slot_files("t.tmk")[0]).payload, ok).slots[0].value == val("2")
+    f3 = A.LayerFile(st, "t.tmk", L.LayerType.MEMORY, H, 16, ok)
+    c, _, _ = f3.load()
+    c.write(addr("x"), (), val("6"))
+    f3.save(c)
+    assert len(st.slot_files("t.tmk")) == 2
+    assert all(os.stat(s).st_mode & 0o777 == 0o600 for s in st.slot_files("t.tmk"))
+
+
+def _two_generations(tmp_path):
+    st, f = _lf(tmp_path)
+    a, _, _ = f.load()
+    a.write(addr("x"), (), val("gen1"))
+    f.save(a)
+    f2 = A.LayerFile(st, "t.tmk", L.LayerType.MEMORY, H, 16, ok)
+    b, _, _ = f2.load()
+    b.write(addr("x"), (), val("gen2"))
+    f2.save(b)
+    return st, f, a
+
+
+@pytest.mark.parametrize("damage", ["garbage", "truncated", "wrong_type", "bad_payload"])
+def test_a_bad_file_is_quarantined_and_the_newest_valid_slot_comes_back(tmp_path, damage):
+    st, f, gen1 = _two_generations(tmp_path)
+    data = Path(f.path).read_bytes()
+    bad = {"garbage": b"TMK2junk", "truncated": data[:70], "wrong_type": L.encode_layer(L.LayerType.REFLEX, b"", H),
+           "bad_payload": L.encode_layer(L.LayerType.MEMORY, b"not a layer", H)}[damage]
+    Path(f.path).write_bytes(bad)
+    a, abi, note = A.LayerFile(st, "t.tmk", L.LayerType.MEMORY, H, 16, ok).load()
+    assert a == gen1 and abi == H and "t.tmk rejected" in note and "restored rollback slot t.tmk.1" in note
+    copies = [n for n in os.listdir(st.path) if ".corrupt-" in n]
+    assert len(copies) == 1 and Path(os.path.join(st.path, copies[0])).read_bytes() == bad
+    assert L.read_layer(f.path, L.LayerType.MEMORY) and os.stat(f.path).st_mode & 0o777 == 0o600   # the slot is the file again
+    assert A.LayerFile(st, "t.tmk", L.LayerType.MEMORY, H, 16, ok).load()[2] == ""
+
+
+def test_with_every_slot_bad_the_layer_starts_empty_and_says_so(tmp_path):
+    st, f, _ = _two_generations(tmp_path)
+    for s in st.slot_files("t.tmk") + [f.path]:
+        Path(s).write_bytes(b"garbage")
+    a, abi, note = A.LayerFile(st, "t.tmk", L.LayerType.MEMORY, H, 16, ok).load()
+    assert len(a.slots) == 0 and abi is None and "starting empty" in note
+
+
+def test_a_full_disk_leaves_the_previous_file_valid_and_the_layer_usable(tmp_path, monkeypatch):
+    st, f = _lf(tmp_path)
+    a, _, _ = f.load()
+    a.write(addr("x"), (), val("1"))
+    f.save(a)
+    before = Path(f.path).read_bytes()
+    a.write(addr("y"), (), val("2"))
+
+    def full(fd):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(L.os, "fsync", full)
+    with pytest.raises(OSError):
+        f.save(a)
+    monkeypatch.undo()
+    assert Path(f.path).read_bytes() == before and not [n for n in os.listdir(st.path) if ".tmp." in n]
+    assert a.read(addr("y")) is not None and f.save(a)                    # still usable, and the retry works
+    assert A.LayerFile(st, "t.tmk", L.LayerType.MEMORY, H, 16, ok).load()[0] == a
+
+
+def test_purge_leaves_no_trace_in_the_file_its_slots_or_quarantined_copies(tmp_path):
+    st, f = _lf(tmp_path)
+    secret = 'zebra "quoted" 東京'
+    a, _, _ = f.load()
+    a.write(addr("subject"), (), val("old " + secret))
+    a.write(addr("other"), (), val("stays"))
+    f.save(a)
+    for n in range(2):                                                    # slots that hold the text, as older values of the same address
+        f2 = A.LayerFile(st, "t.tmk", L.LayerType.MEMORY, H, 16, ok)
+        b, _, _ = f2.load()
+        b.write(addr("subject"), (), val(f"v{n} " + secret))
+        f2.save(b)
+    Path(f.path + ".corrupt-1").write_bytes(b"junk " + secret.encode() + b" junk")                 # undecodable, holds the text
+    Path(f.path + ".corrupt-2").write_bytes(b"unrelated junk")                                    # undecodable, does not
+    shutil.copy(f.path, f.path + ".corrupt-3")                                                    # a decodable copy
+    Path(os.path.join(st.slots, "t.tmk.3")).write_bytes(b"bad slot " + b"\x00" * 9)               # an undecodable slot
+    gone = f.purge(a, lambda s: s.address == addr("subject"), [secret])
+    assert gone == 1 and a.read(addr("other")) is not None
+    for root, _, files in os.walk(st.path):
+        for n in files:
+            raw = Path(os.path.join(root, n)).read_bytes()
+            assert secret.encode() not in raw and b"zebra" not in raw, n
+    assert not os.path.exists(f.path + ".corrupt-1") and os.path.exists(f.path + ".corrupt-2")
+    assert not os.path.exists(os.path.join(st.slots, "t.tmk.3"))
+    assert A.LayerFile(st, "t.tmk", L.LayerType.MEMORY, H, 16, ok).load()[0] == a
+    for s in st.slot_files("t.tmk"):                                      # the other fact survives in the slots
+        assert b"stays" in Path(s).read_bytes()
+
+
+def test_growth_is_bounded_by_the_capacity_and_the_file_size(tmp_path):
+    _, f = _lf(tmp_path, capacity=64)
+    a, _, _ = f.load()
+    for n in range(3000):
+        t = f"fact number {n} about topic {n % 97}"
+        a.write(addr(t), A.content_of(A.content_words(t)), val(t), pinned=n % 50 == 0)
+        a.write(addr(f"subject {n % 40}"), (), val(f"value {n}"))        # overwrites
+        assert len(a.slots) <= 64
+    f.save(a)
+    assert len(a.slots) <= 64 and os.path.getsize(f.path) < 64 * 400
+    assert sum(1 for s in a.slots.values() if s.pinned) > 0

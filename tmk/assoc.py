@@ -1,0 +1,359 @@
+"""The associative layer that reflex.tmk and memory.tmk share (Milestone 4, Issue #11).
+
+A layer is a sparse key matrix plus a value table, read by hard attention, the base kernel's own mechanism: a query is a sparse 0/1
+vector of hashed features, the score of a slot is its dot product with the query, and a slot fires when its score reaches the
+slot's threshold. Two heads: the address (position-tagged words plus a length feature) and the content (a set of content words).
+A read fires only when the dot product equals both the query's and the slot's norm, that is when every position matches. For 0/1
+vectors that is exactly set equality, so the read is a dict lookup on the sorted address, and the result is identical to the dot
+product. The content head ranks by IDF-weighted overlap and is used for recall.
+
+THE FORWARD PASS OF THESE LAYERS RUNS ON THE HOST (this file), NOT INSIDE tmk_engine. A reflex's command still runs in the weights as
+always. Why the layers are not spliced into the engine: a splice cannot be replaced or removed (the first splice of a name wins), so
+there would be no overwrite and no forgetting; the compiled circuit is valid only for the exact hash of the non-ROM weights; and a
+fact that passed through the engine stays in its KV history and checkpoints. The layer has its own key space, a direct sum with the
+base's residual space, so a write never touches a base slot: isolation from base.tmk is exact, not approximate (the files and the
+`post` token count stay bit identical).
+
+MIRAS: architecture = fixed-capacity slot matrix; attentional bias = hard dot-product attention; retention = half-life decay plus
+eviction; learning rule = surprise-gated delta overwrite. write() is the delta rule with a one-hot address: the slot is overwritten in
+place, surprise is the prediction error (0 when the slot already held this value, which only reinforces it; 1 otherwise). The clock is
+logical (one tick per write or reinforcement), so being away for a month forgets nothing.
+
+LayerFile is the layer's file: a TMK2 container (tmk/layers.py), mode 0600, a rollback slot once per session, and a load that
+quarantines a bad file and restores the newest valid slot (tmk/userfs.py load_or_recover). purge() erases from the file, the slots
+and the quarantined copies, so a forgotten text leaves no trace in the family. Payload (little endian): "ASC1", capacity u32, clock
+u64, count u32; per slot: id u32, tick u64, strength f64, pinned u8, n_address u16, n_content u16, value_len u32, the address and the
+content as sorted u64 features, the value as UTF-8 JSON (ensure_ascii=False, so a raw scan of the file finds a text in any script).
+decode() checks every bound against the bytes left before it reads, and refuses everything odd with LayerError."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import re
+import struct
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .layers import Layer, LayerError, _norm_hash, decode_layer, encode_layer
+from .userfs import StateDir, atomic_write, load_or_recover
+
+MAGIC = b"ASC1"
+HEAD = struct.Struct("<4sIQI")
+ROW = struct.Struct("<IQdBHHI")
+MAX_CAPACITY = 4096
+MAX_FEATURES = 256        # per head and slot
+MAX_VALUE = 4096          # bytes of JSON per slot
+MAX_STRENGTH = 8.0
+HALF_LIFE = 1000.0        # ticks (writes and reinforcements) after which a slot has half its strength
+FLOOR = 0.05              # an unpinned slot below this effective strength is dropped
+MODE = 0o600              # private layers: the file, its slots and its quarantined copies
+
+# ------------------------------------------------------------------ words and features
+_WORD = re.compile(r"[^\W_]+(?:['’.\-][^\W_]+)*")
+ARTICLES = frozenset({"a", "an", "the"})
+COPULAS = frozenset({"is", "are", "am", "was", "were", "be", "been", "being"})
+_SECRET = re.compile(
+    r"\b(?:password|passphrase|api[ _-]?key|token)\s*(?:is\b|[:=])"
+    r"|\bsk-[A-Za-z0-9_-]{16,}|\bghp_[A-Za-z0-9]{16,}|\bgithub_pat_\w{16,}|\bAKIA[0-9A-Z]{16}"
+    r"|\bxox[a-z]-[A-Za-z0-9-]{10,}|-----BEGIN",
+    re.IGNORECASE)
+
+
+def words(text):
+    """Lower-case words of a text: letters and digits, with ' . - kept inside a word ("a.txt", "don't")."""
+    return _WORD.findall(text.lower())
+
+
+def content_words(text):
+    """The words that carry meaning: articles and copulas are dropped, negations (not, never, no) stay."""
+    return [w for w in words(text) if w not in ARTICLES and w not in COPULAS]
+
+
+def looks_like_secret(text):
+    """Narrow on purpose: `password is`, `api key:`, `token =`, `passphrase is` and well-known key prefixes. "my token budget is 35M"
+    passes."""
+    return _SECRET.search(text) is not None
+
+
+def feature(name):
+    return int.from_bytes(hashlib.blake2b(name.encode(), digest_size=8).digest(), "little")
+
+
+def address_of(tokens):
+    """The address head of a list of words: position-tagged words plus the length. Sorted, so equal addresses are equal tuples."""
+    return tuple(sorted({feature(f"a:{i}:{w}") for i, w in enumerate(tokens)} | {feature(f"a:len:{len(tokens)}")}))
+
+
+def content_of(tokens):
+    return tuple(sorted({feature(f"c:{w}") for w in tokens}))
+
+
+class LayerFull(ValueError):
+    """Every slot is pinned: nothing can be evicted, and nothing is lost silently."""
+
+
+@dataclass
+class Slot:
+    address: tuple
+    content: tuple
+    value: dict
+    strength: float = 1.0
+    tick: int = 0
+    pinned: bool = False
+
+
+@dataclass(eq=False)
+class Assoc:
+    capacity: int = 512
+    clock: int = 0
+    slots: dict = field(default_factory=dict)
+    _index: dict = field(default_factory=dict, repr=False, compare=False)
+
+    def effective(self, slot):
+        return slot.strength * 0.5 ** ((self.clock - slot.tick) / HALF_LIFE)
+
+    def read(self, address):
+        """The id of the slot whose address equals this one, else None."""
+        return self._index.get(tuple(address))
+
+    def write(self, address, content, value, strength=1.0, pinned=False):
+        """(id, surprise). An existing address is overwritten in place; a new one takes the lowest free slot; a full layer evicts the
+        weakest unpinned slot, and with all pinned raises LayerFull."""
+        address, content = tuple(sorted(set(address))), tuple(sorted(set(content)))
+        if not address or len(address) > MAX_FEATURES or len(content) > MAX_FEATURES:
+            raise ValueError("a layer key must have 1 to 256 features")
+        if len(_dump(value)) > MAX_VALUE:
+            raise ValueError("the value is too big for a slot")
+        strength = min(max(float(strength), 0.0), MAX_STRENGTH)
+        i = self._index.get(address)
+        self.clock += 1
+        if i is not None:
+            s = self.slots[i]
+            if s.value == value:
+                s.strength, s.tick, s.pinned = min(self.effective(s) + 1.0, MAX_STRENGTH), self.clock, s.pinned or pinned
+                self.decay(keep=i)
+                return i, 0
+            s.content, s.value, s.strength, s.tick, s.pinned = content, value, strength, self.clock, pinned
+            self.decay(keep=i)
+            return i, 1
+        if len(self.slots) >= self.capacity:
+            victims = [(self.effective(s), s.tick, j) for j, s in self.slots.items() if not s.pinned]
+            if not victims:
+                self.clock -= 1
+                raise LayerFull(f"the layer is full: all {self.capacity} slots are pinned; forget one first")
+            self.erase(min(victims)[2])
+        i = next(j for j in range(self.capacity) if j not in self.slots)
+        self.slots[i] = Slot(address, content, value, strength, self.clock, pinned)
+        self._index[address] = i
+        self.decay(keep=i)
+        return i, 1
+
+    def reinforce(self, i):
+        self.clock += 1
+        s = self.slots[i]
+        s.strength, s.tick = min(self.effective(s) + 1.0, MAX_STRENGTH), self.clock
+
+    def erase(self, i):
+        s = self.slots.pop(i, None)
+        if s is not None:
+            self._index.pop(s.address, None)
+        return s is not None
+
+    def decay(self, keep=None):
+        """Drop the unpinned slots that have faded under FLOOR (never the slot just written)."""
+        for i in [i for i, s in self.slots.items() if i != keep and not s.pinned and self.effective(s) < FLOOR]:
+            self.erase(i)
+
+    def rank(self, content):
+        """[(score, id)], best first: IDF-weighted overlap of the query's content features with each slot's. Ties go to the stronger,
+        then the newer slot, then the lower id. Slots that share nothing with the query are not listed."""
+        query = set(content)
+        df = {}
+        for s in self.slots.values():
+            for f in s.content:
+                df[f] = df.get(f, 0) + 1
+        n = len(self.slots)
+        rows = []
+        for i, s in self.slots.items():
+            score = sum(math.log(1 + n / df[f]) for f in s.content if f in query)
+            if score > 0:
+                rows.append((-round(score, 9), -self.effective(s), -s.tick, i))
+        return [(-a, i) for a, _, _, i in sorted(rows)]
+
+    # -------------------------------------------------------------- bytes
+    def encode(self):
+        out = [HEAD.pack(MAGIC, self.capacity, self.clock, len(self.slots))]
+        for i, s in sorted(self.slots.items()):
+            v = _dump(s.value)
+            out.append(ROW.pack(i, s.tick, s.strength, int(s.pinned), len(s.address), len(s.content), len(v)))
+            out.append(struct.pack(f"<{len(s.address) + len(s.content)}Q", *s.address, *s.content))
+            out.append(v)
+        return b"".join(out)
+
+    @classmethod
+    def decode(cls, b, valid=None):
+        """The layer a payload holds. valid(value) -> bool says whether a slot's value has the shape the owner expects. Every
+        malformed input (a count past the bytes, a NaN, a tick after the clock, a duplicate, invalid UTF-8, ...) is a LayerError."""
+        try:
+            return cls._decode(bytes(b), valid or (lambda v: True))
+        except (struct.error, ValueError, RecursionError, OverflowError) as e:   # LayerError is a ValueError
+            if isinstance(e, LayerError):
+                raise
+            raise LayerError(f"layer payload: {e}") from None
+
+    @classmethod
+    def _decode(cls, b, valid):
+        if len(b) < HEAD.size or b[:4] != MAGIC:
+            raise LayerError("layer payload: bad magic")
+        _, capacity, clock, count = HEAD.unpack_from(b, 0)
+        if not 1 <= capacity <= MAX_CAPACITY or count > capacity:
+            raise LayerError("layer payload: bad capacity or count")
+        if clock >= 1 << 53:
+            raise LayerError("layer payload: clock out of range")
+        a, o, last = cls(capacity, clock), HEAD.size, -1
+        for _ in range(count):
+            if o + ROW.size > len(b):
+                raise LayerError("layer payload: slot out of bounds")
+            i, tick, strength, pinned, na, nc, vl = ROW.unpack_from(b, o)
+            o += ROW.size
+            end = o + 8 * (na + nc) + vl
+            if end > len(b) or not 1 <= na <= MAX_FEATURES or nc > MAX_FEATURES or vl > MAX_VALUE:
+                raise LayerError("layer payload: slot out of bounds")
+            if i <= last or i >= capacity or tick > clock or pinned > 1 or not (math.isfinite(strength) and 0 <= strength <= MAX_STRENGTH):
+                raise LayerError("layer payload: bad slot header")
+            feats = struct.unpack_from(f"<{na + nc}Q", b, o)
+            o += 8 * (na + nc)
+            address, content = feats[:na], feats[na:]
+            if list(address) != sorted(set(address)) or list(content) != sorted(set(content)) or address in a._index:
+                raise LayerError("layer payload: features not canonical, or a duplicate address")
+            value = json.loads(b[o:o + vl].decode("utf-8"), parse_constant=_no_constant)
+            o += vl
+            if not valid(value):
+                raise LayerError("layer payload: a value has the wrong shape")
+            a.slots[i] = Slot(address, content, value, strength, tick, bool(pinned))
+            a._index[address] = i
+            last = i
+        if o != len(b):
+            raise LayerError("layer payload: trailing bytes")
+        return a
+
+    def __eq__(self, other):
+        return isinstance(other, Assoc) and (self.capacity, self.clock, self.slots) == (other.capacity, other.clock, other.slots)
+
+
+def _dump(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True, allow_nan=False).encode("utf-8")
+
+
+def _no_constant(name):
+    raise ValueError(f"{name} in a value")
+
+
+class LayerFile:
+    """One layer file in a state dir. load() -> (Assoc, stored base_abi_hash | None, note), save(assoc), purge(assoc, match, texts).
+    Nothing is written until save() has something to write: an unused state dir gets no file."""
+
+    def __init__(self, state: StateDir, name, layer_type, base_abi, capacity, valid=None, strings=lambda value: ()):
+        self.state, self.name, self.type, self.abi, self.capacity, self.valid = state, name, layer_type, _norm_hash(base_abi), capacity, valid
+        self.strings = strings   # value -> the strings in it that a purge must find in an undecodable copy
+        self.path = os.path.join(state.path, name)
+        self._rotated = False   # one rollback slot per session: a save after every line would fill the slots with the last few lines
+
+    def load(self):
+        def decode(layer: Layer):
+            return Assoc.decode(layer.payload, self.valid), layer.base_abi_hash
+
+        with self.state.lock:
+            (assoc, abi), note = load_or_recover(self.state, self.path, self.type, decode, lambda: (Assoc(self.capacity), None),
+                                                 mode=MODE, restored="restored rollback slot", fresh="starting empty")
+        return assoc, abi, note or ""
+
+    def _data(self, assoc):
+        payload = assoc.encode()
+        if Assoc.decode(payload, self.valid) != assoc:   # what is written must read back as what we hold
+            raise LayerError(f"{self.name} would not read back as written")
+        return encode_layer(self.type, payload, self.abi)
+
+    def save(self, assoc):
+        """Write the layer if it changed (True), after checking that the bytes decode to the same layer. The previous generation
+        becomes rollback slot 1, once per session. An OSError (disk full) leaves the previous file valid and assoc untouched."""
+        if not assoc.slots and not os.path.exists(self.path):
+            return False
+        data = self._data(assoc)
+        with self.state.lock:
+            try:
+                with open(self.path, "rb") as f:
+                    current = f.read()
+            except OSError:
+                current = None
+            if current == data:
+                return False
+            if current is not None and not self._rotated:
+                self.state.rotate(self.path)
+            atomic_write(self.path, data, MODE)
+            self._rotated = True
+        return True
+
+    def purge(self, assoc, match, texts=()):
+        """Erase every slot with match(slot) from assoc, the file, the rollback slots and the quarantined copies (without a new
+        rollback slot, which would copy the old text). A copy that cannot be decoded is deleted when it is a slot, and when it is a
+        quarantined file and holds one of the texts: those of `texts`, and every string the erased slots held, in any copy (so an older
+        value of the same address goes too). Returns how many slots assoc lost."""
+        gone = [i for i, s in assoc.slots.items() if match(s)]
+        found = [text for i in gone for text in self.strings(assoc.slots[i].value)]
+        for i in gone:
+            assoc.erase(i)
+        with self.state.lock:
+            copies = []
+            for path in self.state.slot_files(self.name) + _copies(self.path):
+                try:
+                    layer = decode_layer(Path(path).read_bytes(), self.type)
+                    old = Assoc.decode(layer.payload, self.valid)
+                except (OSError, LayerError):
+                    copies.append((path, None, None, []))
+                    continue
+                hit = [i for i, s in old.slots.items() if match(s)]
+                found += [text for i in hit for text in self.strings(old.slots[i].value)]
+                copies.append((path, layer, old, hit))
+            if os.path.exists(self.path):
+                atomic_write(self.path, self._data(assoc), MODE)
+            needles = needles_of(*texts, *found)
+            for path, layer, old, hit in copies:
+                if old is None:
+                    if os.path.dirname(path) == self.state.slots or any(n in _read(path) for n in needles):
+                        _unlink(path)
+                elif hit:
+                    for i in hit:
+                        old.erase(i)
+                    atomic_write(path, encode_layer(self.type, old.encode(), layer.base_abi_hash), MODE)
+        return len(gone)
+
+
+def _read(path):
+    try:
+        return Path(path).read_bytes()
+    except OSError:
+        return b""
+
+
+def _unlink(path):
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+def _copies(path):
+    d, base = os.path.split(path)
+    return [os.path.join(d, f) for f in sorted(os.listdir(d)) if f.startswith(base + ".corrupt-")]
+
+
+def needles_of(*texts):
+    """The byte strings a text can appear as in a layer file: as is, and as the JSON escape of it."""
+    out = set()
+    for t in texts:
+        out |= {t.encode(), json.dumps(t, ensure_ascii=False)[1:-1].encode()}
+    return sorted(n for n in out if n)

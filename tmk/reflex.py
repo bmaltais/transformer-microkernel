@@ -1,0 +1,161 @@
+"""reflex.tmk: what the weights keep from lines the brain has answered the same way before (Milestone 4, Issue #11).
+
+A reflex maps a typed line to the commands a brain gave for it. After REPEATS identical answers the reflex is live: the next time the
+same line is typed in the same folder, the cockpit runs the commands itself and the brain is not called. The layer is the shared
+associative layer of tmk/assoc.py: the key is the words of the line (position tagged, the address head), the value is
+{"line", "cmds", "cwd", "seen"}. THE LOOKUP RUNS ON THE HOST (tmk/assoc.py), NOT INSIDE tmk_engine; the commands that a reflex fires
+run in the weights as always, through the same gates as any line. The layer has its own key space, so it never writes the base ROM.
+
+What may be learned (learnable): nothing that points at the conversation (it, that, again, undo, ...), no correction, no secret,
+only commands the kernel knows now, none of the tools that change the weights (tc tas persist write post), and a segment that deletes
+or redirects (rm, > >> <) only when each of its operands stands in the line as typed ("delete a.txt" teaches `rm a.txt`, "clean up"
+never teaches it). A reflex that stops working is the cockpit's to drop(); the brain then gets the line again.
+
+When the base ROM changes (the stored base_abi_hash differs) every reflex goes on probation: one brain answer that agrees makes it live
+again. A hit reinforces its slot in memory only; the next save() writes it. Nothing is written until something is learned."""
+
+from __future__ import annotations
+
+from typing import NamedTuple
+
+from .assoc import LayerFile, address_of, looks_like_secret, words
+from .dialect import kernel_parse
+from .kernel import shell_segments
+from .layers import LayerType
+
+NAME = "reflex.tmk"
+REPEATS = 3
+CAPACITY = 256
+FORBIDDEN = frozenset(["tc", "tas", "persist", "write", "post"])
+POINTERS = frozenset(["it", "that", "this", "them", "those", "these", "again", "same", "previous", "above", "undo", "other", "instead"])
+CORRECTIONS = frozenset(["no", "nope", "wrong", "actually", "oops", "sorry", "stop", "cancel"])
+MAX_LINE, MAX_CMDS, MAX_CMD_BYTES = 400, 16, 2000
+
+
+class Row(NamedTuple):
+    line: str
+    cmds: list
+    cwd: str | None
+    seen: int
+    live: bool
+
+
+def key(line):
+    """The words of the line, whitespace collapsed, trailing .?! dropped, case kept except a leading Capitalised word."""
+    ws = " ".join(line.split()).rstrip(".?! ").split(" ")
+    if ws[0][:1].isupper() and not any(c.isupper() for c in ws[0][1:]):
+        ws[0] = ws[0].lower()
+    return " ".join(ws).strip()
+
+
+def _valid(v):
+    return (isinstance(v, dict) and set(v) == {"line", "cmds", "cwd", "seen"} and isinstance(v["line"], str)
+            and isinstance(v["cmds"], list) and all(isinstance(c, str) for c in v["cmds"])
+            and (v["cwd"] is None or isinstance(v["cwd"], str)) and type(v["seen"]) is int and 0 <= v["seen"] < 1 << 31)
+
+
+def _segments(cmds, known):
+    """[(stages, targets)] for every segment of the command lines, or None when one of them is not something the kernel runs as written
+    or names a command that is unknown or forbidden."""
+    known, out = set(known), []
+    for c in cmds:
+        for seg in shell_segments(c):
+            parsed = kernel_parse(seg)
+            if parsed is None:
+                return None
+            if any(st[0] not in known or st[0] in FORBIDDEN for st in parsed[0]):
+                return None
+            if parsed[0]:
+                out.append(parsed)
+    return out
+
+
+def learnable(line, cmds, known):
+    if not cmds or len(cmds) > MAX_CMDS or sum(map(len, cmds)) > MAX_CMD_BYTES or len(line) > MAX_LINE or not key(line):
+        return False
+    ws = words(line)
+    if not ws or ws[0] in CORRECTIONS or ws[:2] in (["i", "meant"], ["i", "said"]) or POINTERS & set(ws):
+        return False
+    if looks_like_secret(line) or any(looks_like_secret(c) for c in cmds):
+        return False
+    segs = _segments(cmds, known)
+    if not segs:
+        return False
+    typed = {w for raw in line.split() for w in (raw, raw.strip(".,;:!?\"'()"))}
+    for stages, targets in segs:
+        if "rm" in (st[0] for st in stages) or targets:
+            operands = [a for st in stages for a in st[1:]] + targets
+            if any(not (len(a) > 1 and a[0] == "-") and not all(p in typed for p in a.split()) for a in operands):
+                return False
+    return True
+
+
+class Reflexes:
+    """The reflex layer of one state dir. note: what the user should know after a recovery or a ROM change, else ""."""
+
+    def __init__(self, state, base_abi, capacity=CAPACITY):
+        self._file = LayerFile(state, NAME, LayerType.REFLEX, base_abi, capacity, _valid, lambda v: [v["line"], *v["cmds"]])
+        self._assoc, stored, self.note = self._file.load()
+        if stored is not None and stored != self._file.abi and self._assoc.slots:
+            for s in self._assoc.slots.values():
+                s.value["seen"] = min(s.value["seen"], REPEATS - 1)
+            probation = (f"the base ROM changed: {len(self._assoc.slots)} reflexes are on probation, "
+                         "one brain answer that agrees makes each live again")
+            self.note = "; ".join(filter(None, [self.note, probation]))
+
+    def _slot(self, line):
+        k = key(line)
+        i = self._assoc.read(address_of(k.split(" "))) if k else None
+        return i, (self._assoc.slots[i] if i is not None else None), k
+
+    def observe(self, line, cmds, cwd, known):
+        """The brain answered `line` with `cmds` in `cwd`. Learns it when learnable. True when the reflex is live now."""
+        cmds = list(cmds)
+        if not learnable(line, cmds, known):
+            return False
+        slot, k = self._slot(line)[1:]
+        value, strength = {"line": k, "cmds": cmds, "cwd": cwd, "seen": 1}, 1.0
+        if slot is not None and slot.value["cmds"] == cmds:
+            old = slot.value
+            value["seen"] = min(old["seen"] + 1, 1 << 30)
+            value["cwd"] = old["cwd"] if old["cwd"] == cwd else None   # the same answer from a second folder: anywhere
+            strength = self._assoc.effective(slot) + 1.0
+        self._assoc.write(address_of(k.split(" ")), (), value, strength)
+        return value["seen"] >= REPEATS
+
+    def lookup(self, line, cwd, known):
+        """The commands to run for this line, or None. Live, same folder (or anywhere), every command still known. A hit reinforces."""
+        i, slot, _ = self._slot(line)
+        if slot is None:
+            return None
+        v = slot.value
+        if v["seen"] < REPEATS or v["cwd"] not in (None, cwd) or not _segments(v["cmds"], known):
+            return None
+        self._assoc.reinforce(i)
+        return list(v["cmds"])
+
+    def drop(self, line):
+        i, _, _ = self._slot(line)
+        return i is not None and self._assoc.erase(i)
+
+    def live(self):
+        """How many reflexes are live (for telemetry)."""
+        return sum(1 for s in self._assoc.slots.values() if s.value["seen"] >= REPEATS)
+
+    def list(self, live_only=False):
+        """Rows for display, by line."""
+        rows = [Row(v["line"], list(v["cmds"]), v["cwd"], v["seen"], v["seen"] >= REPEATS) for v in (s.value for s in self._assoc.slots.values())]
+        return sorted((r for r in rows if r.live or not live_only), key=lambda r: r.line)
+
+    def forget(self, text):
+        """Erase every reflex whose line or commands contain text (any case), from the file, its slots and quarantined copies.
+        Returns how many were erased."""
+        t = text.casefold()
+        if not t:
+            return 0
+        return self._file.purge(self._assoc, lambda s: t in s.value["line"].casefold() or any(t in c.casefold() for c in s.value["cmds"]),
+                                [text])
+
+    def save(self):
+        """Write the layer if it changed. An OSError (disk full) leaves the previous file valid and this object usable."""
+        return self._file.save(self._assoc)

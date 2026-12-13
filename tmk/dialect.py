@@ -67,7 +67,14 @@ def _native(line, known):
 def _kernel_stages(seg):
     """Words of one ';' segment per pipe stage, parsed like the kernel's run_line. Returns (stages, redirected) or None for a
     line the kernel would reject or read differently from bash ('&&', an empty pipe stage)."""
-    stages, cur, redirected, i, n = [], [], False, 0, len(seg)
+    parsed = kernel_parse(seg)
+    return None if parsed is None else (parsed[0], bool(parsed[1]))
+
+
+def kernel_parse(seg):
+    """Like _kernel_stages, but returns (stages, targets): the word after each '<', '>' or '>>' ("" when none follows), in order, so
+    a caller can see what a redirect names. Anything redirected has at least one target."""
+    stages, cur, targets, i, n = [], [], [], 0, len(seg)
     while i < n:
         c = seg[i]
         if c in " \t":
@@ -83,11 +90,11 @@ def _kernel_stages(seg):
                 return None
             i += 1
         elif c in "<>":
-            redirected = True
             i += 2 if seg[i:i + 2] == ">>" else 1
             while i < n and seg[i] in " \t":
                 i += 1
-            i = _word(seg, i)[1]
+            w, i = _word(seg, i)
+            targets.append(w)
         else:
             w, i = _word(seg, i)
             cur.append(w)
@@ -95,7 +102,7 @@ def _kernel_stages(seg):
         stages.append(cur)
     elif stages:
         return None  # "ls |"
-    return stages, redirected
+    return stages, targets
 
 
 def _word(seg, i):
