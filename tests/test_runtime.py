@@ -643,8 +643,6 @@ def test_the_splicing_marker_stays_until_the_rebuild_is_done(tmp_path, monkeypat
 
 def test_a_brains_persist_is_visible_to_cat_at_once_and_after_a_restart(tmp_path):
     """Issue #22: persist to a nested path printed 'saved' while the live kernel's cat found nothing."""
-    import json
-
     from tmk.actions import Action
     from tmk.cockpit import Cockpit
 

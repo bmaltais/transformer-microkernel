@@ -638,7 +638,7 @@ def test_a_line_typed_over_a_compact_panel_closes_it_so_the_answer_shows_but_a_w
                 await typed(pilot, "ls")
                 await pilot.press("enter")
                 await until(pilot, lambda: "ran ls" in shown(app) and app.turn is None, "the output")
-                await until(pilot, lambda: (app.panel == "stats") is stays, "the panel")
+                await until(pilot, lambda stays=stays: (app.panel == "stats") is stays, "the panel")
                 assert app.query_one("#transcript").display and app.focused is prompt(app)
     run(go())
 
@@ -746,7 +746,7 @@ def test_a_cockpit_without_layers_router_or_pins_shows_one_dim_line_and_no_excep
             for key, part in (("f4", "scorecard: not available"), ("f5", "layers: unavailable"), ("f3", "pinned UIs: unavailable"),
                               ("f2", "tools")):
                 await pilot.press(key)
-                await until(pilot, lambda: part in panel_text(app), part)
+                await until(pilot, lambda part=part: part in panel_text(app), part)
                 await pilot.press(key)
             assert app.is_running
     run(go())
