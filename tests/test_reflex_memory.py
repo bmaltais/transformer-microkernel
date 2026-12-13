@@ -1,5 +1,6 @@
 """The cockpit with reflex.tmk and memory.tmk (Milestone 4, Issue #11): routing, learning, corrections, who may write memory, forgetting.
-Fakes for the runtime, the brains and the network: no engine. The `slow` tests at the end use the real Runtime."""
+Fakes for the runtime, the brains and the network: no engine. The tests at the end use the real Runtime (about a second each; they skip without build-out/)."""
+import hashlib
 import json
 import os
 import sys
@@ -471,3 +472,168 @@ def test_a_lookup_costs_microseconds_not_a_turn(mk):
     for _ in range(200):
         assert ck.reflexes.lookup(LINE, "/", {"ls"}) == ["ls"]
     assert (time.perf_counter() - t0) / 200 < 0.005
+
+
+# ---- the real Runtime: a scripted brain, real weights ------------------------------------------------------------------------
+def _real():
+    pytest.importorskip("tmk.runtime")
+    from tmk.kernel import BUILD, KERNEL_BIN
+    from tmk.runner import ENGINE
+    if not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)):
+        pytest.skip("run ./build.sh first")
+    return BUILD
+
+
+def _open(state, monkeypatch, *brains):
+    """open_cockpit on a real state dir (the real Runtime, Reflexes and Memory, wired as run.py wires them), with scripted brains."""
+    import types
+
+    import tmk.brains
+    monkeypatch.setattr(tmk.brains, "load_brains", lambda f: [])
+    ck = C.open_cockpit(types.SimpleNamespace(state_dir=str(state), brains=None, net=False, net_allow=[]))
+    ck.router = FakeRouter(brains)
+    return ck
+
+
+def _tree(*roots):
+    """sha256 of every file under the roots (the ones that exist)."""
+    out = {}
+    for root in roots:
+        for d, _, names in os.walk(root):
+            for n in names:
+                out[os.path.join(d, n)] = hashlib.sha256(Path(d, n).read_bytes()).hexdigest()
+    return out
+
+
+def _notes(ck):
+    return [e["text"] for e in ck.events() if e.get("cmd") == "startup"]
+
+
+@pytest.mark.xdist_group("runtime")
+def test_real_weights_three_answers_make_a_reflex_the_fourth_turn_needs_no_brain_and_it_survives_a_restart(tmp_path, monkeypatch):
+    _real()
+    brain = FakeBrain("scripted", [reply(run("echo hello from the weights"))] * 3)
+    ck = _open(tmp_path / "state", monkeypatch, brain)
+    try:
+        for _ in range(3):
+            assert ck.submit(LINE)["ok"]
+        assert ck.reflexes.live() == 1 and len(brain.calls) == 3
+        assert ck.submit(LINE)["ok"] and len(brain.calls) == 3
+        brain_run, reflex_run = [e for e in ck.events() if e["turn"] == 3 and e["type"] == "output"], [e for e in ck.events() if e["turn"] == 4 and e["type"] == "output"]
+        assert "hello from the weights" in brain_run[0]["text"] and brain_run[0]["tokens"] > 0
+        assert [(e["text"], e["cmd"], e["tokens"]) for e in reflex_run] == [(e["text"], e["cmd"], e["tokens"]) for e in brain_run]   # same output, same token count
+        assert ck.telemetry()["reflex_hits"] == 1 and ck.runtime.cwd() == "/"
+    finally:
+        ck.close()
+    from tmk.layers import LayerType, read_layer
+    assert read_layer(str(tmp_path / "state" / "reflex.tmk"), LayerType.REFLEX).layer_type == LayerType.REFLEX      # the TMK2 container, its own type
+    ck = _open(tmp_path / "state", monkeypatch, brain)
+    try:
+        assert ck.reflexes.live() == 1 and ck.submit(LINE)["ok"] and len(brain.calls) == 3 and "hello from the weights" in texts(ck)[-1]
+    finally:
+        ck.close()
+
+
+@pytest.mark.xdist_group("runtime")
+def test_real_weights_both_layers_full_change_no_weight_file_and_no_post_token(tmp_path, monkeypatch):
+    build = _real()
+    state = tmp_path / "state"
+    ck = _open(state, monkeypatch)
+    try:
+        assert ck.submit("post 4242")["ok"]
+        bare = [(e["text"], e["tokens"]) for e in ck.events() if e["type"] == "output"][-1]
+    finally:
+        ck.close()
+    assert bare[1] > 1000 and bare[0].startswith("POST "), bare                         # a real POST, not an empty answer
+    weights = {f: h for f, h in _tree(build, state / "code").items()}
+    st = U.StateDir(str(state))
+    rx, mem = R.Reflexes(st, _abi(ck)), M.Memory(st, _abi(ck))
+    known = {"ls", "pwd", "cat", "echo", "cd"}
+    for i in range(R.CAPACITY):
+        for _ in range(R.REPEATS):
+            rx.observe(f"please do thing number {i} now", [f"echo item {i}"], "/", known)
+    for i in range(M.CAPACITY):
+        mem.tell(f"fact number {i} is value {i}", pinned=True)
+    assert rx.save() and mem.save() and len(rx.list()) == R.CAPACITY and mem.count() == M.CAPACITY
+    assert os.path.getsize(rx._file.path) > 20_000 and os.path.getsize(mem._file.path) > 20_000
+    assert _tree(build, state / "code") == weights                          # writing the layers touched no weight file
+    ck = _open(state, monkeypatch)
+    try:
+        assert ck.reflexes.live() == R.CAPACITY and ck.memory.count() == M.CAPACITY
+        assert ck.submit("post 4242")["ok"]
+        full = [(e["text"], e["tokens"]) for e in ck.events() if e["type"] == "output"][-1]
+        assert ck.submit("please do thing number 7 now")["ok"] and "item 7" in texts(ck)[-1]      # a reflex of the full layer serves
+    finally:
+        ck.close()
+    assert full == bare                                                     # the same POST text and token count
+    assert _tree(build, state / "code") == weights                          # and a session with both layers read touched none either
+
+
+def _abi(ck):
+    return ck.runtime.shell.base_abi
+
+
+@pytest.mark.xdist_group("runtime")
+def test_real_weights_a_remembered_fact_survives_restarts_is_overwritten_and_forgetting_leaves_no_byte(tmp_path, monkeypatch):
+    _real()
+    state = tmp_path / "state"
+    brain = FakeBrain("scripted", [])
+    for line in ("remember that my editor is zebra-vim", "remember that my editor is zebra-emacs"):
+        ck = _open(state, monkeypatch, brain)
+        try:
+            assert ck.submit(line)["ok"]
+        finally:
+            ck.close()
+    ck = _open(state, monkeypatch, brain)
+    try:
+        assert ck.submit(":remember my shell is fish")["ok"]
+        assert ck.submit("what is my editor")["ok"] and texts(ck, "say") == ["my editor is zebra-emacs"] and brain.calls == []
+        assert any(b"zebra-vim" in Path(d, n).read_bytes() for d, _, ns in os.walk(state) for n in ns)   # the older value sits in a rollback slot
+        assert ck.submit("forget that my editor is zebra-emacs")["ok"] and ck.memory.count() == 1
+        assert ck.submit("what is my shell")["ok"] and texts(ck, "say") == ["my shell is fish"]               # the others stay recallable
+        brain.replies.append(reply(say="I do not know"))
+        assert ck.submit("what is my editor")["ok"] and len(brain.calls) == 1             # nothing answers it any more: a brain is asked
+    finally:
+        ck.close()
+    for d, _, names in os.walk(state):
+        for n in names:
+            assert b"zebra" not in Path(d, n).read_bytes(), os.path.join(d, n)
+    ck = _open(state, monkeypatch, brain)
+    try:
+        assert ck.memory.count() == 1 and ck.history and not any("zebra" in h for h in ck.history)
+    finally:
+        ck.close()
+
+
+@pytest.mark.xdist_group("runtime")
+def test_real_weights_a_corrupt_layer_file_is_set_aside_the_slot_comes_back_and_the_files_are_untouched(tmp_path, monkeypatch):
+    _real()
+    state = tmp_path / "state"
+    brain = FakeBrain("scripted", [reply(run("echo one"))] * 3 + [reply(run("echo two"))] * 3)
+    ck = _open(state, monkeypatch, brain)
+    try:
+        ck.runtime.write_file("/keep", "kept in the ramfs\n")
+        for _ in range(3):
+            assert ck.submit(LINE)["ok"]
+        assert ck.submit(":remember my cat is grey")["ok"]
+    finally:
+        ck.close()
+    ck = _open(state, monkeypatch, brain)                                   # a second session: the first one's files become rollback slots
+    try:
+        assert ck.submit(":remember my dog is brown")["ok"]
+        for _ in range(3):
+            assert ck.submit("tell me what is lying about")["ok"]
+    finally:
+        ck.close()
+    for name in (R.NAME, M.NAME):
+        path = state / name
+        path.write_bytes(path.read_bytes()[:-5])
+    ck = _open(state, monkeypatch, brain)
+    try:
+        notes = _notes(ck)
+        assert len([n for n in notes if "rejected" in n and "restored rollback slot" in n]) == 2, notes
+        assert sorted(n for n in os.listdir(state) if ".corrupt-" in n) and ck.memory.answer("my cat") == "my cat is grey"
+        assert ck.memory.answer("my dog") is None and ck.reflexes.live() == 1                          # the slot's generation
+        assert ck.submit("cat /keep")["ok"] and "kept in the ramfs" in texts(ck)[-1]                     # the weights' files are untouched
+    finally:
+        ck.close()
