@@ -603,11 +603,12 @@ def resplice_live(live):
     return S.resplice_journal(live.path("txt"), live.path("bin"), _alloc_for(live), ks, journal)
 
 
-def refresh_code(state, base_dir, live):
+def refresh_code(state, base_dir, live, left=None):
     """The Base ROM changed: reset <state>/code to it and re-splice the journal onto it (tools, persisted files). A tool with
     a /src file is left out, rebuild_user_code compiles that one, unless the entry has its own source or was renamed (grown.owns_name):
     removing, renaming and replacing a command (#32) must survive. The old journal stays in slots/. Returns the
-    entries that could not be re-spliced, as [{"name", "reason"}]."""
+    entries that could not be re-spliced, as [{"name", "reason"}]. `left`, when given, receives the entries it left to the rebuild, by name:
+    the rebuild must know which of them web text shaped (their `web` tag) and which /src files were never built."""
     from .grown import owns_name
     from .kernel import ROOT
     from .layers import LayerError, LayerType, atomic_write, read_layer
@@ -631,6 +632,8 @@ def refresh_code(state, base_dir, live):
     except (LayerError, OSError):   # none yet, or damaged: LiveShell reports that when it mounts
         fs = UserFS()
     sources = {p.rsplit("/", 1)[1][:-2] for p in fs.files() if p.startswith("/src/") and p.endswith(".c")}
+    if left is not None:
+        left.update({t["name"]: t for t in tools if t.get("name") in sources and not owns_name(t)})
     tools = [t for t in tools if t.get("name") not in sources or owns_name(t)]
     if not tools:
         return []
@@ -641,6 +644,23 @@ def refresh_code(state, base_dir, live):
         reset()
         return [{"name": t.get("name") or t.get("path"), "reason": f"re-splice onto the new ROM: {e}"[:300]} for t in tools]
     return []
+
+
+def web_files(state):
+    """A function path -> True when the cockpit's file labels (/sys/provenance.json in the cockpit's document store of the state dir, written by
+    security.Labels) count the file as from the web. No document means no label. A document that cannot be read counts every file as web
+    (fail closed): the labels of a damaged one close to "/" = web, and so does one that cannot be opened."""
+    from .security import Labels, Trust
+    from .store import DirStore
+
+    root = os.path.join(state.path, "cockpit")
+    if not os.path.exists(os.path.join(root, "sys", "provenance.json")):
+        return lambda path: False
+    try:
+        labels = Labels(DirStore(root))
+    except (OSError, ValueError):
+        return lambda path: True
+    return lambda path: labels.of(path) < Trust.LOCAL
 
 
 def resplice_stage(live, stage):
@@ -1291,7 +1311,7 @@ class EvolvingShell:
         self._LS = LiveShell
         self.state, self.upgrade, self.interrupted = None, None, False
         self.manifest_note, self._manifest_deferred = None, False   # see usercode_manifest
-        need_rebuild, prev_hash, prev_meta, lost, recovered = False, None, {}, [], False
+        need_rebuild, prev_hash, prev_meta, lost, left, recovered = False, None, {}, [], {}, False
         if state_dir is not None:
             from .layers import compute_base_abi_hash
             from .userfs import StateDir, load_usercode
@@ -1306,7 +1326,7 @@ class EvolvingShell:
             self.interrupted = os.path.exists(self.state.marker)   # killed while the files of code/ were being replaced
             need_rebuild = prev_hash != self.base_abi or self.interrupted
             if need_rebuild and base_dir and os.path.abspath(live.out_dir) == self.state.code_dir:
-                lost = refresh_code(self.state, base_dir, live)   # the marker stays until rebuild_user_code is done
+                lost = refresh_code(self.state, base_dir, live, left)   # the marker stays until rebuild_user_code is done
                 recovered = self.interrupted
         self.sh = LiveShell(live.path("bin"), live.path("txt"), threads=threads,
                             state_dir=self.state, base_abi=getattr(self, "base_abi", None), max_gen=self.max_gen)
@@ -1329,7 +1349,7 @@ class EvolvingShell:
         self.pool = WorkerPool(self.ev, self.ledger, workers).start() if workers > 0 else None
         if need_rebuild and "bytes" not in self.sh.mounted:   # a refused mount has no sources to rebuild from: try again next start
             try:
-                self.upgrade = self.rebuild_user_code(prev_hash, prev_meta, lost)
+                self.upgrade = self.rebuild_user_code(prev_hash, prev_meta, lost, left)
             except BaseException:   # Ctrl+C in the rebuild: the caller never gets this object, so the engine ends here
                 self.sh.kill()
                 raise
@@ -1345,12 +1365,15 @@ class EvolvingShell:
         fs = self.sh.userfs
         return sorted(p for p in fs.files() if p.endswith(".c") and p.rsplit("/", 1)[0] + "/" in self.USER_SRC_DIRS)
 
-    def rebuild_user_code(self, prev_hash=None, prev_meta=None, lost=()):
+    def rebuild_user_code(self, prev_hash=None, prev_meta=None, lost=(), left=None):
         """Rebuild every user tool source against the current Base ROM, inside the weights: 'tc SRC -n NAME -o
         /tmp/u.tas' then 'tas /tmp/u.tas' (self-validated live splice + POST, so a bad tool never lands). A source
         that fails is reported and skipped; user data is never touched. user-code.tmk is re-stamped with the new
         base_abi_hash (the previous one stays in slots/ for rollback). A /src file whose name the journal holds as an entry of its own
-        (grown.owns_name) or that failed to re-splice is not compiled: the user removed, renamed or replaced that command."""
+        (grown.owns_name) or that failed to re-splice is not compiled: the user removed, renamed or replaced that command.
+        Web text keeps what it shaped (#15): a tool whose old entry said `web` (`left`: the entries refresh_code took out, else the journal), or
+        whose /src file is labelled as from the web (web_files), is spliced with that tag, and a labelled file that was never a tool is
+        not built at all and is reported in `failed`: nobody read it, nobody typed `tas` for it."""
         from .grown import owns_name
         from .selfcheck import RESERVED
         from .shell import strip_echo
@@ -1359,10 +1382,15 @@ class EvolvingShell:
         t0 = time.time()
         ok, failed = [], list(lost)
         journal, owned = os.path.join(self.live.out_dir, "ext_tools.json"), set()
+        had = dict(left or {})
         with contextlib.suppress(OSError, ValueError):
             with open(journal) as f:
-                owned = {t.get("name") for t in json.load(f) if owns_name(t)}
+                entries = [t for t in json.load(f) if isinstance(t, dict)]
+            owned = {t.get("name") for t in entries if owns_name(t)}
+            for t in entries:
+                had.setdefault(t.get("name"), t)
         owned |= {f.get("name") for f in failed}
+        labelled = web_files(self.state)
         srcs = self.user_sources()
         top = {s.rsplit("/", 1)[1] for s in srcs if s.count("/") == 2}
         tas = f"/tmp/.uc{time.time_ns() % 10**8}.tas"   # unique scratch path, never a user file
@@ -1378,6 +1406,11 @@ class EvolvingShell:
                     info["reason"] = f"shadowed by /src/{name}.c (/src/NAME.c takes precedence)"
                     failed.append(info)
                     continue
+                web = labelled(src) or bool(had.get(name, {}).get("web"))
+                if labelled(src) and name not in had:
+                    info["reason"] = f"{src} is from the web and no tool of that name was installed: read it, then :trust {src} or type tc and tas"
+                    failed.append(info)
+                    continue
                 try:
                     if not valid_name(name) or name in RESERVED:
                         raise ValueError(f"invalid or reserved tool name '{name}'")
@@ -1385,7 +1418,7 @@ class EvolvingShell:
                     out = strip_echo(st["stdout"])
                     if "tc:" in out:
                         raise ValueError(out.strip()[:200])
-                    st = self.run(f"tas {tas}")
+                    st = self.run(f"tas {tas}", {"web": True} if web else None)
                     rec = st.get("tas")
                     if not rec or not rec.get("pass"):
                         raise ValueError("tas/splice: " + str((rec or {}).get("reason", strip_echo(st["stdout"]).strip()[:200])))

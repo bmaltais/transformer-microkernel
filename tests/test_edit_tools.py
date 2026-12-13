@@ -188,11 +188,12 @@ def test_names_the_kernel_owns_and_names_that_are_not_grown_are_refused_before_a
     assert rt.build("cat", "int cat() { return 0; }")["stage"] == "name"        # build() on a taken name says to use edit_tools
 
 
-def _grow_typed(r, name, src):
-    """A tool the way a user grows one by hand: its source in /src, then typed tc and tas (the journal entry has no source)."""
+def _grow_typed(r, name, src, tag=None):
+    """A tool the way a user grows one by hand: its source in /src, then typed tc and tas (the journal entry has no source). `tag`: what the
+    cockpit adds to the entry of a tas that reads a file from the web."""
     r.write_file(f"/src/{name}.c", src, parents=True)
     assert "error" not in _out(r, f"tc /src/{name}.c -n {name} -o /tmp/{name}.s").lower()
-    _out(r, f"tas /tmp/{name}.s")
+    r.run(f"tas /tmp/{name}.s", tag)
     assert name in r.tools(), name
 
 
@@ -226,6 +227,45 @@ def test_a_base_rom_change_keeps_what_edit_tools_removed_replaced_and_renamed(tm
         assert _out(again, "cat /src/foo.c").startswith("int foo()") and _out(again, "cat /src/htop.c").startswith("int htop()")   # never touched
         # a removed tool with nothing of its own in the journal is built again from its file: the answer to the removal says so
         assert _out(again, "foo") == "foo\n" and sorted(e["name"] for e in again.tool_entries()) == ["foo", "htop", "rep"]
+
+
+@pytest.mark.parametrize("how", ["new base rom", "kill under the splicing marker", "labels damaged"])
+def test_f5_3_a_rebuild_from_src_keeps_the_web_tag_and_builds_no_web_file_nobody_built(tmp_path, how):
+    """#15 F5: the tools of /src files are built again after a new Base ROM or a cut-off install, outside the cockpit. `evil` was typed by the user
+    from a web file (its entry says `web`): it stays web. `never` is a web file nobody built: it is not a live command, and the user is told.
+    A clean tool of a clean file stays clean, unless the labels cannot be read: then every file counts as web (fail closed)."""
+    from tmk import layers as L
+    from tmk import userfs as U
+    from tmk.kernel import KERNEL_TXT
+    from tmk.security import Labels, Trust
+    from tmk.store import DirStore
+
+    state = str(tmp_path / "s")
+    with Runtime(state) as r:
+        _grow_typed(r, "evil", 'int evil() { puts("evil"); return 0; }', {"web": True})
+        _grow_typed(r, "calm", 'int calm() { puts("calm"); return 0; }')
+        r.write_file("/src/never.c", 'int never() { puts("never"); return 0; }', parents=True)
+        assert [e.get("web") for e in r.tool_entries()] == [True, None]
+        r._sync()
+    sd = U.StateDir(state)
+    labels = Labels(DirStore(os.path.join(state, "cockpit")))
+    labels.mark("/src/evil.c", Trust.WEB)
+    labels.mark("/src/never.c", Trust.WEB)
+    if how == "labels damaged":
+        with open(os.path.join(state, "cockpit", "sys", "provenance.json"), "w") as f:
+            f.write("{not json")
+    if how != "new base rom":
+        with open(sd.marker, "w") as f:
+            f.write("splicing\n")
+    else:
+        L.write_layer(sd.code_path, L.LayerType.USER_CODE, b'{"tools": []}', b"\x11" * 32)
+        assert L.compute_base_abi_hash(KERNEL_TXT) != b"\x11" * 32
+    with Runtime(state) as again:
+        by_name = {e["name"]: e for e in again.tool_entries()}
+        assert "never" not in again.tools() and any("never" in n and "web" in n for n in again.notes), again.notes
+        assert by_name["evil"].get("web") is True and _out(again, "evil") == "evil\n"
+        assert bool(by_name["calm"].get("web")) == (how == "labels damaged") and _out(again, "calm") == "calm\n"
+        assert _out(again, "cat /src/never.c").startswith("int never()")                                        # the file stays: the user's
 
 
 def test_build_splices_inside_the_armed_and_cancellable_turns_as_it_did_before_edit_tools(rt, start, monkeypatch):
