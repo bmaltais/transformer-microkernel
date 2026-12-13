@@ -30,6 +30,7 @@ class TinyHost:
         self.next = 1
         self.quota, self.deny, self.fail_reads = quota, tuple(x.encode() if isinstance(x, str) else x for x in deny), set(fail_reads)
         self.calls = []
+        self.seen = {}   # folder id -> the first node id made after its last open: a listing leaves those out
 
     # ---- nodes
     def new(self, kind, parent, name):
@@ -119,6 +120,8 @@ class TinyHost:
             n = self.new(T_FILE, got[0], got[1])
         elif self.nodes[n]["kind"] == T_DIR and b != 0:
             return -1, 0
+        if self.nodes[n]["kind"] == T_DIR:
+            self.seen[n] = self.next
         if b == 1 and self.nodes[n]["kind"] == T_FILE:
             self.nodes[n]["data"] = bytearray()
         return n, self.size(n)
@@ -185,6 +188,8 @@ class TinyHost:
         for n in sorted(node["kids"].values()):
             if n <= b:
                 continue
+            if n >= self.seen.get(a, n + 1):
+                break
             ent = bytes([self.nodes[n]["kind"]]) + self.nodes[n]["name"] + b"\0"
             if len(out) + len(ent) > c:
                 break

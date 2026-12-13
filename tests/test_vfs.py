@@ -231,6 +231,26 @@ def test_a_mount_rejects_an_entry_under_a_file_and_never_raises(store):
     assert sorted(v.rejected) == ["/d/e/f", "/d/f"] and v.read_file("/d") == b"mine\n"
 
 
+def test_a_listing_leaves_out_what_was_made_after_the_folder_was_opened_and_cookies_survive_deletes(k):
+    for n in "abc":
+        k.make(f"/home/{n}")
+    home = k.open("/home")[0]                                                   # the open is the mark
+    k.make("/home/d")
+    assert [n for _, n in k.names(home)] == ["a", "b", "c"]
+    r, cookie, recs = k.page(home, 0, 6)                                        # a page of two entries ("type name NUL")
+    assert [n for _, n in recs] == ["a", "b"] and k.unlink("/home/a") == 0 and k.unlink("/home/c") == 0
+    assert [n for _, n in k.page(home, cookie)[2]] == []                       # c is gone, d is newer than the open
+    assert [n for _, n in k.names(k.open("/home")[0])] == ["b", "d"]           # a new open sees it
+
+
+def test_a_working_folder_removed_in_this_turn_gives_no_relative_path_and_every_absolute_one_still_works(k):
+    assert k.mkdir("/w") == 0
+    w = k.stat("/w")[0]
+    assert k.unlink("/w") == 0
+    assert k.unlink(".", w) == -1 and k.stat("f", w)[0] == -1 and k.open("f", 1, w)[0] == -1 and k.mkdir("m", w) == -1
+    assert k.stat("/home", w)[0] > 0 and k.mkdir("/w2", w) == 0 and k.v.fault is None
+
+
 # ------------------------------------------------------------------ content
 def test_a_file_over_128_kib_and_one_of_tens_of_mb_streamed_by_128_kib_writes(k, store):
     data = pattern(300_000)

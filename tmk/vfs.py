@@ -69,6 +69,7 @@ class Node:
     nameless = False      # a pipe: no path, so no scope applies
     counted = False       # its bytes and its name count against max_bytes and max_files
     mount = False         # a mount point or the root: cannot be removed or renamed
+    seen = 1 << 62        # a folder: the ids from here on were made after its last open, and a listing leaves them out
 
     def __init__(self, vfs):
         self.vfs, self.parent, self.name, self.gone = vfs, None, "", False
@@ -465,7 +466,7 @@ class VFS:
         if not isinstance(raw, (bytes, bytearray)):
             raise _Err(E_NO)
         cwd = self.nodes.get(_int(cwd_id))
-        if (cwd is None or cwd.kind != DIR) and not raw.startswith(b"/"):    # a removed working folder spoils only the paths that start in it
+        if (cwd is None or cwd.kind != DIR or cwd.gone) and not raw.startswith(b"/"):    # a removed working folder spoils only the paths that start in it
             raise _Err(E_NO)
         return self._resolve(bytes(raw), cwd)
 
@@ -602,6 +603,7 @@ class VFS:
         if node.kind == DIR:
             if mode:
                 raise _Err(E_NO)
+            node.seen = self._next      # a tool that makes files in the folder it lists must come to the end of the listing
             return node.id, -1
         if mode == 1 and isinstance(node, MemFile):
             self._cut(node, res.path)
@@ -680,6 +682,8 @@ class VFS:
         self._guard(self._real(node), False)
         out, used, last = [], 0, cookie
         for name, child in node.names(cookie):
+            if child.id >= node.seen:
+                break
             rec = bytes([child.kind]) + name.encode("utf-8") + b"\0"
             if used + len(rec) > cap:
                 if not out:

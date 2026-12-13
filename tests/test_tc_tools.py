@@ -375,3 +375,29 @@ def test_cp_and_mv_copy_and_move_files_of_any_size_and_name(rt):
     assert out(rt, "mv /home/nothing /home/x") == "mv: cannot move /home/nothing\n" and "/home/x" not in files(rt)
     assert out(rt, "cp /home/big.txt /nowhere/x") == "cp: cannot write: /nowhere/x\n" and "/nowhere/x" not in files(rt)
     assert out(rt, "cp") == "usage: cp SRC DST\n" and out(rt, "cat /home/canary") == "do not touch\n"
+
+
+def test_a_read_gives_all_it_was_asked_for_unless_the_file_ends_so_a_tool_that_stops_at_a_short_read_reads_it_all(rt):
+    """read(fd, buf, 500) with fewer bytes in the kernel's 16 KiB buffer used to return a short count in the middle of a file."""
+    body = b"".join(b"line %05d of a file over 16 KiB\n" % i for i in range(1250))     # 41250 bytes
+    with rt.shell.sh.vfs.unscoped():
+        rt.shell.sh.vfs.write_file("/home/forty.txt", body)
+    built(rt, "rdn", "char b[500];\nint main(int c, char **v) {\n  int f = 0, n, t = 0;\n  if (c > 1) f = open(v[1]);\n"
+                     "  while ((n = read(f, b, 500)) == 500) t = t + 500;\n  if (n > 0) t = t + n;\n  puti(t);\n  return 0;\n}")
+    assert out(rt, "rdn /home/forty.txt") == str(len(body)) and out(rt, "cat /home/forty.txt | rdn") == str(len(body))
+
+
+def test_two_writers_of_one_file_land_in_the_order_they_wrote_and_a_truncating_open_moves_the_other_writer_to_the_start(rt):
+    built(rt, "two", 'char x[2]; char y[2]; char h[8];\nint main() {\n  int w1, w2;\n  x[0] = 65; y[0] = 66; h[0] = 104; h[1] = 105;\n'
+                     '  w1 = fopen("/home/two.txt", 1);\n  w2 = fopen("/home/two.txt", 2);\n  write(w2, y, 1);\n  write(w1, x, 1);\n  close(w1);\n  close(w2);\n'
+                     '  w1 = fopen("/home/twice.txt", 1);\n  write(w1, h, 2);\n  w2 = fopen("/home/twice.txt", 1);\n  puti(write(w1, x, 1));\n  close(w1);\n  close(w2);\n  return 0;\n}')
+    assert out(rt, "two") == "1" and files(rt)["/home/two.txt"] == b"A"          # the later write wins, whichever descriptor it came from
+    assert files(rt)["/home/twice.txt"] == b"A"                                    # the first writer's next write is not lost: it starts again at 0
+
+
+def test_a_tool_that_makes_files_in_the_folder_it_lists_comes_to_the_end_of_the_listing(rt):
+    built(rt, "dup", 'char nm[64]; char p[96];\nint main() {\n  int d, n, i, j, w, k = 0;\n  char *pre = "/home/lst/";\n  d = opendir("/home/lst");\n'
+                     '  while ((n = readdir(d, nm, 64)) > 0) {\n    for (i = 0; pre[i]; i++) p[i] = pre[i];\n    for (j = 0; nm[j]; j++) p[i + j] = nm[j];\n'
+                     '    p[i + j] = 99; p[i + j + 1] = 0;\n    w = fopen(p, 1);\n    close(w);\n    k++;\n  }\n  close(d);\n  puti(k);\n  return 0;\n}')
+    assert out(rt, "mkdir /home/lst; touch /home/lst/a /home/lst/b /home/lst/c") == ""
+    assert out(rt, "dup") == "3" and out(rt, "ls /home/lst") == "a\nb\nc\nac\nbc\ncc\n"

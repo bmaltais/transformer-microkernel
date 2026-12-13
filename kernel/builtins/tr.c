@@ -4,7 +4,7 @@ static int cmd_tr(void) {
     const char *a = argv[1], *b = argv[2];
     int bl = slen(b), fd = sopen(3), n, i;
     if (fd < 0) return 1;
-    while ((n = read(fd, iobuf, PIPECAP)) > 0) {
+    while ((n = sread(fd, iobuf, PIPECAP)) > 0) {
         for (i = 0; i < n; i++) {
             int k = 0;
             while (a[k]) {

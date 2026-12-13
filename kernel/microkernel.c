@@ -76,7 +76,7 @@ struct inode { int type; int parent; int size; int pad; char name[NAMELEN]; int 
 static struct inode itab[NINODE];
 
 /* ---------------------------------------------------------- files */
-struct file { int kind; int ino; int off; int mode; int refs; int b0; int bn; int err; }; /* 32 bytes; b0, bn, err: F_HOST buffer (see host-backed files) */
+struct file { int kind; int ino; int off; int mode; int refs; int b0; int bn; int err; int size; int pad[7]; }; /* 64 bytes (a power of 2: the index is a shift); b0, bn, err: F_HOST buffer (see host-backed files); size: of a host file when it was opened, -1 for a pipe */
 #define F_NONE 0
 #define F_CONS 1
 #define F_FILE 2
@@ -228,6 +228,16 @@ static void fl(int f) {
     drop_reads(fp->ino);
     if (r != n) fp->err = r < 0 ? r : -4;
 }
+/* the other descriptors of a node that hold unflushed writes: they go first, so the host sees the writes of two descriptors in the order they were made */
+static void fl_node(int node, int except) {
+    int i;
+    for (i = 0; i < NFILE; i++) if (i != except) if (ftab[i].refs > 0) if (ftab[i].kind == F_HOST) if (ftab[i].ino == node) fl(i);
+}
+/* a file cut to nothing: the other writers of it go on from the start, not from an offset it no longer has (no hole, and no stale bytes in the ramfs) */
+static void rewind_writers(int kind, int node, int except) {
+    int i;
+    for (i = 0; i < NFILE; i++) if (i != except) if (ftab[i].refs > 0) if (ftab[i].kind == kind) if (ftab[i].ino == node) if (ftab[i].mode != M_READ) ftab[i].off = 0;
+}
 static void fl_all(void) {
     int i;
     for (i = 0; i < NFILE; i++) if (ftab[i].refs > 0) if (ftab[i].kind == F_HOST) fl(i);
@@ -275,9 +285,9 @@ static int h_open(const char *path, int mode) {
         fp->ino = node; fp->mode = mode; fp->b0 = 0; fp->bn = 0; fp->err = 0;
         if (size < 0) { if (mode == M_READ) { fp->kind = F_HDIR; fp->off = 0; return fd; } }
         else {
-            fp->kind = F_HOST;
+            fp->kind = F_HOST; fp->size = size;
             fp->off = mode == M_APPEND ? size : 0;
-            if (mode == M_TRUNC) drop_reads(node);
+            if (mode == M_TRUNC) { drop_reads(node); rewind_writers(F_HOST, node, f); }
             return fd;
         }
     }
@@ -285,7 +295,7 @@ static int h_open(const char *path, int mode) {
     return -1;
 }
 
-static int h_read(int f, char *buf, int n) {
+static int h_read1(int f, char *buf, int n) {
     struct file *fp = &ftab[f];
     int m, r, o = fp->off;
     if (n <= 0) return 0;
@@ -306,6 +316,18 @@ static int h_read(int f, char *buf, int n) {
     return r;
 }
 
+/* n bytes, or what is left of the file, as the ramfs gives: a tool that stops at a short read must not stop in the middle of a file */
+static int h_read(int f, char *buf, int n) {
+    int got = 0, r = 1;
+    while (got < n) {
+        r = h_read1(f, buf + got, n - got);
+        if (r <= 0) break;
+        got = got + r;
+    }
+    if (got > 0) return got;
+    return r < 0 ? r : 0;
+}
+
 static int h_write(int f, const char *buf, int n) {
     struct file *fp = &ftab[f];
     int r;
@@ -323,7 +345,7 @@ static int h_write(int f, const char *buf, int n) {
     if (fp->bn > 0) {
         if (fp->b0 + fp->bn != fp->off || fp->bn + n > HBUF) { fl(f); if (fp->err) return -1; }
     }
-    if (fp->bn == 0) { fp->b0 = fp->off; vd++; drop_reads(fp->ino); }   /* a node with unflushed writes has no read buffer, so a read never has to look */
+    if (fp->bn == 0) { fl_node(fp->ino, f); fp->b0 = fp->off; vd++; drop_reads(fp->ino); }   /* a node with unflushed writes has no read buffer, so a read never has to look */
     blk(hbuf(f) + fp->bn, buf, n);
     fp->bn = fp->bn + n; fp->off = fp->off + n;
     if (fp->bn >= HBUF) fl(f);
@@ -361,8 +383,8 @@ static int h_pipe(int *fds) {
         if (fds[0] >= 0) {
             fds[1] = fdalloc(w);
             if (fds[1] >= 0) {
-                ftab[r].kind = F_HOST; ftab[r].ino = node; ftab[r].mode = M_READ; ftab[r].b0 = 0; ftab[r].bn = 0; ftab[r].err = 0;
-                ftab[w].kind = F_HOST; ftab[w].ino = node; ftab[w].mode = M_TRUNC; ftab[w].b0 = 0; ftab[w].bn = 0; ftab[w].err = 0;
+                ftab[r].kind = F_HOST; ftab[r].ino = node; ftab[r].mode = M_READ; ftab[r].b0 = 0; ftab[r].bn = 0; ftab[r].err = 0; ftab[r].size = -1;
+                ftab[w].kind = F_HOST; ftab[w].ino = node; ftab[w].mode = M_TRUNC; ftab[w].b0 = 0; ftab[w].bn = 0; ftab[w].err = 0; ftab[w].size = -1;
                 return 0;
             }
             cur->fd[fds[0]] = -1;
@@ -451,7 +473,7 @@ static int k_open(const char *path, int mode) {
     fp->ino = ino; fp->mode = mode;
     if (itab[ino].type == T_DIR) { if (mode != M_READ) { fp->refs = 0; return -1; } fp->kind = F_DIR; }
     else fp->kind = F_FILE;
-    if (mode == M_TRUNC) itab[ino].size = 0;
+    if (mode == M_TRUNC) { itab[ino].size = 0; rewind_writers(F_FILE, ino, f); }
     if (mode == M_APPEND) fp->off = itab[ino].size;
     int fd = fdalloc(f);
     if (fd < 0) { fp->refs = 0; return -1; }
@@ -660,11 +682,26 @@ static void err(const char *cmd, const char *msg, const char *arg) {
 static char *argv[MAXARGS + 1];   /* argv[argc] == 0 */
 static int argc;
 
-/* the input of a command: stdin or argv[first], opened. -1 when it cannot be (said). sclose ends it. */
+/* the input of a command: stdin or argv[first], opened. -1 when it cannot be (said). sclose ends it. A file is read only up to the size it
+ * had here (sleft), so a command that streams (head f >> f) never reads back what it wrote itself; a pipe or the console has no bound (-1). */
+static int sleft;
 static int sopen(int first) {
-    int fd = 0;
+    int fd = 0, f;
+    struct file *fp;
     if (argc > first) { fd = open(argv[first], M_READ); if (fd < 0) { err(argv[0], "no such file", argv[first]); return -1; } }
+    f = cur->fd[fd]; sleft = -1;
+    if (f >= 0) {
+        fp = &ftab[f];
+        if (fp->kind == F_FILE) { sleft = itab[fp->ino].size - fp->off; if (sleft < 0) sleft = 0; }
+        if (fp->kind == F_HOST) if (fp->size >= 0) { sleft = fp->size - fp->off; if (sleft < 0) sleft = 0; }
+    }
     return fd;
+}
+static int sread(int fd, char *buf, int n) {
+    if (sleft >= 0) { if (n > sleft) n = sleft; if (n <= 0) return 0; }
+    n = read(fd, buf, n);
+    if (sleft >= 0) if (n > 0) sleft = sleft - n;
+    return n;
 }
 static void sclose(int fd) { if (fd > 0) close(fd); }
 /* a read that failed in the middle (damaged host data): said once, the command ends with 1 */

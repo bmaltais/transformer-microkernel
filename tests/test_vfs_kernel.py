@@ -210,6 +210,33 @@ def test_redirections_stdin_and_buffered_small_writes():
     sh.close()
 
 
+def _stream_check(sh, big=None):
+    """A command that streams its input reads the file only up to the size it had when the command began: `CMD f >> f` ends, with the result of a
+    command that read it all first. On a small file, and (when `big` makes /f over 16 KiB of lines of x) on one of several buffers."""
+    for cmd, lines in (("head -n 99999 /f >> /f", 6), ("tr a b /f >> /f", 6), ("grep o /f >> /f", 5), ("head -n 99999 < /f >> /f", 6), ("tr a b < /f >> /f", 6),
+                       ("grep o < /f >> /f", 5), ("cat < /f >> /f", 6)):
+        sh.run("echo foo > /f; echo bar >> /f; echo boo >> /f")
+        assert out(sh, cmd) == "", cmd
+        assert out(sh, "wc /f").split()[0] == str(lines), cmd
+    if big:
+        big()
+        size = int(out(sh, "wc /f").split()[2])
+        assert size > 16384
+        assert out(sh, "head -n 99999 /f >> /f") == "" and out(sh, "wc /f").split()[2] == str(2 * size)
+        assert out(sh, "grep x < /f >> /f") == "" and out(sh, "wc /f").split()[2] == str(4 * size)
+
+
+def test_a_streaming_command_stops_at_the_size_its_input_had_over_the_host_and_the_ramfs():
+    from tmk.shell import LiveShell
+
+    h, sh = new(max_gen=300_000_000)
+    _stream_check(sh, lambda: h.nodes[h.walk(b"/f", 0)]["data"].__setitem__(slice(None), (b"x" * 99 + b"\n") * 170))
+    sh.close()
+    ram = LiveShell()
+    _stream_check(ram)
+    ram.close()
+
+
 def test_a_tool_reading_a_file_it_is_writing_sees_its_own_writes_and_a_failed_open_leaves_nothing():
     h, sh = new()
     sh.run("echo one > /f")

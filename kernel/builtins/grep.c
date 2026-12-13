@@ -26,7 +26,7 @@ static int cmd_grep(void) {
     if (fd < 0) return 2;
     grep_pat = argv[1]; grep_found = 1;
     while (1) {
-        n = read(fd, iobuf + have, PIPECAP - have);
+        n = sread(fd, iobuf + have, PIPECAP - have);
         if (n < 0) { rfail(2); rc = 2; break; }
         if (n == 0) { grep_seg(have); break; }
         have = have + n;
