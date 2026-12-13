@@ -5,14 +5,14 @@
   uv run python run.py --ssh --ssh-host 100.x.y.z --ssh-authorized-keys ~/.ssh/authorized_keys --session
 
 Modes:
-  per-connection : plain run (no --session / --evolve): every connection gets its own
+  per-connection : plain run (no --session / --evolve / --state-dir): every connection gets its own
                    live engine (LiveShell), closed when the connection ends.
-  shared         : --session and/or --evolve: one persistent Console (one ramfs, one
+  shared         : --session, --evolve and/or --state-dir: one persistent Console (one ramfs, one
                    session file, one evolving kernel) that every connection attaches to;
                    commands are serialized, state survives disconnects, and the session
                    file is saved after state-changing commands and on shutdown. (Several
                    independent consoles would race on the same session.json and on the
-                   same kernel/builtins promotion.)
+                   same kernel/builtins promotion, and a state dir is held by one process.)
 
 PTY sessions get a small line editor (backspace / Ctrl-C / Ctrl-U / Ctrl-D, arrow keys
 ignored, CRLF output). Without a PTY, stdin lines are run as they arrive; an exec request
@@ -119,7 +119,7 @@ class SSHBridge:
         self.policy = check_auth_policy(host, authorized_keys, allow_no_auth)  # fail fast, before anything starts
         self.require_auth = self.policy == "publickey"
         self.log = log or (lambda m: print(m, file=sys.stderr, flush=True))
-        self.shared_mode = bool(getattr(opts, "session", None) or getattr(opts, "evolve", False))
+        self.shared_mode = bool(getattr(opts, "session", None) or getattr(opts, "evolve", False) or getattr(opts, "state_dir", None))
         self.shared = None
         self.acceptor = None
         self.connections = set()
@@ -394,6 +394,16 @@ def main_ssh(opts):
     except ValueError as e:
         print(f"tmk-ssh: {e}", file=sys.stderr)
         return 2
+    from .userfs import PendingLines, StateLocked
+
+    try:
+        _serve(opts)
+    except (StateLocked, PendingLines) as e:
+        print(f"tmk-ssh: {e}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def _serve(opts):
     asyncio.run(serve(opts, opts.ssh_host, opts.ssh_port, opts.ssh_host_key, opts.ssh_authorized_keys, opts.ssh_allow_no_auth,
                       max_sessions=getattr(opts, "ssh_max_sessions", DEFAULT_MAX_SESSIONS)))
-    return 0

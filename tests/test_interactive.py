@@ -81,3 +81,33 @@ def test_user_0x05_output_is_not_a_wait_signal():
     # same with an input stream present: reference only waits on getc_in's PC
     _, ref3, out3 = reference_trace(load_program(), script, input_stream=b"echo zz\n")
     assert ref3 == ref and out3 == ref_out
+
+
+def test_ctrl_c_in_the_interactive_loop_closes_without_a_traceback(monkeypatch, capsys):
+    import io
+
+    import run as run_py
+    from tmk import console
+
+    log = []
+
+    class Con:
+        boot = {"wall_seconds": 0.0, "segment_generated": 0}
+        sh = live_shell = None
+
+        def __init__(self, opts):
+            pass
+
+        def run(self, line):
+            raise KeyboardInterrupt
+
+        def close(self):
+            log.append("close")
+            return {}
+
+        def kill(self):
+            log.append("kill")
+    monkeypatch.setattr(console, "Console", Con)
+    monkeypatch.setattr(sys, "stdin", io.StringIO("ls\n"))
+    run_py.interactive(type("A", (), {"evolve": False, "verbose": False})())
+    assert log == ["close"] and "[interrupted]" in capsys.readouterr().err

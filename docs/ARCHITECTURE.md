@@ -16,7 +16,7 @@ bounds-checked. Writes go through temp file + fsync + rename, and the previous g
 | Layer | Type | Status | Content |
 |---|---|---|---|
 | `base.tmk` (Base ROM) | BASE=0 | M2 | Immutable kernel + core builtins (`sh ls cat write rm post tc tas persist` ...), built from the repo (`build-out/`). Updated only by `git pull` + `./build.sh`. |
-| `user-fs.tmk` | USER_FS=1 | M2 | Sparse, address-keyed ramfs table (one entry per live path, plus cwd). Rewritten atomically from the live table on `:sync` and on clean exit. Written straight into the ramfs tables after the base boot checkpoint (`tmk/dma.py`; typed into the shell only if the ramfs cannot hold it as is). A failed mount disables write-back. A layer that crashes the engine is quarantined, and the newest rollback slot is mounted. |
+| `user-fs.tmk` | USER_FS=1 | M2 | Sparse, address-keyed ramfs table (one entry per live path, plus cwd), and the cockpit's documents (pins, notes), which are never mounted. Rewritten atomically from the live table on `:sync` and on clean exit. Written straight into the ramfs tables after the base boot checkpoint (`tmk/dma.py`; typed into the shell only if the ramfs cannot hold it as is). A failed mount disables write-back. A layer that crashes the engine is quarantined, and the newest rollback slot is mounted. |
 | `user-code.tmk` | USER_CODE=2 | M2 | Metadata for user tools compiled in-weights from `/src/*.c` and `/src/builtins/*.c` (`tc` -> `tas` -> splice), stamped with `base_abi_hash`. On a mismatch the working kernel and `<state>/kernel` are reset to the new ROM (user builtins kept) and the sources are rebuilt. |
 | `reflex.tmk` | REFLEX=3 | planned (M4) | Fast learned intent -> action reflexes in disjoint residual slots. |
 | `memory.tmk` | MEMORY=4 | planned (M4) | Continual side memory (episodic facts, `/etc/memory` consolidation). |
@@ -25,6 +25,159 @@ bounds-checked. Writes go through temp file + fsync + rename, and the previous g
 
 State dir (`--state-dir`, default `$XDG_DATA_HOME/tmk-os/default`): `user-fs.tmk`, `user-code.tmk`, `code/` (working
 kernel = ROM + spliced user tools), `kernel/` (sources for clang grows), `slots/` (rollback), `cache/` (boot checkpoints).
+
+## Cockpit (M3, [#10](https://github.com/bmaltais/transformer-microkernel/issues/10))
+
+```
+ --tui (tmk/tui.py)      --ui (tmk/webui.py + tmk/web/)
+            \              /
+             Cockpit (tmk/cockpit.py)         one per process; owns the turn, the events, the history, the pins
+            /      |       \        \
+   dialect.py  brains.py  runtime.py  net.py  store.py
+   (what did   (who       (live weights,(curl, (documents)
+    they type)  answers)   tc/tas/POST)  opt-in)
+```
+
+A **turn** is one prompt line. Local weights get the first try, a brain only sees what they cannot do:
+
+1. `dialect.interpret(line, known)` gives an `Intent`. Exact and translated commands go to the runtime.
+2. Anything else goes to the `Router`, which picks a brain for the task type. The brain answers with one JSON object
+   (`tmk/actions.py`). Nothing else it says is executed.
+   With `"more": true` it is asked again (at most `ROUNDS` = 3 times) once the results of its actions are known.
+3. The cockpit runs the validated actions. A verifier failure (bad JSON, unknown command, `tc` error, failed POST) is sent
+   back to the same brain (at most `REPAIRS` = 2 times), then the next brain gets the task.
+4. The outcome goes to the scorecard.
+
+### Events
+Both frontends only render events. An event is a JSON-able dict with `id` (increasing), `turn` and `type`:
+
+| type | fields |
+|---|---|
+| `input` | `text`, `attachments` (names), `app` (true when a mini-app sent it) |
+| `output` | `text`, `cmd`, `tokens`, `seconds` |
+| `say` | `text`, `brain` |
+| `ui` | `ui` (id), `payload`, `pinned` (name or null), `view` (set when it repeats text just printed: the canvas keeps one per view, the terminal skips it) |
+| `status` | `text` (progress: "asking claude", "compiling roll") |
+| `error` | `text` |
+| `done` | `ok`, `cancelled`, `seconds` |
+
+### `Cockpit` (tmk/cockpit.py)
+```python
+class Busy(RuntimeError)                               # a turn is already running
+Cockpit(runtime, router, store, net=None)              # collaborators are passed in; tests pass fakes
+open_cockpit(opts) -> Cockpit                          # builds the real ones from run.py options
+.subscribe(fn) -> unsubscribe                          # fn(event), called from the turn's thread
+.events(since=0) -> list[dict]                         # the last 500 events
+.submit(line, attachments=()) -> dict                  # blocks; returns the turn's `done` event; raises Busy
+.ui_event(ui, block, event=None, values={}) -> dict    # a declared callback fires; same return; UIError if not declared
+.cancel() -> bool                                      # any thread; False when idle
+.history -> list[str]                                  # persisted in /sys/history.json (last 2000)
+.complete(text) -> list[str]                           # candidates for the last word of text
+.telemetry() -> dict                                   # busy, tok_s, context_tokens, instructions, tools, weights_mb, brain, post, net
+.pins() -> list[str]; .pin(ui, name); .open_pin(name) -> dict; .unpin(name)   # /ui/<name>.json
+.close()                                               # saves; both frontends show "saving..." meanwhile
+```
+Documents go through `open_store(state)` (`tmk/store.py`): `/ui/...` and `/memory/...` live in `user-fs.tmk`, next to the files and
+never mounted; `/sys/...` (history, scorecard) is rewritten every turn and stays in `<state>/cockpit`.
+
+### `Runtime` (tmk/runtime.py)
+The live weights, on the state dir of Milestone 2.
+```python
+Runtime(state_dir, threads=1, turn_max_tokens=30_000_000, turn_timeout_ms=0)
+.run(cmd) -> dict                     # {"text", "tokens", "seconds", "missing": [names], "aborted": str | None}
+.details(path=".") -> list[dict]      # [{"name", "type": "dir"|"file", "size"}] from the kernel's own ls + stat
+.write_file(path, text)               # ramfs, through echo lines; ValueError over 1023 bytes or not printable ASCII
+.build(name, source) -> dict          # tc -> tas -> POST -> live splice: {"ok", "stage": "name"|"write"|"tc"|"tas"|"post"|"done", "error", "post", "aborted"}
+.state                                # the userfs.StateDir
+.tools() -> set[str]                  # grown tools only
+.commands() -> set[str]               # everything the kernel can dispatch now, grown tools included
+.paths(prefix) -> list[str]           # for Tab completion, from a cached listing (never runs the kernel mid-keystroke)
+.cancel() -> bool                     # aborts the running kernel turn; its state is rolled back
+.notes -> list[str]                   # what the user should know (a damaged or set-aside file, a moved tool, re-run lines)
+.stats() -> dict                      # tok_s, context_tokens, instructions, tools, weights_mb, post
+.close()
+```
+- A cancelled turn reports `aborted: "cancelled"` (`run`, `build`) or raises (`details`). `write_file` cannot be cancelled: its lines
+  run to the end, so a cancel never leaves half a file. A missing path raises `FileNotFoundError`; a state dir in use raises
+  `StateLocked`; a saved `user-fs.tmk` too big to mount raises `MountTooBig`; a line over 511 bytes raises `ValueError`.
+- **One way in.** Opening, refreshing a long session and replacing a dead engine are the same step: boot, mount `user-fs.tmk`,
+  re-run the pending lines. A refresh syncs first.
+- **Nothing is lost between syncs.** Every state-changing line goes to `<state>/pending.json` before its answer is shown. The file
+  carries the tag of the saved files it ran on (`UserFS.tag`), so after a kill in the middle of a sync the lines are dropped
+  instead of run twice. Lines that stop the engine are set aside in `pending.json.failed`, and so are lines dropped because a damaged
+  `user-fs.tmk` was replaced by an older slot (a second one gets a unique name; nothing is overwritten). The tag is read from the
+  saved file at open, never from a dump a hot swap made.
+- **A kill or Ctrl+C at any instant loses nothing acknowledged.** A line that was interrupted in the middle leaves the engine out of
+  step, so `LiveShell.dead` (process ended or interrupted) is true, it is asked nothing more, and `close()` only kills it. The
+  next operation opens a new engine and the pending lines bring the session back. A scan the watchdog aborts after a line that ran
+  does not undo that line: the old completion cache stays.
+- **Too big to load.** Files are written straight into the ramfs tables, with no size limit. Only a layer that route cannot
+  represent is typed in, and that is capped by `MOUNT_BYTE_BUDGET`: over it the open raises `MountTooBig` and the file is left as
+  it is.
+- **The console saves after every line** that changes files, and reopens from them when the engine reaches its token limit. A layer that
+  did not load completely is never written back, by anyone.
+- **The console shares the lock.** `--interactive` with a state dir takes the same `runtime.lock`, and stops with one line when
+  `pending.json` holds lines of the cockpit that still match the saved files: open the cockpit once to recover them.
+- **An interrupted splice is undone.** `<state>/splicing` exists while the files of `code/` are replaced. When it is found at
+  open, `code/` is rebuilt from the Base ROM and the journal, and the marker is removed only when the tools are rebuilt.
+- **Limits keep a session under the engine's 50M tokens.** It refreshes after 15M tokens (0.1 s), and one turn may add 25M (half a
+  second), both counted from the context right after the open.
+- A grown name cannot be replaced yet: the first splice of a name wins in the dispatch chain, so `build` refuses it.
+
+### `dialect` (tmk/dialect.py)
+```python
+@dataclass(frozen=True) class Intent: kind: str; text: str = ""; source: str = "native"
+interpret(line, known) -> Intent
+# kind: "run" (text = kernel line) | "details" (text = path) | "fetch" (text = curl arguments) | "ask" (text = prompt)
+# source: "native" | "bash" | "powershell" | "english" | "forced"
+```
+`!cmd` always goes to the kernel, `?text` always goes to a brain.
+
+### `brains` (tmk/brains.py)
+```python
+@dataclass(frozen=True) class Attachment: name: str; mime: str; data: bytes
+class BrainError(RuntimeError)                         # message never contains a secret
+class Brain: name, vision: bool, cost: float;  ask(system, prompt, attachments=(), cancel=None) -> str
+load_brains(path=None) -> list[Brain]                  # TOML registry; without one: claude -p when it is on PATH
+classify_task(text, attachments=()) -> str             # "vision" | "build" | "ui" | "command"
+class Router(brains, store, rng=None)
+.rank(task, vision=False) -> list[Brain]               # best first; [] when none can take it
+.record(brain, task, ok, seconds, why="")              # persisted in /sys/scorecard.json
+.correct_last()                                        # the user retried or corrected: the last pass becomes a fail
+.scores() -> list[dict]
+```
+
+### `net` (tmk/net.py)
+`--net` is off by default. `Net(allow=())`, `.fetch(url) -> Response(status, type, body, truncated)`, `NetError`. Caps: 256 KB,
+15 s, 3 redirects, GET only. Addresses that are not public are refused unless the host is on the allowlist. A brain may
+only fetch hosts on the allowlist; a typed `curl` may fetch any public host.
+
+### Trust
+- A brain has no tools and no shell. Its whole reach is the action list, inside the kernel's ramfs.
+- New code passes `tc`, the `tas` verifier, the dry-run gate and POST before it stays. `tas` checks structure, not memory
+  safety: a grown tool is trusted code inside the kernel, not a sandbox.
+- A UI can only fire callbacks its payload declared. Values that go into a command may not hold shell metacharacters.
+- A tool draws a UI by printing a `UI1 {json}` line. It only counts when the last stage of the line is a grown tool; what `cat` or
+  `curl` prints is somebody else's text and stays text.
+- `html` blocks run in a sandboxed iframe with no network and no access to the page. Two policies hold together: the frame's own CSP
+  blocks requests, and the page's `frame-src 'self'` stops the frame from carrying data out by navigating. CSP does not cover
+  WebRTC in Chromium, so `FRAME_HEAD` removes `RTCPeerConnection` before the block's code runs.
+- A call from an `html` block only fires with a recent click or key press inside that frame, never at load or on a replay. Its `ask`
+  text reaches a brain as data, not as the user's request.
+- The web UI's URL holds the token, so it is never a cockpit event: brains see events.
+- `--ui` listens on loopback and needs the token printed at start; it checks `Host` and `Origin`.
+
+### Where `security.tmk` and `policy.tmk` will sit
+They are planned ([#15](https://github.com/bmaltais/transformer-microkernel/issues/15)); nothing scrubs secrets from a prompt today. Each crossing already has
+one place to put the gate:
+
+| Crossing | The one place | Today |
+|---|---|---|
+| To a brain | `Cockpit._attempt` -> `brain.ask` | sends what the prompt builder collected; attachments go to the brain you configured |
+| From a brain | `actions.parse_reply` | fixed action list, strict validation |
+| To and from the web | `Net.fetch` | off by default; public addresses only; allowlist for brains |
+| Outside text into a prompt | `[data:...]` blocks in `Cockpit._prompt` | marked as data; no trust tags yet |
+| Outside text into commands | `resolve_callback`, `Cockpit._show` | declared callbacks only |
 
 ## Planned `TMK2` Layers & Modality Packs
 Tracked in [#15](https://github.com/bmaltais/transformer-microkernel/issues/15) (sub-issue of epic [#13](https://github.com/bmaltais/transformer-microkernel/issues/13)).
@@ -61,14 +214,3 @@ Target stack position (bottom to top): `base.tmk` -> `security.tmk` -> `policy.t
 - Imported packs load only with a verified signature and a capability manifest; packs cannot backdoor reflexes or widen permissions.
 - `evo.tmk` candidates that attempt exfiltration, permission widening or out-of-bounds drift are killed and rolled back by the tripwire.
 - Personal layers are encrypted at rest, and selective forgetting zeroizes the data rather than hiding it.
-
-## Cockpit (M3, [#10](https://github.com/bmaltais/transformer-microkernel/issues/10))
-One dialect-agnostic front end (`--tui` terminal, `--ui` local web) over the live shell:
-- Deterministic commands go straight to the weight OS, with no LLM in the loop.
-- Natural-language intents go to the brain router. Its actions (write source, `tc`/`tas`, splice, sync, rollback) go through the same `post` gate.
-- The UI canvas is generated on the fly from live state (files, tools, generations, rollback timeline) rather than hard-coded screens.
-
-## Multi-brain router
-A pluggable registry of "brains" behind one action interface: local small model, remote LLM APIs (e.g. Grok,
-Claude), and in-weights reflexes. The router picks a brain per intent from cost, latency and confidence, and can
-escalate. Every brain proposes; only the gate commits. Brains never write layers directly.

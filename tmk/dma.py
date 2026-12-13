@@ -185,7 +185,7 @@ def mount_checkpoint(state, base_abi, fs):
     mount. The engine only resumes it when its own key (engine, model, program, boot prompt) matches too."""
     if not fs.entries:
         return None
-    tag = hashlib.sha256(bytes(base_abi) + fs.encode()).hexdigest()[:32]
+    tag = hashlib.sha256(bytes(base_abi) + fs.tag().encode()).hexdigest()[:32]   # files, dirs, cwd: a pin or a note does not change it
     return tag, os.path.join(state.cache, f"mount-{tag}.ckpt")
 
 

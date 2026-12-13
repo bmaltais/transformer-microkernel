@@ -16,6 +16,7 @@ Every attempt is appended to evolution.jsonl.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -1256,8 +1257,8 @@ class EvolvingShell:
         self.ledger.optimizable = lambda n: valid_name(n) and os.path.exists(os.path.join(live.builtins, n + ".c"))
         self.threads = threads
         self._LS = LiveShell
-        self.state, self.upgrade = None, None
-        need_rebuild, prev_hash, prev_meta, lost = False, None, {}, []
+        self.state, self.upgrade, self.interrupted = None, None, False
+        need_rebuild, prev_hash, prev_meta, lost, recovered = False, None, {}, [], False
         if state_dir is not None:
             from .layers import compute_base_abi_hash
             from .userfs import StateDir, load_usercode
@@ -1269,9 +1270,11 @@ class EvolvingShell:
             self.state = state_dir if hasattr(state_dir, "fs_path") else StateDir(state_dir)
             self.base_abi = base_abi or compute_base_abi_hash(KERNEL_TXT)
             prev_hash, prev_meta = load_usercode(self.state)
-            need_rebuild = prev_hash != self.base_abi
+            self.interrupted = os.path.exists(self.state.marker)   # killed while the files of code/ were being replaced
+            need_rebuild = prev_hash != self.base_abi or self.interrupted
             if need_rebuild and base_dir and os.path.abspath(live.out_dir) == self.state.code_dir:
-                lost = refresh_code(self.state, base_dir, live)
+                lost = refresh_code(self.state, base_dir, live)   # the marker stays until rebuild_user_code is done
+                recovered = self.interrupted
         self.sh = LiveShell(live.path("bin"), live.path("txt"), threads=threads,
                             state_dir=self.state, base_abi=getattr(self, "base_abi", None))
         if self.state is not None:
@@ -1291,8 +1294,14 @@ class EvolvingShell:
             self.restored = rehydrate(self.sh, session)
             self.restored["wfs_clear_tokens"] = wfs_tok
         self.pool = WorkerPool(self.ev, self.ledger, workers).start() if workers > 0 else None
-        if need_rebuild:
-            self.upgrade = self.rebuild_user_code(prev_hash, prev_meta, lost)
+        if need_rebuild and "bytes" not in self.sh.mounted:   # a refused mount has no sources to rebuild from: try again next start
+            try:
+                self.upgrade = self.rebuild_user_code(prev_hash, prev_meta, lost)
+            except BaseException:   # Ctrl+C in the rebuild: the caller never gets this object, so the engine ends here
+                self.sh.kill()
+                raise
+            if recovered:
+                os.unlink(self.state.marker)   # the recovery is finished
 
     # ---------------------------------------------------------------- Milestone 2: user-code.tmk
     USER_SRC_DIRS = ("/src/", "/src/builtins/")
@@ -1367,7 +1376,7 @@ class EvolvingShell:
         from .session import changes_state
 
         if line is not None and self.session is None:
-            if changes_state(line, miss or ()):
+            if self.state is None and changes_state(line, miss or ()):   # a state dir keeps the ramfs, not a replay log
                 self.replay_log.append(line)
             return
         if self.session is None:
@@ -1411,6 +1420,8 @@ class EvolvingShell:
                     raise RuntimeError(f"hot_swap: user-fs mount on the new weights failed: {m['errors'][:3]}")
                 replay = m["tokens"]
                 new.state, new.base_abi, new.userfs, new.mounted = self.state, self.base_abi, fs, m
+                if self.sh._mount_had_errors:   # the ramfs was never complete, so the new engine may not write it back either
+                    new._mount_had_errors, m["errors"] = True, self.sh.mounted["errors"]
             else:
                 hist = self._without(self._replay(), skip)
                 replay = self._clear_wfs(new) if hist else 0
@@ -1780,6 +1791,24 @@ class EvolvingShell:
                 return "ramfs/memory probe differs from the live weights (tool corrupts kernel state)"
         return None
 
+    @contextlib.contextmanager
+    def _splicing(self):
+        """In a state dir, mark the replacement of the files of code/ (weights, program, journal: not atomic together). A kill
+        in between leaves the marker, and the next start rebuilds code/ from the Base ROM and the journal. An error inside
+        leaves it too."""
+        if self.state is None or os.path.abspath(self.live.out_dir) != self.state.code_dir:
+            yield
+            return
+        if os.path.exists(self.state.marker):   # a recovery is running: it removes the marker itself, when it is done
+            yield
+            return
+        with open(self.state.marker, "w") as f:
+            f.write("splicing\n")
+            f.flush()
+            os.fsync(f.fileno())
+        yield
+        os.unlink(self.state.marker)
+
     def _splice(self, action, name, build, gate, entry):
         from . import splice as S
         from .kernel import ksyms_path
@@ -1850,15 +1879,16 @@ class EvolvingShell:
                 if not r.get("ok"):   # M2: keep the pre-splice artifacts until the fallback hot-swap passed POST
                     shutil.copy(binp, prev_files["bin"])
                     shutil.copy(txt, prev_files["txt"])
-                os.replace(os.path.join(stage, "microkernel.bin"), binp)
-                os.replace(os.path.join(stage, "microkernel.txt"), txt)
-                self.live.generation += 1
                 journal = os.path.join(self.live.out_dir, "ext_tools.json")
                 tools = json.load(open(journal)) if os.path.exists(journal) else []
-                tools.append({**entry, "generation": self.live.generation})
-                with open(journal + ".tmp", "w") as f:
-                    json.dump(tools, f)
-                os.replace(journal + ".tmp", journal)
+                with self._splicing():
+                    os.replace(os.path.join(stage, "microkernel.bin"), binp)
+                    os.replace(os.path.join(stage, "microkernel.txt"), txt)
+                    self.live.generation += 1
+                    tools.append({**entry, "generation": self.live.generation})
+                    with open(journal + ".tmp", "w") as f:
+                        json.dump(tools, f)
+                    os.replace(journal + ".tmp", journal)
             finally:
                 shutil.rmtree(stage, ignore_errors=True)
         if r.get("ok"):
@@ -1874,12 +1904,13 @@ class EvolvingShell:
                 except PostFailure as ex:   # M2: undo the on-disk splice; the old engine (old weights) stays live
                     with self.ev.lock:
                         if self.live.generation == splice_gen:   # nothing newer was promoted/spliced on top
-                            for k in ("bin", "txt"):
-                                if os.path.exists(prev_files[k]):
-                                    os.replace(prev_files[k], self.live.path(k))
-                            with open(journal + ".tmp", "w") as f:
-                                json.dump(tools[:-1], f)
-                            os.replace(journal + ".tmp", journal)
+                            with self._splicing():
+                                for k in ("bin", "txt"):
+                                    if os.path.exists(prev_files[k]):
+                                        os.replace(prev_files[k], self.live.path(k))
+                                with open(journal + ".tmp", "w") as f:
+                                    json.dump(tools[:-1], f)
+                                os.replace(journal + ".tmp", journal)
                             self.live.generation += 1
                             self.gen = self.live.generation
                             rec.update({"pass": False, "live": False, "reason": f"fallback hot-swap POST failed: {ex.args[0]}"})

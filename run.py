@@ -9,6 +9,7 @@
   uv run python run.py --interactive --evolve --proposer cmd --proposer-cmd "claude -p" --evolve-workers 2
   uv run python run.py --interactive --evolve --proposer openai --proposer-url http://127.0.0.1:8080 --proposer-model qwen
   uv run python run.py --ssh                               # SSH console on 127.0.0.1:2222 (ssh -p 2222 127.0.0.1)
+  uv run python run.py --tui                               # the cockpit in the terminal; --ui serves it in a browser (both: together)
 """
 import argparse
 import json
@@ -23,14 +24,33 @@ from tmk.scripts import DEMO
 def interactive(a):
     """Live persistent shell. Reads lines from a TTY or a pipe; meta commands:
     :stats  :ledger  :optimize NAME  :wait (block until background workers are idle)  :sync (write user-fs.tmk)  :quit"""
-    import time
-
     from tmk.console import Console
-    from tmk.shell import clean, sanitize, strip_echo
+    from tmk.userfs import PendingLines, StateLocked
 
     tty = sys.stdin.isatty()
-    con = Console(a)
-    sh = con.sh
+    try:
+        con = Console(a)
+    except (StateLocked, PendingLines) as e:
+        sys.exit(f"tmk-os: {e}")
+    except KeyboardInterrupt:
+        sys.exit("tmk-os: interrupted")
+    try:
+        repl(a, con, tty)
+    except KeyboardInterrupt:   # at the prompt the engine is idle and is saved; in a line it is only killed
+        print("[interrupted]", file=sys.stderr)
+    except BaseException:
+        con.kill()
+        raise
+    fin = con.close()
+    print(f"[session closed: {fin['generated']} tokens generated in total]" if "generated" in fin else
+          "[session closed: the interrupted line was dropped]", file=sys.stderr)
+
+
+def repl(a, con, tty):
+    import time
+
+    from tmk.shell import clean, sanitize, strip_echo
+
     boot = con.boot
     print(f"[tmk live shell: booted in {boot['wall_seconds']:.2f}s, {boot['segment_generated']} tokens; state persists across commands]", file=sys.stderr)
     while True:
@@ -46,14 +66,14 @@ def interactive(a):
         if line.startswith(":"):
             cmd = line[1:].split()
             if a.evolve and cmd[:1] == ["optimize"] and len(cmd) > 1:
-                print(json.dumps(sh.optimize(cmd[1])), file=sys.stderr)
+                print(json.dumps(con.sh.optimize(cmd[1])), file=sys.stderr)
             elif a.evolve and cmd[:1] == ["ledger"]:
-                print(json.dumps(sh.ledger.snapshot(), indent=1), file=sys.stderr)
+                print(json.dumps(con.sh.ledger.snapshot(), indent=1), file=sys.stderr)
             elif cmd[:1] == ["sync"]:
                 print(json.dumps(con.sync()), file=sys.stderr)
-            elif a.evolve and cmd[:1] == ["wait"] and sh.pool:
-                sh.pool.wait_idle()
-                for n in sh.poll():
+            elif a.evolve and cmd[:1] == ["wait"] and con.sh.pool:
+                con.sh.pool.wait_idle()
+                for n in con.sh.poll():
                     print(json.dumps({k: (v if k != "rerun" else v["stdout"]) for k, v in n.items()}), file=sys.stderr)
             else:
                 st = con.live_shell.steps[-1] if con.live_shell.steps else {}
@@ -76,8 +96,57 @@ def interactive(a):
         sys.stdout.flush()
         if a.verbose or tty:
             print(f"[{st['generated_tokens']} tokens, {st['engine_seconds']:.2f}s engine, {time.time() - t0:.2f}s wall{', re-run on grown weights' if st.get('rerun') else ''}]", file=sys.stderr)
-    fin = con.close()
-    print(f"[session closed: {fin.get('generated')} tokens generated in total]", file=sys.stderr)
+
+
+def cockpit_args(ap):
+    """The cockpit options (Milestone 3). Its state is the --state-dir of --interactive, which it always uses."""
+    ap.add_argument("--tui", action="store_true", help="the cockpit in the terminal (Textual)")
+    ap.add_argument("--ui", action="store_true", help="the cockpit as a local web app (loopback only; prints a URL with a token)")
+    ap.add_argument("--ui-port", type=int, default=8765, help="--ui port (0 = pick a free one)")
+    ap.add_argument("--brains", default=None, help="brain registry (TOML; default <state-dir>/brains.toml, else the claude CLI if installed)")
+    ap.add_argument("--net", action="store_true", help="allow the cockpit's curl and a brain's fetch (off by default)")
+    ap.add_argument("--net-allow", action="append", default=[], metavar="HOST", help="host a brain may fetch (repeatable; needs --net)")
+
+
+def cockpit_main(a):
+    """--tui and/or --ui on one cockpit. Always closes it, so the session is saved."""
+    from tmk.brains import BrainError
+    from tmk.cockpit import open_cockpit
+    from tmk.runtime import MountTooBig
+    from tmk.userfs import StateLocked
+
+    try:
+        cockpit = open_cockpit(a)
+    except (BrainError, StateLocked, MountTooBig) as e:
+        sys.exit(f"tmk-os: {e}")
+    except KeyboardInterrupt:   # the runtime ends its engine when its open is interrupted
+        sys.exit("tmk-os: interrupted")
+    web = None
+    try:
+        if a.tui and a.ui:
+            from tmk.webui import WebUI
+
+            web = WebUI(cockpit, a.ui_port).start()
+        if a.tui:
+            from tmk.tui import run_tui
+
+            def close():
+                if web:
+                    web.stop()
+                cockpit.close()
+
+            # the URL holds the token: it goes on the TUI's own screen (the terminal is taken over), not into a cockpit event
+            run_tui(cockpit, notice=f"web UI: {web.url}" if web else "", close=close)
+        else:
+            from tmk.webui import serve
+
+            serve(cockpit, port=a.ui_port)
+    finally:
+        if not a.tui:
+            print("saving...", file=sys.stderr, flush=True)     # closing writes the files and can take seconds
+        if web:
+            web.stop()
+        cockpit.close()
 
 
 def main():
@@ -131,7 +200,12 @@ def main():
     ap.add_argument("--ssh-allow-no-auth", action="store_true", help="allow a non-loopback bind without authentication (unsafe)")
     ap.add_argument("--ssh-max-sessions", type=int, default=16, help="max concurrent SSH sessions (excess are refused)")
     ap.add_argument("--ssh-host-key", default=os.path.join(".tmk_ssh", "host_key"), help="Ed25519 host key (generated if missing)")
+    cockpit_args(ap)
     a = ap.parse_args()
+    if a.net_allow and not a.net:
+        ap.error("--net-allow needs --net")
+    if not 0 <= a.ui_port <= 65535:
+        ap.error("--ui-port must be between 0 and 65535")
     if not (0.0 < a.min_gain < 1.0):
         ap.error("--min-gain must be strictly between 0 and 1")
     if a.proposer_timeout is not None and a.proposer_timeout <= 0:
@@ -164,6 +238,8 @@ def main():
         a.state_dir = default_state_dir()
     if a.state_dir and a.session:
         ap.error("--state-dir and --session are mutually exclusive")
+    if a.tui or a.ui:
+        return cockpit_main(a)
     if a.ssh:
         from tmk.ssh_server import main_ssh
 

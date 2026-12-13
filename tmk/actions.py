@@ -1,0 +1,105 @@
+"""Structured OS actions: the only thing a brain can ask the OS to do.
+
+A brain answers with one JSON object {"say": str?, "actions": [...], "more": bool?}; "more" asks for another round once the
+results of these actions are known. parse_reply() turns the raw text into validated
+Action objects or raises ActionError with a reason that can be sent back to the brain for a repair turn. Nothing here
+executes anything; tmk/cockpit.py does, and new code always goes through tc -> tas -> POST -> splice.
+
+Kinds (fields):
+  run      cmd                        one tmk-os shell line
+  build    name, source, usage?       grow a tool from Tiny C (see tc.c for the subset)
+  ui       payload                    render an interactive UI (tmk/ui_schema.py)
+  persist  path, text                 write a document to the state store
+  fetch    url                        HTTP GET, only with --net
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+
+from .selfcheck import RESERVED
+from .shell import sanitize
+from .ui_schema import UIError, validate_payload
+
+MAX_ACTIONS = 8
+MAX_CMD = 500           # kernel ARGCAP is 512
+MAX_SOURCE = 1023       # kernel FCAP is 1024 bytes per ramfs file
+MAX_DOC = 64 * 1024
+TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]{0,11}$")   # "<name>.tas" must fit the kernel's 16-byte names
+_FIELDS = {"run": ("cmd",), "build": ("name", "source"), "ui": ("payload",), "persist": ("path", "text"), "fetch": ("url",)}
+_OPTIONAL = {"build": ("usage",)}
+
+
+class ActionError(ValueError):
+    """The brain's answer is not a valid action list; the message says why."""
+
+
+@dataclass(frozen=True)
+class Action:
+    kind: str
+    args: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Reply:
+    say: str = ""
+    actions: tuple[Action, ...] = ()
+    more: bool = False
+
+
+def _json_object(text):
+    """The first JSON object in text (bare, fenced, or after some prose)."""
+    dec = json.JSONDecoder()
+    for m in re.finditer(r"\{", text or ""):
+        try:
+            obj, _ = dec.raw_decode(text, m.start())
+        except ValueError:
+            continue
+        if isinstance(obj, dict) and ("actions" in obj or "say" in obj):
+            return obj
+    raise ActionError('answer has no JSON object with "say" or "actions"')
+
+
+def validate(raw) -> Action:
+    if not isinstance(raw, dict) or raw.get("kind") not in _FIELDS:
+        raise ActionError(f"action kind must be one of {', '.join(_FIELDS)}")
+    kind = raw["kind"]
+    args = {}
+    for f in _FIELDS[kind]:
+        v = raw.get(f)
+        if f != "payload" and (not isinstance(v, str) or not v.strip()):
+            raise ActionError(f"{kind}: '{f}' must be a non-empty string")
+        args[f] = v
+    for f in _OPTIONAL.get(kind, ()):
+        if isinstance(raw.get(f), str):
+            args[f] = raw[f]
+    if kind == "run":
+        cmd = sanitize(args["cmd"]).strip()
+        if "\n" in cmd or len(cmd.encode()) > MAX_CMD:
+            raise ActionError(f"run: cmd must be one line of at most {MAX_CMD} bytes")
+        args["cmd"] = cmd
+    elif kind == "build":
+        if not TOOL_NAME.match(args["name"]) or args["name"] in RESERVED:
+            raise ActionError("build: name must match [a-z][a-z0-9_]{0,11} and not be reserved")
+        if not args["source"].isascii() or len(args["source"]) > MAX_SOURCE:
+            raise ActionError(f"build: source must be ASCII and at most {MAX_SOURCE} bytes")
+    elif kind == "ui":
+        try:
+            args["payload"] = validate_payload(args["payload"])
+        except UIError as e:
+            raise ActionError(f"ui: {e}") from None
+    elif kind == "persist" and len(args["text"].encode()) > MAX_DOC:
+        raise ActionError(f"persist: text is over {MAX_DOC} bytes")
+    return Action(kind, args)
+
+
+def parse_reply(text) -> Reply:
+    obj = _json_object(text)
+    say, actions = obj.get("say") or "", obj.get("actions") or []
+    if not isinstance(say, str) or not isinstance(actions, list):
+        raise ActionError('"say" must be a string and "actions" a list')
+    if len(actions) > MAX_ACTIONS:
+        raise ActionError(f"at most {MAX_ACTIONS} actions per answer")
+    return Reply(say, tuple(validate(a) for a in actions), more=obj.get("more") is True and bool(actions))

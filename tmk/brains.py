@@ -1,0 +1,453 @@
+"""The multi-brain router: who answers a prompt the local weights cannot, and which brain has earned the next one.
+
+A Brain turns (system, prompt, attachments) into text. It has no tools and no shell: the claude brain runs `claude -p` with
+every tool off, no settings, no project context and an empty working directory, so what a brain can do is exactly what
+tmk/actions.py lets its answer ask for. Kinds: claude (the Claude CLI), openai (any /v1/chat/completions server: llama-server,
+ollama, vLLM, Gemini's OpenAI-compatible endpoint), command (any CLI that reads the prompt on stdin).
+
+API keys are never in the config: `api_key_env` names an environment variable that is read at call time. The key is never
+stored on a Brain and never put in an error, a log, a repr or the scorecard.
+
+Registry (TOML, one [[brain]] table per brain; unknown keys are an error). cost is relative, 0 = local and free:
+
+    [[brain]]                                  # Claude Max plan through the CLI
+    name = "claude"
+    kind = "claude"
+    model = "sonnet"                           # optional; vision = true by default
+    cost = 1.0
+    [[brain]]                                  # llama-server on the 3090 or the GX10
+    name = "local"
+    kind = "openai"
+    url = "http://127.0.0.1:8080"              # /v1/chat/completions is added
+    model = "qwen3"
+    [[brain]]                                  # ollama
+    name = "ollama"
+    kind = "openai"
+    url = "http://127.0.0.1:11434/v1"
+    model = "llama3.2"
+    [[brain]]                                  # Gemini for images; the key stays in the environment
+    name = "gemini"
+    kind = "openai"
+    url = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+    model = "gemini-2.5-flash"
+    api_key_env = "GEMINI_API_KEY"
+    vision = true
+    cost = 0.3
+
+The Router keeps a scorecard per (task type, brain) and ranks by Thompson sampling, so a cheap brain that is as good as an
+expensive one wins, a clearly better brain wins nearly always, and one with few tries still gets probed now and then.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import random
+import re
+import shlex
+import shutil
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+import tomllib
+from dataclasses import dataclass, field
+from http.client import HTTPConnection, HTTPException, HTTPSConnection
+from urllib.parse import urlsplit
+
+from .evolve import (
+    MAX_RESPONSE_BYTES,
+    ProposerError,
+    _kill_group,
+    chat_completions_url,
+    check_http_url,
+)
+
+MAX_TEXT = 20_000                   # chars of one inlined text attachment
+MAX_IMAGE = 10 * 1024 * 1024
+IMAGE_TYPES = ("image/png", "image/jpeg", "image/gif", "image/webp")
+TRANSPORT = "transport:"            # BrainError text that starts like this means "could not reach it", not "answered badly"
+SCORECARD = "/sys/scorecard.json"
+KEEP_CALLS = 200
+CONNECT_TIMEOUT = 10.0              # a brain that is switched off should not hold up the prompt
+SIT_OUT = 60.0                      # seconds a brain that failed on transport is left out of rankings
+COST_PENALTY = 0.1                  # per unit of cost, against a Beta sample in 0..1
+LATENCY_PENALTY, LATENCY_CAP = 0.05, 30.0   # at most this much, reached at LATENCY_CAP average seconds
+_POLL = 0.05                        # how often a running call looks at `cancel`
+
+
+class BrainError(RuntimeError):
+    """A brain call or its config failed. The message is safe to show and log: it never holds a key. A message that starts
+    with TRANSPORT ("transport: ...") means the brain could not be reached or ran out of time; Router.record() reads that
+    from `why`, so the cockpit just passes str(error)."""
+
+
+@dataclass(frozen=True)
+class Attachment:
+    name: str
+    mime: str
+    data: bytes = field(repr=False)
+
+
+def _prepare(brain, prompt, attachments):
+    """(images, prompt with the text files appended). A brain that cannot see gets an error, never a silently dropped image."""
+    images, parts = [], [prompt]
+    for a in attachments:
+        if a.mime.startswith("image/"):
+            if not brain.vision:
+                raise BrainError(f"{brain.name} cannot look at images ({a.name}); use a vision brain")
+            if a.mime not in IMAGE_TYPES:
+                raise BrainError(f"{a.name}: {a.mime} is not supported (png, jpeg, gif or webp)")
+            if len(a.data) > MAX_IMAGE:
+                raise BrainError(f"{a.name}: image is over {MAX_IMAGE >> 20} MB")
+            images.append(a)
+            continue
+        try:
+            text = a.data.decode()
+        except UnicodeDecodeError:
+            text = None
+        if text is None or "\0" in text:
+            raise BrainError(f"{a.name}: only text files and images can be attached")
+        note = f"\n[cut: first {MAX_TEXT} of {len(text)} characters]" if len(text) > MAX_TEXT else ""
+        parts.append(f"[attached file {a.name}]\n{text[:MAX_TEXT]}{note}\n[end of {a.name}]")
+    return images, "\n\n".join(parts)
+
+
+def _b64(a):
+    return base64.b64encode(a.data).decode()
+
+
+def _run(cmd, data, cancel, timeout, who, cwd=None):
+    """Run a CLI in its own process group, feed it `data`, return stdout. Cancel or timeout kills the whole group."""
+    try:
+        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd, start_new_session=True)
+    except OSError as e:
+        raise BrainError(f"{TRANSPORT} {who}: cannot start {cmd[0]!r} ({e.strerror})") from None
+    deadline = time.monotonic() + timeout
+    with p:
+        while True:
+            try:
+                out, err = p.communicate(data, timeout=_POLL)   # a retry may not pass input again: it is already being sent
+                break
+            except subprocess.TimeoutExpired:
+                data = None
+            if cancel.is_set():
+                _kill_group(p)
+                raise BrainError(f"{who}: cancelled")
+            if time.monotonic() > deadline:
+                _kill_group(p)
+                raise BrainError(f"{TRANSPORT} {who}: timed out after {timeout:g}s")
+    if p.returncode != 0:
+        raise BrainError(f"{who}: exited {p.returncode}: {err.decode(errors='replace').strip()[:200]}")
+    return out.decode(errors="replace")
+
+
+class Brain:
+    def __init__(self, name, vision=False, cost=0.0, timeout=120.0):
+        self.name, self.vision, self.cost, self.timeout = name, vision, float(cost), float(timeout)
+
+    def __repr__(self):
+        return f"{type(self).__name__}({self.name!r})"
+
+    def ask(self, system, prompt, attachments=(), cancel=None) -> str:
+        images, prompt = _prepare(self, prompt, attachments)
+        return self._call(system, prompt, images, cancel or threading.Event())
+
+    def _call(self, system, prompt, images, cancel):
+        raise NotImplementedError
+
+
+class ClaudeBrain(Brain):
+    """`claude -p` with nothing to act with: no tools, no skills, no MCP, no settings files, no CLAUDE.md, no memory, no saved
+    session, and an empty temporary directory as cwd. It always talks stream-json, because that is the only way in for images."""
+
+    def __init__(self, name, model=None, exe="claude", vision=True, cost=1.0, timeout=120.0):
+        super().__init__(name, vision, cost, timeout)
+        self.model, self.exe = model, exe
+
+    def _call(self, system, prompt, images, cancel):
+        cmd = [self.exe, "-p", "--tools", "", "--no-session-persistence", "--disable-slash-commands", "--strict-mcp-config",
+               "--setting-sources", "", "--system-prompt", system,
+               "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
+        if self.model:
+            cmd += ["--model", self.model]
+        content = [{"type": "image", "source": {"type": "base64", "media_type": a.mime, "data": _b64(a)}} for a in images]
+        line = json.dumps({"type": "user", "message": {"role": "user", "content": content + [{"type": "text", "text": prompt}]}})
+        with tempfile.TemporaryDirectory(prefix="tmk-brain-") as empty:
+            out = _run(cmd, (line + "\n").encode(), cancel, self.timeout, self.name, cwd=empty)
+        result = None
+        for raw in out.splitlines():
+            try:
+                ev = json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(ev, dict) and ev.get("type") == "result":
+                result = ev
+        if result is None:
+            raise BrainError(f"{self.name}: claude sent no result")
+        if result.get("is_error") or not isinstance(result.get("result"), str):
+            raise BrainError(f"{self.name}: claude failed: {str(result.get('result') or result.get('subtype'))[:200]}")
+        return result["result"]
+
+
+class CommandBrain(Brain):
+    """Any CLI that reads the prompt on stdin and prints the answer. Text only."""
+
+    def __init__(self, name, command, cost=0.0, timeout=120.0):
+        super().__init__(name, False, cost, timeout)
+        self.argv = shlex.split(command)
+
+    def _call(self, system, prompt, images, cancel):
+        return _run(self.argv, f"{system}\n\n{prompt}".encode(), cancel, self.timeout, self.name).strip()
+
+
+class OpenAIBrain(Brain):
+    """OpenAI-compatible /v1/chat/completions over http.client, so that a cancel can cut the connection and a local server stops
+    generating. Redirects are refused: one could forward the key to another host."""
+
+    def __init__(self, name, url, model, api_key_env=None, vision=False, cost=0.0, timeout=120.0):
+        super().__init__(name, vision, cost, timeout)
+        self.url, self.model, self.api_key_env = chat_completions_url(check_http_url(url, "url")), model, api_key_env
+        u = urlsplit(self.url)
+        self.where = f"{u.scheme}://{u.hostname}{f':{u.port}' if u.port else ''}"   # no userinfo, no query: safe to print
+
+    def _call(self, system, prompt, images, cancel):
+        key = None
+        if self.api_key_env:
+            key = os.environ.get(self.api_key_env)
+            if not key:
+                raise BrainError(f"{self.name}: environment variable {self.api_key_env} is not set")
+        user = prompt if not images else [{"type": "text", "text": prompt}] + [
+            {"type": "image_url", "image_url": {"url": f"data:{a.mime};base64,{_b64(a)}"}} for a in images]
+        body = json.dumps({"model": self.model, "stream": False, "messages": [
+            {"role": "system", "content": system}, {"role": "user", "content": user}]}).encode()
+        headers = {"Content-Type": "application/json", "Accept": "application/json", "User-Agent": "tmk-brain/0.1"}
+        if key:
+            headers["Authorization"] = "Bearer " + key
+        status, raw = self._post(body, headers, cancel)
+        if 300 <= status < 400:
+            raise BrainError(f"{self.name}: refusing to follow the HTTP {status} redirect from {self.where}")
+        if status != 200:
+            snippet = raw.decode(errors="replace").strip()[:200]
+            raise BrainError(f"{self.name}: HTTP {status} from {self.where}: {snippet.replace(key, '***') if key else snippet}")
+        if len(raw) > MAX_RESPONSE_BYTES:
+            raise BrainError(f"{self.name}: answer is over {MAX_RESPONSE_BYTES} bytes")
+        try:
+            text = json.loads(raw)["choices"][0]["message"]["content"]
+        except (ValueError, KeyError, IndexError, TypeError):
+            raise BrainError(f"{self.name}: answer is not a chat completion") from None
+        if not isinstance(text, str) or not text.strip():
+            raise BrainError(f"{self.name}: empty answer")
+        return text
+
+    def _post(self, body, headers, cancel):
+        """(status, body). The request runs in a thread; cancel or the deadline shuts its socket down, which ends the call at
+        once and tells the server to stop. A connect that hangs (host switched off) has no socket to shut: the thread is left to its
+        own short timeout, and never sends. Error text names the exception class only, never its message."""
+        u = urlsplit(self.url)
+        conn = (HTTPSConnection if u.scheme == "https" else HTTPConnection)(u.hostname, u.port, timeout=min(CONNECT_TIMEOUT, self.timeout))
+        out, dropped = {}, threading.Event()
+
+        def work():
+            try:
+                conn.connect()
+                if dropped.is_set():
+                    return conn.close()
+                conn.sock.settimeout(self.timeout)
+                conn.request("POST", u.path + (f"?{u.query}" if u.query else ""), body, headers)
+                r = conn.getresponse()
+                out["res"] = (r.status, r.read(MAX_RESPONSE_BYTES + 1))
+            except (OSError, HTTPException) as e:
+                out["err"] = e
+
+        t = threading.Thread(target=work, daemon=True)
+        t.start()
+        deadline = time.monotonic() + self.timeout
+        while t.is_alive():
+            t.join(_POLL)
+            if t.is_alive() and (cancel.is_set() or time.monotonic() > deadline):
+                dropped.set()
+                try:
+                    if conn.sock:
+                        conn.sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                if cancel.is_set():
+                    raise BrainError(f"{self.name}: cancelled")
+                raise BrainError(f"{TRANSPORT} {self.name}: timed out after {self.timeout:g}s ({self.where})")
+        conn.close()
+        if "res" in out:
+            return out["res"]
+        e = out["err"]
+        what = "timed out" if isinstance(e, TimeoutError) else "cannot reach it"
+        raise BrainError(f"{TRANSPORT} {self.name}: {what} ({self.where}): {e.__class__.__name__}")
+
+
+_COMMON = {"name", "kind", "cost", "timeout"}
+_KEYS = {"claude": _COMMON | {"model", "exe", "vision"}, "openai": _COMMON | {"url", "model", "api_key_env", "vision"},
+         "command": _COMMON | {"command"}}
+_REQUIRED = {"claude": (), "openai": ("url", "model"), "command": ("command",)}
+_ENV_NAME = re.compile(r"^[A-Z_][A-Z0-9_]*$")
+
+
+def _brain_from(table, number, seen):
+    name = table.get("name")
+    if not isinstance(name, str) or not re.match(r"^[A-Za-z0-9_.-]{1,40}$", name):
+        raise BrainError(f"brain #{number}: 'name' must be a short word (letters, digits, _ . -)")
+    if name in seen:
+        raise BrainError(f"brain {name!r}: name is used twice")
+
+    def bad(key, why):
+        return BrainError(f"brain {name!r}: {key} {why}")
+
+    kind = table.get("kind")
+    if kind not in _KEYS:
+        raise bad("kind", f"must be one of {', '.join(_KEYS)}")
+    for key in table:
+        if key not in _KEYS[kind]:
+            raise bad(key, f"is not a key of a {kind} brain (allowed: {', '.join(sorted(_KEYS[kind]))})")
+    for key in _REQUIRED[kind]:
+        if key not in table:
+            raise bad(key, "is required")
+    for key in ("model", "exe", "url", "command", "api_key_env"):
+        if key in table and (not isinstance(table[key], str) or not table[key].strip()):
+            raise bad(key, "must be a non-empty string")
+    for key in ("cost", "timeout"):
+        v = table.get(key, 1)
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v < (key == "timeout"):
+            raise bad(key, "must be a number" + (" of at least 0" if key == "cost" else " of at least 1 second"))
+    if "vision" in table and not isinstance(table["vision"], bool):
+        raise bad("vision", "must be true or false")
+    if "api_key_env" in table and not _ENV_NAME.match(table["api_key_env"]):   # never echo it: it may be the key itself
+        raise bad("api_key_env", "must be the NAME of an environment variable such as GEMINI_API_KEY, not the key itself")
+    opts = {k: v for k, v in table.items() if k not in ("name", "kind")}
+    try:
+        if kind == "openai":
+            return OpenAIBrain(name, **opts)
+        return CommandBrain(name, **opts) if kind == "command" else ClaudeBrain(name, **opts)
+    except (ProposerError, ValueError) as e:
+        raise bad("url" if kind == "openai" else "command", f"is not usable: {e}") from None
+
+
+def load_brains(path=None) -> list[Brain]:
+    """The registry. Without a path: the claude CLI when it is on PATH, else no brains."""
+    if path is None:
+        return [ClaudeBrain("claude")] if shutil.which("claude") else []
+    try:
+        with open(path, "rb") as f:
+            doc = tomllib.load(f)
+    except OSError as e:
+        raise BrainError(f"cannot read brain config {path}: {e.strerror}") from None
+    except tomllib.TOMLDecodeError as e:
+        raise BrainError(f"brain config {path} is not valid TOML: {e}") from None
+    tables = doc.get("brain", [])
+    stray = [k for k in doc if k != "brain"]
+    if stray or not isinstance(tables, list) or not all(isinstance(t, dict) for t in tables):
+        raise BrainError(f"brain config {path}: only [[brain]] tables are allowed" + (f" (found {stray[0]!r})" if stray else ""))
+    brains = []
+    for n, t in enumerate(tables, 1):
+        brains.append(_brain_from(t, n, {b.name for b in brains}))
+    return brains
+
+
+_UI = re.compile(r"\b(table|chart|graph|plot|form|dashboard|button|buttons|ui|page|gauge|widget|visuali[sz]e)\b", re.IGNORECASE)
+_BUILD = re.compile(r"\b(write|create|add|make|build|implement|code|compile|grow|extend)\b.*\b(command|tool|verb|builtin|function|script|program)\b"
+                    r"|\b(new|custom) (command|tool|verb|builtin)\b", re.IGNORECASE)
+
+
+def classify_task(text, attachments=()) -> str:
+    """"vision" | "build" | "ui" | "command": a keyword guess, good enough to keep unlike tasks apart on the scorecard."""
+    if any(a.mime.startswith("image/") for a in attachments):
+        return "vision"
+    return "ui" if _UI.search(text) else "build" if _BUILD.search(text) else "command"
+
+
+def _clean(doc):
+    """Check a stored scorecard; raises ValueError, TypeError, KeyError or AttributeError for anything that is not one."""
+    tally = {}
+    for task, per in doc["tally"].items():
+        for name, v in per.items():
+            tries, passes, secs = int(v["tries"]), int(v["passes"]), float(v["seconds"])
+            if not 0 <= passes <= tries or secs < 0:
+                raise ValueError("bad tally")
+            tally.setdefault(str(task), {})[str(name)] = {"tries": tries, "passes": passes, "seconds": secs, "why": str(v["why"])}
+    calls = []
+    for c in doc["calls"][-KEEP_CALLS:]:
+        call = {"time": float(c["time"]), "task": str(c["task"]), "brain": str(c["brain"]), "ok": bool(c["ok"]),
+                "seconds": float(c["seconds"]), "why": str(c["why"])}
+        calls.append(dict(call, corrected=True) if c.get("corrected") else call)
+    return {"tally": tally, "calls": calls}
+
+
+class Router:
+    """Per (task, brain) tallies plus the last KEEP_CALLS calls, saved to the DocStore after every record.
+
+    rank() draws one Beta(passes + 1, fails + 1) sample per brain (Thompson sampling) and subtracts a small cost and latency
+    penalty. A brain whose last call failed on transport (see BrainError) sits out SIT_OUT seconds unless nothing else is left."""
+
+    def __init__(self, brains, store, rng=None, clock=time.time):
+        self.brains, self.store, self.rng, self.clock = list(brains), store, rng or random.Random(), clock
+        self._lock = threading.Lock()
+        self._down = {}     # brain name -> time of its last transport failure; not saved, a restart gives every brain a chance
+        try:
+            self._doc = _clean(json.loads(store.get(SCORECARD) or b""))
+        except (ValueError, TypeError, KeyError, AttributeError):
+            self._doc = {"tally": {}, "calls": []}
+
+    def _score(self, task, b):
+        t = self._doc["tally"].get(task, {}).get(b.name)
+        passes, tries, secs = (t["passes"], t["tries"], t["seconds"]) if t else (0, 0, 0.0)
+        avg = secs / tries if tries else 0.0
+        return (self.rng.betavariate(passes + 1, tries - passes + 1) - COST_PENALTY * b.cost
+                - LATENCY_PENALTY * min(avg, LATENCY_CAP) / LATENCY_CAP)
+
+    def rank(self, task, vision=False) -> list[Brain]:
+        """Best first; [] when no brain can take it."""
+        pool = [b for b in self.brains if b.vision or not vision]
+        now = self.clock()
+        pool = [b for b in pool if now - self._down.get(b.name, -SIT_OUT) >= SIT_OUT] or pool
+        with self._lock:
+            scored = [(-self._score(task, b), i, b) for i, b in enumerate(pool)]
+        return [b for _, _, b in sorted(scored, key=lambda s: s[:2])]
+
+    def record(self, brain, task, ok, seconds, why=""):
+        """`brain` is a Brain or its name. `why` is str(BrainError) for a failure, so a transport failure is spotted by its prefix."""
+        name, why, now = getattr(brain, "name", brain), (why or "")[:200], self.clock()
+        with self._lock:
+            t = self._doc["tally"].setdefault(task, {}).setdefault(name, {"tries": 0, "passes": 0, "seconds": 0.0, "why": ""})
+            t["tries"] += 1
+            t["passes"] += bool(ok)
+            t["seconds"] += float(seconds)
+            t["why"] = why
+            self._doc["calls"].append({"time": now, "task": task, "brain": name, "ok": bool(ok), "seconds": float(seconds), "why": why})
+            del self._doc["calls"][:-KEEP_CALLS]
+            if not ok and why.startswith(TRANSPORT):
+                self._down[name] = now
+            else:
+                self._down.pop(name, None)
+            self._save()
+
+    def correct_last(self) -> bool:
+        """The user retried or corrected: if the last call passed, it becomes a fail. Once; False when there is nothing to turn."""
+        with self._lock:
+            c = self._doc["calls"][-1] if self._doc["calls"] else None
+            if not c or not c["ok"]:
+                return False
+            c.update(ok=False, why="corrected by the user", corrected=True)
+            t = self._doc["tally"].get(c["task"], {}).get(c["brain"])
+            if t and t["passes"] > 0:
+                t["passes"] -= 1
+                t["why"] = c["why"]
+            self._save()
+            return True
+
+    def scores(self) -> list[dict]:
+        with self._lock:
+            return [{"task": task, "brain": name, "tries": t["tries"], "passes": t["passes"], "seconds": round(t["seconds"], 3),
+                     "avg_seconds": round(t["seconds"] / t["tries"], 3), "why": t["why"]}
+                    for task, per in sorted(self._doc["tally"].items()) for name, t in sorted(per.items())]
+
+    def _save(self):
+        self.store.put(SCORECARD, json.dumps(self._doc).encode())

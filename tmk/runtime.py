@@ -1,0 +1,610 @@
+"""The live weights behind the cockpit: one engine, one kernel session, files and grown tools that survive a restart.
+
+The session lives in the state dir of Milestone 2 (tmk/userfs.py), nothing else:
+  user-fs.tmk    files, dirs, cwd (mounted at every open) and the cockpit's documents (never mounted)
+  user-code.tmk  stamp of the Base ROM the grown tools were built against
+  code/, kernel/ the working kernel: Base ROM + grown tools, and its journal ext_tools.json
+  slots/         rollback slots
+  pending.json   write-ahead: the state-changing lines run since the last sync (replayed at open when the saved state is the
+                 one they ran on)
+  runtime.lock   flock: one process per state dir
+
+Opening (also used for a context refresh and for a dead engine) = boot, mount user-fs.tmk, re-run the pending lines.
+Syncing = write user-fs.tmk, then clear pending.json.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import re
+import shutil
+import threading
+import time
+
+from .console import instruction_count
+from .evolve import EvolvingShell, LiveKernel
+from .kernel import BASE_HELP, BUILD, ROOT, builtin_names
+from .session import changes_state
+from .shell import missing_commands, sanitize, split_records, strip_echo
+from .tas import find_frame
+from . import userfs
+from .userfs import FS_NAME, Pending, StateDir, lock_state, quote, read_saved, refresh_code_dir
+
+# kernel limits (kernel/microkernel.c): NINODE 32, NAMELEN 16, FCAP 1024, ARGCAP 512 (one input line, 511 bytes usable)
+LINE_MAX, FILE_MAX, NAME_MAX = 511, 1024, 15
+# The engine ends a session at 50M tokens (--max-gen). Both limits count from the context right after the open and keep under it:
+# past REFRESH_TOKENS more the session is synced and reopened from the state dir, which drops the scratch turns (0.1 s); one
+# turn may add up to HARD_TOKENS (half a second). Memory is about 6 MB per million tokens on the compiled circuit (550 MB on
+# the generic engine, --no-fused). Pending lines that cost more than PENDING_SYNC_TOKENS are synced.
+REFRESH_TOKENS, HARD_TOKENS, PENDING_SYNC_TOKENS = 15_000_000, 25_000_000, 3_000_000
+SESSION_TOKENS = 49_000_000
+BUILD_FIXED_TOKENS, BUILD_LINE_TOKENS = 600_000, 90_000   # measured: tc ~150k, tas ~280k, one echo line ~25k + ~1k per char
+MAX_SCAN_DIRS = 64                                        # the kernel has 32 inodes; a scan never lists more than this
+SCRATCH_C, SCRATCH_S = "/tmp/_b.c", "/tmp/_b.s"
+_PATH = re.compile(r"[A-Za-z0-9_./-]{1,200}")
+_ANY_PATH = re.compile(r"[^\x00-\x1f\x7f]{1,200}")   # details() quotes its path, so spaces and the like are fine
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
+_STAT = re.compile(r"(?P<p>.+): (?P<t>dir|file) inode=\d+ size=(?P<n>\d+)")
+
+
+class MountTooBig(RuntimeError):
+    """user-fs.tmk holds more files than a session can load at once (MOUNT_BYTE_BUDGET). Nothing was changed."""
+
+    def __init__(self, state, need):
+        super().__init__(f"{os.path.join(state.path, FS_NAME)} is too big to load: its files need {need} bytes and the limit is "
+                         f"{userfs.MOUNT_BYTE_BUDGET}. The saved files are untouched.")
+
+
+class Aborted(RuntimeError):
+    """A kernel turn was aborted (reason: "cancelled", "max_tokens" or "timeout"); the engine rolled its state back."""
+
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
+class NoProposer:
+    """Proposes nothing: an unknown command is reported, never grown with clang here."""
+    name = "none"
+
+    def propose(self, action, name, current_source=None):
+        return None
+
+
+def check_path(path):
+    if not _PATH.fullmatch(path):
+        raise ValueError(f"path {path!r}: use letters, digits and _ . / - only, at most 200 characters")
+
+
+def write_cmds(path, text):
+    """Kernel lines that write `text` into `path`: echo per text line (`>` first, `>>` after), packed with `;` into as few
+    input lines as fit. The kernel's echo always adds a newline and cannot be given less, so a long text line cannot be split:
+    ValueError says what does not fit."""
+    check_path(path)
+    bad = sorted({c for c in text if not (" " <= c <= "~" or c in "\n\t")})
+    if bad:
+        raise ValueError(f"only printable ASCII, tab and newline can be written (found {bad[0]!r})")
+    lines = text.split("\n")
+    if text.endswith("\n"):
+        lines.pop()
+    if not lines or text == "":
+        raise ValueError("nothing to write (an empty file: run 'touch <path>')")
+    size = sum(len(ln) + 1 for ln in lines)
+    if size > FILE_MAX:
+        raise ValueError(f"{size} bytes do not fit: a kernel file holds {FILE_MAX} bytes")
+    segs = [f'echo {quote(ln)} {">" if i == 0 else ">>"} {path}' for i, ln in enumerate(lines)]
+    out = []
+    for i, s in enumerate(segs):
+        if len(s) > LINE_MAX:
+            raise ValueError(f"line {i + 1} is {len(lines[i])} bytes: the kernel reads {LINE_MAX} bytes per input line and "
+                             "echo always adds a newline, so a longer line cannot be split; shorten it")
+        if out and len(out[-1]) + 1 + len(s) <= LINE_MAX:
+            out[-1] += ";" + s
+        else:
+            out.append(s)
+    return out
+
+
+def _groups(parts, sep, room=LINE_MAX):
+    """Consecutive groups of `parts` whose `sep`-joined text fits `room` bytes (one kernel input line)."""
+    out = []
+    for p in parts:
+        if len(p) > room:
+            raise ValueError(f"{p!r} is too long for one kernel line")
+        if out and len(sep.join([*out[-1], p])) <= room:
+            out[-1].append(p)
+        else:
+            out.append([p])
+    return out
+
+
+class Runtime:
+    def __init__(self, state_dir, threads=1, turn_max_tokens=30_000_000, turn_timeout_ms=0):
+        self.state = StateDir(state_dir)
+        self.notes: list[str] = []          # things the user should know (a damaged file, a failed upgrade)
+        self.threads = threads
+        # turn limits are always armed: only an armed turn has a snapshot to roll back, so only it can be cancelled
+        self.turn_max, self.turn_ms = (turn_max_tokens, turn_timeout_ms) if (turn_max_tokens or turn_timeout_ms) else (30_000_000, 0)
+        self._lock = threading.Lock()       # one run / build / details / write_file at a time
+        self._st = threading.Lock()         # tiny: what paths() / stats() / cancel() read, never held across the engine
+        self._busy = None                   # name of the running operation
+        self._op_id = 0
+        self._cancelled = 0                 # id of the last operation a cancel was asked for
+        self._cancellable = False           # True while a user-visible kernel turn may be aborted by cancel()
+        self._closed = False
+        self._dirs: dict[str, list[str]] = {}
+        self._cwd = "/"
+        self._cmds: frozenset[str] = frozenset()
+        self._tools: frozenset[str] = frozenset()
+        self._stats = {"tok_s": 0.0, "instructions": 0, "tools": 0, "weights_mb": 0.0, "post": None, "refreshes": 0}
+        self._ctx = self._base_ctx = 0
+        self.pending = Pending(self.state.pending_path)
+        self._tag = ""                      # UserFS.tag of the saved state the pending lines ran on
+        self._npend = self._pend_tokens = 0
+        self.shell = None
+        self._lockfd = lock_state(self.state)
+        try:
+            self._open()
+        except BaseException:
+            self._release()
+            if self.shell is not None:
+                self.shell.sh.kill()
+            raise
+
+    # ------------------------------------------------------------------ state dir
+    def _release(self):
+        if self._lockfd is not None:
+            os.close(self._lockfd)   # closing the descriptor drops the flock
+            self._lockfd = None
+
+    def _note(self, text):
+        if text not in self.notes:
+            self.notes.append(text)
+
+    def _open(self):
+        """A new engine from the state dir: working kernel (seeded like tmk/console.py does; EvolvingShell moves it onto a new
+        Base ROM and rebuilds the tools), user-fs.tmk mounted, then the pending lines re-run when the saved state is the one
+        they ran on. Used at start, for a context refresh and for a dead engine."""
+        st = self.state
+        if not os.path.exists(os.path.join(st.code_dir, "microkernel.bin")):
+            refresh_code_dir(st, BUILD, os.path.join(ROOT, "kernel"))
+        elif not os.path.exists(st.kernel_dir):
+            shutil.copytree(os.path.join(ROOT, "kernel"), st.kernel_dir)
+        journal = os.path.join(st.code_dir, "ext_tools.json")
+        live = LiveKernel(st.kernel_dir, st.code_dir, generation=len(json.load(open(journal))) if os.path.exists(journal) else 0)
+        self.live = live
+        self.shell = EvolvingShell(live, NoProposer(), os.path.join(st.path, "evolution.jsonl"), workers=0, threads=self.threads,
+                                   auto_optimize=False, state_dir=st, base_dir=BUILD,
+                                   turn_max_tokens=self.turn_max or None, turn_timeout_ms=self.turn_ms or None)
+        self.shell.ledger.max_failures = 0   # nothing is ever "ready" to grow or optimize
+        sh = self.shell.sh
+        if "bytes" in sh.mounted:   # the mount was refused: nothing is loaded, nothing may be written back
+            sh.kill()
+            raise MountTooBig(st, sh.mounted["bytes"])
+        self._announce(sh.mounted, self.shell)
+        self._ctx = self._base_ctx = sh.steps[-1]["context_tokens"] if sh.steps else (sh.mounted.get("context") or sh.boot["context"])
+        self._publish_kernel()
+        self._tag = read_saved(st).tag()   # the saved file, not sh.userfs: a hot swap during the open leaves a dump there
+        lines, dropped = self.pending.lines(self._tag)
+        self._npend = self._pend_tokens = 0
+        if not lines:
+            self.pending.clear()   # nothing to run again, and a stale header must not tag the next lines
+        if dropped:
+            self._note(f"{dropped} command(s) of the last session were not run again: the saved files changed after them")
+        lost = 0
+        with self._armed():
+            for ln in lines:
+                try:
+                    self._pend_tokens += self._raw(sh, ln)["generated_tokens"]
+                except Aborted:
+                    lost += 1
+                except (RuntimeError, OSError, EOFError):   # the engine died on it: it would at every start
+                    sh.kill()
+                    kept = self.pending.set_aside()
+                    self._note(f"re-running the unsaved commands of the last session stopped the engine: they are in "
+                               f"{kept}, and the session starts from the saved files")
+                    return self._open()
+        self._npend = len(lines) - lost
+        if lines:
+            self._note(f"{len(lines) - lost} unsaved command(s) of the last session were run again")
+        if lost:
+            self._note(f"{lost} unsaved command(s) of the last session ran too long and were dropped")
+            self._sync()
+        self._base_ctx = self._ctx
+        with self._armed():
+            self._scan(sh)
+
+    def _announce(self, mounted, shell):
+        """Notes in plain words for what the open found."""
+        if mounted.get("warning"):
+            self._note(mounted["warning"])
+        if mounted["errors"]:
+            self._note(f"some saved files could not be loaded ({mounted['errors'][0]}); {FS_NAME} is left as it is and is not "
+                       "written back")
+        if shell.interrupted:
+            self._note("the last session was cut off while it installed a tool: the kernel was rebuilt from the base build and "
+                       "the tools it had saved")
+        up = shell.upgrade
+        if up and up.get("prev_base_abi_hash"):
+            self._note("the base kernel changed: the grown tools were moved onto it")
+        for f in (up or {}).get("failed", []):
+            self._note(f"the tool {f.get('name')} could not be moved onto the new base kernel: {f.get('reason', '')}")
+
+    def _sync(self):
+        """user-fs.tmk <- the live ramfs, then clear the pending lines. A kill between the two is safe: the file then no longer
+        has the tag the pending lines carry, so they are dropped at the next open. A file that was mounted with errors is never
+        overwritten."""
+        sh = self.shell.sh
+        if sh.mounted["errors"]:
+            return
+        sh.sync()
+        self._tag = sh.userfs.tag()
+        self.pending.clear()
+        self._npend = self._pend_tokens = 0
+
+    def _remember(self, line, tokens):
+        """Write-ahead: a state-changing line that ran is on disk before its answer is given."""
+        self.pending.add(self._tag, line)
+        self._npend += 1
+        self._pend_tokens += tokens
+
+    def _journal(self):
+        p = os.path.join(self.live.out_dir, "ext_tools.json")
+        return json.load(open(p)) if os.path.exists(p) else []
+
+    def _publish_kernel(self):
+        """What stats(), commands() and tools() report about the weights now (after open and after a splice)."""
+        tools = [t["name"] for t in self._journal() if t.get("kind", "text") in ("text", "tas")]
+        with self._st:
+            self._tools = frozenset(tools)
+            self._cmds = frozenset(BASE_HELP) | frozenset(builtin_names(self.live.builtins)) | self._tools
+            self._stats.update(instructions=instruction_count(self.live.path("txt")) or 0, tools=len(tools),
+                               weights_mb=round(os.path.getsize(self.live.path("bin")) / 1e6, 1))
+
+    # ------------------------------------------------------------------ operations
+    @contextlib.contextmanager
+    def _op(self, name):
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("runtime is closed")
+            with self._st:
+                self._op_id += 1
+                self._busy = name
+            try:
+                yield
+            finally:
+                with self._st:
+                    self._busy, self._cancellable = None, False
+
+    @contextlib.contextmanager
+    def _armed(self):
+        """Per-turn limits on for raw turns (`sh.run(line)` with no arguments); off again after."""
+        sh = self.shell.sh
+        sh.set_limit(self._budget(), self.turn_ms)
+        try:
+            yield sh
+        finally:
+            if sh.halted is None and not sh.dead:   # an interrupted line leaves the engine mid-line: ask it nothing
+                with contextlib.suppress(OSError, RuntimeError, ValueError):
+                    sh.set_limit(0, 0)
+
+    @contextlib.contextmanager
+    def _cancellable_turns(self):
+        with self._st:
+            self._cancellable = True
+        try:
+            yield
+        finally:
+            with self._st:
+                self._cancellable = False
+
+    def _raw(self, sh, line):
+        """One kernel line outside the session: not in the history or the ledger."""
+        st = sh.run(line)
+        if st.get("aborted"):
+            raise Aborted(st["aborted"])
+        sh.history.pop()
+        sh.steps.pop()
+        self._ctx = st["context_tokens"]
+        return st
+
+    def _peek(self, sh, line):
+        """A read-only line whose turn is undone afterwards (restore): no tokens stay in the context, no pid is used."""
+        ctx = self._ctx
+        try:
+            st = self._raw(sh, line)
+            r = sh.restore()
+        finally:
+            self._ctx = ctx
+        if not r.get("ok"):
+            raise RuntimeError(f"could not undo {line!r}: {r.get('error')}")
+        return st["stdout"]
+
+    def _budget(self):
+        """Tokens one turn may use: the user's limit, but never past HARD_TOKENS: a tool that loops for ever must not end
+        the session at the engine's --max-gen."""
+        room = max(min(self._base_ctx + HARD_TOKENS, SESSION_TOKENS) - self._ctx, 100_000)
+        return min(self.turn_max, room) if self.turn_max else room
+
+    def _refresh(self, extra=0):
+        """Sync and open a fresh engine on the state dir when the context has grown past REFRESH_TOKENS, or when the engine
+        died (then the pending lines bring the session back). `extra` is what the coming operation will add."""
+        sh = self.shell.sh
+        grown = self._ctx - self._base_ctx
+        dead = sh.dead
+        if not dead and (grown <= 0 or (grown <= REFRESH_TOKENS and grown + extra <= HARD_TOKENS)):
+            return
+        if dead:
+            self._note("the engine had stopped; the session was restored from the saved files and the commands run since")
+        else:
+            with contextlib.suppress(RuntimeError, OSError, ValueError, EOFError):
+                self._sync()   # a failed sync leaves the pending lines, which the new engine runs again
+        sh.kill()   # an interrupted engine is still running
+        self._open()
+        with self._st:
+            self._stats["refreshes"] += 1
+
+    def run(self, cmd):
+        """One kernel line. {"text", "tokens", "seconds", "missing": [names not found], "aborted": None | "cancelled" | ...}.
+        An aborted line was rolled back: it never happened. ValueError for a line the kernel would cut (over LINE_MAX bytes)."""
+        if "\n" in cmd:
+            raise ValueError("one line at a time")
+        cmd = sanitize(cmd)
+        if len(cmd.encode()) > LINE_MAX:
+            raise ValueError(f"the kernel reads {LINE_MAX} bytes per line and cuts the rest: shorten the line ({len(cmd.encode())} bytes)")
+        with self._op("run"):
+            self._refresh()
+            self.shell.turn_max_tokens = self._budget()
+            with self._cancellable_turns():
+                step = self.shell.run(cmd)
+            miss = missing_commands(step["stdout"])
+            self._ctx = step["context_tokens"]
+            if not step.get("aborted"):
+                with self._st:
+                    self._stats["tok_s"] = round(step["generated_tokens"] / step["engine_seconds"]) if step["engine_seconds"] else 0
+                if step.get("tas") or step.get("persist"):
+                    self._publish_kernel()    # the line was `tas` / `persist`, which splice
+                if changes_state(cmd, miss):
+                    self._remember(cmd, step["generated_tokens"])
+                    self._rescan()
+                    self._sync_if_costly()
+            return {"text": strip_echo(step["stdout"]), "tokens": step["generated_tokens"], "seconds": round(step["wall_seconds"], 3),
+                    "missing": miss, "aborted": step.get("aborted")}
+
+    def _rescan(self):
+        """The completion cache after a line that ran and was recorded. The line happened, so a scan the watchdog or a late
+        cancel aborts is no news of it: the old cache stays."""
+        with contextlib.suppress(Aborted), self._armed() as sh:
+            self._scan(sh)
+
+    def _sync_if_costly(self):
+        if self._pend_tokens > PENDING_SYNC_TOKENS:
+            self._sync()
+
+    def write_file(self, path, text):
+        """Write text into a ramfs file (through echo lines, so the pending lines and the saved files have it).
+        ValueError when the kernel cannot hold it or refuses it."""
+        cmds = write_cmds(path, text)
+        with self._op("write_file"):
+            self._refresh(len(cmds) * BUILD_LINE_TOKENS)
+            for c in cmds:   # not cancellable: a cancel between the lines would leave half a file
+                self.shell.turn_max_tokens = self._budget()
+                step = self.shell.run(c)
+                if step.get("aborted"):
+                    raise Aborted(step["aborted"])
+                self._remember(c, step["generated_tokens"])
+                err = strip_echo(step["stdout"]).strip()
+                if err:
+                    raise ValueError(err)
+            self._ctx = step["context_tokens"]
+            self._rescan()
+            self._sync_if_costly()
+
+    def build(self, name, source):
+        """Grow a tool: write `source` (Tiny C, function `name`) to a scratch file, tc, tas (verifier, dry-run gate, POST,
+        live splice), remove the scratch files. {"ok", "stage": "name"|"write"|"tc"|"tas"|"post"|"done", "error", "post",
+        "aborted"}. The scratch lines never reach the session's replay log and the user's cwd is untouched. A grown tool
+        cannot be replaced: the kernel's dispatch chain runs the first splice of a name, so a second one would be dead code."""
+        def fail(stage, error, **kw):
+            return {"ok": False, "stage": stage, "error": error, "post": None, "aborted": None, **kw}
+        if not _NAME.fullmatch(name) or len(name) > NAME_MAX:
+            return fail("name", f"{name!r}: a tool name is a letter or _ then letters, digits, _ or -, at most {NAME_MAX} characters")
+        try:
+            cmds = write_cmds(SCRATCH_C, source)
+        except ValueError as e:
+            return fail("write", str(e))
+        with self._op("build"):
+            if name in self.commands():
+                return fail("name", f"{name!r} is already a command; a grown tool cannot be replaced (the first splice of a name "
+                                    "wins), so build it under another name")
+            self._refresh(BUILD_FIXED_TOKENS + len(cmds) * BUILD_LINE_TOKENS)
+            stage, res = "write", None
+            try:
+                with self._armed() as sh, self._cancellable_turns():
+                    for c in cmds:
+                        self._stop_if_cancelled()
+                        err = strip_echo(self._raw(sh, c)["stdout"]).strip()
+                        if err:
+                            return fail("write", err)
+                    stage = "tc"
+                    self._stop_if_cancelled()
+                    err = strip_echo(self._raw(sh, f"tc {SCRATCH_C} -n {name} -o {SCRATCH_S}")["stdout"]).strip()
+                    if err:
+                        return fail("tc", err)
+                    stage = "tas"
+                    self._stop_if_cancelled()
+                    out = self._raw(sh, f"tas {SCRATCH_S}")["stdout"]
+                    frame = find_frame(out)
+                    if frame is None:
+                        return fail("tas", strip_echo(out).strip() or "tas produced no frame")
+                    self._stop_if_cancelled()
+                    rec = self.shell.splice_frame(frame)   # verifier + dry-run gate + POST + live splice, journaled
+                    post = rec.get("post")
+                    if post is not None:
+                        with self._st:
+                            self._stats["post"] = {k: post.get(k) for k in ("ok", "why", "seed", "seconds")}
+                    if not rec.get("pass"):
+                        reason = rec.get("reason", "rejected")
+                        return fail("post" if "POST" in reason else "tas", reason, post=post,
+                                    aborted="cancelled" if "cancelled" in reason else None)
+                    self._publish_kernel()
+                    res = {"ok": True, "stage": "done", "error": "", "post": post, "aborted": None}
+            except Aborted as a:
+                return fail(stage, f"aborted ({a.reason}); nothing was changed", aborted=a.reason)
+            finally:
+                self._cleanup()
+            return res
+
+    def _cleanup(self):
+        """Remove the scratch files, whatever happened (unarmed: not cancellable). The kernel lines are not session lines."""
+        sh = self.shell.sh
+        if sh.halted is None and not sh.dead:
+            st = sh.run(f"rm {SCRATCH_C} {SCRATCH_S}")   # the .s is missing after a tc error: rm says so, nothing to do
+            if not st.get("aborted"):
+                sh.history.pop()
+                sh.steps.pop()
+                self._ctx = st["context_tokens"]
+
+    def details(self, path="."):
+        """[{"name", "type": "dir"|"file", "size"}] from the kernel's own ls and stat (one stat for all entries). A file path
+        gives one entry. FileNotFoundError for a missing path. Read-only: the turns are undone."""
+        line = f"ls {quote(path)};stat {quote(path)}"
+        if not _ANY_PATH.fullmatch(path) or len(line) > LINE_MAX:
+            raise ValueError(f"path {path!r}: at most 200 characters, no control characters")
+        with self._op("details"):
+            self._refresh()
+            with self._armed() as sh, self._cancellable_turns():
+                try:
+                    out = split_records(self._peek(sh, line))
+                    last = out[-1].split("\n", 1)[1].strip().rsplit("\n", 1)[-1] if out else ""
+                    m = _STAT.fullmatch(last)
+                    if m is None:
+                        raise FileNotFoundError(path)
+                    if m["t"] == "file":
+                        return [{"name": path.rstrip("/").rsplit("/", 1)[-1], "type": "file", "size": int(m["n"])}]
+                    names = [n for n in out[0].partition("\n")[2].split("\n") if n]
+                    base = "" if path in (".", "") else path if path.endswith("/") else path + "/"
+                    sizes = self._stat_sizes(sh, [base + n.rstrip("/") for n in names])
+                except Aborted as a:
+                    raise RuntimeError(f"details aborted ({a.reason})") from None
+            return [{"name": n.rstrip("/"), "type": "dir" if n.endswith("/") else "file", "size": sizes.get(base + n.rstrip("/"), 0)}
+                    for n in names]
+
+    def _stat_sizes(self, sh, paths):
+        """{path: size}: one `stat` over quoted paths packed under the line limit. It prints one line per path, in order, so the
+        sizes are paired by position. A path that does not fit a line has no size (0)."""
+        sizes, by_arg = {}, {quote(p): p for p in paths if len(quote(p)) + len("stat ") <= LINE_MAX}
+        for group in _groups(list(by_arg), " ", LINE_MAX - len("stat ")):
+            lines = strip_echo(self._peek(sh, "stat " + " ".join(group))).splitlines()
+            if len(lines) == len(group):
+                for arg, ln in zip(group, lines):
+                    if m := _STAT.fullmatch(ln):
+                        sizes[by_arg[arg]] = int(m["n"])
+        return sizes
+
+    def _scan(self, sh):
+        """Re-list every directory into the completion cache (read-only turns, undone), breadth first. Paths are quoted, the
+        records are paired with the requests by position, a directory whose `ls` does not fit a line is skipped, and no more
+        than MAX_SCAN_DIRS are listed, so odd names cannot make it loop."""
+        dirs, level, seen, cwd = {}, ["/"], {"/"}, "/"
+        while level and len(dirs) < MAX_SCAN_DIRS:
+            asks = ([("pwd", None)] if not dirs else []) + [(f"ls {quote(d)}", d) for d in level if len(quote(d)) + 3 <= LINE_MAX]
+            who = dict(asks)
+            for group in _groups([c for c, _ in asks], ";"):
+                for cmd, rec in zip(group, split_records(self._peek(sh, ";".join(group)))):
+                    body = rec.partition("\n")[2]
+                    if cmd == "pwd":
+                        cwd = body.strip() or "/"
+                    else:
+                        dirs[who[cmd]] = [n for n in body.split("\n") if n]
+            level = [c for d in level for n in dirs.get(d, []) if n.endswith("/") and (c := d.rstrip("/") + "/" + n[:-1]) not in seen]
+            seen.update(level)
+        with self._st:
+            self._dirs, self._cwd = dirs, cwd
+
+    # ------------------------------------------------------------------ instant answers (never touch the engine)
+    def commands(self):
+        """Everything the kernel dispatches now, grown tools included."""
+        with self._st:
+            return set(self._cmds)
+
+    def tools(self):
+        """The grown tools only (not the kernel's own commands)."""
+        with self._st:
+            return set(self._tools)
+
+    def paths(self, prefix):
+        """Completions of a path prefix from the cached listing (refreshed after every state-changing line)."""
+        with self._st:
+            dirs, cwd = self._dirs, self._cwd
+        head, sep, tail = prefix.rpartition("/")
+        head += sep
+        stack = []
+        for p in (head if head.startswith("/") else cwd + "/" + head).split("/"):
+            if p == "..":
+                stack and stack.pop()
+            elif p not in ("", "."):
+                stack.append(p)
+        return [head + n for n in dirs.get("/" + "/".join(stack), []) if n.startswith(tail)]
+
+    def stats(self):
+        with self._st:
+            return {**self._stats, "context_tokens": self._ctx, "busy": self._busy, "notes": list(self.notes)}
+
+    # ------------------------------------------------------------------ cancel / close
+    def cancel(self):
+        """Abort the running kernel turn from any thread; its state is rolled back and run() reports aborted == "cancelled".
+        False when nothing is running. A cancel never hits a later operation, but it does not end with one turn: it keeps
+        going until the operation does, so a cancel that arrives between two turns of a build, or just as one ends, stops the
+        next turn of that same build. A turn can be over before the signal reaches it, so build() also asks between its steps."""
+        with self._st:
+            if self._busy is None:
+                return False
+            op = self._cancelled = self._op_id
+        threading.Thread(target=self._cancel_until_taken, args=(op,), daemon=True).start()
+        return True
+
+    def _stop_if_cancelled(self):
+        with self._st:
+            if self._cancelled == self._op_id:
+                raise Aborted("cancelled")
+
+    def _cancel_until_taken(self, op):
+        while True:
+            with self._st:
+                if self._op_id != op or self._busy is None:
+                    return
+                if self._cancellable:
+                    self.shell.sh.cancel()   # sends nothing more for a turn it is cancelling already
+            time.sleep(0.01)
+
+    def close(self):
+        """Cancel what runs, save the session, stop the engine. Idempotent."""
+        with self._st:
+            if self._closed:
+                return {}
+            self._closed = True
+        with self._st:
+            busy = self._busy is not None
+        if busy:
+            self.cancel()
+        with self._lock:
+            try:
+                if self._npend and not self.shell.sh.dead:
+                    self._sync()   # a dead engine cannot: the pending lines bring the session back at the next open
+            finally:
+                try:
+                    return self.shell.sh.close(sync=False)
+                except (RuntimeError, OSError):   # the engine is gone already (a terminal's Ctrl+C reaches it too): all is saved
+                    self.shell.sh.kill()
+                    return {}
+                finally:
+                    self._release()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        self.close()

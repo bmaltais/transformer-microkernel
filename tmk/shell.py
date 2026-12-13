@@ -7,14 +7,17 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import tempfile
+import threading
 import time
 
 from .kernel import KERNEL_BIN, KERNEL_TXT, input_tokens
 from .runner import ENGINE, RS
 
 
+DESYNCED = "the engine was interrupted in the middle of a line: close it and start a new one"
 NAK = "\x15"  # kernel prefix of a "command not found" error (structured detection)
 UNSAFE = "\x00\x01\x04\x05\r"  # protocol bytes (0x01 = engine meta command); the kernel also drops every control byte but \t
 _NOT_FOUND = re.compile(NAK + r"([^\s\x15]+): command not found\n")
@@ -108,10 +111,20 @@ class LiveShell:
         self.history: list[str] = []
         self.steps: list[dict] = []
         self.halted = None
-        out, st = self._read_until_wait()
+        self._tl = threading.Lock()   # guards the turn state below (cancel() runs on another thread)
+        self._turn: threading.Event | None = None   # set while a line is in flight; the Event is set when it ends
+        self._turn_armed = False
+        self._limits = (0, 0)
+        self._desync = False   # an interrupted read: the engine is mid-line, so nothing it prints can be trusted
+        try:
+            out, st = self._read_until_wait()
+        except BaseException:   # Ctrl+C while booting: never leave the engine behind
+            self.kill()
+            raise
         self.boot = {"stdout": out, **st, "wall_seconds": time.time() - t0}
         self.mounted = None
         self._mount_had_errors = False
+        self._cancel_turn = None
         if self.state is not None:
             try:
                 self._mount_state(base_abi)
@@ -132,13 +145,13 @@ class LiveShell:
         from .layers import compute_base_abi_hash
         from .userfs import FS_NAME, load_slot_userfs, log, quarantine, save_userfs
 
-        bad = quarantine(self.state, "crash")
+        bad, moved = quarantine(self.state, "crash")
         fs, slot = load_slot_userfs(self.state)
         if slot:
             os.unlink(slot)   # a slot that crashes too is not retried: the next fallback takes the next slot
         atomic = base_abi or compute_base_abi_hash(KERNEL_TXT)
         save_userfs(self.state, fs, atomic)
-        warn = (f"{FS_NAME} crashed the engine during mount ({why[:160]}); moved to {bad}; mounted "
+        warn = (f"{FS_NAME} crashed the engine during mount ({why[:160]}); {moved}; mounted "
                 + (f"rollback slot {os.path.basename(slot)}" if slot else "an empty user fs"))
         log(warn)
         extra = tuple(extra_args)
@@ -171,15 +184,18 @@ class LiveShell:
 
             log(f"{FS_NAME} mounted with errors {self.mounted['errors'][:3]}; automatic write-back disabled")
 
-    def sync(self) -> dict:
-        """Atomic write-back of the live ramfs into <state_dir>/user-fs.tmk (only rewritten when it changed)."""
+    def sync(self, rotate=True) -> dict:
+        """Atomic write-back of the live ramfs into <state_dir>/user-fs.tmk (only rewritten when it changed). Refused when the
+        boot mount had errors: the ramfs then lacks files the saved state holds."""
         from .userfs import dump_live, save_userfs
 
         if self.state is None:
             raise RuntimeError("no state dir")
+        if self._mount_had_errors:
+            raise RuntimeError("not saved: the saved files did not load completely, so they are kept as they are")
         t0 = time.time()
         fs = dump_live(self)
-        changed = save_userfs(self.state, fs, self.base_abi)
+        changed = save_userfs(self.state, fs, self.base_abi, rotate=rotate)
         self.userfs = fs
         return {"entries": len(fs.entries), "changed": changed, "seconds": round(time.time() - t0, 3)}
 
@@ -196,10 +212,51 @@ class LiveShell:
                 return bytes(buf).decode("utf-8", errors="replace"), st
             buf += b
 
+    @property
+    def dead(self) -> bool:
+        """The engine process has ended, or an interrupted read left it out of step: it cannot be asked anything any more."""
+        return self._desync or self.p.poll() is not None
+
     def set_limit(self, max_tokens=0, timeout_ms=0) -> dict:
         """C++ watchdog: per-turn token / wall-time budget (0 = off). When armed the engine snapshots the KV/hull
         state at each line; an over-budget turn is aborted by restoring it (the line never happened)."""
-        return self._meta(f"limit {int(max_tokens or 0)} {int(timeout_ms or 0)}")
+        r = self._meta(f"limit {int(max_tokens or 0)} {int(timeout_ms or 0)}")
+        if r.get("ok"):
+            self._limits = (int(max_tokens or 0), int(timeout_ms or 0))
+        return r
+
+    def cancel(self) -> bool:
+        """Abort the line in flight, from any thread: the engine restores the pre-line state and run() returns
+        step["aborted"] == "cancelled", exactly like a watchdog abort. Returns True when a cancel was sent.
+        Harmless when idle or when the engine has exited (False). A turn that is not armed (no limit set) has no snapshot
+        to go back to, so it cannot be cancelled and runs to its end (False).
+        The signal can land before the engine has read and armed the line, where it is dropped on purpose (a cancel that
+        arrived while idle must never hit the next line); so it is re-sent every 50 ms until this line ends, and never
+        after: the end is set under the same lock the sends take, and the next line is only written after it.
+        Asking again for a line that is already being cancelled sends nothing more and returns True."""
+        with self._tl:
+            turn = self._turn
+            if turn is None or not self._turn_armed:
+                return False
+            if turn is self._cancel_turn:
+                return True
+            self._cancel_turn = turn
+            self._signal()
+        threading.Thread(target=self._resend, args=(turn,), daemon=True).start()
+        return True
+
+    def _signal(self):
+        try:
+            self.p.send_signal(signal.SIGUSR1)   # a no-op once the engine is reaped (Popen checks)
+        except OSError:
+            pass
+
+    def _resend(self, turn):
+        while not turn.wait(0.05):
+            with self._tl:
+                if turn.is_set():
+                    return
+                self._signal()
 
     def restore(self) -> dict:
         """Undo the last watchdog-armed turn (KV/hull state back to before that line)."""
@@ -212,21 +269,34 @@ class LiveShell:
         step["aborted"] and is not added to the history (the engine restored the pre-line state)."""
         if "\n" in line:
             raise ValueError("one line at a time")
+        if self._desync:
+            raise RuntimeError(DESYNCED)
         line = sanitize(line)
         if max_tokens or timeout_ms:
             self.set_limit(max_tokens, timeout_ms)
             try:
                 return self.run(line)
             finally:
-                if self.halted is None and self.p.poll() is None:
+                if self.halted is None and not self.dead:   # an interrupted line leaves the engine mid-line: ask it nothing
                     try:
                         self.set_limit(0, 0)
                     except (BrokenPipeError, OSError, RuntimeError, ValueError):
                         pass   # never mask the real exception of the line itself
         t0 = time.time()
-        self.p.stdin.write(line.encode("utf-8") + b"\n")
-        self.p.stdin.flush()
-        out, st = self._read_until_wait()
+        turn = threading.Event()
+        with self._tl:
+            self._turn, self._turn_armed = turn, self._limits != (0, 0)
+        try:
+            self.p.stdin.write(line.encode("utf-8") + b"\n")
+            self.p.stdin.flush()
+            out, st = self._read_until_wait()
+        except BaseException:   # KeyboardInterrupt too: the engine still works on this line, so nothing it prints next can be trusted
+            self._desync = True
+            raise
+        finally:
+            with self._tl:
+                self._turn = None
+                turn.set()
         step = {"line": line, "stdout": out, "generated_tokens": st["segment_generated"],
                 "engine_seconds": st["segment_seconds"], "context_tokens": st["context"],
                 "wall_seconds": time.time() - t0}
@@ -240,14 +310,20 @@ class LiveShell:
 
     def _meta(self, cmd: str) -> dict:
         """Engine meta command while blocked in wait_input (never injected into the kernel)."""
+        if self._desync:
+            raise RuntimeError(DESYNCED)
         if self.halted is not None:
             raise RuntimeError("session already halted")
-        self.p.stdin.write(b"\x01" + cmd.encode() + b"\n")
-        self.p.stdin.flush()
-        b = self.p.stdout.read(1)
-        if b != b"\x01":
-            raise RuntimeError(f"engine meta reply missing (got {b!r}): {self.p.stderr.read().decode(errors='replace')}")
-        return json.loads(self.p.stdout.readline())
+        try:
+            self.p.stdin.write(b"\x01" + cmd.encode() + b"\n")
+            self.p.stdin.flush()
+            b = self.p.stdout.read(1)
+            if b != b"\x01":
+                raise RuntimeError(f"engine meta reply missing (got {b!r}): {self.p.stderr.read().decode(errors='replace')}")
+            return json.loads(self.p.stdout.readline())
+        except BaseException:   # Ctrl+C in the middle of the reply: the rest of it would be read as the next answer
+            self._desync = True
+            raise
 
     def splice(self, record_path: str, program: str | None = None) -> dict:
         """Zero-replay live splice: new knot neurons go into the running engine, KV/hull state is kept."""
@@ -263,9 +339,13 @@ class LiveShell:
 
     def close(self, sync=True) -> dict:
         """EOF -> kernel reads byte 0 and halts. Returns final stats + full token trace.
-        With a state dir the ramfs is synced to user-fs.tmk first (clean exit = write-back)."""
+        With a state dir the ramfs is synced to user-fs.tmk first (clean exit = write-back). After an interrupted line the
+        engine is only killed: a dump would read that line's output as file contents."""
+        if self.dead and self.halted is None:   # interrupted or gone: nothing can be asked of it, so only end it
+            self.kill()
+            return {}
         try:
-            if sync and self.halted is None and self.state is not None and self.p.poll() is None:
+            if sync and self.halted is None and self.state is not None and not self.dead:
                 if self._mount_had_errors:   # B1: never overwrite user-fs.tmk with a truncated ramfs
                     from .userfs import FS_NAME, log
 

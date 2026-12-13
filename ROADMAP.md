@@ -17,8 +17,8 @@ Each phase has a tracking issue on GitHub (titles as they appear on the tracker)
 | Milestone | Issue | Status |
 |---|---|---|
 | M1: Fast CPU engine | [#8](https://github.com/bmaltais/transformer-microkernel/issues/8) | done (on `main` at `6a85d7b`) |
-| M2: Base ROM + `TMK2` layers + `user-fs.tmk` | [#7](https://github.com/bmaltais/transformer-microkernel/issues/7) | review fixes on `feat/layer-fs-overlay` |
-| M3: AI cockpit (`--tui`/`--ui`) + multi-brain router | [#10](https://github.com/bmaltais/transformer-microkernel/issues/10) | next |
+| M2: Base ROM + `TMK2` layers + `user-fs.tmk` | [#7](https://github.com/bmaltais/transformer-microkernel/issues/7) | done (on `main` at `cdb3422`) |
+| M3: AI cockpit (`--tui`/`--ui`) + multi-brain router | [#10](https://github.com/bmaltais/transformer-microkernel/issues/10) | in review on `feat/m3-cockpit` |
 | M4: Continual memory / reflex / consolidation layers | [#11](https://github.com/bmaltais/transformer-microkernel/issues/11) | planned |
 | M5: Autonomous self-evolution / packs | [#12](https://github.com/bmaltais/transformer-microkernel/issues/12) | planned |
 
@@ -150,7 +150,7 @@ Bit-exact engine speedups (token traces identical to the previous engine and the
   that outgrows its VRAM window runs again on the CPU.
 - [ ] Additive 32-bit word operations and superinstructions (Workstream 2 of #8): changes the Base ROM, so on its own.
 
-## Milestone 2: Base ROM + TMK2 layers + user-fs overlay ([#7](https://github.com/bmaltais/transformer-microkernel/issues/7), slim) - done on `feat/layer-fs-overlay` (pending review)
+## Milestone 2: Base ROM + TMK2 layers + user-fs overlay ([#7](https://github.com/bmaltais/transformer-microkernel/issues/7), slim) - done (on `main` at `cdb3422`)
 
 - [x] **TMK2 container** (`tmk/layers.py`): 64-byte header (magic, format/ABI version, `layer_type` BASE..PACK, 32-byte
   `base_abi_hash`, `payload_size`, 64-bit BLAKE2b checksum); size bounds-checked before the payload is read, checksum verified
@@ -163,7 +163,7 @@ Bit-exact engine speedups (token traces identical to the previous engine and the
   turns restored away by the watchdog (0 net context); mount = `mkdir`/`echo`/new `write [-a] file hex` builtin after boot,
   outside history/replay. Hot-swaps in state-dir mode carry the ramfs by dump+mount. Corrupt layer -> newest valid slot.
 - [x] **`--boot-checkpoint`**: the checkpoint holds the pristine base boot; user-fs mounts on top and never invalidates or rewrites it.
-- [x] **Review fixes (B1-B3)**: mount errors (any output line or record mismatch) fail hot_swap and disable write-back on close; <state>/kernel is refreshed from the repo ROM on a base-ABI mismatch (user builtins kept); mount is refused above MOUNT_BYTE_BUDGET injected bytes; an engine crash during mount quarantines user-fs.tmk and mounts the newest rollback slot.
+- [x] **Review fixes (B1-B3)**: mount errors (any output line or record mismatch) fail hot_swap and disable write-back on close; <state>/kernel is refreshed from the repo ROM on a base-ABI mismatch (user builtins kept); mount is refused above MOUNT_BYTE_BUDGET injected bytes (the cockpit stops with one line, nothing is written back); an engine crash during mount quarantines user-fs.tmk and mounts the newest rollback slot.
 - [x] **B3 root cause** ([#14](https://github.com/bmaltais/transformer-microkernel/issues/14)): the `output` token did not pop its operand in the interpreter graph, so
   `stack_depth` rose by one per output byte (three per typed byte). Stack slots are looked up by `-depth^2` plus a recency term; past a depth of a few thousand
   a double can no longer hold that term, and a slot returned its previous value (2 KB typed, or 3.6M tokens). Fixed in the graph; sessions now run correctly
@@ -175,8 +175,18 @@ Bit-exact engine speedups (token traces identical to the previous engine and the
 - Limits: ramfs is 32 inodes x 1 KiB; `write` refuses control bytes other than `\n`/`\t` (files never carry protocol bytes);
   `/src/builtins/*.c` are tc tools added to the ext chain, not replacements of the clang builtins.
 
-## Milestones 3-5 ([#10](https://github.com/bmaltais/transformer-microkernel/issues/10), [#11](https://github.com/bmaltais/transformer-microkernel/issues/11), [#12](https://github.com/bmaltais/transformer-microkernel/issues/12))
-M3: cockpit and multi-brain router. M4: continual memory, reflex and consolidation layers. M5: autonomous self-evolution and packs. See docs/ARCHITECTURE.md.
+## Milestone 3: cockpit ([#10](https://github.com/bmaltais/transformer-microkernel/issues/10))
+Design and contracts: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Works: both frontends on one core, the dialect layer, the brain
+router with its scorecard, images and files, growing commands through `tc`, two-way UIs and pins, `--net`, cancel with rollback.
+
+Open:
+- [ ] Replace a grown command under its own name. Today the first splice of a name wins, so `build` refuses it.
+- [ ] A save now takes 1 ms: save after every line instead of keeping `pending.json`, and read the directory tables instead of
+  running `ls` for completion.
+- [ ] `ls -l` in the kernel itself. Today the host combines the kernel's `ls` and `stat`.
+
+## Milestones 4-5 ([#11](https://github.com/bmaltais/transformer-microkernel/issues/11), [#12](https://github.com/bmaltais/transformer-microkernel/issues/12))
+M4: continual memory, reflex and consolidation layers. M5: autonomous self-evolution and packs. See docs/ARCHITECTURE.md.
 
 ### Planned TMK2 layers & modality packs ([#15](https://github.com/bmaltais/transformer-microkernel/issues/15))
 Planned, not started. Details and security invariants: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#planned-tmk2-layers--modality-packs).

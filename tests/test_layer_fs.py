@@ -293,13 +293,37 @@ def test_b1_mount_errors_detects_kernel_write_failure():
 
 
 def test_b3_mount_refuses_over_budget_without_running(tmp_path):
-    from tmk.userfs import MOUNT_BYTE_BUDGET, UserFS, mount_live
-    fs = UserFS(); fs.set_file("/home/big", b"\x01" * (MOUNT_BYTE_BUDGET))
+    fs = U.UserFS()
+    fs.set_file("/home/big", b"\x01" * U.MOUNT_BYTE_BUDGET)
+
     class NoShell:
         def run(self, *a, **k):
             raise AssertionError("must not inject")
-    m = mount_live(NoShell(), fs)
-    assert m["errors"] and m["lines"] == 0
+    m = U.mount_live(NoShell(), fs)
+    assert m["errors"] and m["lines"] == 0 and m["bytes"] > U.MOUNT_BYTE_BUDGET
+
+
+def test_a_typed_mount_reports_the_context_it_ended_with(monkeypatch):
+    fs = U.UserFS()
+    fs.set_file("/home/a", b"a\n")
+    monkeypatch.setattr(U, "_raw", lambda sh, line, undo=False: {"generated_tokens": 5, "context_tokens": 9, "stdout": ""})
+    monkeypatch.setattr(U, "mount_errors", lambda out, n: [])
+    m = U.mount_live(None, fs)
+    assert m["context"] == 9 and m["tokens"] == 5 and m["errors"] == [] and "bytes" not in m
+
+
+def test_a_slot_that_replaces_a_damaged_file_is_saved_as_the_file_again(tmp_path):
+    st = U.StateDir(str(tmp_path / "s"))
+    fs = U.UserFS(cwd="/home")
+    fs.set_dir("/home")
+    fs.set_file("/home/a", b"keep\n")
+    U.save_userfs(st, fs, H)
+    U.save_userfs(st, U.UserFS(cwd="/home", entries={**fs.entries, "/home/b": (U.K_FILE, b"2")}), H)   # slot 1 holds `fs`
+    pathlib.Path(st.fs_path).write_bytes(b"damaged")
+    got, warn = U.load_userfs(st)
+    assert got == fs and "rollback slot" in warn
+    assert U.read_saved(st) == fs and L.read_layer(st.fs_path, L.LayerType.USER_FS).base_abi_hash == H   # not empty, not gone
+    assert U.load_userfs(st) == (fs, None)                                                                 # a later open is quiet
 
 
 def test_b3_quarantine_names_unique(tmp_path):
@@ -308,7 +332,7 @@ def test_b3_quarantine_names_unique(tmp_path):
     names = set()
     for _ in range(3):
         pathlib.Path(st.fs_path).write_bytes(b"x")
-        names.add(quarantine(st, "crash"))
+        names.add(quarantine(st, "crash")[0])
     assert len(names) == 3
 
 
@@ -328,3 +352,100 @@ def test_b2_refresh_kernel_dir_upgrades_rom_keeps_user_builtins(tmp_path):
     assert (pathlib.Path(st.kernel_dir) / "microkernel.c").read_text() == "NEW"
     assert (kb / "ls.c").read_text() == "NEWLS" and (kb / "mine.c").read_text() == "USER"
     assert (kb / "builtins.txt").read_text().split() == ["ls", "mine"]
+
+
+def test_pending_set_aside_never_overwrites_an_earlier_failed_file(tmp_path):
+    p = U.Pending(str(tmp_path / "pending.json"))
+    kept = []
+    for line in ("echo one", "echo two"):
+        p.add("t", line)
+        kept.append(p.set_aside())
+    assert p.set_aside() is None and kept[0] == p.path + ".failed" and kept[1] != kept[0]
+    assert "one" in open(kept[0]).read() and "two" in open(kept[1]).read()
+
+
+def test_the_console_takes_the_cockpits_lock_and_leaves_its_unsaved_lines_alone(tmp_path):
+    from types import SimpleNamespace
+
+    from tmk.console import Console
+    opts = SimpleNamespace(state_dir=str(tmp_path / "s"), evolve=False, session=None, threads=1)
+    st = U.StateDir(opts.state_dir)
+    held = U.lock_state(st)                                                    # the cockpit is running
+    with pytest.raises(U.StateLocked):
+        Console(opts)
+    os.close(held)
+    fs = U.UserFS()
+    fs.set_file("/tmp/a", b"a\n")
+    U.save_userfs(st, fs, H)
+    U.Pending(st.pending_path).add(fs.tag(), "echo x > /tmp/a")                # lines that still match the saved files
+    with pytest.raises(U.PendingLines, match="open the cockpit once"):
+        Console(opts)
+    assert open(st.pending_path).read().count("echo x") == 1                   # not replayed, not touched
+    os.close(U.lock_state(st))                                                 # and the lock was given back
+
+
+def test_a_damaged_file_takes_the_cockpits_unsaved_lines_out_of_the_way(tmp_path):
+    """Whoever opens first after the damage (the plain console too) must not let a later open delete them."""
+    st = U.StateDir(str(tmp_path / "s"))
+    fs = U.UserFS()
+    fs.set_file("/tmp/a", b"a\n")
+    U.save_userfs(st, fs, H)
+    U.Pending(st.pending_path).add(fs.tag(), "echo x > /tmp/a")
+    pathlib.Path(st.fs_path).write_bytes(b"damaged")
+    warn = U.load_userfs(st)[1]
+    assert st.pending_path + ".failed" in warn and "echo x" in open(st.pending_path + ".failed").read()
+    assert not os.path.exists(st.pending_path)
+
+
+def _opts(path, **kw):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(**{"state_dir": str(path), "evolve": False, "session": None, "threads": 1, **kw})
+
+
+@needs_engine
+def test_an_incomplete_mount_is_never_written_back(tmp_path):
+    """Not by :sync, not by a hot swap followed by a close."""
+    from tmk.evolve import EvolvingShell, LiveKernel
+    from tmk.runtime import NoProposer
+
+    st = U.StateDir(str(tmp_path / "s"))
+    fs = U.UserFS()
+    fs.set_file("/tmp/a", b"a\n")
+    for i in range(40):                                                         # more than the 32 inodes hold
+        fs.set_file(f"/tmp/f{i}", b"x\n")
+    U.save_userfs(st, fs, L.compute_base_abi_hash(KERNEL_TXT))
+    before = pathlib.Path(st.fs_path).read_bytes()
+    U.refresh_code_dir(st, BUILD, os.path.join(ROOT, "kernel"))
+    es = EvolvingShell(LiveKernel(st.kernel_dir, st.code_dir), NoProposer(), str(tmp_path / "log"), workers=0, state_dir=st, base_dir=BUILD)
+    assert es.sh.mounted["errors"]
+    with pytest.raises(RuntimeError, match="not saved"):
+        es.sync()
+    old = es.sh
+    es.hot_swap()
+    assert es.sh is not old and es.sh.mounted["errors"]
+    with pytest.raises(RuntimeError, match="not saved"):
+        es.sync()
+    es.close()
+    assert pathlib.Path(st.fs_path).read_bytes() == before
+
+
+@needs_engine
+def test_the_console_saves_every_line_and_outlives_the_token_limit(tmp_path):
+    from tmk.console import Console
+
+    logs = []
+    con = Console(_opts(tmp_path / "s"), logs.append)
+    assert str(tmp_path / "s") in con.banner()
+    con.run("echo one > /tmp/a")
+    con.run("echo two > /tmp/b")
+    assert U.read_saved(con.state).files() == {"/tmp/a": b"one\n", "/tmp/b": b"two\n"}
+    assert len(con.state.slot_files(U.FS_NAME)) <= 1                            # one slot per session, not one per line
+    long = "echo " + "x" * 60 + ">/f;cat" + " /f" * 8 + ">/g;cat /g /g>/f;" + ("cat" + " /f" * 11 + ";") * 9
+    for _ in range(4):                                                          # about 20M tokens each; the engine ends at 50M
+        if con.live_shell.halted is None:
+            con.run(long)
+    assert con.live_shell.halted is not None
+    assert "one" in con.run("cat /tmp/a")["stdout"] and any("token limit" in m for m in logs)
+    con.close()
+    assert U.read_saved(con.state).files()["/tmp/b"] == b"two\n"

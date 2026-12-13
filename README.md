@@ -100,6 +100,41 @@ Boots one kernel session and keeps ramfs, `cwd`, processes, and KV/hull state al
 
 Interactive meta commands: `:stats`, `:ledger`, `:optimize NAME`, `:wait` (block until background workers finish), and `:quit` (or `exit` / `logout`). Pass `--verbose` for per-command token and latency stats on stderr.
 
+### The Cockpit (`--tui`, `--ui`)
+
+```bash
+uv run python run.py --tui          # in the terminal
+uv run python run.py --ui           # in a browser on this machine: open the URL it prints
+uv run python run.py --tui --ui     # both, on one session
+```
+
+Type what you like: `ls -al`, `Get-ChildItem` and `list the files with details` give the same listing without any LLM. What
+the kernel cannot do goes to a **brain**, which can run commands, grow a new command (Tiny C -> `tc` -> `tas` -> self-test ->
+live splice), draw a table, chart, form or small app, or keep a note:
+
+```
+> please make a command called dice that prints the squares of 1 to 6, then run it
+claude: Building dice, which prints the squares of 1 to 6, then running it.
+built dice (dice)
+1 4 9 16 25 36
+> show me a bar chart of the sizes of the files here
+```
+
+- **Brains:** with no setup it uses the `claude` CLI if you have it. To add a local server (llama-server, ollama, vLLM) or Gemini,
+  write `brains.toml` in the state directory; the top of [`tmk/brains.py`](tmk/brains.py) has an example. With several, the
+  router learns from a scorecard (`:brains`) which one to ask for which kind of task.
+- **Files and images:** `@path` in the terminal; drop, paste or pick in the browser. They are sent to the brain you configured.
+- **Interactive UIs** work both ways: a click or a form runs a kernel command (no LLM) or asks a brain. `:pin NAME` keeps one,
+  `:open NAME` brings it back.
+- **Keys:** Up/Down history, Ctrl+R search, Tab completion. Ctrl+C cancels the running turn and rolls the kernel back.
+- `!text` forces the kernel, `?text` forces a brain, `:help` lists the rest.
+- **State** (files, folder, grown commands, pins, notes, history) lives in `~/.local/share/tmk-os/default`, the same `--state-dir` as
+  `--interactive`. One cockpit at a time.
+- **Network is off.** `--net` enables `curl URL` (public hosts, 256 KB, 15 s). A brain may only fetch hosts you name with `--net-allow HOST`.
+
+Limits today: a kernel file holds 1 KB and the file system 32 entries; a grown command cannot be replaced under the same name. What
+you type or attach goes to the brain you configured as it is: nothing filters secrets yet.
+
 ### Self-Growing & Self-Optimizing Kernel (`--evolve`)
 
 ```bash
@@ -213,6 +248,7 @@ tmk/shell.py             LiveShell wait_input protocol and input sanitization
 tmk/console.py           Unified Console wrapper (LiveShell / EvolvingShell / --session)
 tmk/evolve.py            Evolution loop, bit-exact gate, ledger, workers, proposers
 tmk/ssh_server.py        SSH console bridge (asyncssh)
+tmk/cockpit.py           The cockpit core behind --tui (tmk/tui.py) and --ui (tmk/webui.py, tmk/web/); see docs/ARCHITECTURE.md
 engine/tmk_engine.cpp    C++ inference engine (--threads / --jobs)
 engine/fused.h           Runtime of the compiled circuit
 engine/tmk_cuda.cu       The same circuit on the GPU, one thread per batch session (optional)

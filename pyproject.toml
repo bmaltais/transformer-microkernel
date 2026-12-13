@@ -13,6 +13,7 @@ dependencies = [
     "highspy>=1.13.1,<1.14",
     "pytest>=8.0",
     "asyncssh>=2.14",
+    "textual>=8.2.8",
 ]
 
 [tool.uv.sources]
@@ -29,7 +30,7 @@ package = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-v --tb=short"
+addopts = "-v --tb=short --dist loadgroup"
 markers = [
     'slow: heavy multi-minute end-to-end test (clang rebuilds/grows, optimize passes, long engine gates, cold boots); deselect with -m "not slow"',
 ]

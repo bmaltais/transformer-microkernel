@@ -29,8 +29,6 @@ class Console:
     Thread-safe: run() / close() are serialized by a lock (shared SSH console)."""
 
     def __init__(self, opts, log=None):
-        from .kernel import BUILD, KERNEL_BIN, KERNEL_TXT, ROOT
-
         self.opts = opts
         self.log = log or (lambda m: print(m, file=sys.stderr))
         self.lock = threading.RLock()
@@ -41,12 +39,33 @@ class Console:
         self.store = None
         threads = getattr(opts, "threads", 1)
         self.state = None
+        self._saved = False   # the first save of this console keeps the state before it as a rollback slot
+        self._lockfd = None
         if getattr(opts, "state_dir", None):
-            from .userfs import StateDir
+            from .userfs import Pending, PendingLines, StateDir, lock_state, read_saved
 
             if self.session_path:
                 raise ValueError("--state-dir and --session are mutually exclusive")
             self.state = StateDir(opts.state_dir)
+            self._lockfd = lock_state(self.state)   # the same lock as the cockpit: one process per state dir
+            if n := len(Pending(self.state.pending_path).lines(read_saved(self.state).tag())[0]):
+                self._unlock()
+                raise PendingLines(f"{n} unsaved command(s) of the cockpit are waiting in {self.state.pending_path}: open the "
+                                   "cockpit once (--tui or --ui) to recover them, then start the console again")
+        try:
+            self._start(opts, threads)
+        except BaseException:
+            self._unlock()
+            raise
+
+    def _unlock(self):
+        if self._lockfd is not None:
+            os.close(self._lockfd)   # closing the descriptor drops the flock
+            self._lockfd = None
+
+    def _start(self, opts, threads):
+        from .kernel import BUILD, KERNEL_BIN, KERNEL_TXT, ROOT
+
         if self.evolve:
             from .evolve import EvolvingShell, LiveKernel, make_proposer
 
@@ -90,7 +109,10 @@ class Console:
                 from .userfs import code_artifacts_valid
 
                 abi = compute_base_abi_hash(KERNEL_TXT)
-                if code_artifacts_valid(self.state, abi):   # user tools spliced against this ROM (evolve mode built them)
+                if os.path.exists(self.state.marker):   # killed while code/ was being replaced: its files may not match
+                    self.log("[a tool was being installed when the last session ended: your tools are not loaded; start once with "
+                             "--evolve or --tui to repair them]")
+                elif code_artifacts_valid(self.state, abi):   # user tools spliced against this ROM (evolve mode built them)
                     model, program = (os.path.join(self.state.code_dir, "microkernel." + e) for e in ("bin", "txt"))
                 elif os.path.exists(self.state.code_path):
                     self.log("[the base kernel changed: your tools are not loaded; start once with --evolve to move them onto it]")
@@ -133,7 +155,9 @@ class Console:
         if self.evolve:
             evo = f"on (proposer={self.opts.proposer}, workers={self.opts.evolve_workers})"
         ses = self.session_path or "off"
-        if self.restored is not None:
+        if self.state is not None:
+            ses = self.state.path
+        elif self.restored is not None:
             ses += f" (restored {self.restored['lines']} lines)"
         return (f"tmk-os {VERSION} | generation {self.generation} | {ins} instructions baked into transformer weights\r\n"
                 f"evolve: {evo} | session: {ses}\r\n"
@@ -146,6 +170,12 @@ class Console:
         with self.lock:
             if self.closed:
                 raise RuntimeError("console is closed")
+            if self.state is not None and self.live_shell.halted is not None:
+                self.log("[the engine reached its token limit: restarted from the saved files]")
+                if self.evolve and self.sh.pool:
+                    self.sh.pool.stop()
+                self.live_shell.kill()   # everything is saved; close() would read the whole trace back
+                self._start(self.opts, getattr(self.opts, "threads", 1))
             if self.evolve:
                 st = self.sh.run(line)
             else:   # C++ watchdog per line (0 = off): an aborted line leaves no trace in the engine state
@@ -156,7 +186,18 @@ class Console:
             if self.store is not None and not self.evolve:
                 if self.store.record(line, missing=tuple(missing_commands(st["stdout"]))):
                     st["session_save_seconds"] = round(self.store.save(), 4)
+            self._save(line, st)
             return st
+
+    def _save(self, line, st):
+        """With a state dir every line that changes the files is saved at once (about 1 ms), so a kill, a dropped connection or
+        the engine's token limit costs nothing."""
+        from .session import changes_state
+
+        sh = self.live_shell
+        if self.state is None or sh.halted is not None or sh._mount_had_errors or not changes_state(line, missing_commands(st["stdout"])):
+            return
+        self._saved |= sh.sync(rotate=not self._saved)["changed"]
 
     @staticmethod
     def render(st, notes=True):
@@ -182,6 +223,8 @@ class Console:
         with self.lock:
             if self.state is None:
                 return {"error": "no --state-dir"}
+            if self.live_shell._mount_had_errors:
+                return {"error": "not saved: the saved files did not load completely, so they are kept as they are"}
             return self.sh.sync()
 
     def close(self):
@@ -190,14 +233,17 @@ class Console:
             if self.closed:
                 return {}
             self.closed = True
-            if self.evolve:
-                return self.sh.close()
             try:
-                if self.store is not None:
-                    self.store.save(self._bin, ramfs=True, program=self._program())
+                if self.evolve:
+                    return self.sh.close()
+                try:
+                    if self.store is not None:
+                        self.store.save(self._bin, ramfs=True, program=self._program())
+                finally:
+                    fin = self.sh.close()
+                return fin
             finally:
-                fin = self.sh.close()
-            return fin
+                self._unlock()
 
     def kill(self):
         """Hard stop WITHOUT taking self.lock: a hung command may hold it (SIGTERM must not deadlock).
@@ -211,3 +257,4 @@ class Console:
                 self.live_shell.kill()
             except Exception:  # noqa: BLE001
                 pass
+            self._unlock()
