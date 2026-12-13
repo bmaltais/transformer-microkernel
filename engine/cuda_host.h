@@ -26,44 +26,47 @@ struct TmkCudaRun {
 
 const char* tmk_cuda_circuit_hash(void);
 int tmk_cuda_usable(void);                               // 1 when a CUDA device can be opened
+struct TmkCudaInfo { int count; char name[256]; long long vram, vram_free; int l2_kb; };
+int tmk_cuda_info(TmkCudaInfo* out);                     // device 0, the one a run uses; 0 = ok
 int tmk_cuda_run(const TmkCudaRun* run, TmkCudaResult* results, char* err, size_t err_n);   // 0 = ok
 }
 
 #ifndef __CUDACC__
-#include <dlfcn.h>
+#include "platform.h"
 #include <cstdio>
 #include <cstdlib>
 #include <algorithm>
 #include <cstring>
 #include <string>
 #include <vector>
-#include <unistd.h>
 
 // `auto` uses the GPU from this many sessions. Measured with 345k-token sessions (bench/engine_bench.py's SCRIPT), the GPU
 // finishes a batch in about 0.45 s whatever its size up to 1000 sessions, and the CPU with `jobs` workers overtakes that at
 // about 50, 130 and 230 sessions for 1, 4 and 12 jobs. Shorter sessions cross over later; what a wrong guess costs is that 0.45 s.
-inline long cuda_auto_min_sessions(int jobs) { return 40 + 20L * std::max(1, jobs); }
+constexpr long CUDA_AUTO_BASE = 40, CUDA_AUTO_PER_JOB = 20;
+inline long cuda_auto_min_sessions(int jobs) { return CUDA_AUTO_BASE + CUDA_AUTO_PER_JOB * std::max(1, jobs); }
 
 struct CudaLib {
     void* h = nullptr;
     int (*run)(const TmkCudaRun*, TmkCudaResult*, char*, size_t) = nullptr;
+    int (*info)(TmkCudaInfo*) = nullptr;
 
     // Loads libtmk_cuda.so from the engine's own directory; empty `why` on success, else the reason.
     bool open(const char* circuit_hash, std::string& why) {
-        char exe[4096]; ssize_t k = readlink("/proc/self/exe", exe, sizeof exe - 1);
-        std::string dir = k > 0 ? std::string(exe, (size_t)k) : std::string(".");
-        dir = dir.substr(0, dir.find_last_of('/') + 1);
-        h = dlopen((dir + "libtmk_cuda.so").c_str(), RTLD_NOW | RTLD_LOCAL);
-        if (!h) { why = "libtmk_cuda.so is not built or does not load"; return false; }
-        auto hash = (const char* (*)())dlsym(h, "tmk_cuda_circuit_hash");
-        auto usable = (int (*)())dlsym(h, "tmk_cuda_usable");
-        run = (int (*)(const TmkCudaRun*, TmkCudaResult*, char*, size_t))dlsym(h, "tmk_cuda_run");
-        if (!hash || !usable || !run) { why = "libtmk_cuda.so lacks the expected entry points"; return false; }
-        if (strcmp(hash(), circuit_hash) != 0) { why = "libtmk_cuda.so was built for another circuit"; return false; }
+        std::string dir = plat::exe_path();
+        dir = dir.substr(0, dir.find_last_of("/\\") + 1);
+        h = plat::dl_open((dir + plat::CUDA_LIB).c_str());
+        if (!h) { why = std::string(plat::CUDA_LIB) + " is not built or does not load"; return false; }   // never built on Windows
+        auto hash = (const char* (*)())plat::dl_sym(h, "tmk_cuda_circuit_hash");
+        auto usable = (int (*)())plat::dl_sym(h, "tmk_cuda_usable");
+        run = (int (*)(const TmkCudaRun*, TmkCudaResult*, char*, size_t))plat::dl_sym(h, "tmk_cuda_run");
+        info = (int (*)(TmkCudaInfo*))plat::dl_sym(h, "tmk_cuda_info");
+        if (!hash || !usable || !run || !info) { why = "the CUDA library lacks the expected entry points"; return false; }
+        if (strcmp(hash(), circuit_hash) != 0) { why = "the CUDA library was built for another circuit"; return false; }
         if (!usable()) { why = "no usable CUDA device"; return false; }
         return true;
     }
-    ~CudaLib() { if (h) dlclose(h); }
+    ~CudaLib() { if (h) plat::dl_close(h); }
 };
 
 // Token names in fixed 32-byte slots, so a trace is written with one branch-free copy per token.
@@ -87,7 +90,7 @@ inline void write_trace(const char* path, const TraceNames& nm, const std::vecto
     if (nm.longest < TraceNames::SLOT) for (int i = 0; i < n; i++) { memcpy(o, &nm.slot[(size_t)toks[i] * TraceNames::SLOT], TraceNames::SLOT); o += nm.len[toks[i]]; *o++ = ' '; }
     else for (int i = 0; i < n; i++) { const std::string& s = names[toks[i]]; memcpy(o, s.data(), s.size()); o += s.size(); *o++ = ' '; }
     if (n) o[-1] = '\n';
-    FILE* f = fopen(path, "w");
+    FILE* f = fopen(path, "wb");
     if (!f) { perror(path); exit(1); }
     fwrite(buf.data(), 1, (size_t)(o - buf.data()), f);
     fclose(f);

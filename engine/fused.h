@@ -19,7 +19,7 @@
 #include <map>
 #include <new>
 #include <vector>
-#include <sys/mman.h>
+#include "platform.h"
 
 typedef long long i64;
 #define TMK_CONST static constexpr
@@ -43,14 +43,14 @@ typedef long long i64;
 template <class T> struct Lazy {   // zero-filled array whose pages cost memory only once written
     T* p = nullptr; size_t n = 0;
     void init(size_t count) {
-        n = count; void* q = mmap(nullptr, n * sizeof(T), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-        if (q == MAP_FAILED) throw std::bad_alloc();
+        n = count; void* q = plat::reserve(n * sizeof(T));
+        if (!q) throw std::bad_alloc();
         p = (T*)q;
     }
     Lazy() = default;
     Lazy(const Lazy&) = delete;
     Lazy& operator=(const Lazy&) = delete;
-    ~Lazy() { if (p) munmap(p, n * sizeof(T)); }
+    ~Lazy() { if (p) plat::release(p, n * sizeof(T)); }
 };
 
 struct Fused {
@@ -63,7 +63,7 @@ struct Fused {
     Lazy<short> hist[TMK_NHIST];
     i64 reg[TMK_NREG] = {}, sum[TMK_NSUM] = {};
     Lazy<E1> m1[TMK_NMAP]; Lazy<E2> m2[TMK_NMAP];
-    std::map<i64, E2> far[TMK_NMAP];
+    std::map<i64, E2> outside[TMK_NMAP];
     i64 lo[TMK_NMAP], hi[TMK_NMAP];               // bounds of the keys ever written inside the window
     struct Rec { int g; i64 k; E2 old; };
     std::vector<Rec> log; bool armed = false; int arm_at = 0;   // only the first overwrite of an entry older than arm_at is logged
@@ -113,7 +113,7 @@ struct Fused {
         E2 e{0, {0, 0}};
         if ((uint64_t)k < WINDOW[g != TMK_MEM]) {
             if (TMK_MAP_VALS[g] == 1) { e.at = m1[g].p[k].at; e.v[0] = m1[g].p[k].v; } else e = m2[g].p[k];
-        } else { auto it = far[g].find(k); if (it != far[g].end()) e = it->second; }
+        } else { auto it = outside[g].find(k); if (it != outside[g].end()) e = it->second; }
         return e;
     }
     void store(int g, i64 k, const E2& e) {
@@ -121,8 +121,8 @@ struct Fused {
             if (TMK_MAP_VALS[g] == 1) { m1[g].p[k].at = e.at; m1[g].p[k].v = (int)e.v[0]; } else m2[g].p[k] = e;
             if (k < lo[g]) lo[g] = k;
             if (k > hi[g]) hi[g] = k;
-        } else if (e.at) far[g][k] = e;
-        else far[g].erase(k);
+        } else if (e.at) outside[g][k] = e;
+        else outside[g].erase(k);
     }
     void keep(int g, i64 k) { E2 e = load(g, k); if (e.at <= arm_at) log.push_back({g, k, e}); }
     template <int g> inline void put1(i64 k, i64 v, int at) {
@@ -131,7 +131,7 @@ struct Fused {
             m1[g].p[k] = {at, (int)v};
             if (k < lo[g]) lo[g] = k;
             if (k > hi[g]) hi[g] = k;
-        } else far[g][k] = E2{at, {v, 0}};
+        } else outside[g][k] = E2{at, {v, 0}};
     }
     template <int g> inline void put2(i64 k, i64 v0, i64 v1, int at) {
         if (__builtin_expect(armed, 0)) keep(g, k);
@@ -139,7 +139,7 @@ struct Fused {
             m2[g].p[k] = {at, {v0, v1}};
             if (k < lo[g]) lo[g] = k;
             if (k > hi[g]) hi[g] = k;
-        } else far[g][k] = E2{at, {v0, v1}};
+        } else outside[g][k] = E2{at, {v0, v1}};
     }
     template <int g, int n> inline i64 read(i64 q) const {
         if (__builtin_expect((uint64_t)q < WINDOW[g != TMK_MEM], 1)) {
@@ -158,10 +158,10 @@ struct Fused {
         auto below = [&](i64 k) { for (k = std::min(k, hi[g]); k >= lo[g]; k--) { E2 e = load(g, k); if (e.at) { a = e; ka = k; return; } } };
         auto above = [&](i64 k) { for (k = std::max(k, lo[g]); k <= hi[g]; k++) { E2 e = load(g, k); if (e.at) { b = e; kb = k; return; } } };
         if (hi[g] >= 0) { below(q); above(q); }
-        auto it = far[g].lower_bound(q);
-        if (it != far[g].end() && (!b.at || it->first < kb)) { b = it->second; kb = it->first; }
-        it = far[g].upper_bound(q);
-        if (it != far[g].begin()) { --it; if (!a.at || it->first > ka) { a = it->second; ka = it->first; } }
+        auto it = outside[g].lower_bound(q);
+        if (it != outside[g].end() && (!b.at || it->first < kb)) { b = it->second; kb = it->first; }
+        it = outside[g].upper_bound(q);
+        if (it != outside[g].begin()) { --it; if (!a.at || it->first > ka) { a = it->second; ka = it->first; } }
         if (!a.at) return b;
         if (!b.at) return a;
         i64 da = q - ka, db = kb - q;

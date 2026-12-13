@@ -90,6 +90,15 @@ uv run python run.py --demo --threads 4 --stream
 
 With `--parallel`, each `cmd &` line forks its own session on a worker thread (replaying parent foreground setup so it gets an isolated ramfs snapshot, like `fork()`), while foreground lines and commands after `wait` run in the parent session. Add `--json` to print structured run stats.
 
+### Hardware & Offload
+
+```bash
+uv run python run.py --hardware                                     # what this machine has, and what will run where
+uv run python run.py --file jobs.sh --parallel --offload my-gpu-box  # run the batch on another machine, over ssh
+```
+
+No flag is needed: large batches go to an NVIDIA GPU when there is one, everything else (and every live shell) runs on the CPU. `--cpu` never touches the GPU, `--cuda` puts every batch on it, `--no-fastpath` is the dense oracle. `--offload HOST` (or `auto`: your first Tailscale machine with a GPU) needs `ssh HOST` to work without a password and a C++ compiler there; if it fails, the batch runs here. The engine also builds on Windows (MSYS2 g++) and macOS, from a `build-out/` made on Linux: see [Where it runs](docs/ARCHITECTURE.md).
+
 ### Live Persistent Shell (`--interactive` / `-i`)
 
 ```bash
@@ -256,6 +265,9 @@ tmk/bake.py              O(N) template-MILP Futamura weight baker
 tmk/fuse.py              Circuit compiler: baked weights -> build-out/tmk_circuit.h
 tmk/dma.py               Direct ramfs mount / dump through engine peek / poke
 tmk/runner.py            Engine driver, '&' parallel job planner, bit-exact verification
+tmk/hardware.py          Hardware probe and the --cpu / --cuda / --no-fastpath choice
+tmk/scheduler.py         Batch lanes: CPU, GPU and remote at the same time
+tmk/offload.py           Batches on a Tailscale machine over ssh (opt-in)
 tmk/shell.py             LiveShell wait_input protocol and input sanitization
 tmk/console.py           Unified Console wrapper (LiveShell / EvolvingShell / --session)
 tmk/evolve.py            Evolution loop, bit-exact gate, ledger, workers, proposers
@@ -264,6 +276,7 @@ tmk/cockpit.py           The cockpit core behind --tui (tmk/tui.py) and --ui (tm
 tmk/metrics.py, theme.py Figures of the stats panel; colours and font of an Omarchy desktop
 engine/tmk_engine.cpp    C++ inference engine (--threads / --jobs)
 engine/fused.h           Runtime of the compiled circuit
+engine/platform.h        Every OS call of the engine (Linux, macOS, Windows)
 engine/tmk_cuda.cu       The same circuit on the GPU, one thread per batch session (optional)
 run.py                   CLI entry point
 bench/phase_bench.py     Longitudinal phase benchmark -> bench/results.jsonl

@@ -197,6 +197,16 @@ Open:
   running `ls` for completion.
 - [ ] `ls -l` in the kernel itself. Today the host combines the kernel's `ls` and `stat`.
 
+## Scheduler, hardware detection, offload, Windows and macOS ([#17](https://github.com/bmaltais/transformer-microkernel/issues/17)) - in part
+Done: hardware probe and overrides, CPU/GPU/remote batch lanes, opt-in offload to a Tailscale machine, the engine on Windows and macOS with the same
+hashes as Linux (CI). See "Where it runs" in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+Open:
+- Two-tier storage (large files in host folders): needs `policy.tmk` (#15) and `memory.tmk` (#11).
+- Background users of the lanes: M5's arenas, sleep passes, voice and vision. Today only `run.py --parallel` goes through the scheduler.
+- A background CPU batch still raises the live shell's p95 from 0.5 to 0.9 ms. Pinning the live engine to a core of its own measured 0.55.
+- The CUDA backend on Windows; building weights and growing tools on Windows and macOS.
+
 ## Milestones 4-5 ([#11](https://github.com/bmaltais/transformer-microkernel/issues/11), [#12](https://github.com/bmaltais/transformer-microkernel/issues/12))
 M4: continual memory, reflex and consolidation layers. M5: autonomous self-evolution and packs. See docs/ARCHITECTURE.md.
 

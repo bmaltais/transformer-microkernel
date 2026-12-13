@@ -7,12 +7,13 @@ import hashlib
 import json
 import os
 import re
-import signal
 import subprocess
 import tempfile
 import threading
 import time
 
+from .hardware import engine_args
+from .hostos import cancel, engine_kwargs
 from .kernel import KERNEL_BIN, KERNEL_TXT, input_tokens
 from .runner import ENGINE, RS
 
@@ -108,8 +109,8 @@ class LiveShell:
             f.write(" ".join(input_tokens("")))  # empty prompt = boot the live shell
         t0 = time.time()
         self.p = subprocess.Popen(
-            [engine, model, "--threads", str(threads), *extra_args, *gen_args, *mount_args, "--program", program, "--interactive", self.tok, self.trace_path],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            [engine, model, "--threads", str(threads), *engine_args(batch=False), *extra_args, *gen_args, *mount_args, "--program", program, "--interactive", self.tok, self.trace_path],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **engine_kwargs(),
         )
         self.history: list[str] = []
         self.steps: list[dict] = []
@@ -250,7 +251,7 @@ class LiveShell:
 
     def _signal(self):
         try:
-            self.p.send_signal(signal.SIGUSR1)   # a no-op once the engine is reaped (Popen checks)
+            cancel(self.p)
         except OSError:
             pass
 

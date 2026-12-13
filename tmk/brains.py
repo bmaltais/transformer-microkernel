@@ -64,6 +64,7 @@ from .evolve import (
     chat_completions_url,
     check_http_url,
 )
+from .hostos import group_kwargs
 
 MAX_TEXT = 20_000                   # chars of one inlined text attachment
 MAX_IMAGE = 10 * 1024 * 1024
@@ -122,7 +123,7 @@ def _b64(a):
 def _run(cmd, data, cancel, timeout, who, cwd=None):
     """Run a CLI in its own process group, feed it `data`, return stdout. Cancel or timeout kills the whole group."""
     try:
-        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd, start_new_session=True)
+        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd, **group_kwargs())
     except OSError as e:
         raise BrainError(f"{TRANSPORT} {who}: cannot start {cmd[0]!r} ({e.strerror})") from None
     deadline = time.monotonic() + timeout
