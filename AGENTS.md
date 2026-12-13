@@ -13,6 +13,8 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
 ```
 - After an edit to `engine/` or `kernel/`, run `./build.sh` again: tests use `build-out/`.
 - Each engine process takes about 2 GB. `tests/conftest.py` sizes `-n auto` by free memory.
+- CI (`.github/workflows/portable.yml`) builds on Linux, Windows and macOS; `scripts/portable_check.py` must give the same hashes on all three.
+- `TMK_TEST_PEER=host uv run pytest tests/test_offload.py -k live` checks offload against a real machine.
 - `bench/phase_bench.py` is a long benchmark that appends to a tracked record. Run it only when asked.
 - A new test should need no engine when a fake will do. Mark a test `slow` when it takes over 10 s.
 
@@ -20,10 +22,11 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
 | Path | What |
 |---|---|
 | `kernel/microkernel.c`, `kernel/builtins/*.c` | the kernel and one file per command (`builtins.txt` is the dispatch order) |
-| `engine/` | `tmk_engine.cpp` (sparse engine, wait_input, live splice, watchdog, `--boot-checkpoint`, `peek`/`poke`), `fused.h` (runtime of the circuit that `tmk/fuse.py` compiles from the weights), `tmk_cuda.cu` + `cuda_host.h` (the same circuit on the GPU for batch sessions, `--device cpu\|cuda\|auto`), `fast_head.h` (exact vector CHT attention) |
+| `engine/` | `tmk_engine.cpp` (sparse engine, wait_input, live splice, watchdog, `--boot-checkpoint`, `peek`/`poke`), `fused.h` (runtime of the circuit that `tmk/fuse.py` compiles from the weights), `tmk_cuda.cu` + `cuda_host.h` (the same circuit on the GPU for batch sessions, `--device cpu\|cuda\|auto`), `fast_head.h` (exact vector CHT attention), `platform.h` (every OS call), `build.sh` (the engine's one build script: here, in CI and on an offload peer) |
 | `tmk/kernel.py`, `bake.py`, `fuse.py`, `splice.py`, `tas.py` | compile, bake, compile the weights into a circuit, splice, verify |
 | `tmk/layers.py`, `userfs.py`, `dma.py` | the `TMK2` container and the state directory (`user-fs.tmk`, `user-code.tmk`, `slots/`), and direct access to the ramfs tables |
 | `tmk/shell.py`, `session.py`, `console.py`, `ssh_server.py` | one live engine and its consoles |
+| `tmk/hardware.py`, `scheduler.py`, `offload.py`, `hostos.py` | what the machine has and the `--cpu`/`--cuda`/`--no-fastpath` choice, batch lanes (cpu, cuda, remote), batches on a tailnet peer over ssh, what differs between Linux, macOS and Windows |
 | `tmk/evolve.py`, `selfcheck.py` | growing code, its gates, and POST |
 | `tmk/cockpit.py` and its neighbours | the cockpit: see the diagram in ARCHITECTURE.md |
 | `tmk/assoc.py`, `reflex.py`, `memory.py` | M4: the associative layer (`TMK2` files `reflex.tmk`, `memory.tmk` in the state dir) and the two layers on it. The lookup runs on the host. |
@@ -48,6 +51,11 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
    or whole text), writes the files first and the in-memory layer last, and must reach the layer files, their rollback slots and quarantined copies
    (and delete the undecodable ones), the history and the cockpit's in-memory turns. A change of the facts puts every reflex on probation.
 9. **State-dir isolation.** User state (`--state-dir`, default `$XDG_DATA_HOME/tmk-os/default`) lives outside the repo. Never overwrite `user-fs.tmk` with a partial state: a failed mount disables write-back, and a bad layer is quarantined under a unique name.
+
+9. **One place per machine question.** Every engine start takes its device and fastpath flags from `hardware.engine_args()`: never thread a
+   parameter for them. An OS-specific call goes in `engine/platform.h` or `tmk/hostos.py`. The engine reads and writes files as bytes.
+10. **Offload is opt-in.** Nothing contacts another machine unless the user gave `--offload` or `$TMK_OFFLOAD`, and a peer's reply is checked
+    before it is used.
 
 ## Known limits
 - ramfs: 32 inodes x 128 KiB per file (FCAP), pipes 128 KiB, command line 511 bytes. The buffers sit at fixed addresses from 0x20000

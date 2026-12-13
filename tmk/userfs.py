@@ -24,7 +24,6 @@ log. cache/ also holds the post-mount checkpoints (mount-<tag>.ckpt, newest two)
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import hashlib
 import json
 import os
@@ -34,6 +33,7 @@ import sys
 import threading
 import time
 
+from .hostos import try_lock
 from .layers import LayerError, LayerType, atomic_write, encode_layer, fsync_dir, read_layer, unique_suffix
 
 FS_NAME, CODE_NAME = "user-fs.tmk", "user-code.tmk"
@@ -64,11 +64,11 @@ class StateLocked(RuntimeError):
 
 
 def lock_state(state):
-    """Take the one-process-per-state-dir lock (flock on runtime.lock); returns the descriptor, and closing it drops the lock.
+    """Take the one-process-per-state-dir lock (runtime.lock); returns the descriptor, and closing it drops the lock.
     The cockpit and the console both take it, so they cannot write the same state dir at once."""
     fd = os.open(os.path.join(state.path, "runtime.lock"), os.O_RDWR | os.O_CREAT, 0o644)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try_lock(fd)
     except OSError:
         os.close(fd)
         raise StateLocked(f"{state.path} is in use by another tmk-os process") from None
@@ -473,10 +473,10 @@ def dump_live(sh) -> UserFS:
     dump turn is read-only and restored away afterwards (zero net context growth). tmk/dma.py reads the tables directly
     when it can."""
     from . import dma
-    from .splice import parse_wfs_frames
 
     if (direct := dma.dump(sh)) is not None:
         return direct
+    from .splice import parse_wfs_frames   # numpy: only the typed fallback needs it
     fs = UserFS()
     queue = ["/"]
     while queue:
