@@ -380,20 +380,20 @@ _REFLEX = [
 
 
 def _english(line):
-    t = re.sub(r"\s+", " ", line.strip().lower()).rstrip(".?! ")
+    t = re.sub(r"\s+", " ", line.strip()).rstrip(".?! ")   # case is kept: a path may need it
     for pat, cmd in _REFLEX:
-        if re.fullmatch(pat, t):
+        if re.fullmatch(pat, t, re.I):
             return Intent("run", cmd, "english")
-    m = re.fullmatch(_LIST + r"(.*)", t)
+    m = re.fullmatch(_LIST + r"(.*)", t, re.I)
     if not m:
         return None
     rest = m.group(1)
-    d = re.search(_DETAILS, rest)
+    d = re.search(_DETAILS, rest, re.I)
     if d:
         rest = rest[:d.start()] + rest[d.end():]
-    w = re.fullmatch(_WHERE, rest)
+    w = re.fullmatch(_WHERE, rest, re.I)
     path = w and w.group("path")
-    if not w or (path is not None and (path in ("folder", "directory", "dir", "the", "here") or _path(path) is None)):
+    if not w or (path is not None and (path.lower() in ("folder", "directory", "dir", "the", "here") or _path(path) is None)):
         return None
     if d:
         return Intent("details", path or ".", "english")

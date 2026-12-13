@@ -134,3 +134,8 @@ def test_curl_inside_a_longer_line_is_not_a_fetch():
     assert got("curl http://a.b | head", KNOWN | {"curl"}) == run("curl http://a.b | head")
     assert got("curl http://a.b | head")[0] == ASK
     assert got("curl http://a.b > f")[0] == ASK
+
+
+def test_english_keeps_the_case_of_a_path():
+    assert interpret("Show files in Notes WITH details", KNOWN) == Intent("details", "Notes", "english")
+    assert interpret("List files in /Tmp", KNOWN).text == "ls /Tmp"
