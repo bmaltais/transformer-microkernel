@@ -106,7 +106,9 @@ class LiveShell:
         out, st = self._read_until_wait()
         self.boot = {"stdout": out, **st, "wall_seconds": time.time() - t0}
         self.mounted = None
+        self.parked: dict[str, bytes] = {}   # files that did not fit the mount: they stay in user-fs.tmk, carried over by sync()
         self._mount_had_errors = False
+        self._cancel_turn = None
         if self.state is not None:
             try:
                 self._mount_state(base_abi)
@@ -155,23 +157,36 @@ class LiveShell:
 
         self.base_abi = base_abi or compute_base_abi_hash(KERNEL_TXT)
         fs, warn = load_userfs(self.state)
-        self.mounted = mount_live(self, fs)
-        self.mounted["warning"] = warn
-        self.userfs = fs
-        self._mount_had_errors = bool(self.mounted["errors"])
+        m = mount_live(self, fs)
+        m["warning"] = warn
+        self.adopt(fs, m)
         if self._mount_had_errors:
             from .userfs import FS_NAME, log
 
             log(f"{FS_NAME} mounted with errors {self.mounted['errors'][:3]}; automatic write-back disabled")
 
+    def adopt(self, fs, mounted):
+        """`fs` is what this engine's ramfs was built from, `mounted` the stats of that mount."""
+        self.userfs, self.mounted = fs, mounted
+        self.parked = {p: fs.files()[p] for p in mounted.get("parked", ())}
+        self._mount_had_errors = bool(mounted["errors"])
+
+    def dump(self):
+        """The live ramfs as a UserFS, with the parked files put back (documents stay unknown: save_userfs keeps them)."""
+        from .userfs import carry_parked, dump_live
+
+        fs = dump_live(self)
+        carry_parked(fs, self.parked)
+        return fs
+
     def sync(self) -> dict:
         """Atomic write-back of the live ramfs into <state_dir>/user-fs.tmk (only rewritten when it changed)."""
-        from .userfs import dump_live, save_userfs
+        from .userfs import save_userfs
 
         if self.state is None:
             raise RuntimeError("no state dir")
         t0 = time.time()
-        fs = dump_live(self)
+        fs = self.dump()
         changed = save_userfs(self.state, fs, self.base_abi)
         self.userfs = fs
         return {"entries": len(fs.entries), "changed": changed, "seconds": round(time.time() - t0, 3)}
@@ -204,11 +219,15 @@ class LiveShell:
         to go back to, so it cannot be cancelled and runs to its end (False).
         The signal can land before the engine has read and armed the line, where it is dropped on purpose (a cancel that
         arrived while idle must never hit the next line); so it is re-sent every 50 ms until this line ends, and never
-        after: the end is set under the same lock the sends take, and the next line is only written after it."""
+        after: the end is set under the same lock the sends take, and the next line is only written after it.
+        Asking again for a line that is already being cancelled sends nothing more and returns True."""
         with self._tl:
             turn = self._turn
             if turn is None or not self._turn_armed:
                 return False
+            if turn is self._cancel_turn:
+                return True
+            self._cancel_turn = turn
             self._signal()
         threading.Thread(target=self._resend, args=(turn,), daemon=True).start()
         return True

@@ -292,14 +292,66 @@ def test_b1_mount_errors_detects_kernel_write_failure():
     assert mount_errors(ok, 3)   # dropped command
 
 
-def test_b3_mount_refuses_over_budget_without_running(tmp_path):
-    from tmk.userfs import MOUNT_BYTE_BUDGET, UserFS, mount_live
-    fs = UserFS(); fs.set_file("/home/big", b"\x01" * (MOUNT_BYTE_BUDGET))
-    class NoShell:
-        def run(self, *a, **k):
-            raise AssertionError("must not inject")
-    m = mount_live(NoShell(), fs)
-    assert m["errors"] and m["lines"] == 0
+def test_b3_mount_over_budget_parks_the_rest_instead_of_refusing(monkeypatch):
+    monkeypatch.setattr(U, "MOUNT_BYTE_BUDGET", 300)
+    fs = U.UserFS(cwd="/home/u")
+    for d in ("/home", "/home/u", "/home/u/sub"):
+        fs.set_dir(d)
+    fs.set_file("/home/u/tiny", b"x\n")
+    fs.set_file("/home/u/mid", b"m" * 60 + b"\n")
+    fs.set_file("/home/u/big", b"b" * 400 + b"\n")
+    fs.set_file("/home/u/bigger", b"c" * 500 + b"\n")
+    cmds, parked = U.plan_mount(fs)
+    assert parked == ["/home/u/big", "/home/u/bigger"]                      # smallest first; the first misfit parks the rest
+    assert cmds[:2] == ['mkdir "/home/u"', 'mkdir "/home/u/sub"'] and cmds[-1] == 'cd "/home/u"'   # every dir and the cwd stay
+    assert any("tiny" in c for c in cmds) and any("mid" in c for c in cmds) and not any("big" in c for c in cmds)
+    ran = []
+    monkeypatch.setattr(U, "_raw", lambda sh, line, undo=False: ran.append(line) or {"generated_tokens": 5, "context_tokens": 9, "stdout": ""})
+    monkeypatch.setattr(U, "mount_errors", lambda out, n: [])
+    m = U.mount_live(None, fs)
+    assert m["parked"] == parked and m["errors"] == [] and m["lines"] == len(ran) and m["context"] == 9
+    fs.set_file("/home/u/big", b"b" * 400 + b"\n")
+    monkeypatch.setattr(U, "MOUNT_BYTE_BUDGET", 10)                         # not even the dirs fit: all files parked, none refused
+    assert len(U.plan_mount(fs)[1]) == 4
+
+
+def test_parked_files_are_put_back_into_a_dump_and_the_live_file_wins():
+    dump = U.UserFS(cwd="/home/u")
+    dump.set_dir("/home")
+    dump.set_file("/home/u/new", b"live\n")                                  # a file the user made at a parked path
+    parked = {"/home/u/new": b"old\n", "/home/u/big": b"b" * 9, "/deep/er/still": b"s"}
+    U.carry_parked(dump, parked)
+    assert dump.files() == {"/home/u/new": b"live\n", "/home/u/big": b"b" * 9, "/deep/er/still": b"s"}
+    assert {"/home/u", "/deep", "/deep/er"} <= set(dump.entries) and dump.entries["/deep"][0] == U.K_DIR   # the next mount can create them
+    assert dump.tag() == U.UserFS(dump.entries, dump.cwd, {"/ui/x": b"1"}).tag()                          # documents are not in the tag
+
+
+@needs_engine
+@pytest.mark.slow
+def test_hot_swap_and_sync_carry_parked_files(tmp_path, monkeypatch):
+    from test_self_validate import live_copy
+    from tmk.evolve import EvolvingShell, make_proposer
+    from tmk.shell import strip_echo
+
+    monkeypatch.setattr(U, "MOUNT_BYTE_BUDGET", 200)
+    sd = U.StateDir(tmp_path / "state")
+    fs = U.UserFS(cwd="/home")
+    fs.set_dir("/home")
+    fs.set_file("/home/a", b"a\n")
+    fs.set_file("/home/b", b"b" * 150 + b"\n")
+    fs.set_file("/home/c", b"c" * 160 + b"\n")
+    U.save_userfs(sd, fs, L.compute_base_abi_hash(KERNEL_TXT))
+    live, tmp = live_copy()
+    sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9, state_dir=sd)
+    assert sh.sh.mounted["parked"] == ["/home/b", "/home/c"] and strip_echo(sh.run("cat a")["stdout"]) == "a\n"
+    sh.run("echo more >> a")
+    sw = sh.hot_swap()                                                      # a new engine from a dump of the old one
+    assert sh.sh.parked.keys() == {"/home/b", "/home/c"} and sw["replay_tokens"] > 0
+    assert strip_echo(sh.run("cat a")["stdout"]) == "a\nmore\n"
+    sh.sync()
+    saved = U.load_userfs(sd)[0].files()
+    assert saved["/home/a"] == b"a\nmore\n" and saved["/home/b"] == fs.files()["/home/b"] and saved["/home/c"] == fs.files()["/home/c"]
+    sh.close()
 
 
 def test_b3_quarantine_names_unique(tmp_path):

@@ -4,13 +4,15 @@ Base ROM  = the repo-owned build (build-out/microkernel.{txt,bin,ksyms.json}): i
             updated by 'git pull' + ./build.sh. Never written by a user session in state-dir mode.
 State dir = $TMK_STATE_DIR, else $XDG_DATA_HOME/tmk-os/default (XDG default ~/.local/share), or --state-dir PATH;
             outside the repo:
-  user-fs.tmk    TMK2 USER_FS layer: the ramfs (dirs, files incl. /src/*.c, /src/builtins/*.c, /etc/memory) + cwd
+  user-fs.tmk    TMK2 USER_FS layer: the ramfs (dirs, files incl. /src/*.c, /src/builtins/*.c, /etc/memory) + cwd, and
+                 host documents (K_DOC: the cockpit's /ui and /memory) that are never mounted
   user-code.tmk  TMK2 USER_CODE layer: user tools compiled in-weights from /src (tc -> tas -> live splice), stamped
                  with the base_abi_hash of the ROM they were built against
   code/          working kernel = Base ROM + spliced user tools (evolve mode; ext_tools.json journal)
   kernel/        kernel sources for clang grows in evolve mode (copied from the repo once)
   slots/         rollback slots: the previous user-fs.tmk / user-code.tmk generations (newest SLOTS kept)
   cache/         post-boot engine checkpoints of the base kernel (--boot-checkpoint)
+  pending.json   write-ahead of the cockpit runtime (Pending); splicing: marker while the files of code/ are replaced
 
 user-fs.tmk payload is sparse and address-keyed: one entry per live path (the ramfs address), sorted. Overwriting a
 file replaces its entry, deleting removes it; each sync rewrites the layer atomically from the live table, so the
@@ -20,25 +22,28 @@ mkdir / echo / write builtins; nothing is added to the shell history or replay l
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import json
 import os
 import shutil
 import struct
 import sys
+import threading
 import time
 
-from .layers import LayerError, LayerType, atomic_write, encode_layer, read_layer, unique_suffix
+from .layers import LayerError, LayerType, atomic_write, encode_layer, fsync_dir, read_layer, unique_suffix
 
 FS_NAME, CODE_NAME = "user-fs.tmk", "user-code.tmk"
 SLOTS = 3
-K_DIR, K_FILE = 0, 1
+K_DIR, K_FILE, K_DOC = 0, 1, 2   # K_DOC: a host document (cockpit /ui, /memory) that lives in the layer and is never mounted
 LINE_MAX = 440   # bytes per injected command line (kernel line buffer is 511)
 BASE_DIRS = ("/tmp", "/home")
 UFS_MAGIC = b"UFS1"
-# A mounted byte costs about 1,200 tokens, and the engine holds about 0.5 GB per million tokens and ends a session at 50M
-# (--max-gen): this budget is about 10 GB and two minutes. A larger mount is refused up front (user-fs.tmk untouched, no
-# write-back).
-MOUNT_BYTE_BUDGET = 16_000
+# Mounting costs about 1,100 to 2,200 tokens per injected byte (measured: 1.7M tokens and 13 s for 1.5 KB of echo lines), the
+# engine holds about 0.55 GB per million tokens and ends a session at 50M (--max-gen). This budget is at most 4.4M tokens: 2.5 GB
+# and 35 s. What does not fit is parked: it stays in user-fs.tmk, unmounted, and every write-back carries it over.
+MOUNT_BYTE_BUDGET = 2_000
 
 
 def default_state_dir():
@@ -58,6 +63,9 @@ class StateDir:
         self.path = os.path.abspath(os.path.expanduser(path or default_state_dir()))
         for d in ("", "slots", "cache"):
             os.makedirs(os.path.join(self.path, d), exist_ok=True)
+        self.lock = threading.RLock()   # user-fs.tmk is read-modified-written by the runtime (sync) and by the document store
+        self.marker = os.path.join(self.path, "splicing")   # present while the files of code/ are being replaced
+        self.pending_path = os.path.join(self.path, "pending.json")
         self.fs_path = os.path.join(self.path, FS_NAME)
         self.code_path = os.path.join(self.path, CODE_NAME)
         self.code_dir = os.path.join(self.path, "code")
@@ -83,14 +91,17 @@ class StateDir:
 
 # ------------------------------------------------------------------ USER_FS payload
 class UserFS:
-    """Sparse address-keyed ramfs table: path -> (kind, bytes)."""
+    """Sparse address-keyed ramfs table: path -> (kind, bytes), plus the host documents of the layer (never mounted).
+    docs None = unknown: save_userfs keeps the documents the file already holds."""
 
-    def __init__(self, entries=None, cwd="/"):
+    def __init__(self, entries=None, cwd="/", docs=None):
         self.entries: dict[str, tuple[int, bytes]] = dict(entries or {})
         self.cwd = cwd
+        self.docs: dict[str, bytes] | None = None if docs is None else dict(docs)
 
     def __eq__(self, other):
-        return isinstance(other, UserFS) and self.entries == other.entries and self.cwd == other.cwd
+        return (isinstance(other, UserFS) and self.entries == other.entries and self.cwd == other.cwd
+                and (self.docs or {}) == (other.docs or {}))
 
     def set_file(self, path, data: bytes):
         self.entries[path] = (K_FILE, bytes(data))
@@ -105,11 +116,15 @@ class UserFS:
     def files(self):
         return {p: d for p, (k, d) in self.entries.items() if k == K_FILE}
 
+    def tag(self) -> str:
+        """Identity of the mountable state (files, dirs, cwd): what a write-ahead line was run on. Documents are not in it."""
+        return hashlib.sha256(UserFS(self.entries, self.cwd).encode()).hexdigest()
+
     def encode(self) -> bytes:
         cw = self.cwd.encode()
-        out = [UFS_MAGIC, struct.pack("<IH", len(self.entries), len(cw)), cw]
-        for p in sorted(self.entries):
-            k, d = self.entries[p]
+        items = [(p, k, d) for p, (k, d) in self.entries.items()] + [(p, K_DOC, d) for p, d in (self.docs or {}).items()]
+        out = [UFS_MAGIC, struct.pack("<IH", len(items), len(cw)), cw]
+        for p, k, d in sorted(items, key=lambda i: i[:2]):
             pb = p.encode()
             out += [struct.pack("<BHI", k, len(pb), len(d)), pb, d]
         return b"".join(out)
@@ -123,15 +138,18 @@ class UserFS:
             o = 10
             cwd = b[o:o + cl].decode()
             o += cl
-            fs = cls(cwd=cwd or "/")
+            fs = cls(cwd=cwd or "/", docs={})
             for _ in range(n):
                 k, pl, dl = struct.unpack_from("<BHI", b, o)
                 o += 7
-                if k not in (K_DIR, K_FILE) or o + pl + dl > len(b):
+                if k not in (K_DIR, K_FILE, K_DOC) or o + pl + dl > len(b):
                     raise LayerError("USER_FS payload: entry out of bounds")
                 p = b[o:o + pl].decode()
                 o += pl
-                fs.entries[p] = (k, b[o:o + dl])
+                if k == K_DOC:
+                    fs.docs[p] = b[o:o + dl]
+                else:
+                    fs.entries[p] = (k, b[o:o + dl])
                 o += dl
         except (struct.error, UnicodeDecodeError) as e:
             raise LayerError(f"USER_FS payload: {e}") from None
@@ -160,6 +178,11 @@ def load_slot_userfs(state: StateDir):
 def load_userfs(state: StateDir):
     """(UserFS, warning). A corrupt / truncated user-fs.tmk is moved aside and the newest valid rollback slot is
     used (else an empty fs); user data is never silently overwritten."""
+    with state.lock:
+        return _load_userfs(state)
+
+
+def _load_userfs(state: StateDir):
     if not os.path.exists(state.fs_path):
         return UserFS(), None
     try:
@@ -180,16 +203,78 @@ def load_userfs(state: StateDir):
         return UserFS(), warn
 
 
-def save_userfs(state: StateDir, fs: UserFS, base_abi_hash) -> bool:
-    """Atomic write-back (temp + fsync + rename) when the content changed; the previous generation becomes slot 1."""
-    data = encode_layer(LayerType.USER_FS, fs.encode(), base_abi_hash)
-    if os.path.exists(state.fs_path):
-        with open(state.fs_path, "rb") as f:
-            if f.read() == data:
-                return False
-        state.rotate(state.fs_path)
-    atomic_write(state.fs_path, data)
-    return True
+def _stored_abi(state: StateDir):
+    """The base_abi_hash the file was stamped with (a document write keeps it), else the repo ROM's."""
+    try:
+        return read_layer(state.fs_path, LayerType.USER_FS).base_abi_hash
+    except (LayerError, OSError):
+        from .kernel import KERNEL_TXT
+        from .layers import compute_base_abi_hash
+
+        return compute_base_abi_hash(KERNEL_TXT)
+
+
+def save_userfs(state: StateDir, fs: UserFS, base_abi_hash=None) -> bool:
+    """Atomic write-back (temp + fsync + rename) when the content changed; the previous generation becomes slot 1.
+    fs.docs None keeps the documents the file holds; base_abi_hash None keeps its stamp."""
+    with state.lock:
+        if fs.docs is None:
+            try:
+                docs = UserFS.decode(read_layer(state.fs_path, LayerType.USER_FS).payload).docs
+            except (LayerError, OSError):
+                docs = {}
+            fs = UserFS(fs.entries, fs.cwd, docs)
+        data = encode_layer(LayerType.USER_FS, fs.encode(), base_abi_hash if base_abi_hash is not None else _stored_abi(state))
+        if os.path.exists(state.fs_path):
+            with open(state.fs_path, "rb") as f:
+                if f.read() == data:
+                    return False
+            state.rotate(state.fs_path)
+        atomic_write(state.fs_path, data)
+        return True
+
+
+class Pending:
+    """The write-ahead file: one JSON header with the tag of the state the lines ran on (UserFS.tag), then one JSON string per
+    line, each after a newline and fsynced (a torn last line is skipped). A tag that does not match the saved state means a sync
+    wrote user-fs.tmk and died before clearing this file: the lines are in it already, so they are dropped, never run twice."""
+
+    def __init__(self, path):
+        self.path = path
+
+    def lines(self, tag):
+        """(lines to re-run, lines dropped)."""
+        try:
+            with open(self.path) as f:
+                rows = [ln for ln in f.read().split("\n") if ln.strip()]
+        except OSError:
+            return [], 0
+        lines = []
+        for r in rows[1:]:
+            try:
+                lines.append(json.loads(r))
+            except ValueError:
+                pass
+        try:
+            same = json.loads(rows[0]).get("tag") == tag
+        except (ValueError, IndexError, AttributeError):
+            same = False
+        return (lines, 0) if same else ([], len(lines))
+
+    def add(self, tag, line):
+        new = not os.path.exists(self.path)
+        with open(self.path, "a") as f:
+            if new:
+                f.write(json.dumps({"tag": tag}))
+            f.write("\n" + json.dumps(line))
+            f.flush()
+            os.fsync(f.fileno())
+        if new:
+            fsync_dir(os.path.dirname(self.path))
+
+    def clear(self):
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(self.path)
 
 
 # ------------------------------------------------------------------ USER_CODE payload
@@ -401,26 +486,56 @@ def file_cmds(path, data: bytes):
     return cmds
 
 
-def mount_live(sh, fs: UserFS):
-    """Write the overlay into the live ramfs on top of the post-boot base state. Returns stats."""
-    t0 = time.time()
+def _cost(cmds):
+    return sum(len(c.encode()) + 2 for c in cmds)
+
+
+def plan_mount(fs: UserFS):
+    """(commands, parked): every dir and the cwd, then files smallest first while MOUNT_BYTE_BUDGET holds. `parked` are the
+    paths left in the layer; the first file that does not fit parks every larger one."""
     dirs = sorted((p for p, (k, _) in fs.entries.items() if k == K_DIR and p not in BASE_DIRS), key=lambda p: (p.count("/"), p))
-    cmds = ["mkdir " + quote(d) for d in dirs]
-    for p, d in sorted(fs.files().items()):
-        cmds += file_cmds(p, d)
-    if fs.cwd and fs.cwd != "/":
-        cmds.append("cd " + quote(fs.cwd))
-    tok, errors, groups = 0, [], _lines(cmds)
-    need = sum(len("; ".join(g).encode()) + 1 for g in groups)
-    if need > MOUNT_BYTE_BUDGET:
-        return {"entries": len(fs.entries), "lines": 0, "tokens": 0, "seconds": round(time.time() - t0, 3), "bytes": need,
-                "errors": [f"mount needs {need} injected bytes > session budget {MOUNT_BYTE_BUDGET} (not mounted)"]}
+    head = ["mkdir " + quote(d) for d in dirs]
+    tail = ["cd " + quote(fs.cwd)] if fs.cwd and fs.cwd != "/" else []
+    per_file = {p: file_cmds(p, d) for p, d in fs.files().items()}
+    room, fit, parked = MOUNT_BYTE_BUDGET - _cost(head + tail), [], []
+    for p in sorted(per_file, key=lambda p: (_cost(per_file[p]), p)):
+        if not parked and _cost(per_file[p]) <= room:
+            room -= _cost(per_file[p])
+            fit.append(p)
+        else:
+            parked.append(p)
+    return head + [c for p in sorted(fit) for c in per_file[p]] + tail, sorted(parked)
+
+
+def mount_live(sh, fs: UserFS):
+    """Write the overlay into the live ramfs on top of the post-boot base state. Returns stats; `parked` are the files that did
+    not fit the mount budget (they stay in the layer: see carry_parked)."""
+    t0 = time.time()
+    cmds, parked = plan_mount(fs)
+    tok, errors, groups, ctx = 0, [], _lines(cmds), None
     for grp in groups:
         st = _raw(sh, "; ".join(grp))
         tok += st["generated_tokens"]
+        ctx = st["context_tokens"]
         errors += mount_errors(st["stdout"], len(grp))
+    if parked:
+        log(f"{len(parked)} file(s) do not fit the mount budget and stay in {FS_NAME} unmounted: " + ", ".join(parked[:6])
+            + (f" and {len(parked) - 6} more" if len(parked) > 6 else ""))
     return {"entries": len(fs.entries), "lines": len(groups), "tokens": tok, "seconds": round(time.time() - t0, 3),
-            "errors": errors}
+            "errors": errors, "parked": parked, "context": ctx}
+
+
+def carry_parked(fs: UserFS, parked: dict):
+    """Put the parked files back into a dump of the live ramfs. A file of the same path in the live ramfs wins; the parent dirs
+    are kept so the next mount can create the file."""
+    for path, data in parked.items():
+        if path in fs.entries:
+            continue
+        fs.set_file(path, data)
+        parent = path.rsplit("/", 1)[0]
+        while parent and parent not in fs.entries:
+            fs.set_dir(parent)
+            parent = parent.rsplit("/", 1)[0]
 
 
 def mount_errors(stdout: str, n_cmds: int):
