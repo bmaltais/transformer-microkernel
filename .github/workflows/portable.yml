@@ -1,0 +1,100 @@
+# Issue #17: the same engine source builds and runs bit for bit on Linux, Windows (MinGW-w64) and macOS (arm64).
+# Linux builds the kernel, the weights and the circuit and records reference hashes of what the engine and the live shell do;
+# Windows and macOS build only the engine from those files and must give the same hashes (scripts/portable_check.py).
+name: portable
+
+on:
+  pull_request:
+    paths:
+      - engine/**
+      - tmk/**
+      - kernel/**
+      - build.sh
+      - vendor/**
+      - scripts/portable_check.py
+      - .github/workflows/portable.yml
+  push:
+    branches: [main, feat/17-port]
+    paths:
+      - engine/**
+      - tmk/**
+      - kernel/**
+      - build.sh
+      - vendor/**
+      - scripts/portable_check.py
+      - .github/workflows/portable.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: portable-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: clang with wasm32 and lld
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq clang lld
+      - name: build everything (no CUDA here)
+        run: ./build.sh
+      - name: record the reference results
+        run: uv run python scripts/portable_check.py record stage/portable-results.json stage/portable-state
+      - name: stage what the other systems need
+        run: |
+          mkdir -p stage/build-out
+          cd build-out
+          cp microkernel.bin microkernel.txt tmk_circuit.h microkernel.ksyms.json microkernel.wasm ../stage/build-out/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: portable-reference
+          path: stage
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    needs: linux
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+        with:
+          msystem: UCRT64
+          update: false
+          install: mingw-w64-ucrt-x86_64-gcc
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: portable-reference
+          path: .
+      - name: build the engine (tmk_engine.exe, runtime linked in)
+        shell: msys2 {0}
+        run: sh engine/build.sh build-out
+      - name: same results as Linux
+        run: python scripts/portable_check.py verify portable-results.json portable-state
+
+  macos:
+    needs: linux
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: portable-reference
+          path: .
+      - name: build the engine (Apple clang)
+        run: CXX=clang++ sh engine/build.sh build-out
+      - name: same results as Linux
+        run: python scripts/portable_check.py verify portable-results.json portable-state
