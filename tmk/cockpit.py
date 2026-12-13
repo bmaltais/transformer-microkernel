@@ -50,6 +50,7 @@ from . import policy as P
 from .actions import TOOL_NAME, UI_KINDS, Action, parse_reply
 from .assoc import distinctive, looks_like_secret, mentions, order_by_relevance, words
 from .brains import TRANSPORT, BrainError, classify_task
+from .conversation import REQUEST, Conversation
 from .gate import Gate, defang, full_events
 from .gate import _show as gate_show
 from .gate import clip as _clip
@@ -87,7 +88,7 @@ _CORRECTION = re.compile(r"^(no[,.!]|wrong\b|that'?s not\b|that is not\b)", re.I
 _BRAIN_PATHS = ("/memory/", "/notes/")   # where a brain may persist; /ui, /sys are the cockpit's
 _TEXT_TYPES = {"application/json", "application/xml", "application/javascript", "application/x-yaml", "application/toml"}
 _META = (":approve", ":trust PATH", ":layers", ":explain NAME", ":policy", ":pins", ":open NAME", ":pin NAME", ":unpin NAME", ":notes", ":brains", ":stats",
-         ":help", ":remember TEXT", ":recall WORDS", ":forget WHAT", ":memory", ":reflexes",
+         ":clear", ":help", ":remember TEXT", ":recall WORDS", ":forget WHAT", ":memory", ":reflexes",
          ":sleep", ":evolve NAME", ":evolution", ":devolve NAME", ":compile NAME FILE", ":rm-cmd NAME", ":mv-cmd OLD NEW",
          ":apps", ":app NAME", ":app DIR", ":rm-app NAME", ":close NAME", ":key F7 app:NAME", ":layout desktop", ":style [KEY VALUE]", ":undo-ui",
          ":pack list", ":pack add FILE", ":pack remove NAME")
@@ -113,6 +114,7 @@ Type a command (ls -al, Get-ChildItem, cat f), plain English, or ! to force the 
 :pin NAME      pin the last UI        :unpin NAME  remove a pin
 :brains        scorecard per brain    :stats       live telemetry
 :notes         what brains saved      :help        this text
+:clear         end the conversations with the brains and forget the recent turns (screen, files, facts and reflexes stay)
 :remember TEXT  keep a fact           :recall WORDS  what is remembered about them
 :forget WHAT   forget a fact (id, subject or whole text) or a learned line
 :memory        facts kept             :reflexes    lines answered without a brain
@@ -381,10 +383,11 @@ def _textual(resp):
 
 
 class Cockpit:
-    def __init__(self, runtime, router, store, net=None, reflexes=None, memory=None, trace=None, reload=None, evolution=None, gate=None):
+    def __init__(self, runtime, router, store, net=None, reflexes=None, memory=None, trace=None, reload=None, evolution=None, gate=None, one_shot=False):
         """reflexes: a tmk.reflex.Reflexes, memory: a tmk.memory.Memory, trace: a tmk.trace.Trace, evolution: a tmk.evo.Evolution; None switches
         that part off. reload() gives a fresh (Reflexes, Memory) read from the files: the check at the end of a sleep pass. Sleep needs a trace and a reload.
-        gate: a tmk.gate.Gate (the policy, the secret vault and the labels); without one the dev profile applies, so there is no ungated cockpit."""
+        gate: a tmk.gate.Gate (the policy, the secret vault and the labels); without one the dev profile applies, so there is no ungated cockpit.
+        one_shot: every brain call is a fresh one with no conversation (run.py --one-shot)."""
         self.runtime, self.router, self.store, self.net = runtime, router, store, net
         self.gate = gate or Gate.for_store(store)
         self.gate.web_tools = self._web_tools
@@ -412,7 +415,8 @@ class Cockpit:
         self._turn_lock = threading.Lock()     # one turn at a time (or one commit of an idle pass)
         self._admit = threading.Lock()         # a turn takes the turn lock and says _running under it, so one that finds the lock taken can tell a turn from a commit
         self._events, self._subs, self._seq, self._turn = deque(maxlen=EVENTS_MAX), [], 0, 0
-        self._recent, self._context = deque(maxlen=12), []   # (role, text) of what was said; the prompt's slice of it
+        self._recent, self._context = deque(maxlen=12), []   # (role, text, trust) of what was said; the prompt's slice of it
+        self._one_shot, self._talks = one_shot, {}           # brain name -> its Conversation, made at its first question until :clear
         self._uis, self._ui_n, self._last_ui = OrderedDict(), 0, None
         self._cancel, self._running, self._brain, self._closed = threading.Event(), False, None, False
         self._last_ask = None                  # (lowercased text, monotonic time) of the last brain-bound line
@@ -421,7 +425,7 @@ class Cockpit:
         self._history = self._load_history()
         self._meta = {"approve": self._m_approve, "trust": self._m_trust, "layers": self._m_layers, "explain": self._m_explain, "policy": self._m_policy,
                       "pins": self._m_pins, "open": self._m_open, "pin": self._m_pin, "unpin": self._m_unpin,
-                      "notes": self._m_notes, "brains": self._m_brains, "stats": self._m_stats, "help": self._m_help,
+                      "notes": self._m_notes, "brains": self._m_brains, "stats": self._m_stats, "help": self._m_help, "clear": self._m_clear,
                       "remember": self._m_remember, "recall": self._m_recall, "forget": self._m_forget, "memory": self._m_memory,
                       "reflexes": self._m_reflexes, "sleep": self._m_sleep, "evolution": self._m_evolution, "devolve": self._m_devolve,
                       "rm-cmd": self._m_rm_cmd, "mv-cmd": self._m_mv_cmd}
@@ -465,7 +469,10 @@ class Cockpit:
             self._said_q = "?" in fields.get("text", "")
         role = "app" if fields.get("app") else {"input": "user", "say": "assistant", "output": "kernel"}.get(type_)
         if role and record and fields.get("text"):
-            self._recent.append((role, self.gate.scrub(fields["text"]), Trust.WEB if fields.get("app") else Trust.LOCAL if trust is None else trust))
+            entry = (role, self.gate.scrub(fields["text"]), Trust.WEB if fields.get("app") else Trust.LOCAL if trust is None else trust)
+            self._recent.append(entry)
+            if type_ == "say" and (talk := self._talks.get(fields.get("brain"))) is not None:
+                talk.know([entry])      # a brain's own words are in its conversation already
         for fn in subs:
             with contextlib.suppress(Exception):   # a broken frontend must not break the turn or the other frontends
                 fn(ev)
@@ -914,7 +921,7 @@ class Cockpit:
         of them (assoc.mentions), the line that asked for it and the learned line it named, never the commands of a reflex: `ls` is in half
         the history. The recent turns, the prompt's context, the events and the drawn UIs
         (with every string of a payload) lose every entry that shares a distinctive word with them (assoc.distinctive): more than
-        needed, on purpose. The frontends read the history from here."""
+        needed, on purpose. Every conversation with a brain loses its text. The frontends read the history from here."""
         texts = [t for t in dict.fromkeys(texts) if t.strip()]
         line = sanitize(line).strip() if line else None
         keys = set().union(*map(distinctive, texts))
@@ -940,6 +947,8 @@ class Cockpit:
             self._recent.clear()
             self._recent.extend(kept)
         self._context = [r for r in self._context if not shares(r[1])]
+        for talk in self._talks.values():     # a brain paraphrases: no exchange, summary or process of any conversation stays (its web mark does)
+            talk.wipe()
         if self._last_ask is not None and shares(self._last_ask[0]):
             self._last_ask = None
         self._history = [h for h in self._history if not (typed(h) or any(mentions(h, t) for t in texts))]
@@ -999,8 +1008,15 @@ class Cockpit:
         binary = tuple(a for a in atts if not _is_text(a))      # the gate scrubs their names
         repairs = rounds = step = 0
         n0, reply = len(ran), None
+        talk = self._talk(brain)
+        if talk is not None and talk.needs_compact():      # before the first prompt of the turn, never in the middle of one
+            was = (talk.count, talk.tokens())
+            talk.compact(self._system())
+            self._status(f"{brain.name}: the conversation ({was[0]} questions, about {was[1]} tokens) goes on from a summary of about {talk.tokens()} tokens")
         while True:
-            prompt = self._prompt(text, atts, ran, fail, raw)
+            follow = talk is not None and raw is not None     # the conversation holds the last answer, the attachments and the pictures
+            seen = list(self._recent)
+            prompt = self._prompt(text, atts, ran, fail, raw, talk, follow)
             if self.gate.withheld:      # one line, whatever number of texts it was: the user must know why a brain sees "[withheld ...]"
                 self.gate.withheld = False
                 self._status("the secret vault is full: a text that holds a new secret is withheld from brains until you restart")
@@ -1009,7 +1025,7 @@ class Cockpit:
                           else "reading the results" if raw is not None else "")
             self._brain_calls += 1
             try:
-                ans = self.gate.ask(brain, self._system(), prompt, parse_reply, binary, self._cancel, whole=False)
+                ans = self.gate.ask(brain, self._system(), prompt, parse_reply, () if follow else binary, self._cancel, whole=False, conversation=talk)
             except P.Denied as e:
                 raise _Refused(str(e)) from None
             except BrainError as e:
@@ -1020,6 +1036,8 @@ class Cockpit:
                 break
             self._check_cancel()
             raw = ans.raw
+            if talk is not None:
+                talk.know(seen)      # only now: a question that was cancelled or failed shows them again
             fail, more, reply = self._carry_out(ans, brain, ran)
             if fail:
                 first = first or fail
@@ -1080,15 +1098,33 @@ class Cockpit:
                              example=TINY_C_EXAMPLE, writes=WRITES_EXAMPLE,
                              ui=ui_schema.__doc__.strip(), net=net, remember=remember, apps=apps, app_actions=app_actions)
 
-    def _prompt(self, text, atts, ran, fail, prev=None):
+    def _talk(self, brain):
+        """The conversation with `brain` (made at its first question), or None: one-shot, or a brain that cannot keep one."""
+        if self._one_shot or not hasattr(brain, "chat"):
+            return None
+        talk = self._talks.get(brain.name)
+        if talk is None or talk.brain is not brain:
+            talk = self._talks[brain.name] = Conversation(brain, self.gate.scrub, self._system())
+        return talk
+
+    def _prompt(self, text, atts, ran, fail, prev=None, talk=None, follow=False):
         """The text a brain gets, and its trust: the lowest of its blocks and of every earlier prompt of the turn (it quotes the earlier
-        answers): a typed request, the recent turns, the notes shown, and what this turn already ran."""
+        answers): a typed request, the recent turns, the notes shown, and what this turn already ran. With a conversation (`talk`) the recent
+        turns it has seen are not shown again, and its web mark is part of the trust: lowered here, before the question is sent, so a cancel
+        keeps it. `follow`: this turn asked it already, so its record holds the last answer, the attachments and the pictures."""
         facts = self.memory.context(text, FACTS_CHARS) if self.memory is not None else []
         prompt, low, causes = self._compose(text, atts, ran, fail, prev, self._context, self._listing(), facts, min(self._trust, self._ran_low),
-                                              self._had)
+                                              self._had, talk.seen() if talk is not None else (), follow)
         for why in causes:
             self._cause(why)
-        self._turn_low = min(self._turn_low, low)
+        mine = min(self._turn_low, low)
+        if talk is not None:
+            if talk.low < min(mine, Trust.MODEL):      # the mark comes from the conversation, not from this prompt
+                self._cause(f"web text entered the conversation with {talk.brain.name} earlier; :clear starts a fresh one")
+            elif mine < Trust.MODEL <= talk.low:
+                self._status(f"{talk.brain.name} has read web text in this conversation: what it asks for waits for :approve until :clear")
+            mine = talk.low = min(mine, talk.low)
+        self._turn_low = mine
         return prompt
 
     def reflex_prompt(self, line, names):
@@ -1102,15 +1138,19 @@ class Cockpit:
         cut, self.gate.withheld = self.gate.withheld, before
         return (None if cut else prompt), low      # a full vault withheld a part: that is not the prompt the awake turn sent, so none is asked
 
-    def _compose(self, text, atts, ran, fail, prev, turns, names, facts, low, had):
+    def _compose(self, text, atts, ran, fail, prev, turns, names, facts, low, had, seen=(), follow=False):
         """(the prompt, its trust, why it is below MODEL) from what the turn knows (`had`: the grown commands that turn began with). Every source is scrubbed BEFORE it is clipped (a clip can
         cut a secret so that no pattern sees it) and the whole is scrubbed once more. It changes nothing of the cockpit: sleep calls it from
-        its own thread."""
+        its own thread. For a conversation, `seen` (ids of entries of `turns`) are left out of the "Recent turns" block, which is all they change: the
+        trust, the commands a line names and the sources shown still count every entry. `follow`: the conversation holds the previous answer,
+        the attachments and the pictures already."""
         g, parts, causes = self.gate, [], []
         if turns:
             label = {"kernel": "kernel output", "app": "mini-app message"}
-            shown = [f"{r}: " + (_data(label[r], t, 400) if r in label else _clip(t, 400)) for r, t, _ in turns]    # stored scrubbed
-            parts.append("Recent turns, oldest first:\n" + "\n".join(shown))
+            fresh = [e for e in turns if id(e) not in seen]
+            shown = [f"{r}: " + (_data(label[r], t, 400) if r in label else _clip(t, 400)) for r, t, _ in fresh]    # stored scrubbed
+            if shown:
+                parts.append("Recent turns, oldest first:\n" + "\n".join(shown))
             low = min(low, *(tr for _, _, tr in turns))
             if any(tr < Trust.MODEL for _, _, tr in turns):
                 causes.append("web text (a page, a pack, a web file, a mini-app) is in the recent turns")
@@ -1141,18 +1181,18 @@ class Cockpit:
             parts.append(_data("notes you saved earlier", "\n".join(shown), 2000))
         if facts:
             parts.append(_data("facts the user asked you to remember", g.scrub("\n".join(t for _, t in facts)), FACTS_CHARS))
-        for a in atts:
+        for a in () if follow else atts:
             parts.append(_data(f"attachment {g.scrub(a.name)}", g.scrub(a.data.decode("utf-8", "replace")), 8000) if _is_text(a)
                          else f"Attached: {g.scrub(a.name)} ({a.mime})")
         if ran:
             parts.append("Already done in this turn; do not repeat it:\n" + _data("actions", "\n".join(ran), ACTIONS_MAX))     # stored scrubbed
-        if prev is not None:
+        if prev is not None and not follow:
             parts.append("Your previous answer:\n" + _clip(g.scrub(prev), 1500))
         if fail:
             parts.append(f"It failed: {fail}\nAnswer again with one JSON object holding only what is left to do.")
         elif prev is not None:
             parts.append("You asked to see the results: they are above. Answer with one JSON object holding what is left to do.")
-        parts.append("Request: " + g.scrub(text))
+        parts.append(REQUEST + g.scrub(text))
         return g.scrub("\n\n".join(self._layer_lines() + parts)), low, causes
 
     def _layer_lines(self):
@@ -1268,7 +1308,7 @@ class Cockpit:
         for v in verdicts:
             if v.kind == "deny":
                 raise _Denied(v.why)
-        for a, v in zip(actions, verdicts):
+        for a, v in zip(actions, verdicts, strict=True):
             if v.kind == "hold" and not approved:
                 raise _Hold(a, trust, v.why + (", because " + "; ".join(self._causes) if self._causes else ""))
         return verdicts
@@ -1834,11 +1874,33 @@ class Cockpit:
         rows = [{k: _cell(v) for k, v in r.items()} for r in self.router.scores()]
         cols = list(dict.fromkeys(k for r in rows for k in r))
         table = [[r.get(c, "") for c in cols] for r in rows]
+        talks = [[name, t.count, t.tokens(), t.brain.context, "web" if t.low < Trust.MODEL else "", "yes" if t.recap else ""]
+                 for name, t in sorted(self._talks.items())]
+        talk_cols = ["brain", "questions", "tokens (about)", "limit", "web text", "from a summary"]
         # a row's `why` is the failure that was recorded: it can quote a server's Content-Type or a page's words
-        self._say_out(_grid(cols, table) if rows else "no scores yet: ask a brain something first", ":brains",
-                      Trust.WEB if any(r.get("why") for r in rows) else None)
-        if rows:
-            self._emit_ui({"title": "Brains", "blocks": [{"type": "table", "columns": cols, "rows": table}]}, view="brains")
+        self._say_out("\n\n".join([_grid(cols, table) if rows else "no scores yet: ask a brain something first",
+                                   *([_grid(talk_cols, talks)] if talks else [])]), ":brains", Trust.WEB if any(r.get("why") for r in rows) else None)
+        blocks = [{"type": "table", "columns": c, "rows": r} for c, r in ((cols, table), (talk_cols, talks)) if r]
+        if blocks:
+            self._emit_ui({"title": "Brains", "blocks": blocks}, view="brains")
+
+    def _m_clear(self, args):
+        """Typed only (a button, an app, a brain's action or a reflex runs kernel lines, never this): the conversations with the brains end and the
+        recent turns are forgotten, so what they held, web text above all, cannot come back through either. The screen, the files, the facts, the
+        reflexes and the typed history stay. Its own lines are not recorded: they would be the first recent turns of the next question."""
+        if args:
+            raise ValueError("usage: :clear")
+        ended = ", ".join(f"{name} ({t.count} questions, about {t.tokens()} tokens)" for name, t in sorted(self._talks.items()))
+        talks, self._talks = list(self._talks.values()), {}
+        for talk in talks:
+            talk.close()
+        self._recent.clear()
+        self._context = []
+        self._asked = self._said_q = False
+        self._last_ask = None
+        said = (f"ended the conversation{'s' * (len(talks) != 1)} with {ended}" if talks
+                else "no brain is asked in a conversation in this session (--one-shot)" if self._one_shot else "no conversation was open")
+        self._emit("output", record=False, cmd=":clear", tokens=0, seconds=0, text=f"{said}; the recent turns are forgotten")
 
     # ---- the desktop's typed lines: only the user types these (a brain does the same with actions, on a line the user typed) -------------
     def _m_apps(self, args):
@@ -2267,6 +2329,8 @@ class Cockpit:
         finally:
             if got:
                 self._turn_lock.release()
+            for talk in list(self._talks.values()):      # no brain process outlives the cockpit, a turn that did not stop in time included
+                talk.close()
         self.runtime.close()
 
 
@@ -2296,7 +2360,7 @@ def open_cockpit(opts):
     reflexes, memory, trace = Reflexes(runtime.state, abi), Memory(runtime.state, abi), Trace(runtime.state, abi)
     router = Router(brains, store, scrub=gate.scrub)
     ck = Cockpit(runtime, router, store, net, reflexes, memory, trace, lambda: (Reflexes(runtime.state, abi), Memory(runtime.state, abi)),
-                 gate=gate)
+                 gate=gate, one_shot=getattr(opts, "one_shot", False))
     ck.evolution = evolution = Evolution(runtime, brains, router, trace, runtime.state, abi, ck._system, gate)
     from .desktop import Desktop
     from .style import StyleLayer
