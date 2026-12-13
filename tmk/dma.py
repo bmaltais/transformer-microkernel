@@ -24,6 +24,7 @@ INODE = struct.Struct("<iiii16s8s")
 T_FREE, T_FILE, T_DIR = 0, 1, 2
 KEEP_CHECKPOINTS = 2
 FILE_BYTES = bytes([9, 10, *range(32, 127), *range(128, 256)])   # the kernel drops every other control byte
+COUNTS = {"reads": 0, "read_bytes": 0, "writes": 0, "write_bytes": 0}   # successful peeks and pokes of this process (a stats panel reads them)
 
 
 def _tables(sh):
@@ -43,7 +44,12 @@ def _tables(sh):
 
 def _peek(sh, addr, n):
     r = sh._meta(f"peek {addr} {n}")
-    return bytes.fromhex(r["hex"]) if r.get("ok") else None
+    if not r.get("ok"):
+        return None
+    data = bytes.fromhex(r["hex"])
+    COUNTS["reads"] += 1
+    COUNTS["read_bytes"] += len(data)
+    return data
 
 
 def _inodes(sh, tables):
@@ -141,6 +147,8 @@ def mount(sh, fs):
                 f.write(b"".join(struct.pack("<II", a, len(b)) + b for a, b in writes))
             if not sh._meta("poke " + path).get("ok"):
                 return None
+            COUNTS["writes"] += 1
+            COUNTS["write_bytes"] += sum(len(b) for _, b in writes)
         finally:
             os.unlink(path)
     return {"entries": len(fs.entries), "lines": 0, "tokens": 0, "seconds": round(time.time() - t0, 3), "errors": [], "via": "dma"}

@@ -30,6 +30,7 @@ from .session import changes_state
 from .shell import missing_commands, sanitize, split_records, strip_echo
 from .tas import find_frame
 from . import dma, userfs
+from . import layers as L
 from .userfs import FS_NAME, Pending, StateDir, UserFS, lock_state, quote, read_saved, refresh_code_dir
 
 # kernel limits (kernel/microkernel.c): NINODE 32, NAMELEN 16, FCAP 131072, ARGCAP 512 (one input line, 511 bytes usable)
@@ -646,7 +647,39 @@ class Runtime:
 
     def stats(self):
         with self._st:
-            return {**self._stats, "context_tokens": self._ctx, "busy": self._busy, "notes": list(self.notes)}
+            st = {**self._stats, "context_tokens": self._ctx, "busy": self._busy, "notes": list(self.notes)}
+        return {**st, "engine_mb": self._engine_mb(), **{f"dma_{k}": v for k, v in dma.COUNTS.items()}}
+
+    def _engine_mb(self):
+        """Resident memory of the engine process (VmRSS), or None: no engine, being replaced, or not Linux."""
+        try:
+            with open(f"/proc/{self.shell.sh.p.pid}/status") as f:
+                return next(round(int(line.split()[1]) / 1024, 1) for line in f if line.startswith("VmRSS:"))
+        except (AttributeError, OSError, StopIteration, ValueError, IndexError):
+            return None
+
+    def layers(self):
+        """The Base ROM and every TMK2 layer file of the state dir (type from the 64-byte header only; "?" when damaged)."""
+        try:
+            base = os.path.getsize(self.live.path("bin"))
+        except (AttributeError, OSError):
+            base = 0
+        found = []
+        for name in os.listdir(self.state.path):
+            path = os.path.join(self.state.path, name)
+            if not name.endswith(".tmk") or not os.path.isfile(path):
+                continue
+            try:
+                with open(path, "rb") as f:
+                    head, size = f.read(L.HEADER_SIZE), os.fstat(f.fileno()).st_size
+            except OSError:
+                continue   # gone or unreadable meanwhile
+            try:
+                kind = L.LayerType(int.from_bytes(head[8:10], "little")) if len(head) == L.HEADER_SIZE and head[:4] == L.MAGIC else None
+            except ValueError:
+                kind = None
+            found.append((kind is None, kind or 0, name, kind.name if kind else "?", size))
+        return [{"name": "base", "type": "BASE", "bytes": base}] + [{"name": n, "type": t, "bytes": b} for *_, n, t, b in sorted(found)]
 
     # ------------------------------------------------------------------ cancel / close
     def cancel(self):
