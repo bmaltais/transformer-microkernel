@@ -13,13 +13,13 @@ from test_cockpit import FakeBrain, FakeRuntime, reply, run
 from test_m5_cockpit import Router
 
 from tmk import cockpit as C
-from tmk.brains import Attachment
 from tmk import grown as G
 from tmk import memory as M
 from tmk import panels
 from tmk import reflex as R
 from tmk import trace as T
 from tmk import userfs as U
+from tmk.brains import Attachment
 from tmk.store import DirStore
 from tmk.ui_schema import run_templates
 
@@ -135,7 +135,7 @@ def test_bad_usage_and_refusals_say_why_and_change_nothing(mk):
 
 
 def test_help_and_completion_know_the_new_lines(mk):
-    ck, rt = mk()
+    ck, _rt = mk()
     assert ck.submit(":help")["ok"]
     assert ":rm-cmd NAME" in texts(ck)[-1] and ":mv-cmd OLD NEW" in texts(ck)[-1]
     typed = panels.help_text(100, None, C.HELP).plain
@@ -278,7 +278,7 @@ def test_pinned_and_drawn_uis_follow_a_rename_and_a_deleted_command_names_its_pi
 
 # ---- the prompt ---------------------------------------------------------------------------------------------------------------
 def test_the_system_prompt_lists_the_grown_commands_and_the_new_actions(mk):
-    ck, rt = mk()
+    ck, _rt = mk()
     system = ck._system()
     assert "Grown here (they can be changed): htop, htop2, keep." in system and '"kind":"remove_tool"' in system and '"kind":"rename_tool"' in system
     assert "replaces it" in system and "only on a line the user typed" in system and "one answer, in order" in system
@@ -289,7 +289,7 @@ def test_the_system_prompt_lists_the_grown_commands_and_the_new_actions(mk):
 
 def test_the_prompt_carries_the_stored_source_of_the_command_the_request_names_as_data(mk):
     brain = FakeBrain("b", [reply(say="a"), reply(say="b"), reply(say="c"), reply(say="d")])
-    ck, rt = mk(brain)
+    ck, _rt = mk(brain)
     ck.submit("update htop so it says more")
     prompt = brain.calls[0][1]
     assert "[data:source of htop (Tiny C)]\n" + src("htop", "htop") + "\n[/data]" in prompt and "source of keep" not in prompt and "source of htop2" not in prompt
@@ -304,7 +304,7 @@ def test_the_prompt_carries_the_stored_source_of_the_command_the_request_names_a
 
 def test_nothing_is_shown_when_no_command_is_named_in_the_request_or_before(mk):
     brain = FakeBrain("b", [reply(say="a")])
-    ck, rt = mk(brain)
+    ck, _rt = mk(brain)
     ck.submit("what is the date")
     assert "[data:source of" not in brain.calls[0][1]
 
@@ -457,7 +457,7 @@ def test_a_tool_called_like_a_local_verb_is_not_followed_in_the_callbacks_that_m
     payload = {"title": "Files", "blocks": [{"type": "table", "columns": ["name"], "rows": [["a.txt"]], "on_row": {"run": "open {name}"}},
                                             {"type": "button", "label": "x", "on_click": {"run": "open"}}]}
     brain = FakeBrain("b", [reply(ui(payload))])
-    ck, rt = mk(brain, runtime=Tools("open", "keep"))
+    ck, _rt = mk(brain, runtime=Tools("open", "keep"))
     ck.submit("draw it")
     uid = [e["ui"] for e in ck.events() if e["type"] == "ui"][-1]
     assert ck.submit(":mv-cmd open opn")["ok"] and run_templates(ck._uis[uid]) == ["open {name}", "open"]

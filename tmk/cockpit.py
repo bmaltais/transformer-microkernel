@@ -47,10 +47,10 @@ from . import dialect, introspect, ui_schema
 from . import policy as P
 from .actions import TOOL_NAME, Action, parse_reply
 from .assoc import distinctive, looks_like_secret, mentions, order_by_relevance, words
-from .grown import followed_commands
 from .brains import TRANSPORT, BrainError, classify_task
 from .gate import Gate, defang
 from .gate import clip as _clip
+from .grown import followed_commands
 from .memory import SECRET
 from .reflex import key as reflex_key
 from .security import Trust
@@ -58,7 +58,6 @@ from .shell import sanitize
 from .sleep import IdleLoop, Sleeper
 from .store import check_path, open_store
 from .trace import KEYBOARD
-from .userfs import quote
 from .ui_schema import (
     MARK,
     UIError,
@@ -68,6 +67,7 @@ from .ui_schema import (
     rewrite_runs,
     validate_payload,
 )
+from .userfs import quote
 
 REPAIRS = 2
 ROUNDS = 3                         # times a brain may look at its results and go on
@@ -1275,7 +1275,7 @@ class Cockpit:
             if moved != payload:
                 path = f"/ui/{pin}.json"
                 try:      # the pin keeps its label: a pin that web text drew stays web
-                    self.gate.write_doc(path, self.gate.doc_trust(path), lambda: self.store.put(path, json.dumps(moved).encode()))
+                    self.gate.write_doc(path, self.gate.doc_trust(path), lambda p=path, m=moved: self.store.put(p, json.dumps(m).encode()))
                 except (OSError, ValueError, P.Denied):     # LayerError is a ValueError
                     unsaved.append(pin)
         return still, unsaved
@@ -1880,7 +1880,7 @@ def open_cockpit(opts):
     router = Router(brains, store, scrub=gate.scrub)
     ck = Cockpit(runtime, router, store, net, reflexes, memory, trace, lambda: (Reflexes(runtime.state, abi), Memory(runtime.state, abi)),
                  gate=gate)
-    ck.evolution = evolution = Evolution(runtime, brains, router, trace, runtime.state, abi, ck._system, gate)   # noqa: SLF001 - the same module
+    ck.evolution = evolution = Evolution(runtime, brains, router, trace, runtime.state, abi, ck._system, gate)
     if getattr(opts, "sleep", 0):
         ck.start_sleep(opts.sleep)
     off = f"--net is ignored: the policy {gate.policy.name} forbids the network" if opts.net and net is None else None

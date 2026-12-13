@@ -159,9 +159,9 @@ Runtime(state_dir, threads=1, turn_max_tokens=35_000_000, turn_timeout_ms=0)
 .run(cmd) -> dict                     # {"text", "tokens", "seconds", "missing": [names], "aborted": str | None}
 .details(path=".") -> list[dict]      # [{"name", "type": "dir"|"file", "size"}] from the kernel's own ls + stat
 .write_file(path, text)               # ramfs, through echo lines (about 1000 tokens a byte); ValueError over 1023 bytes or not printable ASCII
-.build(name, source) -> dict          # tc -> tas -> verifier -> dry run -> POST -> live splice: {"ok", "stage": "name"|"write"|"tc"|"tas"|"post"|"done", "error", "post", "aborted"}
-.edit_tools(edits) -> dict            # ("remove", name), ("rename", old, new), ("build", name, source) in order, one swap_tools: same result shape as build(), stage "plan"|"swap" too
-.swap_tools(entries) -> dict          # the whole journal replaced at once, checked cold, rolled back on any failure: {"ok", "error", "post", "seconds"}
+.build(name, source, usage="", by="user", tag=None) -> dict          # tc -> tas -> verifier -> dry run -> POST -> live splice: {"ok", "stage": "name"|"write"|"tc"|"tas"|"post"|"done", "error", "post", "aborted"}
+.edit_tools(edits, by="user", reason=None) -> dict   # ("remove", name), ("rename", old, new), ("build", name, source[, usage[, tag]]) in order, one swap_tools: same result shape as build(), stage "plan"|"swap" too
+.swap_tools(entries, by="host", reason=None) -> dict          # the whole journal replaced at once, checked cold, rolled back on any failure: {"ok", "error", "post", "seconds"}
 .state                                # the userfs.StateDir
 .tools() -> set[str]                  # grown tools only
 .commands() -> set[str]               # everything the kernel can dispatch now, grown tools included
@@ -411,7 +411,18 @@ fails tells the brain that none of it happened. A brain may change only commands
 line the user typed (not an attachment alone, never a UI callback or a mini-app), and every grown command that existed when the turn began and is removed, renamed or replaced
 must be named in that line or, when it names no grown command, in the newest typed line (a click is none) of the recent turns that names one (`Cockpit._named_tools`, the same set whose
 source the prompt shows); otherwise nothing happens and the brain is told to ask the user to type it. New names and rename targets need no name, and `:rm-cmd` and
-`:mv-cmd` are the user's own words. After a swap, reflexes that run a touched name are dropped (`Reflexes.drop_calls`); drawn and pinned UIs follow a rename in their
+`:mv-cmd` are the user's own words. **The gate and the manifest.** The three actions have the effect `code` in `Gate.judge`: a policy with `build` off denies them
+(a typed `:rm-cmd` and `:mv-cmd` are allowed, like `:devolve`: nothing new is compiled, and a policy never blocks getting rid of a tool by a typed line), and a group is judged
+whole before the first action runs (`Cockpit._judge`): one denied denies it, one held holds it and everything after it. `describe` and `brief` say "remove the command htop",
+"rename the command htop2 to htop", "replace the command htop" (a build of a grown name). `:approve` runs a held group as one `edit_tools` call, with the trust and the brain it was
+asked with; the user's line must have named the commands when the answer came (else refused, not held) and `:approve` checks them again against what that line named, not against
+its own text. A brain's build in a group needs a usage, as `build()` does; `usage` and the tag `web` (what web text shaped, from a group of WEB trust) are the build edit's, so a
+replacement has none of the old entry's keys, and a rename keeps all of them (the usage with the new name first, the `web` tag, any key a later feature adds). `edit_tools(edits, by)` makes
+`user-code.tmk` right in the same step (`swap_tools` renews it at the open that follows): a removed tool is gone, a renamed one has its usage, and the changelog says `by` and each edit
+("removed the tool htop; renamed the tool a to b"), names only. What a group prints has its author's trust, and a pin that a rename rewrites keeps its label (`Gate.write_doc`).
+**Sources in a prompt** (`Cockpit._grown_sources`) are scrubbed before they are measured and shown; a tool tagged `web` makes the prompt WEB, with its cause, so what the brain
+answers is held like any answer from a page. A secret that the prompt hid comes back in a build the brain answers with its placeholder (`Gate.restore_reply`). Sleep's question
+(`Cockpit.reflex_prompt`) and the awake prompt are the same text, also for a line that names a grown command. After a swap, reflexes that run a touched name are dropped (`Reflexes.drop_calls`); drawn and pinned UIs follow a rename in their
 `run` callbacks, each command word through the edits once (`grown.followed_commands`, on `dialect.command_spans`, the same scan as `kernel_parse`: a removed name stops
 following and its pin is named as still running it; a local verb such as `open` is never rewritten); a pin that cannot be written is named too, and so is a `/src` file
 of a command that is gone (see below). The prompt lists the grown commands and carries the stored source of those the request names, as data, up to 32,000

@@ -48,7 +48,10 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
    (not an attachment alone), never from a UI callback or a mini-app, and only for commands the user named: in that line, or, when it names none, in their newest
    line of the recent turns that names one, the set whose source the prompt shows (`Cockpit._tool_group`, `_named_tools`; a click is no typed line). Text from a file, a page
    or an attachment cannot add a command to that set; what happens to a command the user did name is still the brain's choice. What the brain built
-   in this turn it may correct without a name. Base and reserved names are refused in `grown.plan`, whoever asks.
+   in this turn it may correct without a name. Base and reserved names are refused in `grown.plan`, whoever asks. The three kinds are `code` for the gate (`Gate.judge`; a policy
+   with `build` off denies them, a typed `:rm-cmd` and `:mv-cmd` still work: nothing new is compiled): every action of a group is judged before anything of it runs, a denied one denies
+   the group, a held one holds it and what follows, and `:approve` makes the held group one `edit_tools` call again (the naming rule is checked when the answer comes and again against what
+   the user's line named then, not against ":approve"). A brain's build in a group needs a usage too, and a tool that web text shaped keeps the tag `web` through a rename.
 5. **Control bytes are protocol.** `0x01 0x04 0x05 0x15 0x1e` carry meaning between engine and host; text from outside goes
    through `sanitize()`.
 6. **Secrets stay in the environment.** Config names the variable; errors, logs and stored documents never hold the value.
@@ -141,8 +144,9 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
   `builtins.txt`, run `./build.sh`, add a case to the tests. Every string byte costs about 3 instructions; avoid
   `a < 0 ? -a : a` and other sign tricks that lower wrongly (ROADMAP, Phase 3.6).
 - **Grow a tool at run time:** write Tiny C and call `Runtime.build(name, source)` (tc -> tas -> verifier -> dry run -> POST -> live
-  splice). `build` refuses a name that is a command already; to replace, rename or remove a grown tool call `Runtime.edit_tools([("build", name, source),
-  ("rename", old, new), ("remove", name)])`: the edits run in order, what has no frame is compiled once, and ONE `swap_tools` makes it all or nothing.
+  splice). `build` refuses a name that is a command already; to replace, rename or remove a grown tool call `Runtime.edit_tools([("build", name, source, usage, tag),
+  ("rename", old, new), ("remove", name)], by)`: the edits run in order, what has no frame is compiled once, and ONE `swap_tools` makes it all or nothing and leaves `user-code.tmk`
+  described in the same step (its changelog says `by` and each edit). A rename keeps every key of the entry, with the usage under the new name; a replacement keeps none.
   A rename also renames the function in the stored source (`tc -n` starts the function called like the tool, else `main`). The tool is the function named like it (else `main`); it may take `(int argc, char **argv)`; `return n` is its exit status.
   Output goes through `putc puti puts print` (`puts` adds a newline); `getchar()` and `getc(fd)` give -1 at the end, `open(path)` -1 for a
   missing file, `read(fd, buf, n)` needs a tool array. No bit operators, `struct`, `switch`, `do`, `sizeof`, casts, `printf`, `malloc`,

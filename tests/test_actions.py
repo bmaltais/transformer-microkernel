@@ -7,9 +7,15 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from tmk.actions import MAX_ACTIONS, ActionError, parse_reply  # noqa: E402
-from tmk.store import DirStore, check_path  # noqa: E402
-from tmk.ui_schema import UIError, callback_of, find_payload, resolve_callback, validate_payload  # noqa: E402
+from tmk.actions import MAX_ACTIONS, ActionError, parse_reply
+from tmk.store import DirStore, check_path
+from tmk.ui_schema import (
+    UIError,
+    callback_of,
+    find_payload,
+    resolve_callback,
+    validate_payload,
+)
 
 GOOD = {"title": "T", "blocks": [
     {"type": "text", "text": "hi"},
@@ -163,3 +169,12 @@ def test_a_tool_name_is_matched_whole_and_a_trailing_newline_is_not_part_of_it(n
     with pytest.raises(ActionError, match="name must match"):
         parse_reply(act({"kind": "build", "name": name, "source": "int roll() { return 1; }", "usage": "roll"}))
     assert parse_reply(act({"kind": "build", "name": "roll_2", "source": "int x() {}"})).actions[0].args["name"] == "roll_2"
+
+
+@pytest.mark.parametrize("kind, field", [("remove_tool", "name"), ("rename_tool", "name"), ("rename_tool", "to")])
+def test_the_names_of_remove_and_rename_are_matched_whole_too(kind, field):
+    ok = {"kind": kind, "name": "htop", **({"to": "top"} if kind == "rename_tool" else {})}
+    assert parse_reply(act(ok)).actions[0].args["name"] == "htop"
+    for bad in ("htop\n", "top\n\n"):
+        with pytest.raises(ActionError):
+            parse_reply(act({**ok, field: bad}))

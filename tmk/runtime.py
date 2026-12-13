@@ -27,10 +27,10 @@ import time
 import types
 
 from . import dma, grown, introspect, userfs
+from . import layers as L
 from .console import instruction_count
 from .evolve import EvolvingShell, LiveKernel, dry_run_ok, resplice_live
 from .kernel import BASE_HELP, BUILD, FCAP, KERNEL_TXT, ROOT, builtin_names, ksyms_path
-from . import layers as L
 from .selfcheck import RESERVED
 from .session import changes_state
 from .shell import missing_commands, sanitize, split_records, strip_echo
@@ -255,7 +255,7 @@ class Runtime:
         self.shell, self._repair = None, None     # _repair: (by, reason) of the next open's description of the tools (swap_tools)
         self._lockfd = lock_state(self.state)
         try:
-            from .shadow import sweep   # shadow.py imports this module
+            from .shadow import sweep  # shadow.py imports this module
             sweep(self.state.cache)     # we hold the lock: what a killed trial left there belongs to nobody
             self._open()
         except BaseException:
