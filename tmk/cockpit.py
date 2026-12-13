@@ -987,7 +987,7 @@ class Cockpit:
         except ValueError as e:
             self._check_cancel()
             raise _Fail(str(e)) from None
-        self._label(self.gate.claim, self._fx, self._cur, self.runtime.folders())       # before the line, so no failure leaves web text without its label
+        fresh = self._label(self.gate.claim, self._fx, self._cur, self.runtime.folders())       # before the line, so no failure leaves web text without its label
         try:
             try:
                 web = min(self._cur, self.gate.read_trust(self._fx)) < Trust.MODEL      # a tool it splices (tas) is shaped by what it reads
@@ -999,8 +999,9 @@ class Cockpit:
             if res.get("aborted"):
                 raise _Fail(f"`{cmd}` was aborted ({res['aborted']}) and its state rolled back")
         finally:       # whatever happened, a path the ramfs does not hold takes its label with it (a line that failed wrote nothing)
-            if note := self.gate.swept(self._fx, self.runtime.absent):
-                self._status(note)
+            for note in (self.gate.swept(self._fx, self.runtime.absent), self.gate.settle(fresh, self.runtime.folders())):
+                if note:
+                    self._status(note)
         self._res = min(self._cur, self.gate.read_trust(self._fx))      # its output is as trusted as the files it read
         if self._res < Trust.MODEL and (why := self.gate.read_cause(self._fx)):
             self._cause(why)
@@ -1127,7 +1128,7 @@ class Cockpit:
             path, folders = P.norm(outfile, self.runtime.cwd()), self.runtime.folders()
             if path in folders:      # the kernel cannot write to a folder; and a label on one would make everything in it web
                 raise _Fail(f"cannot save {outfile}: it is a folder")
-            self._label(self.gate.mark_file, path, Trust.WEB, folders)     # what came from the web is web, before it is written
+            self._label(self.gate.mark_file, path, Trust.WEB)     # what came from the web is web, before it is written
             try:
                 self.runtime.write_file(outfile, text)
             except ValueError as e:

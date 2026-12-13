@@ -794,6 +794,39 @@ def test_f4_1_with_the_real_kernel_a_tool_that_a_web_file_made_stays_web_across_
         ck.close()
 
 
+def test_f4_2_a_line_that_removes_a_folder_and_writes_a_web_file_in_its_place_leaves_the_new_file_labelled(make):
+    """`rm sub; cat p.txt > sub`: sub is a folder when the line starts, so it was never labelled, and a file when it ends."""
+    ck, rt = make(net=web())
+    ck.gate.labels.mark("/p.txt", Trust.WEB)
+    rt.on_run = lambda cmd, folder="/sub": rt.dirs.discard(folder) if cmd.startswith("rm sub") else None      # the kernel removed the folder
+    assert ck.submit("rm sub; cat p.txt > sub")["ok"] and "/sub" not in rt.folders()
+    assert ck.gate.labels.of("/sub") == Trust.WEB and ck.gate.read_trust(P.line_effects("cat sub", "/")) == Trust.WEB
+
+
+def test_f4_2_a_folder_that_a_line_only_named_keeps_no_label_of_its_own_and_one_that_had_a_label_keeps_it(make, tmp_path):
+    ck, rt = make(net=web())
+    ck.gate.labels.mark("/p.txt", Trust.WEB)
+    ck.gate.labels.mark("/sub", Trust.WEB)                                         # the user had a web folder before
+    assert ck.submit("cat p.txt > sub")["ok"] and ck.gate.labels.of("/sub") == Trust.WEB
+    ck, rt = make(net=web(), root=tmp_path / "two")
+    ck.gate.labels.mark("/p.txt", Trust.WEB)
+    assert ck.submit("cat p.txt > sub")["ok"] and ck.gate.labels.of("/sub") == Trust.LOCAL and ck.gate.labels.of("/sub/x") == Trust.LOCAL
+
+
+def test_f4_2_with_the_real_kernel_a_folder_turned_into_a_web_file_by_one_line_is_labelled_and_one_that_stays_a_folder_is_not(tmp_path):
+    rt_mod = pytest.importorskip("tmk.runtime")
+    store = DirStore(tmp_path / "docs")
+    ck = C.Cockpit(rt_mod.Runtime(str(tmp_path / "state")), FakeRouter([FakeBrain("b", [])]), store, None, None, None, gate=Gate.for_store(store, env={}))
+    try:
+        assert ck.submit("mkdir d")["ok"] and ck.submit("mkdir e")["ok"] and ck.submit("echo page > p.txt")["ok"]
+        ck.gate.labels.mark("/p.txt", Trust.WEB)
+        assert ck.submit("rm d; cat p.txt > d")["ok"] and "/d" not in ck.runtime.folders()
+        assert ck.gate.labels.of("/d") == Trust.WEB and ck.gate.read_trust(P.line_effects("cat d", "/")) == Trust.WEB
+        assert ck.submit("cat p.txt > e")["ok"] and "/e" in ck.runtime.folders() and ck.gate.labels.of("/e") == Trust.LOCAL      # the kernel refused it
+    finally:
+        ck.close()
+
+
 # ---- round two (F3) ----------------------------------------------------------------------------------------------------------------
 def test_f3_1_the_scorecards_why_can_quote_a_server_so_brains_is_web_when_a_row_has_one_and_local_when_none_has(make):
     ck, rt = make(FakeBrain("b", [evil()]))

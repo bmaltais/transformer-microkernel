@@ -444,7 +444,8 @@ document makes every file web until you type `:trust /`, and says so at every st
 `ls`, `ll`, `stat` and `cd` only look at names, kinds and sizes (`Effects.listed`: the scopes bind them, the labels do not), because a name
 a page chose was shown in a line that was approved and a name has 15 characters. A hold says why ("/page.txt is from the web", "the note
 /notes/x is from the web", "a page was fetched in this turn", "web text is in the recent turns") and how to end it (`:trust PATH`, `rm`). A label is written
-before the data and dropped only when the ramfs no longer holds the path (after a failed write too); a note's label is dropped after its
+before the data (a folder the line names too, since it may remove it and write a file there: the label goes again when it is still a folder after the line)
+and dropped only when the ramfs no longer holds the path (after a failed write too); a note's label is dropped after its
 new text is stored, never before. An approved build whose author is web records only the tool's name as its usage. A tool whose journal entry says `web` (a build that web text shaped,
 a `:compile` or a typed `tas` of a file from the web) makes every line that runs it web, as a web file would: its output, the files it writes, the UI it draws.
 
