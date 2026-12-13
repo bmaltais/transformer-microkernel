@@ -398,22 +398,26 @@ class Labels:
     """How far the files of the kernel can be trusted, kept in the document store as /sys/provenance.json.
 
     `of(path)` is LOCAL unless the path or a folder above it is labelled; the lowest label on the way wins, so a file can never be
-    more trusted than the folder it sits in. A document that cannot be read as written (damaged, odd, too big) makes every file WEB,
-    with a note, until the next mark() or forget() writes it again. The document is read once: what is in memory is what is enforced.
-    `path` is the document (a second Labels, for notes and pins, keeps its own)."""
+    more trusted than the folder it sits in. A document that cannot be read as written (damaged, odd, too big), or that grows past
+    MAX_LABELS, becomes the one label "/" = WEB, stored and noted: every file counts as web, whatever is marked after it, until the
+    user types `:trust /` (`clear("/")`). Nothing short of that, not a mark, a forget or a restart, makes it clean again. The document is
+    read once: what is in memory is what is enforced. `path` is the document (a second Labels, for notes and pins, keeps its own)."""
 
     def __init__(self, store, path=PROVENANCE):
         self._store, self._path = store, path
         self._lock = threading.RLock()
         self._labels: dict[str, Trust] = {}
         self.note: str | None = None
-        self._damaged = False
         try:
             raw = store.get(path)
             if raw is not None:
                 self._labels = self._parse(raw)
         except (ValueError, TypeError, KeyError, RecursionError, UnicodeError):
-            self._damaged, self.note = True, f"{path} is damaged: every file counts as web until a label is written again"
+            self._close(f"{path} is damaged")
+            try:
+                self._write(self._labels)
+            except OSError:
+                pass            # it stays damaged on disk and is read the same way at the next start
 
     @staticmethod
     def _parse(raw: bytes) -> dict[str, Trust]:
@@ -429,14 +433,16 @@ class Labels:
             out[path] = Trust[name.upper()]
         return out
 
+    def _close(self, why):
+        self._labels = {"/": Trust.WEB}
+        self.note = f"{why}: every file counts as web until you type :trust /"
+
     def of(self, path) -> Trust:
         try:
             p = _norm(path)
         except ValueError:
             return Trust.WEB
         with self._lock:
-            if self._damaged:
-                return Trust.WEB
             found = []
             while True:
                 if p in self._labels:
@@ -446,41 +452,50 @@ class Labels:
                 p = posixpath.dirname(p)
 
     def lowest(self, path="/") -> Trust:
-        """The lowest label of the path, of any folder above it and of everything under it (LOCAL when there is none; WEB for a damaged
-        document or a path that is none). What a line that may open any file, or read a whole folder, has read at the least."""
+        """The lowest label of the path, of any folder above it and of everything under it (LOCAL when there is none; WEB for a path
+        that is none). What a line that may open any file, or read a whole folder, has read at the least."""
         try:
             p = _norm(path)
         except ValueError:
             return Trust.WEB
         with self._lock:
-            if self._damaged:
-                return Trust.WEB
             below = p.rstrip("/") + "/"
             return min([self.of(p)] + [t for q, t in self._labels.items() if q.startswith(below)], default=Trust.LOCAL)
 
     def mark(self, path, trust) -> None:
-        """Label a file or a folder (and so everything in it). ValueError for no path or no trust, or past MAX_LABELS."""
+        """Label a file or a folder (and so everything in it). ValueError for no path or no trust. Past MAX_LABELS the document
+        closes (see the class): nothing is lost to the user, every file is web. OSError when the document cannot be written."""
         p, t = _norm(path), Trust(trust)
         with self._lock:
-            labels = {} if self._damaged else dict(self._labels)
-            labels[p] = t
-            self._write(labels)
+            self._write({**self._labels, p: t})
 
     def forget(self, path) -> None:
-        """Drop the label of a path (a file that was deleted). Nothing to do when it has none."""
+        """Drop the label of this one path (a file that was deleted). Nothing to do when it has none."""
         p = _norm(path)
         with self._lock:
-            if self._damaged or p in self._labels:
-                labels = {} if self._damaged else dict(self._labels)
-                labels.pop(p, None)
-                self._write(labels)
+            if p in self._labels:
+                self._write({q: t for q, t in self._labels.items() if q != p})
+
+    def clear(self, path) -> int:
+        """Drop the label of a path and of everything under it: what the user's `:trust PATH` does. clear("/") also ends a closed
+        document. Returns how many labels went; no write when none did. ValueError for no path."""
+        p = _norm(path)
+        below = p.rstrip("/") + "/"
+        with self._lock:
+            keep = {q: t for q, t in self._labels.items() if q != p and not q.startswith(below)}
+            gone = len(self._labels) - len(keep)
+            if gone:
+                self._write(keep)
+            return gone
 
     def _write(self, labels):
+        """Store `labels` and then use them (a write that fails changes nothing)."""
+        note = self.note if "/" in labels else None
         if len(labels) > MAX_LABELS:
-            raise ValueError(f"more than {MAX_LABELS} labels: forget the files that are gone")
+            labels, note = {"/": Trust.WEB}, f"more than {MAX_LABELS} labels in {self._path}: every file counts as web until you type :trust /"
         doc = {"v": 1, "labels": {p: t.name.lower() for p, t in sorted(labels.items())}}
         self._store.put(self._path, json.dumps(doc, separators=(",", ":"), sort_keys=True).encode())
-        self._labels, self._damaged, self.note = labels, False, None
+        self._labels, self.note = labels, note
 
 
 # ------------------------------------------------------------------------------------------------------------------ security.tmk

@@ -148,6 +148,25 @@ def test_host_view_of_code_is_covered():
             assert fx(line).code, line
 
 
+def test_splice_is_what_the_kernel_or_the_host_reads_as_tas_or_persist():
+    """`splice` = a frame in the output may be spliced: the kernel runs tas or persist (quotes included), or EvolvingShell._segment_cmds
+    reads one. A typo or a grown tool is `code` (the evolver may grow it) but cannot splice a frame."""
+    for line in ("tas x.s", "persist f", "cat a | tas x", "echo a; tas", '"tas" x', 'echo "| tas y"', "echo a|persist f", "cat f; echo a | persist",
+                 'echo x ;tas', "echo a | tas | cat", "tas x > o", "cat f > g; persist g", 'cat "a;b"; persist f'):
+        assert fx(line).splice, line
+    for line in ("nosuch", "cat a | nosuch", "echo tas", "ls; pwd", "cat tas", "echo persist > f", "grow x", "'tas' x", "cat\ttas", "x\x0btas"):
+        assert not fx(line, tools=["grow"]).splice, line
+    assert fx("nosuch").code and not fx("nosuch").splice and fx("tas x").code and not fx("cat a | wc").code
+
+
+def test_splice_covers_the_hosts_own_reading():
+    from tmk.evolve import EvolvingShell
+    for line in ["tas x", "cat f; tas", 'echo "| tas y"', "echo a|persist f", 'cat f; echo "a | persist"', "x\x0btas", 'echo "x" ;tas',
+                 "cat\ttas", "echo a | tas | cat", "echo a ; \"tas\" b", 'echo "a;tas"', "cat f |\ttas"]:
+        if set(EvolvingShell._segment_cmds(line)) & set(P.CODE):
+            assert fx(line).splice, line
+
+
 def test_cd_moves_when_the_folder_is_there_and_stays_when_it_is_not():
     assert fx("cd /tmp").cwd == ("/", "/tmp") and fx("cd /").cwd == ("/",) and fx("cd").cwd == ("/",)
     assert fx("cd /tmp", dirs={"/tmp"}).cwd == ("/tmp",) and fx("cd /nope", dirs={"/tmp"}).cwd == ("/",)

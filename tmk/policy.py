@@ -451,9 +451,10 @@ def _host_sees_code(text):
 class Effects:
     reads: tuple[str, ...]      # absolute paths the line may open to read ("/" = a grown tool may read anything)
     writes: tuple[str, ...]     # absolute paths it may create, change or remove (a superset of what really changes)
-    code: bool                  # the line may splice or grow code: tas, persist, a command the kernel does not have
+    code: bool                  # the line may splice or grow code: tas, persist, a command the kernel does not have (a superset of splice)
     opaque: str                 # why the effects are NOT fully known ("" = known)
     cwd: tuple[str, ...]        # where the shell may stand after the line; () = not known (a line removed the folder it was in)
+    splice: bool = False        # a frame in the output may be spliced: the kernel runs tas or persist, or the host's reading says so
 
 
 class _Eval:
@@ -464,7 +465,7 @@ class _Eval:
         self.cwd = frozenset(norm(c) for c in cwd)    # the places the shell may stand; empty = not known
         self.tools, self.dirs = frozenset(tools), None if dirs is None else frozenset(norm(d) for d in dirs)
         self.reads, self.writes, self.added, self.removed = set(), set(), set(), set()
-        self.code, self.opaque = False, ""
+        self.code, self.splice, self.opaque = False, False, ""
 
     def stop(self, why):
         self.opaque = self.opaque or why
@@ -503,7 +504,7 @@ class _Eval:
     def stage(self, argv):
         cmd, a = argv[0], argv[1:]
         if cmd in BUILTINS:
-            self.code |= cmd in CODE
+            self.splice |= cmd in CODE
             if cmd == "cd":
                 self.cd(a)
                 return
@@ -556,15 +557,15 @@ def line_effects(line: str, cwd="/", tools=(), dirs=None) -> Effects:
     absolute paths: with it a `cd` is known to move or not to move; without it the answer holds for both. Lines are cut and cleaned
     as the live shell does, and a line it would cut counts as opaque. Pure."""
     ev = _Eval(cwd, tools, dirs)
-    ev.code = _host_sees_code(line)
+    ev.splice = _host_sees_code(line)
     for text in line.split("\n"):
         typed, cut = _typed(text)
         if cut:
             ev.stop(f"a line longer than the {LINE_MAX} bytes the kernel reads")
-        ev.code |= _host_sees_code(typed)
+        ev.splice |= _host_sees_code(typed)
         for seg in shell_segments(typed):
             ev.segment(seg)
-    return Effects(tuple(sorted(ev.reads)), tuple(sorted(ev.writes)), ev.code, ev.opaque, tuple(sorted(ev.cwd)))
+    return Effects(tuple(sorted(ev.reads)), tuple(sorted(ev.writes)), ev.code or ev.splice, ev.opaque, tuple(sorted(ev.cwd)), ev.splice)
 
 
 def check_line(policy: Policy, line: str, cwd="/", tools=(), dirs=None) -> Effects:

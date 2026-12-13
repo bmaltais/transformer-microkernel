@@ -623,38 +623,86 @@ def test_forget_drops_a_label_and_does_not_write_when_there_is_none():
     b'{"v":1,"labels":{"/a":"root"}}', b'{"v":1,"labels":{"/a":3}}', b'{"v":1,"labels":{"a":"web"}}', b'{"v":1,"labels":{"/a/../b":"web"}}',
     b'{"v":1,"labels":{"//a":"web"}}', b'{"v":1,"labels":{"/a/":"web"}}', b'{"v":1,"labels":{"/a":null}}', b"[" * 5000, b'{"v":1,"labels":' + b"{" * 3000,
 ])
-def test_a_damaged_document_makes_every_file_web_with_a_note(doc):
+def test_a_damaged_document_becomes_the_one_label_slash_web_and_is_stored(doc):
     store = MemStore({S.PROVENANCE: doc})
     lab = Labels(store)
     assert lab.note and "damaged" in lab.note and S.PROVENANCE in lab.note
     for p in ("/", "/a", "/home/u/typed", "/a/b/c"):
         assert lab.of(p) == Trust.WEB
-    assert store.docs[S.PROVENANCE] == doc and store.puts == 0                  # reading never rewrites
+    assert json.loads(store.docs[S.PROVENANCE]) == {"v": 1, "labels": {"/": "web"}}      # stored: the next start reads a valid, closed document
+    assert Labels(store).of("/x") == Trust.WEB
 
 
-def test_a_damaged_document_is_rewritten_by_the_next_mark():
+def test_a_damaged_document_does_not_become_clean_at_the_next_write():
     store = MemStore({S.PROVENANCE: b"garbage"})
     lab = Labels(store)
     lab.mark("/home/typed", Trust.KEYBOARD)
-    assert lab.note is None and lab.of("/home/typed") == Trust.KEYBOARD and lab.of("/elsewhere") == Trust.LOCAL
-    assert Labels(store).of("/home/typed") == Trust.KEYBOARD and Labels(store).note is None
-    store2 = MemStore({S.PROVENANCE: b"garbage"})
-    Labels(store2).forget("/x")
-    assert Labels(store2).note is None
+    assert lab.of("/home/typed") == Trust.WEB and lab.of("/elsewhere") == Trust.WEB and lab.note        # "/" stays web
+    assert Labels(store).of("/elsewhere") == Trust.WEB
+    lab.forget("/x")
+    lab.forget("/home/typed")
+    assert lab.of("/elsewhere") == Trust.WEB and Labels(store).of("/elsewhere") == Trust.WEB
+    lab.mark("/tmp/p", Trust.WEB)
+    lab.clear("/tmp")
+    assert lab.of("/elsewhere") == Trust.WEB                                                           # only clear("/") ends it
 
 
-def test_too_many_labels(monkeypatch):
+def test_clear_slash_ends_a_damaged_document():
+    store = MemStore({S.PROVENANCE: b"garbage"})
+    lab = Labels(store)
+    assert lab.clear("/") >= 1
+    assert lab.note is None and lab.of("/anything") == Trust.LOCAL and Labels(store).of("/anything") == Trust.LOCAL and Labels(store).note is None
+
+
+def test_a_damaged_document_that_cannot_be_stored_still_counts_as_web():
+    class Broken(MemStore):
+        def put(self, path, data):
+            raise OSError("read-only")
+    lab = Labels(Broken({S.PROVENANCE: b"garbage"}))
+    assert lab.of("/a") == Trust.WEB and lab.note
+
+
+def test_too_many_labels_become_slash_web_and_are_stored(monkeypatch):
     monkeypatch.setattr(S, "MAX_LABELS", 3)
-    lab = Labels(MemStore())
+    store = MemStore()
+    lab = Labels(store)
     for i in range(3):
         lab.mark(f"/f{i}", Trust.WEB)
-    with pytest.raises(ValueError):
-        lab.mark("/f9", Trust.WEB)
-    assert lab.of("/f9") == Trust.LOCAL
-    lab.forget("/f0")
-    lab.mark("/f9", Trust.WEB)
+    assert lab.of("/f9") == Trust.LOCAL and not lab.note
+    lab.mark("/f9", Trust.WEB)                                                  # one too many: no error, no escape, every file is web
+    assert lab.note and "labels" in lab.note and lab.of("/f9") == Trust.WEB and lab.of("/elsewhere") == Trust.WEB
+    assert json.loads(store.docs[S.PROVENANCE]) == {"v": 1, "labels": {"/": "web"}} and Labels(store).of("/elsewhere") == Trust.WEB
+    lab.mark("/h", Trust.KEYBOARD)
+    assert lab.of("/h") == Trust.WEB
     big = {"v": 1, "labels": {f"/f{i}": "web" for i in range(4)}}
-    assert Labels(MemStore({S.PROVENANCE: json.dumps(big).encode()})).note
+    again = Labels(MemStore({S.PROVENANCE: json.dumps(big).encode()}))
+    assert again.note and again.of("/elsewhere") == Trust.WEB
+    lab.clear("/")
+    assert lab.of("/elsewhere") == Trust.LOCAL and lab.note is None
+
+
+def test_clear_drops_a_path_and_everything_under_it():
+    store = MemStore()
+    lab = Labels(store)
+    for p in ("/dl", "/dl/a", "/dl/a/b", "/dlx", "/other"):
+        lab.mark(p, Trust.WEB)
+    assert lab.clear("//dl/") == 3
+    assert [lab.of(p) for p in ("/dl", "/dl/a/b", "/dlx", "/other")] == [Trust.LOCAL, Trust.LOCAL, Trust.WEB, Trust.WEB]
+    assert json.loads(store.docs[S.PROVENANCE])["labels"] == {"/dlx": "web", "/other": "web"}
+    puts = store.puts
+    assert lab.clear("/nothing/here") == 0 and store.puts == puts                  # nothing there: no write
+    assert lab.clear("/") == 2 and lab.of("/dlx") == Trust.LOCAL
+    for bad in ("", None, "/a\0b"):
+        with pytest.raises(ValueError):
+            lab.clear(bad)
+
+
+def test_clear_does_not_lift_a_label_above_it():
+    lab = Labels(MemStore())
+    lab.mark("/dl", Trust.WEB)
+    lab.mark("/dl/a", Trust.WEB)
+    lab.clear("/dl/a")
+    assert lab.of("/dl/a") == Trust.WEB                                          # the folder still covers it
 
 
 def test_a_failed_write_changes_nothing():
