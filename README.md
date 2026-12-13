@@ -226,7 +226,7 @@ view, a little state and what each click or key does. Three ship with tmk-os and
   and so on; `default` takes one out again. A few themes ship (mocha, latte, nord, gruvbox-dark, solarized-light, paper). `auto` follows the Omarchy theme
   when there is one. In the browser, `:layout desktop` turns the page into a desktop (the console and the canvas become windows over a wallpaper,
   with a dock); `:layout split` goes back to the prompt on the left and the canvas on the right. In the split page of the browser `layout.side` (20 to 60, in
-  `ui.tmk`; the default 30 leaves the page half and half) is the share of the canvas column, and the apps listed in `layout.panes` sit in that column above
+  `ui.tmk`; not set, the page is half and half) is the share of the canvas column, and the apps listed in `layout.panes` sit in that column above
   the cards instead of floating over the page. In the desktop layout neither applies: every window floats.
 - **Undo:** `:undo-ui` goes back one change of the apps, the keys, the layout or the look, up to three in a row.
 - **Kept in** `ui.tmk` (apps, keys, layout, apps that open at start) and `style.tmk` (the look) in the state directory, mode 0600, each change with a rollback copy,

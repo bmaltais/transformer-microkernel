@@ -525,9 +525,9 @@ const desk = (() => {
     switchLayout(st.config.layout.web === "desktop" ? "desktop" : "split");
     list().forEach(home);
     paintEmpty();
-    // `layout.side`: the canvas's share of the split page in percent (30, the default, is the page as it was: half and half). The columns read two custom
+    // `layout.side`: the canvas's share of the split page in percent (not set: the page as it was, half and half). The columns read two custom
     // properties, which the narrow page's single column ignores.
-    const side = st.config.layout.side, share = Number.isFinite(side) && side !== 30 ? clamp(side, 20, 60) : 50;
+    const side = st.config.layout.side, share = Number.isFinite(side) ? clamp(side, 20, 60) : 50;
     el("app").style.setProperty("--left", `${100 - share}fr`);
     el("app").style.setProperty("--right", `${share}fr`);
   }

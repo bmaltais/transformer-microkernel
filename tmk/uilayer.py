@@ -33,7 +33,7 @@ BUILTINS = ("help", "stats", "canvas", "brains", "layers", "apps", "quit")
 KEY_NAMES = tuple(f"f{i}" for i in range(2, 10))
 DEFAULT_KEYS = {"f1": "help", "f2": "stats", "f3": "canvas", "f4": "brains", "f5": "layers", "f6": "apps", "f7": "none", "f8": "none",
                 "f9": "none", "f10": "quit"}
-DEFAULT_LAYOUT = {"web": "split", "side": 30, "panes": []}
+DEFAULT_LAYOUT = {"web": "split", "side": None, "panes": []}      # side None: each frontend keeps its own width
 MAX_APPS, MAX_LISTED = 32, 8
 SUMMARY = ("What the cockpit shows: the apps (windows with their own state and view), the function keys, the layout of the page and what "
            "opens at start. :undo-ui goes back one change.")

@@ -354,6 +354,10 @@ def test_layout_side_and_panes_set_the_canvas_share_and_dock_apps_over_the_cards
     w.desk.sync()
     page.wait(f"document.querySelector('#panes .win[data-win={wid}]')", what="the calculator docked in the canvas column")
     assert page.rect("#canvas-wrap")["w"] == pytest.approx(0.4 * 1100, abs=3)
+    for side, share in ((30, 0.3), (None, 0.5)):      # 30 is a width like any other; taken out, the page is half and half
+        w.ui.configure({"layout": {"side": side}}, "user")
+        w.desk.sync()
+        page.wait(f"Math.abs(document.getElementById('canvas-wrap').getBoundingClientRect().width - {share * 1100}) < 3", what=f"the canvas column for side {side}")
     assert page.rect("#panes .win")["y"] < page.rect(".card")["y"]
     assert page.eval("document.getElementById('empty').hidden")
     post(ui, "desk_layout", {"web": "desktop"})                                         # neither applies in the desktop layout: the window floats again

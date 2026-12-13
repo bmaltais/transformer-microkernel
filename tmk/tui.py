@@ -441,9 +441,9 @@ class Tui(App):
         self.keymap, self.lay = config["keys"], config["layout"]
         if apps is not None:
             self.apps_info = {a["name"]: a for a in apps}
-        side, box = self.lay.get("side", 30), self.query_one("#side")
-        box.set_class(side != 30, "-custom")
-        if side != 30:
+        side, box = self.lay.get("side"), self.query_one("#side")
+        box.set_class(side is not None, "-custom")
+        if side is not None:
             box.styles.width = f"{side}%"
         else:
             box.styles.clear_rule("width")

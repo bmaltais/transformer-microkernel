@@ -74,7 +74,7 @@ def files(st):
 def test_no_file_is_the_defaults_and_none_is_made(st):
     ui = make_ui(st)
     assert ui.apps() == {} and ui.note == "" and ui.keys() == U.DEFAULT_KEYS
-    assert ui.config == {"keys": U.DEFAULT_KEYS, "layout": {"web": "split", "side": 30, "panes": []}, "autostart": []}
+    assert ui.config == {"keys": U.DEFAULT_KEYS, "layout": {"web": "split", "side": None, "panes": []}, "autostart": []}
     assert ui.keys()["f1"] == "help" and ui.keys()["f10"] == "quit" and ui.keys()["f6"] == "apps"
     assert not os.path.exists(path_of(st, "ui")) and not os.path.exists(path_of(st, "style"))
     assert make_style(st).doc == {"subtype": "style", "version": 1}
@@ -88,7 +88,7 @@ def test_an_app_survives_a_restart_in_a_private_pack_layer_that_describes_itself
     again = make_ui(st)
     assert again.apps()["hi"] == U.Entry(APP, "user", False) and again.apps()["two"].by == "brain:claude" and again.apps()["two"].web
     assert again.keys()["f7"] == "app:hi" and again.keys()["f8"] == "none" and again.keys()["f2"] == "stats"
-    assert again.config["layout"] == {"web": "desktop", "side": 30, "panes": ["hi"]} and again.config["autostart"] == ["hi", "pin:todo"]
+    assert again.config["layout"] == {"web": "desktop", "side": None, "panes": ["hi"]} and again.config["autostart"] == ["hi", "pin:todo"]
     p = path_of(st, "ui")
     assert stat.S_IMODE(os.stat(p).st_mode) == 0o600
     layer = L.read_layer(p, L.LayerType.PACK)
@@ -496,7 +496,7 @@ def test_m9_a_config_value_of_a_newer_build_is_kept_and_not_used_and_takes_no_ap
     ui._file.save(doc, "user", "a newer build wrote this")
     again = make_ui(st)
     assert set(again.apps()) == {"a"} and not [f for f in os.listdir(st.path) if ".corrupt-" in f]        # nothing was set aside
-    assert again.config["keys"]["f2"] == "stats" and again.config["keys"]["f3"] == "canvas" and again.config["layout"] == {"web": "desktop", "side": 30, "panes": []}
+    assert again.config["keys"]["f2"] == "stats" and again.config["keys"]["f3"] == "canvas" and again.config["layout"] == {"web": "desktop", "side": None, "panes": []}
     assert again.config["autostart"] == ["a"] and all(x in again.note for x in ("keys.f3", "layout.side", "wallpaper"))
     again.configure({"keys": {"f4": "none"}}, "user")                                                  # the layer can still be changed ...
     assert again.doc["config"]["keys"]["f3"] == "newthing" and again.doc["config"]["wallpaper"] == "dots"      # ... and keeps what it cannot use
