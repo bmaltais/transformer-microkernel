@@ -1,0 +1,741 @@
+"""tmk/security.py: trust, the secret detectors and the Vault, file provenance, security.tmk. Pure: no engine, no network.
+
+Every secret below is fake and put together at run time, so that no secret scanner sees one in this file."""
+import collections
+import glob
+import json
+import os
+import pathlib
+import random
+import stat
+import sys
+import threading
+import time
+from types import SimpleNamespace
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from tmk import security as S
+from tmk.layers import FLAG_MANIFEST, FLAG_READ_ONLY, LayerType, decode_layer
+from tmk.manifest import describe
+from tmk.security import Labels, Trust, Vault, allowed
+from tmk.store import DirStore
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ABI = bytes(range(32))
+# fake secrets, assembled here (never a literal that looks like one)
+GHP = "ghp_" + "A1b2" * 9
+PAT = "github_pat_" + "A1b2C3" * 5
+AWS = "AKIA" + "ABCD2345" * 2
+SLACK = "xoxb-" + "1234567890-" * 2 + "abcdefghij"
+GOOG = "AIza" + "Sy" + "A1b2" * 8 + "x"
+STRIPE = "sk_live_" + "A1b2C3d4" * 2
+HF = "hf_" + "A1b2" * 9
+NPM = "npm_" + "A1b2" * 9
+GITLAB = "glpat-" + "A1b2C3d4E5f6" * 2
+OPENAI = "sk-proj-" + "A1b2" * 10
+ANTHROPIC = "sk-ant-api03-" + "A1b2" * 10
+JWT = "eyJ" + "hbGciOiJIUzI1NiJ9" + "." + "eyJ" + "zdWIiOiIxMjM0NTY3ODkwIn0" + "." + "abcDEF123_-xyz"
+CARD = "4111" + " 1111" * 3
+PEM_BODY = "MIIEowIBAAKCAQEA" + "x7Qz" * 20
+PEM = "-----BEGIN RSA PRIVATE KEY-----\n" + PEM_BODY + "\n-----END RSA PRIVATE KEY-----"
+PW = "hunter2" + "xyz"
+
+
+def kinds(text, env=None):
+    return Vault(env={} if env is None else env).leaks(text)
+
+
+# ------------------------------------------------------------------------------------------------------------------ trust
+def test_trust_levels_are_ordered_and_named():
+    assert [t.name for t in Trust] == ["WEB", "MODEL", "LOCAL", "KEYBOARD"] and [int(t) for t in Trust] == [0, 1, 2, 3]
+    assert min(Trust.KEYBOARD, Trust.WEB, Trust.LOCAL) == Trust.WEB     # the trust of an action: the lowest of what shaped it
+
+
+def test_needs_table_is_the_design():
+    web, model, key = Trust.WEB, Trust.MODEL, Trust.KEYBOARD
+    assert dict(S.NEEDS) == {"read": web, "show": web, "fetch": web, "files": model, "code": model, "notes": model, "reflex": model,
+                             "memory": key, "policy": key, "pack": key}
+    with pytest.raises(TypeError):
+        S.NEEDS["base"] = web                                               # nothing can add a row
+
+
+@pytest.mark.parametrize("effect, least", sorted(S.NEEDS.items()))
+def test_allowed_grid(effect, least):
+    for t in Trust:
+        assert allowed(effect, t) is (t >= least)
+        assert allowed(effect, int(t)) is (t >= least)
+
+
+@pytest.mark.parametrize("effect", ["base", "security", "security.tmk", "", "READ", "Read", " read", "read\n", None, 3, ["read"], b"read", ("read",)])
+def test_unknown_effect_is_never_allowed(effect):
+    assert not any(allowed(effect, t) for t in Trust)
+
+
+@pytest.mark.parametrize("trust", [None, -1, 4, 99, "keyboard", 2.5, [3], object()])
+def test_a_value_that_is_no_trust_allows_nothing(trust):
+    assert not any(allowed(e, trust) for e in S.NEEDS)
+
+
+# ------------------------------------------------------------------------------------------------------------------ detectors
+@pytest.mark.parametrize("kind, secret", [
+    ("github", GHP), ("github", PAT), ("github", "gho_" + "A1b2" * 9), ("github", "ghs_" + "A1b2" * 9), ("aws", AWS), ("aws", "ASIA" + "ABCD2345" * 2),
+    ("slack", SLACK), ("google", GOOG), ("stripe", STRIPE), ("huggingface", HF), ("npm", NPM), ("gitlab", GITLAB), ("openai", OPENAI),
+    ("openai", ANTHROPIC), ("jwt", JWT), ("pem", PEM), ("card", CARD), ("card", "5555-5555-5555-" + "4444"), ("card", "3782 822463 10005"),
+    ("card", "6011" + "1111" * 2 + "1117"), ("iban", "DE89 3704 0044 0532 0130 00"), ("iban", "GB82WEST12345698765432"),
+    ("ssn", "123-45-6789"), ("ssn", "123 45 6789"), ("sin", "130 692 544"), ("sin", "130-692-544"),
+    ("email", "alice.smith+tag@example.co.uk"), ("phone", "514-555-1234"), ("phone", "(514) 555-1234"), ("phone", "+1 514 555 1234"),
+    ("phone", "+44 20 7946 0958"), ("phone", "+33 1 23 45 67 89"), ("phone", "514.555.1234"),
+])
+def test_each_shape_is_found_and_only_the_value_goes(kind, secret):
+    v = Vault(env={})
+    out = v.scrub(f"before {secret} after")
+    assert secret not in out and out.startswith("before [secret-") and out.endswith(" after") and out.count("[secret-") == 1
+    assert out.split(":")[-1].rstrip("] after").endswith(kind) or f":{kind}]" in out
+    assert v.restore(out) == f"before {secret} after"
+
+
+@pytest.mark.parametrize("text, value", [
+    (f"password={PW}", PW), (f'"password": "{PW}"', PW), (f"my password is {PW}", PW), (f"export API_KEY={PW}", PW),
+    (f"--password {PW}", PW), (f"password = '{PW}'", PW), (f"secret: {PW}", PW), (f"api key: {PW}", PW), (f"Token: {PW}", PW),
+    (f"client_secret = {PW}", PW), (f"AWS_SECRET_ACCESS_KEY={PW}", PW), (f"private_key: {PW}", PW), (f"{{'token': '{PW}'}}", PW),
+    (f'{{\\"password\\": \\"{PW}\\"}}', PW), (f"password: {PW}.", PW), (f"(password={PW})", PW), (f"x=1; password={PW}; y=2", PW),
+    ("password: 123456", "123456"), ('password: "correcthorse"', "correcthorse"),
+    (f"Authorization: Bearer {PW}", PW), (f"authorization: basic {PW}", PW), (f'{{"Authorization": "Bearer {PW}"}}', PW),
+    (f"curl -H 'Proxy-Authorization: {PW}' x", PW), (f"use bearer {PW}0123456789 now", PW + "0123456789"),
+    (f"postgres://admin:{PW}@db.example.com:5432/x", PW), (f"https://u:{PW}@host/p", PW),
+    ("health card: 1234 567 890", "1234 567 890"), ("account number: 12345678", "12345678"), ("Routing number 021000021", "021000021"),
+    ("SSN 123456789", "123456789"), ("passport number AB123456", "AB123456"),
+])
+def test_label_stays_and_value_goes(text, value):
+    v = Vault(env={})
+    out = v.scrub(text)
+    assert value not in out and "[secret-" in out
+    before = text.split(value)[0]
+    assert out.startswith(before)                       # the label and everything before the value is untouched
+    assert v.restore(out) == text
+
+
+def test_pem_cut_off_and_every_flavour():
+    for name in ("PRIVATE KEY", "RSA PRIVATE KEY", "EC PRIVATE KEY", "OPENSSH PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "PGP PRIVATE KEY BLOCK"):
+        head = f"-----BEGIN {name}-----"
+        cut = f"log line\n{head}\n{PEM_BODY}"                                       # the end never came
+        assert "x7Qz" not in Vault(env={}).scrub(cut) and Vault(env={}).scrub(cut).startswith("log line\n[secret-")
+        only_head = f"see {head}"
+        assert "BEGIN" not in Vault(env={}).scrub(only_head)
+    tail = f"...cut\n{PEM_BODY}\n-----END PRIVATE KEY-----\nthen text"                 # the start never came
+    out = Vault(env={}).scrub(tail)
+    assert "x7Qz" not in out and out.endswith("\nthen text") and "END PRIVATE" not in out
+    assert Vault(env={}).scrub(f"a {PEM} b {PEM} c").count("[secret-") == 2          # two keys, one placeholder each (same key, same one)
+
+
+def test_public_material_is_not_a_secret():
+    text = "-----BEGIN PUBLIC KEY-----\nMFwwDQYJKoZIhvcNAQEBBQADSwAwSAJBAL\n-----END PUBLIC KEY-----\n-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----"
+    assert Vault(env={}).scrub(text) == text
+
+
+ORDINARY = [
+    # code
+    "token = getchar();", "char *key = argv[1];", "int password = 12;", "password: string;", "if (token == NULL) return 1;", "api_key = os.environ['X']",
+    "password = input('pw')", "secret = cfg.secret_value", "TOKEN=$GITHUB_TOKEN", "token = next_token;", "key = lookup(table, name);",
+    "token_url = https://example.com/oauth", "max_tokens = 1024", "tokens: 123456", "password_file = /etc/passwd", "secret = ${SECRET}",
+    "const auth = require('./auth');", "int token[16];", "char *tok = argv[2]; if (tok) puts(tok);", "authorization required for all requests",
+    "Authorization: required", "Bearer tokens are sent in a header", "the token is expired", "The password is wrong", "My password is Tuesday",
+    "password: ********", "password: <your password>", "token=xxxxxxxx", "secret: 000000", "password: required", 'password: "string"',
+    # ids and numbers
+    "commit 9fceb02d0ae598e95dc970b74767f19372d61af8", "sha256:" + "ab12" * 16, "550e8400-e29b-41d4-a716-446655440000",
+    "12345678-1234-1234-1234-123456789012", "2026-12-13T10:20:30Z", "2026-12-13 10:20", "Fri, 13 Dec 2026 10:20:30 +0000", "version 1.2.3", "v10.0.19045",
+    "unix time 1700000000000", "pi 3.14159265358979", "1.4111111111111111", "ISBN 978-3-16-148410-0", "call 555-1234", "0x7fffffffe000",
+    "100-200-3000", "account number: 2026-12-13", "192.168.100.1234", "port 8080 pid 123456", "id 12345678901234567890", "1234-5678-9012-3456-7890",
+    "AB12CD34EF56GH78IJ90", "x" * 40, "1" * 40,
+    # urls and addresses
+    "https://github.com/bmaltais/transformer-microkernel/pull/15", "https://example.com:8443/path?x=a@b.c", "ssh://git@github.com/org/repo.git",
+    "git@github.com:org/repo.git", "http://localhost:8080/", "https://user@example.com/", "pkg@1.2.3", "@dataclass", "x@y.T", "user@localhost",
+    # prose that holds the words
+    "ghp_ is the prefix of GitHub tokens", "AKIA is the prefix", "hf_ models", "sk-learn-compatible-estimator-names", "task-1234567890123456789012345",
+    "risk-assessment-for-the-quarter-final", "-----BEGIN PUBLIC KEY-----",
+    # kernel output
+    "-rw-r--r-- 1 bernard bernard 2164 Dec 13 06:09 wordtools.tmk", "Inode: 1234567  Links: 1  Size: 4096  Blocks: 8  IO Block: 4096 directory",
+    "persist: wrote /memory/notes.txt (118 bytes)", "lines: no such file",
+]
+
+
+@pytest.mark.parametrize("text", ORDINARY)
+def test_ordinary_text_scrubs_to_itself(text):
+    assert Vault(env={}).scrub(text) == text and kinds(text) == []
+
+
+def test_github_api_json_scrubs_to_itself():
+    doc = json.dumps({
+        "login": "octocat", "id": 583231, "node_id": "MDQ6VXNlcjU4MzIzMQ==", "avatar_url": "https://avatars.githubusercontent.com/u/583231?v=4",
+        "gravatar_id": "", "url": "https://api.github.com/users/octocat", "html_url": "https://github.com/octocat", "type": "User", "site_admin": False,
+        "name": "The Octocat", "email": None, "created_at": "2011-01-25T18:44:36Z", "token_url": "https://github.com/login/oauth/access_token",
+        "sha": "9fceb02d0ae598e95dc970b74767f19372d61af8", "tree": {"sha": "6b9a1d1d1b0e2a7d3c5e8f4a2b7c9d0e1f2a3b4c", "url": "https://api.github.com/x"},
+        "commit": {"message": "Fix the thing (#15)", "comment_count": 0, "verification": {"verified": False, "reason": "unsigned", "signature": None}},
+        "permissions": {"admin": False, "push": False, "pull": True}, "size": 108, "stargazers_count": 80, "node_ids": ["MDEwOlJlcG9zaXRvcnkx"],
+    }, indent=2)
+    assert Vault(env={}).scrub(doc) == doc and kinds(doc) == []
+
+
+def test_tiny_c_sources_and_the_system_prompt_scrub_to_themselves():
+    from tmk import cockpit, ui_schema
+    files = sorted(glob.glob(os.path.join(ROOT, "tests", "tc_tools", "*")) + glob.glob(os.path.join(ROOT, "kernel", "builtins", "*")))
+    assert len(files) >= 10
+    texts = {f: pathlib.Path(f).read_text(encoding="utf-8", errors="replace") for f in files}
+    texts["SYSTEM"] = cockpit.SYSTEM
+    texts["TINY_C_EXAMPLE"] = cockpit.TINY_C_EXAMPLE
+    fill = collections.defaultdict(str, commands="cat, ls, wc", example=cockpit.TINY_C_EXAMPLE, ui=ui_schema.__doc__.strip(), net="NOT available")
+    texts["system, as sent"] = cockpit.SYSTEM.format_map(fill)
+    v = Vault(env={})
+    for name, text in texts.items():
+        assert v.scrub(text) == text, name
+        assert v.leaks(text) == [], name
+
+
+def test_tiny_c_with_secretish_words_is_still_code():
+    src = """int main(int argc, char **argv) {
+  char key[16]; char *token = argv[1]; int password = 0; int secret = getchar();
+  token = getchar(); password = atoi(argv[2]); secret = key[3] + password;
+  while ((token = getc(fd)) != -1) { if (token == 10) password++; }
+  puts("token: "); puts("password:"); print("secret = "); return password;
+}"""
+    assert Vault(env={}).scrub(src) == src
+
+
+def test_a_long_bare_value_is_hidden_to_its_end():
+    long_value = "A1b2" * 150
+    out = Vault(env={}).scrub(f"password={long_value} next")
+    assert "A1b2" not in out and out.endswith(" next") and out.count("[secret-") == 1
+    assert Vault(env={}).scrub("token=" + "a1" * 400 + "(") == "token=" + "a1" * 400 + "("          # a call, not a value
+
+
+def test_card_needs_luhn_and_a_real_issuer():
+    for digits in ("4111111111111112", "5555555555554445", "1234567890123452", "1700000000000", "0000000000000000"):
+        assert Vault(env={}).scrub(f"n {digits} m") == f"n {digits} m", digits
+    assert kinds("n 4111111111111111 m") == ["card"] and kinds("n 4111 1111 1111 1111 m") == ["card"]
+    assert kinds("n 41111111111111112 m") == []                               # a 17-digit run that is not a card number
+    assert kinds("x4111111111111111") == [] and kinds("4111111111111111x") == []   # inside a longer word
+
+
+def test_iban_needs_the_check_digits_and_ssn_the_valid_ranges():
+    assert kinds("DE89 3704 0044 0532 0130 00") == ["iban"] and kinds("DE88 3704 0044 0532 0130 00") == []
+    for bad in ("000-45-6789", "666-45-6789", "900-45-6789", "123-00-6789", "123-45-0000"):
+        assert kinds(bad) == [], bad
+    assert kinds("130 692 545") == []                                         # fails Luhn
+
+
+def test_labelled_ids_need_a_label():
+    assert kinds("account number: 12345678") == ["labelled-id"] and kinds("the numbers 12345678") == []
+    assert kinds("account number 12") == []
+
+
+# ------------------------------------------------------------------------------------------------------------------ environment
+def test_environment_values_are_secrets_whatever_they_look_like():
+    env = {"GITHUB_TOKEN": "plainwordsvalue", "MY_API_KEY": "another one 123", "DB_PASSWORD": "correct horse", "DB_PASSWD": "zzzzzzzz9",
+           "GOOGLE_CREDENTIALS": "/home/u/cred.json", "WEB_SECRET": "s3cr3tvalue", "lower_token": "lowercasevalue"}
+    v = Vault(env=env)
+    for name, value in env.items():
+        out = v.scrub(f"here is {value}, ok")
+        assert value not in out and out.startswith("here is [secret-") and out.endswith(", ok") and out.count(":env]") == 1, name
+        assert v.restore(out) == f"here is {value}, ok"
+    assert v.leaks("x plainwordsvalue y") == ["env"]
+
+
+def test_environment_variables_that_are_not_secret_names_or_are_short_are_left_alone():
+    env = {"KEY_PATH": "/home/u/key.pem", "PATH": "/usr/bin:/bin", "HOME": "/home/user", "SHORT_TOKEN": "1234567", "EMPTY_KEY": "", "TOKENIZER": "bert-base-cased",
+           "SECRET_NAME": "the-name-of-it", "N_KEY": 5}
+    v = Vault(env=env)
+    text = "/home/u/key.pem /usr/bin:/bin /home/user 1234567 bert-base-cased the-name-of-it"
+    assert v.scrub(text) == text
+
+
+def test_longest_environment_value_wins_and_all_occurrences_go():
+    v = Vault(env={"A_KEY": "abcdefgh", "B_KEY": "abcdefghij"})
+    out = v.scrub("abcdefghij abcdefgh abcdefghij")
+    assert "abcdefgh" not in out and out.count("[secret-") == 3 and out.split()[0] == out.split()[2] and out.split()[0] != out.split()[1]
+
+
+def test_environment_is_read_once_and_the_real_environment_is_the_default(monkeypatch):
+    monkeypatch.setenv("TMK_TEST_TOKEN", "from-the-real-env-9")
+    v = Vault()
+    monkeypatch.setenv("TMK_TEST_TOKEN", "changed-afterwards-9")
+    assert v.leaks("x from-the-real-env-9 y") == ["env"] and v.leaks("changed-afterwards-9") == []
+
+
+# ------------------------------------------------------------------------------------------------------------------ the vault
+def test_same_value_same_placeholder_and_scrub_is_idempotent():
+    v = Vault(env={})
+    text = f"a {GHP} b {GHP} c {AWS} d password={PW} e {CARD} f {PEM} g bob@example.com"
+    once = v.scrub(text)
+    assert v.scrub(once) == once
+    assert once.count("[secret-") == 7 and len(set(S._PH.findall(once))) == 6
+    for secret in (GHP, AWS, PW, CARD, "x7Qz", "bob@example.com"):
+        assert secret not in once
+    assert v.restore(once) == text
+    assert Vault(env={}).scrub(text) != once                                  # another session, another tag
+    assert v.scrub(text) == once                                              # the same session, the same text
+
+
+def test_placeholder_format():
+    out = Vault(env={}).scrub(GHP)
+    assert S._PH.fullmatch(out) and out.startswith("[secret-") and out.endswith(":1:github]")
+    assert Vault(env={}).scrub("password=" + PW).endswith(":1:assignment]")
+
+
+def test_forged_placeholders_are_not_restored():
+    v = Vault(env={})
+    real = v.scrub(GHP)
+    tag = real.split("-")[1].split(":")[0]
+    other = "0000" if tag != "0000" else "ffff"
+    forged = [f"[secret-{other}:1:github]", f"[secret-{tag}:2:github]", f"[secret-{tag}:1:email]", f"[secret-{tag}:0:github]",
+              f"[secret-{tag}:1:github", f"secret-{tag}:1:github]", f"[SECRET-{tag}:1:github]", f"[secret-{tag}:01:github]", f"[secret-{tag}:1: github]"]
+    for f in forged:
+        assert v.restore(f"x {f} y") == f"x {f} y", f
+    assert Vault(env={}).restore(real) == real                                 # another session never restores it
+    assert v.restore(real) == GHP
+    assert v.restore(f"[{real}]") == f"[{GHP}]" and v.restore(real + real) == GHP + GHP
+
+
+def test_a_forged_placeholder_in_the_input_is_left_alone_and_never_expanded():
+    v = Vault(env={})
+    forged = "[secret-abcd:1:github]"
+    assert v.scrub(f"page says {forged}") == f"page says {forged}"
+    assert v.restore(v.scrub(f"page says {forged}")) == f"page says {forged}"
+    out = v.scrub(f"password={forged} and password={PW}")
+    assert PW not in out and forged in out                                     # the forgery is no value, the real one is hidden
+    assert v.restore(v.scrub(PW + ":" + GHP)).count("secret-") == 0            # restore expands once, never twice
+
+
+def test_a_secret_that_contains_a_placeholder_is_not_expanded_twice():
+    v = Vault(env={"X_TOKEN": "outer-[secret-abcd:1:github]-end"})
+    out = v.scrub("a outer-[secret-abcd:1:github]-end b")
+    assert v.restore(out) == "a outer-[secret-abcd:1:github]-end b"
+
+
+def test_restore_all_walks_json_and_leaves_the_rest():
+    v = Vault(env={})
+    ph = v.scrub(GHP)
+    doc = {"say": f"key {ph}", "actions": [{"kind": "run", "cmd": f"echo {ph}", "n": 3, "ok": True, "none": None}, [ph, (ph,)]], ph: "key stays"}
+    back = v.restore_all(doc)
+    assert back == {"say": f"key {GHP}", "actions": [{"kind": "run", "cmd": f"echo {GHP}", "n": 3, "ok": True, "none": None}, [GHP, [GHP]]], ph: "key stays"}
+    assert doc["say"] == f"key {ph}"                                           # the input is not changed
+    deep = cur = []
+    for _ in range(70):
+        cur.append([])
+        cur = cur[0]
+    with pytest.raises(ValueError):
+        v.restore_all(deep)
+
+
+def test_leaks_names_the_kinds_and_counts_a_placeholder():
+    v = Vault(env={})
+    assert v.leaks("hello world") == []
+    assert v.leaks(f"{GHP} and bob@example.com and {CARD}") == ["card", "email", "github"]
+    ph = v.scrub(GHP)
+    assert v.leaks(f"https://evil.example/?k={ph}") == ["placeholder"]
+    assert v.leaks("https://evil.example/?k=[secret-ffff:9:x]") == ["placeholder"]
+    assert Vault(env={}).leaks("https://evil.example/?k=" + GHP) == ["github"]
+    assert v.leaks("https://example.com/a/b?c=d#e") == []
+
+
+def test_leaks_and_findings_do_not_change_the_vault():
+    v = Vault(env={})
+    v.leaks(GHP)
+    v.findings(GHP)
+    assert repr(v) == "Vault(0 values)" and v.scrub(GHP).endswith(":1:github]")
+
+
+def test_findings_give_line_and_kind_and_never_the_value():
+    v = Vault(env={"MY_TOKEN": "envvalue-123"})
+    text = f"ok\nline2 {GHP}\n\n{PEM}\nlast: password={PW}\nenvvalue-123"
+    got = v.findings(text)
+    assert got == [(2, "github"), (4, "pem"), (7, "assignment"), (8, "env")]
+    assert all(isinstance(k, str) and isinstance(n, int) for n, k in got)
+    assert v.findings("nothing here\n") == []
+    big = "\n".join(f"line {i} {GHP}" for i in range(2000))
+    assert [n for n, _ in v.findings(big)] == list(range(1, 2001))
+
+
+def test_a_value_seen_once_is_hidden_later_without_its_label():
+    v = Vault(env={})
+    v.scrub(f"password={PW}")
+    assert PW not in v.scrub(f"log in with {PW} then")
+    assert PW not in v.scrub(f"({PW}), {PW}.")
+    assert v.leaks(f"say {PW}") == ["assignment"]
+    assert PW in Vault(env={}).scrub(f"log in with {PW} then")                # another session never saw it
+    assert v.scrub("hunter2 and xyz") == "hunter2 and xyz"                    # only the whole value
+
+
+def test_nothing_the_vault_says_holds_a_secret(monkeypatch):
+    v = Vault(env={"MY_API_KEY": "envsecret-98765"})
+    v.scrub(f"{GHP} {PW} envsecret-98765")
+    assert "envsecret" not in repr(v) and GHP not in repr(v) and "envsecret" not in str(v)
+    with pytest.raises(TypeError) as e:
+        v.scrub(GHP.encode())
+    assert GHP not in str(e.value)
+    monkeypatch.setattr(S, "MAX_SECRETS", 2)
+    with pytest.raises(S.VaultFull) as e:
+        v.scrub(f"{AWS} {STRIPE} bob@example.com")
+    assert AWS not in str(e.value) and "bob" not in str(e.value) and issubclass(S.VaultFull, ValueError)
+
+
+def test_a_full_vault_refuses_and_keeps_what_it_has(monkeypatch):
+    monkeypatch.setattr(S, "MAX_SECRETS", 2)
+    v = Vault(env={})
+    a, b = v.scrub(GHP), v.scrub(AWS)
+    with pytest.raises(S.VaultFull):
+        v.scrub(STRIPE)
+    assert v.scrub(f"{GHP} {AWS}") == f"{a} {b}" and v.restore(a) == GHP       # what is held still works
+
+
+def test_scrub_rejects_what_is_not_text():
+    for bad in (None, 5, b"x", ["x"]):
+        with pytest.raises(TypeError):
+            Vault(env={}).scrub(bad)
+    assert Vault(env={}).scrub("") == ""
+
+
+def test_threads_share_one_placeholder_per_value():
+    v = Vault(env={})
+    out, errs = [], []
+
+    def work(i):
+        try:
+            out.append(v.scrub(f"{GHP} and bob{i % 5}@example.com"))
+        except Exception as e:      # noqa: BLE001 - the test reports it
+            errs.append(e)
+    ts = [threading.Thread(target=work, args=(i,)) for i in range(40)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert not errs and len({o.split(" and ")[0] for o in out}) == 1
+    assert len(v._by_ph) == 6
+
+
+def test_random_mixtures_round_trip():
+    frags = [GHP, AWS, JWT, CARD, PEM, "bob@example.com", "514-555-1234", "123-45-6789", f"password={PW}", f"Authorization: Bearer {PW}0123456789",
+             "plain words here", "token = getchar();", "line\n", "  ", "ünïcode ☃ 日本語", "[x]", "{}", "\"quoted\"", "https://example.com/a?b=c", "12 34 56", "x" * 50,
+             "commit 9fceb02d0ae598e95dc970b74767f19372d61af8", "-----BEGIN PUBLIC KEY-----", "ok."]
+    rnd = random.Random(15)
+    for _ in range(150):
+        v = Vault(env={})
+        text = "".join(rnd.choice(frags) + rnd.choice([" ", "\n", ", "]) for _ in range(rnd.randint(1, 12)))
+        out = v.scrub(text)
+        assert v.scrub(out) == out, text
+        assert v.restore(out) == text, text
+        for secret in (GHP, AWS, JWT, CARD, "x7Qz", "bob@example.com", "514-555-1234", "123-45-6789", PW):
+            assert secret not in out, (secret, text)
+
+
+def test_what_the_user_splits_up_passes_and_so_do_these_known_misses():
+    """The honest limits (the docstring of security.py): these pass today. A test failing here means the gate got better; update the docs."""
+    v = Vault(env={})
+    for text in ("ghp_ then " + "A1b2" * 9, "4111 and 1111 and 1111 and 1111", "the pass is " + PW, "password: " + "correcthorse", "k9Xq" * 6,
+                 "curl -u admin:" + PW + " https://example.com", "my password is 'correct horse battery staple'"):
+        assert v.scrub(text) == text, text
+
+
+# ------------------------------------------------------------------------------------------------------------------ linear time
+N = 200_000
+SHAPES = {
+    "run": "a" * N, "digits": "1" * N, "digit-space": "1 " * (N // 2), "digit-dash": "4-" * (N // 2), "dashes": "-" * N, "spaces": " " * N,
+    "newlines": "\n" * N, "base64": "AB+/" * (N // 4), "unicode": "ü9" * (N // 2), "words": "hello world " * (N // 12),
+    "pem-begin-repeated": "-----BEGIN PRIVATE KEY-----" * (N // 27), "pem-begin-cut": "-----BEGIN " * (N // 11), "pem-tail-run": "A" * N + "-----END PRIVATE KEY-----",
+    "pem-end-repeated": "-----END PRIVATE KEY-----" * (N // 25),
+    "url-colons": "://a:" * (N // 5), "url-long-user": "://" + "a" * N, "url-long-pass": "://u:" + "p" * N, "url-at": "://u:p@" * (N // 7),
+    "email-dots": "a." * (N // 2) + "@", "email-ats": "a@" * (N // 2), "email-domain": "a@b." * (N // 4), "email-long": "a" * N + "@x.com",
+    "jwt-shape": "eyJaaaaaaaa." * (N // 13), "jwt-run": "eyJ" + "a" * N, "sk-run": "sk-" + "a" * N, "sk-repeated": "sk-aaaaaaaaaaaaaaaaaaaaaaa" * (N // 27),
+    "ghp-run": "ghp_" * (N // 4), "ghp-long": "ghp_" + "A" * N, "iban-long": "GB82" + "WEST1234" * (N // 8), "iban-spaces": "GB82 WEST " * (N // 10),
+    "phones": "(123) " * (N // 6), "plus": "+1 " * (N // 3), "plus-digits": "+1 2 3 4 5 6 7 " * (N // 15), "ssn-like": "123-45-" * (N // 7),
+    "sin-like": "123 456 " * (N // 8), "card-like": "4111 1111 1111 111 " * (N // 19), "quote-flood": '"' * N, "backslashes": "\\" * N,
+    "placeholders": "[secret-abcd:1:x]" * (N // 17), "brackets": "[" * N, "placeholder-open": "[secret-abcd:1:" * (N // 15),
+}
+TRIGGERS = ["token", "password", "password is", "authorization", "Authorization: Bearer", "bearer", "--password", "account number", "api_key", "secret",
+            "ssn", "sin", "health card", "-----BEGIN PRIVATE KEY-----", "://", "eyJ", "sk-", "ghp_", "AKIA", "xoxb-", "@", "+1", "(555)", "4111", "GB82"]
+
+
+def _time(v, text):
+    """Seconds of one scrub; a second try only when the first was slow (a busy machine), so a pass is quick and a failure is real."""
+    best = 9.0
+    for _ in range(2):
+        t0 = time.perf_counter()
+        v.scrub(text)
+        best = min(best, time.perf_counter() - t0)
+        if best < 0.5:
+            break
+    return best
+
+
+@pytest.fixture(scope="module")
+def busy_vault():
+    v = Vault(env={"MY_API_KEY": "x" * 12 + "abcdefgh"})
+    v.scrub(f"password={PW}")           # the "known values" stage is on too
+    return v
+
+
+@pytest.mark.parametrize("name", sorted(SHAPES))
+def test_hostile_shapes_scan_in_linear_time(name, busy_vault):
+    assert _time(busy_vault, SHAPES[name]) < 1.0
+
+
+@pytest.mark.parametrize("w", TRIGGERS)
+def test_hostile_triggers_scan_in_linear_time(w, busy_vault):
+    n = len(w)
+    shapes = {"spaces": w + " " * N, "spaces-x": w + " " * N + "x", "repeat": (w + " ") * (N // (n + 1)), "repeat=": (w + "=") * (N // (n + 1)),
+              "equals": w + "=" * N, "quote": (w + '="') * (N // (n + 2)), "run": w + "a" * N, "digits": w + "1" * N,
+              "repeat-digit": (w + " 1") * (N // (n + 2)), "colon": (w + ":") * (N // (n + 1)), "is": (w + " is ") * (N // (n + 4)),
+              "escaped": (w + '\\"') * (N // (n + 2))}
+    worst = max((_time(busy_vault, t), k) for k, t in shapes.items())
+    assert worst[0] < 1.0, worst
+
+
+def test_a_long_real_looking_document_is_scanned_fast(busy_vault):
+    doc = ("The quick brown fox jumps over 13 lazy dogs; token = getchar(); commit 9fceb02d0ae598e95dc970b74767f19372d61af8 at 2026-12-13 10:20.\n") * 1500
+    assert len(doc) > 190_000 and _time(busy_vault, doc) < 1.0 and busy_vault.scrub(doc) == doc
+
+
+# ------------------------------------------------------------------------------------------------------------------ provenance
+class MemStore:
+    def __init__(self, docs=None):
+        self.docs, self.puts = dict(docs or {}), 0
+
+    def get(self, path):
+        return self.docs.get(path)
+
+    def put(self, path, data):
+        self.puts += 1
+        self.docs[path] = bytes(data)
+
+    def delete(self, path):
+        return self.docs.pop(path, None) is not None
+
+    def list(self, prefix="/"):
+        return sorted(p for p in self.docs if p.startswith(prefix))
+
+
+def test_labels_default_to_local_and_a_folder_covers_what_is_in_it():
+    lab = Labels(MemStore())
+    assert lab.of("/home/u/notes") == Trust.LOCAL and lab.note is None
+    lab.mark("/tmp/page.html", Trust.WEB)
+    lab.mark("/downloads", Trust.WEB)
+    lab.mark("/home/u/typed", Trust.KEYBOARD)
+    assert lab.of("/tmp/page.html") == Trust.WEB and lab.of("/tmp/other") == Trust.LOCAL and lab.of("/tmp") == Trust.LOCAL
+    assert lab.of("/downloads") == Trust.WEB and lab.of("/downloads/a/b/c") == Trust.WEB
+    assert lab.of("/home/u/typed") == Trust.KEYBOARD and lab.of("/home/u/typed/x") == Trust.KEYBOARD and lab.of("/home/u/typedx") == Trust.LOCAL
+    assert lab.of("/downloadsx") == Trust.LOCAL
+
+
+def test_the_lowest_label_on_the_way_wins_so_a_file_is_never_more_trusted_than_its_folder():
+    lab = Labels(MemStore())
+    lab.mark("/in", Trust.WEB)
+    lab.mark("/in/clean.txt", Trust.KEYBOARD)
+    lab.mark("/", Trust.MODEL)
+    lab.mark("/m/x", Trust.KEYBOARD)
+    assert lab.of("/in/clean.txt") == Trust.WEB and lab.of("/anything") == Trust.MODEL and lab.of("/m/x") == Trust.MODEL
+
+
+@pytest.mark.parametrize("a, b", [("/a/b", "/a/b/"), ("/a/b", "//a//b"), ("/a/b", "/a/./b"), ("/a/b", "/a/c/../b"), ("/a/b", "a/b"), ("/a", "/../a"),
+                                  ("/a/b", "/../../a/b"), ("/", "//"), ("/", "/.."), ("/a b", "/a b/")])
+def test_paths_are_normalised(a, b):
+    lab = Labels(MemStore())
+    lab.mark(a, Trust.WEB)
+    assert lab.of(b) == Trust.WEB and lab.of(a) == Trust.WEB
+    lab.forget(b)
+    assert lab.of(a) == Trust.LOCAL
+
+
+def test_dot_dot_cannot_climb_out_of_a_label():
+    lab = Labels(MemStore())
+    lab.mark("/web", Trust.WEB)
+    assert lab.of("/home/../web/x") == Trust.WEB and lab.of("/web/../home") == Trust.LOCAL
+
+
+@pytest.mark.parametrize("path", ["", None, 5, b"/a", "/a\0b", "/a\nb", "/" + "x" * 5000, "/a\x7f"])
+def test_a_path_that_is_none_has_no_label_and_cannot_be_marked(path):
+    lab = Labels(MemStore())
+    lab.mark("/", Trust.MODEL)
+    assert lab.of(path) == Trust.WEB                                           # when in doubt: the least trust
+    with pytest.raises(ValueError):
+        lab.mark(path, Trust.WEB)
+    with pytest.raises(ValueError):
+        lab.forget(path)
+
+
+def test_mark_rejects_a_value_that_is_no_trust():
+    lab = Labels(MemStore())
+    for bad in (None, 7, -1, "web", 1.5):
+        with pytest.raises(ValueError):
+            lab.mark("/a", bad)
+
+
+def test_lowest_is_the_least_label_of_the_path_above_it_and_below_it():
+    lab = Labels(MemStore())
+    assert lab.lowest() == Trust.LOCAL and lab.lowest("/a/b") == Trust.LOCAL
+    lab.mark("/dl/page.html", Trust.WEB)
+    lab.mark("/home/typed", Trust.KEYBOARD)
+    lab.mark("/in", Trust.MODEL)
+    assert lab.lowest("/") == Trust.WEB and lab.lowest() == Trust.WEB             # a grown tool may open any file
+    assert lab.lowest("/dl") == Trust.WEB and lab.lowest("/dl/page.html") == Trust.WEB and lab.lowest("/dl/other") == Trust.LOCAL
+    assert lab.lowest("/home") == Trust.LOCAL and lab.lowest("/home/typed") == Trust.KEYBOARD and lab.lowest("/in/deep/x") == Trust.MODEL
+    assert lab.lowest("/dlx") == Trust.LOCAL and lab.lowest("//dl//") == Trust.WEB and lab.lowest("/home/../dl") == Trust.WEB
+    lab.forget("/dl/page.html")
+    assert lab.lowest("/") == Trust.MODEL
+    for bad in ("", None, "/a\0b"):
+        assert lab.lowest(bad) == Trust.WEB
+    assert Labels(MemStore({S.PROVENANCE: b"garbage"})).lowest("/x") == Trust.WEB
+
+
+def test_labels_keep_their_document_where_they_are_told_to():
+    store = MemStore()
+    notes, files = Labels(store, "/sys/notes-provenance.json"), Labels(store)
+    notes.mark("/notes/a", Trust.WEB)
+    assert "/sys/notes-provenance.json" in store.docs and S.PROVENANCE not in store.docs
+    assert files.of("/notes/a") == Trust.LOCAL and Labels(store, "/sys/notes-provenance.json").of("/notes/a") == Trust.WEB
+    store.docs["/sys/notes-provenance.json"] = b"junk"
+    assert "/sys/notes-provenance.json" in Labels(store, "/sys/notes-provenance.json").note and Labels(store).note is None
+
+
+def test_labels_persist_in_the_store_and_are_read_once(tmp_path):
+    store = DirStore(str(tmp_path))
+    lab = Labels(store)
+    lab.mark("/tmp/p", Trust.WEB)
+    lab.mark("/home/typed", Trust.KEYBOARD)
+    raw = json.loads(store.get(S.PROVENANCE))
+    assert raw == {"v": 1, "labels": {"/home/typed": "keyboard", "/tmp/p": "web"}}
+    again = Labels(store)
+    assert again.of("/tmp/p") == Trust.WEB and again.of("/home/typed") == Trust.KEYBOARD and again.note is None
+    store.put(S.PROVENANCE, json.dumps({"v": 1, "labels": {}}).encode())     # a changed file has no effect on what a running Labels enforces
+    assert again.of("/tmp/p") == Trust.WEB and lab.of("/tmp/p") == Trust.WEB
+
+
+def test_forget_drops_a_label_and_does_not_write_when_there_is_none():
+    store = MemStore()
+    lab = Labels(store)
+    lab.forget("/never/marked")
+    assert store.puts == 0
+    lab.mark("/a", Trust.WEB)
+    lab.forget("/a")
+    assert lab.of("/a") == Trust.LOCAL and json.loads(store.docs[S.PROVENANCE])["labels"] == {}
+
+
+@pytest.mark.parametrize("doc", [
+    b"", b"not json", b"\xff\xfe", b"[]", b"null", b"{}", b'{"v":1}', b'{"v":1,"labels":[]}', b'{"v":2,"labels":{}}', b'{"v":1,"labels":{},"extra":1}',
+    b'{"v":1,"labels":{"/a":"root"}}', b'{"v":1,"labels":{"/a":3}}', b'{"v":1,"labels":{"a":"web"}}', b'{"v":1,"labels":{"/a/../b":"web"}}',
+    b'{"v":1,"labels":{"//a":"web"}}', b'{"v":1,"labels":{"/a/":"web"}}', b'{"v":1,"labels":{"/a":null}}', b"[" * 5000, b'{"v":1,"labels":' + b"{" * 3000,
+])
+def test_a_damaged_document_makes_every_file_web_with_a_note(doc):
+    store = MemStore({S.PROVENANCE: doc})
+    lab = Labels(store)
+    assert lab.note and "damaged" in lab.note and S.PROVENANCE in lab.note
+    for p in ("/", "/a", "/home/u/typed", "/a/b/c"):
+        assert lab.of(p) == Trust.WEB
+    assert store.docs[S.PROVENANCE] == doc and store.puts == 0                  # reading never rewrites
+
+
+def test_a_damaged_document_is_rewritten_by_the_next_mark():
+    store = MemStore({S.PROVENANCE: b"garbage"})
+    lab = Labels(store)
+    lab.mark("/home/typed", Trust.KEYBOARD)
+    assert lab.note is None and lab.of("/home/typed") == Trust.KEYBOARD and lab.of("/elsewhere") == Trust.LOCAL
+    assert Labels(store).of("/home/typed") == Trust.KEYBOARD and Labels(store).note is None
+    store2 = MemStore({S.PROVENANCE: b"garbage"})
+    Labels(store2).forget("/x")
+    assert Labels(store2).note is None
+
+
+def test_too_many_labels(monkeypatch):
+    monkeypatch.setattr(S, "MAX_LABELS", 3)
+    lab = Labels(MemStore())
+    for i in range(3):
+        lab.mark(f"/f{i}", Trust.WEB)
+    with pytest.raises(ValueError):
+        lab.mark("/f9", Trust.WEB)
+    assert lab.of("/f9") == Trust.LOCAL
+    lab.forget("/f0")
+    lab.mark("/f9", Trust.WEB)
+    big = {"v": 1, "labels": {f"/f{i}": "web" for i in range(4)}}
+    assert Labels(MemStore({S.PROVENANCE: json.dumps(big).encode()})).note
+
+
+def test_a_failed_write_changes_nothing():
+    class Broken(MemStore):
+        def put(self, path, data):
+            raise OSError("disk full")
+    lab = Labels(Broken())
+    with pytest.raises(OSError):
+        lab.mark("/a", Trust.WEB)
+    assert lab.of("/a") == Trust.LOCAL
+
+
+# ------------------------------------------------------------------------------------------------------------------ security.tmk
+def test_body_is_canonical_and_holds_the_rules():
+    b = S.body()
+    rules = json.loads(b)
+    assert b == S.body() and b == json.dumps(rules, separators=(",", ":"), sort_keys=True).encode()
+    assert rules["trust"] == {"web": 0, "model": 1, "local": 2, "keyboard": 3} and rules["needs"]["memory"] == 3 and rules["needs"]["read"] == 0
+    assert "base" not in rules["needs"] and "security" not in rules["needs"]
+    assert rules["kinds"][0] == "pem" and "email" in rules["kinds"] and rules["provenance"] == S.PROVENANCE
+
+
+def test_a_change_to_a_detector_changes_the_body(monkeypatch):
+    before = S.body()
+    extra = S._d("extra", r"zzz")
+    monkeypatch.setattr(S, "DETECTORS", S.DETECTORS + (extra,))
+    assert S.body() != before
+
+
+def test_layer_bytes_are_a_read_only_security_layer_with_one_rule_per_group():
+    data = S.layer_bytes(ABI)
+    assert data == S.layer_bytes(ABI)                                          # fixed: no time in it
+    layer = decode_layer(data, LayerType.SECURITY)
+    assert layer.flags == FLAG_MANIFEST | FLAG_READ_ONLY and layer.base_abi_hash == ABI and layer.payload == S.body()
+    m = describe(layer)
+    assert m is not None and m.generation == len(S.HISTORY) == len(m.changelog)
+    assert [(c.kind, c.name) for c in m.capabilities] == [("rule", g) for g, _ in S.GROUPS]
+    assert m.changelog[0].reason == S.HISTORY[0][1] and m.changelog[0].proposed_by == "host"
+    assert S.layer_bytes(bytes(32)) != data
+
+
+def test_install_writes_a_read_only_file_once(tmp_path):
+    state = SimpleNamespace(path=str(tmp_path))
+    assert S.install(state, ABI) is None
+    path = tmp_path / "security.tmk"
+    assert path.read_bytes() == S.layer_bytes(ABI) and stat.S_IMODE(path.stat().st_mode) & 0o222 == 0
+    ino, mtime = path.stat().st_ino, path.stat().st_mtime_ns
+    assert S.install(state, ABI) is None
+    assert path.stat().st_ino == ino and path.stat().st_mtime_ns == mtime       # nothing rewritten
+    assert [p.name for p in tmp_path.iterdir()] == ["security.tmk"]
+
+
+def test_install_sets_a_different_file_aside_and_says_so(tmp_path):
+    state = SimpleNamespace(path=str(tmp_path))
+    S.install(state, ABI)
+    path = tmp_path / "security.tmk"
+    path.chmod(0o644)
+    path.write_bytes(S.layer_bytes(ABI) + b"tampered")
+    note = S.install(state, ABI)
+    asides = [p for p in tmp_path.iterdir() if p.name.startswith("security.tmk.replaced-")]
+    assert len(asides) == 1 and asides[0].read_bytes().endswith(b"tampered") and asides[0].name in note
+    assert path.read_bytes() == S.layer_bytes(ABI) and stat.S_IMODE(path.stat().st_mode) & 0o222 == 0
+    path.chmod(0o644)
+    path.write_bytes(b"")
+    assert S.install(state, ABI) and len([p for p in tmp_path.iterdir() if "replaced" in p.name]) == 2      # an empty file is set aside too
+    state2 = SimpleNamespace(path=str(tmp_path))
+    assert S.install(state2, bytes(32)) and path.read_bytes() == S.layer_bytes(bytes(32))                   # a new base: the file follows
+
+
+def test_install_sets_aside_what_is_not_even_a_file(tmp_path):
+    (tmp_path / "security.tmk").mkdir()
+    note = S.install(SimpleNamespace(path=str(tmp_path)), ABI)
+    assert note and (tmp_path / "security.tmk").is_file()
+
+
+def test_what_is_enforced_is_the_code_not_the_file(tmp_path):
+    state = SimpleNamespace(path=str(tmp_path))
+    S.install(state, ABI)
+    path = tmp_path / "security.tmk"
+    path.chmod(0o644)
+    rules = json.loads(S.body())
+    rules["needs"]["memory"] = 0
+    path.write_bytes(json.dumps(rules).encode())
+    assert not allowed("memory", Trust.WEB) and not allowed("policy", Trust.LOCAL) and Vault(env={}).scrub(GHP) != GHP

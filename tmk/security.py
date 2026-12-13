@@ -1,0 +1,536 @@
+"""The defensive gate of tmk-os (Issue #15): what a piece of text is allowed to do, and what must never leave the machine.
+
+THREAT MODEL. Brains (cloud models), web pages, files, mini-apps and packs are the adversary: they may be wrong, manipulated or written
+by an attacker. They reach the OS only through the action list and the files they leave behind. Two things are defended here:
+  1. Secrets and personal data must not travel to a cloud model, to a URL or into a pack someone else will import (Vault, scan).
+  2. A suggestion that was shaped by untrusted text must not get more power than that text has (Trust, NEEDS, Labels).
+A process that can already write the repo or the state dir as the user is outside the model, as it is for the Base ROM: "read-only"
+means that no action, meta line, UI callback or pack can change it, and that a changed file on disk has no effect on what is enforced
+(the rules are the code below; security.tmk is a readable copy of them, never loaded back).
+
+KNOWN LIMITS, stated so nobody counts on more than there is:
+  - Images and other binary attachments are not scanned. A secret inside a picture, a PDF or a compressed file leaves as it is.
+  - A secret with no recognisable shape and no label passes: a bare random password, a key pasted after a sentence, a plain-word
+    passphrase after the word "password" without quotes. Shapes are matched, not meanings.
+  - A secret the user splits up passes ("ghp_" in one message, the rest in the next; a card with words between the digit groups).
+    Encoded secrets (base64, URL-escaped, reversed) pass unless they are the exact value of an environment variable... and even then
+    only in the encoding that variable holds. Values with spaces after a label (a passphrase "correct horse ...") are cut at the space.
+  - The placeholder carries 16 random bits of session tag. A page that guesses it could get an issued placeholder restored in the
+    user's own say line or file, never in a URL (restore is not applied to fetch, and leaks() refuses a placeholder in one).
+  - Detection is heuristic both ways: a number that looks like a card (Luhn, issuer prefix) is hidden, and a word after "password:"
+    that looks like a plain word is not. A hidden false positive comes back through restore(), so it costs the brain some context,
+    not the user's program; export refuses instead of hiding, because a hidden source file would be a broken tool.
+
+Everything here is pure: no engine, no brain, no network. Regexes use bounded repeats and anchors so that hostile text of 200 KB is
+scanned in time linear in its size (tests/test_security.py times them). No message, finding or exception holds a secret's value."""
+
+from __future__ import annotations
+
+import json
+import os
+import posixpath
+import re
+import secrets
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass
+from enum import IntEnum
+from hashlib import sha256
+from itertools import pairwise
+from types import MappingProxyType
+
+from .layers import FLAG_READ_ONLY, LayerType, atomic_write, encode_layer, unique_suffix
+from .manifest import Capability, Entry, Manifest, body_digest
+
+
+# ------------------------------------------------------------------------------------------------------------------ trust
+class Trust(IntEnum):
+    """Who stands behind a piece of text. The trust of an action is the lowest of its author and of everything its author had read."""
+    WEB = 0         # web pages, packs, mini-apps
+    MODEL = 1       # what a brain wrote on its own
+    LOCAL = 2       # files and notes on this machine
+    KEYBOARD = 3    # the user typing
+
+
+# effect -> the least trust that may cause it. Base ROM and security.tmk are in no row: nothing may change them.
+NEEDS = MappingProxyType({
+    "read": Trust.WEB, "show": Trust.WEB, "fetch": Trust.WEB,
+    "files": Trust.MODEL, "code": Trust.MODEL, "notes": Trust.MODEL, "reflex": Trust.MODEL,
+    "memory": Trust.KEYBOARD, "policy": Trust.KEYBOARD, "pack": Trust.KEYBOARD,
+})
+
+
+def allowed(effect, trust) -> bool:
+    """May an action with this trust cause this effect? False for an effect that is in no row, and for anything that is no trust."""
+    if not isinstance(effect, str) or effect not in NEEDS:
+        return False
+    try:
+        return Trust(trust) >= NEEDS[effect]
+    except ValueError:
+        return False
+
+
+# ------------------------------------------------------------------------------------------------------------------ detectors
+@dataclass(frozen=True)
+class Detector:
+    """kind: a short word shown in findings and in the placeholder. pattern: the group `v` (or `v`/`w` when the value may be quoted
+    or not) is the secret, so a label stays in the text; no group = the whole match. check(match) -> bool refuses a false positive."""
+    kind: str
+    pattern: re.Pattern
+    check: Callable | None = None
+
+
+def _d(kind, regex, check=None, flags=0):
+    return Detector(kind, re.compile(regex, flags | re.ASCII), check)
+
+
+def _luhn(digits: str) -> bool:
+    total = 0
+    for i, c in enumerate(reversed(digits)):
+        d = ord(c) - 48
+        total += d if i % 2 == 0 else d * 2 - 9 if d > 4 else d * 2
+    return total % 10 == 0
+
+
+def _card_ok(m):
+    return _card_number(m["v"])
+
+
+def _card_number(text):
+    """Issuer prefix and length first (cheap), Luhn last."""
+    d = re.sub(r"\D", "", text)
+    n = len(d)
+    p2, p3, p4 = int(d[:2]), int(d[:3]), int(d[:4])
+    return (d[0] == "4" and n in (13, 16, 19)                                       # Visa
+            or (51 <= p2 <= 55 or 2221 <= p4 <= 2720) and n == 16                   # Mastercard
+            or p2 in (34, 37) and n == 15                                           # American Express
+            or (p2 in (36, 38, 39) or 300 <= p3 <= 305) and 14 <= n <= 19           # Diners
+            or (p2 in (50, 56, 57, 58, 62, 65) or d[0] == "6") and 16 <= n <= 19    # Discover, UnionPay, Maestro
+            or 3528 <= p4 <= 3589 and 16 <= n <= 19) and _luhn(d)                   # JCB
+
+
+def _iban_ok(m):
+    s = m["v"].replace(" ", "")
+    if not 15 <= len(s) <= 34:
+        return False
+    return int("".join(str(int(c, 36)) for c in s[4:] + s[:4])) % 97 == 1
+
+
+def _ssn_ok(m):
+    area, group, serial = m["v"][:3], m["v"][4:6], m["v"][7:]
+    return area not in ("000", "666") and area[0] != "9" and group != "00" and serial != "0000"
+
+
+def _sin_ok(m):
+    d = re.sub(r"\D", "", m["v"])
+    return d[0] not in "08" and _luhn(d)
+
+
+def _id_ok(m):
+    return not re.fullmatch(r"\d{4}-\d\d-\d\d", m["v"])
+
+
+def _phone_ok(m):
+    v = m["v"]
+    digits = re.sub(r"\D", "", v)
+    if v.startswith("+"):
+        return 8 <= len(digits) <= 15
+    return len(digits) in (10, 11, 12, 13, 14, 15) and not (len(digits) == 10 and digits[0] in "01")
+
+
+def _email_ok(m):
+    tld = m["v"].rsplit(".", 1)[1]
+    return len(tld) >= 2 and tld.isalpha()
+
+
+def _mixed(m):
+    """A key-looking value has a digit or a capital: `sk-learn-compatible-name` is a slug, `sk-ant-api03-...` is a key."""
+    return any(c.isdigit() or c.isupper() for c in m["v"])
+
+
+_WORDS = re.compile(r"[A-Za-z]+(?:[._-][A-Za-z]+)*[:.!?]?")
+_PLAIN = frozenset({"required", "optional", "hidden", "masked", "redacted", "invalid", "incorrect", "empty", "string", "null", "none",
+                    "true", "false", "password", "secret"})
+_DATEISH = re.compile(r"\d{4}-\d\d-\d\d(?:[T ][\d:.]+Z?)?")
+
+
+def _wordlike(v):
+    """Words, identifiers and constants (`next_token`, `Tuesday`, `MAX_LEN`, `cfg.api_key`): letters only, few case changes."""
+    return bool(_WORDS.fullmatch(v)) and all(
+        sum(1 for a, b in pairwise(p) if a.islower() and b.isupper()) <= 2 for p in re.split(r"[._-]", v))
+
+
+def _val(m):
+    g = m.groupdict()
+    return g["v"] if g.get("v") is not None else g["w"].rstrip(_TRAIL)
+
+
+def _assign_ok(m):
+    v = _val(m)
+    if len(v) < 6 or len(set(v)) <= 2 or v[0] in "$%/~." or "${" in v or "://" in v or v.lower() in _PLAIN or _DATEISH.fullmatch(v):
+        return False
+    if not _wordlike(v):
+        return True
+    g = m.groupdict()
+    return g.get("q") is not None and g["label"].lower().startswith("pass")      # a quoted plain word after "password" is a password
+
+
+def _credential_ok(m):
+    v = m["v"]
+    return len(set(v)) > 2 and not (v.isalpha() and (v.islower() or v.istitle()))
+
+
+_VALUE = r"""[^\s"'`;,(){}\[\]<>&|\\]"""
+_VALUE_RUN = re.compile(_VALUE + "*+")
+_TRAIL = ".!?:"                              # sentence punctuation after a bare value is not part of it
+_MAXV = 256                                  # a bare value is matched in chunks of this size (so no scan is long), then extended to its end
+_LABEL = (r"(?:pass(?:word|wd|phrase)|secret|token|api[_ -]?key|(?:access|auth|private|signing|session|encryption|master|license)[_ -]?key"
+          r"|credentials?)")
+_FLAGS = "password|passwd|passphrase|token|secret|api-key|access-token|auth-token"
+_ID_LABEL = (r"(?:health[ _-]?(?:card|insurance|id|number)|medicare|medicaid|ohip|nhs[ _-]?number|insurance[ _-]?(?:number|no|id)"
+             r"|policy[ _-]?(?:number|no)|account[ _-]?(?:number|no|num)|acct[ _-]?(?:number|no|num)?|routing[ _-]?(?:number|no)"
+             r"|sort[ _-]?code|bank[ _-]?account|card[ _-]?number|passport[ _-]?(?:number|no)"
+             r"|drivers?'?s?[ _-]?licen[sc]e(?:[ _-]?(?:number|no))?|tax[ _-]?id|ssn|sin"
+             r"|social[ _-]?(?:security|insurance)(?:[ _-]?(?:number|no))?)")
+_PEM = r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----"
+_PEM_END = r"-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----"
+_HEAD = r"(?<![A-Za-z0-9])"          # a token starts here: no scan from the middle of a long run (that is what keeps it linear)
+
+DETECTORS: tuple[Detector, ...] = (
+    _d("pem", rf"{_PEM}[\s\S]*?(?:{_PEM_END}|\Z)"),                                              # also a key cut off before its end
+    _d("pem", rf"(?<![A-Za-z0-9+/=\s])(?P<v>[A-Za-z0-9+/=\s]{{0,8192}}{_PEM_END})"),             # the tail of a key whose start was cut off
+    _d("openai", r"(?<![A-Za-z0-9_-])(?P<v>sk-[A-Za-z0-9_-]{20,})", _mixed),
+    _d("github", r"(?<![A-Za-z0-9_])(?P<v>gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{22,})"),
+    _d("aws", rf"{_HEAD}(?P<v>(?:AKIA|ASIA)[A-Z0-9]{{16}})(?![A-Za-z0-9])"),
+    _d("slack", rf"{_HEAD}(?P<v>xox[a-zA-Z]-[A-Za-z0-9-]{{10,}})"),
+    _d("google", r"(?<![A-Za-z0-9_-])(?P<v>AIza[A-Za-z0-9_-]{35,})"),
+    _d("stripe", rf"{_HEAD}(?P<v>[sr]k_(?:live|test)_[A-Za-z0-9]{{16,}})"),
+    _d("huggingface", r"(?<![A-Za-z0-9_])(?P<v>hf_[A-Za-z0-9]{30,})"),
+    _d("npm", r"(?<![A-Za-z0-9_])(?P<v>npm_[A-Za-z0-9]{30,})"),
+    _d("gitlab", r"(?<![A-Za-z0-9_-])(?P<v>glpat-[A-Za-z0-9_-]{20,})"),
+    _d("jwt", r"(?<![A-Za-z0-9_-])(?P<v>eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*)"),
+    _d("auth", r"""\bauthorization["']?[ \t]*[:=][ \t]*["']?(?:(?:bearer|basic|token|digest|negotiate|hmac)[ \t]+)?"""
+               r"(?P<v>[A-Za-z0-9._~+/=-]{8,})", _credential_ok, re.IGNORECASE),
+    _d("auth", r"\bbearer[ \t]+(?P<v>[A-Za-z0-9._~+/=-]{16,})", _credential_ok, re.IGNORECASE),
+    _d("url-credentials", r"://[^\s/:@]{1,128}:(?P<v>[^\s/@?#$%{<]{1,256})@"),                  # user:password@host
+    _d("assignment", rf"(?<![\w-])--(?:{_FLAGS})[ \t]+(?P<w>{_VALUE}{{6,{_MAXV}}}+)(?![(\[])", _assign_ok, re.IGNORECASE),
+    _d("assignment",
+       rf"""(?P<label>{_LABEL})\\?["']?(?:[ \t]*(?:=>|:=|[:=])|[ \t]+is(?![\w]))[ \t]*"""
+       rf"""(?:\\?(?P<q>["'])(?P<v>[^"'\s\\]{{6,{_MAXV}}})\\?(?P=q)|(?P<w>{_VALUE}{{6,{_MAXV}}}+)(?![(\[]))""",
+       _assign_ok, re.IGNORECASE),
+    _d("card", r"(?<![0-9A-Za-z._])(?P<v>\d{13,19}|\d{4}(?P<s>[ -])\d{4}(?P=s)\d{4}(?P=s)\d{1,4}|\d{4}(?P<t>[ -])\d{6}(?P=t)\d{4,5})"
+       r"(?![0-9A-Za-z])", _card_ok),
+    _d("iban", r"(?<![A-Za-z0-9])(?P<v>[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?)(?![A-Za-z0-9])", _iban_ok),
+    _d("ssn", r"(?<![\d-])(?P<v>\d{3}(?P<s>[- ])\d{2}(?P=s)\d{4})(?![\d-])", _ssn_ok),
+    _d("sin", r"(?<![\d-])(?P<v>\d{3}(?P<s>[- ])\d{3}(?P=s)\d{3})(?![\d-]|[ ]\d)", _sin_ok),
+    _d("labelled-id",
+       rf"(?<![A-Za-z]){_ID_LABEL}(?![A-Za-z])[ \t]*(?:(?:[:=#]|\bis\b|\bno\.?|\bnumber)[ \t]*)?"
+       r"(?P<v>(?:[A-Z]{1,3}[ -]?)?\d(?:[ -]?\d){5,24})(?![0-9A-Za-z])", _id_ok, re.IGNORECASE),
+    _d("email", r"(?<![A-Za-z0-9._%+-])(?<!://)(?P<v>[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){1,6})"
+                r"(?![A-Za-z0-9-])(?!:[\w~/.-])", _email_ok),
+    _d("phone", r"(?<![\w.+-])(?P<v>(?:\+\d{1,3}[ .-]?)?(?:\(\d{3}\)[ .-]?|\d{3}[ .-])\d{3}[ .-]\d{4})(?![\w-]|\.\d)", _phone_ok),
+    _d("phone", r"(?<![\w+])(?P<v>\+\d{1,3}(?:[ .-]\d{1,4}){2,5})(?![\w]|[ .-]\d)", _phone_ok),
+)
+KINDS = tuple(dict.fromkeys(d.kind for d in DETECTORS)) + ("env", "known", "placeholder")
+
+_ENV_NAME = re.compile(r"(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS)$")
+ENV_MIN = 8
+MAX_PASSES = 3              # a secret hidden can unmask its neighbour (a phone number glued to a card): scrub scans again; hostile text pays at most 3 scans
+MAX_SECRETS = 100_000       # distinct values one Vault will hold; past it scrub refuses (fail closed) rather than grow without end
+_RUN = re.compile(r"(?<![A-Za-z0-9_!#$%^*@~+-])(?<![A-Za-z0-9_!#$%^*@~+-]\.)"
+                  r"(?P<v>[A-Za-z0-9_!#$%^*@~+-](?:[A-Za-z0-9_!#$%^*@~+.-]{4,}[A-Za-z0-9_!#$%^*@~+-]))"
+                  r"(?![A-Za-z0-9_!#$%^*@~+-]|\.[A-Za-z0-9_!#$%^*@~+-])")
+_PH = re.compile(r"\[secret-[0-9a-f]{4}:\d{1,9}:[a-z0-9-]{1,24}\]")
+
+
+class VaultFull(ValueError):
+    """A Vault was asked to hold more than MAX_SECRETS distinct values."""
+
+
+@dataclass(slots=True)
+class _Hole:
+    kind: str
+    orig: str               # the text that stood here
+    literal: bool = False   # a placeholder that was already in the text: kept as it is
+
+
+def _span(m):
+    groups = m.re.groupindex
+    if "v" in groups and m.start("v") >= 0:
+        return m.span("v")
+    if "w" in groups and m.start("w") >= 0:
+        a, b = m.span("w")
+        if b - a == _MAXV:
+            b = _VALUE_RUN.match(m.string, b).end()
+        return a, a + len(m.string[a:b].rstrip(_TRAIL))
+    return m.span()
+
+
+def _split(piece: str, d: Detector) -> list:
+    out, pos, at = [], 0, 0
+    while True:
+        m = d.pattern.search(piece, at)
+        if not m:
+            break
+        a, b = _span(m)
+        if a == b or (d.check and not d.check(m)):
+            at = a if a > m.start() else m.start() + 1      # a label that was no secret: look inside its value too; a number: one on
+            continue
+        out += [piece[pos:a], _Hole(d.kind, piece[a:b])]
+        pos = at = b
+    return out + [piece[pos:]] if out else [piece]
+
+
+def _pieces(text: str, stages) -> list:
+    """The text as strings and holes, in order: the holes are what the detectors found. A placeholder already in the text is a
+    hole of its own first, so no detector looks inside it and scrubbing twice gives what scrubbing once gives."""
+    pieces, pos = [], 0
+    for m in _PH.finditer(text):
+        pieces += [text[pos:m.start()], _Hole("placeholder", m.group(), True)]
+        pos = m.end()
+    pieces.append(text[pos:])
+    for d in stages:
+        pieces = [x for p in pieces for x in (_split(p, d) if type(p) is str else (p,))]
+    return [p for p in pieces if type(p) is not str or p]
+
+
+# ------------------------------------------------------------------------------------------------------------------ vault
+class Vault:
+    """Hides secrets behind placeholders `[secret-<tag>:<n>:<kind>]` on the way to a brain, and puts them back on the way home.
+
+    One Vault per session: the tag is random, the same value always gets the same placeholder, and only a placeholder this Vault
+    issued is restored (a forged one stays as written). `env` is read once: the exact values of variables named *KEY, *TOKEN,
+    *SECRET, *PASSWORD, *PASSWD, *CREDENTIALS (8+ characters) are secrets whatever they look like. A value seen once under a label is
+    also recognised later without it, when it is made of ordinary secret characters (no spaces, no quotes)."""
+
+    def __init__(self, env=None):
+        env = os.environ if env is None else env
+        self._tag = secrets.token_hex(2)
+        self._lock = threading.RLock()
+        self._by_val: dict[str, tuple[str, str]] = {}
+        self._by_ph: dict[str, str] = {}
+        vals = sorted({v for k, v in env.items() if isinstance(v, str) and len(v) >= ENV_MIN and _ENV_NAME.search(str(k).upper())},
+                      key=len, reverse=True)
+        self._env = (Detector("env", re.compile("|".join(map(re.escape, vals)))),) if vals else ()
+        self._known = (Detector("known", _RUN, lambda m: m["v"] in self._by_val),)
+
+    def __repr__(self):
+        return f"Vault({len(self._by_ph)} values)"
+
+    def _scan(self, text):
+        if not isinstance(text, str):
+            raise TypeError("text must be a string")
+        with self._lock:
+            pieces = _pieces(text, self._env + (self._known if self._by_val else ()) + DETECTORS)
+            for p in pieces:
+                if type(p) is not str and p.kind == "known":
+                    p.kind = self._by_val[p.orig][1]            # a value seen before keeps the kind it was first found as
+            return pieces
+
+    def _placeholder(self, kind, value):
+        hit = self._by_val.get(value)
+        if hit:
+            return hit[0]
+        if len(self._by_ph) >= MAX_SECRETS:
+            raise VaultFull(f"more than {MAX_SECRETS} distinct secrets in one session")
+        ph = f"[secret-{self._tag}:{len(self._by_ph) + 1}:{kind}]"
+        self._by_ph[ph], self._by_val[value] = value, (ph, kind)
+        return ph
+
+    def scrub(self, text: str) -> str:
+        """`text` with every secret replaced by its placeholder; labels and the rest stay. Idempotent (repeats until nothing is new)."""
+        with self._lock:
+            for _ in range(MAX_PASSES):
+                pieces = self._scan(text)
+                if all(type(p) is str or p.literal for p in pieces):
+                    break
+                text = "".join(p if type(p) is str else p.orig if p.literal else self._placeholder(p.kind, p.orig) for p in pieces)
+            return text
+
+    def restore(self, text: str) -> str:
+        """Puts back the secrets of the placeholders this Vault issued; any other placeholder-looking text is left as it is."""
+        with self._lock:
+            return _PH.sub(lambda m: self._by_ph.get(m.group(), m.group()), text)
+
+    def restore_all(self, value, _depth=0):
+        """restore() on every string of a JSON value (a brain's parsed answer), keys untouched. ValueError for absurd nesting."""
+        if _depth > 64:
+            raise ValueError("nested too deep")
+        if isinstance(value, str):
+            return self.restore(value)
+        if isinstance(value, dict):
+            return {k: self.restore_all(v, _depth + 1) for k, v in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [self.restore_all(v, _depth + 1) for v in value]
+        return value
+
+    def leaks(self, text: str) -> list[str]:
+        """The kinds of secret in `text`, sorted, [] when clean. A placeholder counts too (kind "placeholder"): it must not be in a URL."""
+        return sorted({p.kind for p in self._scan(text) if type(p) is not str})
+
+    def findings(self, text: str) -> list[tuple[int, str]]:
+        """(line, kind) of every secret in `text`, in order. Never the value: this is what an export refuses with."""
+        out, line = [], 1
+        for p in self._scan(text):
+            if type(p) is str:
+                line += p.count("\n")
+            else:
+                out.append((line, p.kind))
+                line += p.orig.count("\n")
+        return out
+
+
+# ------------------------------------------------------------------------------------------------------------------ provenance
+PROVENANCE = "/sys/provenance.json"
+MAX_LABELS = 4096
+
+
+def _norm(path) -> str:
+    """The absolute, normalised form of a kernel path ('//a/./b/../c' -> '/a/c'). ValueError for anything that is no path."""
+    if not isinstance(path, str) or not path or len(path) > 4096 or any(ord(c) < 32 or c == "\x7f" for c in path):
+        raise ValueError("not a usable path")
+    return posixpath.normpath(re.sub(r"/{2,}", "/", "/" + path))
+
+
+class Labels:
+    """How far the files of the kernel can be trusted, kept in the document store as /sys/provenance.json.
+
+    `of(path)` is LOCAL unless the path or a folder above it is labelled; the lowest label on the way wins, so a file can never be
+    more trusted than the folder it sits in. A document that cannot be read as written (damaged, odd, too big) makes every file WEB,
+    with a note, until the next mark() or forget() writes it again. The document is read once: what is in memory is what is enforced.
+    `path` is the document (a second Labels, for notes and pins, keeps its own)."""
+
+    def __init__(self, store, path=PROVENANCE):
+        self._store, self._path = store, path
+        self._lock = threading.RLock()
+        self._labels: dict[str, Trust] = {}
+        self.note: str | None = None
+        self._damaged = False
+        try:
+            raw = store.get(path)
+            if raw is not None:
+                self._labels = self._parse(raw)
+        except (ValueError, TypeError, KeyError, RecursionError, UnicodeError):
+            self._damaged, self.note = True, f"{path} is damaged: every file counts as web until a label is written again"
+
+    @staticmethod
+    def _parse(raw: bytes) -> dict[str, Trust]:
+        doc = json.loads(raw.decode())
+        if not isinstance(doc, dict) or set(doc) != {"v", "labels"} or doc["v"] != 1 or not isinstance(doc["labels"], dict):
+            raise ValueError("odd document")
+        if len(doc["labels"]) > MAX_LABELS:
+            raise ValueError("too many labels")
+        out = {}
+        for path, name in doc["labels"].items():
+            if _norm(path) != path or name not in Trust.__members__.keys() | {n.lower() for n in Trust.__members__}:
+                raise ValueError("odd label")
+            out[path] = Trust[name.upper()]
+        return out
+
+    def of(self, path) -> Trust:
+        try:
+            p = _norm(path)
+        except ValueError:
+            return Trust.WEB
+        with self._lock:
+            if self._damaged:
+                return Trust.WEB
+            found = []
+            while True:
+                if p in self._labels:
+                    found.append(self._labels[p])
+                if p == "/":
+                    return min(found, default=Trust.LOCAL)
+                p = posixpath.dirname(p)
+
+    def lowest(self, path="/") -> Trust:
+        """The lowest label of the path, of any folder above it and of everything under it (LOCAL when there is none; WEB for a damaged
+        document or a path that is none). What a line that may open any file, or read a whole folder, has read at the least."""
+        try:
+            p = _norm(path)
+        except ValueError:
+            return Trust.WEB
+        with self._lock:
+            if self._damaged:
+                return Trust.WEB
+            below = p.rstrip("/") + "/"
+            return min([self.of(p)] + [t for q, t in self._labels.items() if q.startswith(below)], default=Trust.LOCAL)
+
+    def mark(self, path, trust) -> None:
+        """Label a file or a folder (and so everything in it). ValueError for no path or no trust, or past MAX_LABELS."""
+        p, t = _norm(path), Trust(trust)
+        with self._lock:
+            labels = {} if self._damaged else dict(self._labels)
+            labels[p] = t
+            self._write(labels)
+
+    def forget(self, path) -> None:
+        """Drop the label of a path (a file that was deleted). Nothing to do when it has none."""
+        p = _norm(path)
+        with self._lock:
+            if self._damaged or p in self._labels:
+                labels = {} if self._damaged else dict(self._labels)
+                labels.pop(p, None)
+                self._write(labels)
+
+    def _write(self, labels):
+        if len(labels) > MAX_LABELS:
+            raise ValueError(f"more than {MAX_LABELS} labels: forget the files that are gone")
+        doc = {"v": 1, "labels": {p: t.name.lower() for p, t in sorted(labels.items())}}
+        self._store.put(self._path, json.dumps(doc, separators=(",", ":"), sort_keys=True).encode())
+        self._labels, self._damaged, self.note = labels, False, None
+
+
+# ------------------------------------------------------------------------------------------------------------------ security.tmk
+SECURITY_NAME = "security.tmk"
+# newest first; a change to the rules adds a line here, and the rules' body (which holds a digest of the detectors) changes with it
+HISTORY = (("2026-12-13T00:00:00Z", "first rules: trust levels, effects, secret detectors, provenance labels, pack isolation"),)
+SUMMARY = ("The rules that keep secrets on this machine and untrusted text from acting: trust levels, what each effect needs, "
+           "what counts as a secret, file provenance, packs.")
+GROUPS = (
+    ("trust", "Four levels: web 0, model 1, local 2, keyboard 3. An action has the lowest trust of its author and of all it had read."),
+    ("effects", "Each effect needs a least trust: read, show, fetch web; files, code, notes, reflex model; memory, policy, pack keyboard."),
+    ("secrets", "Keys, tokens, passwords, cards, ids, emails and secret environment values never reach a brain as they are."),
+    ("provenance", "Files carry a label (/sys/provenance.json); a file written from the web is web, and its readers are web too."),
+    ("export", "A pack is exported only when no secret is found in it; a hidden source would be a broken tool, so it is refused."),
+    ("packs", "An imported pack is read-only data with web trust and no grants. Nothing runs or splices its tools."),
+)
+
+
+def body() -> bytes:
+    """The rules as canonical JSON: what security.tmk holds. It is a copy to read, never loaded back: the code above is what is enforced."""
+    rules = {"v": 1, "trust": {t.name.lower(): int(t) for t in Trust}, "needs": {e: int(t) for e, t in sorted(NEEDS.items())},
+             "kinds": list(KINDS), "env_suffixes": ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIALS"], "env_min": ENV_MIN,
+             "placeholder": "[secret-<tag>:<n>:<kind>]", "provenance": PROVENANCE,
+             "detectors": sha256("\n".join(f"{d.kind} {d.pattern.pattern} {d.pattern.flags}" for d in DETECTORS).encode()).hexdigest()}
+    return json.dumps(rules, separators=(",", ":"), sort_keys=True).encode()
+
+
+def layer_bytes(base_abi_hash) -> bytes:
+    """security.tmk for this build: the rules, a fixed manifest (one `rule` per group, the history above), read-only."""
+    b = body()
+    caps = tuple(Capability("rule", name, ":explain security", about) for name, about in GROUPS)
+    log = tuple(Entry(len(HISTORY) - i, at, "host", why) for i, (at, why) in enumerate(HISTORY))
+    manifest = Manifest(SUMMARY, caps, len(HISTORY), log, body_digest(b))
+    return encode_layer(LayerType.SECURITY, b, base_abi_hash, flags=FLAG_READ_ONLY, manifest=manifest.encode())
+
+
+def install(state, base_abi_hash) -> str | None:
+    """Makes <state>/security.tmk (0444) the file of this build. A file that is there and differs is set aside first, never
+    overwritten; the note says where. None when it was missing or already right. `state` is a userfs.StateDir (only .path is used)."""
+    path, want, note = os.path.join(state.path, SECURITY_NAME), layer_bytes(base_abi_hash), None
+    try:
+        with open(path, "rb") as f:
+            have = f.read(len(want) + 1)
+    except FileNotFoundError:
+        have = None
+    except OSError:
+        have = b""
+    if have == want:
+        return None
+    if have is not None:
+        aside = f"{path}.replaced-{unique_suffix()}"
+        os.replace(path, aside)
+        note = f"{SECURITY_NAME} was not this build's rules: set aside as {os.path.basename(aside)}; the built-in rules apply"
+    atomic_write(path, want, 0o444)
+    return note
