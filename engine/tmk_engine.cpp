@@ -32,6 +32,12 @@
  *   - DMA            : '\\x01peek <addr> <len>' reads kernel RAM (hex), '\\x01poke <file>' writes it, at a wait point and with
  *                   no token generated: the (address, byte) pairs go straight into the RAM attention head's table.
  *                   <file> = records of u32 addr, u32 len, bytes (little endian).
+ *   - host call    : in --interactive, after the kernel emits out(06) at its own "i32.const 6; output" (vcall, kernel/microkernel.c) the engine
+ *                   stops before the store8 that takes the answer, writes byte 0x06, and serves '\\x01peek' and '\\x01poke' (only these) until a line
+ *                   that is not a meta command arrives (the host sends an empty one; EOF = no host): then the store8 gets byte 1 (0 at EOF).
+ *                   It is not a turn boundary: no snapshot, no gen_mark, g_cancel, limits and waits untouched, the blocked time is not
+ *                   counted, and a poke is logged in the armed turn, so a cancel or a limit undoes it with the turn. Batch sessions have no
+ *                   host: the store gets 0 and no input byte is consumed. User output of 0x06 elsewhere goes to the host as SUB (0x1a).
  *   - mount checkpoint: '\\x01save <tag> <path>' stores the session at a wait point; --mount-checkpoint <tag> <path> resumes it.
  *   - watchdog     : --max-tokens/--timeout-ms (batch), --turn-max-tokens/--turn-timeout-ms or
  *                   '\\x01limit T MS' (interactive, per turn: abort = restore the turn's KV snapshot);

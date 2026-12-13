@@ -2,10 +2,10 @@
 
 `TinyHost.call(op, a, b, c, d, mem)` serves one vcall like tmk/vfs.py's VFS.call does (the op table of workbench/transformer-microkernel/
 42-design.md) over plain dicts, and returns (r, r2). `mem` is the kernel's memory as a slice interface: `mem[a:b]` reads bytes, `mem[a:b] = data`
-writes them. A bytearray is one (the reference interpreter), `ViewMem` makes one of a ctypes view (wasmtime), `EngineMem` one of the engine's
+writes them. A bytearray is one (the reference interpreter), so is a memoryview of wasmtime's memory, `EngineMem` makes one of the engine's
 peek and poke commands.
 
-`HostShell` is a LiveShell that answers the engine's 0x06 stop: the driver byte by byte
+`read_until_wait` / `HostShell` give a LiveShell the answer to the engine's 0x06 stop: the driver byte by byte
   1. read stdout; byte 0x06 (not followed by anything) = a host call is waiting, the engine is stopped before the store8 that takes the answer;
   2. `\\x01peek <vfs> 32` -> the 8 words op a b c d r r2 (a=vfs[2] ... r=vfs[6], r2=vfs[7]); more peeks for the path or the data;
   3. one `\\x01poke <file>` with the answer (data, then r and r2 at vfs[6..7]); file = records (addr u32, len u32, bytes);
@@ -14,7 +14,6 @@ peek and poke commands.
 import json
 import os
 import struct
-import tempfile
 
 from tmk.kernel import ksyms_path
 from tmk.shell import LiveShell
@@ -219,19 +218,6 @@ class TinyHost:
         return self.new(T_FILE, None, b""), 0
 
 
-class ViewMem:
-    """Slice access to a ctypes buffer (wasmtime's linear memory)."""
-
-    def __init__(self, view):
-        self.v = view
-
-    def __getitem__(self, s):
-        return bytes(self.v[s])
-
-    def __setitem__(self, s, data):
-        self.v[s] = data
-
-
 class EngineMem:
     """The engine's memory through peek and poke: reads are peeks, writes wait for `flush` (one poke file)."""
 
@@ -275,46 +261,52 @@ def serve_call(host, mem, vfs):
     mem[vfs + 24:vfs + 32] = struct.pack("<ii", r, r2)
 
 
+def read_until_wait(self):
+    """LiveShell._read_until_wait that answers the engine's 0x06 stop with self.host (see the module docstring)."""
+    buf = bytearray()
+    while True:
+        b = self.p.stdout.read(1)
+        if not b:
+            raise RuntimeError(f"engine exited: {self.p.stderr.read().decode(errors='replace')}")
+        if b == b"\x06":
+            serve_stop(self)
+            continue
+        if b in (b"\x05", b"\x04"):
+            st = json.loads(self.p.stdout.readline())
+            if b == b"\x04":
+                self.halted = st
+            return bytes(buf).decode("utf-8", errors="replace"), st
+        buf += b
+
+
+def serve_stop(sh):
+    mem = EngineMem(sh)
+    serve_call(sh.host, mem, sh.vfs)
+    mem.flush(sh.tmp)
+    sh.p.stdin.write(b"\n")
+    sh.p.stdin.flush()
+    sh.served += 1
+
+
+def attach(sh, host):
+    """Give a LiveShell a host: the files move to it with one poke after boot (vfs[0] = 1, cwd = the root)."""
+    sh.host, sh.served = host, 0
+    sh.vfs, sh.cwd_at = vfs_addresses(sh.program)
+    mem = EngineMem(sh)
+    mem[sh.vfs:sh.vfs + 4] = struct.pack("<i", 1)
+    mem[sh.cwd_at:sh.cwd_at + 4] = struct.pack("<i", 0)
+    mem.flush(sh.tmp)
+    return sh
+
+
 class HostShell(LiveShell):
-    """A LiveShell whose host answers the 0x06 stop with `host` (None: a stop is answered with the end of input, so the call fails)."""
+    """A LiveShell that is served by `host` once turn_on() has been called."""
 
-    def __init__(self, host=None, *args, **kw):
+    def __init__(self, host, *args, **kw):
         super().__init__(*args, **kw)
-        self.host = host
-        self.vfs, self.cwd_at = vfs_addresses(self.program)
-        self.served = 0
+        self.host, self.served = host, 0
 
-    def _read_until_wait(self):
-        buf = bytearray()
-        while True:
-            b = self.p.stdout.read(1)
-            if not b:
-                raise RuntimeError(f"engine exited: {self.p.stderr.read().decode(errors='replace')}")
-            if b == b"\x06":
-                self._serve()
-                continue
-            if b in (b"\x05", b"\x04"):
-                st = json.loads(self.p.stdout.readline())
-                if b == b"\x04":
-                    self.halted = st
-                return bytes(buf).decode("utf-8", errors="replace"), st
-            buf += b
+    _read_until_wait = read_until_wait
 
-    def _serve(self):
-        if self.host is None:
-            self.p.stdin.write(b"\x04")   # not a line: the engine reads to the newline, so EOF is the only way to say "nobody"; unused by the tests
-            raise RuntimeError("no host")
-        mem = EngineMem(self)
-        serve_call(self.host, mem, self.vfs)
-        mem.flush(self.tmp)
-        self.p.stdin.write(b"\n")
-        self.p.stdin.flush()
-        self.served += 1
-
-    def turn_on(self, cwd=0):
-        """After boot: the host takes over the files (vfs[0] = 1, cwd = a node id), one poke, no tokens."""
-        mem = EngineMem(self)
-        mem[self.vfs:self.vfs + 4] = struct.pack("<i", 1)
-        mem[self.cwd_at:self.cwd_at + 4] = struct.pack("<i", cwd)
-        mem.flush(self.tmp)
-        return self
+    def turn_on(self):
+        return attach(self, self.host)

@@ -145,7 +145,8 @@ def test_tiny_c_runtime_avoids_unlowerable_sign_idioms():
             if x.opcode in (0x71, 0x72):   # i32.and / i32.or: lowered as select(), exact only for 0/1 operands or a constant mask
                 assert prev.opcode == 0x41 or 0x45 <= prev.opcode <= 0x4F, (nm, j)
     abi = {"tmk_ram", "tmk_sb", "tmk_sw", "tmk_ix", "tmk_p4", "tmk_seek", "tmk_lit", "tmk_puts", "tmk_argc", "tmk_argv", "tmk_open",
-           "tmk_read", "tmk_getc", "tmk_close", "tmk_strlen", "tmk_strcmp", "tmk_atoi"}
+           "tmk_read", "tmk_getc", "tmk_close", "tmk_strlen", "tmk_strcmp", "tmk_atoi", "tmk_fopen", "tmk_write", "tmk_unlink", "tmk_mkdir", "tmk_rename",
+           "tmk_opendir", "tmk_readdir"}
     assert len(checked) >= 10 and abi <= checked, abi - checked
 
 

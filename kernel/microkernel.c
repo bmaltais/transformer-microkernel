@@ -18,6 +18,8 @@
  *
  * Output protocol: after every top-level command line the kernel emits
  * byte 0x1e (record separator) so the host can split output per line.
+ * Other protocol bytes: 0x05 asks the host for the next input byte (getc_in), 0x06 asks it to serve a file call (vcall); the program has one
+ * "i32.const 5; output" and one "i32.const 6; output" and tas refuses a raw output op, so a tool cannot add one.
  */
 
 #define NINODE 32

@@ -5,7 +5,6 @@ import random
 import re
 import struct
 import sys
-import threading
 import time
 
 import pytest
@@ -16,7 +15,8 @@ from tmk import tas as T  # noqa: E402
 from tmk.kernel import KERNEL_BIN, KERNEL_TXT, load_program, reference_trace, session_input, wasmtime_stdout  # noqa: E402
 from tmk.runner import ENGINE  # noqa: E402
 from tmk.shell import strip_echo  # noqa: E402
-from vfs_host import EngineMem, HostShell, T_DIR, T_FILE, TinyHost, serve_call, vfs_addresses  # noqa: E402
+import vfs_host  # noqa: E402
+from vfs_host import HostShell, TinyHost, serve_call, vfs_addresses  # noqa: E402
 
 built = pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
 pytestmark = built
@@ -236,16 +236,12 @@ def test_errors_are_said_in_words_and_a_write_that_fails_is_never_silent():
     sh.close()
 
 
-def test_a_stop_answered_with_end_of_input_fails_the_call_and_the_session_ends_cleanly():
+def test_a_stop_answered_with_end_of_input_fails_the_call_and_the_session_ends_cleanly(monkeypatch):
     h, sh = new()
-    sh.host = None
-
-    def eof(self):
-        self.p.stdin.close()
-    sh._serve = eof.__get__(sh)
+    monkeypatch.setattr(vfs_host, "serve_stop", lambda shell: shell.p.stdin.close())   # nobody answers: the engine reads the end of its input
     r = sh.run("cat /anything")
-    assert r["stdout"].startswith("$ cat /anything") and "no such file" in r["stdout"]
-    assert sh.halted is not None or sh.dead is False
+    assert "cat: /anything: no such file" in r["stdout"]                                # the call failed with -1
+    assert sh.close()["halted"]                                                         # and the next wait found no more input
 
 
 def test_user_data_0x06_is_never_a_host_call():
@@ -259,16 +255,327 @@ def test_user_data_0x06_is_never_a_host_call():
 
 
 # ---------------------------------------------------------------- costs
-def test_token_costs_of_cat_a_small_write_and_getc():
-    big = bytes(range(32, 127)) * 1400    # 128 KiB - a bit, in 95-byte rows without a newline: fine for cat
-    big = big[:131072]
-    h, sh = new(max_gen=300_000_000)
+def test_token_costs_of_cat_and_of_a_small_write():
+    """cat of 128 KiB: two host calls and no byte through the engine (the ramfs cost 21 million tokens); a small write about what the ramfs costs."""
+    from tmk.shell import LiveShell
+
+    big = (bytes(range(32, 127)) * 1400)[:131072]
+    h, sh = new()
     h.put("/big", big)
     sh.run("echo warm > /w")
     cat = sh.run("cat /big > /c")["generated_tokens"]
     echo = sh.run("echo hi > /f")["generated_tokens"]
-    ramfs = sh.run("echo hi > /tmp/g")["generated_tokens"]
     assert data_of(h, "/c") == big
-    print("cost: cat 128 KiB", cat, "tokens; echo hi > /f", echo)
-    assert cat < 100_000 and echo < 80_000, (cat, echo)
+    sh.close()
+    ram = LiveShell()
+    ram.run("echo warm > /tmp/w")
+    ram_echo = ram.run("echo hi > /tmp/f")["generated_tokens"]
+    ram.close()
+    print("cost: cat of 128 KiB", cat, "tokens; echo hi > f", echo, "over the host,", ram_echo, "over the ramfs")
+    assert cat < 100_000 and echo < 1.3 * ram_echo, (cat, echo, ram_echo)
+
+
+# ---------------------------------------------------------------- a turn that is undone takes the host call's pokes with it
+def kernel_memory(sh):
+    """The kernel's statics and stack, the file buffers and the I/O buffer: what a host call writes into, and what a turn changes."""
+    from tmk.kernel import ksyms_path
+    import json
+
+    with open(ksyms_path(sh.program)) as f:
+        ks = json.load(f)
+    fdata = ks["data"]["fdata"][0]
+    iobuf = ks["tool_ram"][0] + ks["tool_ram"][1]
+    spans = [(0, ks["input_base"]), (iobuf, 1 << 16), (fdata, 16 * 16384)]
+    return b"".join(bytes.fromhex(sh._meta(f"peek {a} {n}")["hex"]) for a, n in spans)
+
+
+LINE = "cat /f2 > /g"   # opens twice, reads 3000 bytes straight into the I/O buffer, writes them straight out, closes
+
+
+@pytest.mark.parametrize("mode,how", [
+    ("fused", "limit"), ("fused", "cancel"), ("fused", "restore"), ("generic", "limit"), ("generic", "cancel"), ("generic", "restore"),
+    pytest.param("dense", "restore", marks=pytest.mark.slow)])   # the dense oracle runs 6000 tokens a second
+def test_a_limit_a_cancel_or_a_restore_undoes_the_host_calls_pokes_with_the_turn(mode, how):
+    h, sh = new(args=MODES[mode])
+    h.put("/f2", bytes(range(32, 127)) * 32)
+    sh.run("echo warm > /w")                       # the first turn writes its own state: the first snapshot is a clean one
+    before = kernel_memory(sh)
+    served = sh.served
+    if how == "limit":
+        total = sh.run(LINE)["generated_tokens"]
+        sh.run("rm /g")
+        assert kernel_memory(sh) != before
+        sh.run("echo again > /w")
+        h.nodes[h.walk(b"/f2", 0)]["data"] = bytearray(reversed(bytes(range(32, 127)) * 32))   # other bytes in the same places
+        before = kernel_memory(sh)
+        served = sh.served
+        r = sh.run(LINE, max_tokens=int(total * 0.8))
+        assert r["aborted"] == "max_tokens" and sh.served > served, (r, sh.served - served)
+    elif how == "cancel":
+        calls = []
+        orig = h.call
+
+        def slow(op, a, b, c, d, mem):
+            calls.append(op)
+            if len(calls) == 3:                    # in the middle of the line: the host asks the shell to cancel it and answers
+                assert sh.cancel()
+                time.sleep(0.2)
+            return orig(op, a, b, c, d, mem)
+        h.call = slow
+        sh.set_limit(10 ** 9, 0)
+        r = sh.run(LINE)
+        h.call = orig
+        sh.set_limit(0, 0)
+        assert r["aborted"] == "cancelled" and len(calls) >= 3, (r, calls)
+    else:
+        sh.set_limit(10 ** 9, 0)
+        r = sh.run(LINE)
+        assert "aborted" not in r and kernel_memory(sh) != before
+        assert sh.restore()["ok"]
+        sh.set_limit(0, 0)
+    assert kernel_memory(sh) == before             # every byte the host poked and the kernel wrote in the turn is gone
+    h.nodes[h.walk(b"/g", 0)]["data"] = bytearray()
+    assert out(sh, LINE) == "" and data_of(h, "/g") == data_of(h, "/f2")     # and the next turn is a normal one
+    assert out(sh, "cat /w") == "again\n" if how == "limit" else out(sh, "cat /w") == "warm\n"
+    sh.close()
+
+
+def test_only_peek_and_poke_are_served_during_a_host_call_and_a_stop_is_not_a_wait():
+    h, sh = new()
+    seen = []
+    orig = h.call
+
+    def probe(op, a, b, c, d, mem):
+        if not seen:
+            seen.append(sh._meta("restore"))
+            seen.append(sh._meta("limit 5 5"))
+        return orig(op, a, b, c, d, mem)
+    h.call = probe
+    waits = sh.boot["wait"]
+    assert out(sh, "echo x > /f") == ""
+    assert [x["ok"] for x in seen] == [False, False] and "only peek and poke" in seen[0]["error"]
+    assert sh.run("cat /f")["context_tokens"] > 0 and data_of(h, "/f") == b"x\n"
+    fin = sh.close()
+    assert fin["halted"]
+
+
+# ---------------------------------------------------------------- the same tokens everywhere
+SESSION = ["echo hi > /f", "cat /f", "mkdir /d", "ls /", "echo x | cat > /d/p", "wc /d/p", "rm /d/p", "cat /nope"]
+
+
+def reference_host(host, program=KERNEL_TXT):
+    """The hook of the reference interpreter and of wasmtime: the host the engine's driver is, on a bytearray-like memory."""
+    vfs, cwd_at = vfs_addresses(program)
+    state = {"on": False}
+
+    def hook(mem, byte):
+        if byte == 5 and not state["on"]:   # the first wait: the host takes the files over, like HostShell.turn_on
+            mem[vfs:vfs + 4] = struct.pack("<i", 1)
+            mem[cwd_at:cwd_at + 4] = struct.pack("<i", 0)
+            state["on"] = True
+        elif byte == 6:
+            serve_call(host, mem, vfs)
+    return hook
+
+
+def run_session(args, lines):
+    h, sh = new(args=args)
+    outs = [sh.run(ln)["stdout"] for ln in lines]
+    fin = sh.close()
+    return h, outs, fin["tokens"]
+
+
+def test_the_trace_of_a_session_with_host_calls_equals_the_reference_interpreters_and_wasmtimes():
+    h, outs, tokens = run_session((), SESSION)
+    assert h.calls and 7 in h.calls and 10 in h.calls
+    ref_host = TinyHost()
+    inp = session_input(SESSION)
+    _, ref, ref_out = reference_trace(load_program(), "", input_stream=inp, host=reference_host(ref_host))
+    assert tokens == ref
+    assert ref_host.calls == h.calls
+    assert "".join(outs) == ref_out.replace("\x05", "").replace("\x06", "")
+    wt_host = TinyHost()
+    assert wasmtime_stdout("", input_stream=inp, host=reference_host(wt_host)) == ref_out
+    assert wt_host.calls == h.calls
+
+
+@pytest.mark.slow
+def test_fused_generic_and_dense_engines_give_one_trace_with_host_calls():
+    lines = SESSION[:4]
+    traces = {name: run_session(args, lines) for name, args in MODES.items()}
+    assert traces["fused"][2] == traces["generic"][2] == traces["dense"][2]
+    assert traces["fused"][1] == traces["generic"][1] == traces["dense"][1]
+    assert traces["fused"][0].calls == traces["generic"][0].calls == traces["dense"][0].calls
+
+
+def test_a_session_with_no_host_is_the_session_it_was():
+    """vfs[0] == 0: the ramfs answers, no stop is ever made, and the reference without a hook gives the same tokens."""
+    lines = ["echo hi > /tmp/f", "cat /tmp/f", "mkdir /tmp/d", "ls /tmp", "echo x | cat > /tmp/d/p", "wc /tmp/d/p", "rm /tmp/d/p", "cat /nope"]
+    from tmk.shell import LiveShell
+
+    sh = LiveShell()
+    outs = [sh.run(ln)["stdout"] for ln in lines]
+    fin = sh.close()
+    assert "\x06" not in "".join(outs)
+    assert [strip_echo(o) for o in outs] == ["", "hi\n", "", "f\nd/\n", "", "1 1 2 /tmp/d/p\n", "", "cat: /nope: no such file\n"]
+    _, ref, _ = reference_trace(load_program(), "", input_stream=session_input(lines))
+    assert fin["tokens"] == ref
+
+
+BATTERY = ["mkdir /tmp/a", "echo one two > /tmp/a/x", "echo three >> /tmp/a/x", "cat /tmp/a/x", "wc /tmp/a/x", "ls /tmp/a", "ls /tmp", "cd /tmp/a", "pwd", "cat x | tr o 0",
+           "grep t x", "grep -z x", "head -n 1 x", "head x", "cat x x | wc", "cat < x", "wc < x", "ls x", "ls nofile", "rm x", "cat x", "rm /tmp/a", "cd /", "rm /tmp/a",
+           "mkdir /tmp/a/b/c", "echo | wc", "tr a b", "echo \"quoted ; text\" > /tmp/q", "cat /tmp/q", "ps", "touch /tmp/t1 /tmp/t2", "ls /tmp"]
+
+
+def test_the_ramfs_and_the_host_files_answer_every_command_alike():
+    from tmk.shell import LiveShell
+
+    ram = LiveShell()
+    h, sh = new()
+    sh.run("mkdir /tmp")
+    for ln in BATTERY:
+        a, b = out(ram, ln), out(sh, ln)
+        assert a == b or re.sub(r"\d+", "N", a) == re.sub(r"\d+", "N", b), (ln, a, b)   # only the pids of ps differ
+    ram.close()
+    sh.close()
+
+
+# ---------------------------------------------------------------- the tool ABI, over the ramfs and over the host
+def put_str(addr, text):
+    """tas lines that store `text` (and a NUL) at addr in tool RAM, a word at a time."""
+    raw = text + b"\0" * (4 - len(text) % 4)
+    lines = [f"i32.const {addr}", "call tmk_seek"]
+    for i in range(0, len(raw), 4):
+        lines += [f"i32.const {int.from_bytes(raw[i:i + 4], 'little')}", "call tmk_lit"]
+    return lines
+
+
+def show(*lines):
+    """each value the lines leave on the stack, printed and followed by a space"""
+    return [*lines, "call tmk_puti", "i32.const 32", "call tmk_putc"]
+
+
+def ram_base():
+    from tmk.kernel import ksyms_path
+    import json
+
+    with open(ksyms_path()) as f:
+        return json.load(f)["tool_ram"][0]
+
+
+def abi_tool():
+    r = ram_base()
+    a, b, d, data, bad, nm = r, r + 16, r + 32, r + 48, r + 64, r + 128
+    L = [".tool kt"]
+    for addr, text in ((a, b"/t/a"), (b, b"/t/b"), (d, b"/t"), (data, b"hello\n"), (bad, b"x\x01y")):
+        L += put_str(addr, text)
+    L += show(f"i32.const {d}", "call tmk_mkdir")                                                         # 0
+    L += [f"i32.const {a}", "i32.const 1", "call tmk_fopen", "local.set 0"]
+    L += show("local.get 0", f"i32.const {data}", "i32.const 6", "call tmk_write")                          # 6
+    L += show("local.get 0", f"i32.const {bad}", "i32.const 3", "call tmk_write")                           # -1: a control byte, nothing written
+    L += show("local.get 0", f"i32.const {data}", "i32.const 0", "call tmk_write")                          # 0
+    L += show("local.get 0", "call tmk_close")                                                              # 0
+    L += show(f"i32.const {a}", f"i32.const {b}", "call tmk_rename")                                        # 0
+    L += show(f"i32.const {a}", "i32.const 0", "call tmk_fopen")                                            # -1: it moved
+    L += [f"i32.const {b}", "i32.const 0", "call tmk_fopen", "local.set 0"]
+    L += show("local.get 0", "call tmk_getc") + show("local.get 0", "call tmk_getc")                        # 104 101
+    L += show("local.get 0", f"i32.const {nm}", "i32.const 3", "call tmk_read")                             # 3: the rest, llo
+    L += show("local.get 0", "call tmk_close")
+    L += [f"i32.const {b}", "i32.const 2", "call tmk_fopen", "local.set 0"]                                 # append
+    L += show("local.get 0", f"i32.const {data}", "i32.const 6", "call tmk_write")                          # 6
+    L += show("local.get 0", "call tmk_close")
+    L += [f"i32.const {d}", "call tmk_opendir", "local.set 1"]
+    L += show("local.get 1", f"i32.const {nm}", "i32.const 32", "call tmk_readdir") + [f"i32.const {nm}", "call tmk_puts", "i32.const 32", "call tmk_putc"]   # 1 b
+    L += show("local.get 1", f"i32.const {nm}", "i32.const 32", "call tmk_readdir")                         # 0
+    L += show("local.get 1", f"i32.const {nm}", "i32.const 32", "call tmk_read")                            # 0: a folder reads nothing
+    L += show("local.get 1", "call tmk_close")
+    L += show(f"i32.const {d}", "call tmk_open")                                                            # -1: tmk_open is for files
+    L += show(f"i32.const {b}", "call tmk_opendir")                                                         # -1: a file is not a folder
+    L += show(f"i32.const {d}", "call tmk_unlink")                                                          # -2: not empty
+    L += show(f"i32.const {b}", "call tmk_unlink")                                                          # 0
+    L += show(f"i32.const {d}", "call tmk_unlink")                                                          # 0
+    L += show(f"i32.const {d}", "i32.const 3", "call tmk_fopen")                                            # -1: no such mode
+    L += show("i32.const 1", f"i32.const {data}", "i32.const 6", "call tmk_write")                          # hello\n on the console, then 6
+    L += ["i32.const 0", "return"]
+    return L
+
+
+def rw_tool(ram):
+    p, data = ram, ram + 16
+    L = [".tool rw"] + put_str(p, b"/rw") + put_str(data, b"abcd")
+    L += [f"i32.const {p}", "i32.const 1", "call tmk_fopen", "local.set 0", "local.get 0", f"i32.const {data}", "i32.const 3", "call tmk_write", "drop",
+          f"i32.const {p}", "i32.const 0", "call tmk_fopen", "local.set 1"]
+    L += show("local.get 1", "call tmk_getc")                                                      # 97: the bytes written, not yet closed
+    L += ["local.get 0", f"i32.const {data + 3}", "i32.const 1", "call tmk_write", "drop"]         # one more
+    for _ in range(4):
+        L += show("local.get 1", "call tmk_getc")                                                  # 98 99 100 -1
+    L += ["local.get 0", "call tmk_close", "drop", "local.get 1", "call tmk_close", "drop", f"i32.const {p}", "call tmk_unlink", "drop", "i32.const 0", "return"]
+    return L
+
+
+def getc_tool(ram, n):
+    """reads n bytes of /gc with tmk_getc, prints how many it got"""
+    L = [".tool gc"] + put_str(ram, b"/gc")
+    L += ["i32.const 0", "local.set 1", f"i32.const {ram}", "i32.const 0", "call tmk_fopen", "local.set 0", "loop:", "local.get 0", "call tmk_getc", "i32.const 0", "i32.lt_s", "br_if done",
+          "local.get 1", "i32.const 1", "i32.add", "local.set 1", "br loop", "done:"]
+    L += show("local.get 1") + ["i32.const 0", "return"]
+    return L
+
+
+WANT_ABI = "0 6 -1 0 0 0 -1 104 101 3 0 6 0 1 b 0 0 0 -1 -1 -2 0 0 -1 hello\n6 "
+
+
+@pytest.mark.slow
+def test_the_tool_abi_is_the_same_over_the_ramfs_and_over_the_host(monkeypatch):
+    from test_limits import _session, _tas
+    from tmk.shell import LiveShell
+
+    monkeypatch.setattr(LiveShell, "_read_until_wait", vfs_host.read_until_wait)
+    sess, tmp = _session()
+    try:
+        st = _tas(sess, "kt", abi_tool())
+        assert st["tas"]["pass"], st["tas"]
+        want = WANT_ABI
+        ram = strip_echo(sess.run("kt")["stdout"])
+        assert ram == want, ram
+        assert _tas(sess, "rw", rw_tool(ram_base()))["tas"]["pass"] and _tas(sess, "gc", getc_tool(ram_base(), 0))["tas"]["pass"]
+        assert strip_echo(sess.run("rw")["stdout"]) == "97 98 99 100 -1 "
+        gcb = sess.run("gc")["generated_tokens"]
+        sess.sh.run("echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx > /gc")
+        gcr = sess.run("gc")
+        ram_cost = (gcr["generated_tokens"] - gcb) / 100
+        h = TinyHost()
+        vfs_host.attach(sess.sh, h)
+        assert strip_echo(sess.run("rw")["stdout"]) == "97 98 99 100 -1 "
+        assert strip_echo(sess.run("kt")["stdout"]) == want
+        h.put("/gc", b"")
+        base = sess.run("gc")["generated_tokens"]
+        h.nodes[h.walk(b"/gc", 0)]["data"] = bytearray(b"x" * 20000)
+        r = sess.run("gc")
+        assert strip_echo(r["stdout"]) == "20000 "
+        host_cost = (r["generated_tokens"] - base) / 20000
+        print("cost: tmk_getc per byte (the loop is about 100 of it), ramfs", ram_cost, "host", host_cost)
+        assert host_cost < 1.3 * ram_cost
+        assert sess.sh.served > 10 and {1, 2, 3, 4, 5, 7, 9} <= set(h.calls)
+        # the tool's files went to the host and are gone again
+        assert h.walk(b"/t", 0) is None
+    finally:
+        sess.close()
+        import shutil
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_the_time_the_host_takes_is_not_the_turns_time():
+    """A host call is not a turn boundary: a per-turn wall-clock limit does not count the time blocked in it, nor does the engine's report."""
+    h, sh = new()
+    h.put("/f", b"abc\n")
+    orig = h.call
+
+    def slow(op, a, b, c, d, mem):
+        time.sleep(1.2)
+        return orig(op, a, b, c, d, mem)
+    h.call = slow
+    r = sh.run("cat /f", timeout_ms=1000)               # three calls and more: 3.6 s of waiting, under a 1 s limit
+    assert "aborted" not in r and strip_echo(r["stdout"]) == "abc\n"
+    assert r["engine_seconds"] < 1.0 and r["wall_seconds"] > 3.0, r
     sh.close()
