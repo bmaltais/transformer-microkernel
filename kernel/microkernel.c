@@ -76,7 +76,7 @@ struct inode { int type; int parent; int size; int pad; char name[NAMELEN]; int 
 static struct inode itab[NINODE];
 
 /* ---------------------------------------------------------- files */
-struct file { int kind; int ino; int off; int mode; int refs; int b0; int bn; int err; int size; int pad[7]; }; /* 64 bytes (a power of 2: the index is a shift); b0, bn, err: F_HOST buffer (see host-backed files); size: of a host file when it was opened, -1 for a pipe */
+struct file { int kind; int ino; int off; int mode; int refs; int b0; int bn; int err; }; /* 32 bytes; b0, bn, err: F_HOST buffer (see host-backed files) */
 #define F_NONE 0
 #define F_CONS 1
 #define F_FILE 2
@@ -91,6 +91,7 @@ struct file { int kind; int ino; int off; int mode; int refs; int b0; int bn; in
 #define M_TRUNC 1
 #define M_APPEND 2
 static struct file ftab[NFILE];
+static int fsize[NFILE];   /* the size of a host file when it was opened, -1 for a pipe (a separate table: a bigger struct file makes every file call dearer) */
 
 static int plen[2];
 static int prd[2];
@@ -285,7 +286,7 @@ static int h_open(const char *path, int mode) {
         fp->ino = node; fp->mode = mode; fp->b0 = 0; fp->bn = 0; fp->err = 0;
         if (size < 0) { if (mode == M_READ) { fp->kind = F_HDIR; fp->off = 0; return fd; } }
         else {
-            fp->kind = F_HOST; fp->size = size;
+            fp->kind = F_HOST; fsize[f] = size;
             fp->off = mode == M_APPEND ? size : 0;
             if (mode == M_TRUNC) { drop_reads(node); rewind_writers(F_HOST, node, f); }
             return fd;
@@ -295,13 +296,15 @@ static int h_open(const char *path, int mode) {
     return -1;
 }
 
-static int h_read1(int f, char *buf, int n) {
+/* n bytes, or what is left of the file, as the ramfs gives: a tool that stops at a short read must not stop in the middle of a file. The buffer
+ * answers only a request it holds whole; any other is fetched from where it starts. */
+static int h_read(int f, char *buf, int n) {
     struct file *fp = &ftab[f];
     int m, r, o = fp->off;
     if (n <= 0) return 0;
     if (fp->mode == M_READ) {
         m = fp->b0 + fp->bn - o;
-        if (o >= fp->b0) if (m > 0) { if (m > n) m = n; blk(buf, hbuf(f) + (o - fp->b0), m); fp->off = o + m; return m; }
+        if (o >= fp->b0) if (m >= n) { blk(buf, hbuf(f) + (o - fp->b0), n); fp->off = o + n; return n; }
         if (n < HBIG) {   /* a small read fetches a whole buffer: the host is asked once per 16 KiB, not per byte */
             r = hc(V_READ, fp->ino, o, HBUF, (int)hbuf(f));
             if (r <= 0) { fp->bn = 0; return r; }
@@ -314,18 +317,6 @@ static int h_read1(int f, char *buf, int n) {
     r = hc(V_READ, fp->ino, o, n, (int)buf);
     if (r > 0) fp->off = o + r;
     return r;
-}
-
-/* n bytes, or what is left of the file, as the ramfs gives: a tool that stops at a short read must not stop in the middle of a file */
-static int h_read(int f, char *buf, int n) {
-    int got = 0, r = 1;
-    while (got < n) {
-        r = h_read1(f, buf + got, n - got);
-        if (r <= 0) break;
-        got = got + r;
-    }
-    if (got > 0) return got;
-    return r < 0 ? r : 0;
 }
 
 static int h_write(int f, const char *buf, int n) {
@@ -383,8 +374,8 @@ static int h_pipe(int *fds) {
         if (fds[0] >= 0) {
             fds[1] = fdalloc(w);
             if (fds[1] >= 0) {
-                ftab[r].kind = F_HOST; ftab[r].ino = node; ftab[r].mode = M_READ; ftab[r].b0 = 0; ftab[r].bn = 0; ftab[r].err = 0; ftab[r].size = -1;
-                ftab[w].kind = F_HOST; ftab[w].ino = node; ftab[w].mode = M_TRUNC; ftab[w].b0 = 0; ftab[w].bn = 0; ftab[w].err = 0; ftab[w].size = -1;
+                ftab[r].kind = F_HOST; ftab[r].ino = node; ftab[r].mode = M_READ; ftab[r].b0 = 0; ftab[r].bn = 0; ftab[r].err = 0; fsize[r] = -1;
+                ftab[w].kind = F_HOST; ftab[w].ino = node; ftab[w].mode = M_TRUNC; ftab[w].b0 = 0; ftab[w].bn = 0; ftab[w].err = 0; fsize[w] = -1;
                 return 0;
             }
             cur->fd[fds[0]] = -1;
@@ -693,7 +684,7 @@ static int sopen(int first) {
     if (f >= 0) {
         fp = &ftab[f];
         if (fp->kind == F_FILE) { sleft = itab[fp->ino].size - fp->off; if (sleft < 0) sleft = 0; }
-        if (fp->kind == F_HOST) if (fp->size >= 0) { sleft = fp->size - fp->off; if (sleft < 0) sleft = 0; }
+        if (fp->kind == F_HOST) if (fsize[f] >= 0) { sleft = fsize[f] - fp->off; if (sleft < 0) sleft = 0; }
     }
     return fd;
 }
@@ -814,12 +805,20 @@ ABI __attribute__((export_name("tmk_readdir"))) int tmk_readdir(int fd, char *bu
 ABI __attribute__((export_name("tmk_unlink"))) int tmk_unlink(const char *path) { if (!path) return -1; return k_unlink(path); }
 ABI __attribute__((export_name("tmk_mkdir"))) int tmk_mkdir(const char *path) { if (!path) return -1; return k_mkdir(path); }
 ABI __attribute__((export_name("tmk_rename"))) int tmk_rename(const char *old, const char *nw) { if (!old) return -1; if (!nw) return -1; return k_rename(old, nw); }
-/* the bytes n of buf (tool RAM) to fd: -1 and nothing written for a control byte but tab and newline (files and the console never carry protocol bytes) */
+static int to_console(int fd) {
+    int f;
+    if (fd < 0) return 0;
+    if (fd >= NFD) return 0;
+    f = cur->fd[fd];
+    return f >= 0 && ftab[f].kind == F_CONS;
+}
+/* the bytes n of buf (tool RAM) to fd: -1 and nothing written for a control byte but tab and newline (files and the console never carry protocol bytes).
+ * DEL is a file byte, as for a typed line and `write`; the console does not get it (tmk_putc drops it too). */
 ABI __attribute__((export_name("tmk_write"))) int tmk_write(int fd, const char *buf, int n) {
     int i;
     if (n < 0) return -1;
     if (!in_ram((unsigned)buf, n)) return -1;
-    for (i = 0; i < n; i++) { unsigned char c = buf[i]; if (c < 32) { if (c != 10) { if (c != 9) return -1; } } if (c == 127) return -1; }
+    for (i = 0; i < n; i++) { unsigned char c = buf[i]; if (c < 32) { if (c != 10) { if (c != 9) return -1; } } if (c == 127) { if (to_console(fd)) return -1; } }
     return k_write(fd, buf, n);
 }
 /* buf must lie inside tool RAM, else -1 */

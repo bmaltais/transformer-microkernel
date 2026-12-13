@@ -290,8 +290,8 @@ def test_writes_are_checked(k):
     assert k.call(V.READ, node, -1, 1, BUF)[0] == -1 and k.call(V.READ, node, 0, -1, BUF)[0] == -1 and k.call(V.READ, node, 0, 2, 1 << 40)[0] == -1
     assert k.call(V.READ, node, 0, 2, len(k.m.b) - 1)[0] == -1
     assert k.put(node, 5, b"") == -1 and k.put(node, 0, b"") == 0 and k.put(node, 4, b"") == 0
-    assert k.put(node, 0, b"a\x01b") == -1 and k.put(node, 0, b"\x00") == -1 and k.put(node, 0, b"\x7f") == -1 and k.put(node, 0, b"\x1b[0m") == -1
-    text = b"tab\there\nnl \xc3\xa9\xff"                                       # tab, newline and the bytes of UTF-8 are file bytes
+    assert k.put(node, 0, b"a\x01b") == -1 and k.put(node, 0, b"\x00") == -1 and k.put(node, 0, b"\x1b[0m") == -1
+    text = b"tab\there\nnl \xc3\xa9\xff\x7f"                                  # tab, newline, the bytes of UTF-8 and DEL (a typed line holds it) are file bytes
     assert k.put(node, 0, text) == len(text) and k.get(node, 0, 100) == text
     assert k.put(k.stat("/home")[0], 0, b"x") == -1 and k.get(k.stat("/home")[0], 0, 1) == -1 and k.put(99999, 0, b"x") == -1
     assert k.put(node, 2**31 - 2, b"x") == -1                                # a file has no holes

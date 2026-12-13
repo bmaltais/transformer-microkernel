@@ -21,7 +21,7 @@ from .userfs import BASE_DIRS, K_DIR, UserFS
 NINODE, NAMELEN = 32, 16
 INODE = struct.Struct("<iiii16s8s")
 T_FREE, T_FILE, T_DIR = 0, 1, 2
-FILE_BYTES = bytes([9, 10, *range(32, 127), *range(128, 256)])   # the kernel drops every other control byte
+FILE_BYTES = bytes([9, 10, *range(32, 256)])   # what a file may hold: the kernel drops every other control byte of typed text (DEL it keeps)
 # successful peeks and pokes of this process (a stats panel reads them)
 COUNTS = {"reads": 0, "read_bytes": 0, "writes": 0, "write_bytes": 0}
 

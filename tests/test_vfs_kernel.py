@@ -583,7 +583,8 @@ def swap_tool(ram):
     L = [".tool sw"] + put_str(p, b"/sw") + put_str(n, b"/sw.new") + put_str(d, b"/tmp") + put_str(data, b"new") + put_str(data + 8, b"\x7f")
     L += [f"i32.const {p}", "i32.const 0", "call tmk_fopen", "local.set 0", "local.get 0", "i32.const 0", "i32.lt_s", "br_if done", "local.get 0", "call tmk_close", "drop"]
     L += [f"i32.const {n}", "i32.const 1", "call tmk_fopen", "local.set 0", "local.get 0", f"i32.const {data}", "i32.const 3", "call tmk_write", "drop"]
-    L += show("local.get 0", f"i32.const {data + 8}", "i32.const 1", "call tmk_write")             # -1: DEL is a control byte too
+    L += show("local.get 0", f"i32.const {data + 8}", "i32.const 1", "call tmk_write")             # 1: DEL is a file byte, as for a typed line
+    L += show("i32.const 1", f"i32.const {data + 8}", "i32.const 1", "call tmk_write")             # -1: but the console is not given it
     L += ["local.get 0", "call tmk_close", "drop"]
     L += show(f"i32.const {n}", f"i32.const {d}", "call tmk_rename")                               # -1: a file never replaces a folder
     L += show(f"i32.const {n}", f"i32.const {p}", "call tmk_rename")                               # 0
@@ -628,15 +629,15 @@ def test_a_tool_replaces_a_file_by_rename_and_a_byte_copy_asks_the_host_once_per
         for name, body in (("sw", swap_tool), ("cpy", copy_tool)):
             st = _tas(sess, name, body(ram_base()))["tas"]
             assert st["pass"], f"{name}: {st}"
-        want = "-1 -1 0 0 -1 110 "
+        want = "1 -1 -1 0 0 -1 110 "
         sess.run("echo old > /sw")
         assert strip_echo(sess.run("sw")["stdout"]) == want
-        assert strip_echo(sess.run("cat /sw")["stdout"]) == "new"
+        assert strip_echo(sess.run("cat /sw")["stdout"]) == "new\x7f"
         h = TinyHost()
         vfs_host.attach(sess.sh, h)
         sess.run("mkdir /tmp")
         sess.run("echo old > /sw")
-        assert strip_echo(sess.run("sw")["stdout"]) == want and data_of(h, "/sw") == b"new"
+        assert strip_echo(sess.run("sw")["stdout"]) == want and data_of(h, "/sw") == b"new\x7f"
         body = lines_of(3, 900)
         assert len(body) > 16384
         h.put("/in", body)

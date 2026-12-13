@@ -290,6 +290,8 @@ def read_until_wait(self):
 
 
 def serve_stop(sh):
+    if not hasattr(sh, "host"):      # a shell the code under test started itself (the splice gate): its own VFS answers
+        return sh._serve_host()
     mem = EngineMem(sh)
     serve_call(sh.host, mem, sh.vfs_at)
     mem.flush(sh.tmp)
