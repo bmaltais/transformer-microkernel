@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
-from .assoc import LayerFile, address_of, looks_like_secret, mentions, tokens, words
+from .assoc import LayerFile, address_of, distinctive, looks_like_secret, tokens, words
 from .dialect import kernel_parse
 from .kernel import shell_segments
 from .layers import LayerType
@@ -35,6 +35,12 @@ REPLIES = frozenset(["yes", "yep", "yeah", "y", "ok", "okay", "sure", "go", "go 
                      "please"])   # an answer to a brain's question, whatever the folder: the same words mean something else each time
 CORRECTIONS = frozenset(["no", "nope", "wrong", "actually", "oops", "sorry", "stop", "cancel"])
 MAX_LINE, MAX_CMDS, MAX_CMD_BYTES = 400, 16, 2000
+
+
+class Gone(NamedTuple):
+    lines: list     # the lines of the reflexes erased
+    strings: list   # every line and command erased in the layer or any copy: what the caller scrubs from its own copies
+    damaged: int    # undecodable copies deleted with it
 
 
 class Row(NamedTuple):
@@ -102,8 +108,7 @@ class Reflexes:
         self._file = LayerFile(state, NAME, LayerType.REFLEX, base_abi, capacity, _valid, lambda v: [v["line"], *v["cmds"]])
         self._assoc, stored, self.note = self._file.load()
         if stored is not None and stored != self._file.abi and self._assoc.slots:
-            for s in self._assoc.slots.values():
-                s.value["seen"] = min(s.value["seen"], REPEATS - 1)
+            self.probation()
             probation = (f"the base ROM changed: {len(self._assoc.slots)} reflexes are on probation, "
                          "one brain answer that agrees makes each live again")
             self.note = "; ".join(filter(None, [self.note, probation]))
@@ -156,20 +161,27 @@ class Reflexes:
         rows = [Row(v["line"], list(v["cmds"]), v["cwd"], v["seen"], v["seen"] >= REPEATS) for v in (s.value for s in self._assoc.slots.values())]
         return sorted((r for r in rows if r.live or not live_only), key=lambda r: r.line)
 
+    def probation(self):
+        """Every reflex needs one more agreeing brain answer to be live. The ROM changed, or the facts did: the brain chose the commands
+        knowing other things. Saved with the next save()."""
+        for s in self._assoc.slots.values():
+            s.value["seen"] = min(s.value["seen"], REPEATS - 1)
+
     def forget_line(self, line):
-        """Erase the reflex of this line (the same key), from the file, its slots and quarantined copies. Returns the lines erased."""
+        """Erase the reflex of this line (the same key) from the file, its slots and quarantined copies."""
         k = key(line)
         return self._forget(lambda s: bool(k) and s.value["line"] == k)
 
-    def forget_text(self, text):
-        """Erase every reflex whose line or commands mention this text (assoc.mentions: whole words, not substrings), from the file,
-        its slots and quarantined copies. Returns the lines erased."""
-        return self._forget(lambda s: mentions(s.value["line"], text) or any(mentions(c, text) for c in s.value["cmds"]), [text])
+    def forget_words(self, texts):
+        """Erase every reflex whose line or commands share a distinctive word (assoc.distinctive) with one of these texts, from the file,
+        its slots and quarantined copies. More than the reflexes that name the text, on purpose: over-erasing is harmless."""
+        wanted = set().union(*map(distinctive, texts))
+        return self._forget(lambda s: bool(wanted & distinctive(" ".join([s.value["line"], *s.value["cmds"]]))))
 
-    def _forget(self, match, texts=()):
+    def _forget(self, match):
         lines = [s.value["line"] for s in self._assoc.slots.values() if match(s)]
-        self._file.purge(self._assoc, match, texts)
-        return lines
+        purged = self._file.purge(self._assoc, match)
+        return Gone(lines, purged.found, purged.damaged)
 
     def save(self):
         """Write the layer if it changed. An OSError (disk full) leaves the previous file valid and this object usable."""

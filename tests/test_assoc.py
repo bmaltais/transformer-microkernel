@@ -164,6 +164,11 @@ def _lf(tmp_path, abi=H, capacity=16, name="t.tmk"):
     return st, A.LayerFile(st, name, L.LayerType.MEMORY, abi, capacity, ok, lambda v: [v["text"]])
 
 
+def _again(st):
+    """A new session's file object over the same state dir."""
+    return A.LayerFile(st, "t.tmk", L.LayerType.MEMORY, H, 16, ok, lambda v: [v["text"]])
+
+
 def test_nothing_is_written_until_something_is_learned_and_an_unchanged_layer_is_not_rewritten(tmp_path):
     _, f = _lf(tmp_path)
     a, abi, note = f.load()
@@ -265,21 +270,95 @@ def test_purge_leaves_no_trace_in_the_file_its_slots_or_quarantined_copies(tmp_p
         b.write(addr("subject"), (), val(f"v{n} " + secret))
         f2.save(b)
     Path(f.path + ".corrupt-1").write_bytes(b"junk " + secret.encode() + b" junk")                 # undecodable, holds the text
-    Path(f.path + ".corrupt-2").write_bytes(b"unrelated junk")                                    # undecodable, does not
+    Path(f.path + ".corrupt-2").write_bytes(b"unrelated junk")                                    # undecodable: nobody can prove what is in it
     shutil.copy(f.path, f.path + ".corrupt-3")                                                    # a decodable copy
     Path(os.path.join(st.slots, "t.tmk.3")).write_bytes(b"bad slot " + b"\x00" * 9)               # an undecodable slot
-    gone = f.purge(a, lambda s: s.address == addr("subject"), [secret])
-    assert gone[0] == "old " + secret and set(gone) == {"old " + secret, "v0 " + secret, "v1 " + secret}   # the older values too, once each
-    assert a.read(addr("other")) is not None
+    gone = f.purge(a, lambda s: s.address == addr("subject"))
+    assert gone.found[0] == "old " + secret and set(gone.found) == {"old " + secret, "v0 " + secret, "v1 " + secret}   # the older values too, once each
+    assert gone.damaged == 3 and a.read(addr("other")) is not None
     for root, _, files in os.walk(st.path):
         for n in files:
             raw = Path(os.path.join(root, n)).read_bytes()
             assert secret.encode() not in raw and b"zebra" not in raw, n
-    assert not os.path.exists(f.path + ".corrupt-1") and os.path.exists(f.path + ".corrupt-2")
-    assert not os.path.exists(os.path.join(st.slots, "t.tmk.3"))
+    assert not any(".corrupt-1" in n or ".corrupt-2" in n for n in os.listdir(st.path)) and not os.path.exists(os.path.join(st.slots, "t.tmk.3"))
+    assert os.path.exists(f.path + ".corrupt-3")                                                  # a decodable copy is rewritten, not deleted
     assert A.LayerFile(st, "t.tmk", L.LayerType.MEMORY, H, 16, ok).load()[0] == a
     for s in st.slot_files("t.tmk"):                                      # the other fact survives in the slots
         assert b"stays" in Path(s).read_bytes()
+
+
+def test_a_purge_that_finds_nothing_touches_nothing_not_even_a_damaged_copy(tmp_path):
+    _, f = _lf(tmp_path)
+    a, _, _ = f.load()
+    a.write(addr("x"), (), val("1"))
+    f.save(a)
+    Path(f.path + ".corrupt-1").write_bytes(b"junk")
+    before = os.stat(f.path).st_mtime_ns
+    assert f.purge(a, lambda s: False) == A.Purged([], 0) and os.path.exists(f.path + ".corrupt-1") and os.stat(f.path).st_mtime_ns == before
+
+
+def test_find_lists_the_texts_of_the_layer_and_of_every_decodable_copy_without_erasing(tmp_path):
+    st, f = _lf(tmp_path)
+    a, _, _ = f.load()
+    a.write(addr("x"), (), val("one"))
+    f.save(a)
+    f2 = _again(st)
+    b, _, _ = f2.load()
+    b.write(addr("x"), (), val("two"))
+    f2.save(b)
+    Path(f.path + ".corrupt-1").write_bytes(b"one in junk")
+    assert f2.find(lambda s: s.address == addr("x"), b) == ["two", "one"] and f2.find(lambda s: s.address == addr("x")) == ["one"]   # no assoc: the copies only
+    assert b"one" in Path(st.slot_files("t.tmk")[0]).read_bytes() and os.path.exists(f.path + ".corrupt-1")
+
+
+def test_leftover_temp_files_of_the_layer_go_at_load_and_at_purge_and_other_files_stay(tmp_path):
+    st, f = _lf(tmp_path)
+    a, _, _ = f.load()
+    a.write(addr("x"), (), val("secret-one"))
+    f.save(a)
+    mine = [f.path + ".tmp.aaa", os.path.join(st.slots, "t.tmk.1.tmp.bbb")]
+    other = [os.path.join(st.path, "u.tmk.tmp.ccc"), os.path.join(st.slots, "u.tmk.1.tmp.ddd"), os.path.join(st.path, "t.tmkx.tmp.eee")]
+    for p in [*mine, *other]:
+        Path(p).write_bytes(b"secret-one")
+    f.load()
+    assert not any(os.path.exists(p) for p in mine) and all(os.path.exists(p) for p in other)
+    Path(mine[0]).write_bytes(b"secret-one")
+    f.purge(a, lambda s: True)
+    assert not os.path.exists(mine[0])
+
+
+def test_a_purge_that_fails_part_way_changes_nothing_in_memory_and_a_retry_finishes_it(tmp_path, monkeypatch):
+    for fail_at in range(1, 5):
+        root = tmp_path / str(fail_at)
+        st, f = _lf(root)
+        a, _, _ = f.load()
+        a.write(addr("subject"), (), val("zebra one"))
+        a.write(addr("other"), (), val("stays"))
+        f.save(a)
+        for n in range(2):                                                # two slots hold the text
+            f2 = _again(st)
+            b, _, _ = f2.load()
+            b.write(addr("subject"), (), val(f"zebra v{n}"))
+            f2.save(b)
+        a = f2.load()[0]
+        Path(f.path + ".corrupt-3").write_bytes(Path(f.path).read_bytes())          # a decodable quarantined copy
+        calls, real = [], A.atomic_write
+
+        def flaky(path, data, mode=None, calls=calls, real=real, fail_at=fail_at):
+            calls.append(path)
+            if len(calls) == fail_at:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return real(path, data, mode)
+        monkeypatch.setattr(A, "atomic_write", flaky)
+        with pytest.raises(OSError):
+            f2.purge(a, lambda s: s.address == addr("subject"))
+        assert a.read(addr("subject")) is not None and a.read(addr("other")) is not None            # memory is changed last
+        assert _again(st).load()[0].read(addr("other")) is not None   # nothing else was lost
+        monkeypatch.setattr(A, "atomic_write", real)
+        assert f2.purge(a, lambda s: s.address == addr("subject")).found and a.read(addr("subject")) is None
+        for d, _, names in os.walk(st.path):
+            for n in names:
+                assert b"zebra" not in Path(d, n).read_bytes(), (fail_at, n)
 
 
 def test_growth_is_bounded_by_the_capacity_and_the_file_size(tmp_path):
@@ -333,6 +412,11 @@ def test_more_secret_shapes_are_caught(text):
 ])
 def test_and_these_still_pass(text):
     assert not A.looks_like_secret(text)
+
+
+def test_distinctive_words_are_three_letters_or_more_and_not_stop_words():
+    assert A.distinctive("show the files in alpha/notes and my 5 b.txt") == {"alpha", "notes", "b.txt"}
+    assert A.distinctive("List our files with the Notes") == {"notes"} and A.distinctive("it is a to do") == set() and A.distinctive("") == set()
 
 
 def test_a_slot_that_was_not_used_for_200_writes_has_lost_half_its_strength():

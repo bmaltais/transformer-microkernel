@@ -170,13 +170,24 @@ def test_list_shows_rows_by_line_and_live_only_filters(st):
     assert r.list()[0] == R.Row("alpha", ["ls"], "/home", 1, False)
 
 
-def test_forgetting_a_text_erases_whole_mentions_not_substrings_and_a_line_is_forgotten_by_its_key(st):
+def test_a_line_is_forgotten_by_its_exact_key(st):
     r = R.Reflexes(st, H)
-    for line, cmds in (("show a.txt", ["cat a.txt"]), ("list the files", ["ls"]), ("show a file", ["ls"]), ("where am I", ["pwd"])):
+    for line, cmds in (("show a.txt", ["cat a.txt"]), ("list the files", ["ls"]), ("where am I", ["pwd"])):
         teach(r, line, cmds)
-    assert r.forget_text("a") == ["show a file"] and sorted(x.line for x in r.list()) == ["list the files", "show a.txt", "where am I"]
-    assert r.forget_text("a.txt") == ["show a.txt"] and r.forget_line("  LIST the files? ") == [] and r.forget_line("List the files.") == ["list the files"]
-    assert [x.line for x in r.list()] == ["where am I"] and r.forget_line("") == [] and r.forget_text("") == []
+    assert r.forget_line("  LIST the files? ") == R.Gone([], [], 0) and r.forget_line("List the files.") == R.Gone(["list the files"], ["list the files", "ls"], 0)
+    assert r.forget_line("show") == R.Gone([], [], 0) and r.forget_line("") == R.Gone([], [], 0) and sorted(x.line for x in r.list()) == ["show a.txt", "where am I"]
+
+
+def test_forget_words_erases_every_reflex_that_shares_a_distinctive_word_with_the_forgotten_texts(st):
+    r = R.Reflexes(st, H)
+    for line, cmds in (("show alpha notes", ["ls"]), ("read the first page now", ["cat alpha/notes"]), ("list the files", ["ls"]),
+                       ("where am I", ["pwd"]), ("open a.txt", ["cat a.txt"]), ("go to the zebra", ["cd zebra"])):
+        teach(r, line, cmds)
+    assert r.forget_words(["my files", "the file", "and with show list", "it is a"]).lines == []                      # only stop words and short ones
+    gone = r.forget_words(["the alpha shelf is mine"])
+    assert sorted(gone.lines) == ["read the first page now", "show alpha notes"] and "cat alpha/notes" in gone.strings        # a command shares it too
+    assert sorted(r.forget_words(["a.txt is here", "zebra"]).lines) == ["go to the zebra", "open a.txt"] and r.forget_words([]).lines == []
+    assert [x.line for x in r.list()] == ["list the files", "where am I"]
 
 
 def test_forget_erases_a_text_from_the_lines_and_commands_in_every_file(st):
@@ -187,11 +198,21 @@ def test_forget_erases_a_text_from_the_lines_and_commands_in_every_file(st):
         r.save()
     Path(r._file.path + ".corrupt-hand").write_bytes(b"junk ls zebra junk")
     assert any(b"zebra" in Path(os.path.join(a, b)).read_bytes() for a, _, fs in os.walk(st.path) for b in fs)
-    assert r.forget_text("ZEBRA") == ["show zebra files"] and r.forget_text("") == [] and r.forget_text("nothing") == []
+    assert r.forget_words(["ZEBRA"]).lines == ["show zebra files"] and r.forget_words(["nothing"]).lines == []
     for a, _, fs in os.walk(st.path):
         for b in fs:
             assert b"zebra" not in Path(a, b).read_bytes(), b
     assert [x.line for x in R.Reflexes(st, H).list()] == ["where am I"]
+
+
+def test_probation_puts_every_reflex_back_to_one_agreeing_answer_from_live(st):
+    r = R.Reflexes(st, H)
+    teach(r, "show my files", ["ls"])
+    teach(r, "where am I", ["pwd"], n=1)
+    r.probation()
+    assert r.live() == 0 and [x.seen for x in r.list()] == [R.REPEATS - 1, 1] and r.lookup("show my files", "/home", KNOWN) is None
+    assert r.observe("show my files", ["ls"], "/home", KNOWN) is True                   # one answer that agrees
+    assert r.save() and R.Reflexes(st, H).live() == 1
 
 
 def test_a_damaged_file_is_quarantined_and_the_last_session_comes_back(st):

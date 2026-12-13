@@ -123,20 +123,87 @@ def test_recall_ranks_by_content_words_and_keeps_negations(st):
     assert isinstance(first[0], int) and m.all()[0].text == "I like coffee"            # all(): newest first
 
 
-def test_forget_by_id_address_text_and_content_words(st):
+def test_forget_erases_only_on_an_exact_hit_by_id_subject_or_whole_text(st):
     m = M.Memory(st, H)
     for t in ("my editor is vim", "my shell is fish", "my pet is a dog", "my other pet is a cat", "I like tea", "I like coffee"):
         m.tell(t)
-    assert m.forget("nothing like it") == M.Forgotten([], [])
-    assert m.forget("my shell") == M.Forgotten(["my shell is fish"], [], ["my shell is fish", "my shell is", "my shell are", "my shell ="])                 # by address
-    assert m.forget("My Editor Is Vim.").forgotten == ["my editor is vim"]                                    # by text
+    assert m.forget("nothing like it") == M.Forgotten(0, [], 0) and m.find("nothing like it") == M.Found([], [])
+    assert m.forget("my shell") == M.Forgotten(1, ["my shell is fish", "my shell is", "my shell are", "my shell ="], 0)             # by address
+    assert m.forget("My Editor Is Vim.").count == 1 and m.answer("my editor") is None                                              # by text
     i = next(r.id for r in m.all() if r.text == "I like tea")
-    assert m.forget(str(i)).forgotten == ["I like tea"]                                                      # by id
-    amb = m.forget("pet")                                                                # two facts have this word: say which
-    assert amb.forgotten == [] and sorted(t for _, t in amb.ambiguous) == ["my other pet is a cat", "my pet is a dog"]
-    assert len(m.all()) == 3
-    assert m.forget("coffee").forgotten == ["I like coffee"]
-    assert m.forget(str(amb.ambiguous[0][0])).forgotten == [amb.ambiguous[0][1]]
+    assert m.forget(str(i)).count == 0 and m.forget(f"  {i}", by_id=True).traces == ["I like tea"]                                # an id is for :forget ID only
+    pets = m.find("pet")                                                                 # words only list candidates: nothing is erased
+    assert pets.traces == [] and sorted(t for _, t in pets.candidates) == ["my other pet is a cat", "my pet is a dog"]
+    assert m.forget("pet").count == 0 and m.forget("coffee").count == 0 and len(m.all()) == 3
+    assert m.find("coffee").candidates == [(next(r.id for r in m.all() if r.text == "I like coffee"), "I like coffee")]
+    assert m.forget(str(pets.candidates[0][0]), by_id=True).count == 1 and m.forget("9999", by_id=True).count == 0
+
+
+def test_a_replaced_value_is_found_in_the_copies_by_its_whole_text_or_by_its_subject(st):
+    for t in ("my editor is vim", "my editor is emacs", "my editor is nano"):              # sessions: the slots hold the older values
+        m = M.Memory(st, H)
+        m.tell(t)
+        m.save()
+    m = M.Memory(st, H)
+    assert m.answer("my editor") == "my editor is nano"
+    f = m.find("editor")                                                                  # words: the layer's id, and "-" for what only a copy holds
+    assert f.traces == [] and f.candidates[0][1] == "my editor is nano" and sorted(f.candidates[1:]) == [("-", "my editor is emacs"), ("-", "my editor is vim")]
+    assert m.find("my editor is vim").traces[0] == "my editor is vim"
+    assert m.forget("my editor is vim").count == 1 and m.answer("my editor") == "my editor is nano"       # only that text goes
+    files = raw_files(st)
+    assert not any(b"vim" in b for b in files.values()) and any(b"emacs" in b for b in files.values())
+    m2 = M.Memory(U.StateDir(st.path + "-2"), H)
+    for t in ("my shell is fish", "my shell is zsh"):
+        m2 = M.Memory(m2._file.state, H)
+        m2.tell(t)
+        m2.save()
+    m2 = M.Memory(m2._file.state, H)
+    assert m2.forget("my shell").count == 1 and not any(b"fish" in b or b"zsh" in b for b in raw_files(m2._file.state).values())   # by subject: all
+
+
+def test_a_forget_that_finds_a_value_only_in_the_copies_says_so_by_the_count_and_a_missing_one_changes_nothing(st):
+    for t in ("my editor is vim", "my editor is nano"):
+        m = M.Memory(st, H)
+        m.tell(t)
+        m.save()
+    m = M.Memory(st, H)
+    junk = m._file.path + ".corrupt-1"
+    Path(junk).write_bytes(b"junk")
+    assert m.forget("my editor is zebra") == M.Forgotten(0, [], 0) and os.path.exists(junk)          # nothing found: nothing touched
+    f = m.forget("my editor is vim")
+    assert f.count == 1 and f.damaged == 1 and not os.path.exists(junk)                              # a hit deletes the damaged copies
+
+
+def test_a_successful_forget_deletes_every_undecodable_slot_and_quarantined_copy(st):
+    m = M.Memory(st, H)
+    m.tell("my editor is zebra")
+    m.tell("my shell is fish")
+    m.save()
+    Path(os.path.join(st.slots, "memory.tmk.2")).write_bytes(b"bad slot")
+    Path(m._file.path + ".corrupt-a").write_bytes(b"junk")
+    Path(m._file.path + ".corrupt-b").write_bytes(bytes(100))
+    f = m.forget("my editor")
+    assert f.count == 1 and f.damaged == 3 and [n for n in os.listdir(st.path) if ".corrupt-" in n] == [] and st.slot_files("memory.tmk.2") == []
+
+
+def test_a_forget_that_cannot_write_leaves_the_fact_found_and_a_retry_works(st, monkeypatch):
+    m = M.Memory(st, H)
+    m.tell("my editor is zebra")
+    m.tell("my shell is fish")
+    m.save()
+    m = M.Memory(st, H)
+    m.tell("my editor is zebra-2")
+    m.save()
+
+    def full(*a, **k):
+        raise OSError(errno.ENOSPC, "No space left on device")
+    monkeypatch.setattr(A, "atomic_write", full)
+    with pytest.raises(OSError):
+        m.forget("my editor")
+    assert m.answer("my editor") == "my editor is zebra-2" and m.find("my editor").traces
+    monkeypatch.undo()
+    assert m.forget("my editor").count == 1 and m.answer("my editor") is None
+    assert not any(b"zebra" in b for b in raw_files(st).values()) and M.Memory(st, H).answer("my shell") == "my shell is fish"
 
 
 def test_forget_leaves_no_trace_in_any_file_of_the_layer_family(st):
@@ -154,7 +221,7 @@ def test_forget_leaves_no_trace_in_any_file_of_the_layer_family(st):
     m.save()
     Path(m._file.path + ".corrupt-hand").write_bytes(b"junk " + secret.encode() + b" junk")
     assert sum(b"zebra" in b for b in raw_files(st).values()) >= 3
-    assert m.forget("my editor").forgotten == ["my editor is zebra-nano"]               # the address goes, so every older value goes too
+    assert m.forget("my editor").count == 1                                             # the address goes, so every older value goes too
     for path, raw in raw_files(st).items():
         assert b"zebra" not in raw and "東京".encode() not in raw, path
     assert os.stat(m._file.path).st_mode & 0o777 == 0o600
@@ -237,7 +304,7 @@ def test_a_layer_full_of_pinned_facts_refuses_with_a_clear_message(st):
     with pytest.raises(A.LayerFull, match="all 4 slots are pinned; forget one first"):
         m.tell("one more fact")
     assert len(m.all()) == 4 and m.tell("fact number 1 is replaced").status == "replaced"   # overwriting an address needs no free slot
-    m.forget("number 0")
+    m.forget("fact number 0")
     assert m.tell("one more fact").status == "new"
 
 
@@ -286,8 +353,8 @@ def test_forgotten_carries_every_text_erased_in_any_copy(st):
         m.save()
     m = M.Memory(st, H)
     f = m.forget("my editor")
-    assert f.forgotten == ["my editor is emacs"] and set(f.traces) >= {"my editor is emacs", "my editor is vim", "my editor is"}
-    assert m.forget("my editor") == M.Forgotten([], [])
+    assert f.count == 1 and set(f.traces) >= {"my editor is emacs", "my editor is vim", "my editor is"}
+    assert m.forget("my editor") == M.Forgotten(0, [], 0)
     m.tell("my shell is fish")                                                              # a replaced value is covered by "my shell is"
     m.tell("my shell is zsh")
     assert set(m.forget("my shell").traces) == {"my shell is zsh", "my shell is", "my shell are", "my shell ="}

@@ -11,8 +11,12 @@ while or unless is a condition, not a subject: the whole text is the address. Ad
 (assoc.tokens: `c` and `c++`, `5` and `-5` differ). A question is never a fact, a secret is refused (the error
 never repeats it), and what is stored is plain UTF-8 text with no control characters. After each write the layer is encoded and
 decoded again and the fact must answer its own query from those bytes alone (the "Learning by Distilling Context" check).
-forget() erases a fact from the file, its rollback slots and its quarantined copies, by address too, so an older value of the same
-subject goes with it. Who may call tell(): the user, and a brain only with text that is a verbatim part of the line the user typed
+forget() erases a fact only on an exact hit: its id (by_id, the user's `:forget ID`), its subject address ("my editor") or its whole
+text. It erases from the file, the rollback slots and the quarantined copies, by address too, so an older value of the same subject goes
+with it; a fact that only a copy still holds (a replaced value) is found there by the same exact address or text. The files are written
+first and the layer changes last, so a failed write (OSError) leaves the fact found and a retry works. Every undecodable slot and
+quarantined copy of the layer goes with a successful forget: nobody can prove what is in them. Words only list candidates (find),
+they never erase. Who may call tell(): the user, and a brain only with text that is a verbatim part of the line the user typed
 (the cockpit checks that, tmk/actions.py)."""
 
 from __future__ import annotations
@@ -55,11 +59,18 @@ class Row(NamedTuple):
     pinned: bool
 
 
+class Found(NamedTuple):
+    """What forget(what) would do. traces: the texts it erases in the layer and every copy, and "<subject> is" for older values (what
+    the caller scrubs from its own copies); empty when nothing matches exactly. candidates: [(id or "-", text)] of the facts that hold
+    all the words, and only then (a "-" is a copy: type its whole text); nothing is erased for them."""
+    traces: list
+    candidates: list
+
+
 class Forgotten(NamedTuple):
-    forgotten: list   # texts that are gone
-    ambiguous: list   # [(id, text)]: more than one fact matches, say which
-    traces: list = ()   # what the caller scrubs from its own copies: every text erased in any copy, and "<subject> is" for older values
-    # nothing matched: forgotten and ambiguous are empty
+    count: int         # facts erased: those of the layer, else those only a copy held
+    traces: list       # as Found.traces
+    damaged: int = 0   # undecodable copies deleted with it
 
 
 def _valid(v):
@@ -164,30 +175,55 @@ class Memory:
         s = self._assoc.slots
         return [Row(i, s[i].value["text"], s[i].pinned) for i in sorted(s, key=lambda i: (-s[i].tick, i))]
 
-    def forget(self, what):
-        """Forget by id, by subject address, by exact text, else by content words when exactly one fact has all of them. More than one:
-        Forgotten.ambiguous lists the candidates and nothing is erased. The text is erased from the file, its slots and its quarantined
-        copies, by address too."""
-        s, target = self._assoc.slots, []
-        what = " ".join(what.split())
-        if what.isdigit() and int(what) in s:
-            target = [int(what)]
-        elif (i := self._assoc.read(address_of(_subject(what)))) is not None and _subject(what):
-            target = [i]
-        else:
-            target = [i for i in s if _norm(s[i].value["text"]) == _norm(what)] if _norm(what) else []
-        if not target and (want := set(content_words(what))):
-            target = [i for i in s if want <= {w for w in content_words(s[i].value["text"])}]
-            if len(target) > 1:
-                return Forgotten([], [(i, s[i].value["text"]) for i in sorted(target)])
-        if not target:
-            return Forgotten([], [])
-        texts = [s[i].value["text"] for i in target]
-        addresses = {s[i].address for i in target}
-        traces = self._file.purge(self._assoc, lambda sl: sl.address in addresses or sl.value["text"] in texts)
-        # a replaced value may be in no copy any more, but a history can still hold "... my editor is nano"
+    def _exact(self, what, by_id):
+        """(ids of the layer, match) for an exact hit, else ([], None). match(slot) says which slots of the layer and of its copies go: by
+        id, address or text the layer holds, everything at that address and every slot with that text; when only a copy holds it, its
+        whole text erases only that text and its subject everything of that subject."""
+        s, what = self._assoc.slots, " ".join(what.split())
+        subject, norm = _subject(what), _norm(what)
+        address = address_of(subject) if subject else None
+        ids = []
+        if by_id and what.isdigit() and int(what) in s:
+            ids = [int(what)]
+        elif address is not None and (i := self._assoc.read(address)) is not None:
+            ids = [i]
+        elif norm:
+            ids = [i for i in s if _norm(s[i].value["text"]) == norm]
+        if ids:
+            addresses, texts = {s[i].address for i in ids}, {_norm(s[i].value["text"]) for i in ids}
+            return ids, lambda sl: sl.address in addresses or _norm(sl.value["text"]) in texts
+        tries = ([lambda sl: sl.address == address] if address else []) + ([lambda sl: _norm(sl.value["text"]) == norm] if norm else [])
+        for match in tries:
+            if self._file.find(match):
+                return [], match
+        return [], None
+
+    def _traces(self, texts):
+        """The texts and, for a fact that was "X is Y", "X is": a history can still hold an older value that no copy has."""
         older = [f"{' '.join(subject)} {verb}" for t in texts if (subject := _split(t)) != _subject(t) for verb in ("is", "are", "=")]
-        return Forgotten(texts, [], list(dict.fromkeys([*traces, *older])))
+        return list(dict.fromkeys([*texts, *older]))
+
+    def find(self, what, by_id=False):
+        """Found(traces, candidates) for forget(what, by_id): erases nothing."""
+        _, match = self._exact(what, by_id)
+        if match is not None:
+            return Found(self._traces(self._file.find(match, self._assoc)), [])
+        want = set(content_words(what))
+        if not want:
+            return Found([], [])
+        def has(sl):
+            return want <= set(content_words(sl.value["text"]))
+        s = self._assoc.slots
+        rows = [(i, s[i].value["text"]) for i in sorted(s) if has(s[i])]
+        return Found([], rows + [("-", t) for t in self._file.find(has) if t not in {t for _, t in rows}])
+
+    def forget(self, what, by_id=False):
+        """Erase a fact on an exact hit (see the module doc). Forgotten(0, [], 0) when nothing matches exactly."""
+        ids, match = self._exact(what, by_id)
+        if match is None:
+            return Forgotten(0, [], 0)
+        purged = self._file.purge(self._assoc, match)
+        return Forgotten(len(ids) or len(purged.found), self._traces(purged.found), purged.damaged)
 
     def save(self):
         """Write the layer if it changed. An OSError (disk full) leaves the previous file valid and this object usable."""
