@@ -68,7 +68,8 @@ def test_turn_kinds_counts_and_the_share_of_local_turns():
     s = m.snapshot()
     assert s["turns"] == {"local": 2, "brain": 1, "other": 4, "local_pct": 67}
     assert [x["kind"] for x in s["series"]] == ["local", "other", "other", "other", "other", "brain", "local"]
-    assert s["series"][0] == {"t": 100.0, "turn": 1, "label": "ls", "tokens": 10, "seconds": 0.5, "kind": "local", "ok": True, "cancelled": False}
+    assert s["series"][0] == {"t": 100.0, "turn": 1, "label": "ls", "tokens": 10, "seconds": 0.5, "kind": "local",
+                              "ok": True, "cancelled": False}
     assert s["brain_seconds"] == 3.0
     json.dumps(s)
 
@@ -90,7 +91,9 @@ def test_tokens_take_the_larger_of_the_events_and_the_context_growth():
 
 
 def test_latency_names_the_stages_and_times_host_composed_lines_by_the_turn():
-    assert command_names("cat f | wc ;ls -l") == "cat|wc;ls" and command_names("echo 'a;b'") == "echo;b'" and len(command_names("x;" * 50)) == 40
+    # a naive split: quotes are not read
+    assert command_names("cat f | wc ;ls -l") == "cat|wc;ls" and command_names("echo 'a;b'") == "echo;b'"
+    assert len(command_names("x;" * 50)) == 40
     ck = Fake()
     m = Metrics(ck)
     ck.turn_of("1", out("cat f|wc", 100, 2.0))

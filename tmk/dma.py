@@ -24,7 +24,8 @@ INODE = struct.Struct("<iiii16s8s")
 T_FREE, T_FILE, T_DIR = 0, 1, 2
 KEEP_CHECKPOINTS = 2
 FILE_BYTES = bytes([9, 10, *range(32, 127), *range(128, 256)])   # the kernel drops every other control byte
-COUNTS = {"reads": 0, "read_bytes": 0, "writes": 0, "write_bytes": 0}   # successful peeks and pokes of this process (a stats panel reads them)
+# successful peeks and pokes of this process (a stats panel reads them)
+COUNTS = {"reads": 0, "read_bytes": 0, "writes": 0, "write_bytes": 0}
 
 
 def _tables(sh):
