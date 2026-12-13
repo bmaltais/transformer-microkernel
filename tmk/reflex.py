@@ -6,13 +6,15 @@ associative layer of tmk/assoc.py: the key is the words of the line (position ta
 {"line", "cmds", "cwd", "seen"}. The lookup runs on the host (tmk/assoc.py), not inside tmk_engine; the commands a reflex fires
 run in the weights as always, through the same gates as any line. The layer has its own key space, so it never writes the base ROM.
 
-What may be learned (learnable): nothing that points at the conversation (it, that, again, undo, ...), no correction, no secret,
-only commands the kernel knows now, none of the tools that change the weights (tc tas persist write post), and a segment that deletes
-or redirects (rm, > >> <) only when each of its operands stands in the line as typed ("delete a.txt" teaches `rm a.txt`, "clean up"
-never teaches it). A reflex that stops working is the cockpit's to drop(); the brain then gets the line again.
+What may be learned (learnable): nothing that points at the conversation (it, that, again, undo, ...) and no reply word (yes, ok,
+go on, "the second one"), no correction, nothing that looks like a secret, only commands the kernel knows now, none of the tools that
+change the weights (tc tas persist write post), and nothing destructive: no `rm` stage and no output redirect (> or >>; < only reads).
+A line a brain answers in a way that cannot be learned drops the reflex the line had (observe). A reflex that stops working is the
+cockpit's to drop(); the brain then gets the line again.
 
-When the base ROM changes (the stored base_abi_hash differs) every reflex goes on probation: one brain answer that agrees makes it live
-again. A hit reinforces its slot in memory only; the next save() writes it. Nothing is written until something is learned."""
+When the base ROM changes (the stored base_abi_hash differs), or the remembered facts change (the cockpit calls probation()), every
+reflex goes on probation: one brain answer that agrees makes it live again, because the brain saw the facts when it chose the
+commands. Forgetting a fact erases every reflex that shares a distinctive word with it (forget_words). A hit reinforces its slot in memory only; the next save() writes it. Nothing is written until something is learned."""
 
 from __future__ import annotations
 
@@ -27,7 +29,10 @@ NAME = "reflex.tmk"
 REPEATS = 3
 CAPACITY = 256
 FORBIDDEN = frozenset(["tc", "tas", "persist", "write", "post"])
-POINTERS = frozenset(["it", "it's", "that", "that's", "this", "them", "those", "these", "again", "same", "previous", "above", "undo", "other", "instead"])
+POINTERS = frozenset(["it", "it's", "that", "that's", "this", "them", "those", "these", "again", "same", "previous", "above", "undo", "other", "instead",
+                      "one"])   # "the second one", "that one"
+REPLIES = frozenset(["yes", "yep", "yeah", "y", "ok", "okay", "sure", "go", "go on", "go ahead", "continue", "next", "more", "proceed", "do so",
+                     "please"])   # an answer to a brain's question, whatever the folder: the same words mean something else each time
 CORRECTIONS = frozenset(["no", "nope", "wrong", "actually", "oops", "sorry", "stop", "cancel"])
 MAX_LINE, MAX_CMDS, MAX_CMD_BYTES = 400, 16, 2000
 
@@ -41,8 +46,12 @@ class Row(NamedTuple):
 
 
 def key(line):
-    """The words of the line, whitespace collapsed, trailing .?! dropped, case kept except a leading Capitalised word."""
-    ws = " ".join(line.split()).rstrip(".?! ").split(" ")
+    """The words of the line, whitespace collapsed, trailing ? and ! dropped, and one final full stop when it ends a word ("show the
+    files." but not "files in .", "..", "sub/.."), case kept except a leading Capitalised word."""
+    s = " ".join(line.split()).rstrip("?! ")
+    if s.endswith(".") and len(s) > 1 and s[-2].isalnum():
+        s = s[:-1]
+    ws = s.split(" ")
     if ws[0][:1].isupper() and not any(c.isupper() for c in ws[0][1:]):
         ws[0] = ws[0].lower()
     return " ".join(ws).strip()
@@ -55,7 +64,7 @@ def _valid(v):
 
 
 def _segments(cmds, known):
-    """[(stages, targets)] for every segment of the command lines, or None when one of them is not something the kernel runs as written
+    """[(stages, targets, writes)] for every segment of the command lines, or None when one of them is not something the kernel runs as written
     or names a command that is unknown or forbidden."""
     known, out = set(known), []
     for c in cmds:
@@ -65,7 +74,7 @@ def _segments(cmds, known):
                 return None
             if any(st[0] not in known or st[0] in FORBIDDEN for st in parsed[0]):
                 return None
-            if parsed[0] or parsed[1]:   # a segment that only redirects ("> notes.txt") truncates a file: it counts
+            if parsed[0] or parsed[1]:   # a segment that only redirects ("> notes.txt") counts
                 out.append(parsed)
     return out
 
@@ -74,23 +83,16 @@ def learnable(line, cmds, known):
     if not cmds or len(cmds) > MAX_CMDS or sum(map(len, cmds)) > MAX_CMD_BYTES or len(line) > MAX_LINE or not key(line):
         return False
     ws = words(line)
-    if not ws or ws[0] in CORRECTIONS or ws[:2] in (["i", "meant"], ["i", "said"]) or POINTERS & set(ws):
+    if not ws or ws[0] in CORRECTIONS or ws[:2] in (["i", "meant"], ["i", "said"]) or POINTERS & set(ws) or " ".join(ws) in REPLIES:
         return False
     if looks_like_secret(line) or any(looks_like_secret(c) for c in cmds):
         return False
     segs = _segments(cmds, known)
-    if not segs:
-        return False
+    if not segs or any(writes or any(st[0] == "rm" for st in stages) for stages, _, writes in segs):
+        return False   # a destructive command is never learned: the brain decides each time
     first = (tokens(line) or [""])[0]
-    if any(first in tokens(a) for stages, targets in segs for a in [*(a for st in stages for a in st[1:]), *targets]):
-        return False   # key() lowers a leading capital, so "Makefile lines" and "makefile lines" would be one reflex for two files
-    typed = {w for raw in line.split() for w in (raw, raw.strip(".,;:!?\"'()"))}
-    for stages, targets in segs:
-        if "rm" in (st[0] for st in stages) or targets:
-            operands = [a for st in stages for a in st[1:]] + targets
-            if any(not (len(a) > 1 and a[0] == "-") and not all(p in typed for p in a.split()) for a in operands):
-                return False
-    return True
+    # key() lowers a leading capital, so "Makefile lines" and "makefile lines" would be one reflex for two files
+    return not any(first in tokens(a) for stages, targets, _ in segs for a in [*(a for st in stages for a in st[1:]), *targets])
 
 
 class Reflexes:
@@ -112,9 +114,10 @@ class Reflexes:
         return i, (self._assoc.slots[i] if i is not None else None), k
 
     def observe(self, line, cmds, cwd, known):
-        """The brain answered `line` with `cmds` in `cwd`. Learns it when learnable. True when the reflex is live now."""
+        """The brain answered `line` with `cmds` in `cwd`. Learns it when learnable, else drops the line's reflex. True when it is live now."""
         cmds = list(cmds)
         if not learnable(line, cmds, known):
+            self.drop(line)   # the brain answered it in a way no reflex may repeat: the old reflex of this line is stale
             return False
         slot, k = self._slot(line)[1:]
         value, strength = {"line": k, "cmds": cmds, "cwd": cwd, "seen": 1}, 1.0

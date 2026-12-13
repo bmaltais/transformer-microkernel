@@ -74,9 +74,9 @@ def _kernel_stages(seg):
 
 
 def kernel_parse(seg):
-    """Like _kernel_stages, but returns (stages, targets): the word after each '<', '>' or '>>' ("" when none follows), in order, so
-    a caller can see what a redirect names. Anything redirected has at least one target."""
-    stages, cur, targets, i, n = [], [], [], 0, len(seg)
+    """Like _kernel_stages, but returns (stages, targets, writes): the word after each '<', '>' or '>>' ("" when none follows), in
+    order, so a caller can see what a redirect names, and whether one of them writes ('>' or '>>', not '<')."""
+    stages, cur, targets, writes, i, n = [], [], [], False, 0, len(seg)
     while i < n:
         c = seg[i]
         if c in " \t":
@@ -92,6 +92,7 @@ def kernel_parse(seg):
                 return None
             i += 1
         elif c in "<>":
+            writes = writes or c == ">"
             i += 2 if seg[i:i + 2] == ">>" else 1
             while i < n and seg[i] in " \t":
                 i += 1
@@ -104,7 +105,7 @@ def kernel_parse(seg):
         stages.append(cur)
     elif stages:
         return None  # "ls |"
-    return stages, targets
+    return stages, targets, writes
 
 
 def _word(seg, i):

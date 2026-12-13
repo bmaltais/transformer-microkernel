@@ -34,9 +34,22 @@ def test_a_reflex_is_live_after_the_same_answer_three_times(st):
     assert r.lookup("show my file", "/home", KNOWN) is None and r.lookup("my files show", "/home", KNOWN) is None
 
 
+@pytest.mark.parametrize("a, b", [
+    ("show the files.", "show the files"), ("show the files?", "show the files"), ("show the files!", "show the files"),
+    ("Show the files?!", "show the files"), ("show a.txt.", "show a.txt"), ("show the files ?", "show the files"),
+])
+def test_the_key_drops_a_final_question_mark_exclamation_and_one_full_stop(a, b):
+    assert R.key(a) == R.key(b) == b
+
+
+@pytest.mark.parametrize("line", ["files in .", "files in ..", "files in sub/..", "files in ./", "files in sub/.", "show .."])
+def test_the_key_keeps_the_dots_of_a_path(line):
+    assert R.key(line) == line
+
+
 def test_the_key_ignores_spacing_trailing_punctuation_and_a_leading_capital(st):
     assert R.key("  Show   my  files?! ") == "show my files" and R.key("Show My Files.") == "show My Files"
-    assert R.key("LS now") == "LS now" and R.key("I want ls") == "i want ls" and R.key("...") == ""
+    assert R.key("LS now") == "LS now" and R.key("I want ls") == "i want ls" and R.key("...") == "..."
     r = R.Reflexes(st, H)
     teach(r, "Show my files.", ["ls"])
     assert r.lookup("show   my files", "/home", KNOWN) == ["ls"] and r.lookup("Show my Files", "/home", KNOWN) is None
@@ -81,10 +94,14 @@ def test_drop_removes_a_reflex(st):
     ("list files", ["ls &&  pwd"]), ("list files", ["ls |"]), ("my password is x", ["echo hi"]), ("say hi", ["echo ghp_abcdefghijklmnopqrstuvwxyz0123"]),
     ("build the tool", ["tc a.c"]), ("verify", ["tas x"]), ("save the tool", ["persist x"]), ("poke it", ["write a 00"]),
     ("run post", ["post 1"]), ("list files", ["ls", "tc x"]), ("x " * 300, ["ls"]), ("list files", ["ls"] * 20),
-    ("remove it", ["rm a.txt"]), ("clean up", ["rm a.txt"]), ("delete a.txt", ["rm b.txt"]), ("delete a.txt", ["rm a.txt b.txt"]),
-    ("clean the folder", ["ls; rm a.txt"]), ("save hi", ["echo hi > out.txt"]), ("write hi to a.txt", ["echo hi > b.txt"]),
-    ("show a.txt", ["cat < b.txt"]), ("note hi", ["echo hi >> log"]), ("delete files", ["rm -r a"]),
-    ("list files", ["ls; > notes.txt"]), ("empty the notes", ["> notes.txt"]),            # a segment that only truncates a file
+    ("remove it", ["rm a.txt"]), ("clean up", ["rm a.txt"]), ("delete a.txt", ["rm a.txt"]), ("delete a.txt", ["rm a.txt b.txt"]),
+    ("clean the folder", ["ls; rm a.txt"]), ("save hi", ["echo hi > out.txt"]), ("write hi to a.txt", ["echo hi > a.txt"]),
+    ("note hi", ["echo hi >> log"]), ("delete files", ["rm -r a"]), ("count a.txt", ["cat a.txt | rm x"]),   # destructive: never learned
+    ("list files", ["ls; > notes.txt"]), ("empty the notes", ["> notes.txt"]), ("show a.txt", ["cat a.txt>b"]),
+    ("save it", ['echo "a > b" >> log']),
+    ("yes", ["ls"]), ("Yes.", ["ls"]), ("yep", ["ls"]), ("yeah", ["ls"]), ("y", ["ls"]), ("ok", ["ls"]), ("okay!", ["ls"]), ("sure", ["ls"]),
+    ("go", ["ls"]), ("go on", ["ls"]), ("go ahead", ["ls"]), ("continue", ["ls"]), ("next", ["ls"]), ("more", ["ls"]), ("proceed", ["ls"]),
+    ("do so", ["ls"]), ("please", ["ls"]), ("the second one", ["ls"]), ("show files, that one", ["ls"]), ("one", ["ls"]),
     ("Makefile lines", ["wc Makefile"]), ("makefile lines", ["cat Makefile | wc"]),        # key() lowers the capital: two lines, one key
     ("my password for github is x", ["echo hi"]), ("token for the api = x", ["echo hi"]),
 ])
@@ -95,20 +112,26 @@ def test_what_is_not_learnable_is_not_learned_and_nothing_is_written(st, line, c
 
 
 @pytest.mark.parametrize("line, cmds", [
-    ("show my files", ["ls"]), ("delete a.txt", ["rm a.txt"]), ("Delete a.txt.", ["rm a.txt"]), ("remove a.txt and b.txt", ["rm a.txt b.txt"]),
-    ("delete a.txt please", ["ls; rm a.txt"]), ("save hi into out.txt", ["echo hi > out.txt"]), ("append hi to log", ["echo hi >> log"]),
-    ("write hello world to a.txt", ['echo "hello world" > a.txt']), ("count a.txt", ["cat a.txt | wc"]), ("go home", ["cd /home"]),
-    ("count words in a.txt", ["cat a.txt | wc", "pwd"]), ("empty a.txt", ["> a.txt"]), ("count lines of Makefile", ["wc Makefile"]),
-    ("my token budget", ["echo hi"]),
+    ("show my files", ["ls"]), ("count a.txt", ["cat a.txt | wc"]), ("go home", ["cd /home"]), ("show a.txt", ["cat < a.txt"]),
+    ("count words in a.txt", ["cat a.txt | wc", "pwd"]), ("count lines of Makefile", ["wc Makefile"]), ("count in a.txt", ["wc < a.txt"]),
+    ("my token budget", ["echo hi"]), ("go home now", ["cd /home"]), ("ok go to home", ["cd /home"]), ("show the files", ["ls"]),
 ])
 def test_what_is_learnable(line, cmds):
     assert R.learnable(line, cmds, KNOWN)
 
 
-def test_a_destructive_operand_must_be_a_word_of_the_typed_line(st):
+def test_a_destructive_command_is_never_learned_even_when_every_operand_is_typed(st):
     r = R.Reflexes(st, H)
-    assert not any(teach(r, "clean up", ["rm a.txt"])) and r.list() == []
-    assert teach(r, "delete a.txt", ["rm a.txt"]) == [False, False, True]
+    for line, cmds in (("delete a.txt", ["rm a.txt"]), ("save hi into out.txt", ["echo hi > out.txt"]), ("append hi to log", ["echo hi >> log"])):
+        assert not any(teach(r, line, cmds)) and r.list() == []
+    assert teach(r, "show a.txt", ["cat < a.txt"]) == [False, False, True]               # reading a file through < is not destructive
+
+
+def test_an_answer_that_cannot_be_learned_drops_the_reflex_the_line_had(st):
+    r = R.Reflexes(st, H)
+    teach(r, "show my files", ["ls"])
+    assert r.observe("show my files", ["rm a.txt"], "/home", KNOWN) is False and r.list() == []
+    assert r.observe("show my files", ["ls"], "/home", KNOWN) is False and r.list()[0].seen == 1
 
 
 def test_a_changed_base_rom_puts_every_reflex_on_probation(st):
@@ -225,7 +248,8 @@ def test_a_full_disk_on_save_keeps_the_old_file_and_the_reflexes_usable(st, monk
 def test_the_kernel_parser_names_redirect_targets_and_the_old_view_is_unchanged():
     from tmk.dialect import _kernel_stages, kernel_parse
 
-    assert kernel_parse('echo "a b" > out.txt') == ([["echo", "a b"]], ["out.txt"])
-    assert kernel_parse("cat a >> log | wc < in") == ([["cat", "a"], ["wc"]], ["log", "in"])
-    assert kernel_parse("cat >") == ([["cat"]], [""]) and kernel_parse("ls &&") is None and kernel_parse("ls |") is None
+    assert kernel_parse('echo "a b" > out.txt') == ([["echo", "a b"]], ["out.txt"], True)
+    assert kernel_parse("cat a >> log | wc < in") == ([["cat", "a"], ["wc"]], ["log", "in"], True)
+    assert kernel_parse("wc < in") == ([["wc"]], ["in"], False)                       # < reads: only > and >> write
+    assert kernel_parse("cat >") == ([["cat"]], [""], True) and kernel_parse("ls &&") is None and kernel_parse("ls |") is None
     assert _kernel_stages("ls > x") == ([["ls"]], True) and _kernel_stages("ls") == ([["ls"]], False) and _kernel_stages("ls |") is None
