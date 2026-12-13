@@ -86,18 +86,21 @@ def test_userfs_sparse_overwrite_delete_no_bloat(tmp_path):
     fs.set_file("/etc/memory", b"m" * 50)
     fs.set_file("/home/notes", b"n" * 50)
     U.save_userfs(st, fs, H)
-    size0 = os.path.getsize(st.fs_path)
+
+    def body_size():   # the manifest of the layer grows by a digit now and then; the body is what must not grow
+        return len(L.read_layer(st.fs_path).payload)
+    size0 = body_size()
     for i in range(20):                                                    # overwrite the same file 20 times
         fs.set_file("/home/notes", bytes([65 + i]) * 50)
         assert U.save_userfs(st, fs, H)
-        assert os.path.getsize(st.fs_path) == size0 and len(fs.entries) == 3
+        assert body_size() == size0 and len(fs.entries) == 3
     assert not U.save_userfs(st, fs, H)                                    # unchanged -> not rewritten
     assert len(os.listdir(st.slots)) == U.SLOTS                            # bounded rollback slots, no history log
     fs.set_file("/tmp/big", b"b" * 500)
     U.save_userfs(st, fs, H)
     fs.delete("/tmp/big")
     U.save_userfs(st, fs, H)
-    assert os.path.getsize(st.fs_path) == size0                            # delete removes the entry (no tombstone)
+    assert body_size() == size0                                            # delete removes the entry (no tombstone)
     back, warn = U.load_userfs(st)
     assert warn is None and back == fs and back.files()["/home/notes"] == b"T" * 50
     fs.delete("/etc")

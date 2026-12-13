@@ -9,7 +9,8 @@
 Checks: (a) batch sessions on the compiled circuit, one with --no-fused, one fed from an --input file with bytes a text-mode
 stream would change (0x1a, CR); full traces are hashed, and the scheduler (tmk/scheduler.py) must give the same ones. (b) a live session through LiveShell with files written, a per-turn token
 limit, a cancel of a long turn, then user-fs.tmk saved. (c) the state dir saved on Linux is mounted and saved again: the bytes
-must not change. Standard library only (no torch, no numpy), so a CI runner needs just Python and a compiler."""
+must not change. A layer's manifest holds the time of its write, so what is compared across machines is the hash of its body.
+Standard library only (no torch, no numpy), so a CI runner needs just Python and a compiler."""
 from __future__ import annotations
 
 import hashlib
@@ -25,7 +26,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 from tmk.hardware import probe  # noqa: E402
 from tmk.kernel import KERNEL_BIN, KERNEL_TXT, input_tokens, session_input  # noqa: E402
-from tmk.layers import compute_base_abi_hash  # noqa: E402
+from tmk.layers import compute_base_abi_hash, read_layer  # noqa: E402
 from tmk.runner import ENGINE  # noqa: E402
 from tmk.scheduler import Scheduler  # noqa: E402
 from tmk.shell import LiveShell, strip_echo  # noqa: E402
@@ -55,6 +56,12 @@ def engine(*args) -> list[dict]:
 def read(path) -> bytes:
     with open(path, "rb") as f:
         return f.read()
+
+
+def body_sha(path) -> str:
+    """The hash of a layer's body, to compare across machines: its manifest holds the time of the write, so the file as a whole
+    differs between two machines that saved the same files at different moments."""
+    return sha(read_layer(path).payload)
 
 
 def batch(work, res):
@@ -121,7 +128,7 @@ def live(work, res):
                                          for o in outs]).encode())
     assert strip_echo(outs[4]["stdout"]) == "portable\nmore\n", outs[4]
     saved = read(state.fs_path)
-    res["live.userfs"] = sha(saved)
+    res["live.userfs"] = body_sha(state.fs_path)
     sh = LiveShell(state_dir=state)   # the same state dir again: the boot and mount checkpoints written above are read back
     res["live.reboot"] = sha(sh.run("cat /w/f")["stdout"].encode())
     assert sh.boot.get("checkpoint") in ("loaded", "mounted"), sh.boot   # not "miss": the checkpoint file reads back
@@ -144,7 +151,7 @@ def mount(state_dir, res):
         sh.close()
         assert read(os.path.join(work, "state", FS_NAME)) == before
         res["mount.stdout"] = sha("".join(out).encode())
-        res["mount.userfs"] = sha(before)
+        res["mount.userfs"] = body_sha(os.path.join(work, "state", FS_NAME))
     finally:
         shutil.rmtree(work, ignore_errors=True)
 

@@ -468,7 +468,7 @@ def test_grown_tool_survives_restart_a_rebuilt_base_and_an_interrupted_splice(rt
     rt.run("mkdir /home/u")                              # there already when the whole file runs
     rt.run("cd /home/u")
     rt.write_file("/home/u/a.txt", "hello\n\tworld\n")
-    r = rt.build("hi", 'int hi() {\n  puts("hi");\n  return 0;\n}')
+    r = rt.build("hi", 'int hi() {\n  puts("hi");\n  return 0;\n}', "hi [NAME]")
     assert r["ok"] and r["stage"] == "done" and r["post"]["ok"], r
     assert rt.run("hi")["text"] == "hi\n" and "hi" in rt.commands() and rt.tools() == {"hi"} and rt.stats()["tools"] == 1
     assert rt.run("pwd")["text"] == "/home/u\n" and rt.run("ls /tmp")["text"] == ""      # cwd kept, scratch files gone
@@ -492,6 +492,7 @@ def test_grown_tool_survives_restart_a_rebuilt_base_and_an_interrupted_splice(rt
     r3 = Runtime(state)
     assert any("base kernel changed" in n for n in r3.notes) and r3.run("hi")["text"] == "hi\n"
     r3.close()
+    assert _tools_told(state)[0] == {"hi": "hi [NAME]"} and L.read_layer(sd.code_path).base_abi_hash != b"\x11" * 32   # moved onto the new ROM
 
     open(sd.marker, "w").close()                        # a kill between the replaced files of code/
     r4 = Runtime(state)
@@ -505,6 +506,42 @@ def test_grown_tool_survives_restart_a_rebuilt_base_and_an_interrupted_splice(rt
     assert sd.slot_files("ext_tools.json") and r5.run("cat a.txt")["text"] == "hello\n\tworld\n"
     r5.close()
     print(f"reopen with a grown tool: {boot:.1f}s")
+
+
+def _tools_told(state_path):
+    """{name: usage} that user-code.tmk's manifest lists, and the manifest."""
+    from tmk import manifest as M
+    m = M.describe(L.read_layer(os.path.join(state_path, U.CODE_NAME)))
+    return {c.name: c.example for c in m.capabilities}, m
+
+
+def test_a_built_tool_is_described_and_a_kill_before_its_description_is_repaired(tmp_path, monkeypatch):
+    sd = str(tmp_path / "s")
+    src = lambda n: 'int %s() {\n  puts("%s");\n  return 0;\n}' % (n, n)   # noqa: E731
+    r = Runtime(sd)
+    journal = os.path.join(r.state.code_dir, "ext_tools.json")
+    for usage, by in ((None, "brain:test"), ("", "brain:test"), ("other FILE", "user"), ("aa\nFILE", "user"), ("aa FILE", "b" * 70)):
+        res = r.build("aa", src("aa"), usage, by)                  # refused before anything is written or spliced
+        assert not res["ok"] and res["stage"] == "name", (usage, by, res)
+    assert not os.path.exists(journal) and r.tools() == set() and r.run("aa")["missing"] == ["aa"]
+    assert _tools_told(sd)[0] == {}
+    res = r.build("aa", src("aa"), "aa FILE", "brain:test")
+    assert res["ok"], res
+    told, m = _tools_told(sd)
+    assert told == {"aa": "aa FILE"} and m.changelog[0].proposed_by == "brain:test" and m.changelog[0].reason == "added the tool aa"
+    assert r.build("bad", 'int bad() {\n  puts(\n}\n', "bad", "user")["stage"] == "tc" and _tools_told(sd)[0] == {"aa": "aa FILE"}
+    assert r.build("cc", src("cc"))["ok"] and _tools_told(sd)[0] == {"aa": "aa FILE", "cc": "cc"}      # the user may leave the usage out
+    monkeypatch.setattr("tmk.evolve.commit_usercode", lambda *a, **k: None)                          # killed after the splice, before the commit
+    assert r.build("bb", src("bb"), "bb A B", "brain:test")["ok"]
+    monkeypatch.undo()
+    assert "bb" in r.tools() and "bb" not in _tools_told(sd)[0]
+    r.close()
+    r2 = Runtime(sd)                                              # the next open describes it, with the usage from the journal
+    told, m = _tools_told(sd)
+    assert told == {"aa": "aa FILE", "cc": "cc", "bb": "bb A B"} and m.changelog[0].reason == "repaired the list of tools"
+    assert r2.tools() == {"aa", "bb", "cc"} and r2.run("bb")["text"] == "bb\n" and r2.notes == []
+    r2.close()
+    assert _tools_told(sd)[1].generation == m.generation          # a plain start writes nothing
 
 
 # ---- review fixes: a kill or Ctrl+C at any instant loses no acknowledged state, and nothing hangs or is orphaned

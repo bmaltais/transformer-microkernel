@@ -7,7 +7,8 @@ State dir = $TMK_STATE_DIR, else $XDG_DATA_HOME/tmk-os/default (XDG default ~/.l
   user-fs.tmk    TMK2 USER_FS layer: the ramfs (dirs, files incl. /src/*.c, /src/builtins/*.c, /etc/memory) + cwd, and
                  host documents (K_DOC: the cockpit's /ui and /memory) that are never mounted
   user-code.tmk  TMK2 USER_CODE layer: user tools compiled in-weights from /src (tc -> tas -> live splice), stamped
-                 with the base_abi_hash of the ROM they were built against
+                 with the base_abi_hash of the ROM they were built against; its manifest lists every grown tool of the
+                 journal with its usage (commit_usercode is the one writer)
   code/          working kernel = Base ROM + spliced user tools (evolve mode; ext_tools.json journal)
   kernel/        kernel sources for clang grows in evolve mode (copied from the repo once)
   slots/         rollback slots: the previous user-fs.tmk / user-code.tmk generations (newest SLOTS kept)
@@ -34,7 +35,8 @@ import threading
 import time
 
 from .hostos import try_lock
-from .layers import LayerError, LayerType, atomic_write, encode_layer, fsync_dir, read_layer, unique_suffix
+from .layers import PRIVATE_TYPES, LayerError, LayerType, atomic_write, fsync_dir, read_layer, unique_suffix
+from .manifest import CAPABILITIES_MAX, TEXT_MAX, Capability, Change, Entry, Manifest, ManifestError, commit, describe
 
 FS_NAME, CODE_NAME = "user-fs.tmk", "user-code.tmk"
 SLOTS = 3
@@ -220,7 +222,7 @@ def _load_userfs(state: StateDir):
             try:
                 fs = UserFS.decode(read_layer(s, LayerType.USER_FS).payload)
                 with open(s, "rb") as f:
-                    atomic_write(state.fs_path, f.read())   # the slot is the saved file again: a later open must not start empty
+                    atomic_write(state.fs_path, f.read(), 0o600)   # the slot is the saved file again: a later open must not start empty
                 warn += f"; mounted rollback slot {os.path.basename(s)}"
                 log(warn)
                 return fs, warn
@@ -231,37 +233,54 @@ def _load_userfs(state: StateDir):
         return UserFS(), warn
 
 
-def _stored_abi(state: StateDir):
-    """The base_abi_hash the file was stamped with (a document write keeps it), else the repo ROM's."""
+def _read(path, layer_type):
+    """The layer at `path`, or None when it is missing or damaged (the owner of the layer reports that and sets it aside)."""
     try:
-        return read_layer(state.fs_path, LayerType.USER_FS).base_abi_hash
+        return read_layer(path, layer_type)
     except (LayerError, OSError):
-        from .kernel import KERNEL_TXT
-        from .layers import compute_base_abi_hash
-
-        return compute_base_abi_hash(KERNEL_TXT)
+        return None
 
 
-def save_userfs(state: StateDir, fs: UserFS, base_abi_hash=None, rotate=True) -> bool:
+def _stored_abi(old):
+    """The base_abi_hash the file was stamped with (a document write keeps it), else the repo ROM's."""
+    if old is not None:
+        return old.base_abi_hash
+    from .kernel import KERNEL_TXT
+    from .layers import compute_base_abi_hash
+
+    return compute_base_abi_hash(KERNEL_TXT)
+
+
+def _commit(state: StateDir, path, layer_type, body, base_abi_hash, change, old, names=None, rotate=True):
+    """manifest.commit() for a layer of this state dir, and its rollback slot. `old` is the layer as it is now (read by the caller).
+    The slot is made for a real change only: another body, another ROM stamp, or the first manifest of a layer without one. A refresh
+    of the description alone (a tool added to the list) must not push the earlier generations out of the slots."""
+    real = old is None or old.payload != body or old.base_abi_hash != bytes(base_abi_hash) or not old.manifest
+    return commit(path, layer_type, body, base_abi_hash, change, names=names, mode=0o600 if layer_type in PRIVATE_TYPES else None,
+                  before_write=(lambda: state.rotate(path)) if rotate and real else None)
+
+
+FS_SUMMARY = "Your files and folders, kept between sessions, and the notes the cockpit stores. Private: it is never exported."
+FS_CAPABILITIES = (Capability("store", "files", "echo hello > /home/note.txt",
+                              "the folders and files of the in-weights file system; they are mounted again at every start"),)
+
+
+def save_userfs(state: StateDir, fs: UserFS, base_abi_hash=None, rotate=True, by="host", reason="saved the files") -> bool:
     """Atomic write-back (temp + fsync + rename) when the content changed; the previous generation becomes slot 1 (not with
-    rotate=False: a save after every line would fill the slots with the last few lines).
+    rotate=False: a save after every line would fill the slots with the last few lines). The manifest (tmk/manifest.py) is
+    renewed with the write; `by` and `reason` go into its changelog (the same pair twice in a row takes one entry).
     fs.docs None keeps the documents the file holds; base_abi_hash None keeps its stamp."""
     with state.lock:
+        old = _read(state.fs_path, LayerType.USER_FS)
         if fs.docs is None:
             try:
-                docs = UserFS.decode(read_layer(state.fs_path, LayerType.USER_FS).payload).docs
-            except (LayerError, OSError):
+                docs = UserFS.decode(old.payload).docs if old else {}
+            except LayerError:
                 docs = {}
             fs = UserFS(fs.entries, fs.cwd, docs)
-        data = encode_layer(LayerType.USER_FS, fs.encode(), base_abi_hash if base_abi_hash is not None else _stored_abi(state))
-        if os.path.exists(state.fs_path):
-            with open(state.fs_path, "rb") as f:
-                if f.read() == data:
-                    return False
-            if rotate:
-                state.rotate(state.fs_path)
-        atomic_write(state.fs_path, data)
-        return True
+        abi = base_abi_hash if base_abi_hash is not None else _stored_abi(old)
+        change = Change(by, reason, FS_SUMMARY, FS_CAPABILITIES)
+        return _commit(state, state.fs_path, LayerType.USER_FS, fs.encode(), abi, change, old, ["files"], rotate) is not None
 
 
 class PendingLines(RuntimeError):
@@ -336,9 +355,84 @@ def load_usercode(state: StateDir):
         return None, {}
 
 
-def save_usercode(state: StateDir, base_abi_hash, meta):
-    state.rotate(state.code_path)
-    atomic_write(state.code_path, encode_layer(LayerType.USER_CODE, json.dumps(meta, sort_keys=True).encode(), base_abi_hash))
+USERCODE_SUMMARY = "The tools you or a brain built into the weights on top of the base kernel, and the kernel build they were made for."
+TOOL_KINDS = ("text", "tas")   # the entries of ext_tools.json that are commands; a "wfs" entry is a file
+TOOL_ABOUT = {"tas": "a tool built into the weights", "text": "a kernel builtin grown with the compiler"}
+
+
+def journal_tools(journal) -> list[dict]:
+    """The commands of the journal (code/ext_tools.json), oldest first. ValueError/OSError when it cannot be read."""
+    if not os.path.exists(journal):
+        return []
+    with open(journal) as f:
+        return [t for t in json.load(f) if isinstance(t, dict) and t.get("kind", "text") in TOOL_KINDS and isinstance(t.get("name"), str)]
+
+
+def usage_ok(name, usage) -> bool:
+    """A usage example: one printable line of at most TEXT_MAX characters that starts with the tool's name, as the user would type it."""
+    return isinstance(usage, str) and usage == usage.strip() and 0 < len(usage) <= TEXT_MAX and usage.isprintable() and usage.split()[0] == name
+
+
+def tool_capabilities(tools, prev: Manifest | None) -> tuple[Capability, ...]:
+    """One `command` capability per tool of the journal, in order. The usage is the journal's, else the one the layer told before
+    (a tool rebuilt from its source after a new base kernel has none in the journal), else the name alone."""
+    told = {c.name: c.example for c in prev.capabilities} if prev else {}
+    caps: dict[str, Capability] = {}
+    for t in tools:
+        n = t["name"]
+        if n not in caps:
+            usage = next((u for u in (t.get("usage"), told.get(n)) if usage_ok(n, u)), n)
+            caps[n] = Capability("command", n, usage, TOOL_ABOUT[t.get("kind", "text")])
+    return tuple(caps.values())
+
+
+def check_tool(journal, name, usage, by) -> str:
+    """The usage text to record for a tool about to be built, or ValueError saying what to fix. Runs BEFORE anything is spliced, so a
+    tool never goes live without a description. A brain must give a usage; the user may leave it out (the name alone is recorded)."""
+    if not (isinstance(by, str) and by.isprintable() and 0 < len(by) <= 64):
+        raise ValueError(f"the author {by!r} must be one printable line of 1 to 64 characters")
+    if usage is None or (isinstance(usage, str) and not usage.strip()):
+        if by.startswith("brain"):
+            raise ValueError(f"a tool built by a brain needs a usage example: one line that starts with the tool's name, such as '{name} FILE'")
+        usage = name
+    elif not usage_ok(name, usage):
+        raise ValueError(f"the usage must be one printable line of at most {TEXT_MAX} characters that starts with the tool's name '{name}' "
+                         f"(for example '{name} FILE'), without spaces around it")
+    try:
+        caps = tool_capabilities([*journal_tools(journal), {"kind": "tas", "name": name, "usage": usage}], None)
+        if len(caps) > CAPABILITIES_MAX:
+            raise ManifestError("too many tools")
+        Manifest(USERCODE_SUMMARY, caps, 1, (Entry(1, "now", by, "built a tool"),), "x").encode()
+    except ManifestError:
+        raise ValueError("the list of tools would be too big to describe: remove a tool first") from None
+    except (OSError, ValueError):
+        pass   # an unreadable journal is reported when the tool is spliced
+    return usage
+
+
+def commit_usercode(state: StateDir, journal, by, reason=None, base_abi_hash=None, meta=None):
+    """The one writer of user-code.tmk: its manifest is the journal. Every command of `journal` is a capability, with its usage, so a
+    tool that is live is described and a tool that was removed is not. Called after every splice, after a rebuild on a new base kernel
+    (base_abi_hash and meta given: the layer is stamped and its body replaced) and at open (repairs a kill between a splice and its
+    commit, and gives an older layer its first manifest). base_abi_hash None keeps the stamp; a layer that does not exist or is
+    damaged and no stamp given: nothing is written. Returns the new Manifest, None when nothing changed. LayerError: refused, as it was.
+    The rollback slot is made for a new body or stamp only (see _commit)."""
+    with state.lock:
+        old = _read(state.code_path, LayerType.USER_CODE)
+        abi = base_abi_hash if base_abi_hash is not None else old.base_abi_hash if old else None
+        if abi is None:
+            return None
+        try:
+            tools = journal_tools(journal)
+        except (OSError, ValueError):
+            return None   # an unreadable journal says nothing: the layer stays as it is
+        body = json.dumps(meta, sort_keys=True).encode() if meta is not None else old.payload if old else b"{}"
+        prev = describe(old) if old else None
+        caps = tool_capabilities(tools, prev)
+        if reason is None:
+            reason = "repaired the list of tools" if prev else "described the layer, made by an older build"
+        change = Change(by, reason, USERCODE_SUMMARY, caps)
+        return _commit(state, state.code_path, LayerType.USER_CODE, body, abi, change, old, list(dict.fromkeys(t["name"] for t in tools)))
 
 
 def code_artifacts_valid(state: StateDir, base_abi_hash) -> bool:

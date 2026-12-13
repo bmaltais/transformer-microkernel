@@ -25,6 +25,7 @@ from .layers import (
     FLAG_READ_ONLY,
     MAX_MANIFEST,
     LayerError,
+    _norm_hash,
     atomic_write,
     decode_layer,
     encode_layer,
@@ -188,10 +189,11 @@ def commit(path, layer_type, body: bytes, base_abi_hash, change: Change, names=N
             prev = None
     if old and old.flags & FLAG_READ_ONLY:
         raise LayerError(f"{os.path.basename(path)} is read-only")
+    base_abi_hash = _norm_hash(base_abi_hash)   # a hex text is as good as the bytes, as for encode_layer (bytes(str) raised TypeError)
     new = advance(prev, body, change)
     same = prev and old.payload == body and (new.summary, new.capabilities) == (prev.summary, prev.capabilities)
     check(prev, new, body, names)
-    if same and old.base_abi_hash == bytes(base_abi_hash):
+    if same and old.base_abi_hash == base_abi_hash:
         return None
     data = encode_layer(layer_type, body, base_abi_hash, manifest=new.encode())
     back = decode_layer(data, layer_type)

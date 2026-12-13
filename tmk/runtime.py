@@ -2,7 +2,7 @@
 
 The session lives in the state dir of Milestone 2 (tmk/userfs.py), nothing else:
   user-fs.tmk    files, dirs, cwd (mounted at every open) and the cockpit's documents (never mounted)
-  user-code.tmk  stamp of the Base ROM the grown tools were built against
+  user-code.tmk  stamp of the Base ROM the grown tools were built against; its manifest lists the grown tools with their usage
   code/, kernel/ the working kernel: Base ROM + grown tools, and its journal ext_tools.json
   slots/         rollback slots
   pending.json   write-ahead: the state-changing lines run since the last sync (replayed at open when the saved state is the
@@ -30,7 +30,7 @@ from .session import changes_state
 from .shell import missing_commands, sanitize, split_records, strip_echo
 from .tas import find_frame
 from . import dma, userfs
-from .userfs import FS_NAME, Pending, StateDir, UserFS, lock_state, quote, read_saved, refresh_code_dir
+from .userfs import FS_NAME, TOOL_KINDS, Pending, StateDir, UserFS, check_tool, lock_state, quote, read_saved, refresh_code_dir
 
 # kernel limits (kernel/microkernel.c): NINODE 32, NAMELEN 16, FCAP 131072, ARGCAP 512 (one input line, 511 bytes usable)
 LINE_MAX, FILE_MAX, NAME_MAX = 511, FCAP, 15
@@ -276,6 +276,8 @@ class Runtime:
             self._note("the base kernel changed: the grown tools were moved onto it")
         for f in (up or {}).get("failed", []):
             self._note(f"the tool {f.get('name')} could not be moved onto the new base kernel: {f.get('reason', '')}")
+        if shell.manifest_note:
+            self._note(shell.manifest_note)
 
     def _sync(self):
         """user-fs.tmk <- the live ramfs, then clear the pending lines. A kill between the two is safe: the file then no longer
@@ -301,7 +303,7 @@ class Runtime:
 
     def _publish_kernel(self):
         """What stats(), commands() and tools() report about the weights now (after open and after a splice)."""
-        tools = [t["name"] for t in self._journal() if t.get("kind", "text") in ("text", "tas")]
+        tools = [t["name"] for t in self._journal() if t.get("kind", "text") in TOOL_KINDS]
         with self._st:
             self._tools = frozenset(tools)
             self._cmds = frozenset(BASE_HELP) | frozenset(builtin_names(self.live.builtins)) | self._tools
@@ -474,15 +476,22 @@ class Runtime:
             self._rescan()
             self._sync_if_costly()
 
-    def build(self, name, source):
+    def build(self, name, source, usage="", by="user"):
         """Grow a tool: write `source` (Tiny C, function `name`) to a scratch file, tc, tas (verifier, dry-run gate, POST,
         live splice), remove the scratch files. {"ok", "stage": "name"|"write"|"tc"|"tas"|"post"|"done", "error", "post",
         "aborted"}. The scratch lines never reach the session's replay log and the user's cwd is untouched. A grown tool
-        cannot be replaced: the kernel's dispatch chain runs the first splice of a name, so a second one would be dead code."""
+        cannot be replaced: the kernel's dispatch chain runs the first splice of a name, so a second one would be dead code.
+        `usage` is one line that starts with the tool's name ("wc2 FILE"): it goes into the manifest of user-code.tmk with the
+        tool. `by` is "user" or "brain:<name>"; a brain must give a usage, the user may leave it out. A usage or an author that is
+        refused (stage "name") stops the build before anything is written or spliced."""
         def fail(stage, error, **kw):
             return {"ok": False, "stage": stage, "error": error, "post": None, "aborted": None, **kw}
         if not _NAME.fullmatch(name) or len(name) > NAME_MAX:
             return fail("name", f"{name!r}: a tool name is a letter or _ then letters, digits, _ or -, at most {NAME_MAX} characters")
+        try:
+            usage = check_tool(os.path.join(self.live.out_dir, "ext_tools.json"), name, usage, by)
+        except ValueError as e:
+            return fail("name", str(e))
         try:
             check_text(SCRATCH_C, source)
         except ValueError as e:
@@ -529,7 +538,7 @@ class Runtime:
                     if frame is None:
                         return fail("tas", strip_echo(out).strip() or "tas produced no frame")
                     self._stop_if_cancelled()
-                    rec = self.shell.splice_frame(frame)   # verifier + dry-run gate + POST + live splice, journaled
+                    rec = self.shell.splice_frame(frame, usage, by)   # verifier + dry-run gate + POST + live splice, journaled, described
                     post = rec.get("post")
                     if post is not None:
                         with self._st:
@@ -539,6 +548,8 @@ class Runtime:
                         return fail("post" if "POST" in reason else "tas", _plain_reason(reason), post=post,
                                     aborted="cancelled" if "cancelled" in reason else None)
                     self._publish_kernel()
+                    if self.shell.manifest_note:   # the tool is live; its description could not be written (repaired at the next open)
+                        self._note(self.shell.manifest_note)
                     res = {"ok": True, "stage": "done", "error": "", "post": post, "aborted": None}
             except Aborted as a:
                 return fail(stage, _abort_text(a.reason, stage, limit), aborted=a.reason)

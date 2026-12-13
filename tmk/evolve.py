@@ -32,7 +32,9 @@ from dataclasses import dataclass
 
 from .hostos import group_kwargs, kill_group
 from .kernel import ROOT, compile_kernel, input_tokens, session_input
+from .layers import LayerError
 from .shell import missing_commands
+from .userfs import CODE_NAME, TOOL_KINDS, commit_usercode
 
 FENCE = chr(96) * 3
 NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,15}$")  # also a valid C identifier suffix (cmd_<name>)
@@ -1272,6 +1274,7 @@ class EvolvingShell:
         self.threads = threads
         self._LS = LiveShell
         self.state, self.upgrade, self.interrupted = None, None, False
+        self.manifest_note, self._manifest_deferred = None, False   # see usercode_manifest
         need_rebuild, prev_hash, prev_meta, lost, recovered = False, None, {}, [], False
         if state_dir is not None:
             from .layers import compute_base_abi_hash
@@ -1316,6 +1319,8 @@ class EvolvingShell:
                 raise
             if recovered:
                 os.unlink(self.state.marker)   # the recovery is finished
+        elif self.state is not None:
+            self.usercode_manifest("host")   # a kill between a splice and its commit, or a layer of an older build
 
     # ---------------------------------------------------------------- Milestone 2: user-code.tmk
     USER_SRC_DIRS = ("/src/", "/src/builtins/")
@@ -1331,7 +1336,7 @@ class EvolvingShell:
         base_abi_hash (the previous one stays in slots/ for rollback)."""
         from .selfcheck import RESERVED
         from .shell import strip_echo
-        from .userfs import _raw, save_usercode
+        from .userfs import _raw
 
         t0 = time.time()
         ok, failed = [], list(lost)
@@ -1340,36 +1345,39 @@ class EvolvingShell:
         tas = f"/tmp/.uc{time.time_ns() % 10**8}.tas"   # unique scratch path, never a user file
         while tas in self.sh.userfs.files():
             tas = tas[:-4] + "x.tas"
-        for src in srcs:
-            name = src.rsplit("/", 1)[1][:-2]
-            info = {"name": name, "src": src}
-            if src.startswith("/src/builtins/") and name + ".c" in top:   # /src/NAME.c takes precedence
-                info["reason"] = f"shadowed by /src/{name}.c (/src/NAME.c takes precedence)"
-                failed.append(info)
-                continue
-            try:
-                if not valid_name(name) or name in RESERVED:
-                    raise ValueError(f"invalid or reserved tool name '{name}'")
-                st = _raw(self.sh, f"tc {src} -n {name} -o {tas}")
-                out = strip_echo(st["stdout"])
-                if "tc:" in out:
-                    raise ValueError(out.strip()[:200])
-                st = self.run(f"tas {tas}")
-                rec = st.get("tas")
-                if not rec or not rec.get("pass"):
-                    raise ValueError("tas/splice: " + str((rec or {}).get("reason", strip_echo(st["stdout"]).strip()[:200])))
-                ok.append(info)
-            except Exception as e:  # noqa: BLE001  (a broken tool never wedges the shell or touches user data)
-                info["reason"] = str(e)[:300]
-                failed.append(info)
-            finally:
+        with self._manifest_follows_rebuild():
+            for src in srcs:
+                name = src.rsplit("/", 1)[1][:-2]
+                info = {"name": name, "src": src}
+                if src.startswith("/src/builtins/") and name + ".c" in top:   # /src/NAME.c takes precedence
+                    info["reason"] = f"shadowed by /src/{name}.c (/src/NAME.c takes precedence)"
+                    failed.append(info)
+                    continue
                 try:
-                    _raw(self.sh, f"rm {tas}")
-                except Exception:  # noqa: BLE001
-                    pass
+                    if not valid_name(name) or name in RESERVED:
+                        raise ValueError(f"invalid or reserved tool name '{name}'")
+                    st = _raw(self.sh, f"tc {src} -n {name} -o {tas}")
+                    out = strip_echo(st["stdout"])
+                    if "tc:" in out:
+                        raise ValueError(out.strip()[:200])
+                    st = self.run(f"tas {tas}")
+                    rec = st.get("tas")
+                    if not rec or not rec.get("pass"):
+                        raise ValueError("tas/splice: " + str((rec or {}).get("reason", strip_echo(st["stdout"]).strip()[:200])))
+                    ok.append(info)
+                except Exception as e:  # noqa: BLE001  (a broken tool never wedges the shell or touches user data)
+                    info["reason"] = str(e)[:300]
+                    failed.append(info)
+                finally:
+                    try:
+                        _raw(self.sh, f"rm {tas}")
+                    except Exception:  # noqa: BLE001
+                        pass
         meta = {"tools": ok, "failed": failed, "prev_base_abi_hash": prev_hash.hex() if prev_hash else None,
                 "prev_tools": (prev_meta or {}).get("tools", []), "generation": self.live.generation}
-        save_usercode(self.state, self.base_abi, meta)
+        reason = ("created the layer" if prev_hash is None else "moved the tools onto the new base kernel" if prev_hash != self.base_abi
+                  else "rebuilt the tools after an interrupted install")
+        self.usercode_manifest("host", reason, self.base_abi, meta)
         return {**meta, "seconds": round(time.time() - t0, 3)}
 
     def sync(self):
@@ -1701,8 +1709,9 @@ class EvolvingShell:
             return out.replace("\x1e", "") == "$ cat " + path + "\n" + data.decode("latin-1")
         return self._splice("persist", path, build, ("cat " + path + "\n", gate), {"kind": "wfs", "path": path, "data": data.hex()})
 
-    def splice_frame(self, frame_text):
-        """M6: splice a tool assembled INSIDE the weights by the 'tas' builtin (no host C compiler)."""
+    def splice_frame(self, frame_text, usage=None, by="user"):
+        """M6: splice a tool assembled INSIDE the weights by the 'tas' builtin (no host C compiler). `usage` (checked by
+        userfs.check_tool before this runs) goes into the journal with the tool, so a kill after the splice loses no description."""
         from .tas import frame_program, parse_frame
 
         try:
@@ -1726,7 +1735,8 @@ class EvolvingShell:
             if any(ord(ch) < 32 and ch not in "\n\t\x1e" or ord(ch) == 127 for ch in out):
                 return False   # B2: a tool may not emit protocol/control bytes (tmk_putc drops them; belt and braces)
             return out.endswith("\x1e") and "command not found" not in out
-        return self._splice("tas", fr["name"], build, (fr["name"] + "\n", gate), {"kind": "tas", "name": fr["name"], "frame": frame_text})
+        entry = {"kind": "tas", "name": fr["name"], "frame": frame_text, **({"usage": usage} if usage else {})}
+        return self._splice("tas", fr["name"], build, (fr["name"] + "\n", gate), entry, by)
 
     def run_post(self, sh=None):
         """In-weights POST on the live engine under the C++ watchdog. The turn is not part of history/replay."""
@@ -1821,7 +1831,7 @@ class EvolvingShell:
         yield
         os.unlink(self.state.marker)
 
-    def _splice(self, action, name, build, gate, entry):
+    def _splice(self, action, name, build, gate, entry, by="host"):
         from . import splice as S
         from .kernel import ksyms_path
 
@@ -1934,9 +1944,34 @@ class EvolvingShell:
                 shutil.rmtree(prev_dir, ignore_errors=True)
             rec.update({"pass": True, "live": False, "fallback": "hot_swap", "engine_error": r.get("error"),
                         "replay_tokens": sw["replay_tokens"], "generation": sw["generation"]})
+        if entry["kind"] in TOOL_KINDS:   # the tool is live and in the journal: describe it now (a kill before this is repaired at open)
+            self.usercode_manifest(by, f"added the tool {name}")
         rec["total_s"] = round(time.time() - t0, 3)
         self.ev.log(rec)
         return rec
+
+    @contextlib.contextmanager
+    def _manifest_follows_rebuild(self):
+        """No commit of user-code.tmk inside: the rebuild commits once at its end."""
+        self._manifest_deferred = True
+        try:
+            yield
+        finally:
+            self._manifest_deferred = False
+
+    def usercode_manifest(self, by, reason=None, base_abi=None, meta=None):
+        """The one call that makes user-code.tmk's manifest follow the journal (the whole journal, whatever changed in it: one tool added,
+        the journal replaced as a whole): every path that adds a grown tool (a splice, the rebuild
+        on a new base kernel) or finds the two apart (the open) ends here. Nothing in a state-less shell, and nothing while the rebuild
+        runs: it commits once at its end, so the usage texts of the tools it rebuilds stay in the old manifest until then. A refusal
+        (a list too big to describe) is kept in manifest_note for the host to report; the tool stays live and the layer as it was."""
+        if self.state is None or self._manifest_deferred:
+            return None
+        try:
+            return commit_usercode(self.state, os.path.join(self.live.out_dir, "ext_tools.json"), by, reason, base_abi, meta)
+        except LayerError as e:
+            self.manifest_note = f"{CODE_NAME} could not be described: {e}"
+            return None
 
     def close(self):
         """Stop workers, persist the session, then close the engine (always)."""

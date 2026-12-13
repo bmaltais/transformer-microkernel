@@ -13,6 +13,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tmk import layers as L  # noqa: E402
+from tmk import manifest as M  # noqa: E402
 from tmk import runtime as RT  # noqa: E402
 from tmk import ui_schema, userfs as U  # noqa: E402
 from tmk.cockpit import TINY_C_EXAMPLE  # noqa: E402
@@ -297,9 +298,12 @@ def test_a_state_dir_of_the_old_kernel_upgrades(tmp_path):
         assert U.load_userfs(r.state)[0].files()["/src/cubes.c"].startswith(b"int cubes()")
         kinds = {t["name"]: t["kind"] for t in json.load(open(os.path.join(r.state.code_dir, "ext_tools.json")))}
         assert kinds == {"squares": "tas", "cubes": "tas"}
-        new = r.build("topwords", source("topwords"))                # the new kernel takes a new tool on top of the old ones
+        about = {c.name: c.example for c in M.describe(L.read_layer(r.state.code_path)).capabilities}
+        assert about == {"squares": "squares", "cubes": "cubes"}     # the old state dir gained a manifest: no usage known, the name
+        new = r.build("topwords", source("topwords"), usage="topwords FILE")   # the new kernel takes a new tool on top of the old ones
         assert new["ok"], new
         assert out(r, "topwords /home/data.txt") == "1 old\n1 data\n1 second\n"
+        r.run("echo more > /home/more.txt")                           # a write gives user-fs.tmk its first manifest
     finally:
         r.close()
     again = Runtime(state)                                           # and the second start is a plain one
@@ -308,6 +312,13 @@ def test_a_state_dir_of_the_old_kernel_upgrades(tmp_path):
         assert out(again, "cubes") == "1,8,27,64,end\n"
     finally:
         again.close()
+    code, fs = L.read_layer(os.path.join(state, U.CODE_NAME)), L.read_layer(os.path.join(state, U.FS_NAME))
+    told = {c.name: c.example for c in M.describe(code).capabilities}
+    assert told == {"squares": "squares", "cubes": "cubes", "topwords": "topwords FILE"}
+    assert M.describe(fs) is not None and M.describe(fs).generation >= 1
+    old = U.UserFS.decode(L.read_layer(os.path.join(HERE, "fixtures", "old_state", U.FS_NAME)).payload)
+    new_fs = U.UserFS.decode(fs.payload)
+    assert {p: v for p, v in new_fs.entries.items() if p != "/home/more.txt"} == old.entries and new_fs.cwd == old.cwd   # data came through
 
 
 def test_a_tool_cannot_write_a_file_through_a_descriptor_it_opened(rt):
