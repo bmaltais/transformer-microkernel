@@ -107,6 +107,21 @@ wait_input protocol and the `sanitize()` control-byte filter.
   the first fixture); it adds the reported helper-call program (`hc`: negative `/` `%`, `INT_MIN` printing, `x/0`, `x%0`)
   and a cross-session check that a tool spliced earlier still runs.
 
+## Fast CPU engine ([#8](https://github.com/bmaltais/transformer-microkernel/issues/8)) - in progress on `feat/fast-cpu-engine`
+
+Bit-exact engine speedups (token traces identical to the previous engine and the reference interpreter):
+
+- [x] Attention: `engine/fast_head.h` replaces upstream's multiset CHT with the same algorithm on sorted contiguous vectors
+  (back inserts O(1) amortized for the position/latest heads, galloping breakpoint search); a half that would need a
+  large memmove converts once, exactly, to the multiset. Heads with no value rows (123 of 160) are skipped (+0.0 output).
+- [x] Copy-on-write turn snapshots: arming the watchdog no longer deep-copies every envelope; an undo log above a
+  watermark (large envelopes) or an arm-time copy (tiny envelopes) restores in O(turn).
+- [x] LM head argmax via CSC accumulation (same additions in the same order, zero columns skipped).
+- [x] `tests/test_fast_engine.py`: fast_head parity vs hull2d_cht (both snapshot modes, forced conversions) + live
+  armed/restore/abort trace == reference interpreter.
+- [ ] Post-boot KV/hull checkpoint (boot is now ~0.27 s of engine time, so this is a smaller win than planned).
+- [ ] Further hot-loop work (remaining profile: attention insert/query on the multiset memory heads, LM head, FFN).
+
 ## Phase 4 ([#3](https://github.com/bmaltais/transformer-microkernel/issues/3))
 A plain-English TUI and app builder on top of the live shell and the evolution loop.
 
