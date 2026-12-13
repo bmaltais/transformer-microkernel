@@ -130,7 +130,7 @@ class JsonLayer:
                 return False
             before = self._snapshot() if self.per_change else None
             try:
-                written = commit(self.path, self.type, payload, self.abi, Change(by, reason, self.summary, caps), names=[c.name for c in caps],
+                written = commit(self.path, self.type, payload, self.abi, Change(by, reason, self.summary, caps, merge=not self.per_change), names=[c.name for c in caps],
                                  before_replace=self._rotate if rotate else None, mode=MODE) is not None
                 if written and self.per_change and self._decode(read_layer(self.path, self.type).payload) != doc:
                     raise LayerError(f"{self.name} would not read back as written")

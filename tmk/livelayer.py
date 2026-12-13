@@ -60,8 +60,8 @@ def merge(base, patch):
 
 def _undone(changelog):
     """The reason of the change an undo takes back: the newest entry that no later undo has taken back already (each "undid: ..." entry cancels the
-    change before it). Equal reasons of one author are one entry (the changelog is cut short that way), so when every change has been cancelled, the
-    last one seen is it; None when there is no change in the changelog."""
+    change before it). The changelog is cut short (CHANGELOG_MAX), so when every change in it has been cancelled, the last one seen is it; None
+    when there is no change in the changelog."""
     skip, last = 0, None
     for e in changelog:
         if e.reason.startswith("undid: "):

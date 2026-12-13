@@ -577,3 +577,21 @@ def test_c2_a_change_checks_only_the_apps_it_changes(st):
     ui.put_app("a3", {**APP, "title": "Three"}, "host")      # the same definition by another author: the entry is new, its definition is not checked again
     assert seen == [] and ui.apps()["a3"].by == "host"
     assert {n: e.definition["title"] for n, e in ui.apps().items()}["a4"] == "App 4"
+
+
+# ---------------------------------------------------------------- fourth core review
+def test_d1_a_per_change_layer_keeps_every_change_in_its_changelog_so_each_undo_names_its_own(st):
+    ui = make_ui(st)
+    for title in ("One", "Two", "Three"):
+        ui.put_app("a1", {**APP, "title": title}, "user")           # "added a1", then "changed a1" twice: equal reasons, one author
+    log = M.Manifest.decode(L.read_layer(path_of(st, "ui")).manifest).changelog
+    assert [e.reason for e in log] == ["changed a1", "changed a1", "added a1"]
+    assert [ui.undo("user") for _ in range(2)] == ["undid: changed a1", "undid: changed a1"]
+    assert ui.apps()["a1"].definition["title"] == "One"
+
+
+def test_d1_a_layer_that_saves_after_every_line_still_merges_equal_reasons(st):
+    layer = J.JsonLayer(st, "x.tmk", L.LayerType.PACK, H, lambda d: True, dict, "s", (), slots=False)
+    for i in range(3):
+        layer.save({"i": i}, "host", "saved a change")
+    assert len(M.Manifest.decode(L.read_layer(layer.path).manifest).changelog) == 1
