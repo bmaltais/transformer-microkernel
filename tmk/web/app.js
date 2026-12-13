@@ -645,7 +645,7 @@ function statsView(d) {
     ["DMA writes", countBytes(tel.dma_writes, tel.dma_write_bytes)]];
   const layers = Array.isArray(ly.layers) ? ly.layers : [], tools = Array.isArray(ly.tools) ? ly.tools : [];
   out.push(section("Memory and DMA", h("dl", { class: "facts" }, facts.flatMap(([k, v]) => [h("dt", { text: k }), h("dd", { text: v })])),
-    layers.length ? table({ columns: ["Layer", "Type", "Size"], rows: layers.map((l) => [l.name, l.type, fmtBytes(l.bytes)]) }, null, { num: [2] }) : statNote("No layers listed."),
+    layers.length ? table({ columns: ["Layer", "Type", "Size", "What it is"], rows: layers.map((l) => [l.name, l.type, fmtBytes(l.bytes), l.summary || ""]) }, null, { num: [2] }) : statNote("No layers listed."),
     statNote(tools.length ? `Grown tools: ${tools.join(", ")}` : "No tools grown yet.")));
   return out;
 }

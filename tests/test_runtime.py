@@ -5,6 +5,7 @@ import signal
 import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -131,21 +132,33 @@ def test_run_files_details_paths(rt, state):
     assert rss() == pytest.approx(rt.stats()["engine_mb"], rel=0.2)
 
 
-def test_layers_lists_the_base_and_every_tmk_file_by_type(rt):
+def test_layers_lists_the_base_and_every_layer_file_from_introspect_with_its_summary_and_generation(rt):
+    from tmk import introspect
+    from tmk import memory as M
+
     d = rt.state.path
-    L.write_layer(os.path.join(d, "memory.tmk"), L.LayerType.MEMORY, b"m", b"\x22" * 32)
-    L.write_layer(os.path.join(d, "reflex.tmk"), L.LayerType.REFLEX, b"rr", b"\x22" * 32)
-    open(os.path.join(d, "bad.tmk"), "wb").write(b"junk")
-    open(os.path.join(d, "ftype.tmk"), "wb").write(b"TMK2" + bytes(4) + (99).to_bytes(2, "little") + bytes(54))
+    mem = M.Memory(rt.state, b"\x22" * 32)
+    mem.tell("my editor is vim")
+    mem.save()                                                                # written through the manifest gate: it has a summary
+    L.write_layer(os.path.join(d, "reflex.tmk"), L.LayerType.REFLEX, b"rr", b"\x22" * 32)       # as an older build wrote it: no manifest
+    os.makedirs(os.path.join(d, "packs"), exist_ok=True)
+    L.write_layer(os.path.join(d, "packs", "extra.tmk"), L.LayerType.PACK, b"p", b"\x22" * 32)
+    Path(d, "bad.tmk").write_bytes(b"junk")                                   # not a layer of the state dir: not listed
     try:
         got = rt.layers()
-        assert got[0] == {"name": "base", "type": "BASE", "bytes": os.path.getsize(rt.live.path("bin"))}
-        assert [(x["name"], x["type"]) for x in got[1:] if x["name"].endswith(("memory.tmk", "reflex.tmk", "bad.tmk", "ftype.tmk"))] == [
-            ("reflex.tmk", "REFLEX"), ("memory.tmk", "MEMORY"), ("bad.tmk", "?"), ("ftype.tmk", "?")]
-        assert {x["name"]: x["bytes"] for x in got}["reflex.tmk"] == L.HEADER_SIZE + 2
+        assert got[0] == {"name": "base", "type": "BASE", "bytes": os.path.getsize(rt.live.path("bin")),
+                          "summary": introspect.BASE_SUMMARY, "generation": 1}
+        assert [x["name"] for x in got] == [i.name for i in introspect.layers(rt.state)]         # the listing is introspect's, in its order
+        by = {x["name"]: x for x in got}
+        assert set(by["memory"]) == {"name", "type", "bytes", "summary", "generation"} and by["memory"]["type"] == "MEMORY"
+        assert by["memory"]["summary"] == M.SUMMARY and by["memory"]["generation"] == 1
+        assert by["reflex"] == {"name": "reflex", "type": "REFLEX", "bytes": L.HEADER_SIZE + 2}   # no manifest: no summary, no generation
+        assert by["packs/extra"]["type"] == "PACK" and "bad" not in by and "bad.tmk" not in by
+        assert by["memory"]["bytes"] == os.path.getsize(os.path.join(d, "memory.tmk"))
     finally:
-        for n in ("memory", "reflex", "bad", "ftype"):
-            os.unlink(os.path.join(d, n + ".tmk"))
+        for n in ("memory.tmk", "reflex.tmk", "bad.tmk", os.path.join("packs", "extra.tmk")):
+            os.unlink(os.path.join(d, n))
+        os.rmdir(os.path.join(d, "packs"))
 
 
 def test_odd_names_are_listed_and_a_scan_stays_bounded(rt):

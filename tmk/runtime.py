@@ -23,8 +23,7 @@ import shutil
 import threading
 import time
 
-from . import dma, userfs
-from . import layers as L
+from . import dma, introspect, userfs
 from .console import instruction_count
 from .evolve import EvolvingShell, LiveKernel
 from .kernel import BASE_HELP, BUILD, FCAP, ROOT, builtin_names
@@ -691,27 +690,17 @@ class Runtime:
             return None
 
     def layers(self):
-        """The Base ROM and every TMK2 layer file of the state dir (type from the 64-byte header only; "?" when damaged)."""
-        try:
-            base = os.path.getsize(self.live.path("bin"))
-        except (AttributeError, OSError):
-            base = 0
-        found = []
-        for name in os.listdir(self.state.path):
-            path = os.path.join(self.state.path, name)
-            if not name.endswith(".tmk") or not os.path.isfile(path):
-                continue
+        """The Base ROM and every layer file of the state dir, as the panels show them: name, type, bytes, and the manifest's summary and
+        generation when the layer has one. The listing itself is tmk/introspect.py's (headers and manifests only, no body is read)."""
+        out = []
+        for info in introspect.layers(self.state):
             try:
-                with open(path, "rb") as f:
-                    head, size = f.read(L.HEADER_SIZE), os.fstat(f.fileno()).st_size
-            except OSError:
-                continue   # gone or unreadable meanwhile
-            try:
-                kind = L.LayerType(int.from_bytes(head[8:10], "little")) if len(head) == L.HEADER_SIZE and head[:4] == L.MAGIC else None
-            except ValueError:
-                kind = None
-            found.append((kind is None, kind or 0, name, kind.name if kind else "?", size))
-        return [{"name": "base", "type": "BASE", "bytes": base}] + [{"name": n, "type": t, "bytes": b} for *_, n, t, b in sorted(found)]
+                size = os.path.getsize(self.live.path("bin") if info.name == "base" else info.file)
+            except (AttributeError, OSError):
+                size = 0   # no live kernel yet, or the file went away meanwhile
+            out.append({"name": info.name, "type": info.type.name, "bytes": size,
+                        **({"summary": info.manifest.summary, "generation": info.manifest.generation} if info.manifest else {})})
+        return out
 
     # ------------------------------------------------------------------ cancel / close
     def cancel(self):

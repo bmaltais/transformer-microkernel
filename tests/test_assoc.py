@@ -12,6 +12,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tmk import assoc as A
 from tmk import layers as L
+from tmk import manifest as MF
 from tmk import userfs as U
 
 H = bytes(range(32))
@@ -342,19 +343,19 @@ def test_a_purge_that_fails_part_way_changes_nothing_in_memory_and_a_retry_finis
             f2.save(b)
         a = f2.load()[0]
         Path(f.path + ".corrupt-3").write_bytes(Path(f.path).read_bytes())          # a decodable quarantined copy
-        calls, real = [], A.atomic_write
+        calls, real = [], MF.atomic_write
 
         def flaky(path, data, mode=None, calls=calls, real=real, fail_at=fail_at):
             calls.append(path)
             if len(calls) == fail_at:
                 raise OSError(errno.ENOSPC, "No space left on device")
             return real(path, data, mode)
-        monkeypatch.setattr(A, "atomic_write", flaky)
+        monkeypatch.setattr(MF, "atomic_write", flaky)
         with pytest.raises(OSError):
             f2.purge(a, lambda s: s.address == addr("subject"))
         assert a.read(addr("subject")) is not None and a.read(addr("other")) is not None            # memory is changed last
         assert _again(st).load()[0].read(addr("other")) is not None   # nothing else was lost
-        monkeypatch.setattr(A, "atomic_write", real)
+        monkeypatch.setattr(MF, "atomic_write", real)
         assert f2.purge(a, lambda s: s.address == addr("subject")).found and a.read(addr("subject")) is None
         for d, _, names in os.walk(st.path):
             for n in names:
@@ -425,3 +426,121 @@ def test_a_slot_that_was_not_used_for_200_writes_has_lost_half_its_strength():
     i, _ = a.write(addr("x"), (), val("x"), strength=2.0)
     a.clock += 200
     assert abs(a.effective(a.slots[i]) - 1.0) < 1e-9
+
+
+# ------------------------------------------------------------------ manifests (Issue #15)
+def _man(path):
+    return MF.describe(L.read_layer(path, L.LayerType.MEMORY))
+
+
+def _body(path):
+    return L.read_layer(path, L.LayerType.MEMORY).payload
+
+
+def test_a_save_writes_a_manifest_and_a_changed_save_advances_it_and_an_unchanged_one_writes_nothing(tmp_path):
+    st, f = _lf(tmp_path)
+    a, _, _ = f.load()
+    a.write(addr("x"), (), val("1"))
+    assert f.save(a)
+    m = _man(f.path)
+    assert (m.generation, m.summary, [(e.proposed_by, e.reason) for e in m.changelog]) == (1, f.summary, [("host", A.SAVED)])
+    assert m.body == MF.body_digest(_body(f.path)) and os.stat(f.path).st_mode & 0o777 == 0o600
+    a.write(addr("y"), (), val("2"))
+    assert f.save(a) and _man(f.path).generation == 2 and len(_man(f.path).changelog) == 1      # the same author and reason take one entry
+    before = Path(f.path).read_bytes()
+    assert not f.save(a) and Path(f.path).read_bytes() == before
+    f2 = _again(st)
+    b, _, _ = f2.load()
+    b.write(addr("z"), (), val("3"))
+    assert f2.save(b) and _man(f.path).generation == 3 and len(st.slot_files("t.tmk")) == 1     # a new session: one rollback slot
+    assert MF.describe(L.read_layer(st.slot_files("t.tmk")[0])).generation == 2
+
+
+@pytest.mark.parametrize("manifest", [b"", b"this is not json"])
+def test_a_file_written_before_manifests_or_with_a_damaged_one_loads_intact_and_gets_a_manifest_at_its_next_save(tmp_path, manifest):
+    st, f = _lf(tmp_path)
+    a = A.Assoc(16)
+    a.write(addr("x"), (), val("kept"))
+    Path(f.path).write_bytes(L.encode_layer(L.LayerType.MEMORY, a.encode(), H, manifest=manifest))
+    b, abi, note = f.load()
+    assert b == a and abi == H and note == "" and not [n for n in os.listdir(st.path) if ".corrupt-" in n] and _man(f.path) is None
+    assert f.save(b) and _man(f.path).generation == 1 and not f.save(b)    # the same data: rewritten once, with a manifest
+    assert f.load()[0] == a and len(st.slot_files("t.tmk")) == 1 and MF.describe(L.read_layer(st.slot_files("t.tmk")[0])) is None
+    b.write(addr("y"), (), val("new"))
+    assert f.save(b) and _man(f.path).generation == 2 and f.load()[0] == b
+
+
+def test_a_refused_manifest_writes_nothing(tmp_path):
+    st, f = _lf(tmp_path)
+    f.summary = ""                                                          # not a manifest: the gate refuses the write
+    a, _, _ = f.load()
+    a.write(addr("x"), (), val("1"))
+    with pytest.raises(L.LayerError):
+        f.save(a)
+    assert not os.path.exists(f.path) and not [n for n in os.listdir(st.path) if ".tmp." in n]
+
+
+def test_a_purge_keeps_a_correct_manifest_on_every_copy_it_rewrites_and_deletes_no_copy_for_its_manifest(tmp_path):
+    st, f = _lf(tmp_path)
+    a, _, _ = f.load()
+    a.write(addr("subject"), (), val("old zebra"))
+    a.write(addr("other"), (), val("stays"))
+    f.save(a)
+    f2 = _again(st)
+    b, _, _ = f2.load()
+    b.write(addr("subject"), (), val("newer zebra"))
+    f2.save(b)                                                              # slot 1 holds generation 1
+    no_manifest = f.path + ".corrupt-nomanifest"
+    broken = f.path + ".corrupt-broken"
+    Path(no_manifest).write_bytes(L.encode_layer(L.LayerType.MEMORY, a.encode(), H))
+    Path(broken).write_bytes(L.encode_layer(L.LayerType.MEMORY, a.encode(), H, manifest=b"{not json"))
+    before = {p: _man(p) for p in [f.path, st.slot_files("t.tmk")[0]]}
+    gone = f2.purge(b, lambda s: s.address == addr("subject"))
+    assert gone.damaged == 0 and set(gone.found) == {"old zebra", "newer zebra"}
+    for p in [f.path, *st.slot_files("t.tmk"), no_manifest, broken]:        # nobody was deleted for its manifest
+        m = _man(p)
+        assert m is not None and m.body == MF.body_digest(_body(p)) and (m.changelog[0].proposed_by, m.changelog[0].reason) == ("host", A.FORGOT)
+        assert b"zebra" not in Path(p).read_bytes() and b"stays" in Path(p).read_bytes() and os.stat(p).st_mode & 0o777 == 0o600
+    for p, old in before.items():
+        assert _man(p).generation == old.generation + 1
+    assert [m.generation for m in (_man(no_manifest), _man(broken))] == [1, 1]
+
+
+def test_a_manifest_never_holds_a_text_a_line_or_a_count_and_nothing_of_it_is_left_after_a_forget(tmp_path):
+    st, f = _lf(tmp_path)
+    words = ["quokka", "zephyr9", "東京タワー"]
+    a, _, _ = f.load()
+    for n, w in enumerate(words):
+        a.write(addr(f"s{n}"), A.content_of([w]), val(f"my {w} is {w}"))
+    a.write(addr("keep"), (), val("stays"))
+    f.save(a)
+    f2 = _again(st)
+    b, _, _ = f2.load()
+    b.write(addr("s0"), (), val("quokka again"))
+    f2.save(b)
+    raw = Path(f.path).read_bytes()
+    manifest = L.read_layer(f.path).manifest
+    assert all(w.encode() in raw for w in words) and not any(w.encode() in manifest for w in words)
+    f2.purge(b, lambda s: s.address in {addr("s0"), addr("s1"), addr("s2")})
+    for d, _, names in os.walk(st.path):
+        for n in names:
+            assert not any(w.encode() in Path(d, n).read_bytes() for w in words), n
+    assert b"forgot something" in L.read_layer(f.path).manifest and f.load()[0] == b
+
+
+def test_no_module_but_the_layer_codec_and_its_writers_encodes_a_layer():
+    """encode_layer and write_layer make bytes of a layer without a manifest or without the gate. Only layers.py (the codec), manifest.py
+    (commit(), the gate of every layer of a state dir) and security.py and packs.py (read-only layers with a fixed manifest) may name them."""
+    import ast
+
+    allowed = {"layers.py", "manifest.py", "security.py", "packs.py"}
+    found = []
+    for path in sorted(Path(A.__file__).parent.glob("*.py")):
+        if path.name in allowed:
+            continue
+        for node in ast.walk(ast.parse(path.read_text())):
+            names = ([a.name for a in node.names] if isinstance(node, (ast.Import, ast.ImportFrom)) else
+                     [node.id] if isinstance(node, ast.Name) else [node.attr] if isinstance(node, ast.Attribute) else [])
+            if {"encode_layer", "write_layer"} & set(names):
+                found.append(f"{path.name}:{node.lineno}")
+    assert not found, f"these write a layer around manifest.commit: {found}"

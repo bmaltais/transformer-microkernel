@@ -20,7 +20,12 @@ place, surprise is the prediction error (0 when the slot already held this value
 logical (one tick per write or reinforcement), so being away for a month forgets nothing.
 
 LayerFile is the layer's file: a TMK2 container (tmk/layers.py), mode 0600, a rollback slot once per session, and a load that
-quarantines a bad file and restores the newest valid slot (tmk/userfs.py load_or_recover). purge() erases from the file, the slots
+quarantines a bad file and restores the newest valid slot (tmk/userfs.py load_or_recover). Every write, a save and each copy a
+purge rewrites, goes through manifest.commit (Issue #15), the one writer of a layer, so the file says what the layer is and offers
+(summary and capabilities, constant texts of the layer's owner) and how often it changed. A manifest never holds a fact, a line, a
+command or a count: the summary and the capabilities are constants, the changelog says "saved" or "forgot something" and never
+what, and the only thing derived from the data is the digest of the body. A file written before manifests (no manifest, or a
+damaged one) loads with its data and gets a manifest at its next write. purge() erases from the file, the slots
 and the quarantined copies (files first, the in-memory layer last), deletes the undecodable copies and the layer's leftover temp
 files, so a forgotten text leaves no trace in the family. Payload (little endian): "ASC1", capacity u32, clock
 u64, count u32; per slot: id u32, tick u64, strength f64, pinned u8, n_address u16, n_content u16, value_len u32, the address and the
@@ -40,8 +45,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple
 
-from .layers import Layer, LayerError, _norm_hash, decode_layer, encode_layer
-from .userfs import StateDir, atomic_write, load_or_recover
+from .layers import Layer, LayerError, _norm_hash, decode_layer
+from .manifest import Capability, Change, commit
+from .userfs import StateDir, load_or_recover
 
 MAGIC = b"ASC1"
 HEAD = struct.Struct("<4sIQI")
@@ -53,6 +59,7 @@ MAX_STRENGTH = 8.0
 HALF_LIFE = 200.0         # ticks (writes and reinforcements) after which a slot has half its strength
 FLOOR = 0.05              # an unpinned slot below this effective strength is dropped
 MODE = 0o600              # private layers: the file, its slots and its quarantined copies
+SAVED, FORGOT = "saved a change", "forgot something"   # the only reasons a manifest of these layers gives: what changed is never said
 
 # ------------------------------------------------------------------ words and features
 _WORD = re.compile(r"[^\W_]+(?:['’.\-][^\W_]+)*")
@@ -317,9 +324,11 @@ class LayerFile:
     """One layer file in a state dir. load() -> (Assoc, stored base_abi_hash | None, note), save(assoc), find(match, assoc),
     purge(assoc, match). Nothing is written until save() has something to write: an unused state dir gets no file."""
 
-    def __init__(self, state: StateDir, name, layer_type, base_abi, capacity, valid=None, strings=lambda value: ()):
+    def __init__(self, state: StateDir, name, layer_type, base_abi, capacity, valid=None, strings=lambda value: (),
+                 summary="An associative layer.", capabilities: tuple[Capability, ...] = ()):
         self.state, self.name, self.type, self.abi, self.capacity, self.valid = state, name, layer_type, _norm_hash(base_abi), capacity, valid
         self.strings = strings   # value -> the strings in it that a forget reports as erased
+        self.summary, self.capabilities = summary, capabilities   # the manifest's texts: constants of the layer's owner, never data
         self.path = os.path.join(state.path, name)
         self._rotated = False   # one rollback slot per session: a save after every line would fill the slots with the last few lines
 
@@ -333,31 +342,27 @@ class LayerFile:
                                                  mode=MODE, restored="restored rollback slot", fresh="starting empty")
         return assoc, abi, note or ""
 
-    def _data(self, assoc):
+    def _body(self, assoc):
         payload = assoc.encode()
         if Assoc.decode(payload, self.valid) != assoc:   # what is written must read back as what we hold
             raise LayerError(f"{self.name} would not read back as written")
-        return encode_layer(self.type, payload, self.abi)
+        return payload
+
+    def _write(self, path, assoc, abi, reason, before_write=None):
+        """manifest.commit() of this layer to `path`: the next manifest, the read-back check, an atomic write, mode 0600. None when
+        nothing changed. The change is by the host, with a constant reason: a manifest is shown to anyone who lists the layers."""
+        return commit(path, self.type, self._body(assoc), abi, Change("host", reason, self.summary, self.capabilities), mode=MODE,
+                      before_write=before_write)
 
     def save(self, assoc):
         """Write the layer if it changed (True), after checking that the bytes decode to the same layer. The previous generation
         becomes rollback slot 1, once per session. An OSError (disk full) leaves the previous file valid and assoc untouched."""
         if not assoc.slots and not os.path.exists(self.path):
             return False
-        data = self._data(assoc)
         with self.state.lock:
-            try:
-                with open(self.path, "rb") as f:
-                    current = f.read()
-            except OSError:
-                current = None
-            if current == data:
-                return False
-            if current is not None and not self._rotated:
-                self.state.rotate(self.path)
-            atomic_write(self.path, data, MODE)
-            self._rotated = True
-        return True
+            done = self._write(self.path, assoc, self.abi, SAVED, None if self._rotated else lambda: self.state.rotate(self.path))
+            self._rotated = self._rotated or done is not None
+        return done is not None
 
     def _copies(self, match):
         """[(path, layer, Assoc, ids with match)] of every rollback slot and quarantined copy; (path, None, None, []) when undecodable."""
@@ -386,7 +391,7 @@ class LayerFile:
 
     def purge(self, assoc, match):
         """Erase every slot with match(slot) from the file, the rollback slots and the quarantined copies (without a new rollback slot,
-        which would copy the old text), then from assoc. The files are written first and assoc changes last, so an OSError leaves
+        which would copy the old text; each rewritten file gets the next manifest, "forgot something"), then from assoc. The files are written first and assoc changes last, so an OSError leaves
         assoc as it was (the fact is still found and a retry works). When something was found, every undecodable slot and quarantined
         copy is deleted too, and so are the layer's leftover temp files: nobody can prove what is in them. Found nothing: touches nothing."""
         with self.state.lock:
@@ -397,12 +402,12 @@ class LayerFile:
                 return Purged([], 0)
             if os.path.exists(self.path):
                 rest = Assoc(assoc.capacity, assoc.clock, {i: s for i, s in assoc.slots.items() if i not in gone})
-                atomic_write(self.path, self._data(rest), MODE)
+                self._write(self.path, rest, self.abi, FORGOT)
             for path, layer, old, ids in copies:
-                if ids:
+                if ids:   # a copy with no or a damaged manifest is still a copy: it is purged and gets a manifest
                     for i in ids:
                         old.erase(i)
-                    atomic_write(path, encode_layer(self.type, old.encode(), layer.base_abi_hash), MODE)
+                    self._write(path, old, layer.base_abi_hash, FORGOT)
             damaged = [path for path, layer, _, _ in copies if layer is None]
             for path in damaged:
                 with suppress(FileNotFoundError):

@@ -9,6 +9,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tmk import assoc as A
 from tmk import layers as L
+from tmk import manifest as MF
 from tmk import reflex as R
 from tmk import userfs as U
 
@@ -274,3 +275,54 @@ def test_the_kernel_parser_names_redirect_targets_and_the_old_view_is_unchanged(
     assert kernel_parse("wc < in") == ([["wc"]], ["in"], False)                       # < reads: only > and >> write
     assert kernel_parse("cat >") == ([["cat"]], [""], True) and kernel_parse("ls &&") is None and kernel_parse("ls |") is None
     assert _kernel_stages("ls > x") == ([["ls"]], True) and _kernel_stages("ls") == ([["ls"]], False) and _kernel_stages("ls |") is None
+
+
+# ---- the manifest (Issue #15)
+WORDS = ["quokka", "zephyr9", "東京タワー"]
+
+
+def test_the_manifest_says_how_reflexes_work_and_never_a_line_or_a_command_before_or_after_a_forget(st):
+    r = R.Reflexes(st, H)
+    for w in WORDS:
+        teach(r, f"list the {w} files", [f"ls /{w}", f"cat /{w}/a.txt"])
+    r.save()
+    path = os.path.join(st.path, R.NAME)
+    head = L.read_head(path)
+    man = MF.describe(head)
+    assert man.summary == R.SUMMARY and man.capabilities == R.CAPABILITIES and (man.generation, len(man.changelog)) == (1, 1)
+    assert not any(w.encode() in head.manifest for w in WORDS) and all(w.encode() in Path(path).read_bytes() for w in WORDS)
+    again = R.Reflexes(st, H)
+    teach(again, "list the quokka files", ["ls /quokka"])                      # a second session: the slot holds the first
+    again.save()
+    assert again.forget_words(["quokka zephyr9"]).lines and again.forget_line(f"list the {WORDS[2]} files").lines
+    for p, raw in {os.path.join(d, n): Path(d, n).read_bytes() for d, _, fs in os.walk(st.path) for n in fs}.items():
+        assert not any(w.encode() in raw for w in WORDS), p
+        if ".tmp." not in p and not p.endswith(".lock"):
+            assert MF.describe(L.read_layer(p)) is not None, p
+    assert (MF.describe(L.read_head(path)).changelog[0].reason) == "forgot something" and R.Reflexes(st, H).list() == []
+
+
+def test_a_file_written_by_main_without_a_manifest_keeps_its_reflexes_and_gets_a_manifest_at_the_next_save(st):
+    r = R.Reflexes(st, H)
+    teach(r, "show my files", ["ls"])
+    path = os.path.join(st.path, R.NAME)
+    Path(path).write_bytes(L.encode_layer(L.LayerType.REFLEX, r._assoc.encode(), H))
+    again = R.Reflexes(st, H)
+    assert [x.line for x in again.list(live_only=True)] == ["show my files"] and L.read_head(path).manifest == b""
+    assert again.lookup("show my files", "/home", KNOWN) == ["ls"] and again.save() and MF.describe(L.read_head(path)).capabilities == R.CAPABILITIES
+
+
+def test_every_way_to_use_reflexes_that_the_manifest_lists_is_one_the_code_has(st):
+    """The examples are checked against the cockpit's own tables and the layer's own rules."""
+    from tmk import cockpit as C
+    from tmk import dialect
+
+    by = {c.name: c for c in R.CAPABILITIES}
+    assert set(by) == {":reflexes", "?line", "learning"} and by[":reflexes"].example in C._META
+    asked = dialect.interpret(by["?line"].example, KNOWN)
+    assert (asked.kind, asked.source, asked.text) == ("ask", "forced", R.EXAMPLE_LINE)    # the cockpit never serves a forced line from a reflex
+    line = by["learning"].example
+    assert line == R.EXAMPLE_LINE and str(R.REPEATS) in by["learning"].about
+    r = R.Reflexes(st, H)
+    assert teach(r, line, ["ls"], n=R.REPEATS) == [False] * (R.REPEATS - 1) + [True] and r.lookup(line, "/home", KNOWN) == ["ls"]
+    assert not R.learnable(line, ["rm a.txt"], KNOWN) and not R.learnable(line, ["echo a > b"], KNOWN) and not R.learnable(line, ["echo a >> b"], KNOWN)

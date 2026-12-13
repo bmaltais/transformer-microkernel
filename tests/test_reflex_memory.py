@@ -15,8 +15,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from test_cockpit import FakeBrain, FakeRouter, FakeRuntime, grow, reply, run
 
-from tmk import assoc as A
 from tmk import cockpit as C
+from tmk import manifest as MF
 from tmk import memory as M
 from tmk import reflex as R
 from tmk import userfs as U
@@ -513,7 +513,7 @@ def _forget_setup(mk, root):
 
 
 def test_a_forget_that_fails_at_any_write_loses_nothing_is_still_found_and_a_retry_leaves_no_byte(mk, tmp_path, monkeypatch):
-    real, failures = A.atomic_write, 0
+    real, failures = MF.atomic_write, 0
     for fail_at in range(1, 30):
         root = tmp_path / f"n{fail_at}"
         ck, state = _forget_setup(mk, root)
@@ -524,9 +524,9 @@ def test_a_forget_that_fails_at_any_write_loses_nothing_is_still_found_and_a_ret
             if len(calls) == fail_at:
                 raise OSError(errno.ENOSPC, "No space left on device")
             return real(path, data, mode)
-        monkeypatch.setattr(A, "atomic_write", flaky)
+        monkeypatch.setattr(MF, "atomic_write", flaky)
         failed = not ck.submit(":forget my editor")["ok"]
-        monkeypatch.setattr(A, "atomic_write", real)
+        monkeypatch.setattr(MF, "atomic_write", real)
         if failed:
             failures += 1
             assert "not forgotten" in texts(ck, "error")[-1] and "try again" in texts(ck, "error")[-1] and "zebra" not in texts(ck, "error")[-1]

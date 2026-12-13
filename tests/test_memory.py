@@ -9,6 +9,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tmk import assoc as A
 from tmk import layers as L
+from tmk import manifest as MF
 from tmk import memory as M
 from tmk import userfs as U
 
@@ -197,7 +198,7 @@ def test_a_forget_that_cannot_write_leaves_the_fact_found_and_a_retry_works(st, 
 
     def full(*a, **k):
         raise OSError(errno.ENOSPC, "No space left on device")
-    monkeypatch.setattr(A, "atomic_write", full)
+    monkeypatch.setattr(MF, "atomic_write", full)
     with pytest.raises(OSError):
         m.forget("my editor")
     assert m.answer("my editor") == "my editor is zebra-2" and m.find("my editor").traces
@@ -368,3 +369,57 @@ def test_context_lists_ranked_facts_then_the_rest_newest_first_and_only_whole_fa
     assert m.context("anything", 0) == [] and [t for _, t in m.context("editor", 18)] == ["my editor is vim"]    # 17 + newline
     assert [t for _, t in m.context("editor", 36)] == ["my editor is vim", "my pet is a dog"]
     assert M.Memory(U.StateDir(st.path + "-empty"), H).context("x", 100) == []
+
+
+# ---- the manifest (Issue #15)
+WORDS = ["quokka", "zephyr9", "東京タワー", "ñandú"]
+
+
+def test_the_manifest_says_what_the_layer_offers_and_never_a_fact_before_or_after_a_forget(st):
+    for n, w in enumerate(WORDS):
+        m = M.Memory(st, H)                                                 # one session each: the slots hold older values
+        m.tell(f"my thing{n} is {w}")
+        m.save()
+    m = M.Memory(st, H)
+    m.tell("my thing0 is quokka-two")
+    m.save()
+    path = os.path.join(st.path, M.NAME)
+    head = L.read_head(path)
+    man = MF.describe(head)
+    assert man.summary == M.SUMMARY and man.capabilities == M.CAPABILITIES and man.generation >= 2
+    assert not any(w.encode() in head.manifest for w in WORDS) and all(w.encode() in Path(path).read_bytes() for w in WORDS[1:])
+    for n, w in enumerate(WORDS):
+        assert m.forget(f"my thing{n}").count == 1
+    for p, raw in raw_files(st).items():
+        assert not any(w.encode() in raw for w in WORDS) and b"thing0" not in L.read_layer(p).manifest, p
+    last = MF.describe(L.read_head(path))
+    assert (last.changelog[0].proposed_by, last.changelog[0].reason) == ("host", "forgot something") and M.Memory(st, H).count() == 0
+    for p in raw_files(st):
+        if ".tmp." not in p:
+            assert MF.describe(L.read_layer(p)) is not None, p              # every copy still has a manifest of its own body
+
+
+def test_a_file_written_by_main_without_a_manifest_keeps_its_facts_and_gets_a_manifest_at_the_next_save(st):
+    m = M.Memory(st, H)
+    m.tell("my editor is vim")
+    path = os.path.join(st.path, M.NAME)
+    Path(path).write_bytes(L.encode_layer(L.LayerType.MEMORY, m._assoc.encode(), H))
+    again = M.Memory(st, H)
+    assert texts(again) == ["my editor is vim"] and again.note == "" and L.read_head(path).manifest == b""
+    again.tell("my shell is fish")
+    assert again.save() and MF.describe(L.read_head(path)).capabilities == M.CAPABILITIES and texts(M.Memory(st, H)) == ["my editor is vim", "my shell is fish"]
+
+
+def test_every_way_to_use_memory_that_the_manifest_lists_is_one_the_code_has(st):
+    """The examples are checked against the cockpit's own tables, so a renamed command fails here instead of lying in a prompt."""
+    from tmk import cockpit as C
+    from tmk import dialect
+
+    metas = [c for c in M.CAPABILITIES if c.example.startswith(":")]
+    assert {c.example for c in metas} <= set(C._META) and {c.name for c in metas} == {c.example.split()[0] for c in metas} == {
+        ":remember", ":recall", ":forget", ":memory"}
+    english = [c for c in M.CAPABILITIES if not c.example.startswith(":")]
+    assert [c.name for c in english] == ["what is my X"]
+    m = M.Memory(st, H)
+    m.tell("my editor is vim")
+    assert m.answer(dialect.memory_subject(english[0].example)) == "my editor is vim"      # the example question finds the fact it names

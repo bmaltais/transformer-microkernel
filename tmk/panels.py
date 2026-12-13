@@ -457,6 +457,8 @@ def layers_text(res, width, ink) -> Text:
             nm = nm if cell_len(nm) <= namew else nm[:max(namew - 1, 1)] + "…"
             kind, nbytes = clean(x.get("type", "?")), size(x.get("bytes"))
             lines.append(Text.assemble(p(f"{nm:<{namew}}"), p(f" {kind:<{typew}} ", "dim"), p(f"{nbytes:>{sizew}}")))
+            if x.get("summary"):   # what the layer is, from its manifest, wrapped under its row
+                lines += _wrap(p, x["summary"], width, indent="  ")
     else:
         lines.append(p("no layers found", "dim"))
     lines += [Text(""), _heading(p, "Grown tools", str(len(tools)) if tools else "", width)]
