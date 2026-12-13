@@ -158,6 +158,21 @@ def _chunks_of(content) -> list[bytes]:
     return list(content.chunks) if isinstance(content, BigFile) else [digest(c) for c in split(content)]
 
 
+class Tag(str):
+    """The tag of a state. `older` holds the tag the same state had in UFS1 (when it differs): Pending.lines accepts either, so lines an
+    older build wrote still match after the upgrade."""
+
+    def __new__(cls, value, state):
+        tag = super().__new__(cls, value)
+        tag._state = state
+        return tag
+
+    @property
+    def older(self) -> tuple[str, ...]:
+        legacy = self._state.legacy_tag()
+        return () if legacy in (None, str(self)) else (legacy,)
+
+
 class UserFS:
     """Sparse address-keyed ramfs table: path -> (kind, bytes or BigFile), plus the host documents of the layer (never mounted).
     docs None = unknown: save_userfs keeps the documents the file already holds."""
@@ -184,10 +199,11 @@ class UserFS:
     def files(self):
         return {p: d for p, (k, d) in self.entries.items() if k == K_FILE}
 
-    def tag(self) -> str:
+    def tag(self) -> Tag:
         """Identity of the mountable state (files, dirs, cwd): what a write-ahead line was run on. Documents are not in it. Needs no
         store: a file's chunk hashes are in the index, or computed from its bytes."""
-        return hashlib.sha256(UserFS(self.entries, self.cwd).encode()).hexdigest()
+        state = UserFS(dict(self.entries), self.cwd)
+        return Tag(hashlib.sha256(state.encode()).hexdigest(), state)
 
     def legacy_tag(self) -> str | None:
         """The tag a UFS1 file had (every file whole in the index), for pending lines an older build wrote. None when a file is a
@@ -195,11 +211,6 @@ class UserFS:
         if any(isinstance(d, BigFile) for _, d in self.entries.values()):
             return None
         return hashlib.sha256(UserFS(self.entries, self.cwd).encode(legacy=True)).hexdigest()
-
-    def tags(self) -> tuple[str, ...]:
-        """Every tag a write-ahead file may carry for this state: Pending.lines takes it."""
-        legacy = self.legacy_tag()
-        return (self.tag(),) if legacy in (None, self.tag()) else (self.tag(), legacy)
 
     def encode(self, legacy=False) -> bytes:
         """The payload: UFS1 when every file is whole in it (so a state of small files is the same bytes as before UFS2, and has the
@@ -456,7 +467,7 @@ class Pending:
         self.path = path
 
     def lines(self, tag):
-        """(lines to re-run, lines dropped). `tag` is one tag, or the tuple UserFS.tags() gives (a file written before UFS2 carries the old one)."""
+        """(lines to re-run, lines dropped). The header's tag may be the one of UserFS.tag() or one of its `older` (a file written before UFS2)."""
         try:
             with open(self.path) as f:
                 rows = [ln for ln in f.read().split("\n") if ln.strip()]
@@ -469,7 +480,7 @@ class Pending:
             except ValueError:
                 pass
         try:
-            same = json.loads(rows[0]).get("tag") in ((tag,) if isinstance(tag, str) else tuple(tag))
+            same = json.loads(rows[0]).get("tag") in (tag, *getattr(tag, "older", ()))
         except (ValueError, IndexError, AttributeError):
             same = False
         return (lines, 0) if same else ([], len(lines))

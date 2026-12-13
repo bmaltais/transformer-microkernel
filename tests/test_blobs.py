@@ -127,10 +127,10 @@ def test_a_state_of_small_files_is_the_same_bytes_as_before(state):
     fs = U.UserFS(cwd="/home")
     fs.set_dir("/home")
     fs.set_file("/home/a", b"x" * U.INLINE_MAX)
-    assert fs.encode()[:4] == b"UFS1" and U.UserFS.decode(fs.encode()) == fs and fs.tags() == (fs.tag(),) and fs.legacy_tag() == fs.tag()
+    assert fs.encode()[:4] == b"UFS1" and U.UserFS.decode(fs.encode()) == fs and fs.tag().older == () and fs.legacy_tag() == fs.tag()
     fs.set_file("/home/b", b"y" * (U.INLINE_MAX + 1))
     raw = fs.encode()
-    assert raw[:4] == b"UFS2" and len(raw) < U.INLINE_MAX + 300 and fs.tag() != fs.legacy_tag() and fs.tags() == (fs.tag(), fs.legacy_tag())
+    assert raw[:4] == b"UFS2" and len(raw) < U.INLINE_MAX + 300 and fs.tag() != fs.legacy_tag() and fs.tag().older == (fs.legacy_tag(),)
 
 
 def test_big_files_are_chunk_hashes_in_the_index(state):
@@ -408,20 +408,19 @@ def test_a_ufs1_file_still_loads_and_its_pending_lines_still_match(state):
     old_payload = fs.encode(legacy=True)
     assert old_payload[:4] == b"UFS1" and len(old_payload) > 50_000
     old_tag = hashlib.sha256(old_payload).hexdigest()
-    assert fs.legacy_tag() == old_tag and fs.tag() != old_tag and fs.tags() == (fs.tag(), old_tag)
+    assert fs.legacy_tag() == old_tag and fs.tag() != old_tag and fs.tag().older == (old_tag,)
     L.write_layer(state.fs_path, L.LayerType.USER_FS, old_payload, H)        # what an older build wrote
     U.Pending(state.pending_path).add(old_tag, "echo x > /home/a")
     loaded, warn = U.load_userfs(state)
     assert warn is None and loaded == fs and loaded.files()["/home/big"] == b"B" * 50_000
-    assert U.Pending(state.pending_path).lines(loaded.tag()) == ([], 1)       # the new tag alone does not match
-    assert U.Pending(state.pending_path).lines(loaded.tags()) == (["echo x > /home/a"], 0)
+    assert U.Pending(state.pending_path).lines(loaded.tag()) == (["echo x > /home/a"], 0)          # the tag carries the old one
+    assert U.Pending(state.pending_path).lines(str(loaded.tag())) == ([], 1)                       # a plain string is the new tag alone
     assert U.Pending(state.pending_path).lines(old_tag) == (["echo x > /home/a"], 0) and U.Pending(state.pending_path).lines("other") == ([], 1)
-    assert U.Pending(state.pending_path).lines(("x", "y")) == ([], 1)
     assert U.save_userfs(state, loaded, H) and L.read_layer(state.fs_path).payload[:4] == b"UFS2"       # upgraded by the next save
-    assert U.read_saved(state) == fs and U.read_saved(state).tags() == (fs.tag(), old_tag)
+    assert U.read_saved(state) == fs and U.read_saved(state).tag().older == (old_tag,)
     U.Pending(state.pending_path).add(fs.tag(), "echo y")
     assert os.path.exists(state.pending_path)
     plain = U.UserFS(cwd="/")
     plain.set_file("/s", b"s")                                               # a state with no file over INLINE_MAX keeps its tag
-    assert plain.tags() == (plain.tag(),) and plain.tag() == hashlib.sha256(plain.encode(legacy=True)).hexdigest()
-    json.dumps(plain.tags())
+    assert plain.tag().older == () and plain.tag() == hashlib.sha256(plain.encode(legacy=True)).hexdigest()
+    json.dumps(plain.tag())
