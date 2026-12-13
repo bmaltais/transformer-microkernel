@@ -655,8 +655,8 @@ def test_an_approved_button_that_fails_is_no_failure_of_the_brain(make, fake):
     fake.script(reply(run("echo one")))
     ck, _ = make(fake.brain())
     ck.submit("do the first thing")
-    web_button(ck, "rm nothere; nosuchcmd")
-    ck.submit(":approve")
+    web_button(ck, "nosuchcmd")
+    assert not ck.submit(":approve")["ok"]
     assert not talk(ck).unfinished
     ck.close()
 
