@@ -189,10 +189,11 @@ built dice (dice)
   this machine; `dev` is the default. `:policy` shows the one in use. It applies from the next start.
 - **Network is off.** `--net` enables `curl URL` (public hosts, 256 KB, 15 s). A brain may only fetch hosts you name with `--net-allow HOST`.
 
-Limits today: a kernel file holds 128 KiB and the file system 32 entries (a file typed in, by `write_file` or a brain's `persist`, is at most
-1 KiB: a typed byte costs about 1000 tokens). A grown command is a
+Limits today: with a state dir your files live on the host, with no limit on their number, size (2 GiB) or the length of a name (255 bytes); the policy may
+set `fs_bytes` and `fs_files`. Without a state dir (the batch runner) the ramfs holds 32 entries of 128 KiB with names of 15 bytes. A file typed in, by `write_file` or a brain's `persist`, is at most
+1 KiB (a typed byte costs about 1000 tokens). A grown command is a
 **Tiny C** program of up to about 24 to 34 KB of code (128 KiB with its comments): any number of functions, `int` `char` `char *` `int *` `char **`, arrays, strings, `if` `while`
-`for`, `argc`/`argv`, files (`open`, `read`, `getc`) and standard input (`getchar`), and no bit operators, `struct`, `switch`, `printf` or
+`for`, `argc`/`argv`, files (`open`, `read`, `getc`, and to change them `fopen`, `write`, `unlink`, `mkdir`, `rename`, `opendir`, `readdir`: `cp` and `mv` are grown with them) and standard input (`getchar`), and no bit operators, `struct`, `switch`, `printf` or
 `malloc`. The kernel it grows into is protected: a compiled tool can only store into its own 128 KiB of RAM, so a wild pointer changes
 nothing else. The subset is in the comment at the top of `kernel/builtins/tc.c`. What
 you type or attach goes to the brain you configured, with what looks like a secret hidden; pictures are sent as they are.
@@ -283,7 +284,7 @@ ssh -p 2222 127.0.0.1 'mkdir /tmp/x; echo hi > /tmp/x/f; cat /tmp/x/f'
 
 Freestanding C (no libc), compiling to about 22k lowered WASM instructions:
 
-- **ramfs:** inode table (32 inodes, up to 128 KiB/file) with directories, files, and `/`, `.`, `..`, and cwd-relative path resolution
+- **ramfs:** (the batch engine and a session without a state dir; with one the files are on the host, see docs/ARCHITECTURE.md, Files) inode table (32 inodes, up to 128 KiB/file) with directories, files, and `/`, `.`, `..`, and cwd-relative path resolution
 - **syscalls:** `read`, `write`, `open`, `close`, `mkdir`, `unlink`, `stat`, `readdir`, `pipe`, `chdir`, `getpid`, `uname`
 - **processes & pipes:** process table, per-process fd tables, pipeline stages spawned as separate PIDs (`ps`), 128 KiB buffered pipes (up to 4 stages)
 - **shell builtins:** `help`, `uname`, `ls`, `mkdir`, `cd`, `pwd`, `echo`, `cat`, `wc`, `rm`, `grep`, `head`, `tr`, `touch`, `stat`, `ps`, `wait`, plus `;`/newline separators, `|` pipelines, `>`/`>>`/`<` redirection, `"quoted args"`, `#` comments, and `cmd &` jobs. Builtins live in `kernel/builtins/<name>.c` (registered via `builtins.txt`).

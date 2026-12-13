@@ -74,7 +74,7 @@ A peer that gets `nvcc` later keeps its CPU-only engine until `~/.cache/tmk-os/e
 are reserved and committed on first touch; cancel is CTRL_BREAK there and SIGUSR1 elsewhere. CUDA is not built on Windows. Weights and circuit are made
 on Linux: Windows and macOS are tested with a Linux-built `build-out/`, and need only Python for the batch runner and the live shell on a state dir.
 
-Not done: files in host folders behind virtual mounts (goal 4's second tier) need `policy.tmk` (#15) and `memory.tmk` (#11).
+Not done: files in host folders behind virtual mounts (goal 4's second tier) need `policy.tmk` (#15) and `memory.tmk` (#11); the seam for them is `VFS.mount(path, node)` (see Files, below).
 
 ## Cockpit (M3, [#10](https://github.com/bmaltais/transformer-microkernel/issues/10))
 
@@ -228,6 +228,48 @@ cannot write it). Tool RAM is zeroed at each start. Limits: a source file of up 
 did, and a state dir made by the build before #23 keeps its files, built tools and `/src` tools on the new kernel
 (`tests/test_tc_tools.py`, `tests/fixtures/old_state`).
 
+### Files: the host-backed VFS and the tools that write ([#42](https://github.com/bmaltais/transformer-microkernel/issues/42))
+
+**The boundary.** With a state dir the files are not in the kernel's ramfs: the kernel keeps an fd table and transfer buffers, and every file call
+(`open read write mkdir unlink stat readdir path rename pipe`) stops the engine at one point (`vfs[]`, a store of byte 6), is served by `VFS.call` in
+`tmk/vfs.py` and goes on, with no token cost and no turn boundary. So the limits of the ramfs (32 inodes, 15-byte names, 128 KiB files) hold only for the
+batch engine and a `LiveShell` without a state dir (`vfs[0] == 0`: the ramfs, unchanged; `persist` files still go there). With a state dir a name has up to 255
+bytes, a path 4096, a file up to 2 GiB and the count is not limited, except by the policy's quotas (`fs_bytes`, `fs_files`: `None` is no limit; a
+`policy.tmk` without them is valid and has the same bytes and hash; `narrow` takes the smaller; refused growth gives -4). A state dir already over a
+quota opens whole: the quota refuses growth (a new name, a longer file), never what is loaded, a removal or the host's own scratch (`VFS.unscoped()`).
+
+**The mount seam.** A node is an object with a small interface (kind, size, lookup, names, create, remove, read, write, truncate); `VFS.mount(path, node)`
+grafts a node at a path. A host folder behind a virtual mount (M7) is one more node class and a policy scope, with no kernel change.
+
+**On disk.** `user-fs.tmk` stays the one layer (manifest, checksum, slots, atomic replace). Its payload is `UFS2`: the records of `UFS1` plus kind 3
+(`K_BLOB`: size and chunk hashes) for a file over 4 KiB. A file is cut in 64 KiB chunks kept as `<state>/blobs/ab/<sha256>` (immutable; written to a temp
+file, fsynced, renamed; the hash is checked at every read). A sync writes and fsyncs the new chunks, then the index. `UFS1` is still read. A missing or
+damaged chunk fails its reads with -5 and a note at open; the other files stay.
+
+**Scopes and hooks.** `policy.read` and `policy.write` bind every call of every line, typed ones too (a refused call gives -3, `E_POLICY`; the shell
+says "denied by policy"). Before a path changes, `VFS` tells `on_write(path)` (once per path per turn: create, mkdir, unlink, cut, store, and both ends of a
+rename) and, for a rename, `on_move(old, new)`; an exception in a hook refuses the call. The cockpit's labels live in these hooks.
+
+**A tool that writes.** Tiny C has `fopen(path, mode)` (0 read, 1 truncate and create, 2 append and create), `write(fd, buf, n)`, `unlink`, `mkdir`,
+`rename`, `opendir` and `readdir` (tools `cp` and `mv` in `tests/tc_tools/` are grown through the normal path). They are the kernel's own tool ABI
+(`tmk_fopen` ...), and the same VFS and scopes serve them. A tool's `tmk_write` alone cannot reach a file: fd 0 and the `<` file are read-only, fd 1 is the
+console, a pipe or the `>` target the line shows, and a descriptor that a tool opened with `tmk_open` is read-only (`tests/test_vfs_live.py`). So a tool is a
+**writer** when its frame calls `tmk_fopen`, `tmk_unlink`, `tmk_mkdir`, `tmk_rename` or `tmk_wfs_open` (`tas.writes_files`, from the frame's externs, in
+one function; a frame that cannot be read is a writer; a name or a source text never decides). What a writer changes:
+
+| where | rule |
+|---|---|
+| `policy.line_effects` | a line that runs a writer writes "anywhere": it needs `/` in the write scope, as a `>` to anywhere does; a typed line is bound at run time by the VFS instead |
+| `Gate.judge` | the trust a `>` needs: a brain's line runs, a line the web shaped is held for `:approve`, a typed line runs |
+| labels | when the line is web (a web label is read by any grown tool, so it is common), every path the line writes (also by rename, and a folder it makes) is labelled web before the data lands (`Gate.watch`, the VFS hooks); a rename carries the old path's label to the new one, on any line; a path that is gone loses its label (`swept`) |
+| reflexes | a line that runs a writer is never made or replayed as a reflex (`Runtime.reflex_commands()`) |
+| evolution | a candidate that replaces a tool may be a writer only if the tool it replaces is one, no new tool is built a writer; trials run on copies; the live check skips the cases of a writer |
+| the splice gate | a writer's dry run and test run on a throwaway VFS in a temporary folder, so no file of the user is touched; the kernel's own probe (`ls`, `cat` of the test files and `post`) then runs on the ramfs, so a tool that corrupts kernel memory is still refused |
+
+**Where a write stops.** A write that does not fit the quota is refused (-4) and the file keeps what was written before: a `fopen` with mode 1 has already
+emptied it, so a tool that must not lose the old content writes a new file and renames it over the old one (`cp` and `mv` in `tests/tc_tools/` say
+"cannot write" and leave the source alone). A tool that fills the quota with files is stopped at the quota, not at the end of the loop.
+
 ### `dialect` (tmk/dialect.py)
 ```python
 @dataclass(frozen=True) class Intent: kind: str; text: str = ""; source: str = "native"
@@ -285,7 +327,7 @@ the same answer came from a second folder). The key of a line is its words with 
 full stop dropped (not the dots of a path: "files in .", "files in .." and "files in sub/.." keep them) and a leading capital lowered.
 Never learned: lines that point at the conversation (it, that, again, undo, "the second one", ...), reply words as a whole line (yes,
 ok, go on, continue, ...), corrections, what looks like a secret or holds a credential the vault finds (an e-mail address or a phone number does not count), commands the kernel does not know, `tc tas persist write post`, and
-**anything destructive**: no `rm` stage and no output redirect (`>`, `>>`; `<` only reads). A brain answer to a typed line that cannot
+**anything destructive**: no `rm` stage, no output redirect (`>`, `>>`; `<` only reads) and no grown tool that writes files (`Runtime.reflex_commands()`). A brain answer to a typed line that cannot
 be learned, or is not a clean first answer, drops the reflex that line had. An explicit correction ("no, ...", "wrong") drops the
 reflex the previous turn used or taught. **Probation:** after a Base ROM change, and after any change of the remembered facts (new,
 replaced or forgotten, by the user or a brain), every reflex needs one more agreeing brain answer to be live again, because the brain
@@ -449,10 +491,10 @@ name, is shown first. A name that is a command already is refused, never replace
 tools print is web text, their source reaches a brain as web text, evolution leaves them alone, and `:pack remove NAME` finds them: it deletes
 the tools, then the file. The usage lines of a pack stay in the pack's own layer (`:explain NAME`). A pack holds source, not weights, so it is compiled for
 the Base ROM that is here and a new Base ROM keeps its tools. `packs/textkit` is an example.
-Limits: a pack is not signed and its tools are not sandboxed: they can read every file of the ramfs (a grown tool cannot open one to write; `>` on your line can). The dry run of a build already runs them once.
+Limits: a pack is not signed and its tools are not sandboxed: they can read every file (and a pack tool that calls `fopen`, `unlink`, `mkdir` or `rename` can change files, like any grown tool: see Files). The dry run of a build already runs them once.
 
 ### Trust
-- A brain has no tools and no shell. Its whole reach is the action list, inside the kernel's ramfs. Its one write to a layer is
+- A brain has no tools and no shell. Its whole reach is the action list, inside the files of the session and the policy's scopes. Its one write to a layer is
   `remember`, accepted only for words the user typed in that turn.
 - New code passes `tc`, the `tas` verifier, the dry-run gate and POST before it stays. `tas` checks structure, not memory
   safety; a tool compiled by `tc` is held in its 128 KiB of tool RAM because `tc` stores only through `tmk_sb`/`tmk_sw` (see Tools grown
@@ -521,6 +563,8 @@ when it finds a secret. An import is data: validated, re-encoded, mode 0444, tru
 (the command line deletes the file only; `:pack remove` in the cockpit also deletes the tools built from it).
 
 **Known limits**
+- A tool that writes may make a file whose *name* comes from a file's content (an unpacker). The line that runs it is held when the web shaped it, and the user sees
+  the line, not the names. The new paths are labelled web, but `ls` and `cd` do not read labels, so the name shows later as a trusted one; the content stays web.
 - One web file in the ramfs makes the output of every *grown* tool count as web, because such a tool may open any file. A brain's write is then
   held while that output is in the recent turns: `rm` the file or `:trust` it.
 - A plain lower-case word in quotes after a label (a tool name after "password") is hidden where it stands but not remembered, so it is not hidden again

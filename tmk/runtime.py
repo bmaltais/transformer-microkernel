@@ -504,7 +504,8 @@ class Runtime:
             self._sync()
 
     def write_file(self, path, text, parents=False):
-        """Write text into a file (through echo lines, so the pending lines and the saved files have it).
+        """Write text into a file (through echo lines, so the pending lines and the saved files have it: a write straight into the VFS would
+        need its own kind of pending line to be replayed, and would skip the scopes and the labels the lines pass through).
         parents=True first makes the folders of an absolute path that are missing (the kernel's mkdir takes one level at a time).
         ValueError when the kernel cannot hold it or refuses it."""
         cmds = write_cmds(path, text)

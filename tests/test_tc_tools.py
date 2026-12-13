@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tmk import layers as L  # noqa: E402
 from tmk import manifest as M  # noqa: E402
 from tmk import ui_schema, userfs as U  # noqa: E402
-from tmk.cockpit import TINY_C_EXAMPLE  # noqa: E402
+from tmk.cockpit import SYSTEM, TINY_C_EXAMPLE, WRITES_EXAMPLE  # noqa: E402
 from tmk.kernel import KERNEL_BIN, KERNEL_TXT  # noqa: E402
 from tmk.runner import ENGINE  # noqa: E402
 from tmk.runtime import Runtime  # noqa: E402
@@ -237,6 +237,16 @@ def test_the_example_in_the_prompt_compiles_and_runs(rt):
     built(rt, name, TINY_C_EXAMPLE)
     assert out(rt, f"{name} /home/words.txt") == f"{TEXT.count(chr(10))} lines\n"
     assert out(rt, f"{name} /home/nothing").endswith("no such file\n") and out(rt, name).startswith("usage")
+
+
+def test_the_example_of_the_calls_that_write_compiles_runs_and_the_prompt_names_every_call(rt):
+    name = re.search(r"int (\w+)\(", WRITES_EXAMPLE)[1]
+    assert len(WRITES_EXAMPLE) < 400 and WRITES_EXAMPLE in SYSTEM.replace("{writes}", WRITES_EXAMPLE)
+    for call in ("fopen(", "write(", "unlink(", "mkdir(", "rename(", "opendir(", "readdir(", "to anywhere"):
+        assert call in SYSTEM, call
+    built(rt, name, WRITES_EXAMPLE)
+    assert out(rt, f"{name} /home/n.txt hello") == "" and out(rt, f"{name} /home/n.txt there") == "" and out(rt, "cat /home/n.txt") == "hellothere"
+    assert out(rt, name).startswith("usage") and out(rt, f"{name} /nodir/x y") == f"{name}: cannot write\n"
 
 
 def test_the_dry_run_starts_a_tool_with_no_arguments_and_refuses_one_that_never_ends(rt):

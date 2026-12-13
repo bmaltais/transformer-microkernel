@@ -109,7 +109,7 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
 15. **`security.tmk` is a copy to read.** Never load a rule from it. A policy may only narrow (`CEILING.narrow`).
 
 ## Known limits
-- ramfs: 32 inodes x 128 KiB per file (FCAP), pipes 128 KiB, command line 511 bytes. The buffers sit at fixed addresses from 0x20000
+- ramfs (the batch engine and a `LiveShell` without a state dir; with one see the next bullet): 32 inodes x 128 KiB per file (FCAP), 15-byte names, pipes 128 KiB, command line 511 bytes. The buffers sit at fixed addresses from 0x20000
   (`kernel/microkernel.c`, "memory map": tool RAM, iobuf, pbuf, tc output, tas tables, fdata last; ends below 8 MiB) so every
   load/store immediate stays below 2^16. A byte through `cat` costs about 160 tokens and through `wc` about 240, so a full file is one
   `cat` turn (21M tokens) and a session (50M) holds about two of them. `tas`: up to 16384 instructions and 4096 labels, about 4700
@@ -150,7 +150,10 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
   described in the same step (its changelog says `by` and each edit). A rename keeps every key of the entry, with the usage under the new name; a replacement keeps none.
   A rename also renames the function in the stored source (`tc -n` starts the function called like the tool, else `main`). The tool is the function named like it (else `main`); it may take `(int argc, char **argv)`; `return n` is its exit status.
   Output goes through `putc puti puts print` (`puts` adds a newline); `getchar()` and `getc(fd)` give -1 at the end, `open(path)` -1 for a
-  missing file, `read(fd, buf, n)` needs a tool array. No bit operators, `struct`, `switch`, `do`, `sizeof`, casts, `printf`, `malloc`,
+  missing file, `read(fd, buf, n)` needs a tool array. A tool changes files with `fopen(path, mode)` (1 truncate, 2 append; -1 refused), `write(fd, buf, n)` (a tool
+  array, not an argument or a literal), `unlink`, `mkdir`, `rename`, `opendir` and `readdir(h, buf, n)` (0 end, 1 file, 2 folder); a tool whose frame calls `tmk_fopen`,
+  `tmk_unlink`, `tmk_mkdir`, `tmk_rename` or `tmk_wfs_open` is a **writer** (`tas.writes_files`, the one place that says so): its line is judged as a `>` to anywhere, never a
+  reflex, and evolution keeps a writer a writer (docs/ARCHITECTURE.md, Files). A new file call in the kernel's tool ABI is a new row of `FILE_WRITERS` or a test that it cannot write. No bit operators, `struct`, `switch`, `do`, `sizeof`, casts, `printf`, `malloc`,
   `#include`. The whole subset is in the comment at the top of `kernel/builtins/tc.c`; the prompt for a model that writes tools is
   `SYSTEM` in `tmk/cockpit.py` (keep both true together: `tests/test_tc_tools.py` builds the prompt's example). Check a tool as
   `tests/test_tc_tools.py` does: compute the expected output in Python, run it through the real engine.
