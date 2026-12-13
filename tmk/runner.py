@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import time
 from dataclasses import dataclass, field
 
+from .hardware import engine_args
 from .kernel import BUILD, KERNEL_BIN, input_tokens
 
 ENGINE = os.path.join(BUILD, "tmk_engine")
@@ -26,35 +28,60 @@ def decode_stdout(tokens) -> str:
     return "".join(out)
 
 
-def run_engine(scripts, threads=1, jobs=1, stream=False, model=KERNEL_BIN):
-    """Run each script as an independent kernel session. Returns (results, info)."""
+def run_engine(scripts, threads=1, jobs=1, stream=False, model=KERNEL_BIN, *, tokens=True, max_gen=None, timeout=None, device=None,
+               on_start=None):
+    """Run each script as an independent kernel session. Returns (results, info).
+    tokens=False asks the engine for the out(..) tokens only: results have no "tokens", stdout is the same (and the files are small).
+    device (cpu | cuda | auto) is a placement; `--cpu` (hardware.set_backend) wins over it. max_gen is the engine's --max-gen, timeout
+    its per-session wall limit in seconds (a timeout keeps the batch off the GPU). on_start(process) lets a scheduler end the engine.
+    info["model"]["device"] is where the sessions really ran. The temp dir is gone when this returns, however it ends."""
     tmp = tempfile.mkdtemp(prefix="tmk_run_")
-    args = [ENGINE, model, "--threads", str(threads), "--jobs", str(jobs)]
-    if stream:
-        args.append("--stream")
-    for i, s in enumerate(scripts):
-        tok = os.path.join(tmp, f"s{i}.tok")
-        with open(tok, "w") as f:
-            f.write(" ".join(input_tokens(s)))
-        args += [tok, os.path.join(tmp, f"s{i}.trace")]
-    t0 = time.time()
-    p = subprocess.run(args, stdout=subprocess.PIPE, stderr=None if stream else subprocess.PIPE, text=True)
-    wall = time.time() - t0
-    info = {"jobs_meta": {}, "host_wall_seconds": wall}
-    for line in p.stdout.splitlines():
-        d = json.loads(line)
-        if "job" in d:
-            info["jobs_meta"][d["job"]] = d
-        else:
-            info.update(d)
-    if p.returncode not in (0, 2):
-        raise RuntimeError(f"engine failed ({p.returncode}): {p.stderr}")
-    results = []
-    for i in range(len(scripts)):
-        with open(os.path.join(tmp, f"s{i}.trace")) as f:
-            toks = f.read().split()
-        results.append({"tokens": toks, "stdout": decode_stdout(toks), **info["jobs_meta"][i]})
-    return results, info
+    p = None
+    try:
+        args = [ENGINE, model, "--threads", str(threads), "--jobs", str(jobs), *engine_args(True, device)]
+        if stream:
+            args.append("--stream")
+        if max_gen:
+            args += ["--max-gen", str(int(max_gen))]
+        if timeout:
+            args += ["--timeout-ms", str(int(timeout * 1000))]
+        if not tokens:
+            args.append("--outputs-only")
+        for i, s in enumerate(scripts):
+            tok = os.path.join(tmp, f"s{i}.tok")
+            with open(tok, "w") as f:
+                f.write(" ".join(input_tokens(s)))
+            args += [tok, os.path.join(tmp, f"s{i}.trace")]
+        t0 = time.time()
+        p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=None if stream else subprocess.PIPE, text=True)
+        if on_start:
+            on_start(p)
+        try:
+            out, err = p.communicate(timeout=timeout + 30 if timeout else None)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.communicate()
+            raise TimeoutError(f"engine exceeded {timeout:.0f}s") from None
+        info = {"jobs_meta": {}, "host_wall_seconds": time.time() - t0}
+        for line in out.splitlines():
+            d = json.loads(line)
+            if "job" in d:
+                info["jobs_meta"][d["job"]] = d
+            else:
+                info.update(d)
+        if p.returncode not in (0, 2):
+            raise RuntimeError(f"engine failed ({p.returncode}): {err}")
+        results = []
+        for i in range(len(scripts)):
+            with open(os.path.join(tmp, f"s{i}.trace")) as f:
+                toks = f.read().split()
+            results.append({**({"tokens": toks} if tokens else {}), "stdout": decode_stdout(toks), **info["jobs_meta"][i]})
+        return results, info
+    finally:
+        if p is not None and p.poll() is None:
+            p.kill()
+            p.wait()
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 # ------------------------------------------------------------------ job planner
@@ -108,14 +135,21 @@ def assemble(plan: Plan, stdouts) -> str:
     return "".join(recs[si][ri] for si, ri in plan.owner).replace(NAK, "")
 
 
-def run_script(script, threads=1, jobs=1, parallel=False, stream=False):
+def run_script(script, threads=1, jobs=1, parallel=False, stream=False, tokens=True, remote=None):
     """parallel=False: whole script in one kernel session ('&' ignored).
-    parallel=True : fork-style job dispatch over 'jobs' worker threads."""
+    parallel=True : fork-style job dispatch over 'jobs' worker threads, placed by the scheduler (CPU, GPU or `remote`: tmk/scheduler.py).
+    tokens=False keeps the token traces out of the results (--verify needs them)."""
     if not parallel:
-        res, info = run_engine([script], threads=threads, jobs=1, stream=stream)
+        res, info = run_engine([script], threads=threads, jobs=1, stream=stream, tokens=tokens)
         return res[0]["stdout"].replace(RS, "").replace(NAK, ""), res, info, None
+    from .scheduler import Scheduler
+
     plan = plan_script(script)
-    res, info = run_engine(plan.sessions, threads=threads, jobs=jobs)
+    sched = Scheduler(remote=remote)
+    try:
+        res, info = sched.run(plan.sessions, threads=threads, jobs=jobs, tokens=tokens)
+    finally:
+        sched.close()
     return assemble(plan, [r["stdout"] for r in res]), res, info, plan
 
 

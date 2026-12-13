@@ -525,6 +525,7 @@ def run_batch(model, program, scripts, inputs=None, max_gen=GATE_MAX_GEN, timeou
     """Run sessions (one engine process each, concurrently); inputs[i] feeds wait_input.
     Bounded: --max-gen and a wall timeout per process. Every process is reaped and the
     temp dir removed even on error. r["halted"] is False for a session that hit the cap."""
+    from .hardware import engine_args
     from .runner import ENGINE, decode_stdout
 
     tmp = tempfile.mkdtemp(prefix="tmk_gate_")
@@ -535,7 +536,8 @@ def run_batch(model, program, scripts, inputs=None, max_gen=GATE_MAX_GEN, timeou
             tok, tr = os.path.join(tmp, f"{i}.tok"), os.path.join(tmp, f"{i}.trace")
             with open(tok, "w") as f:
                 f.write(" ".join(input_tokens(s)))
-            args = [ENGINE, model, "--program", program, "--max-tokens", str(max_gen), "--timeout-ms", str(int(timeout * 1000) - 2000)]
+            args = [ENGINE, model, "--program", program, "--max-tokens", str(max_gen), "--timeout-ms", str(int(timeout * 1000) - 2000),
+                    *engine_args(batch=False)]
             if inputs and inputs[i] is not None:
                 inp = os.path.join(tmp, f"{i}.in")
                 with open(inp, "wb") as f:
@@ -1184,6 +1186,9 @@ class WorkerPool:
         return self
 
     def _loop(self, wid):
+        from .scheduler import background_cpus, lower_priority
+
+        lower_priority(background_cpus())   # clang, bake and the gate engines inherit it: the live shell keeps its core
         while not self.stop_ev.is_set():
             task = self.ledger.next_task()
             if task is None:

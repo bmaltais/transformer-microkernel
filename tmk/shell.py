@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 
+from .hardware import engine_args
 from .kernel import KERNEL_BIN, KERNEL_TXT, input_tokens
 from .runner import ENGINE, RS
 
@@ -108,7 +109,7 @@ class LiveShell:
             f.write(" ".join(input_tokens("")))  # empty prompt = boot the live shell
         t0 = time.time()
         self.p = subprocess.Popen(
-            [engine, model, "--threads", str(threads), *extra_args, *gen_args, *mount_args, "--program", program, "--interactive", self.tok, self.trace_path],
+            [engine, model, "--threads", str(threads), *engine_args(batch=False), *extra_args, *gen_args, *mount_args, "--program", program, "--interactive", self.tok, self.trace_path],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
         self.history: list[str] = []
