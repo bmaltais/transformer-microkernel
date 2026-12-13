@@ -1,9 +1,9 @@
-"""reflex.tmk: what the weights keep from lines the brain has answered the same way before (Milestone 4, Issue #11).
+"""reflex.tmk: lines a brain has answered the same way before, kept in its own associative layer (Milestone 4, Issue #11).
 
 A reflex maps a typed line to the commands a brain gave for it. After REPEATS identical answers the reflex is live: the next time the
 same line is typed in the same folder, the cockpit runs the commands itself and the brain is not called. The layer is the shared
 associative layer of tmk/assoc.py: the key is the words of the line (position tagged, the address head), the value is
-{"line", "cmds", "cwd", "seen"}. THE LOOKUP RUNS ON THE HOST (tmk/assoc.py), NOT INSIDE tmk_engine; the commands that a reflex fires
+{"line", "cmds", "cwd", "seen"}. The lookup runs on the host (tmk/assoc.py), not inside tmk_engine; the commands a reflex fires
 run in the weights as always, through the same gates as any line. The layer has its own key space, so it never writes the base ROM.
 
 What may be learned (learnable): nothing that points at the conversation (it, that, again, undo, ...), no correction, no secret,
@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
-from .assoc import LayerFile, address_of, looks_like_secret, words
+from .assoc import LayerFile, address_of, looks_like_secret, mentions, tokens, words
 from .dialect import kernel_parse
 from .kernel import shell_segments
 from .layers import LayerType
@@ -65,7 +65,7 @@ def _segments(cmds, known):
                 return None
             if any(st[0] not in known or st[0] in FORBIDDEN for st in parsed[0]):
                 return None
-            if parsed[0]:
+            if parsed[0] or parsed[1]:   # a segment that only redirects ("> notes.txt") truncates a file: it counts
                 out.append(parsed)
     return out
 
@@ -80,6 +80,9 @@ def learnable(line, cmds, known):
         return False
     segs = _segments(cmds, known)
     if not segs:
+        return False
+    first = tokens(line)[0] if tokens(line) else ""
+    if first and any(first in tokens(c) for c in cmds):   # key() lowers a leading capital: "Makefile lines" and "makefile lines" are one key
         return False
     typed = {w for raw in line.split() for w in (raw, raw.strip(".,;:!?\"'()"))}
     for stages, targets in segs:
@@ -147,14 +150,20 @@ class Reflexes:
         rows = [Row(v["line"], list(v["cmds"]), v["cwd"], v["seen"], v["seen"] >= REPEATS) for v in (s.value for s in self._assoc.slots.values())]
         return sorted((r for r in rows if r.live or not live_only), key=lambda r: r.line)
 
-    def forget(self, text):
-        """Erase every reflex whose line or commands contain text (any case), from the file, its slots and quarantined copies.
-        Returns how many were erased."""
-        t = text.casefold()
-        if not t:
-            return 0
-        return self._file.purge(self._assoc, lambda s: t in s.value["line"].casefold() or any(t in c.casefold() for c in s.value["cmds"]),
-                                [text])
+    def forget_line(self, line):
+        """Erase the reflex of this line (the same key), from the file, its slots and quarantined copies. Returns the lines erased."""
+        k = key(line)
+        return self._forget(lambda s: bool(k) and s.value["line"] == k)
+
+    def forget_text(self, text):
+        """Erase every reflex whose line or commands mention this text (assoc.mentions: whole words, not substrings), from the file,
+        its slots and quarantined copies. Returns the lines erased."""
+        return self._forget(lambda s: mentions(s.value["line"], text) or any(mentions(c, text) for c in s.value["cmds"]), [text])
+
+    def _forget(self, match, texts=()):
+        lines = [s.value["line"] for s in self._assoc.slots.values() if match(s)]
+        self._file.purge(self._assoc, match, texts)
+        return lines
 
     def save(self):
         """Write the layer if it changed. An OSError (disk full) leaves the previous file valid and this object usable."""

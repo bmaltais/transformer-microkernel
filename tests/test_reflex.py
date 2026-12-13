@@ -84,6 +84,9 @@ def test_drop_removes_a_reflex(st):
     ("remove it", ["rm a.txt"]), ("clean up", ["rm a.txt"]), ("delete a.txt", ["rm b.txt"]), ("delete a.txt", ["rm a.txt b.txt"]),
     ("clean the folder", ["ls; rm a.txt"]), ("save hi", ["echo hi > out.txt"]), ("write hi to a.txt", ["echo hi > b.txt"]),
     ("show a.txt", ["cat < b.txt"]), ("note hi", ["echo hi >> log"]), ("delete files", ["rm -r a"]),
+    ("list files", ["ls; > notes.txt"]), ("empty the notes", ["> notes.txt"]),            # a segment that only truncates a file
+    ("Makefile lines", ["wc Makefile"]), ("makefile lines", ["cat Makefile | wc"]),        # key() lowers the capital: two lines, one key
+    ("my password for github is x", ["echo hi"]), ("token for the api = x", ["echo hi"]),
 ])
 def test_what_is_not_learnable_is_not_learned_and_nothing_is_written(st, line, cmds):
     r = R.Reflexes(st, H)
@@ -95,7 +98,8 @@ def test_what_is_not_learnable_is_not_learned_and_nothing_is_written(st, line, c
     ("show my files", ["ls"]), ("delete a.txt", ["rm a.txt"]), ("Delete a.txt.", ["rm a.txt"]), ("remove a.txt and b.txt", ["rm a.txt b.txt"]),
     ("delete a.txt please", ["ls; rm a.txt"]), ("save hi into out.txt", ["echo hi > out.txt"]), ("append hi to log", ["echo hi >> log"]),
     ("write hello world to a.txt", ['echo "hello world" > a.txt']), ("count a.txt", ["cat a.txt | wc"]), ("go home", ["cd /home"]),
-    ("count words in a.txt", ["cat a.txt | wc", "pwd"]),
+    ("count words in a.txt", ["cat a.txt | wc", "pwd"]), ("empty a.txt", ["> a.txt"]), ("count lines of Makefile", ["wc Makefile"]),
+    ("my token budget", ["echo hi"]),
 ])
 def test_what_is_learnable(line, cmds):
     assert R.learnable(line, cmds, KNOWN)
@@ -143,6 +147,15 @@ def test_list_shows_rows_by_line_and_live_only_filters(st):
     assert r.list()[0] == R.Row("alpha", ["ls"], "/home", 1, False)
 
 
+def test_forgetting_a_text_erases_whole_mentions_not_substrings_and_a_line_is_forgotten_by_its_key(st):
+    r = R.Reflexes(st, H)
+    for line, cmds in (("show a.txt", ["cat a.txt"]), ("list the files", ["ls"]), ("show a file", ["ls"]), ("where am I", ["pwd"])):
+        teach(r, line, cmds)
+    assert r.forget_text("a") == ["show a file"] and sorted(x.line for x in r.list()) == ["list the files", "show a.txt", "where am I"]
+    assert r.forget_text("a.txt") == ["show a.txt"] and r.forget_line("  LIST the files? ") == [] and r.forget_line("List the files.") == ["list the files"]
+    assert [x.line for x in r.list()] == ["where am I"] and r.forget_line("") == [] and r.forget_text("") == []
+
+
 def test_forget_erases_a_text_from_the_lines_and_commands_in_every_file(st):
     for n in range(3):                                                                  # sessions: the slots hold older generations
         r = R.Reflexes(st, H)
@@ -151,7 +164,7 @@ def test_forget_erases_a_text_from_the_lines_and_commands_in_every_file(st):
         r.save()
     Path(r._file.path + ".corrupt-hand").write_bytes(b"junk ls zebra junk")
     assert any(b"zebra" in Path(os.path.join(a, b)).read_bytes() for a, _, fs in os.walk(st.path) for b in fs)
-    assert r.forget("ZEBRA") == 1 and r.forget("") == 0 and r.forget("nothing") == 0
+    assert r.forget_text("ZEBRA") == ["show zebra files"] and r.forget_text("") == [] and r.forget_text("nothing") == []
     for a, _, fs in os.walk(st.path):
         for b in fs:
             assert b"zebra" not in Path(a, b).read_bytes(), b
