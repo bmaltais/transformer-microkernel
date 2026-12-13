@@ -1,0 +1,623 @@
+"""Milestone 5 in the cockpit (Issue #12): the trace, sleep, :evolve / :devolve / :evolution and :compile, with fakes for the runtime, the brains and
+the evolution (no engine). The last tests use the real Runtime and skip without build-out/."""
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from test_cockpit import FakeBrain, FakeRouter, FakeRuntime, PAYLOAD, reply, run
+
+from tmk import cockpit as C
+from tmk import evo as E
+from tmk import memory as M
+from tmk import reflex as R
+from tmk import sleep as S
+from tmk import trace as T
+from tmk import userfs as U
+from tmk.brains import Attachment, BrainError
+from tmk.metrics import Metrics
+from tmk.store import DirStore
+
+H = bytes(range(32))
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+LINE = "list the stuff lying around here"        # no command, no pronoun, no statement: a line only a brain understands, and sleep takes for no fact
+FACT_LINE = "show me the files, my editor is vim"
+FACT = "my editor is vim"
+
+
+class Runtime(FakeRuntime):
+    """The fake runtime with what Milestone 5 asks of the real one."""
+
+    def __init__(self):
+        super().__init__()
+        self.dirs = {"/": ["home/", "a.txt"], "/home": ["x"], "/other": []}
+        self.entries, self.build_tags, self.apart, self.apart_calls = [], {}, {"ok": True, "text": "int main() { return 0; }\n", "error": ""}, []
+
+    def run(self, cmd):
+        res = super().run(cmd)
+        if cmd.startswith("cd "):
+            self.where = cmd[3:].strip()
+        return res
+
+    def paths(self, prefix):
+        head = prefix[:prefix.rfind("/") + 1]
+        return [head + n for n in self.dirs.get(head.rstrip("/") or "/", []) if n.startswith(prefix[len(head):])]
+
+    def build(self, name, source, tag=None):
+        self.build_tags[name] = (tag, source)
+        if self.build_result["ok"]:
+            self.entries.append({"kind": "tas", "name": name, "source": source, **(tag or {})})
+        return super().build(name, source)
+
+    def tool_entries(self):
+        return [dict(e) for e in self.entries]
+
+    def run_apart(self, line):
+        self.apart_calls.append(line)
+        return self.apart
+
+
+class Router(FakeRouter):
+    def correct_last(self):
+        self.corrections += 1
+        return True
+
+
+class Evolution:
+    """What Cockpit asks of tmk.evo.Evolution: run(request, cancel, status), undo(name), rows()."""
+
+    def __init__(self):
+        self.requests, self.undone, self.block, self.started = [], [], False, threading.Event()
+        self.result = E.Result(True, [{"brain": "scripted", "verdict": "won", "why": "", "tokens": 90, "seconds": 0.5, "digest": "ab12"}], "ok", "Evolution of dice: won")
+        self.table = [{"run": 1, "time": 0, "tool": "dice", "brain": "scripted", "verdict": "won", "tokens": 90, "digest": "ab12", "promoted": True, "undone": False}]
+
+    def run(self, request, cancel, status=None):
+        self.requests.append(request)
+        status("every brain is writing")
+        if self.block:
+            self.started.set()
+            cancel.wait(5)
+            return E.Result(False, [], "cancelled", "Evolution cancelled: nothing was changed.")
+        return self.result
+
+    def undo(self, name=None):
+        self.undone.append(name)
+        return f"{name or 'dice'} is back as it was"
+
+    def rows(self):
+        return self.table
+
+
+@pytest.fixture
+def mk(tmp_path):
+    made = []
+
+    def build(*brains, runtime=None, root=None, evolution=None, layers=True, router=None):
+        rt, root = runtime or Runtime(), root or tmp_path
+        st = U.StateDir(str(root / "state"))
+        rx, mem, tr = (R.Reflexes(st, H), M.Memory(st, H), T.Trace(st, H)) if layers else (None, None, None)
+        ck = C.Cockpit(rt, router or Router(brains), DirStore(root / "docs"), None, rx, mem, tr,
+                       (lambda: (R.Reflexes(st, H), M.Memory(st, H))) if layers else None, evolution)
+        made.append(ck)
+        return ck, rt
+    yield build
+    for ck in made:
+        ck.close()
+
+
+def state(tmp_path):
+    return U.StateDir(str(tmp_path / "state"))
+
+
+def texts(ck, type_="output"):
+    return [e["text"] for e in ck.events() if e["type"] == type_]
+
+
+def errors(ck):
+    return texts(ck, "error")
+
+
+def fresh(tmp_path):
+    """The layers read again from the files."""
+    st = state(tmp_path)
+    return R.Reflexes(st, H), M.Memory(st, H), T.Trace(st, H)
+
+
+def teach(ck, n, line=LINE, cmds=("ls",)):
+    ck.router.brains[0].replies += [reply(*[run(c) for c in cmds])] * n
+    for _ in range(n):
+        assert ck.submit(line)["ok"]
+
+
+# ---- the trace: what is recorded -----------------------------------------------------------------------------------------------------
+def test_a_typed_line_leaves_one_record_with_the_folder_from_before_the_line(mk):
+    ck, rt = mk(FakeBrain("b", [reply(run("ls"))]))
+    ck.submit("cd /home")
+    ck.submit("ls")
+    ck.submit(LINE)
+    r = ck.trace.records()
+    assert [(x["line"], x["cwd"], x["cmds"], x["brain"], x["ok"], x["trust"], x["corrected"]) for x in r] == [
+        ("cd /home", "/", ["cd /home"], "", True, T.KEYBOARD, False),
+        ("ls", "/home", ["ls"], "", True, T.KEYBOARD, False),
+        (LINE, "/home", ["ls"], "b", True, T.KEYBOARD, False)]
+
+
+def test_a_reflex_a_memory_answer_and_a_dialect_line_are_recorded_with_no_brain(mk):
+    ck, rt = mk(FakeBrain("b", []))
+    teach(ck, 3)
+    ck.memory.tell("my editor is vim")
+    ck.submit(LINE)                                      # served by the reflex
+    ck.submit("what is my editor")                       # answered by memory
+    ck.submit("Get-ChildItem")                           # PowerShell for ls
+    got = [(x["line"], x["cmds"], x["brain"]) for x in ck.trace.records()][-3:]
+    assert got == [(LINE, ["ls"], ""), ("what is my editor", [], ""), ("Get-ChildItem", ["ls"], "")]
+
+
+def test_a_line_that_failed_is_recorded_not_ok(mk):
+    ck, rt = mk(FakeBrain("b", []))
+    ck.submit("nosuchcommand")
+    assert [(x["line"], x["ok"]) for x in ck.trace.records()] == [("nosuchcommand", False)]
+
+
+def test_a_forced_brain_line_is_recorded_without_its_question_mark(mk):
+    ck, rt = mk(FakeBrain("b", [reply(run("ls"))]))
+    ck.submit("?" + LINE)
+    assert [x["line"] for x in ck.trace.records()] == [LINE]
+
+
+def test_what_is_never_recorded(mk):
+    ck, rt = mk(FakeBrain("b", [reply(run("ls"))] * 3))
+    ck.submit(":help")                                                   # a meta line
+    ck.submit(":remember my cat is called Tom")
+    ck.submit("remember that my token is abc123 and ghp_abcdefghijklmnopqrstuvwxyz0123456789")   # refused as a secret
+    ck.submit("remember my password is hunter2")
+    ck.submit("fetch it", [])                                            # no attachment: this one is recorded (below)
+    ck.submit("what is in this", [Attachment("n.txt", "text/plain", b"hello")])      # an attachment
+    assert [x["line"] for x in ck.trace.records()] == ["fetch it"]
+    rt.outputs["dice"] = ""
+    ck.ui_event(*ui(ck, "Roll"))                                         # a UI callback
+    ck.ui_event(*ui(ck, "Explain"))                                      # an ask callback reaches a brain, still no record
+    assert [x["line"] for x in ck.trace.records()] == ["fetch it"]
+
+
+def ui(ck, label):
+    ck._emit_ui(PAYLOAD)
+    ev = next(e for e in reversed(ck.events()) if e["type"] == "ui")
+    block = {"Roll": 0, "Explain": 1}[label]
+    return ev["ui"], block, "click"
+
+
+def test_a_mini_app_and_a_cancelled_turn_leave_no_record(mk):
+    ck, rt = mk(FakeBrain("b", [reply(run("ls"))] * 3))
+    html = {"title": "App", "blocks": [{"type": "html", "html": "<p>x</p>", "callbacks": {"go": {"ask": "do {text}"}}}]}
+    ck._emit_ui(html)
+    uid = next(e["ui"] for e in ck.events() if e["type"] == "ui")
+    ck.ui_event(uid, 0, "go", {"text": "hello"})
+    rt.block = True
+    t = threading.Thread(target=ck.submit, args=("sleepy",))
+    t.start()
+    assert rt.started.wait(5)
+    assert ck.cancel()
+    t.join(5)
+    assert ck.trace.records() == []
+
+
+def test_an_answer_to_a_brain_question_is_not_a_record(mk):
+    ck, rt = mk(FakeBrain("b", [reply(run("ls"), say="which folder?"), reply(run("ls"))]))
+    ck.submit("list some folder")
+    ck.submit("the second one")
+    assert [x["line"] for x in ck.trace.records()] == ["list some folder"]
+
+
+def test_a_correction_marks_the_last_brain_record(mk):
+    ck, rt = mk(FakeBrain("b", [reply(run("ls")), reply(run("ls"))]))
+    ck.submit(LINE)
+    ck.submit("no, that is wrong")
+    assert ck.router.corrections == 1 and [x["corrected"] for x in ck.trace.records()] == [True, False]
+
+
+def test_without_a_trace_nothing_is_recorded_and_sleep_says_so(mk):
+    ck, rt = mk(FakeBrain("b", []), layers=False)
+    assert ck.submit("ls")["ok"] and not ck.submit(":sleep")["ok"] and "sleep needs" in errors(ck)[-1]
+    with pytest.raises(ValueError):
+        ck.start_sleep(1)
+
+
+# ---- when the trace is written -------------------------------------------------------------------------------------------------------
+def test_the_trace_is_written_a_few_seconds_after_a_turn_and_at_close(mk, tmp_path, monkeypatch):
+    monkeypatch.setattr(C, "TRACE_SAVE_SECONDS", 0.2)
+    ck, rt = mk(FakeBrain("b", []))
+    path = os.path.join(state(tmp_path).path, T.NAME)
+    ck.submit("ls")
+    assert not os.path.exists(path)                       # not on the turn's own time
+    deadline = time.monotonic() + 5
+    while not os.path.exists(path) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert [r["line"] for r in fresh(tmp_path)[2].records()] == ["ls"]
+    monkeypatch.setattr(C, "TRACE_SAVE_SECONDS", 60)
+    ck.submit("pwd")
+    ck.close()                                            # what the timer has not written yet
+    assert [r["line"] for r in fresh(tmp_path)[2].records()] == ["ls", "pwd"]
+
+
+# ---- :forget reaches the trace -------------------------------------------------------------------------------------------------------
+def test_forget_erases_the_trace_file_before_memory_and_a_failed_write_forgets_nothing(mk, tmp_path, monkeypatch):
+    ck, rt = mk(FakeBrain("b", [reply(say="ok")]))
+    ck.submit(f":remember {FACT}")
+    ck.submit(FACT_LINE)
+    ck.submit("ls")
+    assert len(ck.trace.records()) == 2
+    real = ck.trace._file.save
+
+    def full(doc):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(ck.trace._file, "save", full)
+    assert not ck.submit(":forget my editor")["ok"] and "not forgotten" in errors(ck)[-1] and "try again" in errors(ck)[-1]
+    assert ck.memory.answer("my editor") == FACT                       # memory is changed last
+    monkeypatch.setattr(ck.trace._file, "save", real)
+    assert ck.submit(":forget my editor")["ok"] and ck.memory.answer("my editor") is None
+    rx, mem, tr = fresh(tmp_path)
+    assert [r["line"] for r in tr.records()] == ["ls"] and mem.answer("my editor") is None
+    assert FACT not in open(os.path.join(state(tmp_path).path, T.NAME), errors="replace").read()
+
+
+def test_forgetting_a_learned_line_drops_its_records_too(mk, tmp_path):
+    ck, rt = mk(FakeBrain("b", []))
+    teach(ck, 3)
+    ck.submit("ls")
+    assert ck.submit(f":forget {LINE}")["ok"]
+    assert ck.reflexes.list() == [] and [r["line"] for r in fresh(tmp_path)[2].records()] == ["ls"]
+
+
+# ---- sleep ----------------------------------------------------------------------------------------------------------------------------
+def test_the_criterion_two_answers_then_sleep_then_no_brain_even_after_reopening(mk, tmp_path):
+    brain = FakeBrain("b", [])
+    ck, rt = mk(brain)
+    teach(ck, 2)
+    assert ck.reflexes.live() == 0 and len(brain.calls) == 2
+    brain.replies.append(reply(run("ls")))                           # the third answer, asked for while the user is away
+    assert ck.submit(":sleep")["ok"]
+    assert "1 reflex live" in texts(ck)[-1] and len(brain.calls) == 3 and ck.telemetry()["brain_calls"] == 3
+    assert ck.submit(LINE)["ok"] and len(brain.calls) == 3          # served by the reflex
+    assert ck.close() is None
+    ck2, rt2 = mk(FakeBrain("b", []), root=tmp_path)                # the same state dir, opened again
+    assert ck2.submit(LINE)["ok"] and ck2.router.brains[0].calls == [] and "ran ls" in texts(ck2)[-1]
+
+
+def test_sleep_asks_the_brain_the_router_puts_first_and_says_what_it_learned_in_a_table_free_line(mk):
+    first, second = FakeBrain("first", [reply(run("ls"))]), FakeBrain("second", [])
+    ck, rt = mk(first, second)
+    first.replies = [reply(run("ls"))] * 2
+    for _ in range(2):
+        ck.submit(LINE)
+    first.replies.append(reply(run("ls")))
+    ck.submit(":sleep")
+    assert len(first.calls) == 3 and second.calls == []
+
+
+def test_a_sleep_with_nothing_to_do_says_so(mk):
+    ck, rt = mk(FakeBrain("b", []))
+    assert ck.submit(":sleep")["ok"] and texts(ck)[-1].startswith("sleep: nothing learned")
+
+
+def test_a_transport_failure_of_the_sleep_brain_is_scored_an_answer_is_not(mk):
+    brain = FakeBrain("b", [BrainError("transport: connection refused"), reply(say="")])
+    ck, rt = mk(brain)
+    ev = threading.Event()
+    with pytest.raises(BrainError):
+        ck._sleep_ask("p", ev)
+    assert ck.router.records == [("b", "command", False, "transport: connection refused")]
+    assert ck._sleep_ask("p", ev)[0] == "b" and len(ck.router.records) == 1 and ck.telemetry()["brain_calls"] == 2
+    with pytest.raises(BrainError, match="no brain"):
+        mk(layers=True)[0]._sleep_ask("p", ev)
+
+
+def test_the_listing_of_a_folder_does_not_run_the_kernel(mk):
+    ck, rt = mk(FakeBrain("b", []))
+    assert ck._folder("/home") == ["x"] and ck._folder("/") == ["home/", "a.txt"] and ck._folder("/gone") is None and ck._folder("/home/gone") is None
+    assert rt.calls == []
+
+
+def test_a_fact_a_brain_quotes_from_a_typed_line_is_remembered_by_sleep(mk, tmp_path):
+    brain = FakeBrain("b", [reply(say="ok")])
+    ck, rt = mk(brain)
+    ck.submit(FACT_LINE)
+    brain.replies.append(json.dumps({"say": "", "actions": [{"kind": "remember", "text": FACT}]}))
+    assert ck.submit(":sleep")["ok"] and "1 fact remembered" in texts(ck)[-1]
+    assert fresh(tmp_path)[1].answer("my editor") == FACT and ck.telemetry()["memories"] == 1
+
+
+def test_sleep_keeps_memory_as_it_reports_on_a_full_disk(mk, tmp_path, monkeypatch):
+    brain = FakeBrain("b", [reply(say="ok")])
+    ck, rt = mk(brain)
+    ck.submit(FACT_LINE)
+    brain.replies.append(json.dumps({"say": "", "actions": [{"kind": "remember", "text": FACT}]}))
+
+    def full(path, data, mode=None):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr("tmk.assoc.atomic_write", full)
+    assert ck.submit(":sleep")["ok"] and "memory not saved" in texts(ck)[-1] and "0 fact" not in texts(ck)[-1]
+    assert ck.memory.count() == 0 and len(ck.trace.records()) == 1
+
+
+# ---- the idle loop and the user ------------------------------------------------------------------------------------------------------
+def idle(ck, seconds=0):
+    """An IdleLoop of the cockpit that is not started: the test calls step() itself."""
+    ck._idle = S.IdleLoop(ck._sleeper, seconds, notify=ck._status)
+    return ck._idle
+
+
+def test_a_line_typed_during_an_idle_pass_is_served_at_once_and_the_pass_writes_nothing(mk, tmp_path):
+    brain = FakeBrain("b", [])
+    ck, rt = mk(brain)
+    teach(ck, 2)
+    ck.reflexes.save()
+    before = open(os.path.join(state(tmp_path).path, R.NAME), "rb").read()
+    brain.replies.append("BLOCK")                          # the pass waits for the answer until the user is back
+    loop = idle(ck)
+    t = threading.Thread(target=loop.step)
+    t.start()
+    assert brain.asked.wait(5)
+    t0 = time.monotonic()
+    done = ck.submit("ls")
+    assert done["ok"] and time.monotonic() - t0 < 2 and "ran ls" in texts(ck)[-1]
+    t.join(5)
+    assert not t.is_alive()
+    assert any("stopped, you were back" in e["text"] for e in ck.events() if e["type"] == "status")
+    assert open(os.path.join(state(tmp_path).path, R.NAME), "rb").read() == before and ck.reflexes.live() == 0
+
+
+def test_a_turn_waits_a_moment_for_a_commit_but_two_turns_are_busy(mk):
+    ck, rt = mk(FakeBrain("b", []))
+    inside, release = threading.Event(), threading.Event()
+    t = threading.Thread(target=ck._commit, args=(lambda: (inside.set(), release.wait(5)),))
+    t.start()
+    assert inside.wait(5)
+    threading.Timer(0.2, release.set).start()
+    assert ck.submit("ls")["ok"]                          # no Busy: the commit held the lock for a moment
+    t.join(5)
+    rt.block = True
+    turn = threading.Thread(target=ck.submit, args=("sleepy",))
+    turn.start()
+    assert rt.started.wait(5)
+    with pytest.raises(C.Busy):
+        ck.submit("ls")
+    assert ck._commit(lambda: 1 / 0) is False             # a commit gives up when a turn is on
+    ck.cancel()
+    turn.join(5)
+
+
+def test_a_typed_line_a_ui_event_and_cancel_all_touch_the_idle_loop(mk):
+    ck, rt = mk(FakeBrain("b", []))
+    loop = idle(ck, 1000)
+    touched = []
+    loop.touch = lambda: touched.append(1)
+    ck.submit("ls")
+    ck._emit_ui(PAYLOAD)
+    uid = next(e["ui"] for e in ck.events() if e["type"] == "ui")
+    n = len(touched)
+    ck.ui_event(uid, 0, "click")
+    ck.cancel()
+    assert n >= 2 and len(touched) >= n + 3
+
+
+def test_a_forget_wins_over_a_pass_that_is_asking_a_brain(mk, tmp_path):
+    brain = FakeBrain("b", [reply(say="ok")])
+    ck, rt = mk(brain)
+    ck.submit(f":remember {FACT}")
+    ck.submit(FACT_LINE)
+    gate = threading.Event()
+    answer = json.dumps({"say": "", "actions": [{"kind": "remember", "text": FACT}]})
+
+    class Slow(FakeBrain):
+        def ask(self, system, prompt, attachments=(), cancel=None):
+            self.asked.set()
+            gate.wait(5)
+            return answer
+    ck.router.brains[0] = slow = Slow("b", [])
+    cancel = threading.Event()
+    box = []
+    t = threading.Thread(target=lambda: box.append(ck._sleeper.run(cancel)))     # a pass nobody touches: the forget alone must stop it
+    t.start()
+    assert slow.asked.wait(5)
+    assert ck.submit(":forget my editor")["ok"]
+    gate.set()
+    t.join(5)
+    assert ck.memory.answer("my editor") is None and fresh(tmp_path)[1].answer("my editor") is None
+    assert fresh(tmp_path)[2].records() == [] and box and "1 fact" not in box[0].text
+
+
+def test_an_idle_pass_that_did_nothing_says_nothing_and_one_that_learned_says_so_outside_a_turn(mk):
+    brain = FakeBrain("b", [])
+    ck, rt = mk(brain)
+    loop = idle(ck)
+    assert loop.step() is False and [e for e in ck.events() if e["type"] == "status"] == []      # no records: no work
+    teach(ck, 2)
+    brain.replies.append(reply(run("ls")))
+    turns = ck._turn
+    assert loop.step() is True
+    said = [e for e in ck.events() if e["type"] == "status" and e["text"].startswith("sleep")]
+    assert len(said) == 1 and "1 reflex live" in said[0]["text"] and ck._turn == turns and "working" not in said[0]
+
+
+def test_a_sleep_status_outside_a_turn_is_not_a_turn_for_the_stats_panel(mk):
+    ck, rt = mk(FakeBrain("b", []))
+    ck.submit("ls")
+    m = Metrics(ck)
+    before = m.snapshot()["turns"]
+    ck._status("sleep: 1 reflex live (1 brain call)")
+    ck._status("sleep: nothing", working=False)
+    assert m.snapshot()["turns"] == before
+    m.close()
+
+
+def test_telemetry_says_whether_sleep_is_on(mk):
+    ck, rt = mk(FakeBrain("b", []))
+    assert ck.telemetry()["sleep"] == "off"
+    ck.start_sleep(1000)
+    assert ck.telemetry()["sleep"] == "waiting"
+    ck._idle._mark -= 10 ** 6
+    assert ck.telemetry()["sleep"] == "asleep"
+
+
+def test_close_stops_the_loop_before_it_saves_the_layers(mk):
+    ck, rt = mk(FakeBrain("b", []))
+    ck.start_sleep(1000)
+    order = []
+    stop, save = ck._idle.stop, ck.memory.save
+    ck._idle.stop = lambda *a: (order.append("stop"), stop(*a))
+    ck.memory.save = lambda: (order.append("save"), save())
+    ck.close()
+    assert order[:2] == ["stop", "save"] and not ck._idle._thread.is_alive()
+
+
+def test_sleep_minutes_below_one_are_refused_and_help_lists_the_option():
+    for bad in ("0", "-3"):
+        r = subprocess.run([sys.executable, os.path.join(ROOT, "run.py"), "--tui", "--sleep", bad], capture_output=True, text=True, timeout=60)
+        assert r.returncode == 2 and "at least 1" in r.stderr
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "run.py"), "--sleep", "5"], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 2 and "--tui or --ui" in r.stderr
+    assert "--sleep MINUTES" in subprocess.run([sys.executable, os.path.join(ROOT, "run.py"), "--help"], capture_output=True, text=True, timeout=60).stdout
+
+
+# ---- only a typed line reaches the tools --------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("line", [":sleep", ":evolve dice", ":devolve dice", ":compile x /f", ":evolution"])
+def test_a_brain_action_or_a_ui_callback_cannot_reach_the_meta_lines(mk, line):
+    evo = Evolution()
+    brain = FakeBrain("b", [reply(run(line)), *[reply(say="no")] * 6])
+    ck, rt = mk(brain, evolution=evo)
+    ck.submit(LINE)                                       # the kernel does not know it: the brain is asked to fix it
+    payload = {"title": "x", "blocks": [{"type": "button", "label": "go", "on_click": {"run": line}}]}
+    ck._emit_ui(payload)
+    uid = next(e["ui"] for e in ck.events() if e["type"] == "ui")
+    ck.ui_event(uid, 0, "click")
+    assert rt.calls.count(line) == 2
+    assert evo.requests == [] and evo.undone == [] and rt.apart_calls == [] and rt.builds == [] and ck.telemetry()["brain_calls"] == len(brain.calls)
+    assert all(not c.startswith(":") or c == line for c in rt.calls)    # the kernel got it as an unknown command, nothing else ran
+    assert not any("sleep:" in t for t in texts(ck))
+
+
+# ---- :evolve, :evolution, :devolve --------------------------------------------------------------------------------------------------
+def test_evolve_is_a_turn_with_status_lines_a_table_and_a_text(mk):
+    evo = Evolution()
+    ck, rt = mk(FakeBrain("b", []), evolution=evo)
+    assert ck.submit(":evolve dice")["ok"]
+    assert evo.requests == [E.Request("dice", "", ())] and texts(ck)[-1] == "Evolution of dice: won"
+    assert any(e["type"] == "status" and e["text"] == "every brain is writing" and e["working"] for e in ck.events())
+    table = next(e for e in ck.events() if e["type"] == "ui")
+    assert table["payload"]["blocks"][0]["rows"] == [["scripted", "won", 90, 0.5, ""]] and table["view"] == "evolve"
+    assert ck.trace.records() == []                       # a meta line
+
+
+def test_a_new_tool_form_reaches_evolution_and_nonsense_gets_a_usage_line(mk):
+    evo = Evolution()
+    ck, rt = mk(FakeBrain("b", []), evolution=evo)
+    assert ck.submit(":evolve twice double a number -- twice 4 => 8 -- twice 5 => 10")["ok"]
+    assert evo.requests[0].name == "twice" and evo.requests[0].examples == (("twice 4", "8"), ("twice 5", "10"))
+    for bad in ("", "2bad", "x do something", "x do something -- no arrow here", "x -- a => b", "x " + "y " * 2000 + "-- a => b -- c"):
+        n = len(evo.requests)
+        assert not ck.submit(f":evolve {bad}")["ok"] and "usage: :evolve NAME" in errors(ck)[-1]
+        assert len(evo.requests) == n
+
+
+def test_ctrl_c_cancels_an_evolution(mk):
+    evo = Evolution()
+    evo.block = True
+    ck, rt = mk(FakeBrain("b", []), evolution=evo)
+    box = []
+    t = threading.Thread(target=lambda: box.append(ck.submit(":evolve dice")))
+    t.start()
+    assert evo.started.wait(5)
+    assert ck.cancel()
+    t.join(5)
+    assert box[0]["cancelled"] and not box[0]["ok"]
+
+
+def test_evolution_and_devolve(mk):
+    evo = Evolution()
+    ck, rt = mk(FakeBrain("b", []), evolution=evo)
+    assert ck.submit(":evolution")["ok"] and "dice" in texts(ck)[-1] and "installed" in texts(ck)[-1]
+    assert ck.submit(":devolve")["ok"] and ck.submit(":devolve dice")["ok"] and evo.undone == [None, "dice"]
+    assert texts(ck)[-1] == "dice is back as it was" and not ck.submit(":devolve a b")["ok"]
+    evo.table = []
+    ck.submit(":evolution")
+    assert "no evolution yet" in texts(ck)[-1]
+
+
+def test_evolution_off_says_so(mk):
+    ck, rt = mk(FakeBrain("b", []))
+    for line in (":evolve dice", ":evolution", ":devolve"):
+        assert not ck.submit(line)["ok"] and "evolution is off" in errors(ck)[-1]
+
+
+# ---- :compile ------------------------------------------------------------------------------------------------------------------------
+def test_compile_builds_the_compiler_once_then_the_tool_from_its_output(mk):
+    ck, rt = mk(FakeBrain("b", []))
+    assert ck.submit(":compile sq /home/sq.txt")["ok"]
+    assert rt.build_tags["pseudo"][0] == {"pack": "pseudo"} and rt.build_tags["pseudo"][1].startswith("/* pseudo")
+    assert rt.build_tags["sq"] == (None, "int main() { return 0; }\n") and rt.apart_calls == ['pseudo "/home/sq.txt"']
+    assert any("pseudocode compiler" in t for t in texts(ck)) and "built sq from /home/sq.txt" in texts(ck)[-1]
+    assert ck.submit(":compile sq2 f.txt")["ok"] and [n for n in rt.builds].count("pseudo") == 1       # the compiler is there already
+    assert rt.calls == [] and ck.trace.records() == []                                                 # nothing ran as a user line
+
+
+def test_a_compile_error_is_the_one_line_the_compiler_printed_and_builds_nothing(mk):
+    ck, rt = mk(FakeBrain("b", []))
+    rt.apart = {"ok": True, "text": "pseudo: line 3: unknown name 'x'\n", "error": ""}
+    assert not ck.submit(":compile sq f.txt")["ok"] and errors(ck)[-1] == "pseudo: line 3: unknown name 'x'"
+    assert "sq" not in rt.build_tags
+    rt.apart = {"ok": True, "text": "", "error": ""}
+    assert not ck.submit(":compile sq f.txt")["ok"] and "printed nothing" in errors(ck)[-1]
+    rt.apart = {"ok": False, "text": "", "error": "cancelled"}
+    assert not ck.submit(":compile sq f.txt")["ok"] and errors(ck)[-1] == "cancelled"
+
+
+def test_a_tool_named_pseudo_that_is_not_the_packs_is_never_replaced(mk):
+    ck, rt = mk(FakeBrain("b", []))
+    rt.entries.append({"kind": "tas", "name": "pseudo", "source": "mine"})
+    rt.cmds.add("pseudo")
+    assert not ck.submit(":compile sq f.txt")["ok"] and "in the way" in errors(ck)[-1] and rt.builds == [] and rt.apart_calls == []
+    rt.entries.clear()          # a base command of that name
+    assert not ck.submit(":compile sq f.txt")["ok"] and "command of the kernel" in errors(ck)[-1] and rt.builds == []
+
+
+def test_compile_quotes_a_file_name_and_refuses_what_it_cannot(mk):
+    ck, rt = mk(FakeBrain("b", []))
+    assert ck.submit(':compile sq /my files/a "b".txt')["ok"] and rt.apart_calls == ['pseudo "/my files/a \\"b\\".txt"']
+    for line in (":compile", ":compile sq", ":compile Bad f", ":compile sq " + "f" * 300):
+        assert not ck.submit(line)["ok"]
+    assert len(rt.apart_calls) == 1
+
+
+def test_a_failed_build_of_the_output_is_reported_with_its_stage(mk):
+    ck, rt = mk(FakeBrain("b", []))
+    ck.submit(":compile ok1 f.txt")
+    rt.build_result = {"ok": False, "stage": "tc", "error": "line 2: bad", "post": None}
+    assert not ck.submit(":compile sq f.txt")["ok"] and "tc: line 2: bad" in errors(ck)[-1]
+
+
+# ---- :help, completion -----------------------------------------------------------------------------------------------------------------
+def test_help_and_completion_know_the_new_lines(mk):
+    ck, rt = mk(FakeBrain("b", []), evolution=Evolution())
+    rt.grown = {"dice"}
+    for word in (":sleep", ":evolve", ":evolution", ":devolve", ":compile"):
+        assert word in C.HELP
+    assert ck.complete(":ev") == [":evolution", ":evolve"] and ck.complete(":sl") == [":sleep"] and ck.complete(":co") == [":compile"]
+    assert ck.complete(":evolve di") == ["dice"] and ck.complete(":devolve d") == ["dice"] and ck.complete(":compile sq a") == ["a.txt"]
+    from tmk import panels
+    rows = panels._cockpit_rows(C.HELP)
+    assert all(r[0] == "pair" for r in rows if r[1].startswith(":")) and {":sleep", ":compile NAME FILE", ":evolution"} <= {r[1] for r in rows}
+
+
+def test_the_web_page_shows_a_status_outside_a_turn_as_a_line():
+    assert 'if (!busy) { add("note", ev.text); break; }' in open(os.path.join(ROOT, "tmk", "web", "app.js")).read()
+
+
+# ---- the real engine -----------------------------------------------------------------------------------------------------------------
+real = pytest.mark.skipif(not os.path.exists(os.path.join(ROOT, "build-out", "microkernel.bin")), reason="run ./build.sh first")

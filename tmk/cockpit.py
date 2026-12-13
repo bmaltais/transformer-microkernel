@@ -89,7 +89,7 @@ HELP = """Type a command (ls -al, Get-ChildItem, cat f), plain English, or ! to 
 :pin NAME      pin the last UI        :unpin NAME  remove a pin
 :brains        scorecard per brain    :stats       live telemetry
 :notes         what brains saved      :help        this text
-:remember TEXT keep a fact            :recall WORDS  what is remembered about them
+:remember TEXT  keep a fact           :recall WORDS  what is remembered about them
 :forget WHAT   forget a fact (id, subject or whole text) or a learned line
 :memory        facts kept             :reflexes    lines answered without a brain
 :sleep         learn from recent turns (reflexes and facts) now; --sleep MINUTES does it when you are away
