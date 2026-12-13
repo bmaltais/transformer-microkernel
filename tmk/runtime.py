@@ -625,17 +625,19 @@ class Runtime:
         if busy:
             self.cancel()
         with self._lock:
+            result = {}
             try:
                 if self._npend and not self.shell.sh.dead:
                     self._sync()   # a dead engine cannot: the pending lines bring the session back at the next open
+            except Exception:  # noqa: BLE001  closing never raises: a failed sync leaves the pending lines, which the next open runs again
+                pass
+            try:
+                result = self.shell.sh.close(sync=False)
+            except (RuntimeError, OSError):   # the engine is gone already (a terminal's Ctrl+C reaches it too): all is saved
+                self.shell.sh.kill()
             finally:
-                try:
-                    return self.shell.sh.close(sync=False)
-                except (RuntimeError, OSError):   # the engine is gone already (a terminal's Ctrl+C reaches it too): all is saved
-                    self.shell.sh.kill()
-                    return {}
-                finally:
-                    self._release()
+                self._release()
+            return result
 
     def __enter__(self):
         return self
