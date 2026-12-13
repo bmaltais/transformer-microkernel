@@ -172,7 +172,9 @@ class Console:
                 raise RuntimeError("console is closed")
             if self.state is not None and self.live_shell.halted is not None:
                 self.log("[the engine reached its token limit: restarted from the saved files]")
-                self.sh.close()
+                if self.evolve and self.sh.pool:
+                    self.sh.pool.stop()
+                self.live_shell.kill()   # everything is saved; close() would read the whole trace back
                 self._start(self.opts, getattr(self.opts, "threads", 1))
             if self.evolve:
                 st = self.sh.run(line)
