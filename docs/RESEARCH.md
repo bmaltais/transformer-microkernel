@@ -17,11 +17,12 @@ Each entry names the one mechanism we take and where our setting differs. Every 
 
 | Paper | What it shows | What we take | Status |
 |---|---|---|---|
-| Percepta, Tzamos et al., 2026, [Can LLMs be computers?](https://www.percepta.ai/blog/can-llms-be-computers) and [Constructing an LLM-computer](https://www.percepta.ai/blog/constructing-llm-computer); code: [transformer-vm](https://github.com/Percepta-Core/transformer-vm) | A transformer whose weights are computed, not trained, can run a WebAssembly VM, with a 2D convex-hull KV cache for O(log n) lookups. | The premise: a program compiled into exact weights. `base.tmk` is the same idea with a Unix-like kernel instead of a WASM VM. We do not use their VM or cache. | used now (premise) |
-| Futamura, 1971 (English reprint 1999), [Partial Evaluation of Computation Process--An Approach to a Compiler-Compiler](https://doi.org/10.1023/A:1010095604496), Higher-Order and Symbolic Computation 12(4) | Specializing an interpreter to a fixed program gives a compiler (the first Futamura projection). | The bake step: the interpreter is fixed, the program is specialized into weights. Also the reason `tc` can be small. | used now (bake); planned for Milestone 5 (compilers grown in `user-code.tmk`) |
+| Percepta, Tzamos et al., 2026, [Can LLMs be computers?](https://www.percepta.ai/blog/can-llms-be-computers) and [Constructing an LLM-computer](https://www.percepta.ai/blog/constructing-llm-computer); code: [transformer-vm](https://github.com/Percepta-Core/transformer-vm) | A transformer whose weights are computed, not trained, can run a WebAssembly VM, with a 2D convex-hull KV cache for O(log n) lookups. | The base we build on: their VM and compiler are vendored in `vendor/transformer-vm`, our kernel is baked into that machine's weights, and the engine runs the same convex-hull attention in its own faster code (`engine/fast_head.h`). | used now |
+| Rick Blalock, [A computer inside transformer weights](https://www.rickblalock.dev/scratch-notes/a-computer-inside-transformer-weights/) (weightbox) | An experiment in putting a small computer inside transformer weights. | The inspiration for a kernel in weights (see `NOTICE`). | used now (idea) |
+| Futamura, 1971 (English reprint 1999), [Partial Evaluation of Computation Process--An Approach to a Compiler-Compiler](https://doi.org/10.1023/A:1010095604496), Higher-Order and Symbolic Computation 12(4) | Specializing an interpreter to a fixed program gives a compiler (the first Futamura projection). | The bake step: the interpreter is fixed, the program is specialized into weights. | used now (bake); planned for Milestone 5 (compilers grown in `user-code.tmk`) |
 
-Different from the sources: Percepta's text says the weights are constructed analytically, as ours are. Their blog posts
-give no weights or training data, so we cannot compare outputs, only designs.
+Different from the sources: upstream solves one MILP over the whole program; we solve it once on a small template and expand it
+(`tmk/bake.py`), and we splice new code into a running session.
 
 ## Milestone 3: cockpit and multi-brain router
 
@@ -65,12 +66,7 @@ Different from the sources: self-generated data can degrade a model. Every `evo.
 (executor, tests or the user), as the issue says. Sleep-time Compute is about prompts, not weights: we only use the
 scheduling idea.
 
-## Not confirmed
+## Not fully read
 
-- **Rick Blalock's weightbox.** No page named "weightbox" was found. A search turned up his X post (rblalock) about
-  baking a tiny Unix kernel into transformer weights, but X returned an error and the text was not read in full, so it
-  is not cited. Add the link here when the owner confirms the project's URL.
-- **"Percepta's transformer-vm posts".** Two posts exist (linked above). The second was dated 2026-03-25; the
-  [transformer-vm](https://github.com/Percepta-Core/transformer-vm) README listed it as "coming soon", so its content
-  was not read beyond the title and date.
-- **Percepta authors.** Only Christos Tzamos is named on the first post, "together with others". The list is not complete.
+- Percepta's second post, "Constructing an LLM-computer": title and date only. Their first post names only Christos Tzamos, so the
+  author list above is not complete.
