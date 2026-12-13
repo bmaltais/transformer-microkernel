@@ -1,0 +1,206 @@
+"""ui.tmk: what the cockpit shows. The apps (windows that are data: state, a view, handlers; tmk/apps.py), the function keys, the layout of
+the page and what opens at start. A TMK2 PACK layer in the root of the state dir, mode 0600, one canonical JSON document (tmk/livelayer.py
+holds what it shares with style.tmk: the change, the rollback slot per change, undo, the quarantine of a damaged file, poll).
+
+  {"subtype": "ui", "version": 1,
+   "apps": {NAME: {"def": {the app definition}, "by": "user"|"host"|"brain:X", "web": false}},
+   "config": {"keys": {"f7": "app:sysmon"}, "layout": {"web": "split"|"desktop", "side": 20..60, "panes": [NAME ...]}, "autostart": [NAME|"pin:NAME" ...]}}
+
+`config` is strict and every key is optional; config / keys() / layout fill in the defaults. A key is f2..f9 (F1 always helps, F10 always
+quits) and goes to help stats canvas brains layers apps quit, `app:NAME`, `pin:NAME` or `none`. An app is checked by tmk.apps.validate_app,
+and a new or changed one by its trial (tmk.apps.trial) before anything is written; both are imported when first needed and can be handed in
+(`validate=`, `trial=`). An entry that fails validation in a document that is otherwise good (an older or newer build wrote it) stays in the
+file and is not offered, with a note: a bad app can never take the others, or the cockpit's UI, with it. `web` says that text from the web
+shaped the app; put_app() without it clears the tag. The manifest offers one panel per app, one hotkey per mapped key and one rule per
+layout / autostart setting that is present, with who changed what and why."""
+
+from __future__ import annotations
+
+import copy
+import re
+from dataclasses import dataclass
+
+from .livelayer import LiveError, LiveLayer, keys_in, merge, one_line, whole, word
+from .manifest import Capability
+
+NAME = "ui.tmk"
+APP_NAME = re.compile(r"[a-z][a-z0-9_]{0,15}")
+PIN_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,31}")
+BUILTINS = ("help", "stats", "canvas", "brains", "layers", "apps", "quit")
+KEY_NAMES = tuple(f"f{i}" for i in range(2, 10))
+DEFAULT_KEYS = {"f1": "help", "f2": "stats", "f3": "canvas", "f4": "brains", "f5": "layers", "f6": "apps", "f7": "none", "f8": "none",
+                "f9": "none", "f10": "quit"}
+DEFAULT_LAYOUT = {"web": "split", "side": 30, "panes": []}
+MAX_APPS, MAX_LISTED = 32, 8
+SUMMARY = ("What the cockpit shows: the apps (windows with their own state and view), the function keys, the layout of the page and what "
+           "opens at start. :undo-ui goes back one change.")
+
+
+class UILayerError(LiveError):
+    """A refused change, or a file that could not be written: one plain sentence."""
+
+
+@dataclass(frozen=True)
+class Entry:
+    definition: dict
+    by: str         # user, host or brain:NAME
+    web: bool       # text from the web shaped it
+
+
+def _target(v):
+    if isinstance(v, str) and (v in BUILTINS or v == "none" or (v.startswith("app:") and APP_NAME.fullmatch(v[4:]))
+                               or (v.startswith("pin:") and PIN_NAME.fullmatch(v[4:]))):
+        return v
+    raise ValueError("a key goes to " + ", ".join(BUILTINS) + ", app:NAME, pin:NAME or none")
+
+
+def _names(what, v, one):
+    if not isinstance(v, list) or len(v) > MAX_LISTED or len(set(map(str, v))) != len(v) or not all(one(x) for x in v):
+        raise ValueError(f"{what} must be a list of at most {MAX_LISTED} different names")
+    return v
+
+
+def _config(cfg):
+    keys_in("config", cfg, ("keys", "layout", "autostart"))
+    keys = cfg.get("keys", {})
+    if isinstance(keys, dict) and {"f1", "f10"} & set(keys):
+        raise ValueError("F1 always opens help and F10 always quits")
+    for t in keys_in("keys", keys, KEY_NAMES).values():
+        _target(t)
+    layout = keys_in("layout", cfg.get("layout", {}), DEFAULT_LAYOUT)
+    if "web" in layout:
+        word("layout web", layout["web"], ("split", "desktop"))
+    if "side" in layout:
+        whole("layout side", layout["side"], 20, 60)
+    if "panes" in layout:
+        _names("layout panes", layout["panes"], lambda x: isinstance(x, str) and APP_NAME.fullmatch(x))
+    if "autostart" in cfg:
+        _names("autostart", cfg["autostart"], lambda x: isinstance(x, str) and (APP_NAME.fullmatch(x) or (x.startswith("pin:") and PIN_NAME.fullmatch(x[4:]))))
+
+
+def _check(doc):
+    keys_in("the document", doc, ("subtype", "version", "apps", "config"))
+    apps = doc.get("apps")
+    if not isinstance(apps, dict) or len(apps) > MAX_APPS or "config" not in doc:
+        raise ValueError(f"the document needs apps (at most {MAX_APPS}) and config")
+    for n, e in apps.items():
+        if not APP_NAME.fullmatch(str(n)):
+            raise ValueError("an app name is a lowercase letter and up to 15 letters, digits or _")
+        keys_in(f"app {n}", e, ("def", "by", "web"))
+        if not (isinstance(e.get("def"), dict) and isinstance(e.get("by"), str) and re.fullmatch(r"user|host|brain:[A-Za-z0-9_.-]{1,40}", e["by"])
+                and type(e.get("web")) is bool):
+            raise ValueError(f"app {n} needs a def (an object), by (user, host or brain:NAME) and web (true or false)")
+    _config(doc["config"])
+
+
+def _about(e):
+    return one_line(e["def"].get("about", "")) if isinstance(e["def"].get("about"), str) else ""
+
+
+def _capabilities(doc):
+    caps = [Capability("panel", n, f":app {n}", _about(e)) for n, e in sorted(doc["apps"].items())]
+    cfg = doc["config"]
+    caps += [Capability("hotkey", k.upper(), f":key {k.upper()} {t}", "does nothing" if t == "none" else f"opens {t}")
+             for k, t in sorted(cfg.get("keys", {}).items())]
+    if layout := cfg.get("layout"):
+        caps.append(Capability("rule", "desk layout", f":layout {layout.get('web', DEFAULT_LAYOUT['web'])}",
+                               one_line(", ".join(f"{k} {v if not isinstance(v, list) else ' '.join(v)}" for k, v in layout.items()))))
+    if cfg.get("autostart"):
+        caps.append(Capability("rule", "desk autostart", ":apps", one_line("opens at start: " + ", ".join(cfg["autostart"]))))
+    return tuple(caps)
+
+
+def _refuse(what, call, *args):
+    """call(*args) with every failure as a ValueError that names `what`: another module's bug must not take the layer down."""
+    try:
+        return call(*args)
+    except ValueError as e:
+        raise ValueError(f"{what}: {e}") from None
+    except Exception as e:   # noqa: BLE001 - a validator or a trial that crashes refuses the app, nothing else
+        raise ValueError(f"{what}: could not be checked ({type(e).__name__})") from None
+
+
+class UILayer(LiveLayer):
+    """The ui.tmk of one state dir. `validate(defn)` raises ValueError for a definition that is not an app, `trial(defn)` lists what goes
+    wrong when it runs; both default to tmk.apps."""
+    Error = UILayerError
+
+    def __init__(self, state, base_abi, validate=None, trial=None):
+        self._validate, self._trial, self._offered = validate, trial, {}
+        super().__init__(state, base_abi, NAME, "ui", {"apps": {}, "config": {}}, _check, SUMMARY, _capabilities)
+
+    def _checkers(self):
+        if self._validate is None or self._trial is None:
+            from . import apps
+            self._validate, self._trial = self._validate or apps.validate_app, self._trial or apps.trial
+        return self._validate, self._trial
+
+    def _reindex(self):
+        validate, _ = self._checkers()
+        offered, bad = {}, []
+        for n, e in self._doc["apps"].items():
+            try:
+                _refuse(f"app {n}", validate, e["def"])
+                offered[n] = Entry(copy.deepcopy(e["def"]), e["by"], e["web"])
+            except ValueError as err:
+                bad.append(str(err))
+        self._offered = offered
+        self._problems = ("not offered: " + "; ".join(bad)) if bad else ""
+
+    def _check_change(self, old, new):
+        validate, trial = self._checkers()
+        for n, e in new["apps"].items():
+            if n in old["apps"] and old["apps"][n]["def"] == e["def"]:
+                continue
+            _refuse(f"app {n} is refused", validate, e["def"])
+            if problems := _refuse(f"app {n} is refused", trial, e["def"]):
+                raise UILayerError(f"app {n} is refused: its trial failed ({one_line(problems[0], 120)})")
+
+    # ---- reading ---------------------------------------------------------------------------------------------------------------
+    def apps(self):
+        """name -> Entry of the apps that can be offered (a fresh copy)."""
+        with self._lock:
+            return copy.deepcopy(self._offered)
+
+    @property
+    def config(self):
+        """The config as it is used: the document's, with the defaults filled in."""
+        with self._lock:
+            cfg = self._doc["config"]
+        return {"keys": {**DEFAULT_KEYS, **copy.deepcopy(cfg.get("keys", {}))}, "layout": {**copy.deepcopy(DEFAULT_LAYOUT), **copy.deepcopy(cfg.get("layout", {}))},
+                "autostart": list(cfg.get("autostart", []))}
+
+    def keys(self):
+        """f1..f10 -> what the key does (a built-in name, app:NAME, pin:NAME or none)."""
+        return self.config["keys"]
+
+    # ---- changing --------------------------------------------------------------------------------------------------------------
+    def put_app(self, name, defn, by, web=False):
+        """Add or replace an app. It must validate and its trial must pass."""
+        if not isinstance(name, str) or not APP_NAME.fullmatch(name):
+            raise UILayerError("an app name is a lowercase letter and up to 15 letters, digits or _")
+        with self._lock:
+            verb = "changed" if name in self._doc["apps"] else "added"
+            return self.change(lambda d: d["apps"].__setitem__(name, {"def": copy.deepcopy(defn), "by": by, "web": bool(web)}), by, f"{verb} {name}")
+
+    def remove_app(self, name, by):
+        with self._lock:
+            if name not in self._doc["apps"]:
+                raise UILayerError(f"there is no app called {name}")
+            return self.change(lambda d: d["apps"].pop(name), by, f"removed {name}")
+
+    def configure(self, patch, by):
+        """Lay a patch over the config: sections merge key by key, null removes a key (a key goes back to its default)."""
+        names = ", ".join(sorted(map(str, patch))) if isinstance(patch, dict) else ""
+        return self.change(lambda d: d.__setitem__("config", merge(d["config"], patch)), by, f"config: {names}" if names else "config")
+
+    def revert(self, name):
+        """The app goes back to the definition it had before its newest change. False when no earlier definition is kept."""
+        with self._lock:
+            self.poll()
+            now = self._doc["apps"].get(name)
+            for _, doc in self._file.slot_docs():
+                old = doc["apps"].get(name)
+                if old and now and old["def"] != now["def"]:
+                    return self.change(lambda d, old=old: d["apps"].__setitem__(name, copy.deepcopy(old)), "host", f"reverted {name}")
+        return False

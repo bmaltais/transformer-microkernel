@@ -1,0 +1,208 @@
+"""What ui.tmk (tmk/uilayer.py) and style.tmk (tmk/style.py) share: one JSON document in a TMK2 PACK layer that the user or a brain changes while
+the system runs, and that a bad change can never leave unusable.
+
+A change is one call, `change(edit, by, reason)`, under one lock: pick up an outside edit of the file first, edit a copy of the document,
+validate the whole copy (and, for a layer that needs it, what changed: `_check_change`), write it through JsonLayer (a rollback slot per
+change, written by manifest.commit(), read back from disk). Any failure leaves the previous file byte for byte and gives the caller one plain
+sentence (`Error`). `undo()` takes the newest valid slot back as a change of its own, so two undos go back two changes. A damaged file is
+quarantined and the newest valid slot, else the defaults, take its place, with a `note` that says so. `poll()` (a stat) reloads a file that
+another process changed. `generation` counts the documents this process has served: a consumer that remembers it knows when to look again.
+
+A document is `{"subtype": ..., "version": 1, ...}`; the layer itself holds no weights, so a different base_abi_hash does not matter and the
+state dir can be copied to another path."""
+
+from __future__ import annotations
+
+import copy
+import math
+import os
+import re
+import threading
+
+from .jsonlayer import MAX_DEPTH, JsonLayer, _depth
+from .layers import LayerError, LayerType, read_head
+from .manifest import TEXT_MAX, describe
+
+VERSION = 1
+BY = re.compile(r"user|host|brain:[A-Za-z0-9_.-]{1,40}")
+
+
+class LiveError(ValueError):
+    """A change that was refused or could not be saved: one plain sentence, and the layer is as it was."""
+
+
+def one_line(text, limit=TEXT_MAX):
+    """Printable text on one line of at most `limit` characters (what a changelog or a capability may hold)."""
+    out = "".join(c if c.isprintable() else " " for c in " ".join(str(text).split()))
+    return out[:limit].rstrip()
+
+
+def merge(base, patch):
+    """`base` with `patch` laid over it: sections merge key by key, None removes a key, anything else replaces; a section left empty goes."""
+    if not isinstance(patch, dict):
+        raise ValueError("a change must be an object of settings")  # noqa: TRY004 - a ValueError is the sentence for the user
+    if _depth(patch) > MAX_DEPTH:
+        raise ValueError("the change nests too deeply")
+    out = dict(base)
+    for k, v in patch.items():
+        if v is None:
+            out.pop(k, None)
+        elif isinstance(v, dict):
+            sub = merge(out[k] if isinstance(out.get(k), dict) else {}, v)
+            if sub:
+                out[k] = sub
+            else:
+                out.pop(k, None)
+        else:
+            out[k] = v
+    return out
+
+
+# ---- the checks both documents use: each raises ValueError with one sentence ---------------------------------------------------
+def keys_in(what, value, allowed):
+    """`value` is an object whose keys are all in `allowed`."""
+    if not isinstance(value, dict):
+        raise ValueError(f"{what} must be an object")  # noqa: TRY004 - a ValueError is the sentence for the user
+    if extra := sorted(map(str, set(value) - set(allowed))):
+        raise ValueError(f"{what} has no setting called {extra[0]}; it has {', '.join(sorted(allowed))}")
+    return value
+
+
+def whole(what, v, lo, hi):
+    if type(v) is not int or not lo <= v <= hi:
+        raise ValueError(f"{what} must be a whole number from {lo} to {hi}")
+    return v
+
+
+def real(what, v, lo, hi):
+    if type(v) not in (int, float) or (type(v) is float and not math.isfinite(v)) or not lo <= v <= hi:
+        raise ValueError(f"{what} must be a number from {lo:g} to {hi:g}")
+    return v
+
+
+def word(what, v, words):
+    if not isinstance(v, str) or v not in words:
+        raise ValueError(f"{what} must be one of {', '.join(words)}")
+    return v
+
+
+class LiveLayer:
+    """`body` is what an empty document holds besides subtype and version; `check(doc)` raises ValueError for a document that is not valid
+    (the whole document, as read from disk or about to be written); `capabilities(doc)` is what the manifest offers."""
+    Error = LiveError
+
+    def __init__(self, state, base_abi, name, subtype, body, check, summary, capabilities):
+        self.name, self._subtype, self._check_doc = name, subtype, check
+        self._empty = lambda: {"subtype": subtype, "version": VERSION, **copy.deepcopy(body)}
+        self._file = JsonLayer(state, name, LayerType.PACK, base_abi, self._valid, self._empty, summary, capabilities, per_change=True)
+        self._lock = threading.RLock()
+        self.generation = 0
+        self._load_note = self._problems = ""
+        self._doc = self._stamp = None
+        self._open()
+
+    def _valid(self, doc):
+        if not isinstance(doc, dict) or doc.get("subtype") != self._subtype or doc.get("version") != VERSION:
+            raise ValueError(f"not a {self._subtype} document of version {VERSION}")
+        self._check_doc(doc)
+        return True
+
+    # ---- reading ---------------------------------------------------------------------------------------------------------------
+    @property
+    def doc(self):
+        with self._lock:
+            return copy.deepcopy(self._doc)
+
+    @property
+    def note(self):
+        """What the user should know after a damaged file was set aside or an entry was not offered, else ""."""
+        with self._lock:
+            return "; ".join(filter(None, (self._load_note, self._problems)))
+
+    def _stat(self):
+        try:
+            st = os.stat(self._file.path)
+        except OSError:
+            return None
+        return st.st_mtime_ns, st.st_size, st.st_ino
+
+    def _open(self):
+        """Read the file (a damaged one is set aside and the newest valid slot comes back). Callers hold the lock."""
+        self._doc, self._load_note = self._file.load()
+        self._stamp = self._stat()
+        self.generation += 1
+        self._reindex()
+
+    def _reindex(self):
+        """Rebuild what is derived from the document (and `_problems`): after every load and every change."""
+
+    def poll(self):
+        """True when the file was changed by someone else and has been read again."""
+        with self._lock:
+            if self._stat() == self._stamp:
+                return False
+            before = (self._doc, self.note)
+            self._open()
+            return (self._doc, self.note) != before
+
+    # ---- changing --------------------------------------------------------------------------------------------------------------
+    def change(self, edit, by, reason):
+        """edit(doc) changes a copy of the document. True when something changed. Error (and nothing written) when the result is not valid,
+        its trial fails or the file cannot be written."""
+        self._by(by)
+        reason = one_line(reason) or "changed"
+        with self._lock:
+            self.poll()
+            old, new = self._doc, copy.deepcopy(self._doc)
+            try:
+                edit(new)
+                self._check_doc(new)
+                self._check_change(old, new)
+            except self.Error:
+                raise
+            except (ValueError, TypeError, KeyError, AttributeError, RecursionError, ArithmeticError) as e:
+                raise self.Error(str(e) if isinstance(e, ValueError) else f"the change is not valid ({type(e).__name__})") from None
+            if new == old:
+                return False
+            try:
+                self._file.save(new, by, reason)
+            except (LayerError, OSError) as e:
+                self._stamp = self._stat()
+                raise self.Error(f"{self.name} was not changed: it could not be written ({getattr(e, 'strerror', None) or e})") from None
+            self._after(new)
+            return True
+
+    def _by(self, by):
+        if not isinstance(by, str) or not BY.fullmatch(by):
+            raise self.Error("a change is made by user, host or brain:NAME")
+
+    def _check_change(self, old, new):
+        """What a change must also pass besides a valid document (the trial of a changed app). ValueError or Error refuses it."""
+
+    def _after(self, doc):
+        self._doc, self._stamp, self._load_note = doc, self._stat(), ""
+        self.generation += 1
+        self._reindex()
+
+    def undo(self, by):
+        """The layer goes back one change. The sentence that says what was undone. Error when there is nothing to go back to."""
+        self._by(by)
+        with self._lock:
+            self.poll()
+            m = describe(self._head())
+            said = one_line("undid: " + m.changelog[0].reason) if m else "undid the last change"
+            try:
+                doc = self._file.undo(by, said)
+            except (LayerError, OSError) as e:
+                self._stamp = self._stat()
+                raise self.Error(f"{self.name} was not changed: it could not be written ({getattr(e, 'strerror', None) or e})") from None
+            if doc is None:
+                raise self.Error(f"there is nothing to undo in {self.name}")
+            self._after(doc)
+            return said
+
+    def _head(self):
+        try:
+            return read_head(self._file.path)
+        except (LayerError, OSError):
+            return None

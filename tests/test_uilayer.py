@@ -1,0 +1,449 @@
+"""tmk.uilayer (ui.tmk) and what it shares with style.tmk (tmk.livelayer, tmk.jsonlayer per_change): a self-describing layer with a rollback slot per
+change that a bad change cannot leave unusable. The apps are checked by fakes here (tmk/apps.py is another module); one test runs the real ones."""
+import os
+import shutil
+import stat
+import sys
+import threading
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from tmk import jsonlayer as J
+from tmk import layers as L
+from tmk import livelayer as LL
+from tmk import manifest as M
+from tmk import style as S
+from tmk import uilayer as U
+from tmk import userfs as UF
+
+H = bytes(range(32))
+APP = {"title": "Hi", "about": "says hi", "state": {}, "view": [{"type": "text", "text": "hi"}]}
+
+
+def fake_validate(defn):
+    if not isinstance(defn, dict) or not defn.get("title") or defn.get("bad"):
+        raise ValueError("an app needs a title")
+
+
+def fake_trial(defn):
+    return ["it divides by zero"] if defn.get("slow") else []
+
+
+@pytest.fixture
+def st(tmp_path):
+    return UF.StateDir(str(tmp_path / "s"))
+
+
+def make_ui(st, abi=H):
+    return U.UILayer(st, abi, validate=fake_validate, trial=fake_trial)
+
+
+def make_style(st, abi=H):
+    return S.StyleLayer(st, abi)
+
+
+def step_ui(layer, i):
+    layer.put_app(f"a{i}", {**APP, "title": f"App {i}"}, "user")
+
+
+def step_style(layer, i):
+    layer.configure({"window": {"radius": i}}, "user")
+
+
+# the behaviour of every live layer, whatever it holds: (name of the file, how to make one, how to make its i-th change)
+KINDS = {"ui": (U.NAME, make_ui, step_ui), "style": (S.NAME, make_style, step_style)}
+both = pytest.mark.parametrize("kind", list(KINDS))
+
+
+def path_of(st, kind):
+    return os.path.join(st.path, KINDS[kind][0])
+
+
+def raw(path):
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def files(st):
+    return {p: raw(p) for p in [*(os.path.join(st.path, f) for f in os.listdir(st.path) if f.endswith(".tmk")),
+                                *(os.path.join(st.slots, f) for f in os.listdir(st.slots))]}
+
+
+# ---------------------------------------------------------------- no file
+def test_no_file_is_the_defaults_and_none_is_made(st):
+    ui = make_ui(st)
+    assert ui.apps() == {} and ui.note == "" and ui.keys() == U.DEFAULT_KEYS
+    assert ui.config == {"keys": U.DEFAULT_KEYS, "layout": {"web": "split", "side": 30, "panes": []}, "autostart": []}
+    assert ui.keys()["f1"] == "help" and ui.keys()["f10"] == "quit" and ui.keys()["f6"] == "apps"
+    assert not os.path.exists(path_of(st, "ui")) and not os.path.exists(path_of(st, "style"))
+    assert make_style(st).doc == {"subtype": "style", "version": 1}
+
+
+# ---------------------------------------------------------------- the file and its manifest
+def test_an_app_survives_a_restart_in_a_private_pack_layer_that_describes_itself(st):
+    ui = make_ui(st)
+    assert ui.put_app("hi", APP, "user") and ui.put_app("two", {**APP, "title": "Two"}, "brain:claude", web=True)
+    ui.configure({"keys": {"f7": "app:hi", "f8": "none"}, "layout": {"web": "desktop", "panes": ["hi"]}, "autostart": ["hi", "pin:todo"]}, "user")
+    again = make_ui(st)
+    assert again.apps()["hi"] == U.Entry(APP, "user", False) and again.apps()["two"].by == "brain:claude" and again.apps()["two"].web
+    assert again.keys()["f7"] == "app:hi" and again.keys()["f8"] == "none" and again.keys()["f2"] == "stats"
+    assert again.config["layout"] == {"web": "desktop", "side": 30, "panes": ["hi"]} and again.config["autostart"] == ["hi", "pin:todo"]
+    p = path_of(st, "ui")
+    assert stat.S_IMODE(os.stat(p).st_mode) == 0o600
+    layer = L.read_layer(p, L.LayerType.PACK)
+    assert not layer.private and layer.manifest
+    m = M.Manifest.decode(layer.manifest)
+    assert {(c.kind, c.name) for c in m.capabilities} == {("panel", "hi"), ("panel", "two"), ("hotkey", "F7"), ("hotkey", "F8"),
+                                                          ("rule", "desk layout"), ("rule", "desk autostart")}
+    assert {c.name: c.example for c in m.capabilities}["hi"] == ":app hi" and {c.name: c.about for c in m.capabilities}["hi"] == "says hi"
+    assert [(e.proposed_by, e.reason) for e in m.changelog][:2] == [("user", "config: autostart, keys, layout"), ("brain:claude", "added two")]
+    assert m.generation == 3 and "undo-ui" in m.summary
+
+
+def test_capabilities_are_exactly_what_is_present_and_follow_every_change(st):
+    ui = make_ui(st)
+
+    def caps():
+        return sorted((c.kind, c.name) for c in M.Manifest.decode(L.read_layer(path_of(st, "ui")).manifest).capabilities)
+    ui.put_app("a", APP, "user")
+    assert caps() == [("panel", "a")]
+    ui.configure({"keys": {"f9": "stats"}}, "user")
+    assert caps() == [("hotkey", "F9"), ("panel", "a")]
+    ui.configure({"keys": {"f9": None}}, "user")
+    ui.remove_app("a", "user")
+    assert caps() == [] and ui.config["keys"] == U.DEFAULT_KEYS
+    ui.put_app("f9", APP, "user")                       # an app named like a key does not collide with the key's capability
+    ui.configure({"keys": {"f9": "app:f9"}}, "user")
+    assert caps() == [("hotkey", "F9"), ("panel", "f9")]
+
+
+# ---------------------------------------------------------------- damage
+def damage(st, kind, how):
+    p = path_of(st, kind)
+    data = bytearray(raw(p))
+    if how == "truncated":
+        data = data[:len(data) // 2]
+    elif how == "flipped":
+        data[-3] ^= 0x55
+    elif how == "empty":
+        data = b""
+    elif how == "other type":
+        data = L.encode_layer(L.LayerType.USER_CODE, J._dump({"subtype": kind, "version": 1}), H)
+    elif how == "wrong subtype":
+        other = {"subtype": "style" if kind == "ui" else "ui", "version": 1, **({} if kind == "ui" else {"apps": {}, "config": {}})}
+        data = L.encode_layer(L.LayerType.PACK, J._dump(other), H)
+    elif how == "bad entry":     # valid JSON, valid container, one app entry of the wrong shape
+        doc = {"subtype": "ui", "version": 1, "apps": {"x": {"def": "not an object", "by": "user", "web": False}}, "config": {}}
+        data = L.encode_layer(L.LayerType.PACK, J._dump(doc), H)
+    elif how == "hostile value":
+        doc = {"subtype": "style", "version": 1, "window": {"radius": "9px;}body{"}}
+        data = L.encode_layer(L.LayerType.PACK, J._dump(doc), H)
+    with open(p, "wb") as f:
+        f.write(bytes(data))
+    return bytes(data)
+
+
+@both
+@pytest.mark.parametrize("how", ["truncated", "flipped", "empty", "other type", "wrong subtype"])
+def test_a_damaged_file_is_set_aside_and_the_newest_valid_slot_comes_back(st, kind, how):
+    _, make, step = KINDS[kind]
+    layer = make(st)
+    for i in (1, 2, 3):
+        step(layer, i)
+    good = layer.doc
+    step(layer, 4)
+    bad = damage(st, kind, how)
+    again = make(st)
+    assert again.doc == good and "rejected" in again.note and "restored rollback slot" in again.note and again.note.count("moved to") == 1
+    quarantined = [f for f in os.listdir(st.path) if ".corrupt-" in f]
+    assert len(quarantined) == 1 and raw(os.path.join(st.path, quarantined[0])) == bad       # set aside, not lost
+    assert make(st).note == "" and make(st).doc == good                                       # the slot is the file again
+    step(again, 5)                                                                            # and it can be changed
+
+
+@both
+@pytest.mark.parametrize("how", ["truncated", "flipped", "other type", "wrong subtype"])
+def test_a_damaged_file_with_no_slot_is_the_defaults_and_is_kept_aside(st, kind, how):
+    _, make, step = KINDS[kind]
+    layer = make(st)
+    step(layer, 1)
+    bad = damage(st, kind, how)
+    again = make(st)
+    assert again.doc == make(UF.StateDir(str(st.path) + "-x")).doc and "starting empty" in again.note
+    assert [raw(os.path.join(st.path, f)) for f in os.listdir(st.path) if ".corrupt-" in f] == [bad]
+    assert not os.path.exists(path_of(st, kind))
+    step(again, 2)
+    assert make(st).doc == again.doc
+
+
+@pytest.mark.parametrize("kind, how", [("ui", "bad entry"), ("style", "hostile value")])
+def test_a_document_with_a_value_of_the_wrong_shape_is_damaged_too(st, kind, how):
+    _, make, step = KINDS[kind]
+    layer = make(st)
+    step(layer, 1)
+    step(layer, 2)
+    damage(st, kind, how)
+    again = make(st)
+    assert "rejected" in again.note and "restored rollback slot" in again.note
+    assert len([f for f in os.listdir(st.path) if ".corrupt-" in f]) == 1
+
+
+def test_one_app_that_does_not_validate_is_kept_and_not_offered_and_the_others_work(st):
+    ui = make_ui(st)
+    ui.put_app("good", APP, "user")
+    ui.put_app("old", {"title": "Old"}, "user")
+    doc = ui.doc
+    doc["apps"]["old"]["def"] = {"bad": True, "title": "Old"}       # a build that wrote it knew a key this one does not
+    with open(path_of(st, "ui"), "wb") as f:
+        f.write(L.encode_layer(L.LayerType.PACK, J._dump(doc), H))
+    again = make_ui(st)
+    assert list(again.apps()) == ["good"] and "not offered" in again.note and "old" in again.note and "an app needs a title" in again.note
+    assert not [f for f in os.listdir(st.path) if ".corrupt-" in f]
+    assert again.doc["apps"]["old"]["def"]["bad"] is True                    # still in the file
+    again.put_app("third", APP, "user")                                      # a later change keeps it
+    assert set(make_ui(st).doc["apps"]) == {"good", "old", "third"} and list(make_ui(st).apps()) == ["good", "third"]
+    again.put_app("old", {"title": "Fixed"}, "user")                         # replacing it fixes it
+    assert set(again.apps()) == {"good", "old", "third"} and again.note == ""
+
+
+# ---------------------------------------------------------------- a change that fails leaves the file as it was
+@both
+def test_a_failing_commit_a_failed_readback_and_a_failed_manifest_leave_every_file_as_it_was(st, kind, monkeypatch):
+    _, make, step = KINDS[kind]
+    layer = make(st)
+    for i in (1, 2, 3, 4):
+        step(layer, i)
+    before, doc, gen = files(st), layer.doc, layer.generation
+    with monkeypatch.context() as m:                                         # the disk is full
+        m.setattr(M, "atomic_write", lambda *a, **k: (_ for _ in ()).throw(OSError(28, "No space left on device")))
+        with pytest.raises(LL.LiveError, match="could not be written"):
+            step(layer, 5)
+    assert files(st) == before and layer.doc == doc and layer.generation == gen
+    with monkeypatch.context() as m:                                         # the file does not read back as written
+        m.setattr(J, "read_layer", lambda p, t=None: L.Layer(L.LayerType.PACK, H, J._dump(make(UF.StateDir(str(st.path) + "-y")).doc)))
+        with pytest.raises(LL.LiveError, match="could not be written"):
+            step(layer, 6)
+    assert files(st) == before and layer.doc == doc
+    with monkeypatch.context() as m:                                         # the manifest gate refuses
+        m.setattr(M, "check", lambda *a, **k: (_ for _ in ()).throw(M.ManifestError("no")))
+        with pytest.raises(LL.LiveError):
+            step(layer, 7)
+    assert files(st) == before and layer.doc == doc
+    step(layer, 8)                                                            # and the layer is still usable
+    assert layer.doc != doc and len(st.slot_files(KINDS[kind][0])) == 3
+
+
+def test_a_failing_first_write_leaves_no_file(st, monkeypatch):
+    ui = make_ui(st)
+    monkeypatch.setattr(M, "atomic_write", lambda *a, **k: (_ for _ in ()).throw(OSError(28, "No space left on device")))
+    with pytest.raises(U.UILayerError):
+        ui.put_app("a", APP, "user")
+    assert not os.path.exists(path_of(st, "ui")) and os.listdir(st.slots) == [] and ui.apps() == {}
+
+
+def test_a_failing_trial_or_validation_refuses_the_app_with_one_sentence_and_changes_nothing(st):
+    ui = make_ui(st)
+    ui.put_app("a", APP, "user")
+    ui.put_app("b", APP, "user")
+    before = files(st)
+    with pytest.raises(U.UILayerError, match=r"app c is refused: its trial failed \(it divides by zero\)"):
+        ui.put_app("c", {**APP, "slow": True}, "user")
+    with pytest.raises(U.UILayerError, match="app c is refused: an app needs a title"):
+        ui.put_app("c", {"bad": True}, "user")
+    with pytest.raises(U.UILayerError, match="app a is refused"):
+        ui.put_app("a", {**APP, "slow": True}, "user")
+    assert files(st) == before and set(ui.apps()) == {"a", "b"}
+    crash = U.UILayer(st, H, validate=lambda d: 1 / 0, trial=fake_trial)      # a validator that crashes refuses, never raises its own error
+    with pytest.raises(U.UILayerError, match="could not be checked"):
+        crash.put_app("c", APP, "user")
+    assert files(st) == before
+    for bad in ("Calc", "9a", "a-b", "", "a" * 17, None):
+        with pytest.raises(U.UILayerError, match="app name"):
+            ui.put_app(bad, APP, "user")
+    with pytest.raises(U.UILayerError, match="no app called zzz"):
+        ui.remove_app("zzz", "user")
+    with pytest.raises(U.UILayerError, match="made by user, host or brain"):
+        ui.put_app("c", APP, "root")
+    assert files(st) == before
+
+
+def test_the_trial_runs_only_for_apps_that_changed(st):
+    seen = []
+    ui = U.UILayer(st, H, validate=fake_validate, trial=lambda d: seen.append(d["title"]) or [])
+    ui.put_app("a", {**APP, "title": "A"}, "user")
+    ui.put_app("b", {**APP, "title": "B"}, "user")
+    ui.configure({"layout": {"side": 40}}, "user")
+    ui.put_app("a", {**APP, "title": "A"}, "user")                           # the same definition again: nothing changed
+    assert seen == ["A", "B"] and ui.generation == 4 and ui.config["layout"]["side"] == 40
+
+
+# ---------------------------------------------------------------- undo and revert
+@both
+def test_undo_twice_goes_back_two_changes_and_each_is_a_change_of_its_own(st, kind):
+    _, make, step = KINDS[kind]
+    layer = make(st)
+    docs = []
+    for i in (1, 2, 3, 4):
+        step(layer, i)
+        docs.append(layer.doc)
+    assert layer.undo("user").startswith("undid: ")
+    assert layer.doc == docs[2] and make(st).doc == docs[2]
+    layer.undo("user")
+    assert layer.doc == docs[1] and make(st).doc == docs[1]
+    m = M.Manifest.decode(L.read_layer(path_of(st, kind)).manifest)
+    assert m.generation == 6 and m.changelog[0].proposed_by == "user" and m.changelog[0].reason.startswith("undid: ")
+    layer.undo("host")
+    assert layer.doc == docs[0] and layer.generation > 0
+    with pytest.raises(LL.LiveError, match="nothing to undo"):
+        layer.undo("user")
+    step(layer, 9)
+    assert layer.undo("user") and layer.doc == docs[0]                        # a new change makes a new slot
+    assert len(st.slot_files(KINDS[kind][0])) == 0
+
+
+def test_undo_skips_a_damaged_slot(st):
+    ui = make_ui(st)
+    for i in (1, 2, 3):
+        step_ui(ui, i)
+    two = make_ui(st).doc
+    del two
+    slot1 = st.slot_files("ui.tmk")[0]
+    with open(slot1, "r+b") as f:
+        f.seek(-2, 2)
+        f.write(b"zz")
+    ui.undo("user")
+    assert set(ui.apps()) == {"a1"}                                           # slot 1 (a1, a2) was damaged: the next one (a1) is used
+    assert st.slot_files("ui.tmk") == []
+
+
+def test_revert_puts_one_app_back_to_its_previous_definition(st):
+    ui = make_ui(st)
+    ui.put_app("a", {**APP, "title": "one"}, "user")
+    ui.put_app("b", APP, "user")
+    ui.put_app("a", {**APP, "title": "two"}, "brain:claude", web=True)
+    ui.put_app("b", {**APP, "title": "other"}, "user")
+    assert ui.revert("a") and ui.apps()["a"].definition["title"] == "one" and ui.apps()["a"].by == "user" and not ui.apps()["a"].web
+    assert ui.apps()["b"].definition["title"] == "other"                      # b was not touched
+    assert make_ui(st).apps()["a"].definition["title"] == "one"
+    assert not ui.revert("nope") and not make_ui(UF.StateDir(str(st.path) + "-z")).revert("a")
+    ui.put_app("fresh", APP, "user")
+    assert not ui.revert("fresh")                                             # it has no earlier definition
+
+
+# ---------------------------------------------------------------- outside edits, copies, other ROMs
+@both
+def test_an_outside_edit_is_picked_up_by_poll_and_by_the_next_change(st, kind):
+    _, make, step = KINDS[kind]
+    mine, other = make(st), make(st)
+    step(mine, 1)
+    assert not mine.poll() and other.poll()                                   # other has not seen mine's first write
+    step(other, 2)
+    gen = mine.generation
+    assert mine.poll() and mine.doc == other.doc and mine.generation == gen + 1 and not mine.poll()
+    step(other, 3)
+    step(mine, 4)                                                             # a change starts from what is on disk: nothing of other's is lost
+    assert make(st).doc == mine.doc
+    if kind == "ui":
+        assert set(mine.doc["apps"]) == {"a1", "a2", "a3", "a4"}
+    with open(path_of(st, kind), "wb") as f:                                  # an outside edit that damages the file
+        f.write(b"junk")
+    assert mine.poll() and "rejected" in mine.note
+
+
+@both
+def test_the_state_dir_can_be_copied_and_another_rom_does_not_matter(st, kind, tmp_path):
+    _, make, step = KINDS[kind]
+    layer = make(st)
+    for i in (1, 2, 3):
+        step(layer, i)
+    copy_to = str(tmp_path / "elsewhere" / "state")
+    shutil.copytree(st.path, copy_to)
+    moved = make(UF.StateDir(copy_to))
+    assert moved.doc == layer.doc and moved.note == ""
+    other_rom = make(UF.StateDir(copy_to), abi=b"\xee" * 32)
+    assert other_rom.doc == layer.doc and other_rom.note == ""
+    step(other_rom, 4)
+    assert make(UF.StateDir(copy_to)).doc == other_rom.doc != layer.doc
+    assert L.read_layer(os.path.join(copy_to, KINDS[kind][0])).base_abi_hash == b"\xee" * 32
+    assert moved.undo("user") and moved.doc != other_rom.doc                  # the slots came along
+
+
+@both
+def test_threads_that_change_at_once_lose_nothing(st, kind):
+    _, make, step = KINDS[kind]
+    layer = make(st)
+    errors = []
+
+    def work(lo):
+        try:
+            for i in range(lo, lo + 4):
+                step(layer, i)
+        except Exception as e:   # noqa: BLE001 - reported below
+            errors.append(e)
+    ts = [threading.Thread(target=work, args=(lo,)) for lo in (1, 5)]
+    [t.start() for t in ts]
+    [t.join(30) for t in ts]
+    assert not errors and layer.generation == 9 and make(st).doc == layer.doc
+    assert M.Manifest.decode(L.read_layer(path_of(st, kind)).manifest).generation == 8
+    if kind == "ui":
+        assert set(layer.doc["apps"]) == {f"a{i}" for i in range(1, 9)}
+
+
+# ---------------------------------------------------------------- the config is strict
+@pytest.mark.parametrize("patch, says", [
+    ({"keys": {"f1": "stats"}}, "F1 always opens help"), ({"keys": {"f10": "none"}}, "F10 always quits"),
+    ({"keys": {"f11": "help"}}, "no setting called f11"), ({"keys": {"f2": "rm -rf"}}, "a key goes to"), ({"keys": {"f2": 3}}, "a key goes to"),
+    ({"keys": {"f2": "app:Bad Name"}}, "a key goes to"), ({"keys": {"f2": "pin:"}}, "a key goes to"), ({"keys": ["f2"]}, "keys must be an object"),
+    ({"layout": {"web": "grid"}}, "layout web must be one of split, desktop"), ({"layout": {"side": 19}}, "from 20 to 60"),
+    ({"layout": {"side": 61}}, "from 20 to 60"), ({"layout": {"side": True}}, "whole number"), ({"layout": {"side": 30.5}}, "whole number"),
+    ({"layout": {"side": float("nan")}}, "whole number"), ({"layout": {"panes": ["a"] * 2}}, "different names"),
+    ({"layout": {"panes": [str(i) for i in range(9)]}}, "at most 8"), ({"layout": {"colour": 1}}, "no setting called colour"),
+    ({"autostart": ["a"] * 9}, "at most 8"), ({"autostart": ["Bad"]}, "autostart must be"), ({"autostart": "sysmon"}, "autostart must be"),
+    ({"autostart": [["x"]]}, "autostart must be"), ({"wallpaper": "dots"}, "no setting called wallpaper"), ("keys", "must be an object of settings"),
+    ({"keys": {"f2": {"a": {"b": {"c": 1}}}}}, "a key goes to")])
+def test_a_config_that_is_not_strict_is_refused_and_nothing_is_written(st, patch, says):
+    ui = make_ui(st)
+    ui.configure({"keys": {"f3": "none"}}, "user")
+    before = files(st)
+    with pytest.raises(U.UILayerError, match=says):
+        ui.configure(patch, "user")
+    assert files(st) == before and ui.keys()["f3"] == "none"
+
+
+def test_a_patch_nested_deeply_is_refused_not_recursed_into(st):
+    ui = make_ui(st)
+    patch = cur = {}
+    for _ in range(5000):
+        cur["x"] = {}
+        cur = cur["x"]
+    with pytest.raises(U.UILayerError, match="too deeply"):
+        ui.configure(patch, "user")
+
+
+def test_configure_merges_by_section_and_null_takes_a_key_out(st):
+    ui = make_ui(st)
+    ui.configure({"keys": {"f2": "none", "f7": "app:a"}, "layout": {"web": "desktop", "side": 40}}, "user")
+    ui.configure({"keys": {"f7": None}, "layout": {"side": None}}, "user")
+    assert ui.doc["config"] == {"keys": {"f2": "none"}, "layout": {"web": "desktop"}}
+    ui.configure({"keys": {"f2": None}, "layout": None}, "user")
+    assert ui.doc["config"] == {} and ui.keys() == U.DEFAULT_KEYS
+    assert ui.configure({"keys": {"f2": None}}, "user") is False              # nothing to change: no write
+
+
+def test_a_changelog_reason_is_one_printable_line(st):
+    ui = make_ui(st)
+    ui.change(lambda d: d["config"].update(autostart=["a"]), "user", "line one\nline two\x07 " + "x" * 400)
+    m = M.Manifest.decode(L.read_layer(path_of(st, "ui")).manifest)
+    assert "\n" not in m.changelog[0].reason and m.changelog[0].reason.isprintable() and len(m.changelog[0].reason) <= 200
+
+
+# ---------------------------------------------------------------- the real tmk.apps
+def test_the_real_apps_module_accepts_a_minimal_app_and_refuses_a_bad_one(st):
+    apps = pytest.importorskip("tmk.apps")
+    ui = U.UILayer(st, H)
+    ui.put_app("hi", {"title": "Hi", "state": {}, "view": [{"type": "text", "text": "hi"}]}, "user")
+    assert list(ui.apps()) == ["hi"] and make_ui(st).apps().keys() == {"hi"}
+    with pytest.raises(U.UILayerError):
+        ui.put_app("bad", {"title": "Bad", "nonsense": 1}, "user")
+    assert apps.AppError.__mro__[1] is ValueError and list(U.UILayer(st, H).apps()) == ["hi"]
