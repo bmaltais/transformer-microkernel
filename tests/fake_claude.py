@@ -1,0 +1,80 @@
+"""A stand-in for `claude -p --input-format stream-json` that serves SEVERAL user lines per process, as the real CLI 2.1 does (one `result`
+event per line, nothing in between, exit 0 at the end of stdin). Every process start (argv, pid, cwd) and every line it gets is appended to
+a log, so a test can say which process answered which question. What it answers: the k-th line served in all (counted over the log) gets
+answers[k] when the test wrote one with `script()`, else a reply that says "answer N of PID" (N: lines this process has served: its memory).
+
+A line whose last line holds SLEEP starts a child (`sleep 60`, its pid in <log>.child) and hangs; CRASH exits 3 with "boom" on stderr; BAD answers with an error."""
+import json
+import os
+import stat
+import sys
+
+from tmk.brains import ClaudeBrain
+
+SCRIPT = r'''#!{python}
+import json, os, subprocess, sys, time
+log = os.environ["FAKE_LOG"]
+answers_file = os.environ["FAKE_ANSWERS"]
+
+
+def note(**kw):
+    with open(log, "a") as f:
+        f.write(json.dumps(dict(kw, pid=os.getpid())) + "\n")
+
+
+note(event="start", argv=sys.argv[1:], cwd=os.getcwd())
+n = 0
+for line in sys.stdin:
+    content = json.loads(line)["message"]["content"]
+    text = "".join(c.get("text", "") for c in content)
+    served = sum(json.loads(l)["event"] == "line" for l in open(log))
+    n += 1
+    tail = text.splitlines()[-1] if text else ""      # the new question: what a record in front of it quotes does not count
+    note(event="line", text=text, pictures=sum(c["type"] == "image" for c in content), n=n)
+    if "SLEEP" in tail:
+        open(log + ".child", "w").write(str(subprocess.Popen(["sleep", "60"]).pid))
+        time.sleep(60)
+    if "CRASH" in tail:
+        sys.stderr.write("boom")
+        sys.exit(3)
+    answers = json.load(open(answers_file)) if os.path.exists(answers_file) else []
+    bad = "BAD" in tail
+    out = answers[served] if served < len(answers) else json.dumps({{"say": f"answer {{n}} of {{os.getpid()}}", "actions": []}})
+    print(json.dumps({{"type": "system", "subtype": "init"}}), flush=True)
+    print(json.dumps({{"type": "result", "subtype": "error" if bad else "success", "is_error": bad, "result": "went wrong" if bad else out}}), flush=True)
+'''
+
+
+class Fake:
+    """The fake CLI of one test: `exe`, its log, and what the log says."""
+
+    def __init__(self, tmp_path):
+        self.log, self.answers, self.exe = tmp_path / "log.jsonl", tmp_path / "answers.json", tmp_path / "claude"
+        self.exe.write_text(SCRIPT.format(python=sys.executable))
+        self.exe.chmod(self.exe.stat().st_mode | stat.S_IXUSR)
+
+    def script(self, *answers):
+        self.answers.write_text(json.dumps(list(answers)))
+
+    def events(self):
+        return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
+
+    def starts(self):
+        return [e for e in self.events() if e["event"] == "start"]
+
+    def lines(self):
+        return [e for e in self.events() if e["event"] == "line"]
+
+    def child(self):
+        return int(open(f"{self.log}.child").read())
+
+    def brain(self, name="claude", **kw):
+        return ClaudeBrain(name, exe=str(self.exe), **{"timeout": 20, **kw})
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
