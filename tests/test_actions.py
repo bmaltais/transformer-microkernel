@@ -239,3 +239,17 @@ def test_the_names_of_remove_and_rename_are_matched_whole_too(kind, field):
     for bad in ("htop\n", "top\n\n"):
         with pytest.raises(ActionError):
             parse_reply(act({**ok, field: bad}))
+
+
+def test_the_desktop_actions_are_checked_before_anything_judges_them():
+    good = {"kind": "app", "name": "tally", "def": {"title": "T", "state": {"n": 0}, "view": [{"type": "text", "text": "=str(n)"}]}}
+    acts = parse_reply(json.dumps({"say": "ok", "actions": [good, {"kind": "remove_app", "name": "tally"}, {"kind": "open_app", "name": "tally"},
+                                                            {"kind": "desk", "set": {"autostart": ["tally"]}}, {"kind": "style", "set": {"density": "compact"}}]})).actions
+    assert [a.kind for a in acts] == ["app", "remove_app", "open_app", "desk", "style"] and acts[0].args["def"]["title"] == "T"
+    bad = [({**good, "name": "Not A Name"}, "name"), ({**good, "name": ""}, "name"), ({**good, "def": {}}, "def"), ({**good, "def": "text"}, "def"),
+           ({**good, "def": {"title": "T", "view": "x"}}, "view"), ({"kind": "app", "name": "t"}, "def"), ({"kind": "remove_app"}, "name"),
+           ({"kind": "desk", "set": {}}, "set"), ({"kind": "style", "set": []}, "set"), ({"kind": "style"}, "set"),
+           ({**good, "def": {"title": "T", "view": [{"type": "text", "text": "x"}], "pad": "x" * 70000}}, "65536")]
+    for action, why in bad:
+        with pytest.raises(ActionError, match=why):
+            parse_reply(json.dumps({"say": "x", "actions": [action]}))

@@ -13,6 +13,11 @@ Kinds (fields):
   ui       payload                    render an interactive UI (tmk/ui_schema.py)
   persist  path, text                 write a document to the state store
   fetch    url                        HTTP GET, only with --net
+  app      name, def                  make or replace an app of the desktop (tmk/apps.py; ui.tmk) and open it
+  remove_app   name                   remove an app
+  open_app name                       open an app that is installed (a typed line of the user may also open one that ships with tmk-os)
+  desk     set                        change the function keys, the layout or what opens at start (a patch of the config of ui.tmk)
+  style    set                        change the look (a patch of style.tmk)
   remember text                       keep a fact in memory.tmk; the cockpit accepts it only when the text is quoted from the line the
                                       user typed in this turn (so nothing from a file, a page or a mini-app can be promoted), and only
                                       when memory is on. Everything else about it (secrets, length) is memory.tell()'s to refuse.
@@ -24,9 +29,11 @@ import json
 import re
 from dataclasses import dataclass, field
 
+from . import apps
 from .kernel import FCAP
 from .selfcheck import RESERVED
 from .ui_schema import UIError, validate_payload
+from .uilayer import APP_NAME
 
 MAX_ACTIONS = 8
 MAX_CMD = 500           # kernel ARGCAP is 512
@@ -35,7 +42,10 @@ MAX_DOC = 64 * 1024
 TOOL_NAME = re.compile(r"[a-z][a-z0-9_]{0,11}")   # "<name>.tas" must fit the kernel's 16-byte names; always fullmatch ("$" takes a trailing newline)
 TOOL_REF = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,14}")   # a grown tool that exists already: what Runtime.build lets a tool be called; fullmatch
 _FIELDS = {"run": ("cmd",), "build": ("name", "source"), "ui": ("payload",), "persist": ("path", "text"), "fetch": ("url",),
-           "remember": ("text",), "remove_tool": ("name",), "rename_tool": ("name", "to")}
+           "remember": ("text",), "remove_tool": ("name",), "rename_tool": ("name", "to"),
+           "app": ("name", "def"), "remove_app": ("name",), "open_app": ("name",), "desk": ("set",), "style": ("set",)}
+UI_KINDS = ("app", "remove_app", "open_app", "desk", "style")      # the apps, the keys and the look: the effect `ui`, and only on a line the user typed
+_OBJECTS = ("payload", "def", "set")
 _OPTIONAL = {"build": ("usage",)}
 
 
@@ -76,7 +86,9 @@ def validate(raw) -> Action:
     args = {}
     for f in _FIELDS[kind]:
         v = raw.get(f)
-        if f != "payload" and (not isinstance(v, str) or not v.strip()):
+        if f in _OBJECTS and f != "payload" and not (isinstance(v, dict) and v):
+            raise ActionError(f"{kind}: '{f}' must be a non-empty object")
+        if f not in _OBJECTS and (not isinstance(v, str) or not v.strip()):
             raise ActionError(f"{kind}: '{f}' must be a non-empty string")
         args[f] = v
     for f in _OPTIONAL.get(kind, ()):
@@ -104,7 +116,23 @@ def validate(raw) -> Action:
             raise ActionError(f"ui: {e}") from None
     elif kind == "persist" and len(args["text"].encode()) > MAX_DOC:
         raise ActionError(f"persist: text is over {MAX_DOC} bytes")
+    elif kind in UI_KINDS:
+        _ui_action(kind, args)
     return Action(kind, args)
+
+
+def _ui_action(kind, args):
+    if "name" in args and not APP_NAME.fullmatch(args["name"]):
+        raise ActionError(f"{kind}: an app name is a lowercase letter and up to 15 letters, digits or _")
+    body = args.get("def", args.get("set"))
+    try:
+        size = len(json.dumps(body, allow_nan=False)) if body is not None else 0
+        if size <= MAX_DOC and kind == "app":
+            apps.validate_app(args["def"])
+    except (ValueError, RecursionError) as e:     # an AppError, and a value that is not plain JSON
+        raise ActionError(f"{kind}: {e}") from None
+    if size > MAX_DOC:
+        raise ActionError(f"{kind}: more than {MAX_DOC} characters")
 
 
 def parse_reply(text) -> Reply:

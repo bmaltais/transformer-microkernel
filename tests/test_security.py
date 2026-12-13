@@ -75,7 +75,7 @@ def test_trust_levels_are_ordered_and_named():
 
 def test_needs_table_is_the_design():
     web, model, key = Trust.WEB, Trust.MODEL, Trust.KEYBOARD
-    assert dict(S.NEEDS) == {"read": web, "show": web, "fetch": web, "files": model, "code": model, "notes": model, "reflex": model,
+    assert dict(S.NEEDS) == {"read": web, "show": web, "fetch": web, "files": model, "code": model, "notes": model, "reflex": model, "ui": model,
                              "memory": key, "policy": key, "pack": key}
     with pytest.raises(TypeError):
         S.NEEDS["base"] = web                                               # nothing can add a row

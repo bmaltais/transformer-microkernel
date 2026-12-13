@@ -189,7 +189,8 @@ class LiveLayer:
         self._by(by)
         with self._lock:
             self.poll()
-            m = describe(self._head())
+            head = self._head()
+            m = describe(head) if head is not None else None
             said = one_line("undid: " + m.changelog[0].reason) if m else "undid the last change"
             try:
                 doc = self._file.undo(by, said)

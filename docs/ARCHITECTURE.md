@@ -504,8 +504,9 @@ then a `; rm`). `:evolve` counts the requested name as a tool when it judges the
 | grows tools | yes | no | yes |
 | kernel tokens a turn | no limit | 10M | no limit |
 | offload | yes | no | no |
+| pop-out windows (`popouts`) | 0 | 0 | 0 |
 
-A damaged `policy.tmk` stays where it is and reads as `strict` at every start; mounting a new one (`run.py --policy`) copies the damaged file aside
+`popouts` is the number of app windows a frontend may take out of the page (0 to 8; the build's ceiling is 8, an older `policy.tmk` without the field reads as 0). A damaged `policy.tmk` stays where it is and reads as `strict` at every start; mounting a new one (`run.py --policy`) copies the damaged file aside
 just before the atomic replace, so a failure in between never leaves no file (which would read as `dev`). A profile can only narrow what the build allows (`CEILING.narrow`). What a line reads and writes is found before it runs (`policy.line_effects`, a
 port of the kernel's own parser); a line it cannot read is refused under a narrow scope. `:approve` never overrides the policy.
 

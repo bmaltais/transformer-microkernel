@@ -299,7 +299,8 @@ def test_ceiling_and_the_profiles():
     assert (P.STRICT.write, P.STRICT.net, P.STRICT.hosts, P.STRICT.build, P.STRICT.offload, P.STRICT.turn_tokens, P.STRICT.brain_calls) == (
         ("/home", "/memory", "/notes", "/tmp"), "allowlist", None, False, False, 10_000_000, 200)
     assert (P.OFFLINE.net, P.OFFLINE.remote_brains, P.OFFLINE.offload) == ("off", False, False) and P.OFFLINE.build
-    assert effect(P.DEV) == effect(P.CEILING) and set(P.PROFILES) == {"dev", "strict", "offline"}
+    assert effect(P.replace(P.DEV, popouts=P.POPOUTS_MAX)) == effect(P.CEILING) and set(P.PROFILES) == {"dev", "strict", "offline"}
+    assert [p.popouts for p in P.PROFILES.values()] == [0, 0, 0] and P.CEILING.popouts == 8       # a pop-out is opt-in, with a policy file
     assert P.STRICT.narrow(P.OFFLINE).net == "off" and P.STRICT.narrow(P.OFFLINE).hosts is None
     assert P.STRICT.hosts is None and P.STRICT.narrow(P.replace(P.STRICT, hosts=["a.example"])).hosts == ("a.example",)
     assert P.replace(P.STRICT, hosts=["B.example", "a.example"]).hosts == ("a.example", "b.example")
@@ -310,6 +311,7 @@ def test_ceiling_and_the_profiles():
     {"read": "/"}, {"read": ["tmp"]}, {"write": ["/a/../b"]}, {"write": ["/a/."]}, {"read": [1]}, {"net": "lan"}, {"hosts": ["x"]},
     {"net": "allowlist", "hosts": ["http://x"]}, {"net": "allowlist", "hosts": "x"},
     {"net": "allowlist", "hosts": ["*.x"]}, {"build": 1}, {"offload": "yes"}, {"turn_tokens": 0}, {"turn_tokens": 1.5},
+    {"popouts": -1}, {"popouts": 9}, {"popouts": True}, {"popouts": 1.5}, {"popouts": None},
     {"brain_calls": -1}, {"brain_calls": True}, {"brain_cost": float("nan")}, {"brain_cost": -0.1}, {"brain_cost": "1"},
     {"name": ""}, {"name": "x" * 65}, {"summary": "a\nb"}, {"summary": "x" * 241}, {"name": 3},
 ])
@@ -418,6 +420,18 @@ def test_a_good_body_forged_the_same_way_loads(tmp_path):
     assert P.load(tmp_path) == (P.STRICT, None)
     forge(tmp_path, P.OFFLINE.body())
     assert P.load(tmp_path) == (P.OFFLINE, None)
+
+
+def test_popouts_narrow_and_a_policy_written_before_the_field_loads_with_none(tmp_path):
+    a, b = P.replace(P.DEV, popouts=5), P.replace(P.DEV, popouts=2)
+    assert a.narrow(b).popouts == b.narrow(a).popouts == 2 and P.effective(a).popouts == 5 and P.effective(P.DEV).popouts == 0
+    old = {k: v for k, v in P.replace(P.STRICT, popouts=3).to_dict().items() if k != "popouts"}
+    assert P.Policy.from_body(enc(old)).popouts == 0
+    forge(tmp_path, enc(old))
+    assert P.load(tmp_path) == (P.STRICT, None)
+    assert any(c.name == "popouts" for c in P.capabilities(P.DEV))       # `:policy` and the manifest show it
+    P.mount(tmp_path, P.replace(P.STRICT, popouts=3), H)
+    assert P.load(tmp_path)[0].popouts == 3
 
 
 def test_a_policy_file_that_is_not_what_mount_writes(tmp_path):
