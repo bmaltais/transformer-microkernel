@@ -6,10 +6,16 @@ service even though it listens on loopback only:
   * the token is handed over in the URL *fragment* (`/#token=...`): a fragment is never sent to the server, never in a
     Referer and never in a log. The page moves it into sessionStorage and strips it from the address bar. It travels in
     an `X-TMK-Token` header, so no URL anywhere carries it. The static files and `/theme.css` hold nothing secret and need no token;
-  * only `application/json` POSTs, 20 MB body cap, strict CSP, no inline script anywhere;
+  * only `application/json` POSTs, 20 MB body cap, strict CSP, no inline script and no inline style attribute anywhere;
   * `html` blocks of a payload are served from `/frame/<id>`, not srcdoc: a srcdoc document inherits its parent's CSP, so
     the page's `script-src 'self'` would silence the mini-app's inline script. The frame has its own CSP (inline script
     and style, `data:` images, no network) plus `sandbox allow-scripts`: an opaque origin that can only postMessage up.
+
+The windows of the desktop (tmk/desktop.py) reach the page as a named SSE event `desk` without an `id` (a replay with Last-Event-ID
+touches only the cockpit's events; after every (re)connect the page asks `/api/desk` for a snapshot). A client names a window id, a
+`rev`, a block id, an item index, a key or form values and nothing else: never a command, an expression or a handler name; every field
+is checked for type and size here and the desktop checks the rest. A pop-out is a second page of the same origin (`/#popout=w3`) whose own
+event stream holds the desktop's slot and frees it when the stream ends.
 
 Slow clients cannot stall a turn: the cockpit's subscriber only does `put_nowait` into a bounded queue per SSE client; a
 client that falls behind is cut off and reconnects with Last-Event-ID, which replays from `Cockpit.events(since)`."""
@@ -21,6 +27,7 @@ import binascii
 import hashlib
 import hmac
 import json
+import math
 import queue
 import re
 import secrets
@@ -32,18 +39,25 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import theme as themes
+from . import style as styles
 from .cockpit import Busy
 from .metrics import Metrics
 from .ui_schema import UIError
 
 WEB = Path(__file__).parent / "web"
-STATIC = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"),
-          "/style.css": ("style.css", "text/css; charset=utf-8")}
+JS, CSS = "text/javascript; charset=utf-8", "text/css; charset=utf-8"
+STATIC = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", JS), "/desktop.js": ("desktop.js", JS), "/geometry.js": ("geometry.js", JS),
+          "/style.css": ("style.css", CSS), "/desktop.css": ("desktop.css", CSS)}
 MAX_BODY = 20 * 1024 * 1024
 MAX_LINE, MAX_ATTACH, MAX_FRAMES, CLIENT_QUEUE = 10_000, 8, 64, 512
+MAX_VALUES, MAX_TEXT = 64, 8192
 _STOP, _DROP = object(), object()
 _MIME = re.compile(r"^[A-Za-z0-9][\w.+-]*/[\w.+-]+$")
+_WIN = re.compile(r"w\d{1,9}")
+_APP = re.compile(r"[a-z][a-z0-9_]{0,15}|pin:[a-z0-9_-]{1,40}|ui:u\d{1,9}")      # what a window is opened by: an app, a pin, a drawn UI
+_KEYNAME = re.compile(r"[!-~]{1,16}")
+_FKEY = re.compile(r"f[2-9]")
+_TARGET = re.compile(r"none|default|help|stats|canvas|brains|layers|apps|quit|app:[a-z][a-z0-9_]{0,15}|pin:[A-Za-z0-9][A-Za-z0-9_.-]{0,31}")
 
 PAGE_CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-src 'self'; "
             "base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'")
@@ -64,11 +78,19 @@ class HTTPError(Exception):
         self.code, self.why = code, why
 
 
-class _Client:
-    """One SSE connection: a bounded queue the turn thread can fill without ever blocking."""
+class _Named:
+    """A named SSE event without an id: what the desktop says. It is never replayed."""
 
-    def __init__(self):
-        self.q, self.dropped = queue.Queue(CLIENT_QUEUE), False
+    def __init__(self, name, data):
+        self.name, self.data = name, data
+
+
+class _Client:
+    """One SSE connection: a bounded queue the turn thread can fill without ever blocking. `popout` is the window of a pop-out's stream:
+    it gets that window's messages and the page-wide ones, and none of the cockpit's events."""
+
+    def __init__(self, popout=None):
+        self.q, self.dropped, self.popout = queue.Queue(CLIENT_QUEUE), False, popout
 
     def push(self, item):
         if self.dropped:
@@ -91,15 +113,23 @@ class WebUI:
     grace = 0.3        # how long a submit waits to learn that the turn was refused (busy, undeclared callback)
     heartbeat = 15.0   # seconds between SSE comments, so a vanished client is noticed
     theme_poll = 2.0   # seconds between looks at the Omarchy theme files (a few stat() calls)
+    popout_grace = 3.0   # how long a pop-out keeps its slot after its event stream ended (a reconnect is not a leave)
+    popout_wait = 15.0   # how long a slot asked for waits for the pop-out's stream to come
 
     def __init__(self, cockpit, port=8765):
         self.cockpit, self.token = cockpit, secrets.token_urlsafe(24)
-        self._want_port, self._server, self._thread, self._unsub = port, None, None, None
+        self._want_port, self._server, self._thread, self._unsub, self._desk_unsub = port, None, None, None, None
         self._clients, self._lock, self._stopped = [], threading.Lock(), threading.Event()
         self._frames = OrderedDict()
+        self._pops, self._pop_timers = {}, {}          # window id -> open pop-out streams; window id -> the timer that frees its slot
         self.metrics = None
-        # The theme watcher is built on first use: its first poll runs `omarchy font current`, which must not slow the constructor.
-        self._theme_lock, self._watcher, self._theme_at, self._theme = threading.Lock(), None, 0.0, ("", "")
+        # The look is built on first use: its first poll runs `omarchy font current`, which must not slow the constructor.
+        self._theme_lock, self._look, self._theme_at, self._theme = threading.Lock(), None, 0.0, ("", "")
+
+    @property
+    def desk(self):
+        """The cockpit's Desktop, or None (a cockpit without one keeps the page as it was, without windows)."""
+        return getattr(self.cockpit, "desktop", None)
 
     @property
     def port(self):
@@ -114,19 +144,24 @@ class WebUI:
         self._server.daemon_threads, self._server.ui = True, self
         self.metrics = Metrics(self.cockpit)       # before the fan-out: a page told of `done` finds its figures already counted
         self._unsub = self.cockpit.subscribe(self._fan_out)
+        if self.desk is not None:
+            self._desk_unsub = self.desk.subscribe(self._desk_out)
         self._thread = threading.Thread(target=self._server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True, name="webui")
         self._thread.start()
         return self
 
     def stop(self):
         self._stopped.set()
-        if self._unsub:
-            self._unsub()
+        for unsub in (self._unsub, self._desk_unsub):
+            if unsub:
+                unsub()
         if self.metrics:
             self.metrics.close()
         with self._lock:
             for c in self._clients:
                 c.push(_STOP)
+            for t in self._pop_timers.values():
+                t.cancel()
         if self._server:
             self._server.shutdown()
             self._server.server_close()
@@ -136,10 +171,23 @@ class WebUI:
     def _fan_out(self, event):
         with self._lock:
             for c in self._clients:
-                c.push(event)
+                if c.popout is None:
+                    c.push(event)
 
-    def _add_client(self):
-        c = _Client()
+    def _desk_out(self, msg):
+        """A message of the desktop to every page, as one named event (serialized once). Never blocks: a client's queue is bounded."""
+        if msg.get("type") == "look":       # the style changed: the page needs the stylesheet's new stamp and the tokens with it
+            msg = {"type": "look", **self.look_info(force=True)}
+        data = json.dumps(msg, default=str)
+        about = msg.get("win")
+        about = about.get("win") if isinstance(about, dict) else about      # `open` carries the window, `frame` and `close` its id
+        with self._lock:
+            for c in self._clients:
+                if c.popout is None or about is None or about == c.popout:
+                    c.push(_Named("desk", data))
+
+    def _add_client(self, popout=None):
+        c = _Client(popout)
         with self._lock:
             self._clients.append(c)
         return c
@@ -149,21 +197,72 @@ class WebUI:
             if c in self._clients:
                 self._clients.remove(c)
 
-    def theme(self):
-        """(stylesheet, stamp) of the Omarchy theme: ("", "") off Omarchy. The stamp changes when the stylesheet does."""
+    # ---- pop-outs: the slot of the desktop is held by the pop-out's event stream ---------------------------------------------------
+    def popout_open(self, win):
+        """A pop-out page's stream begins: the window must have (or get) a slot of the policy's cap."""
+        desk = self.desk
+        if desk is None or not desk.popout(win):
+            raise HTTPError(409, "No pop-out is allowed for this window (the policy's popouts, or the window is gone).")
+        with self._lock:
+            self._pops[win] = self._pops.get(win, 0) + 1
+            if t := self._pop_timers.pop(win, None):
+                t.cancel()
+
+    def popout_end(self, win):
+        with self._lock:
+            self._pops[win] = max(0, self._pops.get(win, 1) - 1)
+        self._popout_later(win, self.popout_grace)
+
+    def _popout_later(self, win, delay):
+        """The slot of `win` is freed after `delay` seconds unless a pop-out stream is open (or came) by then."""
+        t = threading.Timer(delay, self._popout_free, [win])
+        t.daemon = True
+        with self._lock:
+            if old := self._pop_timers.get(win):
+                old.cancel()
+            if not self._stopped.is_set():
+                self._pop_timers[win] = t
+                t.start()
+
+    def _popout_free(self, win):
+        with self._lock:
+            if self._pops.get(win, 0) > 0:
+                return
+            self._pop_timers.pop(win, None)
+            self._pops.pop(win, None)
+        if self.desk is not None:
+            self.desk.popin(win)
+
+    # ---- the look ------------------------------------------------------------------------------------------------------------------
+    def theme(self, force=False):
+        """(stylesheet, stamp) of the look (Omarchy's theme and style.tmk): ("", "") when there is neither. The stamp changes when the stylesheet
+        or a token of the windows does. `force` looks now, whatever the poll interval."""
         with self._theme_lock:
             now = time.monotonic()
-            if self._watcher is not None and now - self._theme_at < self.theme_poll:
+            if self._look is not None and not force and now - self._theme_at < self.theme_poll:
                 return self._theme
             self._theme_at = now            # of the last look, not of the last request: several tabs must not keep postponing it
-            if self._watcher is None:
-                self._watcher, changed = themes.Watcher(fonts=True), True
+            desk = self.desk
+            if self._look is None:
+                self._look, changed = styles.Look(desk.style if desk is not None else None, fonts=True), True
             else:
-                changed = self._watcher.poll()
+                changed = self._look.poll()
             if changed:
-                css = themes.css(self._watcher.theme)
-                self._theme = (css, hashlib.sha256(css.encode()).hexdigest()[:10] if css else "")
+                css = self._look.css()
+                mark = css + (json.dumps(self._look.tokens, sort_keys=True) if desk is not None else "")
+                self._theme = (css, hashlib.sha256(mark.encode()).hexdigest()[:10] if mark else "")
             return self._theme
+
+    def look_info(self, force=False):
+        """What the page needs of the look besides the stylesheet: the stamp, the tokens of the windows and what the settings menu offers."""
+        stamp = self.theme(force)[1]
+        desk = self.desk
+        if desk is None:
+            return {"stamp": stamp}
+        doc = desk.style.doc
+        names = sorted({*doc.get("themes", {}), *styles.bundled_themes()})
+        return {"stamp": stamp, "tokens": dict(self._look.tokens), "theme": doc.get("theme", "auto"), "themes": ["auto", *names],
+                "size": doc.get("font", {}).get("size")}
 
     def add_frame(self, html):
         fid = secrets.token_urlsafe(16)
@@ -358,7 +457,12 @@ class _Handler(BaseHTTPRequestHandler):
             since = max(int(q.get("since", ["0"])[0] or 0), int(self.headers.get("Last-Event-ID") or 0))
         except ValueError:
             raise HTTPError(400, "since must be a number.") from None
-        client = ui._add_client()      # live events queue up from now on; the replay below fills the gap
+        popout = q.get("popout", [None])[0]
+        if popout is not None:
+            if not _WIN.fullmatch(popout):
+                raise HTTPError(400, "popout must be a window id.")
+            ui.popout_open(popout)
+        client = ui._add_client(popout)      # live events queue up from now on; the replay below fills the gap
         try:
             self.send_response(200)
             for k, v in (("Content-Type", "text/event-stream"), ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"),
@@ -366,7 +470,7 @@ class _Handler(BaseHTTPRequestHandler):
                 self.send_header(k, v)
             self.end_headers()
             last = since
-            for ev in cockpit.events(since):
+            for ev in () if popout else cockpit.events(since):
                 if ev["id"] > last:
                     self._sse(ev)
                     last = ev["id"]
@@ -379,13 +483,17 @@ class _Handler(BaseHTTPRequestHandler):
                     continue
                 if ev is _STOP or ev is _DROP:
                     break
-                if ev["id"] > last:
+                if isinstance(ev, _Named):          # the desktop's: no id, so a reconnect replays nothing of it (the page asks for a snapshot)
+                    self.wfile.write(f"event: {ev.name}\ndata: {ev.data}\n\n".encode())
+                elif ev["id"] > last:
                     self._sse(ev)
                     last = ev["id"]
         except OSError:                 # the client left (BrokenPipe, reset, write timeout)
             pass
         finally:
             ui._drop_client(client)
+            if popout:
+                ui.popout_end(popout)
         self.close_connection = True
 
     api_events.method = "GET"
@@ -397,7 +505,7 @@ class _Handler(BaseHTTPRequestHandler):
         c = self.ui.cockpit
         scores = getattr(c, "scores", None) or getattr(getattr(c, "router", None), "scores", None)   # the router owns the scorecard
         self._json({"telemetry": c.telemetry(), "history": list(c.history), "pins": c.pins(),
-                    "scores": scores() if callable(scores) else [], "theme": self.ui.theme()[1]})
+                    "scores": scores() if callable(scores) else [], "theme": self.ui.theme()[1], "look": self.ui.look_info()})
 
     api_state.method = "GET"
 
@@ -475,3 +583,132 @@ class _Handler(BaseHTTPRequestHandler):
         self._json({"id": self.ui.add_frame(html)})
 
     api_frame.method = "POST"
+
+    # ---- the windows of the desktop ---------------------------------------------------------------------------------------------
+    # A page names a window by its id and sends no command, expression or handler name. Everything is checked here for type and size; the desktop
+    # (tmk/desktop.py) checks the rest against the frame the page saw. The chrome's own controls (launcher, dock, settings) act as the user.
+    def _desk(self):
+        desk = self.ui.desk
+        if desk is None:
+            raise HTTPError(404, "This cockpit has no desktop.")
+        return desk
+
+    def _win(self, body):
+        win = body.get("win")
+        if not isinstance(win, str) or not _WIN.fullmatch(win):
+            raise HTTPError(400, "win must be a window id.")
+        return win
+
+    def _opt_int(self, body, key, hi=10_000):
+        v = body.get(key)
+        if v is not None and (not isinstance(v, int) or isinstance(v, bool) or not 0 <= v <= hi):
+            raise HTTPError(400, f"{key} must be a whole number from 0 to {hi}.")
+        return v
+
+    def _word(self, body, key, pattern, what):
+        v = body.get(key)
+        if not isinstance(v, str) or not pattern.fullmatch(v):
+            raise HTTPError(400, f"{key} must be {what}.")
+        return v
+
+    def _values(self, raw):
+        if raw is None:
+            return {}
+        ok = isinstance(raw, dict) and len(raw) <= MAX_VALUES
+        for k, v in (raw.items() if ok else ()):
+            ok = ok and isinstance(k, str) and 0 < len(k) <= 64 and (v is None or isinstance(v, (bool, int)) or (isinstance(v, float) and math.isfinite(v))
+                                                                      or (isinstance(v, str) and len(v) <= MAX_TEXT))
+        if not ok:
+            raise HTTPError(400, f"values must be an object of at most {MAX_VALUES} plain values.")
+        return raw
+
+    def api_desk(self, q):
+        desk = self.ui.desk
+        if desk is None:
+            return self._json({"desktop": False})
+        self._json({**desk.snapshot(), "desktop": True, "look": self.ui.look_info()})
+
+    api_desk.method = "GET"
+
+    def api_desk_open(self, body):
+        desk = self._desk()
+        self._json({"win": self._guard(desk.open, self._word(body, "name", _APP, "an app name, pin:NAME or ui:ID"))})
+
+    api_desk_open.method = "POST"
+
+    def api_desk_close(self, body):
+        self._json({"closed": self._desk().close(self._win(body))})
+
+    api_desk_close.method = "POST"
+
+    def api_desk_event(self, body):
+        desk = self._desk()
+        rev, item, key = self._opt_int(body, "rev", 10**9), body.get("item"), body.get("key")
+        block = self._opt_int(body, "block")
+        if rev is None or (block is None and key is None):
+            raise HTTPError(400, "rev and a block or a key are required.")
+        if not (item is None or (isinstance(item, int) and not isinstance(item, bool) and 0 <= item <= 10_000)
+                or (isinstance(item, str) and 0 < len(item) <= 80 and item.isprintable())):
+            raise HTTPError(400, "item must be an index or a name.")
+        if not (key is None or (isinstance(key, str) and _KEYNAME.fullmatch(key))):
+            raise HTTPError(400, "key must be a key name.")
+        self._guard(desk.event, self._win(body), rev, block, item, key, self._values(body.get("values")))
+        self._json({"ok": True})
+
+    api_desk_event.method = "POST"
+
+    def api_desk_popout(self, body):
+        win = self._win(body)
+        ok = self._desk().popout(win)
+        if ok:
+            self.ui._popout_later(win, self.ui.popout_wait)      # freed again if no pop-out stream comes
+        self._json({"ok": bool(ok)})
+
+    api_desk_popout.method = "POST"
+
+    def api_desk_fault(self, body):
+        why = body.get("why")
+        if not isinstance(why, str):
+            raise HTTPError(400, "why must be a string.")
+        self._desk().fault(self._win(body), why[:200])
+        self._json({"ok": True})
+
+    api_desk_fault.method = "POST"
+
+    def api_desk_layout(self, body):
+        web = body.get("web")
+        if web not in ("split", "desktop"):
+            raise HTTPError(400, "web must be split or desktop.")
+        self._guard(self._desk().configure, {"layout": {"web": web}}, "user")
+        self._json({"ok": True})
+
+    api_desk_layout.method = "POST"
+
+    def api_desk_style(self, body):
+        key, value = body.get("key"), body.get("value")
+        if not isinstance(key, str) or not isinstance(value, (str, int, float)) or isinstance(value, bool) or len(str(value)) > 100:
+            raise HTTPError(400, "key and value are required.")
+        desk = self._desk()
+        self._guard(lambda: desk.restyle(styles.parse_setting(key, value), "user"))
+        self._json({"ok": True})
+
+    api_desk_style.method = "POST"
+
+    def api_desk_key(self, body):
+        key, target = self._word(body, "key", _FKEY, "f2 to f9"), self._word(body, "target", _TARGET, "a key target")
+        self._guard(self._desk().configure, {"keys": {key: None if target == "default" else target}}, "user")
+        self._json({"ok": True})
+
+    api_desk_key.method = "POST"
+
+    def api_desk_remove(self, body):
+        name = self._word(body, "name", re.compile(r"[a-z][a-z0-9_]{0,15}"), "an app name")
+        self._guard(self._desk().remove_app, name, "user")
+        self._json({"ok": True})
+
+    api_desk_remove.method = "POST"
+
+    def api_desk_undo(self, body):
+        self._json({"said": self._guard(self._desk().undo, "user")})
+
+    api_desk_undo.method = "POST"

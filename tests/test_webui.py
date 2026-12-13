@@ -228,9 +228,9 @@ def test_every_api_call_needs_the_token(ui):
 
 
 def test_host_is_checked_against_dns_rebinding(ui):
-    for host in ("evil.example", f"evil.example:{ui.port}", "127.0.0.1", f"127.0.0.1.evil.example:{ui.port}", "[::1]:%d" % ui.port):
+    for host in ("evil.example", f"evil.example:{ui.port}", "127.0.0.1", f"127.0.0.1.evil.example:{ui.port}", f"[::1]:{ui.port}"):
         for path in ("/", "/api/state", "/frame/x"):
-            st, _, body = req(ui, "GET", path, headers={"Host": host})
+            st = req(ui, "GET", path, headers={"Host": host})[0]
             assert st == 403, (host, path)
     assert req(ui, "GET", "/api/state", headers={"Host": f"localhost:{ui.port}"})[0] == 200
 
@@ -377,7 +377,7 @@ def test_submit_decodes_attachments(ui, fake):
     att = {"name": "../../etc/pic.png", "mime": "image/png", "data": base64.b64encode(png).decode()}
     assert post(ui, "submit", {"line": "what is this", "attachments": [att]})[0] == 202
     wait_for(lambda: fake.calls)
-    (_, line, atts), = fake.calls
+    (_, _line, atts), = fake.calls
     assert isinstance(atts[0], Attachment) and atts[0].data == png and atts[0].mime == "image/png" and "/" not in atts[0].name
     wait_for(lambda: not fake.running)
     for bad in ({**att, "data": "not base64!"}, {**att, "mime": "image/png; x=y"}, {"name": "a"}, "str"):
@@ -465,7 +465,7 @@ def test_page_has_a_busy_indicator_and_the_script_drives_it_from_the_turn_events
 
 # ---- the desktop theme ------------------------------------------------------------------------------------------------------
 def test_theme_css_is_empty_off_omarchy_and_has_the_static_headers(ui):
-    assert ui._watcher is None                                       # built on first use, not by the constructor
+    assert ui._look is None                                          # built on first use, not by the constructor
     st, r, body = req(ui, "GET", "/theme.css", token=False)
     assert st == 200 and body == b"" and r.getheader("Content-Type") == "text/css; charset=utf-8"
     assert r.getheader("Cross-Origin-Resource-Policy") == "same-origin" and r.getheader("X-Frame-Options") == "DENY"
