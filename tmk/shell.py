@@ -109,6 +109,7 @@ class LiveShell:
         self.parked: dict[str, bytes] = {}   # files that did not fit the mount: they stay in user-fs.tmk, carried over by sync()
         self._mount_had_errors = False
         self._cancel_turn = None
+        self._desync = False
         if self.state is not None:
             try:
                 self._mount_state(base_abi)
@@ -275,6 +276,9 @@ class LiveShell:
             self.p.stdin.write(line.encode("utf-8") + b"\n")
             self.p.stdin.flush()
             out, st = self._read_until_wait()
+        except BaseException:   # KeyboardInterrupt too: the engine still works on this line, so nothing it prints next can be trusted
+            self._desync = True
+            raise
         finally:
             with self._tl:
                 self._turn = None
@@ -315,7 +319,11 @@ class LiveShell:
 
     def close(self, sync=True) -> dict:
         """EOF -> kernel reads byte 0 and halts. Returns final stats + full token trace.
-        With a state dir the ramfs is synced to user-fs.tmk first (clean exit = write-back)."""
+        With a state dir the ramfs is synced to user-fs.tmk first (clean exit = write-back). After an interrupted line the
+        engine is only killed: a dump would read that line's output as file contents."""
+        if self._desync:
+            self.kill()
+            return {}
         try:
             if sync and self.halted is None and self.state is not None and self.p.poll() is None:
                 if self._mount_had_errors:   # B1: never overwrite user-fs.tmk with a truncated ramfs

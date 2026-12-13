@@ -15,7 +15,7 @@ bounds-checked. Writes go through temp file + fsync + rename, and the previous g
 | Layer | Type | Status | Content |
 |---|---|---|---|
 | `base.tmk` (Base ROM) | BASE=0 | M2 | Immutable kernel + core builtins (`sh ls cat write rm post tc tas persist` ...), built from the repo (`build-out/`). Updated only by `git pull` + `./build.sh`. |
-| `user-fs.tmk` | USER_FS=1 | M2 | Sparse, address-keyed ramfs table (one entry per live path, plus cwd). Rewritten atomically from the live table on `:sync` and on clean exit. Mounted after the base boot checkpoint. A failed mount disables write-back. A layer that crashes the engine is quarantined, and the newest rollback slot is mounted. |
+| `user-fs.tmk` | USER_FS=1 | M2 | Sparse, address-keyed ramfs table (one entry per live path, plus cwd), and the cockpit's documents (pins, notes), which are never mounted. Files over the typed-mount budget stay in the layer, unmounted, and are named in a note. Rewritten atomically from the live table on `:sync` and on clean exit. Mounted after the base boot checkpoint. A failed mount disables write-back. A layer that crashes the engine is quarantined, and the newest rollback slot is mounted. |
 | `user-code.tmk` | USER_CODE=2 | M2 | Metadata for user tools compiled in-weights from `/src/*.c` and `/src/builtins/*.c` (`tc` -> `tas` -> splice), stamped with `base_abi_hash`. On a mismatch the working kernel and `<state>/kernel` are reset to the new ROM (user builtins kept) and the sources are rebuilt. |
 | `reflex.tmk` | REFLEX=3 | planned (M4) | Fast learned intent -> action reflexes in disjoint residual slots. |
 | `memory.tmk` | MEMORY=4 | planned (M4) | Continual side memory (episodic facts, `/etc/memory` consolidation). |
@@ -74,28 +74,39 @@ open_cockpit(opts) -> Cockpit                          # builds the real ones fr
 .complete(text) -> list[str]                           # candidates for the last word of text
 .telemetry() -> dict                                   # busy, tok_s, context_tokens, instructions, tools, weights_mb, brain, post, net
 .pins() -> list[str]; .pin(ui, name); .open_pin(name) -> dict; .unpin(name)   # /ui/<name>.json
-.close()
+.close()                                               # saves; both frontends show "saving..." meanwhile
 ```
+Documents go through `open_store(state)` (`tmk/store.py`): `/ui/...` and `/memory/...` live in `user-fs.tmk`, next to the files and
+never mounted; `/sys/...` (history, scorecard) is rewritten every turn and stays in `<state>/cockpit`.
 
 ### `Runtime` (tmk/runtime.py)
-The live weights. The only module Milestone 2 has to change.
+The live weights, on the state dir of Milestone 2.
 ```python
 Runtime(state_dir, threads=1, turn_max_tokens=30_000_000, turn_timeout_ms=0)
 .run(cmd) -> dict                     # {"text", "tokens", "seconds", "missing": [names], "aborted": str | None}
 .details(path=".") -> list[dict]      # [{"name", "type": "dir"|"file", "size"}] from the kernel's own ls + stat
 .write_file(path, text)               # ramfs, through echo lines; ValueError over 1023 bytes or not printable ASCII
 .build(name, source) -> dict          # tc -> tas -> POST -> live splice: {"ok", "stage": "name"|"write"|"tc"|"tas"|"post"|"done", "error", "post", "aborted"}
+.state                                # the userfs.StateDir
+.tools() -> set[str]                  # grown tools only
 .commands() -> set[str]               # everything the kernel can dispatch now, grown tools included
 .paths(prefix) -> list[str]           # for Tab completion, from a cached listing (never runs the kernel mid-keystroke)
 .cancel() -> bool                     # aborts the running kernel turn; its state is rolled back
-.notes -> list[str]                   # what the user should know (a reseeded kernel, a damaged session file)
+.notes -> list[str]                   # what the user should know (a damaged or set-aside file, a moved tool, re-run lines)
 .stats() -> dict                      # tok_s, context_tokens, instructions, tools, weights_mb, post
 .close()
 ```
 - A cancelled turn reports `aborted: "cancelled"` (`run`, `build`) or raises (`details`, `write_file`). A missing path raises
-  `FileNotFoundError`; a state dir in use raises `StateLocked`.
-- One turn never runs the context past 3.4M tokens, because the kernel misreads past about 3.7M. Between turns the session is
-  rebooted and replayed when it gets close, or when the engine has died.
+  `FileNotFoundError`; a state dir in use raises `StateLocked`; a line over 511 bytes raises `ValueError`.
+- **One way in.** Opening, refreshing a long session and replacing a dead engine are the same step: boot, mount `user-fs.tmk`,
+  re-run the pending lines. A refresh syncs first.
+- **Nothing is lost between syncs.** Every state-changing line goes to `<state>/pending.json` before its answer is shown. The file
+  carries the tag of the saved files it ran on (`UserFS.tag`), so after a kill in the middle of a sync the lines are dropped
+  instead of run twice. Lines that stop the engine are set aside in `pending.json.failed`.
+- **An interrupted splice is undone.** `<state>/splicing` exists while the files of `code/` are replaced. When it is found at
+  open, `code/` is rebuilt from the Base ROM and the journal.
+- **Limits are about memory** (about 0.55 GB per million context tokens). A session refreshes after 4M tokens, and one turn may
+  add 10M, both counted from the context right after the open.
 - A grown name cannot be replaced yet: the first splice of a name wins in the dispatch chain, so `build` refuses it.
 
 ### `dialect` (tmk/dialect.py)

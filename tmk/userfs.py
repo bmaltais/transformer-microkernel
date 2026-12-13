@@ -41,9 +41,9 @@ LINE_MAX = 440   # bytes per injected command line (kernel line buffer is 511)
 BASE_DIRS = ("/tmp", "/home")
 UFS_MAGIC = b"UFS1"
 # Mounting costs about 1,100 to 2,200 tokens per injected byte (measured: 1.7M tokens and 13 s for 1.5 KB of echo lines), the
-# engine holds about 0.55 GB per million tokens and ends a session at 50M (--max-gen). This budget is at most 4.4M tokens: 2.5 GB
-# and 35 s. What does not fit is parked: it stays in user-fs.tmk, unmounted, and every write-back carries it over.
-MOUNT_BYTE_BUDGET = 2_000
+# engine holds about 0.55 GB per million tokens and ends a session at 50M (--max-gen). A full budget is about 9M tokens: 5 GB and
+# 70 s at every start, the price of not hiding files. What does not fit is parked: it stays in user-fs.tmk, unmounted, and every write-back carries it over.
+MOUNT_BYTE_BUDGET = 8_000
 
 
 def default_state_dir():
@@ -271,6 +271,11 @@ class Pending:
             os.fsync(f.fileno())
         if new:
             fsync_dir(os.path.dirname(self.path))
+
+    def set_aside(self):
+        """Keep lines that cannot be re-run as <path>.failed, out of the way of the next open."""
+        with contextlib.suppress(FileNotFoundError):
+            os.replace(self.path, self.path + ".failed")
 
     def clear(self):
         with contextlib.suppress(FileNotFoundError):

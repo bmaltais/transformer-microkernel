@@ -846,7 +846,8 @@ int main(int argc, char** argv) {
     for (auto& s : m.ly) { build_knots(s); knot_blocks += s.kb.on; }
     double tload = secs(tl, Clock::now());
     long neurons = 0; for (auto& s : m.ly) neurons += s.nr.size();
-    if (interactive) { struct sigaction sa; memset(&sa, 0, sizeof sa); sa.sa_handler = on_cancel; sigemptyset(&sa.sa_mask); sa.sa_flags = SA_RESTART; sigaction(SIGUSR1, &sa, nullptr); }
+    if (interactive) { struct sigaction sa; memset(&sa, 0, sizeof sa); sa.sa_handler = on_cancel; sigemptyset(&sa.sa_mask); sa.sa_flags = SA_RESTART; sigaction(SIGUSR1, &sa, nullptr);
+        signal(SIGINT, SIG_IGN); }   // a terminal's Ctrl+C reaches the whole process group: the host decides, and may still want to save
     if (interactive && (program.empty() || io.size() != 1)) { fprintf(stderr, "--interactive needs --program and exactly one in.tok out.trace pair\n"); return 1; }
     if (interactive && !g_ckpt_path.empty()) {   // checkpoint key: format, model + program identity, boot prompt
         auto ident = [](const std::string& p) { struct stat sb; if (stat(p.c_str(), &sb) != 0) return std::string("missing"); return std::to_string((long long)sb.st_size) + ":" + std::to_string((long long)sb.st_mtim.tv_sec) + "." + std::to_string((long long)sb.st_mtim.tv_nsec); };

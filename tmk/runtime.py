@@ -35,10 +35,10 @@ from .userfs import FS_NAME, Pending, StateDir, quote, refresh_code_dir
 # kernel limits (kernel/microkernel.c): NINODE 32, NAMELEN 16, FCAP 1024, ARGCAP 512 (one input line, 511 bytes usable)
 LINE_MAX, FILE_MAX, NAME_MAX = 511, 1024, 15
 # What limits a session is memory: the engine holds about 0.55 GB per million context tokens (the misread past 3.7M tokens
-# was fixed in #14). Past REFRESH_TOKENS (about 2.5 GB) the session is synced and reopened from the state dir, which drops
-# the scratch turns, but only when that gains REFRESH_MARGIN tokens: a big mount must not refresh at every line. One turn may
-# take the context up to HARD_TOKENS (about 6 GB). Pending lines that cost more than PENDING_SYNC_TOKENS are synced.
-REFRESH_TOKENS, REFRESH_MARGIN, HARD_TOKENS, PENDING_SYNC_TOKENS = 4_500_000, 500_000, 11_000_000, 3_000_000
+# was fixed in #14). Both limits count from the context right after the open, so a big mount does not refresh at every line:
+# past REFRESH_TOKENS more (about 2 GB) the session is synced and reopened from the state dir, which drops the scratch turns;
+# one turn may add up to HARD_TOKENS (about 5.5 GB). Pending lines that cost more than PENDING_SYNC_TOKENS are synced.
+REFRESH_TOKENS, HARD_TOKENS, PENDING_SYNC_TOKENS = 4_000_000, 10_000_000, 3_000_000
 BUILD_FIXED_TOKENS, BUILD_LINE_TOKENS = 600_000, 90_000   # measured: tc ~150k, tas ~280k, one echo line ~25k + ~1k per char
 MAX_SCAN_DIRS = 64                                        # the kernel has 32 inodes; a scan never lists more than this
 SCRATCH_C, SCRATCH_S = "/tmp/_b.c", "/tmp/_b.s"
@@ -184,7 +184,7 @@ class Runtime:
         self.shell.ledger.max_failures = 0   # nothing is ever "ready" to grow or optimize
         sh = self.shell.sh
         self._announce(sh.mounted, self.shell)
-        self._ctx = self._base_ctx = sh.steps[-1]["context_tokens"] if sh.steps else (sh.mounted["context"] or sh.boot["context"])
+        self._ctx = self._base_ctx = sh.steps[-1]["context_tokens"] if sh.steps else (sh.mounted.get("context") or sh.boot["context"])
         self._publish_kernel()
         self._tag = sh.userfs.tag()
         lines, dropped = self.pending.lines(self._tag)
@@ -200,12 +200,19 @@ class Runtime:
                     self._pend_tokens += self._raw(sh, ln)["generated_tokens"]
                 except Aborted:
                     lost += 1
+                except (RuntimeError, OSError, EOFError):   # the engine died on it: it would at every start
+                    sh.kill()
+                    self.pending.set_aside()
+                    self._note(f"re-running the unsaved commands of the last session stopped the engine: they are in "
+                               f"{self.pending.path}.failed, and the session starts from the saved files")
+                    return self._open()
         self._npend = len(lines) - lost
         if lines:
             self._note(f"{len(lines) - lost} unsaved command(s) of the last session were run again")
         if lost:
             self._note(f"{lost} unsaved command(s) of the last session ran too long and were dropped")
             self._sync()
+        self._base_ctx = self._ctx
         with self._armed():
             self._scan(sh)
 
@@ -216,9 +223,9 @@ class Runtime:
         if mounted["errors"]:
             self._note(f"some saved files could not be loaded ({mounted['errors'][0]}); {FS_NAME} is left as it is and is not "
                        "written back")
-        if mounted["parked"]:
-            names = ", ".join(mounted["parked"][:6]) + (f" and {len(mounted['parked']) - 6} more" if len(mounted["parked"]) > 6 else "")
-            self._note(f"{len(mounted['parked'])} saved file(s) are too big to load together, so they stay stored but are not "
+        if parked := mounted.get("parked"):   # only the typed mount parks
+            names = ", ".join(parked[:6]) + (f" and {len(parked) - 6} more" if len(parked) > 6 else "")
+            self._note(f"{len(parked)} saved file(s) are too big to load together, so they stay stored but are not "
                        f"available: {names}")
         if shell.interrupted:
             self._note("the last session was cut off while it installed a tool: the kernel was rebuilt from the base build and "
@@ -322,15 +329,15 @@ class Runtime:
     def _budget(self):
         """Tokens one turn may use: the user's limit, but never past HARD_TOKENS (memory). A tool that loops for ever would
         otherwise fill the machine long before a larger limit stops it."""
-        room = max(HARD_TOKENS - self._ctx, 100_000)
+        room = max(self._base_ctx + HARD_TOKENS - self._ctx, 100_000)
         return min(self.turn_max, room) if self.turn_max else room
 
     def _refresh(self, extra=0):
         """Sync and open a fresh engine on the state dir when the context has grown past REFRESH_TOKENS, or when the engine
         died (then the pending lines bring the session back). `extra` is what the coming operation will add."""
-        ctx = self._ctx
+        grown = self._ctx - self._base_ctx
         dead = self.shell.sh.p.poll() is not None
-        if not dead and (ctx <= self._base_ctx + REFRESH_MARGIN or (ctx <= REFRESH_TOKENS and ctx + extra <= HARD_TOKENS)):
+        if not dead and (grown <= 0 or (grown <= REFRESH_TOKENS and grown + extra <= HARD_TOKENS)):
             return
         if dead:
             self._note("the engine had stopped; the session was restored from the saved files and the commands run since")

@@ -1,6 +1,7 @@
 """tmk.runtime.Runtime: the live weights of the cockpit, in the state dir of Milestone 2 (cancel, files, grown tools, the
 write-ahead lines, the refresh). Real engines (about 2 GB each); the unmarked tests share one Runtime."""
 import os
+import signal
 import sys
 import threading
 import time
@@ -18,7 +19,8 @@ from tmk.shell import LiveShell  # noqa: E402
 from tmk.userfs import Pending  # noqa: E402
 from tmk.store import open_store  # noqa: E402
 
-pytestmark = pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
+pytestmark = [pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first"),
+              pytest.mark.xdist_group("runtime")]   # the tests share one live session, in order: one worker
 
 LONG = "ls /;" * 40   # about a million tokens: seconds of engine time, so a cancel always lands inside it
 
@@ -222,7 +224,6 @@ def test_a_long_context_refreshes_the_session(rt, monkeypatch):
     before = rt.stats()["context_tokens"]
     assert _pending(rt) and not os.path.exists(rt.state.fs_path)
     monkeypatch.setattr(RT, "REFRESH_TOKENS", 0)
-    monkeypatch.setattr(RT, "REFRESH_MARGIN", 0)
     t0 = time.time()
     assert rt.run("cat a.txt;pwd")["text"] == "hello\n\tworld\n/home/u\n"      # the line runs on the reopened session
     swap = time.time() - t0
@@ -231,14 +232,14 @@ def test_a_long_context_refreshes_the_session(rt, monkeypatch):
     fs = U.load_userfs(rt.state)[0]                                # the refresh synced: the files are saved, nothing is pending
     assert fs.files()["/home/u/a.txt"] == b"hello\n\tworld\n" and fs.cwd == "/home/u" and not _pending(rt)
     assert sorted(rt.paths("")) == ["a.txt", "sub/"]
-    monkeypatch.setattr(RT, "REFRESH_MARGIN", 10**9)               # a big mounted base must not refresh at every line
+    monkeypatch.undo()                                             # the limits count from the open: a big mount is not "grown"
     rt.run("pwd")
     assert rt.stats()["refreshes"] == 1
     print(f"refresh: {swap:.1f}s, context {before} -> {s['context_tokens']}")
 
 
-def test_a_runaway_turn_stops_before_the_kernel_misreads(rt, monkeypatch):
-    monkeypatch.setattr(RT, "HARD_TOKENS", rt._ctx + 200_000)
+def test_a_runaway_turn_stops_before_it_fills_the_memory(rt, monkeypatch):
+    monkeypatch.setattr(RT, "HARD_TOKENS", rt._ctx - rt._base_ctx + 200_000)
     monkeypatch.setattr(RT, "REFRESH_TOKENS", 10**9)
     assert rt.run(LONG)["aborted"] == "max_tokens"
     assert rt.run("pwd")["text"].strip() == rt._cwd and rt.stats()["refreshes"] == 1
@@ -251,6 +252,39 @@ def test_a_dead_engine_is_replaced_and_the_session_comes_back(rt):
     assert rt.run("cat /tmp/kept")["text"] == "kept\n"   # the new engine mounted user-fs.tmk and re-ran the pending lines
     assert rt.run("pwd")["text"] == "/home/u\n" and any("restored" in n for n in rt.notes)
     rt.run("rm /tmp/kept")
+
+
+def test_ctrl_c_reaches_the_engine_but_the_session_is_still_saved(tmp_path):
+    r = Runtime(str(tmp_path))
+    r.run("echo kept > /tmp/k")
+    r.shell.sh.p.send_signal(signal.SIGINT)
+    r.close()
+    assert U.load_userfs(r.state)[0].files()["/tmp/k"] == b"kept\n" and not _pending(r)
+
+
+def test_an_interrupted_line_is_never_saved_as_file_contents(tmp_path, monkeypatch):
+    sh = LiveShell(state_dir=str(tmp_path))
+    real = sh._read_until_wait
+    monkeypatch.setattr(sh, "_read_until_wait", lambda: (_ for _ in ()).throw(KeyboardInterrupt()))
+    with pytest.raises(KeyboardInterrupt):
+        sh.run("ls /")
+    monkeypatch.setattr(sh, "_read_until_wait", real)
+    assert sh.close() == {} and sh.p.poll() is not None and not os.path.exists(sh.state.fs_path)
+
+
+def test_a_line_that_kills_the_engine_does_not_block_every_start(tmp_path, monkeypatch):
+    st = U.StateDir(str(tmp_path))
+    U.Pending(st.pending_path).add(U.UserFS().tag(), "echo poison")
+    real = Runtime._raw
+
+    def raw(self, sh, line):
+        if line == "echo poison":
+            raise RuntimeError("engine exited")
+        return real(self, sh, line)
+    monkeypatch.setattr(Runtime, "_raw", raw)
+    with Runtime(str(tmp_path)) as r:
+        assert r.run("echo ok")["text"] == "ok\n" and any("stopped the engine" in n for n in r.notes)
+    assert "poison" in open(st.pending_path + ".failed").read() and not os.path.exists(st.pending_path)
 
 
 def test_cancel_is_bit_exact(tmp_path):

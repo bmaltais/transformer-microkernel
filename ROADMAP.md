@@ -169,7 +169,8 @@ router with its scorecard, images and files, growing commands through `tc`, two-
 
 Open:
 - [ ] Replace a grown command under its own name. Today the first splice of a name wins, so `build` refuses it.
-- [ ] Cheaper mounts: a file byte costs about 2,200 tokens to load, so a few KB take most of a minute at start.
+- [ ] Once the direct memory mount of #8 lands (no tokens per file byte), drop the mount budget's use in the cockpit and simplify
+  `pending.json` and the directory scan.
 - [ ] `ls -l` in the kernel itself. Today the host combines the kernel's `ls` and `stat`.
 
 ## Milestones 4-5 ([#11](https://github.com/bmaltais/transformer-microkernel/issues/11), [#12](https://github.com/bmaltais/transformer-microkernel/issues/12))
