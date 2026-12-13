@@ -308,12 +308,13 @@ def test_a_second_round_while_one_runs_is_refused(ar):
 
 
 # ------------------------------------------------------------------ what a brain is asked
-def test_a_brain_is_told_the_task_or_the_source_and_never_sees_a_case(tmp_path, monkeypatch):
+def test_a_brain_is_told_the_task_and_the_first_example_or_the_source_and_no_other_case(tmp_path, monkeypatch):
     a = Arena(tmp_path, monkeypatch, entries=[])
     b = Brain("claude", fenced(src("R7\n", 10)))
-    a.run("tally tally the newlines of FILE -- tally /home/a => R7", b)
+    a.run("tally tally the newlines of FILE -- tally /home/a => R7 -- tally /home/b => R9", b)
     system, prompt = b.prompts[0]
-    assert system == "TINY C" and "tally the newlines of FILE" in prompt and "R7" not in prompt and "/home/a" not in prompt and "do not see" in prompt
+    assert system == "TINY C" and "tally the newlines of FILE" in prompt and "do not see" in prompt
+    assert "tally /home/a" in prompt and "R7" in prompt and "/home/b" not in prompt and "R9" not in prompt
     a2 = Arena(tmp_path / "x", monkeypatch)
     b2 = Brain("claude", fenced(GOOD))
     a2.run("lines", b2)

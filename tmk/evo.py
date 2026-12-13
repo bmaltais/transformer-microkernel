@@ -343,8 +343,10 @@ class Evolution:
         if incumbent:
             return (f"Rewrite the Tiny C tool {n} so it prints exactly what it prints now but uses fewer tokens: fewer loop passes, no repeated work, "
                     f"fewer output calls. {how}Current source:\n```c\n{incumbent['source']}\n```\nAnswer with the complete new source in one ```c block.")
-        return (f"Write a new Tiny C tool named {n}: {request.task}\nIt is checked on cases you do not see, so do exactly what that says, with the output "
-                f"wording it gives and nothing else. The function is named {n}. Answer with the complete source in one ```c block.")
+        cmd, out = request.examples[0]    # shows the output format; the other examples stay hidden, so a program that only knows this one loses
+        return (f"Write a new Tiny C tool named {n}: {request.task}\nExample: the line `{cmd}` must print exactly:\n{out}\nIt is checked on that and on "
+                f"cases you do not see, so solve the task, not the example, and print nothing else. The function is named {n}. "
+                "Answer with the complete source in one ```c block.")
 
     def _ask(self, request, incumbent, cancel, say):
         """Every brain at the same time. A brain that fails, answers nothing, answers without code, or returns the current source is a verdict."""
