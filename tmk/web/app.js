@@ -301,7 +301,7 @@ function table(b, onRow) {
     }
     return tr;
   });
-  return h("div", { class: "tablewrap" }, h("table", { class: "data" }, h("thead", {}, h("tr", {}, b.columns.map((c) => h("th", { scope: "col", text: c })))), h("tbody", {}, rows)));
+  return h("div", { class: "tablewrap" }, h("table", { class: "data" }, h("thead", {}, h("tr", {}, b.columns.map((c, k) => h("th", { scope: "col", class: typeof b.rows[0]?.[k] === "number" ? "num" : "", text: c })))), h("tbody", {}, rows)));
 }
 
 function form(b, onSubmit) {

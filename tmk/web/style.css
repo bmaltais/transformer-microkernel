@@ -83,6 +83,7 @@ h2 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacin
 table.data { border-collapse: collapse; width: 100%; font-size: 13px; }
 table.data th, table.data td { text-align: left; padding: 3px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
 table.data th { position: sticky; top: 0; background: var(--panel); color: var(--dim); font-weight: 600; }
+table.data th.num { text-align: right; }
 table.data td.num { text-align: right; font-variant-numeric: tabular-nums; font-family: var(--mono); }
 table.data tr.click { cursor: pointer; }
 table.data tr.click:hover, table.data tr.click:focus-visible { background: var(--chip); }
