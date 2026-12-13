@@ -123,8 +123,9 @@ static int tas_fail(int line, const char *msg) {
     return 1;
 }
 static inline __attribute__((always_inline)) int tas_blank(unsigned c) { return c == 32 || c == 9; }
-/* pass 1 + labels + frame. b[n] is 0. */
-static int tas_asm(unsigned char *b, int n) {
+/* pass 1 + labels + frame. b[n] is 0 during the scan and gets `save` back before any output: it can be the first byte of the
+ * file the output goes to. */
+static int tas_asm(unsigned char *b, int n, unsigned char save) {
     const unsigned char *end = b + n;
     unsigned char *s = b;
     int line = 0, ni = 0, k, fs = 0;
@@ -190,6 +191,7 @@ static int tas_asm(unsigned char *b, int n) {
         else if (l2) return tas_fail(line, "bad arg");
         ni++; po++; pi++; pr++;
     }
+    b[n] = save;
     if (tas_name[0] == 0) return tas_fail(line, "no .tool");
     if (ni == 0) return tas_fail(line, "empty");
     /* pass 2: labels -> relative offsets; unresolved call -> extern relocation */
@@ -244,8 +246,8 @@ static int cmd_tas(void) {
     close(fd);
     for (k = 0; k < tas_nsym; k++) tas_hash[tas_slot[k]] = 0;
     tas_nsym = 0;
-    save = b[n]; b[n] = 0;   /* the byte after the source is the scan's end mark; it is put back */
-    rc = tas_asm(b, n);
-    b[n] = save;
+    save = b[n]; b[n] = 0;   /* the byte after the source is the scan's end mark */
+    rc = tas_asm(b, n, save);
+    if (rc) b[n] = save;     /* an error in the scan: only stderr was written */
     return rc;
 }
