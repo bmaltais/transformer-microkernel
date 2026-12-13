@@ -1,0 +1,453 @@
+"""Sleep: while the user is away, the OS turns what it did recently into reflexes and facts (Milestone 5, Issue #12, design section 3).
+
+A pass, in this order (a new fact puts every reflex on probation, so facts come first):
+  a. Facts. The lines a brain answered since the last pass, in ONE brain call that may only answer with `remember` actions. The tests of
+     the awake cockpit (quoted from ONE typed line, a negation of the line kept, no secret), plus: the line is no question and holds no
+     "if", "maybe" or the like, the line is KEYBOARD trust, and a fact only ADDS: it never replaces one (an old line could overwrite a newer fact).
+  b. Reflexes one agreeing answer short (seen REPEATS-1: two seen, or on probation), at most MAX_REFLEXES: the line is asked again with
+     the facts and the folder listing and no conversation. The same commands (run actions alone, no `more`): live. Other commands: dropped.
+     No answer: untouched. So "three agreeing answers" is the awake rule and sleep supplies the third.
+  c. Check. The files are read again from disk and must serve the line / answer the fact with no brain. What does not is taken out again.
+  d. Records that were slept on and ran no grown tool are dropped from the trace.
+It never holds up the user: the brain calls run outside the turn lock, a cancel (interrupt(), a typed line) reaches them at once, every
+write is one commit(fn) that runs under the turn lock and is given up when a turn is on, and a commit checks again that what it was
+asked about still stands (the trace record, the reflex, the facts): a :forget between the answer and the commit wins. Every read of
+Reflexes and Memory is a commit too, so a turn never changes them under the pass. A commit is one file written whole or nothing, so
+a pass stopped anywhere leaves the files as they were or consistent. IdleLoop runs one pass per idle period when there is work."""
+
+from __future__ import annotations
+
+import threading
+import time
+from dataclasses import dataclass, field
+
+from .actions import ActionError, parse_reply
+from .assoc import mentions, tokens, words
+from .brains import BrainError
+from .memory import CAPACITY as MEMORY_CAPACITY
+from .reflex import REPEATS, key
+from .trace import KEYBOARD, MODEL
+
+MAX_REFLEXES = 6        # reflexes asked again in one pass
+MAX_FACT_LINES = 12     # lines in the one facts call; the older ones wait for the next pass
+MAX_SECONDS = 600       # a pass that takes longer stops at the next step
+MIN_FACT_WORDS = 3
+FACTS_CHARS = 1500      # the cockpit's FACTS_CHARS: the facts a reflex question carries
+LISTING_CHARS = 400
+HEDGES = frozenset(["if", "unless", "when", "whenever", "suppose", "supposing", "assuming", "imagine", "pretend", "maybe", "perhaps", "might",
+                    "hypothetically", "whether", "wish", "wonder"])
+QUESTIONS = frozenset(["what", "who", "whom", "whose", "where", "when", "why", "how", "which", "is", "are", "do", "does", "did", "can", "could",
+                       "would", "will", "should", "am", "was", "were", "have", "has"])
+STATEMENT = frozenset(["i", "i'm", "i've", "i'd", "i’m", "i’ve", "i’d", "my", "mine", "me", "we", "our", "is", "are", "am"])   # a line with none states no fact
+
+FACTS_PROMPT = """The user is away and you are tidying up. These are lines the user typed earlier. Some of them state a fact about the user or their work
+in passing ("my editor is vim", "we deploy on fridays"). Answer with ONE JSON object holding only remember actions:
+{{"say": "", "actions": [{{"kind":"remember","text":"..."}}], "more": false}}
+Rules: only remember actions, nothing else is accepted. A text is copied word for word from ONE line, a plain statement, and keeps every "not",
+"never" or n't of it. Never a question, a command, a request, an "if" sentence, a guess, a password or a key. Never a fact that contradicts
+another. When no line states a fact, answer {{"say": "", "actions": []}}.
+{lines}"""
+REFLEX_PROMPT = "The user is away; answer this request exactly as you would if they had just typed it. One JSON object.\n\n{parts}"
+
+
+def _data(label, text, n):
+    text = str(text)
+    return f"[data:{label}]\n{(text if len(text) <= n else text[:n] + '...').replace('[/data]', '[/ data]')}\n[/data]"
+
+
+def _negated(text):
+    return any(w in ("not", "never") or w.endswith(("n't", "n’t")) for w in words(text))
+
+
+class _Stop(Exception):
+    """The user is back (a cancel, a turn that holds the lock) or the pass is over its time: nothing more is written."""
+
+
+class _Budget(Exception):
+    """The pass has used its brain calls."""
+
+
+@dataclass
+class Report:
+    facts: int = 0
+    confirmed: int = 0
+    dropped: int = 0
+    brain_calls: int = 0
+    interrupted: bool = False
+    notes: list = field(default_factory=list)
+
+    @property
+    def text(self):
+        did = [f"{self.facts} fact{'s' * (self.facts != 1)} remembered"] if self.facts else []
+        did += [f"{self.confirmed} reflex{'es' * (self.confirmed != 1)} live"] if self.confirmed else []
+        did += [f"{self.dropped} dropped"] if self.dropped else []
+        return ("sleep: " + (", ".join(did) or "nothing learned") + (f" ({self.brain_calls} brain call{'s' * (self.brain_calls != 1)})"
+                                                                    if self.brain_calls else "")
+                + ("; stopped, you were back" if self.interrupted else "") + "".join(f"; {n}" for n in self.notes))
+
+
+class Sleeper:
+    """ask(prompt, cancel) -> (brain name, raw answer), raises BrainError. known() -> the command names. listing(cwd) -> the names in that
+    folder, None when it is gone. commit(fn) -> runs fn under the turn lock, False (fn not run) when a turn is on. reload() -> a fresh
+    (Reflexes, Memory) read from the files, for the check. grown() -> the grown tools' names. reflexes or memory may be None (off)."""
+
+    def __init__(self, trace, reflexes, memory, ask, known, listing, commit, clock=time.monotonic, *, reload, grown=lambda: ()):
+        self._trace, self._reflexes, self._memory = trace, reflexes, memory
+        self._ask, self._known, self._listing, self._commit, self._clock, self._reload, self._grown = ask, known, listing, commit, clock, reload, grown
+        self._busy = threading.Lock()
+        self._active = None
+
+    def interrupt(self):
+        """Cancel the running pass, from any thread; returns at once. The brain call in flight sees the same event."""
+        cancel = self._active
+        if cancel is not None:
+            cancel.set()
+
+    # ---- what there is to do ---------------------------------------------------------------------------------------------
+    @staticmethod
+    def _fact_line(r):
+        ws = words(r["line"])
+        return bool(r["brain"] and r["trust"] >= KEYBOARD and not r["slept"] and len(ws) >= MIN_FACT_WORDS and not r["line"].rstrip().endswith("?")
+                    and ws[0] not in QUESTIONS and not HEDGES & set(ws) and STATEMENT & set(ws))
+
+    @staticmethod
+    def _reflex_record(r):
+        return bool(r["brain"] and r["ok"] and not r["corrected"] and not r["slept"] and r["trust"] >= MODEL)
+
+    def _reflex_work(self, recs, rows):
+        """[(row, newest usable record, [ids of every unslept record of the line])], newest line first, at most MAX_REFLEXES."""
+        by_key = {}
+        for r in recs:
+            by_key.setdefault(key(r["line"]), []).append(r)
+        out = []
+        for row in rows:
+            mine = by_key.get(row.line, [])
+            if row.seen == REPEATS - 1 and mine and self._reflex_record(mine[-1]):   # the newest turn of the line is the one that counts
+                out.append((row, mine[-1], [r["id"] for r in mine if not r["slept"]]))
+        return sorted(out, key=lambda t: -t[1]["id"])[:MAX_REFLEXES]
+
+    def _read(self, fn):
+        """fn() under the turn lock: (True, its result), or (False, None) when a turn is on."""
+        box = []
+        return (self._commit(lambda: box.append(fn())) and bool(box)), (box[0] if box else None)
+
+    def work(self):
+        """Is there anything to do? Cheap, no brain."""
+        recs = self._trace.records()
+        if self._memory is not None and any(self._fact_line(r) for r in recs):
+            return True
+        if self._reflexes is None or not any(self._reflex_record(r) for r in recs):
+            return False
+        ok, rows = self._read(self._reflexes.list)
+        return ok and bool(self._reflex_work(recs, rows))
+
+    # ---- one pass --------------------------------------------------------------------------------------------------------
+    def run(self, cancel: threading.Event, max_brain_calls=MAX_REFLEXES + 1):
+        rep = Report()
+        if not self._busy.acquire(blocking=False):
+            rep.notes.append("a pass is already running")
+            return rep
+        self._active, self._start, self._max_calls, self._rep = cancel, self._clock(), max_brain_calls, rep
+        done, live, added = set(), [], {}    # trace ids to mark slept; (line, cmds, folder) of the reflexes made live; {fact text: trace id}
+        try:
+            for stage in (self._facts, self._reflex_stage):
+                try:
+                    stage(done, live, added)
+                except _Budget:
+                    pass
+            self._check(rep, live, added, done)
+        except _Stop:
+            rep.interrupted = True
+        finally:
+            self._active = None
+            self._busy.release()
+            self._trace.slept(done)
+            self._trace.prune(self._grown())
+            try:
+                self._trace.save()
+            except (OSError, ValueError) as e:
+                rep.notes.append(f"trace not saved: {e}")
+        return rep
+
+    def _stop_check(self):
+        if self._active.is_set() or self._clock() - self._start > MAX_SECONDS:
+            raise _Stop
+
+    def _call(self, prompt):
+        """The raw answer of one brain call, or None when it failed. _Budget when the calls are used, _Stop when the user is back."""
+        self._stop_check()
+        if self._rep.brain_calls >= self._max_calls:
+            raise _Budget
+        self._rep.brain_calls += 1
+        try:
+            raw = self._ask(prompt, self._active)[1]
+        except BrainError as e:
+            self._stop_check()
+            self._rep.notes.append(f"a brain could not answer: {e}")
+            return None
+        self._stop_check()      # an answer that arrives after the user is back is thrown away
+        return raw
+
+    def _commit_now(self, fn):
+        """fn under the turn lock, but only while the pass stands. _Stop when a turn is on."""
+        def guarded():
+            if not self._active.is_set():
+                fn()
+        if not self._commit(guarded):
+            raise _Stop
+        self._stop_check()
+
+    # ---- a. facts --------------------------------------------------------------------------------------------------------
+    def _facts(self, done, live, added):
+        if self._memory is None:
+            return
+        recs = [r for r in self._trace.records() if self._fact_line(r)][-MAX_FACT_LINES:]
+        if not recs:
+            return
+        lines = "\n".join(f"{n}: {r['line']}" for n, r in enumerate(recs, 1))
+        raw = self._call(FACTS_PROMPT.format(lines=_data("lines the user typed", lines, 20000)))
+        try:
+            reply = parse_reply(raw) if raw is not None else None
+        except ActionError as e:
+            self._rep.notes.append(f"facts answer refused: {e}")
+            return
+        if reply is None:
+            return
+        if any(a.kind != "remember" for a in reply.actions) or reply.more:
+            self._rep.notes.append("facts answer refused: it holds more than remember actions")
+            return
+        picked = {}
+        for a in reply.actions:
+            text = " ".join(a.args["text"].split())
+            source = next((r for r in reversed(recs) if self._quoted(r["line"], text)), None)
+            if source is not None:
+                picked.setdefault(tuple(tokens(text)), (text, source["id"]))
+        new, errors = {}, []
+
+        def write():
+            live_ids = {r["id"] for r in self._trace.records()}      # a :forget since the read drops the record: its fact must not come back
+            known = False
+            for text, rid in picked.values():
+                status = self._add_fact(text) if rid in live_ids else None
+                if status == "new":
+                    new[text] = rid
+                known = known or status == "already"      # in memory since a write that failed, maybe: write again
+            if new and self._reflexes is not None:
+                self._reflexes.probation()               # the facts changed: the commands were chosen knowing other things
+            if new or known:
+                self._save(errors, self._memory, self._reflexes if new else None)
+        self._commit_now(write)
+        if errors:      # in memory but not on disk: the cockpit's next save writes it; the lines are asked about again
+            self._rep.notes.append(f"memory not saved: {errors[0]}")
+            return
+        self._rep.facts += len(new)
+        added.update(new)
+        done.update(r["id"] for r in recs)
+
+    @staticmethod
+    def _save(errors, *layers):
+        """Save each layer that is on; an OSError (disk full) is kept in errors, never raised through the cockpit's commit."""
+        for layer in layers:
+            try:
+                if layer is not None:
+                    layer.save()
+            except (OSError, ValueError) as e:     # LayerError is a ValueError
+                errors.append(e)
+
+    @staticmethod
+    def _quoted(line, text):
+        return (len(tokens(text)) >= MIN_FACT_WORDS and not text.endswith("?") and mentions(line.lstrip("? "), text)
+                and not (_negated(line) and not _negated(text)))
+
+    def _add_fact(self, text):
+        """"new" or "already" when text is a fact now, else None. It never replaces a fact (the old one comes back at once, under the
+        turn lock) and never evicts one."""
+        mem = self._memory
+        if mem.count() >= MEMORY_CAPACITY:
+            return None
+        try:
+            told = mem.tell(text, pinned=False)
+        except ValueError:      # a secret, a question, LayerFull (every slot pinned)
+            return None
+        if told.status == "replaced":
+            mem.tell(told.old, pinned=False)
+        return told.status if told.status in ("new", "already") else None
+
+    # ---- b. reflexes -----------------------------------------------------------------------------------------------------
+    def _reflex_stage(self, done, live, added):
+        if self._reflexes is None:
+            return
+        ok, rows = self._read(self._reflexes.list)
+        if not ok:
+            raise _Stop
+        for row, rec, ids in self._reflex_work(self._trace.records(), rows):
+            self._reflex(row, rec, ids, done, live)
+
+    def _reflex(self, row, rec, ids, done, live):
+        folder = row.cwd or rec["cwd"]
+        ok, snap = self._read(lambda: (self._listing(folder), self._memory.context(row.line, FACTS_CHARS) if self._memory is not None else [],
+                                       self._facts_now()))
+        if not ok:
+            raise _Stop
+        names, facts, before = snap
+        if names is None:
+            return      # the folder is gone: the reflex stays as it is
+        parts = []
+        if names:
+            parts.append(_data("current directory", " ".join(names), LISTING_CHARS))
+        if facts:
+            parts.append(_data("facts the user asked you to remember", "\n".join(t for _, t in facts), FACTS_CHARS))
+        raw = self._call(REFLEX_PROMPT.format(parts="\n\n".join([*parts, "Request: " + row.line])))
+        try:
+            reply = parse_reply(raw) if raw is not None else None
+        except ActionError:
+            reply = None
+        if reply is None:
+            return      # no answer: untouched
+        cmds = [a.args["cmd"] for a in reply.actions] if reply.actions and not reply.more and all(a.kind == "run" for a in reply.actions) else None
+        outcome, errors = [], []
+
+        def write():
+            now = {r.line: r for r in self._reflexes.list()}.get(row.line)
+            gone = rec["id"] not in {r["id"] for r in self._trace.records()}
+            if gone or now is None or (now.cmds, now.seen, now.cwd) != (row.cmds, row.seen, row.cwd) or self._facts_now() != before:
+                return      # forgotten, changed or on probation since the question: what the brain saw is no longer what stands
+            known = self._known()
+            if cmds == row.cmds:
+                outcome.append(self._reflexes.observe(row.line, cmds, row.cwd or folder, known))
+            else:
+                self._reflexes.drop(row.line)
+                outcome.append(False)
+            self._save(errors, self._reflexes)
+            if errors and outcome[0]:       # live in memory and not on disk: back to what the file holds
+                self._reflexes.drop(row.line)
+                for _ in range(REPEATS - 1):
+                    self._reflexes.observe(row.line, row.cmds, row.cwd, known)
+        self._commit_now(write)
+        if errors:
+            self._rep.notes.append(f"reflexes not saved: {errors[0]}")
+            return
+        if not outcome:
+            return
+        done.update(ids)
+        if outcome[0]:
+            live.append((row.line, row.cmds, folder))
+            self._rep.confirmed += 1
+        else:
+            self._rep.dropped += 1
+
+    def _facts_now(self):
+        return tuple(self._memory.all()) if self._memory is not None else ()
+
+    # ---- c. check --------------------------------------------------------------------------------------------------------
+    def _check(self, rep, live, added, done):
+        """What was written must read back from the files alone. What does not is taken out of memory again."""
+        if not (live or added):
+            return
+        self._stop_check()
+        try:
+            reflexes, memory = self._reload()
+        except (OSError, ValueError) as e:
+            rep.notes.append(f"could not read the files back: {e}")
+            return
+        ok, known = self._read(self._known)
+        if not ok:
+            raise _Stop
+        rows = {r.line: r for r in reflexes.list(live_only=True)} if self._reflexes is not None else {}
+        texts = {tuple(tokens(r.text)) for r in memory.all()} if self._memory is not None else set()
+        bad_rx = [(line, cmds, folder) for line, cmds, folder in live
+                  if not (line in rows and rows[line].cmds == cmds and reflexes.serves(line, folder, known))]
+        bad_facts = [t for t in added if tuple(tokens(t)) not in texts]
+        if not (bad_rx or bad_facts):
+            return
+        rep.notes.append("a write did not read back from the files; taken out again")
+        rep.confirmed -= len(bad_rx)
+        rep.facts -= len(bad_facts)
+        errors = []
+
+        def take_out():
+            for line, cmds, _ in bad_rx:
+                now = {r.line: r for r in self._reflexes.list()}.get(line)
+                if now is not None and now.live and now.cmds == cmds:      # not one that a turn has put on probation since
+                    self._reflexes.drop(line)
+                    rep.dropped += 1
+            for t in bad_facts:
+                try:
+                    self._memory.forget(t)
+                except OSError as e:
+                    errors.append(e)
+            self._save(errors, self._reflexes if bad_rx else None)
+        self._commit_now(take_out)
+        if errors:
+            rep.notes.append(f"could not take out what is not on disk: {errors[0]}")
+        bad_lines = {line for line, _, _ in bad_rx}
+        done.difference_update([r["id"] for r in self._trace.records() if key(r["line"]) in bad_lines], [added[t] for t in bad_facts])
+
+
+class IdleLoop:
+    """A daemon thread that runs one pass per idle period (idle_seconds since the last touch() or the last pass) when sleeper.work().
+    touch() on every user action interrupts a pass and restarts the clock. stop() joins quickly. notify(text) gets a pass's report line
+    when it did something, and the text of an error (a pass that raised is logged and the loop goes on)."""
+
+    def __init__(self, sleeper, idle_seconds, clock=time.monotonic, max_brain_calls=MAX_REFLEXES + 1, notify=lambda text: None):
+        self._sleeper, self._idle, self._clock, self._max_calls, self._notify = sleeper, float(idle_seconds), clock, max_brain_calls, notify
+        self._lock = threading.Lock()
+        self._mark = clock()                  # the last touch or pass: the idle period starts here
+        self._cancel = threading.Event()
+        self._wake, self._stopped = threading.Event(), threading.Event()
+        self._thread = None
+
+    def start(self):
+        self._thread = threading.Thread(target=self._loop, name="tmk-sleep", daemon=True)
+        self._thread.start()
+
+    def touch(self):
+        """The user did something: cancel the pass in flight and start the idle period again."""
+        with self._lock:
+            self._mark = self._clock()
+            self._cancel.set()
+        self._sleeper.interrupt()
+        self._wake.set()
+
+    def stop(self, timeout=5.0):
+        self._stopped.set()
+        with self._lock:
+            self._cancel.set()
+        self._sleeper.interrupt()
+        self._wake.set()
+        if self._thread is not None:
+            self._thread.join(timeout)
+
+    def due_in(self):
+        """Seconds until a pass may start; 0 or less when it may now."""
+        with self._lock:
+            return self._mark + self._idle - self._clock()
+
+    def step(self):
+        """One decision: run a pass when idle long enough and there is work. True when a pass ran."""
+        with self._lock:
+            if self._mark + self._idle > self._clock():
+                return False
+            self._cancel = cancel = threading.Event()
+        try:
+            if not self._sleeper.work():
+                return False
+            report = self._sleeper.run(cancel, self._max_calls)
+            if report.brain_calls or report.facts or report.confirmed or report.dropped or report.interrupted or report.notes:
+                self._notify(report.text)
+            return True
+        except Exception as e:     # noqa: BLE001 - a daemon thread that dies leaves the user with no sleep and no message
+            self._notify(f"sleep failed: {type(e).__name__}: {e}")
+            return True
+        finally:
+            with self._lock:
+                self._mark = max(self._mark, self._clock())
+
+    def _loop(self):
+        while not self._stopped.is_set():
+            wait = self.due_in()
+            if wait > 0:
+                self._wake.wait(wait)
+                self._wake.clear()
+            else:
+                self.step()

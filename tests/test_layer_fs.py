@@ -23,8 +23,8 @@ H = bytes(range(32))
 
 # ------------------------------------------------------------------ 1. TMK2 container
 def test_tmk2_roundtrip_all_layer_types(tmp_path):
-    assert [t.name for t in L.LayerType] == ["BASE", "USER_FS", "USER_CODE", "REFLEX", "MEMORY", "EVO", "PACK"]
-    assert [int(t) for t in L.LayerType] == list(range(7)) and L.HEADER_SIZE == 64
+    assert [t.name for t in L.LayerType] == ["BASE", "USER_FS", "USER_CODE", "REFLEX", "MEMORY", "EVO", "PACK", "TRACE"]
+    assert [int(t) for t in L.LayerType] == [*range(7), 10] and L.HEADER_SIZE == 64
     for t in L.LayerType:
         p = tmp_path / f"{t.name}.tmk"
         payload = os.urandom(100 + int(t))
