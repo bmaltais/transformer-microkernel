@@ -1,0 +1,49 @@
+# The display, the keys and the history. The blocks are explained in ../counter/view.toml.
+
+[[view]]
+type = "display"
+text = "=cur"
+sub = "=expr"
+align = "right"
+tone = '="err" if cur == "Error" else None'
+
+[[view]]
+type = "buttons"
+columns = 4
+items = [
+  { label = "AC", tone = "err", on_click = { on = "clear" } },
+  { label = "⌫", on_click = { on = "back" } },
+  { label = "%", on_click = { on = "percent" } },
+  { label = "÷", tone = "accent", on_click = { on = "operator", with = ["÷"] } },
+  { label = "7", on_click = { on = "digit", with = ["7"] } },
+  { label = "8", on_click = { on = "digit", with = ["8"] } },
+  { label = "9", on_click = { on = "digit", with = ["9"] } },
+  { label = "×", tone = "accent", on_click = { on = "operator", with = ["×"] } },
+  { label = "4", on_click = { on = "digit", with = ["4"] } },
+  { label = "5", on_click = { on = "digit", with = ["5"] } },
+  { label = "6", on_click = { on = "digit", with = ["6"] } },
+  { label = "−", tone = "accent", on_click = { on = "operator", with = ["−"] } },
+  { label = "1", on_click = { on = "digit", with = ["1"] } },
+  { label = "2", on_click = { on = "digit", with = ["2"] } },
+  { label = "3", on_click = { on = "digit", with = ["3"] } },
+  { label = "+", tone = "accent", on_click = { on = "operator", with = ["+"] } },
+  { label = "±", on_click = { on = "sign" } },
+  { label = "0", on_click = { on = "digit", with = ["0"] } },
+  { label = ".", on_click = { on = "dot" } },
+  { label = "=", tone = "ok", on_click = { on = "equals" } },
+]
+
+# Only when there is a history.
+[[view]]
+type = "text"
+text = '="History\n" + join(hist, "\n")'
+tone = "dim"
+show = "=len(hist) > 0"
+
+[[view]]
+type = "buttons"
+columns = 1
+show = "=len(hist) > 0"
+items = [
+  { label = "Clear history", on_click = { on = "clearhist" } },
+]

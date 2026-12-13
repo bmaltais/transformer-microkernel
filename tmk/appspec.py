@@ -1,0 +1,308 @@
+"""A spec folder: one app of the desktop written as a few commented TOML files, compiled into the definition of tmk/apps.py. No second app system: each
+file holds keys of that definition under their own names, and `apps.validate_app` and `apps.trial` judge the result. The guide is examples/apps/README.md.
+
+  app.toml       [app] name, version, summary (`about`), title, key?; [permissions] host?, ask?, read?, write?, tools?
+  view.toml      [[view]], one per block        state.toml?  [state]       data.toml?  tick, [data]
+  handlers.toml? [on.NAME], [keys]              style.toml?  icon, [window]
+  tests.spec     `input | expected` lines, each on a fresh app               CHANGELOG.md  "## VERSION", the newest first
+
+load() reads a folder, compiles it and checks all of it: what the app does against what it says it needs, that against the policy, and its tests. It
+writes nothing and runs nothing outside (the effects of a test are compared, never carried out). The typed line `:app DIR` installs the result;
+`python -m tmk.appspec DIR` only checks. The permissions are a reader's summary and an early answer: what a running app does is still judged line
+by line, with the real values, by `Gate.judge`."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+import time
+import tomllib
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+from . import apps as A
+from . import policy as P
+from .ui_schema import slots
+
+PARTS = {"state.toml": ("state",), "data.toml": ("data", "tick"), "handlers.toml": ("on", "keys"), "view.toml": ("view",), "style.toml": ("icon", "window")}
+HOME = {key: file for file, keys in PARTS.items() for key in keys} | dict.fromkeys(("title", "about", "key"), "app.toml")      # where a key is written
+NEEDED = ("app.toml", "view.toml", "tests.spec", "CHANGELOG.md")
+FILE_MAX, TESTS_MAX, TESTS_SECONDS = 2 * A.DEF_MAX, 200, 5.0
+VERSION = re.compile(r"\d{1,6}(\.\d{1,6}){0,2}")
+FILLS = ("", "../" * 8, "a /")      # what a {slot} may turn into: nothing, a way up to the root, one word more
+MARKED = re.compile(r"(.*?)\|\s*([!~] .*)")      # `input | ! run a | b`: what is expected may hold a bar when it starts with ! or ~
+WORD = re.compile(r"\[([^\]\s][^\]]*)\]|\(([^()\s][^()]*)\)|<(|[^<>\s][^<>]*)>|(\S+)")      # [Button] (field=value; ...) <answer> key
+
+
+class SpecError(ValueError):
+    """What is wrong with a folder: one plain sentence a line, each saying where."""
+
+
+@dataclass(frozen=True)
+class Spec:
+    name: str
+    version: str
+    definition: dict      # what tmk/apps.py runs
+    tests: int            # how many passed
+
+
+def load(folder, policy) -> Spec:
+    """The compiled app of a folder that passes every check, or SpecError. `policy`: the effective one the app will run under."""
+    try:
+        folder = Path(folder).expanduser().resolve()
+        if not folder.is_dir():
+            raise SpecError(f"{folder} is not a folder")
+        there = {f.name for f in folder.iterdir()}      # a link that points nowhere is there too
+    except SpecError:
+        raise
+    except (OSError, RuntimeError, ValueError) as e:      # ~somebody who is not a user here is a RuntimeError, a NUL in the path a ValueError
+        raise SpecError(f"the folder cannot be read ({getattr(e, 'strerror', None) or e})") from None
+    if extra := sorted(f for f in there if f.endswith(".toml") and f != "app.toml" and f not in PARTS):
+        raise SpecError(f"{extra[0]}: not a file of an app; the files are app.toml, {', '.join(PARTS)}")
+    app, permissions = _manifest(folder)
+    definition = {"title": app["title"], "about": app["summary"], **({"key": app["key"]} if "key" in app else {})}
+    for file, keys in PARTS.items():
+        if file in NEEDED or file in there:
+            part = _table(file, _toml(folder, file), keys)
+            if bad := [k for k in ("state", "data") if not isinstance(part.get(k, {}), dict)]:      # validate_app says one sentence for both
+                raise SpecError(f"{file}: {bad[0]} must be a table, [{bad[0]}]")
+            definition |= part
+    try:
+        A.validate_app(definition)
+    except A.AppError as e:
+        key = re.split(r"[.:[]", str(e))[0]
+        raise SpecError(f"{HOME.get(key, folder.name)}: {'summary' + str(e)[5:] if key == 'about' else e}") from None
+    _changelog(_text(folder, "CHANGELOG.md"), app["version"])
+    problems = _permitted(definition, permissions, policy) or [f"view.toml or handlers.toml: opened and clicked through, the app failed {p}" for p in A.trial(definition)[:1]]
+    if not problems:
+        count, problems = run_tests(definition, _text(folder, "tests.spec"))
+    if problems:
+        raise SpecError("\n".join(problems))
+    return Spec(app["name"], app["version"], definition, count)
+
+
+# ---- the files -------------------------------------------------------------------------------------------------------------------------
+
+def _text(folder, file):
+    path = folder / file
+    try:
+        if path.is_symlink() or not path.is_file():      # a link could bring any file of this computer into a message
+            raise SpecError(f"{file}: " + ("must be a plain file" if path.exists() or path.is_symlink() else "is missing"))
+        with path.open("rb") as f:
+            data = f.read(FILE_MAX + 1)
+        if len(data) > FILE_MAX:
+            raise SpecError(f"{file}: is over {FILE_MAX // 1024} KB")
+        return data.decode("utf-8").replace("\r\n", "\n")
+    except OSError as e:
+        raise SpecError(f"{file}: cannot be read ({e.strerror})") from None
+    except UnicodeDecodeError:
+        raise SpecError(f"{file}: is not UTF-8 text") from None
+
+
+def _toml(folder, file):
+    text = _text(folder, file)
+    try:
+        doc = tomllib.loads(text)
+        json.dumps(doc, allow_nan=False)
+    except tomllib.TOMLDecodeError as e:
+        raise SpecError(f"{file}: is not valid TOML: {e}") from None
+    except TypeError:
+        raise SpecError(f"{file}: holds a date or a time; write it as text, in quotes") from None
+    except (ValueError, RecursionError):
+        raise SpecError(f"{file}: holds a number that is not finite, or is nested too deeply") from None
+    return doc
+
+
+def _table(where, table, optional, required=()):
+    if not isinstance(table, dict):
+        raise SpecError(f"{where}: must be a table")
+    if extra := sorted(set(table) - {*optional, *required}):
+        raise SpecError(f"{where}: unknown key {extra[0]!r}; it may hold {', '.join((*required, *optional))}")
+    if missing := [k for k in required if k not in table]:
+        raise SpecError(f"{where}: needs {missing[0]!r}")
+    return table
+
+
+def _manifest(folder):
+    doc = _table("app.toml", _toml(folder, "app.toml"), ("permissions",), ("app",))
+    app = _table("app.toml: [app]", doc["app"], ("key",), ("name", "version", "summary", "title"))
+    if not isinstance(app["name"], str) or not A.NAME.fullmatch(app["name"]):
+        raise SpecError("app.toml: name is a lowercase letter and up to 15 letters, digits or _")
+    if app["name"] != folder.name:      # a copied folder whose name was not changed would replace the app it was copied from
+        raise SpecError(f"app.toml: name is {app['name']!r} but the folder is {folder.name!r}; give both the same name")
+    if not isinstance(app["version"], str) or not VERSION.fullmatch(app["version"]):
+        raise SpecError('app.toml: version is text such as "1.2.0"')
+    asked = _table("app.toml: [permissions]", doc.get("permissions", {}), ("host", "ask", "read", "write", "tools"))
+    for k in ("host", "ask"):
+        if type(asked.get(k, False)) is not bool:
+            raise SpecError(f"app.toml: [permissions] {k} is true or false")
+    for k in ("read", "write", "tools"):
+        if not isinstance(asked.get(k, []), list) or not all(isinstance(x, str) for x in asked.get(k, [])):
+            raise SpecError(f"app.toml: [permissions] {k} is a list of texts")
+    return app, {"host": False, "ask": False, "read": [], "write": [], "tools": [], **asked}
+
+
+def _changelog(text, version):
+    newest = re.search(r"^##[ \t]+(\S+)", text, re.MULTILINE)
+    if not newest or newest[1] != version:
+        raise SpecError(f'CHANGELOG.md: the first "## " heading must be this version, "## {version}", with a line that says what changed')
+
+
+# ---- what the app may do ------------------------------------------------------------------------------------------------------------------
+
+def _steps(steps, where):
+    """(where, step) of every step, the nested ones too."""
+    for n, s in enumerate(steps):
+        yield f"{where}[{n}]", s
+        for part in ("then", "else"):
+            yield from _steps(s.get(part, ()), f"{where}[{n}].{part}")
+
+
+def _permitted(defn, asked, policy) -> list:
+    """Problems: what the app does that [permissions] does not say, and what it says that the policy does not allow."""
+    try:      # the kernel's own reading of a line (policy.check_line), with the declared folders as the scope
+        wants = replace(P.CEILING, name="[permissions]", summary="what the app says it needs", read=tuple(asked["read"]), write=tuple(asked["write"]), build=False)
+    except P.PolicyError as e:
+        return [f"app.toml: [permissions] {e}"]
+    problems = []
+    if not asked["host"] and (host := sorted(s for s in A.bindings(defn).values() if s.startswith("host."))):
+        problems.append(f"data.toml: it reads {host[0]}; say host = true under [permissions] in app.toml")
+    for name, handler in defn.get("on", {}).items():
+        for where, step in _steps(handler["do"], f"handlers.toml: on.{name}.do"):
+            if "ask" in step and not asked["ask"]:
+                problems.append(f"{where}: it asks a brain; say ask = true under [permissions] in app.toml")
+            elif "run" in step and (why := _line_problem(wants, step, tuple(asked["tools"]))):
+                problems.append(f"{where}: {step['run']!r}: {why}")
+    both = policy.narrow(wants)
+    for k in ("read", "write"):
+        if getattr(both, k) != getattr(wants, k):
+            problems.append(f"app.toml: it wants to {k} {' '.join(getattr(wants, k))}, and the policy {policy.name} allows only {' '.join(getattr(policy, k)) or 'nothing'}")
+    if asked["ask"] and policy.brain_calls == 0:
+        problems.append(f"app.toml: it wants to ask a brain, and the policy {policy.name} allows no brain call")
+    return problems
+
+
+def _line_problem(wants, step, tools) -> str:
+    for fill in FILLS:
+        line = step["run"]
+        for slot in slots(line):
+            line = line.replace(f"{{{slot}}}", fill)
+        try:      # cwd=(): nobody knows where the shell stands when an app runs a line, so a path must be a full one
+            fx = P.check_line(wants, line, (), tools)
+        except P.Denied as e:
+            fx = P.line_effects(line, (), tools)
+            return f"{e}" + ("; write full paths, such as /tmp/notes" if "relative path" in fx.opaque else "" if fx.opaque or fx.splice
+                             else "; a command you grew goes in tools under [permissions]" if fx.code else "; say so under [permissions] in app.toml")
+        if "into" in step and (why := "it would write files" if fx.writes else P.quiet_problem(line)):
+            return f"a line with into only reads: {why}"
+    return ""
+
+
+# ---- tests.spec ---------------------------------------------------------------------------------------------------------------------------
+
+def run_tests(defn, text) -> tuple:
+    """(how many tests, problems) of the `input | expected` lines, each on an app just opened with the sample data of apps.SOURCES."""
+    lines = [(n, s) for n, s in enumerate(map(str.strip, text.split("\n")), 1) if s and not s.startswith("#")]
+    if not 0 < len(lines) <= TESTS_MAX:
+        return 0, [f"tests.spec: needs 1 to {TESTS_MAX} lines of the form `input | expected`"]
+    problems, end = [], time.thread_time() + TESTS_SECONDS
+    for n, line in lines:
+        given, bar, expected = (m[1], "|", m[2]) if (m := MARKED.fullmatch(line)) else line.rpartition("|")
+        why = _test(defn, given, expected.strip(), end) if bar and expected.strip() else "is not `input | expected`"
+        if time.thread_time() > end:
+            problems.append(f"tests.spec line {n}: the tests take more than {TESTS_SECONDS:g} seconds; use fewer or smaller ones")
+            break
+        if why:
+            problems.append(f"tests.spec line {n}: {why}")
+    return len(lines), problems[:20]
+
+
+def _test(defn, given, expected, end) -> str:
+    data = {name: A.SOURCES[source] for name, source in A.bindings(defn).items()}
+    app = A.Instance("test", defn, clock=lambda: A._SAMPLE_NOW, checked=True, cap=end)
+    effects = app.start(data)
+    for m in WORD.finditer(given):
+        button, form, answer, key = m.groups()
+        frame, why = app.frame(), ""
+        if frame["error"] or time.thread_time() > end:
+            break
+        if button:
+            effects, why = _click(app, frame, button)
+        elif form:
+            effects, why = _submit(app, frame, form)
+        elif answer is not None:
+            read = next((e for e in reversed(effects) if e.kind == "read"), None)
+            effects, why = (app.result(read.into, answer), "") if read else ([], "no quiet read waits for an answer")
+        elif key in defn.get("keys", {}):
+            effects = app.event(frame["rev"], key=key)
+        elif key == "tick":
+            effects = app.tick(data)
+        else:
+            why = "is not a key of this app, [Button], (field=value), <answer> or tick"
+        if why:
+            return f"{m[0]}: {why}"
+    frame = app.frame()
+    if frame["error"]:
+        return f"the window shows the error: {frame['error']}"
+    if expected.startswith("! "):
+        did = [f"{e.kind} {e.text}".strip() for e in effects]
+        return "" if expected[2:].strip() in did else f"expected the app to {expected[2:].strip()!r}, it did {', '.join(map(repr, did)) or 'nothing'}"
+    texts = [b for b in frame["blocks"] if b["type"] in ("display", "text")]
+    if expected.startswith("~ "):
+        shown = [frame["title"], *(b[k] for b in texts for k in ("text", "sub") if b.get(k))]
+        return "" if any(expected[2:].strip() in s for s in shown) else f"expected a text with {expected[2:].strip()!r}, the window shows {shown}"
+    main = next((b["text"] for b in sorted(texts, key=lambda b: b["type"] != "display")), None)
+    return "" if main == expected else f"expected {expected!r}, got {main!r}"
+
+
+def _click(app, frame, label):
+    for b in frame["blocks"]:
+        for n, item in enumerate(b["items"]) if b["type"] == "buttons" else ((None, b),) if b["type"] == "button" else ():
+            if item["label"] == label:
+                return app.event(frame["rev"], block=b["id"], item=n), ""
+    return [], "there is no such button in the window"
+
+
+def _submit(app, frame, text):
+    form = next((b for b in frame["blocks"] if b["type"] == "form"), None)
+    if form is None:
+        return [], "there is no form in the window"
+    kinds, values = {f["name"]: f.get("type", "text") for f in form["fields"]}, {}
+    for part in text.split(";"):
+        name, _, value = (x.strip() for x in part.partition("="))
+        if name not in kinds:
+            return [], f"the form has no field {name!r}"
+        try:
+            values[name] = float(value) if kinds[name] == "number" and value else value == "true" if kinds[name] == "checkbox" else value
+        except ValueError:
+            return [], f"{value!r} is not a number"
+    return app.event(frame["rev"], block=form["id"], values=values), ""
+
+
+# ---- command line ------------------------------------------------------------------------------------------------------------------------
+
+def main(argv=None) -> int:
+    from .userfs import default_state_dir
+    ap = argparse.ArgumentParser(prog="python -m tmk.appspec", description="Check an app folder and run its tests. Nothing is installed: `:app DIR` in the cockpit does that.")
+    ap.add_argument("folder")
+    ap.add_argument("--state-dir", default=None, help="whose policy.tmk to check against (default: the cockpit's own)")
+    ap.add_argument("--json", action="store_true", help="print the compiled app definition")
+    a = ap.parse_args(argv)
+    if a.state_dir and not Path(a.state_dir).is_dir():
+        ap.error(f"{a.state_dir} is not a folder")
+    policy, note = P.load(a.state_dir or default_state_dir())
+    if note:
+        print(note, file=sys.stderr)
+    try:
+        spec = load(a.folder, P.effective(policy))
+    except SpecError as e:
+        print(e, file=sys.stderr)
+        return 1
+    print(json.dumps(spec.definition, ensure_ascii=False, indent=1) if a.json else f"{spec.name} {spec.version}: ok, {spec.tests} tests pass (policy {policy.name})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

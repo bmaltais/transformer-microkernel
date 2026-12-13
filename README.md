@@ -222,6 +222,8 @@ view, a little state and what each click or key does. Three ship with tmk-os and
 - **Ask a brain:** `make me an app called disk that shows how full / is, with a refresh button` is a typed request like any other. A brain may
   make, replace or remove an app, open one, and change the keys, the layout and the look, only on a line you typed (never from a button or an app),
   and what it wants to change shows first when web text shaped it (`:approve`). `:rm-app NAME` removes one with its keys.
+- **Write one yourself:** an app can be a folder of small commented files that stays its source: `:app examples/apps/counter` checks it, runs its tests and
+  installs it, and after an edit the same line updates the open window. The guide is [examples/apps](examples/apps/README.md).
 - **Restyle:** `:style` shows the settings. `:style theme nord`, `:style density roomy`, `:style font-size 14`, `:style radius 4`, `:style opacity 0.9`
   and so on; `default` takes one out again. A few themes ship (mocha, latte, nord, gruvbox-dark, solarized-light, paper). `auto` follows the Omarchy theme
   when there is one. In the browser, `:layout desktop` turns the page into a desktop (the console and the canvas become windows over a wallpaper,
@@ -367,6 +369,7 @@ tmk/security.py, policy.py, gate.py   Secrets, trust and the profiles that limit
 tmk/manifest.py, introspect.py       What each layer says about itself; :layers and explain
 tmk/packs.py             Export, import, list and remove packs (python -m tmk.packs)
 tmk/uiexpr.py, apps.py   The expression language and the app definitions: apps are data, never code (M6)
+tmk/appspec.py           An app written as a folder of commented spec files, compiled into that definition (python -m tmk.appspec)
 tmk/uilayer.py, style.py ui.tmk and style.tmk: the apps, keys and layout; the look (M6)
 tmk/sources.py, desktop.py   What an app may read (host.*, tmk.*); the windows shared by both frontends (M6)
 tmk/tui_windows.py, tui_blocks.py   Terminal windows and the blocks as widgets (M6)

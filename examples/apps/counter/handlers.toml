@@ -1,0 +1,44 @@
+# What happens on a click, a key or a tick. A handler is a list of steps, run in order:
+#   { set = { var = value } }                      change the state; "=..." is an expression
+#   { if = "=...", then = [ ... ], else = [ ... ] }
+#   { run = "command {var}" }                      a command of the kernel; the transcript shows it and what it prints
+#   { run = "command", into = "var" }              a quiet read: its text goes to var, then the handler `ready` runs
+#   { ask = "text {var}" }   { open = "calc" }   { close = true }
+# Write full paths (/tmp/counter): an app does not know which folder the shell is in.
+
+# `start` runs when the window opens. (`tick` would run every data.toml tick.) Both only read: set, if, and run with into.
+[on.start]
+do = [ { run = "cat /tmp/counter", into = "saved" } ]
+
+# The text of the quiet read has arrived. With no file it is an error message, which is no number, so it is dropped.
+[on.ready]
+do = [ { set = { saved = '=strip(saved) if num(strip(saved)) != None else ""' } } ]
+
+[on.add]
+args = ["by"]             # the button or key that calls it gives the value
+do = [ { set = { n = "=n + by * step" } } ]
+
+[on.reset]
+do = [ { set = { n = 0 } } ]
+
+[on.set_step]
+args = ["value"]
+do = [
+  { if = "=value != None and value >= 1", then = [ { set = { step = "=floor(value)" } } ] },      # an empty field is None
+]
+
+[on.save]
+do = [
+  { run = "echo {n} > /tmp/counter" },
+  { set = { saved = "=str(n)" } },
+]
+
+[on.load]
+do = [ { set = { n = "=if_none(num(saved), n)" } } ]
+
+# Keys work while the window has the focus: key = [handler, its values ...]
+[keys]
+"+" = ["add", 1]
+"-" = ["add", -1]
+"0" = ["reset"]
+s = ["save"]

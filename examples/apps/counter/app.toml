@@ -1,0 +1,17 @@
+# Who the app is, and what it needs. Every app has this file, view.toml, tests.spec and CHANGELOG.md; the rest is optional.
+
+[app]
+name = "counter"          # the folder has the same name; `:app counter` opens it
+version = "1.0.0"         # goes up with every change, with a line in CHANGELOG.md
+summary = "Counts things in steps you choose, and keeps the number in a file."
+title = "Counter"         # the title bar; may be an expression, such as '="Counter " + str(n)'
+key = "f8"                # a suggestion: F8 opens it when you have not given F8 to something else
+
+# What the app does outside its window. Checked twice before it is installed: the handlers may do no more than this says, and
+# policy.tmk must allow it. Leave out what you do not need: without a line here the answer is no.
+[permissions]
+read = ["/tmp"]           # folders of the kernel its commands may read
+write = ["/tmp"]          # ... and may write
+# tools = ["nl"]          # commands you grew that it runs (such a command may read any file, so read must be ["/"])
+# ask = true              # it asks a brain
+# host = true             # it shows what this computer reads (host.cpu, host.mem ...); it may then neither ask nor run a visible command

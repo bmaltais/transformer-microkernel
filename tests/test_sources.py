@@ -93,6 +93,7 @@ def test_a_reader_that_fails_is_none_and_the_others_still_answer(monkeypatch):
 
 def test_apps_that_tick_together_share_one_reading_and_procs_is_read_at_most_twenty_times_its_cost(monkeypatch):
     clock, n, cost = Clock(), {"mem": 0, "procs": 0}, {"t": 0.0}
+    spent = Clock()      # the cost of a reading is what we say it is: on a busy machine the real one would be shared longer
 
     def mem():
         n["mem"] += 1
@@ -100,9 +101,10 @@ def test_apps_that_tick_together_share_one_reading_and_procs_is_read_at_most_twe
 
     def procs(attrs):
         n["procs"] += 1
-        time.sleep(cost["t"])
+        spent.now += cost["t"]
         return [NS(info={"pid": i, "name": f"p{i}\x1b[0m" + "x" * 100, "cpu_percent": float(i), "memory_info": NS(rss=i)}) for i in range(500)]
     monkeypatch.setattr(S, "psutil", NS(virtual_memory=mem, swap_memory=lambda: NS(total=1, used=1, percent=1.0), process_iter=procs))
+    monkeypatch.setattr(S, "time", NS(perf_counter=spent))
     s = S.Sources(clock=clock, gpu=lambda: None)
     s.read(["host.mem"])
     s.read(["host.mem", "host.mem"])
