@@ -252,19 +252,22 @@ def _budget_stop(rt, monkeypatch):
         steps[line.split()[0]] = st = real(self, sh, line)
         return st
     monkeypatch.setattr(Runtime, "_raw", raw)
-    assert rt.build("sk0", src)["ok"]                                  # what the two steps cost: a limit between them stops only tas
+    assert rt.build("sk0", src)["ok"]                                  # what the two steps cost
     monkeypatch.setattr(Runtime, "_raw", real)
-    tc, tas = steps["tc"]["generated_tokens"], steps["tas"]["generated_tokens"]
-    assert tas > tc * 1.3
+    cost = {k: steps[k]["generated_tokens"] for k in ("tc", "tas")}
+    full, step_limit = RT.BUILD_TURN_TOKENS, Runtime._step_limit
     tools, replay, cwd = rt.tools(), _pending(rt), rt.run("pwd")["text"]
-    for limit, stage in ((tc // 2, "tc"), ((tc + tas) // 2, "tas")):
-        before = rt.stats()["context_tokens"]
+    for stage in ("tc", "tas"):
+        before, order = rt.stats()["context_tokens"], iter(("tc", "tas"))
         with monkeypatch.context() as m:
-            m.setattr(RT, "BUILD_TURN_TOKENS", limit)
+            def half_for_stage(self, sh, m=m, stage=stage, order=order):    # half of what the step needs, for that step only
+                m.setattr(RT, "BUILD_TURN_TOKENS", cost[stage] // 2 if next(order) == stage else full)
+                return step_limit(self, sh)
+            m.setattr(Runtime, "_step_limit", half_for_stage)
             r = rt.build("sk", src)
         assert (r["ok"], r["stage"], r["aborted"]) == (False, stage, "max_tokens"), r
         assert f"the {stage} step needed more than" in r["error"] and "nothing was changed" in r["error"] and "split it" in r["error"]
-        done = tc if stage == "tas" else 0       # the rolled back step left nothing; a step that finished stays, and so does the `rm`
+        done = cost["tc"] if stage == "tas" else 0       # the rolled back step left nothing; a step that finished stays, and so does the `rm`
         assert rt.stats()["context_tokens"] < before + done + 200_000
         assert rt.tools() == tools and _pending(rt) == replay
         assert rt.run("ls /tmp")["text"] == "" and rt.run("pwd")["text"] == cwd     # the scratch files are gone, the session works
