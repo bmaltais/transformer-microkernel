@@ -286,6 +286,7 @@ struct Pool {
             while (true) {
                 int g;
                 while ((g = gen.load(std::memory_order_acquire)) == seen) { if (quit.load()) return; }
+                if (quit.load()) return;      // stop() also bumps gen: that wake-up carries no work
                 seen = g;
                 work(w);
                 done.fetch_add(1, std::memory_order_acq_rel);
@@ -712,6 +713,7 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
     }
     std::vector<double> x(D), qkv(3 * D), ho(D), ao(D), fo(D), hsc(m.V);
     Pool pool;
+    if (fx) threads = 1;
     if (threads > 1) pool.start(threads, D);
     Result r; r.prompt = (int)ids.size();
     ids.reserve(ids.size() + std::min<long>(max_gen, 50000000));
