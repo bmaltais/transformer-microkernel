@@ -40,8 +40,8 @@ class Runtime(FakeRuntime):
         self.dirs = {"/": ["home/", "a.txt"], "/home": ["x"], "/other": []}
         self.entries, self.apart, self.apart_calls = [], {"ok": True, "text": "int main() { return 0; }\n", "error": ""}, []
 
-    def run(self, cmd):
-        res = super().run(cmd)
+    def run(self, cmd, tag=None):
+        res = super().run(cmd, tag)
         if cmd.startswith("cd "):
             self.where = cmd[3:].strip()
         return res

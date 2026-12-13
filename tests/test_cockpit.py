@@ -25,6 +25,7 @@ class FakeRuntime:
         self.build_result = {"ok": True, "stage": "done", "error": "", "post": True}
         self.closed, self.grown, self.limit = False, set(), 511
         self.build_tags = {}                                           # name -> (the tag, the source) of the last build
+        self.run_tags = []                                             # the tag each line was run with (a frame it splices gets it)
         self.parents, self.where = {}, "/"
         self.gone, self.on_run, self.on_write = set(), None, None      # paths the ramfs no longer holds (None: its tables cannot be read)
         self.dirs, self.abort = {"/", "/sub"}, None                    # the folders it holds; why a line is aborted (None: it is not)
@@ -33,9 +34,10 @@ class FakeRuntime:
         if len(cmd.encode()) > self.limit:
             raise ValueError(f"a line is at most {self.limit} bytes")
 
-    def run(self, cmd):
+    def run(self, cmd, tag=None):
         self.check_line(cmd)
         self.calls.append(cmd)
+        self.run_tags.append(tag)
         if self.on_run:
             self.on_run(cmd)
         self.started.set()
@@ -80,6 +82,9 @@ class FakeRuntime:
 
     def tools(self):
         return set(self.grown)
+
+    def tool_entries(self):
+        return []
 
     def paths(self, prefix):
         return [n for n, _, _ in self.files if n.startswith(prefix)]
@@ -348,7 +353,7 @@ def test_a_subscriber_that_raises_does_not_break_the_turn_and_done_always_comes(
     off = ck.subscribe(seen.append)
     assert ck.submit("echo hi")["ok"] and seen[-1]["type"] == "done"
     off()
-    rt.run = lambda cmd: (_ for _ in ()).throw(RuntimeError("engine died"))
+    rt.run = lambda cmd, tag=None: (_ for _ in ()).throw(RuntimeError("engine died"))
     done = ck.submit("echo again")
     assert done["type"] == "done" and not done["ok"] and "engine died" in texts(ck, "error")[0] and len(seen) == 3
 

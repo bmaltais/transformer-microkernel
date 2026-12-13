@@ -765,6 +765,35 @@ def test_with_the_real_kernel_a_saved_page_read_back_by_a_brain_holds_the_rm_unt
         ck.close()
 
 
+def test_f4_1_with_the_real_kernel_a_tool_that_a_web_file_made_stays_web_across_a_restart_until_a_swap_replaces_it(tmp_path):
+    rt_mod = pytest.importorskip("tmk.runtime")
+    store = DirStore(tmp_path / "docs")
+
+    def start():
+        return C.Cockpit(rt_mod.Runtime(str(tmp_path / "state")), FakeRouter([FakeBrain("b", [])]), store, None, None, None, gate=Gate.for_store(store, env={}))
+
+    def trusts(ck):
+        return [t for role, _, t in ck._recent if role == "kernel"]
+    ck = start()
+    try:
+        ck.runtime.write_file("/w.c", 'int tw() { puts("hi"); return 0; }')
+        assert ck.submit("tc /w.c -n tw -o /w.s")["ok"]
+        ck.gate.labels.mark("/w.s", Trust.WEB)                               # as a page saved with curl -o would be
+        assert ck.submit("tas /w.s")["ok"] and [e.get("web") for e in ck.runtime.tool_entries()] == [True]      # a typed tas of it tags the tool
+        assert ck.submit(":trust /")["ok"] and ck.gate.labels.of("/w.s") == Trust.LOCAL        # no file is labelled: only the tool is
+        assert ck.submit("tw")["ok"] and trusts(ck)[-1] == Trust.WEB and ck.submit("tw > /o")["ok"] and ck.gate.labels.of("/o") == Trust.WEB
+    finally:
+        ck.close()
+    ck = start()                                                             # the journal says so after a restart
+    try:
+        assert ck.submit("tw")["ok"] and trusts(ck)[-1] == Trust.WEB
+        assert ck.submit("tw > /p")["ok"] and ck.gate.labels.of("/p") == Trust.WEB
+        assert ck.submit(":trust /")["ok"] and ck.runtime.swap_tools([{k: v for k, v in e.items() if k != "web"} for e in ck.runtime.tool_entries()])["ok"]
+        assert ck.submit("tw")["ok"] and trusts(ck)[-1] == Trust.LOCAL and ck.submit("tw > /q")["ok"] and ck.gate.labels.of("/q") == Trust.LOCAL   # no page shaped it
+    finally:
+        ck.close()
+
+
 # ---- round two (F3) ----------------------------------------------------------------------------------------------------------------
 def test_f3_1_the_scorecards_why_can_quote_a_server_so_brains_is_web_when_a_row_has_one_and_local_when_none_has(make):
     ck, rt = make(FakeBrain("b", [evil()]))

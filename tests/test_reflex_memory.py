@@ -206,10 +206,10 @@ def test_a_reflex_in_another_folder_is_not_used_and_the_folder_is_the_one_before
     ck, rt = mk(FakeBrain("b", []))
     orig = rt.run
 
-    def run_(cmd):
+    def run_(cmd, tag=None):
         if cmd == "cd /sub":
             rt.where = "/sub"
-        return orig(cmd)
+        return orig(cmd, tag)
     rt.run = run_
     for _ in range(3):
         rt.where = "/"
@@ -236,7 +236,7 @@ def test_a_failing_reflex_is_dropped_and_the_brain_gets_the_task_with_what_ran_a
     ck, rt = mk(brain)
     teach(ck, LINE, ["pwd", "ls"])
     orig = rt.run
-    rt.run = lambda cmd: {"text": "", "tokens": 0, "seconds": 0, "missing": [], "aborted": "too long"} if cmd == "ls" else orig(cmd)
+    rt.run = lambda cmd, tag=None: {"text": "", "tokens": 0, "seconds": 0, "missing": [], "aborted": "too long"} if cmd == "ls" else orig(cmd, tag)
     brain.replies.append(reply(run("echo fixed"), say="did it another way"))
     assert ck.submit(LINE)["ok"]
     assert ck.reflexes.list() == [] and ck.telemetry()["reflex_hits"] == 1

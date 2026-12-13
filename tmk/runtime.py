@@ -462,16 +462,17 @@ class Runtime:
         if (n := len(sanitize(cmd).encode())) > LINE_MAX:
             raise ValueError(f"the kernel reads {LINE_MAX} bytes per line and cuts the rest: shorten the line ({n} bytes)")
 
-    def run(self, cmd):
+    def run(self, cmd, tag=None):
         """One kernel line. {"text", "tokens", "seconds", "missing": [names not found], "aborted": None | "cancelled" | ...}.
-        An aborted line was rolled back: it never happened. ValueError for a line the kernel would cut (over LINE_MAX bytes)."""
+        An aborted line was rolled back: it never happened. ValueError for a line the kernel would cut (over LINE_MAX bytes).
+        `tag`: keys for the journal entry of a tool that the line splices (a typed `tas` of a file from the web: {"web": True})."""
         self.check_line(cmd)
         cmd = sanitize(cmd)
         with self._op("run"):
             self._refresh(self._budget_cap())
             self.shell.turn_max_tokens = self._budget()
             with self._cancellable_turns():
-                step = self.shell.run(cmd)
+                step = self.shell.run(cmd, tag)
             miss = missing_commands(step["stdout"])
             self._ctx = step["context_tokens"]
             if not step.get("aborted"):

@@ -53,8 +53,11 @@ class Verdict:
 
 
 class Gate:
-    def __init__(self, policy=P.DEV, vault=None, labels=None, doc_labels=None, spend=None, net_allow=()):
+    def __init__(self, policy=P.DEV, vault=None, labels=None, doc_labels=None, spend=None, net_allow=(), web_tools=frozenset):
+        """`web_tools()` gives the names of the grown tools that web text shaped (the cockpit reads the journal of the tools); it is asked only
+        when a line runs a grown tool."""
         self.policy = P.effective(policy)
+        self.web_tools = web_tools
         self.vault, self.labels, self.doc_labels, self.spend = vault or Vault(), labels, doc_labels, spend
         self.net_allow = tuple(net_allow)
         self.withheld = False       # a text was withheld since the cockpit last said so (the vault is full)
@@ -188,15 +191,26 @@ class Gate:
             return Verdict("hold", f"it would {' and '.join(_WHAT[e] for e in short)}, and its author has only {_name(trust)} trust", fx)
         return Verdict("ok", "", fx)
 
+    def _web_tool(self, fx) -> str:
+        """The first grown tool of the line that web text shaped, or ''. Its output is the page's whatever file it reads."""
+        if not (fx and fx.used):
+            return ""
+        web = self.web_tools()
+        return next((t for t in fx.used if t in web), "")
+
     def read_trust(self, fx) -> Trust:
         """The lowest label of the files a line read (a grown tool reads "/", and a line whose effects are not known may read anything: the
-        lowest label there is)."""
+        lowest label there is), and WEB when it runs a tool that web text shaped."""
+        if self._web_tool(fx):
+            return Trust.WEB
         if not (self.labels and fx):
             return Trust.KEYBOARD
         return min((self.labels.lowest(p) for p in (("/",) if fx.opaque else fx.reads)), default=Trust.KEYBOARD)
 
     def read_cause(self, fx) -> str:
         """Why `read_trust(fx)` is below LOCAL, in words ("/page.txt is from the web ..."), or ''."""
+        if tool := self._web_tool(fx):
+            return f"the tool {tool} was built from web text"
         if not (self.labels and fx):
             return ""
         for p in ("/",) if fx.opaque else fx.reads:

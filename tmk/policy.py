@@ -468,6 +468,7 @@ class Effects:
     cwd: tuple[str, ...]        # where the shell may stand after the line; () = not known (a line removed the folder it was in)
     splice: bool = False        # a frame in the output may be spliced: the kernel runs tas or persist, or the host's reading says so
     listed: tuple[str, ...] = ()    # paths it only looks at (ls, stat, cd): names, kinds and sizes, never content. Scopes bind them, labels do not
+    used: tuple[str, ...] = ()      # the grown tools it runs: what one prints is as trusted as what it was built from
 
 
 class _Eval:
@@ -477,7 +478,7 @@ class _Eval:
             raise ValueError("cwd must be absolute paths")
         self.cwd = frozenset(norm(c) for c in cwd)    # the places the shell may stand; empty = not known
         self.tools, self.dirs = frozenset(tools), None if dirs is None else frozenset(norm(d) for d in dirs)
-        self.reads, self.listed, self.writes, self.added, self.removed = set(), set(), set(), set(), set()
+        self.reads, self.listed, self.writes, self.added, self.removed, self.used = set(), set(), set(), set(), set(), set()
         self.code, self.splice, self.opaque = False, False, ""
 
     def stop(self, why):
@@ -539,6 +540,7 @@ class _Eval:
                     self.cwd = frozenset()
         elif cmd in self.tools:
             self.reads.add("/")                      # a grown tool opens any path it likes (tmk_open reads only)
+            self.used.add(cmd)
         else:
             self.code = True                         # not found: the evolver may grow it
 
@@ -581,7 +583,7 @@ def line_effects(line: str, cwd="/", tools=(), dirs=None) -> Effects:
         for seg in shell_segments(typed):
             ev.segment(seg)
     return Effects(tuple(sorted(ev.reads)), tuple(sorted(ev.writes)), ev.code or ev.splice, ev.opaque, tuple(sorted(ev.cwd)), ev.splice,
-                   tuple(sorted(ev.listed)))
+                   tuple(sorted(ev.listed)), tuple(sorted(ev.used)))
 
 
 def check_line(policy: Policy, line: str, cwd="/", tools=(), dirs=None) -> Effects:

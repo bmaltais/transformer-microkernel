@@ -497,3 +497,38 @@ def test_8_trace_and_evo_come_in_stack_order_with_what_they_offer_in_explain_and
     rows = [{"name": i.name, "type": i.type.name, "bytes": 1, "summary": i.manifest.summary, "generation": i.manifest.generation} for i in infos if i.manifest]
     text = panels.layers_text(("ok", {"layers": rows, "tools": ["lines"]}), 100, None).plain
     assert text.index("trace") < text.index("evo") and T.SUMMARY[:40] in text and "lines" in text
+
+
+# ---- round three (F4) -----------------------------------------------------------------------------------------------------------------------
+def held_texts(ck):
+    return [e["text"] for e in ck.events() if e.get("cmd") == "held"]
+
+
+def web_tool(ck, name="roll"):
+    """A tool that web text shaped and the user approved: its journal entry says `web`."""
+    ck._perform(Action("build", {"name": name, "source": f"int {name}() {{ return 4; }}", "usage": name}), Trust.WEB, approved=True)
+
+
+def test_f4_1_a_line_that_runs_a_tool_built_from_web_text_is_web_in_its_output_its_files_its_ui_and_the_next_prompt(mk):
+    """The tool may print what its page told it to: a typed line that runs it is not LOCAL, though it reads no labelled file."""
+    brain = Brain(answer=reply(run("rm victim")))
+    ck, rt = mk(brain)
+    web_tool(ck)
+    web_tool(ck, "dice")
+    ck.runtime.entries[1].pop("web")                                   # a clean one beside it
+    assert ck.submit("dice > d")["ok"] and trusts(ck)[-1] == Trust.LOCAL and ck.gate.labels.of("/d") == Trust.LOCAL
+    rt.outputs["roll"] = 'UI1 {"title": "T", "blocks": [{"type": "button", "label": "Go", "on_click": {"run": "echo hi"}}]}\n'
+    assert ck.submit("roll")["ok"] and ck._ui_trust[ck._last_ui] == Trust.WEB          # its buttons are as trusted as the line that drew them
+    assert ck.submit("roll > o")["ok"] and ck.gate.labels.of("/o") == Trust.WEB
+    assert ck.submit("echo x | roll")["ok"] and trusts(ck)[-1] == Trust.WEB
+    assert ck.submit("clean up")["ok"] and "rm victim" not in rt.calls
+    assert held_texts(ck) and ck.gate.read_cause(P.line_effects("roll", "/", ("roll",))) == "the tool roll was built from web text"
+
+
+def test_f4_1_a_typed_line_that_splices_a_frame_from_a_web_file_tags_the_tool_it_makes(mk):
+    ck, rt = mk(Brain())
+    rt.cmds.add("tas")
+    ck.gate.labels.mark("/w.s", Trust.WEB)
+    assert ck.submit("tas /w.s")["ok"] and rt.run_tags[-1] == {"web": True}
+    assert ck.submit("tas /own.s")["ok"] and rt.run_tags[-1] is None
+

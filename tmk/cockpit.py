@@ -288,6 +288,7 @@ class Cockpit:
         gate: a tmk.gate.Gate (the policy, the secret vault and the labels); without one the dev profile applies, so there is no ungated cockpit."""
         self.runtime, self.router, self.store, self.net = runtime, router, store, net
         self.gate = gate or Gate.for_store(store)
+        self.gate.web_tools = self._web_tools
         self._held = []                        # (action, trust, brain name) waiting for :approve
         self._trust = Trust.KEYBOARD           # the author trust of what this turn performs (a typed line; a UI's own for its callbacks)
         self._ran_low = self._turn_low = Trust.KEYBOARD   # lowest result this turn; lowest prompt this turn (what a brain says is as little trusted)
@@ -965,6 +966,10 @@ class Cockpit:
             self._ran_low = min(self._ran_low, self._res)     # a failure's text reaches the brain too, and may come from the page
         return self.gate.scrub(record)
 
+    def _web_tools(self):
+        """The grown tools whose journal entry says that web text shaped them (read from the journal each time, so a restart and a swap count)."""
+        return frozenset(e["name"] for e in self.runtime.tool_entries() if e.get("web"))
+
     def _cause(self, why):
         if why not in self._causes:
             self._causes.append(why)
@@ -985,7 +990,8 @@ class Cockpit:
         self._label(self.gate.claim, self._fx, self._cur, self.runtime.folders())       # before the line, so no failure leaves web text without its label
         try:
             try:
-                res = self.runtime.run(cmd)
+                web = min(self._cur, self.gate.read_trust(self._fx)) < Trust.MODEL      # a tool it splices (tas) is shaped by what it reads
+                res = self.runtime.run(cmd, {"web": True} if web else None)
             except ValueError as e:      # the line is over the kernel's limit: a plain error, and the brain can shorten it
                 self._check_cancel()
                 raise _Fail(str(e)) from None

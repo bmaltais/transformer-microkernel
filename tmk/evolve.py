@@ -1540,7 +1540,7 @@ class EvolvingShell:
                 out.append(w[0])
         return out
 
-    def _handle_frames(self, line, step, notes):
+    def _handle_frames(self, line, step, notes, tag=None):
         """TMKW1 ('persist') / TMKS1 ('tas') frames anywhere in the step's stdout -> splice. Only honoured when a
         segment of the line actually ran persist / tas with stdout to the console (file contents that merely look
         like a frame, e.g. 'cat frame.txt', are never spliced)."""
@@ -1557,7 +1557,7 @@ class EvolvingShell:
 
             fr = find_frame(step["stdout"])
             if fr is not None:
-                step["tas"] = self.splice_frame(fr)
+                step["tas"] = self.splice_frame(fr, tag)
 
     def _wfs_paths(self):
         journal = os.path.join(self.live.out_dir, "ext_tools.json")
@@ -1584,13 +1584,14 @@ class EvolvingShell:
             sh.steps.pop()
         return tok
 
-    def run(self, line):
+    def run(self, line, tag=None):
+        """One line. `tag`: keys for the journal entry of the tool a `tas` in the line splices."""
         notes = self.poll()
         step = self.sh.run(line, max_tokens=self.turn_max_tokens, timeout_ms=self.turn_timeout_ms)
         if step.get("aborted"):   # C++ watchdog: the engine restored the pre-line state; nothing to account/persist
             step["notes"] = notes + [{"watchdog": step["aborted"]}]
             return step
-        self._handle_frames(line, step, notes)
+        self._handle_frames(line, step, notes, tag)
         miss = self._account(line, step)
         self._persist(line, step, miss)
         step["notes"] = notes

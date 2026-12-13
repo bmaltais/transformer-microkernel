@@ -83,7 +83,7 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
    entry without its source or a tool of a pack, and `:evolve`, `:devolve`, `:sleep` and `:compile` are reached only by a typed meta line: never
    a brain action, a UI callback or a mini-app. A policy without `build` refuses `:evolve` and `:compile` with one line before any brain or compiler
    is asked (`:devolve`, the put-back after a failed check and the settling of a cut-off run stay allowed: they only restore). Web text never shapes
-   an installed tool: a build that web text shaped (or a `:compile` of a web-labelled file) is tagged `web` in the journal and never evolved; a trace record
+   an installed tool: a build that web text shaped (or a `:compile` of a web-labelled file) is tagged `web` in the journal (a typed `tas` of a web file too), never evolved, and a line that runs it is web in output, files and UI (`Gate.read_trust`); a trace record
    of a turn that web text shaped keeps that trust and is no case; a case whose lines read a web-labelled file is left out. What a brain reads in an
    evolve prompt is: the system text (command names, UI document), the tool's source or the task and the first typed example. `:compile` builds the compiler `pseudo` only from `packs/pseudo/pseudo.c` and refuses a tool of
    that name that the user built.
