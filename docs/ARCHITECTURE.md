@@ -26,6 +26,42 @@ bounds-checked. Writes go through temp file + fsync + rename, and the previous g
 State dir (`--state-dir`, default `$XDG_DATA_HOME/tmk-os/default`): `user-fs.tmk`, `user-code.tmk`, `code/` (working
 kernel = ROM + spliced user tools), `kernel/` (sources for clang grows), `slots/` (rollback), `cache/` (boot checkpoints).
 
+## Where it runs ([#17](https://github.com/bmaltais/transformer-microkernel/issues/17))
+**Hardware.** `tmk/hardware.py` asks the engine (`tmk_engine --probe`: 3 ms, 0.4 s with the GPU) and the standard library what the machine has:
+the SIMD the engine was built for and the CPU has, usable and physical cores, RAM, a usable CUDA device. It also holds the process-wide choice
+that every engine start reads through `engine_args()`. `run.py --hardware` prints it and what will run where.
+
+| Work | Where, with no flags |
+|---|---|
+| live shell, cockpit, gates | CPU, always: one GPU thread is about 60 times slower than a core |
+| batch sessions | GPU from 40 + 20 x jobs sessions when it is usable, else CPU; a GPU that fails hands its sessions to the CPU |
+| background evolution (`--evolve-workers`) | CPU, at a lowered priority, off one physical core (Linux) |
+
+`--cpu` never opens CUDA (no VRAM is taken), `--cuda` sends every batch to the GPU, `--no-fastpath` is the dense oracle. They hold in every mode.
+
+**Scheduler.** `tmk/scheduler.py` has one lane per resource (cpu, cuda, remote), each a thread with a priority queue, so a CPU, a GPU and a remote
+batch run at once and none blocks a live shell. `submit()` queues a background batch and returns a Future of `(results, info)`; `run()` is the
+foreground path (caller's thread, normal priority, every core). `place()` is the whole placement rule and a pure function. `info["lane"]`,
+`info["model"]["device"]` and `info["fallback"]` say what happened. Only `run.py --parallel` uses it today; M5's arenas and "sleep" passes are meant to.
+Live-shell round trip on a Ryzen 5600X and RTX 3090 (`bench/latency_bench.py`): idle 0.47 ms median and 0.50 ms p95; during a GPU batch 0.48 and
+0.56; during a background CPU batch 0.54 and 0.89.
+
+**Offload** (`tmk/offload.py`, opt-in). `run.py --parallel --offload HOST|auto` sends the batch to another machine; `$TMK_OFFLOAD` only offers one,
+for batches big enough for a GPU when none is free here, and contacts nobody before that. The transport is the OpenSSH client in batch mode:
+Tailscale gives the network and names, ssh the authentication; there is no daemon, port or new dependency (run `ssh HOST` once by hand so the
+host key is known). The peer needs `sh`, `tar`, `gzip` and a C++ compiler, and `nvcc` for its GPU. One batch is one ssh call. The client ships engine
+sources, circuit and weights (about 1 MB) and the peer builds them into `~/.cache/tmk-os`, so the first call takes about 7 s and later ones add 0.1
+to 0.2 s. The reply is not trusted: bounded sizes, expected archive members only, job lines that match the batch, the local circuit hash. Any failure
+runs the batch here. `auto` asks `tailscale status` for your own online Linux and macOS machines and takes the first with a GPU and a compiler.
+A peer that gets `nvcc` later keeps its CPU-only engine until `~/.cache/tmk-os/engine-*` is removed.
+
+**Platforms.** The same source builds on Linux (g++), macOS arm64 (clang++) and Windows x86_64 (MinGW-w64 g++ under MSYS2, one self-contained exe) with
+`sh engine/build.sh build-out`. Every OS call is in `engine/platform.h`, the host's in `tmk/hostos.py`. Windows does not overcommit memory, so ranges
+are reserved and committed on first touch; cancel is CTRL_BREAK there and SIGUSR1 elsewhere. CUDA is not built on Windows. Weights and circuit are made
+on Linux: Windows and macOS are tested with a Linux-built `build-out/`, and need only Python for the batch runner and the live shell on a state dir.
+
+Not done: files in host folders behind virtual mounts (goal 4's second tier) need `policy.tmk` (#15) and `memory.tmk` (#11).
+
 ## Cockpit (M3, [#10](https://github.com/bmaltais/transformer-microkernel/issues/10))
 
 ```
