@@ -186,6 +186,14 @@ class _Fail(Exception):
         self.text = text
 
 
+class _Quoting(ValueError):
+    """A problem whose words come from a file or a page: it carries the trust of that text, for the screen and for any prompt that quotes it."""
+
+    def __init__(self, text, trust):
+        super().__init__(text)
+        self.trust = trust
+
+
 class _Denied(_Fail):
     """The policy or the gate forbids an action: not a failure of the line, so a reflex that meets it is skipped, not deleted."""
 
@@ -431,7 +439,8 @@ class Cockpit:
 
     def _record_turn(self, ok):
         rec, self._rec = self._rec, None
-        if self.trace.add(rec["line"], rec["cwd"], rec["cmds"], rec["brain"], ok, KEYBOARD) is not None and self._trace_timer is None:
+        trust = min(KEYBOARD, int(self._turn_low))      # a turn that web text shaped keeps that trust: sleep and :evolve learn nothing from it
+        if self.trace.add(rec["line"], rec["cwd"], rec["cmds"], rec["brain"], ok, trust) is not None and self._trace_timer is None:
             # A save of a full trace takes about 7 ms, a kernel line about 1: it is written a few seconds after the first turn it holds, at
             # :forget, before a pass and at close. A kill loses at most what the last TRACE_SAVE_SECONDS saw.
             self._trace_timer = threading.Timer(TRACE_SAVE_SECONDS, self._trace_flush)
@@ -864,11 +873,12 @@ class Cockpit:
         return prompt
 
     def reflex_prompt(self, line, names):
-        """The prompt an awake turn sends for `line` when it is the first thing said: sleep asks a reflex's line again with exactly this, so the
+        """(the prompt, its trust): the prompt an awake turn sends for `line` when it is the first thing said: sleep asks a reflex's line again with exactly this, so the
         brain answers as it did awake (a different wording made a real brain answer differently and dropped good reflexes). `names` is the
         folder's listing; the caller holds the turn lock, which the facts need."""
         facts = self.memory.context(line, FACTS_CHARS) if self.memory is not None else []
-        return self._compose(line, (), (), "", None, [], names, facts, Trust.KEYBOARD)[0]
+        prompt, low, _ = self._compose(line, (), (), "", None, [], names, facts, Trust.KEYBOARD)
+        return prompt, low
 
     def _compose(self, text, atts, ran, fail, prev, turns, names, facts, low):
         """(the prompt, its trust, why it is below MODEL) from what the turn knows. Every source is scrubbed BEFORE it is clipped (a clip can
@@ -1027,7 +1037,8 @@ class Cockpit:
     def _do_build(self, name, source, usage=""):
         usage = usage if self._cur >= Trust.MODEL else name       # an approved web text must not become a LOCAL line of `explain user-code` or of a prompt
         self._status(f"compiling {name}")
-        r = self.runtime.build(name, source, usage, by=f"brain:{self._brain}")      # a brain's build needs a usage: a repairable failure
+        tag = {"web": True} if self._cur < Trust.MODEL else None     # an approved build that web text shaped: :evolve never feeds it to a brain
+        r = self.runtime.build(name, source, usage, by=f"brain:{self._brain}", tag=tag)      # a brain's build needs a usage: a repairable failure
         self._check_cancel()
         if not r.get("ok"):
             raise _Fail(f"build {name} failed at {r.get('stage')}: {r.get('error')}")
@@ -1219,7 +1230,7 @@ class Cockpit:
             fn(args)
             return True
         except ValueError as e:     # UIError is a ValueError
-            self._emit("error", text=str(e))
+            self._emit("error", trust=getattr(e, "trust", None), text=str(e))
             return False
 
     def _say_out(self, text, cmd, trust=None):
@@ -1362,7 +1373,8 @@ class Cockpit:
     def _m_sleep(self, args):
         if self._sleeper is None:
             raise ValueError("sleep needs the trace and the reflex layer or the memory: this session has none")
-        self._say_out(self._sleeper.run(self._cancel).text, ":sleep")
+        rep = self._sleeper.run(self._cancel)
+        self._say_out(rep.text, ":sleep", Trust.WEB if rep.notes else None)      # a note can quote what a brain or a server said
         self._check_cancel()
 
     def start_sleep(self, minutes):
@@ -1428,17 +1440,21 @@ class Cockpit:
     def _m_evolve(self, rest):
         from .evo import parse_request
         evo = self._need(self.evolution)
+        if why := self.gate.build_problem(":evolve"):
+            raise ValueError(why)        # before any brain is asked
         try:
             request = parse_request(rest)
         except ValueError as e:
             raise ValueError(f"{e}\nusage: {EVOLVE_USAGE}") from None
         res = evo.run(request, self._cancel, lambda t: self._status(t, working=True, brain="evolve"))
         self._brain_calls += len(res.candidates)
-        self._say_out(res.text, ":evolve")
+        outsider = Trust.WEB if any(c.get("verdict") == "brain" and c.get("why") for c in res.candidates) else None   # a brain's error can quote a server
+        self._say_out(res.text, ":evolve", outsider)
         if res.candidates:
             cols = ["brain", "verdict", "tokens", "seconds", "why"]
             rows = [[_cell(c.get(k, "")) for k in cols] for c in res.candidates]
-            self._emit_ui({"title": f"Evolution of {request.name}", "blocks": [{"type": "table", "columns": cols, "rows": rows}]}, view="evolve")
+            self._emit_ui({"title": f"Evolution of {request.name}", "blocks": [{"type": "table", "columns": cols, "rows": rows}]}, view="evolve",
+                          trust=Trust.KEYBOARD if outsider is None else outsider)
         self._check_cancel()
 
     def _m_evolution(self, args):
@@ -1453,17 +1469,21 @@ class Cockpit:
         self._say_out(evo.undo(self._one(args, ":devolve [NAME]") if args else None), ":devolve")
 
     def _m_compile(self, rest):
+        if why := self.gate.build_problem(":compile"):
+            raise ValueError(why)
         name, _, path = rest.partition(" ")
         path = path.strip()
         if not (name and path):
             raise ValueError("usage: :compile NAME FILE   (FILE: a kernel file with pseudocode)")
-        if not TOOL_NAME.match(name):
+        if not TOOL_NAME.fullmatch(name):
             raise ValueError(f"{name!r} is not a tool name: [a-z][a-z0-9_]{{0,11}}")
         if name.endswith("_"):      # tc starts the function named like the tool, and the program's own functions end in _ in the C
             raise ValueError("a compiled tool's name cannot end in _")
         if path != sanitize(path) or any(ord(c) < 32 or ord(c) == 127 for c in path) or len(path) > 200:
             raise ValueError("the file name holds control characters or is too long")
         self._pseudo_ready()
+        from_web = self.gate.read_trust(P.line_effects(f"cat {quote(path)}", self.runtime.cwd())) < Trust.MODEL     # the file says what the tool is
+        low = Trust.WEB if from_web else Trust.LOCAL
         self._status(f"compiling {path}", working=True)
         out = self.runtime.run_apart(f"pseudo {quote(path)}")
         self._check_cancel()
@@ -1473,15 +1493,15 @@ class Cockpit:
         if not text.strip():
             raise ValueError(f"pseudo printed nothing for {path}: is it empty, or not there?")
         if text.startswith("pseudo:"):
-            raise ValueError(text.strip().splitlines()[0])
+            raise _Quoting(text.strip().splitlines()[0], low)         # the compiler's error quotes the file
         if text == NO_PROGRAM:
             raise ValueError(f"{path} holds no program: it is empty or only comments")
         self._status(f"building {name}", working=True)
-        built = self.runtime.build(name, text)
+        built = self.runtime.build(name, text, by="user", tag={"web": True} if from_web else None)
         self._check_cancel()
         if not built.get("ok"):
-            raise ValueError(f"the program from {path} did not build: {built.get('stage')}: {built.get('error')}")
-        self._say_out(f"built {name} from {path} ({len(text)} bytes of Tiny C, no brain)", ":compile")
+            raise _Quoting(f"the program from {path} did not build: {built.get('stage')}: {built.get('error')}", low)     # tc quotes the source
+        self._say_out(f"built {name} from {path} ({len(text)} bytes of Tiny C, no brain)", ":compile", low)
 
     def _pseudo_ready(self):
         """The compiler is the grown tool `pseudo` of packs/pseudo, built once on the first :compile. One with that name that is not

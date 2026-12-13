@@ -24,6 +24,7 @@ class FakeRuntime:
         self.outputs, self.block, self.started, self.cancelled = {}, None, threading.Event(), threading.Event()
         self.build_result = {"ok": True, "stage": "done", "error": "", "post": True}
         self.closed, self.grown, self.limit = False, set(), 511
+        self.build_tags = {}                                           # name -> (the tag, the source) of the last build
         self.parents, self.where = {}, "/"
         self.gone, self.on_run, self.on_write = set(), None, None      # paths the ramfs no longer holds (None: its tables cannot be read)
         self.dirs, self.abort = {"/", "/sub"}, None                    # the folders it holds; why a line is aborted (None: it is not)
@@ -63,9 +64,10 @@ class FakeRuntime:
         """The paths the ramfs does not hold (the real one reads its inode table); None when that cannot be read."""
         return None if self.gone is None else {p for p in paths if p in self.gone}
 
-    def build(self, name, source, usage="", by="user"):
+    def build(self, name, source, usage="", by="user", tag=None):
         self.builds.append(name)
         self.build_args.append((name, usage, by))
+        self.build_tags[name] = (tag, source)
         if by.startswith("brain:") and not usage:       # as Runtime.build: a brain's build says what the tool is for
             return {"ok": False, "stage": "name", "error": f"{name}: a usage is required", "post": None, "aborted": None}
         if self.build_result["ok"]:
@@ -225,8 +227,8 @@ def test_build_failure_comes_back_with_its_stage_and_error(make):
     rt.build_result = {"ok": False, "stage": "tc", "error": "tc: line 1: expected }", "post": None}
     orig = rt.build
 
-    def build(name, source, usage="", by="user"):
-        r = orig(name, source, usage, by)
+    def build(name, source, usage="", by="user", tag=None):
+        r = orig(name, source, usage, by, tag)
         rt.build_result = {"ok": True, "stage": "done", "error": "", "post": True}
         return r
     rt.build = build

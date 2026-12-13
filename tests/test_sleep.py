@@ -66,7 +66,7 @@ class World:
         """What the cockpit's reflex_prompt says, in short: the listing, the facts and the request (the real one is tested in test_m5_cockpit)."""
         facts = [t for _, t in self.mem.context(line, 1500)]
         return "\n\n".join([*(["current directory: " + " ".join(names)] if names else []), *(["facts: " + "\n".join(facts)] if facts else []),
-                            "Request: " + line])
+                            "Request: " + line]), T.KEYBOARD
 
     def listing(self, cwd):
         self.listed.append(cwd)

@@ -82,6 +82,11 @@ class Gate:
             return f"{self.policy.name}: {brain.name} sends the prompt off this machine and this profile allows only local brains"
         return ""
 
+    def build_problem(self, what) -> str:
+        """Why `what` (a command that builds code) may not run under the policy, or ''. :devolve, the put-back after a failed live check and the
+        settling of a run cut off by a kill are not asked: they only go back to what was installed before."""
+        return "" if self.policy.build else f"{self.policy.name}: this profile may not build code, so {what} does nothing"
+
     def charge(self, brain):
         """Count one brain call before it is made (a call that fails still counts); P.Denied past a cap."""
         if self.spend is not None:

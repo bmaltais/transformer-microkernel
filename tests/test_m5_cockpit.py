@@ -38,7 +38,7 @@ class Runtime(FakeRuntime):
     def __init__(self):
         super().__init__()
         self.dirs = {"/": ["home/", "a.txt"], "/home": ["x"], "/other": []}
-        self.entries, self.build_tags, self.apart, self.apart_calls = [], {}, {"ok": True, "text": "int main() { return 0; }\n", "error": ""}, []
+        self.entries, self.apart, self.apart_calls = [], {"ok": True, "text": "int main() { return 0; }\n", "error": ""}, []
 
     def run(self, cmd):
         res = super().run(cmd)
@@ -50,11 +50,10 @@ class Runtime(FakeRuntime):
         head = prefix[:prefix.rfind("/") + 1]
         return [head + n for n in self.dirs.get(head.rstrip("/") or "/", []) if n.startswith(prefix[len(head):])]
 
-    def build(self, name, source, tag=None):
-        self.build_tags[name] = (tag, source)
+    def build(self, name, source, usage="", by="user", tag=None):
         if self.build_result["ok"]:
             self.entries.append({"kind": "tas", "name": name, "source": source, **(tag or {})})
-        return super().build(name, source)
+        return super().build(name, source, usage, by, tag)
 
     def tool_entries(self):
         return [dict(e) for e in self.entries]

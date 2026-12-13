@@ -37,10 +37,11 @@ from .brains import BrainError
 from .gate import Gate
 from .jsonlayer import JsonLayer
 from .layers import LayerType
+from .security import Trust
 from .selfcheck import RESERVED
 from .session import changes_state
 from .shadow import Shadow
-from .trace import calls
+from .trace import MODEL, calls
 from .userfs import quote
 
 NAME = "evo.tmk"
@@ -335,6 +336,9 @@ class Evolution:
             return f"{name} comes from the pack {entry['pack']}: a pack's tools are never evolved", None
         if not entry.get("source"):
             return f"{name} was built without its Tiny C source kept (an older tool, or assembled by hand), so it cannot be evolved", None
+        if entry.get("web"):
+            return (f"{name} was built from text that came from the web (a page shaped it and you approved it, or you compiled a file from the web): "
+                    "its source is never put in front of a brain. Rewrite it yourself, or remove it"), None
         return None, entry
 
     def _run(self, request, cancel, say):
@@ -349,9 +353,9 @@ class Evolution:
         _reads_first(cases, name)
         base = 0
         if incumbent:
-            cases = self._trace_cases(name)
+            cases, web = self._trace_cases(name)
             if not cases:
-                return self._no("nothing in the trace shows how this tool is used, so there is nothing to check a change against; use it, then try again")
+                return self._no(web or "nothing in the trace shows how this tool is used, so there is nothing to check a change against; use it, then try again")
             base, why = self._measure(name, cases, cancel, say)   # before the brains: what cannot be judged costs no paid call
             if why:
                 return self._no(why)
@@ -428,15 +432,30 @@ class Evolution:
 
     # -------------------------------------------------------------- cases
     def _trace_cases(self, name):
-        """The commands of the trace that ran the tool, each with the lines before the last use (they set the files up), most recent last."""
-        out, seen = [], set()
+        """(the cases, why some were left out): the commands of the trace that ran the tool, each with the lines before the last use (they set the
+        files up), most recent last. Left out: a record that web text shaped (its trust is under MODEL) and a case whose lines read a file
+        labelled as from the web: what the tool printed on such a file would become what a candidate must print."""
+        out, seen, web = [], set(), ""
         for r in self.trace.using(name):
             used = [i for i, ln in enumerate(r["cmds"]) if calls([ln], name)]
             key = (r["cwd"], tuple(r["cmds"][:used[-1] + 1])) if used else None
-            if key and key not in seen:
+            if key and key not in seen and r["trust"] >= MODEL:
                 seen.add(key)
-                out.append(_Case(list(key[1]), used, cwd=r["cwd"]))
-        return out[-MAX_TRACE_CASES:]
+                if why := self._web_read(key[1], r["cwd"]):
+                    web = web or why
+                else:
+                    out.append(_Case(list(key[1]), used, cwd=r["cwd"]))
+        out = out[-MAX_TRACE_CASES:]
+        return out, ("" if out else web and f"every use of the tool in the trace reads a file that came from the web, so none can check a change ({web})")
+
+    def _web_read(self, lines, cwd):
+        """Why a kernel line of `lines` reads text from the web (the gate's own words, naming the file), or ''."""
+        tools = tuple(self.rt.tools())
+        for line in lines:
+            fx = P.line_effects(line, cwd if cwd.startswith("/") else "/", tools)
+            if self.gate.read_trust(fx) < Trust.MODEL:
+                return self.gate.read_cause(fx) or "a page was read"
+        return ""
 
     def _own_cases(self, rt, name, cases):
         """The tool on the user's own small files and on standard input, then with no arguments, each from the folder the session is in."""
@@ -446,6 +465,7 @@ class Evolution:
                 found += [f"{d.rstrip('/')}/{e['name']}" for e in rt.details(d) if e["type"] == "file" and 0 < e["size"] <= FILE_MAX]
             except (FileNotFoundError, RuntimeError, ValueError):
                 continue
+        found = [f for f in found if not self._web_read([f"cat {quote(f)}"], "/")]     # a file from the web is no evidence either
         files = [quote(f) for f in found[:MAX_FILE_CASES]]
         own = [f"{name} {f}" for f in files] + ([f"cat {files[0]} | {name}"] if files else [])
         return [_Case([ln], [0], cwd=home) for ln in own] + [_Case([ln], [0], cwd=home, blank=True) for ln in (name, f"{name} {MISSING}")]
