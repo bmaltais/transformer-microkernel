@@ -54,6 +54,7 @@
 #include <vector>
 
 #include "hull2d_cht.h"
+#include "fast_head.h"
 
 using Clock = std::chrono::steady_clock;
 static double secs(Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double>(b - a).count(); }
@@ -490,12 +491,18 @@ static std::vector<Undo> g_undo;
 static long g_timeout_ms = 0, g_turn_max_tokens = 0, g_turn_timeout_ms = 0;
 struct TurnSnap {
     bool valid = false; size_t pos = 0, ids_n = 0; int seq = 0, generated = 0; long cursor = 0; bool at_start = false, awaiting = false;
-    uint32_t last4[4] = {0, 0, 0, 0}; std::vector<HardAttentionHead> hulls;
+    uint32_t last4[4] = {0, 0, 0, 0};
 };
 
 static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, int threads, int par_min, bool stream, LiveIO* io = nullptr) {
     int D = m.D, L = m.L, H = m.H;
-    std::vector<HardAttentionHead> hulls(L * H);
+    std::vector<FastHead> hulls(L * H);
+    // dead heads: no value rows -> every value is +0.0 -> the head's output is +0.0 at every position (exact)
+    std::vector<char> dead(L * H, 0);
+    for (int l = 0; l < L; l++) for (int hh = 0; hh < H; hh++) {
+        const CSR& c = m.ly[l].qkv; int r0 = 2 * D + hh * 2;
+        dead[l * H + hh] = (c.ptr[r0] == c.ptr[r0 + 2]);
+    }
     std::vector<double> x(D), qkv(3 * D), ho(D), ao(D), fo(D);
     Pool pool;
     if (threads > 1) pool.start(threads, D);
@@ -509,7 +516,8 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
     TurnSnap snap; bool turn_armed = false; long turn_gen0 = 0; Clock::time_point turn_t0 = t0; const char* abort_why = nullptr;
     long aborts = 0; double snap_seconds = 0;
     auto restore = [&](size_t& pos) {
-        hulls = snap.hulls; ids.resize(snap.ids_n); seq = snap.seq; r.generated = snap.generated; cursor = snap.cursor;
+        for (auto& hd : hulls) hd.restore();
+        ids.resize(snap.ids_n); seq = snap.seq; r.generated = snap.generated; cursor = snap.cursor;
         at_start = snap.at_start; awaiting = snap.awaiting; for (int i = 0; i < 4; i++) last4[i] = snap.last4[i]; pos = snap.pos;
         io->input.clear(); io->in_pos = 0; gen_mark = r.generated;
     };
@@ -536,6 +544,7 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
             s.qkv.mv(x.data(), qkv.data());
             double *q = qkv.data(), *k = q + D, *v = k + D;
             for (int hh = 0; hh < H; hh++) {
+                if (dead[l * H + hh]) { ho[hh * 2] = 0.0; ho[hh * 2 + 1] = 0.0; continue; }
                 TieBreak tb = m.head_tb.empty() ? TieBreak::AVERAGE : m.head_tb[l][hh];
                 hulls[l * H + hh].insert(&k[hh * 2], &v[hh * 2], seq);
                 hulls[l * H + hh].query(&q[hh * 2], tb, &ho[hh * 2]);
@@ -623,7 +632,7 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
                             } else printf("{\"ok\": false, \"error\": \"usage: limit <tokens> <ms>\"}\n");
                         } else if (line == "\x01restore") {
                             if (!snap.valid) printf("{\"ok\": false, \"error\": \"no turn snapshot (watchdog not armed)\"}\n");
-                            else { long drop = (long)ids.size() - (long)snap.ids_n; restore(pos); snap.valid = false;
+                            else { long drop = (long)ids.size() - (long)snap.ids_n; restore(pos); snap.valid = false; for (auto& hd : hulls) hd.disarm();
                                    printf("{\"ok\": true, \"restored_context\": %zu, \"dropped_tokens\": %ld}\n", ids.size(), drop); }
                         } else printf("{\"ok\": false, \"error\": \"unknown meta command\"}\n");
                         fflush(stdout);
@@ -632,12 +641,13 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
                     turn_armed = false;
                     if (!eof && (g_turn_max_tokens > 0 || g_turn_timeout_ms > 0)) {   // arm: snapshot the state at this wait point
                         auto c0 = Clock::now();
-                        snap.hulls = hulls; snap.pos = pos; snap.ids_n = ids.size(); snap.seq = seq; snap.generated = r.generated;
+                        for (auto& hd : hulls) { hd.disarm(); hd.arm(); }
+                        snap.pos = pos; snap.ids_n = ids.size(); snap.seq = seq; snap.generated = r.generated;
                         snap.cursor = cursor; snap.at_start = at_start; snap.awaiting = awaiting;
                         for (int i = 0; i < 4; i++) snap.last4[i] = last4[i];
                         snap.valid = true; turn_armed = true; turn_gen0 = r.generated; turn_t0 = Clock::now();
                         snap_seconds = secs(c0, turn_t0);
-                    } else snap.valid = false;
+                    } else { if (snap.valid) for (auto& hd : hulls) hd.disarm(); snap.valid = false; }
                     auto b1 = Clock::now(); blocked += secs(b0, b1); seg0 = b1; gen_mark = r.generated;
                 }
                 int v = io->in_pos < io->input.size() ? (unsigned char)io->input[io->in_pos++] : 0;
