@@ -217,3 +217,28 @@ def test_a_base_rom_change_keeps_what_edit_tools_removed_replaced_and_renamed(tm
         assert _out(again, "cat /src/foo.c").startswith("int foo()") and _out(again, "cat /src/htop.c").startswith("int htop()")   # never touched
         # a removed tool with nothing of its own in the journal is built again from its file: the answer to the removal says so
         assert _out(again, "foo") == "foo\n" and sorted(e["name"] for e in again.tool_entries()) == ["foo", "htop", "rep"]
+
+
+def test_build_splices_inside_the_armed_and_cancellable_turns_as_it_did_before_edit_tools(rt, start, monkeypatch):
+    """R1: the live splice of build() runs under the per-turn limits and can be cancelled."""
+    seen = []
+    real = EvolvingShell.splice_frame
+
+    def spy(self, frame, extra=None):
+        seen.append(rt._cancellable)
+        return real(self, frame, extra)
+    monkeypatch.setattr(EvolvingShell, "splice_frame", spy)
+    assert rt.build("spy", 'int spy() { puts("s"); return 0; }')["ok"]
+    monkeypatch.undo()
+    assert seen == [True]
+    _reset(rt, start)
+
+
+def test_edit_tools_refuses_a_source_that_build_refuses_with_the_same_words(rt, start, swaps):
+    """Smaller 8: what check_text refuses (a byte that is not printable ASCII) is one refusal for build() and edit_tools()."""
+    _reset(rt, start)
+    swaps.clear()
+    bad = 'int x() { puts("café"); return 0; }'
+    a, b = rt.build("xx", bad), rt.edit_tools([("build", "xx", bad)])
+    assert not a["ok"] and not b["ok"] and a["stage"] == b["stage"] == "write" and a["error"] in b["error"] and not swaps, (a, b)
+    assert rt.tools() == {"htop", "htop2", "keep"}

@@ -265,3 +265,18 @@ def test_remove_tool_and_rename_tool_are_validated():
                 '{"kind": "rename_tool", "name": "a", "to": "x' + "y" * 12 + '"}', '{"kind": "rename_tool", "name": "", "to": "b"}'):
         with pytest.raises(ActionError):
             parse_reply('{"actions": [' + bad + "]}")
+
+
+def test_an_entry_the_journal_holds_as_it_is_may_stay_whatever_its_name_and_a_new_one_is_checked():
+    """Smaller 7: a typed `tas` tool called `2048` (not a name a build can have) must not block every other edit."""
+    from types import SimpleNamespace
+
+    from tmk.runtime import Runtime
+    me = SimpleNamespace(commands=lambda: {"ls", "2048"}, tools=lambda: {"2048"})
+    old = {"kind": "tas", "name": "2048", "frame": frame("2048")}
+    new, why = Runtime._check_entries(me, [old, tool("a")], [old])
+    assert why == "" and [e["name"] for e in new] == ["2048", "a"]
+    odd = {"kind": "tas", "name": "3d", "frame": frame("3d")}
+    assert "not a tool name" in Runtime._check_entries(me, [old, odd], [old])[1]       # a new one is still checked
+    changed = {**old, "source": "x"}
+    assert "not a tool name" in Runtime._check_entries(me, [changed], [old])[1]        # and one that was changed is not "as it is"

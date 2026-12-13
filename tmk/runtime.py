@@ -543,36 +543,34 @@ class Runtime:
             return _fail("tag", f"the tag cannot be stored as JSON ({e})")
         if not isinstance(tag, dict) or not all(isinstance(k, str) for k in tag) or ENTRY_KEYS & tag.keys():
             return _fail("tag", f"the tag is a dict with text keys, none of {sorted(ENTRY_KEYS)}")
-        try:
-            check_text(SCRATCH_C, source)
-        except ValueError as e:
-            return _fail("write", str(e))
         with self._op("build"):
             if name in self.commands():
                 return _fail("name", f"{name!r} is already a command (the first splice of a name wins, so build it under another name; "
                                      "a grown command is replaced, renamed or removed as a whole: edit_tools)")
-            frame, bad = self._compile(name, source)
-            if bad:
-                return bad
-            try:
+            def splice(frame):   # still inside the armed, cancellable turns of the compile, as before edit_tools existed
                 self._stop_if_cancelled()
-            except Aborted as a:
-                return _fail("tas", _abort_text(a.reason, "tas", 0), aborted=a.reason)
-            rec = self.shell.splice_frame(frame, {"source": source, **tag})   # verifier + dry-run gate + POST + live splice, journaled
-            post = rec.get("post")
-            if post is not None:
-                with self._st:
-                    self._stats["post"] = {k: post.get(k) for k in ("ok", "why", "seed", "seconds")}
-            if not rec.get("pass"):
-                reason = rec.get("reason", "rejected")
-                return _fail("post" if "POST" in reason else "tas", _plain_reason(reason), post=post,
-                             aborted="cancelled" if "cancelled" in reason else None)
-            self._publish_kernel()
-            return {"ok": True, "stage": "done", "error": "", "post": post, "aborted": None}
+                rec = self.shell.splice_frame(frame, {"source": source, **tag})   # verifier + dry-run gate + POST + live splice, journaled
+                post = rec.get("post")
+                if post is not None:
+                    with self._st:
+                        self._stats["post"] = {k: post.get(k) for k in ("ok", "why", "seed", "seconds")}
+                if not rec.get("pass"):
+                    reason = rec.get("reason", "rejected")
+                    return _fail("post" if "POST" in reason else "tas", _plain_reason(reason), post=post,
+                                 aborted="cancelled" if "cancelled" in reason else None)
+                self._publish_kernel()
+                return {"ok": True, "stage": "done", "error": "", "post": post, "aborted": None}
+            res, bad = self._compile(name, source, splice)
+            return bad or res
 
-    def _compile(self, name, source):
+    def _compile(self, name, source, then=None):
         """(the TMKS1 frame of the tool `name` that `source` makes, None) or (None, the failure of build()'s shape). Under the caller's
-        _op: the source goes to a scratch file, tc and tas run on it, the scratch files are removed. Nothing of the session changes."""
+        _op: the source goes to a scratch file, tc and tas run on it, the scratch files are removed. Nothing of the session changes.
+        `then(frame)`, when given, runs before that, inside the armed and cancellable turns: the pair is then (its result, None)."""
+        try:
+            check_text(SCRATCH_C, source)   # what a kernel file can hold: the same refusal for build() and edit_tools()
+        except ValueError as e:
+            return None, _fail("write", str(e))
         need = min(BUILD_FIXED_TOKENS + len(source) * BUILD_BYTE_TOKENS, BUILD_MAX_TOKENS)
         self._refresh(need)   # a build never starts in a session it could not finish in
         if self._ctx + need > SESSION_TOKENS:
@@ -610,7 +608,7 @@ class Runtime:
                 frame = find_frame(out)
                 if frame is None:
                     return None, _fail("tas", strip_echo(out).strip() or "tas produced no frame")
-                return frame, None
+                return (then(frame) if then else frame), None
         except Aborted as a:
             return None, _fail(stage, _abort_text(a.reason, stage, limit), aborted=a.reason)
         finally:
@@ -669,7 +667,7 @@ class Runtime:
                 return None, f"entry {i}: unknown kind {kind!r}"
             if kind != "tas" and e not in keep:
                 return None, f"entry {i}: a {kind} entry can only stay as it is in the journal"
-            if kind != "wfs":
+            if kind != "wfs" and e not in keep:   # an entry the journal holds as it is passed these checks when it came in: it may stay
                 if not isinstance(name, str) or not _NAME.fullmatch(name) or len(name) > NAME_MAX:
                     return None, f"entry {i}: {name!r} is not a tool name"
                 if name in RESERVED or name in base:
