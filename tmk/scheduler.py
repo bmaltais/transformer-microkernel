@@ -56,7 +56,7 @@ def lower_priority(cpus=None, nice: int = BACKGROUND_NICE) -> bool:
         return False
     tid = threading.get_native_id()
     try:
-        os.setpriority(os.PRIO_PROCESS, tid, nice)
+        os.setpriority(os.PRIO_PROCESS, tid, min(19, os.getpriority(os.PRIO_PROCESS, tid) + nice))   # below this program, which may be niced itself
         if cpus:
             os.sched_setaffinity(tid, cpus)
         return True

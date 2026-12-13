@@ -305,7 +305,7 @@ def test_background_lanes_lower_only_their_own_thread():
     with sched() as s:
         bg = s.submit(["a"], device="cpu").result(WAIT)[1]["nice"]
         fg = s.run(["a"], device="cpu")[1]["nice"]
-    assert bg == me + 10 and fg == me
+    assert bg == min(19, me + 10) and fg == me
     assert os.getpriority(os.PRIO_PROCESS, threading.get_native_id()) == me
 
 
