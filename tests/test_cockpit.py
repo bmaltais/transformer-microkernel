@@ -26,6 +26,7 @@ class FakeRuntime:
         self.closed, self.grown, self.limit = False, set(), 511
         self.parents, self.where = {}, "/"
         self.gone, self.on_run, self.on_write = set(), None, None      # paths the ramfs no longer holds (None: its tables cannot be read)
+        self.dirs, self.abort = {"/", "/sub"}, None                    # the folders it holds; why a line is aborted (None: it is not)
 
     def run(self, cmd):
         if len(cmd.encode()) > self.limit:
@@ -39,7 +40,7 @@ class FakeRuntime:
             return {"text": "", "tokens": 0, "seconds": 0, "missing": [], "aborted": "cancelled"}
         word = cmd.split()[0]
         text = self.outputs.get(cmd, f"ran {cmd}\n")
-        return {"text": text, "tokens": 7, "seconds": 0.1, "missing": [] if word in self.cmds else [word], "aborted": None}
+        return {"text": text, "tokens": 7, "seconds": 0.1, "missing": [] if word in self.cmds else [word], "aborted": self.abort}
 
     def details(self, path="."):
         return [{"name": n, "type": t, "size": s} for n, t, s in self.files]
@@ -51,6 +52,9 @@ class FakeRuntime:
             self.on_write(path)
         self.written[path] = text
         self.parents[path] = parents
+
+    def folders(self):
+        return frozenset(self.dirs)
 
     def absent(self, paths):
         """The paths the ramfs does not hold (the real one reads its inode table); None when that cannot be read."""

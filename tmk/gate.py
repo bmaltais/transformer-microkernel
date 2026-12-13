@@ -154,18 +154,27 @@ class Gate:
             return Trust.KEYBOARD
         return min((self.labels.lowest(p) for p in (("/",) if fx.opaque else fx.reads)), default=Trust.KEYBOARD)
 
-    def claim(self, fx, trust) -> None:
+    def claim(self, fx, trust, folders=()) -> None:
         """Before a line runs: label what it will write WEB when its author or anything it reads is WEB. The label is stored first, so a kill,
         a cancel, a failed write or a full disk cannot leave web text unlabelled; P.Denied when it cannot be stored (nothing runs). A line
-        never clears a label. A line that may write anywhere (opaque) and comes from the web does not run."""
+        never clears a label. A line that may write anywhere (opaque) and comes from the web does not run. A folder that exists is not
+        labelled (`folders`): the kernel refuses to write to one, and its label would make everything in it web."""
         if self.labels and fx and (fx.writes or fx.opaque) and min(trust, self.read_trust(fx)) < Trust.MODEL:
             if fx.opaque:        # it may write anywhere: nothing can be labelled, so nothing runs
                 raise P.Denied(f"provenance: this line comes from the web and what it writes cannot be known ({fx.opaque}), so it cannot be labelled; nothing ran")
-            self._mark(self.labels, fx.writes)
+            self._mark(self.labels, [p for p in fx.writes if p not in folders])
 
-    def mark_file(self, path, trust) -> None:
+    @staticmethod
+    def _writing(path) -> P.Effects:
+        return P.Effects((), (P.norm(path),), False, "", ())
+
+    def mark_file(self, path, trust, folders=()) -> None:
         """A file the cockpit writes itself (curl -o, a note): `claim` for one path, before the data."""
-        self.claim(P.Effects((), (P.norm(path),), False, "", ()), trust)
+        self.claim(self._writing(path), trust, folders)
+
+    def unwritten(self, path, absent) -> str | None:
+        """After a write of one path failed: its label goes when the ramfs does not hold it (see `swept`)."""
+        return self.swept(self._writing(path), absent)
 
     def swept(self, fx, absent) -> str | None:
         """After a line: a label goes with the path it was on. `absent(paths)` is the runtime's reading of the ramfs tables (the paths that are

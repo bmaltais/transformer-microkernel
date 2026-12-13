@@ -662,6 +662,11 @@ class Runtime:
         with self._st:
             return self._cwd
 
+    def folders(self):
+        """The folders the ramfs holds (absolute paths, "/" among them), from the cached listing that every state-changing line refreshes."""
+        with self._st:
+            return frozenset(self._dirs) | {"/"}
+
     def absent(self, paths):
         """The absolute paths the ramfs no longer holds, from its inode table (no tokens, no turn); None when it cannot be read. The gate drops
         the label of a path that is gone, so a wrong answer must never say gone for a file that is there: when in doubt, None."""

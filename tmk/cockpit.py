@@ -859,17 +859,19 @@ class Cockpit:
             raise _Denied(str(e)) from None
 
     def _do_run(self, cmd):
-        self._label(self.gate.claim, self._fx, self._cur)       # before the line, so no failure leaves web text without its label
+        self._label(self.gate.claim, self._fx, self._cur, self.runtime.folders())       # before the line, so no failure leaves web text without its label
         try:
-            res = self.runtime.run(cmd)
-        except ValueError as e:      # the line is over the kernel's limit: a plain error, and the brain can shorten it
+            try:
+                res = self.runtime.run(cmd)
+            except ValueError as e:      # the line is over the kernel's limit: a plain error, and the brain can shorten it
+                self._check_cancel()
+                raise _Fail(str(e)) from None
             self._check_cancel()
-            raise _Fail(str(e)) from None
-        self._check_cancel()
-        if res.get("aborted"):
-            raise _Fail(f"`{cmd}` was aborted ({res['aborted']}) and its state rolled back")
-        if note := self.gate.swept(self._fx, self.runtime.absent):     # a path the ramfs no longer holds takes its label with it
-            self._status(note)
+            if res.get("aborted"):
+                raise _Fail(f"`{cmd}` was aborted ({res['aborted']}) and its state rolled back")
+        finally:       # whatever happened, a path the ramfs does not hold takes its label with it (a line that failed wrote nothing)
+            if note := self.gate.swept(self._fx, self.runtime.absent):
+                self._status(note)
         self._res = min(self._cur, self.gate.read_trust(self._fx))      # its output is as trusted as the files it read
         res = {**res, "text": self._with_grown(cmd, res["text"])}
         bad = self._show(res["text"], cmd, res)
@@ -906,6 +908,7 @@ class Cockpit:
         return bad
 
     def _do_build(self, name, source, usage=""):
+        usage = usage if self._cur >= Trust.MODEL else name       # an approved web text must not become a LOCAL line of `explain user-code` or of a prompt
         self._status(f"compiling {name}")
         r = self.runtime.build(name, source, usage, by=f"brain:{self._brain}")      # a brain's build needs a usage: a repairable failure
         self._check_cancel()
@@ -936,6 +939,8 @@ class Cockpit:
         except ValueError as e:
             self._check_cancel()
             kernel = str(e)
+            if note := self.gate.unwritten(path, self.runtime.absent):     # nothing was written to the kernel: no label on a file that is not there
+                self._status(note)
         self._check_cancel()
         self._emit("output", trust=self._cur, text=f"saved {path}" + (f" (not in the kernel's files, so cat cannot show it: {kernel})" if kernel else ""),
                    cmd="persist", tokens=0, seconds=0)
@@ -984,10 +989,15 @@ class Cockpit:
             raise _Fail(f"{url} is {resp.type or 'binary'} ({len(resp.body)} bytes): only text can be shown or saved")
         note = " (truncated at the size cap)" if resp.truncated else ""
         if outfile:
-            self._label(self.gate.mark_file, P.norm(outfile, self.runtime.cwd()), Trust.WEB)     # what came from the web is web, before it is written
+            path, folders = P.norm(outfile, self.runtime.cwd()), self.runtime.folders()
+            if path in folders:      # the kernel cannot write to a folder; and a label on one would make everything in it web
+                raise _Fail(f"cannot save {outfile}: it is a folder")
+            self._label(self.gate.mark_file, path, Trust.WEB, folders)     # what came from the web is web, before it is written
             try:
                 self.runtime.write_file(outfile, text)
             except ValueError as e:
+                if note := self.gate.unwritten(path, self.runtime.absent):     # nothing was written: no label on a file that is not there
+                    self._status(note)
                 raise _Fail(f"cannot save {outfile}: {e}") from None
             self._emit("output", trust=Trust.WEB, text=f"saved {len(text)} bytes to {outfile}{note}", cmd=f"curl -o {outfile}", tokens=0, seconds=0)
         else:
