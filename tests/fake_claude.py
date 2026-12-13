@@ -30,9 +30,11 @@ for line in sys.stdin:
     served = sum(json.loads(l)["event"] == "line" for l in open(log))
     n += 1
     tail = text.splitlines()[-1] if text else ""      # the new question: what a record in front of it quotes does not count
+    if "SLEEP" in tail:      # before the line is logged: a test that saw the line may end this process at once, and then asks for the child
+        with open(log + ".child", "w") as f:
+            f.write(str(subprocess.Popen(["sleep", "60"]).pid))
     note(event="line", text=text, pictures=sum(c["type"] == "image" for c in content), n=n)
     if "SLEEP" in tail:
-        open(log + ".child", "w").write(str(subprocess.Popen(["sleep", "60"]).pid))
         time.sleep(60)
     if "CRASH" in tail:
         sys.stderr.write("boom")
