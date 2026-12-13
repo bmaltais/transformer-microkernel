@@ -390,10 +390,20 @@ the stored source: `tc -n NAME` starts the function called NAME, else `main`, so
 into `main` (a `main` or a function called like the new name gets a fresh name), and a later rebuild starts the same function. `edit_tools` compiles each
 planned entry that has no frame yet (under its final name, once; one that a later edit removes is not compiled), looks for a cancel, then makes ONE
 `swap_tools`: any failure (compile, gate, POST) changes nothing. In the cockpit a run of consecutive `build`, `remove_tool` and `rename_tool` actions is
-one group: builds of new names alone still go through `build()` one by one, anything else is one `edit_tools` call, and a group that fails tells the brain
-that none of it happened. After a swap, reflexes that run a touched name are dropped (`Reflexes.drop_calls`), drawn and pinned UIs follow a rename in
-their `run` callbacks (command words only), and a delete names the pins that still run the command. The prompt lists the grown commands and carries
-the stored source of those the request names, as data. Not done: an undo (the old journal is in `slots/`), the usage texts inside a renamed tool,
+one group: builds of new names alone still go through `build()` one by one (each recorded as it finishes), anything else is one `edit_tools` call, and a group that
+fails tells the brain that none of it happened. A brain may change only commands the user named (the sibling of the rule for `remember`): the group must come from a
+line the user typed (not an attachment alone, never a UI callback or a mini-app), and every grown command that existed before it and is removed, renamed or replaced
+must be named in that line or, when it names no grown command, in the newest user line of the recent turns that names one (`Cockpit._named_tools`, the same set whose
+source the prompt shows); otherwise nothing happens and the brain is told to ask the user to type it. New names and rename targets need no name, and `:rm-cmd` and
+`:mv-cmd` are the user's own words. After a swap, reflexes that run a touched name are dropped (`Reflexes.drop_calls`); drawn and pinned UIs follow a rename in their
+`run` callbacks, each command word through the edits once (`grown.followed_commands`, on `dialect.command_spans`, the same scan as `kernel_parse`: a removed name stops
+following and its pin is named as still running it; a local verb such as `open` is never rewritten); a pin that cannot be written is named too, and so is a `/src` file
+of a command that is gone (see below). The prompt lists the grown commands and carries the stored source of those the request names, as data, up to 32,000
+characters; a longer one is not shown, and the brain is told not to replace the command from memory but to ask whether to build a new one under another name.
+**A Base ROM change and these edits.** `refresh_code` and `rebuild_user_code` build a `/src/NAME.c` again after a new Base ROM, and drop the journal entry of that
+name. An entry with its own `source`, or one that `grown.plan` marked `"renamed"` (a typed `tas` tool has no source), wins instead (`grown.owns_name`, one
+predicate for both): it is kept and the `/src` file of that name is not compiled. The user's `/src` files are never touched, so a removed tool that has no entry of
+its own is built again from its file at the next update of the base kernel: the answer to the removal says so and that `rm /src/NAME.c` prevents it. Not done: an undo (the old journal is in `slots/`), the usage texts inside a renamed tool,
 moving evolution history to a new name. `:devolve` of a tool that was removed, renamed or replaced refuses, as for any change since.
 
 **Pseudocode** (`packs/pseudo/pseudo.c`, `Runtime.run_apart`). `:compile NAME FILE`: the compiler `pseudo` is a Tiny C tool built from the

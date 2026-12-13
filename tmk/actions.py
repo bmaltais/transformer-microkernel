@@ -8,7 +8,7 @@ executes anything; tmk/cockpit.py does, and new code always goes through tc -> t
 Kinds (fields):
   run      cmd                        one tmk-os shell line
   build    name, source, usage?       grow a tool from Tiny C (see tc.c for the subset); the name of a grown tool replaces it
-  remove_tool  name                   delete a grown command (a typed line of the user only: see Cockpit._carry_out)
+  remove_tool  name                   delete a grown command (a typed line of the user that names it only: see Cockpit._tool_group)
   rename_tool  name, to               rename a grown command (same)
   ui       payload                    render an interactive UI (tmk/ui_schema.py)
   persist  path, text                 write a document to the state store

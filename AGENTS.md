@@ -28,7 +28,7 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
 | `tmk/shell.py`, `session.py`, `console.py`, `ssh_server.py` | one live engine and its consoles |
 | `tmk/hardware.py`, `scheduler.py`, `offload.py`, `hostos.py` | what the machine has and the `--cpu`/`--cuda`/`--no-fastpath` choice, batch lanes (cpu, cuda, remote), batches on a tailnet peer over ssh, what differs between Linux, macOS and Windows |
 | `tmk/evolve.py`, `selfcheck.py` | growing code, its gates, and POST |
-| `tmk/grown.py` | removing, renaming and replacing grown commands by name (`plan`, `renamed_source`, the command words of a UI callback); pure. `Runtime.edit_tools` compiles and swaps once |
+| `tmk/grown.py` | removing, renaming and replacing grown commands by name (`plan`, `renamed_source`, `followed_commands`: the command words of a UI callback, by `dialect.command_spans`); pure. `Runtime.edit_tools` compiles and swaps once |
 | `tmk/cockpit.py` and its neighbours | the cockpit: see the diagram in ARCHITECTURE.md |
 | `tmk/assoc.py`, `reflex.py`, `memory.py` | M4: the associative layer (`TMK2` files `reflex.tmk`, `memory.tmk` in the state dir) and the two layers on it. The lookup runs on the host. |
 | `tmk/trace.py`, `jsonlayer.py`, `sleep.py`, `evo.py`, `shadow.py` | M5: `trace.tmk` (typed turns, no outputs) and `evo.tmk` (the lineage) as JSON in a `TMK2` file; the idle pass that turns the trace into reflexes and facts; the arena where brains compete to improve a tool; a copy of the state to try things in. `packs/pseudo/pseudo.c` is the pseudocode compiler (Tiny C) that `:compile` builds. |
@@ -41,8 +41,10 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
 3. **New code passes every gate**: `tc`, the `tas` verifier, the dry run, POST (`post <nonce>`), and it can be rolled back.
    `post` is a reserved name and `post.c` is pinned by hash.
 4. **A brain has no reach outside the action list** in `tmk/actions.py`. Do not give one a host tool, a file path or a raw splice.
-   Removing, renaming or replacing a grown command (`remove_tool`, `rename_tool`, a `build` of a grown name) is an action, but only on a turn of a line the user typed,
-   never from a UI callback or a mini-app (`Cockpit._tool_group`); base and reserved names are refused in `grown.plan`, whoever asks.
+   Removing, renaming or replacing a grown command (`remove_tool`, `rename_tool`, a `build` of a grown name) is an action, but only on a turn of a line the user typed
+   (not an attachment alone), never from a UI callback or a mini-app, and only for commands the user named: in that line, or, when it names none, in their newest
+   line of the recent turns that names one, the set whose source the prompt shows (`Cockpit._tool_group`, `_named_tools`); text from a file, a page or an attachment
+   never steers a removal. Base and reserved names are refused in `grown.plan`, whoever asks.
 5. **Control bytes are protocol.** `0x01 0x04 0x05 0x15 0x1e` carry meaning between engine and host; text from outside goes
    through `sanitize()`.
 6. **Secrets stay in the environment.** Config names the variable; errors, logs and stored documents never hold the value.

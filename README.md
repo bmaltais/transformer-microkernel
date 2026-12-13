@@ -161,7 +161,7 @@ built dice (dice)
   tool built from `packs/pseudo/pseudo.c` the first time.
 - **Delete, rename and overwrite grown commands:** `:rm-cmd NAME` deletes one and frees its name at once, `:mv-cmd OLD NEW` renames one (into a name
   that `:rm-cmd` just freed too), and a brain does the same when you type it ("delete htop and rename htop2 to htop" is one answer: both happen, or neither).
-  Asking a brain to change a command rebuilds it under the same name. The kernel's own commands can never be touched. Reflexes that ran a changed
+  Asking a brain to change a command rebuilds it under the same name; a brain changes only commands you name in your own line. The kernel's own commands can never be touched. Reflexes that ran a changed
   command are forgotten, and pinned UIs follow a rename. There is no undo: the last journal is in `slots/`.
 - **Keys:** Up/Down history, Ctrl+R search, Tab completion. Ctrl+C cancels the running turn and rolls the kernel back.
 - **Function keys** (`--tui`, listed in the bottom bar, also clickable): F1 help, F2 stats, F3 canvas (the UIs drawn so far and your pins),

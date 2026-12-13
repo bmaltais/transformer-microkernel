@@ -144,13 +144,26 @@ def plan(entries, edits, base):
     return cur, ""
 
 
-def renamed_command(line, old, new):
-    """A kernel line (or a UI callback's template) with the command `old` run as `new`: only a command word changes, never an argument or
-    quoted text."""
-    out, at = [], 0
+def followed_commands(line, edits, skip=()):
+    """(the kernel line or UI template with each command word followed through the edits, the command words an edit removed). A word follows a
+    rename, once and in order, so a chain comes out right; a removed name stops following and stays as it is. Only a command word changes,
+    never an argument or quoted text; the words in `skip` are never touched. A quoted word stays quoted: `"htop"x` is two words."""
+    out, at, gone = [], 0, set()
     for a, b, word in command_spans(line):
-        if word == old:
-            out += [line[at:a], f'"{new}"' if line[a] == '"' else new]   # a quoted word stays quoted: `"htop"x` is two words
+        if word in skip:
+            continue
+        cur = word
+        for verb, *names in edits:
+            if cur is not None and verb != "build" and cur == names[0]:
+                cur = None if verb == "remove" else names[1]
+        if cur is None:
+            gone.add(word)
+        elif cur != word:
+            out += [line[at:a], f'"{cur}"' if line[a] == '"' else cur]
             at = b
-    return "".join(out) + line[at:]
+    return "".join(out) + line[at:], gone
 
+
+def renamed_command(line, old, new):
+    """A kernel line (or a UI callback's template) with the command `old` run as `new`."""
+    return followed_commands(line, [("rename", old, new)])[0]
