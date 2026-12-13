@@ -1,0 +1,184 @@
+"""Runtime.edit_tools (#32) on a real engine: grown commands are removed, renamed and replaced by name, in one swap, and a failure at any step
+leaves the tools, the weights, the files and the folder as they were. The tests share one Runtime and run in order (about 2 GB each)."""
+import hashlib
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from tmk.evolve import EvolvingShell  # noqa: E402
+from tmk.kernel import KERNEL_BIN  # noqa: E402
+from tmk.runner import ENGINE  # noqa: E402
+from tmk.runtime import Runtime  # noqa: E402
+
+pytestmark = [pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first"),
+              pytest.mark.xdist_group("swap"), pytest.mark.slow]
+
+OLD = 'int htop() { puts("old"); return 0; }'
+# the new htop is written as htop2, with a helper that is called htop: renamed to htop, tc would start the helper unless it is renamed too
+NEW = 'int htop() { return 7; }\nint htop2() { puts("new"); puti(htop()); putc(10); return 0; }'
+KEEP = 'int keep() { puts("keep"); return 0; }'
+V3 = 'int htop() { puts("v3"); return 0; }'
+
+
+def _files(state, skip=("cache",)):
+    out = {}
+    for d, dirs, names in os.walk(state):
+        dirs[:] = [x for x in dirs if not (d == state and x in skip)]
+        for n in names:
+            p = os.path.join(d, n)
+            out[os.path.relpath(p, state)] = hashlib.sha256(open(p, "rb").read()).hexdigest()
+    return out
+
+
+def _weights(r):
+    return [open(os.path.join(r.state.code_dir, f"microkernel.{e}"), "rb").read() for e in ("txt", "bin")]
+
+
+def _out(r, line):
+    return r.run(line)["text"]
+
+
+@pytest.fixture(scope="module")
+def state(tmp_path_factory):
+    return str(tmp_path_factory.mktemp("edit_state"))
+
+
+@pytest.fixture(scope="module")
+def rt(state):
+    r = Runtime(state)
+    r.run("mkdir /home/u")
+    r.run("cd /home/u")
+    r.write_file("/home/u/a.txt", "hello\n")
+    for name, src in (("htop", OLD), ("htop2", NEW), ("keep", KEEP)):
+        assert r.build(name, src)["ok"]
+    r._sync()
+    yield r
+    r.close()
+
+
+@pytest.fixture(scope="module")
+def start(rt):
+    return rt.tool_entries()
+
+
+def _reset(rt, start):
+    r = rt.swap_tools(start)
+    assert r["ok"], r
+
+
+def _alive(rt):
+    """The session is the one the fixture built: folder, files and tools."""
+    assert _out(rt, "pwd") == "/home/u\n" and _out(rt, "cat a.txt") == "hello\n"
+    assert _out(rt, "htop") == "old\n" and _out(rt, "htop2") == "new\n7\n" and _out(rt, "keep") == "keep\n"
+    assert not os.path.exists(rt.state.marker) and not [n for n in os.listdir(rt.state.cache) if n.startswith("swap-")]
+
+
+@pytest.fixture
+def swaps(monkeypatch):
+    """One item for every swap a call makes."""
+    n = []
+    real = Runtime._swap
+    monkeypatch.setattr(Runtime, "_swap", lambda self, entries: n.append(1) or real(self, entries))
+    return n
+
+
+@pytest.fixture
+def compiled(monkeypatch):
+    """The names of the tools that were compiled."""
+    names = []
+    real = Runtime._compile
+    monkeypatch.setattr(Runtime, "_compile", lambda self, name, source: names.append(name) or real(self, name, source))
+    return names
+
+
+def test_delete_frees_the_name_at_once_and_a_second_swap_is_not_made(rt, start, swaps):
+    _alive(rt)
+    r = rt.edit_tools([("remove", "htop")])
+    assert r["ok"] and r["stage"] == "done" and r["error"] == "" and r["post"]["ok"], r
+    assert "htop" not in rt.commands() and rt.tools() == {"htop2", "keep"} and len(swaps) == 1
+    assert "command not found" in _out(rt, "htop") and _out(rt, "keep") == "keep\n"
+    again = rt.build("htop", V3)                                       # the name is free: a plain build takes it
+    assert again["ok"] and _out(rt, "htop") == "v3\n"
+    _reset(rt, start)
+
+
+def test_delete_and_rename_into_the_name_is_one_swap_that_survives_a_reopen_and_the_renamed_source_builds_again(tmp_path, swaps):
+    state = str(tmp_path / "s")
+    with Runtime(state) as r:
+        r.run("mkdir /home/u")
+        r.run("cd /home/u")
+        r.write_file("/home/u/a.txt", "hello\n")
+        assert r.build("htop", OLD)["ok"] and r.build("htop2", NEW)["ok"]
+        res = r.edit_tools([("remove", "htop"), ("rename", "htop2", "htop")])
+        assert res["ok"], res
+        assert len(swaps) == 1 and r.tools() == {"htop"}
+        assert _out(r, "htop") == "new\n7\n" and "command not found" in _out(r, "htop2")
+        e = r.tool_entries()
+        assert [x["name"] for x in e] == ["htop"] and "htop2" not in e[0]["source"]
+        assert "int htop_()" in e[0]["source"] and "int main()" in e[0]["source"]   # the helper called like the new name had to give way
+        stored = e[0]["source"]
+    with Runtime(state) as again:                                      # still right after closing and opening
+        assert again.tools() == {"htop"} and _out(again, "htop") == "new\n7\n" and "not found" in _out(again, "htop2")
+        assert _out(again, "pwd") == "/home/u\n" and _out(again, "cat a.txt") == "hello\n"
+        rebuilt = again.edit_tools([("build", "htop", stored)])        # the stored renamed source compiles to a tool that behaves the same
+        assert rebuilt["ok"], rebuilt
+        assert _out(again, "htop") == "new\n7\n" and [x["name"] for x in again.tool_entries()] == ["htop"]
+
+
+def test_a_rebuild_replaces_in_place_and_a_group_of_builds_and_a_rename_compiles_each_tool_once(rt, start, swaps, compiled):
+    _reset(rt, start)
+    swaps.clear()
+    r = rt.edit_tools([("build", "htop", V3)])
+    assert r["ok"] and len(swaps) == 1, r
+    assert [e["name"] for e in rt.tool_entries()] == ["htop", "htop2", "keep"] and rt.tool_entries()[0]["source"] == V3
+    assert _out(rt, "htop") == "v3\n" and _out(rt, "htop2") == "new\n7\n"
+    compiled.clear()
+    swaps.clear()
+    r = rt.edit_tools([("build", "tmp1", 'int tmp1() { puts("t1"); return 0; }'), ("rename", "tmp1", "fresh"),
+                       ("build", "gone", 'int gone() { puts("g"); return 0; }'), ("remove", "gone")])
+    assert r["ok"] and compiled == ["fresh"] and len(swaps) == 1, (r, compiled)
+    assert _out(rt, "fresh") == "t1\n" and "gone" not in rt.tools() and "tmp1" not in rt.tools()
+    _reset(rt, start)
+
+
+def test_a_failing_compile_a_failing_gate_and_a_failing_post_each_change_nothing(rt, start, monkeypatch, swaps):
+    _reset(rt, start)
+    rt._sync()
+    before, entries, weights = _files(rt.state.path), rt.tool_entries(), _weights(rt)
+
+    def unchanged():
+        assert rt.tool_entries() == entries and _weights(rt) == weights and _files(rt.state.path) == before
+        _alive(rt)
+    swaps.clear()
+    bad_c = rt.edit_tools([("remove", "keep"), ("build", "htop", "int htop() { return nothere; }")])      # tc refuses it
+    assert not bad_c["ok"] and bad_c["stage"] == "tc" and "htop" in bad_c["error"] and not swaps, bad_c
+    unchanged()
+    loop = rt.edit_tools([("remove", "keep"), ("build", "newone", "int newone() { while (1) { } return 0; }")])   # the dry run stops it
+    assert not loop["ok"] and loop["stage"] == "swap" and "did not end" in loop["error"] and len(swaps) == 1, loop
+    unchanged()
+    monkeypatch.setattr(EvolvingShell, "run_post", lambda self, sh=None: {"ok": False, "why": "injected", "tokens": 0, "seconds": 0})
+    post = rt.edit_tools([("remove", "htop"), ("rename", "htop2", "htop")])                              # POST fails on the new weights
+    monkeypatch.undo()
+    assert not post["ok"] and post["stage"] == "swap" and "injected" in post["error"] and "old tools are back" in post["error"], post
+    unchanged()
+    assert rt.edit_tools([("remove", "htop"), ("rename", "htop2", "htop")])["ok"]                        # the same request works without the fault
+    assert _out(rt, "htop") == "new\n7\n"
+    _reset(rt, start)
+
+
+def test_names_the_kernel_owns_and_names_that_are_not_grown_are_refused_before_anything_is_compiled(rt, start, swaps, compiled):
+    _reset(rt, start)
+    swaps.clear()
+    compiled.clear()
+    for edits in ([("remove", "cat")], [("remove", "post")], [("rename", "cat", "kitty")], [("rename", "htop", "ls")],
+                  [("build", "ls", "int ls() { return 0; }")], [("build", "post", "int post() { return 0; }")],
+                  [("remove", "nothere")], [("rename", "htop2", "htop")], [("rename", "htop", "htop")],
+                  [("build", "fine", "int fine() { return 0; }"), ("remove", "cat")]):
+        r = rt.edit_tools(edits)
+        assert not r["ok"] and r["stage"] == "plan" and r["error"], edits
+    assert not compiled and not swaps
+    assert "cat" in rt.commands() and rt.tools() == {"htop", "htop2", "keep"}
+    assert not rt.edit_tools([("rename", "htop2", "htop")])["ok"] and "remove htop first" in rt.edit_tools([("rename", "htop2", "htop")])["error"]
+    assert rt.build("cat", "int cat() { return 0; }")["stage"] == "name"        # build() on a taken name says to use edit_tools
