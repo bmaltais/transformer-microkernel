@@ -268,8 +268,8 @@ class Gate:
         return next((t for t in fx.used if t in web), "")
 
     def web_names(self, path) -> bool:
-        """THE question of names: are there names that web text chose on the way to `path` or in it? What `ls` and `pwd` would print, what
-        `ll` shows, and the cause of a prompt's cut listing."""
+        """THE question of names: are there names that web text chose on the way to `path` or in it? It decides what `ls`, `ll` and `pwd` print
+        as web (`shown` asks the same of a prompt's listing, entry by entry)."""
         return self.names is not None and self.names.has(path)
 
     def _named(self, fx) -> str:
@@ -286,8 +286,9 @@ class Gate:
         a folder that web text named shows none."""
         if self.names is None:
             return list(names)[:limit]
-        base = folder.rstrip("/")
-        kept = [n for n in names if self.names.of(f"{base}/{n.rstrip('/')}") >= Trust.LOCAL]
+        base = folder.rstrip("/") or "/"
+        chosen = self.names.entries(base)
+        kept = [] if self.names.of(base) < Trust.LOCAL else [n for n in names if n.rstrip("/") not in chosen]
         hidden = len(names) - len(kept)
         return kept[:limit] + ([f"({hidden} name{'s' * (hidden != 1)} from the web not shown)"] if hidden else [])
 

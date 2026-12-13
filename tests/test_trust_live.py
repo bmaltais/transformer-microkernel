@@ -145,3 +145,17 @@ def test_the_typed_console_keeps_a_label_across_a_tools_rename_and_a_write_from_
         assert "/home/r.txt" not in labelled(st)._labels
     finally:
         con.close()
+
+
+def test_a_web_line_that_names_an_existing_folder_and_copies_into_it_leaves_the_copy_labelled(tmp_path):
+    """The review's repro: `mkdir /notes/d` on an existing folder is a write target, so it is labelled for the length of the line; the label of
+    the file the tool writes there must not be left to that one."""
+    st = seed(tmp_path / "s", {"/notes/d/keep": b"k\n"}, ("/notes", "/notes/d"))
+    ck, _brain = cockpit(tmp_path, state=st.path)
+    try:
+        assert ck.runtime.build("cp", tool("cp"))["ok"] and ck.submit("echo page > /page.txt")["ok"]
+        ck.gate.labels.mark("/page.txt", Trust.WEB)
+        assert ck.submit("mkdir /notes/d; cp /page.txt /notes/d/out")["ok"] and ck.runtime.shell.sh.vfs.exists("/notes/d/out")
+        assert ck.gate.labels.of("/notes/d/out") == Trust.WEB and ck.gate.labels.of("/notes/d/keep") == Trust.LOCAL      # the file is labelled, the folder is not
+    finally:
+        ck.close()

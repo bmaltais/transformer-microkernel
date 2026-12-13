@@ -597,15 +597,23 @@ class Labels:
                     return min(found, default=Trust.LOCAL)
                 p = posixpath.dirname(p)
 
+    def entries(self, folder) -> set[str]:
+        """For a document of names (see Gate.names): the entries directly in the folder that are marked, by their names."""
+        try:
+            p = _norm(folder)
+        except ValueError:
+            return set()
+        with self._lock:
+            return {posixpath.basename(q) for q in self._labels if q != p and posixpath.dirname(q) == p}
+
     def has(self, path) -> bool:
-        """For a document of names (see Gate.names): is a name that web text chose on the way to this path (the path or a folder above
-        it: `pwd` shows them all) or in it (an entry directly in the folder: `ls` shows them)?"""
+        """For a document of names: is a name that web text chose on the way to this path (the path or a folder above it: `pwd` shows
+        them all) or in it (an entry directly in the folder: `ls` shows them)?"""
         try:
             p = _norm(path)
         except ValueError:
             return True
-        with self._lock:
-            return self.of(p) < Trust.LOCAL or any(posixpath.dirname(q) == p for q in self._labels)
+        return self.of(p) < Trust.LOCAL or bool(self.entries(p))
 
     def lowest(self, path="/") -> Trust:
         """The lowest label of the path, of any folder above it and of everything under it (LOCAL when there is none; WEB for a path
