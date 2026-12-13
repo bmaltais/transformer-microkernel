@@ -218,13 +218,13 @@ class _Quoting(ValueError):
 
 
 def _barred(text):
-    """A text of a pack as lines to show: each starts with a bar and none is wide enough to wrap in an ordinary terminal, so no part of it can
-    pass for a line of the cockpit; what a terminal would act on or hide is a visible escape, so nothing grows when it is drawn."""
+    """A text of a pack as lines to show: each starts with a bar ("|+" goes on with the line above) and fits the narrowest transcript the TUI draws
+    (47 columns: 100 wide with the panel open), where a wrapped rest would have no bar, so no part of it can pass for a line of the cockpit; what a terminal would act on or hide is a visible escape, so nothing grows when it is drawn."""
     out = []
     for line in text.replace("\r\n", "\n").split("\n"):
         line = gate_show(line.expandtabs(4))
-        n = 72 if line.isascii() else 36                  # a wide character takes two columns
-        out += [f"| {line[i:i + n]}" for i in range(0, max(len(line), 1), n)]
+        n = 44 if line.isascii() else 22                  # a wide character takes two columns
+        out += [("|+" if i else "| ") + line[i:i + n] for i in range(0, max(len(line), 1), n)]
     return out
 
 

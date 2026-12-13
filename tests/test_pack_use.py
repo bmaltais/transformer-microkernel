@@ -128,10 +128,10 @@ def test_no_text_of_a_pack_can_pass_for_a_line_of_the_cockpit_or_push_one_off_th
     PK.export_pack(d, f, Vault(env={}))
     assert c.submit(f":pack add {f}")["ok"], errors(c)
     lines = "\n".join(texts(c)).split("\n")
-    ours = [x for x in lines if not x.startswith("| ")]
+    ours = [x for x in lines if x[:2] not in ("| ", "|+")]
     assert ours == ["Pack words 1.0 (unsigned, anyone can have written it):", *(f"--- file {n}" for n, _ in texts_), "--- tool roll",
                     "Nothing is built yet. :pack add words builds roll; :pack remove words deletes the pack."]
-    assert all(sum(1 if ch.isascii() else 2 for ch in x) <= 76 for x in lines if x.startswith("| "))      # none wraps at 80 columns
+    assert all(sum(1 if ch.isascii() else 2 for ch in x) <= 46 for x in lines if x.startswith("|"))       # the narrowest transcript is 47 columns
     assert all(len(t) < 14_001 for t in texts(c)) and "AT THE END" in "".join(x[2:] for x in lines)
 
 

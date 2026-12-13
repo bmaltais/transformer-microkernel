@@ -360,7 +360,7 @@ _ALIAS = {
 
 
 # first words of a line that the cockpit or this module acts on when no command has the name: a tool from a pack may not take them
-HOST_WORDS = frozenset(_ALIAS) | {"ll", "curl", "wget", "remember", "forget", "explain", "please", "what", "who", "show", "list", "display"}
+HOST_WORDS = frozenset(_ALIAS) | {"ll", "curl", "wget", "remember", "forget", "explain", "please", "can", "could", "where", "print", "what", "who", "show", "list", "display"}
 
 
 def _stage(words, first, known):
