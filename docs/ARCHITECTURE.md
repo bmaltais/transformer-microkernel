@@ -52,6 +52,7 @@ Target stack position (bottom to top): `base.tmk` -> `security.tmk` -> `policy.t
 | `vision.tmk` | Lightweight image/screen encoder + projector into the same latent space as `memory.tmk`; searchable visual memory and visual reflexes. |
 | `style.tmk` | *How* the OS interacts: UI layouts, widget density, palette, dialect habits, tone for the cockpit/canvas. Separate from *what* `memory.tmk` stores. |
 | `bridge.tmk` | Typed, verified adapters for host Linux tools and remote services; learned parameter defaults and error-recovery recipes. |
+| `forge.tmk` | Compiler / Pack Forge | Converts scripts, compact C tools, or plain-English specs into signed `packs/<tool>.tmk` cartridges (deterministic `tc`/`tas` + `post` verification, splitting external I/O to `bridge.tmk` stubs, or distilling `trace.tmk` runs into `reflex.tmk` weights on the 3090). |
 
 **Security invariants**
 - `security.tmk` is immutable to every layer and brain above it; only an explicit user-approved update (like the Base ROM) may change it.

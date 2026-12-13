@@ -183,7 +183,7 @@ Planned, not started. Details and security invariants: [docs/ARCHITECTURE.md](do
 
 - Core / governance & runtime: `security.tmk` (security & privacy gate right above `base.tmk`), `policy.tmk`
   (`strict` / `dev` / `offline` capability profiles), `context.tmk` (short-TTL world state), `trace.tmk` (episodic log for sleep distillation).
-- Typed `PACK` subtypes: `voice.tmk`, `vision.tmk`, `style.tmk`, `bridge.tmk`.
+- Typed `PACK` subtypes: `voice.tmk`, `vision.tmk`, `style.tmk`, `bridge.tmk`, `forge.tmk`.
 - **M3 (#10)**: design the cockpit and multi-brain router behind the `security.tmk` boundary. Remote brains and `--net`
   go through egress scrubbing, and inputs carry provenance/trust tags. `policy.tmk` profiles govern filesystem, network and
   spend caps for cockpit actions. `style.tmk` shapes the cockpit/canvas, and `bridge.tmk` holds host-tool adapters.
