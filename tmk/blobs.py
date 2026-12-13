@@ -66,7 +66,7 @@ class BlobStore:
 
     def put(self, data: bytes, sync=True) -> bytes:
         """Store a chunk and return its hash. A chunk that is there already and whole is not rewritten (a damaged one is: else the save
-        would name bad bytes); with sync it is flushed instead, since an earlier put(sync=False), maybe of another process, may not be.
+        would name bad bytes); it is flushed instead (with sync=False: at the next sync()), since an earlier put(sync=False), maybe of another process, may not be.
         OSError: the disk refused."""
         h = digest(data)
         path = self.file(h)
@@ -74,6 +74,8 @@ class BlobStore:
             if self._whole(h):
                 if sync:
                     self._flush(h, path)
+                else:
+                    self._unsynced.setdefault(h, path)     # an earlier process may have spilled it and died: the next sync() flushes it
                 return h
             d = os.path.dirname(path)
             fresh = not os.path.isdir(d)

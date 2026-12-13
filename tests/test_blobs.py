@@ -103,6 +103,19 @@ def test_a_spill_is_flushed_by_sync(tmp_path, monkeypatch):
     assert len(synced) > k
 
 
+def test_a_chunk_an_earlier_process_spilled_and_never_flushed_is_flushed_by_this_ones_sync(tmp_path, monkeypatch):
+    path = str(tmp_path / "b")
+    B.BlobStore(path).put(b"spilled then killed", sync=False)             # the first process dies before its sync()
+    s = B.BlobStore(path)
+    synced = []
+    real = os.fsync
+    monkeypatch.setattr(os, "fsync", lambda fd: (synced.append(fd), real(fd))[1])
+    h = s.put(b"spilled then killed", sync=False)                         # the same chunk, there already and whole
+    assert synced == [] and h in s._unsynced
+    s.sync()
+    assert synced and not s._unsynced
+
+
 def test_gc_keeps_what_is_live_and_removes_the_rest(tmp_path):
     s = B.BlobStore(str(tmp_path / "b"))
     hs = [s.put(bytes([i]) * 10) for i in range(20)]
