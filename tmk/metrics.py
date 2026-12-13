@@ -7,7 +7,8 @@ snapshot() is a JSON-able copy any thread may take. A broken event or a telemetr
 
 Text of a turn is the turn's trust (the cockpit puts `low` on its input and output events). `neutral=True` is for what an app can read (tmk.stats):
 the label of a turn, and the command names of a run, whose `low` is below LOCAL (web text shaped it, or chose it) are the word WEB, so a page's
-words cannot pass through a figure panel into a prompt; the numbers stay."""
+words cannot pass through a figure panel into a prompt; the numbers stay. What is shown of the user's own lines has its secrets behind their
+placeholders, as a brain gets them: an app could send a key out in pieces that no check knows."""
 
 from __future__ import annotations
 
@@ -115,9 +116,13 @@ class Metrics:
         low = ev.get("low", Trust.KEYBOARD)
         return self._neutral and not (isinstance(low, int) and not isinstance(low, bool) and low >= Trust.LOCAL)
 
+    def _text(self, ev, text):
+        """`text` of an event as this panel may show it; whole, so that a cut cannot hide a secret from the check."""
+        return NEUTRAL if self._hidden(ev) else self._ck.gate.scrub(text) if self._neutral else text
+
     def _ev_input(self, ev, tel):
         ctx = tel.get("context_tokens")
-        self._open = {"label": NEUTRAL if self._hidden(ev) else str(ev.get("text") or "")[:LABEL_MAX], "ctx": ctx if isinstance(ctx, int) else None,
+        self._open = {"label": self._text(ev, str(ev.get("text") or ""))[:LABEL_MAX], "ctx": ctx if isinstance(ctx, int) else None,
                       "tokens": 0, "outputs": [], "brain": False}
 
     def _ev_output(self, ev, tel):
@@ -126,8 +131,8 @@ class Metrics:
             return
         tokens, seconds, cmd = int(_num(ev.get("tokens"))), _num(ev.get("seconds")), ev.get("cmd")
         t["tokens"] += tokens
-        if isinstance(cmd, str) and self._hidden(ev):
-            cmd = NEUTRAL
+        if isinstance(cmd, str):
+            cmd = self._text(ev, cmd)
         if _kernel_output(cmd):
             t["outputs"].append((cmd, tokens, seconds))
         if seconds > 0 and isinstance(cmd, str):

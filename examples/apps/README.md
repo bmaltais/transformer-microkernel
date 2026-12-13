@@ -129,6 +129,7 @@ A handler (`[on.NAME]`, `do = [ ... ]`) is a list of steps, run in order:
 
 `tick` and `start` only read: `set`, `if` and `run` with `into`. `ready` only does `set` and `if`. An app that asks needs `ask = true` under `[permissions]`.
 Say in the text what form the answer must have (`"... answer with the number only"`): `ready` then reads `var` like any text.
+What looks like a secret or is personal (a key, an e-mail address, a phone or card number) comes back as a placeholder such as `[secret-1a2b:1:email]`: an app is never given the text itself.
 
 A whole app that shows the temperature of a city. The `[app]` and `[state]` lines are the ones a first try most often leaves out: without them the folder is refused.
 

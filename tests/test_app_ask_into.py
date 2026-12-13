@@ -23,6 +23,7 @@ from tmk import policy as P
 from tmk import reflex as R
 from tmk import trace as T
 from tmk.brains import BrainError
+from tmk.metrics import Metrics
 from tmk.net import NetError
 from tmk.security import Trust
 
@@ -385,6 +386,16 @@ def test_an_app_cannot_have_the_users_secret_read_out_of_the_vault_by_its_number
     assert wait_for(lambda: w.desk._wins[w.wid].inst.state["answer"])
     got = w.desk._wins[w.wid].inst.state["answer"]
     assert GHP not in got and mine not in got and len(PH.findall(got)) == 3
+
+
+def test_the_statistics_an_app_reads_hold_no_secret_of_a_typed_line(world):
+    w = world(FakeBrain("b", [reply(say="ok")] * 3))
+    apps, own = Metrics(w.ck, neutral=True), Metrics(w.ck)
+    w.ck.submit(f"my key is {GHP}, keep it")
+    w.ck.submit("x" * 50 + f" {GHP}")                                 # the label's cut leaves ten characters of it: a piece no check knows
+    w.ck.submit(f"echo {GHP}")
+    seen = json.dumps(apps.snapshot())
+    assert GHP[:9] not in seen and "my key is [secret-" in seen and GHP in json.dumps(own.snapshot())      # the user's own panel shows what they typed
 
 
 # ---- a spec folder that uses it ------------------------------------------------------------------------------------------------------------------
