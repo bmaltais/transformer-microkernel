@@ -132,7 +132,12 @@ built dice (dice)
   `--interactive`. One cockpit at a time.
 - **Network is off.** `--net` enables `curl URL` (public hosts, 256 KB, 15 s). A brain may only fetch hosts you name with `--net-allow HOST`.
 
-Limits today: a kernel file holds 1 KB and the file system 32 entries; a grown command cannot be replaced under the same name. What
+Limits today: a kernel file holds 128 KiB and the file system 32 entries (a file typed in, by `write_file` or a brain's `persist`, is at most
+1 KiB: a typed byte costs about 1000 tokens); a grown command cannot be replaced under the same name. A grown command is a
+**Tiny C** program of up to about 24 KB: any number of functions, `int` `char` `char *` `int *` `char **`, arrays, strings, `if` `while`
+`for`, `argc`/`argv`, files (`open`, `read`, `getc`) and standard input (`getchar`), and no bit operators, `struct`, `switch`, `printf` or
+`malloc`. The kernel it grows into is protected: a compiled tool can only store into its own 128 KiB of RAM, so a wild pointer changes
+nothing else. The subset is in the comment at the top of `kernel/builtins/tc.c`. What
 you type or attach goes to the brain you configured as it is: nothing filters secrets yet.
 
 ### Self-Growing & Self-Optimizing Kernel (`--evolve`)
@@ -221,7 +226,7 @@ ssh -p 2222 127.0.0.1 'mkdir /tmp/x; echo hi > /tmp/x/f; cat /tmp/x/f'
 
 Freestanding C (no libc), compiling to ~5.7k lowered WASM instructions:
 
-- **ramfs:** inode table (32 inodes, up to 512 bytes/file) with directories, files, and `/`, `.`, `..`, and cwd-relative path resolution
+- **ramfs:** inode table (32 inodes, up to 128 KiB/file) with directories, files, and `/`, `.`, `..`, and cwd-relative path resolution
 - **syscalls:** `read`, `write`, `open`, `close`, `mkdir`, `unlink`, `stat`, `readdir`, `pipe`, `chdir`, `getpid`, `uname`
 - **processes & pipes:** process table, per-process fd tables, pipeline stages spawned as separate PIDs (`ps`), 128 KiB buffered pipes (up to 4 stages)
 - **shell builtins:** `help`, `uname`, `ls`, `mkdir`, `cd`, `pwd`, `echo`, `cat`, `wc`, `rm`, `grep`, `head`, `tr`, `touch`, `stat`, `ps`, `wait`, plus `;`/newline separators, `|` pipelines, `>`/`>>`/`<` redirection, `"quoted args"`, `#` comments, and `cmd &` jobs. Builtins live in `kernel/builtins/<name>.c` (registered via `builtins.txt`).
