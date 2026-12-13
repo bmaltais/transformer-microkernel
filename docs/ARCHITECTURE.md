@@ -242,9 +242,9 @@ class BrainError(RuntimeError)                         # message never contains 
 class Brain: name, vision: bool, cost: float;  ask(system, prompt, attachments=(), cancel=None) -> str
 load_brains(path=None) -> list[Brain]                  # TOML registry; without one: claude -p when it is on PATH
 classify_task(text, attachments=()) -> str             # "vision" | "build" | "ui" | "command"
-class Router(brains, store, rng=None)
+class Router(brains, store, rng=None, clock=time.time, scrub=None)   # scrub: the gate's; `record` stores nothing it did not scrub
 .rank(task, vision=False) -> list[Brain]               # best first; [] when none can take it
-.record(brain, task, ok, seconds, why="")              # persisted in /sys/scorecard.json
+.record(brain, task, ok, seconds, why="")              # persisted in /sys/scorecard.json; `why` is scrubbed, and an evolution keeps a constant there, never what a tool printed
 .correct_last()                                        # the user retried or corrected: the last pass becomes a fail
 .scores() -> list[dict]
 ```

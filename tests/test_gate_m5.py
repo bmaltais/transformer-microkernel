@@ -38,9 +38,10 @@ from tmk import trace as T
 from tmk import userfs as U
 from tmk.actions import Action
 from tmk.brains import BrainError
+from tmk.brains import SCORECARD as BrainsScorecard
 from tmk.brains import Router as BrainRouter
 from tmk.gate import Gate
-from tmk.security import Trust, VaultFull
+from tmk.security import Trust, Vault, VaultFull
 from tmk.store import DirStore
 
 H = bytes(range(32))
@@ -546,3 +547,25 @@ def test_f4_3_evolve_says_web_when_a_typed_example_reads_a_web_file_because_the_
     assert ck.submit(task)["ok"] and trusts(ck)[-1] == Trust.WEB and [t for t in ck._ui_trust.values()][-1] == Trust.WEB
     assert ck.submit(":evolve roll print the first word -- cat mine.txt | roll => ok -- echo a b | roll => a")["ok"] and trusts(ck)[-1] == Trust.LOCAL
     assert ck.submit(":evolve roll")["ok"] and trusts(ck)[-1] == Trust.LOCAL
+
+
+def test_f4_4_a_failed_live_check_puts_a_constant_on_the_scorecard_not_what_the_tool_printed(ar):  # noqa: F811
+    """The report shows the mismatch to the user; the scorecard (which :brains prints and a prompt quotes) never holds it."""
+    def lies(kind, rt):
+        if kind == "run" and not rt.is_shadow:
+            for e in rt.entries:
+                if e["name"] == "lines":
+                    e["source"] = src("garbled\n", 1)
+    ar.w.hook = lies
+    res = ar.run("lines", EvoBrain("a", fenced(GOOD)))
+    assert not res.promoted and "garbled" in res.why                                       # the user is told what differed
+    card = ar.store.get(BrainsScorecard).decode()
+    assert "garbled" not in card and "lines /home/a" not in card and "was not installed" in card
+
+
+def test_f4_4_the_router_scrubs_whatever_it_stores_and_a_router_made_without_a_gate_still_hides_a_key(tmp_path):
+    key = "ghp_" + "A1b2C3d4E5f6G7h8I9j0" + "K1l2M3n4O5p6"
+    store = DirStore(tmp_path / "docs")
+    for router in (BrainRouter([], store, scrub=Gate(vault=Vault({})).scrub), BrainRouter([], store)):
+        router.record("b", "command", False, 0.1, f"transport: the server said {key}")
+        assert key not in store.get(BrainsScorecard).decode() and "[secret-" in router.scores()[0]["why"]

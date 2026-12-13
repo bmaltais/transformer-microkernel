@@ -286,6 +286,7 @@ class _Cand:
     verdict: str = "brain"
     why: str = ""
     detail: str = ""
+    noted: str = ""         # what the scorecard keeps instead of `why` when `why` may hold the user's text (a mismatch of the live check)
     tokens: int | None = None
     source: str = ""
     entry: dict | None = field(default=None, repr=False)
@@ -383,7 +384,7 @@ class Evolution:
         run = self._new_run(request, incumbent, cands)
         promoted, why = (False, "no candidate was both right and cheaper" if todo else "no brain gave a usable program") if winner is None else self._promote(run, request, incumbent, snap, winner, cases, cancel, say)
         if not promoted and winner is not None:
-            winner.why = why
+            winner.why, winner.noted = why, "its version won the trial but was not installed"
         self._record(run, cands)
         return Result(promoted, [c.row() for c in cands], why, self._text(request, incumbent, cands, base, winner if promoted else None, why))
 
@@ -675,7 +676,7 @@ class Evolution:
 
     def _record(self, run, cands):
         for c in cands:   # every candidate is on the scorecard: a pass is a program that gave the right output
-            self.router.record(c.brain, TASK, c.verdict in ("won", "lost", "benchmark"), c.seconds, c.why or c.verdict)
+            self.router.record(c.brain, TASK, c.verdict in ("won", "lost", "benchmark"), c.seconds, c.noted or c.why or c.verdict)
         if run not in self._doc["runs"]:
             self._doc["runs"].append(run)
         self._trim()

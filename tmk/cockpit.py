@@ -1629,7 +1629,7 @@ def open_cockpit(opts):
     gate = Gate.for_store(store, policy, net_allow=opts.net_allow or ())
     net = Net(allow=tuple(opts.net_allow or ()), hosts=gate.net_hosts()) if opts.net and gate.policy.net != "off" else None
     reflexes, memory, trace = Reflexes(runtime.state, abi), Memory(runtime.state, abi), Trace(runtime.state, abi)
-    router = Router(brains, store)
+    router = Router(brains, store, scrub=gate.scrub)
     ck = Cockpit(runtime, router, store, net, reflexes, memory, trace, lambda: (Reflexes(runtime.state, abi), Memory(runtime.state, abi)),
                  gate=gate)
     ck.evolution = evolution = Evolution(runtime, brains, router, trace, runtime.state, abi, ck._system, gate)   # noqa: SLF001 - the same module

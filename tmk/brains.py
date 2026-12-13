@@ -66,7 +66,7 @@ from .evolve import (
     chat_completions_url,
     check_http_url,
 )
-from .gate import local_brain
+from .gate import Gate, local_brain
 from .hostos import group_kwargs
 
 MAX_TEXT = 20_000                   # chars of one inlined text attachment
@@ -394,8 +394,10 @@ class Router:
     rank() draws one Beta(passes + 1, fails + 1) sample per brain (Thompson sampling) and subtracts a small cost and latency
     penalty. A brain whose last call failed on transport (see BrainError) sits out SIT_OUT seconds unless nothing else is left."""
 
-    def __init__(self, brains, store, rng=None, clock=time.time):
+    def __init__(self, brains, store, rng=None, clock=time.time, scrub=None):
+        """`scrub(text)`: what hides a secret in a text (the gate's); `record` stores nothing else. Without one a gate of the dev profile is used."""
         self.brains, self.store, self.rng, self.clock = list(brains), store, rng or random.Random(), clock
+        self.scrub = scrub or Gate().scrub
         self._lock = threading.Lock()
         self._down = {}     # brain name -> time of its last transport failure; not saved, a restart gives every brain a chance
         try:
@@ -421,7 +423,7 @@ class Router:
 
     def record(self, brain, task, ok, seconds, why=""):
         """`brain` is a Brain or its name. `why` is str(BrainError) for a failure, so a transport failure is spotted by its prefix."""
-        name, why, now = getattr(brain, "name", brain), (why or "")[:200], self.clock()
+        name, why, now = getattr(brain, "name", brain), self.scrub(why or "")[:200], self.clock()      # scrubbed whole, then clipped
         with self._lock:
             t = self._doc["tally"].setdefault(task, {}).setdefault(name, {"tries": 0, "passes": 0, "seconds": 0.0, "why": ""})
             t["tries"] += 1
