@@ -1,72 +1,117 @@
-# Architecture: the layered TMK2 OS
+# Architecture
 
-## Execution
-`kernel/microkernel.c` + builtins -> wasm32 -> lowered program -> FFN weights (template-MILP Futamura bake) ->
-`engine/tmk_engine` runs it one token per instruction step, using hard attention (convex-hull / exact vector heads)
-over the KV history as memory. The live shell keeps one engine process. Host lines are injected at wait_input
-points; there is no replay. Tools are added by **zero-replay live splices**: new knot neurons plus a branch in the
-ext chain. Each splice is checked by the `post` self-test under the per-turn watchdog and rolled back on failure.
+`tmk-os` is a small Unix-like kernel compiled into transformer weights, plus a host runtime that talks to it. This
+page covers the parts and the contracts between them. Kernel, bake, splice and engine details are in
+[README.md](../README.md), [phase3-spec.md](phase3-spec.md) and [ROADMAP.md](../ROADMAP.md).
 
 ## Layers
-Every persistent artifact is a `TMK2` file (`tmk/layers.py`). The 64-byte header holds: magic, format/ABI version,
-`layer_type`, `base_abi_hash` (hash of the ROM the layer was built against), payload size and checksum. Loads are
-bounds-checked. Writes go through temp file + fsync + rename, and the previous generation is kept in `slots/`.
 
-| Layer | Type | Status | Content |
-|---|---|---|---|
-| `base.tmk` (Base ROM) | BASE=0 | M2 | Immutable kernel + core builtins (`sh ls cat write rm post tc tas persist` ...), built from the repo (`build-out/`). Updated only by `git pull` + `./build.sh`. |
-| `user-fs.tmk` | USER_FS=1 | M2 | Sparse, address-keyed ramfs table (one entry per live path, plus cwd). Rewritten atomically from the live table on `:sync` and on clean exit. Mounted after the base boot checkpoint. A failed mount disables write-back. A layer that crashes the engine is quarantined, and the newest rollback slot is mounted. |
-| `user-code.tmk` | USER_CODE=2 | M2 | Metadata for user tools compiled in-weights from `/src/*.c` and `/src/builtins/*.c` (`tc` -> `tas` -> splice), stamped with `base_abi_hash`. On a mismatch the working kernel and `<state>/kernel` are reset to the new ROM (user builtins kept) and the sources are rebuilt. |
-| `reflex.tmk` | REFLEX=3 | planned (M4) | Fast learned intent -> action reflexes in disjoint residual slots. |
-| `memory.tmk` | MEMORY=4 | planned (M4) | Continual side memory (episodic facts, `/etc/memory` consolidation). |
-| `evo.tmk` | EVO=5 | planned (M5) | Self-evolution lineage: candidates, fitness, promotions. |
-| `packs/*.tmk` | PACK=6 | planned (M5) | Shareable skill / tool packs, routed on demand. |
-
-State dir (`--state-dir`, default `$XDG_DATA_HOME/tmk-os/default`): `user-fs.tmk`, `user-code.tmk`, `code/` (working
-kernel = ROM + spliced user tools), `kernel/` (sources for clang grows), `slots/` (rollback), `cache/` (boot checkpoints).
-
-## Planned `TMK2` Layers & Modality Packs
-Tracked in [#15](https://github.com/bmaltais/transformer-microkernel/issues/15) (sub-issue of epic [#13](https://github.com/bmaltais/transformer-microkernel/issues/13)).
-These are planned, not implemented. They are recorded now so M3-M5 are designed with their boundaries in mind.
-New core layers need new `layer_type` values; packs reuse `PACK=6` with a subtype in the payload or header flags.
-
-Target stack position (bottom to top): `base.tmk` -> `security.tmk` -> `policy.tmk` -> `user-code.tmk` ->
-`reflex.tmk` -> `memory.tmk` / `context.tmk` / `trace.tmk` -> `evo.tmk`, with `user-fs.tmk` as the overlay and
-`packs/*.tmk` (including the modality packs) mounted on demand.
-
-**Core / governance & runtime layers**
-
-| Layer | Role | Boundary |
+| Layer | Holds | State |
 |---|---|---|
-| `security.tmk` | Security & privacy: egress DLP / secret scrubbing with local re-hydration; provenance & prompt-injection firewall (trust tags: keyboard, local file, web, remote model); signed, capability-scoped packs; encryption at rest for `user-fs.tmk`, `memory.tmk`, `trace.tmk` with real zeroization on forgetting; self-evolution tamper tripwire. | Right above `base.tmk`, deterministic and read-only. Nothing above it (`evo.tmk`, `memory.tmk`, imported packs, `--net`) can rewrite or bypass it. |
-| `policy.tmk` | Capability profiles (`strict.tmk`, `dev.tmk`, `offline.tmk`): filesystem scopes, network allowlists, compute/spend caps. | Mounted as one layer; the configurable profile that `security.tmk` enforces. A profile can only narrow, never widen, what `security.tmk` allows. |
-| `context.tmk` | Short-TTL live environment state: active repo, tailnet machines, running jobs, hardware metrics. | Kept separate from long-term `memory.tmk`; expires rather than consolidates. |
-| `trace.tmk` | Append-only, compressed episodic log of turns, tool outcomes and user corrections. | Raw fuel for idle 3090 "sleep" passes that distill into `reflex.tmk`, `memory.tmk`, `evo.tmk`; then pruned/archived. Trace content is data, never commands. |
+| `base.tmk` | the kernel ROM, never changed at run time | today: `build-out/microkernel.bin`; as a layer: Milestone 2 (#7) |
+| `user-code.tmk` | tools grown with `tc` -> `tas` -> POST -> splice | today: a private copy of the kernel in `<state-dir>/kernel` with its `ext_tools.json` journal |
+| `user-fs.tmk` | files, pinned UIs, cockpit documents | today: `<state-dir>/docs` behind `DocStore` |
+| `reflex.tmk`, `memory.tmk` | learned commands, associative memory | Milestone 4 (#11) |
+| `evo.tmk`, `packs/*.tmk` | self-evolution, shareable packs | Milestone 5 (#12) |
 
-**Typed modality & extension packs** (`PACK` subtypes)
+## Cockpit (Milestone 3)
 
-| Pack | Role |
+```
+ --tui (tmk/tui.py)      --ui (tmk/webui.py + tmk/web/)
+            \              /
+             Cockpit (tmk/cockpit.py)         one per process; owns the turn, the events, the history, the pins
+            /      |       \        \
+   dialect.py  brains.py  runtime.py  net.py  store.py
+   (what did   (who       (live weights,(curl, (documents)
+    they type)  answers)   tc/tas/POST)  opt-in)
+```
+
+A **turn** is one prompt line. Local weights get the first try, a brain only sees what they cannot do:
+
+1. `dialect.interpret(line, known)` gives an `Intent`. Exact and translated commands go to the runtime.
+2. Anything else goes to the `Router`, which picks a brain for the task type. The brain answers with one JSON object
+   (`tmk/actions.py`). Nothing else it says is executed.
+3. The cockpit runs the validated actions. A verifier failure (bad JSON, unknown command, `tc` error, failed POST) is sent
+   back to the same brain (at most `REPAIRS` = 2 times), then the next brain gets the task.
+4. The outcome goes to the scorecard.
+
+### Events
+Both frontends only render events. An event is a JSON-able dict with `id` (increasing), `turn` and `type`:
+
+| type | fields |
 |---|---|
-| `voice.tmk` | Local wake-word, speech-to-intent and TTS voiceprint on the 3090; user vocabulary, accent calibration, command aliases. |
-| `vision.tmk` | Lightweight image/screen encoder + projector into the same latent space as `memory.tmk`; searchable visual memory and visual reflexes. |
-| `style.tmk` | *How* the OS interacts: UI layouts, widget density, palette, dialect habits, tone for the cockpit/canvas. Separate from *what* `memory.tmk` stores. |
-| `bridge.tmk` | Typed, verified adapters for host Linux tools and remote services; learned parameter defaults and error-recovery recipes. |
+| `input` | `text`, `attachments` (names) |
+| `output` | `text`, `cmd`, `tokens`, `seconds` |
+| `say` | `text`, `brain` |
+| `ui` | `ui` (id), `payload`, `pinned` (name or null) |
+| `status` | `text` (progress: "asking claude", "compiling roll") |
+| `error` | `text` |
+| `done` | `ok`, `cancelled`, `seconds` |
 
-**Security invariants**
-- `security.tmk` is immutable to every layer and brain above it; only an explicit user-approved update (like the Base ROM) may change it.
-- Untrusted input may be read and summarized but is never promoted into commands, `user-code.tmk`, or writes to `memory.tmk` / `reflex.tmk`.
-- Anything leaving the machine (cloud brains, `--net`) passes egress scrubbing first; secrets are re-hydrated locally.
-- Imported packs load only with a verified signature and a capability manifest; packs cannot backdoor reflexes or widen permissions.
-- `evo.tmk` candidates that attempt exfiltration, permission widening or out-of-bounds drift are killed and rolled back by the tripwire.
-- Personal layers are encrypted at rest, and selective forgetting zeroizes the data rather than hiding it.
+### `Cockpit` (tmk/cockpit.py)
+```python
+class Busy(RuntimeError)                               # a turn is already running
+Cockpit(runtime, router, store, net=None)              # collaborators are passed in; tests pass fakes
+open_cockpit(opts) -> Cockpit                          # builds the real ones from run.py options
+.subscribe(fn) -> unsubscribe                          # fn(event), called from the turn's thread
+.events(since=0) -> list[dict]                         # the last 500 events
+.submit(line, attachments=()) -> dict                  # blocks; returns the turn's `done` event; raises Busy
+.ui_event(ui, block, event=None, values={}) -> dict    # a declared callback fires; same return; UIError if not declared
+.cancel() -> bool                                      # any thread; False when idle
+.history -> list[str]                                  # persisted in /sys/history.json (last 2000)
+.complete(text) -> list[str]                           # candidates for the last word of text
+.telemetry() -> dict                                   # busy, tok_s, context_tokens, instructions, tools, weights_mb, brain, post, net
+.pins() -> list[str]; .pin(ui, name); .open_pin(name) -> dict; .unpin(name)   # /ui/<name>.json
+.close()
+```
 
-## Cockpit (M3, [#10](https://github.com/bmaltais/transformer-microkernel/issues/10))
-One dialect-agnostic front end (`--tui` terminal, `--ui` local web) over the live shell:
-- Deterministic commands go straight to the weight OS, with no LLM in the loop.
-- Natural-language intents go to the brain router. Its actions (write source, `tc`/`tas`, splice, sync, rollback) go through the same `post` gate.
-- The UI canvas is generated on the fly from live state (files, tools, generations, rollback timeline) rather than hard-coded screens.
+### `Runtime` (tmk/runtime.py)
+The live weights. The only module Milestone 2 has to change.
+```python
+Runtime(state_dir, threads=1, turn_max_tokens=30_000_000, turn_timeout_ms=0)
+.run(cmd) -> dict                     # {"text", "tokens", "seconds", "missing": [names], "aborted": str | None}
+.details(path=".") -> list[dict]      # [{"name", "type": "dir"|"file", "size"}] from the kernel's own ls + stat
+.write_file(path, text)               # ramfs, through echo lines; ValueError over 1023 bytes or not printable ASCII
+.build(name, source) -> dict          # tc -> tas -> POST -> live splice: {"ok", "stage": "tc"|"tas"|"post"|"done", "error", "post"}
+.commands() -> set[str]               # everything the kernel can dispatch now, grown tools included
+.paths(prefix) -> list[str]           # for Tab completion, from a cached listing (never runs the kernel mid-keystroke)
+.cancel() -> bool                     # aborts the running kernel turn; its state is rolled back
+.stats() -> dict                      # tok_s, context_tokens, instructions, tools, weights_mb, post
+.close()
+```
 
-## Multi-brain router
-A pluggable registry of "brains" behind one action interface: local small model, remote LLM APIs (e.g. Grok,
-Claude), and in-weights reflexes. The router picks a brain per intent from cost, latency and confidence, and can
-escalate. Every brain proposes; only the gate commits. Brains never write layers directly.
+### `dialect` (tmk/dialect.py)
+```python
+@dataclass(frozen=True) class Intent: kind: str; text: str = ""; source: str = "native"
+interpret(line, known) -> Intent
+# kind: "run" (text = kernel line) | "details" (text = path) | "fetch" (text = curl arguments) | "ask" (text = prompt)
+# source: "native" | "bash" | "powershell" | "english" | "forced"
+```
+`!cmd` always goes to the kernel, `?text` always goes to a brain.
+
+### `brains` (tmk/brains.py)
+```python
+@dataclass(frozen=True) class Attachment: name: str; mime: str; data: bytes
+class BrainError(RuntimeError)                         # message never contains a secret
+class Brain: name, vision: bool, cost: float;  ask(system, prompt, attachments=(), cancel=None) -> str
+load_brains(path=None) -> list[Brain]                  # TOML registry; without one: claude -p when it is on PATH
+classify_task(text, attachments=()) -> str             # "vision" | "build" | "ui" | "command"
+class Router(brains, store, rng=None)
+.rank(task, vision=False) -> list[Brain]               # best first; [] when none can take it
+.record(brain, task, ok, seconds, why="")              # persisted in /sys/scorecard.json
+.correct_last()                                        # the user retried or corrected: the last pass becomes a fail
+.scores() -> list[dict]
+```
+
+### `net` (tmk/net.py)
+`--net` is off by default. `Net(allow=())`, `.fetch(url) -> Response(status, type, body, truncated)`, `NetError`. Caps: 256 KB,
+15 s, 3 redirects, GET only. Addresses that are not public are refused unless the host is on the allowlist. A brain may
+only fetch hosts on the allowlist; a typed `curl` may fetch any public host.
+
+### Trust
+- A brain has no tools and no shell. Its whole reach is the action list, inside the kernel's ramfs.
+- New code passes `tc`, the `tas` verifier, the dry-run gate and POST before it stays. `tas` checks structure, not memory
+  safety: a grown tool is trusted code inside the kernel, not a sandbox.
+- A UI can only fire callbacks its payload declared. Values that go into a command may not hold shell metacharacters.
+- `html` blocks run in a sandboxed iframe with no network and no access to the page.
+- `--ui` listens on loopback and needs the token printed at start; it checks `Host` and `Origin`.
