@@ -238,6 +238,17 @@ bytes, a path 4096, a file up to 2 GiB and the count is not limited, except by t
 `policy.tmk` without them is valid and has the same bytes and hash; `narrow` takes the smaller; refused growth gives -4). A state dir already over a
 quota opens whole: the quota refuses growth (a new name, a longer file), never what is loaded, a removal or the host's own scratch (`VFS.unscoped()`).
 
+**Rules of the calls.** A path that starts with `/` is read from the root whatever the working folder; a relative one needs the folder to be there (a
+removed working folder fails relative paths only, and `cd /` leaves it). `..` out of a folder the read scope forbids answers -3 whether or not the name
+exists. A path over 65535 bytes (the index holds its length in 16 bits) is refused when it is made or when a folder with deep children is moved there. A read gives
+what was asked or what is left of the file (never a short count in the middle), two writers of one file land in the order they wrote, and a truncating
+open sends the file's other writers back to offset 0 (no hole; the ramfs does the same). A command that streams its input (`head`, `tr`, `grep`, `cat` with no
+argument) reads a file only up to the size it had when the command began, so `head f >> f` ends; a pipe or the console has no bound. A folder listing leaves out
+what was made after the folder was last opened, so a tool that makes files beside what it lists comes to the end. DEL (0x7F) is a file byte, as for a typed line and
+`write` (the console is not given it by `tmk_write`). At open a boot (weight-native) file under a path the user's index made a file is skipped, the user's name wins.
+A sync also collects the chunks that no index ever named (the spills of an aborted turn, a file made and removed in one turn), never mid-turn and never what the
+undo log holds, and writes `user-fs.tmk` again when it went missing.
+
 **The mount seam.** A node is an object with a small interface (kind, size, lookup, names, create, remove, read, write, truncate); `VFS.mount(path, node)`
 grafts a node at a path. A host folder behind a virtual mount (M7) is one more node class and a policy scope, with no kernel change.
 
@@ -267,8 +278,8 @@ one function; a frame that cannot be read is a writer; a name or a source text n
 | the splice gate | a writer's dry run and test run on a throwaway VFS in a temporary folder, so no file of the user is touched; the kernel's own probe (`ls`, `cat` of the test files and `post`) then runs on the ramfs, so a tool that corrupts kernel memory is still refused |
 
 **Where a write stops.** A write that does not fit the quota is refused (-4) and the file keeps what was written before: a `fopen` with mode 1 has already
-emptied it, so a tool that must not lose the old content writes a new file and renames it over the old one (`cp` and `mv` in `tests/tc_tools/` say
-"cannot write" and leave the source alone). A tool that fills the quota with files is stopped at the quota, not at the end of the loop.
+emptied it, so a tool that must not lose the old content writes a new file and renames it over the old one (`cp` in `tests/tc_tools/` does: the copy goes beside
+the target, so `cp a ./a` keeps `a` and a failed copy leaves nothing; `cp` and `mv` refuse a path over 4090 bytes, never cut it). A tool that fills the quota with files is stopped at the quota, not at the end of the loop.
 
 ### `dialect` (tmk/dialect.py)
 ```python

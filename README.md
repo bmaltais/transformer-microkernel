@@ -305,7 +305,7 @@ kernel/builtins/         Modular shell builtins (*.c + builtins.txt manifest)
 tmk/kernel.py            Kernel compiler, reference trace, wasmtime runner, prompt encoder
 tmk/bake.py              O(N) template-MILP Futamura weight baker
 tmk/fuse.py              Circuit compiler: baked weights -> build-out/tmk_circuit.h
-tmk/dma.py               Direct ramfs mount / dump through engine peek / poke
+tmk/dma.py               Direct ramfs dump (the boot files) through engine peek
 tmk/runner.py            Engine driver, '&' parallel job planner, bit-exact verification
 tmk/hardware.py          Hardware probe and the --cpu / --cuda / --no-fastpath choice
 tmk/scheduler.py         Batch lanes: CPU, GPU and remote at the same time
