@@ -394,7 +394,8 @@ _REFLEX = [
 
 
 _PRONOUN = frozenset(["it", "this", "that", "them", "these", "those"])
-_REMEMBER = re.compile(r"(?:please\s+)?remember(?:\s+that\b|\s*:|\s)\s*(.+)", re.IGNORECASE)
+_REMEMBER = re.compile(r"(?:please\s+)?remember(?:\s+that\b|\s*:)\s*(.+)", re.IGNORECASE)
+_NOT_PLAIN = re.compile(r"[?,;]|[.!]\s+\S|\b(?:and|then|also|but)\b", re.IGNORECASE)   # more than one statement, or a question: a brain's job
 _RECALL = re.compile(r"(?:please\s+)?what\s+do\s+you\s+remember(?:\s+about\s+(.+?))?\s*\??", re.IGNORECASE)
 _FORGET = re.compile(r"(?:please\s+)?forget(?:\s+(?:that|about))?\s+(.+)", re.IGNORECASE)
 _MEMORY_Q = re.compile(r"(?:what(?:'s|\s+is|\s+are)|who(?:'s|\s+is))\s+((?:my|our)\s+.+?)\s*\??", re.IGNORECASE)
@@ -415,6 +416,8 @@ def _memory_intent(line):
         m = pat.fullmatch(t)
         what = m and m.group(1).strip()
         if what and not t.endswith("?") and what.lower().rstrip(".!") not in _PRONOUN:   # "remember this", "forget it": a brain's job
+            if kind == "remember" and _NOT_PLAIN.search(what):
+                return None   # only "remember that X" or "remember: X" with one plain statement is local; a brain has the remember action
             return Intent(kind, what, "english")
     return None
 

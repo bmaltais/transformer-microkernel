@@ -149,7 +149,8 @@ def test_english_keeps_the_case_of_a_path():
 
 @pytest.mark.parametrize("line,want", [
     ("remember that my editor is vim", ("remember", "my editor is vim")), ("Remember: my editor is vim.", ("remember", "my editor is vim.")),
-    ("please remember my cat is grey", ("remember", "my cat is grey")), ("remember to buy milk", ("remember", "to buy milk")),
+    ("please remember that my cat is grey", ("remember", "my cat is grey")), ("Please remember: my cat is grey", ("remember", "my cat is grey")),
+    ("remember that my IP is 1.2.3.4.", ("remember", "my IP is 1.2.3.4.")),
     ("what do you remember about my editor?", ("recall", "my editor")), ("what do you remember", ("recall", "")),
     ("forget that my editor is vim", ("forget", "my editor is vim")), ("forget my editor", ("forget", "my editor")),
     ("forget about my editor", ("forget", "my editor")),
@@ -160,7 +161,11 @@ def test_remember_recall_and_forget_are_english_intents(line, want):
 
 @pytest.mark.parametrize("line", ["remember this", "remember it.", "remember that", "remember", "remember that x?", "forget it", "forget that",
                                   "forget about it", "forget", "forgetful people", "remembering that x", "?remember that my editor is vim",
-                                  "!remember that x"])
+                                  "!remember that x",
+                                  "remember my editor is vim", "please remember my cat is grey", "remember to buy milk",              # bare: a brain's job
+                                  "remember that my editor is vim, so show me my config", "remember that a is b; c is d", "remember that x. then y",
+                                  "remember that my editor is vim and my shell is fish", "remember that I like tea but not coffee",
+                                  "remember that I will also need it", "remember that I like tea then", "remember that a is b. c is d"])
 def test_these_remember_and_forget_lines_are_not_facts(line):
     assert got(line)[0] != "remember" and got(line)[0] != "forget"
 

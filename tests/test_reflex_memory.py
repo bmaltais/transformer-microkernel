@@ -322,7 +322,7 @@ def test_a_line_typed_after_a_hit_that_is_not_a_correction_leaves_the_reflex(mk)
 
 
 # ---- memory: the user's side ---------------------------------------------------------------------------------------------------
-@pytest.mark.parametrize("line", ["remember that my editor is vim", "Remember: my editor is vim.", "please remember my editor is vim",
+@pytest.mark.parametrize("line", ["remember that my editor is vim", "Remember: my editor is vim.", "please remember that my editor is vim",
                                   ":remember my editor is vim"])
 def test_the_user_remembers_a_fact_without_a_brain(mk, line):
     brain = FakeBrain("b", [])
@@ -345,6 +345,14 @@ def test_these_lines_are_for_a_brain(mk, line):
     brain = FakeBrain("b", [reply(say="ok")])
     ck, _ = mk(brain)
     assert ck.submit(line)["ok"] and len(brain.calls) == 1 and ck.memory.count() == 0
+
+
+@pytest.mark.parametrize("line", ["remember my editor is vim", "remember that my editor is vim and my shell is fish", "remember that my editor is vim, thanks"])
+def test_a_bare_or_compound_remember_goes_to_the_brain_which_has_the_remember_action(mk, line):
+    brain = FakeBrain("b", [reply({"kind": "remember", "text": "my editor is vim"}, say="noted")])
+    ck, _ = mk(brain)
+    assert ck.submit(line)["ok"] and len(brain.calls) == 1 and [(r.text, r.pinned) for r in ck.memory.all()] == [("my editor is vim", False)]
+    assert ck.submit(":remember my shell is fish and my editor is vim")["ok"] and ck.memory.count() == 2             # the meta line takes any text
 
 
 def test_a_kernel_or_grown_command_called_remember_still_wins(mk):
@@ -396,17 +404,21 @@ def test_a_miss_or_a_question_mark_goes_to_the_brain(mk):
     assert ck.submit("where is my editor")["ok"] and len(brain.calls) == 3 and "my editor is vim" not in texts(ck, "say")   # "where" is not a memory question
 
 
-def test_forget_by_english_by_meta_and_by_id_and_the_ambiguous_ones_are_listed(mk):
-    brain = FakeBrain("b", [reply(say="nothing to forget there")])
+def test_forget_erases_on_an_exact_hit_only_and_words_list_candidates_for_forget_id(mk):
+    brain = FakeBrain("b", [reply(say="nothing to forget there")] * 3)
     ck, _ = mk(brain)
-    for f in ("my editor is vim", "my pet is a dog", "my other pet is a cat"):
+    for f in ("my editor is vim", "my pet is a dog", "my other pet is a cat", "my shell is fish"):
         ck.submit(f":remember {f}")
     assert ck.submit("forget that my editor is vim")["ok"] and texts(ck)[-1] == "forgot 1 fact" and ck.memory.answer("my editor") is None
-    assert ck.submit("forget pet")["ok"] and "type :forget ID" in texts(ck)[-1] and ck.memory.count() == 2
-    ident = texts(ck)[-1].splitlines()[-1].split()[0]
-    assert ck.submit(f":forget {ident}")["ok"] and ck.memory.count() == 1 and brain.calls == []
-    assert ck.submit("forget zebra")["ok"] and len(brain.calls) == 1                  # no match: the normal route (a brain)
-    assert ck.submit(":forget zebra")["ok"] and "nothing to forget" in texts(ck)[-1] and len(brain.calls) == 1
+    assert ck.submit("forget my shell")["ok"] and texts(ck)[-1] == "forgot 1 fact" and brain.calls == []            # English: by subject
+    assert ck.submit("forget pet")["ok"] and len(brain.calls) == 1 and ck.memory.count() == 2                       # words: a brain's job, nothing erased
+    assert ck.submit(":forget pet")["ok"] and ck.memory.count() == 2 and brain.calls[1:] == [] and "type :forget ID" in texts(ck)[-1]
+    rows = [ln.split(None, 1) for ln in texts(ck)[-1].splitlines()[1:]]
+    assert sorted(t for _, t in rows) == ["my other pet is a cat", "my pet is a dog"] and all(i.isdigit() for i, _ in rows)
+    assert ck.submit(f"forget {rows[0][0]}")["ok"] and len(brain.calls) == 2 and ck.memory.count() == 2             # an id is for :forget only
+    assert ck.submit(f":forget {rows[0][0]}")["ok"] and ck.memory.count() == 1 and len(brain.calls) == 2
+    assert ck.submit("forget zebra")["ok"] and len(brain.calls) == 3                                                # no match: the normal route (a brain)
+    assert ck.submit(":forget zebra")["ok"] and "nothing to forget" in texts(ck)[-1] and len(brain.calls) == 3
     assert not ck.submit(":forget")["ok"]
 
 
@@ -434,13 +446,44 @@ def test_forgetting_leaves_the_text_in_no_history_recent_turn_context_or_event_a
     assert "echo before" in texts(ck, "input")                                    # what does not mention it stays
 
 
-def test_a_reflex_that_mentions_a_forgotten_fact_goes_with_it(mk):
+def test_a_reflex_that_shares_a_word_with_a_forgotten_fact_goes_with_it_and_the_others_wait_on_probation(mk, tmp_path):
     ck, _ = mk(FakeBrain("b", []))
-    ck.submit(":remember the secret door is behind the zebra shelf")
     teach(ck, "open the secret door", ["ls"])
-    ck.reflexes._assoc.slots[0].value["cmds"] = ["ls zebra"]                     # a command that carries a word of the fact
-    assert ck.submit(":forget secret door")["ok"] and ck.memory.count() == 0 and len(ck.reflexes.list()) == 1
-    assert ck.reflexes.forget_text("zebra") == ["open the secret door"]
+    teach(ck, "tell me what is lying around", ["cat alpha/zebra"])                           # a command that carries a word of the fact
+    teach(ck, "go and look around", ["pwd"])
+    assert ck.reflexes.live() == 3
+    ck.submit(":remember my cat is grey")                                                    # any change of the facts: probation for all
+    assert ck.reflexes.live() == 0 and [r.seen for r in ck.reflexes.list()] == [R.REPEATS - 1] * 3
+    ck.submit(":remember the zebra shelf is behind the secret door")
+    assert ck.submit(":forget zebra shelf")["ok"] and texts(ck)[-1] == "forgot 1 fact\nforgot 2 learned lines" and ck.memory.count() == 1
+    assert [(r.line, r.seen) for r in ck.reflexes.list()] == [("go and look around", R.REPEATS - 1)]
+    ck.close()
+    for root, _, files in os.walk(tmp_path):
+        for n in files:
+            assert b"zebra" not in Path(root, n).read_bytes() and b"secret door" not in Path(root, n).read_bytes(), n
+
+
+def test_a_change_of_the_facts_puts_the_reflexes_on_probation_and_one_agreeing_answer_makes_each_live_again(mk):
+    brain = FakeBrain("b", [])
+    ck, _ = mk(brain)
+    teach(ck)
+    ck.submit(":remember my cat is grey")
+    assert ck.reflexes.live() == 0 and not R.Reflexes(U.StateDir(ck.reflexes._file.state.path), H).live()          # and it was saved
+    ck.submit(":remember my cat is grey")                                                    # nothing changed: nothing happens
+    brain.replies.append(reply(run("ls")))
+    assert ck.submit(LINE)["ok"] and ck.reflexes.live() == 1 and len(brain.calls) == 4
+    ck.submit(":remember my cat is black")                                                   # replaced
+    assert ck.reflexes.live() == 0
+    brain.replies.append(reply(run("ls")))
+    ck.submit(LINE)
+    assert ck.reflexes.live() == 1
+    ck.submit(":forget my cat")                                                              # forgotten
+    assert ck.reflexes.live() == 0
+    brain.replies += [reply(run("ls")), reply({"kind": "remember", "text": "my editor is vim"}, say="noted")]
+    ck.submit(LINE)
+    assert ck.reflexes.live() == 1
+    ck.submit("fyi my editor is vim")                                                        # a brain's remember is a change too
+    assert ck.reflexes.live() == 0
 
 
 # ---- memory: a brain's side ----------------------------------------------------------------------------------------------------
@@ -676,9 +719,9 @@ def test_real_weights_a_corrupt_layer_file_is_set_aside_the_slot_comes_back_and_
     ck = _open(state, monkeypatch, brain)
     try:
         ck.runtime.write_file("/keep", "kept in the ramfs\n")
+        assert ck.submit(":remember my cat is grey")["ok"]                      # a new fact puts the reflexes on probation: so it comes first
         for _ in range(3):
             assert ck.submit(LINE)["ok"]
-        assert ck.submit(":remember my cat is grey")["ok"]
     finally:
         ck.close()
     ck = _open(state, monkeypatch, brain)                                   # a second session: the first one's files become rollback slots

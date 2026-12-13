@@ -32,7 +32,7 @@ from collections import OrderedDict, deque
 
 from . import dialect, ui_schema
 from .actions import Action, ActionError, parse_reply
-from .assoc import mentions, order_by_relevance
+from .assoc import distinctive, mentions, order_by_relevance, words
 from .brains import BrainError, classify_task
 from .shell import sanitize
 from .store import check_path, open_store
@@ -62,13 +62,14 @@ _META = (":pins", ":open NAME", ":pin NAME", ":unpin NAME", ":notes", ":brains",
          ":remember TEXT", ":recall WORDS", ":forget WHAT", ":memory", ":reflexes")
 _MEMORY_KINDS = ("remember", "recall", "forget")
 FACTS_CHARS = 1500                 # characters of remembered facts in a prompt
+CLOSE_WAIT = 10                    # seconds close() waits for a running turn before it leaves the layers as they are
 HELP = """Type a command (ls -al, Get-ChildItem, cat f), plain English, or ! to force the kernel and ? to force a brain.
 :pins          list pinned UIs        :open NAME   open a pinned UI
 :pin NAME      pin the last UI        :unpin NAME  remove a pin
 :brains        scorecard per brain    :stats       live telemetry
 :notes         what brains saved      :help        this text
 :remember TEXT keep a fact            :recall WORDS  what is remembered about them
-:forget WHAT   forget a fact (id, subject or words) or a learned line
+:forget WHAT   forget a fact (id, subject or whole text) or a learned line
 :memory        facts kept             :reflexes    lines answered without a brain
 Ctrl+C         cancel the running turn"""
 
@@ -131,6 +132,24 @@ class _Fail(Exception):
     def __init__(self, text):
         super().__init__(text)
         self.text = text
+
+
+def _negated(text):
+    """True when the text holds not, never or a word ending in n't."""
+    return any(w in ("not", "never") or w.endswith(("n't", "n’t")) for w in words(text))
+
+
+def _strings(v):
+    """Every string in a JSON value: keys and values, however deep."""
+    if isinstance(v, str):
+        yield v
+    elif isinstance(v, dict):
+        for k, x in v.items():
+            yield from _strings(k)
+            yield from _strings(x)
+    elif isinstance(v, list):
+        for x in v:
+            yield from _strings(x)
 
 
 def _clip(s, n):
@@ -210,6 +229,7 @@ class Cockpit:
         self._uis, self._ui_n, self._last_ui = OrderedDict(), 0, None
         self._cancel, self._running, self._brain, self._closed = threading.Event(), False, None, False
         self._last_ask = None                  # (lowercased text, monotonic time) of the last brain-bound line
+        self._asked, self._said_q = False, False   # the previous turn's last brain say held a "?" (this line answers it); this turn's so far
         self._history = self._load_history()
         self._meta = {"pins": self._m_pins, "open": self._m_open, "pin": self._m_pin, "unpin": self._m_unpin,
                       "notes": self._m_notes, "brains": self._m_brains, "stats": self._m_stats, "help": self._m_help,
@@ -238,6 +258,8 @@ class Cockpit:
             ev = {"id": self._seq, "turn": self._turn, "type": type_, **fields}
             self._events.append(ev)
             subs = list(self._subs)
+        if type_ == "say" and fields.get("brain") != "memory":
+            self._said_q = "?" in fields.get("text", "")
         role = "app" if fields.get("app") else {"input": "user", "say": "assistant", "output": "kernel"}.get(type_)
         if role and fields.get("text"):
             self._recent.append((role, fields["text"]))
@@ -276,6 +298,7 @@ class Cockpit:
             t0, ok, cancelled = time.monotonic(), False, False
             self._context = list(self._recent)[-6:]          # what the prompt shows as "recent turns": before this input
             self._typed = None
+            self._asked, self._said_q = self._said_q, False
             self._emit("input", text=label, attachments=names, **({"app": True} if app else {}))
             if remember is not None:
                 self._remember(remember)
@@ -314,8 +337,9 @@ class Cockpit:
             return True
         self._maybe_correct(text)
         intent = dialect.Intent("ask", text or "(see the attachments)") if atts else dialect.interpret(text, self.runtime.commands())
+        answering = self._asked and not atts       # the brain asked something last turn: this line is its answer, not a command to remember
         if intent.kind in _MEMORY_KINDS:
-            done = self._english_memory(intent) if self.memory is not None else None
+            done = self._english_memory(intent) if self.memory is not None and not (answering and intent.kind == "forget") else None
             if done is not None:
                 return done
             intent = dialect.Intent("ask", text)       # memory is off, or "forget X" matched nothing: the normal route
@@ -325,13 +349,13 @@ class Cockpit:
             return self._guard_fn(lambda: self._details(intent.text or "."))
         if intent.kind == "fetch":
             return self._guard_fn(lambda: self._curl(intent.text))
-        if not atts and intent.source != "forced":          # ?line asks a brain, always
+        if not atts and not answering and intent.source != "forced":          # ?line asks a brain, always
             served = self._reflex_turn(intent.text)
             if served is not None:
                 return served
             if self._memory_turn(intent.text):
                 return True
-        return self._ask(intent.text, atts, learn=not atts)
+        return self._ask(intent.text, atts, learn=not atts and not answering)
 
     def _callback(self, kind, text, app=False):
         if kind == "ask":
@@ -369,7 +393,7 @@ class Cockpit:
             return
         retry = time.monotonic() - prev[1] <= RETRY_SECONDS and difflib.SequenceMatcher(None, prev[0], low).ratio() >= 0.8
         # a habit typed again is served by its reflex: no sign that the brain that taught it was wrong
-        habit = self.reflexes is not None and self.reflexes.serves(text.lstrip("? "), self.runtime.cwd(), self.runtime.commands())
+        habit = self.reflexes is not None and self.reflexes.serves(text, self.runtime.cwd(), self.runtime.commands())
         if explicit or (retry and not habit):
             self.router.correct_last()
 
@@ -406,10 +430,15 @@ class Cockpit:
         return True
 
     def _learn(self, text, cmds, cwd, known):
-        """A brain answered `text` with `cmds` (cwd and known are from before they ran): the reflex layer may learn it."""
-        self._last_rx = text
+        """A brain answered `text` (cwd and known are from before the commands ran). `cmds`: its commands when it was one clean first
+        answer of the first brain, else None. The reflex layer learns the first; any other answer drops the reflex the line had."""
+        if cmds:
+            self._last_rx = text
         try:
-            self.reflexes.observe(text, cmds, cwd, known)
+            if cmds:
+                self.reflexes.observe(text, cmds, cwd, known)
+            else:
+                self.reflexes.drop(text)
         except ValueError as e:     # LayerError is a ValueError
             self._status(f"reflexes: {e}")
             return
@@ -442,9 +471,17 @@ class Cockpit:
             raise ValueError("memory is off in this session")
         told = self.memory.tell(text, pinned=True)     # ValueError: a secret, a question, too long; LayerFull: every slot is pinned
         self._save(self.memory, "memory")
+        if told.status in ("new", "replaced"):
+            self._facts_changed()
         self._say_out({"new": f"remembered: {told.text}", "replaced": f"remembered: {told.text} (instead of: {told.old})",
                        "already": "already remembered"}[told.status], ":remember")
         return True
+
+    def _facts_changed(self):
+        """The brain chose its commands knowing the facts as they were: every reflex needs one agreeing answer again."""
+        if self.reflexes is not None:
+            self.reflexes.probation()
+            self._save(self.reflexes, "reflexes")
 
     def _user_recall(self, words):
         if self.memory is None:
@@ -454,46 +491,82 @@ class Cockpit:
         return True
 
     def _user_forget(self, what, explicit):
-        """Forget a fact (id, subject, text or words) and a learned line (its words). True when something was found; when nothing
-        matched: False after saying so for `:forget`, None for English, which then goes on as an ordinary line. The confirmation never
-        repeats the text."""
-        facts, ambiguous, traces = tuple(self.memory.forget(what)) if self.memory is not None else ([], [], [])
-        lines = self.reflexes.forget_line(what) if self.reflexes is not None else []
-        if facts and self.reflexes is not None:          # a reflex that mentions a forgotten fact goes with it
-            lines += [ln for t in traces for ln in self.reflexes.forget_text(t)]
-        if not (facts or ambiguous or lines):
-            if explicit:
-                self._say_out("nothing to forget: no remembered fact or learned line matches", ":forget")
+        """Forget a fact on an exact hit (`:forget` also by id; English: its subject or whole text) and a learned line (its exact key).
+        Reflexes that share a distinctive word with the forgotten texts go too. True when something was erased. Nothing erased: words
+        that several facts hold are listed for `:forget ID` (never erased), and then False/True after saying so for `:forget`, None
+        for English, which goes on as an ordinary line. A write that fails erases nothing in memory: "not forgotten", try again. The
+        confirmation never repeats the text."""
+        mem, rx = self.memory, self.reflexes
+        found = mem.find(what, by_id=explicit) if mem is not None else None
+        traces = found.traces if found else []
+        lines, strings, damaged, facts = [], [], 0, None
+        try:
+            if rx is not None:
+                for gone in (rx.forget_line(what), rx.forget_words(traces) if traces else None):
+                    if gone:
+                        lines, strings, damaged = lines + gone.lines, strings + gone.strings, damaged + gone.damaged
+            facts = mem.forget(what, by_id=explicit) if traces else None    # the reflexes first: a failure leaves the fact found
+        except OSError as e:
+            self._emit("error", text=f"not forgotten: {e}; try again")
+            return False
+        candidates = found.candidates if found else []
+        if not (facts or lines):
+            if candidates and explicit:
+                self._say_out(self._candidates(candidates), ":forget")
+            elif explicit:
+                self._say_out("nothing to forget: no remembered fact or learned line matches exactly", ":forget")
             return True if explicit else None
-        self._scrub([*traces, *lines], self._typed)
-        said = [f"forgot {len(facts)} fact" + "s" * (len(facts) != 1)] if facts else []
+        if facts:
+            self._facts_changed()
+        self._scrub([*traces, *strings], self._typed)
+        damaged += facts.damaged if facts else 0
+        said = [f"forgot {facts.count} fact" + "s" * (facts.count != 1)] if facts else []
         said += [f"forgot {len(lines)} learned line" + "s" * (len(lines) != 1)] if lines else []
-        if ambiguous:
-            said += ["several facts match, type :forget ID for the one you mean:"] + [f"{i}  {t}" for i, t in ambiguous]
+        if damaged:
+            said.append(f"removed {damaged} damaged file{'s' * (damaged != 1)} of the layers: unreadable, so nobody can say what was in it")
         self._say_out("\n".join(said), ":forget")
         return True
 
+    @staticmethod
+    def _candidates(rows):
+        copies = any(i == "-" for i, _ in rows)
+        return "\n".join(["nothing was erased: no fact has exactly this id, subject or text. These hold the words; type :forget ID"
+                          + (" (or the whole text for a -, which only an old copy holds):" if copies else ":"),
+                          *(f"{i}  {t}" for i, t in rows)])
+
     def _scrub(self, texts, line=None):
-        """Remove from the history (file and memory), the recent turns, the prompt's context and the events every entry that mentions
-        one of these texts, and the line that asked for it. (The frontends read the history from here.)"""
+        """Remove the forgotten texts from this object's own copies. The history (file and memory) loses every entry that mentions one
+        of them (assoc.mentions) and the line that asked for it. The recent turns, the prompt's context, the events and the drawn UIs
+        (with every string of a payload) lose every entry that shares a distinctive word with them (assoc.distinctive): more than
+        needed, on purpose. The frontends read the history from here."""
         texts = [t for t in dict.fromkeys(texts) if t.strip()]
         line = sanitize(line).strip() if line else None
+        keys = set().union(*map(distinctive, texts))
 
-        def hit(entry):
-            return bool(entry) and (any(mentions(entry, t) for t in texts) or (line is not None and sanitize(entry).strip() == line))
+        def typed(entry):
+            return line is not None and sanitize(entry).strip() == line
+
+        def shares(entry):
+            return bool(entry) and (bool(keys & distinctive(entry)) or typed(entry))
+
+        def drawn(payload):
+            return any(shares(x) for x in _strings(payload))
         with self._lock:
-            for e in [e for e in self._events if e.get("view") in ("memory", "reflexes")]:     # tables that may list it
+            for e in [e for e in self._events if e.get("view") in ("memory", "reflexes")]:     # tables that list the facts and lines whole
                 self._uis.pop(e["ui"], None)
-            kept = [e for e in self._events if not (hit(e.get("text")) or hit(e.get("cmd")) or e.get("view") in ("memory", "reflexes"))]
+            kept = [e for e in self._events if not (shares(e.get("text")) or shares(e.get("cmd")) or e.get("view") in ("memory", "reflexes")
+                                                      or (e["type"] == "ui" and drawn(e.get("payload"))))]
             self._events.clear()
             self._events.extend(kept)
-            kept = [r for r in self._recent if not hit(r[1])]
+            for ui in [u for u, p in self._uis.items() if drawn(p)]:
+                self._uis.pop(ui)
+            kept = [r for r in self._recent if not shares(r[1])]
             self._recent.clear()
             self._recent.extend(kept)
-        self._context = [r for r in self._context if not hit(r[1])]
-        if self._last_ask is not None and hit(self._last_ask[0]):
+        self._context = [r for r in self._context if not shares(r[1])]
+        if self._last_ask is not None and shares(self._last_ask[0]):
             self._last_ask = None
-        self._history = [h for h in self._history if not hit(h)]
+        self._history = [h for h in self._history if not (typed(h) or any(mentions(h, t) for t in texts))]
         self._save_history()
 
     # ---- brains ---------------------------------------------------------------------------------------------------------
@@ -515,8 +588,8 @@ class Cockpit:
         for i, brain in enumerate(brains):
             ok, fail, cmds = self._attempt(brain, task, text, atts, ran, fail)
             if ok:
-                if teach and i == 0 and cmds:
-                    self._learn(text, cmds, *before)
+                if teach:
+                    self._learn(text, cmds if i == 0 else None, *before)
                 return True
         self._emit("error", text=f"no brain managed it: {fail}")
         return False
@@ -723,13 +796,16 @@ class Cockpit:
             raise _Fail("remember: memory is off")
         if self._typed is None or not mentions(self._typed.lstrip("? "), text):
             raise _Fail("remember: only words quoted from the line the user typed in this turn can be remembered; quote them as written, or do not remember")
+        if _negated(self._typed) and not _negated(text):
+            raise _Fail("remember: the line the user typed holds a negation (not, never, n't) that this text leaves out; quote the negation as well, or do not remember")
         try:
             told = self.memory.tell(text, pinned=False)
         except ValueError as e:     # a secret, too long, a question; LayerFull and LayerError are ValueErrors
             raise _Fail(f"remember: {e}") from None
         self._save(self.memory, "memory")
         if told.status in ("new", "replaced"):
-            self._status(f"remembered: {told.text}")
+            self._facts_changed()
+            self._status(f"remembered: {told.text}" + (f" (instead of: {told.old})" if told.status == "replaced" else ""))
         return f"remember -> {told.status}"
 
     def _do_fetch(self, url):
@@ -905,7 +981,7 @@ class Cockpit:
 
     def _m_forget(self, args):
         if not args:
-            raise ValueError("usage: :forget WHAT (an id, a subject, words of a fact, or a learned line)")
+            raise ValueError("usage: :forget WHAT (an id, a subject or the whole text of a fact, or a learned line)")
         self._user_forget(" ".join(args), explicit=True)
 
     def _table(self, title, view, cmd, columns, rows, empty):
@@ -967,17 +1043,20 @@ class Cockpit:
                 "brain_calls": self._brain_calls, "memories": self.memory.count() if self.memory is not None else 0}
 
     def close(self):
-        """Ends a running turn, saves the history and both layers, closes the weights. Safe to call twice."""
+        """Ends a running turn, saves the history and, once no turn is running, both layers; closes the weights. Safe to call twice."""
         if self._closed:
             return
         self._closed = True
         self.cancel()
-        if self._turn_lock.acquire(timeout=10):
-            self._turn_lock.release()
-        self._save_history()
-        for layer in (self.reflexes, self.memory):
-            if layer is not None:
-                self._save(layer, "", quiet=True)
+        got = self._turn_lock.acquire(timeout=CLOSE_WAIT)
+        try:
+            self._save_history()
+            for layer in (self.reflexes, self.memory) if got else ():     # a turn still running may be changing them
+                if layer is not None:
+                    self._save(layer, "", quiet=True)
+        finally:
+            if got:
+                self._turn_lock.release()
         self.runtime.close()
 
 
