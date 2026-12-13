@@ -8,9 +8,11 @@ import os
 import pathlib
 import random
 import stat
+import string
 import sys
 import threading
 import time
+from hashlib import sha256
 from types import SimpleNamespace
 
 import pytest
@@ -430,8 +432,8 @@ def test_random_mixtures_round_trip():
 def test_what_the_user_splits_up_passes_and_so_do_these_known_misses():
     """The honest limits (the docstring of security.py): these pass today. A test failing here means the gate got better; update the docs."""
     v = Vault(env={})
-    for text in ("ghp_ then " + "A1b2" * 9, "4111 and 1111 and 1111 and 1111", "the pass is " + PW, "password: " + "correcthorse", "k9Xq" * 6,
-                 "curl -u admin:" + PW + " https://example.com", "my password is 'correct horse battery staple'"):
+    for text in ("ghp_ then " + "A1b2" * 9, "4111 and 1111 and 1111 and 1111", "the code is " + PW, "password: " + "correcthorse", "k9Xq" * 6,
+                 "mysql -u root -p" + PW, "my password is 'correct horse battery staple'"):
         assert v.scrub(text) == text, text
 
 
@@ -451,7 +453,9 @@ SHAPES = {
     "placeholders": "[secret-abcd:1:x]" * (N // 17), "brackets": "[" * N, "placeholder-open": "[secret-abcd:1:" * (N // 15),
 }
 TRIGGERS = ["token", "password", "password is", "authorization", "Authorization: Bearer", "bearer", "--password", "account number", "api_key", "secret",
-            "ssn", "sin", "health card", "-----BEGIN PRIVATE KEY-----", "://", "eyJ", "sk-", "ghp_", "AKIA", "xoxb-", "@", "+1", "(555)", "4111", "GB82"]
+            "ssn", "sin", "health card", "-----BEGIN PRIVATE KEY-----", "://", "eyJ", "sk-", "ghp_", "AKIA", "xoxb-", "@", "+1", "(555)", "4111", "GB82",
+            "--authkey", "--db-password", "pass", "pwd", "_auth", "SECRET_KEY", "key=", "?sig", "&token", "login", "machine h login u password", "#define A_KEY",
+            "docker login -p", "twine upload -p", "curl -u", "--user", "SG.", "tskey-auth-", "pypi-", "ya29.", "hooks.slack.com/services/", "dckr_pat_", "dop_v1_"]
 
 
 def _time(v, text):
@@ -823,3 +827,125 @@ def test_what_is_enforced_is_the_code_not_the_file(tmp_path):
     rules["needs"]["memory"] = 0
     path.write_bytes(json.dumps(rules).encode())
     assert not allowed("memory", Trust.WEB) and not allowed("policy", Trust.LOCAL) and Vault(env={}).scrub(GHP) != GHP
+
+
+# ------------------------------------------------------------------------------------------------------------------ everyday files (F2 10)
+def _fake(n, alphabet, seed):
+    """n characters of `alphabet`, the same every run, with a digit, a capital and a lower-case letter when the alphabet has them."""
+    out = [alphabet[b % len(alphabet)] for b in sha256(f"{seed}".encode()).digest() * (n // 32 + 1)][:n]
+    for i, pool in enumerate((string.digits, string.ascii_uppercase, string.ascii_lowercase)):
+        if set(alphabet) & set(pool):
+            out[i * 3 + 1] = next(c for c in pool if c in alphabet)
+    return "".join(out)
+
+
+ALNUM = string.ascii_letters + string.digits
+B64 = ALNUM + "+/"
+HEX = "0123456789abcdef"
+DJANGO = "abcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*(-_=+)"
+FAKE = {
+    "alnum": _fake(32, ALNUM, "a"), "hex": _fake(32, HEX, "h"), "hex64": _fake(64, HEX, "h64"), "pw": "Tr0ub4" + "dor&3x", "b64": _fake(43, B64, "b") + "=",
+    "b64slash": "/" + _fake(40, B64, "bs") + "=", "django": "django-insecure-" + _fake(50, DJANGO, "dj"), "rails": _fake(128, HEX, "r"),
+    "uuid": "6f1c3b2a-9d4e-4f70-8a15-" + _fake(12, HEX, "u"), "aws": _fake(40, B64, "aws"), "cs": _fake(88, B64, "cs") + "==",
+    "tskey": "tskey-auth-k" + _fake(12, ALNUM, "t1") + "CNTRL-" + _fake(32, ALNUM, "t2"), "pypi": "pypi-AgEIcHlwaS5vcmc" + _fake(60, ALNUM + "_-", "p"),
+    "sg": "SG." + _fake(22, ALNUM + "_-", "sg1") + "." + _fake(43, ALNUM + "_-", "sg2"), "ya29": "ya29." + _fake(60, ALNUM + "_-", "y"),
+    "dckr": "dckr_pat_" + _fake(27, ALNUM + "_-", "d"), "dop": "dop_v1_" + _fake(64, HEX, "do"), "twsk": "SK" + _fake(32, HEX, "tw"),
+    "slackhook": "T" + _fake(10, string.ascii_uppercase + string.digits, "s1") + "/B" + _fake(10, string.ascii_uppercase + string.digits, "s2") + "/" + _fake(24, ALNUM, "s3"),
+    "ghp": GHP, "aws_id": AWS, "jwt": JWT,
+}
+# (where it is, the line with {S} where the secret stands or None, which fake). A line with a secret must come back with only that value gone.
+ROWS = [
+    # .env, docker-compose, shell
+    (".env django", "SECRET_KEY='{S}'", "django"), (".env django bare", "SECRET_KEY={S}", "django"), (".env rails", "SECRET_KEY_BASE={S}", "rails"),
+    (".env db", "DB_PASS={S}", "alnum"), (".env db word", "DB_PASSWORD={S}", "pw"), (".env pg", "POSTGRES_PASSWORD={S}", "alnum"),
+    (".env slash key", "ENCRYPTION_KEY={S}", "b64slash"), (".env jwt", "JWT_SECRET={S}", "hex64"), (".env aws", "AWS_SECRET_ACCESS_KEY={S}", "aws"),
+    (".env export", "export STRIPE_API_KEY={S}", "alnum"), (".env quoted slash", 'API_KEY="{S}"', "b64slash"), (".env pgpassword", "PGPASSWORD={S}", "pw"),
+    ("compose env", "      - MYSQL_ROOT_PASSWORD={S}", "alnum"), ("compose yaml", "      POSTGRES_PASSWORD: {S}", "alnum"),
+    ("compose quoted", '      REDIS_PASS: "{S}"', "alnum"), ("compose command", "    command: redis-server --requirepass {S}", "alnum"),
+    ("dockerfile", "ENV API_TOKEN={S}", "hex"), ("shell export", 'export NPM_TOKEN="{S}"', "hex"),
+    # credential files
+    (".netrc one line", "machine api.example.com login bob password {S}", "pw"), (".netrc password line", "  password {S}", "pw"),
+    (".npmrc", "//registry.npmjs.org/:_authToken={S}", "uuid"), (".npmrc auth", "//registry.example.com/:_auth={S}", "b64"),
+    (".pypirc", "password = {S}", "pypi"), ("git remote", "origin\thttps://bob:{S}@github.com/bob/repo.git (fetch)", "ghp"),
+    ("git remote pct", "url = https://bob:{S}@git.example.com/r.git", "pw"), ("redis url", "REDIS_URL=redis://:{S}@cache:6379/0", "alnum"),
+    ("kubeconfig token", "    token: {S}", "jwt"), ("kubeconfig key", "    client-key-data: {S}", "b64"), ("kubeconfig password", "    password: {S}", "alnum"),
+    ("terraform", '  secret_key = "{S}"', "aws"), ("terraform access", '  access_key = "{S}"', "aws_id"), ("aws ini", "aws_secret_access_key = {S}", "aws"),
+    ("azure conn", "DefaultEndpointsProtocol=https;AccountName=store;AccountKey={S};EndpointSuffix=core.windows.net", "cs"),
+    ("azure bus", "Endpoint=sb://x.servicebus.windows.net/;SharedAccessKeyName=Root;SharedAccessKey={S}", "b64"),
+    ("tailscale", "tailscale up --authkey={S}", "tskey"), ("slack webhook", "curl -X POST https://hooks.slack.com/services/{S} -d @msg.json", "slackhook"),
+    ("sendgrid", "SENDGRID_KEY={S}", "sg"), ("google oauth", "access_token: {S}", "ya29"), ("docker pat", "docker login -u bob -p {S}", "dckr"),
+    ("digitalocean", "DIGITALOCEAN_TOKEN={S}", "dop"), ("twilio key", "api_key_sid = {S}", "twsk"), ("twilio token", "TWILIO_AUTH_TOKEN={S}", "hex"),
+    ("pypi bare", "twine upload -p {S} dist/*", "pypi"),
+    # curl and URLs
+    ("curl -u", "curl -u admin:{S} https://api.example.com/v1/items", "pw"), ("curl --user", "curl --user bob:{S} https://x.example.com", "alnum"),
+    ("curl header key", 'curl -H "X-API-Key: {S}" https://api.example.com', "alnum"), ("curl bearer", "curl -H 'Authorization: Bearer {S}' https://x", "alnum"),
+    ("query token", "GET /v1/items?limit=10&token={S}&page=2 HTTP/1.1", "alnum"), ("query key", 'curl "https://maps.example.com/api?key={S}&q=pizza"', "alnum"),
+    ("query sig", "https://store.blob.core.windows.net/c/f?sv=2022-11-02&sig={S}", "b64"), ("wget", "wget --user=bob --password={S} https://x/f", "pw"),
+    ("proxy", "export https_proxy=http://bob:{S}@proxy.example.com:3128", "pw"),
+    # python, javascript, C, json, ini
+    ("python", 'DB_PASSWORD = "{S}"', "alnum"), ("python single", "password = '{S}'", "pw"), ("python kwarg", 'connect(host="db", pwd="{S}")', "alnum"),
+    ("python dict", "{'secret': '{S}', 'user': 'bob'}", "alnum"), ("javascript", 'const apiKey = "{S}";', "alnum"),
+    ("javascript obj", "  password: '{S}',", "pw"), ("json", '  "client_secret": "{S}",', "alnum"), ("json password", '{"user": "bob", "password": "{S}"}', "pw"),
+    ("C define", '#define API_KEY "{S}"', "alnum"), ("C string", 'const char *password = "{S}";', "pw"),
+    ("ini", "pass = {S}", "pw"), ("ini pwd", "Server=db;User Id=sa;Pwd={S};", "pw"), ("ci log", "##[debug]token: {S}", "hex"),
+    ("ci url", "Cloning into 'x'... https://x-access-token:{S}@github.com/o/r", "ghp"),
+    # not secrets
+    ("example", "SECRET_KEY=changeme", None), ("example 2", "SECRET_KEY=your-secret-key-here", None), ("example 3", "DB_PASS=<password>", None),
+    ("example 4", "API_KEY=xxxxxxxxxxxxxxxx", None), ("example 5", "API_KEY=your_api_key_here", None), ("example 6", "TOKEN=", None),
+    ("example 7", "DB_PASS=${DB_PASS}", None), ("example 8", "DB_PASS=${DB_PASS:-secret}", None), ("example 9", "PASSWORD=$DB_PASSWORD", None),
+    ("example 10", "SECRET_KEY=replace-me-with-a-long-random-string", None), ("example 11", "SECRET_KEY=django-insecure-change-this", None),
+    ("example 12", "API_KEY=YOUR_API_KEY", None), ("example 13", 'password: "<your password>"', None), ("example 14", "password = %(db_pass)s", None),
+    ("example 15", "set PASSWORD=%DB_PASS%", None), ("example 16", "SECRET_KEY=********", None), ("example 17", "Authorization: Bearer <token>", None),
+    ("path", "SSL_KEY=/etc/ssl/private/server.key", None), ("path 2", "password_file: /run/secrets/db_password", None), ("path 3", "TOKEN_FILE=~/.config/gh/token", None),
+    ("path 4", "PRIVATE_KEY=./keys/id_rsa", None), ("path 5", "token=../secrets/token.txt", None), ("path 6", "SECRET_KEY=/run/secrets/django_key", None),
+    ("python read", "SECRET_KEY = os.environ.get('SECRET_KEY')", None), ("python read 2", 'password = getpass.getpass("Password: ")', None),
+    ("python read 3", "token = response.json()['access_token']", None), ("python attr", "self.password = password", None),
+    ("python kwarg", "login(user, password=password)", None), ("python typed", 'password: str = ""', None), ("python none", "api_key = None", None),
+    ("python header", 'headers = {"Authorization": f"Bearer {token}"}', None), ("python call", "token = get_token(user)", None),
+    ("js env", "const apiKey = process.env.API_KEY;", None), ("js header", "headers: { Authorization: `Bearer ${token}` },", None),
+    ("js storage", "const token = localStorage.getItem('token');", None), ("js compare", "if (password === confirmPassword) {", None),
+    ("c arg", "char *password = argv[1];", None), ("c getpass", "char *pw = getpass(\"Password: \");", None), ("c define", "#define MAX_TOKEN 4096", None),
+    ("c ident", "int token = next_token(&p);", None), ("c tiny", "int secret = 1234;", None),
+    ("markdown", "Reset your password: click the link we sent you.", None), ("markdown 2", "The token is valid for 24 hours.", None),
+    ("markdown 3", "Never commit your API key; use the vault instead.", None), ("markdown 4", "password: must contain at least 8 characters", None),
+    ("markdown 5", "Set `secret: true` in the manifest to hide the field.", None), ("markdown 6", "See the [token docs](https://example.com/docs/tokens).", None),
+    ("ssh config", "  IdentityFile ~/.ssh/id_ed25519", None), ("ssh config 2", "  ProxyCommand ssh -W %h:%p bastion", None), ("ssh", "ssh -i ~/.ssh/key -p 2222 bob@host", None),
+    ("git", "git push -u origin main", None), ("git remote clean", "origin\thttps://github.com/bob/repo.git (fetch)", None), ("git ssh", "git@github.com:bob/repo.git", None),
+    ("docker uid", "docker run -u 1000:1000 -v /data:/data img", None), ("docker user", "docker run -u www-data:www-data img", None),
+    ("curl clean", "curl -sS -H 'Accept: application/json' https://api.example.com/v1/items?limit=10&page=2", None),
+    ("query clean", "GET /search?q=tokens&sort=created_at&key=title HTTP/1.1", None), ("url", "https://example.com/a/b/c.html#section", None),
+    ("hash", "commit 9fceb02d0ae598e95dc970b74767f19372d61af8", None), ("sha256", "sha256:" + _fake(64, HEX, "sha"), None),
+    ("uuid", "id = 6f1c3b2a-9d4e-4f70-8a15-0242ac130003", None), ("date", "2026-12-13T10:20:30Z build 1700000000", None),
+    ("ci log", "Run actions/checkout@v4 with: token: ***", None), ("ci log 2", "env:\n  NODE_AUTH_TOKEN: ***", None),
+    ("ci log 3", '##[group]Run echo "${{ secrets.NPM_TOKEN }}"', None), ("ci log 4", "Successfully installed pip-23.1.2 setuptools-68.0.0", None),
+    ("tf ref", "  password = random_password.db.result", None), ("tf var", "  secret = var.db_secret", None), ("yaml ref", "  password: !Ref DbPassword", None),
+    ("json api", '{"id": 1234567, "node_id": "MDQ6VXNlcjE=", "login": "octocat", "sha": "9fceb02d0ae598e95dc970b74767f19372d61af8"}', None),
+    ("json token name", '{"token_type": "bearer", "expires_in": 3600}', None), ("html", '<input type="password" name="password" placeholder="Password">', None),
+    ("pass word", "bypass: enabled for admins", None), ("compass", "compass: northwest", None), ("pass ok", "pass: 12 tests, 0 failed", None),
+    ("kwargs", "    turn_tokens=10_000_000, brain_calls=200)", None), ("kwargs 2", "                     api_key_env=api_key_env, timeout=timeout or 120)", None),
+    ("kwargs 3", "    api_key=api_key,", None), ("kwargs 4", "    secret=load_secret(path),", None),
+    ("pwd cmd", "cd $(pwd)/build && PWD=$(pwd)", None), ("pwd env", "PWD=/home/bernard/project", None),
+]
+
+
+def _row(w, line, which):
+    return pytest.param(line, which, id=f"{w}")
+
+
+@pytest.mark.parametrize("line, which", [_row(*r) for r in ROWS])
+def test_everyday_lines(line, which):
+    v = Vault(env={})
+    if which is None:
+        assert v.scrub(line) == line
+        return
+    secret = FAKE[which]
+    text = line.replace("{S}", secret)
+    out = v.scrub(text)
+    pre, post = line.split("{S}")
+    assert secret not in out and out.count("[secret-") == 1, out
+    assert out.startswith(pre) and out.endswith(post), out                  # only the value went: the label and the rest of the line stay
+    assert v.restore(out) == text
+
+
+def test_the_table_is_big_and_has_both_sides():
+    assert len(ROWS) >= 60 and sum(1 for r in ROWS if r[2] is None) >= 25 and sum(1 for r in ROWS if r[2] is not None) >= 50

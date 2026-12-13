@@ -41,7 +41,15 @@ from hashlib import sha256
 from itertools import pairwise
 from types import MappingProxyType
 
-from .layers import FLAG_READ_ONLY, LayerError, LayerType, atomic_write, decode_layer, encode_layer, unique_suffix
+from .layers import (
+    FLAG_READ_ONLY,
+    LayerError,
+    LayerType,
+    atomic_write,
+    decode_layer,
+    encode_layer,
+    unique_suffix,
+)
 from .manifest import Capability, Entry, Manifest, body_digest
 
 
@@ -167,14 +175,41 @@ def _val(m):
     return g["v"] if g.get("v") is not None else g["w"].rstrip(_TRAIL)
 
 
+_VAR = re.compile(r"\$(?:\{[^}]*\}|\([^)]*\)|(?:[A-Z_][A-Z0-9_]*|[a-z_][a-z0-9_]*)(?![A-Za-z0-9_]))|%(?:\([^)]*\)[sdr]|[A-Za-z_][A-Za-z0-9_]*%|[sdr])")
+_PLACEHOLDER = re.compile(r"change[-_ ]?me|your[-_ ]?[a-z_-]{0,20}(?:key|token|secret|pass(?:word)?|pwd)|placeholder|replace[-_ ]?me|<[^>]{1,40}>"
+                          r"|\*{3,}|x{6,}|\.{3}|dummy|redacted|example", re.IGNORECASE)
+_CALL = re.compile(r"[\w.]+\(")
+
+
+def _pathlike(v):
+    """`/etc/ssl/key.pem`, `./keys/id`, `~/.ssh/k`: names and dots between slashes, none of which looks random. A base64 key that
+    starts with "/" has a `+` or `=`, or a long piece with a digit, a capital and a small letter, so it is no path."""
+    m = re.match(r"/|\.{1,2}/|~[\w.-]*/", v)
+    if not m:
+        return False
+    return all(re.fullmatch(r"[\w.@-]*", p) and not (len(p) >= 10 and any(c.isdigit() for c in p) and any(c.isupper() for c in p)
+                                                      and any(c.islower() for c in p)) for p in v[m.end():].split("/"))
+
+
+def _not_a_value(v):
+    """Something a program writes in the place of a secret: a variable, a path, a function call, an example."""
+    return ((v[0] in "$%/~." and (bool(_VAR.match(v)) if v[0] in "$%" else _pathlike(v))) or "${" in v or "://" in v or bool(_PLACEHOLDER.search(v))
+            or bool(_CALL.match(v)))
+
+
 def _assign_ok(m):
     v = _val(m)
-    if len(v) < 6 or len(set(v)) <= 2 or v[0] in "$%/~." or "${" in v or "://" in v or v.lower() in _PLAIN or _DATEISH.fullmatch(v):
+    if len(v) < 6 or len(set(v)) <= 2 or v[0] == "-" or v.lower() in _PLAIN or _DATEISH.fullmatch(v) or _not_a_value(v):
         return False
     if not _wordlike(v):
         return True
     g = m.groupdict()
     return g.get("q") is not None and g["label"].lower().startswith("pass")      # a quoted plain word after "password" is a password
+
+
+def _url_pw_ok(m):
+    v = m["w"]
+    return not (v[0] in "$%" and _VAR.match(v)) and not _PLACEHOLDER.search(v)
 
 
 def _credential_ok(m):
@@ -186,9 +221,9 @@ _VALUE = r"""[^\s"'`;,(){}\[\]<>&|\\]"""
 _VALUE_RUN = re.compile(_VALUE + "*+")
 _TRAIL = ".!?:"                              # sentence punctuation after a bare value is not part of it
 _MAXV = 256                                  # a bare value is matched in chunks of this size (so no scan is long), then extended to its end
-_LABEL = (r"(?:pass(?:word|wd|phrase)|secret|token|api[_ -]?key|(?:access|auth|private|signing|session|encryption|master|license)[_ -]?key"
-          r"|credentials?)")
-_FLAGS = "password|passwd|passphrase|token|secret|api-key|access-token|auth-token"
+_LABEL = (r"(?:pass(?:word|wd|phrase)|(?<![A-Za-z])(?:pass|pwd)|secret(?:[_ -]?(?:access[_ -]?)?key(?:[_ -]?base)?)?|token|api[_ -]?key"
+          r"|(?:access|auth|account|private|signing|session|encryption|master|license)[_ -]?key|key[_ -]?data|(?<![A-Za-z0-9])_auth|credentials?)")
+_FLAGS = ("(?:[a-z0-9]+-){0,3}(?:password|passwd|passphrase|pass|pwd|token|secret|api-key|access-token|auth-token|authkey|requirepass)")
 _ID_LABEL = (r"(?:health[ _-]?(?:card|insurance|id|number)|medicare|medicaid|ohip|nhs[ _-]?number|insurance[ _-]?(?:number|no|id)"
              r"|policy[ _-]?(?:number|no)|account[ _-]?(?:number|no|num)|acct[ _-]?(?:number|no|num)?|routing[ _-]?(?:number|no)"
              r"|sort[ _-]?code|bank[ _-]?account|card[ _-]?number|passport[ _-]?(?:number|no)"
@@ -211,11 +246,32 @@ DETECTORS: tuple[Detector, ...] = (
     _d("npm", r"(?<![A-Za-z0-9_])(?P<v>npm_[A-Za-z0-9]{30,})"),
     _d("gitlab", r"(?<![A-Za-z0-9_-])(?P<v>glpat-[A-Za-z0-9_-]{20,})"),
     _d("jwt", r"(?<![A-Za-z0-9_-])(?P<v>eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*)"),
+    _d("sendgrid", rf"{_HEAD}(?P<v>SG\.[A-Za-z0-9_-]{{16,}}\.[A-Za-z0-9_-]{{16,}})"),
+    _d("tailscale", rf"{_HEAD}(?P<v>tskey-[a-z]{{3,10}}-[A-Za-z0-9]{{8,}}(?:-[A-Za-z0-9]{{8,}})?)"),
+    _d("pypi", rf"{_HEAD}(?P<v>pypi-[A-Za-z0-9_-]{{40,}})"),
+    _d("google", rf"{_HEAD}(?P<v>ya29\.[A-Za-z0-9_-]{{20,}})"),
+    _d("docker", rf"{_HEAD}(?P<v>dckr_pat_[A-Za-z0-9_-]{{20,}})"),
+    _d("digitalocean", rf"{_HEAD}(?P<v>do[por]_v1_[a-f0-9]{{64}})"),
+    _d("twilio", rf"{_HEAD}(?P<v>SK[0-9a-f]{{32}})(?![A-Za-z0-9])"),
+    _d("webhook", r"hooks\.slack\.com/services/(?P<v>T[A-Z0-9]{6,}/B[A-Z0-9]{6,}/[A-Za-z0-9]{16,})"),
+    _d("webhook", r"discord(?:app)?\.com/api/webhooks/\d{8,}/(?P<v>[A-Za-z0-9_-]{40,})"),
     _d("auth", r"""\bauthorization["']?[ \t]*[:=][ \t]*["']?(?:(?:bearer|basic|token|digest|negotiate|hmac)[ \t]+)?"""
                r"(?P<v>[A-Za-z0-9._~+/=-]{8,})", _credential_ok, re.IGNORECASE),
     _d("auth", r"\bbearer[ \t]+(?P<v>[A-Za-z0-9._~+/=-]{16,})", _credential_ok, re.IGNORECASE),
-    _d("url-credentials", r"://[^\s/:@]{1,128}:(?P<v>[^\s/@?#$%{<]{1,256})@"),                  # user:password@host
-    _d("assignment", rf"(?<![\w-])--(?:{_FLAGS})[ \t]+(?P<w>{_VALUE}{{6,{_MAXV}}}+)(?![(\[])", _assign_ok, re.IGNORECASE),
+    _d("url-credentials", r"://[^\s/:@]{0,128}:(?P<w>[^\s/@?#{<]{1,256})@", _url_pw_ok),             # user:password@host
+    _d("assignment", rf"(?<![\w-])--{_FLAGS}(?:[ \t]+|=)(?P<w>{_VALUE}{{6,{_MAXV}}}+)(?![(\[])", _assign_ok, re.IGNORECASE),
+    _d("assignment", rf"(?<![\w-])(?:-u|--user|--proxy-user)(?:[ \t]+|=)[\"']?[^\s:\"']{{1,64}}:(?P<w>{_VALUE}{{6,{_MAXV}}}+)", _assign_ok),
+    _d("assignment", rf"\b(?:(?:docker|podman|buildah|skopeo|helm)[ \t]+(?:registry[ \t]+)?login|twine[ \t]+upload)\b[^\n]{{0,160}}?[ \t]-p[ \t]+"
+                     rf"(?P<w>{_VALUE}{{6,{_MAXV}}}+)", _assign_ok),
+    _d("assignment", rf"(?m)^(?:export[ \t]+)?[A-Za-z0-9_]{{0,64}}(?P<label>{_LABEL})[A-Za-z0-9_]{{0,32}}="
+                     rf"""(?:(?P<q>["'])(?P<v>[^"'\n]{{6,{_MAXV}}})(?P=q)|(?P<w>[^\s"']{{6,{_MAXV}}}+))""", _assign_ok, re.IGNORECASE),     # a .env line: at the start of the line, so not a keyword argument
+    _d("assignment", rf"(?m)^[ \t]*(?:machine[ \t]+\S+[ \t]+)?login[ \t]+\S+[ \t]+password[ \t]+(?P<w>\S{{6,{_MAXV}}}+)", _assign_ok),
+    _d("assignment", rf"(?m)^[ \t]*login[ \t]+\S+[ \t]*\r?\n[ \t]*password[ \t]+(?P<w>\S{{6,{_MAXV}}}+)", _assign_ok),
+    _d("assignment", rf"(?m)^[ \t]+password[ \t]+(?P<w>\S{{6,{_MAXV}}}+)[ \t]*$", _assign_ok),                # a .netrc line under its machine
+    _d("assignment", rf"#[ \t]*define[ \t]+[A-Za-z0-9_]{{0,64}}{_LABEL}[A-Za-z0-9_]{{0,32}}[ \t]+"
+                     rf"""(?P<q>["'])(?P<v>[^"'\s\\]{{6,{_MAXV}}})(?P=q)""", _assign_ok, re.IGNORECASE),
+    _d("assignment", rf"[?&;](?:[\w.-]{{0,32}}[_.-])?(?:key|token|secret|password|passwd|pwd|auth|sig|signature)=(?P<w>[^&\s\"'<>#;]{{8,{_MAXV}}}+)",
+       _assign_ok, re.IGNORECASE),                                                               # ?key=...&sig=...
     _d("assignment",
        rf"""(?P<label>{_LABEL})\\?["']?(?:[ \t]*(?:=>|:=|[:=])|[ \t]+is(?![\w]))[ \t]*"""
        rf"""(?:\\?(?P<q>["'])(?P<v>[^"'\s\\]{{6,{_MAXV}}})\\?(?P=q)|(?P<w>{_VALUE}{{6,{_MAXV}}}+)(?![(\[]))""",
@@ -256,6 +312,14 @@ class _Hole:
     literal: bool = False   # a placeholder that was already in the text: kept as it is
 
 
+def _start(m):
+    """Where the value of a match starts: its group `v` or `w`, else the whole match."""
+    for g in ("v", "w"):
+        if g in m.re.groupindex and m.start(g) >= 0:
+            return m.start(g)
+    return m.start()
+
+
 def _span(m):
     groups = m.re.groupindex
     if "v" in groups and m.start("v") >= 0:
@@ -274,9 +338,12 @@ def _split(piece: str, d: Detector) -> list:
         m = d.pattern.search(piece, at)
         if not m:
             break
-        a, b = _span(m)
-        if a == b or (d.check and not d.check(m)):
-            at = a if a > m.start() else m.start() + 1      # a label that was no secret: look inside its value too; a number: one on
+        if d.check and not d.check(m):
+            at = max(_start(m), m.start() + 1)      # a label that was no secret: look inside its value too
+            continue
+        a, b = _span(m)        # only now: the end of a long value is looked for once it is known to be one (a refused match must stay cheap)
+        if a == b:
+            at = m.start() + 1
             continue
         out += [piece[pos:a], _Hole(d.kind, piece[a:b])]
         pos = at = b
