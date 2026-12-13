@@ -8,7 +8,15 @@ echo "[1/3] compiling kernel/microkernel.c -> wasm32 -> lowered transformer-vm p
 uv run python -c "from tmk.kernel import compile_kernel; n, ib = compile_kernel(); print(f'  {n} lowered WASM instructions, input_base={ib}')" 2>&1 | grep -v INFO
 echo "[2/3] baking the program into transformer weights (First Futamura Projection)"
 (cd build-out && PYTHONPATH=.. uv run python -m tmk.bake microkernel.txt --out microkernel.bin --stats bake_stats.json 2>&1 | tail -1)
-echo "[3/3] building the sparse multi-core C++ engine"
-${CXX:-g++} -O3 -march=native -std=c++17 -pthread -Ivendor/transformer-vm/transformer_vm/attention \
-  -o build-out/tmk_engine engine/tmk_engine.cpp
+echo "[3/3] building the engine: sparse C++ core, then the circuit compiled from the weights"
+engine() { ${CXX:-g++} -O3 -march=native -std=c++17 -pthread -Wall -Wextra \
+  -isystem vendor/transformer-vm/transformer_vm/attention -Ibuild-out "$@" engine/tmk_engine.cpp; }
+engine -o build-out/tmk_engine.new
+if uv run python -m tmk.fuse build-out/microkernel.bin --hash "$(build-out/tmk_engine.new build-out/microkernel.bin --circuit-hash)" \
+    --out build-out/tmk_circuit.h; then
+  engine -DTMK_FUSED -o build-out/tmk_engine.new
+else
+  echo "  WARNING: these weights do not compile to a circuit; the engine falls back to the generic sparse path" >&2
+fi
+mv build-out/tmk_engine.new build-out/tmk_engine
 echo "done: build-out/microkernel.bin, build-out/tmk_engine"

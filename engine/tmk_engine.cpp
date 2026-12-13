@@ -22,8 +22,14 @@
  *                   stats line, then blocks reading one line from stdin
  *                   (EOF = byte 0 = end of session). At halt: 0x04 + JSON.
  *   - --input FILE : non-interactive input bytes for wait_input (then 0).
- *   - knot fast path (default; --no-fastpath = dense): cursor-ROM knot neurons
+ *   - fused circuit  (default when the engine was built with tmk_circuit.h and the model's non-ROM weights hash to
+ *                   TMK_CIRCUIT_HASH; --no-fused disables): the same weights as straight-line integer code with
+ *                   O(1) table lookups, see fused.h. '--circuit-hash' prints the model's hash and exits.
+ *   - knot fast path (--no-fused; --no-fastpath = dense): cursor-ROM knot neurons
  *                   are evaluated with int64 prefix sums + a binary search.
+ *   - DMA            : '\\x01peek <addr> <len>' reads kernel RAM (hex), '\\x01poke <file>' writes it, at a wait point and with
+ *                   no token generated: the (address, byte) pairs go straight into the RAM attention head's table.
+ *                   <file> = records of u32 addr, u32 len, bytes (little endian).
  *   - watchdog     : --max-tokens/--timeout-ms (batch), --turn-max-tokens/--turn-timeout-ms or
  *                   '\\x01limit T MS' (interactive, per turn: abort = restore the turn's KV snapshot);
  *                   '\\x01restore' undoes the last armed turn. See "watchdog (Phase 3.5)" below.
@@ -47,6 +53,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -57,6 +64,9 @@
 
 #include "hull2d_cht.h"
 #include "fast_head.h"
+#ifdef TMK_FUSED
+#include "fused.h"
+#endif
 
 using Clock = std::chrono::steady_clock;
 static double secs(Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double>(b - a).count(); }
@@ -92,6 +102,7 @@ struct SLayer {
 };
 
 static bool g_fastpath = true;
+static bool g_fused = true;   // compiled circuit (fused.h) when it was built from this model's non-ROM weights; --no-fused disables
 // --snap (default on with the fast path; --no-snap disables): the cursor is an integer by construction (the hull
 // average sum/count * count); its float residue d (|d| ~ 1e-12, growing with the PC) only feeds the d*slope term,
 // which puts ~d*|dImm| (~1e-8) of noise on the immediate column -> memory/local addresses -> the LATEST tie-break
@@ -503,6 +514,35 @@ struct TurnSnap {
     uint32_t last4[4] = {0, 0, 0, 0};
 };
 
+// ---------------------------------------------------------------- RAM head (DMA)
+// The RAM lookup is the one LATEST head that also stores its own key (value column j = the write address K, key x = 2K), so a
+// read can tell a hit from the nearest address. v[1 - j] is the byte.
+struct RamHead { int l = -1, h = -1, j = 0; };
+static RamHead find_ram(const Model& m) {
+    RamHead r; int found = 0, D = m.D;
+    auto row = [&](const CSR& c, int i, double k) { std::vector<std::pair<int, double>> v; for (int q = c.ptr[i]; q < c.ptr[i + 1]; q++) v.push_back({c.col[q], c.val[q] * k}); return v; };
+    for (int l = 0; l < m.L; l++) for (int h = 0; h < m.H; h++) {
+        if (m.head_tb.empty() || m.head_tb[l][h] != TieBreak::LATEST) continue;
+        const CSR& c = m.ly[l].qkv; int kx = D + 2 * h, v = 2 * D + 2 * h;
+        if (c.ptr[v] == c.ptr[v + 1] || c.ptr[v + 1] == c.ptr[v + 2]) continue;
+        for (int j = 0; j < 2; j++) if (row(c, kx, 1.0) == row(c, v + j, 2.0)) { r.l = l; r.h = h; r.j = j; found++; }
+    }
+    return found == 1 ? r : RamHead{};
+}
+static int ram_peek(const FastHead& hd, const RamHead& r, long long addr) {
+    double q[2] = {(double)addr, 1.0}, o[2] = {0, 0};
+    if (!hd.query(q, TieBreak::LATEST, o) || o[r.j] != (double)addr) return 0;   // never written
+    return (int)o[1 - r.j] & 255;
+}
+static void ram_poke(FastHead& hd, const RamHead& r, long long addr, int byte, int seq) {
+    double v[2]; v[r.j] = (double)addr; v[1 - r.j] = byte;
+    HullMeta meta; meta.add(v, seq);
+    if (!hd.upper.set_meta(2.0 * (double)addr, meta)) {   // new address: the oldest possible recency, so any later store wins
+        double k[2] = {2.0 * (double)addr, -(double)addr * (double)addr};
+        hd.insert(k, v, seq);
+    }
+}
+
 // ---------------------------------------------------------------- post-boot checkpoint (Issue #8)
 // --boot-checkpoint PATH (interactive): if PATH holds a checkpoint whose key matches (model + program size/mtime,
 // boot prompt, engine format), the session resumes at the first wait_input point without running boot(); otherwise the
@@ -513,7 +553,9 @@ struct TurnSnap {
 // Serialisation goes through an in-memory buffer so the whole body is covered by a trailing 64-bit checksum (word-wise
 // multiply/rotate mix: ~GB/s, so it does not eat the boot-time win) and every length is bounds-checked against the bytes
 // that are actually left before anything is allocated. Any problem -> ckpt_load returns false and the engine boots normally.
-static std::string g_ckpt_path, g_ckpt_key;
+// --mount-checkpoint TAG PATH: the same file format with TAG in the key, written on request ('\x01save TAG PATH', after a DMA
+// mount). It is tried before --boot-checkpoint; the host names it by (base ABI hash, user-fs hash).
+static std::string g_ckpt_path, g_ckpt_key, g_mount_tag, g_mount_path;
 static uint64_t ckpt_hash(const char* p, size_t n) {
     const uint64_t C1 = 0x9E3779B185EBCA87ull, C2 = 0xC2B2AE3D27D4EB4Full;
     uint64_t h = 0x2545F4914F6CDD1Dull ^ (uint64_t)n; size_t i = 0;
@@ -547,26 +589,77 @@ static bool r_half(CkptRd& r, FastHalf& h) {
     return true;
 }
 struct CkptState { size_t pos; int seq, generated; long cursor; char at_start, awaiting; uint32_t last4[4]; };
-static void ckpt_save(const std::vector<int>& ids, const std::vector<FastHead>& hulls, const CkptState& st) {
-    std::string tmp = g_ckpt_path + ".tmp." + std::to_string((long)getpid());
+static std::string circuit_hash(const Model& m) {   // everything the circuit was compiled from: all weights but the ROM knots
+    std::string b; auto put = [&](const void* p, size_t n) { b.append((const char*)p, n); };
+    auto vec = [&](const auto& v) { uint64_t n = v.size(); put(&n, 8); put(v.data(), n * sizeof(v[0])); };
+    int dims[6] = {m.V, m.D, m.L, m.H, m.stop, 1}; put(dims, sizeof dims);
+    for (auto& n : m.name) { b += n; b.push_back('\n'); }
+    vec(m.emb);
+    for (int l = 0; l < m.L; l++) {
+        const SLayer& s = m.ly[l];
+        for (const CSR* c : {&s.qkv, &s.out}) { vec(c->val); vec(c->col); vec(c->ptr); }
+        for (auto& n : s.rest) { int k[3] = {n.a1 - n.a0, n.b1 - n.b0, n.o1 - n.o0}; put(k, sizeof k); put(&s.nval[n.a0], 8 * (size_t)(n.o1 - n.a0 == k[0] + k[1] + k[2] ? n.o1 - n.a0 : n.b1 - n.a0));
+            put(&s.ncol[n.a0], 4 * (size_t)(n.b1 - n.a0)); put(&s.ncol[n.o0], 4 * (size_t)k[2]); }
+        auto cols = s.kb.cols; std::sort(cols.begin(), cols.end()); int kb[3] = {s.kb.on, s.kb.in, s.kb.one}; put(kb, sizeof kb); vec(cols);
+    }
+    vec(m.head.val); vec(m.head.col); vec(m.head.ptr);
+    for (auto& t : m.head_tb) for (auto x : t) b.push_back(x == TieBreak::LATEST);
+    char o[17]; snprintf(o, sizeof o, "%016llx", (unsigned long long)ckpt_hash(b.data(), b.size()));
+    return o;
+}
+#ifdef TMK_FUSED
+static const KnotBlock* rom_of(const Model& m) { const KnotBlock* k = nullptr; for (auto& s : m.ly) if (s.kb.on) { if (k) return nullptr; k = &s.kb; } return k; }
+static bool fused_rom(const Model& m, std::vector<Fused::Rom>& rom) { const KnotBlock* k = rom_of(m); return k && circuit_hash(m) == TMK_CIRCUIT_HASH && Fused::make_rom(*k, rom); }
+static void w_fused(CkptBuf& o, const Fused& f) {
+    for (auto x : f.reg) wp(o, x);
+    for (auto x : f.sum) wp(o, x);
+    for (int g = 0; g < TMK_NMAP; g++) {
+        std::vector<i64> k; std::vector<Fused::E2> e;
+        for (i64 q = f.lo[g]; q <= f.hi[g]; q++) { auto x = f.load(g, q); if (x.at) { k.push_back(q); e.push_back(x); } }
+        for (auto& p : f.far[g]) { k.push_back(p.first); e.push_back(p.second); }
+        wv(o, k); wv(o, e);
+    }
+}
+static bool r_fused(CkptRd& r, Fused& f, const std::vector<int>& ids) {   // the position tables are token features: rebuilt from ids
+    for (auto& x : f.reg) if (!rp(r, x)) return false;
+    for (auto& x : f.sum) if (!rp(r, x)) return false;
+    for (int g = 0; g < TMK_NMAP; g++) {
+        std::vector<i64> k; std::vector<Fused::E2> e;
+        if (!rv(r, k) || !rv(r, e) || k.size() != e.size()) return false;
+        for (size_t i = 0; i < k.size(); i++) { if (e[i].at < 1 || (size_t)e[i].at > ids.size()) return false; f.store(g, k[i], e[i]); }
+    }
+    for (size_t pos = 0; pos + 1 < ids.size(); pos++) f.put_hist(ids[pos], (i64)pos);
+    return true;
+}
+#else
+struct Fused { static constexpr int none = 0; void arm() {} void disarm() {} void restore() {} int peek(long long) { return 0; } void poke(long long, int, long long) {} };
+static void w_fused(CkptBuf&, const Fused&) {}
+static bool r_fused(CkptRd&, Fused&, const std::vector<int>&) { return false; }
+#endif
+
+static bool ckpt_save(const std::string& path, const std::string& ckey, const std::vector<int>& ids, const std::vector<FastHead>& hulls, const Fused* fx, const CkptState& st) {
+    std::string tmp = path + ".tmp." + std::to_string((long)getpid());
     CkptBuf o;
     try {
-        wv(o, std::vector<char>(g_ckpt_key.begin(), g_ckpt_key.end())); wp(o, st); wv(o, ids);
+        wv(o, std::vector<char>(ckey.begin(), ckey.end())); wp(o, st); wv(o, ids);
+        if (fx) w_fused(o, *fx);
         uint64_t nh = hulls.size(); wp(o, nh);
         for (auto& h : hulls) { wp(o, h.global); wp(o, h.left_meta); wp(o, h.right_meta); wp(o, h.min_kx); wp(o, h.max_kx); wp(o, h.n); w_half(o, h.upper); w_half(o, h.lower); }
         const char end[8] = {'T', 'M', 'K', 'C', 'K', 'E', 'N', 'D'}; o.b.append(end, 8);
         uint64_t hsh = ckpt_hash(o.b.data(), o.b.size()); wp(o, hsh);
-    } catch (...) { return; }
-    FILE* f = fopen(tmp.c_str(), "wb"); if (!f) return;
+    } catch (...) { return false; }
+    FILE* f = fopen(tmp.c_str(), "wb"); if (!f) return false;
     bool ok = fwrite(o.b.data(), 1, o.b.size(), f) == o.b.size();
     ok = (fflush(f) == 0) && ok; ok = !ferror(f) && ok; ok = (fclose(f) == 0) && ok;
-    if (ok && rename(tmp.c_str(), g_ckpt_path.c_str()) == 0) return;
+    if (ok && rename(tmp.c_str(), path.c_str()) == 0) return true;
     unlink(tmp.c_str());
+    return false;
 }
-// V = vocabulary size (every stored token id must be < V). The caller's ids/hulls are only touched on full success.
-static bool ckpt_load(std::vector<int>& ids, std::vector<FastHead>& hulls, CkptState& st, int V) {
+// V = vocabulary size (every stored token id must be < V). The caller's ids/hulls are only touched on full success; after a
+// failed load with a circuit (fx) the caller starts from a fresh Fused.
+static bool ckpt_load(const std::string& path, const std::string& ckey, std::vector<int>& ids, std::vector<FastHead>& hulls, Fused* fx, CkptState& st, int V) {
     try {
-        FILE* f = fopen(g_ckpt_path.c_str(), "rb"); if (!f) return false;
+        FILE* f = fopen(path.c_str(), "rb"); if (!f) return false;
         std::string buf; bool ok = false;
         struct stat sb;
         if (fstat(fileno(f), &sb) == 0 && S_ISREG(sb.st_mode) && sb.st_size > 8 && (uint64_t)sb.st_size < (1ull << 40)) {
@@ -579,9 +672,11 @@ static bool ckpt_load(std::vector<int>& ids, std::vector<FastHead>& hulls, CkptS
         if (ckpt_hash(buf.data(), buf.size() - 8) != want) return false;          // bit-flip / truncation / garbage
         CkptRd r{buf.data(), buf.data() + buf.size() - 8};
         std::vector<char> key; std::vector<int> nids; CkptState nst; uint64_t nh = 0;
-        if (!(rv(r, key) && std::string(key.begin(), key.end()) == g_ckpt_key && rp(r, nst) && rv(r, nids) && rp(r, nh) && nh == hulls.size())) return false;
+        if (!(rv(r, key) && std::string(key.begin(), key.end()) == ckey && rp(r, nst) && rv(r, nids))) return false;
         if (nst.pos + 1 != nids.size() || nst.at_start < 0 || nst.at_start > 1 || nst.awaiting < 0 || nst.awaiting > 1) return false;
         for (int id : nids) if (id < 0 || id >= V) return false;
+        if (fx && !r_fused(r, *fx, nids)) return false;
+        if (!rp(r, nh) || nh != hulls.size()) return false;
         std::vector<FastHead> nhulls((size_t)nh);
         for (auto& h : nhulls) {
             if (!(rp(r, h.global) && rp(r, h.left_meta) && rp(r, h.right_meta) && rp(r, h.min_kx) && rp(r, h.max_kx) && rp(r, h.n) && r_half(r, h.upper) && r_half(r, h.lower))) return false;
@@ -593,9 +688,22 @@ static bool ckpt_load(std::vector<int>& ids, std::vector<FastHead>& hulls, CkptS
     } catch (...) { return false; }
 }
 
+#ifdef TMK_FUSED
+static std::vector<Fused::Rom> g_rom;   // non-empty: sessions run the compiled circuit
+#endif
+
 static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, int threads, int par_min, bool stream, LiveIO* io = nullptr) {
     int D = m.D, L = m.L, H = m.H;
-    std::vector<FastHead> hulls(L * H);
+    std::unique_ptr<Fused> fx;                       // the compiled circuit; null = generic sparse engine
+    auto make_fused = [&]() {
+#ifdef TMK_FUSED
+        if (g_rom.empty()) return;
+        fx.reset(new Fused(ids.size() + (size_t)std::min<long>(max_gen, 50000000) + 8)); fx->rom = g_rom;
+#endif
+    };
+    make_fused();
+    std::vector<FastHead> hulls(fx ? 0 : L * H);
+    const RamHead ram = io && io->interactive && !fx ? find_ram(m) : RamHead{};
     // dead heads: no value rows -> every value is +0.0 -> the head's output is +0.0 at every position (exact)
     std::vector<char> dead(L * H, 0);
     for (int l = 0; l < L; l++) for (int hh = 0; hh < H; hh++) {
@@ -616,21 +724,28 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
     long aborts = 0; double snap_seconds = 0;
     auto restore = [&](size_t& pos) {
         for (auto& hd : hulls) hd.restore();
+        if (fx) fx->restore();
         ids.resize(snap.ids_n); seq = snap.seq; r.generated = snap.generated; cursor = snap.cursor;
         at_start = snap.at_start; awaiting = snap.awaiting; for (int i = 0; i < 4; i++) last4[i] = snap.last4[i]; pos = snap.pos;
         io->input.clear(); io->in_pos = 0; gen_mark = r.generated;
     };
+    auto drop_snap = [&]() { if (snap.valid) { for (auto& hd : hulls) hd.disarm(); if (fx) fx->disarm(); } snap.valid = false; };
     bool resume = false; long emitted = 0; size_t pos0 = 0; double ckpt_seconds = 0; const char* ckpt_state = "off";
-    if (io && io->interactive && !g_ckpt_path.empty()) {
+    const bool ckpt = io && io->interactive && !g_ckpt_path.empty();
+    if (ckpt || (io && io->interactive && !g_mount_path.empty())) {
         auto c0 = Clock::now(); CkptState st;
-        if (ckpt_load(ids, hulls, st, m.V)) {
+        bool mounted = !g_mount_path.empty() && ckpt_load(g_mount_path, g_ckpt_key + " mount " + g_mount_tag, ids, hulls, fx.get(), st, m.V);
+        if (!mounted && fx && !g_mount_path.empty()) make_fused();
+        if (mounted || (ckpt && ckpt_load(g_ckpt_path, g_ckpt_key, ids, hulls, fx.get(), st, m.V))) {
             resume = true; pos0 = st.pos; seq = st.seq; r.generated = st.generated; cursor = st.cursor;
             at_start = st.at_start; awaiting = st.awaiting; for (int i = 0; i < 4; i++) last4[i] = st.last4[i];
-            ckpt_state = "loaded";
-        } else ckpt_state = "miss";
+            ckpt_state = mounted ? "mounted" : "loaded";
+        } else { ckpt_state = "miss"; if (fx) make_fused(); }
         ckpt_seconds = secs(c0, Clock::now());
     }
+    auto state = [&](size_t pos) { return CkptState{pos, seq, r.generated, cursor, (char)at_start, (char)awaiting, {last4[0], last4[1], last4[2], last4[3]}}; };
     for (size_t pos = pos0; pos < ids.size(); pos++) {
+      int next = 0;
       if (!resume) {
         if (io) {
             const Tok& t = io->tk[ids[pos]];
@@ -646,6 +761,10 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
             if (t.out >= 0 && t.out != 5 && io->interactive) { fputc(t.out, stdout); emitted++; }
             if (t.out == 5 && !awaiting && io->interactive) { fputc(0x1a, stdout); emitted++; }  // user data 0x05 -> SUB, never a wait signal
         }
+#ifdef TMK_FUSED
+        if (fx) { if (pos) next = fx->step(ids[pos], (i64)pos); else { fx->put_hist(ids[0], 0); fx->start(); } }
+        else {
+#endif
         const double* e = m.emb.data() + (size_t)ids[pos] * D;
         std::copy(e, e + D, x.data());
         x[0] += pos; x[1] += 1.0 / std::log(2.0) - 1.0 / std::log((double)(pos + 2)); x[2] += (double)pos * pos;
@@ -681,18 +800,22 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
             }
             for (int i = 0; i < D; i++) x[i] += fo[i];
         }
+#ifdef TMK_FUSED
+        }
+#endif
       }
         if (pos + 1 == ids.size()) {
-            int best = 0;
+            int best = next;
           if (!resume) {
             if (r.generated >= max_gen) { r.aborted = "max_tokens"; break; }
-            if (g_timeout_ms > 0 && !(io && io->interactive) && secs(t0, Clock::now()) * 1000.0 > (double)g_timeout_ms) { r.aborted = "timeout"; break; }
+            if (g_timeout_ms > 0 && (pos & 63) == 0 && !(io && io->interactive) && secs(t0, Clock::now()) * 1000.0 > (double)g_timeout_ms) { r.aborted = "timeout"; break; }
             if (turn_armed && snap.valid) {
                 const char* why = nullptr;
                 if (g_turn_max_tokens > 0 && r.generated - turn_gen0 >= g_turn_max_tokens) why = "max_tokens";
-                else if (g_turn_timeout_ms > 0 && secs(turn_t0, Clock::now()) * 1000.0 > (double)g_turn_timeout_ms) why = "timeout";
+                else if (g_turn_timeout_ms > 0 && (pos & 63) == 0 && secs(turn_t0, Clock::now()) * 1000.0 > (double)g_turn_timeout_ms) why = "timeout";
                 if (why) { abort_why = why; aborts++; turn_armed = false; restore(pos); }
             }
+            if (!fx) {
             double bs = -1e300;
             std::fill(hsc.begin(), hsc.end(), 0.0);
             for (int c = 0; c < D; c++) {
@@ -700,14 +823,14 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
                 for (int kk = m.hc_ptr[c]; kk < m.hc_ptr[c + 1]; kk++) hsc[m.hc_row[kk]] += m.hc_val[kk] * xc;
             }
             for (int i = 0; i < m.head.rows; i++) { double sc = hsc[i]; if (sc > bs) { bs = sc; best = i; } }
+            }
           }
             if (io && awaiting && at_start && cursor >= 0 && cursor < (long)io->store8.size() && io->store8[cursor]) {
                 // wait_input: inject the next host byte as this store8's value token
                 if (io->in_pos >= io->input.size() && io->interactive) {
                     if (io->waits == 0 && !resume && emitted == 0 && !g_ckpt_path.empty()) {
                         auto c0 = Clock::now();
-                        CkptState st{pos, seq, r.generated, cursor, (char)at_start, (char)awaiting, {last4[0], last4[1], last4[2], last4[3]}};
-                        ckpt_save(ids, hulls, st); ckpt_state = "saved"; ckpt_seconds += secs(c0, Clock::now());
+                        ckpt_save(g_ckpt_path, g_ckpt_key, ids, hulls, fx.get(), state(pos)); ckpt_state = "saved"; ckpt_seconds += secs(c0, Clock::now());
                     }
                     auto b0 = Clock::now();
                     fputc(5, stdout);
@@ -735,6 +858,9 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
                             try { ok = apply_splice(mm, *io, line.substr(8), u, why, &g, &nk); }
                             catch (const std::bad_alloc&) { why = "out of memory (bad_alloc); splice rolled back"; ok = false; }
                             catch (const std::exception& ex) { why = std::string("exception: ") + ex.what(); ok = false; }
+#ifdef TMK_FUSED
+                            if (ok && fx && !fused_rom(mm, fx->rom)) { why = "the spliced weights do not fit the compiled circuit"; ok = false; }
+#endif
                             if (ok) {
                                 g_undo.push_back(std::move(u));
                                 long l2 = 0; for (auto& sl : mm.ly) l2 = std::max<long>(l2, (long)sl.nr.size());
@@ -742,11 +868,17 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
                                        g, io->ops.size(), nk, l2, ids.size(), secs(s0, Clock::now()));
                             } else {
                                 if (!u.ops.empty()) undo_splice(mm, *io, u);  // only if the record got past its header checks
+#ifdef TMK_FUSED
+                                if (fx) fused_rom(mm, fx->rom);
+#endif
                                 printf("{\"ok\": false, \"error\": \"%s\"}\n", json_escape(why).c_str());
                             }
                         } else if (line == "\x01rollback") {
                             if (g_undo.empty()) printf("{\"ok\": false, \"error\": \"nothing to roll back\"}\n");
                             else { int g = g_undo.back().gen; undo_splice(mm, *io, g_undo.back()); g_undo.pop_back();
+#ifdef TMK_FUSED
+                                   if (fx) fused_rom(mm, fx->rom);
+#endif
                                    printf("{\"ok\": true, \"rolled_back\": %d, \"program_n\": %zu}\n", g, io->ops.size()); }
                         } else if (line.compare(1, 6, "limit ") == 0) {
                             long a = 0, b = 0;
@@ -756,8 +888,39 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
                             } else printf("{\"ok\": false, \"error\": \"usage: limit <tokens> <ms>\"}\n");
                         } else if (line == "\x01restore") {
                             if (!snap.valid) printf("{\"ok\": false, \"error\": \"no turn snapshot (watchdog not armed)\"}\n");
-                            else { long drop = (long)ids.size() - (long)snap.ids_n; restore(pos); snap.valid = false; for (auto& hd : hulls) hd.disarm();
+                            else { long drop = (long)ids.size() - (long)snap.ids_n; restore(pos); drop_snap();
                                    printf("{\"ok\": true, \"restored_context\": %zu, \"dropped_tokens\": %ld}\n", ids.size(), drop); }
+                        } else if (line.compare(1, 5, "peek ") == 0) {
+                            long long a = 0, n = 0;
+                            if (sscanf(line.c_str() + 6, "%lld %lld", &a, &n) != 2 || a < 0 || n < 0 || n > (1 << 24) || (!fx && ram.l < 0)) printf("{\"ok\": false, \"error\": \"peek: bad range or no RAM head\"}\n");
+                            else {
+                                std::string hex; hex.reserve((size_t)n * 2); const char* dig = "0123456789abcdef";
+                                for (long long i = 0; i < n; i++) { int b = fx ? fx->peek(a + i) : ram_peek(hulls[ram.l * H + ram.h], ram, a + i); hex.push_back(dig[b >> 4]); hex.push_back(dig[b & 15]); }
+                                printf("{\"ok\": true, \"hex\": \"%s\"}\n", hex.c_str());
+                            }
+                        } else if (line.compare(1, 5, "poke ") == 0) {
+                            std::ifstream f(line.substr(6), std::ios::binary); std::string b((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+                            std::vector<std::pair<uint32_t, std::pair<size_t, uint32_t>>> recs; size_t o = 0, total = 0; bool ok = f.is_open() && (fx || ram.l >= 0);   // parsed whole before anything is written
+                            while (ok && o < b.size()) {
+                                uint32_t h[2]; if (b.size() - o < 8) { ok = false; break; }
+                                memcpy(h, b.data() + o, 8); o += 8;
+                                if (h[1] > b.size() - o || (uint64_t)h[0] + h[1] > (1u << 24)) { ok = false; break; }
+                                recs.push_back({h[0], {o, h[1]}}); o += h[1]; total += h[1];
+                            }
+                            if (!ok) printf("{\"ok\": false, \"error\": \"poke: bad file or no RAM head\"}\n");
+                            else {
+                                drop_snap();                        // the last turn can no longer be undone
+                                for (auto& q : recs) for (uint32_t i = 0; i < q.second.second; i++) {
+                                    int v = (unsigned char)b[q.second.first + i];
+                                    if (fx) fx->poke(q.first + i, v, (long long)pos); else ram_poke(hulls[ram.l * H + ram.h], ram, q.first + i, v, seq - 1);
+                                }
+                                printf("{\"ok\": true, \"bytes\": %zu, \"seconds\": %.6f}\n", total, secs(s0, Clock::now()));
+                            }
+                        } else if (line.compare(1, 5, "save ") == 0) {       // save <tag> <path>: a checkpoint --mount-checkpoint <tag> <path> resumes
+                            size_t sp = line.find(' ', 6);
+                            bool ok = sp != std::string::npos && !g_ckpt_key.empty() && g_undo.empty()
+                                      && ckpt_save(line.substr(sp + 1), g_ckpt_key + " mount " + line.substr(6, sp - 6), ids, hulls, fx.get(), state(pos));
+                            printf("{\"ok\": %s, \"seconds\": %.6f}\n", ok ? "true" : "false", secs(s0, Clock::now()));
                         } else printf("{\"ok\": false, \"error\": \"unknown meta command\"}\n");
                         fflush(stdout);
                     }
@@ -766,12 +929,13 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
                     if (!eof && (g_turn_max_tokens > 0 || g_turn_timeout_ms > 0)) {   // arm: snapshot the state at this wait point
                         auto c0 = Clock::now();
                         for (auto& hd : hulls) { hd.disarm(); hd.arm(); }
+                        if (fx) fx->arm();
                         snap.pos = pos; snap.ids_n = ids.size(); snap.seq = seq; snap.generated = r.generated;
                         snap.cursor = cursor; snap.at_start = at_start; snap.awaiting = awaiting;
                         for (int i = 0; i < 4; i++) snap.last4[i] = last4[i];
                         snap.valid = true; turn_armed = true; turn_gen0 = r.generated; turn_t0 = Clock::now();
                         snap_seconds = secs(c0, turn_t0);
-                    } else { if (snap.valid) for (auto& hd : hulls) hd.disarm(); snap.valid = false; }
+                    } else drop_snap();
                     auto b1 = Clock::now(); blocked += secs(b0, b1); seg0 = b1; gen_mark = r.generated;
                 }
                 int v = io->in_pos < io->input.size() ? (unsigned char)io->input[io->in_pos++] : 0;
@@ -805,8 +969,8 @@ static Result run_session(const Model& m, std::vector<int>& ids, long max_gen, i
 }
 
 int main(int argc, char** argv) {
-    if (argc < 4) { fprintf(stderr, "usage: %s model.bin [--threads N] [--jobs N] [--max-gen N] [--par-min N] [--stream] in.tok out.trace ...\n", argv[0]); return 1; }
-    int threads = 1, jobs = 1, par_min = 1024; long max_gen = 50000000; bool stream = false, interactive = false;
+    if (argc < 3) { fprintf(stderr, "usage: %s model.bin [--threads N] [--jobs N] [--max-gen N] [--par-min N] [--stream] in.tok out.trace ...\n", argv[0]); return 1; }
+    int threads = 1, jobs = 1, par_min = 1024; long max_gen = 50000000; bool stream = false, interactive = false, print_hash = false;
     std::string program, input_file;
     std::vector<std::pair<std::string, std::string>> io;
     std::vector<std::string> pos;
@@ -825,6 +989,9 @@ int main(int argc, char** argv) {
         else if (a == "--input") input_file = argv[++i];
         else if (a == "--no-fastpath") g_fastpath = false;
         else if (a == "--no-snap") g_snap = false;
+        else if (a == "--no-fused") g_fused = false;
+        else if (a == "--circuit-hash") print_hash = true;
+        else if (a == "--mount-checkpoint" && i + 2 < argc) { g_mount_tag = argv[++i]; g_mount_path = argv[++i]; }
         else if (a == "--boot-checkpoint") g_ckpt_path = argv[++i];
         else pos.push_back(a);
     }
@@ -835,15 +1002,20 @@ int main(int argc, char** argv) {
     Model m; load(m, argv[1]);
     long knot_blocks = 0;
     for (auto& s : m.ly) { build_knots(s); knot_blocks += s.kb.on; }
+    if (print_hash) { printf("%s\n", circuit_hash(m).c_str()); return 0; }
+    std::string circuit = "none";
+#ifdef TMK_FUSED
+    if (g_fused && g_fastpath && g_snap && fused_rom(m, g_rom)) circuit = TMK_CIRCUIT_HASH; else g_rom.clear();
+#endif
     double tload = secs(tl, Clock::now());
     long neurons = 0; for (auto& s : m.ly) neurons += s.nr.size();
     if (interactive && (program.empty() || io.size() != 1)) { fprintf(stderr, "--interactive needs --program and exactly one in.tok out.trace pair\n"); return 1; }
-    if (interactive && !g_ckpt_path.empty()) {   // checkpoint key: format, model + program identity, boot prompt
+    if (interactive) {   // checkpoint key: format, model + program identity, boot prompt
         auto ident = [](const std::string& p) { struct stat sb; if (stat(p.c_str(), &sb) != 0) return std::string("missing"); return std::to_string((long long)sb.st_size) + ":" + std::to_string((long long)sb.st_mtim.tv_sec) + "." + std::to_string((long long)sb.st_mtim.tv_nsec); };
         std::ifstream tf(io[0].first); std::string tokf((std::istreambuf_iterator<char>(tf)), std::istreambuf_iterator<char>());
         std::ifstream pf(program); std::string progf((std::istreambuf_iterator<char>(pf)), std::istreambuf_iterator<char>());
-        g_ckpt_key = "TMKCKPT2 engine " + ident("/proc/self/exe") + " model " + ident(argv[1]) + " program " + ident(program) + " " + sha256_hex(progf) + " boot " + sha256_hex(tokf)
-                   + " snap " + std::to_string(g_snap) + " fast " + std::to_string(g_fastpath) + " dims " + std::to_string(m.V) + "x" + std::to_string(m.D) + "x" + std::to_string(m.L) + "x" + std::to_string(m.H);
+        g_ckpt_key = "TMKCKPT3 engine " + ident("/proc/self/exe") + " model " + ident(argv[1]) + " program " + ident(program) + " " + sha256_hex(progf) + " boot " + sha256_hex(tokf)
+                   + " snap " + std::to_string(g_snap) + " fast " + std::to_string(g_fastpath) + " circuit " + circuit + " dims " + std::to_string(m.V) + "x" + std::to_string(m.D) + "x" + std::to_string(m.L) + "x" + std::to_string(m.H);
     }
     if (interactive) {   // one live session; no banner on stdout (stdout carries kernel output)
         LiveIO lio; lio.interactive = true; load_program_ops(lio, program.c_str()); classify(lio, m);
@@ -861,8 +1033,8 @@ int main(int argc, char** argv) {
         load_program_ops(batch_io, program.c_str()); classify(batch_io, m);
         if (!input_file.empty()) { std::ifstream fi(input_file, std::ios::binary); batch_io.input.assign(std::istreambuf_iterator<char>(fi), std::istreambuf_iterator<char>()); }
     }
-    printf("{\"model\": {\"vocab\": %d, \"d_model\": %d, \"layers\": %d, \"heads\": %d, \"d_ffn\": %d, \"live_neurons\": %ld, \"sparse_nnz\": %ld, \"load_seconds\": %.3f, \"fastpath\": %s, \"snap\": %s, \"knot_blocks\": %ld}}\n",
-           m.V, m.D, m.L, m.H, m.F, neurons, m.nnz, tload, g_fastpath ? "true" : "false", g_snap && g_fastpath ? "true" : "false", knot_blocks);
+    printf("{\"model\": {\"vocab\": %d, \"d_model\": %d, \"layers\": %d, \"heads\": %d, \"d_ffn\": %d, \"live_neurons\": %ld, \"sparse_nnz\": %ld, \"load_seconds\": %.3f, \"circuit\": \"%s\", \"fastpath\": %s, \"snap\": %s, \"knot_blocks\": %ld}}\n",
+           m.V, m.D, m.L, m.H, m.F, neurons, m.nnz, tload, circuit.c_str(), g_fastpath ? "true" : "false", g_snap && g_fastpath ? "true" : "false", knot_blocks);
     fflush(stdout);
 
     std::atomic<int> next{0};
