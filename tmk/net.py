@@ -76,12 +76,13 @@ def on_allowlist(host, allow):
 
 
 class Net:
-    """`allow`: host names that may resolve to non-public addresses (and the only ones a brain may fetch). The remaining keywords
-    are the caps, and the resolver and connector (tests inject their own; there is no other use for them)."""
+    """`allow`: host names that may resolve to non-public addresses (and the only ones a brain may fetch). `hosts`: the policy's
+    allowlist, None = any host; when it is a tuple, no fetch of anybody (a typed curl too) goes to a host outside it, on any redirect hop.
+    The remaining keywords are the caps, and the resolver and connector (tests inject their own; there is no other use for them)."""
 
-    def __init__(self, allow=(), *, max_bytes=MAX_BYTES, timeout=TIMEOUT, max_redirects=MAX_REDIRECTS, resolve=_resolve,
+    def __init__(self, allow=(), hosts=None, *, max_bytes=MAX_BYTES, timeout=TIMEOUT, max_redirects=MAX_REDIRECTS, resolve=_resolve,
                  connect=_connect, clock=time.monotonic):
-        self.allow = tuple(allow)
+        self.allow, self.hosts = tuple(allow), None if hosts is None else tuple(hosts)
         self.max_bytes, self.timeout, self.max_redirects = max_bytes, timeout, max_redirects
         self._resolve, self._connect, self._clock = resolve, connect, clock
 
@@ -105,6 +106,8 @@ class Net:
     def _get(self, url, allowlist_only, left):
         """One hop: (Response, None), or (None, next url) on a redirect."""
         host, port, tls, target = self._parse(url)
+        if self.hosts is not None and not on_allowlist(host, self.hosts):
+            raise NetError(f"{host} is not a host the policy allows")
         listed = on_allowlist(host, self.allow)
         if allowlist_only and not listed:
             raise NetError(f"{host} is not on the allowlist")

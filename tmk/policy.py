@@ -132,7 +132,7 @@ class Policy:
     read: tuple[str, ...]       # ramfs folders a brain's shell lines may read ("/" = all)
     write: tuple[str, ...]      # ... may create, change or remove
     net: str                    # "public" (any host), "allowlist" (only `hosts`), "off"
-    hosts: tuple[str, ...] | None   # the allowlist; None unless net is "allowlist"
+    hosts: tuple[str, ...] | None   # the allowlist; None unless net is "allowlist" (None there = the hosts given with --net-allow)
     remote_brains: bool         # brains that send the prompt off this machine
     offload: bool               # batches on another machine
     build: bool                 # growing tools: tas, persist, tc-built tools, the evolver
@@ -149,14 +149,14 @@ class Policy:
         put("write", _scope("write", self.write))
         if self.net not in NETS:
             raise PolicyError(f"net must be one of {', '.join(NETS)}")
-        if self.net == "allowlist":
+        if self.net == "allowlist" and self.hosts is not None:
             if isinstance(self.hosts, str) or not isinstance(self.hosts, (list, tuple)) or len(self.hosts) > 256:
                 raise PolicyError("hosts must be a list of at most 256 host names")
             hosts = [_host(h) for h in self.hosts]
             if None in hosts:
                 raise PolicyError("hosts: each one must be a plain host name (no scheme, port, path or wildcard)")
             put("hosts", tuple(sorted(set(hosts))))
-        elif self.hosts is not None:
+        elif self.net != "allowlist" and self.hosts is not None:
             raise PolicyError('hosts is only for net "allowlist"')
         for k in ("remote_brains", "offload", "build"):
             put(k, _flag(k, getattr(self, k)))
@@ -165,9 +165,10 @@ class Policy:
         put("brain_cost", _limit("brain_cost", self.brain_cost, 0, False))
 
     def allows_host(self, host) -> bool:
-        """May the brain fetch from this host name? "public" still leaves the address check of tmk/net.py (no private addresses)."""
+        """May the brain fetch from this host name? "public" still leaves the address check of tmk/net.py (no private addresses). An
+        allowlist with no hosts of its own (strict) names none: the hosts of --net-allow are the caller's to add (tmk/gate.py net_hosts)."""
         h = _host(host)
-        return h is not None and (self.net == "public" or (self.net == "allowlist" and h in self.hosts))
+        return h is not None and (self.net == "public" or (self.net == "allowlist" and h in (self.hosts or ())))
 
     def narrow(self, other: Policy) -> Policy:
         """Never wider than either side, whichever order: scopes intersect, hosts intersect, switches are and-ed, limits take the
@@ -175,8 +176,8 @@ class Policy:
         net = min(self.net, other.net, key=NETS.index)
         hosts = None
         if net == "allowlist":
-            hosts = [set(p.hosts) for p in (self, other) if p.net == "allowlist"]
-            hosts = tuple(set.intersection(*hosts))
+            hosts = [set(p.hosts) for p in (self, other) if p.net == "allowlist" and p.hosts is not None]
+            hosts = tuple(set.intersection(*hosts)) if hosts else None
         return Policy(
             name=self.name if self.name == other.name else f"{self.name}+{other.name}"[:NAME_MAX],
             summary=f"the narrower of {self.name} and {other.name}"[:SUMMARY_MAX],
@@ -240,8 +241,8 @@ _ALL = ("/",)
 CEILING = Policy("ceiling", "the most this build allows: no limits", _ALL, _ALL, "public", None, True, True, True, None, None, None)
 DEV = replace(CEILING, name="dev", summary="what tmk-os does today: everything on, nothing counted")
 STRICT = replace(
-    CEILING, name="strict", summary="writes only /tmp /home /notes /memory, fetches from listed hosts (none yet), no building or offload",
-    write=("/tmp", "/home", "/notes", "/memory"), net="allowlist", hosts=(), offload=False, build=False,
+    CEILING, name="strict", summary="writes only /tmp /home /notes /memory, fetches only from the hosts of --net-allow, no building or offload",
+    write=("/tmp", "/home", "/notes", "/memory"), net="allowlist", hosts=None, offload=False, build=False,
     turn_tokens=10_000_000, brain_calls=200)
 OFFLINE = replace(CEILING, name="offline", summary="nothing leaves this machine: no fetches, no remote brain, no offload",
                   net="off", remote_brains=False, offload=False)
@@ -272,7 +273,9 @@ def _text(value):
 
 def capabilities(policy: Policy) -> tuple[Capability, ...]:
     """One `limit` per field, the example is the value: `:layers` shows the profile with no engine and no brain."""
-    return tuple(Capability("limit", k, f"{k}: {_text(getattr(policy, k))}", about) for k, about in _ABOUT.items())
+    shown = {k: "the hosts of --net-allow" if k == "hosts" and policy.net == "allowlist" and policy.hosts is None else _text(getattr(policy, k))
+             for k in _ABOUT}
+    return tuple(Capability("limit", k, f"{k}: {shown[k]}", about) for k, about in _ABOUT.items())
 
 
 def _path(state):

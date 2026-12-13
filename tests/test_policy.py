@@ -272,17 +272,18 @@ def test_narrow_is_the_meet_of_both_sides():
 def test_ceiling_and_the_profiles():
     assert effect(P.effective(P.STRICT)) == effect(P.STRICT) and P.effective(P.STRICT).name == "strict"
     assert (P.STRICT.write, P.STRICT.net, P.STRICT.hosts, P.STRICT.build, P.STRICT.offload, P.STRICT.turn_tokens, P.STRICT.brain_calls) == (
-        ("/home", "/memory", "/notes", "/tmp"), "allowlist", (), False, False, 10_000_000, 200)
+        ("/home", "/memory", "/notes", "/tmp"), "allowlist", None, False, False, 10_000_000, 200)
     assert (P.OFFLINE.net, P.OFFLINE.remote_brains, P.OFFLINE.offload) == ("off", False, False) and P.OFFLINE.build
     assert effect(P.DEV) == effect(P.CEILING) and set(P.PROFILES) == {"dev", "strict", "offline"}
     assert P.STRICT.narrow(P.OFFLINE).net == "off" and P.STRICT.narrow(P.OFFLINE).hosts is None
+    assert P.STRICT.hosts is None and P.STRICT.narrow(P.replace(P.STRICT, hosts=["a.example"])).hosts == ("a.example",)
     assert not P.STRICT.allows_host("example.com") and P.DEV.allows_host("Example.COM.") and not P.DEV.allows_host("a b")
     assert P.replace(P.STRICT, hosts=["B.example", "a.example"]).allows_host("b.example.")
 
 
 @pytest.mark.parametrize("kw", [
     {"read": "/"}, {"read": ["tmp"]}, {"write": ["/a/../b"]}, {"write": ["/a/."]}, {"read": [1]}, {"net": "lan"}, {"hosts": ["x"]},
-    {"net": "allowlist", "hosts": None}, {"net": "allowlist", "hosts": ["http://x"]}, {"net": "allowlist", "hosts": "x"},
+    {"net": "allowlist", "hosts": ["http://x"]}, {"net": "allowlist", "hosts": "x"},
     {"net": "allowlist", "hosts": ["*.x"]}, {"build": 1}, {"offload": "yes"}, {"turn_tokens": 0}, {"turn_tokens": 1.5},
     {"brain_calls": -1}, {"brain_calls": True}, {"brain_cost": float("nan")}, {"brain_cost": -0.1}, {"brain_cost": "1"},
     {"name": ""}, {"name": "x" * 65}, {"summary": "a\nb"}, {"summary": "x" * 241}, {"name": 3},
