@@ -108,6 +108,16 @@ def kernel_parse(seg):
     return stages, targets, writes
 
 
+def calls(cmds, tool):
+    """True when one of the command lines runs `tool` as a command (a stage of a pipeline, any ';' segment), as the kernel parses it."""
+    for c in cmds:
+        for seg in shell_segments(c):
+            parsed = kernel_parse(seg)
+            if parsed and any(st and st[0] == tool for st in parsed[0]):
+                return True
+    return False
+
+
 def _word(seg, i):
     """One kernel word starting at i (a double-quoted word may hold spaces; backslash escapes only '"' and '\\')."""
     n, out = len(seg), []

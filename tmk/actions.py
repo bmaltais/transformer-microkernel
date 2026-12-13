@@ -7,7 +7,9 @@ executes anything; tmk/cockpit.py does, and new code always goes through tc -> t
 
 Kinds (fields):
   run      cmd                        one tmk-os shell line
-  build    name, source, usage?       grow a tool from Tiny C (see tc.c for the subset)
+  build    name, source, usage?       grow a tool from Tiny C (see tc.c for the subset); the name of a grown tool replaces it
+  remove_tool  name                   delete a grown command (a typed line of the user only: see Cockpit._carry_out)
+  rename_tool  name, to               rename a grown command (same)
   ui       payload                    render an interactive UI (tmk/ui_schema.py)
   persist  path, text                 write a document to the state store
   fetch    url                        HTTP GET, only with --net
@@ -32,8 +34,9 @@ MAX_CMD = 500           # kernel ARGCAP is 512
 MAX_SOURCE = FCAP - 1     # a kernel file holds FCAP bytes
 MAX_DOC = 64 * 1024
 TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]{0,11}$")   # "<name>.tas" must fit the kernel's 16-byte names
+TOOL_REF = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,14}$")   # a grown tool that exists already: what Runtime.build lets a tool be called
 _FIELDS = {"run": ("cmd",), "build": ("name", "source"), "ui": ("payload",), "persist": ("path", "text"), "fetch": ("url",),
-           "remember": ("text",)}
+           "remember": ("text",), "remove_tool": ("name",), "rename_tool": ("name", "to")}
 _OPTIONAL = {"build": ("usage",)}
 
 
@@ -90,6 +93,11 @@ def validate(raw) -> Action:
             raise ActionError("build: name must match [a-z][a-z0-9_]{0,11} and not be reserved")
         if not args["source"].isascii() or len(args["source"]) > MAX_SOURCE:
             raise ActionError(f"build: source must be ASCII and at most {MAX_SOURCE} bytes")
+    elif kind in ("remove_tool", "rename_tool"):
+        if not TOOL_REF.match(args["name"]):
+            raise ActionError(f"{kind}: name is not the name of a command")
+        if kind == "rename_tool" and not TOOL_NAME.match(args["to"]):
+            raise ActionError("rename_tool: 'to' must match [a-z][a-z0-9_]{0,11}")
     elif kind == "ui":
         try:
             args["payload"] = validate_payload(args["payload"])

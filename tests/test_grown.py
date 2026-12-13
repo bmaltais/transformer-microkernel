@@ -1,0 +1,216 @@
+"""tmk/grown.py (#32): the pure name logic of removing, renaming and replacing grown commands, the Tiny C source of a renamed tool, the command
+words of a UI callback, and the actions that ask for them. No engine."""
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from tmk import grown as G  # noqa: E402
+from tmk.actions import ActionError, parse_reply  # noqa: E402
+from tmk.tas import parse_frame, rename_frame  # noqa: E402
+from tmk.ui_schema import rewrite_runs, run_templates  # noqa: E402
+
+BASE = frozenset({"ls", "cat", "help", "post"})
+
+
+def frame(name):
+    """A one-instruction frame (a return) with its real checksum: it parses."""
+    a = b = 0
+    for x in (0x0F, 0, 0, 0, 0):
+        a = (a + x) & 0xFFFFFFFF
+        b = (b + a) & 0xFFFFFFFF
+    return f"TMKS1 {name} 1 0\n0f 00000000\nEND {a} {b}\n"
+
+
+def tool(name, source=None, **extra):
+    return {"kind": "tas", "name": name, "frame": frame(name), "source": source if source is not None else f"int {name}() {{ return 0; }}", **extra}
+
+
+def names(entries):
+    return [e.get("name") or e.get("path") for e in entries]
+
+
+# ---- the source of a renamed tool ---------------------------------------------------------------------------------------------
+def test_the_function_named_like_the_tool_becomes_main():
+    src = 'int lines(int argc, char **argv) {\n  puts("hi");\n  return 0;\n}\n'
+    assert G.renamed_source(src, "lines", "cnt") == src.replace("int lines(", "int main(")
+
+
+def test_a_main_only_source_stays_as_it_is_and_a_local_variable_called_like_the_tool_is_not_a_function():
+    src = "int main() { int lines = 0; lines++; return lines; }"
+    assert G.renamed_source(src, "lines", "cnt") == src
+    src = "int helper() { return 1; }\nint main() { int cnt = helper(); return cnt; }"   # a variable called like the NEW name is no function either
+    assert G.renamed_source(src, "lines", "cnt") == src
+
+
+def test_a_source_with_the_tool_function_and_main_gives_main_a_fresh_name():
+    src = "int lines() { return 1; }\nint main() { return lines(); }"
+    assert G.renamed_source(src, "lines", "cnt") == "int main() { return 1; }\nint main_() { return main(); }"
+
+
+def test_a_helper_called_like_the_new_name_is_renamed_because_tc_would_start_it():
+    src = "int cnt(int x) { return x + 1; }\nint lines() { return cnt(1); }"
+    assert G.renamed_source(src, "lines", "cnt") == "int cnt_(int x) { return x + 1; }\nint main() { return cnt_(1); }"
+    src = "int cnt(int x) { return x; }\nint main() { return cnt(2); }"                 # no tool function: only the helper changes
+    assert G.renamed_source(src, "lines", "cnt") == "int cnt_(int x) { return x; }\nint main() { return cnt_(2); }"
+
+
+def test_only_identifiers_change_never_a_string_a_char_or_a_comment():
+    src = 'int lines() {\n  puts("lines"); // lines\n  /* lines\n lines */ putc(\'l\'); print("a\\"lines");\n  return 0;\n}\n'
+    out = G.renamed_source(src, "lines", "cnt")
+    assert out == src.replace("int lines()", "int main()")
+    assert 'puts("lines"); // lines' in out and "/* lines\n lines */" in out and 'print("a\\"lines")' in out
+
+
+def test_recursion_follows_and_a_fresh_name_is_not_one_that_is_taken():
+    src = "int fact(int n) { return n < 2 ? 1 : n * fact(n - 1); }"
+    assert G.renamed_source(src, "fact", "f") == "int main(int n) { return n < 2 ? 1 : n * main(n - 1); }"
+    src = "int lines() { return 0; }\nint main() { return main_(); }\nint main_() { return 1; }"       # main_ is taken: main__
+    assert G.renamed_source(src, "lines", "cnt") == "int main() { return 0; }\nint main__() { return main_(); }\nint main_() { return 1; }"
+
+
+def test_a_tool_named_like_a_keyword_or_runtime_function_still_renames_cleanly():
+    out = G.renamed_source("int lines() { return 1; }", "lines", "while")
+    assert out == "int main() { return 1; }"
+    assert G.renamed_source("int puts2() { return 1; }", "puts2", "read") == "int main() { return 1; }"
+
+
+def test_a_frame_is_renamed_by_its_header_only():
+    f = frame("a")
+    r = rename_frame(f, "bee")
+    assert r == f.replace("TMKS1 a ", "TMKS1 bee ") and parse_frame(r)["name"] == "bee"
+    with pytest.raises(ValueError):
+        rename_frame("nope", "x")
+
+
+# ---- plan ---------------------------------------------------------------------------------------------------------------------
+def test_remove_drops_every_entry_of_the_name_and_only_a_grown_tool_can_be_removed():
+    wfs = {"kind": "wfs", "path": "/f", "data": "x"}
+    cur = [tool("a"), wfs, tool("b"), tool("a")]                   # `a` twice: the second would come alive if only the first went
+    new, why = G.plan(cur, [("remove", "a")], BASE)
+    assert why == "" and names(new) == ["/f", "b"]
+    assert cur[0]["name"] == "a" and len(cur) == 4                  # the input is not touched
+    new, why = G.plan(cur, [("remove", "zz")], BASE)
+    assert new is None and "not a grown command" in why
+    new, why = G.plan(cur, [("remove", "/f")], BASE)                # a persisted file is no tool
+    assert new is None and "not a grown command" in why
+
+
+def test_rename_changes_the_frame_the_name_and_the_source_in_place_and_drops_the_dead_repeats():
+    cur = [tool("a", "int a() { return 1; }"), tool("b"), tool("a", "int a() { return 2; }")]
+    new, why = G.plan(cur, [("rename", "a", "c")], BASE)
+    assert why == "" and names(new) == ["c", "b"]
+    assert new[0]["source"] == "int main() { return 1; }" and parse_frame(new[0]["frame"])["name"] == "c"
+    assert new[0]["kind"] == "tas"
+
+
+def test_delete_then_rename_into_the_freed_name_and_rename_chains_and_a_swap_through_a_third():
+    cur = [tool("htop"), tool("htop2")]
+    new, why = G.plan(cur, [("remove", "htop"), ("rename", "htop2", "htop")], BASE)
+    assert why == "" and names(new) == ["htop"] and parse_frame(new[0]["frame"])["name"] == "htop"
+    new, why = G.plan(cur, [("rename", "htop2", "htop")], BASE)     # taken, with the way out in the message
+    assert new is None and "taken" in why and "remove htop first" in why
+    new, why = G.plan([tool("a")], [("rename", "a", "b"), ("rename", "b", "c")], BASE)
+    assert why == "" and names(new) == ["c"]
+    new, why = G.plan([tool("a", "int a() { return 1; }"), tool("b", "int b() { return 2; }")],
+                      [("rename", "a", "t"), ("rename", "b", "a"), ("rename", "t", "b")], BASE)
+    assert why == "" and names(new) == ["b", "a"] and [parse_frame(e["frame"])["name"] for e in new] == ["b", "a"]
+    assert new[0]["source"] == "int main() { return 1; }" and new[1]["source"] == "int main() { return 2; }" 
+
+
+def test_rename_to_itself_and_to_a_bad_name_are_refused():
+    cur = [tool("a")]
+    assert "itself" in G.plan(cur, [("rename", "a", "a")], BASE)[1]
+    for bad in ("Has Space", "1x", "x" * 13, "A", ""):
+        new, why = G.plan(cur, [("rename", "a", bad)], BASE)
+        assert new is None and "not a tool name" in why, bad
+    assert "not a tool name" in G.plan(cur, [("build", "Bad", "int main() { return 0; }")], BASE)[1]
+
+
+def test_build_of_a_new_name_appends_without_a_frame_and_of_a_grown_name_replaces_in_place_and_keeps_no_tag():
+    cur = [tool("a"), tool("b", pack="p"), tool("c", generation=3, extra=1), tool("a")]
+    cur.pop(1)                                                      # no pack tool here: the next test is about those
+    new, why = G.plan(cur, [("build", "n", "SRC")], BASE)
+    assert why == "" and names(new) == ["a", "c", "a", "n"] and new[-1] == {"kind": "tas", "name": "n", "source": "SRC"}
+    new, why = G.plan(cur, [("build", "c", "NEW")], BASE)
+    assert why == "" and names(new) == ["a", "c", "a"] and new[1] == {"kind": "tas", "name": "c", "source": "NEW"}
+    new, why = G.plan(cur, [("build", "a", "NEW")], BASE)           # in place, the repeat dropped
+    assert names(new) == ["a", "c"] and "frame" not in new[0]
+
+
+def test_a_build_that_a_later_edit_renames_or_removes_is_one_entry_under_the_final_name():
+    new, _ = G.plan([], [("build", "a", "int a() { return 1; }"), ("rename", "a", "b")], BASE)
+    assert names(new) == ["b"] and "frame" not in new[0] and new[0]["source"] == "int main() { return 1; }"
+    new, _ = G.plan([], [("build", "a", "SRC"), ("remove", "a")], BASE)
+    assert new == []
+    new, _ = G.plan([tool("a")], [("remove", "a"), ("build", "a", "SRC")], BASE)
+    assert names(new) == ["a"] and "frame" not in new[0]
+
+
+def test_base_and_reserved_names_are_refused_in_every_position():
+    cur = [tool("a")]
+    for edit in (("remove", "ls"), ("remove", "post"), ("rename", "ls", "x"), ("rename", "a", "ls"), ("rename", "a", "post"),
+                 ("build", "ls", "S"), ("build", "post", "S")):
+        new, why = G.plan(cur, [("rename", "a", "b"), edit], BASE)       # a later edit too
+        assert new is None and "base command or a reserved name" in why, edit
+        assert G.plan(cur, [edit], BASE)[0] is None
+
+
+def test_a_tool_of_a_pack_can_be_removed_but_not_renamed_or_replaced_and_a_text_entry_can_be_removed_or_replaced():
+    cur = [tool("pseudo", pack="pseudo"), {"kind": "text", "name": "old", "text": "x"}]
+    assert "pack" in G.plan(cur, [("rename", "pseudo", "p")], BASE)[1]
+    assert "pack" in G.plan(cur, [("build", "pseudo", "S")], BASE)[1]
+    assert names(G.plan(cur, [("remove", "pseudo")], BASE)[0]) == ["old"]
+    assert "without a frame" in G.plan(cur, [("rename", "old", "o")], BASE)[1]
+    assert names(G.plan(cur, [("remove", "old")], BASE)[0]) == ["pseudo"]
+    new, _ = G.plan(cur, [("build", "old", "S")], BASE)
+    assert [e["kind"] for e in new] == ["tas", "tas"] and new[1]["source"] == "S"
+
+
+def test_a_tool_without_a_stored_source_renames_by_its_frame_alone():
+    e = {"kind": "tas", "name": "a", "frame": frame("a")}
+    new, why = G.plan([e], [("rename", "a", "b")], BASE)
+    assert why == "" and "source" not in new[0] and parse_frame(new[0]["frame"])["name"] == "b"
+
+
+def test_a_failed_edit_refuses_the_whole_plan():
+    cur = [tool("a"), tool("b")]
+    new, why = G.plan(cur, [("remove", "a"), ("remove", "a")], BASE)
+    assert new is None and "not a grown command" in why
+
+
+# ---- command words of a callback ----------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("line,out", [
+    ("htop", "top"), ("htop -n 3", "top -n 3"), ("ls; htop", "ls; top"), ("ls | htop | wc", "ls | top | wc"), ("ls|htop", "ls|top"),
+    ("echo htop", "echo htop"), ('echo "htop; htop"', 'echo "htop; htop"'), ("cat htop", "cat htop"), ("ls > htop; htop", "ls > htop; top"),
+    ("ls # htop", "ls # htop"), ("htop;htop {name}", "top;top {name}"), ("{name}", "{name}"), ("htop2", "htop2"), ("", ""),
+    ("ls\nhtop", "ls\ntop"), ('cat "htop" x', 'cat "htop" x'),
+])
+def test_only_a_command_word_is_renamed(line, out):
+    assert G.renamed_command(line, "htop", "top") == out
+
+
+def test_a_payload_follows_a_rename_in_every_kind_of_callback_and_nothing_else_changes():
+    payload = {"title": "htop", "blocks": [
+        {"type": "button", "label": "htop", "on_click": {"run": "htop"}}, {"type": "button", "label": "x", "on_click": {"ask": "htop?"}},
+        {"type": "table", "columns": ["n"], "rows": [["htop"]], "on_row": {"run": "htop {n}; cat {n}"}},
+        {"type": "form", "fields": [{"name": "run"}], "submit": {"run": "ls | htop"}},
+        {"type": "html", "html": "<b>htop</b>", "callbacks": {"go": {"run": "htop -a"}}}]}
+    assert sorted(run_templates(payload)) == ["htop", "htop -a", "htop {n}; cat {n}", "ls | htop"]
+    moved = rewrite_runs(payload, lambda t: G.renamed_command(t, "htop", "top"))
+    assert sorted(run_templates(moved)) == ["ls | top", "top", "top -a", "top {n}; cat {n}"]
+    assert moved["title"] == "htop" and moved["blocks"][1]["on_click"] == {"ask": "htop?"} and moved["blocks"][0]["label"] == "htop"
+    assert payload["blocks"][0]["on_click"] == {"run": "htop"}        # a copy
+
+
+# ---- the actions --------------------------------------------------------------------------------------------------------------
+def test_remove_tool_and_rename_tool_are_validated():
+    r = parse_reply('{"actions": [{"kind": "remove_tool", "name": "htop"}, {"kind": "rename_tool", "name": "htop2", "to": "htop"}]}')
+    assert [(a.kind, a.args) for a in r.actions] == [("remove_tool", {"name": "htop"}), ("rename_tool", {"name": "htop2", "to": "htop"})]
+    for bad in ('{"kind": "remove_tool"}', '{"kind": "remove_tool", "name": "has space"}', '{"kind": "remove_tool", "name": "../x"}',
+                '{"kind": "rename_tool", "name": "a"}', '{"kind": "rename_tool", "name": "a", "to": "Bad Name"}',
+                '{"kind": "rename_tool", "name": "a", "to": "x' + "y" * 12 + '"}', '{"kind": "rename_tool", "name": "", "to": "b"}'):
+        with pytest.raises(ActionError):
+            parse_reply('{"actions": [' + bad + "]}")
