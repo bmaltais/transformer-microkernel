@@ -35,11 +35,9 @@ K_DIR, K_FILE = 0, 1
 LINE_MAX = 440   # bytes per injected command line (kernel line buffer is 511)
 BASE_DIRS = ("/tmp", "/home")
 UFS_MAGIC = b"UFS1"
-# B3: the live session corrupts kernel state once ~1.5-2 KB of host bytes were injected through wait_input in one
-# session (150 x 10 B, 33 x 60 B, 10 x 200 B, 4 x 414 B 'write' lines; same on the pre-#8 engine and with
-# --no-fastpath), after which the kernel emits garbage and halts (engine exit). A mount that needs more injected bytes
-# than this budget is refused up front (user-fs.tmk untouched, no write-back) instead of corrupting the session.
-MOUNT_BYTE_BUDGET = 1200
+# The engine ends a session at 50M generated tokens (--max-gen) and a mounted byte costs 900 to 2,000 of them, so a larger
+# mount could use up the session before the user types. It is refused up front (user-fs.tmk untouched, no write-back).
+MOUNT_BYTE_BUDGET = 16_000
 
 
 def default_state_dir():
@@ -415,7 +413,7 @@ def mount_live(sh, fs: UserFS):
     need = sum(len("; ".join(g).encode()) + 1 for g in groups)
     if need > MOUNT_BYTE_BUDGET:
         return {"entries": len(fs.entries), "lines": 0, "tokens": 0, "seconds": round(time.time() - t0, 3), "bytes": need,
-                "errors": [f"mount needs {need} injected bytes > safe session budget {MOUNT_BYTE_BUDGET} (not mounted)"]}
+                "errors": [f"mount needs {need} injected bytes > session budget {MOUNT_BYTE_BUDGET} (not mounted)"]}
     for grp in groups:
         st = _raw(sh, "; ".join(grp))
         tok += st["generated_tokens"]

@@ -150,7 +150,10 @@ Bit-exact engine speedups (token traces identical to the previous engine and the
   outside history/replay. Hot-swaps in state-dir mode carry the ramfs by dump+mount. Corrupt layer -> newest valid slot.
 - [x] **`--boot-checkpoint`**: the checkpoint holds the pristine base boot; user-fs mounts on top and never invalidates or rewrites it.
 - [x] **Review fixes (B1-B3)**: mount errors (any output line or record mismatch) fail hot_swap and disable write-back on close; <state>/kernel is refreshed from the repo ROM on a base-ABI mismatch (user builtins kept); mount is refused above MOUNT_BYTE_BUDGET injected bytes; an engine crash during mount quarantines user-fs.tmk and mounts the newest rollback slot.
-- **Open (B3 root cause)**: a live session corrupts kernel state after about 1.5-2 KB of injected host bytes (independent of command type, file size, context length, the #8 engine and the knot fast path). Until this is fixed, large user-fs overlays cannot be mounted.
+- [x] **B3 root cause** ([#14](https://github.com/bmaltais/transformer-microkernel/issues/14)): the `output` token did not pop its operand in the interpreter graph, so
+  `stack_depth` rose by one per output byte (three per typed byte). Stack slots are looked up by `-depth^2` plus a recency term; past a depth of a few thousand
+  a double can no longer hold that term, and a slot returned its previous value (2 KB typed, or 3.6M tokens). Fixed in the graph; sessions now run correctly
+  to the engine's 50M-token cap (56 KB typed), and `MOUNT_BYTE_BUDGET` went from 1,200 to 16,000 bytes. `base_abi_hash` now covers the weights, so existing state dirs pick the fix up.
 - [x] **Base-ABI upgrade**: `user-code.tmk` hash != ROM hash -> working kernel reset to the ROM, data mounted unchanged, every
   `/src/*.c` and `/src/builtins/*.c` rebuilt in-weights (`tc` -> `tas` -> gated live splice); failures are reported and skipped,
   the previous `user-code.tmk` stays in `slots/`.

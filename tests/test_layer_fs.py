@@ -69,6 +69,14 @@ def test_tmk2_corrupt_truncated_and_bounds(tmp_path):
 
 
 # ------------------------------------------------------------------ 2. sparse in-place overwrite / delete
+def test_base_abi_hash_covers_the_weights(tmp_path):
+    txt, weights = tmp_path / "k.txt", tmp_path / "k.bin"
+    txt.write_text("program"); weights.write_bytes(b"old")
+    old = L.compute_base_abi_hash(str(txt))
+    weights.write_bytes(b"new")
+    assert L.compute_base_abi_hash(str(txt)) != old
+
+
 def test_userfs_sparse_overwrite_delete_no_bloat(tmp_path):
     st = U.StateDir(tmp_path / "state")
     fs = U.UserFS()
