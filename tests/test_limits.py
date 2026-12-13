@@ -1,0 +1,176 @@
+"""Issue #23 part A: the limits of the in-weights tools (fixed memory map, FCAP, tas with functions) and the runtime ABI that
+compiled tools call. The model-free checks come first."""
+import json
+import os
+import shutil
+import sys
+import tempfile
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from tmk import dma, kernel, splice as S, tas as T, userfs as U  # noqa: E402
+from tmk.evolve import EvolvingShell, LiveKernel, make_proposer  # noqa: E402
+from tmk.kernel import BUILD, KERNEL_BIN, KERNEL_TXT, ksyms_path  # noqa: E402
+from tmk.runner import ENGINE  # noqa: E402
+from tmk.shell import strip_echo  # noqa: E402
+
+built = pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
+
+
+def _ksyms():
+    with open(ksyms_path()) as f:
+        return json.load(f)
+
+
+@built
+def test_every_memory_immediate_and_input_base_stay_below_2_16():
+    """P1 (docs/phase3-spec.md 2.6): the buffers sit high in memory, but clang must reach them through i32.const, never
+    through a load/store offset."""
+    worst = {}
+    with open(KERNEL_TXT) as f:
+        for ln in f:
+            t = ln.split()
+            if t and t[0] in S.IMM_OPS:
+                worst[t[0]] = max(worst.get(t[0], 0), int.from_bytes(bytes.fromhex("".join(t[1:5])), "little"))
+    assert "input_base" in worst and all(v < 1 << 16 for v in worst.values()), worst
+    ks = _ksyms()
+    assert ks["input_base"] < ks["tool_ram"][0] and ks["fcap"] == kernel.FCAP
+    assert ks["data"]["fdata"][0] + ks["data"]["fdata"][1] <= 0x800000
+
+
+@built
+def test_a_batch_script_must_end_below_tool_ram():
+    room = kernel.script_room()
+    assert kernel.input_tokens("x" * (room - 1))[0] == "start"
+    with pytest.raises(ValueError, match="below tool RAM"):
+        kernel.input_tokens("x" * room)
+
+
+def _ins(*items):
+    return {"ins": [(op, imm, None if len(i) < 3 else i[2]) for i in items for op, imm in [i[:2]]]}
+
+
+def _verify(*items):
+    return T.verify_body(_ins(*items), {"funcs": {"tmk_putc": {"pc": 0}}})
+
+
+def _R(i, start):
+    return ("return", ~(i - start))
+
+
+def test_verifier_accepts_several_functions_and_old_single_frames():
+    _verify(("i32.const", 0), ("call", 2), ("drop", 0), _R(3, 0), ("local.set", 0), ("local.get", 0), _R(6, 4))   # call at pc 1 -> the start at 4
+    _verify(("i32.const", 0), _R(1, 0))
+
+
+@pytest.mark.parametrize("prog,why", [
+    ([("i32.const", 0), ("call", 3), _R(2, 0), ("local.set", 0), ("local.get", 0), ("drop", 0), _R(6, 3)], "function start"),   # call into the middle
+    ([("br_if", 3), ("i32.const", 0), _R(2, 0), ("local.set", 0), ("local.get", 0), _R(5, 3)], "leaves its function"),         # branch across
+    ([("i32.const", 0), _R(1, 0), ("local.set", 0), _R(3, 2), _R(4, 0)], "not ~"),                                             # wrong start
+    ([("i32.const", 0), ("drop", 0), ("local.set", 0), _R(3, 2)], "falls through"),                                            # into a function
+])
+def test_verifier_rejects_broken_function_structure(prog, why):
+    with pytest.raises(ValueError, match=why):
+        _verify(*prog)
+
+
+@built
+def test_a_splice_past_two_to_the_17_instructions_is_refused_before_anything_is_written():
+    prog = S.read_program(KERNEL_TXT)
+    ks = _ksyms()
+    once = S.wfs_program(prog, ks, "/a", bytes(100_000))   # 100 KB: about 75k instructions
+    assert len(prog) < len(once) < S.MAX_PROGRAM
+    with pytest.raises(ValueError, match="splice refused"):
+        S.wfs_program(once, ks, "/b", bytes(100_000))
+    assert all(i["bytes"] == j["bytes"] for i, j in zip(once[:50], prog[:50]))   # the base is never edited in place
+
+
+# ---------------------------------------------------------------- the kernel's own tas, splice and run
+def _session():
+    tmp = tempfile.mkdtemp(prefix="tmk_lim_")
+    out = os.path.join(tmp, "out")
+    os.makedirs(out)
+    for e in ("txt", "bin", "ksyms.json", "wasm"):
+        shutil.copy(os.path.join(BUILD, "microkernel." + e), out)
+    shutil.copy(os.path.join(BUILD, "allocation.yaml"), out)
+    shutil.copytree(os.path.join(os.path.dirname(BUILD), "kernel"), os.path.join(tmp, "kernel"))
+    live = LiveKernel(os.path.join(tmp, "kernel"), out)
+    return EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9), tmp
+
+
+@pytest.fixture(scope="module")
+def sess():
+    sh, tmp = _session()
+    yield sh
+    sh.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _tas(sh, name, lines, files=None):
+    fs = U.UserFS()
+    fs.set_file("/tmp/" + name + ".s", ("\n".join(lines) + "\n").encode())
+    for p, d in (files or {}).items():
+        fs.set_file(p, d)
+    assert dma.mount(sh.sh, fs)["via"] == "dma"
+    return sh.run("tas /tmp/" + name + ".s")
+
+
+def _two(n):
+    """n calls of a helper function from the entry: 3 instructions each."""
+    main = [".tool two"] + [x for k in range(n) for x in (f"i32.const {65 + k % 26}", "call putx", "drop")]
+    main += ["i32.const 10", "call putx", "drop", "i32.const 0", "return", ".func putx", "local.set 0", "local.get 0", "call tmk_putc",
+             "i32.const 0", "return"]
+    return main, "".join(chr(65 + k % 26) for k in range(n)) + "\n"
+
+
+@built
+def test_tas_two_functions_over_256_instructions_splice_and_run(sess):
+    src, want = _two(100)
+    st = _tas(sess, "two", src)
+    assert st["tas"]["pass"] and "TMKS1 two 310 " in st["stdout"], st["tas"]
+    assert strip_echo(sess.run("two")["stdout"]) == want
+
+
+@built
+def test_tas_a_thousand_instructions_and_three_hundred_labels(sess):
+    """A session is 50M tokens and tas costs about 21k per instruction: this is about what one session assembles."""
+    n = 300
+    lines = [".tool wide", "i32.const 0", "local.set 0"] + [x for k in range(n) for x in (f"lab{k}:", "local.get 0", "i32.const 1", "i32.add", "local.set 0")]
+    lines += [f"br_if lab{k}" for k in (0, n - 1)] + ["local.get 0", "call tmk_puti", "i32.const 10", "call tmk_putc", "i32.const 0", "return"]
+    st = _tas(sess, "wide", lines)
+    assert st["generated_tokens"] < 45_000_000 and st["tas"]["pass"], st.get("tas")
+
+
+@built
+def test_runtime_abi_stores_only_in_tool_ram_and_reads_safely(sess):
+    ks = _ksyms()
+    ram, size = ks["tool_ram"]
+    fdata, itab = ks["data"]["fdata"][0], ks["data"]["itab"][0]
+    src = [".tool probe",
+           f"i32.const {fdata + 32768}", "i32.const 85", "call tmk_sb", "drop",           # a file's data
+           f"i32.const {itab}", "i32.const 0x55555555", "call tmk_sw", "drop",             # the inode table
+           f"i32.const {ram - 4}", "i32.const 0x55555555", "call tmk_sw", "drop",          # just below tool RAM
+           f"i32.const {ram + size - 3}", "i32.const 0x55555555", "call tmk_sw", "drop",   # a word that straddles the end
+           f"i32.const {ram + size}", "i32.const 85", "call tmk_sb", "drop",               # the first byte above it
+           f"i32.const {ram + 16}", "i32.const 90", "call tmk_sb", "call tmk_putc",        # inside: stored, and the value comes back
+           f"i32.const {ram + 16}", "i32.load8_u 0", "call tmk_putc",
+           f"i32.const {ram}", "call tmk_seek", "i32.const 0x706d742f", "call tmk_lit", "i32.const 0", "call tmk_lit",   # "/tmp"
+           "i32.const 0x706d742f", "call tmk_lit", "i32.const 0x0031662f", "call tmk_lit",                       # "/tmp/f1"
+           "i32.const 0", "call tmk_open", "call tmk_puti", "i32.const 32", "call tmk_putc",                       # null: -1
+           f"i32.const {ram}", "call tmk_open", "call tmk_puti", "i32.const 32", "call tmk_putc",                  # a directory: -1
+           f"i32.const {ram + 8}", "call tmk_open", "local.set 0",                                                 # a file
+           "local.get 0", "call tmk_getc", "call tmk_puti", "i32.const 32", "call tmk_putc",
+           "local.get 0", "call tmk_close", "call tmk_puti", "i32.const 32", "call tmk_putc",
+           "call tmk_argc", "call tmk_puti", "i32.const 32", "call tmk_putc",
+           "call tmk_argv", "call tmk_argc", "call tmk_ix", "i32.load 0", "call tmk_puti", "i32.const 10", "call tmk_putc",   # argv[argc]
+           "i32.const 0", "return"]
+    peeks = [(itab, 1280), (fdata + 32768, 64), (ram - 4, 4), (ram + size - 4, 12)]
+
+    def snap():
+        return [sess.sh._meta(f"peek {a} {n}")["hex"] for a, n in peeks]
+    _tas(sess, "probe", src, {"/tmp/f1": b"Q"})
+    before = snap()
+    out = strip_echo(sess.run("probe a b")["stdout"])
+    assert out == "ZZ-1 -1 81 0 3 0\n", out
+    assert snap() == before

@@ -198,14 +198,19 @@ def test_stats_and_paths_answer_while_a_turn_runs(rt):
     t.join(30)
 
 
-def test_build_failures_leave_nothing_behind(rt):
+def test_build_failures_leave_nothing_behind(rt, monkeypatch):
     replay = _pending(rt)
     r = rt.build("bad", 'int bad() {\n  puts(\n}\n')
     assert (r["ok"], r["stage"]) == (False, "tc") and r["error"].startswith("tc: line")
     for name, why in (("ls", "already a command"), ("has space", "tool name"), ("x" * 16, "tool name")):
         r = rt.build(name, "int f() { return 0; }")
         assert r["stage"] == "name" and why in r["error"]
-    assert rt.build("wide", "int wide() {\n" + "  " + "x" * 520 + "\n}")["stage"] == "write"
+    wide = "int wide() {\n" + "  " + "x" * 520 + "\n}"
+    r = rt.build("wide", wide)   # the source is written through the ramfs tables, so a 520-byte line gets as far as tc
+    assert (r["stage"], r["error"].startswith("tc: line 2")) == ("tc", True)
+    with monkeypatch.context() as m:   # without the tables it is typed as echo lines, which cannot hold it
+        m.setattr(RT.dma, "mount", lambda *a: None)
+        assert rt.build("wide", wide)["stage"] == "write"
     # a cancel in the middle of a build: aborted, nothing changed
     src = "int ar() {\n  int a = 7, b = 3;\n  puti(a + b * 2 - (a - b) / 2); putc(' ');\n  puti(-a % b); print(\" \");\n  return 0;\n}"
     out = {}

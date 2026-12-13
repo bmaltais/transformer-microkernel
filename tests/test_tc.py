@@ -129,12 +129,12 @@ def test_tiny_c_runtime_avoids_unlowerable_sign_idioms():
     mod = decode(raw)
     names = _wasm_names(raw)
     nimp = sum(1 for imp in mod.imports if imp.kind == 0)
-    checked = 0
+    checked = set()
     for fi, func in enumerate(mod.functions):
         nm = names.get(fi + nimp, "")
         if not (nm.startswith(("tmk_", "dm_", "tc_", "fmt_int", "putn_fd")) or nm == "cmd_tc"):
             continue
-        checked += 1
+        checked.add(nm)
         ins = func.instructions
         for j, x in enumerate(ins):
             prev = ins[j - 1]
@@ -142,7 +142,9 @@ def test_tiny_c_runtime_avoids_unlowerable_sign_idioms():
                 assert prev.opcode == 0x41 and (prev.immediates[0] & 31) % 8 == 0, (nm, j)
             if x.opcode == 0x73:   # i32.xor
                 assert prev.opcode == 0x41, (nm, j)
-    assert checked >= 10, names
+    abi = {"tmk_ram", "tmk_sb", "tmk_sw", "tmk_ix", "tmk_p4", "tmk_seek", "tmk_lit", "tmk_puts", "tmk_argc", "tmk_argv", "tmk_open",
+           "tmk_read", "tmk_getc", "tmk_close", "tmk_strlen", "tmk_strcmp", "tmk_atoi"}
+    assert len(checked) >= 10 and abi <= checked, abi - checked
 
 
 def _wasm_names(raw):

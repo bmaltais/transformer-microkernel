@@ -9,7 +9,7 @@ import tempfile
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk import splice as S  # noqa: E402
+from tmk import dma, splice as S, userfs as U  # noqa: E402
 from tmk.evolve import EvolvingShell, LiveKernel, make_proposer  # noqa: E402
 from tmk.kernel import BUILD, KERNEL_BIN, input_tokens, ksyms_path, reference_trace  # noqa: E402
 from tmk.runner import ENGINE  # noqa: E402
@@ -40,6 +40,9 @@ def batch(model, program, script):
     return open(tr).read().split()
 
 
+LONG = b"".join(b"row %04d of a persisted file over 512 bytes\n" % i for i in range(60))
+
+
 @pytest.fixture(scope="module")
 def wfs():
     live, tmp = live_copy()
@@ -53,8 +56,12 @@ def wfs():
     p3 = sh.run("persist ver")
     after = [strip_echo(sh.run(x)["stdout"]) for x in ("pwd", "cat notes.txt")]
     missing = sh.run("persist nope")
+    fs = U.UserFS()
+    fs.set_file("/tmp/long", LONG)
+    dma.mount(sh.sh, fs)                                 # a file over the old 512 bytes, put in through the ramfs tables
+    long_rec = sh.run("persist /tmp/long")
     sh.close()
-    yield {"live": live, "p1": p1, "p3": p3, "after": after, "missing": missing}
+    yield {"live": live, "p1": p1, "p3": p3, "after": after, "missing": missing, "long": long_rec}
 
 
 @pytest.mark.slow
@@ -97,7 +104,7 @@ def test_rebuild_resplices_persisted_files(wfs):
     txt, binp = os.path.join(out, "microkernel.txt"), os.path.join(out, "microkernel.bin")
     n = S.resplice_journal(txt, binp, os.path.join(BUILD, "allocation.yaml"), json.load(open(ksyms_path())),
                            os.path.join(live.out_dir, "ext_tools.json"))
-    assert n == 4
+    assert n == 5
     toks = batch(binp, txt, "cat /home/u/ver\n")
     _, ref, o = reference_trace(S.to_ref(S.read_program(txt)), "cat /home/u/ver\n")
     assert toks == ref and "v2 longer" in o
@@ -136,3 +143,13 @@ def test_b3_frame_text_in_a_file_is_not_spliced():
     assert "TMKW1 /tmp/g" in st["stdout"] and "persist" not in st
     assert not os.path.exists(os.path.join(live.out_dir, "ext_tools.json"))
     sh.close()
+
+
+@pytest.mark.slow
+def test_persisted_file_over_512_bytes_comes_back_at_cold_boot(wfs):
+    assert len(LONG) > 2500 and all(r["pass"] for r in wfs["long"]["persist"]), wfs["long"]["persist"]
+    live = wfs["live"]
+    sh = LiveShell(live.path("bin"), live.path("txt"))
+    out = strip_echo(sh.run("cat /tmp/long")["stdout"])
+    sh.close()
+    assert out == LONG.decode()
