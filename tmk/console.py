@@ -10,6 +10,7 @@ import os
 import sys
 import threading
 
+from . import policy as P
 from .shell import LiveShell, missing_commands, sanitize, strip_echo
 
 VERSION = "0.1.0"
@@ -39,6 +40,7 @@ class Console:
         self.store = None
         threads = getattr(opts, "threads", 1)
         self.state = None
+        self.policy = P.effective(P.DEV)    # a state dir may have another (tmk/policy.py); the typed lines here are bound by its caps only
         self._saved = False   # the first save of this console keeps the state before it as a rollback slot
         self._lockfd = None
         if getattr(opts, "state_dir", None):
@@ -53,10 +55,33 @@ class Console:
                 raise PendingLines(f"{n} unsaved command(s) of the cockpit are waiting in {self.state.pending_path}: open the "
                                    "cockpit once (--tui or --ui) to recover them, then start the console again")
         try:
+            if self.state is not None:
+                self._govern(opts)
             self._start(opts, threads)
         except BaseException:
             self._unlock()
             raise
+
+    def _govern(self, opts):
+        """The policy and security.tmk of the state dir: their notes go where the other startup notes go; --evolve may not start under a
+        policy that forbids building or remote brains (policy.Denied, one line); the caps of the policy hold for typed lines too."""
+        from . import security
+        from .gate import evolve_refusal
+        from .kernel import KERNEL_TXT
+        from .layers import compute_base_abi_hash
+
+        policy, note = P.load(self.state)
+        self.policy = P.effective(policy)
+        for n in (security.install(self.state, compute_base_abi_hash(KERNEL_TXT)), note):
+            if n:
+                self.log(f"[{n}]")
+        if self.evolve and (why := evolve_refusal(policy, opts.proposer, getattr(opts, "proposer_url", None))):
+            raise P.Denied(why)
+
+    def _turn_cap(self):
+        """Tokens one line may use: the option, or the policy's, whichever is smaller (None = the engine's own limit)."""
+        caps = [n for n in (getattr(self.opts, "turn_max_tokens", 0), self.policy.turn_tokens) if n]
+        return min(caps) if caps else None
 
     def _unlock(self):
         if self._lockfd is not None:
@@ -97,7 +122,7 @@ class Console:
             self.sh = EvolvingShell(self.live, prop, evo_log, workers=opts.evolve_workers, threads=threads, **st_kw,
                                     hot_threshold=opts.hot_threshold, min_gain=opts.min_gain, cooldown=opts.cooldown,
                                     session=self.store, oracle=getattr(opts, "oracle", "self") or "self",
-                                    turn_max_tokens=getattr(opts, "turn_max_tokens", 0) or None,
+                                    turn_max_tokens=self._turn_cap(),
                                     turn_timeout_ms=getattr(opts, "turn_timeout_ms", 0) or None)
             self.restored = self.sh.restored
             self._program = lambda: self.live.path("txt")
@@ -176,10 +201,13 @@ class Console:
                     self.sh.pool.stop()
                 self.live_shell.kill()   # everything is saved; close() would read the whole trace back
                 self._start(self.opts, getattr(self.opts, "threads", 1))
+            if not self.policy.build and P.line_effects(line).code:     # tas and persist splice code; the build switch binds typed lines too
+                return {"stdout": f"tmk-os: {self.policy.name}: this profile may not build code (tas, persist)\n", "generated_tokens": 0,
+                        "engine_seconds": 0.0, "wall_seconds": 0.0}
             if self.evolve:
                 st = self.sh.run(line)
             else:   # C++ watchdog per line (0 = off): an aborted line leaves no trace in the engine state
-                st = self.sh.run(line, max_tokens=getattr(self.opts, "turn_max_tokens", 0) or None,
+                st = self.sh.run(line, max_tokens=self._turn_cap(),
                                  timeout_ms=getattr(self.opts, "turn_timeout_ms", 0) or None)
             if st.get("aborted"):
                 return st

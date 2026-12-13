@@ -183,7 +183,12 @@ class ProposerError(RuntimeError):
 
 
 def build_prompt(action, name, current_source=None):
-    """The prompt every LLM-backed proposer (cmd / openai / queue) sends."""
+    """The prompt every LLM-backed proposer (cmd / openai / queue) sends, and the queue request carries the same source. A source that holds a
+    secret is refused, not hidden: a scrubbed source would be a broken tool. The message names kinds and lines, never the value."""
+    from .security import Vault
+    if current_source and (found := Vault().findings(current_source)):
+        raise ProposerError(f"the source of {name} holds a secret ({', '.join(sorted({k for _, k in found}))}, line {found[0][0]}): "
+                            "it is not sent to a proposer")
     with open(os.path.join(ROOT, "kernel", "builtins", "wc.c")) as f:
         example = f.read()
     extra = ""

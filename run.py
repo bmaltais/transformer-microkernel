@@ -27,12 +27,13 @@ def interactive(a):
     """Live persistent shell. Reads lines from a TTY or a pipe; meta commands:
     :stats  :ledger  :optimize NAME  :wait (block until background workers are idle)  :sync (write user-fs.tmk)  :quit"""
     from tmk.console import Console
+    from tmk.policy import Denied
     from tmk.userfs import PendingLines, StateLocked
 
     tty = sys.stdin.isatty()
     try:
         con = Console(a)
-    except (StateLocked, PendingLines) as e:
+    except (StateLocked, PendingLines, Denied) as e:
         sys.exit(f"tmk-os: {e}")
     except KeyboardInterrupt:
         sys.exit("tmk-os: interrupted")
@@ -151,6 +152,40 @@ def cockpit_main(a):
         cockpit.close()
 
 
+def layer_args(ap):
+    """What the layers are and the profile that limits a brain (tmk/introspect.py, tmk/policy.py); both work on --state-dir."""
+    ap.add_argument("--layers", action="store_true", help="list the layers of the state dir (what each one is and offers), then exit")
+    ap.add_argument("--explain", default=None, metavar="NAME", help="what one layer offers (user-fs, policy, packs/x ...), then exit")
+    ap.add_argument("--policy", default=None, metavar="NAME|FILE",
+                    help="mount a profile (dev, strict, offline) or a policy file into the state dir; it limits what a brain may do from the next start")
+
+
+def layers_and_policy(a):
+    """--policy, --layers and --explain on the state dir, no engine. Returns the mounted policy (None without --policy)."""
+    from tmk import introspect
+    from tmk import policy as P
+    from tmk.kernel import KERNEL_TXT
+    from tmk.layers import LayerError, compute_base_abi_hash
+    from tmk.userfs import StateDir, default_state_dir
+
+    state, pol = StateDir(a.state_dir or default_state_dir()), None
+    if a.policy:
+        try:
+            pol = P.mount(state, a.policy, compute_base_abi_hash(KERNEL_TXT))
+        except (P.PolicyError, LayerError) as e:
+            sys.exit(f"tmk-os: --policy: {e}")
+        print(f"policy {pol.name}: {pol.summary}")
+    infos = introspect.layers(state)
+    if a.layers:
+        print(introspect.table(infos))
+    if a.explain:
+        text = introspect.explain(infos, a.explain)
+        if text is None:
+            sys.exit(f"tmk-os: no layer called {a.explain!r}: --layers lists them")
+        print(text)
+    return pol
+
+
 def backend_args(ap):
     """Where the engines run (tmk/hardware.py reads them for every engine start: batch, live shell, evolution gates). Valid in every mode."""
     g = ap.add_mutually_exclusive_group()
@@ -164,11 +199,13 @@ def backend_args(ap):
                          "this machine has none to use")
 
 
-def connect_offload(flag):
+def connect_offload(flag, allowed=True):
     """The remote of a batch run, or None. --offload asks for it now: a HOST that cannot be reached ends the run in one line, `auto`
     that finds nothing carries on here. $TMK_OFFLOAD only offers one: no machine is contacted before a batch is sent to it."""
     from tmk.offload import LazyPeer, OffloadError, connect
 
+    if not allowed:     # --policy forbids offload: not even $TMK_OFFLOAD is looked at
+        return None
     if not flag:
         spec = os.environ.get("TMK_OFFLOAD")
         return LazyPeer(spec) if spec else None
@@ -239,6 +276,7 @@ def main():
     ap.add_argument("--ssh-max-sessions", type=int, default=16, help="max concurrent SSH sessions (excess are refused)")
     ap.add_argument("--ssh-host-key", default=os.path.join(".tmk_ssh", "host_key"), help="Ed25519 host key (generated if missing)")
     cockpit_args(ap)
+    layer_args(ap)
     backend_args(ap)
     a = ap.parse_args()
     from tmk.hardware import EngineError, probe, set_backend
@@ -291,6 +329,11 @@ def main():
         ap.error("--state-dir and --session are mutually exclusive")
     if a.offload and (a.tui or a.ui or a.ssh or a.interactive or not a.parallel):
         ap.error("--offload applies to batch runs only (--parallel with a script, --file or --demo)")
+    pol = layers_and_policy(a) if a.policy or a.layers or a.explain else None
+    if pol is not None and a.offload and not pol.offload:
+        ap.error(f"--offload: the policy {pol.name} forbids offload")
+    if (a.policy or a.layers or a.explain) and not (a.tui or a.ui or a.ssh or a.interactive or a.script or a.file or a.demo):
+        return
     if a.tui or a.ui:
         return cockpit_main(a)
     if a.ssh:
@@ -302,7 +345,7 @@ def main():
     script = DEMO if a.demo else (open(a.file).read() if a.file else a.script)
     if not script:
         ap.error("give a script, --file or --demo")
-    remote = connect_offload(a.offload) if a.parallel else None
+    remote = connect_offload(a.offload, pol is None or pol.offload) if a.parallel else None
     try:
         out, res, info, plan = run_script(script, threads=a.threads, jobs=a.jobs, parallel=a.parallel, stream=a.stream and not a.parallel,
                                           tokens=a.verify, remote=remote, send=bool(a.offload and remote))
