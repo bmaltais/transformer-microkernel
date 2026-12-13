@@ -83,7 +83,7 @@ def test_stats_say_what_every_number_is_and_start_with_an_empty_state():
     for part in ("Tokens per turn", "max 48M tokens", "local 3", "brain 1", "other 1", "session total 49M tokens in 5 turns",
                  "last 50M  median 48.2M  max 50M tok/s", "local 75%  (3)", "brain 25%  (1)", "5.20 s on average",
                  "other: 1 (meta lines, curl, refused)",
-                 "cmd0", "+4 more commands", "918,000 tokens", "212 MB", "41 reads, 180 KB", "9 writes, 40.2 KB", "0 this session",
+                 "cmd0", "+4 more commands", "918,000", "212 MB", "41 (180 KB)", "9 (40.2 KB)", "0 this session",
                  "base, user-fs.tmk", "dice, lines, roll"):
         assert part in text, part
     assert panels.hm(SERIES[0]["t"]) + " .. " + panels.hm(SERIES[-1]["t"]) in text

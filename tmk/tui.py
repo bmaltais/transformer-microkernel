@@ -527,7 +527,8 @@ class Tui(App):
             names = ev.get("attachments") or []
             self.note("> " + text + (f"   (attached: {', '.join(map(str, names))})" if names else ""), "me")
         elif kind == "output":
-            self.note(self.folded(text.rstrip("\n"), ev) if ev.get("fold") else text.rstrip("\n"), "")
+            if text.strip():                # `echo x > f` prints nothing: no blank line for it
+                self.note(self.folded(text.rstrip("\n"), ev) if ev.get("fold") else text.rstrip("\n"), "")
         elif kind == "say":
             who = clean(ev.get("brain") or "brain") + ":"
             self.add(Static(Content(clip(f"{who} {clean(text)}"), spans=[Span(0, len(who) + 1, "bold $tmk-brain")]), markup=False))

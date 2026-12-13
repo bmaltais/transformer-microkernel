@@ -358,14 +358,14 @@ def stats_text(snap, tele, layers, width, ink) -> Text:
 
     # 5. memory and DMA
     reads, writes = tele.get("dma_reads"), tele.get("dma_writes")
-    mem = [("context tokens", f"{fmt(tele.get('context_tokens'))} tokens" if tele.get("context_tokens") is not None else "-"),
+    mem = [("context tokens", fmt(tele.get("context_tokens"))),
            ("engine RSS", f"{short(tele.get('engine_mb'))} MB" if num(tele.get("engine_mb")) is not None else "-"),
            ("weights", f"{short(tele.get('weights_mb'))} MB" if num(tele.get("weights_mb")) is not None else "-"),
-           ("refreshes", f"{fmt(tele.get('refreshes'))} this session" if tele.get("refreshes") is not None else "-"),
-           ("DMA reads", f"{fmt(reads)} reads, {size(tele.get('dma_read_bytes'))}" if reads is not None else "-"),
-           ("DMA writes", f"{fmt(writes)} writes, {size(tele.get('dma_write_bytes'))}" if writes is not None else "-")]
+           ("refreshes", fmt(tele.get("refreshes"))),
+           ("DMA reads", f"{fmt(reads)} ({size(tele.get('dma_read_bytes'))})" if reads is not None else "-"),
+           ("DMA writes", f"{fmt(writes)} ({size(tele.get('dma_write_bytes'))})" if writes is not None else "-")]
     lines += [Text(""), _heading(p, "Memory and DMA")]
-    two = width >= 56   # two columns of label and value when the panel is wide enough
+    two = width >= 64   # two columns of label and value when the panel is wide enough
     half = (width - 2) // 2
     for i in range(0, len(mem), 2 if two else 1):
         cells = [Text.assemble(p(f"{k:<16}", "dim"), p(v)) for k, v in mem[i:i + (2 if two else 1)]]
