@@ -580,6 +580,12 @@ function form(b, onSubmit) {
       if (kind(fld) === "checkbox") el.checked = !!v; else el.value = v ?? "";
     });
   };
+  // The form was sent and the app took it: a text or number field whose block says no value is empty again (the field keeps the focus).
+  f._clear = (nb) => nb.fields.forEach((fld, k) => {
+    if (fld.value != null || !["text", "number"].includes(kind(fld))) return;
+    inputs[k][1].value = "";
+    inputs[k][1]._srv = undefined;
+  });
   f.addEventListener("submit", (e) => {
     e.preventDefault();
     const values = {};

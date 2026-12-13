@@ -25,7 +25,7 @@ from textual.content import Content
 from textual.widgets import DataTable, Input, Select, Static
 
 from .panels import clean
-from .tui_blocks import BUILDERS, Activate
+from .tui_blocks import BUILDERS, Activate, Form
 
 CELL_W, CELL_H = 8, 17          # pixels of a cell, to turn a definition's size into cells
 MIN_W, MIN_H = 18, 6
@@ -124,6 +124,7 @@ class Pane(Vertical):
         self.desk, self.win, self.docked = desk, win, docked
         self.wid, self.wname, self.rev, self.frame, self.widgets, self.narrow, self.roomy = win["win"], win["name"], 0, win["frame"], {}, False, False
         self.hits = []
+        self.sent = None            # (block id, rev of the frame it was sent from) of the form sent last, until a newer frame answers it
         self.grab = None            # a drag in progress: (kind, screen x, screen y, geo at the start)
         self.rows = {}
         self.err = Static(classes="perr", markup=False)
@@ -155,6 +156,11 @@ class Pane(Vertical):
             self.err.display = True
             return self.desk.fault(self, f"{type(e).__name__}: {e}", frame.get("rev"))
         error = frame.get("error") or ""
+        if self.sent and self.rev > self.sent[1]:      # the answer to a form: the app took it (no error), so its empty fields are empty again; with an error the text stays to be corrected
+            block, self.sent = self.sent[0], None
+            form = self.widgets.get(block)
+            if not error and isinstance(form, Form):
+                form.clear_unset(next(b for b in frame["blocks"] if b["id"] == block))
         self.err.display = bool(error) and not error.startswith("cannot draw")      # that one is already the text block
         self.err.update(clean(error))
         self.retitle()
@@ -329,6 +335,8 @@ class Pane(Vertical):
 
     def on_activate(self, m: Activate):
         m.stop()
+        if isinstance(self.widgets.get(m.ref[1]), Form):
+            self.sent = (m.ref[1], self.rev)
         self.desk.use(self, m.ref[1], m.item if m.item is not None else m.row, m.values)
 
 

@@ -495,6 +495,13 @@ class Form(Vertical):
                 w.value = "" if f.get("value") is None else clean(f["value"])
         self.b = b
 
+    def clear_unset(self, b):
+        """The form was sent and the app took it: a text or number field whose block (the frame's) says no value is empty again. The focus stays."""
+        for f in b["fields"]:
+            kind, w = self.fields[f["name"]]
+            if f.get("value") is None and kind in ("text", "number"):
+                w.value = ""
+
     def set_roomy(self, roomy: bool):
         self.roomy = roomy
 

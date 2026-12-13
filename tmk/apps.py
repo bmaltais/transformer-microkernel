@@ -910,7 +910,7 @@ Steps: {"set": {var: value|"=expr"}} (declared state only) | {"if": "=expr", "th
 no tc tas persist write post; its text goes to var, then the handler ready runs) | {"run": "cmd"} a visible line | {"ask": "text {var}"} | {"open": app} | {"close": true}.
 tick and start (it runs at open) may only set, if and run with into; ready only set and if. {var} is state or an argument, without shell characters.
 View blocks are those of UI above, never html, with expressions in any value; "show": "=expr" hides one; {"each": "=list", "item": template} repeats (it, i). Callbacks are
-{"on": handler, "with": [values]}; a table's on_row sees row and i, a form's submit its field names.
+{"on": handler, "with": [values]}; a table's on_row sees row and i, a form's submit its field names. A text or number field with no "value" is empty again once the app took the form without an error.
 Sources, bound by name in "data": host.cpu {total,cores,load,freq,name} host.mem {total,used,available,percent,swap_total,swap_used,swap_percent} host.disk {total,used,percent,read,write}
 host.net {up,down,sent,received} host.procs [[pid,name,cpu,rss]] host.gpu {name,percent,mem_used,mem_total,temp,power} host.info {name,system,uptime} tmk.telemetry tmk.stats; any value may be None.
 An app that binds host.* can neither ask nor run a visible line. Example (a complete, valid app):

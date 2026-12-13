@@ -16,6 +16,8 @@ items = [
   { label = "+", tone = "ok", on_click = { on = "add", with = [1] } },
 ]
 
+# A text or number field with no `value` is empty again once the app took the form without an error (with an error the text stays to be
+# corrected). Give a field `value = "=name"` and it shows the app's value instead.
 [[view]]
 type = "form"
 fields = [ { name = "value", label = "Step", type = "number" } ]
