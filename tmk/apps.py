@@ -8,7 +8,8 @@ Names are [a-z][a-z0-9_]{0,23} and may not be a function, `now`, `it`, `i` or `r
 name holds the latest value of a source (see SOURCES; any value may be None) and is read at open and before every tick.
 Steps (at most 50 per event, `if` nested 5 deep): {"set": {var: value|"=expr"}} (every value is computed from the state before the step) |
   {"if": "=expr", "then": [...], "else"?: [...]} | {"run": "cmd {name}", "into"?: var} (with into: a quiet read whose text comes back through
-  `result` and the handler `ready`; without: a visible turn) | {"ask": "text {name}"} | {"open": app} | {"close": true}. `{name}` is a state
+  `result` and the handler `ready`; without: a visible turn) | {"ask": "text {name}", "into"?: var} (with into: a question of its own, whose answer comes
+  back through `result` and `ready` as for run; without: a visible turn) | {"open": app} | {"close": true}. `{name}` is a state
   variable or argument; its value may not carry shell characters. In `tick` and `start` only set, if and run with into; in `ready` (which
   takes the variable's name, or nothing) only set and if. No `ask` and no visible `run` in an app that binds host.* data (a visible line is in the
   next prompt: host data never is). `start` runs at open (else `tick` does).
@@ -73,7 +74,8 @@ class AppError(ValueError):
 
 @dataclass(frozen=True)
 class Effect:
-    """What the host must do for an app: run (a visible turn), read (a quiet line whose text goes to `into`), ask (a brain turn), open, close. `epoch` and
+    """What the host must do for an app: run (a visible turn), read (a quiet line whose text goes to `into`), ask (a brain turn; with `into`, a question
+    of its own whose answer goes to `into`), open, close. `epoch` and
     `trust` are the instance's when it made the effect (not part of the comparison): the host judges the effect by them, and drops it when the epoch is gone."""
     kind: str
     text: str = ""
@@ -185,7 +187,7 @@ class _Check:
             kind = next((k for k in ("set", "if", "run", "ask", "open", "close") if k in s), None)
             if kind is None:
                 _fail(w, "a step is set, if, run, ask, open or close")
-            _only(s, {"if": {"if", "then", "else"}, "run": {"run", "into"}}.get(kind, {kind}), w)
+            _only(s, {"if": {"if", "then", "else"}, "run": {"run", "into"}, "ask": {"ask", "into"}}.get(kind, {kind}), w)
             if mode != "full" and not (kind in ("set", "if") or kind == "run" and "into" in s and mode == "clock"):
                 _fail(w, f"{kind}{' without into' if kind == 'run' else ''} is not allowed in a {'clock handler (tick, start)' if mode == 'clock' else 'ready handler'}")
             if kind == "set":
@@ -658,7 +660,7 @@ class Instance:
                     if kind == "run":
                         effects.append(Effect("read" if "into" in s else "run", slots(s["run"], "run"), s.get("into", ""), self.epoch, self.trust))
                     elif kind == "ask":
-                        effects.append(Effect("ask", slots(s["ask"], "ask"), "", self.epoch, self.trust))
+                        effects.append(Effect("ask", slots(s["ask"], "ask"), s.get("into", ""), self.epoch, self.trust))
                     else:
                         effects.append(Effect(kind, s["open"] if kind == "open" else "", "", self.epoch, self.trust))
         go(h["do"])
@@ -900,18 +902,17 @@ EXAMPLE = {"title": "Tally", "state": {"n": 0, "note": ""}, "tick": 1000, "keys"
                     {"type": "buttons", "columns": 2, "items": [{"label": "+1", "on_click": {"on": "inc", "with": [1]}},
                                                                 {"label": "-1", "on_click": {"on": "inc", "with": [-1]}}]}]}
 
-REFERENCE = """Apps: a window that is data, made with the app action (name: a-z, 0-9, _, at most 16 characters). The definition is JSON (64 KB at most, no other key):
+REFERENCE = """Apps: a window that is data, made with the app action (name a-z0-9_, 16 at most). The definition is JSON, 64 KB at most, no other key:
 {"title": text|"=expr", "about"?, "icon"?, "window"?: {"w","h"}, "key"?: "f2".."f9", "state"?: {var: json}, "data"?: {name: source}, "tick"?: 250..3600000 ms,
  "on"?: {handler: {"args"?: [names], "do": [steps]}}, "keys"?: {"7": ["digit", "7"], "enter": ["equals"]}, "view": [blocks]}
 A text that starts with = is an expression: names (state, data, now, a handler's args), + - * / // %, comparisons, and or not, `a if c else b`, lists, x[0], x.key, and the
 calls abs min max round floor ceil int num str len sum fmt(x,n) bytes pct dur clock(t,"%H:%M") upper lower strip replace split join contains startswith slice pad push(list,item,max)
-col sort(rows,i,desc) filter(rows,i,text) get(x,k,d) keys if_none(x,d). A missing value is None and shows as "-". There are no loops and no other calls.
-Steps: {"set": {var: value|"=expr"}} (declared state only) | {"if": "=expr", "then": [...], "else"?: [...]} | {"run": "cmd {var}", "into": var} a quiet read (a line that only reads: no > or <,
-no tc tas persist write post; its text goes to var, then the handler ready runs) | {"run": "cmd"} a visible line | {"ask": "text {var}"} | {"open": app} | {"close": true}.
-tick and start (it runs at open) may only set, if and run with into; ready only set and if. {var} is state or an argument, without shell characters.
-View blocks are those of UI above, never html, with expressions in any value; "show": "=expr" hides one; {"each": "=list", "item": template} repeats (it, i). Callbacks are
-{"on": handler, "with": [values]}; a table's on_row sees row and i, a form's submit its field names. A text or number field with no "value" is empty again once the app took the form without an error.
+col sort(rows,i,desc) filter(rows,i,text) get(x,k,d) keys if_none(x,d). A missing value is None, shown as "-". No loops, no other calls.
+Steps: {"set": {var: value|"=expr"}} (declared state only) | {"if": "=expr", "then": [...], "else"?: [...]} | {"run": "cmd {var}", "into": var} a quiet read (reads only: no > or <, tc tas persist write post; its text goes to var, then ready runs) | {"run": "cmd"} a visible line | {"ask": "text {var}"} |
+{"ask": "text {var}", "into": var} a question of its own: the brain's last say, which may fetch a page, goes to var, then ready runs; this is how an app shows something from the web in its window (ask for the form: "the number only") | {"open": app} | {"close": true}. tick and start (runs at open) may only set, if and run with into; ready only set and if. {var} is state or an argument, without shell characters.
+View blocks are those of UI above, never html, with expressions in any value; "show": "=expr" hides one. {"each": "=list", "item": template} (it, i) stands only where a list is expected inside a block (its items or rows), never as a block of the view. Callbacks are
+{"on": handler, "with": [values]}; a table's on_row sees row and i, a form's submit its field names. A field with no "value" is empty again once the app took the form without an error.
 Sources, bound by name in "data": host.cpu {total,cores,load,freq,name} host.mem {total,used,available,percent,swap_total,swap_used,swap_percent} host.disk {total,used,percent,read,write}
 host.net {up,down,sent,received} host.procs [[pid,name,cpu,rss]] host.gpu {name,percent,mem_used,mem_total,temp,power} host.info {name,system,uptime} tmk.telemetry tmk.stats; any value may be None.
-An app that binds host.* can neither ask nor run a visible line. Example (a complete, valid app):
+An app that binds host.* can neither ask nor run a visible line. Example (valid):
 """ + json.dumps(EXAMPLE, separators=(",", ":"))

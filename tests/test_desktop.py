@@ -611,7 +611,7 @@ class Turns:
         self.started.append((kind, text, int(trust)))
         if self.each:
             self.each(len(self.started))
-        return True
+        return {"type": "done", "ok": True, "cancelled": False}
 
 
 def pause(obj, name, hook, after=True):

@@ -174,13 +174,14 @@ class Gate:
         if self.spend is not None:
             self.spend.charge(self.policy, getattr(brain, "cost", 0.0))
 
-    def ask(self, brain, system, prompt, parse, attachments=(), cancel=None, whole=True, conversation=None) -> Answer:
+    def ask(self, brain, system, prompt, parse, attachments=(), cancel=None, whole=True, conversation=None, restore=True) -> Answer:
         """THE call of a brain: every caller (a turn, a sleep pass, an evolution round) comes through here, so none can skip a step. The policy
         first (P.Denied when it allows no remote brain), the secret check (the text is scrubbed whole, so a secret a clip would have cut is
         found; `whole`: a full vault refuses the call with P.Denied, a turn that tells the user passes False and sends the withheld marker),
         the day's calls (P.Denied past a cap; a call that fails still counts), then the brain: `system` goes as it is (it holds no user text).
         The answer is parsed, and only then are the secrets put back, so a secret with a quote in it cannot break the JSON. `conversation`: the
-        brain's Conversation (tmk/conversation.py), which asks it in its own way; the policy, the scrub and the count are the same."""
+        brain's Conversation (tmk/conversation.py), which asks it in its own way; the policy, the scrub and the count are the same. `restore=False`: the
+        placeholders stay, for an answer that goes to a program and not to the user (an app could ask for the secrets of other texts by number)."""
         if why := self.brain_problem(brain):
             raise P.Denied(why)
         try:
@@ -194,7 +195,8 @@ class Gate:
         target = conversation or brain
         raw = target.ask(system, text, files, cancel=cancel)
         try:
-            return Answer(raw, self.restore(parse(raw)), "")
+            value = parse(raw)
+            return Answer(raw, self.restore(value) if restore else value, "")
         except ValueError as e:      # ActionError is one
             return Answer(raw, None, str(e))
 
@@ -490,15 +492,15 @@ class Gate:
         return clip(Gate.describe(action, tools).partition("\n")[0], 700)
 
     @staticmethod
-    def held_events(actions, why, tools=()) -> list[str]:
+    def held_events(actions, why, tools=(), hint="") -> list[str]:
         """What the user reads before :approve, as the texts of as many output events as it takes, each under HELD_EVENT characters (a
         frontend cuts an event past its own limit and a cut can hide an action): every action in full, then in the last event a numbered
-        list of all of them, one line each, and the :approve line."""
+        list of all of them, one line each, the :approve line and `hint` (another way out, read where the user decides)."""
         lines = [f"Held, nothing ran: {why}."]
         for i, action in enumerate(actions, 1):
             lines += f"[{i}/{len(actions)}] {Gate.describe(action, tools)}".split("\n")
         tail = "\n".join(["Held, in order:", *(f"{i}. {Gate.brief(a, tools)}" for i, a in enumerate(actions, 1)),
-                          "Type :approve to run exactly this; any other line drops it."])
+                          "Type :approve to run exactly this; any other line drops it.", *([hint] if hint else [])])
         return full_events(lines, tail)
 
 

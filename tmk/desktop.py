@@ -11,10 +11,11 @@ ignores one of these messages whose gen is not above the snapshot's, nor above t
 Threads. One daemon thread ticks every app that has a clock (a late tick is skipped, never queued; an app whose ticks, with the quiet reads they ask
 for, take over SLOW seconds is slowed to ten times its cost) and, every POLL seconds, reads ui.tmk and style.tmk again. It does nothing while no frontend is subscribed. A
 visible effect of an app (`run`, `ask`) starts a turn on a thread of its own: a cockpit that is busy refuses it and the window gets a note,
-nothing is queued. A quiet read (`run ... into`) is `Cockpit.peek`: judged by the gate, it writes nothing, takes the turn lock without waiting
+nothing is queued. An `ask` with `into` is a question of its own (`Cockpit.app_answer`): its answer comes back to the window as a quiet read's does (`result`, then
+`ready`), a failure through `refuse`. A quiet read (`run ... into`) is `Cockpit.peek`: judged by the gate, it writes nothing, takes the turn lock without waiting
 (busy = skipped, the old value stays) and leaves no event, history, trace, reflex or idle-timer trace.
 
-Lock order, outermost first. The cockpit's turn lock is only ever TRY-taken by this module (peek, app_event), so a tick can wait for nobody who waits for it.
+Lock order, outermost first. The cockpit's turn lock is only ever TRY-taken by this module (peek, app_event, app_answer), so a tick can wait for nobody who waits for it.
   1. the cockpit's turn lock    held by a turn; the actions `app`, `style` ... reach the layers and the desktop under it, and so does `:forget` (`scrub`)
   2. Desktop._sync_lock    (re-entrant) one `sync` at a time. It is the outermost lock of the desktop's own: the table of windows changes under it only (a window
      is made, put in the table, announced and closed under it), and the messages that carry a `gen` (config, look, open) and `close` are made and sent under it, so
@@ -55,7 +56,7 @@ import threading
 import time
 
 from . import apps as A
-from .cockpit import Busy
+from .cockpit import CANCELLED, Busy
 from .gate import defang
 from .jsonlayer import same_json
 from .security import Trust
@@ -108,7 +109,7 @@ class _Win:
 
 
 class Desktop:
-    """`cockpit`: peek, app_event, ui_event, ui_card, ui_payload, pins, telemetry, subscribe and gate.policy; `ui`: a UILayer; `style`: a StyleLayer.
+    """`cockpit`: peek, app_event, app_answer, ui_event, ui_card, ui_payload, pins, telemetry, subscribe and gate.policy; `ui`: a UILayer; `style`: a StyleLayer.
     `clock` is epoch seconds (what an app's `now` is), `monotonic` drives the ticks; `thread=False` leaves the ticking to `tick_once()`."""
 
     def __init__(self, cockpit, ui, style, sources=None, clock=time.time, monotonic=time.monotonic, thread=True):
@@ -446,14 +447,39 @@ class Desktop:
         if close:
             last = guards[-1]
             guards[-1] = lambda: last() and (self._close(w) or True)
-        self._turns(w, [functools.partial(self.cockpit.app_event, fx.kind, fx.text, fx.trust, w.name, g) for fx, g in zip(effects, guards, strict=True)])
+        self._turns(w, [functools.partial(self._answer, w, fx, g) if fx.kind == "ask" and fx.into
+                        else functools.partial(self.cockpit.app_event, fx.kind, fx.text, fx.trust, w.name, g) for fx, g in zip(effects, guards, strict=True)])
+
+    def _answer(self, w, fx, current):
+        """An `ask` with `into`: a question of its own (`Cockpit.app_answer`), then its answer goes back as a quiet read's does: with the epoch and the trust
+        of the effect and the trust it was answered at, in one step, then the handler `ready` and the new frame. A failure (busy, no brain, the policy, a
+        cancel, no answer) is shown in the window. Returns what `_turns` asks of a turn: whether the user cancelled it. An app replaced, forgotten or closed meanwhile takes nothing, and its old trust is not applied to the new."""
+        inst = w.inst
+        try:
+            q = self.cockpit.app_answer(fx.text, fx.trust, w.name, current)
+        except Exception as e:      # Busy, a closed cockpit or a fault: the window says so, then `_turns` tells the others too
+            inst.refuse(f"busy: {e}" if isinstance(e, Busy) else f"the question failed ({type(e).__name__})", fx.epoch)
+            self._frame(w)
+            raise
+        if q is None:      # the app was replaced, forgotten or closed before the turn began
+            return None
+        effects = []
+        if q.text is None:
+            inst.refuse(q.problem, fx.epoch, q.trust)
+        else:
+            effects = inst.result(fx.into, q.text, fx.epoch, q.trust)
+        self._after(w, effects)
+        return {"cancelled": q.problem == CANCELLED}
 
     def _turns(self, w, steps):
-        """`steps` in order on a thread of their own: a cockpit that is busy says so in the window and nothing is queued."""
+        """`steps` in order on a thread of their own: a cockpit that is busy says so in the window and nothing is queued. A cancel
+        stops the steps after it too: they are one click."""
         def go():
             for step in steps:
                 try:
-                    step()
+                    done = step()
+                    if done and done["cancelled"]:
+                        return None
                 except Busy as e:
                     return self._note(f"busy: {e}")
                 except (UIError, ValueError) as e:

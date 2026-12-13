@@ -3,7 +3,9 @@
 #   { if = "=...", then = [ ... ], else = [ ... ] }
 #   { run = "command {var}" }                      a command of the kernel; the transcript shows it and what it prints
 #   { run = "command", into = "var" }              a quiet read: its text goes to var, then the handler `ready` runs
-#   { ask = "text {var}" }   { open = "calc" }   { close = true }
+#   { ask = "text {var}" }                         a visible question for a brain
+#   { ask = "text {var}", into = "var" }           a question of its own: the brain's answer goes to var, then `ready` runs
+#   { open = "calc" }   { close = true }
 # Write full paths (/tmp/counter): an app does not know which folder the shell is in.
 
 # `start` runs when the window opens. (`tick` would run every data.toml tick.) Both only read: set, if, and run with into.

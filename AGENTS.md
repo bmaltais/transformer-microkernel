@@ -115,13 +115,16 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
    known (a damaged label file, a line that does not parse), take the lower trust.
    A conversation's web mark is lowered before the question is sent (so a cancel keeps it) and only `:clear` raises it: not `:trust`, `:approve`, `:forget`, compaction
    or a restart of the brain's process. Background work (sleep, `:evolve`, a reflex prompt) never gets a conversation, and `:clear` is a typed line only.
+   A held text, and the note of an app or tool made with the web mark, say "type :clear and ask again" only when web text in the conversation or the recent turns is the only reason (`Cockpit._clear_would_help`).
 15. **`security.tmk` is a copy to read.** Never load a rule from it. A policy may only narrow (`CEILING.narrow`).
 16. **Apps, `ui.tmk` and `style.tmk` are data under the user's hand.**
    - *Who changes them.* A typed line (`:app`, `:rm-app`, `:key`, `:layout`, `:style`, `:undo-ui`), the chrome of a frontend, and a brain on a turn of a typed
      line (actions `app remove_app open_app desk style`, held at MODEL trust). Never a click in an app, a callback, a mini-app or a pop-out: an app's `open` opens
      an app that is installed (`install=False`) and nothing else. A definition holding a credential is refused. One writer per layer (rule 13), one change at a time through `UILayer`/`StyleLayer`.
    - *Quiet lines.* An app reads the kernel only through `Cockpit.peek`: judged by `Gate.judge` at the window's trust, no write, no splice, no unknown effect, no event, history, trace or reflex, the turn
-     lock only try-taken (busy = skipped). A visible `run` or `ask` goes through `Cockpit.app_event` and is held like any other line.
+     lock only try-taken (busy = skipped). A visible `run` or `ask` goes through `Cockpit.app_event` and is held like any other line. An `ask` with `into` is a question of its own (`Cockpit.app_answer`): the brain gets the app's message as data, no
+     recent turns or conversation, may only `fetch` and `say`, and nothing of it enters the recent turns, a conversation, the trace, reflexes or memory; its `say` comes back through `Instance.result` at no more than MODEL trust (web after a fetch),
+     with every secret still a placeholder (`Gate.ask(restore=False)`: an app could ask for the secrets of other texts by number). It drops what was held, like any turn: no page text may come between a held list and `:approve`.
    - *Host data.* `host.*` readings never enter a prompt: an app that binds one cannot `ask` or run a visible line, and a reload that drops the binding starts its state anew. Text from a source is cut and every string of a frame is defanged (`desktop.safe`).
    - *Trust.* A window's trust is the lower of its entry's (`web` when web text shaped the definition) and what its state has touched; it only goes up when the state is fresh. The `Instance`
      owns both and an `epoch`, in one lock: an effect carries the epoch and trust of the moment it was made and is judged by them, what the host asks of the world for an app (readings, a quiet

@@ -98,20 +98,82 @@ Each line of `tests.spec` opens a fresh window, does the input from left to righ
 | `+`, `s`, `enter` | presses a key of the app (those in `[keys]`) |
 | `[Reset]` | clicks the button with that label |
 | `(value=5)` | sends the first form of the window; several fields: `(a=1; b=two)` |
-| `<7>` | answers the last quiet read (`run` with `into`) with this text |
+| `<7>` | answers the last quiet read (`run` with `into`) or the last `ask` with `into` with this text |
 | `tick` | lets the clock tick |
 
 | Expected | Passes when |
 |---|---|
 | `12` | the big text (the first `display` block, else the first `text`) is exactly this (it cannot hold a `\|`) |
 | `~ saved: 3` | the title or a `display` or `text` block holds this |
-| `! run echo 3 > /tmp/counter` | the last input made the app do this: `run`, `read`, `ask`, `open` or `close` |
+| `! run echo 3 > /tmp/counter` | the last input made the app do this: `run`, `read`, `ask`, `open` or `close` (`! ask what is the weather in Paris` also matches an ask with `into`) |
 
 No command runs and no brain is asked: they are compared, not carried out. Data sources hold sample values (`SOURCES` in
 [`tmk/apps.py`](../../tmk/apps.py)), and the time stands still. An error in the window fails the test, also when a later
 key would clear it. When an app has the keys `|` and `!` (or `~`), do not
 press them in that order: ` | ! ` starts the expected side. Clicks on table rows cannot be written yet, nor can what a table, chart or label shows be expected. Your tests come on top of a trial
 that clicks every button and presses every key, also with all data missing.
+
+## Steps in a handler
+
+A handler (`[on.NAME]`, `do = [ ... ]`) is a list of steps, run in order:
+
+| Step | Does |
+|---|---|
+| `{ set = { var = value } }` | changes the state (`"=..."` is an expression) |
+| `{ if = "=...", then = [ ... ], else = [ ... ] }` | chooses |
+| `{ run = "cmd {var}" }` | a visible line: the transcript shows it, and it waits for `:approve` when it needs more trust than the window has (a window marked `web`) |
+| `{ run = "cmd {var}", into = "var" }` | a quiet read of the kernel: its text goes to `var`, then `[on.ready]` runs |
+| `{ ask = "text {var}" }` | a visible question for a brain: the answer is drawn in the transcript |
+| `{ ask = "text {var}", into = "var" }` | a question of its own: the brain's last `say` goes to `var`, then `[on.ready]` runs. The brain gets only this text, not your conversation, and may `fetch` a page to answer: the way an app shows something from the web in its own window. A window that got such an answer is marked `web` |
+| `{ open = "calc" }`, `{ close = true }` | opens another installed app, closes this window |
+
+`tick` and `start` only read: `set`, `if` and `run` with `into`. `ready` only does `set` and `if`. An app that asks needs `ask = true` under `[permissions]`.
+Say in the text what form the answer must have (`"... answer with the number only"`): `ready` then reads `var` like any text.
+What looks like a secret or is personal (a key, an e-mail address, a phone or card number) comes back as a placeholder such as `[secret-1a2b:1:email]`: an app is never given the text itself.
+
+A whole app that shows the temperature of a city. The `[app]` and `[state]` lines are the ones a first try most often leaves out: without them the folder is refused.
+
+```toml
+# app.toml
+[app]
+name = "weather"
+version = "1.0.0"
+summary = "The temperature of a city, from the web."
+title = "Weather"
+
+[permissions]
+ask = true
+
+# state.toml
+[state]
+city = "Paris"
+answer = ""        # what the brain said, "" until it came
+temp = "-"
+
+# handlers.toml
+[on.look]
+do = [ { ask = "what is the temperature in {city} now? answer with the number only", into = "answer" } ]
+
+[on.ready]
+do = [ { set = { temp = '=str(if_none(num(strip(answer)), "?")) + " C"' } } ]
+
+[keys]
+l = ["look"]
+
+# view.toml
+[[view]]
+type = "display"
+text = "=temp"
+
+[[view]]
+type = "buttons"
+items = [ { label = "Look", on_click = { on = "look" } } ]
+
+# tests.spec
+l | ! ask what is the temperature in Paris now? answer with the number only
+l <21> | 21 C
+[Look] <abc> | ? C
+```
 
 ## 4. Roll back
 
@@ -139,7 +201,7 @@ that clicks every button and presses every key, also with all data missing.
 | `host` | shows what this computer reads (`host.cpu`, `host.mem` ...) |
 
 Opening another installed app (`{ open = "calc" }`) and the `tmk.*` sources need no permission. An app cannot fetch
-from the network or build commands by itself; a brain it asks may, as the policy allows.
+from the network or build commands by itself; a brain it asks may, as the policy allows (with `into` it may only fetch).
 
 Two checks come before anything is installed. The handlers may do no more than the file says, and the policy of the cockpit (`policy.tmk`, shown by
 `:policy`) must allow what it says; `--state-dir` tells `tmk.appspec` whose policy to use. A command is read as the kernel would read it, with the worst a `{slot}` may hold: `cat /tmp/{name}` needs `read = ["/"]`,
