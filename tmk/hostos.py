@@ -7,11 +7,10 @@ import signal
 import subprocess
 
 WINDOWS = os.name == "nt"
-EXE = ".exe" if WINDOWS else ""
 
 
 def engine_name() -> str:
-    return "tmk_engine" + EXE
+    return "tmk_engine.exe" if WINDOWS else "tmk_engine"
 
 
 def group_kwargs() -> dict:
