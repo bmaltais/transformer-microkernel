@@ -449,11 +449,11 @@ const desk = (() => {
         w.el.style.zIndex = String(w.z);
       }
     } else {
+      el("app").append(el("term"), el("canvas-wrap"));        // out of the windows first: removing a window removes what is in it
       for (const id of Object.keys(BUILTIN)) {
         const w = wins.get(id);
         if (w) { w.el.remove(); wins.delete(id); }
       }
-      el("app").append(el("term"), el("canvas-wrap"));
       if (BUILTIN[st.focus]) st.focus = "";
     }
     st.layout = want;
