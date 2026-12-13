@@ -183,6 +183,18 @@ def test_the_shell_works_on_host_files(tmp_path):
         assert live(sh)["/home/note"] == b"one\ntwo\nthree\n"
 
 
+def test_a_removed_working_folder_spoils_relative_paths_only_and_the_state_reopens_at_the_root(tmp_path):
+    st = seed(tmp_path / "s")
+    with LiveShell(state_dir=st) as sh:
+        assert out(sh, "mkdir /w") == "" and out(sh, "cd /w") == "" and out(sh, "rm /w") == ""
+        assert out(sh, "pwd") == "pwd: no such directory\n" and out(sh, "ls") == "ls: .: no such file or directory\n"
+        assert out(sh, "ls /") != "ls: /: no such file or directory\n" and out(sh, "echo y > /g") == "" and out(sh, "cat /g") == "y\n"
+        assert sh.cwd_path() == "/" and sh.sync()["changed"]
+        assert out(sh, "cd /") == "" and out(sh, "pwd") == "/\n"
+    with LiveShell(state_dir=st) as again:
+        assert out(again, "pwd") == "/\n" and out(again, "cat /g") == "y\n"
+
+
 def test_the_typed_console_saves_a_line_at_once_and_says_what_it_cannot_load(tmp_path):
     from types import SimpleNamespace
 

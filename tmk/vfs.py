@@ -465,7 +465,7 @@ class VFS:
         if not isinstance(raw, (bytes, bytearray)):
             raise _Err(E_NO)
         cwd = self.nodes.get(_int(cwd_id))
-        if cwd is None or cwd.kind != DIR:
+        if (cwd is None or cwd.kind != DIR) and not raw.startswith(b"/"):    # a removed working folder spoils only the paths that start in it
             raise _Err(E_NO)
         return self._resolve(bytes(raw), cwd)
 
