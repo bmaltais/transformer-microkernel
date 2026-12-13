@@ -27,6 +27,9 @@ from test_m5_cockpit import Evolution as FakeEvolution
 
 from tmk import cockpit as C
 from tmk import evo as E
+from tmk import introspect
+from tmk import layers as L
+from tmk import manifest as MF
 from tmk import memory as M
 from tmk import policy as P
 from tmk import reflex as R
@@ -386,3 +389,61 @@ def test_7_only_a_turn_drops_what_is_held(mk):
     rt.cmds |= {"rm"}
     assert ck.submit("read it and clean up")["ok"] and ck._held
     assert ck.submit(":sleep")["ok"] and not ck._held and "dropped 1 held action" in [e["text"] for e in ck.events() if e["type"] == "status"][-1]
+
+
+# ---- 4. trace.tmk and evo.tmk describe themselves ------------------------------------------------------------------------------------------
+def state_files(st):
+    return {os.path.join(r, n): open(os.path.join(r, n), "rb").read() for r, _, names in os.walk(st.path) for n in names}
+
+
+def test_4_trace_says_what_it_is_in_a_manifest_and_keeps_its_mode_and_no_slot(tmp_path):
+    st = U.StateDir(str(tmp_path / "s"))
+    tr = T.Trace(st, H)
+    tr.add("tell me about Felix the cat", "/home", ["cat felix"], "claude", True, T.KEYBOARD)
+    assert tr.save() and tr.save() is False
+    path = os.path.join(st.path, T.NAME)
+    head = L.read_head(path)
+    man = MF.describe(head)
+    assert head.flags & L.FLAG_PRIVATE and head.flags & L.FLAG_MANIFEST and oct(os.stat(path).st_mode & 0o777) == "0o600"
+    assert man.summary == T.SUMMARY and man.capabilities == T.CAPABILITIES and [c.example for c in man.capabilities] == [":sleep"]
+    assert b"Felix" not in head.manifest and b"felix" not in head.manifest and not [f for f in os.listdir(st.slots) if f.startswith(T.NAME)]
+    tr.add("another line", "/home", ["ls"], "claude", True, T.KEYBOARD)
+    tr.save()
+    again = MF.describe(L.read_head(path))
+    assert again.generation == 2 and again.changelog[0].reason == "saved a change" and b"another" not in L.read_head(path).manifest
+    assert next(i for i in introspect.layers(st) if i.name == "trace").manifest == again and "trace" in introspect.explain(introspect.layers(st), "trace")
+
+
+def test_4_evo_offers_one_devolve_per_installed_evolution(ar):  # noqa: F811
+    ar.run("lines", EvoBrain("a", fenced(src("3 lines\n", 400))))
+    path = os.path.join(ar.state.path, E.NAME)
+    man = MF.describe(L.read_head(path))
+    assert [(c.name, c.example) for c in man.capabilities] == [("lines", ":devolve lines")] and man.summary == E.SUMMARY
+    assert b"zebra" not in L.read_head(path).manifest and b"tally" not in L.read_head(path).manifest
+    assert "back as it was" in ar.ev.undo("lines")
+    assert MF.describe(L.read_head(path)).capabilities == ()
+
+
+def test_4_a_file_written_by_main_without_a_manifest_loads_and_gains_one_at_the_next_save_with_nothing_quarantined(tmp_path):
+    st = U.StateDir(str(tmp_path / "s"))
+    doc = {"next": 1, "records": [{"id": 0, "line": "list files", "cwd": "/", "cmds": ["ls"], "brain": "b", "ok": True, "corrected": False,
+                                   "trust": 3, "slept": False}]}
+    path = os.path.join(st.path, T.NAME)
+    with open(path, "wb") as f:
+        f.write(L.encode_layer(L.LayerType.TRACE, T._dump(doc) if hasattr(T, "_dump") else json.dumps(doc, separators=(",", ":"), sort_keys=True).encode(), H))
+    assert L.read_head(path).manifest == b""
+    tr = T.Trace(st, H)
+    assert tr.note == "" and [r["line"] for r in tr.records()] == ["list files"]
+    tr.add("list more", "/", ["ls"], "b", True, T.KEYBOARD)
+    assert tr.save() and MF.describe(L.read_head(path)).generation == 1
+    assert not [f for f in os.listdir(st.path) if ".corrupt" in f] and T.Trace(st, H).records()[0]["line"] == "list files"
+
+
+def test_4_forget_leaves_no_trace_of_the_text_in_any_file_of_the_state_dir(mk):
+    brain = Brain()
+    ck, _ = mk(brain)
+    assert ck.submit(":remember my cat is Felix")["ok"] and ck.submit("tell me about Felix the cat, he is grey")["ok"]
+    ck.trace.save()
+    assert any(b"Felix" in raw or b"felix" in raw for raw in state_files(ck.memory._file.state).values())
+    assert ck.submit(":forget my cat is Felix")["ok"]
+    assert not [p for p, raw in state_files(ck.memory._file.state).items() if b"felix" in raw.lower()]

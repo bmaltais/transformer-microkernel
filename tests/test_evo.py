@@ -593,7 +593,7 @@ class Killed(BaseException):
 
 def _disk(ar):
     """What evo.tmk holds right now, as a new process would read it (without settling anything)."""
-    return E.JsonLayer(ar.state, E.NAME, L.LayerType.EVO, ABI, E._valid, E._empty).load()[0]["runs"]
+    return E.JsonLayer(ar.state, E.NAME, L.LayerType.EVO, ABI, E._valid, E._empty, E.SUMMARY, E.installed).load()[0]["runs"]
 
 
 def _new_process(ar):
@@ -849,7 +849,7 @@ def test_a_damaged_evo_tmk_starts_empty_with_a_note_and_the_next_round_works(tmp
 
 def test_an_evo_tmk_of_the_wrong_shape_is_refused(tmp_path):
     state = U.StateDir(str(tmp_path / "s"))
-    layer = E.JsonLayer(state, E.NAME, L.LayerType.EVO, ABI, lambda d: True, E._empty)
+    layer = E.JsonLayer(state, E.NAME, L.LayerType.EVO, ABI, lambda d: True, E._empty, E.SUMMARY, ())
     layer.save({"runs": [{"run": "one"}]})
     ev = E.Evolution(FakeRT(World(), [], {}), [], Router([], Store()), None, state, ABI, lambda: "")
     assert ev.rows() == [] and ev.note

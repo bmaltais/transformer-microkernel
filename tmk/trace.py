@@ -20,13 +20,17 @@ from .dialect import kernel_parse
 from .jsonlayer import JsonLayer
 from .kernel import shell_segments
 from .layers import LayerType
+from .manifest import Capability
 from .reflex import MAX_CMD_BYTES, MAX_CMDS, MAX_LINE, key
 
 NAME = "trace.tmk"
 MAX_RECORDS = 500
 MAX_BRAIN = 100
 MAX_CWD = 1000
-WEB, MODEL, LOCAL, KEYBOARD = 0, 1, 2, 3   # trust of the line; the enum will be security.py's (#15), these are its values
+WEB, MODEL, LOCAL, KEYBOARD = 0, 1, 2, 3   # trust of the line: the values of security.Trust (a test holds them together)
+SUMMARY = ("The lines you typed that ran or were answered, with the folder, the commands and the brain, kept for a while so sleep can turn them "
+           "into reflexes and facts. No outputs. Private: never exported.")
+CAPABILITIES = (Capability("command", "sleep", ":sleep", "learns from the recent lines now (reflexes and facts); --sleep MINUTES does it when you are away"),)
 _FIELDS = {"id", "line", "cwd", "cmds", "brain", "ok", "corrected", "trust", "slept"}
 
 
@@ -79,7 +83,7 @@ class Trace:
     """The trace of one state dir. note: what the user should know after a damaged file was deleted, else ""."""
 
     def __init__(self, state, base_abi):
-        self._file = JsonLayer(state, NAME, LayerType.TRACE, base_abi, _valid, _empty, slots=False)
+        self._file = JsonLayer(state, NAME, LayerType.TRACE, base_abi, _valid, _empty, SUMMARY, CAPABILITIES, slots=False)
         self._lock = threading.RLock()
         self._doc, self.note = self._file.load()
 

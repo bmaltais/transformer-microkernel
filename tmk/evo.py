@@ -37,6 +37,7 @@ from .brains import BrainError
 from .gate import Gate
 from .jsonlayer import JsonLayer
 from .layers import LayerType
+from .manifest import Capability
 from .security import Trust
 from .selfcheck import RESERVED
 from .session import changes_state
@@ -54,6 +55,8 @@ MAX_TRACE_CASES, MAX_FILE_CASES, FILE_MAX = 4, 2, 2048
 MAX_EXAMPLES, MAX_CMD = 8, 500
 GRACE = 5.0                   # seconds a brain that ignores a cancel is waited for
 VERDICTS = ("brain", "build", "output", "benchmark", "won", "lost")
+SUMMARY = ("Which brains tried to make which grown tool cheaper or to write a new one, with the tokens and the verdict of each, and what is needed "
+           "to put an evolved tool back. Holds no text you typed. Private: never exported.")
 _TOOL = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,14}")
 _FENCE = re.compile(r"```[A-Za-z+]*[ \t]*\n(.*?)```", re.S)
 
@@ -125,6 +128,12 @@ def _run_ok(r):
 def _valid(doc):
     return isinstance(doc, dict) and set(doc) == {"runs"} and isinstance(doc["runs"], list) and len(doc["runs"]) <= MAX_RUNS \
         and all(_run_ok(r) for r in doc["runs"])
+
+
+def installed(doc):
+    """One command per tool that an evolution put in and nobody took out: `:devolve NAME` puts it back as it was."""
+    names = dict.fromkeys(r["tool"] for r in doc["runs"] if r["promoted"] and not r["undone"])
+    return tuple(Capability("command", n, f":devolve {n}", "puts the tool back as it was before its last evolution") for n in names)
 
 
 def _empty():
@@ -298,7 +307,7 @@ class Evolution:
     def __init__(self, runtime, brains, router, trace, state, base_abi, system, gate=None):
         self.rt, self.brains, self.router, self.trace, self._system = runtime, list(brains), router, trace, system
         self.gate = gate or Gate()     # the dev profile: there is no ungated way to ask a brain
-        self._file = JsonLayer(state, NAME, LayerType.EVO, base_abi, _valid, _empty)
+        self._file = JsonLayer(state, NAME, LayerType.EVO, base_abi, _valid, _empty, SUMMARY, installed)
         self._doc, self.note = self._file.load()
         self._busy = threading.Lock()
         self._settle()

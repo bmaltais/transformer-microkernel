@@ -9,6 +9,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tmk import jsonlayer as J
 from tmk import layers as L
+from tmk import manifest as MF
 from tmk import trace as T
 from tmk import userfs as U
 
@@ -165,7 +166,7 @@ def test_a_failed_write_forgets_nothing(st, monkeypatch):
 
     def boom(*a, **k):
         raise OSError(28, "No space left on device")
-    monkeypatch.setattr(J, "atomic_write", boom)
+    monkeypatch.setattr(MF, "atomic_write", boom)
     with pytest.raises(OSError):
         t.forget(["Felix"])
     assert len(t.records()) == 1
@@ -258,7 +259,7 @@ def test_threads_add_while_another_reads(st):
 
 # ---------------------------------------------------------------- the JSON layer
 def jl(st, slots, valid=lambda d: isinstance(d, dict)):
-    return J.JsonLayer(st, "doc.tmk", L.LayerType.TRACE, H, valid, dict, slots=slots)
+    return J.JsonLayer(st, "doc.tmk", L.LayerType.TRACE, H, valid, dict, "A test document.", (), slots=slots)
 
 
 @pytest.mark.parametrize("payload", [
@@ -327,7 +328,7 @@ def test_a_failed_write_leaves_the_previous_file(st, monkeypatch):
     j = jl(st, slots=False)
     j.save({"v": 1})
     before = open(j.path, "rb").read()
-    monkeypatch.setattr(J, "atomic_write", lambda *a, **k: (_ for _ in ()).throw(OSError(28, "full")))
+    monkeypatch.setattr(MF, "atomic_write", lambda *a, **k: (_ for _ in ()).throw(OSError(28, "full")))
     with pytest.raises(OSError):
         j.save({"v": 2})
     assert open(j.path, "rb").read() == before
