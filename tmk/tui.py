@@ -17,14 +17,15 @@ theme (tmk/theme.py), followed live when `omarchy theme set` changes it."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import itertools
 import mimetypes
 import os
 import re
 import threading
 import time
-
 from collections import OrderedDict
+from typing import ClassVar
 
 from rich.text import Text
 from textual.app import App, ComposeResult
@@ -34,34 +35,39 @@ from textual.content import Content, Span
 from textual.css.query import NoMatches
 from textual.message import Message
 from textual.theme import Theme as TextualTheme
-from textual.widgets import Button, Checkbox, DataTable, Input, Label, Select, Static
+from textual.widgets import Button, Input, Label, Static
 
-from . import panels, theme
+from . import panels, tui_blocks, tui_windows
 from .metrics import Metrics
-from .panels import CANVAS_MAX, Canvas, TextPanel, caption, clean, fmt, spark
+from .panels import CANVAS_MAX, AppsPanel, Canvas, TextPanel, clean, fmt
+from .style import Look
+from .theme import mix
+from .tui_blocks import MAX_CHARS, Activate, Drawn, Form, clip, make_card  # noqa: F401 - Form and make_card are part of this module's surface
+from .tui_windows import Desk, Main, Outbox
 
 WIDE = 100            # columns from which the telemetry pane shows; below it one status line carries the essentials
 ROOMY = 150           # columns from which there is more padding and a panel may grow
 DOUBLE_TAP = 2.0      # seconds: a second Ctrl+C on an empty line leaves
 LEAVE_WAIT = 2.0      # seconds to wait for a cancelled turn before leaving anyway
 MAX_ATTACH = 10 * 1024 * 1024
-MAX_CHARS = 20000     # per event: a runaway output must not freeze the transcript
 MAX_ROWS = 1000       # transcript widgets kept
 FOLD_LINES = 6        # lines of a page a brain fetched that the transcript keeps; the rest is one summary line
 SPIN = "|/-\\"          # the busy bar's spinner: plain ASCII, it must draw in any terminal
 HELP = "Enter sends, Tab completes, Ctrl+R searches history, Ctrl+C cancels, F1 help"
 HELP_SHORT = "Enter sends, Tab completes, F1 help"
 _ATTACH = re.compile(r"(?<!\S)@(\S+)")
-# the function keys: key, name, label, the part of the label a narrow screen drops. One table makes the bindings and the bar.
-KEYS = (("f1", "help", "Help", ""), ("f2", "stats", "Stats", ""), ("f3", "canvas", "Canvas", ""), ("f4", "brains", "Brains", ""),
-        ("f5", "layers", "Layers", "/Tools"), ("f10", "quit", "Quit", ""))
-READ = {"layers": lambda c: c.layers(), "pins": lambda c: sorted(c.pins()), "scores": lambda c: list(c.router.scores())}
-WANT = {"stats": ("layers",), "canvas": ("pins",), "brains": ("scores",), "layers": ("layers",)}   # what a panel reads while it is open
+# the function keys: key -> what it does, and the label of each built-in (with the part a narrow screen drops). With a desktop the keys come
+# from ui.tmk over uilayer.DEFAULT_KEYS; without one this table is the bar.
+LABELS = {"help": ("Help", ""), "stats": ("Stats", ""), "canvas": ("Canvas", ""), "brains": ("Brains", ""), "layers": ("Layers", "/Tools"),
+          "apps": ("Apps", ""), "quit": ("Quit", "")}
+FKEYS = tuple(f"f{i}" for i in range(1, 11))
+PLAIN_KEYS = {"f1": "help", "f2": "stats", "f3": "canvas", "f4": "brains", "f5": "layers", "f10": "quit"}
+KEYS = tuple((k, n, *LABELS[n]) for k, n in PLAIN_KEYS.items())
+READ = {"layers": lambda c: c.layers(), "pins": lambda c: sorted(c.pins()), "scores": lambda c: list(c.router.scores()),
+        "apps": lambda c: c.desktop.apps()}
+WANT = {"stats": ("layers",), "canvas": ("pins",), "brains": ("scores",), "layers": ("layers",), "apps": ("apps", "pins")}   # what a panel reads while it is open
+BAR_GAP = 2           # cells between two entries of the key bar
 GROUPS = {"grown tools", "reflexes"}   # a summary row that starts a new group
-
-
-def clip(s: str) -> str:
-    return s if len(s) <= MAX_CHARS else s[:MAX_CHARS] + f"\n[... {len(s) - MAX_CHARS} more characters]"
 
 
 def seconds(t: float) -> str:
@@ -71,7 +77,9 @@ def seconds(t: float) -> str:
 def attach(line: str):
     """(attachments, errors) for the `@path` words of a line. A word only counts when the file exists, or when it looks like
     a path (a `/` or an extension), so `mail bob@x.com` and `@someone` are plain text. The first error stops the send."""
-    from .brains import Attachment   # lazy: the brains module is optional until a turn needs it
+    from .brains import (
+        Attachment,  # lazy: the brains module is optional until a turn needs it
+    )
 
     found, errors, seen = [], [], set()
     for word in _ATTACH.findall(line):
@@ -108,105 +116,10 @@ def attach(line: str):
     return found, errors
 
 
-# ---- UI blocks: one small builder per block type (tmk/ui_schema.py) -------------------------------------------------
-
-def _plain(s) -> Static:
-    return Static(Text(clip(clean(s))), markup=False)
-
-
-def _bars(b) -> str:
-    out, w = [], max([len(clean(x)) for x in b["labels"]] or [0])
-    for s in b["series"]:
-        vals = s["values"]
-        out.append(clean(s["name"]))
-        if b["kind"] == "bar":
-            top = max((abs(v) for v in vals), default=0) or 1
-            out += [f"  {clean(name):<{w}} {'█' * round(abs(v) / top * 24):<24} {v:g}" for name, v in zip(b["labels"], vals)]
-        else:
-            step = max(1, -(-len(vals) // 60))
-            pts = vals[::step]
-            lo, hi = min(pts, default=0), max(pts, default=0)
-            line = spark(pts, lo)
-            span = f"{clean(b['labels'][0])} .. {clean(b['labels'][-1])}" if b["labels"] else ""
-            out.append(f"  {line}  min {lo:g} max {hi:g}  {span}")
-    return "\n".join(out)
-
-
-def _table(b, ref) -> DataTable:
-    t = DataTable(cursor_type="row")
-    t.add_columns(*[Text(clean(c)) for c in b["columns"]])
-    for i, row in enumerate(b["rows"]):
-        t.add_row(*[Text(clean(c)) for c in row], key=str(i))
-    t.styles.height = min(len(b["rows"]) + 1, 12)
-    t.ref, t.block = ref, b
-    return t
-
-
-def _button(b, ref) -> Button:
-    w = Button(caption(b["label"]), compact=True)
-    w.ref = ref
-    return w
-
-
-class Form(Vertical):
-    """Fields and one submit button; `values()` is what the callback template is filled from."""
-
-    def __init__(self, b, ref):
-        super().__init__(classes="form")
-        self.ref, self.fields, self.b = ref, {}, b
-        for f in b["fields"]:
-            kind, val = f.get("type", "text"), f.get("value")
-            if kind == "checkbox":
-                w = Checkbox(Content(clean(f.get("label") or f["name"])), bool(val), compact=True)
-            elif kind == "select":
-                opts = [clean(o) for o in f["options"]]
-                w = Select([(Text(o), o) for o in opts], allow_blank=False, compact=True,
-                           value=clean(val) if clean(val) in opts else opts[0])
-            else:
-                w = Input("" if val is None else clean(val), type="number" if kind == "number" else "text", compact=True)
-            self.fields[f["name"]] = (kind, w)
-
-    def compose(self) -> ComposeResult:
-        for f in self.b["fields"]:
-            kind, w = self.fields[f["name"]]
-            if kind != "checkbox":
-                yield Label(Content(clean(f.get("label") or f["name"])))
-            yield w
-        yield Button(caption(self.b.get("submit_label") or "Submit"), compact=True)
-
-    def values(self) -> dict:
-        out = {}
-        for name, (kind, w) in self.fields.items():
-            v = w.value
-            if kind == "number":
-                v = int(v) if re.fullmatch(r"-?\d+", v or "") else float(v) if re.fullmatch(r"-?\d*\.\d+", v or "") else ""
-            out[name] = "" if kind == "select" and not isinstance(v, str) else v
-        return out
-
-
-def make_card(ev) -> Vertical:
-    """The widgets of a `ui` event as one bordered card, for the transcript and the canvas alike. Raises on a payload it cannot show."""
-    p, uid = ev.get("payload") or {}, ev.get("ui")
-    card = Vertical(*[BUILDERS[b["type"]](b, (uid, i)) for i, b in enumerate(p.get("blocks", []))], classes="ui")
-    card.border_title = clean(p.get("title", "ui")) + (f"  (pinned as {clean(ev['pinned'])})" if ev.get("pinned") else "")
-    return card
-
-
-BUILDERS = {
-    "text": lambda b, ref: _plain(b["text"]),
-    "table": _table,
-    "chart": lambda b, ref: _plain(_bars(b)),
-    "form": Form,
-    "button": _button,
-    "image": lambda b, ref: _plain(f"[image: {b.get('alt') or 'no description'}] open it with --ui"),
-    "html": lambda b, ref: _plain("[html mini-app] open it with --ui"),
-}
-
-
 # ---- widgets and messages -------------------------------------------------------------------------------------------------
 
 class Incoming(Message):
-    """Something from another thread: a cockpit event, a telemetry dict, or the end of a turn (kind, value)."""
+    """Something from another thread: a cockpit event, a telemetry dict, a message of the desktop, or the end of a turn (kind, value)."""
 
     def __init__(self, kind: str, value=None):
         super().__init__()
@@ -216,7 +129,7 @@ class Incoming(Message):
 class Prompt(Input):
     """The one-line prompt: history with the unsent draft, Ctrl+R search, Tab completion."""
 
-    BINDINGS = [
+    BINDINGS: ClassVar[list] = [
         Binding("up,ctrl+p", "history(-1)", show=False), Binding("down,ctrl+n", "history(1)", show=False),
         Binding("ctrl+r", "search", show=False), Binding("tab", "complete", show=False), Binding("ctrl+d", "eof", show=False),
         Binding("pageup", "app.page(-1)", show=False), Binding("pagedown", "app.page(1)", show=False),
@@ -282,7 +195,7 @@ class Prompt(Input):
         head, word = left[:word.start()], word.group()
         try:
             cands = sorted(set(self.app.cockpit.complete(left)))
-        except Exception:
+        except Exception:   # noqa: BLE001 - completion is a convenience: no candidates is the answer
             cands = []
         if not cands:
             return self.app.bell()
@@ -315,7 +228,7 @@ class Key(Horizontal):
 
     async def on_click(self, event):
         event.stop()
-        await self.app.run_action("leave" if self.name == "quit" else f"panel('{self.name}')")
+        await self.app.run_action(f"fkey('{self.key}')")
 
 
 # ---- the app ----------------------------------------------------------------------------------------------------------------
@@ -323,11 +236,10 @@ class Key(Horizontal):
 class Tui(App):
     TITLE = "tmk-os"
     ENABLE_COMMAND_PALETTE = False   # Ctrl+P is "previous line" for a shell user
-    HORIZONTAL_BREAKPOINTS = [(0, "-compact"), (WIDE, "-wide"), (ROOMY, "-roomy")]
-    VERTICAL_BREAKPOINTS = [(0, "-short"), (20, "-tall")]
-    BINDINGS = [Binding("ctrl+c", "interrupt", show=False, priority=True), Binding("ctrl+q", "noop", show=False),
-                Binding("escape", "back", show=False),
-                *[Binding(k, "leave" if n == "quit" else f"panel('{n}')", show=False) for k, n, _, _ in KEYS]]
+    HORIZONTAL_BREAKPOINTS: ClassVar[list] = [(0, "-compact"), (WIDE, "-wide"), (ROOMY, "-roomy")]
+    VERTICAL_BREAKPOINTS: ClassVar[list] = [(0, "-short"), (20, "-tall")]
+    BINDINGS: ClassVar[list] = [Binding("ctrl+c", "interrupt", show=False, priority=True), Binding("ctrl+q", "noop", show=False),
+                Binding("escape", "back", show=False), *[Binding(k, f"fkey('{k}')", show=False) for k in FKEYS]]
     CSS = """
     Screen { background: $tmk-bg; color: $tmk-fg; }
     * { scrollbar-size-vertical: 1; scrollbar-background: $tmk-bg; scrollbar-background-hover: $tmk-bg;
@@ -392,16 +304,25 @@ class Tui(App):
     .klab.-split { padding: 0 0 0 1; }
     .kmore { padding: 0 1 0 0; }
     .key.-on .klab { background: $tmk-chip-bg; color: $tmk-chip-fg; text-style: $tmk-chip-style; }
+    #keys.-tight .key { margin: 0; }
     Screen.-compact .key { margin: 0 1 0 0; }
     Screen.-compact .knum { padding: 0; }
     Screen.-compact .klab { padding: 0 0 0 1; }
     Screen.-compact .kmore { display: none; }
     Screen.-compact .klab.-split { padding: 0 0 0 1; }
-    """
+
+    /* the density of style.tmk, and a side column of the width ui.tmk asks for */
+    Screen.-d-compact #transcript, Screen.-d-compact #telemetry, Screen.-d-compact #panel { padding: 0 1; }
+    Screen.-d-roomy #transcript { padding: 1 4; }
+    Screen.-d-roomy #telemetry, Screen.-d-roomy #panel { padding: 1 3; }
+    #side.-custom, Screen.-wide.-open #side.-custom, Screen.-roomy.-open #side.-custom { min-width: 30; max-width: 100%; }
+    Screen.-compact.-open #side.-custom { width: 1fr; }
+    """ + tui_blocks.CSS + tui_windows.CSS
 
     def __init__(self, cockpit, notice="", close=None):
-        self.watcher = theme.Watcher()       # fonts are the terminal's business, not ours
-        super().__init__(ansi_color=self.watcher.theme is None)
+        self.desktop = getattr(cockpit, "desktop", None)      # the windows; a cockpit without one keeps the plain screen
+        self.look = Look(self.desktop.style if self.desktop else None)      # fonts are the terminal's business, not ours
+        super().__init__(ansi_color=self.look.theme is None)
         self.cockpit, self.notice, self.closer, self.saving = cockpit, notice, close, False
         self.turn = None                 # the running turn's thread
         self.since, self.status, self.tele = 0.0, "", {}
@@ -414,7 +335,12 @@ class Tui(App):
         self.canvas = OrderedDict()      # the last CANVAS_MAX drawn UIs (events), one per view; newest last
         self.metrics = None
         self.ink, self.skin_name, self.skins = panels.PLAIN_INK, None, itertools.count()   # each theme gets a name: same name, no repaint
-        self.skin(self.watcher.theme)
+        self.skin(self.look.theme)
+        self.desk, self.outbox, self.unsub_desk = None, None, None      # the window manager, its thread, and the desktop's subscription
+        self.keymap, self.lay, self.apps_info = dict(PLAIN_KEYS), {}, {}
+        if self.desktop:
+            with contextlib.suppress(Exception):      # a layer that cannot be read leaves the plain bar, the desktop's own note says why
+                self.keymap, self.lay = self.desktop.ui.keys(), self.desktop.ui.config["layout"]
 
     def get_theme_variable_defaults(self) -> dict[str, str]:
         return panels.palette(None)      # the terminal's own colours; a registered Omarchy theme overrides every one of them
@@ -426,7 +352,7 @@ class Tui(App):
             self.ink, name = panels.PLAIN_INK, "textual-dark"
         else:
             ink, name = th.ink, f"tmk-omarchy-{next(self.skins)}"
-            sel = theme.mix(ink["bg"], ink["accent"], 0.4)
+            sel = mix(ink["bg"], ink["accent"], 0.4)
             self.register_theme(TextualTheme(
                 name=name, primary=ink["accent"], secondary=ink["accent"], accent=ink["accent"], warning=ink["warn"], error=ink["err"],
                 success=ink["ok"], foreground=ink["fg"], background=ink["bg"], surface=ink["surface"], panel=ink["raised"], dark=th.dark,
@@ -440,16 +366,29 @@ class Tui(App):
             self.unregister_theme(old)
 
     async def poll_theme(self):
-        if self.watcher.poll():
-            self.skin(self.watcher.theme)
+        if self.look.poll():
+            self.skin(self.look.theme)
+            self.apply_look()
             self.refresh_status()
             if self.panel:
                 await self.show_panel(self.panel)
 
+    def apply_look(self):
+        """What style.tmk says besides colours: the density (padding), the marks of a window, and the widgets that draw themselves again."""
+        dense = self.look.tokens.get("density")
+        for name in ("compact", "roomy"):
+            self.screen.set_class(dense == name, f"-d-{name}")
+        for w in self.query(Drawn):
+            w.redraw()
+        if self.desk:
+            self.desk.redraw()
+
     def compose(self) -> ComposeResult:
-        with Horizontal(id="main"):
+        with Main(id="main"):
             yield VerticalScroll(id="transcript")
             with Vertical(id="side"):
+                if self.desktop:
+                    yield Vertical(id="dock")
                 yield Static(id="telemetry", markup=False)
                 yield VerticalScroll(id="panel")
         yield Static(id="search", markup=False)
@@ -458,8 +397,105 @@ class Tui(App):
             yield Prompt()
         yield Static(id="status", markup=False)
         with Horizontal(id="keys"):
-            for key in KEYS:
+            for key in self.bar(self.size.width):
                 yield Key(*key)
+
+    # -- the function-key bar and the desktop
+
+    def label(self, target: str, level: int = 0) -> tuple[str, str]:
+        """(label, the part a narrow screen drops) of what a key does; a higher level is a shorter label: 0 full, 1 apps by name, 2 and the
+        built-ins lose their tail, 3 four letters."""
+        if target in LABELS:
+            lab, more = LABELS[target]
+            return (lab[:4], "") if level > 2 else (lab, "" if level > 1 else more)
+        name = target.split(":", 1)[1]
+        title = str((self.apps_info.get(name) or {}).get("title") or name) if target.startswith("app:") else name
+        lab = title if len(title) <= 10 and level == 0 else name.capitalize()
+        return (lab[:5] if level == 2 else lab[:4] if level > 2 else lab), ""
+
+    def bar(self, width: int) -> list[tuple]:
+        """The entries of the bar, (key, target, label, more), for the keys that do something; labels shorten until they fit."""
+        for level in range(4):
+            rows = [(k, t, *self.label(t, level)) for k in FKEYS if (t := self.keymap.get(k, "none")) != "none"]
+            extra = 2 if width < WIDE else 4 if len(rows) > 7 else 6      # what the CSS adds to an entry: padding and the gap to the next
+            if sum(len(k) + len(lab) + extra + (0 if width < WIDE else len(more)) for k, _, lab, more in rows) <= max(width, 1):
+                break
+        return rows
+
+    async def rebuild_bar(self):
+        bar = self.query_one("#keys")
+        await bar.remove_children()
+        await bar.mount(*[Key(*k) for k in self.bar(self.size.width)])
+        self.mark_bar()
+
+    def mark_bar(self):
+        self.query_one("#keys").set_class(len(self.bar(self.size.width)) > 7, "-tight")
+        opened = self.desk.names() if self.desk else set()
+        for k in self.query(Key):
+            on = k.name == self.panel or (k.name.startswith("app:") and k.name[4:] in opened) or k.name in opened
+            k.set_class(on, "-on")
+
+    def configure(self, config: dict, apps=None):
+        """ui.tmk changed (or was read first): the keys of the bar, the side column's width and what is docked."""
+        self.keymap, self.lay = config["keys"], config["layout"]
+        if apps is not None:
+            self.apps_info = {a["name"]: a for a in apps}
+        side, box = self.lay.get("side", 30), self.query_one("#side")
+        box.set_class(side != 30, "-custom")
+        if side != 30:
+            box.styles.width = f"{side}%"
+        else:
+            box.styles.clear_rule("width")
+        self.run_worker(self.rebuild_bar, exclusive=True, group="bar")
+        if self.desk:
+            self.desk.fit()
+        self.poke.set()
+
+    def on_desk(self, msg: dict):
+        """A message of the desktop (it arrives through post_message, from any thread)."""
+        kind = msg.get("type")
+        if kind == "note":
+            self.note(msg.get("text", ""))
+        elif kind == "look":
+            self.run_worker(self.poll_theme())
+        elif kind == "config":
+            self.configure(msg["config"], msg.get("apps"))
+        elif self.desk:
+            if kind == "snapshot":
+                self.configure(msg["config"], msg.get("apps"))
+            self.desk.handle(msg)
+            self.mark_bar()
+            self.poke.set()
+
+    def start_desktop(self):
+        self.outbox = Outbox(lambda text: self.post_message(Incoming("desk", {"type": "note", "text": text})))
+        self.desk = Desk(self)
+        self.unsub_desk = self.desktop.subscribe(lambda msg: self.post_message(Incoming("desk", msg)))
+        threading.Thread(target=self.load_desktop, daemon=True).start()
+
+    def load_desktop(self):
+        """The windows that are open already, read off the UI thread (a snapshot reads the files of the layers)."""
+        try:
+            self.post_message(Incoming("desk", {"type": "snapshot", **self.desktop.snapshot()}))
+        except Exception as e:   # noqa: BLE001 - the cockpit stays usable without its windows
+            self.post_message(Incoming("desk", {"type": "note", "text": f"windows: {type(e).__name__}: {e}"}))
+
+    def refocus(self):
+        self.query_one(Prompt).focus()
+
+    async def act(self, target: str):
+        """What a function key (or its entry in the bar) does."""
+        if target == "quit":
+            self.action_leave()
+        elif target.startswith("app:") and self.desk:
+            self.desk.toggle(target[4:])
+        elif target.startswith("pin:") and self.desk:
+            self.desk.toggle(target)
+        elif target in LABELS:
+            await self.action_panel(target)
+
+    async def action_fkey(self, key: str):
+        await self.act(self.keymap.get(key, "none"))
 
     def on_mount(self):
         self.query_one("#transcript").anchor()
@@ -474,25 +510,24 @@ class Tui(App):
         threading.Thread(target=self.poll, daemon=True).start()
         self.set_interval(0.25, self.refresh_status)
         self.set_interval(2, self.poll_theme)
+        self.apply_look()
+        if self.desktop:
+            self.start_desktop()
         self.on_resize()
 
     def on_unmount(self):
         self.stop.set()
         self.poke.set()
-        for close in (getattr(self, "unsubscribe", None), self.metrics and self.metrics.close):
-            try:
+        for close in (getattr(self, "unsubscribe", None), self.unsub_desk, self.outbox and self.outbox.stop, self.metrics and self.metrics.close):
+            with contextlib.suppress(Exception):      # leaving: nothing here may stop the rest
                 close()
-            except Exception:   # noqa: BLE001 - leaving: nothing here may stop the rest
-                pass
 
     def poll(self):
         """Telemetry, and what the open panel reads from the runtime, on their own thread: if the runtime is slow to answer, only
         this thread waits."""
         while not self.stop.is_set():
-            try:
+            with contextlib.suppress(Exception):
                 self.post_message(Incoming("tele", dict(self.cockpit.telemetry())))
-            except Exception:   # noqa: BLE001
-                pass
             for kind in WANT.get(self.panel, ()):
                 self.post_message(Incoming("data", (kind, self.read(kind))))
             self.poke.wait(0.5)
@@ -587,6 +622,8 @@ class Tui(App):
         elif m.kind == "data":
             self.data[m.value[0]] = m.value[1]
             self.refresh_panel()
+        elif m.kind == "desk":
+            self.on_desk(m.value)
         elif m.kind == "ended":
             self.turn, self.status = None, ""
             if m.value:
@@ -639,6 +676,10 @@ class Tui(App):
     def on_resize(self, event=None):
         self.query_one(Prompt).placeholder = HELP if self.size.width >= WIDE else HELP_SHORT
         self.refresh_status()
+        if [(k.key, k.label, k.more) for k in self.query(Key)] != [(k, lab, more) for k, _, lab, more in self.bar(self.size.width)]:
+            self.run_worker(self.rebuild_bar, exclusive=True, group="bar")      # the labels that fit changed
+        if self.desk:
+            self.call_after_refresh(self.desk.fit)      # the breakpoint classes come with this resize
 
     def searching(self, p: Prompt):
         on, h = p.query_draft is not None, self.cockpit.history
@@ -662,12 +703,28 @@ class Tui(App):
             return TextPanel(lambda w: panels.brains_text(d.get("scores"), self.tele.get("brain"), w, self.ink))
         if name == "layers":
             return TextPanel(lambda w: panels.layers_text(d.get("layers"), w, self.ink))
+        if name == "apps":
+            return AppsPanel(self.app_rows, self.ink)
         return Canvas(make_card, self.canvas.values(), d.get("pins"), self.ink)
+
+    def app_rows(self) -> list[dict]:
+        ok = lambda res: res[1] if isinstance(res, tuple) and res[0] == "ok" and isinstance(res[1], list) else []
+        return panels.app_rows(ok(self.data.get("apps")), ok(self.data.get("pins")), self.desk.names() if self.desk else (),
+                               self.desk.hidden() if self.desk else ())
+
+    def on_apps_panel_open(self, m: AppsPanel.Open):
+        """Enter or a click on an app of the Apps panel: it opens (a shipped app is installed first: the chrome does that), the panel closes."""
+        m.stop()
+        if self.desk:
+            self.desk.show(m.name)
+        self.run_worker(self.close_panel())
 
     @staticmethod
     def cockpit_help() -> str:
         try:
-            from .cockpit import HELP as typed   # lazy: the cockpit module is heavy and the panel is rarely opened
+            from .cockpit import (
+                HELP as typed,  # lazy: the cockpit module is heavy and the panel is rarely opened
+            )
             return typed
         except Exception:   # noqa: BLE001
             return ""
@@ -680,9 +737,10 @@ class Tui(App):
         self.poke.set()
         await box.mount(self.body(name))
         box.scroll_home(animate=False)
-        for k in self.query(Key):
-            k.set_class(k.name == name, "-on")
-        if self.focused is None or self.size.width < WIDE:   # the prompt keeps the focus; a hidden transcript cannot hold it
+        self.mark_bar()
+        if name == "apps":                       # a list that takes the arrows and Enter
+            self.query_one(AppsPanel).focus()
+        elif self.focused is None or self.size.width < WIDE:   # the prompt keeps the focus; a hidden transcript cannot hold it
             self.query_one(Prompt).focus()
 
     async def close_panel(self):
@@ -691,8 +749,7 @@ class Tui(App):
         self.panel = None
         self.screen.remove_class("-open")
         await self.query_one("#panel").remove_children()
-        for k in self.query(Key):
-            k.remove_class("-on")
+        self.mark_bar()
         self.query_one("#transcript").anchor()
         self.query_one(Prompt).focus()
 
@@ -723,7 +780,7 @@ class Tui(App):
         err = None
         try:
             fn(*args)
-        except Exception as e:
+        except Exception as e:   # noqa: BLE001 - a turn that fails says why on the screen, it never ends the program
             err = str(e) or type(e).__name__
         self.post_message(Incoming("ended", err))
 
@@ -736,7 +793,7 @@ class Tui(App):
         event.stop()
         p = event.input
         if not isinstance(p, Prompt):
-            return self.fire_form(p)
+            return None
         if p.query_draft is not None:
             return p.accept()
         line = p.value.strip()
@@ -757,33 +814,21 @@ class Tui(App):
             self.run_worker(self.close_panel())
         self.start(self.cockpit.submit, line, found, status="thinking")
 
-    # -- ui callbacks: each fires on a turn thread like a typed line
+    # -- ui callbacks of the transcript and the canvas: each fires on a turn thread like a typed line (a window's go through its Pane)
 
     def fire(self, ref, event=None, values=None):
         if not self.busy():
             self.start(self.cockpit.ui_event, ref[0], ref[1], event, values or {}, status="ui callback")
 
-    def fire_form(self, w):
-        form = next((a for a in w.ancestors_with_self if isinstance(a, Form)), None)
-        if form:
-            self.fire(form.ref, values=form.values())
+    def on_activate(self, m: Activate):
+        m.stop()
+        self.fire(m.ref, m.item, m.values)
 
     def on_button_pressed(self, event: Button.Pressed):
         event.stop()
         b = event.button
-        if hasattr(b, "pin"):               # a pinned UI of the canvas: the same as typing :open NAME
-            if not self.busy():
-                self.start(self.cockpit.submit, f":open {b.pin}", [], status="opening")
-        elif hasattr(b, "ref"):
-            self.fire(b.ref)
-        else:
-            self.fire_form(b)
-
-    def on_data_table_row_selected(self, event: DataTable.RowSelected):
-        t = event.data_table
-        if hasattr(t, "block") and "on_row" in t.block:
-            row = t.block["rows"][int(event.row_key.value)]
-            self.fire(t.ref, values={**{str(i): v for i, v in enumerate(row)}, **dict(zip(t.block["columns"], row))})
+        if hasattr(b, "pin") and not self.busy():      # a pinned UI of the canvas: the same as typing :open NAME
+            self.start(self.cockpit.submit, f":open {b.pin}", [], status="opening")
 
     # -- keys
 
@@ -791,8 +836,10 @@ class Tui(App):
         pass
 
     async def action_back(self):
-        """Esc: end a history search first, else close the open panel, else go back to the prompt."""
+        """Esc: end a history search first, else from a window back to the prompt, else close the open panel, else go back to the prompt."""
         p = self.query_one(Prompt)
+        if p.query_draft is None and self.desk and self.desk.current() is not None:
+            return p.focus()
         if p.query_draft is None and self.panel:
             return await self.close_panel()
         p.accept(restore=True)
