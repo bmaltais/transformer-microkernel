@@ -425,6 +425,7 @@ class Instance:
         self.data = {n: None for n in bindings(self.defn)}
         self.error, self._error_from, self._late = None, "", False
         self._rev, self._frames, self._cur, self._dirty = 0, OrderedDict(), None, True
+        self._good = 0          # the rev of the last frame drawn without a fault: looked up in `_frames`, which a reset, a reload and a scrub empty or test
         self._entry, self._low, self.epoch, self._closed, self.since = trust, Trust.KEYBOARD, 0, False, 1      # since: the rev of this definition's first frame
         self.started = -1       # the epoch `start` last ran in: a first read of an older epoch that was dropped is not made up for by it
 
@@ -734,10 +735,15 @@ class Instance:
                 blocks = [{"type": "text", "text": "(nothing to show)", "id": 0}]
             measure(blocks, FRAME_MAX)
             ui_schema.validate_payload({"title": title, "blocks": blocks}, app=True)
-            error, self._late = self.error, False
+            error, self._late, drawn = self.error, False, True
         except (ExprError, ui_schema.UIError) as e:
-            self._late = isinstance(e, Late)
-            title, blocks, error = (d["title"] if not is_expr(d["title"]) else self.name), [{"type": "text", "text": f"cannot draw this app: {e}", "tone": "err", "id": 0}], f"cannot draw this app: {e}"
+            self._late, drawn = isinstance(e, Late), False
+            error = f"cannot draw this app: {e}"
+            kept = self._frames.get(self._good) if self._late else None      # the CPU of this machine is no fault of the definition: its last good blocks stay, the error beside them
+            if kept:
+                title, blocks = kept["title"], kept["blocks"]
+            else:
+                title, blocks = (d["title"] if not is_expr(d["title"]) else self.name), [{"type": "text", "text": error, "tone": "err", "id": 0}]
         cur = {"title": title, "blocks": blocks, "keys": sorted(d.get("keys", {})), "error": error}
         if self._cur is None or {k: self._cur[k] for k in cur} != cur:
             self._rev += 1
@@ -745,7 +751,9 @@ class Instance:
             self._frames[self._rev] = self._cur
             while len(self._frames) > FRAMES_KEPT:
                 self._frames.popitem(last=False)
-        self._dirty = False
+        if drawn:
+            self._good = self._cur["rev"]
+        self._dirty = self._late      # a frame that ran out of CPU is drawn again at the next look: an app with no clock has no other chance
 
 
 # ---- the trial: what makes a definition safe to install ---------------------------------------------------------------------------------

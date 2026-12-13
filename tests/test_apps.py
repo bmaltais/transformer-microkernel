@@ -1068,3 +1068,72 @@ def test_a_frame_that_runs_out_of_cpu_time_says_so_and_is_no_reason_to_go_back(m
     monkeypatch.setattr(uiexpr, "EVENT_FUEL", 100)
     inst.replace({**heavy, "title": "T3"})
     assert "too much work" in inst.undrawable()
+
+
+# ---------------------------------------------------------------- fourth core review
+def _heavy_counter(t=""):
+    """A counter whose frame costs enough that a CPU budget of zero stops it (see the test above), and a button on a block ahead of the heavy ones."""
+    table = {"type": "table", "columns": ["a"], "rows": {"each": "=[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]", "item": ["=n + 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8 + 9"]}}
+    return app(state={"n": 0, "t": t}, on={"inc": {"args": ["by"], "do": [{"set": {"n": "=n + by"}}]}},
+               view=[{"type": "display", "text": "=n"}, {"type": "text", "text": "=t"},
+                     {"type": "buttons", "items": [{"label": "+1", "on_click": {"on": "inc", "with": [1]}}]}, *[table] * 20])
+
+
+def test_d3_a_frame_that_runs_out_of_cpu_keeps_the_last_good_blocks_with_the_error_and_is_drawn_again_at_the_next_look(monkeypatch):
+    from tmk import uiexpr
+    inst = Instance("h", _heavy_counter())
+    inst.start({})
+    good = inst.frame()
+    monkeypatch.setattr(uiexpr, "CPU_SECONDS", -1.0)
+    inst.tick({})                                                       # an app with no clock: nothing asks for another frame
+    late = inst.frame()
+    assert late["blocks"] == good["blocks"] and late["title"] == good["title"] and "too long" in late["error"] and inst.undrawable() == ""
+    assert inst.frame()["rev"] == late["rev"]                           # looking again at the same trouble is no new frame
+    monkeypatch.undo()
+    again = inst.frame()
+    assert again["error"] is None and again["blocks"] == good["blocks"]
+
+
+def test_d3_an_event_on_the_kept_blocks_resolves_as_on_any_kept_frame(monkeypatch):
+    from tmk import uiexpr
+    inst = Instance("h", _heavy_counter())
+    inst.start({})
+    inst.frame()
+    monkeypatch.setattr(uiexpr, "CPU_SECONDS", -1.0)
+    inst.tick({})
+    late = inst.frame()
+    button = next(b["id"] for b in late["blocks"] if b["type"] == "buttons")
+    assert inst.event(late["rev"], block=button, item=0) == [] and inst.state["n"] == 1
+    assert inst.event(late["rev"], block=99) == [] and inst.state["n"] == 1      # an id the frame does not hold is ignored as ever
+
+
+def test_d3_the_kept_blocks_are_never_of_a_forgotten_state_nor_of_an_earlier_definition(monkeypatch):
+    from tmk import uiexpr
+    inst = Instance("h", _heavy_counter("the kiwi"))
+    inst.start({})
+    assert any("kiwi" in json.dumps(b) for b in inst.frame()["blocks"])
+    assert inst.scrub(lambda v: "kiwi" in json.dumps(v)) is True
+    monkeypatch.setattr(uiexpr, "CPU_SECONDS", -1.0)
+    inst.tick({})
+    late = inst.frame()
+    assert "kiwi" not in json.dumps(late) and "too long" in late["error"]
+    monkeypatch.undo()
+    inst.replace({**_heavy_counter(), "title": "Second"})
+    first = inst.frame()
+    monkeypatch.setattr(uiexpr, "CPU_SECONDS", -1.0)
+    inst.replace({**_heavy_counter(), "title": "Third"})
+    assert inst.frame()["title"] != first["title"] and "too long" in inst.frame()["error"]
+
+
+def test_d3_a_frame_that_failed_for_its_fuel_is_not_kept_as_a_good_one(monkeypatch):
+    from tmk import uiexpr
+    inst = Instance("h", _heavy_counter())
+    inst.start({})
+    monkeypatch.setattr(uiexpr, "EVENT_FUEL", 100)
+    inst.tick({})
+    assert "too much work" in inst.frame()["error"]
+    monkeypatch.undo()
+    monkeypatch.setattr(uiexpr, "CPU_SECONDS", -1.0)
+    inst.tick({})
+    late = inst.frame()
+    assert "too long" in late["error"] and len(late["blocks"]) == 1 and late["blocks"][0]["tone"] == "err"
