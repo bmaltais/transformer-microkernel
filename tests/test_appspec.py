@@ -184,7 +184,7 @@ def test_the_permissions_must_fit_the_policy(counter):
 @pytest.mark.parametrize("line, says", [
     ("+ + | 3", "expected '3', got '2'"), ("+ + 2", "is not `input | expected`"), ("+ |", "is not `input | expected`"), ("z | 1", "z: is not a key of this app"),
     ("[Nope] | 1", "[Nope]: there is no such button"), ("(nope=1) | 1", "the form has no field 'nope'"), ("(value=x) | 1", "'x' is not a number"),
-    ("+ <5> | 1", "<5>: no quiet read waits"), ("+ | ~ saved: 9", "expected a text with 'saved: 9'"), ("s | ! run rm /tmp/x", "it did 'run echo 0 > /tmp/counter'"),
+    ("+ <5> | 1", "<5>: no quiet read or ask with into waits"), ("+ | ~ saved: 9", "expected a text with 'saved: 9'"), ("s | ! run rm /tmp/x", "it did 'run echo 0 > /tmp/counter'"),
     ("+ | ! close", "it did nothing"),
 ])
 def test_a_test_that_fails_says_its_line_and_what_it_got(line, says):

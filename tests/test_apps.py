@@ -115,6 +115,11 @@ def with_(**kw):
     (with_(on={"x": {"do": [{"if": "=n", "then": "no"}]}}), "list of steps"),
     (with_(on={"x": {"do": [{"run": "ls {zzz}"}]}}), "{zzz} is not a state variable"), (with_(on={"x": {"do": [{"run": "a\nb"}]}}), "one non-empty line"),
     (with_(on={"x": {"do": [{"run": "ls", "into": "zzz"}]}}), "not a state variable"), (with_(on={"x": {"do": [{"open": "Bad Name"}]}}), "app name"),
+    (with_(on={"x": {"do": [{"ask": "q", "into": "zzz"}]}}), "not a state variable"), (with_(on={"x": {"do": [{"ask": "q", "into": 5}]}}), "not a state variable"),
+    (with_(on={"x": {"do": [{"ask": "q", "into": "name", "more": 1}]}}), "unknown key"),
+    (with_(on={"tick": {"do": [{"ask": "q", "into": "name"}]}}), "not allowed in a clock handler"), (with_(on={"start": {"do": [{"ask": "q", "into": "name"}]}}), "not allowed in a clock handler"),
+    (with_(on={"ready": {"do": [{"ask": "q", "into": "name"}]}}), "not allowed in a ready handler"),
+    (with_(data={"c": "host.cpu"}, on={"x": {"do": [{"ask": "why", "into": "name"}]}}), "cannot ask a brain"),
     (with_(on={"x": {"do": [{"close": False}]}}), "close is true"), (with_(on={"tick": {"args": ["a"], "do": []}}), "tick takes no arguments"),
     (with_(on={"tick": {"do": [{"run": "ls"}]}}), "not allowed in a clock handler"), (with_(on={"tick": {"do": [{"ask": "hi"}]}}), "not allowed in a clock handler"),
     (with_(on={"start": {"do": [{"open": "calc"}]}}), "not allowed in a clock handler"), (with_(on={"tick": {"do": [{"close": True}]}}), "not allowed"),
@@ -991,6 +996,22 @@ def test_the_effects_an_instance_makes_carry_its_epoch_and_trust_of_that_moment(
     inst.reset()
     assert inst.event(0, key="g")[0].epoch == 1 and inst.trust == apps.Trust.WEB          # a fresh state is clean; the entry's trust is still the entry's
     assert first[0] == Effect("ask", "say x")                                                 # an effect compares by what it asks
+
+
+def test_an_ask_with_into_is_a_question_of_its_own_whose_answer_comes_back_like_a_quiet_read():
+    d = app(state={"note": "", "n": 0}, on={"go": {"do": [{"ask": "what is {n}", "into": "note"}, {"ask": "visible"}]}, "ready": {"args": ["v"], "do": [{"set": {"n": "=n + 1"}}]}},
+            keys={"g": ["go"]}, view=[{"type": "text", "text": "=note"}])
+    inst = Instance("x", validate_app(d), trust=apps.Trust.LOCAL)
+    assert trial(d) == [] and inst._into() == {"note"}
+    asks = inst.event(0, key="g")
+    assert asks == [Effect("ask", "what is 0", "note"), Effect("ask", "visible")] and [fx.into for fx in asks] == ["note", ""]
+    assert inst.result("note", "sunny\x1b", asks[0].epoch, apps.Trust.WEB) == [] and inst.state == {"note": "sunny\x1b"[:5], "n": 1}      # stored cleaned, ready ran
+    assert inst.trust == apps.Trust.WEB
+    assert inst.result("n", "x") == [] and inst.state["n"] == 1                       # not an `into` variable
+    bad = app(state={"note": ""}, on={"go": {"do": [{"ask": "q", "into": "note"}]}, "ready": {"do": [{"set": {"note": "=1 / 0"}}]}}, keys={"g": ["go"]}, view=[{"type": "text", "text": "=note"}])
+    assert any("result of note" in p for p in trial(bad))                                 # a handler `ready` that cannot read the answer is found by the trial
+    many = Instance("x", validate_app(app(state={"note": ""}, on={"go": {"do": [{"ask": "q", "into": "note"}] * 9}}, keys={"g": ["go"]})))
+    assert many.event(0, key="g") == [] and "at most 8 effects" in many.frame()["error"]      # an ask with into is paid for like any effect
 
 
 def test_what_was_asked_for_before_a_replace_a_reset_a_forget_or_a_close_is_not_taken():

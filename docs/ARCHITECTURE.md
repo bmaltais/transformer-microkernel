@@ -184,6 +184,11 @@ it, and a `frame` whose `rev` is not above the one it holds.
 **Quiet lines.** `Cockpit.peek(cmd, trust)` runs a read for a window: judged by `Gate.judge`, it must write nothing, splice nothing and not be opaque, and is capped at 2M tokens.
 It takes the turn lock without waiting (busy = skipped, the old value stays) and leaves no event, history, trace, reflex or idle-timer mark.
 
+**An `ask` with `into`.** `Cockpit.app_answer(text, trust, app)` is a question of its own, so an app can show something from the web in its window: the brain gets the app's message as data
+and the usual system text, no recent turns, conversation, notes or facts, may `fetch` and answers with a `say`; any other action is refused (a reason goes back to the brain, nothing of that answer runs).
+It is a turn like any other (turn lock, Busy, cancel, `done`) but records nothing for a later prompt: not the recent turns, a conversation or its web mark, the trace, the reflexes, memory or the scorecard.
+Its `say` goes back through `Instance.result` (then `ready`) with the epoch of the effect and the lowest of the effect's trust, a brain's own and web after a fetch; a failure goes through `Instance.refuse`.
+
 **Trust.** A window starts at LOCAL, or at WEB when its entry in `ui.tmk` is tagged `web` (an app that web text shaped is tagged for good, until a definition that was not
 replaces it). A quiet read of a web file lowers the window for good: the trust is the lower of the entry's and of what the state has touched, and it goes up only when the state is
 fresh. The instance owns its trust and an `epoch` (it grows at every replace, reset, `:forget` and close); an effect carries both from the moment it was made and is judged by them,

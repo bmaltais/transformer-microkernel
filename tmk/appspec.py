@@ -234,8 +234,8 @@ def _test(defn, given, expected, end) -> str:
         elif form:
             effects, why = _submit(app, frame, form)
         elif answer is not None:
-            read = next((e for e in reversed(effects) if e.kind == "read"), None)
-            effects, why = (app.result(read.into, answer), "") if read else ([], "no quiet read waits for an answer")
+            read = next((e for e in reversed(effects) if e.kind in ("read", "ask") and e.into), None)      # a quiet read, or an ask with into
+            effects, why = (app.result(read.into, answer), "") if read else ([], "no quiet read or ask with into waits for an answer")
         elif key in defn.get("keys", {}):
             effects = app.event(frame["rev"], key=key)
         elif key == "tick":
