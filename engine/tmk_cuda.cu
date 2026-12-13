@@ -36,10 +36,10 @@ static_assert(same(TMK_STR(TMK_CIRCUIT_HIST), "TMK_HIST_PUT(0, (i64)e[0] - 1);")
 
 namespace {
 
-// ---- layout. Windows are the key ranges of the current circuit (largest keys seen: 6, 4628, 50583, 71 over boot, tas, tc);
+// ---- layout. Windows are the key ranges of the current circuit (largest keys seen: 6, 4628, 50583, 71 over boot, tas, tc; the window of the memory map covers its small buffers and the first files);
 // a key outside its window sends the session back to the CPU.
 static_assert(TMK_NMAP == 4 && TMK_MEM == 2 && TMK_MAP_VALS[0] == 2 && TMK_MAP_VALS[1] == 1, "tmk_cuda.cu: window sizes are measured for this circuit");
-constexpr int WIN[TMK_NMAP] = {256, 16384, 65536, 256};
+constexpr int WIN[TMK_NMAP] = {256, 16384, 1 << 21, 256};
 constexpr int ROMW = ((1 + TMK_NROM) + 3) & ~3;       // ints per ROM row
 constexpr int MAX_CAP = 1 << 22;                      // tokens per session: the 23-bit write position of a cell
 

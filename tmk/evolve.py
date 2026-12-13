@@ -65,7 +65,7 @@ def default_cases(name):
         {"script": f"echo hello world > /tmp/ev\necho abc def >> /tmp/ev\necho abc def >> /tmp/ev\n{name} /tmp/ev\n"},
         {"script": f"echo b > /tmp/q\necho a >> /tmp/q\necho a >> /tmp/q\ncat /tmp/q | {name}\n"},
         {"script": f"touch /tmp/empty\n{name} /tmp/empty\n"},  # boundary: empty input
-        # boundary: 3 x 502 bytes through a 1 KiB pipe -> exactly 1024 bytes, last line without newline
+        # 3 x 502 bytes concatenated through a pipe, last line without newline
         {"script": f"echo {_A250} > /tmp/big\necho {_A250} >> /tmp/big\ncat /tmp/big /tmp/big /tmp/big | {name}\n"},
     ]
 
@@ -165,7 +165,7 @@ that implements the Unix command '{name}' ({action}). It runs as a pipeline stag
 are the arguments; use slurp(1) to read the file argv[1] (or stdin) into iobuf (returns length, -1
 on error), write(fd, buf, n), puts_fd(fd, s), putc_fd(fd, c), putn_fd(fd, n), err(cmd, msg, arg),
 seq(a, b), slen(s), atoi_s(s). Return 0 on success. No libc, no function pointers, no
-multiplication/division/bit ops, no switch, keep string literals tiny, iobuf holds 1024 bytes.
+multiplication/division/bit ops, no switch, keep string literals tiny, iobuf holds 131072 bytes (FCAP).
 {extra}
 Answer with a single ```c code block.
 Here is an existing builtin for style:
@@ -1225,6 +1225,15 @@ class WorkerPool:
 # ------------------------------------------------------------------ evolving live shell
 
 
+def _install(files):
+    """Put each staged file {source: destination} in place, atomically. The stage is in the temp dir, which is often another
+    filesystem than the state dir (a tmpfs /tmp): a rename cannot cross that, so the bytes are copied beside the destination first."""
+    for src, dst in files.items():
+        shutil.copyfile(src, dst + ".tmp")
+    for dst in files.values():
+        os.replace(dst + ".tmp", dst)
+
+
 class EvolvingShell:
     """LiveShell + usage ledger + evolver.
 
@@ -1250,6 +1259,7 @@ class EvolvingShell:
 
         self.post_check, self.post_max_tokens, self.post_timeout_ms = post_check, post_max_tokens, post_timeout_ms
         self.turn_max_tokens, self.turn_timeout_ms = gate.pop("turn_max_tokens", None), gate.pop("turn_timeout_ms", None)
+        self.max_gen = gate.pop("max_gen", None)   # the live engine's session limit (--max-gen); None = the engine's default
 
         self.live = live
         self.ev = Evolver(live, proposer, log_path, min_gain=min_gain, **gate)
@@ -1276,7 +1286,7 @@ class EvolvingShell:
                 lost = refresh_code(self.state, base_dir, live)   # the marker stays until rebuild_user_code is done
                 recovered = self.interrupted
         self.sh = LiveShell(live.path("bin"), live.path("txt"), threads=threads,
-                            state_dir=self.state, base_abi=getattr(self, "base_abi", None))
+                            state_dir=self.state, base_abi=getattr(self, "base_abi", None), max_gen=self.max_gen)
         if self.state is not None:
             self.restored = {"mount": self.sh.mounted}
         self.gen = live.generation
@@ -1409,7 +1419,7 @@ class EvolvingShell:
         try:
             with self.ev.lock:  # artifacts are consistent while we start the new engine
                 gen = self.live.generation
-                new = self._LS(self.live.path("bin"), self.live.path("txt"), threads=self.threads)
+                new = self._LS(self.live.path("bin"), self.live.path("txt"), threads=self.threads, max_gen=self.max_gen)
             if self.state is not None:   # Milestone 2: carry the ramfs by dump + mount (no replay log)
                 from .userfs import dump_live, mount_live
 
@@ -1513,11 +1523,9 @@ class EvolvingShell:
             from .splice import parse_wfs_frames
 
             try:
-                frames = parse_wfs_frames(step["stdout"])
+                step["persist"] = [self.persist_file(pth, data) for pth, data in parse_wfs_frames(step["stdout"])]
             except ValueError as e:
-                frames = []
-                notes.append({"persist_error": str(e)})
-            step["persist"] = [self.persist_file(pth, data) for pth, data in frames]
+                step["persist"] = [{"pass": False, "tool_name": "persist", "reason": str(e)}]
         if "tas" in cmds and "TMKS1 " in step["stdout"]:
             from .tas import find_frame
 
@@ -1747,7 +1755,7 @@ class EvolvingShell:
                 "tokens": st["generated_tokens"], "seconds": round(time.time() - t0, 3), "seed": seed,
                 "restored": bool(rs.get("ok")), "restore_needed": False}
 
-    SPLICE_GATE_TOKENS = 2_000_000
+    SPLICE_GATE_TOKENS = 30_000_000   # a persisted 128 KiB file is checked with cat: 21M tokens (measured); zeroing tool RAM is 1/4 of a byte loop
 
     @classmethod
     def _reference_gate(cls, prog, script, check):
@@ -1882,8 +1890,7 @@ class EvolvingShell:
                 journal = os.path.join(self.live.out_dir, "ext_tools.json")
                 tools = json.load(open(journal)) if os.path.exists(journal) else []
                 with self._splicing():
-                    os.replace(os.path.join(stage, "microkernel.bin"), binp)
-                    os.replace(os.path.join(stage, "microkernel.txt"), txt)
+                    _install({os.path.join(stage, "microkernel.bin"): binp, os.path.join(stage, "microkernel.txt"): txt})
                     self.live.generation += 1
                     tools.append({**entry, "generation": self.live.generation})
                     with open(journal + ".tmp", "w") as f:
@@ -1905,9 +1912,7 @@ class EvolvingShell:
                     with self.ev.lock:
                         if self.live.generation == splice_gen:   # nothing newer was promoted/spliced on top
                             with self._splicing():
-                                for k in ("bin", "txt"):
-                                    if os.path.exists(prev_files[k]):
-                                        os.replace(prev_files[k], self.live.path(k))
+                                _install({prev_files[k]: self.live.path(k) for k in ("bin", "txt") if os.path.exists(prev_files[k])})
                                 with open(journal + ".tmp", "w") as f:
                                     json.dump(tools[:-1], f)
                                 os.replace(journal + ".tmp", journal)

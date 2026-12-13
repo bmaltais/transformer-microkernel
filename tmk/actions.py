@@ -19,13 +19,14 @@ import json
 import re
 from dataclasses import dataclass, field
 
+from .kernel import FCAP
 from .selfcheck import RESERVED
 from .shell import sanitize
 from .ui_schema import UIError, validate_payload
 
 MAX_ACTIONS = 8
 MAX_CMD = 500           # kernel ARGCAP is 512
-MAX_SOURCE = 1023       # kernel FCAP is 1024 bytes per ramfs file
+MAX_SOURCE = FCAP - 1     # a kernel file holds FCAP bytes
 MAX_DOC = 64 * 1024
 TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]{0,11}$")   # "<name>.tas" must fit the kernel's 16-byte names
 _FIELDS = {"run": ("cmd",), "build": ("name", "source"), "ui": ("payload",), "persist": ("path", "text"), "fetch": ("url",)}

@@ -83,11 +83,11 @@ never mounted; `/sys/...` (history, scorecard) is rewritten every turn and stays
 ### `Runtime` (tmk/runtime.py)
 The live weights, on the state dir of Milestone 2.
 ```python
-Runtime(state_dir, threads=1, turn_max_tokens=30_000_000, turn_timeout_ms=0)
+Runtime(state_dir, threads=1, turn_max_tokens=35_000_000, turn_timeout_ms=0)
 .run(cmd) -> dict                     # {"text", "tokens", "seconds", "missing": [names], "aborted": str | None}
 .details(path=".") -> list[dict]      # [{"name", "type": "dir"|"file", "size"}] from the kernel's own ls + stat
-.write_file(path, text)               # ramfs, through echo lines; ValueError over 1023 bytes or not printable ASCII
-.build(name, source) -> dict          # tc -> tas -> POST -> live splice: {"ok", "stage": "name"|"write"|"tc"|"tas"|"post"|"done", "error", "post", "aborted"}
+.write_file(path, text)               # ramfs, through echo lines (about 1000 tokens a byte); ValueError over 1023 bytes or not printable ASCII
+.build(name, source) -> dict          # tc -> tas -> verifier -> dry run -> POST -> live splice: {"ok", "stage": "name"|"write"|"tc"|"tas"|"post"|"done", "error", "post", "aborted"}
 .state                                # the userfs.StateDir
 .tools() -> set[str]                  # grown tools only
 .commands() -> set[str]               # everything the kernel can dispatch now, grown tools included
@@ -120,9 +120,36 @@ Runtime(state_dir, threads=1, turn_max_tokens=30_000_000, turn_timeout_ms=0)
   `pending.json` holds lines of the cockpit that still match the saved files: open the cockpit once to recover them.
 - **An interrupted splice is undone.** `<state>/splicing` exists while the files of `code/` are replaced. When it is found at
   open, `code/` is rebuilt from the Base ROM and the journal, and the marker is removed only when the tools are rebuilt.
-- **Limits keep a session under the engine's 50M tokens.** It refreshes after 15M tokens (0.1 s), and one turn may add 25M (half a
-  second), both counted from the context right after the open.
+- **Limits keep a session under the engine's token limit.** The Runtime's engine runs with `--max-gen` 200M (`ENGINE_MAX_GEN`; a
+  `LiveShell` that is not given one keeps the engine's 50M), and no count goes past `SESSION_TOKENS` (199M). The session refreshes
+  after 15M tokens of growth (0.1 s). A user command may add 35M (`HARD_TOKENS`, half a second): a loop that never ends is cut there
+  and rolled back. The `tc` turn and the `tas` turn of a build get 150M each (`BUILD_TURN_TOKENS`); before a build starts, `_refresh`
+  asks whether its estimate (`BUILD_FIXED_TOKENS` + `BUILD_BYTE_TOKENS` per source byte) fits in what is left, and opens a new session
+  if not (the estimate stops at `BUILD_MAX_TOKENS`, 150M, because `tc`'s output limit ends a larger program first). A step that goes over its budget is
+  rolled back, and the result says which step, how many tokens, and that nothing was changed. Memory follows the tokens used, about
+  6 MB per million on the compiled circuit (a 111M token session measured 744 MB, peak 988 MB).
 - A grown name cannot be replaced yet: the first splice of a name wins in the dispatch chain, so `build` refuses it.
+
+### Tools grown in Tiny C
+`Runtime.build` writes the source into the ramfs tables (`dma`, no tokens, no line limit), then runs three kernel turns that are not
+part of the session's replay log: `tc` (C to `tas` text, `kernel/builtins/tc.c`), `tas` (text to a frame, `kernel/builtins/tas.c`), and
+`EvolvingShell.splice_frame`: the verifier (`tmk/tas.py`, `tmk/splice.py`), the dry run, POST on the live engine and the splice into the
+running weights. The dry run starts the new tool once, with no arguments and no input, in a batch engine that boots the spliced weights,
+then compares the ramfs with the live one and runs `post <nonce>`: a tool that does not end, prints control bytes or changes the ramfs
+is refused with a reason. A scratch file is always removed.
+
+Memory map of the kernel (`kernel/microkernel.c`, all fixed addresses, the whole map ends below 8 MiB so every load and store immediate
+stays under 2^16 for the compiled circuit): tool RAM at `0x20000` (128 KiB, a frozen ABI address), `iobuf`, two `pbuf` pipe buffers, the
+`tc` output buffer and tables, the `tas` tables, and `fdata[32][FCAP]` last, low inodes first. FCAP and PIPECAP are 128 KiB.
+
+**A compiled tool can store only in tool RAM.** `tc` never emits a raw store: every write goes through the exported `tmk_sb` or `tmk_sw`,
+which write when the address is inside tool RAM and do nothing otherwise. A wild pointer, an index past an array, a write into `argv` or
+into the kernel's tables therefore changes nothing outside the tool. Loads are not checked (a tool can read kernel memory, and
+cannot write it). Tool RAM is zeroed at each start. Limits: a source file of up to 128 KiB, of which 24 KB (dense) to 34 KB (ordinary) of code, since `tc` writes at most 128 KiB of assembly,
+1000 functions and globals, 16384 `tas` instructions, 4096 labels, a program under 2^17 instructions in all. Cost of a build:
+`tc` and `tas` together 2700 to 4050 tokens per byte of code. An old tool (one function, no arguments) builds as it
+did, and a state dir made by the build before #23 keeps its files, built tools and `/src` tools on the new kernel
+(`tests/test_tc_tools.py`, `tests/fixtures/old_state`).
 
 ### `dialect` (tmk/dialect.py)
 ```python
@@ -155,7 +182,8 @@ only fetch hosts on the allowlist; a typed `curl` may fetch any public host.
 ### Trust
 - A brain has no tools and no shell. Its whole reach is the action list, inside the kernel's ramfs.
 - New code passes `tc`, the `tas` verifier, the dry-run gate and POST before it stays. `tas` checks structure, not memory
-  safety: a grown tool is trusted code inside the kernel, not a sandbox.
+  safety; a tool compiled by `tc` is held in its 128 KiB of tool RAM because `tc` stores only through `tmk_sb`/`tmk_sw` (see Tools grown
+  in Tiny C). Hand-written `tas` is trusted code inside the kernel, not a sandbox.
 - A UI can only fire callbacks its payload declared. Values that go into a command may not hold shell metacharacters.
 - A tool draws a UI by printing a `UI1 {json}` line. It only counts when the last stage of the line is a grown tool; what `cat` or
   `curl` prints is somebody else's text and stays text.

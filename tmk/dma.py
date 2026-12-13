@@ -2,7 +2,7 @@
 the engine's peek/poke meta commands, with no tokens generated, plus the post-mount engine checkpoint.
 
 Layout (kernel/microkernel.c): itab = 32 x inode(type, parent, size, pad : int32, name[16], pad2[2] : int32), fdata =
-32 x 1024 bytes, cwd = one int32 inode number. The host only ever writes inside those three tables. mount and dump
+32 x FCAP bytes (FCAP is in the kernel's ksyms), cwd = one int32 inode number. The host only ever writes inside those three tables. mount and dump
 return None whenever the typed route (userfs.mount_live / dump_live) must handle the state instead; nothing is written
 in that case."""
 
@@ -19,7 +19,7 @@ import time
 from .kernel import ksyms_path
 from .userfs import BASE_DIRS, K_DIR, UserFS
 
-NINODE, FCAP, NAMELEN = 32, 1024, 16
+NINODE, NAMELEN = 32, 16
 INODE = struct.Struct("<iiii16s8s")
 T_FREE, T_FILE, T_DIR = 0, 1, 2
 KEEP_CHECKPOINTS = 2
@@ -27,15 +27,16 @@ FILE_BYTES = bytes([9, 10, *range(32, 127), *range(128, 256)])   # the kernel dr
 
 
 def _tables(sh):
-    """(itab, fdata, cwd) addresses of the running program, or None (no data symbols, or a layout this module does not
-    know)."""
+    """(itab, fdata, cwd, fcap): addresses and the file capacity of the running program, or None (no data symbols, or a
+    layout this module does not know)."""
     try:
         with open(ksyms_path(sh.program)) as f:
-            d = json.load(f)["data"]
+            ks = json.load(f)
+        d, fcap = ks["data"], ks["fcap"]
         sizes = {k: d[k][1] for k in ("itab", "fdata", "cwd")}
-        if sizes != {"itab": INODE.size * NINODE, "fdata": NINODE * FCAP, "cwd": 4}:
+        if sizes != {"itab": INODE.size * NINODE, "fdata": NINODE * fcap, "cwd": 4}:
             return None
-        return d["itab"][0], d["fdata"][0], d["cwd"][0]
+        return d["itab"][0], d["fdata"][0], d["cwd"][0], fcap
     except (AttributeError, OSError, KeyError, IndexError, TypeError, ValueError):
         return None
 
@@ -88,14 +89,14 @@ def _place(nodes, parts, kind):
     return ino, True
 
 
-def _layout(nodes, fs, cwd):
+def _layout(nodes, fs, cwd, fcap):
     """(nodes, {ino: bytes}, cwd inode) after mounting fs the way the typed mount does, or None."""
     dirs = sorted((p for p, (k, _) in fs.entries.items() if k == K_DIR and p not in BASE_DIRS), key=lambda p: (p.count("/"), p))
     files = sorted(fs.files().items())
     data = {}
     for path, kind, content in [(p, T_DIR, b"") for p in dirs] + [(p, T_FILE, d) for p, d in files]:
         parts = _parts(path)
-        if parts is None or len(content) > FCAP or content.translate(None, FILE_BYTES):
+        if parts is None or len(content) > fcap or content.translate(None, FILE_BYTES):
             return None
         placed = _place(nodes, parts, kind)
         if placed is None:
@@ -123,14 +124,14 @@ def mount(sh, fs):
         return None
     nodes = [list(n) for n in old]
     try:
-        laid = _layout(nodes, fs, struct.unpack("<i", cwd_raw)[0])
+        laid = _layout(nodes, fs, struct.unpack("<i", cwd_raw)[0], tables[3])
     except UnicodeError:   # a path that is not valid text
         laid = None
     if laid is None:
         return None
     nodes, data, cwd = laid
     writes = [(tables[0] + i * INODE.size, INODE.pack(*nodes[i])) for i in range(NINODE) if nodes[i] != old[i]]
-    writes += [(tables[1] + ino * FCAP, d) for ino, d in data.items() if d]
+    writes += [(tables[1] + ino * tables[3], d) for ino, d in data.items() if d]
     if cwd != struct.unpack("<i", cwd_raw)[0]:
         writes.append((tables[2], struct.pack("<i", cwd)))
     if writes:
@@ -150,8 +151,8 @@ def dump(sh):
     tables = _tables(sh)
     if tables is None:
         return None
-    nodes, fdata, cwd_raw = _inodes(sh, tables), _peek(sh, tables[1], NINODE * FCAP), _peek(sh, tables[2], 4)
-    if nodes is None or fdata is None or cwd_raw is None:
+    nodes, cwd_raw = _inodes(sh, tables), _peek(sh, tables[2], 4)
+    if nodes is None or cwd_raw is None:
         return None
     paths, fs, queue = {0: ""}, UserFS(), [0]
     for ino in queue:
@@ -164,14 +165,17 @@ def dump(sh):
             except UnicodeDecodeError:
                 return None
             if t not in (T_FILE, T_DIR) or not name or "/" in name or any(ord(c) < 32 or ord(c) == 127 for c in name) \
-                    or not 0 <= size <= FCAP or paths[ino] + "/" + name in fs.entries:
+                    or not 0 <= size <= tables[3] or paths[ino] + "/" + name in fs.entries:
                 return None
             paths[i] = paths[ino] + "/" + name
             if t == T_DIR:
                 fs.set_dir(paths[i])
                 queue.append(i)
             else:
-                fs.set_file(paths[i], fdata[i * FCAP:i * FCAP + size])
+                content = _peek(sh, tables[1] + i * tables[3], size) if size else b""
+                if content is None:
+                    return None
+                fs.set_file(paths[i], content)
     cwd = struct.unpack("<i", cwd_raw)[0]
     if cwd not in paths or (cwd and nodes[cwd][0] != T_DIR):
         return None

@@ -442,7 +442,7 @@ def test_the_console_saves_every_line_and_outlives_the_token_limit(tmp_path):
     assert U.read_saved(con.state).files() == {"/tmp/a": b"one\n", "/tmp/b": b"two\n"}
     assert len(con.state.slot_files(U.FS_NAME)) <= 1                            # one slot per session, not one per line
     long = "echo " + "x" * 60 + ">/f;cat" + " /f" * 8 + ">/g;cat /g /g>/f;" + ("cat" + " /f" * 11 + ";") * 9
-    for _ in range(4):                                                          # about 20M tokens each; the engine ends at 50M
+    for _ in range(8):                                                          # about 11M tokens each; the engine ends at 50M
         if con.live_shell.halted is None:
             con.run(long)
     assert con.live_shell.halted is not None

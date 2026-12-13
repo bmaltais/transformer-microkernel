@@ -371,6 +371,14 @@ def _ins(op, v=0):
     return {"opcode": op, "bytes": [(v >> (8 * j)) & 0xFF for j in range(4)]}
 
 
+MAX_PROGRAM = 1 << 17   # P2: N <= 2^17 on the dense path (docs/phase3-spec.md 2.6)
+
+
+def _check_size(new):
+    if len(new) > MAX_PROGRAM:
+        raise ValueError(f"splice refused: the program would hold {len(new)} instructions and the limit is {MAX_PROGRAM}")
+
+
 def check_guard(prog):
     from .link import check_guard as cg
 
@@ -425,6 +433,7 @@ def ext_tool_program(prog, ksyms, name, text):
     new = [dict(i, bytes=list(i["bytes"])) for i in prog] + reg
     new[stub_old] = _ins("br", R0 - stub_old - 1)
     check_guard(new)
+    _check_size(new)
     return new
 
 
@@ -469,10 +478,12 @@ def _region(prog, ksyms, name_bytes, body_fn, cont=False):
     new = [dict(i, bytes=list(i["bytes"])) for i in prog] + reg
     new[stub_old] = _ins("br", R0 - stub_old - 1)
     check_guard(new)
+    _check_size(new)
     return new
 
 
 WFS_BOOT_NAME = b"\x02wfs"   # the kernel's boot() calls ext_dispatch("\x02wfs"); users cannot type 0x02
+WFS_CHUNK = 8192              # words per store base (offsets up to 32 KiB)
 WFS_PATH_MAX = 60             # tmk_wbuf() is 64 bytes (path + NUL)
 
 
@@ -509,10 +520,13 @@ def wfs_program(prog, ksyms, path, data):
         b.append(_ins("call", wopen - pc() - 1))
         b.append(_ins("local.tee", 1))
         b.append(_ins("i32.eqz"))
-        nw = len(_words(data))
-        b.append(_ins("br_if", 3 * nw))            # open failed -> skip the data stores
+        skip = len(b)
+        b.append(None)                              # br_if: open failed -> skip the data stores
         for k, w in enumerate(_words(data)):
-            b += [_ins("local.get", 1), _ins("i32.const", w), _ins("i32.store", 4 * k)]
+            if k and k % WFS_CHUNK == 0:            # a store offset stays below 2^16 (P1): move the base on instead
+                b += [_ins("local.get", 1), _ins("i32.const", 4 * WFS_CHUNK), _ins("i32.add"), _ins("local.set", 1)]
+            b += [_ins("local.get", 1), _ins("i32.const", w), _ins("i32.store", 4 * (k % WFS_CHUNK))]
+        b[skip] = _ins("br_if", len(b) - skip - 1)
         b.append(_ins("i32.const", 0))
         b.append(_ins("return", ~(pc() - t0)))
         return b
@@ -521,11 +535,12 @@ def wfs_program(prog, ksyms, path, data):
 
 def parse_wfs_frames(stdout):
     """TMKW1 frames emitted by the in-weights 'persist' builtin:
-       TMKW1 <abs path> <size> <s1> <s2>\n<2*size hex>\n   (s1 = sum of bytes, s2 = sum of running s1)."""
+       TMKW1 <abs path> <size> <s1> <s2>\n<2*size hex>\n   (s1 = sum of bytes, s2 = sum of running s1, both printed as signed
+       32-bit integers: s2 passes 2^31 at about 6 KB of text, so a larger file prints it negative)."""
     import re
 
     out = []
-    for m in re.finditer(r"TMKW1 (\S+) (\d+) (\d+) (\d+)\n([0-9a-f]*)\n", stdout):
+    for m in re.finditer(r"TMKW1 (\S+) (\d{1,7}) (-?\d{1,10}) (-?\d{1,10})\n([0-9a-f]*)\n", stdout):
         path, n, s1, s2, hx = m.group(1), int(m.group(2)), int(m.group(3)), int(m.group(4)), m.group(5)
         if len(hx) != 2 * n:
             raise ValueError(f"TMKW1 {path}: {len(hx)} hex digits for {n} bytes")
@@ -533,7 +548,7 @@ def parse_wfs_frames(stdout):
         a = b2 = 0
         for x in data:
             a += x; b2 += a
-        if (a, b2) != (s1, s2):
+        if (a & 0xFFFFFFFF, b2 & 0xFFFFFFFF) != (s1 & 0xFFFFFFFF, s2 & 0xFFFFFFFF):
             raise ValueError(f"TMKW1 {path}: checksum mismatch")
         out.append((path, data))
     return out

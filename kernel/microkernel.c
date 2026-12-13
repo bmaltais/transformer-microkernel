@@ -21,13 +21,45 @@
 
 #define NINODE 32
 #define NAMELEN 16
-#define FCAP 1024
+#define FCAP 131072
 #define NFILE 16
 #define NFD 8
 #define NPROC 8
-#define PIPECAP 1024
+#define PIPECAP 131072
 #define MAXARGS 12
 #define ARGCAP 512
+#define TAS_MAXI 16384
+#define TAS_NSYM 4096
+#define TAS_HSZ 8192                      /* symbol hash slots, a power of two */
+
+/* ---------------------------------------------------------- memory map
+ * The big buffers live at fixed addresses above the C statics, so input_base (= __heap_base) and every load/store
+ * immediate stay below 2^16 (precision rule P1, docs/phase3-spec.md 2.6). tmk/kernel.py reads these #defines (plain
+ * integer expressions only) for the ksyms data table. The batch script is written from input_base up and must stay
+ * below TMK_RAM (tmk.kernel.input_tokens refuses a longer one). The whole map ends below 8 MiB (the 10 MiB wasm memory, and P5: addresses < 2^24). */
+#define TMK_RAM 0x20000                           /* tool RAM: the only memory a compiled tool may store to (ABI address) */
+#define TMK_RAMSZ 0x20000
+#define IOBUF_AT (TMK_RAM + TMK_RAMSZ)            /* iobuf[FCAP + 4] */
+#define PBUF_AT (IOBUF_AT + FCAP + 16)            /* pbuf[2][PIPECAP] */
+#define TC_OB_AT (PBUF_AT + 2 * PIPECAP)          /* tc output buffer, FCAP + 16 */
+#define TC_TAB_AT (TC_OB_AT + FCAP + 16)          /* tc symbol tables, hash, character classes, string slots (kernel/builtins/tc.c) */
+#define TC_TAB_SZ 0x10000
+#define TAS_OP_AT (TC_TAB_AT + TC_TAB_SZ)         /* tas: op bytes, immediates, symbol refs, names, values, hash slots */
+#define TAS_IMM_AT (TAS_OP_AT + TAS_MAXI)
+#define TAS_REF_AT (TAS_IMM_AT + 4 * TAS_MAXI)
+#define TAS_SYM_AT (TAS_REF_AT + 4 * TAS_MAXI)
+#define TAS_VAL_AT (TAS_SYM_AT + 16 * TAS_NSYM)
+#define TAS_HASH_AT (TAS_VAL_AT + 4 * TAS_NSYM)
+#define TAS_SLOT_AT (TAS_HASH_AT + 4 * TAS_HSZ)
+#define FDATA_AT (TAS_SLOT_AT + 4 * TAS_NSYM)      /* fdata[NINODE][FCAP]: last, low inodes first, so scripts touch the low part */
+#define MAP_END (FDATA_AT + NINODE * FCAP)
+_Static_assert(MAP_END <= 0x800000, "memory map ends above 8 MiB");
+/* The empty asm hides the constant from clang, so an access stays "i32.const addr; load offset=0" and never becomes a
+ * load with a large immediate. */
+static inline __attribute__((always_inline)) char *hi(unsigned a) { __asm__("" : "+r"(a)); return (char *)a; }
+#define fdata_of(i) hi(FDATA_AT + (unsigned)(i) * FCAP)
+#define pbuf_of(p) hi(PBUF_AT + (unsigned)(p) * PIPECAP)
+#define iobuf hi(IOBUF_AT)
 
 /* ---------------------------------------------------------- ramfs */
 struct inode { int type; int parent; int size; int pad; char name[NAMELEN]; int pad2[2]; }; /* 32 bytes */
@@ -35,7 +67,6 @@ struct inode { int type; int parent; int size; int pad; char name[NAMELEN]; int 
 #define T_FILE 1
 #define T_DIR  2
 static struct inode itab[NINODE];
-static char fdata[NINODE][FCAP];
 
 /* ---------------------------------------------------------- files */
 struct file { int kind; int ino; int off; int mode; int refs; int pad[3]; }; /* 32 bytes */
@@ -50,7 +81,6 @@ struct file { int kind; int ino; int off; int mode; int refs; int pad[3]; }; /* 
 #define M_APPEND 2
 static struct file ftab[NFILE];
 
-static char pbuf[2][PIPECAP];
 static int plen[2];
 static int prd[2];
 static int pused[2];
@@ -158,22 +188,34 @@ static void fput(int f) {
     fp->kind = F_NONE;
 }
 
+/* copy n bytes, a word at a time (about 4 times cheaper than a byte loop; unaligned words are fine) */
+static void blk(char *d, const char *s, int n) {
+    while (n >= 4) { *(int *)d = *(const int *)s; d = d + 4; s = s + 4; n = n - 4; }
+    while (n > 0) { *d = *s; d++; s++; n--; }
+}
 static int k_read(int fd, char *buf, int n) {
     if (fd < 0) return -1;
     if (fd >= NFD) return -1;
     int f = cur->fd[fd];
     if (f < 0) return -1;
     struct file *fp = &ftab[f];
-    int got = 0;
+    int got = 0, m;
+    const char *d;
     if (fp->kind == F_FILE) {
-        struct inode *ip = &itab[fp->ino];
-        char *d = fdata[fp->ino];
-        while (got < n) { if (fp->off >= ip->size) break; buf[got] = d[fp->off]; fp->off++; got++; }
+        m = itab[fp->ino].size - fp->off;
+        d = fdata_of(fp->ino) + fp->off;
+        if (m > n) m = n;
+        if (m > 0) { blk(buf, d, m); got = m; }   /* one block copy per call, not a full round per byte */
+        fp->off = fp->off + got;
         return got;
     }
     if (fp->kind == F_PIPER) {
         int p = fp->ino;
-        while (got < n) { if (prd[p] >= plen[p]) break; buf[got] = pbuf[p][prd[p]]; prd[p]++; got++; }
+        m = plen[p] - prd[p];
+        d = pbuf_of(p) + prd[p];
+        if (m > n) m = n;
+        if (m > 0) { blk(buf, d, m); got = m; }
+        prd[p] = prd[p] + got;
         return got;
     }
     return 0; /* console stdin: EOF */
@@ -185,18 +227,27 @@ static int k_write(int fd, const char *buf, int n) {
     int f = cur->fd[fd];
     if (f < 0) return -1;
     struct file *fp = &ftab[f];
-    int i = 0;
+    int i = 0, m;
+    char *d;
     if (fp->kind == F_CONS) { while (i < n) { putchar(buf[i]); i++; } return n; }
     if (fp->kind == F_FILE) {
+        if (fp->mode == M_READ) return -1;
         struct inode *ip = &itab[fp->ino];
-        char *d = fdata[fp->ino];
-        while (i < n) { if (fp->off >= FCAP) break; d[fp->off] = buf[i]; fp->off++; i++; }
+        m = FCAP - fp->off;
+        d = fdata_of(fp->ino) + fp->off;
+        if (m > n) m = n;
+        if (m > 0) { blk(d, buf, m); i = m; }
+        fp->off = fp->off + i;
         if (fp->off > ip->size) ip->size = fp->off;
         return i;
     }
     if (fp->kind == F_PIPEW) {
         int p = fp->ino;
-        while (i < n) { if (plen[p] >= PIPECAP) break; pbuf[p][plen[p]] = buf[i]; plen[p]++; i++; }
+        m = PIPECAP - plen[p];
+        d = pbuf_of(p) + plen[p];
+        if (m > n) m = n;
+        if (m > 0) { blk(d, buf, m); i = m; }
+        plen[p] = plen[p] + i;
         return i;
     }
     return -1;
@@ -377,15 +428,15 @@ static void err(const char *cmd, const char *msg, const char *arg) {
 }
 
 /* ---------------------------------------------------------- commands */
-static char *argv[MAXARGS];
+static char *argv[MAXARGS + 1];   /* argv[argc] == 0 */
 static int argc;
-static char iobuf[PIPECAP];
 
 /* read whole input (stdin or argv[first]) into iobuf, returns length or -1 */
 static int slurp(int first) {
     int fd = 0, n, tot = 0;
     if (argc > first) { fd = open(argv[first], M_READ); if (fd < 0) { err(argv[0], "no such file", argv[first]); return -1; } }
     while ((n = read(fd, iobuf + tot, PIPECAP - tot)) > 0) tot = tot + n;
+    iobuf[tot] = 0;
     if (fd > 0) close(fd);
     return tot;
 }
@@ -421,6 +472,61 @@ __attribute__((noinline, used, export_name("tmk_putc"))) void tmk_putc(int ch) {
     putc_fd(1, (char)ch);
 }
 
+/* ---------------------------------------------------------- runtime ABI of compiled tools (tc)
+ * A tool stores only through tmk_sb / tmk_sw, which write inside tool RAM and nowhere else, so it cannot damage the kernel
+ * or the files. Functions that return a value leave it on the stack; the others (ram, p4, seek, lit, puts) leave nothing.
+ * Output goes through tmk_putc (control-byte filter). tests/test_tc.py scans these for the two ops the lowering gets wrong. */
+static int in_ram(unsigned a, unsigned n) { return a >= TMK_RAM && a - TMK_RAM <= TMK_RAMSZ && n <= TMK_RAMSZ - (a - TMK_RAM); }
+static int lit_at;
+#define ABI __attribute__((noinline, used))
+ABI __attribute__((export_name("tmk_ram"))) void tmk_ram(int n) {
+    char *p = hi(TMK_RAM);
+    int i = 0;
+    if (n > TMK_RAMSZ) n = TMK_RAMSZ;
+    for (; i + 4 <= n; i = i + 4) *(int *)(p + i) = 0;   /* words: a byte loop costs 4 times the tokens */
+    for (; i < n; i++) p[i] = 0;
+}
+ABI __attribute__((export_name("tmk_sb"))) int tmk_sb(int a, int v) { if (in_ram(a, 1)) *hi(a) = v; return v; }
+ABI __attribute__((export_name("tmk_sw"))) int tmk_sw(int a, int v) { if (in_ram(a, 4)) *(int *)hi(a) = v; return v; }
+ABI __attribute__((export_name("tmk_ix"))) int tmk_ix(int base, int i) { return base + i + i + i + i; }
+ABI __attribute__((export_name("tmk_p4"))) void tmk_p4(unsigned w) {
+    int k;
+    for (k = 0; k < 4; k++) { if ((w & 255) == 0) return; tmk_putc(w); w = w >> 8; }
+}
+ABI __attribute__((export_name("tmk_seek"))) void tmk_seek(int a) { lit_at = a; }
+ABI __attribute__((export_name("tmk_lit"))) void tmk_lit(int w) { tmk_sw(lit_at, w); lit_at = lit_at + 4; }
+ABI __attribute__((export_name("tmk_puts"))) void tmk_puts(const char *s) { while (*s) { tmk_putc(*s); s++; } }
+ABI __attribute__((export_name("tmk_argc"))) int tmk_argc(void) { return argc; }
+ABI __attribute__((export_name("tmk_argv"))) char **tmk_argv(void) { return argv; }
+/* read only; a missing path, a null path and a directory give -1 */
+ABI __attribute__((export_name("tmk_open"))) int tmk_open(const char *path) {
+    int fd;
+    if (!path) return -1;
+    fd = open(path, M_READ);
+    if (fd < 0) return -1;
+    if (ftab[cur->fd[fd]].kind == F_DIR) { k_close(fd); return -1; }
+    return fd;
+}
+/* buf must lie inside tool RAM, else -1 */
+ABI __attribute__((export_name("tmk_read"))) int tmk_read(int fd, char *buf, int n) {
+    if (n < 0) return -1;
+    if (!in_ram((unsigned)buf, n)) return -1;
+    return k_read(fd, buf, n);
+}
+ABI __attribute__((export_name("tmk_getc"))) int tmk_getc(int fd) {
+    unsigned char c;
+    if (k_read(fd, (char *)&c, 1) != 1) return -1;
+    return c;
+}
+/* 0 to 2 stay open: the next open would take the number, and output would go to that file */
+ABI __attribute__((export_name("tmk_close"))) int tmk_close(int fd) { return fd < 3 ? -1 : k_close(fd); }
+ABI __attribute__((export_name("tmk_strlen"))) int tmk_strlen(const char *s) { return slen(s); }
+ABI __attribute__((export_name("tmk_strcmp"))) int tmk_strcmp(const unsigned char *a, const unsigned char *b) {
+    while (*a) { if (*a != *b) break; a++; b++; }
+    return *a - *b;
+}
+ABI __attribute__((export_name("tmk_atoi"))) int tmk_atoi(const char *s) { if (*s == '-') return 0 - atoi_s(s + 1); return atoi_s(s); }
+
 /* ---------------------------------------------------------- weight-native FS (Phase 3B, M7 Tier A)
  * A persisted file is a spliced word-store materializer in the ext chain under the boot-only name "\x02wfs"
  * (users cannot type 0x02: the live shell drops control bytes). boot() calls ext_dispatch("\x02wfs"), which
@@ -445,7 +551,7 @@ __attribute__((noinline, used, export_name("tmk_wfs_open"))) char *tmk_wfs_open(
     }
     if (itab[ino].type != T_FILE) return 0;
     itab[ino].size = dlen;
-    return fdata[ino];
+    return fdata_of(ino);
 }
 
 static int run_cmd(void) {
@@ -555,12 +661,13 @@ static void run_line(const char *s, const char *e) {
         argc = st_argc[st];
         if (argc > MAXARGS) argc = MAXARGS;
         for (i = 0; i < argc; i++) argv[i] = sargv[st_first[st] + i];
+        argv[argc] = 0;
         struct proc *p = spawn(argv[0]);
         if (!p) { err("sh", "out of processes", 0); break; }
         int rd_end = -1;
         /* stdin */
         cur = sh;
-        if (prev_rd >= 0) { p->fd[0] = prev_rd; }
+        if (prev_rd >= 0) { p->fd[0] = prev_rd; prev_rd = -1; }   /* the process owns it now: reap puts it, also after an error below */
         else if (st == 0) { if (redir_in) { int fd = open(redir_in, M_READ); if (fd < 0) { err("sh", "no such file", redir_in); cur = sh; reap(p); break; } p->fd[0] = sh->fd[fd]; sh->fd[fd] = -1; } else { p->fd[0] = 0; ftab[0].refs++; } }
         else { p->fd[0] = 0; ftab[0].refs++; }
         /* stdout */

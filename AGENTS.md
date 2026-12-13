@@ -42,16 +42,40 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
 8. **State-dir isolation.** User state (`--state-dir`, default `$XDG_DATA_HOME/tmk-os/default`) lives outside the repo. Never overwrite `user-fs.tmk` with a partial state: a failed mount disables write-back, and a bad layer is quarantined under a unique name.
 
 ## Known limits
-- ramfs: 32 inodes x 1 KiB per file; command line 511 bytes.
-- A session ends at 50M generated tokens (the engine's `--max-gen`), about 25 KB of typed commands. `user-fs.tmk` is mounted and read back by writing the ramfs tables in RAM (`tmk/dma.py`, no tokens, anything the ramfs holds). Only a state it cannot represent (name over 15 bytes, control bytes in a file, ...) is typed, capped at `MOUNT_BYTE_BUDGET` (`tmk/userfs.py`).
-- Context costs about 6 MB per million tokens on the compiled circuit, 550 MB with `--no-fused`. The cockpit reopens its session
-  from the state directory before it nears the 50M cap.
+- ramfs: 32 inodes x 128 KiB per file (FCAP), pipes 128 KiB, command line 511 bytes. The buffers sit at fixed addresses from 0x20000
+  (`kernel/microkernel.c`, "memory map": tool RAM, iobuf, pbuf, tc output, tas tables, fdata last; ends below 8 MiB) so every
+  load/store immediate stays below 2^16. A byte through `cat` costs about 160 tokens and through `wc` about 240, so a full file is one
+  `cat` turn (21M tokens) and a session (50M) holds about two of them. `tas`: up to 16384 instructions and 4096 labels, about 4700
+  tokens per instruction. A splice may not take the program past 2^17 instructions.
+- A session ends at the engine's `--max-gen`: 50M generated tokens by default (about 25 KB of typed commands), 200M for the engine of
+  `Runtime` (the cockpit), which passes `max_gen` through `LiveShell`/`EvolvingShell`. `user-fs.tmk` is mounted and read back by writing
+  the ramfs tables in RAM (`tmk/dma.py`, no tokens, anything the ramfs holds). Only a state it cannot represent (name over 15 bytes,
+  control bytes in a file, ...) is typed, capped at `MOUNT_BYTE_BUDGET` (`tmk/userfs.py`).
+- **Typed text is at most 1 KiB** (`Runtime.write_file`, the `persist` action): a typed byte costs about 1000 tokens. Anything larger
+  goes through `dma` (`Runtime.build` writes its source that way, up to 128 KiB).
+- Context costs about 6 MB per million tokens on the compiled circuit, 550 MB with `--no-fused` (memory follows the tokens used, never
+  `--max-gen`). The cockpit reopens its session from the state directory after 15M tokens (`REFRESH_TOKENS`), and before a build that
+  would not fit in what is left. Budgets are in `tmk/runtime.py`: a user command may use 35M (`HARD_TOKENS`), the `tc` turn and the `tas`
+  turn of a build 150M each (`BUILD_TURN_TOKENS`), a whole session 199M. A build step that passes its budget is rolled back and says so.
+- **Tiny C tools** (`Runtime.build`): a source file of up to 128 KiB, but `tc` writes at most 128 KiB of assembly ("program too big"): that is 24 KB of
+  dense code, about 34 KB of ordinary code, and comments are nearly free. The largest programs take about 100M tokens (2 s) in `tc` and `tas`.
+  A tool is run once in the dry run with no arguments and no input and must end within 30M tokens (a `getchar` loop that waits for
+  `x` never does: refused); the same tool on a user line is cut at 35M tokens and rolled back. Tool RAM (arrays, strings, globals) is
+  128 KiB at `0x20000`, zeroed at every start. A compiled tool stores only through `tmk_sb`/`tmk_sw`, which drop a store outside tool
+  RAM (a wild pointer, an index past an array, a write into `argv` change nothing); loads are not checked. The exit status
+  (`return n`) is not shown by the kernel's shell.
 
 ## How to
 - **Add a builtin to the base kernel:** write `kernel/builtins/<name>.c` with `static int cmd_<name>(void)`, add the name to
   `builtins.txt`, run `./build.sh`, add a case to the tests. Every string byte costs about 3 instructions; avoid
   `a < 0 ? -a : a` and other sign tricks that lower wrongly (ROADMAP, Phase 3.6).
-- **Grow a tool at run time:** Tiny C through `Runtime.build()`. The subset is in the comment at the top of `kernel/builtins/tc.c`.
+- **Grow a tool at run time:** write Tiny C and call `Runtime.build(name, source)` (tc -> tas -> verifier -> dry run -> POST -> live
+  splice). The tool is the function named like it (else `main`); it may take `(int argc, char **argv)`; `return n` is its exit status.
+  Output goes through `putc puti puts print` (`puts` adds a newline); `getchar()` and `getc(fd)` give -1 at the end, `open(path)` -1 for a
+  missing file, `read(fd, buf, n)` needs a tool array. No bit operators, `struct`, `switch`, `do`, `sizeof`, casts, `printf`, `malloc`,
+  `#include`. The whole subset is in the comment at the top of `kernel/builtins/tc.c`; the prompt for a model that writes tools is
+  `SYSTEM` in `tmk/cockpit.py` (keep both true together: `tests/test_tc_tools.py` builds the prompt's example). Check a tool as
+  `tests/test_tc_tools.py` does: compute the expected output in Python, run it through the real engine.
 - **Add a kind of brain:** one class with `ask()` in `tmk/brains.py`, and its keys in the registry.
 - **Add an action or a UI block:** `tmk/actions.py` or `tmk/ui_schema.py` first (validation and a test), then `cockpit.py`,
   then both frontends.

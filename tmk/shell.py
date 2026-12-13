@@ -73,8 +73,9 @@ class LiveShell:
     the running session and returns when the kernel blocks for the next line."""
 
     def __init__(self, model=KERNEL_BIN, program=KERNEL_TXT, threads=1, engine=ENGINE, extra_args=(), checkpoint=None,
-                 state_dir=None, base_abi=None):
-        """state_dir (Milestone 2): mount <state_dir>/user-fs.tmk on top of the post-boot base state and write it back
+                 state_dir=None, base_abi=None, max_gen=None):
+        """max_gen: the engine's session limit in generated tokens (--max-gen); None keeps the engine's own (50M).
+        state_dir (Milestone 2): mount <state_dir>/user-fs.tmk on top of the post-boot base state and write it back
         on sync() / clean close(); the boot checkpoint then lives in <state_dir>/cache (nothing written next to the
         Base ROM)."""
         self.model, self.program = model, program
@@ -98,6 +99,8 @@ class LiveShell:
             self.userfs, self.userfs_warning = load_userfs(self.state)
             self._mount_ckpt = mount_checkpoint(self.state, self.base_abi, self.userfs) if ckpt else None
             mount_args = ("--mount-checkpoint", *self._mount_ckpt) if self._mount_ckpt else ()
+        self.max_gen = max_gen
+        gen_args = ("--max-gen", str(int(max_gen))) if max_gen else ()
         self.tmp = tempfile.mkdtemp(prefix="tmk_live_")
         self.tok = os.path.join(self.tmp, "boot.tok")
         self.trace_path = os.path.join(self.tmp, "live.trace")
@@ -105,7 +108,7 @@ class LiveShell:
             f.write(" ".join(input_tokens("")))  # empty prompt = boot the live shell
         t0 = time.time()
         self.p = subprocess.Popen(
-            [engine, model, "--threads", str(threads), *extra_args, *mount_args, "--program", program, "--interactive", self.tok, self.trace_path],
+            [engine, model, "--threads", str(threads), *extra_args, *gen_args, *mount_args, "--program", program, "--interactive", self.tok, self.trace_path],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
         self.history: list[str] = []
@@ -134,14 +137,14 @@ class LiveShell:
                 self.kill()
                 if LiveShell._fallback_depth > 2 or not os.path.exists(self.state.fs_path):
                     raise
-                self._fallback(model, program, threads, engine, extra_args, checkpoint, base_abi, str(e))
+                self._fallback(model, program, threads, engine, extra_args, checkpoint, base_abi, str(e), max_gen)
             except BaseException:
                 self.kill()
                 raise
 
     _fallback_depth = 0
 
-    def _fallback(self, model, program, threads, engine, extra_args, checkpoint, base_abi, why):
+    def _fallback(self, model, program, threads, engine, extra_args, checkpoint, base_abi, why, max_gen=None):
         from .layers import compute_base_abi_hash
         from .userfs import FS_NAME, load_slot_userfs, log, quarantine, save_userfs
 
@@ -160,7 +163,7 @@ class LiveShell:
             extra = extra[:i] + extra[i + 2:]
         LiveShell._fallback_depth += 1
         try:
-            self.__init__(model, program, threads, engine, extra, checkpoint, self.state, base_abi)
+            self.__init__(model, program, threads, engine, extra, checkpoint, self.state, base_abi, max_gen)
         finally:
             LiveShell._fallback_depth -= 1
         if self.mounted is not None:

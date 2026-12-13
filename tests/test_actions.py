@@ -42,7 +42,7 @@ def test_parse_reply_accepts_bare_fenced_and_prose_wrapped_json():
     (act({"kind": "build", "name": "Bad-Name", "source": "int x() {}"}), "name must match"),
     (act({"kind": "build", "name": "post", "source": "int post() {}"}), "reserved"),
     (act({"kind": "build", "name": "ok", "source": "é"}), "ASCII"),
-    (act({"kind": "build", "name": "ok", "source": "x" * 1024}), "at most"),
+    (act({"kind": "build", "name": "ok", "source": "x" * 131072}), "at most"),
     (act({"kind": "ui", "payload": {"title": "", "blocks": []}}), "ui:"),
     (act({"kind": "persist", "path": "/a", "text": "x" * 70000}), "over"),
     (json.dumps({"say": 5}), "must be a string"),

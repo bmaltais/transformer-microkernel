@@ -25,22 +25,38 @@ import time
 
 from .console import instruction_count
 from .evolve import EvolvingShell, LiveKernel
-from .kernel import BASE_HELP, BUILD, ROOT, builtin_names
+from .kernel import BASE_HELP, BUILD, FCAP, ROOT, builtin_names
 from .session import changes_state
 from .shell import missing_commands, sanitize, split_records, strip_echo
 from .tas import find_frame
-from . import userfs
-from .userfs import FS_NAME, Pending, StateDir, lock_state, quote, read_saved, refresh_code_dir
+from . import dma, userfs
+from .userfs import FS_NAME, Pending, StateDir, UserFS, lock_state, quote, read_saved, refresh_code_dir
 
-# kernel limits (kernel/microkernel.c): NINODE 32, NAMELEN 16, FCAP 1024, ARGCAP 512 (one input line, 511 bytes usable)
-LINE_MAX, FILE_MAX, NAME_MAX = 511, 1024, 15
-# The engine ends a session at 50M tokens (--max-gen). Both limits count from the context right after the open and keep under it:
-# past REFRESH_TOKENS more the session is synced and reopened from the state dir, which drops the scratch turns (0.1 s); one
-# turn may add up to HARD_TOKENS (half a second). Memory is about 6 MB per million tokens on the compiled circuit (550 MB on
-# the generic engine, --no-fused). Pending lines that cost more than PENDING_SYNC_TOKENS are synced.
-REFRESH_TOKENS, HARD_TOKENS, PENDING_SYNC_TOKENS = 15_000_000, 25_000_000, 3_000_000
-SESSION_TOKENS = 49_000_000
-BUILD_FIXED_TOKENS, BUILD_LINE_TOKENS = 600_000, 90_000   # measured: tc ~150k, tas ~280k, one echo line ~25k + ~1k per char
+# kernel limits (kernel/microkernel.c): NINODE 32, NAMELEN 16, FCAP 131072, ARGCAP 512 (one input line, 511 bytes usable)
+LINE_MAX, FILE_MAX, NAME_MAX = 511, FCAP, 15
+TYPED_MAX = 1024   # text typed as echo lines costs about 1000 tokens a byte; a bigger file goes in through dma (Runtime.build)
+# The Runtime's engine ends a session at ENGINE_MAX_GEN generated tokens (--max-gen; other users of LiveShell keep the engine's 50M).
+# Why 200M: the largest program tc can compile needs about 100M tokens for tc and tas, in one session. The compiled circuit
+# keeps its state in int64 arithmetic and the token positions are ints, and the memory is lazy at about 6 MB per million tokens
+# (1.2 GB when all of it is used); a session reopens at REFRESH_TOKENS, so only a build ever goes far. All counts below are
+# context tokens since boot and keep SESSION_TOKENS under that limit:
+#   REFRESH_TOKENS  past this much growth since the open the session is synced and reopened from the state dir (0.1 s)
+#   HARD_TOKENS     one user command may use this much (a loop that never ends is cut here, rolled back)
+#   BUILD_TURN_TOKENS  the tc turn and the tas turn of a build may use this much each (measured below)
+# Memory is about 6 MB per million tokens on the compiled circuit (550 MB on the generic engine, --no-fused, which is never used here).
+# Pending lines that cost more than PENDING_SYNC_TOKENS are synced.
+ENGINE_MAX_GEN = 200_000_000
+SESSION_TOKENS = ENGINE_MAX_GEN - 1_000_000
+REFRESH_TOKENS, HARD_TOKENS, PENDING_SYNC_TOKENS = 15_000_000, 35_000_000, 3_000_000
+BUILD_TURN_TOKENS = 150_000_000
+# Measured 2026-12-13 (a source written by dma): tc 1250 to 1900 tokens per source byte, tas about 4700 per instruction. The two together
+# take 4050 per byte for a dense program (24 KB: 98M), 2700 for an ordinary one (34 KB: 92M), 1200 for one that is half comments.
+# What stops a bigger program is tc's output (128 KiB of assembly, "program too big"), at about 100M; the rest of a longer source can only be
+# comments and blanks, so an estimate stops growing at BUILD_MAX_TOKENS. Each step may use up to BUILD_TURN_TOKENS. The dry run of the new
+# tool has its own 30M.
+# One echo line (the typed fallback) costs ~25k + ~1k per char.
+BUILD_FIXED_TOKENS, BUILD_LINE_TOKENS, BUILD_BYTE_TOKENS, BUILD_MAX_TOKENS = 1_000_000, 90_000, 4_200, 150_000_000
+assert REFRESH_TOKENS + HARD_TOKENS < SESSION_TOKENS and max(BUILD_TURN_TOKENS, BUILD_MAX_TOKENS) < SESSION_TOKENS
 MAX_SCAN_DIRS = 64                                        # the kernel has 32 inodes; a scan never lists more than this
 SCRATCH_C, SCRATCH_S = "/tmp/_b.c", "/tmp/_b.s"
 _PATH = re.compile(r"[A-Za-z0-9_./-]{1,200}")
@@ -78,10 +94,8 @@ def check_path(path):
         raise ValueError(f"path {path!r}: use letters, digits and _ . / - only, at most 200 characters")
 
 
-def write_cmds(path, text):
-    """Kernel lines that write `text` into `path`: echo per text line (`>` first, `>>` after), packed with `;` into as few
-    input lines as fit. The kernel's echo always adds a newline and cannot be given less, so a long text line cannot be split:
-    ValueError says what does not fit."""
+def check_text(path, text, cap=FILE_MAX):
+    """The lines of `text` as a kernel file would hold them. ValueError when the kernel cannot hold or refuses it."""
     check_path(path)
     bad = sorted({c for c in text if not (" " <= c <= "~" or c in "\n\t")})
     if bad:
@@ -92,8 +106,16 @@ def write_cmds(path, text):
     if not lines or text == "":
         raise ValueError("nothing to write (an empty file: run 'touch <path>')")
     size = sum(len(ln) + 1 for ln in lines)
-    if size > FILE_MAX:
-        raise ValueError(f"{size} bytes do not fit: a kernel file holds {FILE_MAX} bytes")
+    if size > cap:
+        raise ValueError(f"{size} bytes do not fit: {cap} bytes at most")
+    return lines
+
+
+def write_cmds(path, text):
+    """Kernel lines that write `text` into `path`: echo per text line (`>` first, `>>` after), packed with `;` into as few
+    input lines as fit. The kernel's echo always adds a newline and cannot be given less, so a long text line cannot be split:
+    ValueError says what does not fit."""
+    lines = check_text(path, text, TYPED_MAX)
     segs = [f'echo {quote(ln)} {">" if i == 0 else ">>"} {path}' for i, ln in enumerate(lines)]
     out = []
     for i, s in enumerate(segs):
@@ -120,13 +142,35 @@ def _groups(parts, sep, room=LINE_MAX):
     return out
 
 
+def _abort_text(reason, stage, limit):
+    """A stopped build step in plain words."""
+    if reason == "max_tokens":
+        return (f"the {stage} step needed more than {limit // 10**6}M tokens, the most one build step may use, so it was stopped; "
+                "nothing was changed and the session is as it was. Shorten the program or split it into two tools")
+    if reason == "session_end":
+        return "the engine's session reached its token limit while the build ran; nothing was changed. Try again"
+    return f"aborted ({reason}); nothing was changed"
+
+
+def _plain_reason(reason):
+    """The reason a splice gave, in plain words where it is the dry run that stopped the tool."""
+    if reason.startswith("engine gate failed: watchdog"):
+        return ("the dry run stopped the tool: started with no arguments and no input, it did not end within "
+                f"{EvolvingShell.SPLICE_GATE_TOKENS // 10**6}M tokens. A tool must end on empty input: "
+                f"check argc before it reads a file, and stop at the end of the input ({reason})")
+    if reason.endswith("output check failed"):
+        return ("the dry run refused the tool: it printed a control byte, or it returned a negative number (the kernel reads a negative "
+                f"exit status as 'command not found'; return 0 or a positive number) ({reason})")
+    return reason
+
+
 class Runtime:
-    def __init__(self, state_dir, threads=1, turn_max_tokens=30_000_000, turn_timeout_ms=0):
+    def __init__(self, state_dir, threads=1, turn_max_tokens=HARD_TOKENS, turn_timeout_ms=0):
         self.state = StateDir(state_dir)
         self.notes: list[str] = []          # things the user should know (a damaged file, a failed upgrade)
         self.threads = threads
         # turn limits are always armed: only an armed turn has a snapshot to roll back, so only it can be cancelled
-        self.turn_max, self.turn_ms = (turn_max_tokens, turn_timeout_ms) if (turn_max_tokens or turn_timeout_ms) else (30_000_000, 0)
+        self.turn_max, self.turn_ms = (turn_max_tokens, turn_timeout_ms) if (turn_max_tokens or turn_timeout_ms) else (HARD_TOKENS, 0)
         self._lock = threading.Lock()       # one run / build / details / write_file at a time
         self._st = threading.Lock()         # tiny: what paths() / stats() / cancel() read, never held across the engine
         self._busy = None                   # name of the running operation
@@ -177,7 +221,8 @@ class Runtime:
         self.live = live
         self.shell = EvolvingShell(live, NoProposer(), os.path.join(st.path, "evolution.jsonl"), workers=0, threads=self.threads,
                                    auto_optimize=False, state_dir=st, base_dir=BUILD,
-                                   turn_max_tokens=self.turn_max or None, turn_timeout_ms=self.turn_ms or None)
+                                   turn_max_tokens=self.turn_max or None, turn_timeout_ms=self.turn_ms or None,
+                                   max_gen=ENGINE_MAX_GEN)
         self.shell.ledger.max_failures = 0   # nothing is ever "ready" to grow or optimize
         sh = self.shell.sh
         if "bytes" in sh.mounted:   # the mount was refused: nothing is loaded, nothing may be written back
@@ -279,10 +324,10 @@ class Runtime:
                     self._busy, self._cancellable = None, False
 
     @contextlib.contextmanager
-    def _armed(self):
-        """Per-turn limits on for raw turns (`sh.run(line)` with no arguments); off again after."""
+    def _armed(self, cap=None):
+        """Per-turn limits on for raw turns (`sh.run(line)` with no arguments); off again after. `cap`: see _budget."""
         sh = self.shell.sh
-        sh.set_limit(self._budget(), self.turn_ms)
+        sh.set_limit(self._budget(cap), self.turn_ms)
         try:
             yield sh
         finally:
@@ -305,6 +350,8 @@ class Runtime:
         st = sh.run(line)
         if st.get("aborted"):
             raise Aborted(st["aborted"])
+        if sh.halted is not None:   # the engine ended the session (its --max-gen): what the turn printed is cut short
+            raise Aborted("session_end")
         sh.history.pop()
         sh.steps.pop()
         self._ctx = st["context_tokens"]
@@ -322,20 +369,28 @@ class Runtime:
             raise RuntimeError(f"could not undo {line!r}: {r.get('error')}")
         return st["stdout"]
 
-    def _budget(self):
-        """Tokens one turn may use: the user's limit, but never past HARD_TOKENS: a tool that loops for ever must not end
-        the session at the engine's --max-gen."""
-        room = max(min(self._base_ctx + HARD_TOKENS, SESSION_TOKENS) - self._ctx, 100_000)
-        return min(self.turn_max, room) if self.turn_max else room
+    def _budget_cap(self):
+        """The most one user command may add to the context, whatever is left of the session."""
+        return min(self.turn_max, HARD_TOKENS) if self.turn_max else HARD_TOKENS
+
+    def _budget(self, cap=None):
+        """Tokens one turn may use. A user command: the user's limit, never past HARD_TOKENS. A build step passes its own `cap`
+        (BUILD_TURN_TOKENS) and is not held to the user's limit. Never past the end of the session: a tool that loops for ever
+        must not end the engine at its --max-gen, because that ends the session without a rollback."""
+        room = max(SESSION_TOKENS - self._ctx, 100_000)
+        if cap is not None:
+            return min(cap, room)
+        return min(self._budget_cap(), room)
 
     def _refresh(self, extra=0):
-        """Sync and open a fresh engine on the state dir when the context has grown past REFRESH_TOKENS, or when the engine
-        died (then the pending lines bring the session back). `extra` is what the coming operation will add."""
+        """Sync and open a fresh engine on the state dir when the context has grown past REFRESH_TOKENS, when the coming
+        operation (`extra` tokens) would not fit in what is left of the session, or when the engine died (then the pending lines
+        bring the session back)."""
         sh = self.shell.sh
         grown = self._ctx - self._base_ctx
         dead = sh.dead
-        if not dead and (grown <= 0 or (grown <= REFRESH_TOKENS and grown + extra <= HARD_TOKENS)):
-            return
+        if not dead and (grown <= 0 or (grown <= REFRESH_TOKENS and self._ctx + extra <= SESSION_TOKENS)):
+            return   # nothing grown (a fresh session cannot do better), or there is room for what is coming
         if dead:
             self._note("the engine had stopped; the session was restored from the saved files and the commands run since")
         else:
@@ -355,7 +410,7 @@ class Runtime:
         if len(cmd.encode()) > LINE_MAX:
             raise ValueError(f"the kernel reads {LINE_MAX} bytes per line and cuts the rest: shorten the line ({len(cmd.encode())} bytes)")
         with self._op("run"):
-            self._refresh()
+            self._refresh(self._budget_cap())
             self.shell.turn_max_tokens = self._budget()
             with self._cancellable_turns():
                 step = self.shell.run(cmd)
@@ -370,7 +425,10 @@ class Runtime:
                     self._remember(cmd, step["generated_tokens"])
                     self._rescan()
                     self._sync_if_costly()
-            return {"text": strip_echo(step["stdout"]), "tokens": step["generated_tokens"], "seconds": round(step["wall_seconds"], 3),
+            # a frame the splicer refused (the program is full, a bad frame): the kernel printed it and cannot know
+            refused = [f"{r.get('tool_name')}: not added to the weights: {_plain_reason(r.get('reason', 'rejected'))}\n"
+                       for r in (*(step.get("persist") or ()), *([step["tas"]] if step.get("tas") else ())) if not r.get("pass")]
+            return {"text": strip_echo(step["stdout"]) + "".join(refused), "tokens": step["generated_tokens"], "seconds": round(step["wall_seconds"], 3),
                     "missing": miss, "aborted": step.get("aborted")}
 
     def _rescan(self):
@@ -426,17 +484,32 @@ class Runtime:
         if not _NAME.fullmatch(name) or len(name) > NAME_MAX:
             return fail("name", f"{name!r}: a tool name is a letter or _ then letters, digits, _ or -, at most {NAME_MAX} characters")
         try:
-            cmds = write_cmds(SCRATCH_C, source)
+            check_text(SCRATCH_C, source)
         except ValueError as e:
             return fail("write", str(e))
         with self._op("build"):
             if name in self.commands():
                 return fail("name", f"{name!r} is already a command; a grown tool cannot be replaced (the first splice of a name "
                                     "wins), so build it under another name")
-            self._refresh(BUILD_FIXED_TOKENS + len(cmds) * BUILD_LINE_TOKENS)
-            stage, res = "write", None
+            need = min(BUILD_FIXED_TOKENS + len(source) * BUILD_BYTE_TOKENS, BUILD_MAX_TOKENS)
+            self._refresh(need)   # a build never starts in a session it could not finish in
+            if self._ctx + need > SESSION_TOKENS:
+                return fail("write", f"the source is {len(source)} bytes: building it takes about {need // 10**6}M tokens and a session "
+                                     f"holds {(SESSION_TOKENS - self._ctx) // 10**6}M. Split the program into two tools, or shorten it")
+            stage, res, limit = "write", None, 0
             try:
-                with self._armed() as sh, self._cancellable_turns():
+                # the source goes into the ramfs tables directly (no tokens, no line limit); echo lines only when the tables cannot
+                # be written (an older kernel, a removed /tmp)
+                scratch = UserFS()
+                scratch.set_file(SCRATCH_C, source.encode())
+                if dma.mount(self.shell.sh, scratch) is None:
+                    try:
+                        cmds = write_cmds(SCRATCH_C, source)
+                    except ValueError as e:   # a text line over LINE_MAX
+                        return fail("write", str(e))
+                else:
+                    cmds = []
+                with self._armed(BUILD_TURN_TOKENS) as sh, self._cancellable_turns():
                     for c in cmds:
                         self._stop_if_cancelled()
                         err = strip_echo(self._raw(sh, c)["stdout"]).strip()
@@ -444,11 +517,13 @@ class Runtime:
                             return fail("write", err)
                     stage = "tc"
                     self._stop_if_cancelled()
+                    limit = self._step_limit(sh)
                     err = strip_echo(self._raw(sh, f"tc {SCRATCH_C} -n {name} -o {SCRATCH_S}")["stdout"]).strip()
                     if err:
                         return fail("tc", err)
                     stage = "tas"
                     self._stop_if_cancelled()
+                    limit = self._step_limit(sh)
                     out = self._raw(sh, f"tas {SCRATCH_S}")["stdout"]
                     frame = find_frame(out)
                     if frame is None:
@@ -461,15 +536,21 @@ class Runtime:
                             self._stats["post"] = {k: post.get(k) for k in ("ok", "why", "seed", "seconds")}
                     if not rec.get("pass"):
                         reason = rec.get("reason", "rejected")
-                        return fail("post" if "POST" in reason else "tas", reason, post=post,
+                        return fail("post" if "POST" in reason else "tas", _plain_reason(reason), post=post,
                                     aborted="cancelled" if "cancelled" in reason else None)
                     self._publish_kernel()
                     res = {"ok": True, "stage": "done", "error": "", "post": post, "aborted": None}
             except Aborted as a:
-                return fail(stage, f"aborted ({a.reason}); nothing was changed", aborted=a.reason)
+                return fail(stage, _abort_text(a.reason, stage, limit), aborted=a.reason)
             finally:
                 self._cleanup()
             return res
+
+    def _step_limit(self, sh):
+        """Arm the watchdog for the next build step: BUILD_TURN_TOKENS, or what is left of the session. Returns the limit."""
+        limit = self._budget(BUILD_TURN_TOKENS)
+        sh.set_limit(limit, self.turn_ms)
+        return limit
 
     def _cleanup(self):
         """Remove the scratch files, whatever happened (unarmed: not cancellable). The kernel lines are not session lines."""
@@ -605,17 +686,19 @@ class Runtime:
         if busy:
             self.cancel()
         with self._lock:
+            result = {}
             try:
                 if self._npend and not self.shell.sh.dead:
                     self._sync()   # a dead engine cannot: the pending lines bring the session back at the next open
+            except Exception:  # noqa: BLE001  closing never raises: a failed sync leaves the pending lines, which the next open runs again
+                pass
+            try:
+                result = self.shell.sh.close(sync=False)
+            except (RuntimeError, OSError):   # the engine is gone already (a terminal's Ctrl+C reaches it too): all is saved
+                self.shell.sh.kill()
             finally:
-                try:
-                    return self.shell.sh.close(sync=False)
-                except (RuntimeError, OSError):   # the engine is gone already (a terminal's Ctrl+C reaches it too): all is saved
-                    self.shell.sh.kill()
-                    return {}
-                finally:
-                    self._release()
+                self._release()
+            return result
 
     def __enter__(self):
         return self
