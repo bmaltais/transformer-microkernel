@@ -67,7 +67,7 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
    up when a turn is on, and checks again that the record it worked from still stands. A memory change it could not write is taken out again,
    so memory says what the report says. A pass asks each line of the brain that answered it, never another, and asks it with exactly the prompt an awake
    turn sends for that line (`Cockpit.reflex_prompt`, the same `_compose`), secrets hidden by the same vault: a different wording made a real brain answer
-   differently. A question whose prompt would carry web text (a web-labelled note) is not asked, and a refusal by the gate (policy, a spent day, a full
+   differently. A question whose prompt would carry web text (a web-labelled note), or lacks a part that a full vault withheld, is not asked, and a refusal by the gate (policy, a spent day, a full
    vault) ends the stage quietly: nothing is confirmed or dropped. `:forget` reaches `trace.tmk`
    before it changes memory (the file has no rollback slot and a damaged one is deleted) and removes every record that mentions its text, fact or
    not, so a fact cannot come back from a trace record. Neither `trace.tmk` nor `reflex.tmk` keeps a line or a command in which the vault finds a credential (`Gate.credential`: every kind but the personal ones, so an

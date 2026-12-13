@@ -356,7 +356,7 @@ failed save of a pass), and writes it before memory; a write that fails forgets 
 **Sleep** (`tmk/sleep.py`). `:sleep` is an ordinary turn (Ctrl+C cancels it); `--sleep MINUTES` runs the same pass on a thread when the user has
 been away that long and there is work (one pass per idle period). Order: facts (one brain call that may only answer `remember`, quoted from one
 KEYBOARD-trust line that is no question, with its negations; it only ADDS, never replaces, never evicts), then reflexes that lack one agreeing
-answer (asked again with exactly the prompt an awake turn sends for that line (the facts, the folder listing, the layers a brain may use, no conversation) and secrets hidden by the same vault; same commands make it live, others drop it; a refusal by the gate or an answer the policy forbids ends the stage with nothing confirmed or dropped), then a check that
+answer (asked again with exactly the prompt an awake turn sends for that line (the facts, the folder listing, the layers a brain may use, no conversation) and secrets hidden by the same vault; same commands make it live, others drop it; no question is asked when a full vault withheld a part of that prompt; a refusal by the gate or an answer the policy forbids ends the stage with nothing confirmed or dropped), then a check that
 reads the files back and takes out what they do not hold, then the slept records are dropped unless they ran a grown tool. A line goes back to
 the brain its record names, never to whichever ranks first (a local brain's lines do not reach a cloud one): the facts call takes the brain of the
 newest eligible line and only that brain's lines, a reflex question the brain that gave its commands, and the records of a brain that is no

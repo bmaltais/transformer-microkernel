@@ -608,3 +608,20 @@ def test_f4_6_evo_tmk_may_hold_a_value_typed_into_a_request_inside_a_tools_sourc
     res = ar.run("lines", EvoBrain("a", fenced(GOOD + f"// {typed}\n")))
     assert res.promoted and typed.encode() in ar.file()
     assert "may hold a value you typed" in E.SUMMARY and "may hold a value" in E.__doc__ and "no text the user typed" not in E.__doc__
+
+
+def test_f4_7_sleep_asks_no_reflex_question_when_a_part_of_its_prompt_was_withheld_and_an_awake_turn_still_tells_the_brain(mk, monkeypatch):
+    """A full vault withholds a text with a new secret: the prompt then lacks a part the awake one had, so the brain may answer differently."""
+    from tmk import security as S
+    monkeypatch.setattr(S, "MAX_SECRETS", 1)
+    brain = Brain()
+    ck, rt = mk(brain)
+    ck.gate.scrub("my mail is first@example.com")                              # the one place there is
+    rt.dirs["/"] = ["home/", "second@mail.co"]                                 # a name that holds a new secret: withheld from the prompt
+    ck.reflexes.observe(LINE, ["ls"], "/", ck.runtime.commands())
+    ck.reflexes.observe(LINE, ["ls"], "/", ck.runtime.commands())
+    ck.trace.add(LINE, "/", ["ls"], "b", True, T.KEYBOARD)
+    ck.trace.add(LINE, "/", ["ls"], "b", True, T.KEYBOARD)
+    assert ck.submit(":sleep")["ok"] and not brain.calls and [r.line for r in ck.reflexes.list()] == [LINE]
+    assert not ck.gate.withheld                                                # the flag is the awake turn's: sleep leaves it as it was
+    assert ck.submit(LINE)["ok"] and "[withheld" in brain.calls[0][1] and any("vault is full" in t for t in texts(ck, "status"))

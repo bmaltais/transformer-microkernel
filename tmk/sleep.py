@@ -91,7 +91,7 @@ class Sleeper:
     """ask(prompt, cancel, brain) -> gate.Answer (the answer parsed as a Reply, secrets put back), raises BrainError, or Denied when the gate
     refuses the call (a policy, a spent day, a full vault: the pass ends quietly, nothing confirmed or dropped): `brain` is the name the trace
     record holds, so a line goes back to the brain that answered it (a local brain's lines never reach a cloud one). question(line, names)
-    -> (the prompt an awake turn sends for that line, its trust: Cockpit.reflex_prompt). configured(name) -> whether that brain is still there;
+    -> (the prompt an awake turn sends for that line, None when a part of it was withheld; its trust: Cockpit.reflex_prompt). configured(name) -> whether that brain is still there;
     the records of one that is not are left alone and cost no call. known() -> the command names. listing(cwd) -> the names in that
     folder, None when it is gone. commit(fn) -> runs fn under the turn lock, False (fn not run) when a turn is on. reload() -> a fresh
     (Reflexes, Memory) read from the files, for the check. grown() -> the grown tools' names. credential(*texts) -> whether a text holds a credential:
@@ -316,7 +316,8 @@ class Sleeper:
 
     def _snapshot(self, line, folder):
         """(the prompt that asks `line` again, the facts it saw): read together under the turn lock. (None, ()) when the folder is gone or the
-        prompt would carry web text (a web note): an awake turn teaches no reflex from such a prompt, and neither does sleep."""
+        prompt would carry web text (a web note) or lacks a part that a full vault withheld: an awake turn teaches no reflex from the first, and the
+        brain would answer another question than the awake one for the second."""
         names = self._listing(folder)
         if names is None:
             return None, ()

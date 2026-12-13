@@ -879,12 +879,15 @@ class Cockpit:
         return prompt
 
     def reflex_prompt(self, line, names):
-        """(the prompt, its trust): the prompt an awake turn sends for `line` when it is the first thing said: sleep asks a reflex's line again with exactly this, so the
+        """(the prompt or None, its trust): the prompt an awake turn sends for `line` when it is the first thing said (None when a full vault
+        withheld a part of it): sleep asks a reflex's line again with exactly this, so the
         brain answers as it did awake (a different wording made a real brain answer differently and dropped good reflexes). `names` is the
         folder's listing; the caller holds the turn lock, which the facts need."""
         facts = self.memory.context(line, FACTS_CHARS) if self.memory is not None else []
+        before, self.gate.withheld = self.gate.withheld, False      # the flag is the awake turn's to report: sleep only reads it
         prompt, low, _ = self._compose(line, (), (), "", None, [], names, facts, Trust.KEYBOARD)
-        return prompt, low
+        cut, self.gate.withheld = self.gate.withheld, before
+        return (None if cut else prompt), low      # a full vault withheld a part: that is not the prompt the awake turn sent, so none is asked
 
     def _compose(self, text, atts, ran, fail, prev, turns, names, facts, low):
         """(the prompt, its trust, why it is below MODEL) from what the turn knows. Every source is scrubbed BEFORE it is clipped (a clip can
