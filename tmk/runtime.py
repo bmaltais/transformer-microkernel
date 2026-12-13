@@ -26,11 +26,11 @@ import time
 from .console import instruction_count
 from .evolve import EvolvingShell, LiveKernel
 from .kernel import BASE_HELP, BUILD, FCAP, ROOT, builtin_names
+from . import layers as L
 from .session import changes_state
 from .shell import missing_commands, sanitize, split_records, strip_echo
 from .tas import find_frame
 from . import dma, userfs
-from . import layers as L
 from .userfs import FS_NAME, Pending, StateDir, UserFS, lock_state, quote, read_saved, refresh_code_dir
 
 # kernel limits (kernel/microkernel.c): NINODE 32, NAMELEN 16, FCAP 131072, ARGCAP 512 (one input line, 511 bytes usable)
