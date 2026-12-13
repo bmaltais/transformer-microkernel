@@ -249,9 +249,19 @@ def test_parse_setting(key, value, patch):
     assert S.parse_setting(key, value) == patch
 
 
-def test_parse_setting_copies_a_bundled_theme_and_names_the_known_keys_for_an_unknown_one():
-    p = S.parse_setting("theme", "nord")
-    assert p["theme"] == "nord" and p["themes"] == {"nord": S.bundled_themes()["nord"]}
+def test_naming_a_bundled_theme_is_enough_whoever_asks_and_a_theme_of_the_users_own_stays(layer):
+    layer.configure({"theme": "nord", "window": {"radius": 12}}, "brain:x")            # what a brain sends: it has no palette to give
+    assert layer.doc["theme"] == "nord" and layer.doc["themes"] == {"nord": S.bundled_themes()["nord"]}
+    own = {"dark": True, "colors": {"background": "#101010", "foreground": "#fafafa"}}
+    layer.configure({"themes": {"latte": own}}, "user")
+    layer.configure({"theme": "latte"}, "user")
+    assert layer.doc["themes"]["latte"] == own
+    with pytest.raises(S.StyleError, match="there is auto.*mocha.*nord"):
+        layer.configure({"theme": "nosuch"}, "brain:x")
+
+
+def test_parse_setting_names_the_known_keys_for_an_unknown_one():
+    assert S.parse_setting("theme", "nord") == {"theme": "nord"}
     with pytest.raises(S.StyleError) as e:
         S.parse_setting("colour", "red")
     for k in S.SETTINGS:

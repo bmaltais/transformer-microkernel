@@ -70,7 +70,7 @@ def _check(doc):
             raise ValueError("a theme name is a lowercase letter and up to 23 letters, digits, _ or -, and not auto")
         _palette(n, t)
     if "theme" in doc and doc["theme"] != "auto" and doc["theme"] not in themes:
-        raise ValueError(f"there is no theme called {doc['theme']}; there is auto" + "".join(f", {n}" for n in sorted(themes)))
+        raise ValueError(f"there is no theme called {doc['theme']}; there is auto" + "".join(f", {n}" for n in sorted({*themes, *_bundled()})))
     font = keys_in("font", doc.get("font", {}), ("mono", "sans", "size"))
     for k in ("mono", "sans"):
         if k in font:
@@ -113,10 +113,14 @@ class StyleLayer(LiveLayer):
         super().__init__(state, base_abi, NAME, "style", {}, _check, SUMMARY, _capabilities)
 
     def configure(self, patch, by):
-        """Lay a patch over the document: sections merge key by key, null removes a key (a setting goes back to its default)."""
+        """Lay a patch over the document: sections merge key by key, null removes a key (a setting goes back to its default). A theme that ships is
+        copied in when it is named and the document has none of that name: for a typed line, a frontend's menu and a brain alike."""
         names = ", ".join(sorted(map(str, patch))) if isinstance(patch, dict) else ""
         def edit(doc):
             merged = merge(doc, patch)   # subtype and version are in the patch's reach: the check refuses a document that lost them
+            name, themes = merged.get("theme"), merged.get("themes", {})
+            if isinstance(name, str) and isinstance(themes, dict) and name not in themes and name in _bundled():
+                merged["themes"] = {**themes, name: bundled_themes()[name]}
             doc.clear()
             doc.update(merged)
         return self.change(edit, by, f"style: {names}" if names else "style")
@@ -185,8 +189,8 @@ SETTINGS = {"theme": (("theme",), _text, "auto, or the name of a theme"),
 
 
 def parse_setting(key, value):
-    """The patch for `:style KEY VALUE`. StyleError names the known keys for an unknown one. A value of `default` takes the setting out;
-    a theme that ships is copied into the patch. The range is checked when the patch is applied, in one place (the layer)."""
+    """The patch for `:style KEY VALUE`. StyleError names the known keys for an unknown one. A value of `default` takes the setting out.
+    The range is checked when the patch is applied, in one place (the layer)."""
     key = str(key).strip().lower()
     if key not in SETTINGS:
         raise StyleError(f"there is no style setting {one_line(key, 30)!r}; the settings are {', '.join(SETTINGS)}")
@@ -198,8 +202,6 @@ def parse_setting(key, value):
     patch = v
     for part in reversed(path):
         patch = {part: patch}
-    if key == "theme" and v in _bundled():
-        patch["themes"] = {v: bundled_themes()[v]}
     return patch
 
 

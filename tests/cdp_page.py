@@ -196,7 +196,7 @@ class Page:
         code = code or (f"Key{key.upper()}" if key.isalpha() and len(key) == 1 else f"Digit{key}" if key.isdigit() and len(key) == 1 else key)
         vk = {"Enter": 13, "Escape": 27, "Tab": 9, "Backspace": 8, "ArrowLeft": 37, "ArrowUp": 38, "ArrowRight": 39, "ArrowDown": 40, " ": 32}.get(key)
         if vk is None:
-            vk = 111 + int(key[1:]) if key[0] == "F" and key[1:].isdigit() else ord(key.upper()) if len(key) == 1 else 0
+            vk = 111 + int(key[1:]) if key[0] == "F" and key[1:].isdigit() else ord(key.upper()) if len(key) == 1 and key.isalnum() else 0      # a sign has no such code: "." would be Delete
         base = {"key": key, "code": code, "modifiers": m, "windowsVirtualKeyCode": vk}
         down = self.send("Input.dispatchKeyEvent", type="keyDown", **base, **({"text": key} if printable else {}))
         up = self.send("Input.dispatchKeyEvent", type="keyUp", **base)
