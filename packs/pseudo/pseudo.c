@@ -7,7 +7,7 @@
  * comment, blank lines are ignored, keywords are in any case (names are not). A block header may end with ':' or `then` / `do`.
  *   to NAME a b          a function (at the left margin; `to f(a, b)` is the same). Every other top-level line is the program
  *   give EXPR            return a value (bare `give` returns 0; a function that runs off its end gives 0)
- *   set x to EXPR        `set a[i] to EXPR` too. Variables are whole numbers (32 bit) and need no declaration: the first `set`,
+ *   set x to EXPR        `x = EXPR`, `set a[i] to EXPR` and `a[i] = EXPR` too. Variables are whole numbers (32 bit) and need no declaration: the first `set`,
  *                        `for` or `read` of a name in a function, or in the program, creates it, 0 at the start
  *   add E to x           subtract E from x        (x may be a[i])
  *   list a 100           100 numbers, index 0 to 99, 0 at the start (an index outside is not checked). At the top level the list
@@ -547,7 +547,7 @@ void stfor() {
 }
 int kw(int n, char *w) { if (eqw(p, n, w)) { p = p + n; return 1; } return 0; }
 void stline() {                                  /* one statement; the indentation is settled */
-  int n;
+  int n, k;
   sp();
   n = idn(p);
   if (kw(n, "to")) {
@@ -592,7 +592,10 @@ void stline() {                                  /* one statement; the indentati
   }
   else {
     n = idn(p);
+    k = p + n;
+    while (k < le && src[k] == ' ') k++;
     if (n && isal(src[p]) && src[p + n] == '(') { eor(); em(';'); fin(); }
+    else if (n && isal(src[p]) && k < le && (src[k] == '[' || (src[k] == '=' && src[k + 1] != '='))) stset();
     else { ws = p; wl = n; if (!wl) wl = 1; failn("does not start a line I know"); }
   }
 }

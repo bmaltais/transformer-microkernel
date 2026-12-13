@@ -99,6 +99,13 @@ def test_pseudo_builds_through_every_gate_and_compiles_the_empty_program(rt, com
     assert out(rt, "cat /home/gcd.txt | pseudo") == out(rt, "pseudo /home/gcd.txt")
 
 
+def test_an_equals_sign_assigns_like_set(rt, compiler):
+    with_set = compile_text(rt, "list a 5\nset x to 3\nset a[x - 1] to x * 2\nsay a[2]\n")
+    assert with_set.startswith("int a_") and compile_text(rt, "list a 5\nx = 3\na[x - 1]=x * 2\nsay a[2]\n") == with_set
+    assert compile_text(rt, "x == 3\n").startswith("pseudo: line 1: ")
+    assert compile_text(rt, "x = x + 1\n") == "pseudo: line 1: 'x' was never set: set a variable before you use it\n"
+
+
 # the same programs written by hand in Tiny C: one tool, `hand NAME` runs the one named (a build costs 1.5 s)
 HAND = """int comp[60];
 int primes() {
@@ -242,7 +249,7 @@ BAD = [
     ("if 1\n  to f\n    say 1\n", 2, "a function (`to`) must start at the left margin"),
     ("to\n  say 1\n", 1, "the line ends too soon: a name is missing"),
     ("set a to 1\nset b to 2\nif a < b < 3\n  say 1\n", 3, "'<' is not understood here"),
-    ("x = 3\n", 1, "'x' does not start a line I know"),
+    ("x 3\n", 1, "'x' does not start a line I know"),
     ("say 1 2 )\n", 1, "')' is not understood here"),
     ("say " + "(" * 60 + "1" + ")" * 60 + "\n", 1, "this is nested too deeply"),
     ("say \xe9\n", 1, "'?' is not understood here"),
