@@ -23,9 +23,10 @@ BINARY = ["add", "sub", "eq", "ne", "lt_s", "lt_u", "gt_s", "gt_u", "le_s", "le_
 LOADS, STORES = ["load", "load8_s", "load8_u", "load16_s", "load16_u"], ["store", "store8", "store16"]
 
 
-def random_program(seed, far=False, n=700):
+def random_program(seed, far=False, n=700, calls=True):
     """Structured random code: every opcode, balanced branches, nested calls that read locals never written in their frame.
-    far: RAM addresses anywhere in 32 bits, and no calls (the reference interpreter has one flat set of locals)."""
+    far: RAM addresses anywhere in 32 bits. calls=False: for the reference interpreter (one flat set of locals) and the GPU
+    (what a call leaves on the stack becomes a wild address, which it hands to the CPU)."""
     r = random.Random(seed)
     code = [("input_base", 50000)]
     nloc = 6
@@ -71,10 +72,10 @@ def random_program(seed, far=False, n=700):
                 out += [("call", r.choice(calls))]
         return out
 
-    if far:
+    if not calls:
         for i in range(nloc):
             code += [const(), ("local.set", i)]
-    code += block(n, [] if far else ["f", "g"]) + [("halt", 0)]
+    code += block(n, ["f", "g"] if calls else []) + [("halt", 0)]
     at = {"f": len(code)}
     code += block(40, ["g"]) + [("return", 0)]
     at["g"] = len(code)
@@ -136,7 +137,7 @@ def test_far_addresses_match_reference(tmp_path, monkeypatch, seed):
     from transformer_vm.wasm import reference
 
     monkeypatch.setattr(reference, "bytearray", lambda n: defaultdict(int), raising=False)   # a 4 GB address space
-    prog = random_program(seed, far=True)
+    prog = random_program(seed, far=True, calls=False)
     write_model(prog, str(tmp_path / "m.bin"))
     got, _ = run(tmp_path, str(tmp_path / "m.bin"))
     ref = ["start"] + reference.run(S.to_ref(prog), "", max_tokens=60000, trace=True)[3]

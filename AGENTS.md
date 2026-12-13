@@ -11,7 +11,7 @@ outside the repo.
 | Path | What |
 |---|---|
 | `kernel/` | `microkernel.c` + `builtins/*.c` (one builtin per file, listed in `builtins/builtins.txt`); `tc.c` / `tas.c` are the in-weights compiler and assembler |
-| `engine/` | `tmk_engine.cpp` (sparse engine, wait_input, live splice, watchdog, `--boot-checkpoint`, `peek`/`poke`), `fused.h` (runtime of the circuit that `tmk/fuse.py` compiles from the weights), `fast_head.h` (exact vector CHT attention) |
+| `engine/` | `tmk_engine.cpp` (sparse engine, wait_input, live splice, watchdog, `--boot-checkpoint`, `peek`/`poke`), `fused.h` (runtime of the circuit that `tmk/fuse.py` compiles from the weights), `tmk_cuda.cu` + `cuda_host.h` (the same circuit on the GPU for batch sessions, `--device cpu\|cuda\|auto`), `fast_head.h` (exact vector CHT attention) |
 | `tmk/` | Python host: `shell.py` (LiveShell), `evolve.py` (self-evolving shell, hot swap), `layers.py` (TMK2), `userfs.py` (state dir, user-fs.tmk), `splice.py`, `console.py`, ... |
 | `tests/` | pytest suite (`conftest.py`, `@pytest.mark.slow` marks the multi-minute end-to-end tests) |
 | `docs/` | specs and research notes |
