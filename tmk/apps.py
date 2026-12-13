@@ -10,7 +10,8 @@ Steps (at most 50 per event, `if` nested 5 deep): {"set": {var: value|"=expr"}} 
   {"if": "=expr", "then": [...], "else"?: [...]} | {"run": "cmd {name}", "into"?: var} (with into: a quiet read whose text comes back through
   `result` and the handler `ready`; without: a visible turn) | {"ask": "text {name}"} | {"open": app} | {"close": true}. `{name}` is a state
   variable or argument; its value may not carry shell characters. In `tick` and `start` only set, if and run with into; in `ready` (which
-  takes the variable's name, or nothing) only set and if. No `ask` in an app that binds host.* data. `start` runs at open (else `tick` does).
+  takes the variable's name, or nothing) only set and if. No `ask` and no visible `run` in an app that binds host.* data (a visible line is in the
+  next prompt: host data never is). `start` runs at open (else `tick` does).
   A step that fails changes nothing: the error shows in the window.
 Keys: one printable character ("7", "+", "/"), ctrl+x, or enter backspace delete tab space up down left right home end pageup pagedown.
 View: a list of blocks of ui_schema (not html), any value may be an expression; "show": "=expr" hides a block, "span": 1..12.
@@ -188,8 +189,8 @@ class _Check:
                     if part in s or part == "then":
                         self.steps(s.get(part), names, f"{w}.{part}", mode, depth + 1, count)
             elif kind in ("run", "ask"):
-                if kind == "ask" and self.host:
-                    _fail(w, "an app that binds host data cannot ask a brain")
+                if self.host and (kind == "ask" or "into" not in s):     # a visible line is in the next prompt: host data must never be
+                    _fail(w, f"an app that binds host data cannot {'ask a brain' if kind == 'ask' else 'run a visible line (only a quiet read, with into)'}")
                 self.template(s[kind], names, f"{w}.{kind}")
                 if "into" in s:
                     if s["into"] not in self.state:
@@ -439,6 +440,17 @@ class Instance:
                 return self._click(rev, block, item, values)
             except ExprError as e:
                 return self._fail("event", e)
+
+    def refuse(self, why) -> None:
+        """The host would not do what a step asked (a quiet line it refused): the window shows `why` until the user's next event."""
+        with self._lock:
+            self.error, self._error_from, self._dirty = "".join(c for c in str(why) if c.isprintable())[:200], "read", True
+
+    def reset(self) -> None:
+        """Start again from the definition: its state, no data, no error. The host calls `start` next."""
+        with self._lock:
+            self.state, self.data = copy.deepcopy(self.defn.get("state", {})), {n: None for n in bindings(self.defn)}
+            self.error, self._error_from, self._frames, self._cur, self._dirty = None, "", OrderedDict(), None, True
 
     def frame(self) -> dict:
         """The window as the client sees it; a copy, so a caller cannot change what events are resolved against."""
@@ -712,3 +724,29 @@ def _load(f):
         return (doc["name"], validate_app(doc["def"])), ""
     except (OSError, ValueError) as e:     # a JSON error, an AppError and a bad encoding are all ValueErrors
         return None, f"{f.name}: {str(e)[:150]}"
+
+
+# ---- what a brain is told, to write an app that works (tmk/cockpit.py puts it in the system prompt; a test builds EXAMPLE) ---------------
+
+EXAMPLE = {"title": "Tally", "state": {"n": 0, "note": ""}, "tick": 1000, "keys": {"+": ["inc", 1]},
+           "on": {"inc": {"args": ["by"], "do": [{"set": {"n": "=n + by"}}]}, "ready": {"args": ["v"], "do": [{"set": {"note": "=strip(note)"}}]},
+                  "tick": {"do": [{"run": "wc notes", "into": "note"}]}},
+           "view": [{"type": "display", "text": "=str(n)", "sub": "=note"},
+                    {"type": "buttons", "columns": 2, "items": [{"label": "+1", "on_click": {"on": "inc", "with": [1]}},
+                                                                {"label": "-1", "on_click": {"on": "inc", "with": [-1]}}]}]}
+
+REFERENCE = """Apps: a window that is data, made with the app action (name: a-z, 0-9, _, at most 16 characters). The definition is JSON (64 KB at most, no other key):
+{"title": text|"=expr", "about"?, "icon"?, "window"?: {"w","h"}, "key"?: "f2".."f9", "state"?: {var: json}, "data"?: {name: source}, "tick"?: 250..3600000 ms,
+ "on"?: {handler: {"args"?: [names], "do": [steps]}}, "keys"?: {"7": ["digit", "7"], "enter": ["equals"]}, "view": [blocks]}
+A text that starts with = is an expression: names (state, data, now, a handler's args), + - * / // %, comparisons, and or not, `a if c else b`, lists, x[0], x.key, and the
+calls abs min max round floor ceil int num str len sum fmt(x,n) bytes pct dur clock(t,"%H:%M") upper lower strip replace split join contains startswith slice pad push(list,item,max)
+col sort(rows,i,desc) filter(rows,i,text) get(x,k,d) keys if_none(x,d). A missing value is None and shows as "-". There are no loops and no other calls.
+Steps: {"set": {var: value|"=expr"}} (declared state only) | {"if": "=expr", "then": [...], "else"?: [...]} | {"run": "cmd {var}", "into": var} a quiet read (a line that only reads: no > or <,
+no tc tas persist write post; its text goes to var, then the handler ready runs) | {"run": "cmd"} a visible line | {"ask": "text {var}"} | {"open": app} | {"close": true}.
+tick and start (it runs at open) may only set, if and run with into; ready only set and if. {var} is state or an argument, without shell characters.
+View blocks are those of UI above, never html, with expressions in any value; "show": "=expr" hides one; {"each": "=list", "item": template} repeats (it, i). Callbacks are
+{"on": handler, "with": [values]}; a table's on_row sees row and i, a form's submit its field names.
+Sources, bound by name in "data": host.cpu {total,cores,load,freq,name} host.mem {total,used,available,percent,swap_total,swap_used,swap_percent} host.disk {total,used,percent,read,write}
+host.net {up,down,sent,received} host.procs [[pid,name,cpu,rss]] host.gpu {name,percent,mem_used,mem_total,temp,power} host.info {name,system,uptime} tmk.telemetry tmk.stats; any value may be None.
+An app that binds host.* can neither ask nor run a visible line. Example (a complete, valid app):
+""" + json.dumps(EXAMPLE, separators=(",", ":"))
