@@ -123,7 +123,7 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
   (`return n`) is not shown by the kernel's shell.
 
 - **Evolution and `:forget`:** `:forget` does not reach what the brains wrote as tools: the Tiny C source in a journal entry (`"source"`), its rollback
-  slots (`slots/ext_tools.json.N`) and `evo.tmk` (which holds the entries before and after, but no text the user typed). A fact that a source
+  slots (`slots/ext_tools.json.N`) and `evo.tmk` (which holds the entries before and after: no request or example the user typed, but a source may hold a value typed into a request). A fact that a source
   holds stays until that tool is removed.
 
 - **M4 layers:** a reflex replays fixed commands, so it can be stale when a folder's content changed (`?line` asks a brain again). `reflex.tmk` and

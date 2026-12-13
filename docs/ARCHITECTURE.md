@@ -34,7 +34,7 @@ Two more header flags: `FLAG_PRIVATE` (forced on `user-fs`, `reflex`, `memory`, 
 | `reflex.tmk` | REFLEX=3 | M4 | Lines a brain answered with the same run commands three times: the next time the cockpit runs those commands itself, with no brain call. 256 slots. |
 | `memory.tmk` | MEMORY=4 | M4 | Short facts the user asked to be remembered ("my editor is vim"), overwritten in place, forgettable on request. 512 slots, 400 characters each. Sleep adds facts from `trace.tmk` (M5). |
 | `trace.tmk` | TRACE=10 | M5 | One record per typed line that ran or was answered: line, folder, commands, brain, ok, corrected, trust, slept. No outputs. At most 500. No rollback slot (a forget has one file to clean). Mode 0600. Offers `:sleep`. |
-| `evo.tmk` | EVO=5 | M5 | The lineage of evolution rounds: per candidate brain, digest, tokens, verdict; the last three promotions keep the journal entry before and after. No text the user typed. Offers `:devolve NAME` for every installed evolution. |
+| `evo.tmk` | EVO=5 | M5 | The lineage of evolution rounds: per candidate brain, digest, tokens, verdict; the last three promotions keep the journal entry before and after. No request or example the user typed, but a tool's source in an entry may hold a value typed into a request. Offers `:devolve NAME` for every installed evolution. |
 | `packs/*.tmk` | PACK=6 | container: #15; use: M5 | Shareable tool packs. Today they can be exported, imported, listed and removed, as read-only data: nothing runs their tools. Not signed. |
 
 State dir (`--state-dir`, default `$XDG_DATA_HOME/tmk-os/default`): `user-fs.tmk`, `user-code.tmk`, `reflex.tmk`, `memory.tmk`, `trace.tmk`, `evo.tmk`, `code/` (working

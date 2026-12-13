@@ -15,7 +15,8 @@ Fitness = the tokens of the judged lines. An optimization must save SAVING of th
 build (does not compile or does not install), output (a case differs), benchmark (right, but not cheap enough), won, lost.
 
 evo.tmk (EVO=5) is the lineage: per run the tool, per candidate brain, digest, tokens and verdict; the last KEEP_ENTRIES promotions also hold
-the journal entry before and after, which is all `undo` needs. It holds no text the user typed: no task, no example, no trace line, no output.
+the journal entry before and after, which is all `undo` needs. It holds no task, example, trace line or output of its own, but the source of a tool
+in an entry may hold a value the user typed into a request (a brain copies what it is told).
 
 A promotion is written ahead: the run, with its before and after entries, is in evo.tmk (pending) BEFORE `swap_tools` installs anything, so a
 kill at any point leaves a tool that `undo` knows. At the next start a pending run is settled by comparing it with the live journal: the new
@@ -56,7 +57,7 @@ MAX_EXAMPLES, MAX_CMD = 8, 500
 GRACE = 5.0                   # seconds a brain that ignores a cancel is waited for
 VERDICTS = ("brain", "build", "output", "benchmark", "won", "lost")
 SUMMARY = ("Which brains tried to make which grown tool cheaper or to write a new one, with the tokens and the verdict of each, and what is needed "
-           "to put an evolved tool back. Holds no text you typed. Private: never exported.")
+           "to put an evolved tool back. A tool's source may hold a value you typed. Private: never exported.")
 _TOOL = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,14}")
 _FENCE = re.compile(r"```[A-Za-z+]*[ \t]*\n(.*?)```", re.DOTALL)
 

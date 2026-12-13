@@ -600,3 +600,11 @@ def test_f4_5_sleep_drops_a_reflex_whose_line_holds_a_credential_instead_of_conf
     ck.trace.add(line, "/", ["ls"], "b", True, T.KEYBOARD)
     assert [r.line for r in ck.reflexes.list()] == [line]
     assert ck.submit(":sleep")["ok"] and ck.reflexes.list() == []
+
+
+def test_f4_6_evo_tmk_may_hold_a_value_typed_into_a_request_inside_a_tools_source_and_its_words_say_so(ar):  # noqa: F811
+    """The entries before and after hold the source of the tools; a brain that was told a value copies it there."""
+    typed = "zebra-value-7731"
+    res = ar.run("lines", EvoBrain("a", fenced(GOOD + f"// {typed}\n")))
+    assert res.promoted and typed.encode() in ar.file()
+    assert "may hold a value you typed" in E.SUMMARY and "may hold a value" in E.__doc__ and "no text the user typed" not in E.__doc__
