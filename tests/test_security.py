@@ -452,11 +452,23 @@ def test_a_hidden_value_is_hidden_inside_a_longer_token():
 
 def test_known_values_never_get_inside_a_placeholder():
     v = Vault(env={})
-    v.scrub('password: "assignment"')                         # a value that is also a word of every placeholder
-    text = "password: secret-ab12 and assignment and secret"
+    v._tag = "ab12"
+    v.scrub("password: secret-ab12")                          # a value that is also the start of every placeholder of this vault
+    text = "password: secret-ab12 and secret-ab12x and secret"
     out = v.scrub(text)
     assert v.scrub(out) == out and v.restore(out) == text
     assert len(re.findall(r"\[secret-[0-9a-f]{4}:\d+:[a-z0-9-]+\]", out)) == out.count("[secret-") == 2 and out.endswith(" and secret")
+
+
+def test_a_plain_lower_case_word_is_hidden_where_it_stands_under_its_label_but_is_not_remembered():
+    """`password="actions"` on a page must not turn the word into a secret everywhere (the tool list, the system prompt, every later text)."""
+    v = Vault(env={})
+    out = v.scrub('password="actions" and then actions again')
+    assert "actions\"" not in out and out.endswith("and then actions again") and v.restore(out) == 'password="actions" and then actions again'
+    assert v.scrub("the actions tool") == "the actions tool" and v.leaks("the actions tool") == []
+    assert v.scrub('password="Actions1x"') != 'password="Actions1x"' and "Actions1x" not in v.scrub("the Actions1x tool")      # anything else is remembered
+    env = Vault(env={"MY_PASSWORD": "correcthorse"})
+    assert "correcthorse" not in env.scrub("say correcthorse here")                                                            # environment values keep the exact match
 
 
 def test_the_longest_known_value_wins_over_one_inside_it():

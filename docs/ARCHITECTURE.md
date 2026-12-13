@@ -362,7 +362,7 @@ state dir or this repo as you is outside this model. Every crossing has one plac
 | To a brain | `Cockpit._attempt` | hides secrets, then counts the call against the policy |
 | From a brain | `Cockpit._carry_out`, `_perform` | puts the secrets back, validates again, judges each action by trust and by policy |
 | To the web | `Cockpit._fetch`, `Net.fetch` | no secret in a URL; only the hosts the policy allows, checked at every redirect |
-| Outside text into files | `Gate.mark_file`, `mark_doc` | labels what came from the web, across restarts |
+| Outside text into files | `Gate.mark_file`, `write_doc` | labels what came from the web, across restarts |
 | Outside text into commands | `resolve_callback`, `Cockpit._show` | declared callbacks only, with the trust of the UI they belong to |
 
 **Secrets** (`security.Vault`). Keys, tokens, passwords, card and account numbers, e-mail addresses, phone numbers, and the values of environment

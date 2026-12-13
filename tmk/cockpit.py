@@ -711,7 +711,7 @@ class Cockpit:
             except P.Denied as e:
                 raise _Refused(str(e)) from None
             try:
-                raw = brain.ask(self.gate.scrub(self._system()), prompt, binary, cancel=self._cancel)
+                raw = brain.ask(self._system(), prompt, binary, cancel=self._cancel)
             except BrainError as e:
                 self._check_cancel()
                 # the scorecard gets it as is (the router reads its "transport:" prefix) but never a secret a CLI echoed back
@@ -759,6 +759,8 @@ class Cockpit:
         return "", reply.more, reply
 
     def _system(self):
+        """The fixed text of the system prompt, the tool names and whether a net is on. Never scrubbed: it holds no user text, and a page that
+        makes a word of it a "known secret" must not break it."""
         net = "HTTP GET of a host on the allowlist" if self.net else "NOT available now (no --net): do not use it"
         remember = REMEMBER_ACTION if self.memory is not None else ""
         return SYSTEM.format(commands=", ".join(sorted(self.runtime.commands())), example=TINY_C_EXAMPLE,
@@ -923,8 +925,7 @@ class Cockpit:
             raise _Fail(f"persist: {e}") from None
         if not path.startswith(_BRAIN_PATHS):
             raise _Fail(f"persist: paths must start with {' or '.join(_BRAIN_PATHS)}")
-        self._label(self.gate.mark_doc, path, self._cur)        # labels first: a text that failed to store or write is never unlabelled
-        self.store.put(path, text.encode())
+        self._label(self.gate.write_doc, path, self._cur, lambda: self.store.put(path, text.encode()))     # WEB first, a label dropped after the write
         # The store is the cockpit's own copy (:notes, the prompt, restarts). The kernel's files are what `cat` reads, so the
         # note is also written there, with its folders, and user-fs.tmk saves it with the other files. A kernel file holds 1023
         # bytes of printable ASCII: a longer or richer note stays in the store only, and the brain is told so.
@@ -936,7 +937,7 @@ class Cockpit:
             self._check_cancel()
             kernel = str(e)
         self._check_cancel()
-        self._emit("output", text=f"saved {path}" + (f" (not in the kernel's files, so cat cannot show it: {kernel})" if kernel else ""),
+        self._emit("output", trust=self._cur, text=f"saved {path}" + (f" (not in the kernel's files, so cat cannot show it: {kernel})" if kernel else ""),
                    cmd="persist", tokens=0, seconds=0)
         return f"persist {path} -> ok" if not kernel else f"persist {path} -> stored as a note, but not in the kernel's files: {kernel}"
 
@@ -1055,10 +1056,10 @@ class Cockpit:
         if ui not in self._uis:
             raise UIError("unknown or expired ui")
         try:
-            self.gate.mark_doc(f"/ui/{name}.json", self._ui_trust.get(ui, Trust.LOCAL))     # a pin keeps the trust of the UI it came from: stored first
+            # a pin keeps the trust of the UI it came from; WEB is stored first, a label is dropped after the write
+            self.gate.write_doc(f"/ui/{name}.json", self._ui_trust.get(ui, Trust.LOCAL), lambda: self.store.put(f"/ui/{name}.json", json.dumps(self._uis[ui]).encode()))
         except P.Denied as e:
             raise ValueError(str(e)) from None
-        self.store.put(f"/ui/{name}.json", json.dumps(self._uis[ui]).encode())
 
     def open_pin(self, name):
         data = self.store.get(f"/ui/{name}.json") if _PIN.match(name or "") else None
@@ -1073,7 +1074,7 @@ class Cockpit:
     def unpin(self, name):
         gone = bool(_PIN.match(name or "")) and self.store.delete(f"/ui/{name}.json")
         if gone:
-            self.gate.mark_doc(f"/ui/{name}.json", Trust.KEYBOARD)
+            self.gate.drop_doc(f"/ui/{name}.json")
         return gone
 
     # ---- typed meta lines -----------------------------------------------------------------------------------------------
@@ -1186,7 +1187,9 @@ class Cockpit:
         rows = [{k: _cell(v) for k, v in r.items()} for r in self.router.scores()]
         cols = list(dict.fromkeys(k for r in rows for k in r))
         table = [[r.get(c, "") for c in cols] for r in rows]
-        self._say_out(_grid(cols, table) if rows else "no scores yet: ask a brain something first", ":brains")
+        # a row's `why` is the failure that was recorded: it can quote a server's Content-Type or a page's words
+        self._say_out(_grid(cols, table) if rows else "no scores yet: ask a brain something first", ":brains",
+                      Trust.WEB if any(r.get("why") for r in rows) else None)
         if rows:
             self._emit_ui({"title": "Brains", "blocks": [{"type": "table", "columns": cols, "rows": table}]}, view="brains")
 

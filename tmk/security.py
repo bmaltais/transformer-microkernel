@@ -11,7 +11,8 @@ means that no action, meta line, UI callback or pack can change it, and that a c
 KNOWN LIMITS, stated so nobody counts on more than there is:
   - Images and other binary attachments are not scanned. A secret inside a picture, a PDF or a compressed file leaves as it is.
   - A secret with no recognisable shape and no label passes: a bare random password, a key pasted after a sentence, a plain-word
-    passphrase after the word "password" without quotes (`password: correcthorse`; quoted it is hidden). Shapes are matched, not meanings.
+    passphrase after the word "password" without quotes (`password: correcthorse`; quoted it is hidden where it stands, but not remembered,
+    so it is not hidden again elsewhere: a page that quotes the name of a tool after "password" must not make that name a secret). Shapes are matched, not meanings.
   - A secret the user splits up passes ("ghp_" in one message, the rest in the next; a card with words between the digit groups).
     Encoded secrets (base64, reversed, hex) pass unless they are the exact value of an environment variable... and even then only in the
     encoding that variable holds. What is covered: a value hidden once is hidden again by exact substring (from 8 characters; shorter
@@ -367,6 +368,9 @@ def _forms(value: str) -> set[str]:
     return {j, k, j.replace("/", "\\/"), k.replace("/", "\\/"), quote(value, safe=""), quote_plus(value)} - {value, ""}
 
 
+_PLAIN_WORD = re.compile("[a-z]+")
+
+
 def _word(c: str) -> bool:
     return c.isascii() and (c.isalnum() or c == "_")
 
@@ -446,6 +450,8 @@ class Vault:
             raise VaultFull(f"more than {MAX_SECRETS} distinct secrets in one session")
         ph = f"[secret-{self._tag}:{len(self._by_ph) + 1}:{kind}]"
         self._by_ph[ph], self._by_val[value] = value, (ph, kind)
+        if _PLAIN_WORD.fullmatch(value):      # hidden where it stands, but a plain word a page quotes after "password" must not become hidden everywhere
+            return ph
         self._known.setdefault(value, (kind, derived))
         if not derived:
             for f in _forms(value):

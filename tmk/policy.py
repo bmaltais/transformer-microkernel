@@ -20,10 +20,12 @@ Not covered here (the wiring in tmk/gate.py decides): the host-side `curl`, whic
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import os
 import re
+import shutil
 import threading
 import time
 from dataclasses import dataclass, fields, replace
@@ -299,22 +301,29 @@ def _spec(spec) -> Policy:
 
 def mount(state, spec, base_abi) -> Policy:
     """Make `spec` the policy of the state dir: policy.tmk with its manifest, by the user. PolicyError for an unknown or malformed
-    spec, LayerError when the file cannot be replaced; the file is as it was then. A damaged policy.tmk (which load() reads as strict
-    at every start) is set aside first, under another name, and this mount is what ends the strict."""
+    spec, LayerError when the file cannot be written; the file is as it was then. A damaged policy.tmk (which load() reads as strict at
+    every start) is COPIED aside, under another name, just before the atomic replace: it stays where it is until the new one is there, so
+    a failure or a kill in between never leaves no file (which would read as dev). This mount is what ends the strict."""
     policy = _spec(spec)
     caps = capabilities(policy)
     path = _path(state)
-    if os.path.lexists(path):
-        try:
-            _read(path)
-        except (LayerError, PolicyError, OSError):
-            aside = f"{path}.damaged-{unique_suffix()}"
+    aside = []
+
+    def keep_damaged():
+        if os.path.lexists(path):
             try:
-                os.replace(path, aside)
-            except OSError as e:
-                raise LayerError(f"{POLICY_FILE} is damaged and cannot be set aside ({e.strerror or e})") from None
-    commit(path, LayerType.POLICY, policy.body(), base_abi, Change("user", f"mounted {policy.name}", policy.summary, caps),
-           names=[c.name for c in caps])
+                _read(path)
+            except (LayerError, PolicyError, OSError):
+                aside.append(f"{path}.damaged-{unique_suffix()}")
+                shutil.copy2(path, aside[0])
+    try:
+        commit(path, LayerType.POLICY, policy.body(), base_abi, Change("user", f"mounted {policy.name}", policy.summary, caps),
+               names=[c.name for c in caps], before_write=keep_damaged)
+    except OSError as e:
+        for copy in aside:      # the replace failed: the damaged file is still there and the copy would be litter
+            with contextlib.suppress(OSError):
+                os.unlink(copy)
+        raise LayerError(f"{POLICY_FILE} cannot be written ({e.strerror or e}); it is as it was") from None
     return policy
 
 

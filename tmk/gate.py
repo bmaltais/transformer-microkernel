@@ -206,13 +206,19 @@ class Gate:
     def doc_trust(self, path) -> Trust:
         return self.doc_labels.of(path) if self.doc_labels else Trust.LOCAL
 
-    def mark_doc(self, path, trust) -> None:
-        """Label a note or a pin: WEB is stored (before the text is), anything else clears the label (the text is replaced whole)."""
+    def write_doc(self, path, trust, write) -> None:
+        """Label a note or a pin and write it with `write()`. WEB is stored BEFORE the text is; any other trust drops the label only AFTER the
+        text was written (it replaces the whole text), so a failed write keeps the old text and its label."""
+        if self.doc_labels and trust < Trust.MODEL:
+            self._mark(self.doc_labels, (path,))
+        write()
+        if self.doc_labels and trust >= Trust.MODEL:
+            self.doc_labels.forget(path)
+
+    def drop_doc(self, path) -> None:
+        """A note or a pin that is gone has no label."""
         if self.doc_labels:
-            if trust < Trust.MODEL:
-                self._mark(self.doc_labels, (path,))
-            else:
-                self.doc_labels.forget(path)
+            self.doc_labels.forget(path)
 
     @staticmethod
     def _mark(labels, paths):

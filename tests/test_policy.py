@@ -441,13 +441,26 @@ def test_a_policy_file_that_is_not_what_mount_writes(tmp_path):
     assert pol == P.STRICT and "does not describe" in note
 
 
-def test_a_mount_over_a_damaged_policy_that_cannot_be_moved_is_refused_and_leaves_it(tmp_path, monkeypatch):
+@pytest.mark.parametrize("fail", ["copy", "write"])
+def test_a_mount_over_a_damaged_policy_that_fails_leaves_the_damaged_file_in_place_so_the_folder_stays_strict(tmp_path, monkeypatch, fail):
     forge(tmp_path, b"{")
     bad = (tmp_path / "policy.tmk").read_bytes()
-    monkeypatch.setattr(os, "replace", lambda *a: (_ for _ in ()).throw(OSError("read-only")))
+    def boom(*a, **k):
+        raise OSError("read-only")
+    monkeypatch.setattr(*((P.shutil, "copy2") if fail == "copy" else (M, "atomic_write")), boom)
     with pytest.raises(L.LayerError):
         P.mount(tmp_path, "dev", H)
-    assert (tmp_path / "policy.tmk").read_bytes() == bad and P.load(tmp_path)[0] == P.STRICT
+    assert (tmp_path / "policy.tmk").read_bytes() == bad and P.load(tmp_path)[0] == P.STRICT         # never "no file", which is dev
+    assert sorted(f for f in os.listdir(tmp_path) if f != "policy.tmk") == []                         # and no litter
+
+
+def test_the_copy_of_a_damaged_policy_is_made_before_the_replace(tmp_path, monkeypatch):
+    forge(tmp_path, b"{")
+    bad, seen = (tmp_path / "policy.tmk").read_bytes(), []
+    real = M.atomic_write
+    monkeypatch.setattr(M, "atomic_write", lambda *a, **k: (seen.append([(tmp_path / f).read_bytes() for f in os.listdir(tmp_path)]), real(*a, **k)))
+    assert P.mount(tmp_path, "offline", H) == P.OFFLINE
+    assert seen == [[bad, bad]]                                                                       # the file and its copy, both there when the replace starts
 
 
 # ------------------------------------------------------------------ what a day may cost
