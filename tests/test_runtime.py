@@ -540,3 +540,55 @@ def test_the_splicing_marker_stays_until_the_rebuild_is_done(tmp_path, monkeypat
     monkeypatch.setattr(EvolvingShell, "rebuild_user_code", rebuild)
     with Runtime(st.path) as r:
         assert seen == [True, True] and any("cut off" in n for n in r.notes) and not os.path.exists(st.marker)
+
+
+def test_a_brains_persist_is_visible_to_cat_at_once_and_after_a_restart(tmp_path):
+    """Issue #22: persist to a nested path printed 'saved' while the live kernel's cat found nothing."""
+    import json
+
+    from tmk.actions import Action
+    from tmk.cockpit import Cockpit
+
+    class Router:
+        def rank(self, task, vision=False):
+            return []
+
+    def cockpit(r):
+        return Cockpit(r, Router(), open_store(r.state))
+    st = str(tmp_path / "s")
+    r = Runtime(st)
+    ck = cockpit(r)
+    text = "<h1>Hello, world!</h1>"
+    assert "/notes" not in r.paths("/") and ck._perform(Action("persist", {"path": "/notes/hello.txt", "text": text})) == "persist /notes/hello.txt -> ok"
+    assert r.run("cat /notes/hello.txt")["text"] == text + "\n"            # the same live session: file and folder exist
+    assert r.run("ls /notes")["text"] == "hello.txt\n" and "/notes/" in r.paths("/no")
+    ck._perform(Action("persist", {"path": "/notes/hello.txt", "text": "second"}))
+    assert r.run("cat /notes/hello.txt")["text"] == "second\n"             # a later persist replaces it
+    ck._perform(Action("persist", {"path": "/memory/deep/er/x.txt", "text": "m"}))
+    assert r.run("cat /memory/deep/er/x.txt")["text"] == "m\n"
+    assert ck.store.get("/notes/hello.txt") == b"second" and ck.store.get("/memory/deep/er/x.txt") == b"m"   # the cockpit's own copy too
+    big = ck._perform(Action("persist", {"path": "/notes/big.txt", "text": "y" * 2000}))
+    assert "stored as a note, but not in the kernel's files" in big and ck.store.get("/notes/big.txt") == b"y" * 2000
+    assert "no such file" in r.run("cat /notes/big.txt")["text"]
+    r.close()                                                               # synced to user-fs.tmk
+    fs = U.load_userfs(U.StateDir(st))[0]
+    assert fs.files()["/notes/hello.txt"] == b"second\n" and "/notes" in fs.entries and "/memory/deep/er" in fs.entries
+
+    r = Runtime(st)                                                         # a restart: still there, from user-fs.tmk
+    try:
+        assert r.run("cat /notes/hello.txt /memory/deep/er/x.txt")["text"] == "second\nm\n"
+    finally:
+        r.close()
+
+
+def test_write_file_makes_missing_folders_only_when_asked(tmp_path):
+    r = Runtime(str(tmp_path / "s"))
+    try:
+        with pytest.raises(ValueError, match="cannot write"):
+            r.write_file("/a/b/c.txt", "x")
+        r.write_file("/a/b/c.txt", "x", parents=True)
+        r.write_file("/a/b/d.txt", "y", parents=True)                       # folders that exist are left alone
+        assert r.run("cat /a/b/c.txt /a/b/d.txt")["text"] == "x\ny\n"
+        assert _pending(r) == [ln for ln in _pending(r)] and sum(ln.startswith("mkdir") for ln in _pending(r)) == 2
+    finally:
+        r.close()

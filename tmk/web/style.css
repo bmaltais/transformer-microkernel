@@ -51,6 +51,16 @@ h2 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacin
 #row { display: flex; gap: 6px; align-items: center; }
 #ps1 { font-family: var(--mono); color: var(--accent); }
 #line { flex: 1; min-width: 0; font-family: var(--mono); padding: 5px 8px; }
+#working { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; padding: 4px 8px; border: 1px solid var(--accent); border-radius: 4px;
+  background: var(--chip); color: var(--fg); font-size: 13px; }
+#working[hidden] { display: none; }
+#working-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#working-time { color: var(--dim); font-family: var(--mono); font-size: 12px; }
+#spin { flex: none; width: 12px; height: 12px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%;
+  animation: tmk-spin 0.9s linear infinite; }
+@keyframes tmk-spin { to { transform: rotate(360deg); } }
+.item.out details.fold > summary { cursor: pointer; color: var(--dim); font-size: 12px; }
+.item.out details.fold[open] > summary { margin-bottom: 4px; }
 #prompt.drop { outline: 2px dashed var(--accent); outline-offset: -4px; }
 #help { margin: 6px 0 0; font-size: 11px; color: var(--dim); }
 #hints { font-family: var(--mono); font-size: 12px; color: var(--dim); min-height: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -135,4 +145,7 @@ iframe.app { width: 100%; height: 320px; border: 1px solid var(--line); border-r
   form.ui { grid-template-columns: minmax(0, 1fr); }
   form.ui .actions { grid-column: 1; }
 }
-@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+  #spin { border-top-color: var(--line); background: var(--accent); }   /* no motion: a solid dot, and the clock still ticks */
+}

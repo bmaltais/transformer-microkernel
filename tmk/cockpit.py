@@ -33,6 +33,8 @@ HISTORY_MAX = 2000
 EVENTS_MAX = 500
 RETRY_SECONDS = 60
 SHOW_MAX = 20_000                  # characters of a fetched page shown as one output event
+FETCH_FEEDBACK = 32_000            # characters of one fetched page that go back to the brain (a 5-item GitHub JSON is ~25 000)
+ACTIONS_MAX = 40_000               # characters of "what already ran" in a prompt (room for one full fetch plus the other results)
 _PIN = re.compile(r"^[a-z0-9_-]{1,40}$")
 _SAFE_PATH = re.compile(r"^[\w./-]*$")
 _CORRECTION = re.compile(r"^(no[,.!]|wrong\b|that'?s not\b|that is not\b)", re.I)
@@ -62,7 +64,7 @@ Actions:
  {{"kind":"run","cmd":"ls"}}                                one kernel shell line (one line, at most 500 bytes)
  {{"kind":"build","name":"roll","source":"<Tiny C>","usage":"roll"}}   grow a new command; name matches [a-z][a-z0-9_]{{0,11}}
  {{"kind":"ui","payload":{{...}}}}                            draw an interactive UI (schema below)
- {{"kind":"persist","path":"/memory/x.txt","text":"..."}}     keep a note; paths only under /memory/ or /notes/
+ {{"kind":"persist","path":"/memory/x.txt","text":"..."}}     keep a note; paths only under /memory/ or /notes/; it is also a kernel file you can cat (folders are made) when it is printable ASCII of at most 1023 bytes
  {{"kind":"fetch","url":"https://..."}}                       {net}
 Kernel: ramfs with 32 inodes in total, files at most 1023 bytes, names at most 15 characters, no flags: `ls` takes none.
 Shell: ; separators, | pipes (4 stages), > >> < redirection, "quotes", # comments. Commands now: {commands}.
@@ -100,6 +102,29 @@ def _clip(s, n):
 
 def _data(label, text, n=1500):
     return f"[data:{label}]\n{_clip(text, n).replace('[/data]', '[/ data]')}\n[/data]"
+
+
+def _compact_json(text, n):
+    """A JSON body as the brain should read it: re-dumped without layout whitespace, and, only when it is still over n characters,
+    without the API-noise members (keys ending in _url, other than html_url) that add up to most of a GitHub response. Returns
+    the text unchanged when it is not JSON or already fits. Nothing else is dropped: the data itself stays whole."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return text
+    out = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    if len(out) <= n:
+        return out
+    dropped = [0]
+
+    def lean(v):
+        if isinstance(v, dict):
+            kept = {k: lean(x) for k, x in v.items() if not (k.endswith("_url") and k != "html_url")}
+            dropped[0] += len(v) - len(kept)
+            return kept
+        return [lean(x) for x in v] if isinstance(v, list) else v
+    out = json.dumps(lean(data), ensure_ascii=False, separators=(",", ":"))
+    return out + (f" [{dropped[0]} *_url members left out]" if dropped[0] else "")
 
 
 def _grid(columns, rows):
@@ -178,8 +203,12 @@ class Cockpit:
                 pass
         return ev
 
-    def _status(self, text):
-        self._emit("status", text=text)
+    def _status(self, text, **fields):
+        self._emit("status", text=text, **fields)
+
+    def _working(self, brain, step, what=""):
+        """The live "a brain is working" line of a multi-step turn: frontends show it, with a spinner and a clock, until `done`."""
+        self._status(f"{brain} is working… step {step}" + (f": {what}" if what else ""), working=True, brain=brain, step=step)
 
     # ---- turns ----------------------------------------------------------------------------------------------------------
     def submit(self, line, attachments=()):
@@ -311,10 +340,12 @@ class Cockpit:
         what its own actions printed. Returns (worked, last failure)."""
         t0, first, raw, self._brain = time.monotonic(), "", None, brain.name
         binary = tuple(a for a in atts if not _is_text(a))
-        repairs = rounds = 0
+        repairs = rounds = step = 0
         while True:
             prompt = self._prompt(text, atts, ran, fail, raw)
-            self._status(f"asking {brain.name}" + (f" again ({repairs}/{REPAIRS})" if fail and repairs else ""))
+            step += 1
+            self._working(brain.name, step, "fixing an error" + f" ({repairs}/{REPAIRS})" if fail and repairs
+                          else "reading the results" if raw is not None else "")
             try:
                 raw = brain.ask(self._system(), prompt, binary, cancel=self._cancel)
             except BrainError as e:
@@ -377,7 +408,7 @@ class Cockpit:
             parts.append(_data(f"attachment {a.name}", a.data.decode("utf-8", "replace"), 8000) if _is_text(a)
                          else f"Attached: {a.name} ({a.mime})")
         if ran:
-            parts.append("Already done in this turn; do not repeat it:\n" + _data("actions", "\n".join(ran), 6000))
+            parts.append("Already done in this turn; do not repeat it:\n" + _data("actions", "\n".join(ran), ACTIONS_MAX))
         if prev is not None:
             parts.append("Your previous answer:\n" + _clip(prev, 1500))
         if fail:
@@ -412,12 +443,18 @@ class Cockpit:
         self._check_cancel()
         if res.get("aborted"):
             raise _Fail(f"`{cmd}` was aborted ({res['aborted']}) and its state rolled back")
+        res = {**res, "text": self._with_grown(cmd, res["text"])}
         bad = self._show(res["text"], cmd, res)
         if res.get("missing"):
             raise _Fail(f"unknown command: {', '.join(res['missing'])}")
         if bad:
             raise _Fail(f"`{cmd}` printed a UI1 line that was rejected: {bad}")
         return f"run {cmd} -> " + _clip(res["text"].strip(), 1500)
+
+    def _with_grown(self, cmd, text):
+        """`help` prints the kernel's fixed list; the commands grown at run time follow it on a `grown:` line."""
+        tools = sorted(self.runtime.tools()) if cmd.strip() == "help" else []
+        return text.rstrip("\n") + "\ngrown: " + " ".join(tools) + "\n" if tools and text.strip() else text
 
     def _grown(self, cmd):
         """True when the last stage of the line (after the last ; and |) is a tool grown at run time: only its output may draw a UI.
@@ -461,8 +498,19 @@ class Cockpit:
         if not path.startswith(_BRAIN_PATHS):
             raise _Fail(f"persist: paths must start with {' or '.join(_BRAIN_PATHS)}")
         self.store.put(path, text.encode())
-        self._emit("output", text=f"saved {path}", cmd="persist", tokens=0, seconds=0)
-        return f"persist {path} -> ok"
+        # The store is the cockpit's own copy (:notes, the prompt, restarts). The kernel's files are what `cat` reads, so the
+        # note is also written there, with its folders, and user-fs.tmk saves it with the other files. A kernel file holds 1023
+        # bytes of printable ASCII: a longer or richer note stays in the store only, and the brain is told so.
+        try:
+            self.runtime.write_file(path, text, parents=True)
+            kernel = ""
+        except ValueError as e:
+            self._check_cancel()
+            kernel = str(e)
+        self._check_cancel()
+        self._emit("output", text=f"saved {path}" + (f" (not in the kernel's files, so cat cannot show it: {kernel})" if kernel else ""),
+                   cmd="persist", tokens=0, seconds=0)
+        return f"persist {path} -> ok" if not kernel else f"persist {path} -> stored as a note, but not in the kernel's files: {kernel}"
 
     def _do_fetch(self, url):
         return self._fetch(url, None, allowlist_only=True)
@@ -470,6 +518,8 @@ class Cockpit:
     def _fetch(self, url, outfile, allowlist_only=False):
         if self.net is None:
             raise _Fail("the network is off: start with --net (and --net-allow HOST for a brain's fetches)")
+        if allowlist_only:   # a brain's: the turn goes on after it, so say so (the spinner of a frontend must not look finished)
+            self._status(f"fetching {_clip(url, 80)}", working=True, brain=self._brain)
         from .net import NetError
         try:
             resp = self.net.fetch(url, allowlist_only=True) if allowlist_only else self.net.fetch(url)
@@ -489,8 +539,10 @@ class Cockpit:
                 raise _Fail(f"cannot save {outfile}: {e}") from None
             self._emit("output", text=f"saved {len(text)} bytes to {outfile}{note}", cmd=f"curl -o {outfile}", tokens=0, seconds=0)
         else:
-            self._emit("output", text=_clip(text, SHOW_MAX) + note, cmd=f"curl {url}", tokens=0, seconds=0)
-        return f"fetch {url} -> " + _clip(text.strip(), 4000)
+            shown = _clip(text, SHOW_MAX) + note
+            # a brain's fetch is raw material for its next step, not the answer: frontends fold it (the full text stays one click away)
+            self._emit("output", text=shown, cmd=f"curl {url}", tokens=0, seconds=0, **({"fold": True, "chars": len(text)} if allowlist_only else {}))
+        return f"fetch {url} -> " + _clip(_compact_json(text.strip(), FETCH_FEEDBACK), FETCH_FEEDBACK)
 
     def _curl(self, args):
         from .net import NetError, parse_curl

@@ -397,3 +397,41 @@ def test_attach_size_cap(tmp_path, monkeypatch):
     monkeypatch.setattr(tui, "MAX_ATTACH", 0)
     found, errors = tui.attach(f"@{big}")
     assert not found and "over 0 MB" in errors[0]
+
+
+def test_a_working_status_shows_a_moving_spinner_the_clock_and_what_the_brain_is_doing():
+    """Issue #21: a multi-round brain turn must never look idle or finished while it still runs."""
+    async def go():
+        c = FakeCockpit(block=True)
+        async with session(c) as (app, pilot):
+            await typed(pilot, "?look")
+            await pilot.press("enter")
+            await until(pilot, lambda: app.turn is not None, "turn start")
+            c.emit("status", text="claude is working… step 2: reading the results", working=True, brain="claude", step=2)
+            await until(pilot, lambda: "step 2: reading the results" in str(app.query_one("#status").content), "working status")
+            bar = str(app.query_one("#status").content)
+            assert "BUSY" in bar and "claude is working" in bar and "Ctrl+C cancels" in bar
+            frames = set()
+            for _ in range(8):
+                frames.add(app.state().split()[1])
+                await pilot.pause(0.13)
+            assert len(frames) > 1 and frames <= set(tui.SPIN)             # the spinner turns
+            c.cancel()
+            await until(pilot, lambda: app.turn is None, "turn end")
+            assert app.state() == "idle"
+    run(go())
+
+
+def test_a_brains_fetch_is_folded_to_a_few_lines_but_the_users_own_output_is_whole():
+    async def go():
+        c = FakeCockpit()
+        async with session(c) as (app, pilot):
+            page = "\n".join(f'{{"commit": {i}}}' for i in range(40))
+            c.emit("output", text=page, cmd="curl https://api.github.com/x", tokens=0, seconds=0, fold=True, chars=len(page))
+            c.emit("output", text=page, cmd="cat big", tokens=0, seconds=0)
+            await pilot.pause(0.2)
+            out = shown(app)
+            assert out.count('{"commit": 39}') == 1 and out.count('{"commit": 5}') == 2     # whole once (cat), 6 lines of the fold
+            assert '{"commit": 6}' in out and "40 lines" in out and "the brain has the whole text" in out
+    run(go())
+
