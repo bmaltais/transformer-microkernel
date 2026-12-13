@@ -13,7 +13,8 @@ A pack file is a TMK2 layer of type PACK: manifest (summary, one `command` capab
 tools' source and the text files. Both ends treat the other as hostile.
   export reads pack.toml and the files it names, nothing else: no link anywhere on their way, no TMK2 file, paths that stay inside
     DIR. It REFUSES, and does not hide, anything a secret detector finds (file, line and kind, never the value): a scrubbed source
-    would be a broken tool, and the user must decide.
+    would be a broken tool, and the user must decide. It judges the text of every file AND every string pack.toml decodes to (a TOML
+    escape spells a secret that the raw text does not hold), and it will not overwrite an OUT that is not a pack file.
   import reads at most 4 MB, decodes, re-validates every field (sizes, types, names, paths, nesting, duplicates, characters), checks
     that the manifest says exactly what the body holds (a manifest that lies about its tools is refused), refuses a layer that is
     not a PACK or is marked private (a private layer renamed to a pack), then writes it again from the validated data as a read-only
@@ -265,8 +266,13 @@ def _bounded_read(path, limit) -> bytes:
     return data
 
 
+def _abs(path) -> str:
+    """A path as the user meant it: `~` is the home folder (a shell does not expand it after `--state-dir=`), then made absolute."""
+    return os.path.abspath(os.path.expanduser(os.fspath(path)))
+
+
 def _packs_dir(state_dir):
-    return os.path.join(os.path.abspath(state_dir), PACKS_DIR)
+    return os.path.join(_abs(state_dir), PACKS_DIR)
 
 
 def _pack_path(state_dir, name):
@@ -277,7 +283,7 @@ def _pack_path(state_dir, name):
 def import_pack(file, state_dir) -> Pack:
     """Installs a pack file as <state_dir>/packs/<name>.tmk, read-only. PackError (nothing written) for anything wrong."""
     try:
-        data = _bounded_read(file, MAX_IMPORT)
+        data = _bounded_read(_abs(file), MAX_IMPORT)
     except OSError as e:
         raise PackError(f"cannot read the file: {e.strerror}") from None
     pack, old = open_pack(data)
@@ -360,10 +366,38 @@ def _utf8(rel, data):
         raise PackError(f"{_show(rel)} is not UTF-8 text") from None
 
 
+def _may_replace(out):
+    """`out` is free, or is a pack file made before (a second export of the same folder): never a file of the user's."""
+    if not os.path.lexists(out):
+        return
+    try:
+        if stat.S_ISLNK(os.lstat(out).st_mode):
+            raise PackError("not a pack")
+        open_pack(_bounded_read(out, MAX_IMPORT))
+    except (PackError, OSError):
+        raise PackError(f"{_show(os.path.basename(out), 60)} exists and is not a pack: export will not overwrite it") from None
+
+
+def _decoded_strings(value, where):
+    """(where, text) of every string in a decoded TOML value, keys too: a TOML escape (\\u0067hp_...) or a line continuation spells
+    a secret that the raw text of pack.toml does not hold."""
+    if isinstance(value, str):
+        yield where, value
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            yield from _decoded_strings(k, f"{where} key")
+            yield from _decoded_strings(v, f"{where}.{k}" if where else str(k))
+    elif isinstance(value, list):
+        for i, v in enumerate(value):
+            yield from _decoded_strings(v, f"{where}[{i}]")
+
+
 def export_pack(src, out, vault) -> Pack:
-    """Packs <src>/pack.toml and the files it names into the pack file `out`. `vault` (security.Vault) judges every text: one secret
-    anywhere refuses the whole export. PackError, and no file written, for anything wrong."""
-    root = os.path.realpath(src)
+    """Packs <src>/pack.toml and the files it names into the pack file `out`. `vault` (security.Vault) judges every text and every
+    string pack.toml decodes to: one secret anywhere refuses the whole export. PackError, and no file written, for anything wrong,
+    and for an `out` that is a file of the user's and not a pack."""
+    root, out = os.path.realpath(_abs(src)), _abs(out)
+    _may_replace(out)
     toml = _utf8("pack.toml", _read_inside(root, "pack.toml", MAX_TOML))
     try:
         doc = tomllib.loads(toml)
@@ -395,6 +429,7 @@ def export_pack(src, out, vault) -> Pack:
         d["files"].append({"path": rel, "text": texts[rel]})
     pack = Pack.from_dict(d)
     found = [f"{rel} line {line}: {kind}" for rel, text in texts.items() for line, kind in vault.findings(text)]
+    found += [f"pack.toml {where}: {kind}" for where, text in _decoded_strings(doc, "") for _, kind in vault.findings(text)]
     if found:
         raise PackError(f"{len(found)} secret(s) found, nothing exported: " + "; ".join(found[:10]) + ("; ..." if len(found) > 10 else ""))
     atomic_write(out, encode_pack(pack))

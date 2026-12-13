@@ -699,3 +699,84 @@ def test_import_of_a_hostile_big_body_is_fast(tmp_path, state):
     t0 = time.perf_counter()
     do_import(tmp_path, state, data)
     assert time.perf_counter() - t0 < 1.0
+
+
+# ------------------------------------------------------------------------------------------------------------------ review of #15 (F2 16, 25)
+def _esc(s):
+    """A TOML basic string that spells every character as \\uXXXX: the raw text of pack.toml holds none of the secret."""
+    return "".join(f"\\u{ord(c):04x}" for c in s)
+
+
+@pytest.mark.parametrize("field", ["summary", "usage", "path", "source"])
+def test_a_toml_escape_does_not_hide_a_secret_in_the_decoded_strings(src, tmp_path, field):
+    if field == "summary":
+        toml = TOML.replace("Two small word tools.", _esc(GHP))
+    elif field == "usage":
+        toml = TOML.replace('usage = "roll [n]"', f'usage = "roll {_esc(GHP)}"')
+    elif field == "source":
+        (src / f"{GHP}.c").write_text(SRC)
+        toml = TOML.replace('source = "roll.c"', f'source = "{_esc(GHP)}.c"')
+    else:
+        (src / f"{GHP}.md").write_text("hello")
+        toml = TOML.replace('path = "README.md"', f'path = "{_esc(GHP)}.md"')
+    (src / "pack.toml").write_text(toml)
+    assert GHP not in toml
+    with pytest.raises(P.PackError) as e:
+        P.export_pack(str(src), str(tmp_path / "o.tmk"), vault())
+    assert "pack.toml" in str(e.value) and "github" in str(e.value) and GHP not in str(e.value) and not (tmp_path / "o.tmk").exists()
+
+
+def test_a_toml_line_continuation_does_not_hide_a_secret(src, tmp_path):
+    half = len(GHP) // 2
+    (src / "pack.toml").write_text(TOML.replace('summary = "Two small word tools."', f'summary = """x {GHP[:half]}\\\n    {GHP[half:]}"""'))
+    with pytest.raises(P.PackError, match="github"):
+        P.export_pack(str(src), str(tmp_path / "o.tmk"), vault())
+
+
+def test_state_dir_with_a_tilde_means_the_home_folder(src, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    pack = export(src, tmp_path)
+    P.import_pack(str(pack), "~/st")
+    assert (tmp_path / "home" / "st" / "packs" / "wordtools.tmk").is_file() and not (pathlib.Path.cwd() / "~").exists()
+    assert [p.name for p in P.installed("~/st")[0]] == ["wordtools"]
+    P.remove_pack("wordtools", "~/st")
+    assert not (tmp_path / "home" / "st" / "packs").exists()
+    code, _, _ = run(["import", str(pack), "--state-dir", "~/st2"])
+    assert code == 0 and (tmp_path / "home" / "st2" / "packs" / "wordtools.tmk").is_file()
+
+
+def test_tilde_in_the_source_and_out_paths(src, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    P.export_pack("~/src", "~/made.tmk", vault())
+    assert (tmp_path / "made.tmk").is_file()
+
+
+def test_export_never_overwrites_a_file_that_is_not_a_pack(src, tmp_path):
+    for victim in ("README.md", "notes.txt", "user-fs.tmk"):
+        f = tmp_path / victim
+        f.write_text("my precious words")
+        with pytest.raises(P.PackError, match="not a pack"):
+            P.export_pack(str(src), str(f), vault())
+        assert f.read_text() == "my precious words"
+    with pytest.raises(P.PackError, match="not a pack"):                         # a folder, and the source tree itself
+        P.export_pack(str(src), str(tmp_path), vault())
+    with pytest.raises(P.PackError, match="not a pack"):
+        P.export_pack(str(src), str(src / "roll.c"), vault())
+    assert (src / "roll.c").read_text() == SRC
+    (tmp_path / "link").symlink_to(tmp_path / "notes.txt")
+    with pytest.raises(P.PackError, match="not a pack"):
+        P.export_pack(str(src), str(tmp_path / "link"), vault())
+    assert (tmp_path / "notes.txt").read_text() == "my precious words"
+    other = tmp_path / "other.tmk"                                              # a TMK2 file of another type
+    other.write_bytes(encode_layer(LayerType.USER_FS, b"x", bytes(32)))
+    with pytest.raises(P.PackError, match="not a pack"):
+        P.export_pack(str(src), str(other), vault())
+
+
+def test_export_replaces_a_pack_it_made_before(src, tmp_path):
+    out = export(src, tmp_path)
+    (src / "README.md").write_text("# changed\n")
+    P.export_pack(str(src), str(out), vault())
+    assert "changed" in decode_layer(out.read_bytes()).payload.decode()
