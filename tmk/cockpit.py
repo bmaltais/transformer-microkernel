@@ -395,6 +395,7 @@ class Cockpit:
         self.gate.web_tools = self._web_tools
         self._packs_shown = {}                 # pack name -> digest of what was shown whole: :pack add NAME builds only that
         self._held = []                        # (action, trust, brain name) waiting for :approve
+        self._held_talk = None                 # the conversation to tell how that went
         self._held_named = frozenset()         # the grown commands the user's line named when they were held: what :approve checks a change of them against
         self._trust = Trust.KEYBOARD           # the author trust of what this turn performs (a typed line; a UI's own for its callbacks)
         self._ran_low = self._turn_low = Trust.KEYBOARD   # lowest result this turn; lowest prompt this turn (what a brain says is as little trusted)
@@ -731,9 +732,10 @@ class Cockpit:
             self._emit("error", text=f.text)
             return False
 
-    def _hold(self, actions, trust, why):
+    def _hold(self, actions, trust, why, talk=None):
         """Nothing of `actions` runs: they are shown in full and wait for the user's :approve (the turn ends ok)."""
         self._held = [(a, trust, self._brain) for a in actions]
+        self._held_talk = talk      # the conversation whose answer this is; None for a button's
         self._held_named = frozenset(self._named_tools(self._typed or "", self._context, self._had))     # what the user named when this was asked
         for text in Gate.held_events(actions, why, self.runtime.tools()):
             self._emit("output", record=False, cmd="held", tokens=0, seconds=0, text=text)
@@ -1042,6 +1044,8 @@ class Cockpit:
                 why = self.gate.scrub(str(e))
                 fail, first, shown = f"{brain.name} could not answer", first or why, f"{brain.name} could not answer: {why}"
                 break
+            if talk is not None:      # the answer is in the record: this is true until its actions have run (a cancel may land before the first)
+                talk.unfinished = UNFINISHED["cancelled"]
             self._check_cancel()
             raw = ans.raw
             if talk is not None:
@@ -1067,8 +1071,8 @@ class Cockpit:
         """Run one answer (parsed, secrets put back and validated again by the gate: the checks see what will run). Returns (the failure
         text for the brain or "", whether it wants to see the results, the Reply)."""
         reply, talk = ans.value, self._talks.get(brain.name)
-        if talk is not None:       # the answer is in the record: until every action of it ran, the brain is to be told that some did not
-            talk.unfinished = UNFINISHED["failed"] if reply is None or not (reply.say or reply.actions) else UNFINISHED["cancelled"]
+        if talk is not None and (reply is None or not (reply.say or reply.actions)):      # else it says "cancelled" until every action ran
+            talk.unfinished = UNFINISHED["failed"]
         if reply is None:
             return self.gate.scrub(ans.problem), False, None
         trust = min(Trust.MODEL, self._turn_low)               # what a brain says is at most its own, and at most the lowest prompt of this turn
@@ -1088,7 +1092,7 @@ class Cockpit:
                     for later in groups[n + 1:]:     # :approve would run those too: one that names no command of the user's is refused now, not held
                         if later[0].kind in _TOOL_KINDS:
                             self._check_named(later)
-                    self._hold(reply.actions[start:], trust, h.why)
+                    self._hold(reply.actions[start:], trust, h.why, talk)
                     if talk is not None:
                         talk.unfinished = UNFINISHED["held"]
                     return "", False, reply
@@ -1799,9 +1803,9 @@ class Cockpit:
         held, self._held = self._held, []
         if not held:
             raise ValueError("nothing is waiting for approval")
-        talks = [t for t in (self._talks.get(b) for b in {b for _, _, b in held}) if t is not None]     # the brains whose answer was held
-        for t in talks:
-            t.unfinished = UNFINISHED["cancelled"]      # true if a cancel ends this before the last action
+        talk = self._held_talk
+        if talk is not None:
+            talk.unfinished = UNFINISHED["cancelled"]      # true if a cancel ends this before the last action
         try:
             at = 0
             for group in _groups([a for a, _, _ in held]):
@@ -1812,11 +1816,11 @@ class Cockpit:
                 else:
                     self._perform(group[0], trust, approved=True)
         except _Fail as f:
-            for t in talks:
-                t.unfinished = UNFINISHED["failed"]      # what ran before it ran, the rest did not
+            if talk is not None:
+                talk.unfinished = UNFINISHED["failed"]      # what ran before it ran, the rest did not
             raise ValueError(f.text) from None
-        for t in talks:
-            t.unfinished = ""
+        if talk is not None:
+            talk.unfinished = ""
 
     def _m_trust(self, args):
         """Typed only: the user says that a file, folder, note or pin is theirs again. No action, UI callback or kernel line can say it."""

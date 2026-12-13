@@ -511,6 +511,18 @@ for line in sys.stdin:
     assert time.monotonic() - start < 1.5
 
 
+def test_a_timeout_does_not_wait_for_a_child_that_left_the_group_and_holds_stdin(tmp_path):
+    c = talk(script_brain(tmp_path, """
+import subprocess, time
+subprocess.Popen(["sleep", "5"], start_new_session=True)
+time.sleep(60)
+""", timeout=1))
+    start = time.monotonic()
+    with pytest.raises(BrainError, match="timed out"):
+        ask(c, "x" * 3_000_000)                 # more than a pipe holds: the writer is still at it
+    assert time.monotonic() - start < 3.5
+
+
 def test_a_question_cut_by_close_ends_as_cancelled_never_as_a_value_error():
     live = _Live(["sleep", "60"], "claude")
     live.close()                                # what turn() finds when close() ran first: the process is gone, its stderr file closed

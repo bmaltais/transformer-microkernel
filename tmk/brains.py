@@ -298,9 +298,12 @@ class _Live:
             self.closed = True
         _kill_group(self.p)
         self.outgoing.put(None)
-        for t in self._threads:
-            t.join(0.5)         # a child that left the group and holds stdout keeps the reader: it ends with that child
-        for f in (self.p.stdin, self.err, *([self.p.stdout] if not self._threads[0].is_alive() else [])):    # closing stdout under the reader would block
+        pipes = [self.err]
+        for t, pipe in zip(self._threads, (self.p.stdout, self.p.stdin), strict=True):
+            t.join(0.5)
+            if not t.is_alive():        # a child that left the group and holds a pipe keeps its thread (both end with it): closing under it would block
+                pipes.append(pipe)
+        for f in pipes:
             try:
                 f.close()
             except (OSError, ValueError):

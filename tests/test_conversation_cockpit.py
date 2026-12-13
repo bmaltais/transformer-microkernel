@@ -627,6 +627,49 @@ def test_an_approval_that_is_cancelled_half_way_is_told_as_cancelled_not_as_neve
     ck.close()
 
 
+def test_a_cancel_that_lands_with_the_answer_is_told_to_the_brain(make, fake):
+    fake.script(reply(run("echo one"), say="did it"), say("x"))
+    brain = fake.brain()
+    ck, rt = make(brain)
+    chat = brain.chat
+
+    def late(*a):
+        out = chat(*a)
+        ck.cancel()
+        return out
+    brain.chat = late
+    assert ck.submit("do the first thing")["cancelled"]
+    brain.chat = chat
+    assert not rt.calls and talk(ck).count == 1 and UNFINISHED["cancelled"] in second_prompt(ck, fake)
+    ck.close()
+
+
+def web_button(ck, cmd):
+    ck._uis["u1"] = {"title": "t", "blocks": [{"type": "button", "label": "x", "on_click": {"run": cmd}}]}
+    ck._ui_trust["u1"] = Trust.WEB
+    ck.ui_event("u1", 0)
+    assert held(ck)
+
+
+def test_an_approved_button_that_fails_is_no_failure_of_the_brain(make, fake):
+    fake.script(reply(run("echo one")))
+    ck, _ = make(fake.brain())
+    ck.submit("do the first thing")
+    web_button(ck, "rm nothere; nosuchcmd")
+    ck.submit(":approve")
+    assert not talk(ck).unfinished
+    ck.close()
+
+
+def test_an_approved_button_that_works_does_not_erase_the_failure_of_the_brain(make, fake):
+    fake.script(*[reply(run("nosuchcmd"))] * 3)
+    ck, _ = make(fake.brain())
+    ck.submit("do the first thing")
+    web_button(ck, "rm a.txt")
+    assert ck.submit(":approve")["ok"] and talk(ck).unfinished == UNFINISHED["failed"]
+    ck.close()
+
+
 def test_a_last_failure_after_the_repairs_is_told_but_the_repair_prompts_carry_their_own(make, fake):
     fake.script(*[reply(run("nosuchcmd"))] * 3, say("x"))
     ck, _ = make(fake.brain())
