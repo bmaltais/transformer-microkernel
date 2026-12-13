@@ -1485,31 +1485,26 @@ class EvolvingShell:
         re-runs itself on the new weights), then retire the old engine.
         On any failure the new engine is killed and the old session stays live."""
         t0 = time.time()
-        new, adopted = None, False
+        new, hist, replay, post = None, [], 0, None
         try:
             with self.ev.lock:  # artifacts are consistent while we start the new engine
                 gen = self.live.generation
                 new = self._LS(self.live.path("bin"), self.live.path("txt"), threads=self.threads, max_gen=self.max_gen)
-            if self.state is not None:   # Milestone 2: the files are the host's: the new engine gets the same VFS (no replay log, no tokens)
-                hist, replay = [], 0
-                new.adopt(self.sh)
-                adopted = True
-            else:
+            if self.state is None:
                 hist = self._without(self._replay(), skip)
                 replay = self._clear_wfs(new) if hist else 0
                 for ln in hist:
                     replay += new.run(ln)["generated_tokens"]
             new.steps = []
-            post = None
             if check_post and self.post_check:   # POST on the promoted weights before the old engine is retired
                 post = self.run_post(new)
                 if not post["ok"]:
                     raise PostFailure(post["why"], gen)
+            if self.state is not None:   # Milestone 2: the files are the host's: the new engine gets the same VFS (no replay log, no tokens).
+                new.adopt(self.sh)       # Last, so nothing that can fail has run on the user's files
         except BaseException:
             if new is not None:
                 new.kill()
-            if adopted:
-                self.sh.vfs.rollback()   # what the new engine did to the files before it failed
             raise
         old, self.sh = self.sh, new
         try:

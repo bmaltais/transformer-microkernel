@@ -445,7 +445,7 @@ def test_a_ufs1_state_dir_opens_and_upgrades_with_its_pending_lines(tmp_path):
     assert not os.path.exists(st.pending_path)
 
 
-def test_a_hot_swap_hands_the_same_files_and_the_working_folder_to_the_new_engine(tmp_path):
+def test_a_hot_swap_hands_the_same_files_and_the_working_folder_to_the_new_engine(tmp_path, monkeypatch):
     from tmk.evolve import EvolvingShell, LiveKernel
     from tmk.runtime import NoProposer
 
@@ -456,7 +456,16 @@ def test_a_hot_swap_hands_the_same_files_and_the_working_folder_to_the_new_engin
         es.run("cd /home")
         es.run(f"echo n > /home/{N255}")
         old = es.sh
-        es.hot_swap()
+
+        def dead(new):   # the new engine ends before its first turn
+            new.kill()
+            raise RuntimeError("engine exited")
+        with monkeypatch.context() as m:
+            m.setattr(es, "run_post", dead)
+            with pytest.raises(RuntimeError, match="engine exited"):
+                es.hot_swap(check_post=True)
+        assert es.sh is old and old.vfs.exists(f"/home/{N255}")   # the last line of the user stays done
+        es.hot_swap(check_post=True)
         assert es.sh is not old and es.sh.vfs is old.vfs and old.p.poll() is not None
         assert strip_echo(es.run("pwd")["stdout"]) == "/home\n" and strip_echo(es.run(f"cat {N255}")["stdout"]) == "n\n"
         assert strip_echo(es.run("head -n 1 big")["stdout"]) == "line 000000 of a file over 128 KiB\n"
