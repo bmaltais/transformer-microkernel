@@ -80,18 +80,37 @@ def compile_kernel(c_path=KERNEL_C, wasm_path=KERNEL_WASM, txt_path=KERNEL_TXT, 
         find_clang(), "--target=wasm32", "-nostdlib", opt, "-fno-builtin", "-fno-jump-tables",
         "-mllvm", "--combiner-store-merging=false",
         "-Wl,--no-entry", "-Wl,--export=compute", "-Wl,--export=__heap_base",
-        "-Wl,-z,stack-size=4096", "-Wl,--initial-memory=10485760",
+        "-Wl,-z,stack-size=4096", "-Wl,--initial-memory=10485760", f"-Wl,-Map={wasm_path}.map",
         f"-include{runtime_h}", f"-I{gen_dir}", "-o", wasm_path, c_path,
     ]
     subprocess.run(cmd, check=True)
     from .link import compile_linked, write_ksyms
 
     prefix, input_base, ksyms = compile_linked(wasm_path)
+    ksyms["data"] = data_symbols(wasm_path + ".map")
     with open(txt_path, "w") as f:
         f.write(prefix)
     write_ksyms(ksyms, ksyms_path(txt_path))
     n = len(prefix.split("\n")) - 3
     return n, input_base
+
+
+DATA_SYMS = ("itab", "fdata", "cwd")
+
+
+def data_symbols(map_path):
+    """{name: [address, size]} of the ramfs tables, from the linker map (lines like '    15d0  0  500  itab'). The host
+    reads and writes them directly (tmk/dma.py)."""
+    out = {}
+    with open(map_path) as f:
+        for ln in f:
+            parts = ln.split()
+            if len(parts) == 4 and parts[3] in DATA_SYMS:
+                out[parts[3]] = [int(parts[0], 16), int(parts[2], 16)]
+    missing = [n for n in DATA_SYMS if n not in out]
+    if missing:
+        raise RuntimeError(f"linker map {map_path} has no entry for {missing}")
+    return out
 
 
 def ksyms_path(txt_path=KERNEL_TXT):

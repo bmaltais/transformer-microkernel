@@ -189,7 +189,9 @@ def compute_base_abi_hash(program_txt) -> bytes:
     ks = ksyms_path(program_txt)
     if os.path.exists(ks):
         with open(ks) as f:
-            h.update(json.dumps(json.load(f), sort_keys=True).encode())
+            syms = json.load(f)
+        syms.pop("data", None)   # data addresses are for the host's DMA mount; tools do not link against them
+        h.update(json.dumps(syms, sort_keys=True).encode())
     weights = os.path.splitext(program_txt)[0] + ".bin"
     if os.path.exists(weights):
         with open(weights, "rb") as f:

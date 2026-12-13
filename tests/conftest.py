@@ -1,6 +1,6 @@
 """Parallel-run (pytest-xdist) resource guards.
 
-Each tmk_engine process holds ~1.6-2.2 GB RSS (the Phase 3.6 kernel), and one evolution gate
+Each tmk_engine process on the generic path (--no-fused) holds ~1.6-2.2 GB RSS (the Phase 3.6 kernel), and one evolution gate
 (evolve.run_batch) starts one engine per gate session at once (regression batch + live session +
 cases + POST, up to ~8). With `-n auto` = one worker per CPU, several concurrent gates exhaust a
 16 GB machine and the OOM killer takes engines down (seen as "engine exited" / "engine meta reply

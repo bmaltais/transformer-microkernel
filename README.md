@@ -23,7 +23,7 @@ $ cat /tmp/lab/hi | wc
 ## Feature Highlights
 
 - **Zero-training analytical weights** — The kernel binary is baked straight into Layer 2 FFN weights via the First Futamura Projection (99.1% sparse, 100% bit-exact against the reference WASM interpreter and `wasmtime`). Prompts hold only your shell commands.
-- **Sparse multi-core C++ engine** — ~15k–17k tok/s interactive on 1 CPU core (~70× faster than the upstream dense engine) and up to **79,158 aggregate tok/s** across parallel sessions on 8 cores, with no GPU required.
+- **Weights compiled to a circuit** — the build proves the structure of the baked weights and compiles them to integer code: about **53M tok/s** on one CPU core, token for token what the dense weights produce. Typical shell commands take 0.5–2 ms. Weights that do not compile run on the sparse multi-core engine.
 - **True `wait_input` persistent shell** — `--interactive` keeps one live kernel session running across commands, injecting each keystroke directly into the transformer's live KV/hull state with zero history replay.
 - **Verified self-growing & self-optimizing kernel** — `--evolve` automatically synthesizes missing shell commands and optimizes hot builtins via background worker pools (`--evolve-workers`), gated by a bounded bit-exact verification suite and atomic hot-swap.
 - **Multi-protocol proposers** — Plug in a CLI agent (`claude -p`), any OpenAI-compatible HTTP endpoint (local `llama-server`, vLLM, Ollama, or cloud APIs), or an async file-queue/webhook protocol for external coding agents.
@@ -195,7 +195,7 @@ Freestanding C (no libc), compiling to ~5.7k lowered WASM instructions:
 
 1. **C → Lowered WASM (`tmk/kernel.py`):** `clang --target=wasm32 -nostdlib -Oz -fno-jump-tables` compiles the kernel; `transformer-vm` lowers complex operations into a 35-opcode instruction stream.
 2. **Template-MILP Futamura Bake (`tmk/bake.py`):** Upstream solves a MILP over every graph node, which doesn't scale to thousands of instructions. `tmk` solves the MILP once on an 8-instruction template (cached by content hash in `build-out/milp_template-<hash>.pkl`) and expands the schedule in $O(N)$, placing all $2(N-1)$ per-instruction step neurons into the Layer 2 FFN "ROM" (~8.8 s clean, ~2.4 s cached).
-3. **Sparse Inference & Convex-Hull Attention (`engine/tmk_engine.cpp`):** Runs $O(\log n)$ 2D convex-hull hard attention (`hull2d_cht.h`) with sparse matrix storage and dead-neuron pruning.
+3. **Circuit Compiler & Inference (`tmk/fuse.py`, `engine/fused.h`, `engine/tmk_engine.cpp`):** Everything in the weights except the program ROM is executed symbolically at build time; exact-key attention becomes direct table lookups and FFN knots become integer steps, specialised per opcode. The engine runs that code only when the loaded weights match its hash. Otherwise (and with `--no-fused`) it runs $O(\log n)$ convex-hull hard attention over sparse matrices; `--no-fastpath` is the dense oracle.
 4. **Live `wait_input` Protocol (`tmk/shell.py`, `engine/tmk_engine.cpp`):** When waiting for input, `getc_in()` emits `0x05` at a known PC and executes `*INBOX = *INPORT` (`i32.store8`). The engine intercepts only that PC-scoped wait signal and replaces the store's value token with the next host byte — writing input straight into kernel memory inside the live KV/hull state. Control bytes are filtered on both host and kernel sides.
 5. **Upstream float64 precision fix:** In the specialized model, large branch offsets (e.g. `0xFFFFFFA6`) caused $\sim 10^{13}$ terms in `diff * ReLU(cursor - i)` immediate lookups, corrupting local indices in float64 (first diverging at token 10,887). Because only `local`/`load`/`store`/`input_base` read immediates, `tmk` repeats the previous immediate for other opcodes, restoring 100% bit-exactness (see `NOTICE`).
 
@@ -206,14 +206,19 @@ kernel/microkernel.c     Freestanding C microkernel (ramfs, syscalls, procs, pip
 kernel/builtins/         Modular shell builtins (*.c + builtins.txt manifest)
 tmk/kernel.py            Kernel compiler, reference trace, wasmtime runner, prompt encoder
 tmk/bake.py              O(N) template-MILP Futamura weight baker
+tmk/fuse.py              Circuit compiler: baked weights -> build-out/tmk_circuit.h
+tmk/dma.py               Direct ramfs mount / dump through engine peek / poke
 tmk/runner.py            Engine driver, '&' parallel job planner, bit-exact verification
 tmk/shell.py             LiveShell wait_input protocol and input sanitization
 tmk/console.py           Unified Console wrapper (LiveShell / EvolvingShell / --session)
 tmk/evolve.py            Evolution loop, bit-exact gate, ledger, workers, proposers
 tmk/ssh_server.py        SSH console bridge (asyncssh)
-engine/tmk_engine.cpp    Sparse multi-core C++ inference engine (--threads / --jobs)
+engine/tmk_engine.cpp    C++ inference engine (--threads / --jobs)
+engine/fused.h           Runtime of the compiled circuit
+engine/tmk_cuda.cu       The same circuit on the GPU, one thread per batch session (optional)
 run.py                   CLI entry point
 bench/phase_bench.py     Longitudinal phase benchmark -> bench/results.jsonl
+bench/engine_bench.py    Engine benchmark (boot, mounts, tok/s, watchdog) -> bench/results.jsonl
 scripts/bench.py         Batch & scaling benchmarks -> bench_results.json
 tests/                   pytest suite (bit-exact, interactive, evolve, session, ssh, proposers)
 vendor/transformer-vm/   Percepta transformer-vm (Apache-2.0) + documented float64 fix
@@ -225,7 +230,26 @@ vendor/transformer-vm/   Percepta transformer-vm (Apache-2.0) + documented float
 
 Measured on an 8-vCPU Linux box (no GPU). Run `uv run python bench/phase_bench.py --phase <tag>` to append a longitudinal record to [`bench/results.jsonl`](bench/results.jsonl), or `uv run python scripts/bench.py` for batch/scaling sweeps.
 
-### Phase 2 Live & Evolution Baseline (`bench/results.jsonl`)
+### Circuit engine (Issue #8, `bench/engine_bench.py`)
+
+Ryzen 5 5600X (one core unless noted) and an RTX 3090. "Before" is `main` at `3daf0a6`; every run is token-exact against `--no-fastpath`.
+
+| | Before | Now |
+|---|---:|---:|
+| Live session, engine only | 0.14M tok/s | 48–53M tok/s |
+| One batch session, wall time with its trace file | 0.14M tok/s | 24M tok/s |
+| 512 batch sessions, 12 CPU workers | – | 148M tok/s |
+| 512 batch sessions, GPU (`--device cuda`) | – | 231M tok/s |
+| 4,096 batch sessions, GPU, traces discarded | – | 910M tok/s |
+| Cold boot without a checkpoint | 0.27 s | 0.04 s |
+| Mount 1 KB / 16 KB of files | 15 s / refused (360 s uncapped) | 1 ms / 1 ms |
+| Start with 16 KB of files, Python included | – | 0.09 s |
+| Watchdog armed, 280k tokens | 2.06 s (no overhead) | 6.9 ms (+1 ms) |
+
+The GPU runs batches only: one session there does 0.8M tok/s, so a live shell always uses the CPU. `--device auto` (the default)
+picks the GPU from `40 + 20 × jobs` sessions.
+
+### Phase 2 Live & Evolution Baseline, before the circuit engine (`bench/results.jsonl`)
 
 | Metric | Measured Value |
 |---|---|

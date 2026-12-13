@@ -84,6 +84,17 @@ class LiveShell:
                 if checkpoint is None else checkpoint)
         if ckpt:
             extra_args = (*extra_args, "--boot-checkpoint", ckpt)
+        mount_args = ()
+        self._mount_ckpt = None
+        if self.state is not None:   # the engine names its mount checkpoint by the user fs, so load it before the engine starts
+            from .dma import mount_checkpoint
+            from .layers import compute_base_abi_hash
+            from .userfs import load_userfs
+
+            self.base_abi = base_abi or compute_base_abi_hash(KERNEL_TXT)
+            self.userfs, self.userfs_warning = load_userfs(self.state)
+            self._mount_ckpt = mount_checkpoint(self.state, self.base_abi, self.userfs) if ckpt else None
+            mount_args = ("--mount-checkpoint", *self._mount_ckpt) if self._mount_ckpt else ()
         self.tmp = tempfile.mkdtemp(prefix="tmk_live_")
         self.tok = os.path.join(self.tmp, "boot.tok")
         self.trace_path = os.path.join(self.tmp, "live.trace")
@@ -91,7 +102,7 @@ class LiveShell:
             f.write(" ".join(input_tokens("")))  # empty prompt = boot the live shell
         t0 = time.time()
         self.p = subprocess.Popen(
-            [engine, model, "--threads", str(threads), *extra_args, "--program", program, "--interactive", self.tok, self.trace_path],
+            [engine, model, "--threads", str(threads), *extra_args, *mount_args, "--program", program, "--interactive", self.tok, self.trace_path],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
         self.history: list[str] = []
@@ -144,14 +155,16 @@ class LiveShell:
 
     # ------------------------------------------------------------------ Milestone 2: user-fs.tmk overlay
     def _mount_state(self, base_abi=None):
-        from .layers import compute_base_abi_hash
-        from .userfs import load_userfs, mount_live
+        from .dma import save_mount_checkpoint
+        from .userfs import mount_live
 
-        self.base_abi = base_abi or compute_base_abi_hash(KERNEL_TXT)
-        fs, warn = load_userfs(self.state)
-        self.mounted = mount_live(self, fs)
-        self.mounted["warning"] = warn
-        self.userfs = fs
+        fs = self.userfs
+        if self.boot.get("checkpoint") == "mounted":   # the engine resumed the state this fs mounts to
+            self.mounted = {"entries": len(fs.entries), "lines": 0, "tokens": 0, "seconds": 0.0, "errors": [], "via": "checkpoint"}
+        else:
+            self.mounted = mount_live(self, fs)
+            save_mount_checkpoint(self)
+        self.mounted["warning"] = self.userfs_warning
         self._mount_had_errors = bool(self.mounted["errors"])
         if self._mount_had_errors:
             from .userfs import FS_NAME, log
