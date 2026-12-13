@@ -174,3 +174,14 @@ def test_runtime_abi_stores_only_in_tool_ram_and_reads_safely(sess):
     out = strip_echo(sess.run("probe a b")["stdout"])
     assert out == "ZZ-1 -1 81 0 3 0\n", out
     assert snap() == before
+
+
+@built
+def test_tmk_ram_of_all_tool_ram_costs_about_two_million_tokens(sess):
+    """A compiled tool's first act may be to zero its RAM (tc does): 32768 words. Measured against the same tool zeroing nothing."""
+    costs = {}
+    for n in (0, 131072):
+        assert _tas(sess, f"ram{n}", [f".tool ram{n}", f"i32.const {n}", "call tmk_ram", "i32.const 0", "return"])["tas"]["pass"]
+        st = sess.run(f"ram{n}")
+        costs[n] = st["generated_tokens"]
+    assert 1_000_000 < costs[131072] - costs[0] < 3_000_000, costs

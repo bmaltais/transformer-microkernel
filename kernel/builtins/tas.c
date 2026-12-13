@@ -17,7 +17,7 @@
 #define tas_op ((unsigned char *)hi(TAS_OP_AT))
 #define tas_imm ((int *)hi(TAS_IMM_AT))
 #define tas_ref ((int *)hi(TAS_REF_AT))
-#define tas_sym ((char (*)[16])hi(TAS_SYM_AT))
+#define tas_sym ((unsigned char (*)[16])hi(TAS_SYM_AT))
 #define tas_val ((int *)hi(TAS_VAL_AT))
 #define tas_hash ((int *)hi(TAS_HASH_AT))   /* open addressing: symbol index + 1, 0 = free */
 #define tas_slot ((int *)hi(TAS_SLOT_AT))   /* the hash slot of each symbol, to free it at the next run */
@@ -97,18 +97,6 @@ static int tas_num(const unsigned char *s, int n) {
     while (i < n) { int t = v + v; int t8 = t + t; t8 = t8 + t8; v = t8 + t + (s[i] - '0'); i++; }
     return neg ? 0 - v : v;
 }
-/* The text of every byte value, two hex digits each: a table costs 3 boot instructions a byte, and saves about 50 instructions
- * a byte over splitting it (a shift is a loop, a select costs 25). */
-static const char tas_hx[513] =
-    "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
-    "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f"
-    "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f"
-    "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f"
-    "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f"
-    "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf"
-    "c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf"
-    "e0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff";
-static inline __attribute__((always_inline)) void tas_hex2(char *o, unsigned x) { *(short *)o = *(const short *)(tas_hx + x + x); }
 /* The scan reads a byte through ld(): the empty asm makes it an opaque i32, so clang does not narrow the loop's byte to an i8 and
  * mask it (an and-255 costs 6 instructions) every time it is used. */
 static inline __attribute__((always_inline)) unsigned ld(const unsigned char *p) { unsigned c = *p; __asm__("" : "+r"(c)); return c; }
@@ -125,16 +113,6 @@ static inline __attribute__((always_inline)) int tas_stop(unsigned c) {
 }
 /* a NUL inside the source is an ordinary byte; the one after the last byte ends the scan */
 static inline __attribute__((always_inline)) int tas_nul(unsigned c, const unsigned char *s, const unsigned char *end) { return c == 0 && s < end; }
-/* the frame goes to stdout in chunks. The console takes a byte per output op; the kernel's write loop spends 12 instructions on each, eight
- * bytes per round take 4.5. */
-static void tas_flush(const char *b, int n) {
-    int f = cur->fd[1];
-    if (f >= 0 && ftab[f].kind == F_CONS) {
-        const char *e = b + n;
-        while (b + 8 <= e) { putchar(b[0]); putchar(b[1]); putchar(b[2]); putchar(b[3]); putchar(b[4]); putchar(b[5]); putchar(b[6]); putchar(b[7]); b = b + 8; }
-        while (b < e) { putchar(*b); b++; }
-    } else write(1, b, n);
-}
 static int tas_dir(const unsigned char *s, int n, const char *k) {
     int i;
     for (i = 0; i < n; i++) if (s[i] != k[i]) return 0;
@@ -150,6 +128,8 @@ static int tas_asm(unsigned char *b, int n) {
     const unsigned char *end = b + n;
     unsigned char *s = b;
     int line = 0, ni = 0, k, fs = 0;
+    unsigned char *po = tas_op;   /* where instruction ni goes: an array index costs 7 instructions more than a running pointer */
+    int *pi = tas_imm, *pr = tas_ref;
     tas_name[0] = 0;
     while (s < end) {
         unsigned c = ld(s), h = 0;
@@ -199,53 +179,55 @@ static int tas_asm(unsigned char *b, int n) {
         int o = tas_opc(h);
         if (o < 0) return tas_fail(line, "bad op");
         if (ni >= TAS_MAXI) return tas_fail(line, "overflow");
-        tas_op[ni] = o; tas_imm[ni] = 0; tas_ref[ni] = -1;
-        if (tas_cls == 1) { if (l2) { if (!tas_isnum(t2)) return tas_fail(line, "bad arg"); tas_imm[ni] = tas_num(t2, l2); } }
+        *po = o; *pi = 0; *pr = -1;
+        if (tas_cls == 1) { if (l2) { if (!tas_isnum(t2)) return tas_fail(line, "bad arg"); *pi = tas_num(t2, l2); } }
         else if (tas_cls == 2 || tas_cls == 3) {
             if (l2 == 0) return tas_fail(line, "bad arg");
             int si = tas_symi(t2, l2);
             if (si < 0) return tas_fail(line, "overflow");
-            tas_ref[ni] = si;
-        } else if (tas_cls == 4) tas_imm[ni] = fs - ni - 1;      /* return: ~(pc - start of its function) */
+            *pr = si;
+        } else if (tas_cls == 4) *pi = fs - ni - 1;      /* return: ~(pc - start of its function) */
         else if (l2) return tas_fail(line, "bad arg");
-        ni++;
+        ni++; po++; pi++; pr++;
     }
     if (tas_name[0] == 0) return tas_fail(line, "no .tool");
     if (ni == 0) return tas_fail(line, "empty");
     /* pass 2: labels -> relative offsets; unresolved call -> extern relocation */
     int nrel = 0, i, s1 = 0, s2 = 0;
-    for (i = 0; i < ni; i++) {
-        int si = tas_ref[i];
+    po = tas_op; pi = tas_imm; pr = tas_ref;
+    for (i = 0; i < ni; i++, po++, pi++, pr++) {
+        int si = *pr;
         if (si < 0) continue;
-        if (tas_val[si] >= 0) { tas_imm[i] = tas_val[si] - i - 1; tas_ref[i] = -1; }
-        else if (tas_op[i] == 0x10) nrel++;
+        if (tas_val[si] >= 0) { *pi = tas_val[si] - i - 1; *pr = -1; }
+        else if (*po == 0x10) nrel++;
         else return tas_fail(0, "undefined label");
     }
     puts_fd(1, "TMKS1 "); puts_fd(1, tas_name); putc_fd(1, ' '); putn_fd(1, ni); putc_fd(1, ' '); putn_fd(1, nrel); putc_fd(1, '\n');
     char *ob = tas_ob, *o = ob, *lim = ob + TAS_OBSZ - 64;   /* a line is at most 31 bytes */
     unsigned char *wb = (unsigned char *)&tas_w;
-    for (i = 0; i < ni; i++) {
-        unsigned x = tas_op[i], v = tas_imm[i];
-        int r = tas_ref[i];
+    po = tas_op; pi = tas_imm; pr = tas_ref;
+    for (i = 0; i < ni; i++, po++, pi++, pr++) {
+        unsigned x = *po, v = *pi;
+        int r = *pr;
         s1 = s1 + x; s2 = s2 + s1;
-        tas_hex2(o, x); o[2] = ' '; o = o + 3;
+        tmk_hex2(o, x); o[2] = ' '; o = o + 3;
         if (v < 256) {   /* bytes v 0 0 0: the zero bytes only add s1 to s2 */
             s1 = s1 + v; s2 = s2 + s1; s2 = s2 + s1; s2 = s2 + s1; s2 = s2 + s1;
-            tas_hex2(o, v);
+            tmk_hex2(o, v);
             *(int *)(o + 2) = 0x30303030; *(short *)(o + 6) = 0x3030; o = o + 8;
         } else {
             tas_w = v;
-            for (k = 0; k < 4; k++) { x = wb[k]; s1 = s1 + x; s2 = s2 + s1; tas_hex2(o, x); o = o + 2; }
+            for (k = 0; k < 4; k++) { x = wb[k]; s1 = s1 + x; s2 = s2 + s1; tmk_hex2(o, x); o = o + 2; }
         }
         if (r >= 0) {
-            const char *nm = tas_sym[r];
+            const unsigned char *nm = tas_sym[r];
             *(int *)o = 0x3a315220; o = o + 4;   /* " R1:" */
             while (*nm) { *o = *nm; o++; nm++; }
         }
         *o = '\n'; o++;
-        if (o >= lim) { tas_flush(ob, o - ob); o = ob; }
+        if (o >= lim) { out_flush(ob, o - ob); o = ob; }
     }
-    tas_flush(ob, o - ob);
+    out_flush(ob, o - ob);
     puts_fd(1, "END "); putn_fd(1, s1); putc_fd(1, ' '); putn_fd(1, s2); putc_fd(1, '\n');
     return 0;
 }
