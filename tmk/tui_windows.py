@@ -268,9 +268,11 @@ class Pane(Vertical):
             return None
         top, out = self.grid.region, []
         for b in self.frame["blocks"]:
-            w = self.widgets.get(b["id"])
-            if w is None or w.region.width <= 0:
+            if b["type"] == "pane":      # a marker has no widget
                 continue
+            w = self.widgets.get(b["id"])
+            if w is None or w.region.width <= 0:      # hidden, or not laid out yet: no report, never "it fits"
+                return None
             r = w.region
             out.append({"id": b["id"], "type": b["type"], "x": r.x - top.x, "y": r.y - top.y, "w": r.width, "h": r.height, "cut": self.cut(w, top.x + cols),
                         "out": 0 if isinstance(w, Listing) else max(min(r.height, r.bottom - top.y - rows), 0)})
