@@ -2,7 +2,7 @@
 
 Payload: {"title": str, "blocks": [block, ...]}. Block types:
   text    {"text"}
-  table   {"columns": [str], "rows": [[scalar]], "on_row"?: callback}
+  table   {"columns": [str], "rows": [[scalar]], "on_row"?: callback, "activate"?: "click"|"double"}
   chart   {"kind": "bar"|"line", "labels": [str], "series": [{"name", "values": [number]}]}
   form    {"fields": [{"name", "label"?, "type": "text"|"number"|"select"|"checkbox", "options"?, "value"?}],
            "submit": callback, "submit_label"?}
@@ -17,6 +17,11 @@ chart "height": s m l and "max": number.
 Callback: {"run": "<command template>"} (local, no brain) or {"ask": "<prompt template>"} (a brain turn). Templates
 name values as {field}; a table row gives {0}, {1}, ... and {column}. resolve_callback() fills them in.
 
+A table's "activate" (with on_row) says how many clicks run it, in both frontends: "click" one, "double" two; without it a click runs it in the browser and a second
+click on the same row does in the terminal. An app's table also has on_select (one click) and on_open (double-click or Enter) instead of on_row, rows that are
+{"id", "cells"} (the id is never drawn), and "selected" (the id of the row to highlight): see tmk/apps.py. Its frame carries "ids" (one per row, None where a row
+has none) and "selected" (the row's index), and a payload may carry none of the four.
+
 A tool prints a payload as one line: "UI1 " + JSON (find_payload)."""
 
 from __future__ import annotations
@@ -29,7 +34,7 @@ MAX_BLOCKS, MAX_ROWS, MAX_FIELDS, MAX_ITEMS = 32, 1000, 32, 256
 TONES = ("accent", "ok", "warn", "err", "dim")
 # the keys of each block type: an app definition is checked against them strictly (tmk/apps.py), a payload is not
 BLOCK_KEYS = {
-    "text": {"text", "tone"}, "display": {"text", "sub", "align", "tone"}, "table": {"columns", "rows", "on_row"},
+    "text": {"text", "tone"}, "display": {"text", "sub", "align", "tone"}, "table": {"columns", "rows", "on_row", "activate", "on_select", "on_open", "selected"},
     "chart": {"kind", "labels", "series", "height", "max"}, "form": {"fields", "submit", "submit_label"}, "button": {"label", "on_click", "tone"},
     "image": {"src", "alt"}, "html": {"html", "callbacks"}, "meters": {"items"}, "buttons": {"columns", "items"},
 }
@@ -76,6 +81,12 @@ def _int_in(v, lo, hi):
     return isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi
 
 
+def table_keys(b, w):
+    """UIError unless a table's `activate` is click or double and goes with on_row, and on_select and on_open come without on_row."""
+    _need(b.get("activate") is None or b["activate"] in ("click", "double") and b.get("on_row") is not None, f'{w}: activate is "click" or "double" and needs on_row')
+    _need(b.get("on_row") is None or b.get("on_select") is None and b.get("on_open") is None, f"{w}: on_select and on_open are used instead of on_row, not with it")
+
+
 def _block(b, i, app=False):
     _need(isinstance(b, dict), f"block {i} is not an object")
     t, w = b.get("type"), f"block {i} ({b.get('type')})"
@@ -111,8 +122,14 @@ def _block(b, i, app=False):
         _need(_strs(cols) and cols, f"{w}: columns must be a list of strings")
         _need(isinstance(rows, list) and len(rows) <= MAX_ROWS, f"{w}: rows must be a list of at most {MAX_ROWS}")
         _need(all(isinstance(r, list) and len(r) == len(cols) and all(map(_scalar, r)) for r in rows), f"{w}: every row needs {len(cols)} scalars")
-        if b.get("on_row") is not None:
-            _callback(b["on_row"], w, app)
+        table_keys(b, w)
+        _need(app or all(b.get(k) is None for k in ("on_select", "on_open", "selected", "ids")), f"{w}: on_select, on_open, selected and ids are for apps, not for a payload")
+        for k in ("on_row", "on_select", "on_open"):
+            if b.get(k) is not None:
+                _callback(b[k], w, app)
+        ids, sel = b.get("ids"), b.get("selected")
+        _need(ids is None or isinstance(ids, list) and len(ids) == len(rows) and all(map(_scalar, ids)), f"{w}: ids is one value for each row")
+        _need(sel is None or _int_in(sel, 0, len(rows) - 1), f"{w}: selected is the index of a row")
     elif t == "chart":
         _need(b.get("kind") in ("bar", "line"), f"{w}: kind must be bar or line")
         _need(b.get("height", "m") in ("s", "m", "l"), f"{w}: height must be s, m or l")

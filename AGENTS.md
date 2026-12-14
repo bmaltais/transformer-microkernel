@@ -135,7 +135,8 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
      the bound under every charge. The quiet reads of one call and a trial share one budget each. A frame that runs out of time says so in its window and no installed app is sent back for it (a new definition whose trial runs out is refused, as for any other problem).
      A new function or block that walks a value is charged and has a row in `tests/test_apps_bound.py`. The cockpit starts and answers whatever `ui.tmk` holds (`autostart` runs on a thread of its own).
    - *No app name in the host.* `tmk/*.py`, `tmk/web/` and the frontends know how to run and draw *an* app, never which (tests may name the bundled ones). The bundled apps are files of `packs/apps/`; `tests/test_apps.py` checks every one.
-   - *Frontends* send a window id, a `rev`, a block id, an item index, a key or values: never a command, an expression or a handler name. The lock order is in the docstring of `tmk/desktop.py`; keep it true when you add a lock.
+   - *Frontends* send a window id, a `rev`, a block id, an item index, a key or values, and for a table row one flag `open` (a double-click or Enter; absent or a bool, else 400): never a command, an expression or a handler name.
+     The id of a row, its cells and the callback all come from the server's copy of the frame of that `rev`, so a double-click acts on the row first pointed at even when the first click changed the rows. The lock order is in the docstring of `tmk/desktop.py`; keep it true when you add a lock.
    - *Pop-outs* need `Policy.popouts` above 0, which no built-in profile gives.
 
 ## Known limits

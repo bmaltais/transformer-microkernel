@@ -201,8 +201,8 @@ visible `run`, and a reload that drops the binding starts its state anew.
 **What each side may do.** The user changes the layers with a typed line (`:app` with a name or a spec folder, `:rm-app`, `:key`, `:layout`, `:style`, `:undo-ui`) and with the chrome of a frontend
 (launcher, dock, settings menu). A brain may make, replace or remove an app, open one, and set the keys, layout and look, through the actions `app remove_app open_app desk style`,
 only on a turn of a typed line (never from a button, an app or a mini-app), at MODEL trust or it is held; a definition with a credential in it is refused. A window, a click or a key
-can only open an app that is installed. A frontend sends a window id, the frame's `rev`, a block id, an item index, a key or form values, never a command or an expression; the server
-takes the callback from its own copy of the frame (the last eight are kept; an older `rev` is ignored). Every string of every frame is defanged before it is drawn. A frontend that
+can only open an app that is installed. A frontend sends a window id, the frame's `rev`, a block id, an item index, a key or form values (and, for a table row, whether it was opened: `open`, a bool), never a command or an
+expression; the server takes the callback from its own copy of the frame (the last eight are kept; an older `rev` is ignored). Every string of every frame is defanged before it is drawn. A frontend that
 cannot draw a frame calls `Desktop.fault`, which puts the app's previous definition back (`UILayer.revert`, from a rollback slot, so without a new trial) once for each change made in
 this session; a revert that cannot be made closes the window.
 

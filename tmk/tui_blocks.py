@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import re
 import textwrap
+import time
 from typing import ClassVar
 
 from rich.cells import cell_len, set_cell_size
@@ -22,6 +23,7 @@ from rich.text import Text
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.content import Content
+from textual.coordinate import Coordinate
 from textual.message import Message
 from textual.widgets import Button, Checkbox, DataTable, Input, Label, Select, Static
 
@@ -50,11 +52,12 @@ def clip(s: str) -> str:
 
 
 class Activate(Message):
-    """A block was used: its `ref`, the `item` of a buttons block, the `row` of a table, the `values` of a form (or a table row's cells)."""
+    """A block was used: its `ref`, the `item` of a buttons block, the `row` of a table, the `values` of a form (or a table row's cells). A table row
+    also says whether it was `open`ed (double-click, Enter) and the `rev` of the frame it was on (None: the one the window shows now)."""
 
-    def __init__(self, ref, item=None, values=None, row=None):
+    def __init__(self, ref, item=None, values=None, row=None, open=False, rev=None):
         super().__init__()
-        self.ref, self.item, self.values, self.row = ref, item, values, row
+        self.ref, self.item, self.values, self.row, self.open, self.rev = ref, item, values, row, open, rev
 
 
 # ---- text drawn for its width ------------------------------------------------------------------------------------------------------
@@ -387,44 +390,101 @@ class Tiles(Vertical):
 
 # ---- tables, forms, one button -----------------------------------------------------------------------------------------------------
 class Rows(DataTable):
-    """A table block: cells are literal text; Enter or a click on a row fires `on_row`. A new block of the same columns refills it and keeps
-    the cursor row and the scroll position."""
+    """A table block: cells are literal text. A table with only `on_row` fires it on Enter or on a second click on the row the cursor is on. One with
+    `activate`, `on_select` or `on_open` (new-style, as in the browser) fires on the clicks: the first click of a chain runs the one-click callback
+    (on_select, or on_row when activate is "click"), the second runs the double-click one (on_open, or on_row when it is "double") for the row the first
+    click was on, with the rev the first click saw; Enter runs on_open if there is one, else the one-click callback, and Space the other way round.
+    The row `selected` is drawn in bold accent ink (underlined too when the look has no accent), and the cursor goes to it when it changes. A new block
+    of the same columns refills the table and keeps the cursor row and the scroll position. `rev_of()` is the rev of the frame shown (set by a window)."""
     btype = "table"
 
     def __init__(self, b, ref=None, cap=CAP["card"]):
         super().__init__(cursor_type="row", classes="blk")
-        self.ref, self.b, self.cap, self.roomy = ref, b, cap, False
+        self.ref, self.b, self.cap, self.roomy, self.seen, self.rev_of = ref, b, cap, False, None, lambda: None
         self.add_columns(*[Text(clean(c)) for c in b["columns"]])
         self.fill(b)
+        if b.get("selected") is not None:
+            self.cursor_coordinate = Coordinate(b["selected"], 0)
 
     def fill(self, b):
+        p = Paint(getattr(self.app, "ink", None) if self.is_attached else None)
         for i, row in enumerate(b["rows"]):
-            self.add_row(*[Text(clean(c)) for c in row], key=str(i))
+            self.add_row(*[self.cell(c, p) if i == b.get("selected") else Text(clean(c)) for c in row], key=str(i))
         self.styles.height = min(len(b["rows"]) + 1, self.cap)
+
+    @staticmethod
+    def cell(c, p):
+        t = p(clean(c), "accent", True)
+        if p.ink.get("accent") is None:      # no colour to tell it by: underline
+            t.style += Style(underline=True)
+        return t
+
+    def on_mount(self):
+        self.redraw()
+
+    def redraw(self):
+        """The theme changed: the selected row is drawn in the new ink."""
+        if self.b.get("selected") is not None:
+            self.reload(self.b)
 
     def accepts(self, b) -> bool:
         return b["columns"] == self.b["columns"]
 
     def set_block(self, b):
-        if b == self.b:
-            return
-        row, top = self.cursor_row, self.scroll_y
+        if b != self.b:
+            self.reload(b)
+
+    def reload(self, b):
+        row, top, was = self.cursor_row, self.scroll_y, self.b.get("selected")
         self.b = b
         self.clear()
         self.fill(b)
+        moved = b.get("selected") is not None and b["selected"] != was      # the selected row changed: the cursor goes there, or two rows look current
         if b["rows"]:
-            self.move_cursor(row=min(row, len(b["rows"]) - 1), animate=False)
-        self.scroll_to(y=top, animate=False)
+            self.move_cursor(row=b["selected"] if moved else min(row, len(b["rows"]) - 1), animate=False)
+        if not moved:
+            self.scroll_to(y=top, animate=False)
 
     def set_roomy(self, roomy: bool):
         self.roomy = roomy
 
+    def fresh(self) -> bool:
+        return any(k in self.b for k in ("activate", "on_select", "on_open"))
+
+    def activate(self, i, open, rev=None, row=None):
+        row = self.b["rows"][i] if row is None else row
+        self.post_message(Activate(self.ref, values={**{str(k): v for k, v in enumerate(row)}, **dict(zip(self.b["columns"], row, strict=False))},
+                                   row=i, open=open, rev=self.rev_of() if rev is None else rev))
+
     def on_data_table_row_selected(self, event: DataTable.RowSelected):
+        event.stop()      # Enter (a new-style table takes its clicks in on_click)
+        if self.fresh():
+            self.activate(int(event.row_key.value), "on_open" in self.b)
+        elif "on_row" in self.b:
+            self.activate(int(event.row_key.value), False)
+
+    def on_key(self, event):
+        if event.key == "space" and self.fresh() and self.b["rows"]:
+            event.stop()
+            self.activate(self.cursor_row, "on_select" not in self.b)
+
+    def on_click(self, event):
+        meta = event.style.meta
+        i = meta.get("row", -1) if meta else -1
+        if not self.fresh() or not 0 <= i < len(self.b["rows"]):
+            return      # the header, and a table with only on_row: the base class
+        event.prevent_default()
         event.stop()
-        if "on_row" in self.b:
-            i = int(event.row_key.value)
-            row = self.b["rows"][i]
-            self.post_message(Activate(self.ref, values={**{str(k): v for k, v in enumerate(row)}, **dict(zip(self.b["columns"], row, strict=False))}, row=i))
+        self.move_cursor(row=i)
+        one, two = "on_select" in self.b or self.b.get("activate") == "click", "on_open" in self.b or self.b.get("activate") == "double"
+        seen, self.seen = self.seen, None
+        if event.chain == 2 and seen and time.monotonic() - seen[3] < 1:      # the row the person first pointed at, on the frame they saw
+            if two:
+                self.activate(seen[0], True, seen[2], seen[1])
+        elif event.chain <= 2:
+            self.seen = (i, self.b["rows"][i], self.rev_of(), time.monotonic())
+            if one:
+                self.activate(i, False)
 
 
 class Btn(Button):

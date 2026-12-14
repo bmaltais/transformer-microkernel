@@ -4,6 +4,7 @@ import copy
 import json
 import os
 import random
+import re
 import shutil
 import sys
 import threading
@@ -1158,3 +1159,103 @@ def test_d3_a_frame_that_failed_for_its_fuel_is_not_kept_as_a_good_one(monkeypat
     inst.tick({})
     late = inst.frame()
     assert "too long" in late["error"] and len(late["blocks"]) == 1 and late["blocks"][0]["tone"] == "err"
+
+
+# ---- tables: one click, two clicks, hidden ids, a selected row ---------------------------------------------------------------------------
+SHELF = [{"id": "a", "cells": ["A"]}, {"id": "b", "cells": ["B"]}, {"id": "c", "cells": ["C"]}]
+
+
+def shelf(**table):
+    """Rows from the state; one click logs `pick` and puts the rows in the other order, a double-click logs `open`. A table key given as None is left out."""
+    block = {"type": "table", "columns": ["x"], "rows": "=shelf", "selected": "=sel", "on_select": {"on": "pick", "with": ["=id", "=i"]},
+             "on_open": {"on": "open", "with": ["=id"]}, **table}
+    return app(state={"log": [], "shelf": SHELF, "sel": "b"},
+               on={"pick": {"args": ["id", "at"], "do": [{"set": {"log": "=push(log, ['pick', id, at], 20)", "shelf": '=sort(shelf, "id", True)'}}]},
+                   "open": {"args": ["id"], "do": [{"set": {"log": "=push(log, ['open', id], 20)"}}]}},
+               view=[{k: v for k, v in block.items() if v is not None}])
+
+
+def test_a_table_with_ids_and_a_selected_row_is_checked_and_its_frame_keeps_the_old_shape():
+    one, no = {"on_row": {"on": "open", "with": ["=id"]}}, {"on_select": None, "on_open": None}
+    for table, why in [
+        ({"on_row": {"on": "open", "with": ["=id"]}}, "view[0]: on_select and on_open are used instead of on_row, not with it"),
+        ({"activate": "click"}, 'view[0]: activate is "click" or "double" and needs on_row'),
+        ({**no, **one, "activate": "twice"}, 'view[0]: activate is "click" or "double" and needs on_row'), ({**no, **one, "activate": "=sel"}, 'activate is "click" or "double"'),
+        ({"ids": ["a"]}, "unknown key 'ids'"), ({"rows": [{"id": "a", "cells": ["A"], "x": 1}]}, "view[0].rows[0]: unknown key 'x'"),
+        ({"rows": [["A"], {"id": "a"}]}, "view[0].rows[1]: needs 'cells'"), ({"rows": [{"cells": ["A"]}]}, "view[0].rows[0]: needs 'id'"),
+        ({"rows": [{"id": None, "cells": ["A"]}]}, "view[0].rows[0]: id is a number or text"), ({"rows": [{"id": [1], "cells": ["A"]}]}, "id is a number or text"),
+        ({"rows": [{"id": 1, "cells": "A"}]}, "view[0].rows[0]: cells is a list"), ({"rows": {"each": "=shelf", "item": {"id": "=it.id"}}}, "view[0].rows.item: needs 'cells'"),
+        ({"on_open": {"on": "open", "with": ["=sel"]}}, "unknown name 'sel'"),
+    ]:
+        with pytest.raises(AppError, match=re.escape(why)):
+            validate_app(shelf(**table))
+    validate_app(shelf())
+    validate_app(shelf(**no, **one, activate="double", rows={"each": "=shelf", "item": {"id": "=it.id", "cells": ["=it.cells"]}}))
+    old = Screen("t", {**counter(), "view": [{"type": "table", "columns": ["a"], "rows": [[1], [None]], "on_row": {"on": "reset"}}]}).frame["blocks"][0]
+    assert old == {"type": "table", "columns": ["a"], "rows": [[1], ["-"]], "on_row": {"on": "reset"}, "id": 0}      # no ids, no selected: as it was
+    new = Screen("t", shelf()).frame["blocks"][0]
+    assert new["rows"] == [["A"], ["B"], ["C"]] and new["ids"] == ["a", "b", "c"] and new["selected"] == 1 and new["on_select"] == {"on": "pick"}
+    for bad, why in [({"ids": [1]}, "ids is one value for each row"), ({"selected": 5}, "selected is the index of a row"), ({"selected": True}, "selected is the index"),
+                     ({"on_row": {"on": "a"}}, "used instead of on_row")]:
+        with pytest.raises(Exception, match=re.escape(why)):
+            validate_payload({"title": "T", "blocks": [{**new, **bad}]}, app=True)
+
+
+def test_a_payload_may_use_activate_but_not_the_keys_of_apps():
+    card = {"type": "table", "columns": ["a"], "rows": [[1]], "on_row": {"run": "ls"}}
+    validate_payload({"title": "T", "blocks": [{**card, "activate": "double"}]})
+    for extra, why in [({"on_select": {"run": "ls"}}, "for apps, not for a payload"), ({"selected": 0}, "for apps"), ({"ids": [1]}, "for apps"), ({"on_open": {"run": "ls"}}, "for apps"),
+                       ({"activate": "often"}, 'activate is "click" or "double"'), ({"on_row": None, "activate": "click"}, "needs on_row")]:
+        with pytest.raises(Exception, match=re.escape(why)):
+            validate_payload({"title": "T", "blocks": [{**card, "on_row": None, **extra} if "on_row" not in extra else {**card, **extra}]})
+
+
+def test_a_table_event_hands_over_the_id_picks_the_callback_by_the_open_flag_and_uses_the_frame_the_client_saw():
+    s = Screen("t", shelf())
+    first = s.frame["rev"]
+    s.inst.event(first, block=0, item=1)
+    assert s.inst.state["log"] == [["pick", "b", 1]] and s.frame["blocks"][0]["ids"] == ["c", "b", "a"] and s.frame["rev"] > first      # the click changed the rows
+    s.inst.event(first, block=0, item=0, open=True)           # the double-click of the row first pointed at, on the frame that was seen
+    assert s.inst.state["log"][-1] == ["open", "a"]
+    n = len(s.inst.state["log"])
+    for junk in ("yes", 1, [True], None, "true"):                # only True opens
+        s.inst.event(first, block=0, item=2, open=junk)
+    assert [e[0] for e in s.inst.state["log"][n:]] == ["pick"] * 5
+    assert s.inst.event(first, block=0, item=3, open=True) == [] and s.inst.event(99, block=0, item=0) == [] and len(s.inst.state["log"]) == n + 5
+    only = Screen("t", shelf(on_open=None))                      # a callback that is not there: ignored, not an error
+    only.inst.event(only.frame["rev"], block=0, item=0, open=True)
+    assert only.inst.state["log"] == [] and only.inst.error is None
+    plain = shelf(on_select=None, on_open=None, on_row={"on": "open", "with": ["=id"]}, rows=[["x"], {"id": 7, "cells": ["y"]}])
+    row = Screen("t", plain)
+    for item in (0, 1):
+        row.inst.event(row.frame["rev"], block=0, item=item, open=item == 1)    # on_row runs for either; a row with no id gives None
+    assert row.inst.state["log"] == [["open", None], ["open", 7]]
+
+
+def test_selected_is_an_id_or_an_index_and_the_first_match_wins():
+    def at(value, rows):
+        d = shelf()
+        d["state"].update(sel=value, shelf=rows)
+        f = Screen("t", d).frame
+        return f["blocks"][0].get("selected") if not f["error"] else f["error"]
+    ids = [{"id": i, "cells": [str(i)]} for i in ("a", "b", "b", 1, True)]
+    assert [at(v, ids) for v in ("a", "b", 1, 1.0, True, "zz", None, False)] == [0, 1, 3, 3, 4, None, None, None]
+    assert [at(v, [["p"], ["q"]]) for v in (0, 1, 1.0, 2, "1", True, None, -1)] == [0, 1, 1, None, None, None, None, None]      # no ids: an index
+    assert [at(v, [["p"], {"id": "k", "cells": ["q"]}]) for v in (1, "k")] == [None, 1]                                          # one id: ids it is
+    assert "not a list or an object" in at([1], ids) and "not a list or an object" in at({"a": 1}, ids)
+    assert "list of cells or" in at("a", [{"id": 1, "cells": ["x"], "more": 1}]) and "list of cells or" in at("a", [{"id": None, "cells": []}])
+
+
+def test_the_trial_fires_on_row_on_select_and_on_open_of_every_table_and_a_table_that_fails_is_reported(monkeypatch):
+    seen, real = [], Instance._call
+    monkeypatch.setattr(Instance, "_call", lambda self, name, args, origin, until=None: (origin == "event" and seen.append((name, args)), real(self, name, args, origin, until))[1])
+    noop = {"args": ["v"], "do": []}
+    tables = [{"type": "table", "columns": ["x"], "rows": [{"id": "a", "cells": ["A"]}], **t} for t in (
+        {"on_row": {"on": "r", "with": ["=id"]}, "activate": "click"}, {"on_row": {"on": "r", "with": ["=row[0]"]}},
+        {"on_select": {"on": "s", "with": ["=id"]}, "on_open": {"on": "o", "with": ["=id"]}}, {"on_select": {"on": "s", "with": ["=id"]}})]
+    assert trial(app(on={"r": noop, "s": noop, "o": noop}, view=tables)) == []
+    assert {(n, tuple(a)) for n, a in seen if n in "rso"} == {("o", ("a",)), ("r", ("A",)), ("r", ("a",)), ("s", ("a",))}
+    assert seen.count(("s", ["a"])) == seen.count(("o", ["a"]))      # the same call of two tables once
+    boom = {"args": ["v"], "do": [{"set": {"n": "=1 / 0"}}]}
+    found = trial(app(state={"n": 0}, on={"s": noop, "o": boom}, view=[tables[2]]))
+    assert found and found[0].startswith("with sample data: block 0 item 0: ")

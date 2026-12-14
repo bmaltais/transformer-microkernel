@@ -63,6 +63,8 @@ BLOCKS = {          # one block at its limits, 32 times (the most a view holds):
     "meters": {"type": "meters", "items": {"each": "=idx", "item": {"label": "=s[i]", "value": "=i / 1000", "text": "=t"}}},
     "buttons": {"type": "buttons", "columns": 12, "items": {"each": "=idx", "item": {"label": "=s[i]", "on_click": {"on": "pick", "with": ["=s[i]"]}}}},
     "table of each": {"type": "table", "columns": ["a"], "rows": {"each": "=idx", "item": ["=t"]}},
+    "table of ids": {"type": "table", "columns": ["a"], "rows": {"each": "=idx", "item": {"id": "=s[i]", "cells": ["=t"]}}, "selected": "=u",
+                     "on_select": {"on": "pick", "with": ["=id"]}, "on_open": {"on": "pick", "with": ["=id"]}},
     "table of lists": {"type": "table", "columns": ["a"], "rows": {"each": "=idx", "item": "=l"}},
     "series of each": {"type": "chart", "kind": "line", "labels": "=s", "series": {"each": "=idx", "item": {"name": "n", "values": "=l", "labels": "=l", "rows": "=rows"}}},
 }

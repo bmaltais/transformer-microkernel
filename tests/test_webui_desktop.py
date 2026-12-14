@@ -109,6 +109,21 @@ def test_a_card_opens_by_its_ui_and_its_click_goes_through_ui_event(site):
     assert post(ui, "desk_open", {"name": "ui:u999"})[0] == 400
 
 
+def test_the_open_flag_of_an_event_is_a_bool_or_absent_and_reaches_the_app(site):
+    w, ui = site
+    defn = {"title": "Rows", "state": {"log": []}, "on": {"pick": {"args": ["id"], "do": [{"set": {"log": "=push(log, ['pick', id], 9)"}}]},
+                                                          "open": {"args": ["id"], "do": [{"set": {"log": "=push(log, ['open', id], 9)"}}]}},
+            "view": [{"type": "table", "columns": ["a"], "rows": [{"id": "x", "cells": ["X"]}], "on_select": {"on": "pick", "with": ["=id"]},
+                      "on_open": {"on": "open", "with": ["=id"]}}]}
+    w.ui.put_app("rows", defn, "user")
+    wid = post(ui, "desk_open", {"name": "rows"})[2]["win"]
+    body = {"win": wid, "rev": w.win(wid)["frame"]["rev"], "block": 0, "item": 0}
+    for bad in ("yes", 1, None, [True]):
+        assert post(ui, "desk_event", {**body, "open": bad})[0] == 400
+    assert [post(ui, "desk_event", {**body, **extra})[0] for extra in ({}, {"open": False}, {"open": True})] == [200, 200, 200]
+    assert w.desk._wins[wid].inst.state["log"] == [["pick", "x"], ["pick", "x"], ["open", "x"]]
+
+
 # ---- what a page may send: only ids, indexes, keys and plain values -----------------------------------------------------------------------
 BAD = [
     ("desk_open", {}), ("desk_open", {"name": 5}), ("desk_open", {"name": "calc; rm x"}), ("desk_open", {"name": "Calc"}), ("desk_open", {"name": "pin:"}),

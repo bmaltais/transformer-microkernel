@@ -369,7 +369,7 @@ function paintEmpty() {
   $("app").classList.toggle("has-ui", any);
 }
 
-// ctx (set by the page): {title, fire(block, item, values), byIndex}. A callback of a block is chosen by an index (a table row of an app, a
+// ctx (set by the page): {title, fire(block, item, values, extra), byIndex, rev()}. A callback of a block is chosen by an index (a table row of an app, a
 // buttons item) or by a name (an html block), and a form or a card's table row gives its values: a block never names a command.
 // A renderer may leave `_patch(b)` on its element: the desktop's windows (desktop.js) update it in place when a frame brings the same type.
 const TONES = ["accent", "ok", "warn", "err", "dim"];
@@ -395,7 +395,7 @@ function makeBlock(b, i, ctx) {
     case "display": return display(b);
     case "meters": return meters(b);
     case "buttons": return buttons(b, (k) => ctx.fire(i, k, {}));
-    case "table": return table(b, (values, k) => (ctx.byIndex ? ctx.fire(i, k, {}) : ctx.fire(i, null, values)));
+    case "table": return table(b, (values, k, extra) => (ctx.byIndex ? ctx.fire(i, k, {}, extra) : ctx.fire(i, null, values)), { rev: ctx.rev });
     case "chart": return chart(b, ctx.fit ? { fit: true } : {});
     case "form": return form(b, (values) => ctx.fire(i, null, values));
     case "button": {
@@ -490,35 +490,59 @@ function cell(v, num) {
 }
 
 // opt.num: the right-aligned columns when their cells are text (units); never read from a payload.
-// onRow(values, index) runs a row when the block has an `on_row` (a frame may add or drop it); `_patch(b)` keeps the table, its scroll and its rows,
-// and changes only the cells that differ.
+// onRow(values, index, extra) runs a row when the block has an `on_row` (a frame may add or drop it); `_patch(b)` keeps the table, its scroll and its rows,
+// and changes only the cells that differ. A table with `activate`, `on_select` or `on_open` is new-style, decided from the block as it is when the person acts:
+// the first click of a chain runs the one-click callback (on_select, or on_row when activate is "click"), the second the double-click one (on_open, or on_row
+// when it is "double") for the row the first click was on, with the rev it saw (extra: {open, rev}); Enter runs on_open if there is one, else the one-click
+// callback, Space the other way round. One with only `on_row` runs on one click, as ever. The row `selected` has the class `sel` and aria-current.
 function table(b, onRow, opt = {}) {
   const head = h("thead"), body = h("tbody"), wrap = h("div", { class: "tablewrap" }, h("table", { class: "data" }, head, body));
-  let cols = null;
+  let cols = null, seen = null;
   const isNum = (k) => (opt.num ? opt.num.includes(k) : typeof b.rows[0]?.[k] === "number");
-  const live = () => !!onRow && !!b.on_row;
+  const fresh = () => !!(b.activate || b.on_select || b.on_open);
+  const live = () => !!onRow && !!(b.on_row || b.on_select || b.on_open);
+  const hint = () => !fresh() || b.activate === "click" ? "Click or press Enter to run" : b.activate === "double" ? "Double-click or press Enter to run"
+    : b.on_select && b.on_open ? "Click to select, double-click or press Enter to open" : b.on_select ? "Click or press Enter to select" : "Double-click or press Enter to open";
+  const go = (r, k, extra) => {
+    const values = {};
+    r.forEach((v, c) => { values[c] = v; values[b.columns[c]] = v; });
+    onRow(values, k, extra);
+  };
   const row = () => {
     const tr = h("tr");
-    const go = () => {
+    tr.addEventListener("click", (e) => {
       if (!live()) return;
-      const values = {};
-      tr._r.forEach((v, k) => { values[k] = v; values[b.columns[k]] = v; });
-      onRow(values, tr._k);
-    };
-    tr.addEventListener("click", go);
-    tr.addEventListener("keydown", (e) => { if (live() && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); go(); } });
+      if (!fresh()) return go(tr._r, tr._k);
+      const one = !!b.on_select || b.activate === "click", two = !!b.on_open || b.activate === "double", was = seen;
+      seen = null;
+      if (e.detail === 2 && was && Date.now() - was.t < 1000) { if (two) go(was.r, was.k, { open: true, rev: was.rev }); }      // the row first pointed at, on the frame seen then
+      else if (e.detail <= 2) {
+        seen = { r: tr._r, k: tr._k, rev: opt.rev && opt.rev(), t: Date.now() };
+        if (one) go(tr._r, tr._k, { open: false, rev: seen.rev });
+      }
+    });
+    tr.addEventListener("mousedown", (e) => { if (e.detail > 1 && live() && fresh()) e.preventDefault(); });      // a double-click selects no word
+    tr.addEventListener("keydown", (e) => {
+      if (!live() || (e.key !== "Enter" && e.key !== " ")) return;
+      e.preventDefault();
+      go(tr._r, tr._k, fresh() ? { open: e.key === "Enter" ? !!b.on_open : !b.on_select, rev: opt.rev && opt.rev() } : undefined);
+    });
     return tr;
   };
   const dress = (tr) => {
     const on = live();
-    if (tr.classList.contains("click") === on) return;
-    tr.classList.toggle("click", on);
-    if (on) { tr.tabIndex = 0; tr.title = "Click or press Enter to run"; } else { tr.removeAttribute("tabindex"); tr.removeAttribute("title"); }
+    if (tr.classList.contains("click") !== on) {
+      tr.classList.toggle("click", on);
+      if (on) tr.tabIndex = 0; else { tr.removeAttribute("tabindex"); tr.removeAttribute("title"); }
+    }
+    if (on && tr.title !== hint()) tr.title = hint();
   };
   const fill = (tr, r, k) => {
     tr._r = r;
     tr._k = k;
     dress(tr);
+    const on = b.selected === k;
+    if (tr.classList.contains("sel") !== on) { tr.classList.toggle("sel", on); if (on) tr.setAttribute("aria-current", "true"); else tr.removeAttribute("aria-current"); }
     while (tr.children.length > r.length) tr.lastChild.remove();
     r.forEach((v, c) => {
       const text = v == null ? "" : String(v), cls = typeof v === "number" || isNum(c) ? "num" : text.length > 40 && text.includes(" ") ? "long" : "";

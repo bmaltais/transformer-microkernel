@@ -17,9 +17,16 @@ Steps (at most 50 per event, `if` nested 5 deep): {"set": {var: value|"=expr"}} 
 Keys: one printable character ("7", "+", "/"), ctrl+x, or enter backspace delete tab space up down left right home end pageup pagedown.
 View: a list of blocks of ui_schema (not html), any value may be an expression; "show": "=expr" hides a block, "span": 1..12.
   {"each": "=list", "item": template} makes a list of the first 200 items: the template sees `it` and `i`. A text value that is a number or None is shown as text or "-".
-  Callbacks are {"on": handler, "with": [values]}: in a button or buttons item the values are computed with the frame; in a table's on_row they
-  see `row` (the cells) and `i`; in a form's submit the field values by name. A client names a block id and an item, row or key: never a command.
+  Callbacks are {"on": handler, "with": [values]}: in a button or buttons item the values are computed with the frame; in a table's on_row, on_select and
+  on_open they see `row` (the cells), `i`, `now` and `id` (the row's id, or None); in a form's submit the field values by name. A client names a block id
+  and an item, row or key: never a command.
+  A table: {"columns", "rows", "on_row"?, "activate"?: "click"|"double", "on_select"?, "on_open"?, "selected"?}. A row is a list of cells or {"id": number|text,
+  "cells": [cells]}: the id is never drawn. on_row runs on a click in the browser and on a second click on the row in the terminal, unless "activate" says "click"
+  (one) or "double" (two) for both. on_select (one click, Space) and on_open (double-click, Enter) take its place and are refused beside on_row. "selected" is the
+  id of the row to highlight (its index when no row has an id; None or no match: none; a list is an error). Both frontends send only the row's index, the
+  frame's rev and whether it is a double-click (`open`): the id and the cells come from our copy of that frame.
 A frame is {"title", "blocks" (each with "id": its place in the view), "keys", "error", "rev"}; the last 8 are kept and an event on an older one is ignored.
+A table of a frame keeps rows as cell lists, and adds "ids" (one per row, None where it has none) when a row has an id and "selected" (an index) when one is.
 Work is paid for by one `Fuel` (tmk/uiexpr.py) for each event and each frame, evaluation, render and the copies `_tidy` makes alike, and by one CPU budget for the quiet
 reads of one host call (`result(until=)`); a trial's own limit is `cap`. A definition does at most that, whatever it holds.
 
@@ -248,8 +255,8 @@ class _Check:
                     _fail(where, "each needs an expression")
                 return self.walk(v["item"], names | {"it", "i"}, f"{where}.item", fields)
             for k, x in v.items():
-                if k in ("on_click", "on_row", "submit"):
-                    self.callback(x, names if k == "on_click" else {"row", "i", "now"} if k == "on_row" else {*fields, "now"}, f"{where}.{k}")
+                if k in ("on_click", "on_row", "on_select", "on_open", "submit"):
+                    self.callback(x, names if k == "on_click" else {*fields, "now"} if k == "submit" else {"row", "i", "now", "id"}, f"{where}.{k}")
                 else:
                     self.walk(x, names, f"{where}.{k}", fields)
 
@@ -288,6 +295,8 @@ class _Check:
             if "span" in b and not (isinstance(b["span"], int) and not isinstance(b["span"], bool) and 1 <= b["span"] <= 12):
                 _fail(w, "span is a whole number from 1 to 12")
             fields = set()
+            if t == "table":
+                self.table(b, w)
             if t == "form":
                 fs = b.get("fields")
                 names = [f.get("name") for f in fs if isinstance(f, dict)] if isinstance(fs, list) else []
@@ -295,6 +304,22 @@ class _Check:
                     _var(n, f"{w}.fields")      # before the set: an unhashable name would be a TypeError, not a sentence
                 fields = set(names)
             self.walk({k: x for k, x in b.items() if k not in ("type", "show", "span")}, self.names, w, fields)
+
+    def table(self, b, w):
+        """The combinations of a table's callbacks and `activate`, and the row objects written out in `rows` (or as the `item` of an `each`)."""
+        try:
+            ui_schema.table_keys(b, w)
+        except ui_schema.UIError as e:
+            raise AppError(str(e)) from None
+        rows = b.get("rows")
+        each = isinstance(rows, dict) and "each" in rows
+        for where, r in [(f"{w}.rows.item", rows.get("item"))] if each else [(f"{w}.rows[{n}]", r) for n, r in enumerate(rows if isinstance(rows, list) else [])]:
+            if isinstance(r, dict):
+                _only(r, {"id", "cells"}, where, ("id", "cells"))
+                if not (is_expr(r["id"]) or isinstance(r["id"], (str, int, float, bool))):
+                    _fail(where, "id is a number or text")
+                if not (isinstance(r["cells"], list) or is_expr(r["cells"])):
+                    _fail(where, "cells is a list")
 
     def keys(self):
         keys = self.d.get("keys", {})
@@ -376,6 +401,35 @@ def _clean(v, left, d=0):
     return None
 
 
+def _rows(out, fuel):
+    """A rendered table as a frame carries it: `rows` as cell lists, `ids` beside them when a row has an id (None for one that has none), `selected` as the
+    index of the first row whose id (its position when no row has an id) is the value of `selected` (a bool never equals a number), and no key when none is.
+    A row object that is not {"id", "cells"} or a `selected` that is a list is a UIError: the frame is not drawn, and a trial reports it."""
+    rows, sel = out["rows"], out.pop("selected", None)
+    fuel.spend(len(rows) // 8 + 1)
+    ids, cells = [], []
+    for n, r in enumerate(rows):
+        if isinstance(r, dict):
+            if set(r) != {"id", "cells"} or not isinstance(r["cells"], list) or not isinstance(r["id"], (str, int, float, bool)):
+                raise ui_schema.UIError(f'row {n} of a table is a list of cells or {{"id": number or text, "cells": [cells]}}')
+            r, i = r["cells"], r["id"]
+        else:
+            i = None
+        ids.append(i)
+        cells.append(r)
+    out["rows"] = cells
+    if any(i is not None for i in ids):
+        out["ids"] = ids
+    if isinstance(sel, (list, dict)):
+        raise ui_schema.UIError("selected is the id of a row or its position, not a list or an object")
+    if sel is not None:
+        keys = out.get("ids") or range(len(cells))
+        fuel.spend(len(cells) // 8 + sum(len(k) // 64 for k in keys if isinstance(k, str)) + len(str(sel)) // 64)
+        at = next((n for n, k in enumerate(keys) if k == sel and isinstance(k, bool) == isinstance(sel, bool)), None)
+        if at is not None:
+            out["selected"] = at
+
+
 def _tidy(out, fuel):
     """A rendered dict with text where text belongs: a number or None in text, sub, label or name becomes text or "-". The lists it copies are
     charged to `fuel` (before the copy) by what they hold."""
@@ -386,6 +440,8 @@ def _tidy(out, fuel):
         fuel.spend(len(out["labels"]) // 8 + 1)
         out["labels"] = [x if isinstance(x, (str, list, dict)) else "-" if x is None else as_text(x) for x in out["labels"]]
     if isinstance(out.get("rows"), list):
+        if out.get("type") == "table":
+            _rows(out, fuel)
         fuel.spend(len(out["rows"]) // 8 + sum(len(r) for r in out["rows"] if isinstance(r, list)) // 16 + 1)
         out["rows"] = [[("-" if c is None else c) for c in r] if isinstance(r, list) else r for r in out["rows"]]
     return out
@@ -487,9 +543,10 @@ class Instance:
             h = self.defn.get("on", {}).get("ready")
             return self._call("ready", [var] if h and h.get("args") else [], "tick", until) if h else []
 
-    def event(self, rev, block=None, item=None, key=None, values=None) -> list:
+    def event(self, rev, block=None, item=None, key=None, values=None, open=False) -> list:
         """A click, a row, a form submit or a key. The callback comes from the frame the client saw (`rev`), the values from our own copy of it:
-        a stale rev, an id that is not in that frame, an item out of range, a key the app does not map are ignored."""
+        a stale rev, an id that is not in that frame, an item out of range, a key the app does not map are ignored. `open`: the row was double-clicked
+        or opened with Enter (on_open instead of on_select; a table with on_row runs it either way); anything but True is a plain click."""
         with self._lock:
             if self._closed:
                 return []
@@ -497,7 +554,7 @@ class Instance:
                 if key is not None:
                     call = self.defn.get("keys", {}).get(key) if isinstance(key, str) else None
                     return self._call(call[0], call[1:], "event") if call else []
-                return self._click(rev, block, item, values)
+                return self._click(rev, block, item, values, open is True)
             except ExprError as e:
                 return self._fail("event", e)
 
@@ -667,7 +724,7 @@ class Instance:
         return state, effects
 
     # -- events from a client
-    def _click(self, rev, block, item, values):
+    def _click(self, rev, block, item, values, open=False):
         frame = self._frames.get(rev) if isinstance(rev, int) and not isinstance(rev, bool) else None
         if frame is None or not isinstance(block, int) or isinstance(block, bool):
             return []
@@ -676,15 +733,16 @@ class Instance:
             return []
         b, tpl = frame["blocks"][pos], self.defn["view"][block]
         payload = {"title": frame["title"], "blocks": frame["blocks"]}
-        names = {"now": self._clock()}
+        names, which = {"now": self._clock()}, "on_row"
         try:
             if b["type"] == "buttons":
                 cb = ui_schema.callback_of(payload, pos, item)
             elif b["type"] == "table":
-                if not (isinstance(item, int) and not isinstance(item, bool) and 0 <= item < len(b["rows"])):
+                which = "on_row" if "on_row" in b else "on_open" if open else "on_select"
+                if not (isinstance(item, int) and not isinstance(item, bool) and 0 <= item < len(b["rows"]) and b.get(which)):
                     return []
-                cb = ui_schema.callback_of(payload, pos)
-                names.update(row=b["rows"][item], i=item)
+                cb = b[which]
+                names.update(row=b["rows"][item], i=item, id=(b.get("ids") or [None] * len(b["rows"]))[item])
             elif b["type"] == "form":
                 cb = ui_schema.callback_of(payload, pos)
                 sent = values if isinstance(values, dict) else {}
@@ -694,7 +752,7 @@ class Instance:
         except ui_schema.UIError:
             return []
         if b["type"] in ("table", "form"):     # the values are computed now, from the cells or fields, not carried by the frame
-            call = tpl["on_row" if b["type"] == "table" else "submit"]
+            call = tpl["submit" if b["type"] == "form" else which]
             fuel = self._fuel()
             args = [evaluate(w, names, fuel) if is_expr(w) else w for w in call.get("with", [])]
         else:
@@ -715,7 +773,7 @@ class Instance:
             return [self._render(v["item"], ChainMap({"it": it, "i": n}, env), fuel) for n, it in enumerate((src if isinstance(src, list) else [])[:EACH_MAX])]
         out = {}
         for k, x in v.items():
-            if k in ("on_row", "submit"):
+            if k in ("on_row", "on_select", "on_open", "submit"):
                 out[k] = {"on": x["on"]}
             elif k == "on_click":
                 out[k] = {"on": x["on"], "with": [self._render(w, env, fuel) for w in x.get("with", [])]}
@@ -769,7 +827,8 @@ class _TooLong(Exception):
 
 
 def _actions(frame, defn):
-    """Every way a user can act on this frame, one per distinct (handler, arguments): each button, the first row of a table, each form, each key.
+    """Every way a user can act on this frame, one per distinct (handler, arguments): each button, the first row of a table (with each callback it has:
+    on_row, on_select, on_open, told apart by the call as the definition wrote it, `with` included), each form, each key.
     256 buttons that call the same thing prove no more than one, and at most ACTIONS_MAX are tried."""
     acts, seen = [], set()
 
@@ -782,8 +841,10 @@ def _actions(frame, defn):
         if b["type"] == "buttons":
             for n, item in enumerate(b["items"]):
                 add({"block": b["id"], "item": n}, item.get("on_click"))
-        elif b["type"] == "table" and b["rows"] and b.get("on_row"):
-            add({"block": b["id"], "item": 0}, b["on_row"])
+        elif b["type"] == "table" and b["rows"]:
+            for k in ("on_row", "on_select", "on_open"):
+                if b.get(k):
+                    add({"block": b["id"], "item": 0, **({"open": True} if k == "on_open" else {})}, defn["view"][b["id"]][k])
         elif b["type"] in ("form", "button"):
             add({"block": b["id"]}, b.get("submit") or b.get("on_click"))
     for k, call in defn.get("keys", {}).items():
@@ -911,7 +972,8 @@ col sort(rows,i,desc) filter(rows,i,text) get(x,k,d) keys if_none(x,d). A missin
 Steps: {"set": {var: value|"=expr"}} (declared state only) | {"if": "=expr", "then": [...], "else"?: [...]} | {"run": "cmd {var}", "into": var} a quiet read (reads only: no > or <, tc tas persist write post; its text goes to var, then ready runs) | {"run": "cmd"} a visible line | {"ask": "text {var}"} |
 {"ask": "text {var}", "into": var} a question of its own: the brain's last say, which may fetch a page, goes to var, then ready runs; this is how an app shows something from the web in its window (ask for the form: "the number only") | {"open": app} | {"close": true}. tick and start (runs at open) may only set, if and run with into; ready only set and if. {var} is state or an argument, without shell characters.
 View blocks are those of UI above, never html, with expressions in any value; "show": "=expr" hides one. {"each": "=list", "item": template} (it, i) stands only where a list is expected inside a block (its items or rows), never as a block of the view. Callbacks are
-{"on": handler, "with": [values]}; a table's on_row sees row and i, a form's submit its field names. A field with no "value" is empty again once the app took the form without an error.
+{"on": handler, "with": [values]}; a table's on_row, on_select and on_open see row, i, id and now, a form's submit its field names. A field with no "value" is empty again once the app took the form without an error.
+A table's row is a list of cells or {"id": x, "cells": [...]} (the id is never shown); "selected": "=id" highlights that row (an index when no row has an id). on_row runs on one click in the browser but two in the terminal: write "activate": "click" or "double" to have both the same. For a click to select and a double-click or Enter to open, give on_select and on_open instead of on_row.
 Sources, bound by name in "data": host.cpu {total,cores,load,freq,name} host.mem {total,used,available,percent,swap_total,swap_used,swap_percent} host.disk {total,used,percent,read,write}
 host.net {up,down,sent,received} host.procs [[pid,name,cpu,rss]] host.gpu {name,percent,mem_used,mem_total,temp,power} host.info {name,system,uptime} tmk.telemetry tmk.stats; any value may be None.
 An app that binds host.* can neither ask nor run a visible line. Example (valid):

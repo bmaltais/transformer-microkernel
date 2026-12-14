@@ -53,6 +53,19 @@ def test_every_example_compiles_and_passes_its_tests(name, policy):
     assert spec.name == name and spec.tests >= 5
 
 
+def test_the_books_example_draws_its_rows_with_hidden_ids_in_title_order_and_the_selected_one_flips():
+    from tmk.apps import Instance
+    inst = Instance("books", load(EXAMPLES / "books", P.DEV).definition)
+    inst.start({})
+    table = inst.frame()["blocks"][0]
+    assert [r[0] for r in table["rows"]] == ["Dune", "Kindred", "Neuromancer", "Solaris"] and table["ids"] == [1, 3, 4, 2] and table["selected"] == 1
+    assert all(len(r) == 3 for r in table["rows"]) and table["rows"][0][2] == "yes"
+    inst.event(inst.frame()["rev"], block=0, item=2)                                    # a click on Neuromancer selects it
+    inst.event(inst.frame()["rev"], block=0, item=2, open=True)                         # a double-click on it marks it read
+    table = inst.frame()["blocks"][0]
+    assert table["selected"] == 2 and [r[2] for r in table["rows"]] == ["yes", "-", "yes", "-"]
+
+
 def test_the_calc_folder_compiles_into_exactly_the_bundled_calculator():
     assert same_json(load(EXAMPLES / "calc", P.DEV).definition, bundled()["calc"])
 
