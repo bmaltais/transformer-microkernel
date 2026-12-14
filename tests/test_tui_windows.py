@@ -622,7 +622,10 @@ MAIN_HELP_ROWS = (   # tmk/panels.py HELP_ROWS on origin/main
 
 def intended(name: str, text: str, desktop: bool) -> str:
     """What main showed, with the changes a screen with no layers is meant to show: F6 to F9 are keys (they open nothing but F6 with a desktop),
-    and with a desktop the key bar has the F6 Apps entry."""
+    with a desktop the key bar has the F6 Apps entry, and the prompt's hint names Shift+Enter."""
+    text = text.replace("Enter sends, Tab completes, Ctrl+R searches history, Ctrl+C cancels, F1 help",      # the composer's hint (tmk/tui.py HELP)
+                        "Enter sends, Shift+Enter newline, Tab completes, Ctrl+R searches, Ctrl+C cancels, F1 help"
+                        ).replace("Enter sends, Tab completes, F1 help", "Enter sends, Shift+Enter newline, F1 help")
     if name == "bindings":
         return text + " f6 f7 f8 f9"
     if desktop:
@@ -665,7 +668,7 @@ def test_with_no_layers_the_screen_is_the_one_on_main_but_for_the_apps_entry_and
 def test_the_help_of_main_is_kept_with_the_f6_row_and_the_window_keys_added():
     now = dict(panels.HELP_ROWS)
     assert [t for t, _ in panels.HELP_ROWS if t not in dict(MAIN_HELP_ROWS)] == ["Windows"]
-    assert [t for t, r in MAIN_HELP_ROWS if now[t] != r] == ["Function keys"]      # the only group of main that changed ...
+    assert [t for t, r in MAIN_HELP_ROWS if now[t] != r] == ["Function keys", "Editing", "History", "Attachments"]      # the groups that changed: F6, and the composer (#41) ...
     keys = now["Function keys"]
     assert [r for r in keys if r[0] != "F6"] == list(MAIN_HELP_ROWS[0][1]) and keys[5][0] == "F6"      # ... by one row, after F5
 
