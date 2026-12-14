@@ -577,9 +577,9 @@ def resplice_journal(txt, binp, alloc, ksyms, journal):
         elif kind == "wfs":
             new = wfs_program(new, ksyms, t["path"], bytes.fromhex(t["data"]))
         elif kind == "tas":
-            from .tas import frame_program, parse_frame
+            from .tas import frame_program, parse_frame, typed
 
-            new = frame_program(new, ksyms, parse_frame(t["frame"]))
+            new = frame_program(new, ksyms, parse_frame(t["frame"]), typed(t))
         else:
             raise RuntimeError(f"unknown ext_tools entry kind {kind}")
     edits = _rows_multi(prog, new)   # append + one base-stub mutation, all regions in one shot
@@ -612,6 +612,8 @@ def verify_append(prog_old, prog_new):
             raise RuntimeError(f"invalid op {op} at {i}")
         if op in IMM_OPS and sum(b << (8 * j) for j, b in enumerate(prog_new[i]["bytes"])) >= 1 << 16:
             raise RuntimeError(f"P1: immediate >= 2^16 at {i}")
+        if op == "local.addi" and prog_new[i]["bytes"][3] >= 64:
+            raise RuntimeError(f"local {prog_new[i]['bytes'][3]} >= 64 at {i}")
     return True
 
 

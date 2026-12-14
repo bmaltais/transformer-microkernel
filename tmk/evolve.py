@@ -1802,7 +1802,7 @@ class EvolvingShell:
         """M6: splice a tool assembled INSIDE the weights by the 'tas' builtin (no host C compiler). `extra`: more keys for the
         journal entry (the Tiny C source, a tag, the `usage` that userfs.check_tool accepted: a kill after the splice loses no
         description). `by` is who asked, for the manifest of user-code.tmk."""
-        from .tas import frame_program, parse_frame
+        from .tas import frame_program, parse_frame, typed
 
         try:
             fr = parse_frame(frame_text)
@@ -1819,7 +1819,7 @@ class EvolvingShell:
             return rec
 
         def build(prog, ks):
-            return frame_program(prog, ks, fr)
+            return frame_program(prog, ks, fr, typed(extra))
 
         return self._splice("tas", fr["name"], build, (fr["name"] + "\n", dry_run_ok),
                             {"kind": "tas", "name": fr["name"], "frame": frame_text, **(extra or {})}, by)

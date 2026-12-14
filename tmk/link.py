@@ -174,7 +174,8 @@ def link_program(wasm_path):
         return st - n_cut if st >= e else st
 
     ksyms = {"ext_dispatch": F0, "stub": F0 + 1, "guard": F0 + 3,
-             "funcs": {n: {"pc": pc_of(fi), "nparams": ext[fi][2]} for n, fi in exports.items() if fi != main}}
+             "funcs": {n: {"pc": pc_of(fi), "nparams": ext[fi][2], "nresults": len(mod.types[mod.func_type_indices[fi]].results)}
+                       for n, fi in exports.items() if fi != main}}
     return final, input_base, ksyms
 
 

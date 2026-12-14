@@ -53,7 +53,7 @@ def _ins(*items):
 
 
 def _verify(*items):
-    return T.verify_body(_ins(*items), {"funcs": {"tmk_putc": {"pc": 0}}})
+    return T.verify_body(_ins(*items), {"funcs": {"tmk_putc": {"pc": 0, "nparams": 1, "nresults": 0}}})
 
 
 def _R(i, start):
@@ -61,15 +61,15 @@ def _R(i, start):
 
 
 def test_verifier_accepts_several_functions_and_old_single_frames():
-    _verify(("i32.const", 0), ("call", 2), ("drop", 0), _R(3, 0), ("local.set", 0), ("local.get", 0), _R(6, 4))   # call at pc 1 -> the start at 4
+    _verify(("i32.const", 0), ("call", 1), _R(2, 0), ("local.set", 0), ("local.get", 0), _R(5, 3))   # call at pc 1 -> the start at 3, one parameter, one result
     _verify(("i32.const", 0), _R(1, 0))
 
 
 @pytest.mark.parametrize("prog,why", [
     ([("i32.const", 0), ("call", 3), _R(2, 0), ("local.set", 0), ("local.get", 0), ("drop", 0), _R(6, 3)], "function start"),   # call into the middle
     ([("br_if", 3), ("i32.const", 0), _R(2, 0), ("local.set", 0), ("local.get", 0), _R(5, 3)], "leaves its function"),         # branch across
-    ([("i32.const", 0), _R(1, 0), ("local.set", 0), _R(3, 2), _R(4, 0)], "not ~"),                                             # wrong start
-    ([("i32.const", 0), ("drop", 0), ("local.set", 0), _R(3, 2)], "falls through"),                                            # into a function
+    ([("i32.const", 0), _R(1, 0), ("local.set", 0), ("local.get", 0), _R(4, 2), _R(5, 0)], "not ~"),                          # wrong start
+    ([("i32.const", 0), ("drop", 0), ("local.set", 0), ("local.get", 0), _R(4, 2)], "falls through"),                          # into a function
 ])
 def test_verifier_rejects_broken_function_structure(prog, why):
     with pytest.raises(ValueError, match=why):
@@ -138,9 +138,9 @@ def test_tas_a_thousand_instructions_and_three_hundred_labels(sess):
     """A thousand instructions and 300 labels: far past the old limits of 200 and 64, in one turn."""
     n = 300
     lines = [".tool wide", "i32.const 0", "local.set 0"] + [x for k in range(n) for x in (f"lab{k}:", "local.get 0", "i32.const 1", "i32.add", "local.set 0")]
-    lines += [f"br_if lab{k}" for k in (0, n - 1)] + ["local.get 0", "call tmk_puti", "i32.const 10", "call tmk_putc", "i32.const 0", "return"]
+    lines += [x for k in (0, n - 1) for x in ("i32.const 0", f"br_if lab{k}")] + ["local.get 0", "call tmk_puti", "i32.const 10", "call tmk_putc", "i32.const 0", "return"]
     st = _tas(sess, "wide", lines)
-    assert st["generated_tokens"] < 45_000_000 and st["tas"]["pass"], st.get("tas")
+    assert st["generated_tokens"] < 45_000_000 and st["tas"]["pass"], st.get("tas", {}).get("reason") or st["tas"]
 
 
 @built

@@ -186,7 +186,7 @@ def test_the_mnemonic_chain_matches_the_host_tables():
         for ch in name.encode():
             want = want + want + ch
         assert int(h) == want and int(op, 16) == OPBYTE[name], name
-        assert int(cls) == {"call": 3, "br": 2, "br_if": 2, "return": 4}.get(name, 1 if name in IMM_OPS or name == "i32.const" else 0), name
+        assert int(cls) == {"call": 3, "br": 2, "br_if": 2, "return": 4, "local.addi": 5}.get(name, 1 if name in IMM_OPS or name == "i32.const" else 0), name
     assert [r[3] for r in rows][:4] == ["i32.const", "local.get", "call", "local.set"]   # the ops a compiler emits most come first
 
 
@@ -202,7 +202,9 @@ def test_verifier_takes_a_full_frame_in_well_under_a_second():
             i = f * per + c
             if c == per - 1:
                 ins.append(("return", (~(i - starts[f])) & 0xFFFFFFFF, None))
-            elif c % 2 == 0 and f + 1 < nf:
+            elif c % 2:
+                ins.append(("drop", 0, None))
+            elif c % 4 == 0 and f + 1 < nf:   # a value, then dropped; the last one is the result
                 ins.append(("call", (starts[f + 1] - i - 1) & 0xFFFFFFFF, None))
             else:
                 ins.append(("i32.const", 1, None))
