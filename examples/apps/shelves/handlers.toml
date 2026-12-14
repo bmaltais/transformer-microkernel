@@ -1,0 +1,31 @@
+# Each handler gets an id: of a shelf or of a book, never its place in what the window shows (a shut shelf hides the shelves under it, and the table
+# follows the shelf that is selected), so the app never has to count what it drew.
+
+# A click on a shelf selects it. The table shows its books, so the book that was selected is gone.
+[on.pick]
+args = ["id"]
+do = [ { set = { sel = "=id", book = 0 } } ]
+
+# The arrow of a shelf (or Right and Left) opens or shuts it. The selected shelf may lie under the one that shuts: then the shut one takes the selection,
+# as in a file manager, because the selected shelf would be out of sight.
+[on.toggle]
+args = ["id"]
+do = [
+  { set = { opened = "=slice(opened, 0, id - 1) + [not opened[id - 1]] + slice(opened, id)" } },
+  { if = "=not opened[id - 1] and id < sel and sel <= id + shelves[id - 1].size", then = [ { set = { sel = "=id", book = 0 } } ] },
+]
+
+# One click on a book selects it, a double-click (or Enter) selects it and opens the preview.
+[on.choose]
+args = ["id"]
+do = [ { set = { book = "=id" } } ]
+
+[on.look]
+args = ["id"]
+do = [ { set = { book = "=id", preview = true } } ]
+
+[on.preview]
+do = [ { set = { preview = "=not preview" } } ]
+
+[on.deselect]
+do = [ { set = { book = 0 } } ]

@@ -1,0 +1,83 @@
+# The library. The tree and the table are drawn from this: nothing here is read from a file or the network.
+#
+# A shelf's id is its place in the list, from 1 (the tree never draws it, a click names the shelf by it). `depth` is how far in it sits, `size` how many shelves lie under it
+# (the ones that follow it and are deeper), `opened` says for each shelf whether its shelves show. A book's id is 101 and up, in the order of its shelf: no shelf has an id that a book has, so `{click 2}` in tests.spec names one block.
+
+[state]
+sel = 2                                   # the selected shelf (an id)
+book = 0                                   # the selected book of that shelf (0: none; the first book of a shelf is 101)
+preview = false                           # the preview column is open
+opened = [ true, false, false, false, false, false, false, false ]
+
+[[state.shelves]]
+name = "Fiction"
+depth = 0
+size = 2
+books = [
+  { title = "Ficciones", author = "Jorge Luis Borges", year = 1944, note = "Short stories of libraries, mirrors and labyrinths." },
+  { title = "The Aleph", author = "Jorge Luis Borges", year = 1949, note = "More stories; the title one holds every point of the universe." },
+]
+
+[[state.shelves]]
+name = "Novels"
+depth = 1
+size = 0
+books = [
+  { title = "Dune", author = "Frank Herbert", year = 1965, note = "A desert planet, a spice and a prophecy." },
+  { title = "Kindred", author = "Octavia Butler", year = 1979, note = "A woman is pulled back to a plantation in the antebellum South." },
+  { title = "Solaris", author = "Stanislaw Lem", year = 1961, note = "A living ocean that answers back." },
+]
+
+[[state.shelves]]
+name = "Poetry"
+depth = 1
+size = 0
+books = [
+  { title = "Leaves of Grass", author = "Walt Whitman", year = 1855, note = "One book of poems that its author kept rewriting." },
+  { title = "Ariel", author = "Sylvia Plath", year = 1965, note = "Poems from the last months of her life." },
+]
+
+[[state.shelves]]
+name = "Science"
+depth = 0
+size = 4
+books = [
+  { title = "The Selfish Gene", author = "Richard Dawkins", year = 1976, note = "Evolution seen from the genes' side." },
+  { title = "Cosmos", author = "Carl Sagan", year = 1980, note = "A tour of the universe, from atoms to galaxies." },
+]
+
+[[state.shelves]]
+name = "Physics"
+depth = 1
+size = 1
+books = [
+  { title = "Six Easy Pieces", author = "Richard Feynman", year = 1994, note = "Six lectures chosen for readers who are not physicists." },
+  { title = "The Feynman Lectures", author = "Richard Feynman", year = 1964, note = "An introductory course in physics, from motion to quantum behaviour." },
+]
+
+[[state.shelves]]
+name = "Quantum"
+depth = 2
+size = 0
+books = [
+  { title = "QED", author = "Richard Feynman", year = 1985, note = "Light and matter explained with arrows and no equations." },
+  { title = "The Quantum Universe", author = "Brian Cox", year = 2011, note = "The theory behind the everyday world." },
+]
+
+[[state.shelves]]
+name = "Biology"
+depth = 1
+size = 0
+books = [
+  { title = "The Double Helix", author = "James Watson", year = 1968, note = "The discovery of the structure of DNA, told by one of its finders." },
+  { title = "Silent Spring", author = "Rachel Carson", year = 1962, note = "How pesticides travel through a food chain." },
+]
+
+[[state.shelves]]
+name = "Reference"
+depth = 0
+size = 0
+books = [
+  { title = "The Elements of Style", author = "Strunk and White", year = 1959, note = "A short guide to plain English." },
+  { title = "Roget's Thesaurus", author = "Peter Mark Roget", year = 1852, note = "Words grouped by idea, not by letter." },
+]

@@ -1,5 +1,5 @@
 # What the window shows, from top to bottom, one [[view]] for each block. Any value that starts with = is an expression over the state, the data
-# and `now`, best in 'single quotes' so it can hold "double" ones. Blocks: text display buttons button form table chart meters image.
+# and `now`, best in 'single quotes' so it can hold "double" ones. Blocks: text display buttons button form table tree chart meters image, and pane, which opens a column (see ../shelves).
 # show = "=..." hides a block when it is false, span = 6 makes it half as wide.
 
 [[view]]
