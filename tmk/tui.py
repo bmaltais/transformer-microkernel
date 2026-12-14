@@ -545,7 +545,7 @@ class Tui(App):
         self.canvas[key] = ev
         while len(self.canvas) > CANVAS_MAX:
             self.canvas.popitem(last=False)
-        for c in self.query(Canvas):
+        for c in self.open_canvas():
             c.add(ev)
 
     @staticmethod
@@ -737,10 +737,14 @@ class Tui(App):
         self.query_one("#transcript").anchor()
         self.query_one(Prompt).focus()
 
+    def open_canvas(self):
+        """The canvas in the F3 panel, when that is what is open."""
+        return self.query("#panel > Canvas").results(Canvas)
+
     def refresh_panel(self):
         for body in self.query("#panel > .body"):
             body.refresh_text()
-        for c in self.query(Canvas):
+        for c in self.open_canvas():
             c.set_pins(self.data.get("pins"))
 
     async def action_panel(self, name):

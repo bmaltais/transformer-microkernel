@@ -22,9 +22,11 @@ from rich.segment import Segment
 from rich.style import Style
 from test_tui import FakeCockpit, home, run, session, until  # noqa: F401
 from textual.strip import Strip
+from textual.widget import Widget
 
-from tmk import tui_blocks
+from tmk import panels, tui, tui_blocks, tui_prompt, tui_windows
 from tmk import tui_images as T
+from tmk.tui import Incoming
 
 CELL = (10, 20)
 
@@ -320,7 +322,7 @@ def image_block(data=None, alt="a cat", **kw):
 
 
 def canvases(app):
-    return list(app.query(T.Canvas))
+    return list(app.query(T.PictureCells))
 
 
 async def ready(pilot, app, n=1):
@@ -367,6 +369,46 @@ def test_a_card_with_an_image_uploads_draws_scrolls_and_is_deleted_on_removal(mo
             await until(pilot, lambda: not canvases(app), "the removal")
             assert T.delete(ident) in "".join(log) and not T._LIVE
     run(go())
+
+
+@pytest.mark.parametrize("key", ["f3", "f2", None])
+def test_a_picture_on_the_screen_is_not_taken_for_the_canvas_panel(monkeypatch, key):
+    """Textual finds widgets by the name of their class: the picture's once was the panel's (Canvas), and any message after a picture crashed the screen."""
+    use(monkeypatch, "kitty")
+
+    async def go():
+        fc = FakeCockpit()
+        fc.pins = lambda: ["clock"]                                # what the poller reads while the canvas is open
+        async with session(fc, size=(120, 40)) as (app, pilot):
+            app._driver.write = lambda text: None
+            fc.emit("ui", **card([image_block()]))
+            await ready(pilot, app)
+            if key:
+                await pilot.press(key)
+                await until(pilot, lambda: app.panel, "the panel")
+            if key == "f3":                                        # the canvas draws the card too: a picture inside the panel
+                await ready(pilot, app, 2)
+            app.post_message(Incoming("data", ("pins", ("ok", ["clock"]))))                 # what it sends
+            fc.emit("ui", **card([{"type": "text", "text": "second"}], uid="u2"))            # and a new drawing, which the panel shows at once
+            fc.submit("ls")
+            app.post_message(Incoming("ended"))
+            await until(pilot, lambda: "u2" in app.canvas and app.data.get("pins") == ("ok", ["clock"]), "the messages")
+            await pilot.pause()
+            panel = list(app.query("#panel > Canvas"))
+            assert [type(w) for w in panel] == ([panels.Canvas] if key == "f3" else [])
+            if panel:
+                await until(pilot, lambda: len(panel[0].query(".ui")) == 2, "the second card in the panel")
+    run(go())
+
+
+def test_no_two_widgets_of_the_terminal_share_a_class_name():
+    """`query(SomeWidget)` goes by the class name alone."""
+    seen = {}
+    for mod in (panels, tui, tui_blocks, tui_prompt, tui_windows, T):
+        for cls in vars(mod).values():
+            if isinstance(cls, type) and issubclass(cls, Widget) and cls.__module__.startswith("tmk."):
+                seen.setdefault(cls.__name__, set()).add(cls)
+    assert seen and [n for n, c in seen.items() if len(c) > 1] == []
 
 
 def test_leaving_the_app_deletes_the_images_it_uploaded(monkeypatch):

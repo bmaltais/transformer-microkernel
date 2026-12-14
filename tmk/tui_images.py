@@ -294,8 +294,8 @@ def write(app, text: str) -> None:
 
 
 # ---- widgets ------------------------------------------------------------------------------------------------------------------------
-class Canvas(Widget):
-    """The picture itself: `cols` x `rows` cells, one line of text per row."""
+class PictureCells(Widget):
+    """The picture itself: `cols` x `rows` cells, one line of text per row. (Textual's `query` goes by the class name: no other widget may share it.)"""
 
     def __init__(self):
         super().__init__()
@@ -370,7 +370,7 @@ class Picture(Vertical):
     btype = "image"
 
     def __init__(self, b, ref=None, data: bytes | None = None):
-        canvas, caption = Canvas(), Caption(b, notice=data is None)
+        canvas, caption = PictureCells(), Caption(b, notice=data is None)
         super().__init__(canvas, caption, classes="blk")
         self.canvas, self.caption = canvas, caption
         self.b, self.ref, self.roomy, self.data = b, ref, False, data
