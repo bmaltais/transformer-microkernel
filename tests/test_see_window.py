@@ -110,7 +110,7 @@ def test_the_files_are_read_through_the_kernels_calls_for_the_windows_that_may_b
     assert wait_for(lambda: w.desk.seen("pad")[0] and w.desk.seen("other")[0])
     seeing = {"pad"}
     v = V.VFS(None, None)
-    v.mount("/sys/ui", uifiles.mount(v, lambda: frozenset(seeing), lambda n: w.desk.seen(n)[:2]))
+    v.mount("/sys/ui", uifiles.mount(v, lambda: frozenset(seeing), lambda n, read=False: w.desk.seen(n)[:2]))
     k = K(v)
     node, size = k.open("/sys/ui/pad/layout", 0)
     text = k.get(node, 0, size).decode()

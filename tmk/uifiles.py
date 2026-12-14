@@ -105,18 +105,19 @@ def _key(node, key, path):
 
 # ---- the files ----------------------------------------------------------------------------------------------------------------------
 class _File(Node):
-    """A read-only file whose text `make()` makes when it is read."""
+    """A read-only file. Its text is made once for each open (`size` is asked by every open and by a stat), and the reads that follow are cut from it."""
 
     def __init__(self, vfs, make):
         super().__init__(vfs)
-        self.make = make
+        self.make, self.data = make, b""
 
     @property
     def size(self):
-        return len(self.make().encode("utf-8", "replace"))
+        self.data = self.make().encode("utf-8", "replace")
+        return len(self.data)
 
     def read(self, off, n):
-        return self.make().encode("utf-8", "replace")[off:off + n]
+        return self.data[off:off + n]
 
 
 class _Dir(Node):
@@ -146,7 +147,8 @@ class _Dir(Node):
 
 
 def mount(vfs, see, source):
-    """The folder /sys/ui for `vfs`: `see()` the names of the windows that may be read, `source(name)` the (report, frame) of an open window."""
+    """The folder /sys/ui for `vfs`: `see()` the names of the windows that may be read, `source(name, read)` the (report, frame) of an open window; `read`: its text
+    is being made for a file."""
     def block_ids(name):
         frame = source(name)[1]
         return [str(b["id"]) for b in frame["blocks"] if b["type"] != "pane"] if frame else []
@@ -154,8 +156,8 @@ def mount(vfs, see, source):
     def app(name):
         def kid(file):
             def make():
-                report, frame = source(name)
-                if name not in see() or frame is None:
+                report, frame = source(name, True) if name in see() else (None, None)
+                if frame is None:
                     return ""
                 return layout(report, frame) if file == "layout" else screen(frame, int(file[7:]) if file != "screen" else None) or ""
             return _File(vfs, make)

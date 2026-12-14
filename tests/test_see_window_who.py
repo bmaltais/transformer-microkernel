@@ -9,6 +9,7 @@ from test_cockpit import FakeBrain, reply
 from test_desktop import tiny
 from test_see_window import WORDS, given, pad_world, world  # noqa: F401
 
+from tmk import cockpit as C
 from tmk import reflex as R
 from tmk.brains import Attachment
 from tmk.security import Trust
@@ -67,3 +68,22 @@ def test_an_apps_own_quiet_read_on_the_thread_of_a_turn_sees_no_window(world):  
         assert WORDS not in (quiet.text or "") and w.ck._see == frozenset({"pad"})      # the turn's own reading is back after it
     finally:
         w.ck._turn_thread = None
+
+
+def test_a_window_that_turns_web_after_the_judgement_lowers_the_result_and_labels_what_the_line_wrote(world):  # noqa: F811
+    w = pad_world(world, FakeBrain("b", [reply({"kind": "run", "cmd": "cat /sys/ui/pad/screen > /copy.txt"})]))
+    real, web = w.desk.seen, []
+
+    def seen(name, wait=0.0):
+        report, frame, trust = real(name, wait)
+        return report, frame, Trust.WEB if web else trust
+    w.desk.seen = seen
+    assert w.ck.gate.read_trust(w.ck.gate.judge(C.Action("run", {"cmd": CAT}), Trust.KEYBOARD, "/", w.rt.tools(), w.rt.writers()).fx) >= Trust.LOCAL
+
+    def line(cmd):
+        w.rt.watch.write("/copy.txt")      # the redirect opens its file first
+        web.append(1)      # the pad turns web before the line reads it
+        w.read()
+    w.rt.on_run = line
+    assert w.ck.submit("look at the pad")["ok"]
+    assert w.ck._ran_low == Trust.WEB and w.ck.gate.labels.of("/copy.txt") == Trust.WEB

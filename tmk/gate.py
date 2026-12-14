@@ -112,6 +112,13 @@ class Watch:
             if self.names is not None and path != "/" and posixpath.basename(path) not in self.literal and not (self.exists and self.exists(path)):
                 self.names.mark(path, Trust.WEB)
 
+    def taint(self):
+        """The line read web text after it began (a window turned web): what it wrote already, and will write, is web."""
+        self.tainted = True
+        for path in self.touched:
+            if self.labels.of(path, self.temp) >= Trust.LOCAL:
+                self.labels.mark(path, Trust.WEB)
+
     def move(self, old, new):
         self.labels.carry(old, new)
         if self.names is not None:
@@ -385,6 +392,10 @@ class Gate:
             lows += [self.windows(p)[0] for p in paths]
         return min(lows, default=Trust.KEYBOARD)
 
+    @staticmethod
+    def window_cause(app) -> str:
+        return f"the window of the app {app} shows text from the web (close it, or change the app)"
+
     def read_cause(self, fx) -> str:
         """Why `read_trust(fx)` is below LOCAL, in words ("/page.txt is from the web ..."), or ''. A path is quoted and cut when it is not
         plain: it can be 255 bytes a name, and the user reads this before :approve."""
@@ -397,7 +408,7 @@ class Gate:
         if self.windows and fx:
             for p in ("/",) if fx.opaque else fx.reads:
                 if (low := self.windows(p))[0] < Trust.LOCAL:
-                    return f"the window of the app {low[1]} shows text from the web (close it, or change the app)"
+                    return self.window_cause(low[1])
         if bad := self._named(fx):
             return f"names in {_path(bad)} were chosen by web text ({_trust_hint(bad)} ends that)"
         return ""

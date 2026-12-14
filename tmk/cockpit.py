@@ -139,7 +139,7 @@ _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 # turn is a turn with fields of its own, so a field that a turn assigns and is not here would leak between the two. `tests/test_cockpit_beside.py` fails when
 # the cockpit assigns a field that is neither here nor named there as shared.
 _TURN_FIELDS = ("_answering", "_asked", "_asked_text", "_atts", "_beside", "_brain", "_cancel", "_causes", "_context", "_cur", "_fx", "_had", "_ran_low", "_rec",
-                "_res", "_said_q", "_see", "_again", "_trust", "_turn", "_turn_low", "_turn_thread", "_typed",
+                "_res", "_said_q", "_see", "_again", "_window_read", "_trust", "_turn", "_turn_low", "_turn_thread", "_typed",
                 "_last_ask", "_last_rx", "_logged")      # the last three: what the next line's correction looks at; a line beside must not change them
 _BESIDE_LOOKS = frozenset({"stats", "brains", "help", "layers", "memory", "reflexes", "pins", "notes", "apps"})      # the `:` lines (with no argument) that look and change nothing
 
@@ -469,6 +469,7 @@ class Cockpit:
         self._hits = self._brain_calls = 0     # telemetry: reflex hits and brain.ask() calls
         self._typed = None                     # the line the user typed in this turn (None for a UI event): what a remember action may quote
         self._see, self._again = frozenset(), False      # the apps whose window files this turn may read; whether a drawing needs the brain again
+        self._window_read = None                         # while a kernel line runs: what to do when it reads a window (`_read_window`)
         self._had = frozenset()                # the grown commands there were when this turn began: what a brain may change only when the user named it
         self._last_rx = None                   # the reflex line the previous turn used or taught: an explicit correction drops it
         self._lock = threading.Lock()          # events and subscribers
@@ -1902,6 +1903,7 @@ class Cockpit:
             raise _Fail(str(e)) from None
         began = self._label(self.gate.begin, cmd, self._fx, self._cur, self.runtime.folders())    # before the line, so no failure leaves web text without its label
         read, why = began.read, began.why      # decided before the line: `cat page; rm page` drops the label
+        self._window_read = lambda low, app: self._read_window(began, low, app)
         try:
             try:
                 res = self.runtime.run(cmd, {"web": True} if began.web else None, began.watch)    # what a grown tool writes is labelled by the VFS, before the data lands
@@ -1912,9 +1914,10 @@ class Cockpit:
             if res.get("aborted"):
                 raise _Fail(f"`{cmd}` was aborted ({res['aborted']}) and its state rolled back")
         finally:       # whatever happened, a path the ramfs does not hold takes its label with it (a line that failed wrote nothing)
+            self._window_read = None
             for note in self.gate.end(began, self.runtime.absent, self.runtime.folders):
                 self._status(note)
-        self._res = min(self._cur, read)      # its output is as trusted as the files it read
+        self._res = min(self._cur, read, self._res)      # its output is as trusted as the files it read, and the windows it read
         if self._res < Trust.MODEL and why:
             self._cause(why)
         if not res.get("missing"):
@@ -2170,8 +2173,20 @@ class Cockpit:
         sleep and `:evolve` see none)."""
         return self._see & self.desktop.names() if self.desktop is not None and self._turn_thread == threading.get_ident() else frozenset()
 
-    def _window_source(self, name):
-        return self.desktop.seen(name)[:2]
+    def _window_source(self, name, read=False):
+        """(the drawing, the frame) of an open window; `read`: its text is being given to a line, so the trust it has at this moment is recorded."""
+        report, frame, trust = self.desktop.seen(name)
+        if read and trust is not None and self._window_read:
+            self._window_read(trust, name)
+        return report, frame
+
+    def _read_window(self, began, low, app):
+        """A line read the window of `app` while it ran: the lowest trust it had then lowers the result of the line, and the files it writes are labelled with it."""
+        self._res = min(self._res, low)
+        if low < Trust.MODEL:
+            self._cause(Gate.window_cause(app))
+            if began.watch:
+                began.watch.taint()
 
     def _window_trust(self, path):
         """(the lowest trust of the windows a read of `path` shows, the name of that window): web text in a window lowers the turn that reads it like a web file."""

@@ -18,7 +18,7 @@ SEEN = {"pad"}
 
 
 def mounted(rt):
-    rt.mount("/sys/ui", lambda vfs: uifiles.mount(vfs, lambda: frozenset(SEEN), lambda name: (REPORT, FRAME) if name == "pad" else (None, None)))
+    rt.mount("/sys/ui", lambda vfs: uifiles.mount(vfs, lambda: frozenset(SEEN), lambda name, read=False: (REPORT, FRAME) if name == "pad" else (None, None)))
     return rt
 
 
