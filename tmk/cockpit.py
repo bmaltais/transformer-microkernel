@@ -102,8 +102,8 @@ _META = (":approve", ":trust PATH", ":layers", ":explain NAME", ":policy", ":pin
          ":apps", ":app NAME", ":app DIR", ":rm-app NAME", ":close NAME", ":key F7 app:NAME", ":layout desktop", ":style [KEY VALUE]", ":undo-ui",
          ":pack list", ":pack add FILE", ":pack remove NAME", ":net [on|off]", ":net-allow HOST [--save] [--lan]", ":net-deny HOST")
 _MEMORY_KINDS = ("remember", "recall", "forget")
-_WIDENING = re.compile(r"\s*:net(?:-allow|\s+on)(?:\s|$)")      # the lines that widen what a brain may fetch: a pasted one is refused and is not kept for the next Up and Enter
-_NET_LINES = (":net-allow", ":net-deny")      # the lines that name a host: no prompt quotes them (the host is the user's business, a LAN host perhaps)
+_WIDENING = re.compile(r"\s*:\s*net(?:-allow|\s+on)(?:\s|$)")      # the lines that widen what a brain may fetch: a pasted one is refused and is not kept for the next Up and Enter
+_NET_LINES = re.compile(r"\s*:\s*net-(?:allow|deny)")      # the lines that name a host (`_meta_line` takes a blank after the colon too): no prompt quotes them (the host is the user's business, a LAN host perhaps)
 _TURNS_CAUSE = "web text (a page, a pack, a web file, a mini-app) is in the recent turns"      # the two reasons that `:clear` ends: when they are the only ones, say so
 _TALK_CAUSE = "web text entered the conversation with "
 CLEAR_WEB = "Or type :clear and ask again to have it without the web text."
@@ -748,7 +748,7 @@ class Cockpit:
             self._answering = answer if answer is not None and answer[0] is asked else None
             if not (label.startswith(":") or apart):      # a look at :stats does not answer the brain's question; nor does an app's question of its own
                 self._asked, self._said_q = self._said_q, False
-            self._emit("input", trust=trust, role=role, text=label, attachments=names, record=not sanitize(label).strip().startswith(_NET_LINES),
+            self._emit("input", trust=trust, role=role, text=label, attachments=names, record=not _NET_LINES.match(sanitize(label)),
                        **({"app": True} if app else {}))
             if held:
                 self._status(f"dropped {len(held)} held action{'s' * (len(held) != 1)}: they were not approved")

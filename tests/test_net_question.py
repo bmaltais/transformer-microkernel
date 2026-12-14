@@ -660,12 +660,12 @@ def test_app_dir_with_the_network_off_for_the_session_says_what_to_type(tmp_path
 
 
 # ---- the second review of #47 ---------------------------------------------------------------------------------------------------------
-@pytest.mark.parametrize("pad", [" ", "\t", "\n", " \t\n "])
-def test_a_net_line_with_blanks_in_front_is_no_more_recorded_than_one_without(world, pad):
+@pytest.mark.parametrize("colon", [" :", "\t:", "\n:", " \t\n :", ": ", ":\t", " : "])
+def test_a_net_line_with_blanks_around_its_colon_is_no_more_recorded_than_one_without(world, colon):
     brain = FakeBrain("b", [reply(say="ok")])
     w = world(brain)
-    assert w.ck.submit(pad + ":net-allow secret-host.invalid --lan")["ok"] and w.access.names() == ("secret-host.invalid",)      # `_line` strips: it ran
-    assert w.ck.submit(pad + ":net-deny secret-host.invalid")["ok"] and w.access.names() == ()
+    assert w.ck.submit(colon + "net-allow secret-host.invalid --lan")["ok"] and w.access.names() == ("secret-host.invalid",)      # `_meta_line` ran it
+    assert w.ck.submit(colon + "net-deny secret-host.invalid")["ok"] and w.access.names() == ()
     w.ck.submit("what next")
     assert "secret-host" not in brain.calls[0][1] and all("secret-host" not in r[1] for r in w.ck._recent if r[0] != "user")
 
@@ -865,7 +865,7 @@ def test_a_multi_line_typed_question_that_a_brain_answers_with_a_fetch_is_asked_
 
 
 @pytest.mark.parametrize("line, pasted", [(":net-allow nas.home", ["nas.home"]), (" :net-allow nas.home --lan", [":net-allow nas.home --lan"]), (":net on", [":net on"]),
-                                          (":net  on", ["on"])])
+                                          (":net  on", ["on"]), (": net-allow nas.home", ["nas.home"]), (":\tnet on", ["on"])])
 def test_a_refused_pasted_widening_line_is_not_kept_in_the_history_of_this_cockpit_or_the_next(world, tmp_path, line, pasted):
     w = world(FakeBrain("b", [reply(say="ok")]))
     assert not w.ck.submit(line, pasted=pasted)["ok"]
