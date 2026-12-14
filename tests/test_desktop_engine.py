@@ -59,8 +59,8 @@ def test_a_use_reads_quietly_in_the_real_engine_and_names_the_line_that_would_re
                               "view": [{"type": "text", "text": "=out"}, {"type": "buttons", "items": [{"label": "Look", "on_click": {"on": "look"}}, {"label": "Wipe", "on_click": {"on": "wipe"}}]}]}, "user")
         desk.open("w")
         with desk.using("w", Trust.MODEL, lambda s: None) as win:
-            right, of, wrong, free = appspec.play_lines(win, ["[Look] | ~ /f", "[Wipe] | ! run rm /f"], win.wait)
-        assert (right, of, wrong, free) == (2, 2, [], False) and [str(e.text) for e in win.named] == ["rm /f"]      # read for real, the removal only named
+            right, of, wrong = appspec.play_lines(win, ["[Look] | ~ /f", "[Wipe] | ! run rm /f"], win.wait)
+        assert (right, of, wrong) == (2, 2, []) and [str(e.text) for e in win.named] == ["rm /f"]      # read for real, the removal only named
         assert rt.read_file("/f", 100) == b"one two\n"
     finally:
         ck.close()

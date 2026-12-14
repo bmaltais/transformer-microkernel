@@ -10,7 +10,7 @@ load() reads a folder, compiles it and checks all of it: what the app does again
 writes nothing and runs nothing outside (the effects of a test are compared, never carried out). `[permissions] hosts` goes into the definition as `hosts`
 only when the app asks (`ask = true`): one that does not has no use for it. A test opens the app with its `at: open` triggers; its input words are [Button], (field=value),
 <answer> (to the last quiet read or request), {click ID} {open ID} {toggle ID} (a table row or a tree item, by its hidden id), {size 60x20} (the body of the window is that many columns and rows: `resized` runs),
-`fail` (the last request fails), `every` (the timers are due), `tick`, `wait SECONDS` (the clock ticks that long) and a key; expected: `fits` (the text needs no more than {size}). A test sends no size unless it says so. A brain's `use` fires the same words at an open window (`play_lines`). The typed line `:app DIR` installs the result;
+`fail` (the last request fails), `every` (the timers are due), `tick`, `wait SECONDS` (the clock ticks that long) and a key. A test sends no size unless it says so. A brain's `use` fires the same words at an open window (`play_lines`), and has `fits` too. The typed line `:app DIR` installs the result;
 `python -m tmk.appspec DIR` only checks. The permissions are a reader's summary and an early answer: what a running app does is still judged line
 by line, with the real values, by `Gate.judge`."""
 
@@ -27,17 +27,17 @@ from pathlib import Path
 
 from . import apps as A
 from . import policy as P
-from . import uifiles
 from .netaccess import MAX_APP_HOSTS, clean_host
 from .ui_schema import slots
 
 PARTS = {"state.toml": ("state",), "data.toml": ("data", "tick"), "handlers.toml": ("on", "keys", "triggers"), "view.toml": ("view",), "style.toml": ("icon", "window")}
 HOME = {key: file for file, keys in PARTS.items() for key in keys} | dict.fromkeys(("title", "about", "key", "hosts"), "app.toml")      # where a key is written
 NEEDED = ("app.toml", "view.toml", "tests.spec", "CHANGELOG.md")
-FILE_MAX, TESTS_MAX, TESTS_SECONDS, WAIT_MAX = 2 * A.DEF_MAX, 200, 5.0, 5      # WAIT_MAX: seconds of `wait` in one word of a test, and in one `use`
+FILE_MAX, TESTS_MAX, TESTS_SECONDS, WAIT_MAX = 2 * A.DEF_MAX, 200, 5.0, 10     # WAIT_MAX: seconds of `wait` in one word of a test, and in one `use`
 VERSION = re.compile(r"\d{1,6}(\.\d{1,6}){0,2}")
 FILLS = ("", "../" * 8, "a /")      # what a {slot} may turn into: nothing, a way up to the root, one word more
 MARKED = re.compile(r"(.*?)\|\s*([!~] .*)")      # `input | ! run a | b`: what is expected may hold a bar when it starts with ! or ~
+BRACKETED = re.compile(r"\[[^\]]*\]|\([^()]*\)|\{[^{}]*\}|<[^<>]*>")
 WORD = re.compile(r"\[([^\]\s][^\]]*)\]|\(([^()\s][^()]*)\)|<(|[^<>\s][^<>]*)>|\{([^{}\s][^{}]*)\}|(\S+)")      # [Button] (field=value; ...) <answer> {click ID} key
 ROW_ACTS = {"click": ("table", "tree"), "open": ("table",), "toggle": ("tree",)}      # {act ID}: what can be done, and to which blocks
 
@@ -313,12 +313,12 @@ def did(effects) -> list:
 
 
 def _expect(app, effects, expected) -> str:
-    """"" when the window now, and the effects of the last word, are what the expected side says: `! run CMD`, `~ part of a text`, `fits`, or the main text."""
+    """"" when the window now, and the effects of the last word, are what the expected side says: `! run CMD`, `~ part of a text`, `fits` (in a `use`), or the main text."""
     frame = app.frame()
     if frame["error"]:
         return f"the window shows the error: {frame['error']}"
-    if expected == "fits":
-        return _fits(app, frame)
+    if expected == "fits" and hasattr(app, "fits"):      # (only the open window of a `use` knows: `_Using.fits`)
+        return app.fits()
     if expected.startswith("! "):
         done = did(effects)
         return "" if expected[2:].strip() in done else f"expected the app to {expected[2:].strip()!r}, it did {', '.join(map(repr, done)) or 'nothing'}"
@@ -331,40 +331,31 @@ def _expect(app, effects, expected) -> str:
     return "" if main == expected else f"expected {expected!r}, got {main!r}"
 
 
-def _fits(app, frame) -> str:
-    """`fits`: the text of the window needs no more rows, nor a wider line, than its size (a frontend adds room of its own; a table and a tree scroll)."""
-    if app.size is None:
-        return "fits needs a size: put {size 60x20} before it"
-    cols, rows = app.size
-    lines = [x for b in frame["blocks"] if b["type"] not in ("table", "tree", "pane") for x in "\n".join(map(str, uifiles.rows(b))).split("\n")]
-    wide = max(map(len, lines), default=0)
-    return "; ".join([*[f"it needs {len(lines)} rows, the window has {rows}"] * (len(lines) > rows), *[f"a line of {wide} characters is wider than the {cols} of the window"] * (wide > cols)])
-
-
 def _split(line) -> tuple:
     """(input, expected) of `input | expected`; expected is "" for an input with no bar."""
-    given, bar, expected = (m[1], "|", m[2]) if (m := MARKED.fullmatch(line)) else line.rpartition("|")
-    return (given, expected.strip()) if bar else (line, "")
+    flat = BRACKETED.sub(lambda m: "_" * len(m[0]), line)      # a bar inside a word, as in [A|B], is no bar
+    i = m.end(1) if (m := MARKED.fullmatch(flat)) else flat.rfind("|")
+    return (line[:i], line[i + 1:].strip()) if i >= 0 else (line, "")
 
 
 def play_lines(app, lines, wait) -> tuple:
-    """`lines` (`input | expected`, or `input` alone) worked on an open window: (lines right, lines with an expected side, a sentence for each wrong one, whether one had none)."""
-    right, of, wrong, free = 0, 0, [], False
+    """`lines` (`input | expected`, or `input` alone: setup, or a look at what changed when no line has an expected side) worked on an open window: (lines right, lines with an
+    expected side, a sentence for each wrong one)."""
+    right, of, wrong = 0, 0, []
     for n, line in enumerate(lines, 1):
         given, expected = _split(line)
         effects, why = _play(app, given, [], wait)
         why = why or (_expect(app, effects, expected) if expected else "")
-        right, of, free = right + bool(expected and not why), of + bool(expected), free or not expected
+        right, of = right + bool(expected and not why), of + bool(expected)
         wrong += [f"line {n}: {why}"] * bool(why)
-    return right, of, wrong, free
+    return right, of, wrong
 
 
 def _click(app, frame, label):
-    for b in frame["blocks"]:
-        for n, item in enumerate(b["items"]) if b["type"] == "buttons" else ((None, b),) if b["type"] == "button" else ():
-            if item["label"] == label:
-                return app.event(frame["rev"], block=b["id"], item=n), ""
-    return [], "there is no such button in the window"
+    found = [(b, n) for b in frame["blocks"] for n, item in (enumerate(b["items"]) if b["type"] == "buttons" else [(None, b)] if b["type"] == "button" else []) if item["label"] == label]
+    if len(found) != 1:
+        return [], "there is no such button in the window" if not found else f"there are {len(found)} buttons with that name: a word cannot say which"
+    return app.event(frame["rev"], block=found[0][0]["id"], item=found[0][1]), ""
 
 
 def _size(app, text):

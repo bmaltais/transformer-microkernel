@@ -18,7 +18,7 @@ def _runs(text):
     return RUN.sub(lambda m: f"{m[1] if m[1] != ' ' else '_'} x{len(m[0])}", text)
 
 
-def rows(b):
+def _rows(b):
     """The lines of one frame block, as the terminal writes them."""
     t = b.get("type")
     if t in ("text", "display"):
@@ -45,7 +45,7 @@ def screen(frame, only=None):
     blocks = [b for b in frame["blocks"] if b["type"] != "pane" and (only is None or b["id"] == only)]
     if only is not None and not blocks:
         return None
-    text = _runs("\n".join(line for b in blocks for line in "\n".join(map(str, rows(b))).split("\n")))
+    text = _runs("\n".join(line for b in blocks for line in "\n".join(map(str, _rows(b))).split("\n")))
     return text if len(text) <= SCREEN_MAX else text[:SCREEN_MAX] + f"\n(cut: {len(text)} characters)"
 
 

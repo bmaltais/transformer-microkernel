@@ -14,7 +14,9 @@ from test_desktop import tiny
 from test_desktop_cockpit import texts, web_page
 from test_see_window import world  # noqa: F401
 
-from tmk import appspec
+from tmk import appspec, uifiles
+from tmk.actions import ActionError, validate
+from tmk.brainservice import Reply
 from tmk.security import Trust
 
 # A window with a clock (`tick`), a button that arms a question for the clock, buttons that run a line, open an app, close the window, read and then ask, and a size.
@@ -37,8 +39,8 @@ def use(*do, name="life"):
     return {"kind": "use", "name": name, "do": list(do)}
 
 
-def life_world(world, *brains, app=LIFE, web=False):  # noqa: F811
-    w = world(*brains)
+def life_world(world, *brains, app=LIFE, web=False, **kw):  # noqa: F811
+    w = world(*brains, **kw)
     w.ui.put_app("life", app, "user", web=web)
     w.ui.put_app("other", tiny("Other"), "user")
     w.wid = w.desk.open("life")
@@ -105,20 +107,131 @@ def test_a_refused_use_does_nothing_at_all(world):  # noqa: F811
     web_page(held)
     assert held.ck.submit("test the life window")["ok"] and held.ck._held and inst(held).state["armed"] is False      # web text shaped it: held, not done
     held.ck.submit(":approve")
-    assert inst(held).state["armed"] is False      # approved, and the `:approve` line names no app: no window to use (documented)
+    assert inst(held).state["armed"] is True      # approved: the `:approve` line names no app, and the held `use` still finds its window
 
 
-def test_words_that_invent_what_the_app_got_wait_beyond_five_seconds_and_a_window_that_is_in_use_are_refused(world):  # noqa: F811
+def test_words_that_invent_what_the_app_got_wait_beyond_ten_seconds_and_a_window_that_is_in_use_are_refused(world):  # noqa: F811
     w = life_world(world, FakeBrain("b", []))
     with w.desk.using("life", Trust.MODEL, lambda s: None) as win:
-        right, of, wrong, free = appspec.play_lines(win, ["tick | ~ x", "<ok> | ~ x", "fail | ~ x", "wait 0 | ~ x", "wait 3 wait 3 | ~ running", "{size 40x20} | fits", "[Pause]"], win.wait)
-        assert (right, of, free) == (2, 6, True) and win.cut and win.left == 0
+        right, of, wrong = appspec.play_lines(win, ["tick | ~ x", "<ok> | ~ x", "fail | ~ x", "wait 0 | ~ x", "wait 6 wait 6 | ~ running", "[Pause]"], win.wait)
+        assert (right, of) == (1, 5) and win.cut and win.left == 0
         assert [x.split(": ", 1)[1].split(" ")[0] for x in wrong[:3]] == ["tick:", "<ok>:", "fail:"] and "tests.spec only" in wrong[0]
-        assert "wait SECONDS" in wrong[3] and "it needs 3 rows" not in " ".join(wrong) and "line 6" not in " ".join(wrong)      # the window is small but its text is two rows
+        assert "wait SECONDS" in wrong[3] and len(wrong) == 4
         with pytest.raises(ValueError, match="in use already"):
             w.desk.using("life", Trust.MODEL, lambda s: None).__enter__()
     with pytest.raises(ValueError, match="not open"):
         w.desk.using("nope", Trust.MODEL, lambda s: None).__enter__()
+
+
+# ---- a window that goes away or starts anew, a cancel, a size, a request that was only named ------------------------------------------------------
+def test_a_window_that_closes_or_is_made_anew_during_a_wait_fails_the_action_and_quotes_nothing(world):  # noqa: F811
+    for again in (False, True):
+        brain = FakeBrain("b", [reply(use("[Pause] wait 1 | ~ running")), reply(say="ok")])
+        w = life_world(world, brain)
+        inst(w).lower(Trust.WEB)
+
+        def pause(seconds, w=w, again=again):
+            if seconds:
+                w.desk.close("life")
+                again and w.desk.open("life")
+        w.ck._pause = pause
+        assert w.ck.submit("test the life window")["ok"]
+        assert said(w) == [] and "the window closed" in brain.calls[1][1] and "window of the app life" not in " ".join(w.ck._causes), again      # no "as expected" of a dead window
+
+
+def test_a_state_that_starts_anew_in_the_middle_is_lowered_again_before_the_next_event(world):  # noqa: F811
+    w = life_world(world, FakeBrain("b", []))
+    with w.desk.using("life", Trust.WEB, lambda s: s and inst(w).reset()) as win:
+        appspec.play_lines(win, ["[Arm] wait 1 [Arm]"], win.wait)
+        assert win.trust == Trust.WEB
+    assert inst(w).trust == Trust.WEB      # what was typed after the reset sits at the trust of the brain's turn
+
+
+def test_a_cancel_is_looked_for_between_words_and_a_size_needs_a_size_to_go_back_to(world):  # noqa: F811
+    w = life_world(world, FakeBrain("b", [reply(use("[Arm] [Pause] [Pause] [Pause]"))]))
+    del w.ck._pause      # the real one looks for a cancel
+    n, event = [], inst(w).event
+    inst(w).event = lambda *a, **k: n.append(w.ck.cancel()) or event(*a, **k)
+    assert w.ck.submit("test the life window")["cancelled"] and len(n) == 1
+    brain = FakeBrain("b", [reply(use("{size 40x20} | ~ cols 40")), reply(say="ok")])
+    v = life_world(world, brain)
+    assert v.ck.submit("test the life window")["ok"] and inst(v).size is None and "cols 0" in v.text(v.wid) and "no frontend has told the size" in brain.calls[1][1]
+
+
+def test_the_window_is_free_again_when_putting_the_size_back_fails(world):  # noqa: F811
+    w = life_world(world, FakeBrain("b", []))
+    w.desk.resize(w.wid, 66, 35)
+    calls, real = [], inst(w).resized
+
+    def resized(cols, rows):
+        calls.append(1)
+        if len(calls) == 2:      # the second call is the one that puts the size back
+            raise RuntimeError("boom")
+        return real(cols, rows)
+    inst(w).resized = resized
+    with pytest.raises(RuntimeError), w.desk.using("life", Trust.MODEL, lambda s: None) as win:
+        appspec.play_lines(win, ["{size 40x20}"], win.wait)
+    assert next(x for x in w.desk._wins.values() if x.name == "life").using is None and len(calls) == 2
+    with w.desk.using("life", Trust.MODEL, lambda s: None):
+        pass
+
+
+BUSY = {"title": "Busy", "state": {"busy": False, "out": "", "two": ""},
+        "on": {"go": {"do": [{"if": "=not busy", "then": [{"set": {"busy": True}}, {"ask": "q", "into": "out", "failed": {"on": "oops"}}]}]},
+               "nop": {"do": []}, "oops": {"args": ["why"], "do": [{"set": {"busy": False, "out": "=why"}}]},
+               "chain": {"do": [{"set": {"busy": True}}, {"ask": "q1", "into": "out", "reply": {"on": "next"}}]},
+               "next": {"args": ["t"], "do": [{"ask": "q2", "into": "two"}]}},
+        "view": [{"type": "text", "text": "=('waiting ' if busy else 'idle ') + out + two"},
+                 {"type": "buttons", "items": [{"label": "Go", "on_click": {"on": "go"}}, {"label": "Nop", "on_click": {"on": "nop"}}, {"label": "Chain", "on_click": {"on": "chain"}}]}]}
+
+
+def test_a_request_that_was_only_named_is_refused_at_the_end_so_the_app_does_not_wait_for_ever(world):  # noqa: F811
+    w = life_world(world, FakeBrain("b", [reply(use("[Go] | ~ waiting"))]), app=BUSY)
+    assert w.ck.submit("test the life window")["ok"] and said(w) == ["use life: 1 of 1 as expected; would: ask q"]
+    assert inst(w).state["busy"] is False and "not asked" in inst(w).state["out"] and w.ck.brain_service.active() == {}
+
+
+def test_the_answer_to_a_request_made_before_the_use_is_the_users_own_chain_and_is_made(world):  # noqa: F811
+    w = life_world(world, FakeBrain("b", [reply(use("[Nop] wait 1 | ~ a1"))]), app=BUSY)
+    asked = []
+    w.ck.brain_service.submit = lambda req, done: asked.append((req, done)) or type("T", (), {"cancel": lambda s: None})()
+    w.press(w.wid, "Chain")
+    w.ck._pause = lambda s: s and asked[0][1](Reply("a1", "", Trust.LOCAL))
+    assert w.ck.submit("test the life window")["ok"] and [a[0].text for a in asked] == ["q1", "q2"]      # `next` asked q2 for real
+
+
+def test_fits_comes_from_the_report_of_the_terminal_in_the_words_of_the_app_action(world):  # noqa: F811
+    tall = {**LIFE, "view": [*LIFE["view"], *[{"type": "text", "text": f"row {i}"} for i in range(14)]]}
+    w = life_world(world, FakeBrain("b", []), app=tall)
+    with w.desk.using("life", Trust.MODEL, lambda s: None) as win:
+        right, of, wrong = appspec.play_lines(win, ["[Pause] | fits"], win.wait)
+    said_so = "; ".join(uifiles.problems(w.desk.seen("life", 1)[0]))
+    assert said_so and (right, of, wrong) == (0, 1, [f"line 1: {said_so}"])
+    v = life_world(world, FakeBrain("b", []))
+    v.desk.resize(v.wid, 66, 35)
+    with v.desk.using("life", Trust.MODEL, lambda s: None) as win:
+        assert appspec.play_lines(win, ["[Pause] | fits"], win.wait) == (1, 1, [])
+        assert "cannot be known here" in appspec.play_lines(win, ["{size 40x20} | fits"], win.wait)[2][0]      # the window was not resized
+    u = life_world(world, FakeBrain("b", []), frontend=False)
+    with u.desk.using("life", Trust.MODEL, lambda s: None) as win:
+        assert "cannot be known here" in appspec.play_lines(win, ["[Pause] | fits"], win.wait)[2][0]       # no report: the browser
+
+
+def test_twenty_lines_are_allowed_and_lines_with_no_expected_side_are_setup_when_another_has_one(world):  # noqa: F811
+    assert validate(use(*["[Pause]"] * 20)).args["do"] == ["[Pause]"] * 20
+    with pytest.raises(ActionError, match="1 to 20 lines"):
+        validate(use(*["[Pause]"] * 21))
+    brain = FakeBrain("b", [reply(use("wait 1", "[Arm] wait 1", "[Pause] wait 1 | ~ running"))])
+    w = life_world(world, brain)
+    assert w.ck.submit("test the life window")["ok"] and len(brain.calls) == 1 and said(w) == ["use life: 1 of 1 as expected; would: ask late question"]      # nothing quoted, no round
+
+
+def test_a_label_with_a_bar_is_a_button_and_two_buttons_of_a_name_are_told(world):  # noqa: F811
+    bar = {**LIFE, "view": [LIFE["view"][0], {"type": "buttons", "items": [{"label": "A|B", "on_click": {"on": "arm"}}, {"label": "Two", "on_click": {"on": "arm"}}, {"label": "Two", "on_click": {"on": "pause"}}]}]}
+    brain = FakeBrain("b", [reply(use("[A|B] wait 1 | ~ running", "[Two] | ~ running")), reply(say="ok")])
+    w = life_world(world, brain, app=bar)
+    assert w.ck.submit("test the life window")["ok"] and inst(w).state["armed"] is True
+    assert "line 2: [Two]: there are 2 buttons with that name" in brain.calls[1][1] and "1 of 2 as expected" in brain.calls[1][1]
 
 
 # ---- the answer, and the acceptance test --------------------------------------------------------------------------------------------------
@@ -139,14 +252,14 @@ def test_a_fake_brain_finds_the_pause_that_does_nothing_in_the_same_answer_and_f
 
 
 def test_a_line_with_no_expected_side_tells_what_changed_and_asks_for_a_round_and_all_right_does_not(world):  # noqa: F811
-    brain = FakeBrain("b", [reply(use("[Arm]", "[Pause] wait 1")), reply(use("[Pause] wait 1 | ~ cols")), reply(use("{size 40x20}"))])
+    brain = FakeBrain("b", [reply(use("[Arm]", "[Pause] wait 1")), reply(use("[Pause] wait 1 | ~ cols"))])
     w = life_world(world, brain)
     assert w.ck.submit("test the life window")["ok"] and len(brain.calls) == 2           # the first answer asked to see: a round; the second was right: none
     assert said(w) == ["use life: now: running 2 cols 0; would: ask late question", "use life: 1 of 1 as expected; would: ask late question"]      # only the text that changed
 
 
 def test_the_size_is_told_to_the_app_and_comes_back_a_real_wait_ends_at_ctrl_c_and_the_users_hand_works_during_it(world):  # noqa: F811
-    w = life_world(world, FakeBrain("b", [reply(use("{size 40x20} wait 5"))]))
+    w = life_world(world, FakeBrain("b", [reply(use("{size 40x20} wait 10"))]))
     del w.ck._pause                                                                      # the real wait of the turn
     w.desk.resize(w.wid, 66, 35)
     assert inst(w).size == (66, 35) and "cols 66" in w.text(w.wid)
@@ -165,7 +278,7 @@ def test_the_size_is_told_to_the_app_and_comes_back_a_real_wait_ends_at_ctrl_c_a
 def test_the_words_added_to_the_prompt_are_few():
     from tmk import cockpit as C
     line = next(x for x in C.APP_ACTIONS.splitlines() if '"kind":"use"' in x)
-    assert len(line) <= 330 and len(C.APP_ACTIONS) <= 1150      # 318 characters added to the system prompt, about 106 tokens
+    assert len(line) <= 330 and len(C.APP_ACTIONS) <= 1150 and '"more"' in line      # about 106 tokens added to the system prompt
 
 
 def test_in_the_real_terminal_the_pane_shows_what_the_use_did_and_the_size_it_had_comes_back():
@@ -192,7 +305,7 @@ def test_in_the_real_terminal_the_pane_shows_what_the_use_did_and_the_size_it_ha
                     await until(pilot, lambda: p.told == (cols, rows) and f" {cols}" in p.frame["blocks"][0]["text"], "the size told")
                     with w.desk.using("go", Trust.MODEL, lambda s: None) as win:
                         got = await asyncio.to_thread(appspec.play_lines, win, ["{size 20x10} | ~ 0 20", "[Go] | ~ 1 20"], win.wait)
-                    assert got == (2, 2, [], False)
+                    assert got == (2, 2, [])
                     await until(pilot, lambda: p.frame["blocks"][0]["text"] == f"1 {cols}", "the pane back at its size")
                     await settle(pilot, 0.2)
                     assert p.room() == (cols, rows) and p.frame["blocks"][0]["text"] == f"1 {cols}"

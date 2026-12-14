@@ -37,6 +37,7 @@ from .ui_schema import UIError, validate_payload
 from .uilayer import APP_NAME
 
 MAX_ACTIONS = 8
+USE_LINES, USE_CHARS = 20, 300      # a `use` has at most this many lines, each this long
 MAX_CMD = 500           # kernel ARGCAP is 512
 MAX_SOURCE = FCAP - 1     # a kernel file holds FCAP bytes
 MAX_DOC = 64 * 1024
@@ -127,8 +128,8 @@ def validate(raw) -> Action:
         _ui_action(kind, args)
     if kind == "use":
         do = [raw.get("do")] if isinstance(raw.get("do"), str) else raw.get("do")
-        if not (isinstance(do, list) and 0 < len(do) <= 8 and all(isinstance(x, str) and x.strip() and len(x) <= 300 for x in do)):
-            raise ActionError("use: 'do' is a line or a list of 1 to 8 lines, each of at most 300 characters: `input` or `input | expected`")
+        if not (isinstance(do, list) and 0 < len(do) <= USE_LINES and all(isinstance(x, str) and x.strip() and len(x) <= USE_CHARS for x in do)):
+            raise ActionError(f"use: 'do' is a line or a list of 1 to {USE_LINES} lines, each of at most {USE_CHARS} characters: `input` or `input | expected`")
         args["do"] = do
     return Action(kind, args)
 
