@@ -358,3 +358,25 @@ def test_a_cache_that_cannot_be_written_turns_the_bar_off_with_one_plain_message
         assert b.q.empty()      # a bar that is off keeps no queue
     finally:
         ro.chmod(0o700)
+
+
+def test_a_built_folder_that_does_not_open_is_dropped_and_the_next_start_builds_again(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    monkeypatch.setattr(bar, "START_WAIT", 0)
+    got = queue.Queue()
+    b = bar.Bar(Stub(), got.put)
+    b.ask("ls /h")
+    assert got.get(timeout=30).ghost == "ls /home"
+    b.close()
+    b.thread.join(10)
+    [built] = (tmp_path / "tmk-os").glob("built-*")
+    (built / "code" / "microkernel.bin").unlink()      # damaged
+    (built / "code" / "microkernel.bin").write_bytes(b"")
+    b = bar.Bar(Stub(), got.put)
+    b.thread.join(30)
+    assert isinstance(got.get(timeout=1), str) and not list((tmp_path / "tmk-os").glob("built-*"))
+    b = bar.Bar(Stub(), got.put)
+    b.ask("ls /h")
+    assert got.get(timeout=30).ghost == "ls /home" and len(list((tmp_path / "tmk-os").glob("built-*"))) == 1
+    b.close()
+    b.thread.join(10)

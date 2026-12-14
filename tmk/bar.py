@@ -1,6 +1,6 @@
 """The input bar: a Tiny C tool (layers/input_bar/) chooses what the prompt offers while the user types: ghost text, one hint, the order of Tab's candidates. It never
 writes a line, and a taken ghost becomes a typed line with full trust, so each answer is checked here with the parsers Enter uses (`facts`, `kind` and `offer` are pure).
-The tool runs on a thread of its own in an engine of its own (a scratch folder, removed at close); what is typed reaches it as a file in that engine's memory, never on disk."""
+The tool runs on a thread of its own in an engine of its own (a copy of a built folder kept in the cache, the copy removed at close); what is typed reaches it as a file in that engine's memory, never on disk."""
 
 from __future__ import annotations
 
@@ -238,10 +238,14 @@ class Bar:
         except OSError:      # none yet, or another start just swept it
             shutil.rmtree(folder, ignore_errors=True)
             folder.mkdir()
-        rt = self.rt = Runtime(folder)
         self.name = layer["name"]
-        if self.name not in rt.tools() and not (got := rt.build(self.name, source, layer["usage"], by="host"))["ok"]:
-            raise RuntimeError(f"the tool does not build: {got.get('error')}")
+        try:
+            rt = self.rt = Runtime(folder)
+            if self.name not in rt.tools() and not (got := rt.build(self.name, source, layer["usage"], by="host"))["ok"]:
+                raise RuntimeError(f"the tool does not build: {got.get('error')}")
+        except Exception:
+            shutil.rmtree(built, ignore_errors=True)      # a built folder that does not open is not kept: the next start builds again
+            raise
         rt.mount("/sys/bar", lambda vfs: _File(vfs, lambda: (self.now, Trust.KEYBOARD), lambda *_: None))
         if not built.exists():
             tmp = Path(tempfile.mkdtemp(prefix=f"bar-{os.getpid()}-pub-", dir=root))
