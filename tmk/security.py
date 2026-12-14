@@ -429,10 +429,17 @@ class Vault:
     def __repr__(self):
         return f"Vault({len(self._by_ph)} values)"
 
+    def _wholes(self, piece, present):
+        """{text: kind} of what the detectors find in `piece` that holds a value of `present` and more. A known value may be a part of a secret: a text
+        that was cut before it was scrubbed taught the vault the part. Hiding the part alone would leave the rest in clear."""
+        return {h.orig: h.kind for h in _pieces(piece, DETECTORS) if type(h) is not str and not h.literal and any(v != h.orig and v in h.orig for v in present)}
+
     def _split_known(self, piece, present):
-        """The values of `present` in `piece`, leftmost and longest first: a hole each. Below 8 characters only as a whole word."""
+        """The values of `present` in `piece`, and the whole secrets around them, leftmost and longest first: a hole each. Below 8 characters only
+        as a whole word."""
+        wholes = self._wholes(piece, present)
         hits, end = [], len(piece)
-        for v in present:
+        for v in [*present, *wholes]:
             n, i = len(v), piece.find(v)
             while i >= 0:
                 j = i + n
@@ -447,7 +454,8 @@ class Vault:
         out, pos = [], 0
         for i, j, v in hits:
             if i >= pos:
-                out += [piece[pos:i], _Hole(self._known[v][0], v, derived=self._known[v][1])]
+                kind, derived = self._known.get(v) or (wholes[v], False)
+                out += [piece[pos:i], _Hole(kind, v, derived=derived)]
                 pos = j
         return out + [piece[pos:]]
 

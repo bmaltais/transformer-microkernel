@@ -494,6 +494,22 @@ def test_the_longest_known_value_wins_over_one_inside_it():
     assert out.count("[secret-") == 1 and v.restore(out) == "use abcdefgh1xyz99 now"
 
 
+_LONG = _fake(900, B64.replace("/", "").replace("+", ""), "cut")
+
+
+@pytest.mark.parametrize("cut", [40, 150, 700])
+@pytest.mark.parametrize("head, tail", [("api_key=", ""), ("Authorization: Bearer ", ""), ("-----BEGIN PRIVATE KEY-----\n", "\n-----END PRIVATE KEY-----")],
+                         ids=["assignment", "bearer", "pem"])
+def test_a_secret_that_was_first_seen_cut_off_is_still_hidden_whole(head, tail, cut):
+    """An error text is cut at 200 characters before it is scrubbed: the vault learns a part of the secret, and the whole one must still go."""
+    v = Vault(env={})
+    v.scrub("failed: " + head + _LONG[:cut])
+    text = f"it said {head}{_LONG}{tail} and went on"
+    out = v.scrub(text)
+    assert not [i for i in range(len(_LONG) - 10) if _LONG[i:i + 10] in out] and out.endswith(" and went on")
+    assert v.restore(out) == text and v.scrub(out) == out and v.scrub(text) == out
+
+
 def test_many_known_values_scrub_fast():
     n = S.MAX_SECRETS - 500
     v = Vault(env={})
