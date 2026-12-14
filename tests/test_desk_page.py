@@ -37,7 +37,7 @@ def dock(page):
 
 
 def test_terminal_launcher_calculator_and_the_app_list(site):
-    ck, ui, browser = site
+    _, ui, browser = site
     page = browser.page(1280, 800)
     page.call("Network.enable")
     page.goto(ui.url.replace("/#", "/desk/#"), 1280, 800)
