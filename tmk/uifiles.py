@@ -51,7 +51,7 @@ def screen(frame, only=None):
 
 def _said(report, error):
     """The one place that words what is wrong with a drawing, for `problems` and `layout`: (the error line, {block id: [what is wrong with it]}); a table or tree that
-    scrolls by itself reports no `out`."""
+    scrolls by itself, with its header and a row in sight, reports no `out`."""
     wrong = {b["id"]: [*([f"{b['out']} of {b['h']} rows out of sight"] if b["out"] else []), *([f"{b['cut']} columns cut off"] if b["cut"] else [])]
              for b in (report or {}).get("blocks", ())}
     return ([f"error: {error}"] if error else []), wrong

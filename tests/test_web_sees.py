@@ -26,6 +26,8 @@ APPS = {
     "scrolls": ((700, 300), [{"type": "pane", "span": 12}, TABLE], False),                             # a column's table scrolls by itself
     "column": ((700, 300), [TABLE], False),                                                            # in one column the window scrolls, but a table is never out itself
     "below": ((700, 300), [TABLE, {"type": "text", "text": "end"}], True),                              # what comes below a long table is out
+    "buried": ((700, 300), [*[{"type": "text", "text": f"line {i}"} for i in range(14)], TABLE], True),      # a table with nothing of it in sight is out
+    "peek": ((700, 300), [*[{"type": "text", "text": f"line {i}"} for i in range(10)], TABLE], True),        # one with its header and a row in sight scrolls: only the text below the room is out
     "panes": ((700, 300), [{"type": "pane", "span": 6}, {"type": "text", "text": "left"}, {"type": "pane", "span": 6}, {"type": "text", "text": "right"}], False),
 }
 GROW = {"title": "Grow", "window": {"w": 420, "h": 300}, "state": {"more": ""}, "on": {"grow": {"do": [{"set": {"more": "\n".join(["x"] * 40)}}]}},
@@ -62,6 +64,8 @@ def test_the_page_says_what_a_person_sees_there_in_the_words_of_the_terminal(sit
     assert got["tall"]["need"] > got["tall"]["rows"] and "rows out of sight" in uifiles.problems(got["tall"])[0]
     assert got["column"]["blocks"][0]["out"] == got["scrolls"]["blocks"][0]["out"] == 0
     assert uifiles.problems(got["below"]) == ["view.1: 1 of 1 rows out of sight"]
+    assert any(x.startswith("view.14: ") and "rows out of sight" in x for x in uifiles.problems(got["buried"]))      # (a table wholly out, in the words of any block)
+    assert got["peek"]["blocks"][10]["out"] == 0 or any(x.startswith("view.10: ") for x in uifiles.problems(got["peek"]))
     assert [(b["type"], b["x"]) for b in got["panes"]["blocks"]] == [("text", 0), ("text", 40)] and got["panes"]["cols"] == 80      # two columns, the types the frame's own
     lines = page.eval(f"(() => {{ const r = document.createRange(); r.selectNodeContents(document.querySelector('.win[data-win={wins['label']}] .buttons button')); return r.getClientRects().length; }})()")
     assert lines > 1      # the label wraps in its tile: none of it is cut
@@ -197,7 +201,7 @@ def test_a_room_the_page_cannot_give_fails_the_line_and_a_drag_by_the_user_ends_
         page.pump(0.3)
         held["box"] = box(page, wid)
     right, of, wrong = using(w, "{size 300x30} | fits", "{size 60x24} | fits", then=drag)
-    assert (right, of) == (1, 2) and re.fullmatch(r"line 1: \{size 300x30\}: the window can be \d+x\d+ at most here", wrong[0])      # (a window as big as the page: the room it has)
+    assert (right, of) == (1, 2) and re.fullmatch(r"line 1: \{size 300x30\}: cannot be 300x30 here: the window gets \d+x\d+", wrong[0])      # (a window as big as the page: the room it has)
     page.pump(0.4)
     assert box(page, wid) == held["box"] != mine      # the end of the use did not take it back
 
@@ -215,3 +219,25 @@ def test_a_snapshot_leaves_no_temporary_room_in_the_page(site, page):  # noqa: F
         page.eval("void desk.sync()")      # the page connects again: the snapshot says nothing of a room
         page.wait(f"(() => {{ const s = document.querySelector('.win[data-win={wid}]').style; return [s.left, s.top, s.width, s.height].join() === {','.join(mine)!r}; }})()", what="the user's size")
     using(w, "{size 60x20}", then=reconnect)
+
+
+def test_a_move_by_the_users_hand_in_a_use_keeps_their_size_and_a_label_cut_by_an_ellipsis_is_cut(site, page):  # noqa: F811
+    w, ui = site
+    w.ui.put_app("tall", TALL, "user")
+    w.ui.put_app("gauge", {"title": "Gauge", "window": {"w": 260, "h": 300}, "view": [{"type": "meters", "items": [{"label": "A meter label that is far too long to show " * 3, "value": 0.5, "text": "50%"}]}]}, "user")
+    load(page, ui, 1100, 900)
+    wid = opened(page, w, "tall")
+    newer(w, "tall", None)
+    mine = box(page, wid)
+
+    def move(win):
+        r = page.rect(f".win[data-win={wid}] .wname")
+        page.drag(r["cx"], r["cy"], r["cx"] - 60, r["cy"] + 30)      # the user moves the window by its title bar
+        page.pump(0.4)
+    using(w, "{size 30x10}", then=move)
+    page.pump(0.6)
+    after = box(page, wid)
+    assert (after[2], after[3]) == (mine[2], mine[3]) and (after[0], after[1]) != (mine[0], mine[1])      # the place is theirs now, the size is what it was
+    assert page.eval("JSON.parse(sessionStorage.getItem('tmk-geo')).tall.rect.w") == int(mine[2][:-2])
+    opened(page, w, "gauge")
+    assert any("columns cut off" in x for x in uifiles.problems(newer(w, "gauge", None)))

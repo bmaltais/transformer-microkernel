@@ -30,7 +30,17 @@ from textual.widget import Widget
 from textual.widgets import DataTable, Input, Select, Static
 
 from .panels import clean
-from .tui_blocks import BUILDERS, Activate, Drawn, Form, Listing, Tiles, stack_rows
+from .tui_blocks import (
+    BUILDERS,
+    Activate,
+    Drawn,
+    Form,
+    Listing,
+    Meters,
+    Tiles,
+    Tree,
+    stack_rows,
+)
 
 CELL_W, CELL_H = 8, 17          # pixels of a cell, to turn a definition's size into cells
 MIN_W, MIN_H = 18, 6
@@ -255,14 +265,16 @@ class Pane(Vertical):
 
     @staticmethod
     def cut(w, edge):
-        """The columns of a block cut off: past `edge`, a button's label wider than its tile, a picture's row wider than the picture."""
+        """The columns of a block cut off: past `edge`, a button's label wider than its tile, a picture's row wider than the picture, a meter's or a tree's label that the room cut short."""
         wide = [cell_len(t.content.plain) - t.content_size.width for t in w.tiles] if isinstance(w, Tiles) else \
-            [cell_len(x) - w.content_size.width for x in str(w.b.get("text", "")).split("\n")] if isinstance(w, Drawn) and w.has_class("-cells") else []
+            [cell_len(x) - w.content_size.width for x in str(w.b.get("text", "")).split("\n")] if isinstance(w, Drawn) and w.has_class("-cells") else \
+            [cell_len(clean(m["label"])) - w.lw for m in w.b.get("items", []) if isinstance(m, dict)] if isinstance(w, Meters) else \
+            [cell_len(w.line(it, 9999).plain.rstrip()) - w.width for it in w.b["items"]] if isinstance(w, Tree) else []
         return max(0, w.region.right - edge, *wide)
 
     def facts(self):
         """How the window was drawn (`uifiles.layout`): the room, the rows the view needs, and each block's place, size, rows out of sight (none for a table or a
-        tree: it scrolls by itself) and columns cut off."""
+        tree with its header and a row in sight: it scrolls by itself) and columns cut off."""
         cols, rows = self.room()
         if cols <= 0 or rows <= 0 or not self.grid.is_mounted:
             return None
@@ -274,8 +286,9 @@ class Pane(Vertical):
             if w is None or w.region.width <= 0:      # hidden, or not laid out yet: no report, never "it fits"
                 return None
             r = w.region
+            gone = max(min(r.height, r.bottom - top.y - rows), 0)      # (a table or tree scrolls by itself: it is out of sight only when less than its header and a row is in sight)
             out.append({"id": b["id"], "type": b["type"], "x": r.x - top.x, "y": r.y - top.y, "w": r.width, "h": r.height, "cut": self.cut(w, top.x + cols),
-                        "out": 0 if isinstance(w, Listing) else max(min(r.height, r.bottom - top.y - rows), 0)})
+                        "out": gone if not isinstance(w, Listing) or r.height - gone < min(r.height, 2) else 0})
         return {"cols": cols, "rows": rows, "need": max((b["y"] + b["h"] for b in out), default=0), "blocks": out}
 
     @staticmethod
@@ -437,7 +450,7 @@ class Pane(Vertical):
                 event.stop()
                 return self.desk.act(self, hit)
             if not self.docked and not self.desk.compact():
-                self.grab = ("move", event.screen_x, event.screen_y, self.desk.shown(self.wid))
+                self.grab = ("move", event.screen_x, event.screen_y, self.desk.shown(self.wid, own=True))      # (a move takes the place only: the size of a brain's `use` is not the user's)
         elif not self.docked and not self.desk.compact() and x >= self.size.width - 2 and y >= self.size.height - 1:
             self.grab = ("size", event.screen_x, event.screen_y, self.desk.shown(self.wid))
         if self.grab:
@@ -635,9 +648,9 @@ class Desk:
         w, h = max(min(MIN_W, W), min(w, W)), max(min(MIN_H, H), min(h, H))
         return max(0, min(x, W - w)), max(0, min(y, H - h)), w, h
 
-    def shown(self, wid: str):
-        """The box a floating window has on screen now: its snapped place or its wish (or the temporary room, while the user has not changed the geometry), kept inside the area."""
-        g, t = self.geo[wid], self.temp.get(wid)
+    def shown(self, wid: str, own=False):
+        """The box a floating window has on screen now: its snapped place or its wish (or the temporary room, while the user has not changed the geometry; not with `own`), kept inside the area."""
+        g, t = self.geo[wid], None if own else self.temp.get(wid)
         W, H = self.area()
         box = {"max": (0, 0, W, H), "left": (0, 0, W // 2, H), "right": (W // 2, 0, W - W // 2, H)}.get(g.mode) or g.box()
         return self.clamp((*box[:2], *t[:2]) if t and t[2] == g and not g.mode else box)

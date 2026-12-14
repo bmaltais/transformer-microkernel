@@ -204,6 +204,7 @@ class Meters(Drawn):
         tw = max(min(need_t, cw - 2 - MIN_BAR - min(need_l, 3)), 3)         # the text takes what it needs, then the label, and the bar gets the rest
         lw = max(min(need_l, cw - 2 - MIN_BAR - tw), 0)
         bw = max(cw - lw - tw - 2, MIN_BAR)
+        self.lw = lw      # (`Pane.cut` says how much of a label the room took)
         per = -(-len(items) // cols) or 1
         lines = []
         for r in range(per):

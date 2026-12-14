@@ -112,13 +112,13 @@ def test_a_text_of_block_elements_keeps_its_rows_touching_and_is_cut_not_wrapped
 class Using:
     """A `use` of the window on a thread of its own (the screen answers on the loop's): `play` the lines, then hold the window until `release`."""
 
-    def __init__(self, w, *lines):
-        self.w, self.lines, self.mid, self.go, self.got = w, lines, threading.Event(), threading.Event(), None
+    def __init__(self, w, *lines, name="s"):
+        self.w, self.name, self.lines, self.mid, self.go, self.got = w, name, lines, threading.Event(), threading.Event(), None
         self.thread = threading.Thread(target=self.run, daemon=True)
         self.thread.start()
 
     def run(self):
-        with self.w.desk.using("s", Trust.MODEL, lambda s: None) as win:
+        with self.w.desk.using(self.name, Trust.MODEL, lambda s: None) as win:
             self.got = appspec.play_lines(win, list(self.lines), win.wait)
             self.mid.set()
             self.go.wait(5)
@@ -161,7 +161,7 @@ def test_a_room_the_screen_cannot_give_fails_the_line_and_a_move_by_the_user_end
             await until(pilot, lambda: told(w)[2] == 1, "the first size")
             use = Using(w, "{size 300x80} | fits", "{size 30x8} | ~ 30x8")
             await until(pilot, use.mid.is_set, "the use")
-            assert use.got[:2] == (1, 2) and re.fullmatch(r"line 1: \{size 300x80\}: the window can be \d+x\d+ at most here", use.got[2][0])
+            assert use.got[:2] == (1, 2) and re.fullmatch(r"line 1: \{size 300x80\}: cannot be 300x80 here: the window gets \d+x\d+", use.got[2][0])
             x, y, bw, bh = app.desk.shown(p.wid)
             app.desk.place(p, (x + 1, y + 1, bw + 4, bh + 2))      # the user drags a corner: this is their size now
             await settle(pilot, 0.3)
@@ -169,4 +169,38 @@ def test_a_room_the_screen_cannot_give_fails_the_line_and_a_move_by_the_user_end
             await use.release(pilot)
             await settle(pilot, 0.2)
             assert inner(p) == (34, 10) and told(w)[:2] == (34, 10) and not app.desk.temp
+    run(go())
+
+
+def test_a_move_by_the_users_hand_in_a_use_keeps_their_size_and_a_table_with_less_than_a_header_and_a_row_in_sight_is_out(world):
+    shelf = {"title": "Shelf", "window": {"w": 400, "h": 300}, "view": [*[{"type": "text", "text": f"line {i}"} for i in range(3)],
+                                                                            {"type": "table", "columns": ["a"], "rows": [{"id": str(i), "cells": [f"row {i}"]} for i in range(9)]}]}
+    gauge = {"title": "Gauge", "window": {"w": 160, "h": 160}, "view": [{"type": "meters", "items": [{"label": "A meter label that is far too long to show", "value": 0.5, "text": "50%"}]}]}
+    w = world()
+    for name, app in (("s", sized()), ("shelf", shelf), ("gauge", gauge)):
+        w.desk.put_app(name, app, "user")
+        w.desk.open(name)
+
+    async def go():
+        async with desktop(w, size=(150, 50)) as (app, pilot):
+            p = pane(app, "s")
+            await until(pilot, lambda: told(w)[2] == 1, "the first size")
+            geo = tui_windows.replace(app.desk.geo[p.wid])
+            use = Using(w, "{size 30x8}")
+            await until(pilot, use.mid.is_set, "the use")
+            r = p.region
+            await pilot.mouse_down(offset=(r.x + 3, r.y))      # the user moves the window by its title bar
+            await pilot.hover(offset=(r.x + 8, r.y + 2))
+            await pilot.mouse_up(offset=(r.x + 8, r.y + 2))
+            await settle(pilot, 0.2)
+            await use.release(pilot)
+            await settle(pilot, 0.3)
+            now = app.desk.geo[p.wid]
+            assert (now.w, now.h) == (geo.w, geo.h) and (now.x, now.y) != (geo.x, geo.y)      # the place is theirs, the size is not the brain's
+            for name, line, says in (("shelf", "{size 30x4} | fits", ["rows out of sight"]), ("shelf", "{size 30x5} | fits", []), ("gauge", "{size 20x4} | fits", ["columns cut off"])):
+                use = Using(w, line, name=name)
+                await until(pilot, use.mid.is_set, line)
+                got = use.got[2]
+                assert all(any(t in x for x in got) for t in says) and bool(got) == bool(says), (name, line, got)
+                await use.release(pilot)
     run(go())
