@@ -956,6 +956,27 @@ def test_f3_10_a_full_vault_says_so_in_one_status_line_and_a_turn_that_withheld_
     assert ck.submit("say hi again")["ok"] and len([t for t in texts(ck, "status") if "withheld" in t]) == 1     # nothing was withheld in it
 
 
+def test_the_withheld_flag_is_one_per_thread_so_a_request_beside_a_turn_neither_sets_nor_clears_the_turns(make, monkeypatch):
+    import threading
+
+    from tmk import security as S
+    monkeypatch.setattr(S, "MAX_SECRETS", 1)
+    gate = make(FakeBrain("b", []))[0].gate
+    gate.scrub(f"my key is {KEY} and my mail is bob@example.com")      # this thread's text is withheld
+    assert gate.withheld
+    other = []
+
+    def beside():      # another thread: a request of the brain service
+        other.append(gate.withheld)
+        gate.scrub("a second secret: bob@example.com and sk-" + "Z9y8X7w6V5u4T3s2R1q0" * 2)
+        other.append(gate.withheld)
+        gate.withheld = False
+    t = threading.Thread(target=beside)
+    t.start()
+    t.join()
+    assert other == [False, True] and gate.withheld      # it saw none of ours, and clearing its own left ours
+
+
 def test_f3_11_a_typed_line_over_the_kernels_length_gets_the_length_error_not_a_provenance_message(make):
     ck, rt = make(FakeBrain("b", []))
     rt.limit = 20

@@ -21,7 +21,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import itertools
-import mimetypes
 import os
 import re
 import threading
@@ -53,7 +52,7 @@ WIDE = 100            # columns from which the telemetry pane shows; below it on
 ROOMY = 150           # columns from which there is more padding and a panel may grow
 DOUBLE_TAP = 2.0      # seconds: a second Ctrl+C on an empty line leaves
 LEAVE_WAIT = 2.0      # seconds to wait for a cancelled turn before leaving anyway
-MAX_ATTACH = 10 * 1024 * 1024
+MAX_ATTACH = composer.MAX_ATTACH
 MAX_ROWS = 1000       # transcript widgets kept
 FOLD_LINES = 6        # lines of a page a brain fetched that the transcript keeps; the rest is one summary line
 OTHER_TURN = object()   # `Tui.turn` while a turn runs that a window started (see `Tui.follow`)
@@ -83,7 +82,7 @@ def attach(line: str):
     """(attachments, errors) for the `@path` words of a line. A word only counts when the file exists, or when it looks like
     a path (a `/` or an extension), so `mail bob@x.com` and `@someone` are plain text. The first error stops the send."""
     from .brains import (
-        Attachment,  # lazy: the brains module is optional until a turn needs it
+        attachment,  # lazy: the brains module is optional until a turn needs it
     )
 
     found, errors, seen = [], [], set()
@@ -109,15 +108,10 @@ def attach(line: str):
             except OSError as e:
                 errors.append(f"@{word}: {e.strerror}")
                 continue
-            mime = mimetypes.guess_type(path)[0] or ""
-            if not mime.startswith("image/"):
-                try:
-                    data.decode("utf-8")
-                except UnicodeDecodeError:
-                    errors.append(f"@{word}: neither an image nor text")
-                    continue
-                mime = mime if mime.startswith("text/") else "text/plain"
-            found.append(Attachment(os.path.basename(path), mime, data))
+            try:
+                found.append(attachment(os.path.basename(path), data))
+            except ValueError as e:
+                errors.append(f"@{word}: {e}")
     return found, errors
 
 

@@ -102,6 +102,18 @@ def test_1_only_the_gate_holds_a_call_of_a_brain():
     assert found == [("gate.py", found[0][1], "target")], found      # `target` is the brain, or its conversation: the gate's one line
 
 
+def test_1_the_places_that_call_the_gate_to_ask_a_brain_are_the_known_ones():
+    """A new caller of `gate.ask(` is a new way for text to reach a brain: it is named here, so that someone looks at what it sends. The brain service (apps' requests)
+    asks like a turn does: policy, the day's count, the secret check, placeholders that stay."""
+    files = []
+    for name in sorted(os.listdir(os.path.join(ROOT, "tmk"))):
+        if name.endswith(".py"):
+            with open(os.path.join(ROOT, "tmk", name), encoding="utf-8") as f:
+                if re.search(r"\bgate\.ask\(", "".join(line.split("#")[0] for line in f)):
+                    files.append(name)
+    assert files == ["brainservice.py", "cockpit.py", "evo.py"]
+
+
 def test_1_only_a_conversation_chats_with_a_brain():
     """`.chat(` asks a brain inside a conversation: only the conversation (which the gate asks) may call it, never a caller that has the brain."""
     found = []

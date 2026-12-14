@@ -26,6 +26,7 @@ import ipaddress
 import json
 import posixpath
 import re
+import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import NamedTuple
@@ -133,7 +134,17 @@ class Gate:
         self.web_tools = web_tools
         self.vault, self.labels, self.doc_labels, self.spend, self.names = vault or Vault(), labels, doc_labels, spend, names
         self.net_allow = tuple(net_allow)
-        self.withheld = False       # a text was withheld since the cockpit last said so (the vault is full)
+        self._seen = threading.local()
+
+    @property
+    def withheld(self) -> bool:
+        """A text was withheld on this thread since it last said so (the vault is full). One flag for each thread: a turn reports its own, and a
+        request of the brain service, or a pass of sleep, running beside it neither sets nor clears it."""
+        return getattr(self._seen, "withheld", False)
+
+    @withheld.setter
+    def withheld(self, value: bool) -> None:
+        self._seen.withheld = value
 
     @classmethod
     def for_store(cls, store, policy=P.DEV, net_allow=(), env=None):

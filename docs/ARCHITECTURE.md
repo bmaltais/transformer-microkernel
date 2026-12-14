@@ -186,11 +186,9 @@ it, and a `frame` whose `rev` is not above the one it holds.
 **Quiet lines.** `Cockpit.peek(cmd, trust)` runs a read for a window: judged by `Gate.judge`, it must write nothing, splice nothing and not be opaque, and is capped at 2M tokens.
 It takes the turn lock without waiting (busy = skipped, the old value stays) and leaves no event, history, trace, reflex or idle-timer mark.
 
-**An `ask` with `into`.** `Cockpit.app_answer(text, trust, app)` is a question of its own, so an app can show something from the web in its window: the brain gets the app's message as data
-and the usual system text, no recent turns, conversation, notes or facts, may `fetch` and answers with a `say`; any other action is refused (a reason goes back to the brain, nothing of that answer runs).
-It is a turn like any other (turn lock, Busy, cancel, `done`) but records nothing for a later prompt: not the recent turns, a conversation or its web mark, the trace, the reflexes, memory or the scorecard.
-Its `say` goes back through `Instance.result` (then `ready`) with the epoch of the effect and the lowest of the effect's trust, a brain's own and web after a fetch; a failure goes through `Instance.refuse`.
-Secrets in that `say` stay placeholders (the app is not the user, and could ask for another text's secret by its number), and the turn drops a held list like any other, so a page's text never sits between the list and `:approve`.
+**An `ask` with `into`.** A request of the brain service ([The brain service](#the-brain-service-tmkbrainservicepy-68)), not a turn: `Desktop._answer` submits it (attended, with the epoch of the effect as its `live` test) and returns; the answer
+comes back on a worker thread through `Instance.result` (then `ready`) with the epoch of the effect and the lowest of the effect's trust, a brain's own and web after a fetch, a failure through `Instance.refuse`.
+Closing the window cancels what it asked, and an app that was replaced, reset or forgotten takes nothing (its epoch has moved on).
 
 **Trust.** A window starts at LOCAL, or at WEB when its entry in `ui.tmk` is tagged `web` (an app that web text shaped is tagged for good, until a definition that was not
 replaces it). A quiet read of a web file lowers the window for good: the trust is the lower of the entry's and of what the state has touched, and it goes up only when the state is
@@ -411,6 +409,40 @@ before the question is sent that carries web text, so a cancel keeps it, and it 
 `:forget` do not. `:clear` also empties the recent turns (they would bring the old talk back); the screen, files, facts, reflexes and typed history stay. `:brains` shows a row per conversation.
 Sleep, `:evolve` and every other background call are one-shot and never use a conversation.
 
+### The brain service (tmk/brainservice.py, [#68](https://github.com/bmaltais/transformer-microkernel/issues/68))
+
+The brain is a service of the system and apps are its clients. A client hands `BrainService.submit` a `Request` (its name, a message, up to 4 files, the hosts it names, its trust, whether the user's hand made it,
+and a `live()` test) and a function to call with the `Reply` (text or a problem sentence, and its trust); the request runs on a worker thread of its own, beside the user's turns and the other requests. The module
+knows no app, window or cockpit: the cockpit gives it the gate, the ranking of the brains, the system text, the network (a `Net` and a `NetAccess`, read at every use), a file reader and clocks.
+
+A request asks what an `ask` with `into` always asked: the brain gets the message as data (scrubbed, and the secrets stay placeholders in its answer), the usual system text and the files, and answers with a `say`
+or `fetch`es (any other action refuses the whole answer, nothing of it runs); each brain has `REPAIRS` repairs and `ROUNDS` looks at what its fetches returned, then the next brain gets it. Nothing of it enters the
+transcript, the recent turns, a conversation, the trace, reflexes, memory or the scorecard, and it neither drops a held list nor the question about a host: it is no turn and shows no text.
+
+*Limits* (constants at the top of the module): 4 requests run at once, 2 for one client, 8 more wait for each client (the next gets a sentence, no brain), and the clients take turns (an attended request goes before the
+ones nobody asked for). What a client makes without the user's hand (`attended` false) has an hour's sliding budget: 30 for a client, 120 for all. A request has 5 minutes from the moment it starts (a brain call in
+flight ends at the limit). The policy's brain calls per day count as before. `Ticket.cancel`, `stop(client)` (`:requests stop [APP]`, a closed window), `forget()` (`:forget`) and `close()` (the cockpit's) cancel: a waiting
+request is dropped, a running one stops at once (the cancel event of `Brain.ask` kills a claude process) and `done` is not called. `done` is also not called when `live()` says the client has moved on, and the work
+stops at its next step. A worker never dies silently: an unexpected failure is a `Reply` with a sentence.
+
+*A fetch* of a request touches no per-turn state of the cockpit. It needs the policy and the URL check of `Gate.judge`, a network that is not closed, a host on what the user allowed for good or for the session
+(`NetAccess.standing_listed`: never a host of a question's `once`, which belongs to the turn running beside this) and the client's own `hosts`; a client that names none may fetch from every host the user allowed
+when its request is attended, and from none otherwise. `Net.fetch(permit=...)` asks all of it again at every redirect hop, read live (a `:net-deny` during a request counts). A refusal tells the brain, and the problem
+of a request that came to nothing tells the user, which line to type (`:net-allow HOST`) or that the app has to name the host in its `hosts`. Nobody is asked about a host.
+
+*Files.* `attach` holds absolute paths of tmk's own file system, read by `Cockpit._read_attached`: it waits for a running turn to end (in slices, so a cancel or a close interrupts it; a request without files waits for
+nothing), then, under the turn lock for the reads only, judges each path like a `cat` of it (the policy's scopes bind even a request at the user's own trust; the labels), reads it with `Runtime.read_file` (at most
+10 MB) and gives back its bytes and the lowest label it read. The service makes an `Attachment` of it as `@path` of the terminal does (`brains.attachment`), puts a text through the same scrub and block as a typed
+line's attachments (`prompting.attachment_part`), and sends a picture beside the prompt to a vision brain. A file that is missing, refused, too big or neither text nor picture is a problem sentence and no brain call.
+The label lowers the reply's trust before anything is sent.
+
+*Threads.* A request shares with a turn running beside it: `Gate.ask` (its `withheld` flag is one per thread, so a request neither sets nor clears the one a turn reports), the vault, the day's spend count, the
+router, the stores and the labels (each under its own lock), the brain objects (a one-shot `ask` keeps nothing), `Cockpit._system()` (reads of locked structures), `NetAccess` (its lists change under a lock
+that `standing_listed` takes) and the telemetry's count of brain calls (the service counts its own). The turn lock is taken only to read files.
+
+*The log.* `log()` keeps the last 50 requests: when, which app, attended or not, the start of the scrubbed message (one defanged line of 200 characters), the hosts fetched, the brain, the seconds and how it ended.
+`:requests` shows it (as output that no prompt quotes), `:requests stop [APP]` cancels, `:forget` empties it and stops what is out.
+
 ### `net` (tmk/net.py) and `netaccess` (tmk/netaccess.py)
 `--net` is off by default. `Net(allow=(), hosts=None, lan=None)`, `.fetch(url) -> Response(status, type, body, truncated)`, `NetError`. Caps: 256 KB,
 15 s, 3 redirects, GET only. A brain may only fetch hosts on `allow`; a typed `curl` may fetch any public host. Addresses that are not public are
@@ -434,8 +466,8 @@ or in what ran (so no page, web file, web-marked conversation or app can bring i
 4, each URL whole, the host as ASCII) to the user: `once`, `always` or `no`. Nothing of the answer from that fetch on runs. The words are read in
 `Cockpit._line` only for the very next line, with no attachment (`_turn_of` drops the question at any other turn, as it drops a held list).
 `once` asks the brain again with the same line, its attachments and what already ran (no fetch is run from the held list: the brain must read the
-page), with the host allowed until that turn ends, however it ends; `always` saves first. An app's `ask` with `into`, a button, a mini-app and
-`:approve` never ask; the failure goes back to the brain with the `:net-allow` line the user would type. `:app DIR` with `[permissions] hosts`
+page), with the host allowed until that turn ends, however it ends; `always` saves first. A request of an app to the brain service, a button, a mini-app and
+`:approve` never ask; the failure goes back to the brain with the `:net-allow` line the user would type, and a host allowed `once` is no host of a request. `:app DIR` with `[permissions] hosts`
 asks the same question (`session`, `always`, `no`) after the install.
 A multi-line question still gets the question, and `once` resumes with the whole text.
 

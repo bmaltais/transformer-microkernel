@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import base64
 import json
+import mimetypes
 import os
 import queue
 import random
@@ -103,6 +104,19 @@ class Attachment:
     name: str
     mime: str
     data: bytes = field(repr=False)
+
+
+def attachment(name, data):
+    """The file `name` holding `data` as an Attachment: a picture when the name says so, else text/* when it is text (UTF-8) and the name's type is
+    none of the text types, text/plain. ValueError ("neither an image nor text") for anything else."""
+    mime = mimetypes.guess_type(name)[0] or ""
+    if not mime.startswith("image/"):
+        try:
+            data.decode("utf-8")
+        except UnicodeDecodeError:
+            raise ValueError("neither an image nor text") from None
+        mime = mime if mime.startswith("text/") else "text/plain"
+    return Attachment(name, mime, data)
 
 
 def _prepare(brain, prompt, attachments):
@@ -212,7 +226,8 @@ class _Live:
 
     def __init__(self, cmd, who):
         self.who, self.closed, self._lock = who, False, threading.Lock()
-        self.dir, self.err = tempfile.mkdtemp(prefix="tmk-brain-"), tempfile.TemporaryFile()
+        self.dir = tempfile.mkdtemp(prefix="tmk-brain-")
+        self.err = tempfile.TemporaryFile()  # noqa: SIM115 - the process writes to it for as long as it lives; close() closes it
         try:
             self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.err, cwd=self.dir, **group_kwargs())
         except OSError as e:

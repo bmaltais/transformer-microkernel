@@ -19,7 +19,7 @@ from dataclasses import dataclass
 
 from . import composer
 
-MAX_IMAGE = 10 * 1024 * 1024      # bytes, the same bound as `@path` (tui.MAX_ATTACH)
+MAX_IMAGE = composer.MAX_ATTACH      # bytes, the same bound as `@path`
 MAX_TEXT_BYTES = composer.MAX_TEXT * 4
 TIMEOUT = 3.0                     # seconds for one tool call
 KEEP = 50                         # pictures that stay in the folder

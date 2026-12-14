@@ -89,8 +89,10 @@ class Net:
         self.max_bytes, self.timeout, self.max_redirects = max_bytes, timeout, max_redirects
         self._resolve, self._connect, self._clock = resolve, connect, clock
 
-    def fetch(self, url, allowlist_only=False):
-        """GET `url`, following redirects. A non-2xx answer is returned, not raised; refusals and failures raise NetError."""
+    def fetch(self, url, allowlist_only=False, permit=None):
+        """GET `url`, following redirects. A non-2xx answer is returned, not raised; refusals and failures raise NetError. `permit(host)`: a test
+        of the caller's own for this one call, asked at every hop on top of the rules above (and read live, so a change made while the fetch runs
+        counts): the reason when the host may not be fetched, else "". The brain service uses it for what its client may reach."""
         deadline = self._clock() + self.timeout
 
         def left():
@@ -100,19 +102,21 @@ class Net:
             return t
 
         for _ in range(self.max_redirects + 1):
-            resp, nxt = self._get(url, allowlist_only, left)
+            resp, nxt = self._get(url, allowlist_only, left, permit)
             if nxt is None:
                 return resp
             url = nxt
         raise NetError(f"more than {self.max_redirects} redirects")
 
-    def _get(self, url, allowlist_only, left):
+    def _get(self, url, allowlist_only, left, permit=None):
         """One hop: (Response, None), or (None, next url) on a redirect."""
         host, port, tls, target = self._parse(url)
         if self.hosts is not None and not on_allowlist(host, self.hosts):
             raise NetError(f"{host} is not a host the policy allows")
         if allowlist_only and not on_allowlist(host, self.allow):
             raise NetError(f"{host} is not on the allowlist: only the user can allow it, with :net-allow {host}")
+        if permit is not None and (why := permit(host)):
+            raise NetError(why)
         sock = self._open(host, port, on_allowlist(host, self.lan), left)
         try:
             if tls:

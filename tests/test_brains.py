@@ -464,3 +464,12 @@ def test_a_brain_is_local_only_when_its_address_is_loopback(url, local):
 def test_an_openai_brain_at_a_name_that_only_starts_like_loopback_is_remote():
     from tmk.brains import OpenAIBrain
     assert OpenAIBrain("a", "http://127.evil.com/v1", "m").remote and not OpenAIBrain("b", "http://127.0.0.1:1/v1", "m").remote
+
+
+def test_a_file_becomes_an_attachment_by_its_name_and_content():
+    from tmk.brains import attachment
+    assert attachment("a.png", b"\x89PNG").mime == "image/png"
+    assert attachment("notes.md", "café".encode()).mime == "text/markdown" and attachment("data.json", b"{}").mime == "text/plain"      # an application type is text too
+    assert attachment("README", b"hello").mime == "text/plain" and attachment("a.txt", b"").data == b""
+    with pytest.raises(ValueError, match="neither an image nor text"):
+        attachment("blob.bin", bytes(range(128, 256)))

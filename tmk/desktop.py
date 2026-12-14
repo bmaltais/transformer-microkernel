@@ -11,11 +11,11 @@ ignores one of these messages whose gen is not above the snapshot's, nor above t
 Threads. One daemon thread ticks every app that has a clock (a late tick is skipped, never queued; an app whose ticks, with the quiet reads they ask
 for, take over SLOW seconds is slowed to ten times its cost) and, every POLL seconds, reads ui.tmk and style.tmk again. It does nothing while no frontend is subscribed. A
 visible effect of an app (`run`, `ask`) starts a turn on a thread of its own: a cockpit that is busy refuses it and the window gets a note,
-nothing is queued. An `ask` with `into` is a question of its own (`Cockpit.app_answer`): its answer comes back to the window as a quiet read's does (`result`, then
-`ready`), a failure through `refuse`. A quiet read (`run ... into`) is `Cockpit.peek`: judged by the gate, it writes nothing, takes the turn lock without waiting
+nothing is queued. An `ask` with `into` is a request to the brain service (`Cockpit.brain_service`, tmk/brainservice.py), not a turn: it runs beside the user's turns, its answer comes back to the window as a quiet read's does (`result`, then
+`ready`) and a failure through `refuse`, both only while the epoch of the effect is still the instance's. Closing the window cancels its requests. A quiet read (`run ... into`) is `Cockpit.peek`: judged by the gate, it writes nothing, takes the turn lock without waiting
 (busy = skipped, the old value stays) and leaves no event, history, trace, reflex or idle-timer trace.
 
-Lock order, outermost first. The cockpit's turn lock is only ever TRY-taken by this module (peek, app_event, app_answer), so a tick can wait for nobody who waits for it.
+Lock order, outermost first. The cockpit's turn lock is only ever TRY-taken by this module (peek, app_event), so a tick can wait for nobody who waits for it.
   1. the cockpit's turn lock    held by a turn; the actions `app`, `style` ... reach the layers and the desktop under it, and so does `:forget` (`scrub`)
   2. Desktop._sync_lock    (re-entrant) one `sync` at a time. It is the outermost lock of the desktop's own: the table of windows changes under it only (a window
      is made, put in the table, announced and closed under it), and the messages that carry a `gen` (config, look, open) and `close` are made and sent under it, so
@@ -56,7 +56,8 @@ import threading
 import time
 
 from . import apps as A
-from .cockpit import CANCELLED, Busy
+from .brainservice import Request
+from .cockpit import Busy
 from .gate import defang
 from .jsonlayer import same_json
 from .security import Trust
@@ -109,7 +110,7 @@ class _Win:
 
 
 class Desktop:
-    """`cockpit`: peek, app_event, app_answer, ui_event, ui_card, ui_payload, pins, telemetry, subscribe and gate.policy; `ui`: a UILayer; `style`: a StyleLayer.
+    """`cockpit`: peek, app_event, brain_service, ui_event, ui_card, ui_payload, pins, telemetry, subscribe and gate.policy; `ui`: a UILayer; `style`: a StyleLayer.
     `clock` is epoch seconds (what an app's `now` is), `monotonic` drives the ticks; `thread=False` leaves the ticking to `tick_once()`."""
 
     def __init__(self, cockpit, ui, style, sources=None, clock=time.time, monotonic=time.monotonic, thread=True):
@@ -337,6 +338,7 @@ class Desktop:
             if gone is not None:
                 if gone.inst is not None:
                     gone.inst.close()
+                    self.cockpit.brain_service.stop(gone.name)      # what it asked a brain is not wanted any more: a brain that is running is stopped
                 self._send({"type": "close", "win": win.id})
         return gone is not None
 
@@ -451,25 +453,22 @@ class Desktop:
                         else functools.partial(self.cockpit.app_event, fx.kind, fx.text, fx.trust, w.name, g) for fx, g in zip(effects, guards, strict=True)])
 
     def _answer(self, w, fx, current):
-        """An `ask` with `into`: a question of its own (`Cockpit.app_answer`), then its answer goes back as a quiet read's does: with the epoch and the trust
-        of the effect and the trust it was answered at, in one step, then the handler `ready` and the new frame. A failure (busy, no brain, the policy, a
-        cancel, no answer) is shown in the window. Returns what `_turns` asks of a turn: whether the user cancelled it. An app replaced, forgotten or closed meanwhile takes nothing, and its old trust is not applied to the new."""
+        """An `ask` with `into`: a request of the brain service (tmk/brainservice.py), which runs on a worker thread beside the user's turns and takes no
+        turn lock. The user's own click made it (`attended`) and the app names no hosts, so it may fetch from the hosts the user allowed. The answer comes
+        back through `done` as a quiet read's does: with the epoch and the trust of the effect and the trust it was answered at, in one step, then the
+        handler `ready` and the new frame; a failure (no brain, a limit, the policy, no answer) is shown in the window. An app replaced, forgotten or closed
+        meanwhile takes nothing (the request is `live` only for the epoch it was made in), and its old trust is not applied to the new."""
         inst = w.inst
-        try:
-            q = self.cockpit.app_answer(fx.text, fx.trust, w.name, current)
-        except Exception as e:      # Busy, a closed cockpit or a fault: the window says so, then `_turns` tells the others too
-            inst.refuse(f"busy: {e}" if isinstance(e, Busy) else f"the question failed ({type(e).__name__})", fx.epoch)
-            self._frame(w)
-            raise
-        if q is None:      # the app was replaced, forgotten or closed before the turn began
-            return None
-        effects = []
-        if q.text is None:
-            inst.refuse(q.problem, fx.epoch, q.trust)
-        else:
-            effects = inst.result(fx.into, q.text, fx.epoch, q.trust)
-        self._after(w, effects)
-        return {"cancelled": q.problem == CANCELLED}
+        if not current():      # the app was replaced, forgotten or closed before the request was made (and this is where a close that follows is done)
+            return
+
+        def done(reply):
+            if reply.text is None:
+                inst.refuse(reply.problem, fx.epoch, reply.trust)
+                self._frame(w)
+            else:
+                self._after(w, inst.result(fx.into, reply.text, fx.epoch, reply.trust))
+        self.cockpit.brain_service.submit(Request(w.name, fx.text, trust=fx.trust, attended=True, live=functools.partial(inst.live, fx.epoch)), done)
 
     def _turns(self, w, steps):
         """`steps` in order on a thread of their own: a cockpit that is busy says so in the window and nothing is queued. A cancel

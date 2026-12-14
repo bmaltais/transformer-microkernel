@@ -3,6 +3,7 @@ The cockpit with the fakes of tests/test_cockpit.py and a real NetAccess on a st
 (a local server and an injected resolver). No engine, no real network, no brain."""
 import json
 import os
+import queue
 import shutil
 import socket
 import sys
@@ -32,6 +33,7 @@ from tmk import netaccess as NA
 from tmk import policy as P
 from tmk import trace as T
 from tmk import userfs as U
+from tmk.brainservice import Request
 from tmk.gate import Gate
 from tmk.net import Net, NetError, on_allowlist
 from tmk.security import Trust
@@ -55,8 +57,10 @@ class FakeWeb:
         self.allow, self.lan, self.hosts, self.calls = (), (), None, []
         self.resp = resp or Resp(body=b"22 degrees")
 
-    def fetch(self, url, allowlist_only=False):
+    def fetch(self, url, allowlist_only=False, permit=None):
         self.calls.append((url, allowlist_only, self.allow))
+        if permit is not None and (why := permit(NA.url_host(url))):
+            raise NetError(why)
         if allowlist_only and not on_allowlist(NA.url_host(url), self.allow):
             raise NetError(f"{NA.url_host(url)} is not on the allowlist")
         return self.resp
@@ -208,10 +212,7 @@ def disturbances():
 
     def app_ask(w):
         w.ck.app_event("ask", "once", Trust.KEYBOARD, "calc")
-
-    def app_answer(w):
-        w.ck.app_answer("what is it", Trust.KEYBOARD, "calc")
-    return [typed, meta, approve, ui, app_run, app_ask, app_answer]
+    return [typed, meta, approve, ui, app_run, app_ask]
 
 
 @pytest.mark.parametrize("disturb", disturbances(), ids=lambda f: f.__name__)
@@ -328,6 +329,13 @@ def test_a_ui_button_or_form_cannot_allow_or_answer(world):
     assert w.ck._net_q is None and w.nothing_changed() and w.net.calls == [] and len(w.asked()) == 4      # the four by typed lines, none by the button
 
 
+def request(w, text, **kw):
+    """A request of an app to the brain service, and its reply."""
+    got = queue.Queue()
+    w.ck.brain_service.submit(Request("calc", text, **{"trust": Trust.KEYBOARD, "attended": True, **kw}), got.put)
+    return got.get(timeout=5)
+
+
 def test_an_app_cannot_allow_a_host_or_answer_and_its_own_fetches_never_ask(world):
     brain = FakeBrain("b", [reply(FETCH), reply(say="fine"), reply(FETCH, say="x"), reply(say="y"), reply(say="z")])
     w = world(brain)
@@ -335,17 +343,20 @@ def test_an_app_cannot_allow_a_host_or_answer_and_its_own_fetches_never_ask(worl
     assert done["ok"] is False and w.nothing_changed()
     w.ck.app_event("ask", "get the weather", Trust.KEYBOARD, "calc")
     assert w.asked() == [] and w.ck._net_q is None and "wttr.in is not allowed yet" in brain.calls[1][1]      # the failure goes back to the brain, no question
-    got = w.ck.app_answer("weather?", Trust.KEYBOARD, "calc")
-    assert w.asked() == [] and w.ck._net_q is None and w.nothing_changed() and got.text is not None
+    got = request(w, "weather?")
+    assert w.asked() == [] and w.ck._net_q is None and w.nothing_changed() and got.text == "y"
+    assert "wttr.in is not allowed" in brain.calls[3][1] and ":net-allow wttr.in" in brain.calls[3][1]      # the brain is told which line the user types
 
 
-def test_an_apps_answer_that_says_once_is_data_for_its_window_and_answers_nothing(world):
-    brain = FakeBrain("b", [reply(run("echo a"), FETCH), reply(say="once")])
+def test_a_request_leaves_the_question_about_a_host_waiting_and_its_say_of_once_answers_nothing(world):
+    brain = FakeBrain("b", [reply(run("echo a"), FETCH), reply(say="once"), reply(FETCH, say="Sunny")])
     w = world(brain)
     w.ck.submit("weather in Paris")
-    assert w.ck._net_q is not None
-    got = w.ck.app_answer("say a word", Trust.KEYBOARD, "calc")
-    assert got.text == "once" and w.ck._net_q is None and w.nothing_changed() and w.net.calls == []
+    q = w.ck._net_q
+    assert q is not None
+    got = request(w, "say a word")
+    assert got.text == "once" and w.ck._net_q is q and not w.access.names() and w.net.calls == []      # no turn: the question is still the user's
+    assert w.ck.submit("once")["ok"] and w.net.calls == [(WTTR, True, ("wttr.in",))]      # and their word still answers it
 
 
 @pytest.mark.parametrize("how", ["page_before", "web_file", "web_recent_turn", "plain_file"])
