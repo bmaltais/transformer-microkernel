@@ -1302,3 +1302,34 @@ def test_an_answer_that_gets_busy_brings_the_window_back_because_the_question_st
             fc.emit("ask", q=0)
             await until(pilot, lambda: not isinstance(app.screen, Ask), "the window to close with its question")
     run(go())
+
+
+def window_text(app):
+    return "\n".join("".join(seg.text for seg in strip) for strip in app.screen._compositor.render_strips())
+
+
+@pytest.mark.parametrize(("size", "many", "details"), [((120, 40), 31, False), ((80, 24), 13, False), ((80, 24), 31, False), ((80, 24), 1, True)])
+def test_the_window_scrolls_what_does_not_fit_and_its_buttons_are_always_in_sight(size, many, details):
+    from textual.widgets import Collapsible
+    brief = [f"run: echo {i}" for i in range(many - 1)] + ["run: LASTACTION"]
+    source = "\n".join(f"source line {i}" for i in range(40))
+
+    async def go():
+        fc = FakeCockpit()
+        async with session(fc, size=size) as (app, pilot):
+            fc.emit("ask", **{**ASK, "brief": ["build roll (roll), 400 characters of source"] if details else brief, "details": source if details else "\n".join(brief)})
+            await until(pilot, lambda: isinstance(app.screen, Ask) and app.screen.armed, "the armed window")
+            if details:
+                app.screen.query_one(Collapsible).collapsed = False
+            await pilot.pause(0.3)
+            body, box = app.screen.query_one("#body"), app.screen.query_one("#box")
+            text = window_text(app)
+            assert "Run it" in text and "Don't" in text and box.region.bottom <= size[1]      # the answers are under the text, never pushed out of the window
+            if many > 12 or details:
+                assert body.max_scroll_y > 0 and body.show_vertical_scrollbar      # there is more: the scroll bar says so
+                body.scroll_end(animate=False)
+                await pilot.pause(0.2)
+                assert ("source line 39" if details else "LASTACTION") in window_text(app) and "Run it" in window_text(app)      # and it can be reached
+            else:
+                assert "LASTACTION" in text and not body.show_vertical_scrollbar
+    run(go())

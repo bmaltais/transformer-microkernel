@@ -1,6 +1,6 @@
 """The terminal's secure prompt: the window for a question only the user may answer (the `ask` event of `Cockpit._ask_user`). Plainly unlike every other window:
 a filled orange bar and a thick orange border in one fixed orange (literals no theme, `style.tmk`, app or tool can change; an app window is a `Pane`, never this
-screen), over a dimmed screen that takes no key or click, always on top. Its answer goes back as the user's own typed line with the question's number
+screen), over a dimmed screen that takes no key or click, always on top; what does not fit scrolls above the buttons, which stay in sight. Its answer goes back as the user's own typed line with the question's number
 (`Cockpit.submit`). The focus starts on the refusing button, nothing answers for the first half second, and Esc refuses."""
 
 from __future__ import annotations
@@ -27,11 +27,11 @@ class Ask(ModalScreen):
     Ask { align: center middle; }
     Ask > Vertical { width: 80%; max-width: 100; height: auto; max-height: 90%; border: thick red; }
     Ask #bar { width: 100%; text-style: bold; padding: 0 2; }
-    Ask #body { height: auto; padding: 1 2; }
+    Ask #body { height: auto; max-height: 60vh; padding: 1 2; }
     Ask #why { text-style: bold; margin-bottom: 1; }
+    Ask #brief { margin-bottom: 1; }
     Ask Collapsible { border-top: none; padding: 0; }
-    Ask VerticalScroll { height: auto; max-height: 12; }
-    Ask Horizontal { height: auto; margin-top: 1; }
+    Ask Horizontal { height: auto; margin: 1 2 0 2; }
     Ask Button { margin-right: 2; }
     """
     BINDINGS: ClassVar = [Binding("escape", "refuse", priority=True)]
@@ -44,19 +44,20 @@ class Ask(ModalScreen):
         e = self.ev
         with Vertical(id="box"):
             yield Static(TITLE, id="bar", markup=False)
-            with Vertical(id="body"):
+            with VerticalScroll(id="body"):      # all there is to read in one scroll: the buttons stay under it, in sight
                 yield Static(Content(e["why"]), markup=False, id="why")
-                yield Static(Content("\n".join(f"- {b}" for b in e["brief"])), markup=False)
-                with Collapsible(title="Details"), VerticalScroll():
+                yield Static(Content("\n".join(f"- {b}" for b in e["brief"])), markup=False, id="brief")
+                with Collapsible(title="Details"):
                     yield Static(Content(e["details"]), markup=False)
-                with Horizontal():
-                    for label, line in e["answers"]:
-                        yield Button(label, name=line)
+            with Horizontal():
+                for label, line in e["answers"]:
+                    yield Button(label, name=line)
 
     def paint(self):
         k, box = self.look, self.query_one("#box")
         self.styles.background = k["back"]
         box.styles.border = ("thick", k["bar"])
+        box.styles.border_top = ("none", k["bar"])      # the title bar is the top edge of the window
         box.styles.background, box.styles.color = k["paper"], k["text"]
         bar = self.query_one("#bar")
         bar.styles.background, bar.styles.color = k["bar"], k["ink"]

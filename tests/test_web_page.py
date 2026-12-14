@@ -1828,3 +1828,14 @@ def test_an_answer_that_gets_busy_leaves_the_window_open_because_the_question_st
     page.eval("document.querySelector('#ask-answers').lastChild.click()")
     settle(page, 200)
     assert page.eval("document.getElementById('ask').open") and w.ck._held
+
+
+def test_the_security_window_scrolls_what_does_not_fit_and_its_title_bar_and_buttons_stay_in_sight(site, page):
+    w, ui = site
+    load(page, ui, 800, 400)
+    brief = [f"run: echo {i}" for i in range(60)]
+    w.ck._ask_user("A web page may have shaped it.", brief, "\n".join(brief), [("Run it", ":approve"), ("Don't", ":no")])
+    page.wait("document.getElementById('ask').open", what="the window")
+    seen = page.eval("(() => { const r = (id) => document.getElementById(id).getBoundingClientRect(); const b = document.getElementById('ask-body');"
+                     "return {bar: r('ask-bar').top, answers: r('ask-answers').bottom, high: innerHeight, more: b.scrollHeight > b.clientHeight}; })()")
+    assert seen["bar"] >= 0 and seen["answers"] <= seen["high"] and seen["more"]      # both ends in the viewport, and the text between them scrolls
