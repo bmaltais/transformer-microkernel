@@ -322,7 +322,7 @@ def test_drag_snap_and_resize_with_the_pointer_and_going_narrow_and_back_keeps_t
     bar = page.rect(f".win[data-win={wid}] .wtitle")
     page.drag(bar["x"] + 50, bar["y"] + 10, 3, 300, release=False)                      # to the left edge: the glass preview shows
     page.wait("document.getElementById('snap').classList.contains('on')", what="the snap preview")
-    page.call("Input.dispatchMouseEvent", type="mouseReleased", x=3, y=300)
+    page.call("Input.dispatchMouseEvent", type="mouseReleased", x=3, y=300, button="left", clickCount=1)
     page.wait(f"document.querySelector('.win[data-win={wid}]').offsetLeft < 20 && document.querySelector('.win[data-win={wid}]').offsetHeight > {a['h'] - 30}")
     left = rect(page, wid)
     assert left["w"] == pytest.approx((a["w"] - 3 * 8) / 2, abs=2) and left["x"] == 8
@@ -400,7 +400,7 @@ def test_switching_to_the_desktop_layout_keeps_the_prompt_text_and_focus_and_doe
     page.drag(bar["x"] + 50, bar["y"] + 10, 1096, 300, release=False)                  # to the right edge, where its resize handles stick out of the page
     page.wait("document.getElementById('snap').classList.contains('on')")
     assert page.eval("innerHeight === document.documentElement.clientHeight"), "no scrollbar for the handles"
-    page.call("Input.dispatchMouseEvent", type="mouseReleased", x=1096, y=300)
+    page.call("Input.dispatchMouseEvent", type="mouseReleased", x=1096, y=300, button="left", clickCount=1)
 
 
 def test_layout_side_and_panes_set_the_canvas_share_and_dock_apps_over_the_cards(site, page):
