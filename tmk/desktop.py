@@ -207,9 +207,9 @@ class _Using:
     def fits(self):
         """"" when the window as the terminal drew it now needs no more room than it has, else what is wrong, in the words of the app action (`Cockpit._drawing`)."""
         if self.sized:
-            return "cannot be known here: {size} does not resize the window, and the terminal reports it at its own size"
+            return "cannot be known here: {size} does not resize the window, and the terminal or page reports it at its own size"
         report = self._desk.seen(self._w.name, DRAW_WAIT, self.frame()["rev"])[0]      # (not how it was before the click)
-        return "; ".join(uifiles.problems(report)) if report else "cannot be known here: no terminal reports how the window is drawn"
+        return "; ".join(uifiles.problems(report)) if report else "cannot be known here: no terminal or page reports how the window is drawn"
 
 
 class Desktop:
@@ -254,6 +254,11 @@ class Desktop:
                     self._subs.remove(fn)
                     self._draws -= draws
         return unsubscribe
+
+    def drawers(self, n):
+        """`n` more (or fewer) pages that report their drawings: one while its event stream is open (the terminal says it in `subscribe`)."""
+        with self._lock:
+            self._draws += n
 
     def _send(self, msg):
         with self._lock:
@@ -490,6 +495,12 @@ class Desktop:
                 return
             w.report = {**safe(report), "rev": rev}
             self._drawn.notify_all()
+
+    def frame_of(self, win):
+        """The frame the open app window `win` shows now, or None."""
+        with self._lock:
+            w = self._wins.get(win)
+        return w.inst.shown()[0] if w and w.kind == "app" else None
 
     def names(self):
         """The names of the apps that have a window open."""

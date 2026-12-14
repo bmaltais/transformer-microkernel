@@ -1,0 +1,140 @@
+"""What the page says it drew (#80, slice C1): `drawn` in tmk/web/desktop.js, read back through `uifiles`, in the real page (headless chromium, tests/cdp_page.py) against what a
+person sees there (a window that scrolls): one set of small apps, the rounding, the answer of `fits` after a click, a page in the background, the cost, a pop-out."""
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+from test_desktop import counter, world  # noqa: F401 - the fixture
+from test_web_page import browser, load, opened, page, pytestmark, site, ticks  # noqa: F401 - the fixtures and the marks
+from test_webui import home  # noqa: F401 - `home` is an autouse fixture: it keeps Omarchy out of the tests
+
+from tmk import appspec, uifiles
+from tmk import policy as P
+from tmk.security import Trust
+
+GO = {"on": "go"}
+TABLE = {"type": "table", "columns": ["a", "b"], "rows": [{"id": str(i), "cells": [f"row {i}", "x" * 10]} for i in range(40)]}
+# name -> (window in pixels, view, what a person sees there: the window scrolls)
+APPS = {
+    "fits": ((420, 300), [{"type": "text", "text": "hello"}, {"type": "buttons", "columns": 2, "items": [{"label": "A", "on_click": GO}, {"label": "B", "on_click": GO}]}], False),
+    "tall": ((420, 300), [{"type": "text", "text": f"line {i}"} for i in range(30)], True),
+    "label": ((420, 300), [{"type": "buttons", "columns": 3, "items": [{"label": "Reset the whole board now", "on_click": GO}, {"label": "Ok", "on_click": GO}]}], False),
+    "wraps": ((420, 300), [{"type": "text", "text": "a long line of words that wraps in the window and does not run out of it " * 3}], False),
+    "cells": ((420, 300), [{"type": "text", "text": "▀▄" * 40}], True),                                  # a picture row of 80 columns in a body of 47
+    "scrolls": ((700, 300), [{"type": "pane", "span": 12}, TABLE], False),                             # a column's table scrolls by itself
+    "column": ((700, 300), [TABLE], True),                                                             # in one column the window does
+    "panes": ((700, 300), [{"type": "pane", "span": 6}, {"type": "text", "text": "left"}, {"type": "pane", "span": 6}, {"type": "text", "text": "right"}], False),
+}
+GROW = {"title": "Grow", "window": {"w": 420, "h": 300}, "state": {"more": ""}, "on": {"grow": {"do": [{"set": {"more": "\n".join(["x"] * 40)}}]}},
+        "view": [{"type": "button", "label": "Grow", "on_click": {"on": "grow"}}, {"type": "text", "text": "=more"}]}
+
+
+def scrolls(page, wid):  # noqa: F811
+    """What a person sees: the body of the window has a scroll bar."""
+    return page.eval(f"(() => {{ const b = document.querySelector('.win[data-win={wid}] .wbody'); return b.scrollHeight > b.clientHeight || b.scrollWidth > b.clientWidth; }})()")
+
+
+def newer(w, name, before, seconds=5):
+    """The report of the window `name` once it is not the one `before`."""
+    end = time.monotonic() + seconds
+    while (r := w.desk.seen(name)[0]) is before and time.monotonic() < end:
+        time.sleep(0.02)
+    assert r is not before, f"no new report of {name}"
+    return r
+
+
+def test_the_page_says_what_a_person_sees_there_in_the_words_of_the_terminal(site, page):  # noqa: F811
+    w, ui = site
+    for name, (size, view, _) in APPS.items():
+        w.ui.put_app(name, {"title": name, "window": {"w": size[0], "h": size[1]}, "on": {"go": {"do": []}}, "view": view}, "user")
+    load(page, ui)
+    wins = {name: opened(page, w, name) for name in APPS}
+    for name, (_, _, sees) in APPS.items():
+        report = newer(w, name, None)
+        said = uifiles.problems(report)
+        assert bool(said) == sees == scrolls(page, wins[name]), (name, said)
+    got = {name: w.desk.seen(name)[0] for name in APPS}
+    assert [x.split(": ", 1)[1] for x in uifiles.problems(got["cells"])] == ["33 columns cut off"]      # 80 columns in 47
+    assert uifiles.problems(got["column"]) == [f"view.0: {got['column']['blocks'][0]['out']} of {got['column']['blocks'][0]['h']} rows out of sight"]
+    assert got["tall"]["need"] > got["tall"]["rows"] and "rows out of sight" in uifiles.problems(got["tall"])[0]
+    assert got["column"]["blocks"][0]["out"] > 30 and got["scrolls"]["blocks"][0]["out"] == 0 and got["scrolls"]["blocks"][0]["h"] >= got["scrolls"]["rows"]      # the window scrolls, or the table does
+    assert [(b["type"], b["x"]) for b in got["panes"]["blocks"]] == [("text", 0), ("text", 40)] and got["panes"]["cols"] == 80      # two columns, the types the frame's own
+    lines = page.eval(f"(() => {{ const r = document.createRange(); r.selectNodeContents(document.querySelector('.win[data-win={wins['label']}] .buttons button')); return r.getClientRects().length; }})()")
+    assert lines > 1      # the label wraps in its tile: none of it is cut
+    assert got["label"]["blocks"][0]["cut"] == 0
+
+
+def test_a_window_that_fits_in_pixels_never_reads_as_wrong_and_one_that_does_not_never_reads_as_right(site, page):  # noqa: F811
+    w, ui = site
+    w.ui.put_app("rows", {"title": "Rows", "window": {"w": 420, "h": 300}, "view": [{"type": "text", "text": f"row {i}"} for i in range(5)]}, "user")
+    load(page, ui)
+    wid = opened(page, w, "rows")
+    body = f"document.querySelector('.win[data-win={wid}] .wbody')"
+    page.eval(f"{body}.style.flex = 'none'; {body}.style.height = '50px'")
+    need = page.eval(f"{body}.scrollHeight")      # the pixels of the content with the body's padding
+    for d in (-3, -1, 0, 1, 3, 0, -1):      # the body a few pixels short, exact and roomy, in both directions
+        page.eval(f"{body}.style.height = '{need + d}px'")
+        time.sleep(0.3)      # (a report of the new size: a size that rounds to the same rows is not told, so the body's own is looked at)
+        report = w.desk.seen("rows")[0]
+        assert bool(uifiles.problems(report)) == (d < 0) == scrolls(page, wid), (d, report)
+
+
+def test_fits_after_a_click_is_of_the_window_after_it_and_a_page_in_the_background_costs_the_wait_not_a_hang(site, page):  # noqa: F811
+    w, ui = site
+    w.ui.put_app("grow", GROW, "user")
+    load(page, ui)
+    wid = opened(page, w, "grow")
+    first = newer(w, "grow", None)
+    assert uifiles.problems(first) == []
+    with w.desk.using("grow", Trust.MODEL, lambda s: None) as win:
+        right, of, wrong = appspec.play_lines(win, ["[Grow] | fits"], win.wait)
+    assert (right, of) == (0, 1) and "out of sight" in wrong[0], wrong      # the report is of the frame the click made, not of the one before it
+    page.eval("Object.defineProperty(document, 'hidden', { get: () => true, configurable: true }); document.dispatchEvent(new Event('visibilitychange'))")
+    w.desk.close(wid)
+    wid = opened(page, w, "grow")      # a window the background page does not draw
+    start = time.monotonic()
+    with w.desk.using("grow", Trust.MODEL, lambda s: None) as win:
+        wrong = appspec.play_lines(win, ["fits"], win.wait)[2]
+    assert "cannot be known here" in wrong[0] and 0.9 < time.monotonic() - start < 3, (wrong, time.monotonic() - start)      # at most the wait, and no hang
+    page.eval("delete document.hidden; document.dispatchEvent(new Event('visibilitychange'))")      # the page is seen again: it draws, and says so
+    assert newer(w, "grow", None)["rev"] == w.desk.seen("grow")[1]["rev"]
+
+
+def test_measuring_waits_for_the_window_to_be_still_and_costs_one_read_of_the_layout(site, page):  # noqa: F811
+    w, ui = site
+    w.ui.put_app("fast", counter(window={"w": 420, "h": 300}), "user")
+    load(page, ui)
+    opened(page, w, "fast")
+    newer(w, "fast", None)
+    page.eval("window.__reads = 0; window.__posts = 0; const rect = Element.prototype.getBoundingClientRect; Element.prototype.getBoundingClientRect = function () { window.__reads++; return rect.call(this); };"
+              "const f = window.fetch; window.fetch = (u, o) => { if (String(u).includes('desk_drew')) window.__posts++; return f(u, o); };")
+    for _ in range(40):      # a frame every 30 ms for 1.2 s
+        w.tick()
+        time.sleep(0.03)
+    assert page.eval("window.__posts") == 0 and page.eval("window.__reads") < 10      # nothing measured while it changes (what is read is the page's own)
+    ticks(w, page, 1)
+    page.wait("window.__posts === 1", what="one report after it was still")
+    page.pump(0.4)
+    assert page.eval("window.__posts") == 1
+
+
+def test_a_popped_out_window_is_reported_by_its_own_page_and_not_by_the_one_it_left(site, page, browser):  # noqa: F811
+    w, ui = site
+    w.ck.gate.policy = P.effective(P.replace(P.DEV, popouts=1))
+    w.ui.put_app("fits", {"title": "Fits", "window": {"w": 420, "h": 300}, "view": APPS["fits"][1], "on": {"go": {"do": []}}}, "user")
+    load(page, ui)
+    wid = opened(page, w, "fits")
+    before_report = newer(w, "fits", None)
+    page.eval("window.__posts = 0; const f = window.fetch; window.fetch = (u, o) => { if (String(u).includes('desk_drew')) window.__posts++; return f(u, o); };")
+    targets = browser.targets()
+    page.click_on(f".win[data-win={wid}] .wb.pop")
+    pop = browser.attach(targets)
+    try:
+        pop.wait("document.querySelector('.win') && document.querySelector('#st-conn').textContent === 'live'", what="the pop-out page")
+        pop.resize(900, 500)
+        report = newer(w, "fits", before_report)
+        assert report["cols"] > before_report["cols"]      # the pop-out's own size
+        assert page.eval("window.__posts") == 0      # the page it left said nothing
+    finally:
+        browser.drop(pop)
