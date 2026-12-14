@@ -13,6 +13,7 @@ from test_tui import run, until
 from test_tui_windows import desktop, hit, lines, pane, tile_of
 from test_tui_windows import settle as rest
 from test_web_page import browser, load, opened, page, settle, site  # noqa: F401 - the fixtures
+from textual import events
 from tui_screens import text_of
 
 from tmk import policy as P
@@ -131,6 +132,21 @@ def test_the_page_keys_move_in_the_tree_and_a_narrow_page_stacks_the_columns(sit
     pic(page, "web-5-narrow")
 
 
+@pytest.mark.slow
+def test_right_twice_before_the_page_is_drawn_again_leaves_a_shelf_open(site, page):  # noqa: F811
+    w, ui = site
+    w.ui.put_app("shelves", SHELVES, "user")
+    load(page, ui, 1100, 700)
+    wid = opened(page, w, "shelves")
+    win = f".win[data-win={wid}]"
+    page.wait(f"document.querySelectorAll('{win} .tn').length === 5", what="the shelves")
+    page.eval(f"""(() => {{ const n = document.querySelectorAll('{win} .tn')[3]; n.focus();
+        for (let i = 0; i < 2; i++) n.dispatchEvent(new KeyboardEvent("keydown", {{ key: "ArrowRight", bubbles: true, cancelable: true }})); }})()""")
+    page.wait(f"document.querySelectorAll('{win} .tn').length === 7", what="Science open in the page")
+    settle(page, 400)                                                # time for the second press to shut it again
+    assert "science" in state(w, wid)["opened"] and len(labels(page, wid)) == 7
+
+
 # ---- the terminal ---------------------------------------------------------------------------------------------------------------------------
 def tui_state(w, wid):
     return w.desk._wins[wid].inst.state
@@ -184,4 +200,23 @@ def test_the_terminal_opens_selects_previews_and_closes_with_the_mouse_and_the_k
             await until(pilot, lambda: st()["preview"] and st()["book"] == "roget", "Enter on a book")
             await rest(pilot, 0.2)
             assert "Roget's Thesaurus selected" in text_of(app) and "Words grouped by" in text_of(app)
+    run(go())
+
+
+def test_right_twice_before_the_terminal_is_drawn_again_leaves_a_shelf_open(world):  # noqa: F811
+    w = world()
+    w.ui.put_app("shelves", SHELVES, "user")
+    wid = w.desk.open("shelves")
+
+    async def go():
+        async with desktop(w, size=(120, 35)) as (app, pilot):
+            tree = pane(app, "shelves").query_one(tui_blocks.Tree)
+            tree.focus()
+            await rest(pilot, 0.1)
+            await pilot.press("down", "down")                            # Novels is selected: Poetry, Science
+            for _ in range(2):
+                tree.post_message(events.Key("right", None))
+            await until(pilot, lambda: tree.row_count == 7, "Science open")
+            await rest(pilot, 0.4)                                       # time for the second press to shut it again
+            assert "science" in tui_state(w, wid)["opened"] and tree.row_count == 7
     run(go())
