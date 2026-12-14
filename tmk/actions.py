@@ -43,7 +43,7 @@ TOOL_NAME = re.compile(r"[a-z][a-z0-9_]{0,11}")   # "<name>.tas" must fit the ke
 TOOL_REF = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,14}")   # a grown tool that exists already: what Runtime.build lets a tool be called; fullmatch
 _FIELDS = {"run": ("cmd",), "build": ("name", "source"), "ui": ("payload",), "persist": ("path", "text"), "fetch": ("url",),
            "remember": ("text",), "remove_tool": ("name",), "rename_tool": ("name", "to"),
-           "app": ("name", "def|set"), "remove_app": ("name",), "open_app": ("name",), "desk": ("set",), "style": ("set",)}
+           "app": ("name", "def"), "remove_app": ("name",), "open_app": ("name",), "desk": ("set",), "style": ("set",)}
 UI_KINDS = ("app", "remove_app", "open_app", "desk", "style")      # the apps, the keys and the look: the effect `ui`, and only on a line the user typed
 _OBJECTS = ("payload", "def", "set")
 _PATH = re.compile(r"[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*")
@@ -84,10 +84,13 @@ def validate(raw) -> Action:
     if not isinstance(raw, dict) or raw.get("kind") not in _FIELDS:
         raise ActionError(f"action kind must be one of {', '.join(_FIELDS)}")
     kind = raw["kind"]
-    if kind == "app" and "def" in raw and "set" in raw:
-        raise ActionError("app: give a whole 'def' or a 'set' of paths, not both")
+    fields = _FIELDS[kind]
+    if kind == "app" and "set" in raw:      # an app is a whole `def` or a `set` of paths and their new values
+        if "def" in raw:
+            raise ActionError("app: give a whole 'def' or a 'set' of paths, not both")
+        fields = ("name", "set")
     args = {}
-    for f in (f if "|" not in f else "set" if "set" in raw else "def" for f in _FIELDS[kind]):      # an app is a whole `def` or a `set` of paths and their new values
+    for f in fields:
         v = raw.get(f)
         if f in _OBJECTS and f != "payload" and not (isinstance(v, dict) and v):
             raise ActionError(f"{kind}: '{f}' must be a non-empty object")

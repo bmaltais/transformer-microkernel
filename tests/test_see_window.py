@@ -124,7 +124,7 @@ def test_the_files_are_read_through_the_kernels_calls_for_the_windows_that_may_b
     node, size = k.open("/sys/ui/pad/layout", 0)
     text = k.get(node, 0, size).decode()
     assert text.splitlines()[0] == "40x14 characters; the view needs 19 rows, 5 are out of sight"
-    assert "view.1 buttons at 0,1 40x18 out 5" in text and k.open("/sys/ui/pad/screen.1", 0)[0] > 0 and k.open("/sys/ui/pad/screen.9", 0)[0] < 0
+    assert "view.1 buttons at 0,1 40x18; 5 of 18 rows out of sight" in text and k.open("/sys/ui/pad/screen.1", 0)[0] > 0 and k.open("/sys/ui/pad/screen.9", 0)[0] < 0
     assert k.get(k.open("/sys/ui/pad/screen", 0)[0], 0, 99).decode() == "pad\n[b0]\n[b1]\n[b2]\n[b3]\n[b4]\n[b5]"
     assert k.open("/sys/ui/other/layout", 0)[0] < 0 and [n for _, n in k.names(k.stat("/sys/ui")[0])] == ["pad"]      # every other name reads as not there
     assert k.open("/sys/ui/pad/layout", 1)[0] < 0 and k.unlink("/sys/ui/pad/layout") == -1                              # read-only

@@ -49,26 +49,29 @@ def screen(frame, only=None):
     return text if len(text) <= SCREEN_MAX else text[:SCREEN_MAX] + f"\n(cut: {len(text)} characters)"
 
 
+def _said(report, error):
+    """The one place that words what is wrong with a drawing, for `problems` and `layout`: (the error line, {block id: [what is wrong with it]}); a table or tree that
+    scrolls by itself reports no `out`."""
+    wrong = {b["id"]: [*([f"{b['out']} of {b['h']} rows out of sight"] if b["out"] else []), *([f"{b['cut']} columns cut off"] if b["cut"] else [])]
+             for b in (report or {}).get("blocks", ())}
+    return ([f"error: {error}"] if error else []), wrong
+
+
 def problems(report, error=""):
-    """One line for each thing wrong in how a window was drawn, naming the path in the definition (a table or tree that scrolls by itself reports no `out`)."""
-    out = [f"error: {error}"] if error else []
-    for b in (report or {}).get("blocks", ()):
-        if b["out"]:
-            out.append(f"view.{b['id']}: {b['out']} of {b['h']} rows out of sight")
-        if b["cut"]:
-            out.append(f"view.{b['id']}: {b['cut']} columns cut off")
-    return out
+    """One line for each thing wrong in how a window was drawn, naming the path in the definition."""
+    errors, wrong = _said(report, error)
+    return errors + [f"view.{i}: {w}" for i, ws in wrong.items() for w in ws]
 
 
 def layout(report, frame):
     """The text of the layout file."""
+    errors, wrong = _said(report, frame.get("error"))
     if report is None:
-        return "not drawn: no window of a frontend shows it\n" + (f"error: {frame['error']}\n" if frame.get("error") else "")
+        return "\n".join(["not drawn: no window of a frontend shows it", *errors]) + "\n"
     seen = max(report["need"] - report["rows"], 0)
     head = f"{report['cols']}x{report['rows']} characters; the view needs {report['need']} rows" + (f", {seen} are out of sight" if seen else ": it fits")
-    lines = [f"view.{b['id']} {b['type']} at {b['x']},{b['y']} {b['w']}x{b['h']}" + (f" out {b['out']}" if b["out"] else "") + (f" cut {b['cut']}" if b["cut"] else "")
-             for b in report["blocks"]]
-    return "\n".join([head, *lines, *(f"error: {e}" for e in [frame.get("error")] if e)]) + "\n"
+    lines = [f"view.{b['id']} {b['type']} at {b['x']},{b['y']} {b['w']}x{b['h']}" + "".join(f"; {w}" for w in wrong[b["id"]]) for b in report["blocks"]]
+    return "\n".join([head, *lines, *errors]) + "\n"
 
 
 def patched(defn, sets):

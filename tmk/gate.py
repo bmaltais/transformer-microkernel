@@ -388,9 +388,13 @@ class Gate:
             return Trust.KEYBOARD
         paths = ("/",) if fx.opaque else fx.reads
         lows = [self.labels.lowest(p) for p in paths] if self.labels else []
-        if self.windows:
-            lows += [self.windows(p)[0] for p in paths]
-        return min(lows, default=Trust.KEYBOARD)
+        return min([*lows, self._window(fx)[0]])
+
+    def _window(self, fx):
+        """(the lowest trust of the windows a line may read, the name of that window)."""
+        if not (self.windows and fx):
+            return Trust.KEYBOARD, ""
+        return min((self.windows(p) for p in (("/",) if fx.opaque else fx.reads)), default=(Trust.KEYBOARD, ""))
 
     @staticmethod
     def window_cause(app) -> str:
@@ -405,10 +409,8 @@ class Gate:
             for p in ("/",) if fx.opaque else fx.reads:
                 if (bad := self.labels.culprit(p)) is not None:
                     return f"{_path(bad)} is from the web ({_trust_hint(bad)} ends that, or rm it)"
-        if self.windows and fx:
-            for p in ("/",) if fx.opaque else fx.reads:
-                if (low := self.windows(p))[0] < Trust.LOCAL:
-                    return self.window_cause(low[1])
+        if (low := self._window(fx))[0] < Trust.LOCAL:
+            return self.window_cause(low[1])
         if bad := self._named(fx):
             return f"names in {_path(bad)} were chosen by web text ({_trust_hint(bad)} ends that)"
         return ""

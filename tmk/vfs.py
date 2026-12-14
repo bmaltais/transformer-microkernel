@@ -284,7 +284,7 @@ class VFS:
         self.spilled = False              # a spill wrote chunks since the owner last looked: nothing names them until a save does, so they may be garbage
         self.fault = None                 # the last exception `call` did not expect (a bug, never a bad request)
         self.rejected: list[str] = []     # entries of root_fs that could not be mounted
-        self._mounts = []                 # the nodes grafted by `mount`
+        self._mounts = []                 # the paths grafted by `mount`
         self._next, self._next_at, self._unscoped = 0, 0, 0
         self._undo, self._logged, self._held, self._noted, self._gone, self._pipes = [], set(), [], set(), [], []
         self._cache = (None, b"")
@@ -722,7 +722,9 @@ class VFS:
         self._guard(old.path, True)
         self._guard(new.path, True)
         node, target = old.node, new.node
-        if node is None or node.mount or not isinstance(node, (MemFile, MemDir)) or not isinstance(node.parent, MemDir) or self._holds_mount(node):
+        if node is None or node.mount or not isinstance(node, (MemFile, MemDir)) or not isinstance(node.parent, MemDir):
+            raise _Err(E_NO)
+        if any(m.startswith(old.path.rstrip("/") + "/") for m in self._mounts):      # a mount below it would get a path no label knows
             raise _Err(E_NO)
         if target is node:
             return 0
@@ -752,15 +754,6 @@ class VFS:
             self._unlink(parent, target)
         self._move(node, parent, name)
         return 0
-
-    def _holds_mount(self, node):
-        """A mount is under `node` (a folder, never a file): moving it would give the mount a path no label knows. Removing or replacing it needs it empty, which it is not."""
-        for m in self._mounts:
-            while m is not None and m is not node:
-                m = m.parent
-            if m is node:
-                return True
-        return False
 
     @staticmethod
     def _depth(node):
@@ -806,7 +799,7 @@ class VFS:
             self._forget(old)
         parent.create(names[-1], node.kind, node)
         node.mount = True
-        self._mounts.append(node)
+        self._mounts.append("/" + "/".join(names))
 
     @staticmethod
     def _split(path):
