@@ -220,6 +220,7 @@ class NetAccess:
         self._slog = []                     # the changes of this session
         self._session = {}                  # host -> lan, `:net-allow` without --save
         self._once = ()                     # the hosts of the question being answered with `once`, for that turn only
+        self._behind = set()                # hosts net.tmk still holds because the write of their :net-deny failed (out of memory already)
         self.closed = False
         usable = [h for h in self._saved if not self.gate.host_problem(h)] if net is not None else []
         self.inert = sorted(set(self._saved) - set(usable))      # kept in the file, not used: the policy does not allow them (now)
@@ -316,20 +317,22 @@ class NetAccess:
         """Take `hosts` out of the session, net.tmk and the flag's hosts (a flag host is back at the next start). The lines to show. A failed write of
         net.tmk does not leave the host in: it is out for this session and the lines say net.tmk still holds it."""
         hosts = list(dict.fromkeys(hosts))
-        found = {h: [s for s, there in (("kept in net.tmk", h in self._saved), ("this session", h in self._session),
+        found = {h: [s for s, there in (("kept in net.tmk", h in self._saved or h in self._behind), ("this session", h in self._session),
                                         ("--net-allow", h in self._flag and h not in self._denied)) if there] for h in hosts}
         gone = [h for h in hosts if found[h]]
         at = _now()
-        entries = [{"at": at, "what": "deny", "host": h, "by": by} for h in gone if "kept in net.tmk" in found[h]]
+        entries = [{"at": at, "what": "deny", "host": h, "by": by} for h in gone if h in self._saved]
         unwritten = ""      # why net.tmk still holds what was denied: the host goes out of this session all the same, never left open
-        if entries:
+        if entries or self._behind:      # a file that is behind is written again by any :net-deny, even of a host that is only still in the file
+            held = {h for h in hosts if "kept in net.tmk" in found[h]}
             saved = {h: v for h, v in self._saved.items() if h not in hosts}
             log = [*self._plog, *entries][-MAX_LOG:]
             try:
                 self._write(saved, log, "deny")
             except WriteFailed as e:
                 unwritten = e.why
-            self._saved, self._plog = saved, log      # a later write that works then takes them out of the file too
+                self._behind |= held      # the file keeps them: remembered, so the same line typed again writes them out
+            self._saved, self._plog = saved, log
             self.inert = [h for h in self.inert if h not in hosts]
         self._slog = [*self._slog, *({"at": at, "what": "deny", "host": h, "by": by} for h in gone if "kept in net.tmk" not in found[h])][-MAX_LOG:]
         for h in hosts:
@@ -346,6 +349,8 @@ class NetAccess:
             if unwritten and "kept in net.tmk" in found[h]:
                 line += f"; net.tmk could not be written ({unwritten}) and still holds it: it is back at the next start unless a later :net-deny works"
             out.append(line + (f"; {'still ' if found[h] else ''}allowed by {cover} (:net-deny {cover} takes that out)" if cover else ""))
+        if unwritten and (rest := sorted(self._behind - set(hosts))):
+            out.append(f"net.tmk could not be written ({unwritten}) and still holds {', '.join(rest)}")
         return out
 
     def begin_once(self, hosts, ask_by=""):
@@ -367,6 +372,7 @@ class NetAccess:
             self._layer.save(doc, by="user", reason=_REASON[what])
         except (OSError, LayerError) as e:
             raise WriteFailed(getattr(e, "strerror", None) or type(e).__name__) from None
+        self._behind = set()      # the file is what memory says now
 
     # ---- what the user is shown ---------------------------------------------------------------------------------------------------
     def status(self):
@@ -385,7 +391,9 @@ class NetAccess:
                  if h not in self.inert and h not in flag]
         rows += [(h, "this session", "may reach this machine's network" if lan else "") for h, lan in sorted(self._session.items()) if h not in flag]
         rows += [(h, "this question only", "") for h in self._once]
-        lines = [f"network: {state}", f"policy: {limit}", "hosts a brain may fetch:" if rows else "hosts a brain may fetch: none (a fetch of a host asks you)"]
+        lines = [f"network: {state}", f"policy: {limit}",
+                 *([f"net.tmk is behind: it still holds {', '.join(sorted(self._behind))} (their :net-deny could not be written; :net-deny again writes it)"]
+                   if self._behind else []), "hosts a brain may fetch:" if rows else "hosts a brain may fetch: none (a fetch of a host asks you)"]
         lines += [f"  {h}  {src}" + (f"  ({extra})" if extra else "") for h, src, extra in rows]
         lines += [f"  {h}  kept in net.tmk, not used: the {pol.name} policy does not allow it" for h in self.inert]
         log = sorted([*self._plog, *self._slog], key=lambda e: e["at"])[-SHOWN_LOG:]

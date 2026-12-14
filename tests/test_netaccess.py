@@ -358,3 +358,76 @@ def test_net_allow_stays_as_strict_and_deny_without_an_entry_is_as_strict_too():
         with pytest.raises(ValueError):
             NA.parse_deny([word])
     assert NA.parse_deny(["[::1]"]) == ["::1"]      # nothing listed under that form: read as a host name, as before
+
+
+class Flaky:
+    """The layer of an access whose writes can be made to fail and work again."""
+
+    def __init__(self, real):
+        self.real, self.fail = real, False
+
+    def save(self, doc, by="host", reason=""):
+        if self.fail:
+            raise OSError(28, "No space left on device")
+        return self.real.save(doc, by=by, reason=reason)
+
+
+def flaky(st, hosts):
+    acc = access(st)
+    acc.allow(hosts, save=True)
+    acc._layer = layer = Flaky(acc._layer)
+    return acc, layer
+
+
+def test_a_deny_whose_write_failed_is_written_by_the_same_line_typed_again(st):
+    acc, layer = flaky(st, ["evil.example", "keep.example"])
+    layer.fail = True
+    [line] = acc.deny(["evil.example"])
+    assert "still holds it" in line and not acc.listed("evil.example") and "net.tmk is behind" in acc.status() and "evil.example" in acc.status()
+    layer.fail = False
+    [line] = acc.deny(["evil.example"])      # the message advised it
+    assert line == "evil.example: removed (kept in net.tmk)" and "net.tmk is behind" not in acc.status()
+    assert access(st).names() == ("keep.example",)      # a restart: gone for good, the other one kept
+
+
+def test_a_deny_that_fails_twice_still_says_net_tmk_holds_it_and_never_that_it_was_not_on_the_list(st):
+    acc, layer = flaky(st, ["evil.example", "keep.example"])
+    layer.fail = True
+    acc.deny(["evil.example"])
+    [line] = acc.deny(["evil.example"])
+    assert "was not on the list" not in line and "could not be written" in line and "still holds it" in line
+    assert access(st).names() == ("evil.example", "keep.example")      # the file is as it was: nothing lied about it
+    layer.fail = False
+    acc.deny(["evil.example"])
+    assert access(st).names() == ("keep.example",)
+
+
+def test_a_failed_deny_of_the_only_saved_host_is_written_later(st):
+    acc, layer = flaky(st, ["only.example"])
+    layer.fail = True
+    assert "still holds it" in acc.deny(["only.example"])[0] and acc.names() == ()
+    layer.fail = False
+    assert acc.deny(["only.example"]) == ["only.example: removed (kept in net.tmk)"]
+    assert access(st).names() == ()
+
+
+def test_any_deny_or_a_saved_allow_that_works_writes_a_file_that_is_behind(st):
+    acc, layer = flaky(st, ["a.example", "b.example", "c.example"])
+    layer.fail = True
+    acc.deny(["a.example"])
+    layer.fail = False
+    [line] = acc.deny(["nothing.example"])      # another host: the file is written all the same
+    assert "was not on the list" in line and access(st).names() == ("b.example", "c.example")
+    layer.fail = True
+    acc.deny(["b.example"])
+    layer.fail = False
+    acc.allow(["d.example"], save=True)
+    assert access(st).names() == ("c.example", "d.example") and "behind" not in acc.status()
+
+
+def test_a_deny_that_fails_names_the_other_hosts_the_file_still_holds(st):
+    acc, layer = flaky(st, ["a.example", "b.example"])
+    layer.fail = True
+    acc.deny(["a.example"])
+    lines = acc.deny(["b.example"])
+    assert "b.example: removed" in lines[0] and "still holds a.example" in lines[-1]
