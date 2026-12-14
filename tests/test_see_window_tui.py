@@ -34,7 +34,7 @@ def drawn(w, name, cols, rows):
     return report, there
 
 
-def test_the_layout_agrees_with_the_widgets_at_two_sizes_and_says_what_is_cut_or_out_of_sight(world):
+def test_the_layout_agrees_with_the_widgets_at_two_sizes_and_says_what_is_cut_or_out_of_sight(world):  # noqa: F811
     w = world()
     w.ui.put_app("pad", APP, "user")
     w.desk.open("pad")
@@ -69,7 +69,7 @@ def test_the_layout_agrees_with_the_widgets_at_two_sizes_and_says_what_is_cut_or
     run(go())
 
 
-def test_a_label_that_is_cut_and_an_app_that_fits_and_a_failing_expression(world):
+def test_a_label_that_is_cut_and_an_app_that_fits_and_a_failing_expression(world):  # noqa: F811
     w = world()
     w.ui.put_app("fits", FITS, "user")
     w.ui.put_app("pad", {**APP, "view": [APP["view"][1]]}, "user")
@@ -95,7 +95,7 @@ def test_a_label_that_is_cut_and_an_app_that_fits_and_a_failing_expression(world
     run(go())
 
 
-def test_a_report_that_waits_in_a_blocked_outbox_is_replaced_by_the_newer_facts_never_by_a_none(world):
+def test_a_report_that_waits_in_a_blocked_outbox_is_replaced_by_the_newer_facts_never_by_a_none(world):  # noqa: F811
     w = world()
     w.ui.put_app("pad", FITS, "user")
     w.desk.open("pad")

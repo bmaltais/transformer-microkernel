@@ -468,7 +468,7 @@ class Cockpit:
                                  credential=self.gate.credential) if trace is not None and reload is not None else None)
         self._hits = self._brain_calls = 0     # telemetry: reflex hits and brain.ask() calls
         self._typed = None                     # the line the user typed in this turn (None for a UI event): what a remember action may quote
-        self._see, self._again = frozenset(), False      # the apps whose window files (/sys/ui) this turn may read: those it made or was told of; whether a drawing needs the brain again
+        self._see, self._again = frozenset(), False      # the apps whose window files this turn may read; whether a drawing needs the brain again
         self._had = frozenset()                # the grown commands there were when this turn began: what a brain may change only when the user named it
         self._last_rx = None                   # the reflex line the previous turn used or taught: an explicit correction drops it
         self._lock = threading.Lock()          # events and subscribers
@@ -902,7 +902,7 @@ class Cockpit:
     def _line(self, line, atts):
         text = self._typed = sanitize(line).strip()
         self._atts = tuple(atts)
-        if self.desktop is not None and not text.startswith(":"):      # a line the user typed: the windows are theirs (a `:` line is evolve, sleep, a pack: none reads them)
+        if self.desktop is not None and not text.startswith(":"):      # the windows are the user's (a `:` line reads none)
             self._see = self.desktop.names()
         if self._answering is not None:      # the word that answers the question: no reflex, no correction, no trace of its own
             return self._answer_net(*self._answering)
@@ -1464,7 +1464,7 @@ class Cockpit:
         if vision and any(getattr(b, "remote", True) for b in brains):
             self._status("images are sent as they are: the secret check does not read pictures")
         ran = list(ran)
-        if self.desktop is not None and self._typed:      # a brain reads the windows of the apps this line names, and of the ones it makes: no other (`_seeing`)
+        if self.desktop is not None and self._typed:      # a brain reads the windows of the apps this line names, and of the ones it makes
             self._see = frozenset(self._named_tools(text, self._context, frozenset(self.desktop.ui.apps())))
         teach = learn and self.reflexes is not None and not ran
         before = (self.runtime.cwd(), self.runtime.reflex_commands()) if teach else None
@@ -2141,8 +2141,8 @@ class Cockpit:
         return self._ui_change(f"app {name} {'made' if 'def' in a else 'changed'}" + (" (web)" if web else ""), lambda: self._install_app(name, defn, self._by(), web)[1] + self._drawing(name), "app")
 
     def _drawing(self, name):
-        """After an app was made or changed: one line for each thing wrong in how its window was drawn (the frontend's report, waited for DRAW_WAIT seconds at most),
-        and the brain is asked again. All well, or no frontend that draws: '' and no new round."""
+        """One line for each thing wrong in how the window of an app just made or changed was drawn (waits DRAW_WAIT seconds at most); the brain is asked again.
+        All well, or no frontend that draws: '' and no new round."""
         report, frame, _ = self.desktop.seen(name, DRAW_WAIT)
         if not (bad := uifiles.problems(report, (frame or {}).get("error") or "")):
             return ""
@@ -2152,8 +2152,8 @@ class Cockpit:
 
     # ---- the windows as files (tmk/uifiles.py) ---------------------------------------------------------------------------------------
     def _seeing(self):
-        """The windows a file read on this thread may show: the apps this typed line names or made, and only on the thread of a turn (a callback, an app's own
-        read, sleep and `:evolve` see none). A window file is like any file: what it shows is scrubbed and clipped by the gate, and what a line printed reaches later prompts."""
+        """The windows a file read on this thread may show: the apps this typed line names or made, on the thread of a turn only (a callback, an app's own read,
+        sleep and `:evolve` see none)."""
         return self._see & self.desktop.names() if self.desktop is not None and self._turn_thread == threading.get_ident() else frozenset()
 
     def _window_source(self, name):

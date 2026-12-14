@@ -1,6 +1,7 @@
 """The files of /sys/ui on the real kernel (#80): `cat`, `grep`, `ls`, a name that is not there, a write that is refused, and what the saved files hold of them.
 One Runtime in a scratch state dir, a fixed report and frame in place of a desktop."""
 import os
+import pathlib
 import sys
 
 import pytest
@@ -45,7 +46,7 @@ def saved(state):
     for root, _, files in os.walk(state):
         for f in files:
             if f.endswith(".tmk"):
-                out += open(os.path.join(root, f), "rb").read()
+                out += pathlib.Path(root, f).read_bytes()
     return out
 
 
