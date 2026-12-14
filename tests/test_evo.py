@@ -1,6 +1,7 @@
 """Evolution (Milestone 5, Issue #12): brains compete to make a grown tool cheaper or to write a new one; only a proven winner is installed.
 Most tests use a fake world (runtimes, shadows, brains): no engine, no network. The last ones run the real engine with scripted brains (skipped
 without build-out/; about 20 s, the longest one marked slow)."""
+import contextlib
 import copy
 import hashlib
 import json
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -18,6 +20,7 @@ from tmk import evo as E
 from tmk import layers as L
 from tmk import userfs as U
 from tmk.brains import BrainError, Router
+from tmk.history import History
 from tmk.kernel import BUILD, KERNEL_BIN, KERNEL_TXT
 from tmk.runner import ENGINE
 from tmk.runtime import Runtime
@@ -52,8 +55,8 @@ class World:
 
 
 class FakeRT:
-    def __init__(self, world, entries, files, cwd="/home", shadow=False):
-        self.w, self.files, self._cwd, self.is_shadow = world, dict(files), cwd, shadow
+    def __init__(self, world, entries, files, cwd="/home", shadow=False, history=None):
+        self.w, self.files, self._cwd, self.is_shadow, self.history = world, dict(files), cwd, shadow, history
         self.entries, self.closed, self.cancels, self.index = copy.deepcopy(entries), False, 0, 0
         self.written, self.lie = 0, False   # lie: every tool prints garbage
         for i, e in enumerate(self.entries, 1):
@@ -99,13 +102,27 @@ class FakeRT:
                              "generation": len(self.entries) + 1, **({"usage": usage} if usage else {}), **({"writes": True} if spec.get("writes") else {})})
         return {"ok": True, "stage": "done", "error": "", "post": None, "aborted": None}
 
+    # what Runtime.undo needs of the runtime: the real one runs here, over a swap without an engine
+    _op = staticmethod(lambda name: contextlib.nullcontext())
+    undo = Runtime.undo
+
+    def _journal(self):
+        return copy.deepcopy(self.entries)
+
     def swap_tools(self, entries, by="host", reason=None):
+        return self._swap(entries, by, reason)
+
+    def _swap(self, entries, by="host", reason=None, undo_of=None):
         self.w.step("swap", self)
         self.w.swaps.append((by, reason))
         if "shadow" in self.w.swap_fail and self.is_shadow or "live" in self.w.swap_fail and not self.is_shadow:
-            return {"ok": False, "error": "POST failed on the new weights", "post": None, "seconds": 0}
-        self.entries = [{**e, "generation": i} for i, e in enumerate(copy.deepcopy(entries), 1)]
-        return {"ok": True, "error": "", "post": None, "seconds": 0}
+            return {"ok": False, "error": "POST failed on the new weights", "post": None, "seconds": 0, "change": None}
+        new = [{**e, "generation": i} for i, e in enumerate(copy.deepcopy(entries), 1)]
+        change = self.history.add(by, reason, self.entries, new, undo_of, pending=True) if self.history else None
+        self.entries = new
+        if change:
+            self.history.commit(change)
+        return {"ok": True, "error": "", "post": None, "seconds": 0, "change": change}
 
     def run(self, cmd):
         self.w.step("run", self)
@@ -191,8 +208,8 @@ class Arena:
         monkeypatch.setattr(E, "Shadow", FakeShadow)
         self.w = World()
         self.entries = [{"kind": "tas", "name": "lines", "frame": "f0", "source": INCUMBENT}] if entries is None else entries
-        self.rt = FakeRT(self.w, self.entries, files)
         self.state = U.StateDir(str(tmp_path / "state"))
+        self.rt = FakeRT(self.w, self.entries, files, history=History(self.state, ABI))
         self.trace = Trace(self.state, ABI)
         if uses:
             self.trace.add("please tally zebra.txt", "/home", ["lines /home/a"], "claude", True, KEYBOARD)
@@ -337,7 +354,7 @@ def test_a_second_round_while_one_runs_is_refused(ar):
     while not slow.prompts and time.monotonic() < end:
         time.sleep(0.01)
     assert "running already" in ar.ev.run(E.parse_request("lines"), threading.Event()).why
-    assert "running" in ar.ev.undo()
+    assert "running" in ar.ev.devolve()
     ar.cancel.set()
     first.join(10)
     assert not first.is_alive()
@@ -554,14 +571,14 @@ def test_the_winner_replaces_the_incumbent_in_place_and_undo_puts_it_back_exactl
     assert res.promoted
     assert [e["name"] for e in a.rt.entries] == ["first", "lines", "last"] and a.rt.entries[1]["source"] == GOOD
     assert a.rt.entries[0] == before[0] and a.rt.entries[2] == before[2]
-    assert "back as it was" in a.ev.undo() and a.rt.entries == before
-    assert a.ev.undo() == "no evolution to undo"
+    assert "took back change" in a.ev.devolve() and a.rt.entries == before
+    assert a.ev.devolve() == "no evolution to undo"
 
 
 def test_undo_changes_only_that_tool_and_every_tool_built_since_stays(ar):
     ar.run("lines", Brain("a", fenced(GOOD)))
     ar.rt.entries.append({"kind": "tas", "name": "later", "frame": "f9", "source": src("z"), "generation": 2})
-    assert "back as it was" in ar.ev.undo("lines")
+    assert "took back change" in ar.ev.devolve("lines")
     assert [(e["name"], e["source"]) for e in ar.rt.entries] == [("lines", INCUMBENT), ("later", src("z"))]
 
 
@@ -570,7 +587,7 @@ def test_a_new_tool_is_appended_and_undo_removes_only_it(tmp_path, monkeypatch):
     res = a.run("tally count -- tally /home/a => 3 lines -- tally /home/b => 1 lines", Brain("a", fenced(src("3 lines\n", 5))))
     assert res.promoted and [e["name"] for e in a.rt.entries] == ["old", "tally"]
     a.rt.entries.append({"kind": "tas", "name": "later", "frame": "f9", "source": src("z")})
-    assert "removed again" in a.ev.undo("tally")
+    assert "took back change 1: wrote the tool tally" == a.ev.devolve("tally")
     assert [e["name"] for e in a.rt.entries] == ["old", "later"]
 
 
@@ -583,7 +600,7 @@ def test_a_name_that_the_journal_holds_twice_is_evolved_and_undone_where_it_is_l
     assert a.run("lines", Brain("a", fenced(GOOD))).promoted
     assert [(e["name"], e["source"]) for e in a.rt.entries] == [("lines", GOOD), ("other", src("o")), ("lines", dead["source"])]
     a.rt.entries.append({**dead, "frame": "f10"})       # and another typed since
-    assert "back as it was" in a.ev.undo("lines")
+    assert "took back change" in a.ev.devolve("lines")
     assert [(e["name"], e["source"]) for e in a.rt.entries][:3] == [(e["name"], e["source"]) for e in before] and len(a.rt.entries) == 4
 
 
@@ -591,14 +608,15 @@ def test_undo_refuses_a_tool_that_is_not_the_promoted_version_any_more(ar):
     ar.run("lines", Brain("a", fenced(GOOD)))
     ar.rt.entries[0]["source"] = src("changed by hand")
     held = copy.deepcopy(ar.rt.entries)
-    assert "not the version that evolution installed" in ar.ev.undo()
+    assert "was not touched" in ar.ev.devolve()
     assert ar.rt.entries == held and ar.ev.rows()[0]["undone"] is False
     ar.rt.entries.clear()
-    assert "not the version" in ar.ev.undo("lines")
+    assert "was not touched" in ar.ev.devolve("lines")
 
 
 def test_undo_refuses_a_tool_that_the_user_deleted_renamed_or_replaced_since(ar):
     from test_grown import frame
+
     from tmk import grown as G
     ar.run("lines", Brain("a", fenced(GOOD)))
     kept = copy.deepcopy(ar.rt.entries)
@@ -607,9 +625,9 @@ def test_undo_refuses_a_tool_that_the_user_deleted_renamed_or_replaced_since(ar)
         assert why == ""
         ar.rt.entries = new
         held = copy.deepcopy(new)
-        assert "not the version that evolution installed" in ar.ev.undo("lines") and ar.rt.entries == held and ar.ev.rows()[0]["undone"] is False
+        assert "was not touched" in ar.ev.devolve("lines") and ar.rt.entries == held and ar.ev.rows()[0]["undone"] is False
     ar.rt.entries = kept
-    assert "back as it was" in ar.ev.undo("lines")
+    assert "took back change" in ar.ev.devolve("lines")
 
 
 def test_undo_goes_back_one_promotion_at_a_time_and_each_tool_has_its_own(tmp_path, monkeypatch):
@@ -620,17 +638,17 @@ def test_undo_goes_back_one_promotion_at_a_time_and_each_tool_has_its_own(tmp_pa
     a.run("lines", Brain("a", fenced(src("3 lines\n", 100))))
     a.run("words", Brain("a", fenced(src("w", 100))))
     assert [e["source"] for e in a.rt.entries] == [src("3 lines\n", 100), src("w", 100)]
-    assert "words is back" in a.ev.undo()
-    assert "lines is back" in a.ev.undo("lines") and a.rt.entries[0]["source"] == src("3 lines\n", 500)
-    assert "lines is back" in a.ev.undo("lines") and a.rt.entries[0]["source"] == INCUMBENT
-    assert "no evolution of lines to undo" == a.ev.undo("lines")
+    assert "evolved the tool words" in a.ev.devolve()
+    assert "evolved the tool lines" in a.ev.devolve("lines") and a.rt.entries[0]["source"] == src("3 lines\n", 500)
+    assert "evolved the tool lines" in a.ev.devolve("lines") and a.rt.entries[0]["source"] == INCUMBENT
+    assert "no evolution of lines to undo" == a.ev.devolve("lines")
 
 
 def test_a_failed_swap_back_leaves_the_tool_as_it_is_and_says_so(ar):
     ar.run("lines", Brain("a", fenced(GOOD)))
     held = copy.deepcopy(ar.rt.entries)
     ar.w.swap_fail = {"live"}
-    assert "could not be put back" in ar.ev.undo() and ar.rt.entries == held and ar.ev.rows()[0]["undone"] is False
+    assert "could not be put back" in ar.ev.devolve() and ar.rt.entries == held and ar.ev.rows()[0]["undone"] is False
 
 
 def test_tools_that_changed_while_the_brains_worked_cancel_the_promotion(ar):
@@ -649,61 +667,12 @@ def test_a_failed_swap_of_the_live_tools_changes_nothing(ar):
     assert not res.promoted and "could not be installed" in res.why and "POST failed" in res.why and ar.live()[0]["source"] == INCUMBENT
 
 
-class Killed(BaseException):
-    """A kill -9 at this point: nothing runs after it, not even a handler of Exception."""
-
-
-def _disk(ar):
-    """What evo.tmk holds right now, as a new process would read it (without settling anything)."""
-    return E.JsonLayer(ar.state, E.NAME, L.LayerType.EVO, ABI, E._valid, E._empty, E.SUMMARY, E.installed).load()[0]["runs"]
-
-
-def _new_process(ar):
-    return E.Evolution(ar.rt, [], ar.router, ar.trace, ar.state, ABI, lambda: "")
-
-
-def test_the_run_is_on_disk_before_anything_is_installed(ar):
-    seen = []
-
-    def look(kind, rt):
-        if kind == "swap" and not rt.is_shadow:
-            seen.append(_disk(ar)[-1])
-    ar.w.hook = look
-    before = ar.live()
+def test_a_promotion_is_a_change_of_the_history_and_its_run_names_it(ar):
     assert ar.run("lines", Brain("a", fenced(GOOD))).promoted
-    assert len(seen) == 1 and seen[0]["pending"] and seen[0]["promoted"] and seen[0]["tool"] == "lines"
-    assert [{k: v for k, v in seen[0][side].items() if k != "generation"} for side in ("before",)] == before
-    assert seen[0]["after"]["source"] == GOOD
-    done = _disk(ar)[-1]
-    assert done["promoted"] and not done["pending"] and not done["unchecked"]
-
-
-def test_a_kill_before_the_install_leaves_a_run_that_the_next_start_withdraws(ar):
-    def die(kind, rt):
-        if kind == "swap" and not rt.is_shadow:
-            raise Killed
-    ar.w.hook, before = die, ar.live()
-    with pytest.raises(Killed):
-        ar.run("lines", Brain("a", fenced(GOOD)))
-    assert _disk(ar)[-1]["pending"] and ar.live() == before
-    again = _new_process(ar)
-    assert again.note == "" and again.undo() == "no evolution to undo" and ar.live() == before
-    assert [(r["promoted"], r["pending"], r["unchecked"], r["after"]) for r in _disk(ar)] == [(False, False, False, None)]
-
-
-def test_a_kill_after_the_install_leaves_a_tool_that_devolve_knows(ar):
-    def die(kind, rt):
-        if kind == "run" and not rt.is_shadow:   # in the live check
-            raise Killed
-    ar.w.hook, before = die, ar.live()
-    with pytest.raises(Killed):
-        ar.run("lines", Brain("a", fenced(GOOD)))
-    assert ar.live()[0]["source"] == GOOD
-    again = _new_process(ar)
-    assert "devolve lines" in again.note and "before it was checked" in again.note
-    assert again.rows()[0]["promoted"] and again.rows()[0]["unchecked"] and not _disk(ar)[-1]["pending"]
-    ar.w.hook = None
-    assert "back as it was" in again.undo("lines") and ar.live() == before
+    run, change = ar.ev._doc["runs"][0], ar.rt.history.get(1)
+    assert run["change"] == 1 and (change["who"], change["why"], change["tools"]) == ("brain:a", "evolved the tool lines", ["lines"])
+    assert not change["pending"] and not change["undone"] and ar.ev.rows()[0]["undone"] is False
+    assert "took back change 1" in ar.ev.devolve() and ar.rt.history.get(1)["undone"] and ar.ev.rows()[0]["undone"]
 
 
 def test_an_engine_that_dies_in_the_live_check_is_a_failed_check_and_the_old_version_is_put_back(ar):
@@ -714,34 +683,14 @@ def test_an_engine_that_dies_in_the_live_check_is_a_failed_check_and_the_old_ver
     ar.w.hook, before = dies, ar.live()
     res = ar.run("lines", Brain("a", fenced(GOOD)))
     assert not res.promoted and "old version was put back" in res.why and "RuntimeError" in res.why and ar.live() == before
-    assert not [r for r in _disk(ar) if r["pending"] or r["promoted"]] and ar.ev.undo() == "no evolution to undo"
-
-
-@pytest.mark.parametrize("after_install", [False, True])
-def test_a_swap_that_raises_is_judged_by_the_journal(ar, monkeypatch, after_install):
-    real = FakeRT.swap_tools
-
-    def swap(self, entries, by="host", reason=None):
-        if self.is_shadow:
-            return real(self, entries, by, reason)
-        if after_install:
-            real(self, entries, by, reason)
-        raise OSError("disk full")
-    monkeypatch.setattr(FakeRT, "swap_tools", swap)
-    before = ar.live()
-    res = ar.run("lines", Brain("a", fenced(GOOD)))
-    assert res.promoted is after_install and (ar.live()[0]["source"] == GOOD) is after_install
-    if not after_install:
-        assert ar.live() == before and "could not be installed" in res.why
-    assert not [r for r in _disk(ar) if r["pending"]]
+    assert not ar.ev._doc["runs"][0]["promoted"] and ar.ev.devolve() == "no evolution to undo"
+    assert [c["undo_of"] for c in ar.rt.history.changes()] == [None, 1] and ar.rt.history.get(1)["undone"]
 
 
 def test_a_live_runtime_that_answers_differently_is_put_back_at_once(ar):
     def lies(kind, rt):   # the live tool answers wrongly after the swap
         if kind == "run" and not rt.is_shadow:
-            for e in rt.entries:
-                if e["name"] == "lines":
-                    e["source"] = src("garbled\n", 1)
+            rt.lie = True
     ar.w.hook = lies
     res = ar.run("lines", Brain("a", fenced(GOOD)))
     assert not res.promoted and "did not answer like the trial" in res.why and "old version was put back" in res.why
@@ -763,7 +712,7 @@ def test_when_putting_back_fails_the_text_says_what_to_run(ar):
     assert not res.promoted and "PUTTING THE OLD VERSION BACK FAILED" in res.why and "devolve lines" in res.why
     assert ar.live()[0]["source"] == GOOD   # the new version is still in
     ar.w.hook, ar.w.swap_fail = None, set()
-    assert ar.ev.rows()[0]["unchecked"] and "back as it was" in ar.ev.undo("lines")   # and :devolve has it
+    assert ar.ev.rows()[0]["promoted"] and "took back change" in ar.ev.devolve("lines")   # and :devolve has it
     assert ar.live()[0]["source"] == INCUMBENT
 
 
@@ -872,10 +821,10 @@ def test_a_new_evolution_reads_what_the_last_one_saved(tmp_path, monkeypatch):
     a.run("lines", Brain("a", fenced(GOOD)))
     again = E.Evolution(a.rt, [], a.router, a.trace, a.state, ABI, lambda: "")
     assert again.rows() == a.ev.rows() and again.note == ""
-    assert "back as it was" in again.undo() and a.live()[0]["source"] == INCUMBENT
+    assert "took back change" in again.devolve() and a.live()[0]["source"] == INCUMBENT
 
 
-def test_the_lineage_keeps_the_last_runs_and_the_entries_of_the_last_three_promotions_only(tmp_path, monkeypatch):
+def test_the_lineage_keeps_the_last_runs_only(tmp_path, monkeypatch):
     a = Arena(tmp_path, monkeypatch)
     a.evo(Brain("a", fenced(GOOD)))
     for n in range(E.MAX_RUNS + 4):
@@ -883,18 +832,28 @@ def test_the_lineage_keeps_the_last_runs_and_the_entries_of_the_last_three_promo
         a.ev.run(E.parse_request("lines"), a.cancel)
     runs = a.ev._doc["runs"]
     assert len(runs) == E.MAX_RUNS and [r["run"] for r in runs] == list(range(5, E.MAX_RUNS + 5))
-    with_entries = [r["run"] for r in runs if r["after"] is not None]
-    assert len(with_entries) == E.KEEP_ENTRIES and with_entries == [r["run"] for r in runs if r["promoted"]][-E.KEEP_ENTRIES:]
-    for _ in range(E.KEEP_ENTRIES):
-        assert "back as it was" in a.ev.undo("lines")
-    assert "too old" in a.ev.undo("lines")
+    assert "took back change" in a.ev.devolve("lines")      # the entries of a change are the history's: tests/test_history.py
 
 
-def test_entries_that_are_too_big_are_not_kept(tmp_path, monkeypatch):
-    monkeypatch.setattr(E, "MAX_ENTRY_BYTES", 500)
-    a = Arena(tmp_path, monkeypatch)
-    a.run("lines", Brain("a", fenced(src("3 lines\n", 100) + "// " + "x" * 600 + "\n")))
-    assert a.ev._doc["runs"][0]["promoted"] and a.ev._doc["runs"][0]["after"] is None and "too old" in a.ev.undo()
+def test_a_file_made_before_history_tmk_hands_its_promotions_over_and_they_stay_undoable(tmp_path, monkeypatch):
+    a = Arena(tmp_path, monkeypatch, entries=[{"kind": "tas", "name": "first", "frame": "f1", "source": src("a")},
+                                              {"kind": "tas", "name": "lines", "frame": "f0", "source": GOOD},
+                                              {"kind": "tas", "name": "tally", "frame": "f2", "source": src("t")}])
+    live = a.rt.tool_entries()
+    cand = [{"brain": "old", "digest": "0" * 12, "tokens": 5, "verdict": "won"}]
+    old = {"run": 7, "time": 1000, "tool": "lines", "new": False, "promoted": True, "undone": False, "pending": False, "unchecked": False,
+           "candidates": cand, "before": {"kind": "tas", "name": "lines", "frame": "f0", "source": INCUMBENT}, "after": live[1]}
+    gone = {**old, "run": 6, "tool": "first", "undone": True, "before": None, "after": None}
+    wrong = {**old, "run": 5, "tool": "tally", "after": {**live[2], "source": "other"}}
+    lay = E.JsonLayer(a.state, E.NAME, L.LayerType.EVO, ABI, E._valid, E._empty, E.SUMMARY, E.CAPABILITIES)
+    lay.save({"runs": [wrong, gone, old]})
+    ev = a.evo()
+    assert ev.note == "" and [(r["run"], r["promoted"], r["undone"]) for r in ev.rows()] == [(7, True, False), (6, False, False), (5, False, False)]
+    assert not any(k in r for r in ev._doc["runs"] for k in E.LEGACY) and ev._doc["runs"][2]["change"] == 1
+    assert a.rt.history.get(1)["who"] == "brain:old" and a.rt.history.get(1)["time"] == 1000
+    assert "took back change 1: evolved the tool lines" == ev.devolve("lines")
+    assert [(e["name"], e["source"]) for e in a.rt.entries] == [("first", src("a")), ("lines", INCUMBENT), ("tally", src("t"))]
+    assert E.Evolution(a.rt, [], a.router, a.trace, a.state, ABI, lambda: "").rows()[0]["undone"]      # written: the next start reads the new shape
 
 
 @pytest.mark.parametrize("damage", [b"garbage", b"", L.MAGIC + b"\x00" * 10])
@@ -902,7 +861,8 @@ def test_a_damaged_evo_tmk_starts_empty_with_a_note_and_the_next_round_works(tmp
     a = Arena(tmp_path, monkeypatch)
     a.run("lines", Brain("a", fenced(src("3 lines\n", 500))))
     path = os.path.join(a.state.path, E.NAME)
-    open(path, "wb").write(damage)
+    with open(path, "wb") as f:
+        f.write(damage)
     again = E.Evolution(a.rt, [Brain("b", fenced(src("3 lines\n", 100)))], a.router, a.trace, a.state, ABI, lambda: "")
     assert again.note and again.rows() in ([], again.rows())
     res = again.run(E.parse_request("lines"), a.cancel)
@@ -917,33 +877,14 @@ def test_an_evo_tmk_of_the_wrong_shape_is_refused(tmp_path):
     assert ev.rows() == [] and ev.note
 
 
-def _saves(ev, monkeypatch, fail_from):
-    """The nth save of evo.tmk and the ones after it fail (n from 1)."""
-    real, n = ev._file.save, []
+def test_a_save_of_evo_tmk_that_fails_is_a_note_and_the_round_still_reports(ar, monkeypatch):
+    ar.evo(Brain("a", fenced(GOOD)))
 
     def save(doc):
-        n.append(1)
-        if len(n) >= fail_from:
-            raise OSError("disk full")
-        real(doc)
-    monkeypatch.setattr(ev._file, "save", save)
-
-
-def test_a_save_that_fails_after_the_install_is_a_note_and_the_round_still_reports(ar, monkeypatch):
-    ar.evo(Brain("a", fenced(GOOD)))
-    _saves(ar.ev, monkeypatch, 2)    # the write-ahead is the first
+        raise OSError("disk full")
+    monkeypatch.setattr(ar.ev._file, "save", save)
     res = ar.ev.run(E.parse_request("lines"), ar.cancel)
-    assert res.promoted and "could not be written" in ar.ev.note and ar.ev.rows()[0]["verdict"] == "won"
-
-
-def test_when_the_record_cannot_be_written_ahead_nothing_is_installed_and_it_is_said(ar, monkeypatch):
-    before = ar.live()
-    ar.evo(Brain("a", fenced(GOOD)))
-    _saves(ar.ev, monkeypatch, 1)
-    res = ar.ev.run(E.parse_request("lines"), ar.cancel)
-    assert not res.promoted and "nothing was installed" in res.why and "could not be written" in res.why
-    assert ar.live() == before and not any(k == "swap" and i == 0 for k, i in ar.w.log)
-    assert not [r for r in ar.ev._doc["runs"] if r["promoted"] or r["pending"]]
+    assert res.promoted and "could not be written" in ar.ev.note and ar.ev.rows()[0]["verdict"] == "won" and ar.live()[0]["source"] == GOOD
 
 
 # ------------------------------------------------------------------ the real engine, with scripted brains
@@ -977,7 +918,7 @@ def _hashes(state, skip=("cache", "evo.tmk")):
     out = {}
     for d, dirs, names in os.walk(state):
         dirs[:] = [x for x in dirs if not (d == state and x in skip)]
-        out.update({os.path.relpath(os.path.join(d, n), state): hashlib.sha256(open(os.path.join(d, n), "rb").read()).hexdigest()
+        out.update({os.path.relpath(os.path.join(d, n), state): hashlib.sha256(Path(d, n).read_bytes()).hexdigest()
                     for n in names if not (d == state and n in skip)})
     return out
 
@@ -1056,7 +997,7 @@ def test_a_cheaper_tool_wins_over_wrong_ones_and_undo_puts_the_weights_back_byte
     assert [e["source"].strip() for e in live.rt.tool_entries()] == [LINES_FAST.strip()]
     assert any("measuring" in s for s in live.status)
     assert [r["verdict"] for r in ev.rows()[:4]] == ["won", "output", "build", "output"] and ev.rows()[0]["promoted"]
-    assert "back as it was" in ev.undo()
+    assert "took back change" in ev.devolve()
     assert _hashes(live.state.code_dir) == code and live.rt.tool_entries() == entries
     assert live.tokens("lines /home/a.txt") == (text_before, tokens_before) and ev.rows()[0]["undone"]
 
@@ -1108,7 +1049,7 @@ def test_a_tool_line_costs_the_same_tokens_in_any_copy_and_after_any_other_lines
 @pytest.mark.xdist_group("evo_real")
 def test_cancel_stops_a_trial_engine_that_is_busy_and_leaves_nothing_behind(live):
     def children():
-        return subprocess.run(["pgrep", "-P", str(os.getpid())], capture_output=True, text=True).stdout.split()
+        return subprocess.run(["pgrep", "-P", str(os.getpid())], capture_output=True, text=True, check=False).stdout.split()
     forever = LINES_FAST.replace("  if (argc < 2) {", "  if (argc > 1) { while (1) { n++; } }\n  if (argc < 2) {")
     cancel, held, procs = threading.Event(), live.rt.tool_entries(), children()
     seen = []
@@ -1133,8 +1074,8 @@ def test_a_new_tool_is_written_from_examples_and_judged_on_them(live):
     assert res.promoted and verdicts(res) == {"wrong": "output", "right": "won"}, res.text
     assert live.tokens("lc /data/nonl")[0] == "1 lines\n" and "lc" in live.rt.tools() and "lines" in live.rt.tools()
     before = live.rt.tool_entries()
-    assert "removed again" in ev.undo("lc") and "lc" not in live.rt.tools() and live.rt.tool_entries() == before[:-1]
-    assert b"count the lines" not in open(os.path.join(live.state.path, E.NAME), "rb").read()
+    assert "wrote the tool lc" in ev.devolve("lc") and "lc" not in live.rt.tools() and live.rt.tool_entries() == before[:-1]
+    assert b"count the lines" not in Path(live.state.path, E.NAME).read_bytes()
 
 
 def test_code_is_taken_from_a_build_action_a_fence_or_a_bare_source():

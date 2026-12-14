@@ -33,6 +33,8 @@ from . import layers as L
 from . import policy as P
 from .console import instruction_count
 from .evolve import EvolvingShell, LiveKernel, dry_run_ok, resplice_live
+from .history import NAME as HISTORY_NAME
+from .history import History
 from .kernel import BASE_HELP, BUILD, FCAP, KERNEL_TXT, ROOT, builtin_names, ksyms_path
 from .selfcheck import RESERVED
 from .session import changes_state
@@ -239,6 +241,10 @@ class Runtime:
             from .shadow import sweep  # shadow.py imports this module
             sweep(self.state.cache)     # we hold the lock: what a killed trial left there belongs to nobody
             self._open()
+            self.history = History(self.state, self.shell.base_abi)
+            for note in (self.history.note, self.history.settle(self._journal())):
+                if note:
+                    self._note(note)
         except BaseException:
             self._release()
             if self.shell is not None:
@@ -558,6 +564,7 @@ class Runtime:
             def splice(frame):   # still inside the armed, cancellable turns of the compile, as before edit_tools existed
                 self._stop_if_cancelled()
                 entry = {"source": source, **tag, **({"usage": usage} if usage else {})}
+                before = self._journal()
                 rec = self.shell.splice_frame(frame, entry, by)   # verifier + dry-run gate + POST + live splice, journaled, described
                 post = rec.get("post")
                 if post is not None:
@@ -570,6 +577,8 @@ class Runtime:
                 self._publish_kernel()
                 if self.shell.manifest_note:   # the tool is live; its description could not be written (repaired at the next open)
                     self._note(self.shell.manifest_note)
+                if self.history.add(by, f"built the tool {name}", before, self._journal()) is None:
+                    self._note(f"{name} is built but {HISTORY_NAME} could not be written, so :undo cannot take it back (:rm-cmd {name} does)")
                 return {"ok": True, "stage": "done", "error": "", "post": post, "aborted": None}
             res, bad = self._compile(name, source, splice)
             return bad or res
@@ -738,16 +747,17 @@ class Runtime:
         The same entries as now do nothing. The weights are the same bytes for the same entries. The description of the tools in
         user-code.tmk is renewed by the open that follows (so a kill between the two writes is repaired at the next open); `by` and
         `reason` are what its changelog says, and a swap that fails and puts the old tools back is described as a repair of the host's.
-        The usage of an entry is its own: it stays in the journal."""
+        The usage of an entry is its own: it stays in the journal. The change is in history.tmk before any file changes (`change` of the result is
+        its number, None when nothing changed): a kill leaves it pending, and the next start settles it against the journal."""
         with self._op("swap_tools"):
             return self._swap(entries, by, reason)
 
-    def _swap(self, entries, by="host", reason=None):
-        """swap_tools under the caller's _op."""
-        t0 = time.time()
+    def _swap(self, entries, by="host", reason=None, undo_of=None):
+        """swap_tools under the caller's _op. `undo_of`: the number of the change this swap takes back."""
+        t0, change = time.time(), None
 
         def result(ok, error="", post=None):
-            return {"ok": ok, "error": error, "post": post, "seconds": round(time.time() - t0, 3)}
+            return {"ok": ok, "error": error, "post": post, "seconds": round(time.time() - t0, 3), "change": change}
         current = self._journal()
         new, error = self._check_entries(entries, current)
         if error:
@@ -765,6 +775,8 @@ class Runtime:
         try:
             if error := self._stage_tools(stage, new, current):
                 return result(False, error)
+            if (change := self.history.add(by, reason or "replaced the tools", current, new, undo_of, pending=True)) is None:
+                return result(False, f"the record of this change could not be written to {HISTORY_NAME}, so nothing was changed")
             for f in TOOL_FILES:
                 if os.path.exists(os.path.join(st.code_dir, f)):
                     link_or_copy(os.path.join(st.code_dir, f), os.path.join(prev, f))   # the old inode stays when the name is replaced
@@ -785,7 +797,11 @@ class Runtime:
                 self._put_back(prev)
                 self._repair = None
                 self._open()
+                self.history.drop(change)
+                change = None
                 return result(False, f"{e}; the old tools are back"[:400])
+            if err := self.history.commit(change):   # the file is settled at the next start
+                self._note(f"{HISTORY_NAME} could not be written ({err}): change {change} is settled at the next start")
             with self._st:
                 self._stats["post"] = {k: post.get(k) for k in ("ok", "why", "seed", "seconds")}
             if os.path.exists(os.path.join(prev, "ext_tools.json")):
@@ -831,6 +847,18 @@ class Runtime:
                 return _fail("swap", _abort_text(a.reason, "swap", 0), aborted=a.reason)
             swap = self._swap(new, by, reason or grown.reason(journal, edits))
             return {"ok": swap["ok"], "stage": "done" if swap["ok"] else "swap", "error": swap["error"], "post": swap["post"], "aborted": None}
+
+    def undo(self, n=None, by="user"):
+        """Take back change `n` of history.tmk, or the newest that can be: {"ok", "error", "text", "change"}. The tools are put back in one swap, which
+        is a change of its own; a tool that was changed since is not touched."""
+        with self._op("undo"):
+            c, why = self.history.target(n)
+            new, why = self.history.undo_journal(self._journal(), c) if c else (None, why)
+            if new is None:
+                return {"ok": False, "error": why, "text": "", "change": None}
+            swap = self._swap(new, by, f"took back change {c['n']}: {c['why']}", undo_of=c["n"])
+            return {"ok": swap["ok"], "error": f"{', '.join(c['tools'])} could not be put back ({swap['error']}); it is as it was" if not swap["ok"] else "",
+                    "text": f"took back change {c['n']}: {c['why']}", "change": c["n"]}
 
     def _checked_build(self, edit, by):
         """The build edit with its usage and tag as build() checks them (ValueError says what to fix): ("build", name, source, usage, tag)."""

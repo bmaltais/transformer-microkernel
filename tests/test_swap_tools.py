@@ -235,7 +235,8 @@ def test_a_kill_at_any_step_of_the_install_opens_with_the_old_or_the_new_tools(t
     monkeypatch.undo()
     crash(r)
     r = Runtime(st)
-    assert not r.notes and r.run("hi")["text"] == "v2\nv2\n" and r.run("cat /a.txt")["text"] == "hello\n" and r.tools() == {"hi", "keep"}
+    assert len(r.notes) == 1 and "change 2 was installed" in r.notes[0]       # the change was written ahead: the next start settles it as done
+    assert r.run("hi")["text"] == "v2\nv2\n" and r.run("cat /a.txt")["text"] == "hello\n" and r.tools() == {"hi", "keep"}
     r.close()
 
 
@@ -412,7 +413,8 @@ def test_a_kill_between_the_journal_and_the_description_is_repaired_at_the_next_
     r.shell.sh.kill()
     r._release()
     r = Runtime(st)
-    assert not r.notes and _described(r.state)[1] == {"hi": "hi FILE", "keep": "keep"} and r.run("hi")["text"] == "v2\nv2\n"
+    assert len(r.notes) == 1 and "change 2 was installed" in r.notes[0]
+    assert _described(r.state)[1] == {"hi": "hi FILE", "keep": "keep"} and r.run("hi")["text"] == "v2\nv2\n"
     assert real is EvolvingShell.usercode_manifest
     r.close()
 

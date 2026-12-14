@@ -76,7 +76,7 @@ class Router(FakeRouter):
 
 
 class Evolution:
-    """What Cockpit asks of tmk.evo.Evolution: run(request, cancel, status), undo(name), rows()."""
+    """What Cockpit asks of tmk.evo.Evolution: run(request, cancel, status), devolve(name), rows()."""
 
     def __init__(self):
         self.requests, self.undone, self.block, self.started = [], [], False, threading.Event()
@@ -92,7 +92,7 @@ class Evolution:
             return E.Result(False, [], "cancelled", "Evolution cancelled: nothing was changed.")
         return self.result
 
-    def undo(self, name=None):
+    def devolve(self, name=None):
         self.undone.append(name)
         return f"{name or 'dice'} is back as it was"
 
@@ -957,7 +957,7 @@ def test_evolve_with_scripted_brains_installs_the_cheaper_tool_and_devolve_puts_
         fast_tokens = next(e["tokens"] for e in reversed(ck.events()) if e["type"] == "output" and e["cmd"] == "lines /home/a.txt")
         assert fast_tokens < slow_tokens * 0.95 and "lines" in ck.complete("li") and "lines" in ck.layers()["tools"]
         assert ck.submit(":evolution")["ok"] and "installed" in texts(ck)[-1]
-        assert ck.submit(":devolve")["ok"] and "back as it was" in texts(ck)[-1] and rt.tool_entries() == before
+        assert ck.submit(":devolve")["ok"] and "took back change" in texts(ck)[-1] and rt.tool_entries() == before
         assert ck.submit(LINE)["ok"] and len(chat.calls) == 3 and "3 lines" in texts(ck)[-1] and "lines" in ck.complete("li")
         assert texts_before == texts(ck)[:len(texts_before)]
     finally:

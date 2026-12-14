@@ -8,7 +8,7 @@ reflex / memory / evolution / pack layers) is one file: a fixed 64-byte little-e
        4    2 format_version FORMAT_VERSION (container layout)
        6    2 abi_version    ABI_VERSION (payload/kernel ABI generation)
        8    2 layer_type     LayerType (BASE=0 USER_FS=1 USER_CODE=2 REFLEX=3 MEMORY=4 EVO=5 PACK=6 SECURITY=7 POLICY=8
-                              CONTEXT=9 TRACE=10)
+                              CONTEXT=9 TRACE=10 HISTORY=11)
       10    2 flags          FLAG_MANIFEST | FLAG_PRIVATE | FLAG_READ_ONLY (0 in files made before Issue #15)
       12    4 reserved       0
       16   32 base_abi_hash  SHA-256 of the Base ROM ABI the layer was built against (compute_base_abi_hash)
@@ -56,9 +56,10 @@ class LayerType(enum.IntEnum):
     POLICY = 8
     CONTEXT = 9
     TRACE = 10
+    HISTORY = 11
 
 
-PRIVATE_TYPES = frozenset({LayerType.USER_FS, LayerType.REFLEX, LayerType.MEMORY, LayerType.EVO, LayerType.CONTEXT, LayerType.TRACE})
+PRIVATE_TYPES = frozenset({LayerType.USER_FS, LayerType.REFLEX, LayerType.MEMORY, LayerType.EVO, LayerType.CONTEXT, LayerType.TRACE, LayerType.HISTORY})
 
 
 class LayerError(ValueError):

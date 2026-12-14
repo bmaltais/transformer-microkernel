@@ -31,7 +31,7 @@ Milestone 5 (optional too: None switches each off). trace.tmk keeps one record p
 (never a meta line, a UI callback, a mini-app, a cancelled turn or a refused secret); `:forget` reaches it before it changes memory. `:sleep`
 runs a pass of tmk/sleep.py as an ordinary turn, and `start_sleep(minutes)` runs one per idle period on a thread: the pass reads and writes
 the layers only through _commit(), which takes the turn lock without waiting (a typed line, a UI event or cancel() stops the pass first, and a
-turn that finds the lock taken while no turn runs waits a moment for the commit rather than fail with Busy). `:evolve`, `:devolve`, `:evolution` and `:compile` are typed
+turn that finds the lock taken while no turn runs waits a moment for the commit rather than fail with Busy). `:evolve`, `:devolve`, `:evolution`, `:undo`, `:history` and `:compile` are typed
 meta lines only: no brain action and no UI callback reaches them, because they change the tools.
 
 Grown commands are removed, renamed and replaced (#32) by `:rm-cmd` and `:mv-cmd`, or by a brain's remove_tool, rename_tool and build of a grown name, and only on a
@@ -112,7 +112,7 @@ _CORRECTION = re.compile(r"^(no[,.!]|wrong\b|that'?s not\b|that is not\b)", re.I
 _BRAIN_PATHS = ("/memory/", "/notes/")   # where a brain may persist; /ui, /sys are the cockpit's
 _META = (":approve", ":trust PATH", ":layers", ":explain NAME", ":policy", ":pins", ":open NAME", ":pin NAME", ":unpin NAME", ":notes", ":brains", ":stats", ":trace",
          ":clear", ":help", ":remember TEXT", ":recall WORDS", ":forget WHAT", ":memory", ":reflexes",
-         ":sleep", ":budget [N|off]", ":evolve NAME", ":evolution", ":devolve NAME", ":compile NAME FILE", ":rm-cmd NAME", ":mv-cmd OLD NEW",
+         ":sleep", ":budget [N|off]", ":evolve NAME", ":evolution", ":devolve NAME", ":compile NAME FILE", ":rm-cmd NAME", ":mv-cmd OLD NEW", ":undo [N]", ":history",
          ":apps", ":app NAME", ":app DIR", ":rm-app NAME", ":close NAME", ":key F7 app:NAME", ":layout desktop", ":style [KEY VALUE]", ":undo-ui",
          ":pack list", ":pack add FILE", ":pack remove NAME", ":net [on|off]", ":net-allow HOST [--save] [--lan]", ":net-deny HOST",
          ":requests [stop [APP]]")
@@ -188,6 +188,8 @@ Type a command (ls -al, Get-ChildItem, cat f), plain English, or ! to force the 
 :compile NAME FILE   build a tool from pseudocode in the kernel file FILE (no brain; builds the compiler the first time)
 :rm-cmd NAME   delete a command that was grown here; its name is free at once
 :mv-cmd OLD NEW   rename a grown command (NEW may be a name that :rm-cmd just freed)
+:undo          take back the last change to a tool, whoever made it (a build, :evolve, :compile, :rm-cmd, :mv-cmd, a brain's edit); :undo N goes back to before change N
+:history       the changes made to the tools: who, what and why, and which are taken back
 :apps          the apps of the desktop    :app NAME   open one (an app that ships with tmk-os is installed first)    :close NAME|all   close windows
 :app DIR       make or update an app from its spec folder on this computer, after its checks and tests (the guide: examples/apps/README.md)
 :rm-app NAME   remove an app and its keys        :key F7 app:NAME|pin:NAME|none|default   what a function key (F2 to F9) opens
@@ -489,7 +491,7 @@ class Cockpit:
                       "pins": self._m_pins, "open": self._m_open, "pin": self._m_pin, "unpin": self._m_unpin,
                       "notes": self._m_notes, "brains": self._m_brains, "stats": self._m_stats, "trace": self._m_trace, "help": self._m_help, "clear": self._m_clear,
                       "remember": self._m_remember, "recall": self._m_recall, "forget": self._m_forget, "memory": self._m_memory,
-                      "reflexes": self._m_reflexes, "sleep": self._m_sleep, "budget": self._m_budget, "evolution": self._m_evolution, "devolve": self._m_devolve,
+                      "reflexes": self._m_reflexes, "sleep": self._m_sleep, "budget": self._m_budget, "evolution": self._m_evolution, "devolve": self._m_devolve, "undo": self._m_undo, "history": self._m_history,
                       "rm-cmd": self._m_rm_cmd, "mv-cmd": self._m_mv_cmd}
         self._meta.update({"apps": self._m_apps, "app": self._m_app, "rm-app": self._m_rm_app, "close": self._m_close, "key": self._m_key,
                            "layout": self._m_layout, "style": self._m_style, "undo-ui": self._m_undo_ui})
@@ -2740,13 +2742,33 @@ class Cockpit:
     def _m_evolution(self, args):
         cols = ["run", "when", "tool", "brain", "verdict", "tokens", "digest", "state"]
         rows = [[r["run"], time.strftime("%Y-%m-%d %H:%M", time.localtime(r["time"])), r["tool"], r["brain"], r["verdict"],
-                 r["tokens"] if r["tokens"] is not None else "", r["digest"], "undone" if r["undone"] else ("installed, not checked" if r.get("unchecked") else "installed") if r["promoted"] else ""]
+                 r["tokens"] if r["tokens"] is not None else "", r["digest"], "undone" if r["undone"] else "installed" if r["promoted"] else ""]
                 for r in self._need(self.evolution).rows()]
         self._table("Evolution", "evolution", ":evolution", cols, rows, "no evolution yet: :evolve NAME")
 
     def _m_devolve(self, args):
         evo = self._need(self.evolution)
-        self._say_out(evo.undo(self._one(args, ":devolve [NAME]") if args else None), ":devolve")
+        self._say_out(evo.devolve(self._one(args, ":devolve [NAME]") if args else None), ":devolve")
+
+    def _m_undo(self, args):
+        """The newest change to a tool that can be taken back, or all the newer ones too back to before change N, newest first; it stops at the first that cannot."""
+        if args and not self._one(args, ":undo [N]").isdigit():
+            raise ValueError("usage: :undo [N]")
+        stop = int(args[0]) if args else None
+        said, history = [], self.runtime.history
+        while (top := history.newest()) and (stop is None or top >= stop):
+            r = self.runtime.undo()
+            said.append(r["text"] if r["ok"] else r["error"])
+            if not r["ok"] or stop is None:
+                break
+        self._say_out("\n".join(said) or "no change to take back", ":undo")
+
+    def _m_history(self, args):
+        cols = ["change", "when", "who", "what", "tools", "state"]
+        rows = [[c["n"], time.strftime("%Y-%m-%d %H:%M", time.localtime(c["time"])), c["who"], c["why"], " ".join(c["tools"]),
+                 " ".join(filter(None, ["web" if c["web"] else "", "pending" if c["pending"] else "", "taken back" if c["undone"] else ""]))]
+                for c in reversed(self.runtime.history.changes())]
+        self._table("History", "history", ":history", cols, rows, "no change to a tool yet")
 
     def _m_rm_cmd(self, args):
         self._edit_tools([("remove", self._one(args, ":rm-cmd NAME"))], ":rm-cmd")
