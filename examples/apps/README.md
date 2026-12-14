@@ -109,7 +109,7 @@ Each line of `tests.spec` opens a fresh window (which runs its `at = "open"` tri
 | `every` | makes every `every` trigger due |
 | `tick` | lets the clock tick |
 | `wait 2` | lets two seconds go (10 at most): the clock ticks as often as it would, with the time standing still otherwise. Timers are 5 minutes at least, so none is due |
-| `{size 60x20}` | the body of the window is 60 columns and 20 rows: `resized` runs, as when a frontend says it (the same size twice runs it once). A test sends no size unless it has this word |
+| `{size 60x20}` | the body of the window is 60 columns and 20 rows: `resized` runs, as when a frontend says it (the same size twice runs it once). A test sends no size unless it has this word. In a brain's `use` the open window really gets that room |
 
 | Expected | Passes when |
 |---|---|
