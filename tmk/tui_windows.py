@@ -90,11 +90,24 @@ class Outbox:
     A call that fails says so through `notify`."""
 
     def __init__(self, notify):
-        self.q, self.notify = queue.Queue(), notify
+        self.q, self.notify, self.newest, self.lock = queue.Queue(), notify, {}, threading.Lock()
         threading.Thread(target=self.run, name="tmk-tui-outbox", daemon=True).start()
 
     def put(self, fn, *args, **kw):
         self.q.put((fn, args, kw))
+
+    def latest(self, key, fn, *args):
+        """Like `put`, but a call with the same `key` that still waits is replaced by this one: of a stream (the sizes of a window being dragged) only the newest is made."""
+        with self.lock:
+            waiting = key in self.newest
+            self.newest[key] = (fn, args)
+        if not waiting:
+            self.put(self.newest_of, key)
+
+    def newest_of(self, key):
+        with self.lock:
+            fn, args = self.newest.pop(key)
+        fn(*args)
 
     def stop(self):
         self.q.put(None)
@@ -110,6 +123,9 @@ class Outbox:
 # ---- the window -------------------------------------------------------------------------------------------------------------------------
 class Body(VerticalScroll):
     can_focus = False
+
+    def on_resize(self, event=None):
+        self.parent.said_room()
 
 
 def rows_of(spans) -> list:
@@ -168,11 +184,25 @@ class Pane(Vertical):
         self.err = Static(classes="perr", markup=False)
         self.err.display = False
         self.grid = Blocks()
+        self.body = Body(classes="pbody")
+        self.told = None            # the (columns, rows) of the body the desktop was told last
 
     def compose(self):
         yield self.err
-        with Body(classes="pbody"):
+        with self.body:
             yield self.grid
+
+    def room(self) -> tuple:
+        """(columns, text rows) of what is left of the body for blocks, as an app's `resized` takes them: the scroll bars are not taken off, the app is to fit without one."""
+        b = self.body
+        return b.size.width + b.scrollbar_size_vertical, b.size.height + b.scrollbar_size_horizontal
+
+    def said_room(self):
+        """Tell the desktop the room of the body when it is not the one it was told (an app's `resized`; it keeps the newest of the sizes of a drag)."""
+        cols, rows = self.room()
+        if cols > 0 and rows > 0 and (cols, rows) != self.told:
+            self.told = cols, rows
+            self.app.outbox.latest(("size", self.wid), self.app.desktop.resize, self.wid, cols, rows)
 
     def on_mount(self):
         self.show(self.frame)
