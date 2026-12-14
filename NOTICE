@@ -11,6 +11,16 @@ Apache License, Version 2.0. A copy is vendored in vendor/transformer-vm/
     never read it. Without this, float64 rounding in large programs
     (thousands of instructions) corrupts local indices (stale local reads).
 
+  * transformer_vm/wasm/interpreter.py and reference.py: three operations
+    the lowering never emits, added to the machine. local.addi adds a signed
+    24-bit constant to a local in one instruction (the kernel's own
+    `local += constant` groups are fused into it by tmk/link.py).
+    tool.store8 and tool.store are i32.store8 and i32.store that write each
+    byte only when its address is in tool RAM (0x20000 to 0x3ffff). The
+    machine is 44 wide instead of 40. The generic model (build() with no
+    program) does not know them, and marks input_base as a write like the
+    specialized one.
+
 engine/tmk_engine.cpp is derived from transformer-vm's
 transformer_vm/model/transformer.cpp (Apache-2.0) and uses its unmodified
 hull2d_cht.h attention cache.

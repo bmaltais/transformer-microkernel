@@ -311,7 +311,12 @@ def test_the_engine_gate_still_refuses_a_tool_that_corrupts_kernel_memory_whethe
     renames an inode of the ramfs behind the kernel's back (it calls no file function), the second does that and also opens a file."""
     live, tmp = live_copy()
     sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9)
-    poke = ["i32.const 7832", "i32.const 120", "i32.store8 0"]            # the first byte of the name of inode 1 (itab 7776, 40 bytes each, name at 16)
+    import json
+
+    from tmk.kernel import ksyms_path
+
+    itab = json.load(open(ksyms_path()))["data"]["itab"][0]
+    poke = [f"i32.const {itab + 40 + 16}", "i32.const 120", "i32.store8 0"]            # the first byte of the name of inode 1 (40 bytes each, name at 16)
     rec = _tas_tool(sh, "poke", [*poke, "i32.const 0", "return"])
     assert rec["pass"] is False and "probe differs" in rec["reason"], rec
     rec = _tas_tool(sh, "pokeopen", ["call tmk_wbuf", "local.set 1", "local.get 1", "i32.const 47", "i32.store8 0", "local.get 1", "i32.const 122",

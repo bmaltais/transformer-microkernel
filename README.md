@@ -364,7 +364,7 @@ ssh -p 2222 127.0.0.1 'mkdir /tmp/x; echo hi > /tmp/x/f; cat /tmp/x/f'
 
 ### The Kernel (`kernel/microkernel.c`)
 
-Freestanding C (no libc), compiling to about 22k lowered WASM instructions:
+Freestanding C (no libc), compiling to about 26k lowered WASM instructions:
 
 - **ramfs:** (the batch engine and a session without a state dir; with one the files are on the host, see docs/ARCHITECTURE.md, Files) inode table (32 inodes, up to 128 KiB/file) with directories, files, and `/`, `.`, `..`, and cwd-relative path resolution
 - **syscalls:** `read`, `write`, `open`, `close`, `mkdir`, `unlink`, `stat`, `readdir`, `pipe`, `chdir`, `getpid`, `uname`
@@ -373,7 +373,7 @@ Freestanding C (no libc), compiling to about 22k lowered WASM instructions:
 
 ### Compilation & Inference Pipeline
 
-1. **C → Lowered WASM (`tmk/kernel.py`):** `clang --target=wasm32 -nostdlib -Oz -fno-jump-tables` compiles the kernel; `transformer-vm` lowers complex operations into a 35-opcode instruction stream.
+1. **C → Lowered WASM (`tmk/kernel.py`):** `clang --target=wasm32 -nostdlib -Oz -fno-jump-tables` compiles the kernel; `transformer-vm` lowers complex operations into a 37-opcode instruction stream (`local.addi` and `tool.store8`/`tool.store` are the machine's own: the kernel build fuses `local += constant` into the first, and `tc` uses all three).
 2. **Template-MILP Futamura Bake (`tmk/bake.py`):** Upstream solves a MILP over every graph node, which doesn't scale to thousands of instructions. `tmk` solves the MILP once on an 8-instruction template (cached by content hash in `build-out/milp_template-<hash>.pkl`) and expands the schedule in $O(N)$, placing all $2(N-1)$ per-instruction step neurons into the Layer 2 FFN "ROM" (~8.8 s clean, ~2.4 s cached).
 3. **Circuit Compiler & Inference (`tmk/fuse.py`, `engine/fused.h`, `engine/tmk_engine.cpp`):** Everything in the weights except the program ROM is executed symbolically at build time; exact-key attention becomes direct table lookups and FFN knots become integer steps, specialised per opcode. The engine runs that code only when the loaded weights match its hash. Otherwise (and with `--no-fused`) it runs $O(\log n)$ convex-hull hard attention over sparse matrices; `--no-fastpath` is the dense oracle.
 4. **Live `wait_input` Protocol (`tmk/shell.py`, `engine/tmk_engine.cpp`):** When waiting for input, `getc_in()` emits `0x05` at a known PC and executes `*INBOX = *INPORT` (`i32.store8`). The engine intercepts only that PC-scoped wait signal and replaces the store's value token with the next host byte — writing input straight into kernel memory inside the live KV/hull state. Control bytes are filtered on both host and kernel sides.
