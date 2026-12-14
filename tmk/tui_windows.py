@@ -228,12 +228,14 @@ class Pane(Vertical):
         """A column for each pane marker, a widget for each block in its column. A block of the same id and type keeps its widget, which takes the new block (or is
         replaced when it cannot); a new block gets one, a block that is gone loses it, a pane that is gone loses its column. Spans only restyle (`lay`): no widget
         changes parent, so a frame that moves the columns or the rows keeps the focus, caret, half typed text and scroll of what stays on screen."""
-        have, widgets, gone, cols = self.widgets, {}, [], {}
+        have, widgets, cols = self.widgets, {}, {}
+        shown = {b["id"] for b in blocks}
+        gone = [w for i, w in have.items() if i not in shown]      # the widgets of blocks that are no longer in the frame (before `place`, so they leave no hole to fill)
         for key, marker, items in self.columns(blocks):
             col, kids = self.cols.get(key), []
             for b in items:
                 w = have.get(b["id"])
-                if w is not None and col is not None and w.parent is col and w.accepts(b):
+                if w is not None and col is not None and w.parent is col and w.btype == b["type"] and w.accepts(b):      # (an id may now be another type of block: a block before it went)
                     w.set_block(b)
                 else:
                     gone += [w] if w is not None else []

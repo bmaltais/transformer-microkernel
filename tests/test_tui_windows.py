@@ -1146,3 +1146,18 @@ def test_flat_buttons_in_the_terminals_own_colours_have_no_box_and_the_focus_is_
             await settle(pilot, 0.1)
             assert "reverse" in str(open_.styles.text_style)
     run(go())
+
+
+def test_a_hot_reload_that_drops_a_block_of_a_column_shifts_the_ids_after_it_and_the_window_still_draws(world):
+    """The ids are places in the view: with the form gone, the text after it has the form's id, in the same column."""
+    w = world()
+    open_panes(w)
+
+    async def go():
+        async with desktop(w, size=(120, 40)) as (app, pilot):
+            p = pane(app, "panes")
+            w.desk.put_app("panes", {**panes_app(), "view": [b for n, b in enumerate(panes_app()["view"]) if n != 5]}, "user")
+            await until(pilot, lambda: not p.query(tui_blocks.Form), "the form gone")
+            assert not p.err.display and set(p.cols) == {None, 1, 4, 6, 8} and len(p.query(tui_blocks.Tiles)) == 1
+            assert p.cols[1].region.y == p.cols[4].region.y == p.cols[6].region.y < p.cols[8].region.y
+    run(go())
