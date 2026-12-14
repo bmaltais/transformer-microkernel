@@ -166,3 +166,36 @@ def test_the_words_added_to_the_prompt_are_few():
     from tmk import cockpit as C
     line = next(x for x in C.APP_ACTIONS.splitlines() if '"kind":"use"' in x)
     assert len(line) <= 330 and len(C.APP_ACTIONS) <= 1150      # 318 characters added to the system prompt, about 106 tokens
+
+
+def test_in_the_real_terminal_the_pane_shows_what_the_use_did_and_the_size_it_had_comes_back():
+    pytest.importorskip("textual")
+    import asyncio
+    import tempfile
+    from pathlib import Path
+
+    from test_desktop import World
+    from test_tui import run, until
+    from test_tui_windows import desktop, pane, settle
+    app = {"title": "Go", "state": {"n": 0, "cols": 0}, "on": {"go": {"do": [{"set": {"n": "=n + 1"}}]}, "resized": {"args": ["c", "r"], "do": [{"set": {"cols": "=c"}}]}},
+           "view": [{"type": "text", "text": "=str(n) + ' ' + str(cols)"}, {"type": "button", "label": "Go", "on_click": {"on": "go"}}]}
+    with tempfile.TemporaryDirectory() as root:
+        w = World(Path(root), ())
+        try:
+            w.ui.put_app("go", app, "user")
+            w.desk.open("go")
+
+            async def go():
+                async with desktop(w) as (tui, pilot):
+                    p = pane(tui, "go")
+                    cols, rows = p.room()
+                    await until(pilot, lambda: p.told == (cols, rows) and f" {cols}" in p.frame["blocks"][0]["text"], "the size told")
+                    with w.desk.using("go", Trust.MODEL, lambda s: None) as win:
+                        got = await asyncio.to_thread(appspec.play_lines, win, ["{size 20x10} | ~ 0 20", "[Go] | ~ 1 20"], win.wait)
+                    assert got == (2, 2, [], False)
+                    await until(pilot, lambda: p.frame["blocks"][0]["text"] == f"1 {cols}", "the pane back at its size")
+                    await settle(pilot, 0.2)
+                    assert p.room() == (cols, rows) and p.frame["blocks"][0]["text"] == f"1 {cols}"
+            run(go())
+        finally:
+            w.ck.close()
