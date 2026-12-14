@@ -78,6 +78,41 @@ def test_what_may_not_be_stored_is_not(st, line, cmds, trust):
     assert not os.path.exists(os.path.join(st.path, T.NAME))
 
 
+def test_the_brains_asked_are_kept_in_order_only_when_there_were_several_and_survive_a_restart(st):
+    t = T.Trace(st, H)
+    t.add("one line", "/", ["ls"], "b", True, T.KEYBOARD, ("a", "b"))
+    t.add("two line", "/", ["ls"], "b", True, T.KEYBOARD, ("b",))
+    t.add("tri line", "/", ["ls"], "b", True, T.KEYBOARD)
+    recs = t.records()
+    assert recs[0]["tried"] == ["a", "b"] and recs[0]["brain"] == "b" and "tried" not in recs[1] and "tried" not in recs[2]
+    recs[0]["tried"].append("x")
+    assert t.records()[0]["tried"] == ["a", "b"] and t.save()          # a copy: the caller cannot change the record
+    assert T.Trace(st, H).records() == t.records() and T.Trace(st, H).records()[0]["tried"] == ["a", "b"]
+
+
+def _doc(**extra):
+    rec = {"id": 0, "line": "show it", "cwd": "/", "cmds": ["ls"], "brain": "b", "ok": True, "corrected": False, "trust": 3, "slept": False, **extra}
+    return {"next": 1, "records": [rec]}
+
+
+def write_doc(st, doc):
+    """The file as the layer writes it, whatever the document holds (the trace's own check is what is tested)."""
+    J.JsonLayer(st, T.NAME, L.LayerType.TRACE, H, lambda d: True, T._empty, T.SUMMARY, T.CAPABILITIES, slots=False).save(doc)
+
+
+def test_a_file_from_before_tried_loads_unchanged(st):
+    write_doc(st, _doc())
+    t = T.Trace(st, H)
+    assert t.note == "" and [r["line"] for r in t.records()] == ["show it"] and "tried" not in t.records()[0]
+
+
+@pytest.mark.parametrize("tried", [[], ["a"], "ab", ["a", 1], ["a", "b" * 101], ["a"] * 21, None])
+def test_a_malformed_tried_makes_the_file_damaged(st, tried):
+    write_doc(st, _doc(tried=tried))
+    t = T.Trace(st, H)
+    assert t.records() == [] and t.note
+
+
 def test_a_folder_that_does_not_encode_is_refused_and_the_trace_still_saves(st):
     t = T.Trace(st, H)
     assert t.add("show it", "/\ud83d", ["ls"], "b", True, T.KEYBOARD) is None and t.add("show it", "/", ["ls"], "b\ud83d", True, T.KEYBOARD) is None
