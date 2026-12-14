@@ -37,7 +37,14 @@ meta lines only: no brain action and no UI callback reaches them, because they c
 Grown commands are removed, renamed and replaced (#32) by `:rm-cmd` and `:mv-cmd`, or by a brain's remove_tool, rename_tool and build of a grown name, and only on a
 line the user typed (never from a UI callback or a mini-app) that names the commands it changes (or, when it names none, the newest line before it that does). A run of such actions in one answer is one Runtime.edit_tools() call, all or nothing.
 
-A text with line ends (#41, `_multi_line`) is one turn: local lines run one by one, anything else goes whole to a brain; it never meets a reflex, a fact or the trace."""
+A text with line ends (#41, `_multi_line`) is one turn: local lines run one by one, anything else goes whole to a brain; it never meets a reflex, a fact or the trace.
+
+Lines beside a turn (#34). A brain takes seconds to minutes, so around `gate.ask` and nowhere else (`_waiting`, in `_attempt`) the turn is parked: it saves its
+per-turn fields (`_TURN_FIELDS`, the one list), gives up the turn lock and takes both back when the answer, the failure or the cancel is there. Meanwhile a line that needs no
+brain may take the lock and run as an ordinary short turn with fields of its own, its events marked `beside: true` (what `_beside_why` allows: a kernel or grown command that leaves the
+folder alone, a reflex hit, a look that changes nothing; the front ends ask the same `beside_problem`). The turn that waits ends as it would have without them: the lines beside
+drop no held list and no question about a host, correct and learn nothing, and what they printed counts in the NEXT turn's trust, never in the waiting one's (it never showed it to its brain).
+The actions of an answer run with the lock held, as before: nothing runs beside them. `_running` stays true while parked; `_parked` says which of the two states it is."""
 
 from __future__ import annotations
 
@@ -125,6 +132,13 @@ APP_CHARS = 12000                  # characters of the definitions of the apps a
 PACK_USAGE = "usage: :pack list   or   :pack add FILE (a pack file on this computer), then :pack add NAME   or   :pack remove NAME"
 PSEUDO = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "packs", "pseudo", "pseudo.c")
 _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
+# What a turn sets for itself, saved when it parks to wait for a brain and put back when it goes on (`Cockpit._waiting`): the one list. A line beside the
+# turn is a turn with fields of its own, so a field that a turn assigns and is not here would leak between the two. `tests/test_cockpit_beside.py` fails when
+# the cockpit assigns a field that is neither here nor named there as shared.
+_TURN_FIELDS = ("_answering", "_asked", "_asked_text", "_atts", "_beside", "_brain", "_cancel", "_causes", "_context", "_cur", "_fx", "_had", "_ran_low", "_rec",
+                "_res", "_said_q", "_trust", "_turn", "_turn_low", "_turn_thread", "_typed",
+                "_last_ask", "_last_rx", "_logged")      # the last three: what the next line's correction looks at; a line beside must not change them
+_BESIDE_LOOKS = frozenset({"stats", "brains", "help", "layers", "memory", "reflexes", "pins", "notes", "apps"})      # the `:` lines (with no argument) that look and change nothing
 
 
 def _plain(text):
@@ -270,7 +284,20 @@ NO_PROGRAM = "int main(int argc, char **argv) {\nreturn 0;\n}\n"     # what pseu
 
 
 class Busy(RuntimeError):
-    """A turn is already running."""
+    """A turn is already running (the text says more: a line beside the turn that waits for a brain may not run, and why)."""
+
+
+def _waiting_for_a_brain(why):
+    """The text of the Busy of a line that may not run beside a turn that waits for a brain; the front ends show it as it is."""
+    return f"a turn is waiting for a brain, and this line cannot run beside it: {why}"
+
+
+def _beside_meta(name, args):
+    """Why a `:` line may not run beside a turn that waits for a brain, or "": only the looks that change nothing may (`:requests stop` too: it takes back
+    what apps asked, and touches no turn). Every other one changes what the turn is judged by, the tools, the files or the layers, or needs a brain."""
+    if (name in _BESIDE_LOOKS and not args) or name in ("explain", "recall") or (name == "requests" and (not args or (args[0] == "stop" and len(args) <= 2))):
+        return ""
+    return f":{name} is not one of the looks that run beside a turn that waits ({', '.join(':' + n for n in sorted(_BESIDE_LOOKS | {'explain', 'recall', 'requests'}))})"
 
 
 class _Cancelled(Exception):
@@ -441,6 +468,12 @@ class Cockpit:
         self._one_shot, self._talks = one_shot, {}           # brain name -> its Conversation, made at its first question until :clear
         self._uis, self._ui_n, self._last_ui = OrderedDict(), 0, None
         self._cancel, self._running, self._brain, self._closed = threading.Event(), False, None, False
+        self._parked = None                    # the turn that waits for a brain, parked (`_waiting`): its saved `_TURN_FIELDS`; None = no turn waits. `_running` is true meanwhile
+        self._beside = False                   # this turn is a line beside the one that waits (`_beside_why`): its events say so, and it drops and asks nothing
+        self._unshown = []                     # the `_recent` entries a line beside made while a turn waited: that turn's brain was never shown them
+        self._turn_n = 0                       # turns begun (`_turn` is the id of the one that holds the fields: a line beside takes the next, the waiting turn gets its own back)
+        self._turn_over = threading.Event()    # no turn runs (close() waits for it: the turn lock alone cannot say, a waiting turn has let it go)
+        self._turn_over.set()
         self._last_ask = None                  # (lowercased text, monotonic time) of the last brain-bound line
         self._logged = False                   # the trace holds a record of that turn (a line with a credential, or an attachment, leaves none)
         self._asked, self._said_q = False, False   # the previous turn's last brain say held a "?" (this line answers it); this turn's so far
@@ -487,9 +520,13 @@ class Cockpit:
             fields.setdefault("low", int(self._cur))
         if isinstance(fields.get("text"), str):
             fields["text"] = defang(fields["text"])      # no screen is driven by a page, and nothing hides in a sequence a terminal swallows
+        mine = self._turn_thread == threading.get_ident()      # the turn that holds the fields speaks; a thread of a service or an idle pass is no turn
+        beside = mine and self._beside                         # a line beside the waiting turn: a frontend must not take its `input` and `done` for that turn's
+        parked = self._parked
+        turn = self._turn if mine or parked is None else parked["_turn"]      # any other thread speaks for the turn that waits (the asking thread among them), not for the line beside it
         with self._lock:
             self._seq += 1
-            ev = {"id": self._seq, "turn": self._turn, "type": type_, **fields}
+            ev = {"id": self._seq, "turn": turn, "type": type_, **({"beside": True} if beside else {}), **fields}
             self._events.append(ev)
             subs = list(self._subs)
         if type_ == "say" and fields.get("brain") != "memory":
@@ -498,9 +535,11 @@ class Cockpit:
         if role and record and fields.get("text"):
             entry = (role, self.gate.scrub(fields["text"]), Trust.WEB if fields.get("app") else Trust.LOCAL if trust is None else trust)
             self._recent.append(entry)
+            if beside:
+                self._unshown.append(entry)      # the waiting turn's brain was never shown it: `_attempt` must not mark it as seen
             if type_ == "say" and (talk := self._talks.get(fields.get("brain"))) is not None:
                 talk.know([entry])      # a brain's own words are in its conversation already
-        if self._turn_thread == threading.get_ident():
+        if mine:
             with contextlib.suppress(Exception):    # the trace only watches: it can never break a turn
                 self._trace_step(type_, fields)
         for fn in subs:
@@ -543,7 +582,7 @@ class Cockpit:
         # one exact word, no attachment, the next line only
         answer = (q, q.answer(line)) if q is not None and not atts and q.answer(line) else None
         return self._turn_of(line, [a.name for a in atts], lambda: self._line(line, atts), remember=line, trust=Trust.KEYBOARD,
-                             approving=approving, answer=answer)
+                             approving=approving, answer=answer, check=lambda: self._beside_why_typed(line, atts))
 
     def _too_long(self, n):
         self._emit("error", text=f"a text can be at most {composer.MAX_TEXT:,} characters and this one has {n:,}: nothing was sent")
@@ -551,23 +590,28 @@ class Cockpit:
 
     def ui_event(self, ui, block, event=None, values=None):
         """A click, a filter or a form submit of a drawn UI. Only a callback the payload declared can fire (UIError otherwise)."""
+        kind, text, app, trust = self._ui_call(ui, block, event, values)
+        return self._turn_of(f"[ui] {text}", [], lambda: self._callback(kind, text, app), app=app, trust=trust, check=lambda: self._beside_why_click(kind, text, trust))
+
+    def _ui_call(self, ui, block, event, values):
+        """(kind, text, app, trust) of the callback that a drawn UI declared; UIError when it declared none."""
         payload, ui_trust = self._ui_of(ui)
         if payload is None:
             raise UIError("unknown or expired ui")
         kind, text = resolve_callback(callback_of(payload, block, event), values or {})
         app = payload["blocks"][block]["type"] == "html"     # a mini-app's words are not the user's: its ask reaches a brain as data
-        trust = Trust.WEB if app else ui_trust     # a callback has the trust of the UI it belongs to
-        return self._turn_of(f"[ui] {text}", [], lambda: self._callback(kind, text, app), app=app, trust=trust)
+        return kind, text, app, Trust.WEB if app else ui_trust     # a callback has the trust of the UI it belongs to
 
     def app_event(self, kind, text, trust, app, current=None):
         """A visible effect of an app of the desktop: `run` is a line like a UI button's, `ask` reaches a brain as data of an app, not as the user's
         words (as a mini-app's does). The turn has the app's trust, the one it had when the app made the effect: an app that web text shaped, or
         that read a web file, is held like any web text. `current()` is asked under the turn lock, where `:forget` and a typed change of the app also
-        run: false = the app was replaced, forgotten or closed since, and nothing starts (None). Busy when a turn is running. Never an action of the
+        run: false = the app was replaced, forgotten or closed since, and nothing starts (None). Busy when a turn is running (a `run` that needs no brain goes beside a turn that waits for one: `_beside_why`). Never an action of the
         layers: those need a line the user typed (_perform)."""
         if kind not in ("run", "ask"):
             raise ValueError("an app may run a line or ask a brain")
-        return self._turn_of(f"[ui] {text}", [], lambda: self._callback(kind, text, kind == "ask", f"the app {app}"), app=kind == "ask", trust=trust, guard=current)
+        return self._turn_of(f"[ui] {text}", [], lambda: self._callback(kind, text, kind == "ask", f"the app {app}"), app=kind == "ask", trust=trust, guard=current,
+                             check=lambda: self._beside_why_click(kind, text, trust))
 
     def peek(self, cmd, trust, current=None):
         """A quiet line of an app: a read of the kernel's files whose text goes to the app. The gate judges it (`Gate.judge`, with the app's
@@ -601,7 +645,7 @@ class Cockpit:
             except Exception as e:   # noqa: BLE001 - an engine that died in a quiet line is that line's refusal, not a failure of whoever asked
                 return found.append(Quiet(None, low, f"the kernel could not answer ({type(e).__name__})"))
             found.append(Quiet(res["text"], low) if res["ok"] else Quiet(None, low, f"the line did not finish: it may use {QUIET_TOKENS // 10**6}M kernel tokens"))
-        return found[0] if self._commit(read) else Quiet(None, trust, busy=True)
+        return found[0] if self._commit(read, parked_ok=True) else Quiet(None, trust, busy=True)       # a read changes nothing a waiting turn keeps: it may go in between
 
     def _read_attached(self, paths, trust, stop):
         """The file reader of the brain service: one `Read` for each path of tmk's own file system, or None when `stop` is set (or the cockpit closes)
@@ -666,41 +710,53 @@ class Cockpit:
         trust = self.gate.doc_trust(f"/ui/{name}.json")
         return self._register_ui(payload, trust), payload, trust
 
-    def _turn_of(self, label, names, body, remember=None, app=False, trust=Trust.KEYBOARD, approving=False, guard=None, answer=None):
+    def _turn_of(self, label, names, body, remember=None, app=False, trust=Trust.KEYBOARD, approving=False, guard=None, answer=None, check=None):
         """`answer`: (the question, its word) that `submit` found the line to be: only a typed line passes one, and it counts only when that question is
-        still the one waiting (any other turn drops it, as it drops a held list)."""
+        still the one waiting (any other turn drops it, as it drops a held list). `check`: when a turn waits for a brain, the line may run beside it if this
+        (asked under the turn lock) gives no reason why not; without one it may not."""
         if self._closed:
             raise Busy("the cockpit is closed")      # close() has cancelled and waited: a new turn would start an engine nobody stops
         self._touch()      # the user is here: a sleep pass in flight stops before anything else
         with self._admit:
             got = self._turn_lock.acquire(blocking=False)
-            if got:
-                self._cancel, self._running = threading.Event(), True
+            aside = got and self._parked is not None      # the lock is free because a turn waits for a brain: this line may run beside it
+            if got and not aside:
+                self._start_running()
             waits = not got and not self._running      # the lock is a commit's (a few milliseconds), not another turn's
-        if not got:
+        if aside:
+            self._admit_beside(check)
+        elif not got:
             if not (waits and self._turn_lock.acquire(timeout=COMMIT_WAIT)):
-                raise Busy("a turn is already running")
+                raise Busy(self._busy_text())
             with self._admit:
-                self._cancel, self._running = threading.Event(), True
+                self._start_running()
         try:
             if guard is not None and not guard():      # what asked for this turn is gone: seen under the lock that `:forget` and every change of an app need
                 return None
             self._turn_thread = threading.get_ident()
             self._rec = None
-            self._turn += 1
+            self._turn_n += 1
+            self._turn = self._turn_n
             t0, ok, cancelled = time.monotonic(), False, False
             self._context = list(self._recent)[-6:]          # what the prompt shows as "recent turns": before this input
             self._typed, self._had, self._atts = None, frozenset(self.runtime.tools()), ()
             self._trust, self._ran_low, self._turn_low, self._causes = trust, Trust.KEYBOARD, Trust.KEYBOARD, []
+            self._beside = aside
+            if aside:      # a turn of its own beside the one that waits: nothing of that one is dropped, answered or corrected
+                self._cur = self._res = trust
+                self._asked = self._said_q = False
+                held, asked, self._answering = [], None, None
+            else:
+                self._unshown.clear()      # what the last waiting turn missed is in the recent turns of this one
+                held = [] if approving else self._held     # any other line drops what was held
+                if held:
+                    self._held = []
+                asked, self._net_q = self._net_q, None      # and the question about a host: only its own answer (the next line) keeps it
+                self._answering = answer if answer is not None and answer[0] is asked else None
+                if not label.startswith(":"):      # a look at :stats does not answer the brain's question
+                    self._asked, self._said_q = self._said_q, False
             if trust < Trust.MODEL:
                 self._cause("a mini-app asked" if app else "this button belongs to a UI that web text drew")
-            held = [] if approving else self._held     # any other line drops what was held
-            if held:
-                self._held = []
-            asked, self._net_q = self._net_q, None      # and the question about a host: only its own answer (the next line) keeps it
-            self._answering = answer if answer is not None and answer[0] is asked else None
-            if not label.startswith(":"):      # a look at :stats does not answer the brain's question
-                self._asked, self._said_q = self._said_q, False
             self._emit("input", trust=trust, text=label, attachments=names, record=not _NET_LINES.match(sanitize(label)),
                        **({"app": True} if app else {}))
             if held:
@@ -724,9 +780,53 @@ class Cockpit:
                 self._record_turn(ok)
             return self._emit("done", ok=ok and not cancelled, cancelled=cancelled, seconds=round(time.monotonic() - t0, 3))
         finally:
-            self._running, self._turn_thread, self._rec, self._answering = False, None, None, None
+            self._turn_thread, self._rec, self._answering, self._beside = None, None, None, False
+            if not aside:      # the turn that waits is still there: `_running` is its
+                self._running = False
             self._turn_lock.release()
+            if not aside:
+                self._turn_over.set()
             self._touch()      # the idle period starts when the turn ends
+
+    def _start_running(self):
+        """A turn takes the lock (called under `_admit`)."""
+        self._cancel, self._running = threading.Event(), True
+        self._turn_over.clear()
+
+    def _busy_text(self):
+        return "a line is already running beside the turn that waits for a brain" if self._parked is not None else "a turn is already running"
+
+    def _admit_beside(self, check):
+        """The turn lock is ours and a turn waits for a brain: this line goes on if `check` finds no reason why not, else the lock is let go and Busy says why."""
+        try:
+            why = check() if check is not None else "it is not a line that runs beside another"
+        except BaseException:
+            self._turn_lock.release()
+            raise
+        if why:
+            self._turn_lock.release()
+            raise Busy(_waiting_for_a_brain(why))
+
+    @contextlib.contextmanager
+    def _waiting(self):
+        """The turn waits for a brain: its fields are saved and the turn lock is let go, so a line that needs no brain may run beside it (`_turn_of`). They
+        come back before anything else after the wait, however it ends (an answer, a failure, a cancel): the lock is taken again, which waits for a line
+        beside to end (milliseconds, and a cancel stops it), then the fields are put back. Only the call of the brain goes in here, never an action."""
+        if self._turn_thread != threading.get_ident():      # no turn holds the lock here (a caller of `_ask` outside `_turn_of`): nothing to give up
+            yield
+            return
+        saved = {name: getattr(self, name) for name in _TURN_FIELDS}
+        with self._admit:
+            self._parked = saved
+            self._turn_lock.release()
+        try:
+            yield
+        finally:
+            self._turn_lock.acquire()
+            with self._admit:
+                for name, value in saved.items():
+                    setattr(self, name, value)
+                self._parked = None
 
     def _touch(self):
         idle = self._idle
@@ -753,11 +853,15 @@ class Cockpit:
         self._save(self.trace, "trace")
 
     def cancel(self):
+        """Stop the turn, and the line running beside it when it waits for a brain (each has an event of its own: the waiting turn's is in `_parked`)."""
         self._touch()
-        if not self._running:
-            return False
-        self._cancel.set()
-        self.runtime.cancel()
+        with self._admit:      # `_parked` and the events change together with `_running` under it
+            if not self._running:
+                return False
+            events = [self._cancel] + ([self._parked["_cancel"]] if self._parked is not None else [])
+        for event in events:
+            event.set()
+        self.runtime.cancel()      # False when nothing runs in the kernel (a turn that waits for a brain): it marks no later line
         return True
 
     def _check_cancel(self):
@@ -775,7 +879,8 @@ class Cockpit:
             return self._meta_line(text)
         if not (text or atts):
             return True
-        self._maybe_correct(text)
+        if not self._beside:      # a line beside a turn that waits for a brain says nothing of that brain's last answer
+            self._maybe_correct(text)
         intent = dialect.Intent("ask", text or "(see the attachments)") if atts else dialect.interpret(text, self.runtime.commands())
         if self.memory is not None and intent.source != "forced" and _REMEMBER_LINE.match(text) and self._secret(text):
             return self._refuse_secret()           # not even a brain may see it: ?line is the way to insist
@@ -863,6 +968,9 @@ class Cockpit:
             fn()
             return True
         except _Hold as h:
+            if self._beside:      # `_beside_why` lets none through; the list that the waiting turn may hold is not ours to overwrite
+                self._emit("error", text=f"not run beside a turn that waits for a brain: {h.why}")
+                return False
             self._hold([h.action], h.trust, h.why)
             return True
         except _Fail as f:
@@ -980,6 +1088,101 @@ class Cockpit:
             text = _grid(("time", "app", "asked by", "state", "seconds", "brain", "fetched", "message"), rows) if rows else "no app has asked a brain yet"
         self._emit("output", record=False, text=text, cmd=":requests", tokens=0, seconds=0)
 
+    # ---- lines beside a turn that waits for a brain (#34) ---------------------------------------------------------------------------
+    def beside_problem(self, line, atts=()):
+        """For a frontend that keeps a refused line in its prompt: "" when `submit(line, atts)` would be taken now (no turn runs, or one waits for a brain and the line
+        runs beside it), else the text of the Busy it would raise. The same decision as `_turn_of` makes, asked without holding the lock for good: the answer
+        can be out of date a moment later, and then `submit` raises."""
+        return self._preview(lambda: self._beside_why_typed(line, atts))
+
+    def beside_problem_ui(self, ui, block, event=None, values=None):
+        """`beside_problem` for the callback of a drawn UI (`ui_event`); "" for one that declares none (`ui_event` says so)."""
+        try:
+            kind, text, _, trust = self._ui_call(ui, block, event, values)
+        except UIError:
+            return ""
+        return self._preview(lambda: self._beside_why_click(kind, text, trust))
+
+    def _preview(self, check):
+        if self._closed:
+            return "the cockpit is closed"
+        with self._admit:
+            if not self._running:
+                return ""
+            waiting = self._parked is not None
+        why = []
+        if not waiting or not self._commit(lambda: why.append(check()), parked_ok=True):      # the lock is taken for the question only
+            return self._busy_text()
+        return _waiting_for_a_brain(why[0]) if why[0] else ""
+
+    def _beside_why_typed(self, line, atts):
+        """Why a line the user typed may not run beside a turn that waits for a brain, or "". The ONE decision (`_turn_of` asks it under the turn lock; the
+        frontends ask `beside_problem`): the line needs no brain (a kernel or grown command, a details listing, a reflex hit, a look: `_beside_meta`), is one line
+        without attachments, and runs as a typed line does at its own trust (`_beside_why_run`). Everything else waits."""
+        if atts:
+            return "it has attachments, which only a brain reads"
+        text = sanitize(line).strip()
+        if "\n" in text:
+            return "it is a text of several lines, which goes to the turn whole"
+        if text.startswith(":"):
+            words = text[1:].split()
+            return _beside_meta(words[0], words[1:]) if words else "it is not a command"
+        if not text:
+            return ""
+        intent = dialect.interpret(text, self.runtime.commands())
+        if intent.kind == "run":
+            return self._beside_why_run(intent.text, Trust.KEYBOARD)
+        if intent.kind == "details":
+            return ""
+        if intent.kind == "fetch":
+            return "curl uses the network"
+        if intent.kind != "ask":
+            return "it changes what is remembered"
+        if intent.source == "forced":
+            return "it asks a brain (?)"
+        cmds = self.reflexes.lookup(text, self.runtime.cwd(), self.runtime.reflex_commands(), reinforce=False) if self.reflexes is not None else None
+        if cmds is None:
+            return "it needs a brain"
+        return next(filter(None, (self._beside_why_run(cmd, Trust.MODEL) for cmd in cmds)), "")      # a reflex runs its commands at MODEL trust, as `_reflex_turn` does
+
+    def _beside_why_click(self, kind, text, trust):
+        """`_beside_why_typed` for what a click of a UI or an app asks: `kind`, `text` as `resolve_callback` gives them, at the trust the click has."""
+        if kind == "ask":
+            return "it asks a brain"
+        verb, _, rest = text.partition(" ")
+        if verb == "open":      # `_open_entry`: a listing, or a `cat` of the path
+            return self._beside_why_run(f"cat {rest.strip()}", trust)
+        if verb == ":explain":
+            return ""
+        if verb in self._ui_verbs:
+            return f"{verb} opens a window or a pin"
+        cmd = text.strip()
+        return self._beside_why_run(cmd, trust) if cmd.isprintable() else "a UI command may hold printable characters only"
+
+    def _beside_why_run(self, cmd, trust):
+        """Why the kernel line `cmd` may not run beside a turn that waits for a brain, or "": the gate judges it at `trust` and says ok (a hold would overwrite the
+        list the waiting turn may make, a denial is the same denial), what it does is known, it splices and grows no code (`tc`, `post` neither) and the folder is the
+        one it is: the waiting turn's answer will run in it. A grown command passes as any other: `Effects.code` is set only for a command that does not exist,
+        `Effects.opaque` for a line the model does not cover."""
+        cwd = self.runtime.cwd()
+        try:
+            self.runtime.check_line(cmd)
+        except ValueError as e:
+            return str(e)
+        v = self.gate.judge(Action("run", {"cmd": cmd}), trust, cwd, self.runtime.tools(), self.runtime.writers())
+        if v.kind != "ok":
+            return f"it would be {'held' if v.kind == 'hold' else 'refused'}: {v.why}"
+        fx = v.fx
+        if fx.opaque:
+            return f"what it does is not known ({fx.opaque})"
+        if fx.splice or fx.code:
+            return "it may splice or grow code (tas, persist, or a command the kernel does not have)"
+        if word := P.refused_word(cmd, P.BUILDS):
+            return f"{word} compiles or tests code"
+        if fx.cwd != (P.norm(cwd),):
+            return "it may change the folder that the waiting turn goes on in"
+        return ""
+
     # ---- retry / correction heuristic -----------------------------------------------------------------------------------
     def _maybe_correct(self, text):
         """The same (or nearly the same) ask within RETRY_SECONDS, or a line that starts like a correction, means the last brain
@@ -1021,6 +1224,9 @@ class Cockpit:
                 rx.drop(text)
                 self._save(rx, "reflexes")
             self._status(f"reflex {'skipped' if isinstance(f, _Denied) else 'dropped'}: {_clip(f.text, 200)}")
+            if self._beside:      # no brain is asked beside a turn that waits for one: the line ends with the error, and asking again asks the brain
+                self._emit("error", text=f.text)
+                return False
             return self._ask(text, (), ran=ran, fail=f.text)
         return True
 
@@ -1207,6 +1413,9 @@ class Cockpit:
     def _ask(self, text, atts, ran=(), fail="", learn=False):
         """`ran` and `fail`: what a reflex did before it failed, so the brain gets the task with it. `learn`: a typed line without an
         attachment, which a clean first answer of the first brain may teach to the reflex layer."""
+        if self._beside:      # `_beside_why` lets no such line through: never a second call of a brain beside the one that is asked
+            self._emit("error", text="a line beside a turn that waits for a brain asks no brain")
+            return False
         self._asked_text = text      # what the brain is asked: a question about a host resumes with this, not with the typed line
         unsupported = [a.name for a in atts if not (_is_image(a) or _is_text(a))]
         if unsupported:
@@ -1271,7 +1480,7 @@ class Cockpit:
             follow = talk is not None and raw is not None     # the conversation holds the last answer, the attachments and the pictures
             # what this prompt showed or carried: the context's entries, and this turn's own but a say (the input is the request, kernel output is
             # in "Already done"); another brain's say of this turn was not shown, so this brain is still to be shown it
-            seen = [e for e in self._recent if e[0] != "assistant" or any(e is c for c in self._context)]
+            seen = [e for e in self._recent if (e[0] != "assistant" or any(e is c for c in self._context)) and not any(e is u for u in self._unshown)]      # a line beside the waiting turn made entries this prompt never showed
             prompt = self._prompt(text, atts, ran, fail, raw, talk, follow)
             if self.gate.withheld:      # one line, whatever number of texts it was: the user must know why a brain sees "[withheld ...]"
                 self.gate.withheld = False
@@ -1283,9 +1492,10 @@ class Cockpit:
             if talk is not None:
                 talk.follow = follow
             refused = False
+            system, files, cancel, turn = self._system(), () if follow else binary, self._cancel, self._turn      # all read before the turn waits: a line beside changes the fields
             try:
-                ans = self.gate.ask(brain, self._system(), prompt, parse_reply, () if follow else binary, self._cancel, whole=False, conversation=talk,
-                                    turn=self._turn)
+                with self._waiting():
+                    ans = self.gate.ask(brain, system, prompt, parse_reply, files, cancel, whole=False, conversation=talk, turn=turn)
             except P.Denied as e:
                 refused = True
                 raise _Refused(str(e)) from None
@@ -2080,6 +2290,9 @@ class Cockpit:
     # ---- typed meta lines -----------------------------------------------------------------------------------------------
     def _meta_line(self, text):
         name, *args = text[1:].split()
+        if self._beside and (why := _beside_meta(name, args)):      # `_beside_why` lets only these through
+            self._emit("error", text=_waiting_for_a_brain(why))
+            return False
         fn = self._meta.get(name)
         if fn is None and name in self._raw:
             args, fn = text[1:].partition(" ")[2].strip(), self._raw[name]
@@ -2404,14 +2617,18 @@ class Cockpit:
         """The names in a folder as an awake prompt shows them (`_shown`), None when the folder is not there any more."""
         return self._shown(cwd.rstrip("/") or "/")
 
-    def _commit(self, fn):
-        """fn() under the turn lock; False (fn not run) when a turn is on. The turn that calls this IS the lock's holder: it just runs fn."""
+    def _commit(self, fn, parked_ok=False):
+        """fn() under the turn lock; False (fn not run) when a turn is on, one that waits for a brain included (it has let the lock go, but it keeps the
+        layers, the facts and the trace it will write: a sleep pass stays out; `parked_ok`: a read of the kernel that changes none of them may go in
+        between). The turn that calls this IS the lock's holder: it just runs fn."""
         if self._turn_thread == threading.get_ident():
             fn()
             return True
         if not self._turn_lock.acquire(blocking=False):
             return False
         try:
+            if self._parked is not None and not parked_ok:
+                return False
             fn()
             return True
         finally:
@@ -2673,7 +2890,8 @@ class Cockpit:
         if timer is not None:
             timer.cancel()
         self.cancel()
-        got = self._turn_lock.acquire(timeout=CLOSE_WAIT)
+        # a turn that waits for a brain has let the lock go: wait for the turn itself (its end, after the cancel), then for the lock
+        got = self._turn_over.wait(CLOSE_WAIT) and self._turn_lock.acquire(timeout=CLOSE_WAIT)
         try:
             self._save_history()
             for layer in (self.reflexes, self.memory, self.trace) if got else ():     # a turn still running may be changing them

@@ -445,7 +445,7 @@ def _parse(seg):
         return *nothing, NO_FILE
     if len(words) == first[-1]:       # the last stage has no word: nothing to run for a lone "> f" (it opens nothing), a refusal after a `|`
         return *nothing, EMPTY_STAGE if len(first) > 1 else ""
-    return [words[a:b] for a, b in zip(first, [*first[1:], len(words)])], redir_in, redir_out, ""
+    return [words[a:b] for a, b in zip(first, [*first[1:], len(words)], strict=True)], redir_in, redir_out, ""
 
 
 def refusal(line: str) -> str:
@@ -634,21 +634,29 @@ def line_effects(line: str, cwd="/", tools=(), dirs=None, writers=()) -> Effects
                    tuple(sorted(ev.listed)), tuple(sorted(ev.used)), ev.writer, tuple(sorted(ev.names)))
 
 
-QUIET_REFUSED = ("tc", "tas", "persist", "write", "post")      # commands that build, write or splice: not a read
+BUILDS = ("tc", "tas", "persist", "post")      # commands that compile, splice or test code: never beside a turn that waits for a brain
+QUIET_REFUSED = (*BUILDS, "write")      # commands that build, write or splice: not a read
+
+
+def refused_word(line: str, words=QUIET_REFUSED) -> str:
+    """The first of `words` that a stage of the line runs, read as the kernel reads the line (`_parse`), or "". A line the kernel refuses whole runs none."""
+    for seg in shell_segments(_typed(line)[0]):
+        stages, _, _, refused = _parse(seg)
+        if not refused and (bad := next((st[0] for st in stages if st and st[0] in words), None)):
+            return bad
+    return ""
 
 
 def quiet_problem(line: str) -> str:
     """Why a line may not run quietly (an app's read, tmk/cockpit.py peek) beyond what its effects say, or "": it redirects, or one of its stages runs
     a command of QUIET_REFUSED. Read as the kernel reads the line (`_parse`)."""
     for seg in shell_segments(_typed(line)[0]):
-        stages, redir_in, redir_out, refused = _parse(seg)
+        _, redir_in, redir_out, refused = _parse(seg)
         if refused:
             return "the kernel refuses the line"
         if redir_in is not None or redir_out is not None:
             return "it redirects input or output"
-        if bad := next((st[0] for st in stages if st and st[0] in QUIET_REFUSED), None):
-            return f"{bad} is not a read"
-    return ""
+    return f"{bad} is not a read" if (bad := refused_word(line)) else ""
 
 
 def check_line(policy: Policy, line: str, cwd="/", tools=(), dirs=None, writers=()) -> Effects:

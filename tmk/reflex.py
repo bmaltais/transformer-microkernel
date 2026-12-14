@@ -152,12 +152,14 @@ class Reflexes:
         v = slot and slot.value
         return bool(v) and v["seen"] >= REPEATS and v["cwd"] in (None, cwd) and bool(_segments(v["cmds"], known))
 
-    def lookup(self, line, cwd, known):
-        """The commands to run for this line, or None. A hit reinforces."""
+    def lookup(self, line, cwd, known, reinforce=True):
+        """The commands to run for this line, or None. A hit reinforces (`reinforce=False`: a look that changes nothing, for a question
+        whether a line would be served)."""
         if not self.serves(line, cwd, known):
             return None
         i, slot, _ = self._slot(line)
-        self._assoc.reinforce(i)
+        if reinforce:
+            self._assoc.reinforce(i)
         return list(slot.value["cmds"])
 
     def drop(self, line):
