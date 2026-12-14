@@ -29,6 +29,7 @@ LATENCY_ROWS = 10
 SPEED_POINTS = 60
 CANVAS_MAX = 8      # drawn UIs the canvas keeps
 UNITS = ("KB", "MB", "GB", "TB")
+SPIN = "|/-\\"          # a spinner that draws in any terminal: the busy bar's and a running call's
 PLAIN_INK = {"bg": None, "surface": None, "raised": None, "line": "bright_black", "fg": None, "dim": None, "accent": None,
              "on_accent": None, "err": "red", "ok": "green", "warn": "yellow",
              "series": ("cyan", "magenta", "yellow", "green", "blue", "red", "bright_cyan", "bright_magenta")}
@@ -213,6 +214,7 @@ HELP_ROWS = (
     ("Function keys", (("F1", "this help"), ("F2", "live stats: tokens, speed, brains, latency, memory"),
                        ("F3", "canvas: the UIs drawn this session, and the pinned ones"), ("F4", "the scorecard of the brains"),
                        ("F5", "layers and grown tools"), ("F6", "apps: open one (with a desktop); F7-F9 can open an app or a pin"),
+                       (":trace", "watch a brain work: prompt, thinking, answer, checks (also while it works); :key F7 trace gives it a key"),
                        ("F10", "leave, even with text on the line"),
                        ("Esc", "close the open panel (it ends a history search first)"),
                        ("PgUp PgDn", "scroll the open panel, else the transcript"))),
@@ -479,6 +481,77 @@ def layers_text(res, width, ink) -> Text:
         lines.append(p("no layers found", "dim"))
     lines += [Text(""), _heading(p, "Grown tools", str(len(tools)) if tools else "", width)]
     lines += [p(ln) for ln in textwrap.wrap(", ".join(tools), max(width, 8))] if tools else [p("none yet: ask a brain to build one", "dim")]
+    return finish(lines, width)
+
+
+# ---- the brain trace (:trace) -------------------------------------------------------------------------------------------------
+TRACE_LINES = {"thinking": 3, "text": 8, "steps": 12}     # the most lines of each part a running call shows; a call that is done shows less
+
+
+def _tail_lines(text, width, indent, limit) -> tuple[list[str], int]:
+    """(the last `limit` wrapped lines of `text`, the characters before them). The text is the tail of a stream: an escape sequence that two chunks
+    split is whole again here, and `clean` takes it out."""
+    room, rows = max(width - len(indent), 8), []
+    for para in clean(text).splitlines() or [""]:
+        rows += textwrap.wrap(para, room) or [""]
+    while rows and not rows[-1]:
+        rows.pop()
+    kept = rows[-limit:]
+    return [indent + ln for ln in kept], sum(len(ln) + 1 for ln in rows[:len(rows) - len(kept)])
+
+
+def _trace_head(p, c, now) -> Text:
+    took = now - c.started if c.status == "running" else c.seconds
+    head = Text.assemble(p(clean(c.brain), "accent", True), p(f" · {clean(c.label)} · {time.strftime('%H:%M:%S', time.localtime(c.started))}", "dim"))
+    if c.status == "refused":
+        return Text.assemble(head, p(" · refused", "warn"))
+    head.append_text(p(f" · {dur(max(took, 0.0))}", "dim"))
+    if c.status == "running":
+        return Text.assemble(head, p(f" {SPIN[int(now * 4) % len(SPIN)]}", "accent"))
+    if c.usage:
+        head.append_text(p(f" · {clean(c.usage)}", "dim"))
+    return head if c.status == "ok" else Text.assemble(head, p(" · " + c.status, "warn" if c.status == "cancelled" else "err"))
+
+
+def _trace_call(p, c, width, now) -> list[Text]:
+    """One call: its header, what it was asked, the thinking, the answer as it comes (once parsed: its say and one line per action) and the steps."""
+    live = c.status == "running"
+    lines = [_trace_head(p, c, now)]
+    if c.status == "refused":
+        return lines + _wrap(p, c.error, width, "warn", "  ")
+    lines.append(p(f"  > {clean(c.asked)} (prompt of {c.sent:,} chars)", "dim"))
+    if c.thinking:
+        rows, gone = _tail_lines(c.thinking, width, " " * 12, TRACE_LINES["thinking"] - (not live))
+        lines += [p(f"  ... {c.thinking_cut + gone:,} characters earlier", "dim")] if c.thinking_cut + gone else []
+        lines += [Text.assemble(p("  thinking  ", "dim"), p(rows[0][12:], "dim")), *(p(ln, "dim") for ln in rows[1:])] if rows else []
+    if c.parsed and not live:
+        lines.append(p("  " + (clean(c.say) or "(no say)"), "fg"))
+        lines += [Text.assemble(p("  → ", "dim"), p(clean(kind), "accent"), p(f" {clean(what)}".rstrip())) for kind, what in c.actions]
+        lines += [p(f"  ... and {c.actions_more} more action{'s' * (c.actions_more != 1)}", "dim")] if c.actions_more else []
+    elif c.text:
+        rows, gone = _tail_lines(c.text, width, "  ", TRACE_LINES["text"] if live else 3)
+        lines += ([p(f"  ... {c.text_cut + gone:,} characters earlier", "dim")] if c.text_cut + gone else []) + [p(ln) for ln in rows]
+    if c.error:
+        lines += _wrap(p, c.error, width, "err" if c.status == "failed" else "warn", "  ")
+    shown = c.steps[-TRACE_LINES["steps"]:]
+    if (more := len(c.steps) - len(shown) + c.steps_cut):
+        lines.append(p(f"  ... {more} earlier steps", "dim"))
+    for kind, label, detail in shown:
+        mark = {"ok": "✓", "err": "✗"}.get(kind)
+        tail = f"  {mark} {clean(detail)}".rstrip() if mark and (detail or kind == "ok") else ""
+        lines.append(Text.assemble(p(f"  {'·' if kind == 'note' else '●'} ", "dim"), p(clean(label), "err" if kind == "err" else None),
+                                   p(tail, "err" if kind == "err" else "ok")))
+    return lines
+
+
+def trace_text(calls, width, ink, now) -> Text:
+    """The `:trace` panel: the calls `BrainLog.snapshot()` gives, oldest first, so the newest is at the bottom where the panel follows. `now`: the clock."""
+    p = Paint(ink)
+    lines = _title(p, "Brain trace", "Esc closes", width)
+    if not calls:
+        lines += _wrap(p, "no brain call yet: each one shows here as it happens (the last 20, in memory only)", width)
+    for n, c in enumerate(calls):
+        lines += ([Text("")] if n else []) + _trace_call(p, c, width, now)
     return finish(lines, width)
 
 

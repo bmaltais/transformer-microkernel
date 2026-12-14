@@ -91,6 +91,17 @@ def test_page_keys_scroll_the_transcript_not_the_text():
     run(go())
 
 
+def test_a_pasted_trace_line_is_an_ordinary_line_for_the_cockpit_and_opens_no_panel():
+    async def go():
+        fc = PasteCockpit()
+        async with session(fc) as (app, pilot):
+            await paste(pilot, ":trace")
+            await pilot.press("enter")
+            await until(pilot, lambda: fc.sent, "the line")
+            assert fc.sent[0][0] == ":trace" and fc.sent[0][2:] == ([":trace"],) and app.panel is None
+    run(go())
+
+
 def test_a_paste_in_a_search_is_one_line_and_never_a_token():
     async def go():
         async with session(FakeCockpit(["echo a"])) as (app, pilot):

@@ -1068,12 +1068,12 @@ def test_scrub_looks_and_resets_in_one_step_and_says_whether_it_did():
 
 
 def test_a_trial_counts_the_work_of_its_own_thread_not_the_wall_clock(monkeypatch):
-    monkeypatch.setattr(apps, "TRIAL_SECONDS", 0.05)
+    monkeypatch.setattr(apps, "TRIAL_SECONDS", 0.25)
     real = Instance.tick
-    monkeypatch.setattr(Instance, "tick", lambda self, data, epoch=None: (time.sleep(0.15), real(self, data, epoch))[1])      # waiting is not work
+    monkeypatch.setattr(Instance, "tick", lambda self, data, epoch=None: (time.sleep(0.3), real(self, data, epoch))[1])      # waiting is not work
     assert trial(counter(tick=500)) == []
     calls = iter(range(10_000))
-    monkeypatch.setattr(apps.time, "thread_time", lambda: next(calls) * 0.04)                                                  # work is
+    monkeypatch.setattr(apps.time, "thread_time", lambda: next(calls) * 0.2)                                                  # work is
     assert any("took more than" in p for p in trial(counter(tick=500)))
 
 

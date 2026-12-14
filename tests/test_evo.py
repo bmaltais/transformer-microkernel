@@ -373,6 +373,12 @@ def test_every_kind_of_verdict_in_one_round(ar):
     assert all(c.closed for c in ar.w.opened)
 
 
+def test_each_brain_of_a_round_shows_in_the_trace_as_an_evolve_call_outside_any_turn(ar):
+    ar.run("lines", Brain("a", fenced(GOOD)), Brain("b", fenced(WRONG)))
+    calls = ar.ev.gate.brainlog.snapshot()
+    assert sorted((c.brain, c.label, c.turn) for c in calls) == [("a", "evolve", 0), ("b", "evolve", 0)]
+
+
 def test_a_brain_that_raises_something_else_is_a_verdict_and_leaks_nothing(ar):
     res = ar.run("lines", Brain("crash", error=OSError("boom: sk-secret")), Brain("a", fenced(GOOD)))
     assert verdicts(res) == {"crash": "brain", "a": "won"} and "OSError" in res.candidates[0]["why"] and "secret" not in res.text

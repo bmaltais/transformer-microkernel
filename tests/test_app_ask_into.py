@@ -117,6 +117,16 @@ def test_the_answer_goes_into_the_variable_and_ready_runs_and_the_transcript_say
     assert events(w, "done")[-1]["ok"] is True
 
 
+def test_an_apps_question_shows_in_the_trace_as_an_app_call_of_the_turn_it_ran_in(world):
+    brain = FakeBrain("b", [reply(say="ok"), reply(say="21")])
+    w = world(brain)
+    w.ck.submit("something to say")
+    go(w)
+    assert wait_for(lambda: shown(w) == "21") and wait_for(lambda: not w.ck.brainlog.live)
+    typed, app = w.ck.brainlog.snapshot()
+    assert (typed.label, app.label) == ("turn", "app") and app.turn == w.ck._turn > typed.turn > 0 and app.status == "ok"
+
+
 def test_the_prompt_holds_the_message_and_the_usual_system_text_and_nothing_of_the_conversation(world):
     brain = FakeBrain("b", [reply(say="ok"), reply(say="ok"), reply(say="ok")])
     w = world(brain)
