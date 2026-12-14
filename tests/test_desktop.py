@@ -125,13 +125,54 @@ def tables_app():
     def table(name, **kw):
         rows = [{"id": "x", "cells": ["X"]}, {"id": "y", "cells": ["Y"]}]
         return {"type": "table", "columns": [name], "rows": "=rows" if name == "a" else rows, **kw}
-    ev = lambda tag: {"on": tag, "with": ["=id", "=row[0]"]}
-    log = lambda tag: {"args": ["id", "cell"], "do": [{"set": {"log": f"=push(log, ['{tag}', id, cell], 20)"}}]}
+    def ev(tag):
+        return {"on": tag, "with": ["=id", "=row[0]"]}
+    def log(tag):
+        return {"args": ["id", "cell"], "do": [{"set": {"log": f"=push(log, ['{tag}', id, cell], 20)"}}]}
     return {"title": "Tables", "state": {"log": [], "rows": [{"id": "x", "cells": ["X"]}, {"id": "y", "cells": ["Y"]}], "sel": "x"},
             "on": {"sel": {"args": ["id", "cell"], "do": [{"set": {"log": "=push(log, ['sel', id, cell], 20)", "sel": "=id", "rows": '=sort(rows, "id", id == "y")'}}]},
                    "open": log("open"), "b": log("b"), "c": log("c"), "d": log("d")},
             "view": [table("a", selected="=sel", on_select=ev("sel"), on_open=ev("open")), table("b", on_row=ev("b"), activate="click"),
                      table("c", on_row=ev("c"), activate="double"), table("d", on_row=ev("d"))]}
+
+
+def trees_app():
+    """A tree of folders in a left pane (span 4) beside a text that says what was done. `open` is the open ids as a text (",src,app,"); a click picks (`sel`), the arrow
+    flips; the keys change the list while the person is in it: `r` takes `main` out, `u` puts a new item first, `x` shuts `src`, `s` selects `util`, `t` changes only the text."""
+    nodes = [{"id": "src", "d": 0, "dir": True, "icon": "folder"}, {"id": "app", "d": 1, "dir": True, "icon": "folder"}, {"id": "main", "d": 2, "icon": "code"},
+             {"id": "util", "d": 2, "icon": "file"}, {"id": "lib", "d": 1, "icon": "bogus"}] + [{"id": f"f{n}", "d": 1} for n in range(12)] + \
+            [{"id": "docs", "d": 0, "dir": True, "icon": "folder"}, {"id": "readme", "d": 1, "icon": "text"}]
+    shut = "=replace(open, ',' + id + ',', ',') if contains(open, ',' + id + ',') else open + id + ','"
+    return {"title": "Trees", "window": {"w": 760, "h": 420}, "state": {"nodes": nodes, "fresh": {"id": "new", "d": 0}, "open": ",src,app,", "sel": "main", "log": [], "n": 0},
+            "on": {"pick": {"args": ["id", "label"], "do": [{"set": {"sel": "=id", "log": "=push(log, ['pick', id, label], 20)"}}]},
+                   "flip": {"args": ["id"], "do": [{"set": {"open": shut, "log": "=push(log, ['flip', id], 20)"}}]},
+                   "r": {"do": [{"set": {"nodes": "=slice(nodes, 0, 2) + slice(nodes, 3, 99)"}}]}, "u": {"do": [{"set": {"nodes": "=[fresh] + nodes"}}]},
+                   "x": {"do": [{"set": {"open": ",docs,"}}]}, "s": {"do": [{"set": {"sel": "util"}}]}, "t": {"do": [{"set": {"n": "=n + 1"}}]}},
+            "keys": {"r": ["r"], "u": ["u"], "x": ["x"], "s": ["s"], "t": ["t"]},
+            "view": [{"type": "pane", "span": 4},
+                     {"type": "tree", "selected": "=sel", "on_click": {"on": "pick", "with": ["=id", "=item.label"]}, "on_toggle": {"on": "flip", "with": ["=id"]},
+                      "items": {"each": "=nodes", "item": {"id": "=it.id", "label": "=it.id", "depth": "=it.d", "icon": "=it.icon", "expanded": "=contains(open, ',' + it.id + ',') if it.dir else None"}}},
+                     {"type": "pane", "span": 8}, {"type": "text", "text": "=str(n) + ' ' + str(len(log))"}]}
+
+
+def panes_app():
+    """A small three-pane app (nav, main, a side pane that opens and closes) under a heading, with a status pane of its own row: `side` shows the side
+    pane, `wide` changes the span of the main one (`mid`, an expression), `add` takes a form (the main pane holds the only field)."""
+    def flip(name, a, b):
+        return {"set": {name: f"={a} if {name} == {b} else {b}"}}
+    return {"title": "Panes", "state": {"side": True, "mid": 6, "items": [], "n": 2},
+            "on": {"side": {"do": [{"set": {"side": "=not side"}}]}, "wide": {"do": [flip("mid", 9, 6)]}, "add": {"args": ["t"], "do": [{"set": {"items": "=push(items, [t], 9)"}}]}},
+            "view": [{"type": "text", "text": "Heading"},
+                     {"type": "pane", "span": 3},
+                     {"type": "buttons", "variant": "flat", "align": "left", "items": [{"label": "Side", "on_click": {"on": "side"}}, {"label": "Wide", "on_click": {"on": "wide"}}]},
+                     {"type": "text", "text": "=str(n) + ' notes'"},
+                     {"type": "pane", "span": "=mid"},
+                     {"type": "form", "fields": [{"name": "t", "type": "text"}], "submit": {"on": "add", "with": ["=t"]}},
+                     {"type": "text", "text": "=str(len(items)) + ' items'"},
+                     {"type": "pane", "span": 3, "show": "=side"},
+                     {"type": "text", "text": "side pane"},
+                     {"type": "pane", "span": 12},
+                     {"type": "text", "text": "status"}]}
 
 
 @pytest.fixture

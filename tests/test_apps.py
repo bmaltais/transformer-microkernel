@@ -833,7 +833,7 @@ def test_sysmon_with_no_data_at_all_and_with_parts_missing():
     f = s.frame
     assert f["error"] is None and [b["type"] for b in f["blocks"]].count("meters") == 1          # no cores, no gpu: those blocks are left out
     assert f["blocks"][0]["text"] == "   up -" and s.of("display")[0]["text"] == "CPU -"
-    for k in range(5):
+    for _ in range(5):
         s.tick({})
         assert s.frame["error"] is None
     assert all(m["value"] is None for m in s.of("meters")[0]["items"]) and table_rows(s) == []
@@ -1224,26 +1224,322 @@ def test_a_row_or_the_cells_of_a_row_may_be_an_each_like_any_other_list():
     assert shown({"each": "=m", "item": {"id": "=i", "cells": twice}}) == ([[2, 4], [6, 8]], [0, 1])
 
 
-def test_a_table_event_hands_over_the_id_picks_the_callback_by_the_open_flag_and_uses_the_frame_the_client_saw():
+def test_a_table_event_hands_over_the_id_picks_the_callback_by_the_act_and_uses_the_frame_the_client_saw():
     s = Screen("t", shelf())
     first = s.frame["rev"]
     s.inst.event(first, block=0, item=1)
     assert s.inst.state["log"] == [["pick", "b", 1]] and s.frame["blocks"][0]["ids"] == ["c", "b", "a"] and s.frame["rev"] > first      # the click changed the rows
-    s.inst.event(first, block=0, item=0, open=True)           # the double-click of the row first pointed at, on the frame that was seen
+    s.inst.event(first, block=0, item=0, act="open")           # the double-click of the row first pointed at, on the frame that was seen
     assert s.inst.state["log"][-1] == ["open", "a"]
     n = len(s.inst.state["log"])
-    for junk in ("yes", 1, [True], None, "true"):                # only True opens
-        s.inst.event(first, block=0, item=2, open=junk)
-    assert [e[0] for e in s.inst.state["log"][n:]] == ["pick"] * 5
-    assert s.inst.event(first, block=0, item=3, open=True) == [] and s.inst.event(99, block=0, item=0) == [] and len(s.inst.state["log"]) == n + 5
+    for junk in ("yes", 1, [True], None, True, "toggle", "OPEN"):      # a table is clicked or opened: any other act has no meaning for it and is ignored
+        assert s.inst.event(first, block=0, item=2, act=junk) == []
+    assert s.inst.state["log"][n:] == []
+    assert s.inst.event(first, block=0, item=3, act="open") == [] and s.inst.event(99, block=0, item=0) == [] and len(s.inst.state["log"]) == n
     only = Screen("t", shelf(on_open=None))                      # a callback that is not there: ignored, not an error
-    only.inst.event(only.frame["rev"], block=0, item=0, open=True)
+    only.inst.event(only.frame["rev"], block=0, item=0, act="open")
     assert only.inst.state["log"] == [] and only.inst.error is None
     plain = shelf(on_select=None, on_open=None, on_row={"on": "open", "with": ["=id"]}, rows=[["x"], {"id": 7, "cells": ["y"]}])
     row = Screen("t", plain)
     for item in (0, 1):
-        row.inst.event(row.frame["rev"], block=0, item=item, open=item == 1)    # on_row runs for either; a row with no id gives None
+        row.inst.event(row.frame["rev"], block=0, item=item, act="open" if item == 1 else "click")    # on_row runs for either; a row with no id gives None
     assert row.inst.state["log"] == [["open", None], ["open", 7]]
+
+
+# ---- trees: a list with depths, what is shut hides what is under it, one id and an act for each callback -------------------------------------
+NODES = [{"id": "src", "d": 0, "dir": True}, {"id": "app", "d": 1, "dir": True}, {"id": "main", "d": 2}, {"id": "util", "d": 2}, {"id": "lib", "d": 1},
+         {"id": "docs", "d": 0, "dir": True}, {"id": "readme", "d": 1}]
+
+
+def forest(**tree):
+    """A tree of the NODES with the open ids in a text (`open`: ",src,app,"); a click picks (`sel`, `log`), the arrow flips. A tree key given as None is left out."""
+    block = {"type": "tree", "selected": "=sel", "on_click": {"on": "pick", "with": ["=id", "=item.label", "=now"]}, "on_toggle": {"on": "flip", "with": ["=id"]},
+             "items": {"each": "=nodes", "item": {"id": "=it.id", "label": "=upper(it.id)", "depth": "=it.d", "expanded": "=contains(open, ',' + it.id + ',') if it.dir else None"}},
+             **tree}
+    return app(state={"nodes": NODES, "open": ",src,app,", "sel": "main", "log": []},
+               on={"pick": {"args": ["id", "label", "at"], "do": [{"set": {"sel": "=id", "log": "=push(log, ['pick', id, label, at], 20)"}}]},
+                   "flip": {"args": ["id"], "do": [{"set": {"open": "=replace(open, ',' + id + ',', ',') if contains(open, ',' + id + ',') else open + id + ','",
+                                                            "log": "=push(log, ['flip', id], 20)"}}]}},
+               view=[{k: v for k, v in block.items() if v is not None}])
+
+
+def in_sight(screen, block=0):
+    return [(it["id"], it.get("depth", 0), it.get("expanded")) for it in screen.block(block)["items"]]
+
+
+def test_a_tree_is_checked_in_its_definition_strictly():
+    for tree, why in [
+        ({"on_row": {"on": "pick"}}, "unknown key 'on_row'"), ({"on_select": {"on": "pick"}}, "unknown key 'on_select'"), ({"columns": ["a"]}, "unknown key 'columns'"),
+        ({"on_click": {"on": "pick", "with": ["=sel", "=id", "=now"]}}, "unknown name 'sel'"), ({"on_toggle": {"on": "flip", "with": ["=open"]}}, "unknown name 'open'"),
+        ({"on_toggle": {"on": "flip", "with": ["=row"]}}, "unknown name 'row'"), ({"on_toggle": {"on": "nope"}}, "no handler 'nope'"), ({"on_click": {"on": "pick"}}, "takes 3 values"),
+        ({"items": None}, "view[0]: needs 'items'"), ({"items": [{"label": "a"}]}, "view[0].items[0]: needs 'id'"), ({"items": [{"id": "a"}]}, "view[0].items[0]: needs 'label'"),
+        ({"items": [{"id": "a", "label": "A", "more": 1}]}, "view[0].items[0]: unknown key 'more'"), ({"items": [{"id": True, "label": "A"}]}, "id is a number or text"),
+        ({"items": [{"id": ["a"], "label": "A"}]}, "id is a number or text"), ({"items": [{"id": None, "label": "A"}]}, "id is a number or text"),
+        ({"items": [{"id": "a", "label": "A", "icon": "rocket"}]}, "icon is one of folder, folder-open"), ({"items": [{"id": "a", "label": "A", "icon": "<svg>"}]}, "icon is one of"),
+        ({"items": [{"id": "a", "label": "A", "icon": 5}]}, "icon is one of"), ({"items": [{"id": "a", "label": "A", "depth": 17}]}, "depth is a whole number from 0 to 16"),
+        ({"items": [{"id": "a", "label": "A", "depth": -1}]}, "depth is a whole number"), ({"items": [{"id": "a", "label": "A", "depth": 1.5}]}, "depth is a whole number"),
+        ({"items": [{"id": "a", "label": "A", "depth": True}]}, "depth is a whole number"), ({"items": [{"id": "a", "label": "A", "expanded": "yes"}]}, "expanded is true or false"),
+        ({"items": [{"id": "a", "label": "A", "expanded": 1}]}, "expanded is true or false"), ({"items": "text"}, "items is a list"),
+        ({"items": [{"id": str(n), "label": "x"} for n in range(1001)]}, "at most 1000"), ({"items": {"each": "=nodes", "item": {"id": "=it.id"}}}, "view[0].items.item: needs 'label'"),
+        ({"items": {"each": "=nodes", "item": {"id": "=it.id", "label": "x", "icon": "rocket"}}}, "view[0].items.item: icon is one of"),
+        ({"items": {"each": "=nodes", "item": {"id": "=nope", "label": "x"}}}, "unknown name"),
+    ]:
+        with pytest.raises(AppError, match=re.escape(why)):
+            validate_app(forest(**tree))
+    validate_app(forest())
+    validate_app(forest(items=[{"id": 1, "label": "a", "icon": "folder-open", "depth": 16, "expanded": False}, {"id": 2.5, "label": "b", "depth": "=sel", "icon": "=sel", "expanded": None}],
+                        on_click=None, on_toggle=None))
+    validate_app(forest(items=[{"id": str(n), "label": "x"} for n in range(1000)]))
+    validate_app(forest(items="=nodes", selected=None))                    # (an expression is checked when it is drawn)
+    with pytest.raises(AppError, match="type must be one of"):
+        validate_app(app(view=[{"type": "treee"}]))
+
+
+def test_a_tree_frame_leaves_out_what_is_under_a_shut_parent_and_says_which_item_is_selected():
+    s = Screen("t", forest())
+    assert in_sight(s) == [("src", 0, True), ("app", 1, True), ("main", 2, None), ("util", 2, None), ("lib", 1, None), ("docs", 0, False)]      # docs is shut: readme is not in the frame
+    b = s.block(0)
+    assert b["selected"] == 2 and b["on_click"] == {"on": "pick"} and b["on_toggle"] == {"on": "flip"} and b["items"][2] == {"id": "main", "label": "MAIN", "depth": 2}
+    assert "expanded" not in b["items"][2] and "icon" not in b["items"][2]                  # a leaf has no expanded, an item no icon of nothing
+    s.inst.state["open"] = ",docs,"                                                              # the app keeps its list, the host hides: src shut hides app, main, util and lib
+    s.inst.state["sel"] = "util"
+    s.inst._dirty = True
+    assert in_sight(s) == [("src", 0, False), ("docs", 0, True), ("readme", 1, None)] and "selected" not in s.block(0)      # util is out of sight: nothing is selected
+    for sel, want in (("readme", 2), ("docs", 1), (None, None), (["a"], "not a list"), (5, None), (True, None)):
+        s.inst.state["sel"] = sel
+        s.inst._dirty = True
+        f = s.frame
+        assert (f["error"] and "not a list" in f["error"]) if want == "not a list" else f["blocks"][0].get("selected") == want
+
+
+def test_a_tree_item_a_frame_cannot_draw_is_an_error_that_says_so_and_a_hidden_one_counts_too():
+    def drawn(items, **kw):
+        s = Screen("t", forest(items=items, **kw))
+        return s.frame["error"] or s.frame["blocks"][0]
+    one = {"id": "a", "label": "A"}
+    assert "two items of a tree have the id 'a'" in drawn([one, {**one, "depth": 1}])
+    assert "two items of a tree have the id 'b'" in drawn([{"id": "a", "label": "A", "expanded": False}, {"id": "b", "label": "B", "depth": 1}, {"id": "b", "label": "B", "depth": 1}])      # hidden, still checked
+    assert "two items" in drawn([{"id": 1, "label": "x"}, {"id": 1.0, "label": "y"}]) and drawn([{"id": 1, "label": "x"}, {"id": "1", "label": "y"}])["items"]
+    assert "the depth of item 1 of a tree is a whole number from 0 to 16" in drawn([one, {"id": "b", "label": "B", "depth": "=17"}])
+    assert "the depth of item 0" in drawn([{**one, "depth": "=1.5"}]) and "the depth of item 0" in drawn([{**one, "depth": "=True"}])
+    assert "the id of item 0 of a tree is a number or text" in drawn([{"id": "=None", "label": "A"}]) and "the id of item 0" in drawn([{"id": "=[1]", "label": "A"}])
+    assert "expanded is true or false" in drawn([{"id": "a", "label": "A", "expanded": "=1"}]) and "expanded is true or false" in drawn([{"id": "a", "label": "A", "expanded": "=[]"}])
+    assert "item 0 of a tree is {id, label" in drawn("=nodes") and "items must be a list" in drawn("=5") and "items must be a list" in drawn("=None")
+    frame = drawn([{"id": "a", "label": "=None", "icon": "=upper('folder')", "expanded": "=None"}, {"id": "b", "label": "B", "icon": "=sel"}])
+    assert frame["items"] == [{"id": "a", "label": "-"}, {"id": "b", "label": "B"}]       # an icon an expression gave and the table does not hold draws none; a null `expanded` is no key
+    assert drawn([{"id": "a", "label": "A", "icon": "=lower('FOLDER-OPEN')"}])["items"][0]["icon"] == "folder-open"
+
+
+def test_a_tree_of_1000_items_is_drawn_and_one_more_is_refused():
+    def drawn(n):
+        d = forest(items="=ids")
+        d["state"]["ids"] = [{"id": i, "label": "x"} for i in range(n)]
+        return Screen("t", d).frame
+    f = drawn(1000)
+    assert f["error"] is None and len(f["blocks"][0]["items"]) == 1000
+    over = drawn(1001)
+    assert over["error"] and "cannot draw" in over["error"]
+
+
+def test_a_tree_event_hands_over_id_item_and_now_picks_the_callback_by_the_act_and_refuses_what_the_block_has_no_meaning_for():
+    s = Screen("t", forest(), clock=lambda: 42.0)
+    first = s.frame["rev"]
+    s.inst.event(first, block=0, item=3)                                                      # a click on util
+    assert s.inst.state["log"] == [["pick", "util", "UTIL", 42.0]] and s.inst.state["sel"] == "util"
+    s.inst.event(first, block=0, item=1, act="toggle")                                        # the arrow of app: shut, on the frame that was seen
+    assert s.inst.state["log"][-1] == ["flip", "app"] and s.inst.state["open"] == ",src,"
+    assert in_sight(s) == [("src", 0, True), ("app", 1, False), ("lib", 1, None), ("docs", 0, False)]      # main and util are out of sight now
+    n = len(s.inst.state["log"])
+    for what in (dict(item=2, act="toggle"), dict(item=4, act="toggle"),                         # a leaf has nothing to open or shut
+                 dict(item=0, act="open"), dict(item=0, act="OPEN"), dict(item=0, act="doubleclick"), dict(item=0, act=None), dict(item=0, act=True), dict(item=0, act=["toggle"]),
+                 dict(item=99, act="click"), dict(item=-1, act="click"), dict(item=True, act="click"), dict(item="0", act="click"), dict(item=None), dict(item=0.0, act="click"),
+                 dict(item=0, act="toggle", rev=10 ** 6), dict(item=0, act="toggle", block=7), dict(item=0, act="toggle", block=True), dict(block=None, item=0)):
+        kw = {"rev": s.frame["rev"], "block": 0, **what}
+        assert s.inst.event(kw.pop("rev"), **kw) == [], what
+    assert len(s.inst.state["log"]) == n and s.inst.error is None
+    s.inst.event(s.frame["rev"], block=0, item=0, act="toggle")                                  # src shut: its descendants are out
+    s.inst.event(s.frame["rev"], block=0, item=0, act="click")
+    assert s.inst.state["log"][n:] == [["flip", "src"], ["pick", "src", "SRC", 42.0]]
+    old = s.inst.frame()["rev"]
+    s.inst.event(old, block=0, item=1, act="toggle")                                              # docs is open now: the frame the person saw is the one the item is looked up in
+    s.inst.event(old, block=0, item=1, act="click")
+    assert s.inst.state["log"][-2:] == [["flip", "docs"], ["pick", "docs", "DOCS", 42.0]]
+
+
+def test_a_tree_with_only_one_callback_ignores_the_act_of_the_other_and_a_frame_holds_no_expression():
+    only = Screen("t", forest(on_toggle=None))
+    only.inst.event(only.frame["rev"], block=0, item=0, act="toggle")
+    assert only.inst.state["log"] == [] and "on_toggle" not in only.block(0)
+    none = Screen("t", forest(on_click=None))
+    none.inst.event(none.frame["rev"], block=0, item=2)
+    assert none.inst.state["log"] == [] and "on_click" not in none.block(0)
+    none.inst.event(none.frame["rev"], block=0, item=0, act="toggle")
+    assert none.inst.state["log"] == [["flip", "src"]]
+    for b in (only.block(0), none.block(0)):
+        assert all(not str(v).startswith("=") for it in b["items"] for v in it.values())
+
+
+def test_the_acts_that_only_a_table_or_a_tree_means_something_for_are_ignored_by_every_other_block():
+    d = counter()
+    d["view"].append({"type": "table", "columns": ["x"], "rows": [["a"]], "on_row": {"on": "reset"}})
+    d["view"].append({"type": "button", "label": "b", "on_click": {"on": "reset"}})
+    s = Screen("t", d)
+    s.inst.state["n"] = 5
+    for act in ("open", "toggle", "dbl", None):
+        assert s.inst.event(s.frame["rev"], block=1, item=0, act=act) == []                       # a buttons item: clicked
+        assert s.inst.event(s.frame["rev"], block=3, act=act) == []                               # a button: clicked
+    for act in ("toggle", "dbl", None):
+        assert s.inst.event(s.frame["rev"], block=2, item=0, act=act) == []                       # a table row: clicked or opened
+    assert s.inst.state["n"] == 5
+    s.inst.event(s.frame["rev"], block=2, item=0, act="open")
+    assert s.inst.state["n"] == 0
+    s.inst.state["n"] = 5
+    s.inst.event(s.frame["rev"], block=3)
+    assert s.inst.state["n"] == 0
+
+
+def test_a_card_cannot_hold_a_tree_as_a_card_cannot_hold_a_pane():
+    tree = {"type": "tree", "items": [{"id": "a", "label": "A"}], "id": 0}
+    validate_payload({"title": "T", "blocks": [tree]}, app=True)
+    with pytest.raises(Exception, match="unknown type 'tree'"):
+        validate_payload({"title": "T", "blocks": [{k: v for k, v in tree.items() if k != "id"}]})
+    with pytest.raises(Exception, match="unknown type 'tree'"):
+        validate_payload({"title": "T", "blocks": [{"type": "tree", "items": [{"id": "a", "label": "A"}], "on_click": {"run": "ls"}}]})
+    with pytest.raises(Exception, match="id is a number or text"):
+        validate_payload({"title": "T", "blocks": [{**tree, "items": [{"id": [1], "label": "A"}]}]}, app=True)
+    with pytest.raises(Exception, match="selected is the index of an item"):
+        validate_payload({"title": "T", "blocks": [{**tree, "selected": 3}]}, app=True)
+
+
+def test_the_trial_acts_on_the_first_parent_the_first_leaf_and_the_last_row_and_reports_what_fails_there(monkeypatch):
+    seen, real = [], Instance._call
+    monkeypatch.setattr(Instance, "_call", lambda self, name, args, origin, until=None: (origin == "event" and seen.append((name, args)), real(self, name, args, origin, until))[1])
+    assert trial(forest()) == []
+    assert [x for x in seen if x[0] in ("pick", "flip")][:3] == [("flip", ["src"]), ("pick", ["src", "SRC", 1_700_000_000.0]), ("pick", ["main", "MAIN", 1_700_000_000.0])]      # (run twice: with data and with none)
+    # a handler that fails for one kind of item is found: a parent, a leaf, and the last row of a table
+    bad = forest()
+    bad["on"]["flip"]["do"][0]["set"]["open"] = "=1 / (1 if contains(open, ',src,') else 0)"
+    assert any("block 0 item 0" in p for p in trial(bad))
+    bad = forest()
+    bad["on"]["pick"]["do"].append({"set": {"sel": "=1 / (0 if id == 'main' else 1)"}})
+    assert any("block 0 item 2" in p for p in trial(bad))
+    rows = app(state={"n": 1}, on={"go": {"args": ["v"], "do": [{"set": {"n": "=1 / v"}}]}},
+               view=[{"type": "table", "columns": ["x"], "rows": [[1], [2], [0]], "on_row": {"on": "go", "with": ["=row[0]"]}}])
+    got = trial(rows)
+    assert got and "block 0 item 2" in got[0], got
+    rows["view"][0]["rows"] = [[1], [2], [3]]
+    assert trial(rows) == []
+    both = app(state={"n": 1}, on={"go": {"args": ["v"], "do": [{"set": {"n": "=1 / (v - 7)"}}]}},
+               view=[{"type": "table", "columns": ["x"], "rows": [[7]], "on_row": {"on": "go", "with": ["=row[0]"]}}])
+    assert trial(both) and "block 0 item 0" in trial(both)[0]
+
+
+def test_the_actions_of_a_trial_are_the_old_ones_in_the_old_order_then_the_last_row_of_a_table():
+    s = Screen("t", forest())
+    assert apps._actions(s.frame, forest()) == [{"block": 0, "item": 0, "act": "toggle"}, {"block": 0, "item": 0, "act": "click"}, {"block": 0, "item": 2, "act": "click"}]
+    d = app(view=[{"type": "table", "columns": ["x"], "rows": [[1], [2]], "on_select": {"on": "reset"}, "on_open": {"on": "reset", "with": ["=i"]}}],
+            on={"reset": {"args": ["a"], "do": []}})
+    d["view"][0]["on_select"] = {"on": "reset", "with": ["=id"]}
+    assert apps._actions(Screen("t", d).frame, d) == [{"block": 0, "item": 0}, {"block": 0, "item": 0, "act": "open"}, {"block": 0, "item": 1}, {"block": 0, "item": 1, "act": "open"}]
+
+
+def tree_of(items, **tree):
+    """An app whose tree draws the state's own list `items`."""
+    return app(state={"items": items, "sel": None, "log": []}, on={"flip": {"args": ["id"], "do": [{"set": {"log": "=push(log, ['flip', id], 20)"}}]}},
+               view=[{"type": "tree", "items": "=items", "selected": "=sel", "on_toggle": {"on": "flip", "with": ["=id"]}, **tree}])
+
+
+def test_drawing_a_tree_changes_nothing_of_the_state_and_an_older_frame_keeps_what_it_showed():
+    items = [{"id": 1, "label": "a.pdf", "icon": "pdf", "expanded": None}, {"id": 2, "label": 7, "icon": "folder", "expanded": False}, {"id": 3, "label": "c", "depth": 1, "icon": None}]
+    s = Screen("t", tree_of(items))
+    before = copy.deepcopy(s.inst.state)
+    f = s.frame
+    kept = copy.deepcopy(s.inst._frames[f["rev"]])
+    assert s.inst.state == before and s.inst.state["items"][0] == {"id": 1, "label": "a.pdf", "icon": "pdf", "expanded": None}       # (the drawn item has neither key)
+    assert f["blocks"][0]["items"] == [{"id": 1, "label": "a.pdf"}, {"id": 2, "label": "7", "icon": "folder", "expanded": False}]
+    assert all(a is not b for a in s.inst._cur["blocks"][0]["items"] for b in s.inst.state["items"])
+    for _ in range(3):
+        s.inst.event(f["rev"], block=0, item=1, act="toggle")
+        s.inst._dirty = True
+        assert s.frame["blocks"]                                         # drawn again and again
+    assert s.inst.state["items"] == before["items"] and s.inst._frames[f["rev"]] == kept      # the older frame is what it was
+
+
+def test_a_toggle_asked_of_an_older_frame_is_ignored_when_the_item_looks_other_now_or_is_gone_and_one_of_the_current_frame_always_goes():
+    s = Screen("t", forest())
+    old = s.frame["rev"]
+    s.inst.event(old, block=0, item=1, act="toggle")                      # app shuts
+    assert s.inst.state["open"] == ",src,"
+    for _ in range(3):
+        s.inst.event(old, block=0, item=1, act="toggle")                  # the same press again, before the new frame was drawn: not a second flip
+    assert s.inst.state["log"] == [["flip", "app"]]
+    s.inst.event(s.frame["rev"], block=0, item=1, act="toggle")           # from the frame that is current: it goes (app opens)
+    assert s.inst.state["log"][-1] == ["flip", "app"] and s.inst.state["open"] == ",src,app,"
+    s.inst.event(s.frame["rev"], block=0, item=0, act="toggle")           # src shuts: app, lib and the rest are out of the frame
+    n = len(s.inst.state["log"])
+    for item in (1, 3):                                                   # (app, util of the frame before: out of sight now)
+        s.inst.event(old, block=0, item=item, act="toggle")
+        s.inst.event(s.frame["rev"] - 1, block=0, item=item, act="toggle")
+    assert len(s.inst.state["log"]) == n
+    seen = s.frame["rev"]                                                 # src and docs are shut
+    s.inst.state["open"] = ",app,docs,"                                    # the state moved on and nobody has drawn it: the check draws it first. docs is open now, src as it was
+    s.inst._dirty = True
+    s.inst.event(seen, block=0, item=1, act="toggle")
+    assert len(s.inst.state["log"]) == n
+    s.inst.event(seen, block=0, item=0, act="toggle")
+    assert s.inst.state["log"][n:] == [["flip", "src"]]
+
+
+def test_a_tree_of_an_each_holds_as_many_items_as_a_tree_does_and_other_lists_still_stop_at_200():
+    d = forest()
+    d["state"]["nodes"] = [{"id": f"n{i}", "d": i % 3, "dir": False} for i in range(500)]
+    d["view"][0]["items"] = {"each": "=nodes", "item": {"id": "=it.id", "label": "=it.id", "depth": "=it.d"}}
+    f = Screen("t", d).frame
+    assert f["error"] is None and len(f["blocks"][0]["items"]) == 500
+    d["state"]["nodes"] = [{"id": f"n{i}", "d": 0, "dir": False} for i in range(1200)]
+    assert len(Screen("t", d).frame["blocks"][0]["items"]) == 1000                    # (a tree holds 1,000)
+    d["view"].append({"type": "table", "columns": ["x"], "rows": {"each": "=nodes", "item": ["=it.id"]}})
+    d["view"].append({"type": "buttons", "items": {"each": "=nodes", "item": {"label": "=it.id", "on_click": {"on": "pick", "with": ["=it.id", "x", 1]}}}})
+    f = Screen("t", d).frame
+    assert len(f["blocks"][1]["rows"]) == 200 and len(f["blocks"][2]["items"]) == 200
+    d["view"] = d["view"][:1]
+    d["view"][0]["items"]["item"]["label"] = "=upper(lower(upper(lower(it.id + it.id + it.id + it.id))))"
+    d["state"]["nodes"] = [{"id": f"n{i}", "d": 0, "dir": False} for i in range(1000)]
+    assert "too much work" in Screen("t", d).frame["error"]                            # (an item costs what it computes: 1,000 of them are paid for in fuel)
+
+
+def test_a_label_that_is_a_number_or_none_in_a_list_from_an_expression_is_text_as_each_makes_it_and_a_list_label_is_refused():
+    f = Screen("t", tree_of([{"id": "a", "label": 5}, {"id": "b", "label": None}, {"id": "c", "label": 2.5}, {"id": "d", "label": "x"}])).frame
+    assert [it["label"] for it in f["blocks"][0]["items"]] == ["5", "-", "2.5", "x"]
+    assert "item" in Screen("t", tree_of([{"id": "a", "label": [1]}])).frame["error"]
+    each = tree_of([{"id": "a", "label": 5}, {"id": "b", "label": None}])
+    each["view"][0]["items"] = {"each": "=items", "item": {"id": "=it.id", "label": "=it.label"}}
+    assert [it["label"] for it in Screen("t", each).frame["blocks"][0]["items"]] == ["5", "-"]
+
+
+def test_whole_number_ids_the_page_cannot_tell_apart_are_refused_in_a_tree_and_a_table_does_not_mind():
+    top = 2 ** 53 - 1
+    ok = Screen("t", tree_of([{"id": top, "label": "a"}, {"id": -top, "label": "b"}, {"id": 1e300, "label": "c"}, {"id": 2.0 ** 60, "label": "d"}])).frame
+    assert ok["error"] is None and len(ok["blocks"][0]["items"]) == 4
+    for big in (2 ** 53, 2 ** 60, 2 ** 60 + 1, -(2 ** 70)):
+        why = Screen("t", tree_of([{"id": big, "label": "a"}])).frame["error"]
+        assert why and "the id of item 0 of a tree is a number or text (a whole number at most 9007199254740991" in why, why
+    with pytest.raises(AppError, match="id is a number or text \\(a whole number at most 9007199254740991"):
+        validate_app(forest(items=[{"id": 2 ** 60, "label": "a"}]))
+    validate_app(forest(items=[{"id": top, "label": "a"}, {"id": "=sel", "label": "b"}]))
+    rows = app(view=[{"type": "table", "columns": ["x"], "rows": [{"id": 2 ** 60, "cells": ["a"]}, {"id": 2 ** 60 + 1, "cells": ["b"]}], "selected": 2 ** 60 + 1}])
+    t = Screen("t", rows).frame["blocks"][0]
+    assert t.get("selected") == 1 and t["ids"] == [2 ** 60, 2 ** 60 + 1]         # (the page is sent the index, never an id, and Python tells them apart)
+
+
+def test_the_trial_counts_the_last_rows_of_tables_that_call_one_handler_once():
+    tables = [{"type": "table", "columns": ["x"], "rows": "=rows", "on_row": {"on": "go", "with": ["=row[0]"]}} for _ in range(20)]
+    d = app(state={"rows": [[n] for n in range(500)]}, on={"go": {"args": ["v"], "do": []}}, view=tables)
+    assert apps._actions(Screen("t", d).frame, d) == [{"block": 0, "item": 0}, {"block": 0, "item": 499}]      # the first row and the last, whatever the number of tables
+    d["view"].append({"type": "table", "columns": ["x"], "rows": "=rows", "on_row": {"on": "go", "with": ["=id"]}})      # another call: its own first and last
+    assert apps._actions(Screen("t", d).frame, d) == [{"block": 0, "item": 0}, {"block": 20, "item": 0}, {"block": 0, "item": 499}, {"block": 20, "item": 499}]
+    d["view"].pop()
+    assert trial(d) == []
 
 
 def test_selected_is_an_id_or_an_index_and_the_first_match_wins():
@@ -1652,3 +1948,143 @@ def test_a_trial_stops_a_chain_of_replies_that_ask_again_and_runs_nothing_outsid
         if inst.state["n"] >= 30:
             break
     assert inst.state["n"] == 30                                                         # a callback may ask again, without end: the host bounds it (they count as unattended)
+
+
+# ---- #63: panes (a marker in the flat view), `span` as an expression, flat buttons ------------------------------------------------------------
+def paned(side=False, w=6, view=None, **kw):
+    """Three columns under a heading: `side` shows the last one, `w` is the span of the middle one; the last holds a text that divides by `k` and a button
+    whose handler divides by zero (neither is a fault until the column shows)."""
+    return app(state={"side": side, "w": w, "n": 1, "k": 5, "items": []},
+               on={"open": {"do": [{"set": {"side": True}}]}, "wide": {"args": ["v"], "do": [{"set": {"w": "=v"}}]}, "add": {"args": ["t"], "do": [{"set": {"items": "=push(items, [t], 9)"}}]},
+                   "boom": {"do": [{"set": {"n": "=1 / 0"}}]}, "tick": {"do": [{"set": {"n": "=n + 1"}}]}},
+               view=view or [{"type": "text", "text": "head"}, {"type": "pane", "span": 3},
+                             {"type": "buttons", "variant": "flat", "align": "left", "items": [{"label": "Open", "on_click": {"on": "open"}}, {"label": "Wide", "on_click": {"on": "wide", "with": [9]}}]},
+                             {"type": "pane", "span": "=w"}, {"type": "text", "text": "main"}, {"type": "form", "fields": [{"name": "q"}], "submit": {"on": "add", "with": ["=q"]}},
+                             {"type": "pane", "span": 3, "show": "=side"}, {"type": "text", "text": "=str(10 // k)"}, {"type": "button", "label": "Boom", "on_click": {"on": "boom"}}], **kw)
+
+
+def test_a_span_is_a_number_or_an_expression_that_gives_one_and_the_frame_carries_the_number():
+    s = Screen("p", paned())
+    assert [(b["id"], b["type"], b.get("span")) for b in s.frame["blocks"]] == [(0, "text", None), (1, "pane", 3), (2, "buttons", None), (3, "pane", 6), (4, "text", None), (5, "form", None)]
+    s.inst.event(s.frame["rev"], block=2, item=1)                            # Wide: the handler sets w to 9
+    assert s.frame["blocks"][3]["span"] == 9 and not s.frame["error"]
+    for bad in ("x", 0, 13, True, 2.5, None):
+        s = Screen("p", paned(w=bad))
+        assert "cannot draw this app" in s.frame["error"] and "span" in s.frame["error"], bad
+        assert trial(paned(w=bad)) and "span" in trial(paned(w=bad))[0], bad     # the trial refuses an app that cannot draw its own first frame
+    d = paned()
+    d["view"][3]["span"] = "=w + 1"
+    assert Screen("p", d).frame["blocks"][3]["span"] == 7 and trial(d) == []
+    for bad in (None, {}, 13, True, "w", "=nope"):
+        d = paned()
+        d["view"][3]["span"] = bad
+        with pytest.raises(AppError, match="span|unknown name"):
+            validate_app(d)
+
+
+def test_the_reference_says_a_span_expression_gives_a_whole_number_and_names_the_keys_it_accepts():
+    """`=6/2` is 3.0 and refused, `=6//2` is 3; the reference tells both, and the key names it lists are the ones that `keys` takes (and `Return` is refused)."""
+    d = paned()
+    d["view"][3]["span"] = "=6/2"
+    assert "cannot draw this app" in Screen("p", d).frame["error"]
+    d["view"][3]["span"] = "=6//2"
+    assert Screen("p", d).frame["blocks"][3]["span"] == 3
+    assert "use // not /" in apps.REFERENCE
+    listed = re.search(r"Keys: a character, ctrl\+x, ([a-z ]+)\.", apps.REFERENCE).group(1).split()
+    assert "enter" in listed and "pagedown" in listed and all(apps.KEY.fullmatch(k) for k in listed) and len(listed) == 13
+    d = paned()
+    d["keys"] = {"Return": ["add", "x"]}
+    with pytest.raises(AppError, match="not a key name"):
+        validate_app(d)
+
+
+def test_the_tree_app_a_brain_writes_from_the_reference_alone_opens_and_closes_a_parent_and_keeps_a_leaf_a_leaf():
+    """The app a reader of REFERENCE writes for a tree: the ids of the open parents in a list changed by `toggle`, `expanded` null for a leaf (what `push(open, id, 100)` with
+    `contains` did not give: it never closed, and a leaf got an `expanded` of false)."""
+    for said in ('"expanded": "=contains(open, it.id)"', '{"set": {"open": "=toggle(open, id)"}}', "toggle(list,x)", "find(rows,i,x)", "null or absent: a leaf"):
+        assert said in apps.REFERENCE
+    items = [{"id": "docs", "label": "Docs", "depth": 0, "kids": True}, {"id": "guide", "label": "Guide", "depth": 1}, {"id": "api", "label": "Api", "depth": 1, "kids": True},
+             {"id": "calls", "label": "Calls", "depth": 2}, {"id": "notes", "label": "Notes", "depth": 0}]
+    defn = {"title": "Files", "state": {"items": items, "open": [], "sel": ""},
+            "on": {"flip": {"args": ["id"], "do": [{"set": {"open": "=toggle(open, id)"}}]}, "pick": {"args": ["id"], "do": [{"set": {"sel": "=id"}}]}},
+            "view": [{"type": "tree", "selected": "=sel", "on_click": {"on": "pick", "with": ["=id"]}, "on_toggle": {"on": "flip", "with": ["=id"]},
+                      "items": {"each": "=items", "item": {"id": "=it.id", "label": "=it.label", "depth": "=it.depth", "expanded": "=contains(open, it.id) if it.kids else None"}}},
+                     {"type": "text", "text": '=find(items, "id", sel).label + " selected"', "show": "=sel"}]}
+    assert validate_app(defn) and apps.trial(defn) == []
+    s = Screen("f", defn)
+    shown = lambda: [(it["id"], it.get("expanded")) for it in s.block(0)["items"]]  # noqa: E731
+    flip = lambda i: s.inst.event(s.frame["rev"], block=0, item=i, act="toggle")  # noqa: E731
+    assert shown() == [("docs", False), ("notes", None)]                       # a parent is shut, a leaf has no `expanded` at all
+    flip(0)
+    assert shown() == [("docs", True), ("guide", None), ("api", False), ("notes", None)] and s.inst.state["open"] == ["docs"]
+    flip(2)
+    assert shown() == [("docs", True), ("guide", None), ("api", True), ("calls", None), ("notes", None)]
+    flip(0)                                                                    # docs shuts: everything under it goes, and the app keeps api open
+    assert shown() == [("docs", False), ("notes", None)] and s.inst.state["open"] == ["api"]
+    flip(0)
+    assert shown() == [("docs", True), ("guide", None), ("api", True), ("calls", None), ("notes", None)] and s.inst.state["open"] == ["api", "docs"]
+    flip(1)                                                                    # a leaf's arrow is nothing: the frame has no parent there
+    assert s.inst.state["open"] == ["api", "docs"]
+    s.inst.event(s.frame["rev"], block=0, item=3, act="click")
+    assert s.inst.state["sel"] == "calls" and any(b.get("text") == "Calls selected" for b in s.frame["blocks"])
+
+
+def test_a_pane_marker_takes_only_span_and_show_and_a_shut_pane_hides_its_blocks_up_to_the_next_marker_without_evaluating_them(monkeypatch):
+    for key in ("tone", "text", "items"):
+        d = paned()
+        d["view"][1][key] = "x"
+        with pytest.raises(AppError, match="unknown key"):
+            validate_app(d)
+    d = paned()
+    d["state"]["k"] = 0                                                   # the text of the side column divides by zero, but is not drawn
+    s = Screen("p", d)
+    assert {b["id"] for b in s.frame["blocks"]} == {0, 1, 2, 3, 4, 5} and not s.frame["error"]
+    s.inst.event(s.frame["rev"], block=2, item=0)                         # Open
+    assert "cannot draw this app" in s.frame["error"] and "division" in s.frame["error"]
+    from tmk import uiexpr
+    many = [{"type": "text", "text": "x"}, {"type": "pane", "span": 4, "show": "=side"}] + [{"type": "text", "text": {"each": "=xs", "item": "=str(it)"}}] * 5
+    monkeypatch.setattr(uiexpr, "EVENT_FUEL", 400)
+    shut, opened = paned(view=many), paned(side=True, view=many)
+    shut["state"]["xs"] = opened["state"]["xs"] = list(range(200))
+    s = Screen("p", shut)
+    assert not s.frame["error"] and [b["type"] for b in s.frame["blocks"]] == ["text"]      # a column that is shut is not in the frame and costs no fuel
+    assert "too much work" in Screen("p", opened).frame["error"]                                   # and the same column open does
+
+
+def test_an_event_for_a_marker_or_a_block_of_a_shut_column_is_ignored_and_keys_and_ticks_go_on():
+    s = Screen("p", paned(keys={"o": ["open"]}, tick=1000))
+    rev, n = s.frame["rev"], s.inst.state["n"]
+    for block in (1, 3, 6, 7, 8, 99):                                      # a marker, a block of the shut column, none at all: nothing runs
+        assert s.inst.event(rev, block=block, item=0) == [] and s.inst.state["n"] == n and not s.inst.state["side"], block
+    s.inst.tick({})
+    assert s.inst.state["n"] == n + 1
+    s.inst.event(s.frame["rev"], block=5, values={"q": "milk"})            # a form in a column that is open takes its value
+    assert s.inst.state["items"] == [["milk"]]
+    s.inst.event(s.frame["rev"], key="o")                                  # a key opens the side column
+    assert s.inst.state["side"] is True and s.frame["blocks"][-1]["id"] == 8
+    assert s.inst.event(rev, block=8, item=0) == [] and s.inst.state["n"] == n + 1      # a client that saw the frame without Boom: its click is ignored, not run
+
+
+def test_a_handler_behind_a_column_that_starts_shut_is_checked_like_one_behind_a_block_that_is_not_shown():
+    """Only what is on screen is tried; the definition's own checks (the handler exists, takes these values, the names are known) hold for every block, shown or not."""
+    plain = paned(view=[{"type": "text", "text": "x"}, {"type": "button", "label": "Boom", "on_click": {"on": "boom"}, "show": "=side"}])
+    assert trial(paned()) == [] and trial(plain) == []                    # `boom` divides by zero, and neither is ever clicked by the trial
+    for d in (paned(), plain):
+        d["view"][-1]["on_click"] = {"on": "nobody"}
+        with pytest.raises(AppError, match="no handler 'nobody'"):
+            validate_app(d)
+    assert trial(paned(side=True))                                        # the same block when its column starts open: tried, and Boom is reported
+
+
+def test_buttons_may_be_flat_and_packed_left_and_nothing_else_is_taken():
+    d = app(view=[{"type": "buttons", "variant": "flat", "align": "left", "items": [{"label": "a", "on_click": {"on": "x"}}]}], on={"x": {"do": []}})
+    assert validate_app(d)
+    assert Screen("p", d).frame["blocks"][0]["variant"] == "flat" and trial(d) == []
+    for key, bad in (("variant", "bold"), ("variant", "Flat"), ("align", "right"), ("align", "center"), ("variant", 1)):
+        e = copy.deepcopy(d)
+        e["state"], e["view"][0][key] = {"pick": bad}, "=pick"                  # an expression gives the key a value the page cannot take: the app is refused its frame
+        assert "cannot draw" in Screen("p", e).frame["error"], (key, bad)
+    e = copy.deepcopy(d)
+    e["view"][0]["variant"] = "=nope"
+    with pytest.raises(AppError, match="unknown name"):
+        validate_app(e)

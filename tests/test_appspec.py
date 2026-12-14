@@ -61,9 +61,29 @@ def test_the_books_example_draws_its_rows_with_hidden_ids_in_title_order_and_the
     assert [r[0] for r in table["rows"]] == ["Dune", "Kindred", "Neuromancer", "Solaris"] and table["ids"] == [1, 3, 4, 2] and table["selected"] == 1
     assert all(len(r) == 3 for r in table["rows"]) and table["rows"][0][2] == "yes"
     inst.event(inst.frame()["rev"], block=0, item=2)                                    # a click on Neuromancer selects it
-    inst.event(inst.frame()["rev"], block=0, item=2, open=True)                         # a double-click on it marks it read
+    inst.event(inst.frame()["rev"], block=0, item=2, act="open")                         # a double-click on it marks it read
     table = inst.frame()["blocks"][0]
     assert table["selected"] == 2 and [r[2] for r in table["rows"]] == ["yes", "-", "yes", "-"]
+
+
+def test_the_frames_of_every_app_that_ships_are_the_ones_main_drew_before_panes_and_flat_buttons():
+    """tests/fixtures/app_frames.json was made by tests/frames_of_apps.py on the code before #63 slice 2 (the frame at open and after each thing the trial fires, with sample
+    data and with none): a change to how a view is drawn must leave every one of them as it was. An app added later is not in the file and is not compared."""
+    from frames_of_apps import every_app, fingerprints
+    want = json.loads((Path(__file__).parent / "fixtures" / "app_frames.json").read_text(encoding="utf-8"))
+    apps_now = every_app()
+    assert set(want) <= set(apps_now) and len(want) == 7
+    for name, prints in want.items():
+        got = fingerprints(apps_now[name])
+        assert {k: v[:len(prints[k])] for k, v in got.items()} == prints, name      # (the trial now also acts on the last row of a table, after all it did before: a frame for each more at the end)
+
+
+def test_a_folder_may_use_panes_a_span_expression_and_flat_buttons_and_its_tests_click_through_them(counter):
+    edit(counter, "view.toml", '[[view]]\ntype = "buttons"\ncolumns = 3\n', '[[view]]\ntype = "pane"\nspan = 4\n\n[[view]]\ntype = "buttons"\nvariant = "flat"\nalign = "left"\ncolumns = 3\n')
+    edit(counter, "view.toml", '[[view]]\ntype = "form"\n', '[[view]]\ntype = "pane"\nspan = \'=12 - 4\'\nshow = "=n >= 0"\n\n[[view]]\ntype = "form"\n')
+    spec = load(counter, P.DEV)
+    assert [b["type"] for b in spec.definition["view"]][:5] == ["display", "pane", "buttons", "pane", "form"] and spec.definition["view"][3]["span"] == "=12 - 4"
+    assert spec.tests >= 5                                                  # the same tests, which click [Reset] and send the form, pass with the columns in the way
 
 
 def test_the_calc_folder_compiles_into_exactly_the_bundled_calculator():
@@ -228,6 +248,64 @@ def test_a_test_that_fails_says_its_line_and_what_it_got(line, says):
 def test_what_is_expected_may_hold_a_bar_after_a_mark():
     defn = {"title": "T", "on": {"go": {"do": [{"run": "cat /tmp/x | head -n 1"}]}}, "keys": {"|": ["go"]}, "view": [{"type": "text", "text": "a | b"}]}
     assert run_tests(defn, "| | ! run cat /tmp/x | head -n 1\n | ~ a | b\n") == (2, [])
+
+
+@pytest.fixture
+def shelves(tmp_path):
+    """A copy of the shelves example (a tree beside a table) that a test may break."""
+    shutil.copytree(EXAMPLES / "shelves", tmp_path / "shelves")
+    return tmp_path / "shelves"
+
+
+def spec_problems(folder, text, old=None, new=""):
+    """The problems of tests.spec lines `text` on the app of `folder`, after replacing `old` by `new` in its view.toml: the folder's own tests are not what is tried."""
+    if old:
+        edit(folder, "view.toml", old, new)
+    (folder / "tests.spec").write_text(" | ~ Shelves\n")
+    return run_tests(load(folder, P.DEV).definition, text)[1]
+
+
+@pytest.mark.parametrize("line, says", [
+    ("{click physics} | 1", "{click physics}: no table row or tree item with the id 'physics' is in sight (the items under a closed parent are not)"),
+    ("{toggle nope} | 1", "{toggle nope}: no tree item with the id 'nope' is in sight"),
+    ("{open novels} | 1", "{open novels}: no table row with the id 'novels' is in sight"),      # (a word for tables only is never in doubt about a tree)
+    ("{toggle novels} | 1", "{toggle novels}: the item 'novels' is a leaf"),
+    ("{go novels} | 1", "{go novels}: is {click ID}, {open ID} or {toggle ID}"), ("{click} | 1", "{click}: is {click ID}, {open ID} or {toggle ID}"),
+    ("{toggle science} {click poetry} {toggle science} {click physics} | 1", "{click physics}: no table row or tree item with the id 'physics' is in sight"),      # (what the words before it did is undone by the last one)
+])
+def test_a_word_for_a_row_or_an_item_says_what_is_not_there(shelves, line, says):
+    problems = spec_problems(shelves, f"{line}\n")
+    assert len(problems) == 1 and problems[0].startswith("tests.spec line 1: ") and says in problems[0], problems
+
+
+@pytest.mark.parametrize("line, without, says", [
+    ("{toggle science}", 'on_toggle = { on = "toggle", with = [ "=id" ] }\n', "the tree has no on_toggle"),
+    ("{click poetry}", 'on_click = { on = "pick", with = [ "=id" ] }\n', "the tree has no on_click"),
+    ("{open dune}", 'on_open = { on = "look", with = [ "=id" ] }\n', "the table has neither on_open nor on_row"),
+    ("{click dune}", 'on_select = { on = "choose", with = [ "=id" ] }\n', "the table has no on_select"),
+])
+def test_a_word_for_a_row_or_an_item_needs_the_callback_of_the_act(shelves, line, without, says):
+    assert says in spec_problems(shelves, f"{line} | 1\n", without)[0]
+
+
+def test_a_click_on_a_table_with_on_row_is_the_act_the_table_would_hear(shelves):
+    one_click = 'on_select = { on = "choose", with = [ "=id" ] }\non_open = { on = "look", with = [ "=id" ] }'
+    row = 'on_row = { on = "look", with = [ "=id" ] }'
+    assert "on_row runs on a double-click: write {open ID}" in spec_problems(shelves, "{click dune} | 1\n", one_click, row)[0]
+    assert spec_problems(shelves, "{open dune} | Dune\n") == []
+    assert spec_problems(shelves, "{click dune} | Dune\n", row, row + '\nactivate = "click"') == []
+
+
+def test_two_blocks_with_the_same_id_are_an_error_not_a_guess(shelves):
+    problems = spec_problems(shelves, "{click novels} | 1\n{click dune} | 1\n", 'item = { id = "=it.id", cells', 'item = { id = "=sel", cells')
+    assert "2 blocks of the window (2, 4) have a table row or tree item with the id 'novels': give them ids that differ" in problems[0]
+    assert "{click dune}: no table row or tree item with the id 'dune'" in problems[1]
+
+
+def test_what_is_expected_may_be_a_cell_of_a_table_or_the_label_of_a_tree_item_in_sight(shelves):
+    assert spec_problems(shelves, " | ~ Poetry\n | ~ Kindred\n{toggle science} | ~ Physics\n") == []
+    assert "expected a text with 'Physics'" in spec_problems(shelves, " | ~ Physics\n")[0]      # Science is shut
+    assert "expected a text with 'Quantum'" in spec_problems(shelves, "{toggle science} | ~ Quantum\n")[0]      # and Physics under it
 
 
 def test_a_failing_test_refuses_the_folder_and_none_at_all_does_too(counter):
@@ -452,5 +530,5 @@ def test_tests_spec_opens_the_window_with_its_open_triggers_and_answers_fails_an
     count, problems = run_tests(defn, "<x> fail | 0\n<x> <y> | 0\n")
     assert (count, problems) == (2, ["tests.spec line 1: fail: no request waits to fail", "tests.spec line 2: <y>: no quiet read or request waits for an answer"])      # answered already
     count, problems = run_tests(defn, "nope | 0\n")
-    assert "is not a key of this app, [Button], (field=value), <answer>, tick, every or fail" in problems[0]
+    assert "is not a key of this app, [Button], (field=value), <answer>, {click ID}, {open ID}, {toggle ID}, tick, every or fail" in problems[0]
     assert run_tests(defn, "+ | ! ask n is 0\n")[1] == ["tests.spec line 1: expected the app to 'ask n is 0', it did nothing"]      # what a word did, not what opening did

@@ -109,19 +109,25 @@ def test_a_card_opens_by_its_ui_and_its_click_goes_through_ui_event(site):
     assert post(ui, "desk_open", {"name": "ui:u999"})[0] == 400
 
 
-def test_the_open_flag_of_an_event_is_a_bool_or_absent_and_reaches_the_app(site):
+def test_the_act_of_an_event_is_click_open_or_toggle_or_absent_reaches_the_app_and_the_old_open_flag_is_read_by_nobody(site):
     w, ui = site
     defn = {"title": "Rows", "state": {"log": []}, "on": {"pick": {"args": ["id"], "do": [{"set": {"log": "=push(log, ['pick', id], 9)"}}]},
-                                                          "open": {"args": ["id"], "do": [{"set": {"log": "=push(log, ['open', id], 9)"}}]}},
-            "view": [{"type": "table", "columns": ["a"], "rows": [{"id": "x", "cells": ["X"]}], "on_select": {"on": "pick", "with": ["=id"]},
-                      "on_open": {"on": "open", "with": ["=id"]}}]}
+                                                          "open": {"args": ["id"], "do": [{"set": {"log": "=push(log, ['open', id], 9)"}}]},
+                                                          "flip": {"args": ["id"], "do": [{"set": {"log": "=push(log, ['flip', id], 9)"}}]}},
+            "view": [{"type": "table", "columns": ["a"], "rows": [{"id": "x", "cells": ["X"]}], "on_select": {"on": "pick", "with": ["=id"]}, "on_open": {"on": "open", "with": ["=id"]}},
+                     {"type": "tree", "items": [{"id": "t", "label": "T", "expanded": True}], "on_click": {"on": "pick", "with": ["=id"]}, "on_toggle": {"on": "flip", "with": ["=id"]}}]}
     w.ui.put_app("rows", defn, "user")
     wid = post(ui, "desk_open", {"name": "rows"})[2]["win"]
     body = {"win": wid, "rev": w.win(wid)["frame"]["rev"], "block": 0, "item": 0}
-    for bad in ("yes", 1, None, [True]):
-        assert post(ui, "desk_event", {**body, "open": bad})[0] == 400
-    assert [post(ui, "desk_event", {**body, **extra})[0] for extra in ({}, {"open": False}, {"open": True})] == [200, 200, 200]
-    assert w.desk._wins[wid].inst.state["log"] == [["pick", "x"], ["pick", "x"], ["open", "x"]]
+    for bad in ("yes", 1, None, [True], True, "OPEN", "double"):
+        assert post(ui, "desk_event", {**body, "act": bad})[0] == 400
+    def log():
+        return w.desk._wins[wid].inst.state["log"]
+    assert [post(ui, "desk_event", {**body, **extra})[0] for extra in ({}, {"act": "click"}, {"act": "open"}, {"open": True}, {"open": "junk"}, {"act": "toggle"})] == [200] * 6
+    assert log() == [["pick", "x"], ["pick", "x"], ["open", "x"], ["pick", "x"], ["pick", "x"]]      # the old flag reads as nothing; a toggle of a table row has no meaning
+    tree = {**body, "block": 1}
+    assert [post(ui, "desk_event", {**tree, "act": a})[0] for a in ("toggle", "click", "open")] == [200] * 3
+    assert log()[5:] == [["flip", "t"], ["pick", "t"]]                                                  # (a tree is not opened)
 
 
 # ---- what a page may send: only ids, indexes, keys and plain values -----------------------------------------------------------------------
@@ -502,7 +508,8 @@ def test_new_windows_cascade_inside_the_area_and_a_grabbed_window_follows_the_po
 
 
 def test_a_new_window_takes_free_room_over_the_canvas_half_beside_the_open_ones_before_it_cascades(geo):
-    inside_half = lambda r: r["x"] >= 500 and inside(r)
+    def inside_half(r):
+        return r["x"] >= 500 and inside(r)
     assert geo["free_first"] == {"x": 508, "y": 8, "w": 300, "h": 400}
     assert geo["place_canvas"] == geo["free_first"]                                    # the first one goes over the canvas half, not the console
     assert geo["free_beside"]["x"] == 8 + 300 + 8 + 500 and geo["free_beside"]["y"] == 8      # beside the open one, top aligned

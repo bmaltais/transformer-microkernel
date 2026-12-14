@@ -111,7 +111,7 @@ h2, #panel h3 { font-size: var(--fs-s); font-weight: 600; text-transform: upperc
 .statnote { color: var(--dim); margin: 0; }
 #panel .chart + .chart { margin-top: 12px; }
 
-.card { border: 1px solid var(--line); border-radius: 6px; background: var(--bg); margin: 0 0 12px; container-type: inline-size; }
+.card { border: 1px solid var(--line); border-radius: 6px; background: var(--bg); margin: 0 0 12px; container: blocks / inline-size; }
 .card > header { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-bottom: 1px solid var(--line); }
 .card > header h3 { font-size: 1rem; margin: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .badge { font-size: var(--fs-xs); color: var(--accent); border: 1px solid var(--accent); border-radius: 8px; padding: 0 6px; }
@@ -125,7 +125,14 @@ h2, #panel h3 { font-size: var(--fs-s); font-weight: 600; text-transform: upperc
 .blocks > * { grid-column: span 12; margin: 0; min-width: 0; }
 .sp1 { grid-column: span 1; } .sp2 { grid-column: span 2; } .sp3 { grid-column: span 3; } .sp4 { grid-column: span 4; } .sp5 { grid-column: span 5; } .sp6 { grid-column: span 6; }
 .sp7 { grid-column: span 7; } .sp8 { grid-column: span 8; } .sp9 { grid-column: span 9; } .sp10 { grid-column: span 10; } .sp11 { grid-column: span 11; }
-@container (max-width: 440px) { .blocks > * { grid-column: 1 / -1; } }
+@container blocks (max-width: 440px) { .blocks > * { grid-column: 1 / -1; } }
+/* A column (an app's pane marker) is a grid of its own in the window's grid, `--sp` columns wide (set by app.js); the first one starts a row of its own (`brk`) below the
+   blocks that come before it. Rules of the same weight, in this order: the width, then narrow (stack), then the row start. */
+.blocks > .pane { grid-column: auto / span var(--sp, 12); }
+@container blocks (max-width: 440px) { .blocks > .pane { grid-column: 1 / -1; } }
+.blocks > .pane.brk { grid-column-start: 1; }
+/* a column's own grid has gaps that shrink with it (a fixed gap of 10px x 11 would be wider than a column of one or two spans, and its blocks would run into the next column) */
+.blocks.pane { column-gap: min(10px, 1.5%); container: col / inline-size; }      /* (`blocks` and `col` are the containers the queries name: a column must not answer the ones of its window) */
 .tone-accent { --tone: var(--accent); } .tone-ok { --tone: var(--ok); } .tone-warn { --tone: var(--warn); } .tone-err { --tone: var(--err); } .tone-dim { --tone: var(--dim); }
 .textblock[class*="tone-"], .display[class*="tone-"] .dv { color: var(--tone); }
 .display { container-type: inline-size; padding: 6px 10px; border-radius: 8px; background: color-mix(in srgb, var(--fg) 5%, transparent); min-width: 0; }
@@ -147,11 +154,18 @@ h2, #panel h3 { font-size: var(--fs-s); font-weight: 600; text-transform: upperc
 .buttons.cols10 { grid-template-columns: repeat(10, minmax(0, 1fr)); } .buttons.cols11 { grid-template-columns: repeat(11, minmax(0, 1fr)); }
 .buttons.cols12 { grid-template-columns: repeat(12, minmax(0, 1fr)); }
 .buttons > button { padding: 0.55em 0.4em; min-width: 0; overflow-wrap: anywhere; }
+.buttons.left { display: flex; flex-wrap: wrap; justify-content: flex-start; gap: 2px; }
+.buttons.left > button { flex: none; max-width: 100%; padding: 0.45em 0.7em; }
 button[class*="tone-"] { border-color: var(--tone); }
 button.tone-accent, button.tone-ok, button.tone-warn, button.tone-err { background: var(--tone); color: var(--on-accent); }
 button.tone-dim { color: var(--dim); }
 .buttons > .sp1 { grid-column: span 1; } .buttons > .sp2 { grid-column: span 2; } .buttons > .sp3 { grid-column: span 3; } .buttons > .sp4 { grid-column: span 4; }
 .buttons > .sp5 { grid-column: span 5; } .buttons > .sp6 { grid-column: span 6; } .buttons > .sp7 { grid-column: span 7; } .buttons > .sp8 { grid-column: span 8; }
+/* flat: no box, no fill, until hover or focus (the outline of :focus-visible stays); a tone colours the label, not a fill. Pressed is a stronger hover. */
+.buttons.flat > button { background: transparent; border-color: transparent; }
+.buttons.flat > button[class*="tone-"] { background: transparent; border-color: transparent; color: var(--tone); }
+.buttons.flat > button:hover:not(:disabled) { background: color-mix(in srgb, var(--fg) 8%, transparent); border-color: transparent; }
+.buttons.flat > button:active:not(:disabled) { background: color-mix(in srgb, var(--fg) 18%, transparent); }
 .buttons > .sp9 { grid-column: span 9; } .buttons > .sp10 { grid-column: span 10; } .buttons > .sp11 { grid-column: span 11; }
 
 .tablewrap { overflow: auto; max-height: 60vh; }
@@ -167,11 +181,31 @@ table.data tr.sel td { background: color-mix(in srgb, var(--accent) 18%, var(--p
 table.data tr.sel.click:hover td { background: color-mix(in srgb, var(--accent) 28%, var(--panel)); }
 table.data tr.sel td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 .textblock { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* tree: the rows in sight of an app's tree, one under another; the indent is `--d` (set through the CSSOM: the CSP has no style attribute) steps of 16px, the arrow turns when the row is open */
+.tree { display: flex; flex-direction: column; overflow: auto; max-height: 60vh; font-size: var(--fs-m); }
+.tn { display: flex; align-items: center; gap: 4px; flex: none; padding: 3px 8px 3px calc(4px + var(--d, 0) * 16px); white-space: nowrap; border-radius: 4px; }
+.tn:focus-visible { outline-offset: -2px; }
+.tn.click { cursor: pointer; }
+.tn:hover, .tn:focus-visible { background: var(--chip); }
+.tn.sel { background: color-mix(in srgb, var(--accent) 18%, var(--panel)); font-weight: 600; box-shadow: inset 3px 0 0 var(--accent); }
+.tn.sel:hover { background: color-mix(in srgb, var(--accent) 28%, var(--panel)); }
+.tw { flex: none; width: 16px; height: 16px; color: var(--dim); }
+.tw svg { display: block; width: 16px; height: 16px; }
+.tn:not(.par) .tw svg { visibility: hidden; }
+.tn[aria-expanded="true"] .tw svg { transform: rotate(90deg); }
+.tn.par .tw:hover { color: var(--fg); }
+.ti { flex: none; width: 16px; height: 16px; color: var(--dim); }
+.tree:not(.icons) .ti.none { display: none; }
+.tl { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
 form.ui { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 10px; align-items: center; }
 form.ui label { color: var(--dim); }
 form.ui .actions { grid-column: 2; }
 form.ui input[type=checkbox] { justify-self: start; }
+form.ui input, form.ui select, form.ui button { max-width: 100%; min-width: 0; }      /* (what a column that is narrower than a field or a button cuts, it does not push out) */
+form.ui button { overflow-wrap: anywhere; }
+@container col (max-width: 120px) { .buttons > button { padding-inline: 0; } }      /* a column of one span: two buttons side by side have no room for padding */
+@container col (max-width: 260px) { form.ui { grid-template-columns: minmax(0, 1fr); } form.ui .actions { grid-column: 1; } }      /* in a narrow column: a label above its field */
 
 img.shot { max-width: 100%; max-height: 40vh; object-fit: contain; cursor: zoom-in; border: 1px solid var(--line); border-radius: 4px; align-self: flex-start; }
 img.shot.zoom { max-height: none; cursor: zoom-out; }

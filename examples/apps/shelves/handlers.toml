@@ -1,0 +1,28 @@
+# A click on a shelf selects it. The table shows its books, so the book that was selected is gone.
+[on.pick]
+args = ["id"]
+do = [ { set = { sel = "=id", book = "" } } ]
+
+# The arrow of a shelf (or Right and Left) opens or shuts it. The selected shelf may lie in the one that shuts: then the shut one takes the selection,
+# as in a file manager, because the selected shelf would be out of sight.
+[on.toggle]
+args = ["id"]
+do = [
+  { set = { opened = "=toggle(opened, id)" } },
+  { if = '=not contains(opened, id) and contains(find(shelves, "id", sel).path, id)', then = [ { set = { sel = "=id", book = "" } } ] },
+]
+
+# One click on a book selects it, a double-click (or Enter) selects it and opens the preview.
+[on.choose]
+args = ["id"]
+do = [ { set = { book = "=id" } } ]
+
+[on.look]
+args = ["id"]
+do = [ { set = { book = "=id", preview = true } } ]
+
+[on.preview]
+do = [ { set = { preview = "=not preview" } } ]
+
+[on.deselect]
+do = [ { set = { book = "" } } ]

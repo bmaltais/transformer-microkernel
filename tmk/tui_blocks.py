@@ -8,7 +8,7 @@ draw by themselves (display, meters, chart) is one rich Text for the width it ha
 
 Large figures are a 3 row font of box lines (BIG), shown when the window says there is room (`roomy`) and the figure fits with a column to spare, else bold text.
 Meters are bars of eighth blocks that flow into columns when there are many; charts are braille area/line plots with a scale on the left (btop's
-look), or horizontal bars. Text from outside passes `clean` before it is drawn."""
+look), or horizontal bars. A tree is a one column table with an arrow, an icon glyph and a label per item (`Tree`), the same keys and clicks as the page's: it keeps its cursor, scroll and focus when the app sends a new frame. Text from outside passes `clean` before it is drawn."""
 
 from __future__ import annotations
 
@@ -24,13 +24,16 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.content import Content
 from textual.coordinate import Coordinate
+from textual.geometry import Offset
+from textual.layout import Layout, WidgetPlacement
+from textual.layouts.horizontal import HorizontalLayout
 from textual.message import Message
 from textual.widgets import Button, Checkbox, DataTable, Input, Label, Select, Static
 
 from .panels import Paint, caption, clean, num, short
 
 MAX_CHARS = 20000     # per text block: a runaway output must not freeze the screen
-CAP = {"card": 12, "window": 20}   # rows a table shows before it scrolls
+CAP = {"card": 12, "window": 16}   # rows a table shows before it scrolls
 EIGHTHS = " ▏▎▍▌▋▊▉"
 MIN_BAR = 3                             # the narrowest bar of a meter
 HEIGHTS = {"s": 3, "m": 5, "l": 8}      # chart rows when there is room
@@ -52,12 +55,13 @@ def clip(s: str) -> str:
 
 
 class Activate(Message):
-    """A block was used: its `ref`, the `item` of a buttons block, the `row` of a table, the `values` of a form (or a table row's cells). A table row
-    also says whether it was `open`ed (double-click, Enter) and the `rev` of the frame it was on (None: the one the window shows now)."""
+    """A block was used: its `ref`, the `item` of a buttons block or a tree, the `row` of a table, the `values` of a form (or a table row's cells). A table row or a
+    tree item also says what was done (`act`: "click", "open" for a table row double-clicked or entered, "toggle" for a tree item's arrow) and the `rev` of the frame
+    it was on (None: the one the window shows now)."""
 
-    def __init__(self, ref, item=None, values=None, row=None, open=False, rev=None):
+    def __init__(self, ref, item=None, values=None, row=None, act="click", rev=None):
         super().__init__()
-        self.ref, self.item, self.values, self.row, self.open, self.rev = ref, item, values, row, open, rev
+        self.ref, self.item, self.values, self.row, self.act, self.rev = ref, item, values, row, act, rev
 
 
 # ---- text drawn for its width ------------------------------------------------------------------------------------------------------
@@ -328,6 +332,15 @@ class Tile(Static):
     def focus_on_click(self) -> bool:
         return False
 
+    def on_mouse_down(self, event):      # the pressed look (`.tile.-down`), until the button comes up or the pointer leaves
+        self.add_class("-down")
+
+    def on_mouse_up(self, event):
+        self.remove_class("-down")
+
+    def on_leave(self, event):
+        self.remove_class("-down")
+
     def on_click(self, event):
         event.stop()
         self.action_press()
@@ -341,39 +354,74 @@ class Tile(Static):
             self.tiles.tiles[to].focus()
 
 
+def stack_rows(rows):
+    """The placements of `rows` (each the placements of a Horizontal layout of one row), one under another."""
+    placements, y = [], 0
+    for row in rows:
+        placements += WidgetPlacement.translate(row, Offset(0, y))
+        y += WidgetPlacement.get_bounds(row).height
+    return placements
+
+
+class WrapLayout(Layout):
+    """Children at their own width, from the left, to a new row when the next does not fit. One Horizontal layout puts them all in a line (each is as wide as itself:
+    `width: auto`), and the line is cut into rows, each moved back to the left."""
+    name = "wrap"
+
+    def arrange(self, parent, children, size, greedy=True):
+        parent.pre_layout(self)
+        rows, shifts = [], []
+        for put in HorizontalLayout().arrange(parent, children, size, False):
+            if not rows or put.region.right + put.margin.right - shifts[-1] > size.width:      # (the next one does not fit)
+                rows.append([])
+                shifts.append(put.region.x - put.margin.left)
+            rows[-1].append(put)
+        return stack_rows([WidgetPlacement.translate(row, Offset(-shift, 0)) for row, shift in zip(rows, shifts, strict=True)])
+
+
 class Tiles(Vertical):
-    """The buttons block: rows of Tiles, `columns` to a row, an item's `span` of them wide."""
+    """The buttons block: rows of Tiles, `columns` to a row, an item's `span` of them wide. `align: "left"` gives each its own width, packed from the left and
+    wrapping (the columns and spans do not count; up and down do not move between rows), and `variant: "flat"` draws no box until hover or focus."""
     btype = "buttons"
 
     def __init__(self, b, ref=None):
-        cols, tiles, rows, used = min(max(int(b.get("columns") or 1), 1), 12), [], [], []
+        self.left = b.get("align") == "left"
+        cols, tiles, rows, used = (len(b["items"]) if self.left else min(max(int(b.get("columns") or 1), 1), 12)), [], [], []
         for n, it in enumerate(b["items"]):
             span = min(max(int(it.get("span") or 1), 1), cols)
             if not rows or used[-1] + span > cols:
                 rows.append([])
                 used.append(0)
             t = Tile(it, n)
-            t.styles.width = f"{span}fr"
+            if not self.left:
+                t.styles.width = f"{span}fr"
             rows[-1].append(t)
             tiles.append(t)
             used[-1] += span
         for r, u in zip(rows, used, strict=True):
-            if u < cols:      # a short row keeps the columns of the others
+            if u < cols and not self.left:      # a short row keeps the columns of the others
                 gap = Static(classes="tgap")
                 gap.styles.width = f"{cols - u}fr"
                 r.append(gap)
-        super().__init__(*[Horizontal(*r, classes="trow") for r in rows], classes="blk tiles")
+        super().__init__(*(tiles if self.left else [Horizontal(*r, classes="trow") for r in rows]), classes="blk tiles")
         self.b, self.ref, self.roomy, self.cols, self.tiles = b, ref, False, cols, tiles
+        self.set_class(self.left, "-left")
+        self.set_class(b.get("variant") == "flat", "-flat")
         for t in tiles:
             t.tiles = self
 
+    @property
+    def layout(self) -> Layout:
+        return WrapLayout() if self.left else super().layout
+
     def accepts(self, b) -> bool:
-        return len(b["items"]) == len(self.b["items"]) and b.get("columns") == self.b.get("columns") \
+        return len(b["items"]) == len(self.b["items"]) and b.get("columns") == self.b.get("columns") and (b.get("align") == "left") == self.left \
             and [i.get("span") for i in b["items"]] == [i.get("span") for i in self.b["items"]]
 
     def set_block(self, b):
         if b != self.b:
             self.b = b
+            self.set_class(b.get("variant") == "flat", "-flat")
             for t, it in zip(self.tiles, b["items"], strict=False):
                 t.set_item(it)
 
@@ -389,17 +437,69 @@ class Tiles(Vertical):
 
 
 # ---- tables, forms, one button -----------------------------------------------------------------------------------------------------
-class Rows(DataTable):
+def edge_key(table, event, count: int) -> bool:
+    """Home and End of a table with `count` rows: the cursor goes to the first and last one (DataTable's own are a scroll sideways). True when the key was taken."""
+    if event.key not in ("home", "end") or not count:
+        return False
+    event.stop()
+    table.move_cursor(row=0 if event.key == "home" else count - 1)
+    return True
+
+
+class Listing(DataTable):
+    """What a table block and a tree block share: a list of rows with a cursor, drawn in a window or in a card. In a card the cursor is always drawn, as it always was. In a
+    window (`windowed`) it is drawn only while the list has the focus: a list that has none shows just the row `selected` (and a cursor on the first row of a list with no
+    selection would look like one), and keeps the room for a horizontal scrollbar, which would otherwise cover its last row."""
+
+    def __init__(self, **kw):
+        super().__init__(cursor_type="row", **kw)
+        self.cap, self.lines, self.in_window, self.rev_of = CAP["card"], 0, False, lambda: None
+
+    def windowed(self, rev_of):
+        """The list of a window: `rev_of()` is the rev of the frame it shows, and the cursor shows only with the focus."""
+        self.cap, self.rev_of, self.in_window = CAP["window"], rev_of, True
+        self.show_cursor = self.has_focus
+        self.fit(self.lines)
+
+    def focus_on_click(self) -> bool:
+        return not self.in_window      # (a click gives the focus itself, after it moved the cursor: showing the cursor scrolls to it, and the row under the pointer would go)
+
+    def on_focus(self, event=None):
+        if self.in_window:
+            self.show_cursor = True
+
+    def on_blur(self, event=None):
+        if self.in_window:
+            self.show_cursor = False
+
+    def fit(self, lines: int):
+        """Height for `lines` rows (the header counts), at most `cap`, and one more when the list is wider than its place and has a scrollbar along the bottom."""
+        self.lines = lines
+        self.styles.height = min(lines, self.cap) + (1 if self.show_horizontal_scrollbar else 0)
+
+    def watch_show_horizontal_scrollbar(self, shown: bool):
+        if self.lines:
+            self.fit(self.lines)
+
+    def set_block(self, b):
+        if b != self.b:
+            self.reload(b)
+
+    def set_roomy(self, roomy: bool):
+        self.roomy = roomy
+
+
+class Rows(Listing):
     """A table block: cells are literal text. The first click of a chain runs the one-click callback
     (on_select, or on_row when activate is "click"), the second the double-click one (on_open, or on_row otherwise) for the row the first
     click was on, with the rev the first click saw, as in the browser; Enter runs on_open if there is one, else the one-click callback, and Space the other way round.
-    The row `selected` is drawn in bold accent ink (underlined too when the look has no accent), and the cursor goes to it when another row is selected. A new block
+    The row `selected` is drawn in bold accent ink (underlined too when the look has no accent), and the cursor goes to it when another row is selected. Home and End go to the first and last row. A new block
     of the same columns refills the table and keeps the cursor row and the scroll position. `rev_of()` is the rev of the frame shown (set by a window)."""
     btype = "table"
 
-    def __init__(self, b, ref=None, cap=CAP["card"]):
-        super().__init__(cursor_type="row", classes="blk")
-        self.ref, self.b, self.cap, self.roomy, self.seen, self.rev_of = ref, b, cap, False, None, lambda: None
+    def __init__(self, b, ref=None):
+        super().__init__(classes="blk")
+        self.ref, self.b, self.roomy, self.seen = ref, b, False, None
         self.add_columns(*[Text(clean(c)) for c in b["columns"]])
         self.fill(b)
         if b.get("selected") is not None:
@@ -407,9 +507,11 @@ class Rows(DataTable):
 
     def fill(self, b):
         p = Paint(getattr(self.app, "ink", None) if self.is_attached else None)
+        for col in self.columns.values():      # (a column only ever grows: clear() keeps what the old rows made of it, and a table whose cells got shorter would stay wide)
+            col.content_width = col.label.cell_len
         for i, row in enumerate(b["rows"]):
             self.add_row(*[self.cell(c, p) if i == b.get("selected") else Text(clean(c)) for c in row], key=str(i))
-        self.styles.height = min(len(b["rows"]) + 1, self.cap)
+        self.fit(len(b["rows"]) + 1)
 
     @staticmethod
     def cell(c, p):
@@ -428,10 +530,6 @@ class Rows(DataTable):
 
     def accepts(self, b) -> bool:
         return b["columns"] == self.b["columns"]
-
-    def set_block(self, b):
-        if b != self.b:
-            self.reload(b)
 
     @staticmethod
     def chosen(b):
@@ -454,16 +552,13 @@ class Rows(DataTable):
         if at is None or not other:      # the cursor brings its row into sight after the next refresh: not when the person scrolled away from it
             self.call_after_refresh(self.scroll_to, y=top, animate=False)
 
-    def set_roomy(self, roomy: bool):
-        self.roomy = roomy
-
     def live(self) -> bool:
         return any(self.b.get(k) for k in ("on_row", "on_select", "on_open"))
 
     def activate(self, i, open, rev=None, row=None):
         row = self.b["rows"][i] if row is None else row
         self.post_message(Activate(self.ref, values={**{str(k): v for k, v in enumerate(row)}, **dict(zip(self.b["columns"], row, strict=False))},
-                                   row=i, open=open, rev=self.rev_of() if rev is None else rev))
+                                   row=i, act="open" if open else "click", rev=self.rev_of() if rev is None else rev))
 
     def on_data_table_row_selected(self, event: DataTable.RowSelected):
         event.stop()      # Enter (on_click takes the clicks)
@@ -472,6 +567,8 @@ class Rows(DataTable):
             self.activate(i, "on_open" in self.b)
 
     def on_key(self, event):
+        if edge_key(self, event, len(self.b["rows"])):
+            return
         if event.key == "space" and self.live() and self.b["rows"]:
             event.stop()
             self.activate(self.cursor_row, "on_select" not in self.b)
@@ -480,10 +577,12 @@ class Rows(DataTable):
         meta = event.style.meta
         i = meta.get("row", -1) if meta else -1
         if not self.live() or not 0 <= i < len(self.b["rows"]):
+            self.focus()
             return      # the header, and a table that calls nothing: the base class
         event.prevent_default()
         event.stop()
         self.move_cursor(row=i, scroll=False)      # the row is in sight: the list stays where it is under the pointer
+        self.focus()
         one, two = "on_select" in self.b or self.b.get("activate") == "click", "on_open" in self.b or bool(self.b.get("on_row")) and self.b.get("activate") != "click"
         seen, self.seen = self.seen, None
         if event.chain == 2:      # the row the person first pointed at, on the frame they saw; nothing when the first click was not on this table
@@ -493,6 +592,135 @@ class Rows(DataTable):
             self.seen = (i, self.b["rows"][i], self.rev_of(), time.monotonic())
             if one:
                 self.activate(i, False)
+
+
+# the icon of a tree item as one plain cell wide glyph, by the names of ui_schema.TREE_ICONS (the page draws each as an SVG: tmk/web/app.js)
+GLYPHS = {"folder": "■", "folder-open": "□", "file": "▪", "text": "≡", "image": "▣", "audio": "♪", "video": "▶", "code": "{", "archive": "▤", "app": "◆", "home": "⌂",
+          "star": "★", "search": "◎", "settings": "☼", "trash": "×", "warning": "!"}
+
+
+class Tree(Listing):
+    """A tree block: one column of rows (indent, an arrow for a parent, the item's icon glyph, its label) in a table that has no header. The app keeps what is open
+    (the frame holds only the items in sight), so a click on the arrow only asks. The row `selected` is drawn in bold accent ink as a table's, and the cursor goes
+    to it when another item is selected. The keys are those of the WAI-ARIA tree pattern: Up, Down, Home, End move the cursor only; Enter and Space act on the item
+    (`act`: "click", or "toggle" when there is no on_click and the item is a parent); Right opens a shut parent, else goes to the first child; Left shuts an open parent,
+    else goes to the parent. A click on the arrow toggles, one on the rest of the row acts as Enter does. A new block keeps the cursor on the same id (else on the
+    nearest item above it) and the scroll position. `rev_of()` is the rev of the frame shown (set by a window)."""
+    btype = "tree"
+
+    def __init__(self, b, ref=None):
+        super().__init__(show_header=False, cell_padding=0, classes="blk")
+        self.ref, self.b, self.roomy, self.width, self.placed = ref, b, False, 0, False
+        self.fill(b)
+
+    def line(self, it, width, p=None, icons=False):
+        """The text of an item: indent, arrow, icon, label, cut to `width` and padded to it, so that the cursor's bar covers the row."""
+        parent, glyph = "expanded" in it, GLYPHS.get(it.get("icon"), "")
+        t = f"{'▾' if it.get('expanded') else '▸'} " if parent else ""
+        t += f"{glyph + ' ' if glyph else '  ' if icons else ''}{clean(it['label'])}"      # (when another item has an icon, one with none leaves its place, so the labels line up)
+        text = Text.assemble("  " * it.get("depth", 0) + ("" if parent else "  "), Rows.cell(t, p) if p is not None else t)      # (a leaf has no arrow, and the indent and the arrow's place have no style: an underline would run in from the edge)
+        text.truncate(max(width, 1), overflow="ellipsis")
+        return Text.assemble(text, " " * (width - text.cell_len))
+
+    def fill(self, b):
+        self.width = self.scrollable_content_region.width if self.is_attached else 0
+        self.clear(columns=True)
+        self.add_column("", width=max(self.width, 1))
+        p = Paint(getattr(self.app, "ink", None) if self.is_attached else None)
+        icons = any(it.get("icon") in GLYPHS for it in b["items"])
+        for i, it in enumerate(b["items"]):
+            self.add_row(self.line(it, self.width, p if i == b.get("selected") else None, icons), key=str(i))
+        self.fit(len(b["items"]) or 1)
+
+    def on_mount(self):
+        self.redraw()
+
+    def on_resize(self, event=None):
+        if self.scrollable_content_region.width != self.width:
+            self.reload(self.b)
+
+    def redraw(self):
+        self.reload(self.b)
+
+    def accepts(self, b) -> bool:
+        return True
+
+    @staticmethod
+    def chosen(b):
+        """The id of the selected item, wherever it is now (None: none is)."""
+        at = b.get("selected")
+        return b["items"][at]["id"] if at is not None else None
+
+    def reload(self, b):
+        """The items of `b`, the cursor on the item it was on (else on the nearest one above it that is still there, else the first), the scroll where it was; the cursor goes to the
+        selected item when another one is selected now."""
+        old, row, top, seen = self.b["items"], self.cursor_row, self.scroll_y, self.size.height > 0      # (before it has a size, a cursor would scroll a view of no height)
+        other = self.chosen(b) != self.chosen(self.b) or seen and not self.placed      # (the first time it has a size, the cursor goes to the selected item)
+        self.placed = self.placed or seen
+        self.b = b
+        self.fill(b)
+        now = {it["id"]: n for n, it in enumerate(b["items"])}
+        at = b.get("selected")
+        if b["items"]:
+            keep = next((now[old[n]["id"]] for n in range(min(row, len(old) - 1), -1, -1) if old[n]["id"] in now), 0) if old else 0
+            self.move_cursor(row=keep, animate=False, scroll=seen)
+            if not seen:
+                return
+            self.scroll_to(y=top, animate=False)
+            if at is not None and other:      # another item is selected: the cursor goes there (and scrolls to it if it is out of sight)
+                self.move_cursor(row=at)
+        if not other:      # the cursor brings its row into sight after the next refresh: not when the person scrolled away from it
+            self.call_after_refresh(self.scroll_to, y=top, animate=False)
+
+    def act(self, i, act):
+        """What the item's own callback is: `act`, or the one Enter and a click do: "click" with an on_click, else "toggle" of a parent that has an on_toggle. Posts it."""
+        it = self.b["items"][i]
+        if act is None:
+            act = "click" if self.b.get("on_click") else "toggle" if self.b.get("on_toggle") and "expanded" in it else None
+        if act and self.b.get("on_" + act) and (act == "click" or "expanded" in it):
+            self.post_message(Activate(self.ref, item=i, act=act, rev=self.rev_of()))
+
+    def on_data_table_row_selected(self, event: DataTable.RowSelected):
+        event.stop()      # Enter
+        if int(event.row_key.value) < len(self.b["items"]):
+            self.act(int(event.row_key.value), None)
+
+    def on_key(self, event):
+        items, i = self.b["items"], self.cursor_row
+        if not items or i >= len(items):
+            return
+        it, depth = items[i], items[i].get("depth", 0)
+        if event.key == "space":
+            event.stop()
+            self.act(i, None)
+        elif edge_key(self, event, len(items)):      # the first and last item
+            pass
+        elif event.key in ("right", "left"):
+            event.stop()
+            if event.key == "right":
+                if it.get("expanded") is False:
+                    self.act(i, "toggle")
+                elif it.get("expanded") and i + 1 < len(items) and items[i + 1].get("depth", 0) > depth:
+                    self.move_cursor(row=i + 1)
+            elif it.get("expanded"):
+                self.act(i, "toggle")
+            else:
+                parent = next((n for n in range(i - 1, -1, -1) if items[n].get("depth", 0) < depth), None)
+                if parent is not None:
+                    self.move_cursor(row=parent)
+
+    def on_click(self, event):
+        meta = event.style.meta
+        i = meta.get("row", -1) if meta else -1
+        if not 0 <= i < len(self.b["items"]):
+            self.focus()
+            return
+        event.prevent_default()
+        event.stop()
+        self.move_cursor(row=i, scroll=False)      # the row is in sight: the list stays where it is under the pointer
+        self.focus()
+        depth = self.b["items"][i].get("depth", 0)
+        self.act(i, "toggle" if 2 * depth <= event.x < 2 * depth + 2 and "expanded" in self.b["items"][i] and self.b.get("on_toggle") else None)
 
 
 class Btn(Button):
@@ -606,10 +834,11 @@ def make_card(ev) -> Vertical:
 
 
 BUILDERS = {"text": TextBlock, "display": Display, "meters": Meters, "chart": Chart, "buttons": Tiles, "table": Rows, "form": Form, "button": Btn,
-            "image": image_block, "html": Notice}
+            "image": image_block, "html": Notice, "tree": Tree}
 
 CSS = """
 .blk { width: 1fr; height: auto; }
+Tree { scrollbar-gutter: stable; }
 .trow { height: auto; }
 .tile { height: 1; margin: 0 1 0 0; content-align: center middle; text-align: center; background: $tmk-raised; color: $tmk-fg; text-style: $tmk-tile-style; }
 .tgap { height: 1; }
@@ -622,6 +851,15 @@ CSS = """
 .tile.-dim { color: $tmk-dim; text-style: $tmk-dim-style; }
 .tiles.-tall .tile { height: 3; }
 .tiles.-tall .trow { margin-bottom: 1; }
+.tiles.-left .tile { width: auto; padding: 0 1; }
+.tiles.-left.-tall .tile { margin: 0 1 1 0; height: 1; }
+/* flat: the label alone on the column's own background; hover is a faint fill, pressed a stronger one, focus the same bar as a boxed tile has */
+.tiles.-flat .tile { background: transparent; }
+.tiles.-flat .tile:hover { background: $tmk-raised; }
+.tiles.-flat .tile.-down { background: $tmk-line; }
+.tiles.-flat .tile:focus { background: $tmk-chip-bg; }
+.tiles.-flat.-tall .tile { height: 1; }
+.tile.-down { background: $tmk-line; }
 /* the terminal's own colours have no raised shade to fill a tile with, and a reverse bar is no tile: a bordered box, whose label is the default colour on
    the default background and the border the one grey the lines have, shows on a dark and on a light terminal alike */
 Screen.-plain .tile { height: 3; border: round $tmk-line; padding: 0; }
@@ -629,4 +867,11 @@ Screen.-plain .tile:hover { background: $tmk-raised; border: round $tmk-fg; }
 Screen.-plain .tile:focus { border: heavy $tmk-fg; }
 Screen.-plain .tgap { height: 3; }
 Screen.-plain .tiles.-tall .trow { margin-bottom: 0; }
+Screen.-plain .tiles.-left.-tall .tile { height: 3; margin: 0 1 0 0; }
+Screen.-plain .tiles.-flat .tile { height: 1; border: none; }
+Screen.-plain .tiles.-flat.-left.-tall .tile { height: 1; margin: 0 1 1 0; }
+Screen.-plain .tiles.-flat .tile:hover { background: ansi_default; text-style: underline; }
+Screen.-plain .tiles.-flat .tile.-down { text-style: underline reverse; }
+Screen.-plain .tiles.-flat .tile:focus { text-style: $tmk-tile-focus; }
+Screen.-plain .tiles.-flat .tgap { height: 1; }
 """

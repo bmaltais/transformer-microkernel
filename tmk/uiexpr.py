@@ -11,7 +11,7 @@ A number past 1e15 becomes a float, a result that is not finite is an error, so 
 
 Functions: abs min max round clamp(x, lo, hi) floor ceil int num str len sum | fmt(x, digits) bytes(x) pct(x[, digits]) dur(seconds) clock(t[, "%H:%M:%S"]) |
 upper lower strip replace(s, a, b) split(s, sep) join(list[, sep]) contains(x, y) startswith(s, p) slice(x, a[, b]) pad(s, n) (n < 0 pads on the left) |
-push(list, item, max) col(rows, i) sort(rows, i[, desc]) filter(rows, i, text) (i: a column number, or a key for rows that are objects) get(x, key[, default]) keys(dict) if_none(x, d).
+push(list, item, max) toggle(list, x) col(rows, i) sort(rows, i[, desc]) filter(rows, i, text) find(rows, i, x) (i: a column number, or a key for rows that are objects) get(x, key[, default]) keys(dict) if_none(x, d).
 str(0.1 + 0.2) is "0.3" (15 significant digits). Functions return new values and never change their arguments.
 
 Bounds: source 500 characters, depth 40, text 8,192 characters, lists 1,000 items, and a value an expression makes is at most MAX_VALUE values counted as a
@@ -426,7 +426,7 @@ class _Eval:
 
     def n_Compare(self, n):
         left = self.value(n.left)
-        for op, c in zip(n.ops, n.comparators):
+        for op, c in zip(n.ops, n.comparators, strict=True):
             right, t = self.value(c), type(op)
             if t is ast.Eq:
                 ok = _same(self, left, right)
@@ -697,6 +697,32 @@ def _filter(e, rows, i, text):
     return rows if not text else [r for r in rows if isinstance(_cell(r, i), (str, int, float)) and text in _txt(_cell(r, i)).lower()]
 
 
+def _toggle(e, x, item):
+    """The list without `item` when it holds it (every item equal to it, by the language's own ==), else the list with `item` at its end: an open
+    and close in one call. None is an empty list; None as the item changes nothing, as no list holds None for a compare."""
+    x = _list(x, "toggle")
+    e.spend(len(x))
+    if item is None:
+        return e.fuel.made(x)
+    kept = [v for v in x if not _same(e, item, v)]
+    if len(kept) == len(x):
+        if len(x) >= MAX_LIST:
+            raise ExprError(f"a list is at most {MAX_LIST} items")
+        kept = [*x, item]
+    return e.fuel.made(kept)
+
+
+def _find(e, rows, key, value):
+    """The first row whose `key` (a column number for a row that is a list, a key for an object) equals `value`, else None: a row that has no such
+    column, a list that is None and a value that is None find nothing (a missing value is no id)."""
+    rows = _list(rows, "find")
+    e.spend(len(rows))
+    if key is None or value is None:
+        return None
+    key = _col_of(key, "find")
+    return next((r for r in rows if _same(e, _cell(r, key), value)), None)
+
+
 def _get(e, x, key, default=None):
     if isinstance(x, dict):
         v = x.get(key) if isinstance(key, str) else None
@@ -724,6 +750,6 @@ FUNCS = {
     "clock": (_clock, 1, 2), "upper": (_case("upper", str.upper), 1, 1), "lower": (_case("lower", str.lower), 1, 1),
     "strip": (_case("strip", str.strip), 1, 1), "replace": (_replace, 3, 3), "split": (_split, 2, 2), "join": (_join, 1, 2),
     "contains": (_contains, 2, 2), "startswith": (_startswith, 2, 2), "slice": (_slice, 2, 3), "pad": (_pad, 2, 2), "push": (_push, 3, 3),
-    "col": (_col, 2, 2), "sort": (_sort, 2, 3), "filter": (_filter, 3, 3), "get": (_get, 2, 3), "keys": (_keys, 1, 1),
+    "col": (_col, 2, 2), "sort": (_sort, 2, 3), "filter": (_filter, 3, 3), "toggle": (_toggle, 2, 2), "find": (_find, 3, 3), "get": (_get, 2, 3), "keys": (_keys, 1, 1),
     "if_none": (lambda e, x, d: d if x is None else x, 2, 2),
 }

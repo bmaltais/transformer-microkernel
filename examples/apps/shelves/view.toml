@@ -1,0 +1,68 @@
+# A toolbar over three columns and a status line. Blocks before the first `pane` fill the width; each `pane` opens a column of 12 parts,
+# and the blocks after it stack in it. `flat` buttons have no box until you point at them, `left` packs them from the left.
+
+[[view]]
+type = "buttons"
+variant = "flat"
+align = "left"
+items = [
+  { label = '="Hide preview" if preview else "Preview"', on_click = { on = "preview" } },
+  { label = "Deselect", on_click = { on = "deselect" } },
+]
+
+# The shelves. The app keeps the whole list and the ids of the open ones; the window leaves out what lies in a shut shelf. `expanded` makes a shelf a parent
+# (a shelf without `group` gives None: a leaf).
+[[view]]
+type = "pane"
+span = 3
+
+[[view]]
+type = "tree"
+items = { each = "=shelves", item = { id = "=it.id", label = "=it.name", depth = "=len(it.path)", icon = '="folder-open" if contains(opened, it.id) else "folder"', expanded = "=contains(opened, it.id) if it.group else None" } }
+selected = "=sel"
+on_click = { on = "pick", with = [ "=id" ] }
+on_toggle = { on = "toggle", with = [ "=id" ] }
+
+# The books of the selected shelf. The table takes the width the preview leaves: a span may be an expression.
+[[view]]
+type = "pane"
+span = '=6 if preview else 9'
+
+[[view]]
+type = "table"
+columns = [ "Title", "Author" ]
+rows = { each = '=find(shelves, "id", sel).books', item = { id = "=it.id", cells = [ "=it.title", "=it.author" ] } }
+selected = "=book"
+on_select = { on = "choose", with = [ "=id" ] }
+on_open = { on = "look", with = [ "=id" ] }
+
+# The preview. A column that is not shown is not worked out, and `find` gives None for no book, so these need no check of their own.
+[[view]]
+type = "pane"
+span = 3
+show = "=preview"
+
+[[view]]
+type = "display"
+text = '=find(find(shelves, "id", sel).books, "id", book).title'
+sub = '=find(find(shelves, "id", sel).books, "id", book).author + ", " + str(find(find(shelves, "id", sel).books, "id", book).year)'
+show = "=book"
+
+[[view]]
+type = "text"
+text = '=find(find(shelves, "id", sel).books, "id", book).note'
+show = "=book"
+
+[[view]]
+type = "text"
+text = "Select a book to preview it."
+tone = "dim"
+show = "=not book"
+
+[[view]]
+type = "pane"
+span = 12
+
+[[view]]
+type = "text"
+text = '=find(shelves, "id", sel).name + ": " + str(len(find(shelves, "id", sel).books)) + " books" + (", " + find(find(shelves, "id", sel).books, "id", book).title + " selected" if book else "")'

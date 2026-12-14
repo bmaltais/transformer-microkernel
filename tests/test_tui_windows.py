@@ -14,12 +14,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 pytest.importorskip("textual")
 from rich.cells import cell_len
 from rich.style import Style
-from test_desktop import World, tables_app
+from test_desktop import World, panes_app, tables_app, trees_app
 from test_tui import FakeCockpit, home, run, until  # noqa: F401
 from textual import events
 from textual.widgets import Button, DataTable, Input
 
-from tmk import panels, tui, tui_blocks, tui_windows
+from tmk import panels, tui, tui_blocks, tui_windows, ui_schema
 from tmk.style import parse_setting
 
 G = 2 ** 30
@@ -228,7 +228,8 @@ def test_a_frame_updates_widgets_in_place_and_keeps_the_caret_the_half_typed_fie
             field.focus()
             await settle(pilot, 0.05)
             await pilot.press("f", "i")
-            cpu = lambda: p.query(tui_blocks.Display).first().b["text"]
+            def cpu():
+                return p.query(tui_blocks.Display).first().b["text"]
             old = cpu()
             for t in range(3):
                 w.sources.values["host.cpu"] = {**HOST["host.cpu"], "total": 90.0 + t, "cores": [90.0, 20.0, 30.0, 40.0]}
@@ -438,7 +439,8 @@ def test_a_figure_keeps_a_column_free_and_a_meter_gives_its_text_what_it_needs_a
     wid = max(map(len, big))
     d = tui_blocks.Display({"type": "display", "text": "75%"})
     d.roomy = True
-    drawn = lambda width, ink=None: d.draw(width, panels.Paint(ink)).plain.split("\n")
+    def drawn(width, ink=None):
+        return d.draw(width, panels.Paint(ink)).plain.split("\n")
     assert drawn(wid + 1) == [r.ljust(wid + 1) for r in big]                  # with a column to spare: the large figure
     assert drawn(wid) == ["75%".ljust(wid)]                                   # with none: bold text, so the next block's figure is not read as more digits
     m = tui_blocks.Meters({"type": "meters", "items": [{"label": "Disk", "value": 0.5, "text": "500 GB / 1000 GB"}, {"label": "Mem", "value": 0.2, "text": "6.0 GB / 16 GB"}]})
@@ -540,7 +542,8 @@ def test_going_narrow_or_opening_a_panel_and_back_leaves_every_window_where_it_w
             sysmon.focus()
             await pilot.press("ctrl+left")                            # a snapped window comes back as a half, not as what the narrow screen made of it
             await settle(pilot, 0.1)
-            boxes = lambda: {p.wname: (p.region.x, p.region.y, p.region.width, p.region.height) for p in (calc, sysmon)}
+            def boxes():
+                return {p.wname: (p.region.x, p.region.y, p.region.width, p.region.height) for p in (calc, sysmon)}
             before = boxes()
             await pilot.resize_terminal(70, 20)
             await until(pilot, lambda: calc.region.width <= 70 and app.screen.has_class("-compact"), "the narrow screen")
@@ -579,8 +582,10 @@ def test_a_config_look_or_open_older_than_one_already_applied_is_ignored(world):
     async def go():
         async with desktop(w) as (app, pilot):
             snap = w.desk.snapshot()
-            keys = lambda f7: {**snap["config"], "keys": {**snap["config"]["keys"], "f7": f7}}
-            send = lambda **m: app.post_message(tui.Incoming("desk", m))
+            def keys(f7):
+                return {**snap["config"], "keys": {**snap["config"]["keys"], "f7": f7}}
+            def send(**m):
+                return app.post_message(tui.Incoming("desk", m))
             send(type="config", gen=10, config=keys("app:calc"), apps=snap["apps"])
             await until(pilot, lambda: app.gen == 10 and "f7" in [k.key for k in app.query(tui.Key)], "the newer config")
             send(type="config", gen=9, config=keys("none"), apps=snap["apps"])      # an older one that arrives late
@@ -793,9 +798,11 @@ def test_the_web_mark_follows_the_desktop_in_an_open_a_snapshot_and_a_frame(worl
     async def go():
         async with desktop(w) as (app, pilot):
             p, win = pane(app, "calc"), w.desk.snapshot()["windows"][0]
-            marked = lambda: "web" in str(p.border_subtitle)
+            def marked():
+                return "web" in str(p.border_subtitle)
             assert not marked()
-            send = lambda **m: app.post_message(tui.Incoming("desk", m))
+            def send(**m):
+                return app.post_message(tui.Incoming("desk", m))
             send(type="frame", win=p.wid, frame={**p.frame, "rev": p.rev + 1}, trust="web")
             await until(pilot, marked, "the mark from a frame")
             send(type="frame", win=p.wid, frame={**p.frame, "rev": p.rev + 1}, trust="")
@@ -814,8 +821,10 @@ def test_a_window_with_requests_out_says_so_in_its_border_and_a_message_that_arr
     async def go():
         async with desktop(w) as (app, pilot):
             p, win = pane(app, "calc"), w.desk.snapshot()["windows"][0]
-            says = lambda: str(p.border_subtitle)
-            send = lambda **m: app.post_message(tui.Incoming("desk", m))
+            def says():
+                return str(p.border_subtitle)
+            def send(**m):
+                return app.post_message(tui.Incoming("desk", m))
             assert "brain" not in says()
             send(type="busy", seq=3, apps={"calc": 2, "other": 1})
             await until(pilot, lambda: "waiting for a brain (2)" in says(), "the mark")
@@ -835,7 +844,8 @@ def test_in_the_terminals_own_colours_a_tile_is_a_bordered_box_and_on_a_palette_
 
     async def go():
         async with desktop(w, size=(100, 24)) as (app, pilot):      # a window that is not tall: the palette's tile is one row
-            tile = lambda: next(t for t in app.query(tui_blocks.Tile) if str(t.content) == "7")
+            def tile():
+                return next(t for t in app.query(tui_blocks.Tile) if str(t.content) == "7")
             await until(pilot, lambda: tile().region.height == 3, "the plain tiles")
             assert tile().styles.border.top[0] == "round" and "reverse" not in str(tile().styles.text_style)      # the label is the default colour on the default one
             tile().focus()
@@ -865,14 +875,17 @@ def test_the_tables_of_a_window_run_on_the_clicks_their_keys_and_their_highlight
     w = world()
     w.ui.put_app("tables", tables_app(), "user")
     wid = w.desk.open("tables")
-    log = lambda: w.desk._wins[wid].inst.state["log"]
+    def log():
+        return w.desk._wins[wid].inst.state["log"]
 
     async def go():
         async with desktop(w) as (app, pilot):
             p = pane(app, "tables")
             a, b, c, d = p.query(tui_blocks.Rows)
-            rows = lambda tbl: [str(tbl.get_row_at(i)[0]) for i in range(tbl.row_count)]
-            click = lambda tbl, i, times=1: pilot.click(tbl, offset=(2, 1 + i), times=times)
+            def rows(tbl):
+                return [str(tbl.get_row_at(i)[0]) for i in range(tbl.row_count)]
+            def click(tbl, i, times=1):
+                return pilot.click(tbl, offset=(2, 1 + i), times=times)
 
             async def got(n, what):
                 await until(pilot, lambda: len(log()) >= n, what)
@@ -935,7 +948,8 @@ def test_the_selected_row_is_bold_accent_ink_underlined_when_there_is_no_accent_
     async def go():
         async with desktop(w) as (app, pilot):
             a, b = pane(app, "tables").query(tui_blocks.Rows)[:2]
-            cell = lambda tbl, i: tbl.get_row_at(i)[0]
+            def cell(tbl, i):
+                return tbl.get_row_at(i)[0]
             assert a.cursor_row == 0 and cell(a, 0).style.bold and cell(a, 0).style.underline and cell(a, 0).style.color is None      # the plain look
             assert not cell(a, 1).style and not cell(b, 0).style                                                                       # the others, and a table with no selected, as ever
             app.ink = THEMED
@@ -979,13 +993,218 @@ def test_selecting_a_row_of_a_long_table_leaves_the_list_where_it_is(world):
     run(go())
 
 
+def test_home_and_end_move_the_cursor_of_a_table_to_its_first_and_last_row_as_they_do_in_a_tree_and_do_nothing_to_an_empty_table(world):
+    w = world()
+    w.ui.put_app("long", {"title": "Long", "view": [{"type": "table", "columns": ["n", "m"], "rows": [[str(n), "x" * 40] for n in range(60)]}, {"type": "table", "columns": ["n"], "rows": []}]}, "user")
+    w.desk.open("long")
+
+    async def go():
+        async with desktop(w, size=(50, 30)) as (app, pilot):
+            t, empty = pane(app, "long").query(tui_blocks.Rows)
+            t.focus()
+            await pilot.press("end")
+            await until(pilot, lambda: t.cursor_row == 59, "the last row")
+            assert t.scroll_x == 0 and t.scroll_y > 0
+            await pilot.press("home")
+            await until(pilot, lambda: t.cursor_row == 0, "the first row")
+            assert t.scroll_y == 0
+            empty.focus()
+            await pilot.press("end", "home")
+    run(go())
+
+
+# ---- trees: the arrow toggles, the rest of the row acts, the keys of the WAI-ARIA pattern, updates that keep the cursor ---------------------------------
+def tree_world(world, **replace):
+    w = world()
+    w.ui.put_app("trees", {**trees_app(), **replace}, "user")
+    return w, w.desk.open("trees")
+
+
+def lines(tree):
+    return [tree.get_row_at(i)[0].plain.rstrip() for i in range(tree.row_count)]
+
+
+def test_a_tree_in_a_narrow_left_pane_draws_indent_arrows_icons_and_a_bar_that_covers_the_row(world):
+    w, wid = tree_world(world)
+
+    async def go():
+        async with desktop(w, size=(100, 30)) as (app, pilot):
+            p = pane(app, "trees")
+            tree = p.query_one(tui_blocks.Tree)
+            await until(pilot, lambda: tree.scrollable_content_region.width > 5 and tree.get_row_at(0)[0].cell_len == tree.scrollable_content_region.width, "the rows at the width")
+            assert lines(tree)[:6] == ["▾ ■ src", "  ▾ ■ app", "      { main", "      ▪ util", "      lib", "      f0"], lines(tree)      # (an unknown icon draws none, but its place is kept as another item has one; a leaf has no arrow)
+            def bold(i):
+                return any("bold" in str(sp.style) for sp in tree.get_row_at(i)[0].spans)
+            assert tree.cursor_row == 2 and bold(2) and not bold(3) and not bold(0)          # the selected one: bold accent ink (not its indent), and the cursor on it
+            assert all(sp.start >= 4 for sp in tree.get_row_at(2)[0].spans)          # (the indent of a depth 2 item is 4 cells: the ink starts after it, or an underline would run in from the edge)
+            assert tree.region.width < p.region.width // 2 and tree.styles.height.value == 16      # a left pane of its own; 16 rows, then it scrolls itself
+            assert all(tree.get_row_at(i)[0].cell_len == tree.scrollable_content_region.width for i in range(tree.row_count))      # the bar of the cursor covers the row
+            assert tui_blocks.GLYPHS.keys() == set(ui_schema.TREE_ICONS) and all(cell_len(g) == 1 for g in tui_blocks.GLYPHS.values())
+            w.desk.event(wid, w.win(wid)["frame"]["rev"], block=1, item=0, act="toggle")
+            await until(pilot, lambda: lines(tree)[0] == "▸ ■ src", "src shut")
+            assert [x.split()[-1] for x in lines(tree)] == ["src", "docs"]      # what is under it is out of the widget
+    run(go())
+
+
+def test_the_keys_of_a_tree_move_the_cursor_or_act_as_the_wai_aria_pattern_says(world):
+    w, wid = tree_world(world)
+
+    async def go():
+        async with desktop(w, size=(100, 30)) as (app, pilot):
+            tree = pane(app, "trees").query_one(tui_blocks.Tree)
+
+            def log():
+                return w.desk._wins[wid].inst.state["log"]
+            tree.focus()
+            await settle(pilot, 0.1)
+
+            async def key(name, cursor=None, n=None):
+                await pilot.press(name)
+                if n is not None:
+                    await until(pilot, lambda: len(log()) == n, f"{name} to act")
+                await settle(pilot, 0.1)
+                assert cursor is None or tree.cursor_row == cursor, (name, tree.cursor_row)
+            at = {x.split()[-1]: i for i, x in enumerate(lines(tree))}
+            await key("up", at["main"] - 1)
+            await key("down", at["main"])
+            await key("home", 0)
+            await key("end", tree.row_count - 1)
+            assert log() == []                                                         # moving the cursor asks for nothing
+            await key("home", 0)
+            await key("right", at["app"])                                              # an open parent: the first child (here, a parent: the cursor, no toggle)
+            await key("right", at["main"])
+            await key("right", at["main"])                                             # a leaf: nothing
+            assert log() == []
+            await key("left", at["app"])                                               # a leaf goes to its parent
+            await key("left", at["app"], 1)                                            # an open parent shuts
+            assert log() == [["flip", "app"]]
+            await key("left", 0)                                                       # a shut parent goes to its parent
+            await key("left", 0, 2)                                                    # a root that is open shuts
+            await key("left", 0)                                                       # a shut root: nothing
+            await key("right", 0, 3)                                                   # a shut parent opens, the cursor stays
+            assert [e[1] for e in log()] == ["app", "src", "src"] and tree.cursor_row == 0
+            await key("down", 1)
+            await key("enter", None, 4)                                                # Enter acts as a click does (the item has an on_click): pick, not flip
+            await key("space", None, 5)
+            assert log()[3:] == [["pick", "app", "app"]] * 2
+            await key("end", tree.row_count - 1)
+            await key("enter", None, 6)
+            assert log()[5] == ["pick", "docs", "docs"] and w.desk._wins[wid].inst.state["sel"] == "docs"
+    run(go())
+
+
+def test_enter_and_a_click_toggle_a_parent_when_the_tree_has_no_on_click_and_do_nothing_for_a_leaf(world):
+    d = trees_app()
+    del d["view"][1]["on_click"]
+    w, wid = tree_world(world, view=d["view"])
+
+    async def go():
+        async with desktop(w, size=(100, 30)) as (app, pilot):
+            tree = pane(app, "trees").query_one(tui_blocks.Tree)
+
+            def log():
+                return w.desk._wins[wid].inst.state["log"]
+            tree.focus()
+            await settle(pilot, 0.1)
+            tree.move_cursor(row=2)
+            await pilot.press("enter")
+            await pilot.press("space")
+            await settle(pilot, 0.2)
+            assert log() == []                                                         # a leaf: no on_click, nothing to toggle
+            tree.move_cursor(row=1)
+            await pilot.press("enter")
+            await until(pilot, lambda: len(log()) == 1, "the toggle")
+            await pilot.click(tree, offset=(10, 0))
+            await until(pilot, lambda: len(log()) == 2, "a click on a parent's name")
+            assert log() == [["flip", "app"], ["flip", "src"]]
+    run(go())
+
+
+def test_a_click_on_the_arrow_toggles_and_one_on_the_rest_of_the_row_acts_and_a_click_on_nothing_does_nothing(world):
+    w, wid = tree_world(world)
+
+    async def go():
+        async with desktop(w, size=(100, 30)) as (app, pilot):
+            tree = pane(app, "trees").query_one(tui_blocks.Tree)
+
+            def log():
+                return w.desk._wins[wid].inst.state["log"]
+            await pilot.click(tree, offset=(2, 1))                                     # the arrow of app (depth 1)
+            await until(pilot, lambda: len(log()) == 1, "the arrow")
+            await pilot.click(tree, offset=(9, 1))                                     # its name
+            await until(pilot, lambda: len(log()) == 2, "the name")
+            await pilot.click(tree, offset=(1, 1))                                     # the indent of a child: the row
+            await until(pilot, lambda: len(log()) == 3, "the indent")
+            assert log() == [["flip", "app"], ["pick", "app", "app"], ["pick", "app", "app"]] and tree.cursor_row == 1
+            await pilot.click(tree, offset=(2, 2))                                     # the arrow place of a leaf (lib, with app shut): a click on the row
+            await until(pilot, lambda: len(log()) == 4, "a leaf")
+            assert log()[3] == ["pick", "lib", "lib"]
+    run(go())
+
+
+def test_a_tree_keeps_the_cursor_on_its_item_the_scroll_and_the_focus_when_the_list_changes(world):
+    w, wid = tree_world(world)
+
+    async def go():
+        async with desktop(w, size=(100, 30)) as (app, pilot):
+            p = pane(app, "trees")
+            tree = p.query_one(tui_blocks.Tree)
+            tree.focus()
+            await settle(pilot, 0.1)
+            await pilot.press("end")
+            await pilot.press("up", "up")
+            await settle(pilot, 0.1)
+            on = lines(tree)[tree.cursor_row].split()[-1]
+            top = tree.scroll_y
+            assert tree.row_count > 16 and top > 0 and on not in ("src", "docs")
+            await pilot.press("u")                                                     # a new item at the top: every item moves down, the cursor is on the same one
+            await until(pilot, lambda: lines(tree)[0].endswith("new"), "the new item")
+            await settle(pilot, 0.1)
+            assert lines(tree)[tree.cursor_row].split()[-1] == on and tree.scroll_y == top and app.focused is tree
+            await pilot.press("t")                                                     # a frame that changes something else
+            await settle(pilot, 0.2)
+            assert lines(tree)[tree.cursor_row].split()[-1] == on and tree.scroll_y == top and app.focused is tree
+            tree.move_cursor(row=4)
+            assert lines(tree)[4].endswith("util")
+            await pilot.press("r")                                                     # an item above the cursor goes out of the list (the third one: `r` takes the third out)
+            await settle(pilot, 0.2)
+            assert lines(tree)[tree.cursor_row].endswith("util") and tree.cursor_row == 3 and all(not x.endswith("app") for x in lines(tree)) and app.focused is tree
+    run(go())
+
+
+def test_the_cursor_of_a_tree_goes_to_the_nearest_item_above_when_its_item_is_gone_and_to_the_selected_item_when_the_app_selects_another(world):
+    w, wid = tree_world(world)
+
+    async def go():
+        async with desktop(w, size=(100, 30)) as (app, pilot):
+            tree = pane(app, "trees").query_one(tui_blocks.Tree)
+            tree.focus()
+            await settle(pilot, 0.1)
+            assert lines(tree)[tree.cursor_row].endswith("main")                       # the selected one at the start
+            await pilot.press("r")                                                     # main is gone: the nearest one above it, app
+            await until(pilot, lambda: all(not x.endswith("main") for x in lines(tree)), "main gone")
+            await settle(pilot, 0.1)
+            assert lines(tree)[tree.cursor_row].endswith("app") and app.focused is tree
+            await pilot.press("s")                                                     # the app selects util: the cursor goes with the selection
+            await until(pilot, lambda: lines(tree)[tree.cursor_row].endswith("util"), "the cursor on util")
+            tree.move_cursor(row=0)
+            await pilot.press("t")                                                     # the same selection again: the cursor stays where the person put it
+            await settle(pilot, 0.2)
+            assert tree.cursor_row == 0
+            await pilot.press("x")                                                     # src shut (and docs open): the selected item is out of sight, the cursor's own item stays
+            await until(pilot, lambda: lines(tree)[0].startswith("▸"), "src shut")
+            assert tree.cursor_row == 0 and "selected" not in tree.b
+    run(go())
+
+
 def test_a_card_table_with_activate_runs_on_the_clicks_it_says():
     async def go():
         fc, fired = FakeCockpit(), []
         app = tui.Tui(fc)
         app.fire = lambda ref, event=None, values=None: fired.append((ref[1], values["n"]))
         async with app.run_test(size=(100, 40)) as pilot:
-            table = lambda activate: {"type": "table", "columns": ["n"], "rows": [["a"], ["b"]], "on_row": {"run": "cat {n}"}, "activate": activate}
+            def table(activate):
+                return {"type": "table", "columns": ["n"], "rows": [["a"], ["b"]], "on_row": {"run": "cat {n}"}, "activate": activate}
             fc.emit("ui", ui="u1", pinned=None, payload={"title": "T", "blocks": [table("click"), table("double")]})
             await until(pilot, lambda: len(app.query(tui_blocks.Rows)) == 2 and app.query(tui_blocks.Rows)[1].region, "the card")
             one, two = app.query(tui_blocks.Rows)
@@ -1002,13 +1221,15 @@ def test_a_card_table_with_activate_runs_on_the_clicks_it_says():
 
 def test_rows_that_turn_round_under_a_selection_leave_the_cursor_where_the_person_took_it_and_a_second_click_on_another_table_is_nobodys(world):
     w = world()
-    on = lambda tag: {"on": tag, "with": ["=id"]}
+    def on(tag):
+        return {"on": tag, "with": ["=id"]}
     w.ui.put_app("live", {"title": "Live", "state": {"sel": "a", "log": [], "r": [{"id": x, "cells": [x]} for x in "abcd"]},
                           "on": {"turn": {"do": [{"set": {"r": "=slice(r, 1, 4) + [r[0]]"}}]}, "sel": {"args": ["id"], "do": [{"set": {"sel": "=id"}}]},
                                  "open": {"args": ["id"], "do": [{"set": {"log": "=push(log, id, 9)"}}]}}, "keys": {"t": ["turn"]},
                           "view": [{"type": "table", "columns": ["n"], "rows": "=r", "selected": "=sel", "on_select": on("sel"), "on_open": on("open")}]}, "user")
     wid = w.desk.open("live")
-    state = lambda: w.desk._wins[wid].inst.state
+    def state():
+        return w.desk._wins[wid].inst.state
 
     async def go():
         async with desktop(w) as (app, pilot):
@@ -1032,4 +1253,357 @@ def test_rows_that_turn_round_under_a_selection_leave_the_cursor_where_the_perso
             t.post_message(events.Click(t, 2, 1, 0, 0, 1, False, False, False, style=Style.from_meta({"row": 0, "column": 0}), chain=2))
             await settle(pilot, 0.2)
             assert state()["log"] == [at] and state()["sel"] == "a"
+    run(go())
+
+
+# ---- columns (a pane marker of an app's view) and flat buttons (#63) --------------------------------------------------------------------------
+def open_panes(w, **put):
+    w.desk.put_app("panes", {**panes_app(), **put}, "user")
+
+
+def tile_of(p, label):
+    return next(t for t in p.query(tui_blocks.Tile) if str(t.content) == label)
+
+
+def test_columns_stand_side_by_side_wrap_when_their_spans_pass_12_and_stack_in_a_narrow_window(world):
+    w = world()
+    open_panes(w)
+
+    async def go():
+        async with desktop(w, size=(120, 40)) as (app, pilot):
+            p = pane(app, "panes")
+            nav, mid, side, status, head = (p.cols[k].region for k in (1, 4, 7, 9, None))
+            assert nav.y == mid.y == side.y and nav.x < mid.x < side.x and head.y < nav.y < status.y and head.width == status.width
+            assert abs(nav.width * 2 - mid.width) <= 2 and abs(nav.width - side.width) <= 1, (nav, mid, side)      # 3 : 6 : 3 of 12
+            await hit(pilot, tile_of(p, "Wide"))                       # the main column takes 9: 3 + 9 + 3 passes 12 and the side one starts a row
+            await until(pilot, lambda: p.cols[7].region.y > p.cols[4].region.y, "the wrap")
+            assert p.cols[7].region.x == p.cols[1].region.x and p.cols[9].region.y > p.cols[7].region.y and p.cols[4].region.width > 2 * p.cols[1].region.width
+            await hit(pilot, tile_of(p, "Side"))                       # the side column closes: its widgets and its place are gone, the rest stays
+            await until(pilot, lambda: 7 not in p.cols, "the column closed")
+            assert 8 not in p.widgets and 5 in p.widgets and p.cols[9].region.y > p.cols[4].region.y
+            await pilot.resize_terminal(30, 40)                        # a narrow window: every column has its own row
+            await until(pilot, lambda: p.narrow, "the narrow window")
+            await settle(pilot, 0.1)
+            regions = [p.cols[k].region for k in (1, 4, 9)]
+            assert len({r.x for r in regions}) == 1 and regions[0].y < regions[1].y < regions[2].y, regions
+    run(go())
+
+
+def test_a_span_that_changes_and_a_column_that_closes_and_opens_keep_what_stays_the_focus_the_caret_and_the_half_typed_text(world):
+    w = world()
+    open_panes(w)
+
+    async def go():
+        async with desktop(w, size=(120, 40)) as (app, pilot):
+            p = pane(app, "panes")
+            form = p.query_one(tui_blocks.Form)
+            field = form.fields["t"][1]
+            kept = {k: id(x) for k, x in p.widgets.items() if k != 8}
+            field.focus()
+            await settle(pilot, 0.05)
+            await pilot.press("a", "b")
+            for label in ("Wide", "Side", "Side", "Wide"):            # the span changes, the side column closes and opens again, the span comes back
+                w.press(p.wid, label)
+                await settle(pilot, 0.1)
+                assert app.focused is field and field.value == "ab" and field.cursor_position == 2, label
+                await pilot.press("c")
+                await pilot.press("backspace")
+            await until(pilot, lambda: 7 in p.cols and p.cols[7].region.y == p.cols[4].region.y, "everything as it was")
+            assert {k: id(x) for k, x in p.widgets.items() if k != 8} == kept and form.parent is p.cols[4]
+            await pilot.press("d")
+            assert field.value == "abd" and app.focused is field
+    run(go())
+
+
+
+TOOLBAR_APP = {"title": "Bar", "view": [{"type": "buttons", "variant": "flat", "align": "left", "items": [{"label": name, "on_click": {"on": "x"}} for name in ("Open", "Rename", "Delete", "A longer one")]},
+                                        {"type": "buttons", "columns": 2, "items": [{"label": "One", "on_click": {"on": "x"}}, {"label": "Two", "on_click": {"on": "x"}}]}],
+               "on": {"x": {"do": []}}}
+
+
+def test_flat_buttons_have_their_own_width_from_the_left_wrap_and_show_focus_hover_and_pressed_without_a_box(world):
+    w = world()
+    w.desk.put_app("bar", TOOLBAR_APP, "user")
+
+    async def go():
+        async with desktop(w, size=(100, 30)) as (app, pilot):
+            w.desk.restyle(parse_setting("theme", "nord"), "user")      # a palette: a boxed tile is a filled row
+            await until(pilot, lambda: app.ansi_color is False, "the palette")
+            p = pane(app, "bar")
+            open_, rename, delete, longer = (tile_of(p, n) for n in ("Open", "Rename", "Delete", "A longer one"))
+            two = tile_of(p, "Two")
+            assert open_.region.x == p.cols[None].region.x and open_.region.width == len("Open") + 2 and rename.region.x == open_.region.right + 1      # packed from the left, no stretch
+            assert two.region.width > 20 and not two.has_class("-flat") and open_.parent.has_class("-flat")                                           # the boxed block still shares the row out
+            assert open_.styles.background.a == 0 and two.styles.background.a == 1
+            await settle(pilot, 0.05)
+            before = open_.styles.background
+            open_.focus()
+            await settle(pilot, 0.1)
+            assert open_.styles.background != before and open_.styles.background.a == 1      # the focus is a visible fill
+            await pilot.mouse_down(rename)
+            assert rename.has_class("-down")
+            await pilot.mouse_up(rename)
+            assert not rename.has_class("-down")
+            open_.focus()
+            await pilot.press("right", "right")                       # the arrows go along the toolbar
+            assert app.focused is delete
+            p.styles.width = 24                                       # a window too narrow for the row: the next button starts a second row, none is cut off
+            await until(pilot, lambda: longer.region.y > open_.region.y, "the wrap")
+            assert all(t.region.right <= p.grid.region.right for t in (open_, rename, delete, longer))
+    run(go())
+
+
+def test_flat_buttons_in_the_terminals_own_colours_have_no_box_and_the_focus_is_the_reverse_bar(world):
+    w = world()
+    w.desk.put_app("bar", TOOLBAR_APP, "user")
+
+    async def go():
+        async with desktop(w, size=(100, 30)) as (app, pilot):
+            p = pane(app, "bar")
+            open_, two = tile_of(p, "Open"), tile_of(p, "Two")
+            await until(pilot, lambda: two.region.height == 3, "the plain tiles")
+            assert open_.region.height == 1 and not open_.styles.border.top[0]      # a flat one is a label, not a box
+            open_.focus()
+            await settle(pilot, 0.1)
+            assert "reverse" in str(open_.styles.text_style)
+    run(go())
+
+
+def test_a_hot_reload_that_drops_a_block_of_a_column_shifts_the_ids_after_it_and_the_window_still_draws(world):
+    """The ids are places in the view: with the form gone, the text after it has the form's id, in the same column."""
+    w = world()
+    open_panes(w)
+
+    async def go():
+        async with desktop(w, size=(120, 40)) as (app, pilot):
+            p = pane(app, "panes")
+            w.desk.put_app("panes", {**panes_app(), "view": [b for n, b in enumerate(panes_app()["view"]) if n != 5]}, "user")
+            await until(pilot, lambda: not p.query(tui_blocks.Form), "the form gone")
+            assert not p.err.display and set(p.cols) == {None, 1, 4, 6, 8} and len(p.query(tui_blocks.Tiles)) == 1
+            assert p.cols[1].region.y == p.cols[4].region.y == p.cols[6].region.y < p.cols[8].region.y
+    run(go())
+
+
+def kids_of(p):
+    """Every widget that stands in a column of the window: it is what is on the screen, whatever `p.widgets` says."""
+    return [w for c in p.cols.values() for w in c.children]
+
+
+def put_view(w, view, **state):
+    w.desk.put_app("rl", {"title": "Reload", "state": {"on": True, **state}, "on": {"x": {"do": [{"set": {"on": "=not on"}}]}}, "view": view}, "user")
+
+
+def test_a_hot_reload_that_makes_a_block_id_a_pane_marker_leaves_no_ghost_widget(world):
+    """The ids are places in the view: `[text, form, button, text]` then `[text, pane, form, pane, button, text]` makes ids 1 and 3 markers, which hold no widget."""
+    w = world()
+    form = {"type": "form", "fields": [{"name": "t", "type": "text"}], "submit": {"on": "x"}}
+    button = {"type": "button", "label": "Go", "on_click": {"on": "x"}}
+    put_view(w, [{"type": "text", "text": "A"}, form, button, {"type": "text", "text": "B"}])
+
+    async def go():
+        async with desktop(w, size=(120, 40)) as (app, pilot):
+            p = pane(app, "rl")
+            assert len(kids_of(p)) == 4
+            put_view(w, [{"type": "text", "text": "A"}, {"type": "pane", "span": 6}, form, {"type": "pane", "span": 6}, button, {"type": "text", "text": "B"}])
+            await until(pilot, lambda: set(p.cols) == {None, 1, 3}, "the columns")
+            await settle(pilot, 0.1)
+            assert len(kids_of(p)) == 4 and len(p.query(tui_blocks.Form)) == 1 and len(p.query(tui_blocks.Btn)) == 1 and set(p.widgets) == {0, 2, 4, 5}
+            assert {id(x) for x in kids_of(p)} == {id(x) for x in p.widgets.values()}
+    run(go())
+
+
+def test_a_block_that_is_hidden_inside_an_open_column_loses_its_widget_and_one_that_moves_to_another_column_gets_a_new_one(world):
+    w = world()
+    put_view(w, [{"type": "pane", "span": 6}, {"type": "text", "text": "A"}, {"type": "text", "text": "gone", "show": "=on"}, {"type": "text", "text": "C"},
+                 {"type": "pane", "span": 6}, {"type": "text", "text": "D"}, {"type": "button", "label": "ok", "on_click": {"on": "x"}}], on=True)
+
+    async def go():
+        async with desktop(w, size=(120, 40)) as (app, pilot):
+            p = pane(app, "rl")
+            assert len(kids_of(p)) == 5
+            w.press(p.wid, "ok")      # flips `on`: the block that shows only then is not in the frame any more
+            await until(pilot, lambda: len(kids_of(p)) == 4, "the hidden block's widget gone")
+            assert 2 not in p.widgets and {id(x) for x in kids_of(p)} == {id(x) for x in p.widgets.values()}
+            was = p.widgets[3]
+            put_view(w, [{"type": "pane", "span": 6}, {"type": "text", "text": "A"}, {"type": "text", "text": "B"}, {"type": "text", "text": "C"}, {"type": "text", "text": "D"}, {"type": "text", "text": "E"},
+                         {"type": "button", "label": "ok", "on_click": {"on": "x"}}])
+            await until(pilot, lambda: len(kids_of(p)) == 6 and set(p.cols) == {0}, "one column")      # id 4 was the second marker: its widgets moved to the first column
+            await settle(pilot, 0.1)
+            assert p.widgets[3] is was and all(x.is_attached and x.parent is p.cols[0] for x in p.widgets.values()) and {id(x) for x in kids_of(p)} == {id(x) for x in p.widgets.values()}
+    run(go())
+
+
+@pytest.mark.parametrize("size", [(120, 30), (36, 30)])
+def test_a_lone_button_is_as_wide_as_its_label_and_stands_at_the_left_in_a_wide_and_in_a_narrow_window(world, size):
+    """What the terminal always drew for a `button` block (a `Btn` in a card): the width of its label, not the window's."""
+    w = world()
+    w.desk.put_app("one", {"title": "One", "view": [{"type": "text", "text": "x"}, {"type": "button", "label": "Go", "on_click": {"on": "x"}}], "on": {"x": {"do": []}}}, "user")
+
+    async def go():
+        async with desktop(w, size=size) as (app, pilot):
+            p = pane(app, "one")
+            btn = p.query_one(tui_blocks.Btn)
+            card = tui_blocks.Btn({"type": "button", "label": "Go"})
+            await app.mount(card)
+            await settle(pilot, 0.1)
+            assert 0 < btn.region.width == card.region.width < p.grid.region.width // 2 and btn.region.x == p.grid.region.x, (btn.region, card.region)
+    run(go())
+
+
+COMBOS = {"boxed": {}, "flat": {"variant": "flat"}, "left": {"align": "left"}, "left flat": {"align": "left", "variant": "flat"}}
+
+
+@pytest.mark.parametrize("look", ["plain", "palette"])
+@pytest.mark.parametrize("room", ["roomy", "short"])
+def test_every_kind_of_buttons_block_shows_its_labels_in_both_looks_in_a_roomy_and_a_short_window(world, look, room):
+    """Boxes are 3 high in the plain look (a border has to fit) and flat ones 1; in a palette a box is a filled row (3 high in a roomy window, unless it is a left one)."""
+    w = world()
+    w.desk.put_app("kinds", {"title": "Kinds", "on": {"x": {"do": []}},
+                             "view": [{"type": "buttons", **kw, "items": [{"label": name, "on_click": {"on": "x"}}, {"label": name + "2", "on_click": {"on": "x"}}]} for name, kw in COMBOS.items()]}, "user")
+
+    async def go():
+        async with desktop(w, size=(120, 70) if room == "roomy" else (120, 12)) as (app, pilot):
+            if look == "palette":
+                w.desk.restyle(parse_setting("theme", "nord"), "user")
+                await until(pilot, lambda: app.ansi_color is False, "the palette")
+            p = pane(app, "kinds")
+            if room == "roomy":
+                p.styles.width, p.styles.height = 100, 60
+            await until(pilot, lambda: p.roomy == (room == "roomy"), "the room")
+            await settle(pilot, 0.1)
+            got = {name: tile_of(p, name) for name in COMBOS}
+            assert all(t.content_size.height >= 1 for t in got.values()), {n: (t.region.height, t.content_size.height) for n, t in got.items()}      # the label is on screen
+            plain, tall = look == "plain", room == "roomy"
+            box = 3 if plain or tall else 1
+            assert {n: t.region.height for n, t in got.items()} == {"boxed": box, "flat": 1, "left": 3 if plain else 1, "left flat": 1}, {n: t.region.height for n, t in got.items()}
+    run(go())
+
+
+def test_the_wrap_layout_puts_every_child_where_a_row_by_row_arrangement_does():
+    """The first version arranged each child alone to measure it and again in its row; one Horizontal pass cut into rows must give the same places."""
+    from textual.app import App
+    from textual.geometry import Offset, Size
+    from textual.layout import WidgetPlacement
+    from textual.layouts.horizontal import HorizontalLayout
+
+    def by_rows(parent, children, size):
+        rows, used = [[]], 0
+        for c in children:
+            put = HorizontalLayout().arrange(parent, [c], size, False)[0]
+            used += put.region.width + put.margin.right
+            if rows[-1] and used > size.width:
+                rows.append([])
+                used = put.region.width + put.margin.right
+            rows[-1].append(c)
+        out, y = [], 0
+        for row in rows:
+            put = HorizontalLayout().arrange(parent, row, size, False)
+            out += WidgetPlacement.translate(put, Offset(0, y))
+            y += WidgetPlacement.get_bounds(put).height
+        return [(p.widget, p.region, p.margin) for p in out]
+
+    class Probe(App):
+        CSS = ".tile {height: 1; margin: 0 1 1 0;} .tiles.-left .tile {width: auto; padding: 0 1;} .tiles {height: auto;}"
+
+        def compose(self):
+            self.tiles = tui_blocks.Tiles({"type": "buttons", "align": "left", "items": [{"label": "x" * (1 + n * 7 % 11)} for n in range(40)]}, ("w", 0))
+            yield self.tiles
+
+    async def go():
+        app = Probe()
+        async with app.run_test(size=(80, 40)) as pilot:
+            await pilot.pause(0.1)
+            t = app.tiles
+            for width in (5, 20, 33, 80, 200):
+                got = tui_blocks.WrapLayout().arrange(t, list(t.children), Size(width, 40))
+                assert [(p.widget, p.region, p.margin) for p in got] == by_rows(t, list(t.children), Size(width, 40)), width
+    run(go())
+
+
+# ---- a list shows its cursor only while it has the focus; a table wider than its place keeps the room of its scrollbar -----------------------------------------------
+def lists_app(**table):
+    """A table with no row selected and a tree with no item selected, each calling a handler that logs what it was given."""
+    return {"title": "Lists", "state": {"log": []},
+            "on": {"pick": {"args": ["id"], "do": [{"set": {"log": "=push(log, id, 20)"}}]}},
+            "view": [{"type": "table", "columns": ["a", "b", "c"], "rows": {"each": "=[1, 2, 3]", "item": {"id": "=it", "cells": ["=it", "x", "y"]}}, "on_select": {"on": "pick", "with": ["=id"]}, **table},
+                     {"type": "tree", "items": [{"id": "r", "label": "root", "expanded": True}, {"id": "k", "label": "kid", "depth": 1}], "on_click": {"on": "pick", "with": ["=id"]}}]}
+
+
+def painted(widget, y):
+    """The background colours (hex) a line of a widget is drawn with."""
+    return {seg.style.bgcolor.get_truecolor().hex for seg in widget.render_line(y) if seg.style and seg.style.bgcolor and seg.style.bgcolor.get_truecolor()}
+
+
+def test_a_list_with_nothing_selected_draws_no_cursor_until_it_has_the_focus_and_keeps_working_by_keyboard_and_a_card_keeps_its_cursor(world):
+    w = world()
+    w.ui.put_app("lists", lists_app(), "user")
+    wid = w.desk.open("lists")
+    log = lambda: w.desk._wins[wid].inst.state["log"]  # noqa: E731
+
+    async def go():
+        async with desktop(w, size=(80, 30)) as (app, pilot):
+            w.desk.restyle(parse_setting("theme", "nord"), "user")
+            await until(pilot, lambda: app.ansi_color is False, "the theme")
+            await settle(pilot, 0.1)
+            accent = tui.panels.Paint(app.ink).ink["accent"].lower()
+            table, tree = pane(app, "lists").query_one(tui_blocks.Rows), pane(app, "lists").query_one(tui_blocks.Tree)
+            for lst, first in ((table, 1), (tree, 0)):
+                assert lst.show_cursor is False and accent not in painted(lst, first), lst      # no cursor, so no row that looks selected
+            table.focus()
+            await until(pilot, lambda: table.show_cursor, "the cursor of the table")
+            await settle(pilot, 0.1)
+            assert accent in painted(table, 1) and tree.show_cursor is False                      # (the first row is the cursor)
+            await pilot.press("down", "enter")                                                    # still usable by keyboard with nothing selected
+            await until(pilot, lambda: log() == [2], "Enter on the second row")
+            tree.focus()
+            await until(pilot, lambda: tree.show_cursor and not table.show_cursor, "the cursor moved to the tree")
+            await pilot.press("down", "enter")
+            await until(pilot, lambda: log() == [2, "k"], "Enter on the second item")
+            card = tui_blocks.Rows({"type": "table", "columns": ["a"], "rows": [["x"]], "id": 0}, ("card", 0))
+            assert card.show_cursor is True and not card.in_window                                # a card is as it was
+    run(go())
+
+
+def test_a_click_on_a_blurred_list_selects_the_row_under_the_pointer_wherever_the_list_was_scrolled_and_shows_the_cursor_there(world):
+    w = world()
+    w.ui.put_app("long", {"title": "Long", "state": {"log": [], "ids": list(range(60))}, "on": {"sel": {"args": ["id"], "do": [{"set": {"log": "=push(log, id, 20)"}}]}},
+                          "view": [{"type": "table", "columns": ["n"], "rows": {"each": "=ids", "item": {"id": "=it", "cells": ["=it"]}}, "on_select": {"on": "sel", "with": ["=id"]}}]}, "user")
+    wid = w.desk.open("long")
+
+    async def go():
+        async with desktop(w) as (app, pilot):
+            t = pane(app, "long").query_one(tui_blocks.Rows)
+            t.scroll_to(y=20, animate=False)
+            await settle(pilot, 0.1)
+            assert t.show_cursor is False
+            await pilot.click(t, offset=(2, 4))
+            await until(pilot, lambda: w.desk._wins[wid].inst.state["log"] == [23], "the row under the pointer")
+            assert t.show_cursor and t.cursor_row == 23 and t.scroll_y == 20
+    run(go())
+
+
+def test_a_table_wider_than_its_place_is_as_high_as_its_rows_and_its_horizontal_scrollbar(world):
+    w = world()
+    wide = lists_app()
+    wide["state"]["text"] = "long text " * 6
+    wide["on"]["shorter"] = {"do": [{"set": {"text": "x"}}]}
+    wide["keys"] = {"s": ["shorter"]}
+    wide["view"] = [{"type": "table", "columns": ["a", "b", "c"], "rows": {"each": "=[1, 2, 3, 4]", "item": ["=it", "=text", "=text"]}}]
+    w.ui.put_app("wide", wide, "user")
+    wid = w.desk.open("wide")
+
+    async def go():
+        async with desktop(w, size=(50, 30)) as (app, pilot):
+            t = pane(app, "wide").query_one(tui_blocks.Rows)
+            await until(pilot, lambda: t.show_horizontal_scrollbar, "the scrollbar")
+            await settle(pilot, 0.1)
+            assert t.scrollable_content_region.height == t.row_count + 1 and t.size.height == t.row_count + 2      # the header, every row, and the bar
+            t.focus()
+            await pilot.press("end")                                                               # the last row, and the bar does not cover it
+            await settle(pilot, 0.1)
+            assert t.cursor_row == t.row_count - 1 and t.scroll_y == 0
+            w.desk.event(wid, w.win(wid)["frame"]["rev"], key="s")                                 # short cells: no bar, no spare line
+            await until(pilot, lambda: not t.show_horizontal_scrollbar, "no scrollbar")
+            await settle(pilot, 0.1)
+            assert t.size.height == t.row_count + 1
     run(go())

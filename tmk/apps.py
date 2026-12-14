@@ -22,7 +22,11 @@ Steps (at most 50 per event, `if` nested 5 deep): {"set": {var: value|"=expr"}} 
   "with" gives the handler's values.
   A step that fails changes nothing: the error shows in the window.
 Keys: one printable character ("7", "+", "/"), ctrl+x, or enter backspace delete tab space up down left right home end pageup pagedown.
-View: a list of blocks of ui_schema (not html), any value may be an expression; "show": "=expr" hides a block, "span": 1..12.
+View: a list of blocks of ui_schema (not html), any value may be an expression; "show": "=expr" hides a block, "span": 1..12 or an expression that gives such a whole number (else the app
+  cannot draw its frame). A block {"type": "pane", "span"?, "show"?} is a marker, not a block that draws: the blocks after it, up to the next marker, are its column (those before the first
+  marker are one full-width area). A marker whose "show" is false hides itself and its blocks, which are not evaluated; so the frame never holds a shut column, and a block's id is still its index
+  in the view (the front ends place the columns: tmk/tui_windows.py, tmk/web/desktop.js). The trial tries only what is on screen at first, so a handler that only a shut column reaches is checked
+  as one behind a block whose show is false is: by the definition (it exists, takes these values, the names are known), not run.
   {"each": "=list", "item": template} makes a list of the first 200 items: the template sees `it` and `i`. A text value that is a number or None is shown as text or "-".
   Callbacks are {"on": handler, "with": [values]}: in a button or buttons item the values are computed with the frame; in a table's on_row, on_select and
   on_open they see `row` (the cells), `i`, `now` and `id` (the row's id, or None); in a form's submit the field values by name. A client names a block id
@@ -31,9 +35,17 @@ View: a list of blocks of ui_schema (not html), any value may be an expression; 
   "cells": [cells]}: the id is never drawn. on_row runs on a double-click, or on one click
   when "activate" is "click", in both frontends. on_select (one click, Space) and on_open (double-click, Enter) take its place and are refused beside on_row. "selected" is the
   id of the row to highlight (its index when every row is a plain list; None or no match: none; a list is an error). Both frontends send only the row's index, the
-  frame's rev and whether it is a double-click (`open`): the id and the cells come from our copy of that frame.
+  frame's rev and what was done (`act`: "click", or "open" for a double-click or Enter): the id and the cells come from our copy of that frame.
+  A tree: {"items", "selected"?, "on_click"?, "on_toggle"?}; an item is {"id": number|text, "label", "icon"?: a name of ui_schema.TREE_ICONS, "depth"?: 0..16 (0), "expanded"?: true|false}.
+  An id is required and no two are alike; `expanded` true or false makes an item a parent (open or shut), none (or null) a leaf, and the app keeps the whole list: the host leaves out
+  of the frame every item deeper than a shut parent, up to the next item that is not. At most 1,000 items, paid for in fuel as table rows are. A literal icon that is not in the table
+  is refused here; one that an expression gives and is not in it draws none. "selected" is an id (one that is not in sight, or a list: none, or an error). on_click (a click or
+  Enter on an item) and on_toggle (a click on its arrow, Right or Left) see `id`, `item` (the item, as the frame holds it) and `now`, never an index: hidden items would make one
+  ambiguous. The frontends send the item's index in the frame, its rev and `act` ("click" or "toggle"); an act the block has no meaning for ("toggle" for a table, "open" for a
+  tree or a button), a callback it has not, a toggle of a leaf, or an item that is not in that frame is ignored. A card (a payload) cannot hold a tree.
 A frame is {"title", "blocks" (each with "id": its place in the view), "keys", "error", "rev"}; the last 8 are kept and an event on an older one is ignored.
 A table of a frame keeps rows as cell lists, and adds "ids" (one per row, None where it has none) when a row has an id and "selected" (an index) when one is.
+A tree of a frame keeps the items in sight, each with its id, and "selected" (an index) when one is; its callbacks are {"on": handler} only.
 Work is paid for by one `Fuel` (tmk/uiexpr.py) for each event and each frame, evaluation, render and the copies `_tidy` makes alike, and by one CPU budget for the quiet
 reads of one host call (`result(until=)`); a trial's own limit is `cap`. A definition does at most that, whatever it holds.
 
@@ -77,6 +89,8 @@ VAR = re.compile(r"[a-z][a-z0-9_]{0,23}")
 KEY = re.compile(r"[!-~]|ctrl\+[a-z]|enter|backspace|delete|tab|space|up|down|left|right|home|end|pageup|pagedown")
 RESERVED = {*FUNCS, "now", "it", "i", "row"}
 TOP = {"title", "about", "icon", "window", "key", "state", "data", "tick", "on", "keys", "view", "hosts", "triggers"}
+ACTS = {"table": ("click", "open"), "tree": ("click", "toggle")}      # what can be done to a block (the others: click)
+TREE_CALLS = ("on_click", "on_toggle")      # a tree's callbacks: they see the item that was acted on
 CLOCKED = ("tick", "start")          # handlers of a clock: they only read
 REQUEST_MAX, SLOTS_MAX, ATTACH_MAX, TRIGGERS_MAX = 2000, 32_000, 4, 8      # a request: its template, the values put in it, files; triggers of an app
 MESSAGE_MAX = REQUEST_MAX + SLOTS_MAX      # the whole message of a request, which the brain service (tmk/brainservice.py) takes whole
@@ -397,21 +411,39 @@ class _Check:
             t = b.get("type") if isinstance(b, dict) else None
             if not isinstance(t, str) or t not in ui_schema.BLOCK_KEYS or t == "html":
                 _fail(w, f"type must be one of {', '.join(k for k in ui_schema.BLOCK_KEYS if k != 'html')}")
-            _only(b, ui_schema.BLOCK_KEYS[t] | {"type", "show", "span"}, w)
+            _only(b, ui_schema.BLOCK_KEYS[t] | {"type", "show", "span"}, w, ("items",) if t == "tree" else ())
             if "show" in b:
                 self.expr(b["show"], self.names, f"{w}.show")
-            if "span" in b and not (isinstance(b["span"], int) and not isinstance(b["span"], bool) and 1 <= b["span"] <= 12):
-                _fail(w, "span is a whole number from 1 to 12")
+            if "span" in b and not (is_expr(b["span"]) or isinstance(b["span"], int) and not isinstance(b["span"], bool) and 1 <= b["span"] <= 12):
+                _fail(w, "span is a whole number from 1 to 12, or an expression that gives one")
             fields = set()
             if t == "table":
                 self.table(b, w)
+            if t == "tree":
+                self.tree(b, w)
             if t == "form":
                 fs = b.get("fields")
                 names = [f.get("name") for f in fs if isinstance(f, dict)] if isinstance(fs, list) else []
                 for n in names:
                     _var(n, f"{w}.fields")      # before the set: an unhashable name would be a TypeError, not a sentence
                 fields = set(names)
-            self.walk({k: x for k, x in b.items() if k not in ("type", "show", "span")}, self.names, w, fields)
+            self.walk({k: x for k, x in b.items() if k not in ("type", "show") + (TREE_CALLS if t == "tree" else ())}, self.names, w, fields)
+
+    def tree(self, b, w):
+        """A tree's callbacks (they see `id`, `item` and `now`, not the state: the values are computed when the item is acted on) and the items written out in `items`
+        (or as the `item` of an `each`): their keys, a literal icon, depth and expanded."""
+        for k in TREE_CALLS:
+            if k in b:
+                self.callback(b[k], {"id", "item", "now"}, f"{w}.{k}")
+        items = b["items"]
+        each = isinstance(items, dict) and "each" in items
+        if not (is_expr(items) or each or isinstance(items, list) and len(items) <= ui_schema.MAX_ROWS):
+            _fail(w, f"items is a list of at most {ui_schema.MAX_ROWS}, or an expression")
+        for where, it in [(f"{w}.items.item", items.get("item"))] if each else [(f"{w}.items[{n}]", it) for n, it in enumerate(items if isinstance(items, list) else [])]:
+            if isinstance(it, dict) and "each" not in it:      # (an each makes a list: here an item)
+                _only(it, ui_schema.TREE_ITEM, where, ("id", "label"))
+                if fault := ui_schema.tree_item_fault(it, skip=is_expr):
+                    _fail(where, f"{fault[0]} is {fault[1]}")
 
     def table(self, b, w):
         """The combinations of a table's callbacks and `activate`, and the row objects written out in `rows` (or as the `item` of an `each`)."""
@@ -541,15 +573,60 @@ def _rows(out, fuel):
             out["selected"] = at
 
 
+def _text(v):
+    """A value where text belongs: text as it is, None as "-", a number or a bool as its text; a list or an object is left as it is (the frame is refused)."""
+    return v if isinstance(v, (str, list, dict)) else "-" if v is None else as_text(v)
+
+
+def _tree(out, fuel):
+    """A rendered tree as a frame carries it: the items in sight, each with its `id` (every one is checked, whether it is in sight or not: an item is {"id", "label", "icon"?,
+    "depth"?, "expanded"?}, ids are numbers or text and all different, a whole number at most ui_schema.MAX_SAFE, depth 0 to 16, at most 1,000 items), `selected` as the index of
+    the item whose id it is (no key when it is none of those in sight, and an error when it is a list), a label as text (as `each` makes it), no `icon` that is not in the table (an
+    expression may give any text) and no key that is null. Everything deeper than a shut parent (`expanded` false) is left out, up to the next item that is not: the app keeps
+    its whole list and what is open, the frontends draw what is in sight. Each item of the frame is a new dict: `items` may be the state's own list (or a data source's), which a
+    frame never changes, and an older frame keeps what it showed."""
+    items, sel = out["items"], out.pop("selected", None)
+    if len(items) > ui_schema.MAX_ROWS:
+        raise ui_schema.UIError(f"a tree holds at most {ui_schema.MAX_ROWS} items")
+    fuel.spend(len(items) // 4 + 1)
+    seen, shown, shut = set(), [], None
+    for n, it in enumerate(items):
+        if not isinstance(it, dict) or not set(it) <= ui_schema.TREE_ITEM or "id" not in it:
+            raise ui_schema.UIError(f"item {n} of a tree is {{id, label, icon?, depth?, expanded?}}")
+        if fault := ui_schema.tree_item_fault(it, ("id", "depth")):
+            raise ui_schema.UIError(f"the {fault[0]} of item {n} of a tree is {fault[1]}")
+        i, depth = it["id"], it.get("depth") or 0
+        if i in seen:
+            raise ui_schema.UIError(f"two items of a tree have the id {_sentence(i)[:40]!r}")
+        seen.add(i)
+        if shut is not None and depth > shut:
+            continue
+        shut = depth if it.get("expanded") is False else None
+        item = {k: _text(v) if k == "label" else v for k, v in it.items() if v is not None or k == "label"}
+        if item.get("icon") not in (*ui_schema.TREE_ICONS, None):
+            del item["icon"]
+        shown.append(item)
+    out["items"] = shown
+    if isinstance(sel, (list, dict)):
+        raise ui_schema.UIError("selected is the id of an item, not a list or an object")
+    if sel is not None:
+        fuel.spend(len(shown) // 8 + len(str(sel)) // 64)
+        at = next((n for n, it in enumerate(shown) if it["id"] == sel and not isinstance(sel, bool)), None)
+        if at is not None:
+            out["selected"] = at
+
+
 def _tidy(out, fuel):
     """A rendered dict with text where text belongs: a number or None in text, sub, label or name becomes text or "-". The lists it copies are
     charged to `fuel` (before the copy) by what they hold."""
     for k in _TEXTY:
-        if k in out and not isinstance(out[k], str):
-            out[k] = "-" if out[k] is None else as_text(out[k]) if not isinstance(out[k], (list, dict)) else out[k]
+        if k in out:
+            out[k] = _text(out[k])
     if isinstance(out.get("labels"), list):
         fuel.spend(len(out["labels"]) // 8 + 1)
-        out["labels"] = [x if isinstance(x, (str, list, dict)) else "-" if x is None else as_text(x) for x in out["labels"]]
+        out["labels"] = [_text(x) for x in out["labels"]]
+    if out.get("type") == "tree" and isinstance(out.get("items"), list):
+        _tree(out, fuel)
     if isinstance(out.get("rows"), list):
         if out.get("type") == "table":
             _rows(out, fuel)
@@ -726,10 +803,11 @@ class Instance:
             out = self._fire(triggers[index], fuel, 0)
             return out + self._whens(fuel, len(out))
 
-    def event(self, rev, block=None, item=None, key=None, values=None, open=False) -> list:
+    def event(self, rev, block=None, item=None, key=None, values=None, act="click") -> list:
         """A click, a row, a form submit or a key. The callback comes from the frame the client saw (`rev`), the values from our own copy of it:
-        a stale rev, an id that is not in that frame, an item out of range, a key the app does not map are ignored. `open`: the row was double-clicked
-        or opened with Enter (on_open instead of on_select; a table with on_row runs it either way); anything but True is a plain click."""
+        a stale rev, an id that is not in that frame, an item out of range, a key the app does not map are ignored. `act` is what was done: "click"; for a table row "open"
+        (double-click or Enter: on_open instead of on_select; a table with on_row runs it either way); for a tree item "toggle" (on_toggle). An act that the block has no
+        meaning for, or that is not one of these, is ignored."""
         with self._lock:
             if self._closed:
                 return []
@@ -737,7 +815,7 @@ class Instance:
                 if key is not None:
                     call = self.defn.get("keys", {}).get(key) if isinstance(key, str) else None
                     return self._call(call[0], call[1:], "event") if call else []
-                return self._click(rev, block, item, values, open is True)
+                return self._click(rev, block, item, values, act)
             except ExprError as e:
                 return self._fail("event", e)
 
@@ -932,7 +1010,7 @@ class Instance:
         return out
 
     def _exec(self, h, args, fuel, attended=False, room=EFFECTS_MAX):
-        env = {**self.state, **self.data, "now": self._clock(), **dict(zip(h.get("args", []), args))}
+        env = {**self.state, **self.data, "now": self._clock(), **dict(zip(h.get("args", []), args, strict=False))}
         state, effects, left = dict(self.state), [], [STEPS_MAX]
 
         def slots(tpl, kind):
@@ -985,7 +1063,7 @@ class Instance:
         return state, effects
 
     # -- events from a client
-    def _click(self, rev, block, item, values, open=False):
+    def _click(self, rev, block, item, values, act="click"):
         frame = self._frames.get(rev) if isinstance(rev, int) and not isinstance(rev, bool) else None
         if frame is None or not isinstance(block, int) or isinstance(block, bool):
             return []
@@ -993,17 +1071,27 @@ class Instance:
         if pos is None:
             return []
         b, tpl = frame["blocks"][pos], self.defn["view"][block]
+        if act not in ACTS.get(b["type"], ("click",)):
+            return []
         payload = {"title": frame["title"], "blocks": frame["blocks"]}
         names, which = {"now": self._clock()}, "on_row"
         try:
             if b["type"] == "buttons":
                 cb = ui_schema.callback_of(payload, pos, item)
             elif b["type"] == "table":
-                which = "on_row" if "on_row" in b else "on_open" if open else "on_select"
+                which = "on_row" if "on_row" in b else "on_open" if act == "open" else "on_select"
                 if not (isinstance(item, int) and not isinstance(item, bool) and 0 <= item < len(b["rows"]) and b.get(which)):
                     return []
                 cb = b[which]
                 names.update(row=b["rows"][item], i=item, id=(b.get("ids") or [None] * len(b["rows"]))[item])
+            elif b["type"] == "tree":
+                which = "on_toggle" if act == "toggle" else "on_click"
+                if not (isinstance(item, int) and not isinstance(item, bool) and 0 <= item < len(b["items"]) and b.get(which)) or (act == "toggle" and "expanded" not in b["items"][item]):
+                    return []      # (an item that is not in this frame, a callback the block has not, a leaf has nothing to open or shut)
+                if act == "toggle" and self._moved(b, b["items"][item]):
+                    return []
+                cb = b[which]
+                names.update(item=b["items"][item], id=b["items"][item]["id"])
             elif b["type"] == "form":
                 cb = ui_schema.callback_of(payload, pos)
                 sent = values if isinstance(values, dict) else {}
@@ -1012,7 +1100,7 @@ class Instance:
                 cb = ui_schema.callback_of(payload, pos)
         except ui_schema.UIError:
             return []
-        if b["type"] in ("table", "form"):     # the values are computed now, from the cells or fields, not carried by the frame
+        if b["type"] in ("table", "form", "tree"):     # the values are computed now, from the cells, fields or item, not carried by the frame
             call = tpl["submit" if b["type"] == "form" else which]
             fuel = self._fuel()
             args = [evaluate(w, names, fuel) if is_expr(w) else w for w in call.get("with", [])]
@@ -1020,7 +1108,20 @@ class Instance:
             args = cb.get("with", [])
         return self._call(cb["on"], args, "event")
 
+    def _moved(self, tree, it) -> bool:
+        """True when the item `it` of a tree of an older frame is not as the frame now shows it (open or shut another way, a leaf now, or out of sight): a toggle asks to flip
+        what the person saw, so a second press before the new frame arrived must not flip it back. A toggle of the frame that is current always goes."""
+        if self._dirty or self._cur is None:
+            self._build()
+        now = next((x for b in self._cur["blocks"] if b["id"] == tree["id"] and b["type"] == "tree" for x in b["items"] if x["id"] == it["id"]), None)
+        return now is None or now.get("expanded") != it.get("expanded")
+
     # -- the frame
+    def _each(self, v, env, fuel, limit=EACH_MAX):
+        """The list an `each` makes: its template once for each of the first `limit` items of the list it names."""
+        src = evaluate(v["each"], env, fuel)
+        return [self._render(v["item"], ChainMap({"it": it, "i": n}, env), fuel) for n, it in enumerate((src if isinstance(src, list) else [])[:limit])]
+
     def _render(self, v, env, fuel):
         fuel.spend()
         if isinstance(v, str):
@@ -1030,14 +1131,16 @@ class Instance:
         if not isinstance(v, dict):
             return v
         if "each" in v:
-            src = evaluate(v["each"], env, fuel)
-            return [self._render(v["item"], ChainMap({"it": it, "i": n}, env), fuel) for n, it in enumerate((src if isinstance(src, list) else [])[:EACH_MAX])]
+            return self._each(v, env, fuel)
         out = {}
         for k, x in v.items():
-            if k in ("on_row", "on_select", "on_open", "submit"):
+            if k in ("on_row", "on_select", "on_open", "submit") or k in TREE_CALLS and v.get("type") == "tree":      # (computed when it is used, not with the frame)
                 out[k] = {"on": x["on"]}
             elif k == "on_click":
                 out[k] = {"on": x["on"], "with": [self._render(w, env, fuel) for w in x.get("with", [])]}
+            elif k == "items" and v.get("type") == "tree" and isinstance(x, dict) and "each" in x:      # (a tree holds more items than any other list: ui_schema.MAX_ROWS, paid for in fuel)
+                fuel.spend()
+                out[k] = self._each(x, env, fuel, ui_schema.MAX_ROWS)
             else:
                 out[k] = self._render(x, env, fuel)
         return _tidy(out, fuel)
@@ -1045,9 +1148,13 @@ class Instance:
     def _build(self):
         env, fuel, d = {**self.state, **self.data, "now": self._clock()}, self._fuel(), self.defn
         try:
-            blocks = []
+            blocks, closed = [], False
             for n, tpl in enumerate(d["view"]):
-                if "show" in tpl and not evaluate(tpl["show"], env, fuel):
+                if tpl["type"] == "pane":      # a marker whose `show` is false hides itself and the blocks after it, up to the next marker: they are not even evaluated
+                    closed = off = "show" in tpl and not evaluate(tpl["show"], env, fuel)
+                else:
+                    off = closed or "show" in tpl and not evaluate(tpl["show"], env, fuel)
+                if off:
                     continue
                 b = self._render({k: x for k, x in tpl.items() if k != "show"}, env, fuel)
                 blocks.append({**b, "id": n})
@@ -1089,27 +1196,39 @@ class _TooLong(Exception):
 
 def _actions(frame, defn):
     """Every way a user can act on this frame, one per distinct (handler, arguments): each button, the first row of a table (with each callback it has:
-    on_row, on_select, on_open, told apart by the call as the definition wrote it, `with` included), each form, each key.
+    on_row, on_select, on_open, told apart by the call as the definition wrote it, `with` included), the first parent of a tree (toggle, click) and its first leaf (click),
+    each form, each key; then the last row of each table, which has values of its own (a handler that fails on another row than the first is not one the first shows).
     256 buttons that call the same thing prove no more than one, and at most ACTIONS_MAX are tried."""
     acts, seen = [], set()
 
-    def add(act, call):
-        key = json.dumps(call, sort_keys=True, default=str)
+    def add(act, call, tag=""):      # `tag`: what else tells two acts with the same call apart (the call reads the item or the row)
+        key = json.dumps([call, tag], sort_keys=True, default=str)
         if key not in seen and len(acts) < ACTIONS_MAX:
             seen.add(key)
             acts.append(act)
+
+    def rows(b, n, tag=""):
+        for k in ("on_row", "on_select", "on_open"):
+            if b.get(k):
+                add({"block": b["id"], "item": n, **({"act": "open"} if k == "on_open" else {})}, defn["view"][b["id"]][k], tag)
     for b in frame["blocks"]:
         if b["type"] == "buttons":
             for n, item in enumerate(b["items"]):
                 add({"block": b["id"], "item": n}, item.get("on_click"))
         elif b["type"] == "table" and b["rows"]:
-            for k in ("on_row", "on_select", "on_open"):
-                if b.get(k):
-                    add({"block": b["id"], "item": 0, **({"open": True} if k == "on_open" else {})}, defn["view"][b["id"]][k])
+            rows(b, 0)
+        elif b["type"] == "tree":
+            for end, act in (("parent", "toggle"), ("parent", "click"), ("leaf", "click")):
+                n = next((n for n, it in enumerate(b["items"]) if ("expanded" in it) == (end == "parent")), None)
+                if n is not None and b.get("on_" + act):
+                    add({"block": b["id"], "item": n, "act": act}, defn["view"][b["id"]]["on_" + act], f"{end} {act}")
         elif b["type"] in ("form", "button"):
             add({"block": b["id"]}, b.get("submit") or b.get("on_click"))
     for k, call in defn.get("keys", {}).items():
         add({"key": k}, ["key", *call])
+    for b in frame["blocks"]:
+        if b["type"] == "table" and len(b["rows"]) > 1:
+            rows(b, len(b["rows"]) - 1, "last")
     return acts
 
 
@@ -1239,25 +1358,24 @@ def _load(f):
 # ---- what a brain is told, to write an app that works (tmk/cockpit.py puts it in the system prompt; a test builds EXAMPLE) ---------------
 
 EXAMPLE = {"title": "Tally", "state": {"n": 0, "note": ""}, "tick": 1000, "keys": {"+": ["inc", 1]},
-           "on": {"inc": {"args": ["by"], "do": [{"set": {"n": "=n + by"}}]}, "ready": {"args": ["v"], "do": [{"set": {"note": "=strip(note)"}}]},
+           "on": {"inc": {"args": ["by"], "do": [{"set": {"n": "=n + by"}}]},
                   "tick": {"do": [{"run": "wc notes", "into": "note"}]}},
            "view": [{"type": "display", "text": "=str(n)", "sub": "=note"},
-                    {"type": "buttons", "columns": 2, "items": [{"label": "+1", "on_click": {"on": "inc", "with": [1]}},
-                                                                {"label": "-1", "on_click": {"on": "inc", "with": [-1]}}]}]}
+                    {"type": "buttons", "items": [{"label": "+1", "on_click": {"on": "inc", "with": [1]}}]}]}
 
-REFERENCE = """Apps: a window that is data, made with the app action (name a-z0-9_, 16 at most). The definition is JSON, 64 KB at most, no other key:
+REFERENCE = """Apps: a window that is data, made with the app action (name a-z0-9_, 16 at most). JSON, 64 KB at most, no other key:
 {"title": text|"=expr", "about"?, "icon"?, "window"?: {"w","h"}, "key"?: "f2".."f9", "state"?: {var: json}, "data"?: {name: source}, "tick"?: 250..3600000 ms,
- "on"?: {handler: {"args"?: [names], "do": [steps]}}, "keys"?: {"7": ["digit", "7"], "enter": ["equals"]}, "hosts"?: [names], "triggers"?: [...], "view": [blocks]}
-A text that starts with = is an expression: names (state, data, now, a handler's args), + - * / // %, comparisons, and or not, `a if c else b`, lists, x[0], x.key, and the
-calls abs min max round floor ceil int num str len sum fmt(x,n) bytes pct dur clock(t,"%H:%M") upper lower strip replace split join contains startswith slice pad push(list,item,max)
-col sort(rows,i,desc) filter(rows,i,text) get(x,k,d) keys if_none(x,d). A missing value is None, shown as "-". No loops, no other calls.
-Steps: {"set": {var: value|"=expr"}} (declared state only) | {"if": "=expr", "then": [...], "else"?: [...]} | {"run": "cmd {var}", "into": var} a quiet read (reads only: no > or <, tc tas persist write post; its text goes to var, then ready runs) | {"run": "cmd"} a visible line | {"ask": "text {var}"} |
-{"ask": "text {var}", "into"?: var, "reply"?: {"on": h, "with"?: [v]}, "failed"?: {"on": h, "with"?: [v]}, "attach"?: ["/path"]} a request to a brain (needs into or reply; many at once; a newer one with the same into replaces the one out): its last say, which may fetch a page, goes to var and calls h(text, v...), else ready; failed calls h(reason, v...). For the web ask for the form ("the number only") and name "hosts": ["wttr.in"] (8 at most) | {"open": app} | {"close": true}. tick, start, trigger and reply handlers: only set, if, run with into, requests (ready: no run). {var} is state or an argument: in a run without shell characters, in a request any text. attach: at most 4 paths.
+ "on"?: {handler: {"args"?: [names], "do": [steps]}}, "keys"?: {"7": ["digit", "7"]}, "hosts"?: [names], "triggers"?: [...], "view": [blocks]}
+A text starting with = is an expression: names (state, data, now, a handler's args), + - * / // %, comparisons, and or not, `a if c else b`, lists, x[0], x.key, and
+calls abs min max round floor ceil int num str len sum fmt(x,n) bytes pct dur clock(t,"%H:%M") upper lower strip replace split join contains startswith slice pad push(list,item,max) toggle(list,x)
+col sort(rows,i,desc) filter(rows,i,text) find(rows,i,x) get(x,k,d) keys if_none(x,d). A missing value (a source's too) is None, shown as "-". Keys: a character, ctrl+x, enter backspace delete tab space up down left right home end pageup pagedown.
+Steps: {"set": {var: value|"=expr"}} (declared state only) | {"if": "=expr", "then": [...], "else"?: [...]} | {"run": "cmd {var}", "into": var} a quiet read (reads only: no > or <, tc tas persist write post; its text goes to var, then ready runs) | {"run": "cmd"} a visible line | {"ask": "text {var}", "into"?: var, "reply"?: {"on": h, "with"?: [v]}, "failed"?: {"on": h, "with"?: [v]}, "attach"?: ["/path"]} a brain turn, or with into or reply a request (many at once; the same into replaces the older): its last say goes to var and calls h(text, v...), else ready; failed calls h(reason, v...). It may fetch a page: ask for the form ("the number only"), name "hosts": ["wttr.in"] (8 at most) | {"open": app} | {"close": true}. tick, start, trigger and reply handlers: only set, if, run with into, requests (ready: no run). {var} is state or an argument: in a run without shell characters, in a request any text. attach: at most 4 paths.
 "triggers"?: [{"at": "open"} | {"every": "15m"} (5m to 24h) | {"when": "=expr"} (false to true), "on": h, "with"?: [v]], 8 at most.
-View blocks are those of UI above, never html, with expressions in any value; "show": "=expr" hides one. {"each": "=list", "item": template} (it, i) stands only where a list is expected inside a block (its items or rows), never as a block of the view. Callbacks are
-{"on": handler, "with": [values]}; a table's see row, i and id, a form's submit its field names. A field with no "value" is empty again once the app took the form without an error.
+View blocks are those of UI above (a "pane" is a column), never html, with expressions in any value, "span" too (a whole number: use // not /); "show": "=expr" hides one. {"each": "=list", "item": template} (it, i) stands where a list is expected in a block (items, rows), never as a block. Callbacks are
+{"on": handler, "with": [values]}; a table's see row, i and id, a form's submit its field names. A field with no "value" empties when the app takes the form without an error.
 Table rows: [cells] or {"id": x, "cells": [...]} (id hidden), "selected": "=id" marks one. on_select: a click, on_open: a double-click; or on_row with "activate": "click"|"double" (default).
+tree: {"items": [{"id","label","icon"?,"depth"?: 0..16,"expanded"?: true|false}], "selected"?: "=id", "on_click"?, "on_toggle"?}: ids differ; expanded makes a parent (null or absent: a leaf), false hides its subtree. Keep the whole list: "expanded": "=contains(open, it.id)", on_toggle step {"set": {"open": "=toggle(open, id)"}}; callbacks see id, item, now; icons folder folder-open file text image audio video code archive app home star search settings trash warning
 Sources, bound by name in "data": host.cpu {total,cores,load,freq,name} host.mem {total,used,available,percent,swap_total,swap_used,swap_percent} host.disk {total,used,percent,read,write}
-host.net {up,down,sent,received} host.procs [[pid,name,cpu,rss]] host.gpu {name,percent,mem_used,mem_total,temp,power} host.info {name,system,uptime} tmk.telemetry tmk.stats; any value may be None.
-An app that binds host.* can neither ask nor run a visible line. Example (valid):
+host.net {up,down,sent,received} host.procs [[pid,name,cpu,rss]] host.gpu {name,percent,mem_used,mem_total,temp,power} host.info {name,system,uptime} tmk.telemetry tmk.stats.
+A host.* app can neither ask nor run a visible line. Example (valid):
 """ + json.dumps(EXAMPLE, separators=(",", ":"))

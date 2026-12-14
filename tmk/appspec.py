@@ -9,7 +9,8 @@ file holds keys of that definition under their own names, and `apps.validate_app
 load() reads a folder, compiles it and checks all of it: what the app does against what it says it needs, that against the policy, and its tests. It
 writes nothing and runs nothing outside (the effects of a test are compared, never carried out). `[permissions] hosts` goes into the definition as `hosts`
 only when the app asks (`ask = true`): one that does not has no use for it. A test opens the app with its `at: open` triggers; its input words are [Button], (field=value),
-<answer> (to the last quiet read or request), `fail` (the last request fails), `every` (the timers are due), `tick` and a key. The typed line `:app DIR` installs the result;
+<answer> (to the last quiet read or request), {click ID} {open ID} {toggle ID} (a table row or a tree item, by its hidden id), `fail` (the last request fails), `every` (the timers
+are due), `tick` and a key. The typed line `:app DIR` installs the result;
 `python -m tmk.appspec DIR` only checks. The permissions are a reader's summary and an early answer: what a running app does is still judged line
 by line, with the real values, by `Gate.judge`."""
 
@@ -36,7 +37,8 @@ FILE_MAX, TESTS_MAX, TESTS_SECONDS = 2 * A.DEF_MAX, 200, 5.0
 VERSION = re.compile(r"\d{1,6}(\.\d{1,6}){0,2}")
 FILLS = ("", "../" * 8, "a /")      # what a {slot} may turn into: nothing, a way up to the root, one word more
 MARKED = re.compile(r"(.*?)\|\s*([!~] .*)")      # `input | ! run a | b`: what is expected may hold a bar when it starts with ! or ~
-WORD = re.compile(r"\[([^\]\s][^\]]*)\]|\(([^()\s][^()]*)\)|<(|[^<>\s][^<>]*)>|(\S+)")      # [Button] (field=value; ...) <answer> key
+WORD = re.compile(r"\[([^\]\s][^\]]*)\]|\(([^()\s][^()]*)\)|<(|[^<>\s][^<>]*)>|\{([^{}\s][^{}]*)\}|(\S+)")      # [Button] (field=value; ...) <answer> {click ID} key
+ROW_ACTS = {"click": ("table", "tree"), "open": ("table",), "toggle": ("tree",)}      # {act ID}: what can be done, and to which blocks
 
 
 class SpecError(ValueError):
@@ -252,7 +254,7 @@ def _test(defn, given, expected, end) -> str:
     app = A.Instance("test", defn, clock=lambda: A._SAMPLE_NOW, checked=True, cap=end)
     effects = app.start(data) + app.opened()
     for m in WORD.finditer(given):
-        button, form, answer, key = m.groups()
+        button, form, answer, row, key = m.groups()
         frame, why = app.frame(), ""
         if frame["error"] or time.thread_time() > end:
             break
@@ -260,6 +262,8 @@ def _test(defn, given, expected, end) -> str:
             effects, why = _click(app, frame, button)
         elif form:
             effects, why = _submit(app, frame, form)
+        elif row:
+            effects, why = _row(app, frame, row)
         elif answer is not None:
             read = next((e for e in reversed(effects) if e.kind in ("read", "request")), None)      # a quiet read, or a request
             effects, why = ((app.reply(read, answer, None) if read.kind == "request" else app.result(read.into, answer)), "") if read else ([], "no quiet read or request waits for an answer")
@@ -273,7 +277,7 @@ def _test(defn, given, expected, end) -> str:
             failed = next((e for e in reversed(effects) if e.kind == "request"), None)
             effects, why = (app.refused(failed, "sample problem", None), "") if failed else ([], "no request waits to fail")
         else:
-            why = "is not a key of this app, [Button], (field=value), <answer>, tick, every or fail"
+            why = "is not a key of this app, [Button], (field=value), <answer>, {click ID}, {open ID}, {toggle ID}, tick, every or fail"
         if why:
             return f"{m[0]}: {why}"
     frame = app.frame()
@@ -284,8 +288,9 @@ def _test(defn, given, expected, end) -> str:
         return "" if expected[2:].strip() in did else f"expected the app to {expected[2:].strip()!r}, it did {', '.join(map(repr, did)) or 'nothing'}"
     texts = [b for b in frame["blocks"] if b["type"] in ("display", "text")]
     if expected.startswith("~ "):
-        shown = [frame["title"], *(b[k] for b in texts for k in ("text", "sub") if b.get(k))]
-        return "" if any(expected[2:].strip() in s for s in shown) else f"expected a text with {expected[2:].strip()!r}, the window shows {shown}"
+        shown = [frame["title"], *(b[k] for b in texts for k in ("text", "sub") if b.get(k)), *(str(c) for b in frame["blocks"] if b["type"] == "table" for r in b["rows"] for c in r),
+                 *(it["label"] for b in frame["blocks"] if b["type"] == "tree" for it in b["items"])]      # (what a table and a tree show, so a test can see a row appear)
+        return "" if any(expected[2:].strip() in s for s in shown) else f"expected a text with {expected[2:].strip()!r}, the window shows {str(shown)[:300]}"
     main = next((b["text"] for b in sorted(texts, key=lambda b: b["type"] != "display")), None)
     return "" if main == expected else f"expected {expected!r}, got {main!r}"
 
@@ -296,6 +301,37 @@ def _click(app, frame, label):
             if item["label"] == label:
                 return app.event(frame["rev"], block=b["id"], item=n), ""
     return [], "there is no such button in the window"
+
+
+def _row(app, frame, word):
+    """`{click ID}`, `{open ID}` or `{toggle ID}`: the act on the row of a table or the item of a tree whose hidden id is ID (a number or text, as it is written), among the
+    ones in sight. Whatever the front ends would ignore is a sentence here, so a test never passes by doing nothing; the app is given the index of the item in the frame, as a front end does."""
+    act, _, ident = word.partition(" ")
+    ident = ident.strip()
+    if act not in ROW_ACTS or not ident:
+        return [], "is {click ID}, {open ID} or {toggle ID}, with the hidden id of a table row or a tree item"
+    found = []
+    for b in frame["blocks"]:
+        ids = b.get("ids") if b["type"] == "table" else [it["id"] for it in b["items"]] if b["type"] == "tree" else []
+        if b["type"] in ROW_ACTS[act] and (n := next((n for n, i in enumerate(ids or []) if (i if isinstance(i, str) else json.dumps(i)) == ident), None)) is not None:
+            found.append((b, n))
+    what = " or ".join(f"{t} {'row' if t == 'table' else 'item'}" for t in ROW_ACTS[act])
+    if not found:
+        return [], f"no {what} with the id {ident!r} is in sight" + (" (the items under a closed parent are not)" if "tree" in ROW_ACTS[act] else "")
+    if len(found) > 1:
+        return [], f"{len(found)} blocks of the window ({', '.join(str(b['id']) for b, _ in found)}) have a {what} with the id {ident!r}: give them ids that differ"
+    b, n = found[0]
+    if b["type"] == "tree":
+        missing = "on_click" if act == "click" else "on_toggle"
+        if missing not in b:
+            return [], f"the tree has no {missing}"
+        if act == "toggle" and "expanded" not in b["items"][n]:
+            return [], f"the item {ident!r} is a leaf: it has nothing to open or shut (no expanded)"
+    elif act == "open" and not (b.get("on_open") or b.get("on_row")):
+        return [], "the table has neither on_open nor on_row"
+    elif act == "click" and not (b.get("on_select") or b.get("on_row") and b.get("activate") == "click"):
+        return [], "a click on a row of this table does nothing (on_row runs on a double-click: write {open ID})" if b.get("on_row") else "the table has no on_select"
+    return app.event(frame["rev"], block=b["id"], item=n, act=act), ""
 
 
 def _submit(app, frame, text):

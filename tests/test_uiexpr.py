@@ -60,10 +60,32 @@ def ev(src, names=N):
     ("=sort(objs, 'k')", [{"k": 1}, {"k": 5}, {}]), ("=filter(rows, 1, 'B')", [[2, "b"]]), ("=filter(rows, 1, '')", N["rows"]), ("=filter(rows, 0, '1')", [[1, "a"]]),
     ("=filter(z, 0, 'x')", []), ("=get(d, 'x')", 7), ("=get(d, 'q', 'dflt')", "dflt"), ("=get(cores, 1)", 55.5), ("=get(z, 'q', 3)", 3), ("=keys(d)", ["name", "x"]),
     ("=keys(z)", []), ("=if_none(z, 5)", 5), ("=if_none(0, 5)", 0),
+    # toggle: out when held (every copy, by the language's ==), else in at the end; None is an empty list and a None item changes nothing
+    ("=toggle(['a', 'b'], 'c')", ["a", "b", "c"]), ("=toggle(['a', 'b', 'c'], 'b')", ["a", "c"]), ("=toggle(['a', 'b', 'a'], 'a')", ["b"]), ("=toggle(z, 'a')", ["a"]),
+    ("=toggle([], 1)", [1]), ("=toggle([1], 1)", []), ("=toggle([1, 2], 1.0)", [2]), ("=toggle([[1, 2], [3]], [1, 2])", [[3]]), ("=toggle([[1, 2]], [1])", [[1, 2], [1]]),
+    ("=toggle(['a'], z)", ["a"]), ("=toggle(z, z)", []), ("=toggle(['1'], 1)", ["1", 1]),
+    # find: the first row whose key equals the value, else None; a column number for a row that is a list; a missing value is no id
+    ("=find(objs, 'k', 1)", {"k": 1}), ("=find(objs, 'k', 5)", {"k": 5}), ("=find(objs, 'k', 7)", None), ("=find(objs, 'k', '1')", None), ("=find(objs, 'nope', 1)", None),
+    ("=find(rows, 1, 'b')", [2, "b"]), ("=find(rows, 0, 9)", [9, None]), ("=find(rows, 5, 1)", None), ("=find(rows, 'k', 1)", None), ("=find(objs, 0, 1)", None),
+    ("=find(z, 'k', 1)", None), ("=find(objs, 'k', z)", None), ("=find(objs, z, 1)", None), ("=find([5, 'x', z, objs[0]], 'k', 5)", {"k": 5}),
+    ("=find([[1, 2], [1, 3]], 0, 1)", [1, 2]), ("=find(objs, 'k', 1).k", 1), ("=find(objs, 'k', 7).k", None),
 ])
 def test_what_it_computes(src, want):
     got = ev(src)
     assert got == want and type(got) is type(want)
+
+
+def test_toggle_refuses_a_full_list_and_both_refuse_what_is_not_a_list_and_pay_for_a_walk():
+    full = list(range(MAX_LIST))
+    assert ev("=len(toggle(l, 5))", {"l": full}) == MAX_LIST - 1 and ev("=len(toggle(slice(l, 1), 0))", {"l": full}) == MAX_LIST
+    with pytest.raises(ExprError, match="at most 1000 items"):
+        ev("=toggle(l, -1)", {"l": full})
+    for bad in ("=toggle(5, 1)", "=toggle('ab', 'a')", "=toggle(d, 'x')", "=find(5, 'k', 1)", "=find(d, 'x', 7)", "=find(objs, [1], 1)", "=find(rows, 1.5, 1)"):
+        with pytest.raises(ExprError, match="needs a"):
+            ev(bad)
+    for walk in ("=toggle(l, 5)", "=find(l, 0, 5)", "=toggle(l, [5])"):          # a walk is paid for: a list of 1,000 does not fit the fuel of 50
+        with pytest.raises(ExprError, match="too much work"):
+            evaluate(walk, {"l": [[i] for i in full]}, Fuel(50))
 
 
 def test_clock_formats_a_time_and_refuses_odd_formats():
@@ -77,7 +99,7 @@ def test_clock_formats_a_time_and_refuses_odd_formats():
 
 def test_the_value_of_an_expression_does_not_change_its_inputs():
     names = {"x": [3, 1, 2], "rows": [[2, "b"], [1, "a"]], "d": {"k": [1]}}
-    for src in ("=push(x, 1, 2)", "=sort(rows, 0)", "=filter(rows, 1, 'a')", "=slice(x, 1)", "=x + [4]", "=col(rows, 0)"):
+    for src in ("=push(x, 1, 2)", "=toggle(x, 1)", "=toggle(x, 9)", "=find(rows, 0, 1)", "=sort(rows, 0)", "=filter(rows, 1, 'a')", "=slice(x, 1)", "=x + [4]", "=col(rows, 0)"):
         evaluate(src, names)
     assert names == {"x": [3, 1, 2], "rows": [[2, "b"], [1, "a"]], "d": {"k": [1]}}
 
@@ -257,7 +279,7 @@ def test_measure_counts_plain_json_and_stops_early():
 
 PIECES = ["a", "b", "s", "z", "cores", "d", "rows", "d.x", "1", "0", "2.5", "1e9", "'x'", '"y"', "None", "True", "[", "]", "(", ")", ",", "+", "-", "*", "/", "//", "%", "**",
           "<", ">", "==", "!=", "<=", "in", "not", "and", "or", "if", "else", "len", "sum", "push", "sort", "filter", "fmt", "bytes", "pad", "slice", "split", "join", "replace",
-          "clock", "col", "get", "keys", "min", "max", "round", "int", "num", "str", "if_none", ".", ":", "lambda", "for", "_", "__x", "\\", "'", '"', " ", " ", " ", "é", "\x00"]
+          "clock", "col", "get", "toggle", "find", "keys", "min", "max", "round", "int", "num", "str", "if_none", ".", ":", "lambda", "for", "_", "__x", "\\", "'", '"', " ", " ", " ", "é", "\x00"]
 
 
 def test_random_bytes_and_random_token_soup_only_raise_exprerror():
