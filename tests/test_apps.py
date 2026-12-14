@@ -1405,7 +1405,7 @@ def test_a_card_cannot_hold_a_tree_as_a_card_cannot_hold_a_pane():
         validate_payload({"title": "T", "blocks": [{k: v for k, v in tree.items() if k != "id"}]})
     with pytest.raises(Exception, match="unknown type 'tree'"):
         validate_payload({"title": "T", "blocks": [{"type": "tree", "items": [{"id": "a", "label": "A"}], "on_click": {"run": "ls"}}]})
-    with pytest.raises(Exception, match="the id of an item"):
+    with pytest.raises(Exception, match="id is a number or text"):
         validate_payload({"title": "T", "blocks": [{**tree, "items": [{"id": [1], "label": "A"}]}]}, app=True)
     with pytest.raises(Exception, match="selected is the index of an item"):
         validate_payload({"title": "T", "blocks": [{**tree, "selected": 3}]}, app=True)
@@ -1441,6 +1441,105 @@ def test_the_actions_of_a_trial_are_the_old_ones_in_the_old_order_then_the_last_
             on={"reset": {"args": ["a"], "do": []}})
     d["view"][0]["on_select"] = {"on": "reset", "with": ["=id"]}
     assert apps._actions(Screen("t", d).frame, d) == [{"block": 0, "item": 0}, {"block": 0, "item": 0, "act": "open"}, {"block": 0, "item": 1}, {"block": 0, "item": 1, "act": "open"}]
+
+
+def tree_of(items, **tree):
+    """An app whose tree draws the state's own list `items`."""
+    return app(state={"items": items, "sel": None, "log": []}, on={"flip": {"args": ["id"], "do": [{"set": {"log": "=push(log, ['flip', id], 20)"}}]}},
+               view=[{"type": "tree", "items": "=items", "selected": "=sel", "on_toggle": {"on": "flip", "with": ["=id"]}, **tree}])
+
+
+def test_drawing_a_tree_changes_nothing_of_the_state_and_an_older_frame_keeps_what_it_showed():
+    items = [{"id": 1, "label": "a.pdf", "icon": "pdf", "expanded": None}, {"id": 2, "label": 7, "icon": "folder", "expanded": False}, {"id": 3, "label": "c", "depth": 1, "icon": None}]
+    s = Screen("t", tree_of(items))
+    before = copy.deepcopy(s.inst.state)
+    f = s.frame
+    kept = copy.deepcopy(s.inst._frames[f["rev"]])
+    assert s.inst.state == before and s.inst.state["items"][0] == {"id": 1, "label": "a.pdf", "icon": "pdf", "expanded": None}       # (the drawn item has neither key)
+    assert f["blocks"][0]["items"] == [{"id": 1, "label": "a.pdf"}, {"id": 2, "label": "7", "icon": "folder", "expanded": False}]
+    assert all(a is not b for a in s.inst._cur["blocks"][0]["items"] for b in s.inst.state["items"])
+    for _ in range(3):
+        s.inst.event(f["rev"], block=0, item=1, act="toggle")
+        s.inst._dirty = True
+        s.frame                                                         # drawn again and again
+    assert s.inst.state["items"] == before["items"] and s.inst._frames[f["rev"]] == kept      # the older frame is what it was
+
+
+def test_a_toggle_asked_of_an_older_frame_is_ignored_when_the_item_looks_other_now_or_is_gone_and_one_of_the_current_frame_always_goes():
+    s = Screen("t", forest())
+    old = s.frame["rev"]
+    s.inst.event(old, block=0, item=1, act="toggle")                      # app shuts
+    assert s.inst.state["open"] == ",src,"
+    for _ in range(3):
+        s.inst.event(old, block=0, item=1, act="toggle")                  # the same press again, before the new frame was drawn: not a second flip
+    assert s.inst.state["log"] == [["flip", "app"]]
+    s.inst.event(s.frame["rev"], block=0, item=1, act="toggle")           # from the frame that is current: it goes (app opens)
+    assert s.inst.state["log"][-1] == ["flip", "app"] and s.inst.state["open"] == ",src,app,"
+    s.inst.event(s.frame["rev"], block=0, item=0, act="toggle")           # src shuts: app, lib and the rest are out of the frame
+    n = len(s.inst.state["log"])
+    for item in (1, 3):                                                   # (app, util of the frame before: out of sight now)
+        s.inst.event(old, block=0, item=item, act="toggle")
+        s.inst.event(s.frame["rev"] - 1, block=0, item=item, act="toggle")
+    assert len(s.inst.state["log"]) == n
+    seen = s.frame["rev"]                                                 # src and docs are shut
+    s.inst.state["open"] = ",app,docs,"                                    # the state moved on and nobody has drawn it: the check draws it first. docs is open now, src as it was
+    s.inst._dirty = True
+    s.inst.event(seen, block=0, item=1, act="toggle")
+    assert len(s.inst.state["log"]) == n
+    s.inst.event(seen, block=0, item=0, act="toggle")
+    assert s.inst.state["log"][n:] == [["flip", "src"]]
+
+
+def test_a_tree_of_an_each_holds_as_many_items_as_a_tree_does_and_other_lists_still_stop_at_200():
+    d = forest()
+    d["state"]["nodes"] = [{"id": f"n{i}", "d": i % 3, "dir": False} for i in range(500)]
+    d["view"][0]["items"] = {"each": "=nodes", "item": {"id": "=it.id", "label": "=it.id", "depth": "=it.d"}}
+    f = Screen("t", d).frame
+    assert f["error"] is None and len(f["blocks"][0]["items"]) == 500
+    d["state"]["nodes"] = [{"id": f"n{i}", "d": 0, "dir": False} for i in range(1200)]
+    assert len(Screen("t", d).frame["blocks"][0]["items"]) == 1000                    # (a tree holds 1,000)
+    d["view"].append({"type": "table", "columns": ["x"], "rows": {"each": "=nodes", "item": ["=it.id"]}})
+    d["view"].append({"type": "buttons", "items": {"each": "=nodes", "item": {"label": "=it.id", "on_click": {"on": "pick", "with": ["=it.id", "x", 1]}}}})
+    f = Screen("t", d).frame
+    assert len(f["blocks"][1]["rows"]) == 200 and len(f["blocks"][2]["items"]) == 200
+    d["view"] = d["view"][:1]
+    d["view"][0]["items"]["item"]["label"] = "=upper(lower(upper(lower(it.id + it.id + it.id + it.id))))"
+    d["state"]["nodes"] = [{"id": f"n{i}", "d": 0, "dir": False} for i in range(1000)]
+    assert "too much work" in Screen("t", d).frame["error"]                            # (an item costs what it computes: 1,000 of them are paid for in fuel)
+
+
+def test_a_label_that_is_a_number_or_none_in_a_list_from_an_expression_is_text_as_each_makes_it_and_a_list_label_is_refused():
+    f = Screen("t", tree_of([{"id": "a", "label": 5}, {"id": "b", "label": None}, {"id": "c", "label": 2.5}, {"id": "d", "label": "x"}])).frame
+    assert [it["label"] for it in f["blocks"][0]["items"]] == ["5", "-", "2.5", "x"]
+    assert "item" in Screen("t", tree_of([{"id": "a", "label": [1]}])).frame["error"]
+    each = tree_of([{"id": "a", "label": 5}, {"id": "b", "label": None}])
+    each["view"][0]["items"] = {"each": "=items", "item": {"id": "=it.id", "label": "=it.label"}}
+    assert [it["label"] for it in Screen("t", each).frame["blocks"][0]["items"]] == ["5", "-"]
+
+
+def test_whole_number_ids_the_page_cannot_tell_apart_are_refused_in_a_tree_and_a_table_does_not_mind():
+    top = 2 ** 53 - 1
+    ok = Screen("t", tree_of([{"id": top, "label": "a"}, {"id": -top, "label": "b"}, {"id": 1e300, "label": "c"}, {"id": 2.0 ** 60, "label": "d"}])).frame
+    assert ok["error"] is None and len(ok["blocks"][0]["items"]) == 4
+    for big in (2 ** 53, 2 ** 60, 2 ** 60 + 1, -(2 ** 70)):
+        why = Screen("t", tree_of([{"id": big, "label": "a"}])).frame["error"]
+        assert why and "the id of item 0 of a tree is a number or text (a whole number at most 9007199254740991" in why, why
+    with pytest.raises(AppError, match="id is a number or text \\(a whole number at most 9007199254740991"):
+        validate_app(forest(items=[{"id": 2 ** 60, "label": "a"}]))
+    validate_app(forest(items=[{"id": top, "label": "a"}, {"id": "=sel", "label": "b"}]))
+    rows = app(view=[{"type": "table", "columns": ["x"], "rows": [{"id": 2 ** 60, "cells": ["a"]}, {"id": 2 ** 60 + 1, "cells": ["b"]}], "selected": 2 ** 60 + 1}])
+    t = Screen("t", rows).frame["blocks"][0]
+    assert t.get("selected") == 1 and t["ids"] == [2 ** 60, 2 ** 60 + 1]         # (the page is sent the index, never an id, and Python tells them apart)
+
+
+def test_the_trial_counts_the_last_rows_of_tables_that_call_one_handler_once():
+    tables = [{"type": "table", "columns": ["x"], "rows": "=rows", "on_row": {"on": "go", "with": ["=row[0]"]}} for _ in range(20)]
+    d = app(state={"rows": [[n] for n in range(500)]}, on={"go": {"args": ["v"], "do": []}}, view=tables)
+    assert apps._actions(Screen("t", d).frame, d) == [{"block": 0, "item": 0}, {"block": 0, "item": 499}]      # the first row and the last, whatever the number of tables
+    d["view"].append({"type": "table", "columns": ["x"], "rows": "=rows", "on_row": {"on": "go", "with": ["=id"]}})      # another call: its own first and last
+    assert apps._actions(Screen("t", d).frame, d) == [{"block": 0, "item": 0}, {"block": 20, "item": 0}, {"block": 0, "item": 499}, {"block": 20, "item": 499}]
+    d["view"].pop()
+    assert trial(d) == []
 
 
 def test_selected_is_an_id_or_an_index_and_the_first_match_wins():

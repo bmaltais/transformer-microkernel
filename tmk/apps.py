@@ -1117,8 +1117,12 @@ class Instance:
         return now is None or now.get("expanded") != it.get("expanded")
 
     # -- the frame
-    def _render(self, v, env, fuel, limit=EACH_MAX):
-        """`v` with its expressions computed. `limit`: how many items an `each` right here makes (a tree's `items` hold as many as a tree does)."""
+    def _each(self, v, env, fuel, limit=EACH_MAX):
+        """The list an `each` makes: its template once for each of the first `limit` items of the list it names."""
+        src = evaluate(v["each"], env, fuel)
+        return [self._render(v["item"], ChainMap({"it": it, "i": n}, env), fuel) for n, it in enumerate((src if isinstance(src, list) else [])[:limit])]
+
+    def _render(self, v, env, fuel):
         fuel.spend()
         if isinstance(v, str):
             return evaluate(v, env, fuel) if is_expr(v) else v
@@ -1127,16 +1131,18 @@ class Instance:
         if not isinstance(v, dict):
             return v
         if "each" in v:
-            src = evaluate(v["each"], env, fuel)
-            return [self._render(v["item"], ChainMap({"it": it, "i": n}, env), fuel) for n, it in enumerate((src if isinstance(src, list) else [])[:limit])]
+            return self._each(v, env, fuel)
         out = {}
         for k, x in v.items():
             if k in ("on_row", "on_select", "on_open", "submit") or k in TREE_CALLS and v.get("type") == "tree":      # (computed when it is used, not with the frame)
                 out[k] = {"on": x["on"]}
             elif k == "on_click":
                 out[k] = {"on": x["on"], "with": [self._render(w, env, fuel) for w in x.get("with", [])]}
+            elif k == "items" and v.get("type") == "tree" and isinstance(x, dict) and "each" in x:      # (a tree holds more items than any other list: ui_schema.MAX_ROWS, paid for in fuel)
+                fuel.spend()
+                out[k] = self._each(x, env, fuel, ui_schema.MAX_ROWS)
             else:
-                out[k] = self._render(x, env, fuel, ui_schema.MAX_ROWS if k == "items" and v.get("type") == "tree" else EACH_MAX)
+                out[k] = self._render(x, env, fuel)
         return _tidy(out, fuel)
 
     def _build(self):
