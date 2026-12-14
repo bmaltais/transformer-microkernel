@@ -236,3 +236,8 @@ def test_a_failed_a_cancelled_and_a_refused_call_say_so_and_a_refused_one_has_no
 
 def test_the_trace_with_no_call_says_what_it_is_for():
     assert "no brain call yet" in panels.trace_text([], 60, None, now=0).plain
+
+
+def test_the_f1_help_names_the_trace_and_how_to_give_it_a_key():
+    plain = panels.help_text(100, None, "").plain
+    assert ":trace" in plain and ":key F7 trace" in plain
