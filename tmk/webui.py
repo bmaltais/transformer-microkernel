@@ -48,8 +48,11 @@ from .ui_schema import UIError
 
 WEB = Path(__file__).parent / "web"
 JS, CSS = "text/javascript; charset=utf-8", "text/css; charset=utf-8"
-STATIC = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", JS), "/desktop.js": ("desktop.js", JS), "/geometry.js": ("geometry.js", JS),
+STATIC = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", JS), "/desktop.js": ("desktop.js", JS), "/geometry.js": ("geometry.js", JS), "/blocks.js": ("blocks.js", JS), "/blocks-page.js": ("blocks-page.js", JS),
           "/style.css": ("style.css", CSS), "/desktop.css": ("desktop.css", CSS)}
+DESK = WEB / "desk"      # the new desktop (desktop/build.sh builds it): static files under /desk/
+DESK_TYPES = {".html": "text/html; charset=utf-8", ".js": JS, ".css": CSS, ".svg": "image/svg+xml", ".webp": "image/webp", ".png": "image/png",
+              ".woff2": "font/woff2", ".json": "application/json", ".md": "text/markdown; charset=utf-8"}
 MAX_BODY = 20 * 1024 * 1024
 MAX_LINE, MAX_ATTACH, MAX_FRAMES, CLIENT_QUEUE = 10_000, 8, 64, 512       # MAX_LINE: what a completion looks at (a text sent is bounded by composer.MAX_TEXT)
 MAX_VALUES, MAX_TEXT = 64, 8192
@@ -63,6 +66,7 @@ _TARGET = re.compile(r"none|default|help|stats|canvas|brains|layers|apps|quit|ap
 
 PAGE_CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-src 'self'; "
             "base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'")
+DESK_CSP = PAGE_CSP.replace("img-src", "font-src 'self'; img-src")      # the new desktop's own fonts, and nothing more
 # What a mini-app may do: run its own inline script and style, show data: images, talk to nobody.
 FRAME_CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; "
              "webrtc 'block'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts")
@@ -378,6 +382,13 @@ class _Handler(BaseHTTPRequestHandler):
         if o is not None and o not in (f"http://127.0.0.1:{port}", f"http://localhost:{port}"):
             raise HTTPError(403, "Requests from other sites are not allowed.")
 
+    def _static_desk(self, rel):
+        """A file of the new desktop. Nothing secret in it, so no token; a path that leaves the folder, or a type we do not know, is a 404."""
+        f = (DESK / rel).resolve()
+        if DESK.resolve() not in f.parents or f.suffix not in DESK_TYPES or not f.is_file():
+            raise HTTPError(404, "Not found.")
+        self._send(200, f.read_bytes(), DESK_TYPES[f.suffix], [("Content-Security-Policy", DESK_CSP), ("X-Frame-Options", "DENY")])
+
     def _check_token(self):
         got = self.headers.get("X-TMK-Token", "")
         if not hmac.compare_digest(got.encode(), self.ui.token.encode()):
@@ -409,6 +420,8 @@ class _Handler(BaseHTTPRequestHandler):
                 name, ctype = STATIC[path]
                 return self._send(200, (WEB / name).read_bytes(), ctype, [("Content-Security-Policy", PAGE_CSP),
                                                                           ("X-Frame-Options", "DENY")])
+            if method == "GET" and path.startswith("/desk/"):
+                return self._static_desk(path[6:] or "index.html")
             if method == "GET" and path == "/theme.css":     # the palette and font of the desktop: nothing secret, but not for other sites
                 return self._send(200, self.ui.theme()[0].encode(), "text/css; charset=utf-8", [
                     ("Content-Security-Policy", PAGE_CSP), ("X-Frame-Options", "DENY"), ("Cross-Origin-Resource-Policy", "same-origin")])

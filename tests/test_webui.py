@@ -571,7 +571,7 @@ def test_page_links_the_theme_after_the_stylesheet_and_has_the_stats_button(ui):
     html = req(ui, "GET", "/", token=False)[2].decode()
     assert html.index('href="/style.css"') < html.index('href="/theme.css"')
     assert 'id="stats-btn"' in html and 'aria-controls="panel"' in html and 'aria-expanded="false"' in html and "F2" in html
-    js = (WEB / "app.js").read_text()
+    js = (WEB / "app.js").read_text() + (WEB / "blocks.js").read_text()      # the renderer lives in blocks.js
     for needle in ('"/api/stats"', 'e.key === "F2"', "e.preventDefault()", "paintTheme(state.theme)", "/theme.css?v=", "$(\"stats-btn\")"):
         assert needle in js
     assert not re.search(r'"F[135]"', js)                          # the browser owns F1, F3 and F5
