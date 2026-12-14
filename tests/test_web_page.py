@@ -1,6 +1,8 @@
 """The real page (tmk/web/*) in headless chromium, driven over the DevTools protocol (tests/cdp_page.py): what the desktop's windows, the dock, the
 launcher and the Look menu do for a person with a mouse and a keyboard. One browser for the file, a tab and a Cockpit with a real Desktop for each
 test; every wait is on a condition. Skipped without chromium; slow only because a browser starts."""
+import json
+import re
 import shutil
 import sys
 import tempfile
@@ -769,6 +771,407 @@ def test_a_live_page_does_not_grow_its_dom_while_frames_come(site, page):
     assert again == elements and nodes2 <= nodes + 50, (elements, again, nodes, nodes2)
 
 
+# ---- the prompt: a textarea (#41) ------------------------------------------------------------------------------------------------------------
+@pytest.fixture
+def sent(site, monkeypatch):
+    """What the page submits, as the cockpit would get it: (line, pasted). The cockpit is not asked, so a test sees only the page."""
+    w, _ = site
+    calls = []
+    monkeypatch.setattr(w.ck, "submit", lambda line, attachments=(), pasted=(): calls.append((line, list(pasted))) or {"type": "done"})
+    return calls
+
+
+def prompt_js(expr):
+    return "(() => { const l = document.getElementById('line'); return " + expr + "; })()"
+
+
+def val(page):
+    return page.eval(prompt_js("l.value"))
+
+
+def caret(page):
+    return page.eval(prompt_js("[l.selectionStart, l.selectionEnd]"))
+
+
+def put(page, text, at=None, to=None):
+    """Set the prompt's text and caret as if typed (an `input` event, so the page grows it), and focus it."""
+    page.eval(f"(() => {{ const l = document.getElementById('line'); l.focus(); l.value = {json.dumps(text)}; "
+              f"l.setSelectionRange({len(text) if at is None else at}, {len(text) if at is None else at if to is None else to}); l.dispatchEvent(new Event('input', {{bubbles: true}})); }})()")
+
+
+def paste(page, text):
+    page.eval(f"(() => {{ const l = document.getElementById('line'); l.focus(); const dt = new DataTransfer(); dt.setData('text/plain', {json.dumps(text)}); "
+              "l.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true})); })()")
+
+
+def newlines(page, n, mods=("shift",)):
+    ids = [i for _ in range(n) for i in page.key("Enter", mods=mods, wait=False)]
+    for i in ids:
+        page.result(i)
+
+
+def send_text(page, sent, text):
+    """Type `text` as the page's user would and send it; returns when the page has taken it (its prompt is empty again)."""
+    n = len(sent) + 1
+    put(page, text)
+    page.key("Enter")
+    land(sent, n)
+    page.wait(prompt_js("l.value === ''"), what="the prompt to empty after a send")
+
+
+def land(sent, n=1):
+    end = time.monotonic() + 5
+    while len(sent) < n and time.monotonic() < end:
+        time.sleep(0.01)
+    assert len(sent) >= n, "nothing was submitted"
+
+
+LOG = "\n".join(f"2024-01-01 worker-{i} request failed" for i in range(12))
+
+
+def test_the_prompt_is_a_textarea_that_is_as_tall_as_an_input_was_grows_to_40_percent_of_the_window_and_shrinks_back(site, page):
+    _, ui = site
+    load(page, ui, height=700)
+    assert page.eval(prompt_js("[l.tagName, l.rows, l.id]")) == ["TEXTAREA", 1, "line"]
+    probe = page.eval("""(() => { const l = document.getElementById('line'), cs = getComputedStyle(l), p = document.createElement('input');
+      for (const k of ['fontFamily', 'fontSize', 'lineHeight', 'paddingTop', 'paddingBottom', 'borderTopWidth', 'borderBottomWidth', 'boxSizing']) p.style[k] = cs[k];
+      p.style.borderStyle = 'solid'; l.parentNode.append(p); const h = p.getBoundingClientRect().height; p.remove(); return h; })()""")
+    one = page.rect("#line")["h"]
+    assert one == pytest.approx(probe, abs=1.5), "as tall as the input it replaces"
+    page.click_on("#line")
+    page.type("a")
+    newlines(page, 4)
+    page.wait(prompt_js(f"l.getBoundingClientRect().height > {one + 40}"), what="the prompt to grow with its lines")
+    newlines(page, 40)
+    page.wait(prompt_js("l.scrollHeight > l.clientHeight + 5"), what="the prompt to stop at its cap and scroll")
+    assert page.rect("#line")["h"] == pytest.approx(700 * 0.4, abs=2)
+    assert page.eval("document.getElementById('prompt').getBoundingClientRect().bottom") <= 700
+    for _ in range(44):
+        page.key("Backspace", wait=False)
+    page.wait(prompt_js("l.value === 'a'"), what="the lines to go")
+    page.wait(prompt_js(f"Math.abs(l.getBoundingClientRect().height - {one}) < 1.5"), what="the prompt to shrink back to one row")
+
+
+def test_enter_sends_and_shift_enter_alt_enter_and_ctrl_j_insert_a_newline_at_the_caret(site, page, sent):
+    _, ui = site
+    load(page, ui)
+    page.click_on("#line")
+    page.type("one")
+    page.key("Enter", mods=("shift",))
+    page.type("two")
+    page.key("Enter", mods=("alt",))
+    page.type("three")
+    page.key("j", mods=("ctrl",))
+    page.type("four")
+    assert val(page) == "one\ntwo\nthree\nfour" and sent == []
+    put(page, "ab", at=1)
+    page.key("Enter", mods=("shift",))
+    assert val(page) == "a\nb" and caret(page) == [2, 2]
+    put(page, "abcd", at=1, to=3)
+    page.key("j", mods=("ctrl",))
+    assert val(page) == "a\nd", "a newline replaces the selection"
+    send_text(page, sent, "one\ntwo")
+    assert sent == [("one\ntwo", [])]
+    put(page, "ls")
+    page.key("Enter", mods=("ctrl",))
+    land(sent, 2)
+    assert sent[1] == ("ls", [])
+
+
+def test_enter_that_ends_an_ime_composition_does_not_send(site, page, sent):
+    _, ui = site
+    load(page, ui)
+    put(page, "kanji")
+    free = page.eval("""(() => { const l = document.getElementById('line'); return [
+      l.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', isComposing: true, bubbles: true, cancelable: true})),
+      l.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', keyCode: 229, bubbles: true, cancelable: true}))]; })()""")
+    settle(page, 150)
+    assert free == [True, True] and sent == [] and val(page) == "kanji"
+
+
+def test_up_and_down_walk_the_history_from_the_first_and_last_row_and_move_the_caret_elsewhere(site, page, sent):
+    _, ui = site
+    load(page, ui)
+    for text in ("ls", "first\nsecond\nthird", "echo last"):
+        send_text(page, sent, text)
+    page.key("ArrowUp")
+    assert val(page) == "echo last" and caret(page) == [9, 9]
+    page.key("ArrowUp")
+    assert val(page) == "first\nsecond\nthird" and caret(page) == [5, 5], "reached with Up: the caret ends the first line"
+    page.key("ArrowDown")
+    assert val(page) == "first\nsecond\nthird" and caret(page)[0] > 5, "on a middle row Down moves the caret"
+    page.key("ArrowUp")
+    assert caret(page) == [5, 5]
+    page.key("ArrowUp")
+    assert val(page) == "ls" and caret(page) == [2, 2]
+    page.key("ArrowDown")
+    assert val(page) == "first\nsecond\nthird" and caret(page) == [18, 18], "reached with Down: the caret ends the text"
+    page.key("ArrowUp")
+    assert val(page) == "first\nsecond\nthird" and caret(page)[0] < 18, "on the last row Up moves the caret up"
+    page.key("ArrowDown")
+    page.key("ArrowDown")
+    assert val(page) == "echo last"
+    page.key("ArrowDown")
+    assert val(page) == "", "back to the draft"
+
+
+def test_a_selection_keeps_up_and_down_for_the_caret(site, page, sent):
+    _, ui = site
+    load(page, ui)
+    send_text(page, sent, "older")
+    put(page, "typing", at=0, to=3)
+    page.key("ArrowUp")
+    assert val(page) == "typing" and caret(page) == [0, 0]
+
+
+def test_a_wrapped_line_is_walked_by_rows_so_holding_up_goes_on_through_the_history(site, page, sent):
+    _, ui = site
+    load(page, ui, width=700)
+    long = "word " * 60
+    for text in ("short", long.strip(), "last one"):
+        send_text(page, sent, text)
+    page.key("ArrowUp")
+    page.key("ArrowUp")
+    assert val(page) == long.strip() and 0 < caret(page)[0] < len(long) - 100, "the caret ends the first row of the recalled line"
+    page.key("ArrowUp")
+    assert val(page) == "short"
+    page.key("ArrowDown")
+    assert val(page) == long.strip() and caret(page) == [len(long.strip())] * 2
+    page.key("ArrowUp")
+    assert val(page) == long.strip() and caret(page)[0] < len(long.strip()), "inside a wrapped line Up is the caret's"
+
+
+def test_a_big_paste_is_a_token_that_goes_out_in_full_and_a_small_one_keeps_its_lines(site, page, sent):
+    _, ui = site
+    load(page, ui)
+    paste(page, "a\r\nb\rc")
+    assert val(page) == "a\nb\nc" and "Pasted" not in val(page)
+    page.eval(prompt_js("document.execCommand('undo')"))
+    assert val(page) == "", "Ctrl+Z takes a paste back"
+    paste(page, "a\r\nb\rc")
+    put(page, "")
+    put(page, "see ")
+    paste(page, LOG)
+    assert val(page) == "see [Pasted text #1 +11 lines]"
+    page.type(" ok")
+    page.key("Enter")
+    land(sent)
+    page.wait(prompt_js("l.value === ''"), what="the prompt to empty")
+    assert sent[0] == (f"see {LOG} ok", [LOG])
+    paste(page, "x" * 2500)
+    assert val(page) == "[Pasted text #2 2500 characters]", "a long single line is a token too, numbers are not used twice"
+    put(page, "")
+    paste(page, "x\n" * 7 + "y")
+    assert val(page) == "x\n" * 7 + "y", "8 lines is not big"
+    paste(page, "z\n")
+    assert val(page).endswith("yz\n")
+
+
+def token_in(page, before, after):
+    """The prompt holds `before`, a token for LOG and `after`; the token's text and where it starts."""
+    put(page, "")
+    put(page, before)
+    paste(page, LOG)
+    token = re.search(r"\[Pasted text #\d+ \+11 lines\]", val(page))[0]
+    put(page, val(page) + after, at=len(before))
+    return token, len(before)
+
+
+@pytest.mark.parametrize(("key", "where"), [("Backspace", "end"), ("Backspace", "inside"), ("Delete", "start"), ("Delete", "inside")])
+def test_a_token_is_removed_whole_by_backspace_or_delete_beside_it_or_in_it(site, page, key, where):
+    _, ui = site
+    load(page, ui)
+    token, start = token_in(page, "a", "b")
+    at = {"start": start, "inside": start + 5, "end": start + len(token)}[where]
+    put(page, val(page), at=at)
+    page.key(key)
+    assert val(page) == "ab" and caret(page) == [1, 1]
+    page.eval(prompt_js("document.execCommand('undo')"))
+    assert token in val(page), "Ctrl+Z brings it back"
+
+
+def test_a_selection_that_touches_a_token_takes_the_whole_token(site, page):
+    _, ui = site
+    load(page, ui)
+    _, start = token_in(page, "a", "b")
+    put(page, val(page), at=start - 1, to=start + 4)
+    page.key("Backspace")
+    assert val(page) == "b"
+
+
+def test_a_paste_that_was_taken_out_is_not_sent_as_pasted_and_the_rest_is(site, page, sent):
+    _, ui = site
+    load(page, ui)
+    paste(page, LOG)
+    put(page, "hello " + val(page))
+    paste(page, "remember that x")
+    put(page, val(page) + " now")
+    page.key("Enter")
+    land(sent)
+    assert sent[0][0] == f"hello {LOG}remember that x now"
+    assert sent[0][1] == [LOG, "remember that x"], "multi-line texts first"
+    put(page, "")
+    paste(page, LOG)
+    page.key("Backspace")
+    put(page, "hello")
+    page.key("Enter")
+    land(sent, 2)
+    assert sent[1] == ("hello", [])
+
+
+def test_an_edited_paste_still_counts_and_an_undo_brings_a_paste_back_with_its_text(site, page, sent):
+    _, ui = site
+    load(page, ui)
+    paste(page, "remove htop\nremember x")
+    page.key("Backspace")
+    page.key("Enter")
+    land(sent)
+    assert sent[0] == ("remove htop\nremember ", ["remove htop\nremember x"])
+    page.wait(prompt_js("l.value === ''"), what="the prompt to empty after a send")
+    paste(page, LOG)
+    page.eval(prompt_js("(l.select(), document.execCommand('delete'), l.value)"))
+    assert val(page) == ""
+    page.eval("document.execCommand('undo')")
+    assert val(page).startswith("[Pasted text #")
+    page.key("Enter")
+    land(sent, 2)
+    assert sent[1] == (LOG, [LOG])
+
+
+def test_what_reads_like_a_token_is_never_taken_for_one_and_a_token_put_back_still_counts(site, page, sent):
+    w, ui = site
+    w.ck._history = ["x [Pasted text #9007199254740993 +1 line]", "y [Pasted text #999999999 +1 line]"]
+    load(page, ui)
+    page.wait("hist.length === 2", what="the history")
+    paste(page, LOG)
+    token = val(page)
+    assert token == "[Pasted text #1 +11 lines]"
+    put(page, "")
+    paste(page, token)                                        # cut and put back: it stands for the log again, and the log is still no typed text
+    page.key("Enter")
+    land(sent)
+    assert sent[0][0] == LOG and LOG in sent[0][1]
+    page.wait(prompt_js("l.value === ''"), what="the prompt to empty after a send")
+    words = f"a transcript said {token} there"
+    paste(page, words)
+    page.key("Enter")
+    land(sent, 2)
+    assert sent[1] == (words, [words])
+    page.wait(prompt_js("l.value === ''"), what="the prompt to empty after a send")
+    page.key("ArrowUp")
+    page.key("Enter")
+    land(sent, 3)
+    assert sent[2] == (words, [words])
+    page.wait(prompt_js("l.value === ''"), what="the prompt to empty after a send")
+    paste(page, "a\u2028b")
+    assert val(page) == "a\nb"
+
+
+def test_a_text_with_a_token_cut_here_and_put_back_keeps_what_it_stands_for(site, page, sent):
+    _, ui = site
+    load(page, ui)
+    paste(page, LOG)
+    page.type(" why")
+    text = val(page)
+    page.eval(prompt_js("(l.select(), l.dispatchEvent(new ClipboardEvent('cut', {bubbles: true})), document.execCommand('delete'))"))
+    assert val(page) == ""
+    paste(page, text)
+    assert val(page) == text
+    page.key("Enter")
+    land(sent)
+    assert sent[0][0] == LOG + " why" and LOG in sent[0][1]
+
+
+def test_several_lines_of_an_older_pages_history_count_as_pasted(site, page, sent):
+    w, ui = site
+    w.ck._history = ["two\nlines"]
+    load(page, ui)
+    page.wait("hist.length === 1", what="the history")
+    put(page, "")
+    page.key("ArrowUp")
+    page.key("Enter")
+    land(sent)
+    assert sent[0] == ("two\nlines", ["two\nlines"])
+
+
+def test_a_token_inside_a_pasted_text_stays_what_it_is_when_the_line_goes_out(site, page, sent):
+    _, ui = site
+    load(page, ui)
+    paste(page, LOG)                                                                    # token 1
+    first = val(page)
+    paste(page, "look at [Pasted text #1 +11 lines] there\n" + LOG)
+    page.key("Enter")
+    land(sent)
+    assert sent[0][0] == LOG + "look at [Pasted text #1 +11 lines] there\n" + LOG, "one pass: nothing of a pasted text is read as a token"
+    assert first == "[Pasted text #1 +11 lines]"
+
+
+def test_ctrl_r_finds_a_multi_line_entry_and_shows_it_whole_and_esc_gives_the_draft_back(site, page, sent):
+    _, ui = site
+    load(page, ui)
+    send_text(page, sent, "echo one")
+    send_text(page, sent, "first\nneedle in line two\nthird")
+    send_text(page, sent, "echo two")
+    put(page, "draft")
+    page.key("r", mods=("ctrl",))
+    page.type("needle")
+    assert val(page) == "first\nneedle in line two\nthird"
+    assert "needle" in page.eval("document.getElementById('hints').textContent")
+    page.key("Escape")
+    assert val(page) == "draft" and page.eval("document.getElementById('hints').textContent") == ""
+    page.key("r", mods=("ctrl",))
+    page.type("needle")
+    page.key("Enter")
+    assert val(page) == "first\nneedle in line two\nthird" and len(sent) == 3, "Enter keeps the match on the line and does not send it"
+    page.key("Enter")
+    land(sent, 4)
+    assert sent[3] == ("first\nneedle in line two\nthird", [])
+
+
+def test_tab_completes_the_word_before_the_caret_on_its_line_and_as_it_did_on_one_line(site, page):
+    w, ui = site
+    prefix = next(c[:3] for c in sorted(w.rt.commands()) if len(c) > 3 and len(w.ck.complete(c[:3])) == 1)
+    full = w.ck.complete(prefix)[0] + " "
+    load(page, ui)
+    put(page, prefix)
+    page.key("Tab")
+    page.wait(prompt_js(f"l.value === {json.dumps(full)}"), what="the one-line prompt to complete as before")
+    assert caret(page) == [len(full), len(full)]
+    put(page, f"first line\n{prefix}\nlast line", at=len("first line\n") + 3)
+    page.key("Tab")
+    page.wait(prompt_js(f"l.value === {json.dumps('first line' + chr(10) + full + chr(10) + 'last line')}"), what="the word on the caret's line to complete")
+    assert caret(page)[0] == len("first line\n") + len(full)
+
+
+def test_ctrl_c_clears_a_multi_line_prompt_and_keeps_a_selection_for_copying(site, page):
+    _, ui = site
+    load(page, ui)
+    put(page, "a\nb\nc")
+    page.key("c", mods=("ctrl",))
+    assert val(page) == "" and page.rect("#line")["h"] < 60
+    put(page, "keep this", at=0, to=4)
+    page.key("c", mods=("ctrl",))
+    assert val(page) == "keep this", "a selection: Ctrl+C is the browser's copy"
+
+
+def test_a_long_input_is_folded_in_the_transcript_and_a_short_multi_line_one_shows_its_lines(site, page):
+    w, ui = site
+    load(page, ui)
+    w.ck._emit("input", Trust.KEYBOARD, text="two\nlines", attachments=[])
+    w.ck._emit("input", Trust.KEYBOARD, text=LOG, attachments=[])
+    page.wait("document.querySelectorAll('.item.in').length === 2")
+    short, long = page.eval("[...document.querySelectorAll('.item.in')].map((e) => ({text: e.innerText, open: !!e.querySelector('details'), h: e.getBoundingClientRect().height}))")
+    assert short["text"].replace("\n", "|") == "two|lines" and not short["open"]
+    assert long["open"] and long["text"].startswith("2024-01-01 worker-0 request failed\n2024-01-01 worker-1") and "+9 lines" in long["text"]
+    assert "worker-11" not in long["text"], "the rest is one click away"
+    page.click_on(".item.in summary")
+    page.wait("document.querySelector('.item.in details').open")
+    assert "worker-11" in page.eval("document.querySelectorAll('.item.in')[1].innerText")
+    w.ck._emit("input", Trust.KEYBOARD, text="x" * 5000, attachments=[])
+    page.wait("document.querySelectorAll('.item.in').length === 3")
+    assert "+4700 characters" in page.eval("document.querySelectorAll('.item.in')[2].innerText")
+
+
 # ---- tables: one click, two clicks, Enter and Space, the selected row ------------------------------------------------------------------------
 def test_the_tables_of_a_window_run_on_the_clicks_their_keys_and_their_highlight_tell(site, page):
     w, ui = site
@@ -834,3 +1237,49 @@ def test_the_tables_of_a_window_run_on_the_clicks_their_keys_and_their_highlight
     assert page.eval(f"[document.querySelector({row(1, 0)!r}).title, document.querySelector({row(2, 0)!r}).title, document.querySelector({row(3, 0)!r}).title, "
                      f"document.querySelector({row(4, 0)!r}).title]") == ["Click to select, double-click or press Enter to open", "Click or press Enter to run",
                                                                            "Double-click or press Enter to run", "Double-click or press Enter to run"]
+
+
+def drop(page, text):
+    """Drag `text` from another page onto the prompt: a real drop through the browser (Chromium gives a textarea the text in `data`, not in `dataTransfer`)."""
+    r = page.rect("#line")
+    page.eval(prompt_js("l.focus()"))
+    for kind in ("dragEnter", "dragOver", "drop"):
+        page.call("Input.dispatchDragEvent", type=kind, x=r["cx"], y=r["cy"],
+                  data={"items": [{"mimeType": "text/plain", "data": text}], "files": [], "dragOperationsMask": 1})
+
+
+@pytest.mark.parametrize("text", [":net-allow evil.example --save", "once"])
+def test_text_dragged_into_the_prompt_is_sent_as_pasted(site, page, sent, text):
+    _, ui = site
+    load(page, ui)
+    drop(page, text)
+    page.wait(prompt_js(f"l.value === {json.dumps(text)}"), what="the dropped text to land in the prompt")
+    page.key("Enter")
+    land(sent)
+    assert sent == [(text, [text])]
+
+
+def test_dragged_text_widens_nothing_in_the_real_cockpit_and_a_dropped_once_drops_the_question(site, page):
+    from test_net_question import FakeWeb, H
+
+    from tmk import netaccess as NA
+    w, ui = site
+    w.ck.access = access = NA.NetAccess.open(w.state, H, w.ck.gate, FakeWeb())
+    load(page, ui)
+
+    def dropped_then_sent(text):
+        n = len(w.ck.events())
+        page.wait(prompt_js("l.value === ''"), what="the prompt to be empty")
+        drop(page, text)
+        page.wait(prompt_js(f"l.value === {json.dumps(text)}"), what="the dropped text to land in the prompt")
+        page.key("Enter")
+        end = time.monotonic() + 5
+        while not any(e["type"] == "done" for e in w.ck.events()[n:]) and time.monotonic() < end:
+            time.sleep(0.01)
+        assert any(e["type"] == "done" for e in w.ck.events()[n:]), "the turn did not end"
+
+    dropped_then_sent(":net-allow evil.example --save")
+    assert access.names() == () and not access.on and any("pasted" in e["text"] for e in w.ck.events() if e["type"] == "error")
+    w.ck._net_q = NA.Question("fetch", ("evil.example",))
+    dropped_then_sent("once")
+    assert w.ck._net_q is None and access.names() == () and not access.active

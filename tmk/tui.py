@@ -1,9 +1,11 @@
 """`run.py --tui`: the terminal frontend of the cockpit (docs/ARCHITECTURE.md). It only renders Cockpit events.
 
-Keys: Input already gives Left/Right, Home/End, Ctrl+A/E/W/U/K; this file adds history (Up/Down, Ctrl+P/N), Ctrl+R search, Tab
-completion and shell-style Ctrl+C / Ctrl+D. Ctrl+C copies first when text is selected (drag with the mouse; Shift+drag uses the
-terminal's own selection). A turn runs in a daemon thread and its events reach the UI as messages, so the UI loop never waits
-on the kernel and a stuck turn cannot keep the process alive. Shift+Tab walks from the prompt to the UI widgets, Esc returns.
+The prompt (tui_prompt.py) is a multi-line composer: Enter sends, Shift+Enter, Alt+Enter and Ctrl+J add a line, a bracketed paste keeps every
+line (a big one is one token, `[Pasted text #1 +40 lines]`, and goes out in full) and Ctrl+V pastes a picture from the system clipboard (`[Image #1]`,
+attached like `@path`; tmk/clipboard.py). It keeps the editing keys of a one-line prompt (Left/Right, Home/End, Ctrl+A/E/W/U/K), history (Up/Down
+in the text first, Ctrl+P/N always), Ctrl+R search, Tab completion and shell-style Ctrl+C / Ctrl+D. Ctrl+C copies first when text is selected
+(drag with the mouse; Shift+drag uses the terminal's own selection). A turn runs in a daemon thread and its events reach the UI as messages, so
+the UI loop never waits on the kernel and a stuck turn cannot keep the process alive. Shift+Tab walks from the prompt to the UI widgets, Esc returns.
 
 Function keys (one table, KEYS, makes the bindings and the htop-style bar at the bottom, whose entries also take a click): F1 help,
 F2 stats, F3 canvas (the UIs drawn this session and the pinned ones), F4 brains, F5 layers and tools, F10 leaves. A key opens its
@@ -35,14 +37,16 @@ from textual.content import Content, Span
 from textual.css.query import NoMatches
 from textual.message import Message
 from textual.theme import Theme as TextualTheme
-from textual.widgets import Button, Input, Label, Static
+from textual.widgets import Button, Label, Static
+from textual.widgets.text_area import Selection
 
-from . import panels, tui_blocks, tui_windows
+from . import composer, panels, tui_blocks, tui_prompt, tui_windows
 from .metrics import Metrics
 from .panels import CANVAS_MAX, AppsPanel, Canvas, TextPanel, clean, fmt
 from .style import Look
 from .theme import mix
 from .tui_blocks import MAX_CHARS, Activate, Drawn, Form, clip, make_card  # noqa: F401 - Form and make_card are part of this module's surface
+from .tui_prompt import Prompt
 from .tui_windows import Desk, Main, Outbox
 
 WIDE = 100            # columns from which the telemetry pane shows; below it one status line carries the essentials
@@ -54,8 +58,8 @@ MAX_ROWS = 1000       # transcript widgets kept
 FOLD_LINES = 6        # lines of a page a brain fetched that the transcript keeps; the rest is one summary line
 OTHER_TURN = object()   # `Tui.turn` while a turn runs that a window started (see `Tui.follow`)
 SPIN = "|/-\\"          # the busy bar's spinner: plain ASCII, it must draw in any terminal
-HELP = "Enter sends, Tab completes, Ctrl+R searches history, Ctrl+C cancels, F1 help"
-HELP_SHORT = "Enter sends, Tab completes, F1 help"
+HELP = "Enter sends, Shift+Enter newline, Tab completes, Ctrl+R searches, Ctrl+C cancels, F1 help"
+HELP_SHORT = "Enter sends, Shift+Enter newline, F1 help"
 _ATTACH = re.compile(r"(?<!\S)@(\S+)")
 # the function keys: key -> what it does, and the label of each built-in (with the part a narrow screen drops). With a desktop the keys come
 # from ui.tmk over uilayer.DEFAULT_KEYS; without one this table is the bar.
@@ -127,93 +131,6 @@ class Incoming(Message):
         self.kind, self.value = kind, value
 
 
-class Prompt(Input):
-    """The one-line prompt: history with the unsent draft, Ctrl+R search, Tab completion."""
-
-    BINDINGS: ClassVar[list] = [
-        Binding("up,ctrl+p", "history(-1)", show=False), Binding("down,ctrl+n", "history(1)", show=False),
-        Binding("ctrl+r", "search", show=False), Binding("tab", "complete", show=False), Binding("ctrl+d", "eof", show=False),
-        Binding("pageup", "app.page(-1)", show=False), Binding("pagedown", "app.page(1)", show=False),
-    ]
-
-    def __init__(self):
-        super().__init__(placeholder=HELP, compact=True, id="prompt")
-        self.pos, self.draft = None, ""          # history browsing: index (None = the draft) and the unsent line
-        self.query_draft, self.hit = None, None  # Ctrl+R: the line to restore (None = not searching) and the match index
-
-    def set(self, text: str):
-        self.value = text
-        self.cursor_position = len(text)
-
-    def action_history(self, step: int):
-        self.accept()
-        h = self.app.cockpit.history
-        if self.pos is None:
-            if step > 0:
-                return
-            self.draft, self.pos = self.value, len(h)
-        i = self.pos + step
-        if i < 0:
-            return
-        if i >= len(h):
-            self.pos = None
-            return self.set(self.draft)
-        self.pos = i
-        self.set(h[i])
-
-    # Ctrl+R: the typed text is the query, the match shows above the prompt; Enter puts it on the line, Esc restores the draft.
-    def action_search(self):
-        if self.query_draft is None:
-            self.query_draft, self.hit = self.value, None
-            self.set("")
-            return self.app.searching(self)
-        self.find(len(self.app.cockpit.history) if self.hit is None else self.hit, keep=True)
-
-    def find(self, before: int, keep: bool = False):
-        """The newest entry below index `before` that holds the query (another one than the current match)."""
-        h, q = self.app.cockpit.history, self.value.lower()
-        cur = h[self.hit] if keep and self.hit is not None else None
-        self.hit = next((i for i in range(before - 1, -1, -1) if q and q in h[i].lower() and h[i] != cur), self.hit if keep else None)
-        self.app.searching(self)
-
-    def on_input_changed(self, event: Input.Changed):
-        if self.query_draft is not None:
-            self.find(len(self.app.cockpit.history))
-
-    def accept(self, restore: bool = False):
-        if self.query_draft is None:
-            return
-        h, draft = self.app.cockpit.history, self.query_draft
-        line = draft if restore or self.hit is None else h[self.hit]
-        self.query_draft = self.hit = None
-        self.set(line)
-        self.app.searching(self)
-
-    def action_complete(self):
-        self.accept()
-        left, right = self.value[:self.cursor_position], self.value[self.cursor_position:]
-        word = re.search(r"\S*$", left)
-        head, word = left[:word.start()], word.group()
-        try:
-            cands = sorted(set(self.app.cockpit.complete(left)))
-        except Exception:   # noqa: BLE001 - completion is a convenience: no candidates is the answer
-            cands = []
-        if not cands:
-            return self.app.bell()
-        if len(cands) == 1:
-            new = cands[0] + ("" if cands[0].endswith("/") or right.startswith(" ") else " ")
-        else:
-            new = max(os.path.commonprefix(cands), word, key=len)
-            self.app.note("options: " + "  ".join(map(clean, cands[:40])) + (f"  ... +{len(cands) - 40}" if len(cands) > 40 else ""))
-        self.value = head + new + right
-        self.cursor_position = len(head + new)
-
-    def action_eof(self):
-        if self.value:
-            return self.action_delete_right()
-        self.app.run_worker(self.app.leave(), exclusive=True)
-
-
 class Key(Horizontal):
     """One entry of the function-key bar: the key as a chip, then its name. A click does what the key does. CSS shortens it when narrow."""
 
@@ -267,6 +184,9 @@ class Tui(App):
     DataTable > .datatable--header { background: $tmk-bg; color: $tmk-fg; text-style: bold underline; }
     DataTable > .datatable--cursor { background: $tmk-chip-bg; color: $tmk-chip-fg; text-style: $tmk-chip-style; }
     Input { background: $tmk-bg; color: $tmk-fg; border: none; }
+    TextArea { background: $tmk-bg; color: $tmk-fg; border: none; }
+    TextArea:focus { border: none; }
+    TextArea > .text-area--placeholder { color: $tmk-dim; }
 
     /* the right side: the summary, or the open panel */
     #side { display: none; height: 100%; width: 30%; min-width: 34; max-width: 44; border-left: tall $tmk-line; background: $tmk-bg; }
@@ -293,10 +213,10 @@ class Tui(App):
 
     /* the bottom: search line, prompt apart from the transcript by a rule, status, function keys */
     #search { height: 1; padding: 0 1; text-style: bold; color: $tmk-accent; }
-    #promptrow { height: 2; border-top: solid $tmk-line; }
-    Screen.-short #promptrow { height: 1; border-top: none; }
+    #promptrow { height: auto; border-top: solid $tmk-line; }
+    Screen.-short #promptrow { border-top: none; }
     #ptag { width: auto; padding: 0 0 0 1; text-style: bold; color: $tmk-accent; }
-    #prompt { width: 1fr; background: $tmk-bg; border: none; padding: 0; }
+    #prompt { width: 1fr; height: 1; background: $tmk-bg; border: none; padding: 0; }
     #status { height: 1; padding: 0; background: $tmk-bar-bg; color: $tmk-fg; text-style: $tmk-bar-style; }
     #keys { height: 1; padding: 0 1; background: $tmk-bg; }
     .key { width: auto; height: 1; margin: 0 2 0 0; }
@@ -326,6 +246,7 @@ class Tui(App):
         super().__init__(ansi_color=self.look.theme is None)
         self.cockpit, self.notice, self.closer, self.saving = cockpit, notice, close, False
         self.turn = None                 # the running turn's thread
+        self.pics = []                   # the attachments of the line this screen sent last: its `input` event draws the pictures among them
         self.since, self.status, self.tele = 0.0, "", {}
         self.cc_at = 0.0                 # when the last idle Ctrl+C came
         self.leaving = False
@@ -396,7 +317,7 @@ class Tui(App):
         yield Static(id="search", markup=False)
         with Horizontal(id="promptrow"):
             yield Label(Content("> "), id="ptag")
-            yield Prompt()
+            yield Prompt(HELP)
         yield Static(id="status", markup=False)
         with Horizontal(id="keys"):
             for key in self.bar(self.size.width):
@@ -508,6 +429,11 @@ class Tui(App):
     def refocus(self):
         self.query_one(Prompt).focus()
 
+    def refit(self):
+        """The prompt changed its height: the windows leave its room, or take it back."""
+        if self.desk:
+            self.call_after_refresh(self.desk.fit)
+
     async def act(self, target: str):
         """What a function key (or its entry in the bar) does."""
         if target == "quit":
@@ -585,7 +511,10 @@ class Tui(App):
         kind, text = ev.get("type"), ev.get("text", "")
         if kind == "input":
             names = ev.get("attachments") or []
-            self.note("> " + text + (f"   (attached: {', '.join(map(str, names))})" if names else ""), "me")
+            self.note("> " + tui_prompt.fold_input(text) + (f"   (attached: {', '.join(map(str, names))})" if names else ""), "me")
+            pics, self.pics = self.pics, []
+            if names and pics and self.turn is not OTHER_TURN:      # the turn this screen started: it shows the pictures it sent
+                self.show_pictures(pics)
         elif kind == "output":
             if text.strip():                # `echo x > f` prints nothing: no blank line for it
                 self.note(self.folded(text.rstrip("\n"), ev) if ev.get("fold") else text.rstrip("\n"), "")
@@ -616,7 +545,7 @@ class Tui(App):
         self.canvas[key] = ev
         while len(self.canvas) > CANVAS_MAX:
             self.canvas.popitem(last=False)
-        for c in self.query(Canvas):
+        for c in self.open_canvas():
             c.add(ev)
 
     @staticmethod
@@ -636,6 +565,16 @@ class Tui(App):
         except Exception as e:   # noqa: BLE001
             return self.note(f"error: cannot show this ui: {type(e).__name__}", "err")
         self.add(card)
+
+    def show_pictures(self, found):
+        """The pictures of a line this screen sent, under its text; the terminal draws them when it can (tmk/tui_images.py), else nothing."""
+        with contextlib.suppress(Exception):      # a picture that cannot be shown shows nothing
+            from . import (
+                tui_images,  # lazy: the drawing module is optional, and a terminal that cannot show pictures keeps the names
+            )
+            for att in found:
+                if att.mime.startswith("image/"):
+                    self.add(tui_images.attachment_widget(att.data, att.name))
 
     def follow(self, ev: dict):
         """A turn this screen did not start (a window's `ask` or visible `run`) is bracketed by the cockpit's own `input` and `done` events: the
@@ -712,7 +651,9 @@ class Tui(App):
         return panels.finish(lines, width)
 
     def on_resize(self, event=None):
-        self.query_one(Prompt).placeholder = HELP if self.size.width >= WIDE else HELP_SHORT
+        p = self.query_one(Prompt)
+        p.placeholder = HELP if self.size.width >= WIDE else HELP_SHORT
+        p.fit()
         self.refresh_status()
         if [(k.key, k.label, k.more) for k in self.query(Key)] != [(k, lab, more) for k, _, lab, more in self.bar(self.size.width)]:
             self.run_worker(self.rebuild_bar, exclusive=True, group="bar")      # the labels that fit changed
@@ -725,7 +666,7 @@ class Tui(App):
         bar = self.query_one("#search")
         bar.display = on
         if on:
-            bar.update(Text("match: " + (clean(h[p.hit]) if p.hit is not None else "(none)" if p.value else "(type to search)")))
+            bar.update(Text("match: " + (clean(h[p.hit]).replace("\n", " ") if p.hit is not None else "(none)" if p.value else "(type to search)")))
 
     # -- panels
 
@@ -796,10 +737,14 @@ class Tui(App):
         self.query_one("#transcript").anchor()
         self.query_one(Prompt).focus()
 
+    def open_canvas(self):
+        """The canvas in the F3 panel, when that is what is open."""
+        return self.query("#panel > Canvas").results(Canvas)
+
     def refresh_panel(self):
         for body in self.query("#panel > .body"):
             body.refresh_text()
-        for c in self.query(Canvas):
+        for c in self.open_canvas():
             c.set_pins(self.data.get("pins"))
 
     async def action_panel(self, name):
@@ -832,30 +777,40 @@ class Tui(App):
             self.note("busy: a turn is running. The line is kept; Ctrl+C cancels the turn.", "warn")
         return bool(self.turn)
 
-    def on_input_submitted(self, event: Input.Submitted):
+    def on_prompt_submitted(self, event: Prompt.Submitted):
         event.stop()
-        p = event.input
-        if not isinstance(p, Prompt):
-            return None
+        p = event.prompt
         if p.query_draft is not None:
             return p.accept()
-        line = p.value.strip()
+        full = p.pastes.expand(p.value)         # a big paste goes out in full
+        line = tui_prompt.tidy(full)
         if not line:
             return
         if line in ("exit", "quit"):
             return self.run_worker(self.leave(), exclusive=True)
         if self.busy():
             return
-        found, errors = attach(line) if _ATTACH.search(line) else ([], [])
+        if len(full) > composer.MAX_TEXT:
+            return self.note(f"error: {len(full):,} characters is over the limit of {composer.MAX_TEXT:,}; nothing was sent, the text is kept", "err")
+        look = tui_prompt.visible(p.value, p.spans)      # a word that a multi-line paste brought is never looked up as a file
+        found, errors = attach(look) if _ATTACH.search(look) else ([], [])
+        pics, bad = tui_prompt.pictures(p.pastes, p.value)
+        found, errors = found + pics, errors + bad
         if errors:
             for e in errors:
                 self.note("error: " + e, "err")
             return self.note("nothing was sent; the line is kept", "dim")
+        pasted = p.pastes.pieces(p.value, p.pasted)
+        args = (line, found, pasted) if pasted else (line, found)
+        if left := tui_prompt.unseen(p.value, p.spans):
+            self.note("not attached, it came in with pasted or recalled text: " + ", ".join("@" + w for w in left) + " (type it to attach it)")
+        p.sent[line] = pasted
         p.set("")
         p.pos = None
+        self.pics = found
         if self.panel and self.size.width < WIDE:   # the panel covers the transcript: make room for the answer
             self.run_worker(self.close_panel())
-        self.start(self.cockpit.submit, line, found, status="thinking")
+        self.start(self.cockpit.submit, *args, status="thinking")
 
     # -- ui callbacks of the transcript and the canvas: each fires on a turn thread like a typed line (a window's go through its Pane)
 
@@ -890,11 +845,16 @@ class Tui(App):
 
     def action_interrupt(self):
         """Ctrl+C like a shell: copy a selection, else cancel the turn, else clear the line, else (twice) leave."""
+        p = self.query_one(Prompt)
+        if p.has_focus and p.selected_text:
+            self.copy_to_clipboard(p.selected_text)
+            p.mine = p.selected_text
+            p.selection = Selection.cursor(p.cursor_location)
+            return None
         sel = self.screen.get_selected_text()
         if sel:
             self.copy_to_clipboard(sel)
             return self.screen.clear_selection()
-        p = self.query_one(Prompt)
         if self.turn:
             return self.cancel()
         if p.query_draft is not None:
@@ -930,4 +890,6 @@ class Tui(App):
 def run_tui(cockpit, notice="", close=None) -> None:
     """Runs until the user leaves. The caller owns the cockpit and closes it afterwards; `close`, when given, is called on leaving
     while the screen shows "saving...", and must be safe to call again. `notice` is a line for this screen only."""
+    from .tui_images import detect
+    detect()      # asks the terminal once for pictures, before the screen takes the tty; any failure means notices only
     Tui(cockpit, notice, close).run()

@@ -135,7 +135,7 @@ function onEvent(ev) {
   last = Math.max(last, ev.id || 0);
   switch (ev.type) {
     case "input":
-      add("in", ev.text, ev.attachments && ev.attachments.length ? h("span", { class: "att", text: `  [${ev.attachments.join(", ")}]` }) : null);
+      add("in", ...folded(ev.text), ev.attachments && ev.attachments.length ? h("span", { class: "att", text: `  [${ev.attachments.join(", ")}]` }) : null);
       setBusy(true);
       break;
     case "output": {
@@ -266,6 +266,7 @@ async function refreshState() {
   stateShown = mine;
   state = got;
   hist = state.history || hist;
+  for (const t of hist) if (t.includes("[Pasted text #")) for (const m of t.matchAll(TOKEN)) if (+m[1] < LAST_SEEN) pasteN = Math.max(pasteN, +m[1]);   // a token of an older session names nothing of this one
   paintStatus();
   paintTheme(state.theme);
   desk.look(state.look);
@@ -942,18 +943,96 @@ $("panel").addEventListener("keydown", (e) => {
 });
 
 // ---- prompt ---------------------------------------------------------------------------------------------------------
+// The prompt is a textarea that grows with its text. A big paste stands in it as a token, `[Pasted text #N +M lines]`, and goes out in full;
+// the texts that came in by paste go out with the line, so the cockpit can tell them from the words typed. composer.py has the same numbers.
+const MAX_TEXT = 200_000, FOLD_AT_LINES = 8, FOLD_AT_CHARS = 2000, MAX_PASTES = 64;
+const TOKEN = /\[Pasted text #([0-9]{1,9}) (?:\+[0-9]+ lines?|[0-9]+ characters)\]/g;
+const LAST_SEEN = 1e8;                                        // a higher number in the history is no token of ours
+const holdsToken = (t) => t.search(TOKEN) >= 0, isToken = (t) => t.trim().replace(TOKEN, "") === "" && t.trim() !== "";
+const pastes = new Map();                                      // token number -> the text it stands for
+let pasteLog = [], pasteN = 0, draftLog = [], goneLog = [];    // every text pasted into this prompt; the last token number used; the log of the draft that a recall leaves, and of the text that was just emptied (Ctrl+Z brings it back)
+const piecesOf = new Map();                                    // a text this page sent -> its pasted texts (recalled from the history, they are still not the user's words)
+const chars = (t) => [...t].length;
+const plain = (t) => t.replace(/\r\n?|[\v\f\x85\u2028\u2029]/g, "\n");
+const isBig = (t) => t.split("\n").length > FOLD_AT_LINES || chars(t) > FOLD_AT_CHARS;
 const hasSelection = () => (window.getSelection() || "").toString() !== "" || line.selectionStart !== line.selectionEnd;
 const toEnd = () => line.setSelectionRange(line.value.length, line.value.length);
 const hints = $("hints");
 
+const pasteToken = (text) => {
+  const n = ++pasteN, more = text.split("\n").length - 1;
+  pastes.set(n, text);
+  return `[Pasted text #${n} ${more ? `+${more} line${more === 1 ? "" : "s"}` : `${chars(text)} characters`}]`;
+};
+const expand = (text) => text.replace(TOKEN, (m, n) => (pastes.has(+n) ? pastes.get(+n) : m));      // one pass: a token inside a pasted text stays as it is
+// What was pasted into `typed`, the prompt as it stands: the whole of every token in it, however it got there, and the small texts, even when they were edited since.
+function piecesIn(typed) {
+  const here = [...typed.matchAll(TOKEN)].map((m) => pastes.get(+m[1])).filter((p) => p !== undefined);
+  const all = [...new Set([...here, ...pasteLog])];
+  return all.length <= MAX_PASTES ? all : [...all.slice(0, MAX_PASTES - 1), "more\npastes"];      // a piece that is not in the text: the cockpit then takes no word of it as the user's own
+}
+const logOf = (text) => piecesOf.get(text) || (text.includes("\n") ? [text] : []);      // of a recalled text; nobody knows who wrote several lines of an older page: they count as pasted
+
+// A one-line prompt is as tall as an input was; more lines make it taller, up to 40% of the window, and then it scrolls.
+const probe = h("textarea", { id: "probe", rows: "1", tabindex: "-1", "aria-hidden": "true" });      // takes the rows of a text, with the width and the font of the prompt
+document.body.append(probe);
+const rowsHeight = (t) => {
+  probe.style.width = line.offsetWidth - (line.offsetWidth - line.clientWidth) + 2 * parseFloat(getComputedStyle(line).borderLeftWidth) + "px";
+  probe.value = t;
+  return probe.scrollHeight;
+};
+
+function grow() {
+  const keep = line.scrollTop;
+  line.style.height = "";
+  const one = line.offsetHeight, full = line.scrollHeight + line.offsetHeight - line.clientHeight, cap = Math.max(one, Math.round(window.innerHeight * 0.4));
+  if (full > one) line.style.height = Math.min(full, cap) + "px";
+  $("row").classList.toggle("grown", full > one);
+  line.scrollTop = keep;
+}
+window.addEventListener("resize", grow);
+
+function setPrompt(text, log = []) {                                // what a recall, a search or Ctrl+C puts in the prompt
+  line.value = text;
+  pasteLog = log;
+  grow();
+}
+
+// The caret on the first or last row of the prompt (a wrapped line has several): then Up and Down go on in the history, else they move the caret.
+const onFirstRow = () => rowsHeight(line.value.slice(0, line.selectionStart)) <= rowsHeight("x");
+const onLastRow = () => rowsHeight(line.value.slice(0, line.selectionStart)) >= rowsHeight(line.value);
+
+function firstRowEnd(t) {                                      // the end of the first row of a recalled text: Up from there goes on to the next entry
+  const nl = t.indexOf("\n"), one = rowsHeight("x");
+  let lo = 0, top = nl < 0 ? t.length : nl;
+  if (rowsHeight(t.slice(0, top)) <= one) return top;
+  while (top - lo > 1) {
+    const mid = (lo + top) >> 1;
+    if (rowsHeight(t.slice(0, mid)) <= one) lo = mid; else top = mid;
+  }
+  return lo;
+}
+
+function insert(text) {                                        // at the caret, over the selection; the browser keeps it for Ctrl+Z
+  line.focus();
+  if (!document.execCommand("insertText", false, text)) {
+    line.setRangeText(text, line.selectionStart, line.selectionEnd, "end");
+    line.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+}
+
 async function send() {
-  const text = line.value;
-  if (!text.trim()) return;
+  const typed = line.value;
+  if (!typed.trim()) return;
   if (busy) { note("A turn is running. Wait for it or press Stop.", true); return; }
+  const text = expand(typed), n = chars(text);
+  if (n > MAX_TEXT) { note(`A text can be at most ${MAX_TEXT.toLocaleString("en-US")} characters; this one has ${n.toLocaleString("en-US")}. Nothing was sent.`, true); return; }
+  const pasted = piecesIn(typed);
   try {
-    await api("/api/submit", { line: text, attachments: pending.map(({ name, mime, data }) => ({ name, mime, data })) });
+    await api("/api/submit", { line: text, pasted, attachments: pending.map(({ name, mime, data }) => ({ name, mime, data })) });
     if (hist[hist.length - 1] !== text) hist.push(text);
-    line.value = "";
+    piecesOf.set(text, pasted);
+    setPrompt("");
     hi = -1;
     pending = [];
     paintChips();
@@ -968,26 +1047,57 @@ async function stop() {
 
 $("prompt").addEventListener("submit", (e) => { e.preventDefault(); send(); });
 $("stop").addEventListener("click", stop);
-line.addEventListener("input", () => { hints.textContent = ""; });
+line.addEventListener("input", (e) => {
+  hints.textContent = "";
+  if (!line.value) { if (pasteLog.length) goneLog = pasteLog; pasteLog = []; }
+  else if (!pasteLog.length && /^history/.test(e.inputType || "")) pasteLog = goneLog;
+  grow();
+});
+
+// Every text that comes in by paste is noted, so that it is sent as pasted; a big one stands in the prompt as a token.
+line.addEventListener("paste", (e) => {
+  const cd = e.clipboardData;
+  if (!cd || cd.files.length) return;                          // files are attached (below)
+  const text = plain(cd.getData("text/plain"));
+  if (!text) return;
+  e.preventDefault();
+  const back = text === mine && [...text.matchAll(TOKEN)].some((m) => pastes.has(+m[1]));      // cut here and put back: its tokens go on standing for their texts
+  if (!back && (isBig(text) || (holdsToken(text) && !isToken(text)))) { insert(pasteToken(text)); return; }      // words that read like a token stay words inside one
+  if (text.trim()) pasteLog.push(text);
+  insert(text);
+});
+let mine = null;                                               // what was last cut or copied from the prompt
+for (const kind of ["cut", "copy"]) line.addEventListener(kind, () => { mine = line.value.slice(line.selectionStart, line.selectionEnd); });
+// Text that comes in by anything but a key is as foreign as a paste: a drop (Chromium gives a textarea the text in `data`, and `dataTransfer` may be null),
+// a yank, a paste that no `paste` handler took. These are the ways of typing: keys, an IME composition, the spell checker's replacement, a transposed pair.
+const KEYED = new Set(["insertText", "insertCompositionText", "insertFromComposition", "insertReplacementText", "insertLineBreak", "insertParagraph", "insertTranspose"]);
+line.addEventListener("beforeinput", (e) => {
+  const kind = e.inputType || "";
+  if (!kind.startsWith("insert") || KEYED.has(kind)) return;
+  const text = plain((e.dataTransfer && e.dataTransfer.getData("text/plain")) || e.data || "");
+  pasteLog.push(text.trim() ? text : "text of an\nunknown origin");      // no text to read: a piece that is not in the line, so the cockpit takes no word of it as the user's own
+});
 
 const lcp = (a) => a.reduce((p, c) => { let k = 0; while (k < p.length && p[k] === c[k]) k++; return p.slice(0, k); });
 
+// Tab completes the word before the caret, on the caret's line (that is the whole prompt when it is one line).
 async function complete() {
-  const v = line.value;
+  const v = line.value, at = line.selectionStart, from = v.lastIndexOf("\n", at - 1) + 1, cut = v.slice(from, at);
+  const text = cut.length > 1000 ? "x " + cut.slice(-1000) : cut;     // a very long line: the last words are what completes, and none of them is the command
   let c = [];
-  try { c = (await api("/api/complete?text=" + encodeURIComponent(v))).candidates || []; } catch (e) { note(e.message, true); return; }
-  if (line.value !== v) return;
+  try { c = (await api("/api/complete?text=" + encodeURIComponent(text))).candidates || []; } catch (e) { note(e.message, true); return; }
+  if (line.value !== v || line.selectionStart !== at) return;
   hints.textContent = c.length > 1 ? c.slice(0, 40).join("  ") + (c.length > 40 ? "  …" : "") : "";
   if (!c.length) return;
-  const word = /\S*$/.exec(v)[0], pre = lcp(c);
+  const word = /\S*$/.exec(text)[0], pre = lcp(c);
   if (pre.length >= word.length) {
-    line.value = v.slice(0, v.length - word.length) + pre + (c.length === 1 && !pre.endsWith("/") ? " " : "");
-    toEnd();
+    line.setRangeText(pre + (c.length === 1 && !pre.endsWith("/") ? " " : ""), at - word.length, at, "end");
+    grow();
   }
 }
 
 // Ctrl+R: reverse incremental search through the history, like a shell. Enter keeps the match on the line (it does not send).
-const search = { on: false, q: "", at: 0, saved: "" };
+const search = { on: false, q: "", at: 0, saved: "", log: [] };
 
 function searchPaint(found) {
   hints.textContent = `(reverse search) '${search.q}'${found ? "" : "  no match"}`;
@@ -997,7 +1107,7 @@ function searchFind(from) {
   for (let k = Math.min(from, hist.length - 1); k >= 0; k--) {
     if (hist[k].includes(search.q)) {
       search.at = k;
-      line.value = hist[k];
+      recalled(hist[k]);
       return searchPaint(true);
     }
   }
@@ -1007,7 +1117,7 @@ function searchFind(from) {
 function searchEnd(restore) {
   search.on = false;
   hints.textContent = "";
-  if (restore) line.value = search.saved;
+  if (restore) setPrompt(search.saved, search.log);
   else hi = -1;
   toEnd();
 }
@@ -1023,34 +1133,89 @@ function searchKey(e) {
   searchEnd(false);
 }
 
+// A text of the history in the prompt. What reads like a token there is never one of ours (those went out in full): it stands as a token of its own.
+const recalled = (text) => (holdsToken(text) ? setPrompt(pasteToken(text)) : setPrompt(text, logOf(text)));
+
+// Up and Down walk the history from the first and the last row. A recalled text puts the caret at the end of its first row when Up came (so Up goes on
+// to the next older entry) and at the end of the text when Down came.
+function recall(older) {
+  if (older) {
+    if (hi < 0) { draft = line.value; draftLog = pasteLog; hi = hist.length; }
+    hi = Math.max(0, hi - 1);
+  } else {
+    hi++;
+  }
+  const back = hi >= hist.length;
+  if (back) hi = -1;
+  if (back) setPrompt(draft, draftLog); else recalled(hist[hi]);
+  const text = line.value;
+  const at = older ? firstRowEnd(text) : text.length;
+  line.setSelectionRange(at, at);
+}
+
+// A token goes whole: Backspace or Delete beside it or inside it, or a selection that touches it, takes all of it.
+function dropToken(back) {
+  let a = line.selectionStart, b = line.selectionEnd;
+  for (const m of line.value.matchAll(TOKEN)) {
+    const s0 = m.index, e0 = s0 + m[0].length;
+    if (!pastes.has(+m[1])) continue;
+    if (a === b ? (back ? s0 < a && a <= e0 : s0 <= a && a < e0) : s0 < b && a < e0) { a = Math.min(a, s0); b = Math.max(b, e0); }
+  }
+  if (a === line.selectionStart && b === line.selectionEnd && a === b) return false;
+  line.setSelectionRange(a, b);
+  document.execCommand("delete");
+  return true;
+}
+
 line.addEventListener("keydown", (e) => {
   if (search.on) return searchKey(e);
-  const plain = !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey;
-  if (e.ctrlKey && !e.altKey && !e.metaKey && e.key === "r") {
+  const plainKey = !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey, ctrl = e.ctrlKey && !e.altKey && !e.metaKey;
+  const composing = e.isComposing || e.keyCode === 229;        // an Enter that ends an IME composition is not a send
+  if (e.key === "Enter") {
+    if (composing) return;
     e.preventDefault();
-    Object.assign(search, { on: true, q: "", at: hist.length, saved: line.value });
+    if (e.shiftKey || e.altKey) insert("\n"); else send();
+  } else if (ctrl && !e.shiftKey && e.key === "j") {
+    e.preventDefault();
+    insert("\n");
+  } else if (ctrl && !e.shiftKey && e.key === "r") {
+    e.preventDefault();
+    Object.assign(search, { on: true, q: "", at: hist.length, saved: line.value, log: pasteLog });
     searchPaint(true);
-  } else if (e.ctrlKey && !e.altKey && !e.metaKey && e.key === "c") {
+  } else if (ctrl && !e.shiftKey && e.key === "c") {
     if (hasSelection()) return;
     e.preventDefault();
-    if (busy) stop(); else { line.value = ""; hi = -1; }
-  } else if (plain && e.key === "ArrowUp" && hist.length) {
+    if (busy) stop(); else { setPrompt(""); hi = -1; }
+  } else if ((e.key === "Backspace" || e.key === "Delete") && !e.metaKey && !composing) {
+    if (dropToken(e.key === "Backspace")) e.preventDefault();
+  } else if (plainKey && e.key === "ArrowUp" && hist.length && line.selectionStart === line.selectionEnd && onFirstRow()) {
     e.preventDefault();
-    if (hi < 0) { draft = line.value; hi = hist.length; }
-    hi = Math.max(0, hi - 1);
-    line.value = hist[hi];
-    toEnd();
-  } else if (plain && e.key === "ArrowDown" && hi >= 0) {
+    recall(true);
+  } else if (plainKey && e.key === "ArrowDown" && hi >= 0 && line.selectionStart === line.selectionEnd && onLastRow()) {
     e.preventDefault();
-    hi++;
-    if (hi >= hist.length) { hi = -1; line.value = draft; } else line.value = hist[hi];
-    toEnd();
-  } else if (plain && e.key === "Tab" && line.value.trim()) {
+    recall(false);
+  } else if (plainKey && e.key === "Tab" && line.value.trim()) {
     e.preventDefault();
     complete();
   }
 });
 line.addEventListener("blur", () => { if (search.on) searchEnd(false); });
+
+// A long input shows its first lines in the transcript and the rest one click away.
+function folded(text) {
+  const lines = text.split("\n");
+  if (lines.length <= FOLD_AT_LINES && text.length <= FOLD_AT_CHARS) return [text];
+  let cut = -1;
+  for (let k = 0; k < 3; k++) {
+    const i = text.indexOf("\n", cut + 1);
+    if (i < 0) { cut = text.length; break; }
+    cut = i;
+  }
+  cut = Math.min(cut, 300);
+  const hidden = lines.length - text.slice(0, cut).split("\n").length;
+  return [text.slice(0, cut), h("details", { class: "fold" }, h("summary", { text: hidden > 0 ? `+${hidden} line${hidden === 1 ? "" : "s"}` : `+${text.length - cut} characters` }),
+    h("pre", { text: text.slice(cut).replace(/^\n/, "") }))];
+}
 
 // ---- attachments ----------------------------------------------------------------------------------------------------
 const MAX_ATTACH = 8, MAX_BYTES = 15 * 1024 * 1024;
