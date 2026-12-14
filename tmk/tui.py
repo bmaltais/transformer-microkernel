@@ -800,17 +800,16 @@ class Tui(App):
             for e in errors:
                 self.note("error: " + e, "err")
             return self.note("nothing was sent; the line is kept", "dim")
-        pasted = p.pastes.pieces(p.value, p.pasted)
-        args = (line, found, pasted) if pasted else (line, found)
         if left := tui_prompt.unseen(p.value, p.spans):
             self.note("not attached, it came in with pasted or recalled text: " + ", ".join("@" + w for w in left) + " (type it to attach it)")
-        p.sent[line] = pasted
+        if any(composer.reads_like_token(p.pastes.texts[n]) for n in p.pastes.used(p.value, "text")):
+            p.token_like.add(line)
         p.set("")
         p.pos = None
         self.pics = found
         if self.panel and self.size.width < WIDE:   # the panel covers the transcript: make room for the answer
             self.run_worker(self.close_panel())
-        self.start(self.cockpit.submit, *args, status="thinking")
+        self.start(self.cockpit.submit, line, found, status="thinking")
 
     # -- ui callbacks of the transcript and the canvas: each fires on a turn thread like a typed line (a window's go through its Pane)
 

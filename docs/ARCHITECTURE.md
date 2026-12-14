@@ -134,7 +134,7 @@ Cockpit(runtime, router, store, net=None, reflexes=None, memory=None, trace=None
 open_cockpit(opts) -> Cockpit                          # builds the real ones from run.py options
 .subscribe(fn) -> unsubscribe                          # fn(event), called from the turn's thread
 .events(since=0) -> list[dict]                         # the last 500 events
-.submit(line, attachments=(), pasted=()) -> dict       # blocks; returns the turn's `done` event; raises Busy. pasted: the texts that came in by paste
+.submit(line, attachments=()) -> dict                  # blocks; returns the turn's `done` event; raises Busy
 .ui_event(ui, block, event=None, values={}) -> dict    # a declared callback fires; same return; UIError if not declared
 .cancel() -> bool                                      # any thread; False when idle
 .history -> list[str]                                  # persisted in /sys/history.json (last 2000)
@@ -437,11 +437,7 @@ or in what ran (so no page, web file, web-marked conversation or app can bring i
 page), with the host allowed until that turn ends, however it ends; `always` saves first. An app's `ask` with `into`, a button, a mini-app and
 `:approve` never ask; the failure goes back to the brain with the `:net-allow` line the user would type. `:app DIR` with `[permissions] hosts`
 asks the same question (`session`, `always`, `no`) after the install.
-A line with anything pasted in it (`submit(pasted=...)`, #41; a pasted text may come from a page) is no answer to the question (it drops it, as any other line does), a turn whose line
-holds pasted text gets no question (`_outside`: the failure goes back with the `:net-allow` line to type), and `:net on` and `:net-allow` refuse a line with anything pasted in it
-and keep it out of the history (`:net`, `:net off` and `:net-deny` only show or narrow). A frontend counts a drop, a yank and every insert that is not a key as pasted. A pasted
-`:app DIR` still asks (the hosts come from the folder; the answer must be typed). Text pasted in an earlier turn may still lead a brain to a question in a later typed turn: accepted, as for
-an attachment (every URL is shown whole and the user types the word). A typed multi-line question still gets the question, and `once` resumes with the whole text.
+A multi-line question still gets the question, and `once` resumes with the whole text.
 
 ### Reflexes and memory (M4, [#11](https://github.com/bmaltais/transformer-microkernel/issues/11))
 Two optional layers on the host, `tmk/reflex.py` and `tmk/memory.py`, over one associative layer, `tmk/assoc.py`.
@@ -464,7 +460,7 @@ mini-app asks skip both layers and teach nothing. **A line that answers a brain'
 holds a `?`) is no command: no reflex lookup, no memory answer, no learning, and English "forget X" goes to the brain. A meta line
 (`:...`) and "remember that X" are unaffected.
 
-**What may be learned.** Only a typed line (one line, nothing in it pasted) without an attachment, answered by the first brain with its first answer (no repair), in
+**What may be learned.** Only a typed line (one line) without an attachment, answered by the first brain with its first answer (no repair), in
 one round, with run actions only. A reflex is live after `REPEATS` = 3 identical answers, in the folder they came from (anywhere once
 the same answer came from a second folder). The key of a line is its words with spacing collapsed, a final `?` or `!` and one final
 full stop dropped (not the dots of a path: "files in .", "files in .." and "files in sub/.." keep them) and a leading capital lowered.
@@ -532,7 +528,7 @@ The files are not encrypted (planned, #15). Remembered facts go to the brain you
 Not done: parameterised reflexes ("first N lines of F"), inference inside the engine.
 
 ### Sleep, evolution, pseudocode (M5, [#12](https://github.com/bmaltais/transformer-microkernel/issues/12))
-**Trace** (`tmk/trace.py`). `Cockpit._line` starts a record for a typed line (one line, nothing pasted) without attachments that goes to the kernel, a reflex, a memory
+**Trace** (`tmk/trace.py`). `Cockpit._line` starts a record for a typed line (one line) without attachments that goes to the kernel, a reflex, a memory
 answer or a brain; the folder is the one from before the line ran. Never recorded: meta lines, UI callbacks, mini-apps, cancelled turns,
 lines refused as secrets, answers to a brain's question, English remember/recall/forget that the memory handled. A save of a full trace takes about 7 ms and a kernel
 line about 1, so the file is written 3 seconds after the first unsaved turn (`TRACE_SAVE_SECONDS`), at `:forget`, before a pass and at close:

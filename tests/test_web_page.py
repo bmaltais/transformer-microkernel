@@ -774,10 +774,10 @@ def test_a_live_page_does_not_grow_its_dom_while_frames_come(site, page):
 # ---- the prompt: a textarea (#41) ------------------------------------------------------------------------------------------------------------
 @pytest.fixture
 def sent(site, monkeypatch):
-    """What the page submits, as the cockpit would get it: (line, pasted). The cockpit is not asked, so a test sees only the page."""
+    """The lines the page submits. The cockpit is not asked, so a test sees only the page."""
     w, _ = site
     calls = []
-    monkeypatch.setattr(w.ck, "submit", lambda line, attachments=(), pasted=(): calls.append((line, list(pasted))) or {"type": "done"})
+    monkeypatch.setattr(w.ck, "submit", lambda line, attachments=(): calls.append(line) or {"type": "done"})
     return calls
 
 
@@ -871,11 +871,11 @@ def test_enter_sends_and_shift_enter_alt_enter_and_ctrl_j_insert_a_newline_at_th
     page.key("j", mods=("ctrl",))
     assert val(page) == "a\nd", "a newline replaces the selection"
     send_text(page, sent, "one\ntwo")
-    assert sent == [("one\ntwo", [])]
+    assert sent == ["one\ntwo"]
     put(page, "ls")
     page.key("Enter", mods=("ctrl",))
     land(sent, 2)
-    assert sent[1] == ("ls", [])
+    assert sent[1] == "ls"
 
 
 def test_enter_that_ends_an_ime_composition_does_not_send(site, page, sent):
@@ -957,7 +957,7 @@ def test_a_big_paste_is_a_token_that_goes_out_in_full_and_a_small_one_keeps_its_
     page.key("Enter")
     land(sent)
     page.wait(prompt_js("l.value === ''"), what="the prompt to empty")
-    assert sent[0] == (f"see {LOG} ok", [LOG])
+    assert sent[0] == f"see {LOG} ok"
     paste(page, "x" * 2500)
     assert val(page) == "[Pasted text #2 2500 characters]", "a long single line is a token too, numbers are not used twice"
     put(page, "")
@@ -999,7 +999,7 @@ def test_a_selection_that_touches_a_token_takes_the_whole_token(site, page):
     assert val(page) == "b"
 
 
-def test_a_paste_that_was_taken_out_is_not_sent_as_pasted_and_the_rest_is(site, page, sent):
+def test_a_paste_that_was_taken_out_is_not_sent_and_the_rest_is(site, page, sent):
     _, ui = site
     load(page, ui)
     paste(page, LOG)
@@ -1008,25 +1008,24 @@ def test_a_paste_that_was_taken_out_is_not_sent_as_pasted_and_the_rest_is(site, 
     put(page, val(page) + " now")
     page.key("Enter")
     land(sent)
-    assert sent[0][0] == f"hello {LOG}remember that x now"
-    assert sent[0][1] == [LOG, "remember that x"], "multi-line texts first"
+    assert sent[0] == f"hello {LOG}remember that x now"
     put(page, "")
     paste(page, LOG)
     page.key("Backspace")
     put(page, "hello")
     page.key("Enter")
     land(sent, 2)
-    assert sent[1] == ("hello", [])
+    assert sent[1] == "hello"
 
 
-def test_an_edited_paste_still_counts_and_an_undo_brings_a_paste_back_with_its_text(site, page, sent):
+def test_an_edited_paste_goes_out_as_edited_and_an_undo_brings_a_paste_back_with_its_text(site, page, sent):
     _, ui = site
     load(page, ui)
     paste(page, "remove htop\nremember x")
     page.key("Backspace")
     page.key("Enter")
     land(sent)
-    assert sent[0] == ("remove htop\nremember ", ["remove htop\nremember x"])
+    assert sent[0] == "remove htop\nremember "
     page.wait(prompt_js("l.value === ''"), what="the prompt to empty after a send")
     paste(page, LOG)
     page.eval(prompt_js("(l.select(), document.execCommand('delete'), l.value)"))
@@ -1035,10 +1034,10 @@ def test_an_edited_paste_still_counts_and_an_undo_brings_a_paste_back_with_its_t
     assert val(page).startswith("[Pasted text #")
     page.key("Enter")
     land(sent, 2)
-    assert sent[1] == (LOG, [LOG])
+    assert sent[1] == LOG
 
 
-def test_what_reads_like_a_token_is_never_taken_for_one_and_a_token_put_back_still_counts(site, page, sent):
+def test_what_reads_like_a_token_is_never_taken_for_one_and_a_token_put_back_stands_for_its_text(site, page, sent):
     w, ui = site
     w.ck._history = ["x [Pasted text #9007199254740993 +1 line]", "y [Pasted text #999999999 +1 line]"]
     load(page, ui)
@@ -1047,21 +1046,21 @@ def test_what_reads_like_a_token_is_never_taken_for_one_and_a_token_put_back_sti
     token = val(page)
     assert token == "[Pasted text #1 +11 lines]"
     put(page, "")
-    paste(page, token)                                        # cut and put back: it stands for the log again, and the log is still no typed text
+    paste(page, token)                                        # cut and put back: it stands for the log again
     page.key("Enter")
     land(sent)
-    assert sent[0][0] == LOG and LOG in sent[0][1]
+    assert sent[0] == LOG
     page.wait(prompt_js("l.value === ''"), what="the prompt to empty after a send")
     words = f"a transcript said {token} there"
     paste(page, words)
     page.key("Enter")
     land(sent, 2)
-    assert sent[1] == (words, [words])
+    assert sent[1] == words
     page.wait(prompt_js("l.value === ''"), what="the prompt to empty after a send")
     page.key("ArrowUp")
     page.key("Enter")
     land(sent, 3)
-    assert sent[2] == (words, [words])
+    assert sent[2] == words
     page.wait(prompt_js("l.value === ''"), what="the prompt to empty after a send")
     paste(page, "a\u2028b")
     assert val(page) == "a\nb"
@@ -1079,19 +1078,7 @@ def test_a_text_with_a_token_cut_here_and_put_back_keeps_what_it_stands_for(site
     assert val(page) == text
     page.key("Enter")
     land(sent)
-    assert sent[0][0] == LOG + " why" and LOG in sent[0][1]
-
-
-def test_several_lines_of_an_older_pages_history_count_as_pasted(site, page, sent):
-    w, ui = site
-    w.ck._history = ["two\nlines"]
-    load(page, ui)
-    page.wait("hist.length === 1", what="the history")
-    put(page, "")
-    page.key("ArrowUp")
-    page.key("Enter")
-    land(sent)
-    assert sent[0] == ("two\nlines", ["two\nlines"])
+    assert sent[0] == LOG + " why"
 
 
 def test_a_token_inside_a_pasted_text_stays_what_it_is_when_the_line_goes_out(site, page, sent):
@@ -1102,7 +1089,7 @@ def test_a_token_inside_a_pasted_text_stays_what_it_is_when_the_line_goes_out(si
     paste(page, "look at [Pasted text #1 +11 lines] there\n" + LOG)
     page.key("Enter")
     land(sent)
-    assert sent[0][0] == LOG + "look at [Pasted text #1 +11 lines] there\n" + LOG, "one pass: nothing of a pasted text is read as a token"
+    assert sent[0] == LOG + "look at [Pasted text #1 +11 lines] there\n" + LOG, "one pass: nothing of a pasted text is read as a token"
     assert first == "[Pasted text #1 +11 lines]"
 
 
@@ -1125,7 +1112,7 @@ def test_ctrl_r_finds_a_multi_line_entry_and_shows_it_whole_and_esc_gives_the_dr
     assert val(page) == "first\nneedle in line two\nthird" and len(sent) == 3, "Enter keeps the match on the line and does not send it"
     page.key("Enter")
     land(sent, 4)
-    assert sent[3] == ("first\nneedle in line two\nthird", [])
+    assert sent[3] == "first\nneedle in line two\nthird"
 
 
 def test_tab_completes_the_word_before_the_caret_on_its_line_and_as_it_did_on_one_line(site, page):
@@ -1249,17 +1236,18 @@ def drop(page, text):
 
 
 @pytest.mark.parametrize("text", [":net-allow evil.example --save", "once"])
-def test_text_dragged_into_the_prompt_is_sent_as_pasted(site, page, sent, text):
+def test_text_dragged_into_the_prompt_is_sent_as_it_is(site, page, sent, text):
     _, ui = site
     load(page, ui)
     drop(page, text)
     page.wait(prompt_js(f"l.value === {json.dumps(text)}"), what="the dropped text to land in the prompt")
     page.key("Enter")
     land(sent)
-    assert sent == [(text, [text])]
+    assert sent == [text]
 
 
-def test_dragged_text_widens_nothing_in_the_real_cockpit_and_a_dropped_once_drops_the_question(site, page):
+@pytest.mark.parametrize("bring", [drop, paste])
+def test_a_dropped_or_pasted_answer_and_net_line_work_as_typed_ones_in_the_real_cockpit(site, page, bring):
     from test_net_question import FakeWeb, H
 
     from tmk import netaccess as NA
@@ -1267,19 +1255,19 @@ def test_dragged_text_widens_nothing_in_the_real_cockpit_and_a_dropped_once_drop
     w.ck.access = access = NA.NetAccess.open(w.state, H, w.ck.gate, FakeWeb())
     load(page, ui)
 
-    def dropped_then_sent(text):
+    def brought_then_sent(text):
         n = len(w.ck.events())
         page.wait(prompt_js("l.value === ''"), what="the prompt to be empty")
-        drop(page, text)
-        page.wait(prompt_js(f"l.value === {json.dumps(text)}"), what="the dropped text to land in the prompt")
+        bring(page, text)
+        page.wait(prompt_js(f"l.value === {json.dumps(text)}"), what="the text to land in the prompt")
         page.key("Enter")
         end = time.monotonic() + 5
         while not any(e["type"] == "done" for e in w.ck.events()[n:]) and time.monotonic() < end:
             time.sleep(0.01)
         assert any(e["type"] == "done" for e in w.ck.events()[n:]), "the turn did not end"
 
-    dropped_then_sent(":net-allow evil.example --save")
-    assert access.names() == () and not access.on and any("pasted" in e["text"] for e in w.ck.events() if e["type"] == "error")
     w.ck._net_q = NA.Question("fetch", ("evil.example",))
-    dropped_then_sent("once")
-    assert w.ck._net_q is None and access.names() == () and not access.active
+    brought_then_sent("once")
+    assert w.ck._net_q is None and any("allowed for this question only" in e.get("text", "") for e in w.ck.events())
+    brought_then_sent(":net-allow evil.example")
+    assert access.names() == ("evil.example",)

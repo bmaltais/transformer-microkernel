@@ -51,7 +51,6 @@ STATIC = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js",
           "/style.css": ("style.css", CSS), "/desktop.css": ("desktop.css", CSS)}
 MAX_BODY = 20 * 1024 * 1024
 MAX_LINE, MAX_ATTACH, MAX_FRAMES, CLIENT_QUEUE = 10_000, 8, 64, 512       # MAX_LINE: what a completion looks at (a text sent is bounded by composer.MAX_TEXT)
-MAX_PASTES = 64
 MAX_VALUES, MAX_TEXT = 64, 8192
 _STOP, _DROP = object(), object()
 _MIME = re.compile(r"^[A-Za-z0-9][\w.+-]*/[\w.+-]+$")
@@ -312,18 +311,6 @@ def serve(cockpit, port=8765):
         ui.stop()
 
 
-def _pasted(raw):
-    """The texts that came into the prompt by paste, as the page sends them (`submit(pasted=...)`): a list of strings, at most MAX_PASTES, together no longer than two texts (a piece that was
-    edited out of the text still counts)."""
-    if raw is None:
-        return ()
-    if not isinstance(raw, list) or len(raw) > MAX_PASTES or not all(isinstance(t, str) for t in raw):
-        raise HTTPError(400, f"pasted must be a list of at most {MAX_PASTES} texts.")
-    if sum(map(len, raw)) > 2 * composer.MAX_TEXT:
-        raise HTTPError(400, f"The pasted texts can be at most {2 * composer.MAX_TEXT:,} characters together.")
-    return tuple(raw)
-
-
 def _attachments(raw):
     if raw is None:
         return ()
@@ -543,7 +530,7 @@ class _Handler(BaseHTTPRequestHandler):
             raise HTTPError(400, "Type something to send.")
         if len(line) > composer.MAX_TEXT:
             raise HTTPError(400, f"A text can be at most {composer.MAX_TEXT:,} characters.")
-        self.ui.start_turn(self.ui.cockpit.submit, line, _attachments(body.get("attachments")), _pasted(body.get("pasted")))
+        self.ui.start_turn(self.ui.cockpit.submit, line, _attachments(body.get("attachments")))
         self._json({"started": True}, 202)
 
     api_submit.method = "POST"

@@ -139,11 +139,10 @@ built dice (dice)
   text, then scrolls. (A terminal without the kitty keyboard protocol cannot tell Shift+Enter or Alt+Enter from Enter: use Ctrl+J there.) A paste keeps every line and never sends by
   itself; one of more than 8 lines or 2000 characters shows as `[Pasted text #1 +40 lines]` and is sent in full (Backspace removes it whole). A text can be 200,000 characters long.
   Several lines go to the brain as one question, unless each of them is a whole command the kernel knows: then they run one by one and stop at the first that fails
-  or is held, saying how many were not run. Start the text with `?` to send commands to the brain instead. What you paste teaches no reflex and no brain may remember from it,
-  and the words of a pasted text of several lines cannot name a command for a brain to delete.
+  or is held, saying how many were not run. Start the text with `?` to send commands to the brain instead. A text of several lines teaches no reflex and leaves no trace record.
 - **Files and images:** `@path` in the terminal; drop, paste or pick in the browser. In the terminal Ctrl+V attaches a picture from the clipboard, shown
   as `[Image #1]` (Wayland needs `wl-clipboard`, X11 `xclip`; macOS uses `pngpaste` or its own tools; not on Windows, and over SSH the clipboard of your machine is out of
-  reach: copy the file and use `@path`). Pasted pictures are kept in `attachments/` of the state directory, the newest 50. An `@path` inside a pasted text attaches nothing.
+  reach: copy the file and use `@path`). Pasted pictures are kept in `attachments/` of the state directory, the newest 50. An `@path` inside a paste or a recalled entry of several lines attaches nothing; in a one-line paste it attaches.
   Attachments are sent to the brain you configured, and a picture needs a brain with `vision = true`.
 - **Pictures in the terminal:** image blocks and attached pictures are drawn in place in Ghostty and kitty (kitty graphics protocol) and in terminals with
   sixel (foot, WezTerm, xterm with sixel on). Elsewhere, and inside tmux, you see `[image: ...]` as before. `TMK_IMAGES=off`, `kitty` or `sixel` overrides what was detected.

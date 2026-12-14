@@ -75,10 +75,5 @@ class Pastes:
                 at = b
         return "".join(out) + text[at:]
 
-    def pieces(self, text: str, small) -> list[str]:
-        """What was pasted into `text`, the prompt as it stands: the whole of every token in it, however it got there, and the `small` pastes that
-        were put in as they are (they count even when they were edited since)."""
-        return list(dict.fromkeys([*(self.texts[n] for n in self.used(text, "text")), *small]))
-
     def used(self, text: str, kind: str) -> list[int]:
         return list(dict.fromkeys(n for _, _, k, n in self.tokens(text) if k == kind))

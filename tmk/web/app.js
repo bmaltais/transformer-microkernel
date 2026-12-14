@@ -944,14 +944,13 @@ $("panel").addEventListener("keydown", (e) => {
 
 // ---- prompt ---------------------------------------------------------------------------------------------------------
 // The prompt is a textarea that grows with its text. A big paste stands in it as a token, `[Pasted text #N +M lines]`, and goes out in full;
-// the texts that came in by paste go out with the line, so the cockpit can tell them from the words typed. composer.py has the same numbers.
-const MAX_TEXT = 200_000, FOLD_AT_LINES = 8, FOLD_AT_CHARS = 2000, MAX_PASTES = 64;
+// composer.py has the same numbers.
+const MAX_TEXT = 200_000, FOLD_AT_LINES = 8, FOLD_AT_CHARS = 2000;
 const TOKEN = /\[Pasted text #([0-9]{1,9}) (?:\+[0-9]+ lines?|[0-9]+ characters)\]/g;
 const LAST_SEEN = 1e8;                                        // a higher number in the history is no token of ours
 const holdsToken = (t) => t.search(TOKEN) >= 0, isToken = (t) => t.trim().replace(TOKEN, "") === "" && t.trim() !== "";
 const pastes = new Map();                                      // token number -> the text it stands for
-let pasteLog = [], pasteN = 0, draftLog = [], goneLog = [];    // every text pasted into this prompt; the last token number used; the log of the draft that a recall leaves, and of the text that was just emptied (Ctrl+Z brings it back)
-const piecesOf = new Map();                                    // a text this page sent -> its pasted texts (recalled from the history, they are still not the user's words)
+let pasteN = 0;                                                // the last token number used
 const chars = (t) => [...t].length;
 const plain = (t) => t.replace(/\r\n?|[\v\f\x85\u2028\u2029]/g, "\n");
 const isBig = (t) => t.split("\n").length > FOLD_AT_LINES || chars(t) > FOLD_AT_CHARS;
@@ -965,13 +964,6 @@ const pasteToken = (text) => {
   return `[Pasted text #${n} ${more ? `+${more} line${more === 1 ? "" : "s"}` : `${chars(text)} characters`}]`;
 };
 const expand = (text) => text.replace(TOKEN, (m, n) => (pastes.has(+n) ? pastes.get(+n) : m));      // one pass: a token inside a pasted text stays as it is
-// What was pasted into `typed`, the prompt as it stands: the whole of every token in it, however it got there, and the small texts, even when they were edited since.
-function piecesIn(typed) {
-  const here = [...typed.matchAll(TOKEN)].map((m) => pastes.get(+m[1])).filter((p) => p !== undefined);
-  const all = [...new Set([...here, ...pasteLog])];
-  return all.length <= MAX_PASTES ? all : [...all.slice(0, MAX_PASTES - 1), "more\npastes"];      // a piece that is not in the text: the cockpit then takes no word of it as the user's own
-}
-const logOf = (text) => piecesOf.get(text) || (text.includes("\n") ? [text] : []);      // of a recalled text; nobody knows who wrote several lines of an older page: they count as pasted
 
 // A one-line prompt is as tall as an input was; more lines make it taller, up to 40% of the window, and then it scrolls.
 const probe = h("textarea", { id: "probe", rows: "1", tabindex: "-1", "aria-hidden": "true" });      // takes the rows of a text, with the width and the font of the prompt
@@ -992,9 +984,8 @@ function grow() {
 }
 window.addEventListener("resize", grow);
 
-function setPrompt(text, log = []) {                                // what a recall, a search or Ctrl+C puts in the prompt
+function setPrompt(text) {                                         // what a recall, a search or Ctrl+C puts in the prompt
   line.value = text;
-  pasteLog = log;
   grow();
 }
 
@@ -1027,11 +1018,9 @@ async function send() {
   if (busy) { note("A turn is running. Wait for it or press Stop.", true); return; }
   const text = expand(typed), n = chars(text);
   if (n > MAX_TEXT) { note(`A text can be at most ${MAX_TEXT.toLocaleString("en-US")} characters; this one has ${n.toLocaleString("en-US")}. Nothing was sent.`, true); return; }
-  const pasted = piecesIn(typed);
   try {
-    await api("/api/submit", { line: text, pasted, attachments: pending.map(({ name, mime, data }) => ({ name, mime, data })) });
+    await api("/api/submit", { line: text, attachments: pending.map(({ name, mime, data }) => ({ name, mime, data })) });
     if (hist[hist.length - 1] !== text) hist.push(text);
-    piecesOf.set(text, pasted);
     setPrompt("");
     hi = -1;
     pending = [];
@@ -1047,14 +1036,12 @@ async function stop() {
 
 $("prompt").addEventListener("submit", (e) => { e.preventDefault(); send(); });
 $("stop").addEventListener("click", stop);
-line.addEventListener("input", (e) => {
+line.addEventListener("input", () => {
   hints.textContent = "";
-  if (!line.value) { if (pasteLog.length) goneLog = pasteLog; pasteLog = []; }
-  else if (!pasteLog.length && /^history/.test(e.inputType || "")) pasteLog = goneLog;
   grow();
 });
 
-// Every text that comes in by paste is noted, so that it is sent as pasted; a big one stands in the prompt as a token.
+// A big paste stands in the prompt as a token.
 line.addEventListener("paste", (e) => {
   const cd = e.clipboardData;
   if (!cd || cd.files.length) return;                          // files are attached (below)
@@ -1063,20 +1050,10 @@ line.addEventListener("paste", (e) => {
   e.preventDefault();
   const back = text === mine && [...text.matchAll(TOKEN)].some((m) => pastes.has(+m[1]));      // cut here and put back: its tokens go on standing for their texts
   if (!back && (isBig(text) || (holdsToken(text) && !isToken(text)))) { insert(pasteToken(text)); return; }      // words that read like a token stay words inside one
-  if (text.trim()) pasteLog.push(text);
   insert(text);
 });
 let mine = null;                                               // what was last cut or copied from the prompt
 for (const kind of ["cut", "copy"]) line.addEventListener(kind, () => { mine = line.value.slice(line.selectionStart, line.selectionEnd); });
-// Text that comes in by anything but a key is as foreign as a paste: a drop (Chromium gives a textarea the text in `data`, and `dataTransfer` may be null),
-// a yank, a paste that no `paste` handler took. These are the ways of typing: keys, an IME composition, the spell checker's replacement, a transposed pair.
-const KEYED = new Set(["insertText", "insertCompositionText", "insertFromComposition", "insertReplacementText", "insertLineBreak", "insertParagraph", "insertTranspose"]);
-line.addEventListener("beforeinput", (e) => {
-  const kind = e.inputType || "";
-  if (!kind.startsWith("insert") || KEYED.has(kind)) return;
-  const text = plain((e.dataTransfer && e.dataTransfer.getData("text/plain")) || e.data || "");
-  pasteLog.push(text.trim() ? text : "text of an\nunknown origin");      // no text to read: a piece that is not in the line, so the cockpit takes no word of it as the user's own
-});
 
 const lcp = (a) => a.reduce((p, c) => { let k = 0; while (k < p.length && p[k] === c[k]) k++; return p.slice(0, k); });
 
@@ -1097,7 +1074,7 @@ async function complete() {
 }
 
 // Ctrl+R: reverse incremental search through the history, like a shell. Enter keeps the match on the line (it does not send).
-const search = { on: false, q: "", at: 0, saved: "", log: [] };
+const search = { on: false, q: "", at: 0, saved: "" };
 
 function searchPaint(found) {
   hints.textContent = `(reverse search) '${search.q}'${found ? "" : "  no match"}`;
@@ -1117,7 +1094,7 @@ function searchFind(from) {
 function searchEnd(restore) {
   search.on = false;
   hints.textContent = "";
-  if (restore) setPrompt(search.saved, search.log);
+  if (restore) setPrompt(search.saved);
   else hi = -1;
   toEnd();
 }
@@ -1134,20 +1111,20 @@ function searchKey(e) {
 }
 
 // A text of the history in the prompt. What reads like a token there is never one of ours (those went out in full): it stands as a token of its own.
-const recalled = (text) => (holdsToken(text) ? setPrompt(pasteToken(text)) : setPrompt(text, logOf(text)));
+const recalled = (text) => (holdsToken(text) ? setPrompt(pasteToken(text)) : setPrompt(text));
 
 // Up and Down walk the history from the first and the last row. A recalled text puts the caret at the end of its first row when Up came (so Up goes on
 // to the next older entry) and at the end of the text when Down came.
 function recall(older) {
   if (older) {
-    if (hi < 0) { draft = line.value; draftLog = pasteLog; hi = hist.length; }
+    if (hi < 0) { draft = line.value; hi = hist.length; }
     hi = Math.max(0, hi - 1);
   } else {
     hi++;
   }
   const back = hi >= hist.length;
   if (back) hi = -1;
-  if (back) setPrompt(draft, draftLog); else recalled(hist[hi]);
+  if (back) setPrompt(draft); else recalled(hist[hi]);
   const text = line.value;
   const at = older ? firstRowEnd(text) : text.length;
   line.setSelectionRange(at, at);
@@ -1180,7 +1157,7 @@ line.addEventListener("keydown", (e) => {
     insert("\n");
   } else if (ctrl && !e.shiftKey && e.key === "r") {
     e.preventDefault();
-    Object.assign(search, { on: true, q: "", at: hist.length, saved: line.value, log: pasteLog });
+    Object.assign(search, { on: true, q: "", at: hist.length, saved: line.value });
     searchPaint(true);
   } else if (ctrl && !e.shiftKey && e.key === "c") {
     if (hasSelection()) return;
