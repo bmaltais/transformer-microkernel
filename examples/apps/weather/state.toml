@@ -1,0 +1,12 @@
+# What the app remembers while its window is open, with the value each one starts with.
+
+[state]
+city = "Paris"
+temp = "-"                # the big text: the last good temperature, with its unit
+cond = "-"
+wind = "-"
+humidity = "-"
+updated = ""              # "HH:MM" of the last good answer, "" until there is one
+note = ""                 # what went wrong with the last update; "" when nothing did
+parts = []                # scratch: the fields of an answer, and whether they were all there, while `got` reads them
+ok = false

@@ -10,7 +10,7 @@ const desk = (() => {
   const self = { on: false };
   const wins = new Map();                                     // id -> window record, in the order they opened
   const st = { apps: [], pins: [], config: { keys: {}, layout: { web: "split" } }, look: { tokens: {} }, popouts: 0, focus: "", top: 10, layout: "split",
-    syncing: false, again: false, queue: [], want: "", handles: new Map(), narrow: false, popped: "", gen: 0, gone: new Set() };
+    syncing: false, again: false, queue: [], want: "", handles: new Map(), narrow: false, popped: "", gen: 0, gone: new Set(), busy: { seq: 0, apps: {} } };
   const BUILTIN = { console: { title: "Console", icon: "console" }, canvas: { title: "Canvas", icon: "canvas" } };
   const SYNC_MS = 10000;                                      // the longest a snapshot may take: one that never comes must not keep the next one from being asked for
   const FKEYS = ["F2", "F4", "F7", "F8", "F9"];                // F1, F3, F5, F6 and F10 to F12 belong to the browser
@@ -69,6 +69,7 @@ const desk = (() => {
     const btn = (cls, label, ico, fn) => h("button", { type: "button", class: `wb ${cls}`, "aria-label": label, title: label, onclick: fn }, icon(ico));
     w.titleEl = h("h2", { class: "wname", id: `wn-${w.id}` });
     w.trustEl = h("span", { class: "wtrust", text: "web", title: "Shaped by web content: what this window does is held for :approve", hidden: true });
+    w.busyEl = h("span", { class: "wbusy", role: "status", hidden: true }, h("i", { class: "wdot", "aria-hidden": "true" }), h("span", { class: "wsr" }));
     w.bPop = btn("pop", "Pop out", "popout", () => popOut(w));
     w.bMin = btn("min", "Minimize", "min", () => minimize(w));
     w.bMax = btn("max", "Maximize", "max", () => toggleMax(w));
@@ -79,7 +80,7 @@ const desk = (() => {
     w.body = h("div", { class: "wbody" });
     if (!w.builtin) new ResizeObserver(() => { if (w.grid && w.frame && !w.el.hidden) fillLast(w); }).observe(w.body);
     w.el = h("section", { class: "win", role: "region", "aria-labelledby": `wn-${w.id}`, tabindex: "-1", "data-win": w.id },
-      h("header", { class: "wtitle" }, h("span", { class: "wicon" }, icon(w.icon || w.name, w.title)), w.titleEl, w.trustEl,
+      h("header", { class: "wtitle" }, h("span", { class: "wicon" }, icon(w.icon || w.name, w.title)), w.titleEl, w.trustEl, w.busyEl,
         h("span", { class: "wbtns" }, w.bPop, w.bMin, w.bMax, w.bClose)),
       w.body, ["n", "s", "e", "w", "ne", "nw", "se", "sw"].map((d) => h("i", { class: `rz ${d}`, "data-edge": d })));
     if (!w.builtin) {
@@ -179,7 +180,23 @@ const desk = (() => {
   function syncTitle(w) {
     if (w.titleEl.textContent !== w.title) w.titleEl.textContent = w.title;
     w.trustEl.hidden = w.trust !== "web";
+    paintBusy(w);
     for (const [b, what] of [[w.bMin, "Minimize"], [w.bClose, "Close"], [w.bPop, "Pop out"]]) b.setAttribute("aria-label", `${what} ${w.title}`);
+  }
+
+  // The requests an app has out to a brain (what it asked by itself, a click or a timer): a small mark in the title bar, and a text for a screen reader.
+  function paintBusy(w) {
+    const n = w.kind === "app" ? st.busy.apps[w.name] || 0 : 0;
+    w.busyEl.hidden = !n;
+    w.busyEl.lastChild.textContent = n ? `Waiting for a brain: ${n} request${n === 1 ? "" : "s"} out` : "";
+    w.busyEl.title = n ? `${n} request${n === 1 ? "" : "s"} out to a brain; :requests stop ${w.name} takes them back` : "";
+  }
+
+  // `busy` messages and the snapshot carry a `seq`: only a newer one counts, so a message that arrives late (or twice) says nothing. A snapshot is as new as its seq.
+  function busyIn(b, snapshot) {
+    if (!b || !(snapshot ? b.seq >= st.busy.seq : b.seq > st.busy.seq)) return;
+    st.busy = { seq: b.seq, apps: b.apps || {} };
+    for (const w of list()) paintBusy(w);
   }
 
   function relayout() {
@@ -517,6 +534,7 @@ const desk = (() => {
       case "open": openWin(m.win, false); break;
       case "frame": { const w = wins.get(m.win); if (w) { setTrust(w, m.trust ?? w.trust); frameIn(w, m.frame); } break; }
       case "close": closeWin(m.win); break;
+      case "busy": busyIn(m, false); break;
       case "config": configIn(m); break;
       case "look": look(m); break;
       case "note": note(m.text); break;
@@ -533,6 +551,7 @@ const desk = (() => {
       if (!self.on) { self.on = true; el("apps-btn").hidden = false; }
       st.gen = typeof d.gen === "number" ? d.gen : st.gen;
       st.popouts = d.popouts || 0;
+      busyIn(d.busy, true);
       if (d.look) look(d.look);
       configIn(d);
       const ids = new Set(d.windows.map((x) => x.win));

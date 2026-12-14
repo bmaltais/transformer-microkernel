@@ -9,7 +9,7 @@ back to the same brain with the exact error (REPAIRS times), then to the next br
 run again: every repair prompt lists what was done. A brain that raises BrainError is not repaired (nothing it said is wrong): the
 next brain gets the task. An unexpected exception (engine died) ends the turn with an error: asking a brain again cannot help.
 
-An app's `ask` with `into` is no turn: it is a request to `self.brain_service` (tmk/brainservice.py), which runs beside the turns on worker threads. This module gives the service what
+An app's `ask` with `into` or `reply` is no turn: it is a request to `self.brain_service` (tmk/brainservice.py), which runs beside the turns on worker threads. This module gives the service what
 it needs (the gate, the brains, the system text, the network, and `_read_attached`, which reads an app's files under the turn lock only for the moment of the read) and shows `:requests`.
 
 Scorecard: one record per brain per turn, ok = its first answer worked ("first-try pass rate", the issue's metric), why = what failed
@@ -902,6 +902,8 @@ class Cockpit:
                 return False
             self._emit("output", record=False, cmd="net", tokens=0, seconds=0, text="\n".join(lines))
         if q.kind == "app":
+            if self.desktop is not None:
+                self.desktop.reopen(q.app)      # its open triggers could not fetch the first time
             return True
         self._typed = q.line      # the naming rule of the tools and the quote rule of `remember` read the line the user typed first, not the word
         self._atts = q.atts      # a second question needs the attachments again
@@ -941,6 +943,8 @@ class Cockpit:
             raise ValueError("usage: :requests   or   :requests stop [APP]")
         if args:
             n = self.brain_service.stop(args[1] if len(args) > 1 else None)
+            if self.desktop is not None:      # the apps hear it as a failure of the request
+                self.desktop.stopped(args[1] if len(args) > 1 else None)
             text = f"stopped {n} request{'s' * (n != 1)}" + ("" if n else ": none was out")
         else:
             def one(value, n):
@@ -2248,7 +2252,7 @@ class Cockpit:
             self._say_out(f"{spec.name} wants to fetch from {', '.join(need)}: " + ("the network cannot be changed in this session" if a is None
                           else "type :net on, then :net-allow HOST for each"), ":app")
             return
-        self._ask_net((NA.Question("app", tuple(need)), [f"the app {gate_show(spec.name)} says it needs to fetch from {', '.join(need)}, which you have not allowed:"]))
+        self._ask_net((NA.Question("app", tuple(need), app=spec.name), [f"the app {gate_show(spec.name)} says it needs to fetch from {', '.join(need)}, which you have not allowed:"]))
 
     def _m_rm_app(self, args):
         name = self._one(args, ":rm-app NAME")

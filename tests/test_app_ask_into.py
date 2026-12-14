@@ -9,7 +9,6 @@ import re
 import sys
 import threading
 import time
-from pathlib import Path
 
 import pytest
 
@@ -301,7 +300,7 @@ def test_the_cancel_key_stops_the_turn_and_only_requests_stop_stops_a_request(wo
     assert brain.asked.wait(5) and not w.ck.cancel() and w.ck.brain_service.active() == {"w": 1}      # no turn is on: Ctrl+C has nothing to stop
     assert w.ck.submit(":requests stop other")["ok"] and w.ck.brain_service.active() == {"w": 1} and "stopped 0 requests" in texts(w.ck, "output")[-1]
     assert w.ck.submit(":requests stop w")["ok"] and "stopped 1 request" in texts(w.ck, "output")[-1]
-    assert wait_for(lambda: w.ck.brain_service.active() == {}) and shown(w) == "-" and error(w) == ""      # the app is told nothing: it asked, and the user took it back
+    assert wait_for(lambda: w.ck.brain_service.active() == {}) and shown(w) == "-" and error(w) == "stopped by the user"      # the app hears it as a failure, and shows it as it shows any
     assert w.ck.submit(":requests")["ok"] and "stopped by the user" in texts(w.ck, "output")[-1]
 
 
@@ -381,7 +380,7 @@ def test_two_asks_of_one_click_are_two_requests_that_overlap(world):
             return reply(say="21")
     w = world(Pair("b", []))
     ask = weather()["on"]["go"]["do"][0]
-    w.ui.put_app("w", weather(on={**weather()["on"], "go": {"do": [ask, {**ask, "ask": "and the wind in {city}?"}]}}), "user")
+    w.ui.put_app("w", weather(state={**weather()["state"], "wind": ""}, on={**weather()["on"], "go": {"do": [ask, {**ask, "ask": "and the wind in {city}?", "into": "wind"}]}}), "user")      # another variable: the same one would replace the first
     w.desk.sync()
     go(w)
     assert wait_for(lambda: shown(w) == "21") and wait_for(lambda: [e.outcome for e in w.ck.brain_service.log()] == ["ok", "ok"])
@@ -398,7 +397,7 @@ def test_an_app_that_is_gone_before_the_request_is_made_asks_no_brain(world):
     brain = FakeBrain("b", [reply(say="never")])
     w = world(brain)
     win = w.desk._wins[w.wid]
-    w.desk._answer(win, Effect("ask", "a question", "answer", win.inst.epoch), lambda: False)
+    w.desk._apply(win, [Effect("request", "a question", "answer", win.inst.epoch + 1)])      # made for an epoch that is gone
     assert brain.calls == [] and w.ck.brain_service.log() == []
 
 
@@ -559,15 +558,45 @@ def test_the_statistics_an_app_reads_hold_no_secret_of_a_typed_line(world):
 
 
 # ---- a spec folder that uses it ------------------------------------------------------------------------------------------------------------------
-def readme_spec():
-    """The files of the weather app in examples/apps/README.md (the block whose first line is `# app.toml`), so that the guide cannot drift from what passes."""
-    text = (Path(__file__).resolve().parent.parent / "examples" / "apps" / "README.md").read_text(encoding="utf-8")
-    block = next(b for b in re.findall(r"```toml\n(.*?)```", text, re.DOTALL) if b.startswith("# app.toml\n"))
-    files = {name: body.strip() + "\n" for name, body in re.findall(r"^# ([\w.]+)\n(.*?)(?=^# [\w.]+\n|\Z)", block, re.DOTALL | re.MULTILINE)}
-    return {**files, "CHANGELOG.md": "## 1.0.0\n\n- First version.\n"}
+SPEC = {      # a small app whose handler asks into a variable: the old way of asking, which still works beside `reply`
+    "app.toml": """[app]
+name = "weather"
+version = "1.0.0"
+summary = "The temperature of a city, from the web."
+title = "Weather"
 
+[permissions]
+ask = true
+hosts = ["wttr.in"]
+""",
+    "state.toml": """[state]
+city = "Paris"
+answer = ""
+temp = "-"
+""",
+    "handlers.toml": """[on.look]
+do = [ { ask = "what is the temperature in {city} now? answer with the number only", into = "answer" } ]
 
-SPEC = readme_spec()
+[on.ready]
+do = [ { set = { temp = '=str(if_none(num(strip(answer)), "?")) + " C"' } } ]
+
+[keys]
+l = ["look"]
+""",
+    "view.toml": """[[view]]
+type = "display"
+text = "=temp"
+
+[[view]]
+type = "buttons"
+items = [ { label = "Look", on_click = { on = "look" } } ]
+""",
+    "tests.spec": """l | ! ask what is the temperature in Paris now? answer with the number only
+l <21> | 21 C
+[Look] <abc> | ? C
+""",
+    "CHANGELOG.md": "## 1.0.0\n\n- First version.\n",
+}
 
 
 def write(folder, **over):
@@ -589,4 +618,4 @@ def test_a_spec_folder_that_asks_into_a_variable_passes_and_needs_the_permission
     wrong = write(tmp_path / "wrong", **{"tests.spec": "l | ! ask something else\n"})
     assert appspec.main([str(wrong), "--state-dir", str(tmp_path)]) == 1 and "expected the app to 'ask something else'" in capsys.readouterr().err
     nothing = write(tmp_path / "nothing", **{"tests.spec": "<5> | 5 C\n"})
-    assert appspec.main([str(nothing), "--state-dir", str(tmp_path)]) == 1 and "no quiet read or ask with into waits" in capsys.readouterr().err
+    assert appspec.main([str(nothing), "--state-dir", str(tmp_path)]) == 1 and "no quiet read or request waits for an answer" in capsys.readouterr().err

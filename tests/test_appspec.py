@@ -67,8 +67,7 @@ def test_the_books_example_draws_its_rows_with_hidden_ids_in_title_order_and_the
 
 
 def test_the_calc_folder_compiles_into_exactly_the_bundled_calculator():
-    folder = load(EXAMPLES / "calc", P.DEV).definition
-    assert folder.pop("hosts") == [] and same_json(folder, bundled()["calc"])      # (a folder always says its hosts; the shipped file, which fetches nothing, need not)
+    assert same_json(load(EXAMPLES / "calc", P.DEV).definition, bundled()["calc"])
 
 
 # ---- a folder that is wrong -----------------------------------------------------------------------------------------------------------------
@@ -335,7 +334,7 @@ def test_a_desktop_with_no_room_for_a_window_installs_nothing(world, counter, mo
 
 # ---- #47: [permissions] hosts -------------------------------------------------------------------------------------------------------------------------
 def with_hosts(counter, text):
-    edit(counter, "app.toml", 'write = ["/tmp"]', f'write = ["/tmp"]\nhosts = {text}')
+    edit(counter, "app.toml", 'write = ["/tmp"]', f'write = ["/tmp"]\nask = true\nhosts = {text}')      # hosts count for an app that asks
 
 
 def test_the_hosts_an_app_needs_are_read_as_plain_host_names(counter):
@@ -398,9 +397,13 @@ def nagging(counter):
     return counter
 
 
-def test_a_folder_always_says_its_hosts_and_no_other_file_can(counter):
-    assert load(counter, P.DEV).definition["hosts"] == []                         # a folder that names no host fetches nothing
-    with_hosts(counter, '["wttr.in", "Open-Meteo.com."]')
+def test_a_folder_says_its_hosts_only_when_it_asks_and_no_other_file_can(counter):
+    assert "hosts" not in load(counter, P.DEV).definition
+    edit(counter, "app.toml", 'write = ["/tmp"]', 'write = ["/tmp"]\nhosts = ["wttr.in"]')      # an app that does not ask has no use for hosts: they are left out, nobody is asked about them
+    assert "hosts" not in load(counter, P.DEV).definition and load(counter, P.DEV).hosts == ()
+    edit(counter, "app.toml", 'hosts = ["wttr.in"]', "ask = true")
+    assert load(counter, P.DEV).definition["hosts"] == []                         # an app that asks and names no host fetches nothing unattended
+    edit(counter, "app.toml", "\nask = true", '\nask = true\nhosts = ["wttr.in", "Open-Meteo.com."]')
     assert load(counter, P.DEV).definition["hosts"] == ["wttr.in", "open-meteo.com"]
     for file in ("handlers.toml", "state.toml", "data.toml"):
         text = (counter / file).read_text(encoding="utf-8")

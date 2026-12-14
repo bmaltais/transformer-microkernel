@@ -1,0 +1,7 @@
+# The icon and the size the window opens with.
+
+icon = "chart"
+
+[window]
+w = 320
+h = 400

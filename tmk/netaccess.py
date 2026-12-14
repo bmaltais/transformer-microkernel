@@ -202,6 +202,7 @@ class Question:
     ran: tuple = ()         # what already ran in that turn: not run twice
     brain: str = ""         # who asked, for the log
     ask: str = ""           # what the brain was asked (the line without a ? mark), the text the turn resumes with
+    app: str = ""           # for "app": the app whose window runs its open triggers again once the hosts are allowed
 
     def answer(self, text):
         """The word `text` is (exactly: once, always, no, or for an app session, always, no), else None: any other line is no answer."""

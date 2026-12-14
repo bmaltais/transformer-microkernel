@@ -8,7 +8,7 @@ file holds keys of that definition under their own names, and `apps.validate_app
 
 load() reads a folder, compiles it and checks all of it: what the app does against what it says it needs, that against the policy, and its tests. It
 writes nothing and runs nothing outside (the effects of a test are compared, never carried out). `[permissions] hosts` goes into the definition as `hosts`
-(always: a folder that names no host fetches nothing). A test opens the app with its `at: open` triggers; its input words are [Button], (field=value),
+only when the app asks (`ask = true`): one that does not has no use for it. A test opens the app with its `at: open` triggers; its input words are [Button], (field=value),
 <answer> (to the last quiet read or request), `fail` (the last request fails), `every` (the timers are due), `tick` and a key. The typed line `:app DIR` installs the result;
 `python -m tmk.appspec DIR` only checks. The permissions are a reader's summary and an early answer: what a running app does is still judged line
 by line, with the real values, by `Gate.judge`."""
@@ -68,7 +68,8 @@ def load(folder, policy, writers=(), host_problem=None) -> Spec:
     if extra := sorted(f for f in there if f.endswith(".toml") and f != "app.toml" and f not in PARTS):
         raise SpecError(f"{extra[0]}: not a file of an app; the files are app.toml, {', '.join(PARTS)}")
     app, permissions = _manifest(folder)
-    definition = {"title": app["title"], "about": app["summary"], **({"key": app["key"]} if "key" in app else {}), "hosts": list(permissions["hosts"])}
+    definition = {"title": app["title"], "about": app["summary"], **({"key": app["key"]} if "key" in app else {}),
+                  **({"hosts": list(permissions["hosts"])} if permissions["ask"] else {})}      # an app that does not ask has no use for hosts
     for file, keys in PARTS.items():
         if file in NEEDED or file in there:
             part = _table(file, _toml(folder, file), keys)
@@ -86,7 +87,7 @@ def load(folder, policy, writers=(), host_problem=None) -> Spec:
         count, problems = run_tests(definition, _text(folder, "tests.spec"))
     if problems:
         raise SpecError("\n".join(problems))
-    return Spec(app["name"], app["version"], definition, count, tuple(permissions["hosts"]))
+    return Spec(app["name"], app["version"], definition, count, tuple(definition.get("hosts", ())))
 
 
 # ---- the files -------------------------------------------------------------------------------------------------------------------------

@@ -1,0 +1,13 @@
+# Who the app is, and what it needs. Every app has this file, view.toml, tests.spec and CHANGELOG.md; the rest is optional.
+
+[app]
+name = "weather"          # the folder has the same name; `:app weather` opens it
+version = "1.0.0"         # goes up with every change, with a line in CHANGELOG.md
+summary = "The weather of a city, from the web: it updates when it opens and every 15 minutes."
+title = '="Weather: " + city'      # the title bar; here an expression, so it names the city
+
+# What the app does outside its window. Checked before it is installed (see counter/app.toml).
+[permissions]
+ask = true                # it asks a brain, by itself: when it opens, every 15 minutes, and when you press Update
+hosts = ["wttr.in"]       # the one site its brain may fetch from. Nothing else is reachable from this app, whatever you have allowed yourself.
+                          # `:app` asks you once to allow it (session, always or no); a click in the app never does
