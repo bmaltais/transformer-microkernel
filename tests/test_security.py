@@ -538,6 +538,18 @@ def test_a_short_or_plain_value_that_overlaps_a_known_one_is_not_hidden_inside_o
     assert out.endswith(f" and statistic4s of elephantsized {word}x")
 
 
+def test_a_hole_that_holds_an_environment_value_or_a_credential_is_never_called_less():
+    """`Gate.credential` and `Gate.url_problem` go by the kind: a token inside what looks like an e-mail address is still a token."""
+    v = Vault(env={"DEPLOY_TOKEN": "Abc123Xyz9Qrs4"})
+    for text in ("git clone oauth2:Abc123Xyz9Qrs4@gitlab.com/x.git", "https://api.corp.com/?token=v1.Abc123Xyz9Qrs4"):
+        assert v.leaks(text) == ["env"]
+        assert v.scrub(text) and v.leaks(text) == ["env"], "and it stays so once the vault has learned the whole"
+    v = Vault(env={})
+    v.scrub("password=Zx81QpwLm9")
+    for text in ("mail Zx81QpwLm9@corp.com", "https://a.com/?token=v1.Zx81QpwLm9"):
+        assert v.leaks(text) == ["assignment"] and v.scrub(text) and v.leaks(text) == ["assignment"]
+
+
 def test_many_known_values_scrub_fast():
     n = S.MAX_SECRETS - 500
     v = Vault(env={})

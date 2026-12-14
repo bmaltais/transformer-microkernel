@@ -405,6 +405,15 @@ def _pieces(text: str, stages) -> list:
     return [p for p in pieces if type(p) is not str or p]
 
 
+PERSONAL = frozenset({"card", "iban", "ssn", "sin", "labelled-id", "email", "phone"})     # kinds that are no credentials: a line or a reflex may hold them
+
+
+def _weight(kind) -> int:
+    """How careful a kind makes the gate, 0 the most: an environment value goes nowhere, a credential into no file, a URL's own `?token=` may go to its site
+    when the user typed it, a personal one may be kept as well. A hole that holds several counts as the first of them."""
+    return 0 if kind == "env" else 3 if kind in PERSONAL else 2 if kind == "query" else 1
+
+
 def _groups(spans) -> list:
     """The spans (start, end, ...) in order, those that overlap together in one list. Spans that only touch stay apart."""
     out, end = [], -1
@@ -478,8 +487,8 @@ class Vault:
         out, pos = [], 0
         for spans in _groups(hits + found):
             a, b = spans[0][0], max(s[1] for s in spans)
-            kind, derived = next((s[2:] for s in spans if s[:2] == (a, b)), (max(spans, key=lambda s: s[1] - s[0])[2], False))
-            out += [piece[pos:a], _Hole(kind, piece[a:b], derived=derived)]
+            kind = min(spans, key=lambda s: (_weight(s[2]), s[0] - s[1]))[2]       # the most careful, then the widest
+            out += [piece[pos:a], _Hole(kind, piece[a:b], derived=any(s == (a, b, kind, True) for s in spans))]
             pos = b
         return out + [piece[pos:]]
 
