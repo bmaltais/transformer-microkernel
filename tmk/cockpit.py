@@ -110,7 +110,7 @@ _PIN = re.compile(r"^[a-z0-9_-]{1,40}$")
 _SAFE_PATH = re.compile(r"^[\w./-]*$")
 _CORRECTION = re.compile(r"^(no[,.!]|wrong\b|that'?s not\b|that is not\b)", re.IGNORECASE)
 _BRAIN_PATHS = ("/memory/", "/notes/")   # where a brain may persist; /ui, /sys are the cockpit's
-_META = (":approve", ":trust PATH", ":layers", ":explain NAME", ":policy", ":pins", ":open NAME", ":pin NAME", ":unpin NAME", ":notes", ":brains", ":stats", ":trace",
+_META = (":approve", ":no", ":trust PATH", ":layers", ":explain NAME", ":policy", ":pins", ":open NAME", ":pin NAME", ":unpin NAME", ":notes", ":brains", ":stats", ":trace",
          ":clear", ":help", ":remember TEXT", ":recall WORDS", ":forget WHAT", ":memory", ":reflexes",
          ":sleep", ":budget [N|off]", ":evolve NAME", ":evolution", ":devolve NAME", ":compile NAME FILE", ":rm-cmd NAME", ":mv-cmd OLD NEW", ":undo [N]", ":history",
          ":apps", ":app NAME", ":app DIR", ":rm-app NAME", ":close NAME", ":key F7 app:NAME", ":layout desktop", ":style [KEY VALUE]", ":undo-ui",
@@ -168,7 +168,7 @@ def _goes_on(line):
 
 EVOLVE_USAGE = (":evolve NAME   (make a grown tool cheaper)   or   :evolve NAME TASK -- COMMAND => OUTPUT -- COMMAND => OUTPUT [-- ...]   "
                 "(a new tool: at least two examples with different outputs)")
-HELP = """:approve       run what was held because text from the web shaped it (shown above); any other line drops it
+HELP = """:approve       run what was held because text from the web shaped it (shown above); any other line drops it, and so does :no
 :trust PATH    the file, folder, note or pin at PATH and what is under it are yours again (they were labelled as from the web)
 :layers :explain NAME :policy   what each layer offers, and the profile that limits a brain
 Type a command (ls -al, Get-ChildItem, cat f), plain English, or ! to force the kernel and ? to force a brain.
@@ -450,6 +450,7 @@ class Cockpit:
         self.access = None                     # tmk.netaccess.NetAccess (made by open_cockpit): what a brain may fetch and how the user changes it; None = as `net` alone
         self._asked_text = ""                  # what the last `_ask` gave the brains (a `?line` without its ?)
         self._net_q = None                     # the NetAccess Question waiting for the user's one word (taken at the next turn, like _held)
+        self._qseq = self._qid = 0             # the question that waits for the user now (held actions or a host), as the `ask` events number it; 0 = none
         self._atts = ()                        # the attachments of this turn's line (what a question about a host keeps for the turn it resumes)
         self._answering = None                 # (the question, the word) this turn answers
         self._trust = Trust.KEYBOARD           # the author trust of what this turn performs (a typed line; a UI's own for its callbacks)
@@ -492,7 +493,7 @@ class Cockpit:
         self._logged = False                   # the trace holds a record of that turn (a line with a credential, or an attachment, leaves none)
         self._asked, self._said_q = False, False   # the previous turn's last brain say held a "?" (this line answers it); this turn's so far
         self._history = self._load_history()
-        self._meta = {"approve": self._m_approve, "trust": self._m_trust, "layers": self._m_layers, "explain": self._m_explain, "policy": self._m_policy,
+        self._meta = {"approve": self._m_approve, "no": self._m_no, "trust": self._m_trust, "layers": self._m_layers, "explain": self._m_explain, "policy": self._m_policy,
                       "pins": self._m_pins, "open": self._m_open, "pin": self._m_pin, "unpin": self._m_unpin,
                       "notes": self._m_notes, "brains": self._m_brains, "stats": self._m_stats, "trace": self._m_trace, "help": self._m_help, "clear": self._m_clear,
                       "remember": self._m_remember, "recall": self._m_recall, "forget": self._m_forget, "memory": self._m_memory,
@@ -585,8 +586,9 @@ class Cockpit:
         self._status(f"{brain} is working… step {step}" + (f": {what}" if what else ""), working=True, brain=brain, step=step)
 
     # ---- turns ----------------------------------------------------------------------------------------------------------
-    def submit(self, line, attachments=()):
-        """A line the user typed or pasted. A text with a line end is not one command line: `_multi_line`."""
+    def submit(self, line, attachments=(), ask=None):
+        """A line the user typed or pasted. A text with a line end is not one command line: `_multi_line`. `ask`: the number of the `ask` event whose window this
+        line answers (the user's own click or key in a frontend): it does nothing when that question is not the one that waits now. Nothing else sends it."""
         atts = tuple(attachments)
         line = _plain(line)
         if len(line) > composer.MAX_TEXT:
@@ -595,8 +597,8 @@ class Cockpit:
         q = self._net_q
         # one exact word, no attachment, the next line only
         answer = (q, q.answer(line)) if q is not None and not atts and q.answer(line) else None
-        return self._turn_of(line, [a.name for a in atts], lambda: self._line(line, atts), remember=line, trust=Trust.KEYBOARD,
-                             approving=approving, answer=answer, check=lambda: self._beside_why_typed(line, atts))
+        return self._turn_of(line, [a.name for a in atts], lambda: self._line(line, atts), remember=line, trust=Trust.KEYBOARD, approving=approving,
+                             answer=answer, check=lambda: self._beside_why_typed(line, atts), guard=None if ask is None else lambda: ask == self._qid)
 
     def _too_long(self, n):
         self._emit("error", text=f"a text can be at most {composer.MAX_TEXT:,} characters and this one has {n:,}: nothing was sent")
@@ -755,6 +757,8 @@ class Cockpit:
                 held = [] if approving else self._held     # any other line drops what was held
                 if held:
                     self._held = []
+                if not (approving and self._held):      # and closes its window: `:approve` closes it when it runs what was held
+                    self._end_question()
                 asked, self._net_q = self._net_q, None      # and the question about a host: only its own answer (the next line) keeps it
                 self._answering = answer if answer is not None and answer[0] is asked else None
                 if not label.startswith(":"):      # a look at :stats does not answer the brain's question
@@ -1023,8 +1027,12 @@ class Cockpit:
         self._held = [(a, trust, self._brain) for a in actions]
         self._held_talk = talk      # the conversation whose answer this is; None for a button's
         self._held_named = frozenset(self._named_by_user())     # what the user named when this was asked
-        for text in Gate.held_events(actions, why, self.runtime.tools(), CLEAR_WEB if self._clear_would_help() else ""):
-            self._emit("output", record=False, cmd="held", tokens=0, seconds=0, text=text)
+        tools = self.runtime.tools()
+        q = self._ask_user("A web page read in this request may have shaped it." if "a page was fetched in this turn" in self._causes
+                           else f"Something from the web may have shaped it{f' ({self._causes[0]})' if self._causes else ''}.",
+                           [Gate.brief(a, tools) for a in actions], "\n\n".join(Gate.describe(a, tools) for a in actions), [("Run it", ":approve"), ("Don't", ":no")])
+        for text in Gate.held_events(actions, why, tools, CLEAR_WEB if self._clear_would_help() else ""):
+            self._emit("output", record=False, cmd="held", tokens=0, seconds=0, text=text, q=q)
 
     # ---- the network: the question and the typed lines ------------------------------------------------------------------------------
     def _net_question(self, need, rest, ran, brain):
@@ -1054,11 +1062,26 @@ class Cockpit:
         q, lines = asked
         self._net_q, self._rec = q, None
         once, always, no = NA.ANSWERS[q.kind]
+        qid = self._ask_user(lines[0].rstrip(":") + ".", ([ln.strip() for ln in lines[1:-1]] or list(q.hosts)), "\n".join(lines),
+                             [(w.capitalize(), w) for w in (once, always, no)])
         tail = (f"Type {once} (any page of the host, for this question only), {always} (keep it in net.tmk) or {no}. "
                 f"Typing :net-allow HOST instead allows it until you quit." if q.kind == "fetch"
                 else f"Type {once} (allow it until you quit), {always} (keep it in net.tmk) or {no}.") + " Any other line drops this question."
         for text in full_events(lines, tail):
-            self._emit("output", record=False, cmd="net", tokens=0, seconds=0, text=text)
+            self._emit("output", record=False, cmd="net", tokens=0, seconds=0, text=text, q=qid)
+
+    def _ask_user(self, why, brief, details, answers):
+        """Put a question to the user as an `ask` event: a window in each frontend, drawn by the frontend itself (never by an app or a brain), whose last
+        answer is the one that refuses. An answer is a typed line, sent with this number (`submit`); the next turn closes the window (`_end_question`)."""
+        self._qseq += 1
+        self._qid = self._qseq
+        self._emit("ask", q=self._qid, why=defang(why), brief=[defang(b) for b in brief], details=defang(details), answers=[list(a) for a in answers])
+        return self._qid
+
+    def _end_question(self):
+        if self._qid:
+            self._qid = 0
+            self._emit("ask", q=0)
 
     def _answer_net(self, q, word):
         """The turn of the user's one word. `no`: nothing. `once`: the hosts are allowed while the brain is asked again with the same line (what the
@@ -2391,6 +2414,7 @@ class Cockpit:
         """Runs exactly what was held, with the trust its author had (so the files it writes stay labelled web). Only a typed line gets here:
         a UI callback is a `run` line for the kernel, and every other line has already dropped what was held."""
         held, self._held = self._held, []
+        self._end_question()
         if not held:
             raise ValueError("nothing is waiting for approval")
         talk = self._held_talk
@@ -2411,6 +2435,9 @@ class Cockpit:
             raise ValueError(f.text) from None
         if talk is not None:
             talk.unfinished = ""
+
+    def _m_no(self, args):
+        """What the window's "Don't" sends: the line that drops what was held (every turn does, `_turn_of`) and asks no brain."""
 
     def _m_trust(self, args):
         """Typed only: the user says that a file, folder, note or pin is theirs again. No action, UI callback or kernel line can say it."""
