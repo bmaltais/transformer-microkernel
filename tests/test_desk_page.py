@@ -21,7 +21,9 @@ from fill_cases import app as fill_app
 from test_webui import home  # noqa: F401 - `home` is an autouse fixture: it keeps Omarchy out of the tests
 
 from tmk import cockpit as C
+from tmk import netaccess as NA
 from tmk import webui
+from tmk.actions import Action
 from tmk.security import Trust
 
 world, browser, page, waiting_site, counter = test_desktop.world, test_web_page.browser, test_web_page.page, test_web_page.waiting_site, test_web_page.counter      # the fixtures of the old page's tests
@@ -429,6 +431,83 @@ def test_approve_is_not_sent_for_what_the_page_does_not_show(live, page):
     page.wait(f"{LOG}.includes('nothing to approve')", what="the refusal")
     page.pump(0.3)
     assert not any(e.get("text") == ":approve" for e in w.ck.events(0))
+
+
+def hold(w, cmd):
+    """A held list of one line, asked about as a brain's web-shaped answer is."""
+    w.ck._hold([Action("run", {"cmd": cmd})], Trust.WEB, "a page shaped it")
+
+
+def send_line(page, text):
+    page.eval(f"(() => {{ const e = document.querySelector('.tmk-line'); e.focus(); e.value = {text!r}; }})()")      # (not typed key by key: a blank such as U+0085 is no key)
+    page.type("\n")
+
+
+def deaf(ui):
+    """The page's stream has dropped and has not come back yet: nothing that the server says reaches it. Returns what to call when it is back."""
+    with ui._lock:
+        gone, ui._clients[:] = list(ui._clients), []
+    def back():
+        with ui._lock:
+            ui._clients[:] = gone
+    return back
+
+
+@pytest.mark.parametrize("word", [":approve", "\x85:approve", "\u2028 :approve \u3000"])
+def test_a_list_that_replaced_the_one_shown_is_not_approved_from_the_terminal_and_the_right_number_runs_it(live, page, word):
+    w, ui = live
+    desk_page(page, ui)
+    hold(w, "echo A")
+    page.wait(f"{LOG}.includes('echo A')", what="list A")
+    back = deaf(ui)
+    w.ck._end_question()
+    hold(w, "echo B")      # the page does not hear of it
+    send_line(page, word)
+    page.pump(0.5)
+    assert w.ck._qid == 2 and len(w.ck._held) == 1 and "echo B" not in w.rt.calls      # B stays held: this page showed A
+    back()
+    reconnect(page, ui)      # the page hears of B: now the number it sends is B's
+    page.wait(f"{LOG}.includes('echo B')", what="list B")
+    send_line(page, ":approve")
+    for _ in range(50):
+        if "echo B" in w.rt.calls:
+            break
+        page.pump(0.1)
+    assert w.rt.calls.count("echo B") == 1 and "echo A" not in w.rt.calls and not w.ck._held
+
+
+@pytest.mark.parametrize("word", ["always", "ONCE", "always\x85"])
+def test_a_word_for_a_question_about_a_host_is_not_taken_for_another_host(live, page, word):
+    w, ui = live
+    desk_page(page, ui)
+    w.ck._net_q = NA.Question("fetch", ("shown.example",), line="get it")
+    w.ck._ask_user("a brain wants shown.example", ["shown.example"], "shown.example", [("Once", "once"), ("Always", "always"), ("No", "no")])
+    page.wait(f"{LOG}.includes('shown.example')", what="the first host")
+    back = deaf(ui)
+    w.ck._end_question()
+    w.ck._net_q = NA.Question("fetch", ("other.example",), line="get it")
+    w.ck._ask_user("a brain wants other.example", ["other.example"], "other.example", [("Once", "once"), ("Always", "always"), ("No", "no")])
+    send_line(page, word)
+    page.pump(0.5)
+    assert w.ck._qid == 2 and w.ck._net_q is not None and w.ck._net_q.hosts == ("other.example",)      # not answered, not dropped
+    back()
+
+
+def test_an_ordinary_line_goes_whatever_the_page_shows(live, page):
+    w, ui = live
+    desk_page(page, ui)
+    hold(w, "echo A")
+    page.wait(f"{LOG}.includes('echo A')", what="list A")
+    back = deaf(ui)
+    w.ck._end_question()
+    hold(w, "echo B")
+    send_line(page, "echo hi")      # the page shows A, the server asks about B: a line that decides nothing is no more refused than before
+    for _ in range(50):
+        if "echo hi" in w.rt.calls:
+            break
+        page.pump(0.1)
+    assert "echo hi" in w.rt.calls and "echo B" not in w.rt.calls and not w.ck._held
+    back()
 
 
 def test_a_restarted_server_is_said_and_a_new_address_in_the_same_tab_is_taken(live, page):

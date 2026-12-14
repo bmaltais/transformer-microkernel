@@ -1422,8 +1422,29 @@ def test_an_answer_to_an_older_question_does_nothing_and_leaves_the_question_tha
     assert ck._qid == 2 and len(ck._held) == 1
     n = len(ck.events())
     assert ck.submit(":approve", (), ask=1) is None and ck.submit(":approve", (), ask=7) is None and ck.submit(":no", (), ask=1) is None
-    assert len(ck.events()) == n and ck._qid == 2 and len(ck._held) == 1 and "rm victim" not in rt.calls and "rm two" not in rt.calls
+    assert [e["type"] for e in ck.events()[n:]] == ["status"] * 3 and "was not sent" in ck.events()[-1]["text"] and ck._qid == 2 and len(ck._held) == 1 and "rm victim" not in rt.calls and "rm two" not in rt.calls
     assert ck.submit(":approve", (), ask=2)["ok"] and rt.calls[-1] == "rm two"
+
+
+@pytest.mark.parametrize("word", [":approve", "\x85:approve", " \u2028:approve\u3000", ":no"])
+def test_a_page_that_shows_another_question_or_none_decides_nothing_whatever_blank_surrounds_the_word(make, word):
+    ck, rt, _ = tainted(make, evil("rm victim"), more(fetch()), evil("rm two"))
+    ck.submit("summarise it")
+    ck.submit("echo hi")                                    # question 1 ends
+    ck.submit("summarise it again")                         # question 2 waits
+    assert ck._qid == 2
+    for shown in (0, 1):      # the page shows none, or the older question
+        assert ck.submit(word, (), ask=shown) is None and ck._qid == 2 and len(ck._held) == 1 and "rm two" not in rt.calls
+    if word.strip() != ":no":
+        assert ck.submit(word, (), ask=2)["ok"] and rt.calls[-1] == "rm two"
+
+
+def test_an_ordinary_line_is_never_refused_for_the_number_a_page_sends_with_it_and_it_drops_what_was_held(make):
+    ck, rt, _ = tainted(make, evil("rm victim"))
+    ck.submit("summarise it")
+    assert ck._qid == 1
+    assert ck.submit("echo hi", (), ask=0)["ok"] and rt.calls[-1] == "echo hi" and ck._qid == 0 and not ck._held and "rm victim" not in rt.calls
+    assert ck.submit("echo again", (), ask=5)["ok"] and rt.calls[-1] == "echo again"      # a number that never was: still a line
 
 
 def test_no_drops_what_was_held_asks_no_brain_and_any_other_line_closes_the_window(make):
@@ -1458,5 +1479,7 @@ def test_a_question_about_a_host_is_an_ask_event_with_the_words_it_reads_and_onl
     assert ev["answers"] == [["Once", "once"], ["Always", "always"], ["No", "no"]] and "wttr.in" in ev["brief"][0] and "not allowed" in ev["why"] and FETCH["url"] in ev["details"]
     assert [e["q"] for e in w.ck.events() if e.get("cmd") == "net"] == [ev["q"]]
     assert w.ck.submit("once", (), ask=ev["q"] + 1) is None and w.ck._net_q is not None and w.net.calls == []      # not this one
+    for word in ("always", " Once ", "always\x85"):      # the page that shows none, or another, saves no host of this question: the server reads the word as Python does
+        assert w.ck.submit(word, (), ask=0) is None and w.ck._net_q is not None and w.net.calls == []
     assert w.ck.submit("once", (), ask=ev["q"])["ok"] and w.net.calls and [e["q"] for e in asks(w.ck)] == [ev["q"], 0]
     w.ck.close()

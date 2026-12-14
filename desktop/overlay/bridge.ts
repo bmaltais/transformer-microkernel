@@ -224,8 +224,9 @@ async function send() {
 	const typed = input.value, line = typed.trim();
 	if (!line) return;
 	if (line === ":approve" && !asking) { say("err", WORDS.nothingAsked); return; }      // what it would run must be on the page first
+	const q = asking?.q ?? 0;      // the question this page shows goes with every line; the server alone reads which lines decide one, and refuses such a line for another question
 	try {
-		await api("/api/submit", { line });
+		await api("/api/submit", { line, q });
 		if (hist[hist.length - 1] !== line) hist.push(line);
 		if (input.value.startsWith(typed)) input.value = input.value.slice(typed.length);      // only what was sent goes: what was typed while the answer was on its way stays (as the old page)
 		hi = -1;
