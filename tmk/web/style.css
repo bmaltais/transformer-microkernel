@@ -258,9 +258,15 @@ iframe.app { width: 100%; height: 320px; border: 1px solid var(--line); border-r
   #spin { border-top-color: var(--line); background: var(--accent); }   /* no motion: a solid dot, and the clock still ticks */
 }
 
-/* The question window (app.js `ask`): a dialog of the page itself, in the top layer, above every window and app. */
-#ask { max-width: min(46rem, 92vw); max-height: 85vh; overflow: auto; color: var(--fg); background: var(--panel); border: 2px solid var(--warn); border-radius: 6px; }
-#ask::backdrop { background: rgb(0 0 0 / 0.55); }
+/* The security window (app.js `ask`): a dialog of the page itself, in the top layer above every window, app and panel, everything else inert and dimmed. One fixed
+   orange bar and border (literals, `!important`: no theme token, theme.css or stylesheet of an app changes them; the dock and the windows never use this orange bar). */
+#ask { padding: 0 !important; width: min(46rem, 92vw); max-height: 85vh; overflow: auto; color: #eee !important; background: #1e1e1e !important; border: 6px solid #ff9900 !important; border-radius: 0 !important; }
+#ask::backdrop { background: rgb(0 0 0 / 0.65) !important; }
+#ask-bar { display: flex; align-items: center; gap: 0.5rem; margin: 0 !important; padding: 0.4rem 1rem !important; font-size: 1rem !important; font-weight: 700 !important; text-transform: none !important; letter-spacing: 0 !important; color: #000 !important; background: #ff9900 !important; }
+#ask-bar svg { width: 1.1rem; height: 1.1rem; }
+#ask-body { padding: 1rem; }
 #ask-why { font-weight: 600; margin: 0 0 0.6rem; }
 #ask pre { max-height: 14rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 #ask-answers { display: flex; gap: 0.75rem; margin-top: 0.8rem; }
+#ask button { color: #fff; background: #333; border: 2px solid #666; }
+#ask button:focus { color: #000; background: #ff9900; border-color: #ff9900; font-weight: 700; }

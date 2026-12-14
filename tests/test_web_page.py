@@ -1764,3 +1764,41 @@ def test_stacked_columns_and_a_window_without_columns_keep_the_table_and_the_tre
     settle(page, 100)
     h = heights(page, wid)
     assert h["content"] > 2 * h["body"] and h["table"][0] == h["table"][1] and h["tree"][0] == h["tree"][1], h      # one scrollbar: the window's
+
+
+# ---- the security window: a dialog of the page, never an app ---------------------------------------------------------------------------------------------
+ORANGE = "rgb(255, 153, 0)"
+
+
+def test_the_security_window_is_orange_modal_answers_nothing_at_first_refuses_on_esc_and_closes_with_the_question_and_an_app_of_that_name_is_ordinary(site, page):
+    from test_desktop import tiny
+
+    from tmk.actions import Action
+    w, ui = site
+    w.ui.put_app("fake", tiny("Security: tmk-os asks"), "user")
+    load(page, ui)
+    opened(page, w, "fake")
+    paint = "[...document.querySelectorAll('body *')].filter((e) => e.getClientRects().length && getComputedStyle(e).backgroundColor === '" + ORANGE + "').map((e) => e.id || e.tagName)"
+    assert page.eval("document.getElementById('ask').open") is False and page.eval(paint) == []      # an app of the name is an ordinary window: no orange, no dialog
+    w.ck._hold([Action("run", {"cmd": "rm victim"})], Trust.WEB, "test")
+    page.wait("document.getElementById('ask').open", what="the window")
+    assert page.eval("document.getElementById('ask').matches(':modal')") and page.eval("document.getElementById('ask-bar').textContent") == "Security: tmk-os asks"
+    assert "ask-bar" in page.eval(paint) and page.eval("document.activeElement.textContent") == "Don't"      # the bar is orange; the focus is on the refusal
+    assert "waiting for your answer: run: rm victim" in transcript(page) and "Held, nothing ran" not in transcript(page)
+    page.wait("armed", what="the window to arm")
+    page.eval("armed = false")
+    page.key("Enter")
+    page.key("Escape")
+    assert page.eval("document.getElementById('ask').open") and w.ck._held       # nothing answered
+    page.eval("armed = true")
+    page.key("Escape")
+    page.wait("!document.getElementById('ask').open", what="the window to close")
+    for _ in range(100):
+        if not w.ck._held:
+            break
+        time.sleep(0.05)
+    assert not w.ck._held and "rm victim" not in w.rt.calls
+    w.ck._hold([Action("run", {"cmd": "rm victim"})], Trust.WEB, "test")      # a question that another line ends closes its window
+    page.wait("document.getElementById('ask').open", what="the second window")
+    assert w.ck.submit("echo hi")["ok"]
+    page.wait("!document.getElementById('ask').open", what="the window to close with its question")
