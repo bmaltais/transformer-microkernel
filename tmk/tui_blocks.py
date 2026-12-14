@@ -495,10 +495,23 @@ class Listing(DataTable):
         if self.in_window:
             self.show_cursor = False
 
+    @property
+    def fills(self) -> bool:
+        """`"height": "fill"` in a window: the window gives the list the height its column has left (`Pane.refit`), at least `floor`."""
+        return self.in_window and self.b.get("height") == "fill"
+
+    def floor(self) -> int:
+        """The least height of a list that fills: its header and two rows (a tree: three), and the scrollbar along the bottom."""
+        return min(self.lines, 3) + (1 if self.show_horizontal_scrollbar else 0)
+
     def fit(self, lines: int):
-        """Height for `lines` rows (the header counts), at most `cap`, and one more when the list is wider than its place and has a scrollbar along the bottom."""
+        """Height for `lines` rows (the header counts), at most `cap`, and one more when the list is wider than its place and has a scrollbar along the bottom. A list that fills
+        keeps the height the window gave it."""
         self.lines = lines
-        self.styles.height = min(lines, self.cap) + (1 if self.show_horizontal_scrollbar else 0)
+        if self.fills:
+            self.styles.height = self.styles.height or self.floor()
+        else:
+            self.styles.height = min(lines, self.cap) + (1 if self.show_horizontal_scrollbar else 0)
 
     def watch_show_horizontal_scrollbar(self, shown: bool):
         if self.lines:

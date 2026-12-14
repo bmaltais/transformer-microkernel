@@ -240,6 +240,7 @@ class Pane(Vertical):
             self.err.update(f"this window could not be drawn: {type(e).__name__}")
             self.err.display = True
             return self.desk.fault(self, f"{type(e).__name__}: {e}", frame.get("rev"))
+        self.call_after_refresh(self.refit)      # (a list that fills takes what the new blocks leave: the size of the grid may not change)
         error = frame.get("error") or ""
         if self.sent and self.rev > self.sent[1]:      # the answer to a form: the app took it (no error), so its empty fields are empty again; with an error the text stays to be corrected
             block, self.sent = self.sent[0], None
@@ -382,21 +383,38 @@ class Pane(Vertical):
             self.set_class(roomy, "-roomy")
             for w in self.widgets.values():
                 w.set_roomy(roomy)
+            self.call_after_refresh(self.refit)      # (the blocks have a margin or lose it)
         self.retitle()
 
     def refit(self):
-        """The tallest buttons (`Tiles.tight`) with which the window does not scroll. One that scrolls with any, for a long table, keeps the look's own."""
+        """The tallest buttons (`Tiles.tight`) with which the window does not scroll, a list that fills at its `floor`. One that scrolls with any, for a long table, keeps the look's own.
+        Then the lists that fill share what their column has left."""
         tiles, room = [w for w in self.widgets.values() if isinstance(w, Tiles) and w.is_mounted], self.grid.parent.size.height
 
-        def height(w, tight):
+        def rows(w):
+            kids = list(w.children)
+            return [[kids[i] for i in row] for row in rows_of([c.styles.column_span for c in kids])]
+
+        def height(w, tight=0):
             if isinstance(w, Flow):
-                kids = list(w.children)
-                return sum(max(height(kids[i], tight) for i in row) for row in rows_of([c.styles.column_span for c in kids]))
-            return (w.lines(tight) if isinstance(w, Tiles) else w.outer_size.height) + w.styles.margin.bottom
+                return sum(max(height(k, tight) for k in row) for row in rows(w))
+            return (w.lines(tight) if isinstance(w, Tiles) else w.floor() if isinstance(w, Listing) and w.fills else w.outer_size.height) + w.styles.margin.bottom
+        tight = 0
         if tiles and room:
             tight = next((n for n in (0, 1, 2) if height(self.grid, n) <= room), 0)
             for w in tiles:
                 w.set_tight(tight)
+        filling = [r for r in rows(self.grid) if any(isinstance(w, Listing) and w.fills for c in r for w in c.children)]
+        share = max(room - height(self.grid, tight), 0) // max(len(filling), 1)      # (each row of columns with lists that fill takes an equal part of what is left)
+        for r in filling if room else ():
+            for col in r:
+                lists = [row for row in ([w for w in k if isinstance(w, Listing) and w.fills] for k in rows(col)) if row]
+                left = max(height(c, tight) for c in r) - height(col, tight) + share if lists else 0      # (and what a taller column beside leaves: a column shares it between its rows of lists)
+                for n, row in enumerate(lists):
+                    for w in row:
+                        w.styles.height = w.floor() + left // len(lists) + (left % len(lists) if n == len(lists) - 1 else 0)
+        if filling:
+            self.at_rest()      # (the lists' new heights are how the window is drawn)
 
     # -- the border: title, trust, marks
     def marks(self):
