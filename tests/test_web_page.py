@@ -1437,6 +1437,29 @@ def test_a_live_update_keeps_a_trees_focus_cursor_scroll_and_rows(site, page):
     assert page.eval("document.activeElement === document.body || !document.activeElement.classList.contains('tn')")
 
 
+def test_a_tree_that_empties_while_it_has_the_focus_gets_it_back_when_it_fills_unless_the_focus_went_elsewhere(site, page):
+    w, ui = site
+    nodes = [{"id": n, "label": n.upper()} for n in ("a", "b", "c")]
+    w.ui.put_app("fills", {"title": "Fills", "state": {"nodes": nodes, "fresh": nodes}, "on": {"empty": {"do": [{"set": {"nodes": []}}]}, "fill": {"do": [{"set": {"nodes": "=fresh"}}]}},
+                           "keys": {"e": ["empty"], "f": ["fill"]}, "view": [{"type": "tree", "items": "=nodes", "on_click": {"on": "fill"}}, {"type": "text", "text": "x"}]}, "user")
+    load(page, ui, 1100, 500)
+    wid = opened(page, w, "fills")
+    page.wait(f"document.querySelectorAll('.win[data-win={wid}] .tn').length === 3", what="the rows")
+    def event(**kw):
+        w.desk.event(wid, w.win(wid)["frame"]["rev"], **kw)
+    rows = f"document.querySelectorAll('.win[data-win={wid}] .tn')"
+    for elsewhere in (False, True):
+        page.eval(f"{rows}[1].focus()")
+        assert on_row(page) == "B"
+        event(key="e")
+        page.wait(f"{rows}.length === 0", what="an empty tree")
+        if elsewhere:
+            page.eval("document.body.appendChild(Object.assign(document.createElement('button'), {id: 'away'})); document.getElementById('away').focus()")
+        event(key="f")
+        page.wait(f"{rows}.length === 3", what="the rows are back")
+        assert on_row(page) == ("" if elsewhere else "A"), elsewhere            # the focus is back on the first row, or stays where the person put it
+
+
 def test_the_rows_of_a_table_that_runs_something_are_one_tab_stop_with_the_arrow_keys_between_them_and_a_live_update_keeps_it(site, page):
     w, ui = site
     w.ui.put_app("tables", tables_app(), "user")

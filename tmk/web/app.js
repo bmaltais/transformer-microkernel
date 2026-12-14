@@ -586,7 +586,8 @@ function table(b, onRow, opt = {}) {
 // roving: the rows of a list (those `rows()` gives, in order) are one tab stop (tabindex 0 on one row, -1 on the others) with Up, Down, Home and End between them: the
 // WAI-ARIA way for a long list, where Tab would otherwise stop on every row. The stop is on the row last focused; `hold()` is called before the rows change and the function
 // it returns after: the stop stays on its row, else goes to the nearest row above that is still there (else the selected row, else the first), and a focus that was on a row
-// moves with it. `move(row)` takes the stop and the focus.
+// moves with it; a list that empties while it has the focus gets the focus back on its first row when it fills again, unless it went elsewhere meanwhile (the terminal keeps it,
+// as its list is one widget). `move(row)` takes the stop and the focus.
 function roving(box, rows) {
   let cur = null;
   const mark = (row) => { cur = row; for (const r of rows()) r.tabIndex = r === row ? 0 : -1; };
@@ -598,13 +599,16 @@ function roving(box, rows) {
     e.preventDefault();
     if (all[to]) move(all[to]);
   });
+  let lost = false;      // the focus was on the list when its last row went: the next row to come gets it back, unless it went to another control meanwhile
   const hold = () => {
-    const was = rows(), at = was.indexOf(cur), held = !!cur && document.activeElement === cur;
+    const was = rows(), at = was.indexOf(cur), a = document.activeElement;
+    const held = !!cur && a === cur || lost && (!a || a.contains(box));      // (the focus fell back to the window or the page, not to another control)
     return () => {
       const all = rows();
       let to = all.includes(cur) ? cur : null;
       for (let k = at - 1; !to && k >= 0; k--) if (all.includes(was[k])) to = was[k];
       to = to || all.find((r) => r.classList.contains("sel")) || all[0];
+      lost = !to && held;
       if (!to) { cur = null; return; }
       mark(to);
       if (held && document.activeElement !== to) to.focus({ preventScroll: true });
