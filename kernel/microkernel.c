@@ -132,8 +132,8 @@ static void scpy(char *d, const char *s, int cap) {
 
 static int lookup_child(int dir, const char *name, int n) {
     int i;
-    for (i = 1; i < NINODE; i++) {
-        struct inode *ip = &itab[i];
+    struct inode *ip = &itab[1];   /* stepped: clang indexes itab[i] with a multiply by 40, and the lowering makes that 28 instructions a turn */
+    for (i = 1; i < NINODE; i++, ip++) {
         if (ip->type == T_FREE) continue;
         if (ip->parent != dir) continue;
         int k = 0;
