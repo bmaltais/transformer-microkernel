@@ -200,7 +200,7 @@ class Pane(Vertical):
         self.err.display = False
         self.grid = Blocks()
         self.body = Body(classes="pbody")
-        self.told = None            # the (columns, rows) of the body the desktop was told last
+        self.told = self.own = None      # the (columns, rows) of the body the desktop was told last, and the one from before a brain's `use` asked for a room
         self.rest = None            # the timer that tells the desktop how the window was drawn, once it has been still for a moment
 
     def compose(self):
@@ -219,7 +219,7 @@ class Pane(Vertical):
         self.at_rest()
         if cols > 0 and rows > 0 and (cols, rows) != self.told:
             self.told = cols, rows
-            self.app.outbox.latest(("size", self.wid), self.app.desktop.resize, self.wid, cols, rows)
+            self.app.outbox.latest(("size", self.wid), self.app.desktop.resize, self.wid, cols, rows, self.desk.lent(self.wid) is not None)
 
     def on_mount(self):
         self.show(self.frame)
@@ -240,6 +240,7 @@ class Pane(Vertical):
             self.err.update(f"this window could not be drawn: {type(e).__name__}")
             self.err.display = True
             return self.desk.fault(self, f"{type(e).__name__}: {e}", frame.get("rev"))
+        self.call_after_refresh(self.refit)      # (a list that fills takes what the new blocks leave: the size of the grid may not change)
         error = frame.get("error") or ""
         if self.sent and self.rev > self.sent[1]:      # the answer to a form: the app took it (no error), so its empty fields are empty again; with an error the text stays to be corrected
             block, self.sent = self.sent[0], None
@@ -260,15 +261,19 @@ class Pane(Vertical):
             self.rest = self.set_timer(REST, self.say_drawn)
 
     def say_drawn(self):
+        if self.refit():      # (a block came or went after the last one: its new heights are told when they are drawn)
+            return
         if (facts := self.facts()) is not None:
             self.app.outbox.latest(("drew", self.wid), self.app.desktop.drew, self.wid, self.rev, facts)
+        elif self.region.width > 0:      # (in sight, and a new block is not laid out yet: a busy machine)
+            self.at_rest()
 
     @staticmethod
     def cut(w, edge):
         """The columns of a block cut off: past `edge`, a button's label wider than its tile, a picture's row wider than the picture, a meter's or a tree's label that the room cut short."""
         wide = [cell_len(t.content.plain) - t.content_size.width for t in w.tiles] if isinstance(w, Tiles) else \
             [cell_len(x) - w.content_size.width for x in str(w.b.get("text", "")).split("\n")] if isinstance(w, Drawn) and w.has_class("-cells") else \
-            [cell_len(clean(m["label"])) - w.lw for m in w.b.get("items", []) if isinstance(m, dict)] if isinstance(w, Meters) else \
+            [cell_len(clean(m["label"])) - w.shape(w.content_size.width)[2] for m in w.b.get("items", []) if isinstance(m, dict)] if isinstance(w, Meters) else \
             [cell_len(w.line(it, 9999).plain.rstrip()) - w.width for it in w.b["items"]] if isinstance(w, Tree) else []
         return max(0, w.region.right - edge, *wide)
 
@@ -382,21 +387,44 @@ class Pane(Vertical):
             self.set_class(roomy, "-roomy")
             for w in self.widgets.values():
                 w.set_roomy(roomy)
+            self.call_after_refresh(self.refit)      # (the blocks have a margin or lose it)
         self.retitle()
 
     def refit(self):
-        """The tallest buttons (`Tiles.tight`) with which the window does not scroll. One that scrolls with any, for a long table, keeps the look's own."""
+        """The tallest buttons (`Tiles.tight`) with which the window does not scroll, a list that fills at its `floor`. One that scrolls with any, for a long table, keeps the look's own.
+        Then the lists that fill share what their column has left. True when that gave one another height."""
         tiles, room = [w for w in self.widgets.values() if isinstance(w, Tiles) and w.is_mounted], self.grid.parent.size.height
 
-        def height(w, tight):
+        def rows(w):
+            kids = list(w.children)
+            return [[kids[i] for i in row] for row in rows_of([c.styles.column_span for c in kids])]
+
+        def height(w, tight=0):
             if isinstance(w, Flow):
-                kids = list(w.children)
-                return sum(max(height(kids[i], tight) for i in row) for row in rows_of([c.styles.column_span for c in kids]))
-            return (w.lines(tight) if isinstance(w, Tiles) else w.outer_size.height) + w.styles.margin.bottom
+                return sum(max(height(k, tight) for k in row) for row in rows(w))
+            return (w.lines(tight) if isinstance(w, Tiles) else w.floor() if isinstance(w, Listing) and w.fills else w.outer_size.height) + w.styles.margin.bottom
+        tight = 0
         if tiles and room:
             tight = next((n for n in (0, 1, 2) if height(self.grid, n) <= room), 0)
             for w in tiles:
                 w.set_tight(tight)
+        filling = [r for r in rows(self.grid) if any(isinstance(w, Listing) and w.fills for c in r for w in c.children)]
+        share = max(room - height(self.grid, tight), 0) // max(len(filling), 1)      # (each row of columns with lists that fill takes an equal part of what is left)
+        moved = False
+        for r in filling if room else ():
+            tall = min(max(height(c, tight) for c in r), room)      # (a column taller than the window scrolls: a list beside it stays in sight)
+            for col in r:
+                lists = [(k, row) for k in rows(col) if (row := [w for w in k if isinstance(w, Listing) and w.fills])]
+                left = max(tall - height(col, tight), 0) + share      # (and what a taller column beside leaves: a column shares it between its rows of lists)
+                for n, (k, row) in enumerate(lists):
+                    base = min(max(height(w, tight) for w in k), room)      # (the floor, or a taller block beside it)
+                    for w in row:
+                        h = base - w.styles.margin.bottom + left // len(lists) + (left % len(lists) if n == len(lists) - 1 else 0)
+                        if w.styles.height is None or w.styles.height.value != h:
+                            w.styles.height, moved = h, True
+        if moved:
+            self.at_rest()      # (the lists' new heights are how the window is drawn)
+        return moved
 
     # -- the border: title, trust, marks
     def marks(self):
@@ -648,12 +676,17 @@ class Desk:
         w, h = max(min(MIN_W, W), min(w, W)), max(min(MIN_H, H), min(h, H))
         return max(0, min(x, W - w)), max(0, min(y, H - h)), w, h
 
+    def lent(self, wid: str):
+        """The temporary room of a window (`room`) while it holds: the user has not changed the geometry since."""
+        g, t = self.geo.get(wid), self.temp.get(wid)
+        return t if t and t[2] == g and not g.mode else None
+
     def shown(self, wid: str, own=False):
         """The box a floating window has on screen now: its snapped place or its wish (or the temporary room, while the user has not changed the geometry; not with `own`), kept inside the area."""
-        g, t = self.geo[wid], None if own else self.temp.get(wid)
+        g, t = self.geo[wid], None if own else self.lent(wid)
         W, H = self.area()
         box = {"max": (0, 0, W, H), "left": (0, 0, W // 2, H), "right": (W // 2, 0, W - W // 2, H)}.get(g.mode) or g.box()
-        return self.clamp((*box[:2], *t[:2]) if t and t[2] == g and not g.mode else box)
+        return self.clamp((*box[:2], *t[:2]) if t else box)
 
     def room(self, pane, size):
         """The body of a floating window gets the room `size` (columns, rows) that a brain's `use` asked for, or None: the room goes back. The window's own frame and padding
@@ -661,9 +694,12 @@ class Desk:
         if (g := self.geo.get(pane.wid)) is None:      # (docked: the dock sets its height)
             return
         cols, rows = pane.room()
-        if size is None:
+        if size is None:      # (the desktop is told a size then only when it is not the one from before: the user changed it meanwhile)
             self.temp.pop(pane.wid, None)
+            pane.told, pane.own = pane.own or pane.told, None
+            pane.call_after_refresh(pane.said_room)
         else:
+            pane.own = pane.own or pane.told
             self.temp[pane.wid] = (size[0] + pane.outer_size.width - cols, size[1] + pane.outer_size.height - rows, replace(g))
         self.apply(pane)
 

@@ -78,7 +78,8 @@ const desk = (() => {
     w.bClose.hidden = !!w.builtin;
     if (st.popped) { w.bMin.hidden = true; w.bMax.hidden = true; }
     w.body = h("div", { class: "wbody" });
-    if (!w.builtin) new ResizeObserver(() => { if (w.grid && w.frame && !w.el.hidden) fillLast(w); reportSize(w); atRest(w); }).observe(w.body);
+    w.sees = new ResizeObserver(() => { if (w.grid && w.frame && !w.el.hidden) fillLast(w); reportSize(w); atRest(w); });      // (the body, and the blocks that are drawn later: a chart, a picture)
+    if (!w.builtin) w.sees.observe(w.body);
     w.el = h("section", { class: "win", role: "region", "aria-labelledby": `wn-${w.id}`, tabindex: "-1", "data-win": w.id },
       h("header", { class: "wtitle" }, h("span", { class: "wicon" }, icon(w.icon || w.name, w.title)), w.titleEl, w.trustEl, w.busyEl,
         h("span", { class: "wbtns" }, w.bPop, w.bMin, w.bMax, w.bClose)),
@@ -160,25 +161,32 @@ const desk = (() => {
     return w.id === "console" ? { x: g, y: g, w: half, h: a.h - 2 * g } : { x: 2 * g + half, y: g, w: half, h: a.h - 2 * g };
   }
 
+  // Does the window have the temporary room of `setRoom` now?
+  const lent = (w) => !!w.temp && w.temp.base === w.want && w.state !== "max" && w.state !== "zone";
+
   // The rectangle the window should have now: a maximized or snapped one follows the area, a free one is kept inside it.
   function fit(w) {
     const a = area();
     if (w.state === "max") w.rect = Geo.zoneRect("max", a);
     else if (w.state === "zone") w.rect = Geo.zoneRect(w.zone, a, gap());
-    else w.rect = Geo.clampRect(w.temp && w.temp.base === w.want ? { ...w.want, w: w.temp.w, h: w.temp.h } : w.want || w.rect, a);
+    else w.rect = Geo.clampRect(lent(w) ? { ...w.want, w: w.temp.w, h: w.temp.h } : w.want || w.rect, a);
     place(w);
     w.el.hidden = !shown(w);
   }
 
   // A brain's `use` asks for a room of `size` (columns, rows) in the body of a window, or takes it back (null): a temporary size beside `want`, which stays the user's and is the
   // only one saved. A drag, resize, snap or tile by the user puts a new `want` (or a state) in its place, which ends it; a window that cannot take it (docked, snapped, minimised, popped out) is left as it is.
+  // Taken back, the desktop is told a size only when it is not the one from before (the user changed it meanwhile).
   function setRoom(w, size) {
     w.temp = null;
+    if (size) w.own = w.own || w.told;
+    else if (w.own) [w.told, w.own] = [w.own, null];
     if (size && w.kind === "app" && !w.docked && shown(w) && w.state === "normal") {
       const m = room(w);
       w.temp = { base: w.want, w: Math.ceil(size[0] * m.ch + w.rect.w - m.width) + 1, h: Math.ceil(size[1] * m.line + w.rect.h - m.height) + 1 };
     }
     fit(w);
+    reportSize(w);
   }
 
   // What the desktop says of the window's trust now ("web" or ""): every message about a window that is known has it.
@@ -438,6 +446,7 @@ const desk = (() => {
           if (v) v.el.replaceWith(made);
           v = { el: made };
           w.views.set(id, v);
+          if (!["table", "tree", "pane"].includes(b.type)) w.sees.observe(made);
         }
         Object.assign(v, { type: b.type, sig });
         seen.add(id);
@@ -472,12 +481,36 @@ const desk = (() => {
     paintDock();
   }
 
+  // A table or tree with "height": "fill" (class `fill`, from app.js) is given the height that its column has left, and scrolls by itself in it. Each such list is first set to its
+  // least, the header and two rows (`--fh`, read by desktop.css); then every row of the window's grid that holds one (a list, or a column with one) takes an equal part of what the
+  // body has left, a column shares its part between its rows of lists and may grow into the room a taller column beside it leaves. As the terminal does (`Pane.refit`).
+  function fillLists(w) {
+    const lists = (el) => [...el.children].filter((k) => k.matches(".tablewrap.fill, .tree.fill")), top = (el) => Math.round(el.getBoundingClientRect().top);
+    const items = [...w.grid.children].filter((k) => lists(w.grid).includes(k) || k.classList.contains("pane") && lists(k).length);
+    if (!items.length) return;
+    const row = (l) => (l.querySelector("tbody tr, .tn") || l).offsetHeight, low = new Map();
+    for (const l of w.grid.querySelectorAll(".tablewrap.fill, .tree.fill")) {      // (the header and two rows of a table, three items of a tree, and the scrollbar along the bottom)
+      low.set(l, Math.min(l.scrollHeight, (l.querySelector("thead") || { offsetHeight: row(l) }).offsetHeight + 2 * row(l) + l.offsetHeight - l.clientHeight));
+      l.style.setProperty("--fh", low.get(l) + "px");
+    }
+    const cs = getComputedStyle(w.body), ext = (el) => Math.max(0, ...[...el.children].map((k) => k.getBoundingClientRect().bottom)) - el.getBoundingClientRect().top;
+    const room = w.body.clientHeight - (parseFloat(cs.paddingTop) || 0) - (parseFloat(cs.paddingBottom) || 0), left = Math.max(room - ext(w.grid), 0);
+    const share = left / new Set(items.map(top)).size, give = items.map((k) => (k.classList.contains("pane") ? Math.max(Math.min(k.offsetHeight, room) - ext(k), 0) : 0) + share);      // (a column taller than the window scrolls: a list beside it stays in sight)
+    for (const l of low.keys()) low.set(l, Math.min(Math.max(...[...l.parentElement.children].filter((k) => top(k) === top(l)).map((k) => k.offsetHeight)), room));      // (the least, or a taller block beside it)
+    items.forEach((k, n) => {
+      const mine = k.classList.contains("pane") ? lists(k) : [k], rows = new Set(mine.map(top)).size;
+      for (const l of mine) l.style.setProperty("--fh", Math.floor(low.get(l) + give[n] / rows) + "px");
+    });
+  }
+
   // A buttons block that ends the window (and takes its whole width) is given the height that is left: the grid's last row is `1fr`. The rows of the grid are
   // counted as the browser lays them out (a narrow window stacks the blocks), so this runs again when the window changes size. Not in a window with columns (the
-  // last block is the foot of one of them: a column is as tall as what it holds) and not for a toolbar (flat or packed left), which keeps its own height.
+  // last block is the foot of one of them: a column is as tall as what it holds), not for a toolbar (flat or packed left), which keeps its own height, and not in a window
+  // with a list that fills, which takes what is left. This one also sizes the lists that fill.
   function fillLast(w) {
+    fillLists(w);
     const bs = (w.frame && w.frame.blocks) || [], last = bs[bs.length - 1];
-    const fill = !!last && last.type === "buttons" && (last.span || 12) === 12 && !last.variant && !last.align && !bs.some((b) => b.type === "pane");
+    const fill = !!last && last.type === "buttons" && (last.span || 12) === 12 && !last.variant && !last.align && !bs.some((b) => b.type === "pane" || b.height === "fill");
     w.body.classList.toggle("fill", fill);
     w.grid.style.gridTemplateRows = "";
     if (!fill) return;
@@ -523,7 +556,7 @@ const desk = (() => {
       const { cols, rows } = room(w);
       if (cols < 1 || rows < 1 || (w.told && w.told[0] === cols && w.told[1] === rows)) return;
       w.told = [cols, rows];
-      postNewest(w, "/api/desk_size", { win: w.id, cols, rows });
+      postNewest(w, "/api/desk_size", { win: w.id, cols, rows, temp: lent(w) });
     });
   }
 

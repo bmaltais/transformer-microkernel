@@ -675,7 +675,7 @@ class _Handler(BaseHTTPRequestHandler):
         cols, rows = body.get("cols"), body.get("rows")
         if not all(isinstance(n, int) and not isinstance(n, bool) and 1 <= n <= SIZE_MAX for n in (cols, rows)):
             raise HTTPError(400, f"cols and rows must be whole numbers from 1 to {SIZE_MAX}.")
-        desk.resize(self._win(body), cols, rows)
+        desk.resize(self._win(body), cols, rows, body.get("temp") is True)
         self._json({"ok": True})
 
     api_desk_size.method = "POST"

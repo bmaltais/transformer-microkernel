@@ -193,7 +193,8 @@ def _cell(p, m, lw, tw, bw) -> Text:
 class Meters(Drawn):
     btype = "meters"
 
-    def draw(self, width, p):
+    def shape(self, width):
+        """The meters, their columns, and the width of a label, a text and a bar."""
         items = [m for m in self.b.get("items", []) if isinstance(m, dict)]
         need_l = min(max((cell_len(clean(m["label"])) for m in items), default=1), 14)
         need_t = max(max((cell_len(clean(m.get("text") or "-")) for m in items), default=3), 4)
@@ -204,7 +205,10 @@ class Meters(Drawn):
         tw = max(min(need_t, cw - 2 - MIN_BAR - min(need_l, 3)), 3)         # the text takes what it needs, then the label, and the bar gets the rest
         lw = max(min(need_l, cw - 2 - MIN_BAR - tw), 0)
         bw = max(cw - lw - tw - 2, MIN_BAR)
-        self.lw = lw      # (`Pane.cut` says how much of a label the room took)
+        return items, cols, lw, tw, bw
+
+    def draw(self, width, p):
+        items, cols, lw, tw, bw = self.shape(width)
         per = -(-len(items) // cols) or 1
         lines = []
         for r in range(per):
@@ -495,10 +499,23 @@ class Listing(DataTable):
         if self.in_window:
             self.show_cursor = False
 
+    @property
+    def fills(self) -> bool:
+        """`"height": "fill"` in a window: the window gives the list the height its column has left (`Pane.refit`), at least `floor`."""
+        return self.in_window and self.b.get("height") == "fill"
+
+    def floor(self) -> int:
+        """The least height of a list that fills: its header and two rows (a tree: three), and the scrollbar along the bottom."""
+        return min(self.lines, 3) + (1 if self.show_horizontal_scrollbar else 0)
+
     def fit(self, lines: int):
-        """Height for `lines` rows (the header counts), at most `cap`, and one more when the list is wider than its place and has a scrollbar along the bottom."""
+        """Height for `lines` rows (the header counts), at most `cap`, and one more when the list is wider than its place and has a scrollbar along the bottom. A list that fills
+        keeps the height the window gave it."""
         self.lines = lines
-        self.styles.height = min(lines, self.cap) + (1 if self.show_horizontal_scrollbar else 0)
+        if self.fills:
+            self.styles.height = self.styles.height or self.floor()
+        else:
+            self.styles.height = min(lines, self.cap) + (1 if self.show_horizontal_scrollbar else 0)
 
     def watch_show_horizontal_scrollbar(self, shown: bool):
         if self.lines:

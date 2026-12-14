@@ -243,12 +243,17 @@ def test_a_move_by_the_users_hand_in_a_use_keeps_their_size_and_a_label_cut_by_a
 
     def grow_then_move(win):
         r = page.rect(f".win[data-win={wid}] .rz.se")
-        page.drag(r["cx"], r["cy"], r["cx"] + 50, r["cy"] + 40)      # a size of their own, then a move: that size stays
+        page.drag(r["cx"], r["cy"], r["cx"] + 50 + 40 * len(seen), r["cy"] + 40)      # a size of their own, then a move: that size stays
         page.pump(0.2)
         seen.append(box(page, wid))
         move(win)
-    using(w, "{size 30x10}", then=grow_then_move)
-    page.pump(0.6)
-    assert box(page, wid)[2:] == seen[0][2:] and seen[0][2] != mine[2]
+    for others in (0, 1):      # alone, and with a second frontend open
+        w.desk.drawers(others)
+        using(w, "{size 30x10}", then=grow_then_move)
+        page.pump(0.6)
+        assert box(page, wid)[2:] == seen[-1][2:] and seen[-1][2] != mine[2]
+        drawn = newer(w, "tall", None)
+        assert w.desk._wins[wid].inst.size == (drawn["cols"], drawn["rows"])      # the app has the size of its window
+    w.desk.drawers(-1)
     opened(page, w, "gauge")
     assert any("columns cut off" in x for x in uifiles.problems(newer(w, "gauge", None)))

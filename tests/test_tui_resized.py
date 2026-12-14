@@ -150,7 +150,8 @@ def test_a_size_in_a_use_makes_the_room_in_the_pane_and_the_users_own_comes_back
     run(go())
 
 
-def test_a_room_the_screen_cannot_give_fails_the_line_and_a_move_by_the_user_ends_it(world):
+@pytest.mark.parametrize("others", [0, 1])      # alone, and with a page open beside the terminal
+def test_a_room_the_screen_cannot_give_fails_the_line_and_a_move_by_the_user_ends_it(world, others):
     w = world()
     w.desk.put_app("s", sized(), "user")
     w.desk.open("s")
@@ -159,6 +160,7 @@ def test_a_room_the_screen_cannot_give_fails_the_line_and_a_move_by_the_user_end
         async with desktop(w, size=(150, 50)) as (app, pilot):
             p = pane(app, "s")
             await until(pilot, lambda: told(w)[2] == 1, "the first size")
+            w.desk.drawers(others)
             use = Using(w, "{size 300x80} | fits", "{size 30x8} | ~ 30x8")
             await until(pilot, use.mid.is_set, "the use")
             assert use.got[:2] == (1, 2) and re.fullmatch(r"line 1: \{size 300x80\}: cannot be 300x80 here: the window gets \d+x\d+", use.got[2][0])

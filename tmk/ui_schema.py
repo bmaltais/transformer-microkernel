@@ -44,10 +44,10 @@ MAX_SAFE = 2 ** 53 - 1          # the largest whole number the page keeps exactl
 TONES = ("accent", "ok", "warn", "err", "dim")
 # the keys of each block type: an app definition is checked against them strictly (tmk/apps.py), a payload is not
 BLOCK_KEYS = {
-    "text": {"text", "tone"}, "display": {"text", "sub", "align", "tone"}, "table": {"columns", "rows", "on_row", "activate", "on_select", "on_open", "selected"},
+    "text": {"text", "tone"}, "display": {"text", "sub", "align", "tone"}, "table": {"columns", "rows", "on_row", "activate", "on_select", "on_open", "selected", "height"},
     "chart": {"kind", "labels", "series", "height", "max"}, "form": {"fields", "submit", "submit_label"}, "button": {"label", "on_click", "tone"},
     "image": {"src", "alt"}, "html": {"html", "callbacks"}, "meters": {"items"}, "buttons": {"columns", "items", "variant", "align"}, "pane": set(),
-    "tree": {"items", "selected", "on_click", "on_toggle"},
+    "tree": {"items", "selected", "on_click", "on_toggle", "height"},
 }
 MARK = "UI1 "
 _SLOT = re.compile(r"\{([A-Za-z0-9_ -]{1,40})\}")
@@ -120,6 +120,7 @@ def table_keys(b, w):
 def _block(b, i, app=False):
     _need(isinstance(b, dict), f"block {i} is not an object")
     t, w = b.get("type"), f"block {i} ({b.get('type')})"
+    _need(t not in ("table", "tree") or b.get("height") in (None, "fill"), f'{w}: height is "fill" (the height that is left in a window), or left out')
     _need("span" not in b or _int_in(b["span"], 1, 12) or b["span"] is None and not app, f"{w}: span must be a whole number from 1 to 12")      # (an app's span is an expression that may give None: not a width)
     _need(not app or _int_in(b.get("id"), 0, 10_000), f"{w}: an app block needs its id")
     _need(not (app and t == "html"), f"{w}: an app cannot show html")
