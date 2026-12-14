@@ -2,6 +2,7 @@
 The frontends are fakes (`Screen`); the terminal and the page are tested in test_tui_windows.py and test_web_sees.py."""
 import math
 import os
+import queue
 import sys
 import threading
 import time
@@ -25,25 +26,30 @@ class Screen:
 
     def __init__(self, desk, user=(47, 12), cap=(200, 100), delay=0.05):
         self.desk, self.user, self.cap, self.delay, self.size, self.temp, self.got = desk, user, cap, delay, user, None, []
-        self.wins = {}
+        self.wins, self.todo = {}, queue.Queue()
+        threading.Thread(target=self.work, daemon=True).start()      # one thread: a screen tells its sizes in order
         desk.subscribe(self.on, draws=True)
+
+    def work(self):
+        while True:
+            self.tell(self.todo.get())
 
     def on(self, msg):
         if msg["type"] in ("open", "frame"):
             self.wins[msg["win"]["win"] if msg["type"] == "open" else msg["win"]] = msg["win"]["frame"] if msg["type"] == "open" else msg["frame"]
             win = msg["win"]["win"] if msg["type"] == "open" else msg["win"]
-            threading.Thread(target=self.tell, args=(win,), daemon=True).start()
+            self.todo.put(win)
         elif msg["type"] == "room":
             self.got.append(msg["size"])
             self.temp = msg["size"]
             self.size = tuple(min(a, b) for a, b in zip(msg["size"], self.cap, strict=True)) if msg["size"] else self.user
-            threading.Thread(target=self.tell, args=(msg["win"],), daemon=True).start()
+            self.todo.put(msg["win"])
 
     def tell(self, win):
-        self.desk.resize(win, *self.size)
+        cols, rows = self.size
+        self.desk.resize(win, cols, rows)
         time.sleep(self.delay)
         frame = self.wins[win]
-        cols, rows = self.size
         y, blocks = 0, []
         for b in frame["blocks"]:
             h = 1 if b["type"] == "text" else math.ceil(len(b["items"]) / (b.get("columns") or 1)) * 3 if b["type"] == "buttons" else 5

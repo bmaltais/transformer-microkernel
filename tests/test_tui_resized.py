@@ -164,7 +164,8 @@ def test_a_room_the_screen_cannot_give_fails_the_line_and_a_move_by_the_user_end
             assert use.got[:2] == (1, 2) and re.fullmatch(r"line 1: \{size 300x80\}: the window can be \d+x\d+ at most here", use.got[2][0])
             x, y, bw, bh = app.desk.shown(p.wid)
             app.desk.place(p, (x + 1, y + 1, bw + 4, bh + 2))      # the user drags a corner: this is their size now
-            await until(pilot, lambda: told(w)[:2] == (34, 10), "the user's size")
+            await settle(pilot, 0.3)
+            assert inner(p) == (34, 10) and told(w)[:2] == (34, 10)      # while the use still holds the window: the room it asked for is gone
             await use.release(pilot)
             await settle(pilot, 0.2)
             assert inner(p) == (34, 10) and told(w)[:2] == (34, 10) and not app.desk.temp

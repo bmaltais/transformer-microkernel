@@ -190,13 +190,16 @@ def test_a_room_the_page_cannot_give_fails_the_line_and_a_drag_by_the_user_ends_
     mine, held = box(page, wid), {}
 
     def drag(win):
-        bar = page.rect(f".win[data-win={wid}] .wtitle")
-        page.drag(bar["x"] + 60, bar["y"] + 10, bar["x"] + 160, bar["y"] + 90)      # the user moves the window, as big as it is now: that is what they chose
+        was, se = box(page, wid), page.rect(f".win[data-win={wid}] .rz.se")
+        page.drag(se["cx"], se["cy"], se["cx"] - 80, se["cy"] - 40)      # the user pulls the corner while the room is on: this is the size they chose
+        page.wait(f"document.querySelector('.win[data-win={wid}]').offsetWidth < {int(was[2][:-2]) - 70}", what="the user's resize")
+        page.resize(1100, 880)      # the page fits every window again: the user's size is still what shows
+        page.pump(0.3)
         held["box"] = box(page, wid)
     right, of, wrong = using(w, "{size 300x30} | fits", "{size 60x24} | fits", then=drag)
     assert (right, of) == (1, 2) and re.fullmatch(r"line 1: \{size 300x30\}: the window can be \d+x\d+ at most here", wrong[0])      # (a window as big as the page: the room it has)
     page.pump(0.4)
-    assert box(page, wid) == held["box"] and held["box"][:2] != mine[:2] and held["box"][2:] != mine[2:]      # the end of the use did not move it back
+    assert box(page, wid) == held["box"] != mine      # the end of the use did not take it back
 
 
 def test_a_snapshot_leaves_no_temporary_room_in_the_page(site, page):  # noqa: F811

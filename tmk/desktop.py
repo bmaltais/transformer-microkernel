@@ -219,13 +219,11 @@ class _Using:
         """The size the user had comes back unless they changed it meanwhile (the frontends take their temporary room back and tell it; the app hears it from them); a request that was only named and has a `failed` handler is refused (the handler runs: no window
         waits for ever for an answer nobody asked for; with none it would show an error that stops the next `use`), what that asks for dropped as for `:requests stop`."""
         if self.sized and self.alive():
-            if self._desk._draws:
+            draws = bool(self._desk._draws)
+            if draws:
                 self._desk.room(self._w, None, self._old)
             if self._inst.size == self.sized:
-                if self._desk._draws:
-                    self._until(self._reported, time.sleep)
-                else:
-                    self._made(self._inst.resized(*self._old))
+                self._until(self._reported, time.sleep) if draws else self._made(self._inst.resized(*self._old))
         self._made([e for fx in list(self.named) if fx.kind == "request" and fx.failed for e in self._inst.refused(fx, UNASKED, fx.trust) if e.kind not in ("request", "read")])
 
     def fits(self):
