@@ -3,8 +3,9 @@
 One record per typed turn: the line, the folder, the commands that ran, the brain that answered ("" when a reflex or memory did), whether
 the turn worked, whether the user then corrected it, the trust of the line, and whether a sleep pass has been through it. No outputs. A turn
 that asked more than one brain also has `tried`, their names in order (`brain` stays the last one: a sleep pass asks a line again of that
-brain only); why each failed is never stored here (an error can quote an outsider; the router's scorecard keeps it). At
-most MAX_RECORDS: the oldest slept one goes first, else the oldest. A line or command that looks like a secret, a line over MAX_LINE
+brain only); why each failed is never stored here (an error can quote an outsider; the router's scorecard keeps it). `tokens` (also
+optional) is what each command cost, the kernel tokens `Runtime.run` returned, one number for each of `cmds`: a figure, never its output.
+At most MAX_RECORDS: the oldest slept one goes first, else the oldest. A line or command that looks like a secret, a line over MAX_LINE
 characters and a turn of more than MAX_CMDS commands are never stored (a cut line would be another line).
 
 The file has NO rollback slot and a damaged file is deleted (tmk/jsonlayer.py), so a forget has one file to clean: forget() drops every record
@@ -34,7 +35,8 @@ SUMMARY = ("The lines you typed that ran or were answered, with the folder, the 
            "into reflexes and facts. No outputs. Private: never exported.")
 CAPABILITIES = (Capability("command", "sleep", ":sleep", "learns from the recent lines now (reflexes and facts); --sleep MINUTES does it when you are away"),)
 _FIELDS = {"id", "line", "cwd", "cmds", "brain", "ok", "corrected", "trust", "slept"}
-_OPTIONAL = {"tried"}                  # a file of before has no `tried`
+_OPTIONAL = {"tried", "tokens"}        # a file of before has neither
+MAX_TOKENS = 10**12                    # far above a session (199M): a bound for the check of a file, not a limit of the kernel
 
 
 def _encodes(*texts):
@@ -51,8 +53,13 @@ def _tried_ok(t):
     return isinstance(t, list) and 2 <= len(t) <= MAX_TRIED and all(isinstance(n, str) and len(n) <= MAX_BRAIN for n in t)
 
 
+def _tokens_ok(t, cmds):
+    return isinstance(t, list) and len(t) == len(cmds) and all(type(n) is int and 0 <= n <= MAX_TOKENS for n in t)
+
+
 def _record_ok(r):
-    return (isinstance(r, dict) and _FIELDS <= set(r) <= _FIELDS | _OPTIONAL and ("tried" not in r or _tried_ok(r["tried"])) and type(r["id"]) is int and r["id"] >= 0
+    return (isinstance(r, dict) and _FIELDS <= set(r) <= _FIELDS | _OPTIONAL and ("tried" not in r or _tried_ok(r["tried"]))
+            and ("tokens" not in r or _tokens_ok(r["tokens"], r["cmds"])) and type(r["id"]) is int and r["id"] >= 0
             and isinstance(r["line"], str) and 0 < len(r["line"]) <= MAX_LINE and isinstance(r["cwd"], str) and len(r["cwd"]) <= MAX_CWD
             and isinstance(r["cmds"], list) and len(r["cmds"]) <= MAX_CMDS and all(isinstance(c, str) for c in r["cmds"])
             and sum(map(len, r["cmds"])) <= MAX_CMD_BYTES and isinstance(r["brain"], str) and len(r["brain"]) <= MAX_BRAIN
@@ -73,7 +80,22 @@ def _empty():
 
 
 def _copy(r):
-    return {**r, "cmds": list(r["cmds"]), **({"tried": list(r["tried"])} if "tried" in r else {})}
+    return {**r, "cmds": list(r["cmds"]), **{k: list(r[k]) for k in ("tried", "tokens") if k in r}}
+
+
+def spent(records, tools):
+    """{tool: [uses, tokens]} for each of `tools` (the grown tools' names): over the records the sleep and evolution rules take as evidence
+    (trust at least MODEL, so a turn that web text shaped counts for nothing) and only over the commands that have a figure, so tokens / uses is
+    what one use costs. A line that runs two tools counts its whole cost for each. Pure; the layer that picks the tool to improve (a later slice
+    of #82) will call it with `Trace.records()`."""
+    out = {t: [0, 0] for t in tools}
+    for r in records:
+        if r["trust"] >= MODEL and "tokens" in r:
+            for cmd, n in zip(r["cmds"], r["tokens"], strict=True):
+                for t, row in out.items():
+                    if calls([cmd], t):
+                        row[0], row[1] = row[0] + 1, row[1] + n
+    return out
 
 
 class Trace:
@@ -84,11 +106,11 @@ class Trace:
         self._lock = threading.RLock()
         self._doc, self.note = self._file.load()
 
-    def add(self, line, cwd, cmds, brain, ok, trust, tried=()):
+    def add(self, line, cwd, cmds, brain, ok, trust, tried=(), tokens=()):
         """Record a turn. The id of the record, or None when it may not be stored (see the module doc). `tried`: the brains asked, kept
-        when there were two or more."""
+        when there were two or more. `tokens`: what each command cost, kept when there is one number for each command."""
         line, cmds = " ".join(str(line).split()), [str(c) for c in cmds]
-        tried = [str(n)[:MAX_BRAIN] for n in tried][:MAX_TRIED]
+        tried, tokens = [str(n)[:MAX_BRAIN] for n in tried][:MAX_TRIED], list(tokens)
         if not _encodes(line, str(cwd), *cmds, str(brain or ""), *tried):
             return None
         if (not line or len(line) > MAX_LINE or len(cwd) > MAX_CWD or len(cmds) > MAX_CMDS or sum(map(len, cmds)) > MAX_CMD_BYTES
@@ -99,7 +121,8 @@ class Trace:
             if len(recs) >= MAX_RECORDS:
                 recs.pop(next((n for n, r in enumerate(recs) if r["slept"]), 0))
             recs.append({"id": i, "line": line, "cwd": str(cwd), "cmds": cmds, "brain": str(brain or "")[:MAX_BRAIN], "ok": bool(ok),
-                         "corrected": False, "trust": int(trust), "slept": False, **({"tried": tried} if len(tried) > 1 else {})})
+                         "corrected": False, "trust": int(trust), "slept": False, **({"tried": tried} if len(tried) > 1 else {}),
+                         **({"tokens": tokens} if tokens and _tokens_ok(tokens, cmds) else {})})
             self._doc["next"] = i + 1
             return i
 

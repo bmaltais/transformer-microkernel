@@ -16,6 +16,7 @@ from tmk import userfs as U
 from tmk.actions import parse_reply
 from tmk.brains import BrainError
 from tmk.gate import Answer
+from tmk.policy import SelfLimit
 
 H = bytes(range(32))
 KNOWN = {"ls", "cd", "pwd", "cat", "rm", "echo", "head", "grep", "wc", "mkdir", "touch", "tc", "tas", "write", "persist", "post"}
@@ -290,6 +291,27 @@ def test_a_brain_that_is_no_longer_configured_keeps_its_records_and_gets_no_call
     assert [r["line"] for r in w.tr.records()] == ["show the files, my editor is vim"]
     w.configured = set()
     assert not w.sleeper.work() and w.run().brain_calls == 0 and len(w.asked) == 1
+
+
+@pytest.mark.parametrize("newest", ["cloud", "local"])
+def test_a_brain_that_may_not_be_asked_by_itself_does_not_hold_up_the_others(w, newest):
+    """The budget of own calls is 0 by default: the lines of a remote brain wait, those of a local one are asked."""
+    other = {"cloud": "local", "local": "cloud"}[newest]
+    w.say("show the files, my editor is vim", brain=other)
+    w.say("list them again, my shell is zsh", brain=newest)
+    for n in range(S.MAX_REFLEXES + 1):
+        w.reflex(f"show listing number {n}", brain=other)
+    for n in range(S.MAX_REFLEXES + 1):
+        w.reflex(f"show table number {n}", brain=newest)
+
+    def ask(prompt):
+        if w.asked[-1] == "cloud":
+            return SelfLimit("off", "no budget")
+        return NOTHING if "lines the user typed" in prompt else run_reply("ls")
+    w.brain = ask
+    rep = w.run()
+    assert w.asked.count("cloud") == (newest == "cloud") and rep.brain_calls == w.asked.count("local") == S.MAX_REFLEXES + 1 and rep.confirmed == S.MAX_REFLEXES
+    assert w.sleeper.work()      # the next pass tries the refused brain again: the user may have set a budget
 
 
 def test_a_fact_already_known_is_not_counted(w):
@@ -735,3 +757,15 @@ def test_the_thread_waits_for_the_idle_period_and_a_touch_wakes_it_to_start_over
     assert not fake.ran.wait(0.1) and fake.runs == 0
     loop.stop()
     assert not loop._thread.is_alive()
+
+
+def test_a_call_the_os_may_not_make_by_itself_ends_the_pass_quietly_and_leaves_the_files_as_they_were(w):
+    from tmk.policy import SelfLimit
+    w.reflex()
+    w.say("my editor is vim and I like it a lot")
+    before = w.files()
+    w.brain = lambda prompt: SelfLimit("over", "used up")
+    rep = w.run()
+    assert (rep.brain_calls, rep.confirmed, rep.dropped, rep.facts, rep.interrupted, rep.notes) == (0, 0, 0, 0, False, [])
+    assert w.files() == before and fresh_lookup(w) is None
+    assert len(T.Trace(w.st, H).records()) == 3 and not any(r["slept"] for r in w.tr.records())       # nothing was slept on: the next pass asks again

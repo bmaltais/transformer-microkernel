@@ -56,6 +56,7 @@ import re
 import threading
 import time
 from collections import OrderedDict, deque
+from dataclasses import replace
 from typing import NamedTuple
 
 from . import apps as appdefs
@@ -111,7 +112,7 @@ _CORRECTION = re.compile(r"^(no[,.!]|wrong\b|that'?s not\b|that is not\b)", re.I
 _BRAIN_PATHS = ("/memory/", "/notes/")   # where a brain may persist; /ui, /sys are the cockpit's
 _META = (":approve", ":trust PATH", ":layers", ":explain NAME", ":policy", ":pins", ":open NAME", ":pin NAME", ":unpin NAME", ":notes", ":brains", ":stats", ":trace",
          ":clear", ":help", ":remember TEXT", ":recall WORDS", ":forget WHAT", ":memory", ":reflexes",
-         ":sleep", ":evolve NAME", ":evolution", ":devolve NAME", ":compile NAME FILE", ":rm-cmd NAME", ":mv-cmd OLD NEW",
+         ":sleep", ":budget [N|off]", ":evolve NAME", ":evolution", ":devolve NAME", ":compile NAME FILE", ":rm-cmd NAME", ":mv-cmd OLD NEW",
          ":apps", ":app NAME", ":app DIR", ":rm-app NAME", ":close NAME", ":key F7 app:NAME", ":layout desktop", ":style [KEY VALUE]", ":undo-ui",
          ":pack list", ":pack add FILE", ":pack remove NAME", ":net [on|off]", ":net-allow HOST [--save] [--lan]", ":net-deny HOST",
          ":requests [stop [APP]]")
@@ -179,7 +180,8 @@ Type a command (ls -al, Get-ChildItem, cat f), plain English, or ! to force the 
 :remember TEXT  keep a fact           :recall WORDS  what is remembered about them
 :forget WHAT   forget a fact (id, subject or whole text) or a learned line
 :memory        facts kept             :reflexes    lines answered without a brain
-:sleep         learn from recent turns (reflexes and facts) now; --sleep MINUTES does it when you are away
+:sleep         learn from recent turns (reflexes and facts) now; --sleep MINUTES does it when you are away, with local brains until :budget allows remote ones
+:budget [N|off]   calls a day the OS may make by itself to remote brains (the idle pass of --sleep); 0 or off: none, the default; alone: used and allowed today
 :evolve NAME   every brain tries to make a grown tool cheaper; only a proven winner is installed
 :evolve NAME TASK -- COMMAND => OUTPUT -- COMMAND => OUTPUT   a new tool, written by every brain and judged on your examples (at least two, with different outputs)
 :evolution     the tools evolved so far   :devolve [NAME]   put the tool back as it was before its last evolution
@@ -454,6 +456,9 @@ class Cockpit:
         self._rec = None                       # this turn's trace record while it is built: line, cwd (from before), commands, brain; None = none
         self._turn_thread = None                        # the thread that holds the turn lock as a turn
         self._idle, self._trace_timer = None, None      # the sleep loop (start_sleep); the pending write of the trace
+        self.policy_dir = None                 # (state dir, base abi hash) where `:budget N` writes policy.tmk (made by open_cockpit); None = nowhere
+        self._told = {}                        # SelfLimit kind -> the UTC day the user was told (once a day, not at every idle pass)
+        self._own_failed = set()               # remote brains that failed a call the OS made by itself: not asked again by itself until the user types something
         self._sleeper = (Sleeper(trace, reflexes, memory, self._sleep_ask, runtime.reflex_commands, self._folder, self._commit, reload=reload,
                                  question=self.reflex_prompt, grown=runtime.tools, configured=self._has_brain,
                                  credential=self.gate.credential) if trace is not None and reload is not None else None)
@@ -484,7 +489,7 @@ class Cockpit:
                       "pins": self._m_pins, "open": self._m_open, "pin": self._m_pin, "unpin": self._m_unpin,
                       "notes": self._m_notes, "brains": self._m_brains, "stats": self._m_stats, "trace": self._m_trace, "help": self._m_help, "clear": self._m_clear,
                       "remember": self._m_remember, "recall": self._m_recall, "forget": self._m_forget, "memory": self._m_memory,
-                      "reflexes": self._m_reflexes, "sleep": self._m_sleep, "evolution": self._m_evolution, "devolve": self._m_devolve,
+                      "reflexes": self._m_reflexes, "sleep": self._m_sleep, "budget": self._m_budget, "evolution": self._m_evolution, "devolve": self._m_devolve,
                       "rm-cmd": self._m_rm_cmd, "mv-cmd": self._m_mv_cmd}
         self._meta.update({"apps": self._m_apps, "app": self._m_app, "rm-app": self._m_rm_app, "close": self._m_close, "key": self._m_key,
                            "layout": self._m_layout, "style": self._m_style, "undo-ui": self._m_undo_ui})
@@ -846,6 +851,7 @@ class Cockpit:
                 self._parked = None
 
     def _touch(self):
+        self._own_failed.clear()
         idle = self._idle
         if idle is not None:
             idle.touch()
@@ -855,7 +861,7 @@ class Cockpit:
         if self.gate.credential(rec["line"], *rec["cmds"]):      # trace.tmk is not encrypted: no credential goes in
             return
         trust = min(KEYBOARD, int(self._turn_low))      # a turn that web text shaped keeps that trust: sleep and :evolve learn nothing from it
-        added = self.trace.add(rec["line"], rec["cwd"], rec["cmds"], rec["brain"], ok, trust, rec.get("tried", ())) is not None
+        added = self.trace.add(rec["line"], rec["cwd"], rec["cmds"], rec["brain"], ok, trust, rec.get("tried", ()), rec.get("tokens", ())) is not None
         if rec["brain"]:
             self._logged = added
         if added and self._trace_timer is None:
@@ -1886,8 +1892,8 @@ class Cockpit:
         self._res = min(self._cur, read)      # its output is as trusted as the files it read
         if self._res < Trust.MODEL and why:
             self._cause(why)
-        if self._rec is not None and not res.get("missing"):
-            self._rec["cmds"].append(cmd)
+        if not res.get("missing"):
+            self._record_cmd(cmd, res.get("tokens", 0))
         res = {**res, "text": self._with_grown(cmd, res["text"])}
         bad = self._show(res["text"], cmd, res)
         if res.get("missing"):
@@ -1895,6 +1901,12 @@ class Cockpit:
         if bad:
             raise _Fail(f"`{cmd}` printed a UI1 line that was rejected: {bad}")
         return f"run {cmd} -> " + _clip(self.gate.scrub(res["text"].strip()), 1500)
+
+    def _record_cmd(self, cmd, tokens):
+        """A command this turn ran, with the kernel tokens it cost, for the trace (the two lists stay as long as each other)."""
+        if self._rec is not None:
+            self._rec["cmds"].append(cmd)
+            self._rec.setdefault("tokens", []).append(tokens)
 
     def _with_grown(self, cmd, text):
         """`help` prints the kernel's fixed list; the commands grown at run time follow it on a `grown:` line."""
@@ -2243,8 +2255,7 @@ class Cockpit:
         text = _grid(["name", "type", "size"], table) if table else "(empty)"
         web = self.gate.web_names(P.norm(path, self.runtime.cwd()))     # a name that web text chose is as little trusted as a page
         self._emit("output", trust=Trust.WEB if web else None, text=text, cmd="ls" if path == "." else f"ls {path}", tokens=0, seconds=0)       # names, kinds and sizes: no content
-        if self._rec is not None:
-            self._rec["cmds"].append("ls" if path == "." else f"ls {path}")
+        self._record_cmd("ls" if path == "." else f"ls {path}", 0)
         block = {"type": "table", "columns": ["name", "type", "size"], "rows": table}
         if _SAFE_PATH.match(path):
             block["on_row"] = {"run": "open " + ("" if path in (".", "") else path.rstrip("/") + "/") + "{name}"}
@@ -2401,6 +2412,7 @@ class Cockpit:
         pol, used = self.gate.policy, self.gate.spend.used() if self.gate.spend else None
         shown = {c.name: c.example.partition(": ")[2] for c in P.capabilities(pol)}
         shown |= {k: "no limit" for k in P.QUOTAS if k not in shown}
+        shown.setdefault("self_calls", "0 (no remote brain is called by itself; :budget)")
         if pol.net == "allowlist":
             shown["hosts"] = ", ".join(self.gate.net_hosts()) or "none"
         self._say_out("\n".join([f"{pol.name}: {pol.summary}", *(f"{k}: {v}" for k, v in shown.items()),
@@ -2620,16 +2632,60 @@ class Cockpit:
         if brain is None:
             raise BrainError(f"{name} is no longer configured")
         self._save(self.trace, "trace")      # the pass marks records it has slept on: the file holds them first
-        if self._turn_thread == threading.get_ident():      # :sleep is a turn: the spinner says what it waits for
-            self._working(brain.name, 1, "sleeping")
+        typed = self._turn_thread == threading.get_ident()      # `:sleep` is a turn: the user's call. The idle pass is not, and has a budget
+        own = not typed and getattr(brain, "remote", True)
+        failed = P.SelfLimit("failed", f"{brain.name} could not answer a call the OS made by itself, so it is not asked again until you type something")
+        if own and brain.name in self._own_failed:
+            raise failed
+        if typed:
+            self._working(brain.name, 1, "sleeping")        # the spinner says what it waits for
         self._brain_calls += 1
         try:
-            return self.gate.ask(brain, self._system(), prompt, parse_reply, (), cancel, label="sleep",
-                                 turn=self._turn if self._turn_thread == threading.get_ident() else 0)
+            return self.gate.ask(brain, self._system(), prompt, parse_reply, (), cancel, label="sleep", turn=self._turn if typed else 0, own=not typed)
+        except P.SelfLimit as e:
+            self._brain_calls -= 1       # refused before it was made
+            self._tell_self_limit(e)
+            raise
         except BrainError as e:
             if str(e).startswith(TRANSPORT):
                 self.router.record(brain, "command", False, round(time.monotonic() - t0, 3), str(e))
+            if own and not e.cancelled:      # a usage limit of a subscription looks like any other failure: the brain waits for the user
+                self._own_failed.add(brain.name)
+                self._tell_self_limit(failed)
+                raise failed from None
             raise
+
+    def _tell_self_limit(self, e):
+        """One plain line for each reason and UTC day: an idle pass asks again every period, and the user is not told at every pass."""
+        day = time.strftime("%Y-%m-%d", time.gmtime())
+        if self._told.get(e.kind) != day:
+            self._told[e.kind] = day
+            self._status(f"sleep: {e}" + (". Local brains are still asked" if e.kind == "off" else ""))
+
+    def _m_budget(self, args):
+        """`:budget` shows the calls a UTC day that the OS may make by itself to remote brains (the idle pass of sleep), used and allowed; `:budget N` (or `N calls`)
+        sets it, `:budget 0` or `off` ends it. It is kept in policy.tmk, written by `policy.mount`, so it survives a restart. The unit is calls: never money."""
+        if args:
+            m = re.fullmatch(r"(off|\d{1,4})( calls)?", " ".join(args).lower())
+            n = 0 if m and m[1] == "off" else int(m[1]) if m else -1
+            if not 0 <= n <= P.SELF_CALLS_MAX:
+                raise ValueError(f"the budget is a number of calls a day, not money, from 0 to {P.SELF_CALLS_MAX}: `:budget 10`, or `:budget off`")
+            if self.policy_dir is None:
+                raise ValueError("this session has no state folder to keep a budget in")
+            live = self.gate.policy
+            self.gate.policy = replace(live, self_calls=min(n, live.self_calls))      # less holds at once, also when the file cannot be written
+            current, note = P.load(self.policy_dir[0])
+            if note:
+                raise ValueError(f"{note}: mount a policy (run.py --policy NAME) before :budget")
+            P.mount(self.policy_dir[0], replace(current, self_calls=n), self.policy_dir[1], said=f"self-started calls: {n} a day")
+            self.gate.policy = replace(live, self_calls=n)
+            self._told.clear()
+        allowed, used = self.gate.policy.self_calls, self.gate.self_spend.used() if self.gate.self_spend else None
+        today = "unknown (the record is damaged)" if used is None else f"{used[0]} of {allowed} calls used today"
+        self._say_out(("calls a day that the OS may make by itself (the idle pass of --sleep) to remote brains: "
+                       + (f"{allowed}; {today} (UTC)" if allowed else "0, none: it asks local brains only")
+                       + ". A local brain is free and not limited; a typed line or :sleep is never counted, and what an app asks has its own hourly limit. "
+                       + ("`:budget off` ends it." if allowed else "`:budget 10` allows 10 remote calls a day.")), ":budget")
 
     def _folder(self, cwd):
         """The names in a folder as an awake prompt shows them (`_shown`), None when the folder is not there any more."""
@@ -2955,7 +3011,7 @@ def open_cockpit(opts):
     router = Router(brains, store, scrub=gate.scrub)
     ck = Cockpit(runtime, router, store, net, reflexes, memory, trace, lambda: (Reflexes(runtime.state, abi), Memory(runtime.state, abi)),
                  gate=gate, one_shot=getattr(opts, "one_shot", False))
-    ck.access = access
+    ck.access, ck.policy_dir = access, (runtime.state, abi)
     ck.evolution = evolution = Evolution(runtime, brains, router, trace, runtime.state, abi, ck._system, gate)
     from .desktop import Desktop
     from .style import StyleLayer

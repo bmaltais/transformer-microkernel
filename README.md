@@ -115,7 +115,7 @@ Interactive meta commands: `:stats`, `:ledger`, `:optimize NAME`, `:wait` (block
 uv run python run.py --tui          # in the terminal
 uv run python run.py --ui           # in a browser on this machine: open the URL it prints
 uv run python run.py --tui --ui     # both, on one session
-uv run python run.py --tui --sleep 10   # also learn from what you did after 10 minutes away (a pass may call a brain)
+uv run python run.py --tui --sleep 10   # also learn from what you did after 10 minutes away (local brains; `:budget 10` lets it call remote ones too)
 ```
 
 Type what you like: `ls -al`, `Get-ChildItem` and `list the files with details` give the same listing without any LLM. What
@@ -162,7 +162,8 @@ built dice (dice)
 - **Sleep:** `:sleep` (or `--sleep MINUTES`, once you have been away that long) looks at what you typed lately: a reflex one agreeing answer
   short gets its third answer asked for, and a fact you stated in passing ("my editor is vim") is kept, only when a brain quotes it word for word
   from one of your lines. Each line goes back to the brain that answered it (one brain per pass for facts), at most 7 calls a pass, and it stops the
-  moment you type. After a pass that called a brain, `--sleep` waits until you did something before it asks again; `:sleep` can always retry. It
+  moment you type. `--sleep` asks only local brains until you allow remote ones: `:budget 10` lets the OS make 10 calls a day to remote brains by itself (`:budget off` ends it, `:budget` shows used and allowed;
+  the unit is calls, not money; kept in `policy.tmk`, and `--policy NAME` puts it back to 0). A typed `:sleep` is yours and not counted. After a pass that called a brain, `--sleep` waits until you did something before it asks again; `:sleep` can always retry. It
   never replaces a fact, and on two facts about the same thing the newer line wins. `:forget TEXT` also removes every line of the record of
   your lines (`trace.tmk`) that mentions the text, fact or not, and says how many. Without `--sleep` nothing runs on its own.
 - **Evolution:** `:evolve NAME` asks every brain for a cheaper version of a tool you grew; `:evolve NAME TASK -- COMMAND => OUTPUT -- COMMAND => OUTPUT` asks for a

@@ -128,12 +128,13 @@ class Begun(NamedTuple):
 
 
 class Gate:
-    def __init__(self, policy=P.DEV, vault=None, labels=None, doc_labels=None, spend=None, net_allow=(), web_tools=frozenset, names=None):
+    def __init__(self, policy=P.DEV, vault=None, labels=None, doc_labels=None, spend=None, net_allow=(), web_tools=frozenset, names=None, self_spend=None):
         """`web_tools()` gives the names of the grown tools that web text shaped (the cockpit reads the journal of the tools); it is asked only
         when a line runs a grown tool. `names`: the document of the file names that web text chose (see the top)."""
         self.policy = P.effective(policy)
         self.web_tools = web_tools
         self.vault, self.labels, self.doc_labels, self.spend, self.names = vault or Vault(), labels, doc_labels, spend, names
+        self.self_spend = self_spend        # tmk.policy.Spend of the calls nobody typed (`ask(own=True)`); None counts nothing, and no remote brain is called by itself
         self.net_allow = tuple(net_allow)
         self.brainlog = BrainLog()  # what the last calls were asked and answered, for `:trace` (tmk/brainlog.py): memory only, scrubbed
         self._seen = threading.local()
@@ -151,7 +152,8 @@ class Gate:
     @classmethod
     def for_store(cls, store, policy=P.DEV, net_allow=(), env=None):
         """The gate of a cockpit on `store`: a vault of its own, the three label documents and the spend count in /sys."""
-        return cls(policy, Vault(env), Labels(store), Labels(store, DOC_LABELS), P.Spend(store), net_allow, names=Labels(store, NAME_PROVENANCE))
+        return cls(policy, Vault(env), Labels(store), Labels(store, DOC_LABELS), P.Spend(store), net_allow, names=Labels(store, NAME_PROVENANCE),
+                   self_spend=P.Spend(store, path=P.SELF_SPEND))
 
     def notes(self):
         return [n for d in (self.labels, self.doc_labels, self.names) if d is not None and (n := d.note)]
@@ -183,12 +185,31 @@ class Gate:
         settling of a run cut off by a kill are not asked: they only go back to what was installed before."""
         return "" if self.policy.build else f"{self.policy.name}: this profile may not build code, so {what} does nothing"
 
-    def charge(self, brain):
-        """Count one brain call before it is made (a call that fails still counts); P.Denied past a cap."""
+    def charge_own(self, brain):
+        """Count a call that nobody typed against `Policy.self_calls`, before it is made; P.SelfLimit when it may not be made. Only a remote brain
+        counts: a local one is free and nothing limits it."""
+        if not getattr(brain, "remote", True):
+            return
+        limit = self.policy.self_calls
+        if limit <= 0 or self.self_spend is None:
+            raise P.SelfLimit("off", f"the OS may not call {brain.name} by itself, because it sends the prompt off this machine (0 calls a day): `:budget 10` allows 10 a day")
+        try:
+            self.self_spend.charge(replace(self.policy, brain_calls=limit, brain_cost=None))
+        except P.Denied as e:
+            used = self.self_spend.used()
+            if used is None or used[0] < limit:      # the count cannot be read or written
+                raise P.SelfLimit("record", str(e)) from None
+            raise P.SelfLimit("over", f"the {limit} calls a day that the OS may make to a remote brain by itself are used up for today (UTC); `:budget N` changes it") from None
+
+    def charge(self, brain, own=False):
+        """Count one brain call before it is made (a call that fails still counts); P.Denied past a cap. `own`: nobody typed it (charge_own first, so a
+        refusal there counts nothing here)."""
+        if own:
+            self.charge_own(brain)
         if self.spend is not None:
             self.spend.charge(self.policy, getattr(brain, "cost", 0.0))
 
-    def ask(self, brain, system, prompt, parse, attachments=(), cancel=None, whole=True, conversation=None, restore=True, label="turn", turn=0) -> Answer:
+    def ask(self, brain, system, prompt, parse, attachments=(), cancel=None, whole=True, conversation=None, restore=True, label="turn", turn=0, own=False) -> Answer:
         """THE call of a brain: every caller (a turn, a sleep pass, an evolution round) comes through here, so none can skip a step. The policy
         first (P.Denied when it allows no remote brain), the secret check (the text is scrubbed whole, so a secret a clip would have cut is
         found; `whole`: a full vault refuses the call with P.Denied, a turn that tells the user passes False and sends the withheld marker),
@@ -196,7 +217,7 @@ class Gate:
         The answer is parsed, and only then are the secrets put back, so a secret with a quote in it cannot break the JSON. `conversation`: the
         brain's Conversation (tmk/conversation.py), which asks it in its own way; the policy, the scrub and the count are the same. `restore=False`: the
         placeholders stay, for an answer that goes to a program and not to the user (an app could ask for the secrets of other texts by number).
-        `label` and `turn` say who asks, for the trace (`brainlog`): the scrubbed prompt, what the brain streams and its answer go there with their
+        `own`: nobody typed this call (the idle pass of sleep): it is also counted against `Policy.self_calls` (`charge_own`). `label` and `turn` say who asks, for the trace (`brainlog`): the scrubbed prompt, what the brain streams and its answer go there with their
         placeholders, an error after `scrub`, never a secret put back. A brain that streams (`streams`) gets a sink; one that does not still shows."""
         log, who = self.brainlog, getattr(brain, "name", "?")
         try:
@@ -209,7 +230,7 @@ class Gate:
                     raise P.Denied("the secret vault is full: this text is withheld from brains until a restart") from None
                 self.withheld, text = True, WITHHELD
             files = tuple(replace(a, name=self.scrub(a.name)) for a in attachments)
-            self.charge(brain)
+            self.charge(brain, own)
         except P.Denied as e:
             log.refused(who, label, turn, str(e))
             raise
