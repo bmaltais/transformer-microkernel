@@ -63,7 +63,7 @@ from . import apps as appdefs
 from . import appspec, composer, dialect, introspect, packs, ui_schema, uifiles
 from . import netaccess as NA
 from . import policy as P
-from .actions import TOOL_NAME, UI_KINDS, Action, parse_reply
+from .actions import TOOL_NAME, UI_KINDS, USE_CHARS, USE_LINES, Action, parse_reply
 from .assoc import distinctive, looks_like_secret, mentions, order_by_relevance, words
 from .brainlog import REQUEST, shown
 from .brains import TRANSPORT, BrainError, classify_task
@@ -2274,6 +2274,8 @@ class Cockpit:
         """The words of tests.spec worked on the window of an app this turn may see (`appspec.play_lines`). All expected lines right: one short line, no new round; a wrong
         line asks for a round by itself. A line with no expected side is setup, unless none has one: then it shows what changed (400 characters) and asks for a round. State,
         size and quiet reads are for real; a visible line, a question, an app to open or a close is named ("would: ..."), never made, also from the clock during a `wait`."""
+        if not (isinstance(do, list) and 0 < len(do) <= USE_LINES and all(isinstance(x, str) and x.strip() and len(x) <= USE_CHARS for x in do)):      # (here, not in `validate`: the app made beside it stays)
+            raise _Fail(f"use: 'do' is a line or a list of 1 to {USE_LINES} lines, each of at most {USE_CHARS} characters: `input` or `input | expected`")
         if name not in self._seeing():
             raise _Fail(f"use: no open window of {name} that you may use: the user's line must name the app, or you make it in this turn")
         try:

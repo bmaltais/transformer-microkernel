@@ -166,6 +166,7 @@ def test_a_report_of_the_page_is_numbers_and_the_ids_of_the_frame_and_its_types_
     w.desk.drew(wid, body["rev"], {**report, "cols": 99})                                # the terminal says it too: the newest report counts
     assert w.desk.seen("calc")[0]["cols"] == 99
     assert post(ui, "desk_drew", {**body, "cols": 42})[0] == 200 and w.desk.seen("calc")[0]["cols"] == 42
+    assert post(ui, "desk_drew", {**body, "rev": 10**9})[0] == 200 and post(ui, "desk_drew", {**body, "rev": 10**9 + 1})[0] == 400      # a rev up to 10**9, as the other endpoints take it
 
 
 def test_a_brain_waits_for_a_drawing_only_while_a_page_with_an_open_stream_is_there(site):

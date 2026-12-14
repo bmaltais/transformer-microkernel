@@ -561,7 +561,8 @@ class Gate:
         if action.kind in ("remove_app", "open_app"):
             return f"{action.kind.replace('_app', '')} the app {_show(a['name'])}"
         if action.kind == "use":
-            return f"click, type and resize in the window of the app {_show(a['name'])}:\n{_show(chr(10).join(a['do']), _TEXT)}"
+            do = a["do"]      # (any JSON value: `Cockpit._do_use` refuses a bad one when it runs)
+            return f"click, type and resize in the window of the app {_show(a['name'])}:\n{_show(chr(10).join(do) if isinstance(do, list) and all(isinstance(x, str) for x in do) else json.dumps(do), _TEXT)}"
         if action.kind in ("desk", "style"):
             return f"change the {'look' if action.kind == 'style' else 'desk (keys, layout, start)'} with:\n{_show(json.dumps(a['set'], indent=1, ensure_ascii=False), _TEXT)}"
         return f"{action.kind}: {_show(a.get('payload', {}).get('title', '') if action.kind == 'ui' else a.get('text', ''))}"

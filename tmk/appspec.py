@@ -27,6 +27,7 @@ from pathlib import Path
 
 from . import apps as A
 from . import policy as P
+from . import uifiles
 from .netaccess import MAX_APP_HOSTS, clean_host
 from .ui_schema import slots
 
@@ -317,7 +318,7 @@ def _broken(frame) -> str:
 
 
 def _expect(app, effects, expected) -> str:
-    """"" when the window now, and the effects of the last word, are what the expected side says: `! run CMD`, `~ part of a text`, `fits` (in a `use`), or the main text."""
+    """"" when the window now, and the effects of the last word, are what the expected side says: `! run CMD`, `~ part of what a person reads in the window` (a text, a label, a field, a meter, a row), `fits` (in a `use`), or the main text."""
     frame = app.frame()
     if frame["error"]:
         return _broken(frame)
@@ -328,8 +329,7 @@ def _expect(app, effects, expected) -> str:
         return "" if expected[2:].strip() in done else f"expected the app to {expected[2:].strip()!r}, it did {', '.join(map(repr, done)) or 'nothing'}"
     texts = [b for b in frame["blocks"] if b["type"] in ("display", "text")]
     if expected.startswith("~ "):
-        shown = [frame["title"], *(b[k] for b in texts for k in ("text", "sub") if b.get(k)), *(str(c) for b in frame["blocks"] if b["type"] == "table" for r in b["rows"] for c in r),
-                 *(it["label"] for b in frame["blocks"] if b["type"] == "tree" for it in b["items"])]      # (what a table and a tree show, so a test can see a row appear)
+        shown = [frame["title"], *(str(x) for b in frame["blocks"] if b["type"] != "pane" for x in uifiles.rows(b))]      # (what a person reads: texts, labels of buttons, fields, meters, rows of a table or tree)
         return "" if any(expected[2:].strip() in s for s in shown) else f"expected a text with {expected[2:].strip()!r}, the window shows {str(shown)[:300]}"
     main = next((b["text"] for b in sorted(texts, key=lambda b: b["type"] != "display")), None)
     return "" if main == expected else f"expected {expected!r}, got {main!r}"

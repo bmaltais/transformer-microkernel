@@ -15,9 +15,10 @@ from test_desktop_cockpit import texts, web_page
 from test_see_window import world  # noqa: F401
 
 from tmk import appspec, uifiles
-from tmk.actions import ActionError, validate
+from tmk.actions import validate
 from tmk.brainservice import Reply
 from tmk.cockpit import Quiet
+from tmk.gate import Gate
 from tmk.security import Trust
 
 # A window with a clock (`tick`), a button that arms a question for the clock, buttons that run a line, open an app, close the window, read and then ask, and a size.
@@ -221,8 +222,6 @@ def test_fits_comes_from_the_report_of_the_terminal_in_the_words_of_the_app_acti
 
 def test_twenty_lines_are_allowed_and_lines_with_no_expected_side_are_setup_when_another_has_one(world):  # noqa: F811
     assert validate(use(*["[Pause]"] * 20)).args["do"] == ["[Pause]"] * 20
-    with pytest.raises(ActionError, match="1 to 20 lines"):
-        validate(use(*["[Pause]"] * 21))
     brain = FakeBrain("b", [reply(use("wait 1", "[Arm] wait 1", "[Pause] wait 1 | ~ running"))])
     w = life_world(world, brain)
     assert w.ck.submit("test the life window")["ok"] and len(brain.calls) == 1 and said(w) == ["use life: 1 of 1 as expected; would: ask late question"]      # nothing quoted, no round
@@ -335,3 +334,14 @@ def test_in_the_real_terminal_the_pane_shows_what_the_use_did_and_the_size_it_ha
             run(go())
         finally:
             w.ck.close()
+
+
+@pytest.mark.parametrize("do", [["[Pause]"] * 21, ["x" * 501], [5], "", {"a": 1}, None, [[1, 2]], []])
+def test_a_use_that_is_badly_formed_fails_alone_and_the_app_made_beside_it_stays(world, do):  # noqa: F811
+    made = {"kind": "app", "name": "dice", "def": {"title": "D", "view": [{"type": "text", "text": "hi"}]}}
+    brain = FakeBrain("b", [reply(made, {"kind": "use", "name": "dice", "do": do}), reply(say="ok")])
+    w = life_world(world, brain)
+    action = validate({"kind": "use", "name": "dice", "do": do})      # (a bad `do` is no bad answer)
+    assert "app dice" in Gate.describe(action)
+    assert w.ck.submit("make dice and test it")["ok"]
+    assert "dice" in w.desk.ui.apps() and "use: 'do' is a line or a list of 1 to 20 lines, each of at most 500 characters" in brain.calls[1][1]

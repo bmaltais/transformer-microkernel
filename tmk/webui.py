@@ -685,8 +685,8 @@ class _Handler(BaseHTTPRequestHandler):
         desk, blocks = self._desk(), body.get("blocks")
         if set(body) != {"win", "rev", "cols", "rows", "need", "blocks"} or not isinstance(blocks, list) or not all(isinstance(b, dict) and set(b) == _DREW for b in blocks):
             raise HTTPError(400, "A report is win, rev, cols, rows, need and blocks of id, x, y, w, h, out and cut.")
-        if not all(type(n) is int and 0 <= n <= 10**6 for n in [body["rev"], body["need"], *(n for b in blocks for n in b.values())]) or not all(type(body[k]) is int and 1 <= body[k] <= SIZE_MAX for k in ("cols", "rows")):
-            raise HTTPError(400, f"The numbers of a report are whole numbers from 0 to 1000000 (cols and rows from 1 to {SIZE_MAX}).")
+        if not all(type(n) is int and 0 <= n <= top for top, n in [(10**9, body["rev"]), (10**6, body["need"]), *((10**6, n) for b in blocks for n in b.values())]) or not all(type(body[k]) is int and 1 <= body[k] <= SIZE_MAX for k in ("cols", "rows")):
+            raise HTTPError(400, f"The numbers of a report are whole numbers from 0 to 1000000 (rev to 1000000000, cols and rows from 1 to {SIZE_MAX}).")
         win, frame = self._win(body), desk.frame_of(self._win(body))
         if frame is not None and frame["rev"] == body["rev"]:      # (one for a frame that is gone is of no use)
             types = {b["id"]: b["type"] for b in frame["blocks"] if b["type"] != "pane"}
