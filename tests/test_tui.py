@@ -15,6 +15,7 @@ from textual.coordinate import Coordinate
 from textual.widgets import Button, Checkbox, DataTable, Input, Select, Static
 
 from tmk import theme, tui
+from tmk.tui_ask import Ask
 
 
 @pytest.fixture(autouse=True)
@@ -29,7 +30,7 @@ class FakeCockpit:
 
     def __init__(self, history=(), block=False, obey_cancel=True):
         self.history, self.block, self.obey_cancel = list(history), block, obey_cancel
-        self.subs, self.sent, self.ui_calls = [], [], []
+        self.subs, self.sent, self.ui_calls, self.answers = [], [], [], []
         self.cancelled, self.release = threading.Event(), threading.Event()
         self.words = ["cat", "ls", "/home/", "/hub", "/home/a", "/home/b"]
         self.n = 1                                       # events() holds id 1
@@ -39,7 +40,7 @@ class FakeCockpit:
         self.why, self.beside, self.refuse = "a turn is running", False, None   # what `beside_problem` says; the events of a line beside carry `beside`; Busy raised by `submit`
 
     def events(self, since=0):
-        return [{"id": 1, "turn": 0, "type": "output", "text": "a note from startup", "cmd": "startup"}]
+        return [{"id": 1, "turn": 0, "type": "output", "text": "a note from startup", "cmd": "startup"}, *getattr(self, "before", [])]
 
     def subscribe(self, fn):
         self.subs.append(fn)
@@ -67,7 +68,9 @@ class FakeCockpit:
     def beside_problem_ui(self, ui, block, event=None, values=None):
         return self.why
 
-    def submit(self, line, attachments=()):
+    def submit(self, line, attachments=(), ask=None):
+        if ask is not None:
+            self.answers.append((line, ask))
         if self.refuse:
             self.in_submit.set()
             if self.stall is not None:
@@ -1231,4 +1234,55 @@ def test_the_bar_follows_a_turn_that_began_before_the_end_of_the_previous_one_wa
             fc.emit("done", ok=True, cancelled=False, seconds=0.1)
             await until(pilot, lambda: app.turn is None and app.state() == "idle", "the end")
             assert old is tui.OTHER_TURN
+    run(go())
+
+
+# ---- the window of a question only the user may answer (tmk/tui_ask.py) ---------------------------------------------------------------------------------
+ASK = {"q": 3, "kind": "hold", "why": "A web page read in this request may have shaped it.", "brief": ["run: rm victim", "build roll (roll)"], "details": "run: rm victim\nbuild roll",
+       "answers": [["Run it", ":approve"], ["Don't", ":no"]]}
+
+
+def test_a_question_opens_a_window_that_answers_nothing_in_the_first_half_second_starts_on_the_refusal_and_sends_the_question_s_number(monkeypatch):
+    monkeypatch.setattr("tmk.tui_ask.ARM", 600)      # the window stays unarmed until the test arms it: no test waits on a clock
+
+    async def go():
+        fc = FakeCockpit()
+        async with session(fc) as (app, pilot):
+            fc.emit("output", text="Held, nothing ran: the long text of the actions", cmd="held", q=3)
+            fc.emit("ask", **ASK)
+            await until(pilot, lambda: isinstance(app.screen, Ask), "the window")
+            buttons = list(app.screen.query(Button))
+            assert [str(b.label) for b in buttons] == ["Run it", "Don't"] and app.focused is buttons[1]      # the focus starts on the one that refuses
+            for key in ("enter", "space", "escape", "tab", "shift+tab", "y"):
+                await pilot.press(key)
+            await pilot.click(Button)
+            assert isinstance(app.screen, Ask) and fc.answers == [] and fc.sent == []      # nothing answered: the keys were not for the window
+            text = shown(app)
+            assert "waiting for your answer: run: rm victim (and 1 more)" in text and "the long text" not in text
+            await until(pilot, lambda: not buttons[0].has_class("-active"), "the button to rest")      # a button ignores a click while it flashes
+            app.screen.armed = True
+            await pilot.click(Button)
+            await until(pilot, lambda: fc.answers, "the answer")
+            assert fc.answers == [(":approve", 3)] and not isinstance(app.screen, Ask)
+    run(go())
+
+
+def test_esc_refuses_and_an_ask_that_ends_closes_the_window_and_one_that_waits_when_the_screen_opens_gets_its_window():
+    async def go():
+        fc = FakeCockpit()
+        async with session(fc) as (app, pilot):
+            fc.emit("ask", **ASK)
+            await until(pilot, lambda: isinstance(app.screen, Ask), "the window")
+            await until(pilot, lambda: app.screen.armed, "the window to arm")
+            await pilot.press("escape")
+            await until(pilot, lambda: fc.answers, "the answer")
+            assert fc.answers == [(":no", 3)]
+            fc.emit("ask", **{**ASK, "q": 4})
+            await until(pilot, lambda: isinstance(app.screen, Ask) and app.screen.ev["q"] == 4, "the second window")
+            fc.emit("ask", q=0)      # any other line, or an answer in another frontend
+            await until(pilot, lambda: not isinstance(app.screen, Ask), "the window to close")
+        fc = FakeCockpit()
+        fc.before = [{"id": 5, "turn": 1, "type": "ask", **ASK}]
+        async with session(fc) as (app, pilot):
+            await until(pilot, lambda: isinstance(app.screen, Ask), "the window of a question that waited")
     run(go())

@@ -45,6 +45,7 @@ from .metrics import Metrics
 from .panels import CANVAS_MAX, AppsPanel, Canvas, TextPanel, clean, fmt
 from .style import Look
 from .theme import mix
+from .tui_ask import Ask
 from .tui_blocks import MAX_CHARS, Activate, Drawn, Form, clip, make_card  # noqa: F401 - Form and make_card are part of this module's surface
 from .tui_prompt import Prompt
 from .tui_windows import Desk, Main, Outbox
@@ -247,6 +248,7 @@ class Tui(App):
         self.since, self.status, self.tele = 0.0, "", {}
         self.cc_at = 0.0                 # when the last idle Ctrl+C came
         self.leaving = False
+        self.asking, self.asked = None, 0     # the `ask` event of the question that waits (None: none), and the newest number a window was opened for
         self.stop = threading.Event()    # ends the telemetry poller
         self.poke = threading.Event()    # poll now (a turn just ended, a panel opened)
         self.panel = None                # the open F-key panel's name
@@ -453,6 +455,7 @@ class Tui(App):
         self.metrics = Metrics(self.cockpit)
         for ev in self.cockpit.events():    # what was said before the screen existed (startup notes, a turn from --ui)
             self.show(ev)
+        self.sync_ask()                     # a question that still waits gets its window
         if self.notice:                     # local to this screen, never a cockpit event: brains see events, and a URL holds a token
             self.note(self.notice)
         self.unsubscribe = self.cockpit.subscribe(lambda ev: self.post_message(Incoming("event", ev)))
@@ -514,8 +517,12 @@ class Tui(App):
             pics, self.pics = self.pics, []
             if names and pics and self.turn is not OTHER_TURN:      # the turn this screen started: it shows the pictures it sent
                 self.show_pictures(pics)
+        elif kind == "ask":                 # the window (`sync_ask`) holds the question; the transcript keeps one line of it, and not the long text it came with
+            self.asking = ev if ev["q"] else None
+            if self.asking:
+                self.note("waiting for your answer: " + (ev["brief"] or [ev["why"]])[0] + (f" (and {len(ev['brief']) - 1} more)" if len(ev["brief"]) > 1 else ""), "warn")
         elif kind == "output":
-            if text.strip():                # `echo x > f` prints nothing: no blank line for it
+            if text.strip() and not ev.get("q"):                # `echo x > f` prints nothing: no blank line for it
                 self.note(self.folded(text.rstrip("\n"), ev) if ev.get("fold") else text.rstrip("\n"), "")
         elif kind == "say":
             who = clean(ev.get("brain") or "brain") + ":"
@@ -536,6 +543,17 @@ class Tui(App):
             self.remember(ev)
             if not ev.get("view"):   # a view repeats what was just printed: the text is enough here
                 self.show_ui(ev)
+
+    def sync_ask(self):
+        """The window of the question that waits is open, and only that one, once; the cockpit closes it when the question ends (any other line, an answer
+        from another frontend). What it answers goes out as a typed line with the question's number."""
+        top = self.screen_stack[-1] if self.screen_stack else None      # none while the app ends
+        shown = isinstance(top, Ask)
+        if shown and (self.asking is None or top.ev["q"] != self.asking["q"]):
+            self.pop_screen()
+        elif self.asking and not shown and self.asking["q"] != self.asked:
+            self.asked = self.asking["q"]
+            self.push_screen(Ask(self.asking), lambda r: r and self.start(self.cockpit.submit, r[1], [], r[0], status="answering"))
 
     def remember(self, ev: dict):
         """The canvas keeps the last CANVAS_MAX drawn UIs, a view replacing the older one of its name, and shows a new one at once."""
@@ -595,6 +613,7 @@ class Tui(App):
         if m.kind == "event":
             self.follow(m.value)
             self.show(m.value)
+            self.sync_ask()
         elif m.kind == "tele":
             self.tele = m.value
             if self.panel == "stats":
