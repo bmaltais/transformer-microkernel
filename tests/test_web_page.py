@@ -639,6 +639,29 @@ def test_the_web_mark_of_a_window_follows_the_desktop_in_a_frame_an_open_and_a_s
     page.wait(marked, what="the mark after a snapshot")
 
 
+def test_the_title_bar_of_a_window_with_requests_out_says_so_to_the_eye_and_to_a_screen_reader(site, page):
+    """#68: `busy` messages are applied by their `seq` (a late one says nothing), and a page that connects later is told by the snapshot."""
+    w, ui = site
+    load(page, ui)
+    wid = opened(page, w, "calc")
+    mark = f".win[data-win={wid}] .wbusy"
+    shows = f"!document.querySelector('{mark}').hidden"
+    page.wait(f"!({shows})")
+    w.desk._send({"type": "busy", "seq": 50, "apps": {"calc": 2}})
+    page.wait(shows, what="the mark")
+    assert page.eval(f"document.querySelector('{mark}').getAttribute('role')") == "status"
+    assert page.eval(f"document.querySelector('{mark} .wsr').textContent") == "Waiting for a brain: 2 requests out"
+    w.desk._send({"type": "busy", "seq": 49, "apps": {}})      # older than what the page knows
+    w.desk._send({"type": "busy", "seq": 51, "apps": {"calc": 1}})
+    page.wait(f"document.querySelector('{mark} .wsr').textContent === 'Waiting for a brain: 1 request out'", what="the newer count")
+    w.desk._send({"type": "busy", "seq": 52, "apps": {}})
+    page.wait(f"!({shows})", what="the mark gone")
+    w.ck.brain_service.active = lambda: {"calc": 3}      # a page that comes later is told by the snapshot, whatever it heard before
+    w.desk._bseq = 60
+    page.eval("void desk.sync()")
+    page.wait(f"{shows} && document.querySelector('{mark} .wsr').textContent === 'Waiting for a brain: 3 requests out'", what="the snapshot's count")
+
+
 def test_a_row_that_goes_while_it_has_the_focus_leaves_the_focus_in_its_window(site, page):
     w, ui = site
     rows = {"title": "Rows", "state": {"n": 3}, "on": {"pick": {"args": ["r"], "do": [{"set": {"n": "=n - 1"}}]}},

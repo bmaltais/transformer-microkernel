@@ -807,6 +807,28 @@ def test_the_web_mark_follows_the_desktop_in_an_open_a_snapshot_and_a_frame(worl
     run(go())
 
 
+def test_a_window_with_requests_out_says_so_in_its_border_and_a_message_that_arrives_late_says_nothing(world):
+    """#68: the mark follows the `busy` messages by their `seq`, and a snapshot (a screen that starts later) carries the numbers as of its moment."""
+    w = world("calc")
+
+    async def go():
+        async with desktop(w) as (app, pilot):
+            p, win = pane(app, "calc"), w.desk.snapshot()["windows"][0]
+            says = lambda: str(p.border_subtitle)
+            send = lambda **m: app.post_message(tui.Incoming("desk", m))
+            assert "brain" not in says()
+            send(type="busy", seq=3, apps={"calc": 2, "other": 1})
+            await until(pilot, lambda: "waiting for a brain (2)" in says(), "the mark")
+            send(type="busy", seq=2, apps={})      # older: said nothing
+            send(type="busy", seq=4, apps={"calc": 1})
+            await until(pilot, lambda: "waiting for a brain (1)" in says(), "the newer count")
+            send(type="open", gen=app.gen + 1, win={**win, "trust": "web"})
+            await until(pilot, lambda: "from the web" in says() and "(1)" in says(), "both marks")
+            send(type="snapshot", gen=app.gen, config=w.desk.snapshot()["config"], windows=[{**win, "trust": ""}], busy={"seq": 9, "apps": {}})
+            await until(pilot, lambda: says() == "", "no mark after a snapshot with none out")
+    run(go())
+
+
 # ---- real tiles in the plain look, the single button at the left (review p3 and f17) -------------------------------------------------------------
 def test_in_the_terminals_own_colours_a_tile_is_a_bordered_box_and_on_a_palette_a_filled_row(world):
     w = world("calc")
