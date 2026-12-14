@@ -744,13 +744,7 @@ __attribute__((noinline, used, export_name("tmk_putc"))) void tmk_putc(int ch) {
  * A tool stores only through tmk_sb / tmk_sw, which write inside tool RAM and nowhere else, so it cannot damage the kernel
  * or the files. Functions that return a value leave it on the stack; the others (ram, p4, seek, lit, puts) leave nothing.
  * Output goes through tmk_putc (control-byte filter). tests/test_tc.py scans these for the two ops the lowering gets wrong. */
-/* [a, a + n) inside tool RAM. One subtraction and an unsigned compare: an address below tool RAM wraps to a large offset. The barrier keeps
- * clang from testing the range as a shift by 17, which the lowering turns into a loop of about 250 tokens on every store of a tool. */
-static int in_ram(unsigned a, unsigned n) {
-    unsigned d = a - TMK_RAM;
-    __asm__("" : "+r"(d));
-    return d <= TMK_RAMSZ && n <= TMK_RAMSZ - d;
-}
+static int in_ram(unsigned a, unsigned n) { return a >= TMK_RAM && a - TMK_RAM <= TMK_RAMSZ && n <= TMK_RAMSZ - (a - TMK_RAM); }
 static int lit_at;
 #define ABI __attribute__((noinline, used))
 ABI __attribute__((export_name("tmk_ram"))) void tmk_ram(int n) {
@@ -760,7 +754,14 @@ ABI __attribute__((export_name("tmk_ram"))) void tmk_ram(int n) {
     for (; i + 4 <= n; i = i + 4) *(int *)(p + i) = 0;   /* words: a byte loop costs 4 times the tokens */
     for (; i < n; i++) p[i] = 0;
 }
-ABI __attribute__((export_name("tmk_sb"))) int tmk_sb(int a, int v) { if (in_ram(a, 1)) *hi(a) = v; return v; }
+/* in_ram(a, 1), written out: clang tests that one as an AND with a mask, which the lowering expands into about 100 instructions of bit tests.
+ * The barrier keeps it a subtraction and an unsigned compare (an address below tool RAM wraps to a large offset). */
+ABI __attribute__((export_name("tmk_sb"))) int tmk_sb(int a, int v) {
+    unsigned d = (unsigned)a - TMK_RAM;
+    __asm__("" : "+r"(d));
+    if (d < TMK_RAMSZ) *hi(a) = v;
+    return v;
+}
 ABI __attribute__((export_name("tmk_sw"))) int tmk_sw(int a, int v) { if (in_ram(a, 4)) *(int *)hi(a) = v; return v; }
 ABI __attribute__((export_name("tmk_ix"))) int tmk_ix(int base, int i) { return base + i + i + i + i; }
 ABI __attribute__((export_name("tmk_p4"))) void tmk_p4(unsigned w) {
