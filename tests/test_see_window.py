@@ -95,6 +95,13 @@ def test_set_changes_a_path_and_null_takes_a_key_out_and_a_path_that_cannot_be_f
             uifiles.patched(d, {path: 1})
 
 
+def test_a_null_on_a_path_that_is_not_there_changes_nothing():
+    d = {"title": "T", "view": [{"type": "text", "text": "a"}], "state": {"n": 1}}
+    for path in ("extra.deep", "extra", "view.7", "view.7.text", "view.0.nope.deeper", "title.x", "state.m"):
+        assert uifiles.patched(d, {path: None}) == d, path
+    assert uifiles.patched(d, {"state.m": None, "state.n": 2}) == {**d, "state": {"n": 2}}
+
+
 def test_removing_list_items_comes_last_from_the_highest_index_so_the_order_of_paths_does_not_matter():
     d = {"view": [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}, {"type": "text", "text": "c"}, {"type": "text", "text": "d"}]}
     want = {"view": [{"type": "text", "text": "A"}, {"type": "text", "text": "D"}]}

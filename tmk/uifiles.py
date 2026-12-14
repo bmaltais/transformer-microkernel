@@ -73,25 +73,28 @@ def layout(report, frame):
 
 def patched(defn, sets):
     """A copy of `defn` with each path of `sets` ("view.1.columns": a key, or a list index) given its new value; a missing key on the way becomes a table. A null
-    takes the key or list item out, after every other change and from the highest index down, so the paths all mean the list as it was. ValueError names a path that
-    cannot be followed. The caller checks the result as it checks a whole definition."""
+    takes the key or list item out, after every other change and from the highest index down, so the paths all mean the list as it was; one that is not there
+    changes nothing. ValueError names another path that cannot be followed. The caller checks the result as it checks a whole definition."""
     out = copy.deepcopy(defn)
 
-    def walk(path):
+    def walk(path, make):
         *head, last = path.split(".")
         node = out
         for key in head:
             k = _key(node, key, path)
-            node = node.setdefault(k, {}) if isinstance(node, dict) else node[k]
+            node = node.setdefault(k, {}) if isinstance(node, dict) and make else node[k]
         return node, _key(node, last, path)
 
     for path, value in sets.items():
         if value is not None:
-            node, k = walk(path)
+            node, k = walk(path, True)
             node[k] = value
     for path in sorted((p for p, v in sets.items() if v is None), key=lambda p: [(k.isdigit(), int(k) if k.isdigit() else 0, k) for k in p.split(".")], reverse=True):
-        node, k = walk(path)
-        node.pop(k, None) if isinstance(node, dict) else node.pop(k)
+        try:
+            node, k = walk(path, False)
+            node.pop(k)
+        except (ValueError, KeyError):
+            pass
     return out
 
 
