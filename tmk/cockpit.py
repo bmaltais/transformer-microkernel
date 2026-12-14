@@ -2179,12 +2179,10 @@ class Cockpit:
         sleep and `:evolve` see none)."""
         return self._see & self.desktop.names() if self.desktop is not None and self._turn_thread == threading.get_ident() else frozenset()
 
-    def _window_source(self, name, read=False):
-        """(the drawing, the frame) of an open window; `read`: its text is being given to a line, so the trust it has at this moment is recorded."""
-        report, frame, trust = self.desktop.seen(name)
-        if read and trust is not None and self._window_read:
-            self._window_read(trust, name)
-        return report, frame
+    def _window_note(self, low, name):
+        """A file gave the text of the window `name` to a reader, made when the window had the trust `low`: a line that runs takes it (`_read_window`)."""
+        if self._window_read:
+            self._window_read(low, name)
 
     def _read_window(self, began, low, app):
         """A line read the window of `app` while it ran: the lowest trust it had then lowers the result of the line, and the files it writes are labelled with it."""
@@ -3115,7 +3113,7 @@ def open_cockpit(opts):
     from .style import StyleLayer
     from .uilayer import UILayer
     ck.desktop = Desktop(ck, UILayer(runtime.state, abi), StyleLayer(runtime.state, abi))
-    runtime.mount("/sys/ui", lambda vfs: uifiles.mount(vfs, ck._seeing, ck._window_source))      # what a brain reads of the windows it made (`cat /sys/ui/NAME/layout`)
+    runtime.mount("/sys/ui", lambda vfs: uifiles.mount(vfs, ck._seeing, lambda name: ck.desktop.seen(name), ck._window_note))      # what a brain reads of the windows it made (`cat /sys/ui/NAME/layout`)
     gate.windows = ck._window_trust
     if getattr(opts, "sleep", 0):
         ck.start_sleep(opts.sleep)

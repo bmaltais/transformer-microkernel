@@ -119,7 +119,7 @@ def test_the_files_are_read_through_the_kernels_calls_for_the_windows_that_may_b
     assert wait_for(lambda: w.desk.seen("pad")[0] and w.desk.seen("other")[0])
     seeing = {"pad"}
     v = V.VFS(None, None)
-    v.mount("/sys/ui", uifiles.mount(v, lambda: frozenset(seeing), lambda n, read=False: w.desk.seen(n)[:2]))
+    v.mount("/sys/ui", uifiles.mount(v, lambda: frozenset(seeing), w.desk.seen, lambda low, name: None))
     k = K(v)
     node, size = k.open("/sys/ui/pad/layout", 0)
     text = k.get(node, 0, size).decode()
@@ -135,24 +135,39 @@ def test_the_files_are_read_through_the_kernels_calls_for_the_windows_that_may_b
 def test_a_file_is_made_once_for_each_open_so_its_size_and_every_chunk_come_from_the_same_text():
     reads = []
 
-    def source(name, read=False):
-        reads.extend([name] * read)
-        return None, {"blocks": [{"id": 0, "type": "text", "text": "ab" * (5 + len(reads))}], "error": None}      # a window that changes at every look
+    def source(name):
+        reads.append(name)
+        return None, {"blocks": [{"id": 0, "type": "text", "text": "ab" * len(reads)}], "error": None}, Trust.KEYBOARD      # a window that changes at every look
     v = V.VFS(None, None)
-    v.mount("/sys/ui", uifiles.mount(v, lambda: frozenset({"pad"}), source))
+    v.mount("/sys/ui", uifiles.mount(v, lambda: frozenset({"pad"}), source, lambda low, name: None))
     k = K(v)
     node, size = k.open("/sys/ui/pad/screen", 0)
-    assert size == 12 and k.get(node, 0, 4) + k.get(node, 4, 99) == b"ab" * 6 and len(reads) == 1
-    assert k.open("/sys/ui/pad/screen", 0)[1] == 14 and len(reads) == 2
+    assert k.get(node, 0, 4) + k.get(node, 4, 99) == b"ab" * (size // 2)      # the listing of the folder looks too: only the one text of this open is read
+    assert k.open("/sys/ui/pad/screen", 0)[1] > size
 
 
 def test_a_folder_that_holds_a_mount_cannot_be_moved_replaced_or_removed_so_the_mount_has_one_path():
     v = V.VFS(None, None)
-    v.mount("/sys/ui", uifiles.mount(v, lambda: frozenset(), lambda n, read=False: (None, None)))
+    v.mount("/sys/ui", uifiles.mount(v, lambda: frozenset(), lambda n: (None, None, None), lambda low, name: None))
     k = K(v)
     k.mkdir("/spare")
     assert k.rename("/sys", "/old") < 0 and k.rename("/sys", "/spare") < 0 and k.rename("/sys/ui", "/old") < 0 and k.unlink("/sys") < 0 and k.unlink("/sys/ui") < 0
     assert k.stat("/sys/ui")[0] > 0 and k.stat("/old")[0] < 0 and k.rename("/spare", "/other") == 0      # a folder with no mount moves as it did
+
+
+def test_a_window_file_made_in_a_line_that_is_rolled_back_is_made_again_and_never_shows_the_text_of_another_file():
+    v = V.VFS(None, None)
+    v.mount("/sys/ui", uifiles.mount(v, lambda: frozenset({"pad"}), lambda n: (None, {"blocks": [{"id": 0, "type": "text", "text": "window text"}], "error": None}, Trust.KEYBOARD),
+                                     lambda low, name: None))
+    k = K(v)
+    v.begin()
+    k.open("/sys/ui/pad/screen", 0)
+    v.rollback()      # the ids it gave are free again
+    v.begin()
+    for i in range(4):      # they take the ids the window files had
+        k.make(f"/other{i}.txt", b"text of another file")
+    node, size = k.open("/sys/ui/pad/screen", 0)
+    assert k.get(node, 0, size) == b"window text" and all(k.get(k.open(f"/other{i}.txt", 0)[0], 0, 99) == b"text of another file" for i in range(4))
 
 
 # ---- the app action: set, and the round only when the drawing is wrong ---------------------------------------------------------------------
@@ -182,6 +197,7 @@ def test_when_the_brain_cannot_be_asked_the_extra_round_the_app_stays_the_turn_e
     assert w.ck.router.records[-1][2] is True      # the first call worked: nothing on the scorecard against it
 
 
+
 def test_after_approve_no_brain_is_asked_and_the_line_does_not_say_so(world):
     w = world(FakeBrain("a", [reply({"kind": "app", "name": "pad", "def": BUTTONS})]))
     web_page(w)
@@ -189,6 +205,7 @@ def test_after_approve_no_brain_is_asked_and_the_line_does_not_say_so(world):
     assert w.ck.submit(":approve")["ok"] and "pad" in w.ui.apps()
     said = "\n".join(texts(w.ck, "status") + texts(w.ck))
     assert "out of sight" in said and "is asked" not in said and len(w.ck.router.brains[0].calls) == 1
+
 
 
 def test_a_window_that_was_drawn_and_fits_is_said_in_the_answer_of_the_app_action_with_no_second_call(world):
@@ -230,7 +247,7 @@ PAD = {**tiny("Pad"), "view": [{"type": "text", "text": WORDS}]}
 def with_files(w):
     """The mount on a test VFS, read as the kernel reads: `read(path)` is the text of the file, or None when it is not there."""
     v = V.VFS(None, None)
-    v.mount("/sys/ui", uifiles.mount(v, w.ck._seeing, w.ck._window_source))
+    v.mount("/sys/ui", uifiles.mount(v, w.ck._seeing, lambda name: w.desk.seen(name), w.ck._window_note))
     k = K(v)
     w.ck.gate.windows = w.ck._window_trust
 

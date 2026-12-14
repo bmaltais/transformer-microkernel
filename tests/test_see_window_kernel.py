@@ -3,12 +3,17 @@ One Runtime in a scratch state dir, a fixed report and frame in place of a deskt
 import os
 import pathlib
 import sys
+import types
 
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from test_desktop import tiny
+
+from tmk import cockpit as C
 from tmk import uifiles
 from tmk.runtime import Runtime
+from tmk.security import Trust
 
 TEXT = "drawn-text-of-the-window"
 FRAME = {"blocks": [{"id": 0, "type": "text", "text": TEXT}, {"id": 1, "type": "button", "label": "Go"}], "error": None}
@@ -18,7 +23,7 @@ SEEN = {"pad"}
 
 
 def mounted(rt):
-    rt.mount("/sys/ui", lambda vfs: uifiles.mount(vfs, lambda: frozenset(SEEN), lambda name, read=False: (REPORT, FRAME) if name == "pad" else (None, None)))
+    rt.mount("/sys/ui", lambda vfs: uifiles.mount(vfs, lambda: frozenset(SEEN), lambda name: (REPORT, FRAME, Trust.KEYBOARD) if name == "pad" else (None, None, None), lambda low, name: None))
     return rt
 
 
@@ -101,3 +106,29 @@ def test_a_file_of_the_user_where_the_mount_goes_is_a_start_note_and_nothing_of_
         assert len(again.notes) == notes and "mine" in read(again, "cat /sys" if setup.endswith("/sys") else "cat /sys/ui/note")
     finally:
         again.close()
+
+
+def test_a_folder_the_user_made_empty_where_the_mount_goes_is_not_the_folder_the_session_starts_in(tmp_path):
+    first = Runtime(str(tmp_path))
+    for line in ("mkdir /sys", "mkdir /sys/ui", "cd /sys/ui"):
+        read(first, line)
+    first._sync()
+    first.close()
+    again = mounted(Runtime(str(tmp_path)))
+    try:
+        assert read(again, "pwd").strip() == "/" and read(again, "ls /sys/ui").split() == ["pad/"] and again.cwd() == "/"
+    finally:
+        again.close()
+
+
+def test_a_line_that_changes_files_does_not_read_the_open_web_window_and_a_line_that_reads_it_labels_what_it_writes(tmp_path):
+    ck = C.open_cockpit(types.SimpleNamespace(state_dir=str(tmp_path / "s"), brains=None, net=False, net_allow=[]))
+    try:
+        ck.desktop.put_app("weather", tiny("Weather"), "brain:x", True)      # made from web text
+        ck.desktop.open("weather")
+        assert ck.submit("echo two > /two.txt")["ok"] and ck.submit("mkdir /proj")["ok"]      # the scan of the folders asks the size of every file
+        assert ck.gate.labels.of("/two.txt") >= Trust.LOCAL and ck.gate.labels.of("/proj") >= Trust.LOCAL and ck._turn_low == Trust.KEYBOARD
+        assert ck.submit("cat /sys/ui/weather/layout > /copy.txt")["ok"]
+        assert ck.gate.labels.of("/copy.txt") == Trust.WEB
+    finally:
+        ck.close()

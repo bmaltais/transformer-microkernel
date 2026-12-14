@@ -111,18 +111,23 @@ def _key(node, key, path):
 
 # ---- the files ----------------------------------------------------------------------------------------------------------------------
 class _File(Node):
-    """A read-only file. Its text is made once for each open (`size` is asked by every open and by a stat), and the reads that follow are cut from it."""
+    """A read-only file. Its text is made once for each open (`size` is asked by every open and by a stat), and the reads that follow are cut from it. Only the
+    first read says the window was read (`note`), at the trust it had when the text was made: a listing or a stat reads nothing."""
 
-    def __init__(self, vfs, make):
+    def __init__(self, vfs, make, note):
         super().__init__(vfs)
-        self.make, self.data = make, b""
+        self.make, self.note, self.data, self.low = make, note, b"", None
 
     @property
     def size(self):
-        self.data = self.make().encode("utf-8", "replace")
+        text, self.low = self.make()
+        self.data = text.encode("utf-8", "replace")
         return len(self.data)
 
     def read(self, off, n):
+        if self.low is not None:
+            self.note(self.low)
+            self.low = None
         return self.data[off:off + n]
 
 
@@ -146,15 +151,20 @@ class _Dir(Node):
         if name not in self.kids:
             self.kids[name] = node = self.make(name)
             node.parent, node.name = self, name
+
+            def undo():      # a rollback gives the id away again
+                del self.kids[name]
+                self.vfs._forget(node)
+            self.vfs._log(undo, persists=False)
         return self.kids[name]
 
     def names(self, after=0):
         return sorted(((n, k) for n in self.list() if (k := self.lookup(n)) and k.id > after), key=lambda p: p[1].id)
 
 
-def mount(vfs, see, source):
-    """The folder /sys/ui for `vfs`: `see()` the names of the windows that may be read, `source(name, read)` the (report, frame) of an open window; `read`: its text
-    is being made for a file."""
+def mount(vfs, see, source, note):
+    """The folder /sys/ui for `vfs`: `see()` the names of the windows that may be read, `source(name)` the (report, frame, trust) of an open window, `note(trust, name)`
+    called when a file gives its text to a reader."""
     def block_ids(name):
         frame = source(name)[1]
         return [str(b["id"]) for b in frame["blocks"] if b["type"] != "pane"] if frame else []
@@ -162,10 +172,10 @@ def mount(vfs, see, source):
     def app(name):
         def kid(file):
             def make():
-                report, frame = source(name, True) if name in see() else (None, None)
+                report, frame, trust = source(name) if name in see() else (None, None, None)
                 if frame is None:
-                    return ""
-                return layout(report, frame) if file == "layout" else screen(frame, int(file[7:]) if file != "screen" else None) or ""
-            return _File(vfs, make)
+                    return "", None
+                return (layout(report, frame) if file == "layout" else screen(frame, int(file[7:]) if file != "screen" else None) or ""), trust
+            return _File(vfs, make, lambda low: note(low, name))
         return _Dir(vfs, lambda: ["layout", "screen", *(f"screen.{i}" for i in block_ids(name))] if name in see() else [], kid)
     return _Dir(vfs, lambda: sorted(see()), app)

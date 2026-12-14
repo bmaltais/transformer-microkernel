@@ -255,10 +255,14 @@ class Runtime:
 
     def _graft(self, path, make):
         """A file of the user's where the mount goes is a note, and the session goes on without it: nothing of theirs is moved or deleted."""
+        sh = self.shell.sh
         try:
-            self.shell.sh.vfs.mount(path, make(self.shell.sh.vfs))
+            sh.vfs.mount(path, make(sh.vfs))
         except ValueError as e:
             self._note(f"{path} is not shown to a brain: {e}. Your files there are left as they are")
+        if sh.vfs.path_of(sh.cwd_node()) is None:      # the working folder was an empty folder the mount replaced
+            sh._turn_on(0)
+            self._scan(sh)
 
     # ------------------------------------------------------------------ state dir
     def _release(self):
