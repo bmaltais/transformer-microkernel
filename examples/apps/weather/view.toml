@@ -22,11 +22,12 @@ show = '=note != ""'
 text = "=note"
 
 [[view]]
+type = "buttons"
+items = [ { label = "Update", on_click = { on = "refresh", with = [""] } } ]
+
+# The form comes last: a buttons block that ends a window grows to fill it, which a lone Update button should not.
+[[view]]
 type = "form"
 fields = [ { name = "place", label = "City", type = "text", value = "=city" } ]
 submit_label = "Show"
-submit = { on = "set_city", with = ["=place"] }
-
-[[view]]
-type = "buttons"
-items = [ { label = "Update", on_click = { on = "refresh" } } ]
+submit = { on = "refresh", with = ["=place"] }

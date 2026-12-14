@@ -949,7 +949,7 @@ class Cockpit:
         else:
             def one(value, n):
                 return _clip(" ".join(defang(str(value)).split()), n)
-            rows = [(time.strftime("%H:%M:%S", time.localtime(e.time)), one(e.client, 30), "user" if e.attended else "itself", one(e.outcome or e.state, 80),
+            rows = [(time.strftime("%H:%M:%S", time.localtime(e.time)), one(e.client, 30), "user" if e.attended else "itself", one((f"{e.count} x " if e.count > 1 else "") + (e.outcome or e.state), 80),
                      f"{e.seconds:g}", one(e.brain, 30), one(",".join(e.hosts), 60), one(e.text, 100)) for e in self.brain_service.log()]
             text = _grid(("time", "app", "asked by", "state", "seconds", "brain", "fetched", "message"), rows) if rows else "no app has asked a brain yet"
         self._emit("output", record=False, text=text, cmd=":requests", tokens=0, seconds=0)

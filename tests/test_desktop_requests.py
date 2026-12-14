@@ -483,7 +483,7 @@ def test_requests_stop_tells_the_app_it_was_stopped_by_the_user(world):
     assert w.ck.submit(":requests stop")["ok"] and wait_for(lambda: state(w, wb, "note") == "stopped by the user")
 
 
-def test_a_stop_tells_nothing_to_a_closed_window_a_forgotten_state_or_a_replaced_request(world):
+def test_a_stop_tells_nothing_to_a_closed_window_one_whose_requests_ended_already_or_a_replaced_request(world):
     w = world()
     for name in "abc":
         w.ui.put_app(name, app(), "user")
@@ -491,13 +491,13 @@ def test_a_stop_tells_nothing_to_a_closed_window_a_forgotten_state_or_a_replaced
     for wid in (wa, wb):
         w.press(wid, "Both")
     w.desk.close(wa)
-    w.desk.scrub(lambda v: False)      # the state of every window is forgotten
+    w.desk.scrub(lambda v: False)      # nothing held the text: the state stays, and b hears that its requests ended (not that the user stopped them)
     w.press(wc, "Go")
     w.press(wc, "Go")      # the first of these is replaced
     assert w.ck.submit(":requests stop")["ok"]
     assert wait_for(lambda: w.win(wc)["frame"]["error"] == "stopped by the user")
     time.sleep(0.05)
-    assert state(w, wb, "note") == "" and w.win(wb)["frame"]["error"] is None and wa not in w.desk._wins      # only the live request of c heard it
+    assert state(w, wb, "note") == "ended by :forget" and w.win(wb)["frame"]["error"] == "ended by :forget" and wa not in w.desk._wins      # only the live request of c heard the stop
     assert state(w, wc, "note") == "" and state(w, wc, "got") == ""
 
 
@@ -514,3 +514,183 @@ def test_busy_messages_say_how_many_requests_each_app_has_out_and_the_snapshot_a
     w.svc.sent[0].reply("x")
     w.svc.sent[1].reply("y")
     assert w.got[-1] == {"type": "busy", "seq": 4, "apps": {}} and w.desk.snapshot()["busy"] == {"seq": 4, "apps": {}}
+
+
+# ---- fixes of the review (#68) ----------------------------------------------------------------------------------------------------------
+class Settled:
+    """The submits a real service is given, counted. After `limit` of them nothing more is delivered, so a loop that spins ends the test instead of the machine."""
+
+    def __init__(self, service, limit=400):
+        self.made, self.limit, self.real = [], limit, service.submit
+        service.submit = self.submit
+
+    def submit(self, request, done):
+        self.made.append(request.text)
+        if len(self.made) > self.limit:
+            return type("Dead", (), {"cancel": lambda self: None})()
+        return self.real(request, done)
+
+    def settle(self):
+        last = -1
+        while last != len(self.made):
+            last = len(self.made)
+            time.sleep(0.3)
+        return last
+
+
+def test_two_requests_whose_failures_ask_again_do_not_loop_when_the_service_refuses_at_once(tmp_path):
+    w = World(tmp_path, ())      # the real service, and no brain: every request fails at once
+    seen = Settled(w.ck.brain_service)
+    ask_a = {"ask": "a {n}", "reply": {"on": "back", "with": ["a"]}, "failed": {"on": "fa"}}
+    ask_b = {"ask": "b {n}", "reply": {"on": "back", "with": ["b"]}, "failed": {"on": "fb"}}
+    w.ui.put_app("a", app(triggers=[{"at": "open", "on": "both2"}], on={"both2": {"do": [ask_a, ask_b]}, "fa": {"args": ["why"], "do": [{"set": {"n": "=n+1"}}, ask_b, ask_a]},
+                                                                        "fb": {"args": ["why"], "do": []}}), "user")
+    w.desk.open("a")
+    assert seen.settle() < 100      # the failure of `b`, which asks for nothing, does not start the count again
+    w.ck.close()
+
+
+def test_only_an_answer_or_the_users_hand_starts_the_count_of_failures_again(world):
+    w = world()
+    ask = {"ask": "again", "reply": {"on": "back", "with": ["t"]}, "failed": {"on": "oops"}}
+    w.ui.put_app("a", app(on={"oops": {"args": ["why"], "do": [{"set": {"note": "=why"}}, ask]}}), "user")
+    wid = w.desk.open("a")
+    w.press(wid, "Both")
+    w.svc.sent[0].fail("one")
+    w.svc.sent[1].fail("b asks for nothing, and forgives nothing")
+    for n in range(D.FAILS_MAX - 1):
+        w.svc.sent[-1].fail(f"fail {n}")
+    asked = len(w.svc.sent)
+    w.svc.sent[-1].fail("the last")
+    assert len(w.svc.sent) == asked and w.win(wid)["frame"]["error"] == "the last"      # the handler did not run again: the window says it
+    w.press(wid, "Both")      # the user's hand
+    w.svc.sent[-2].fail("again")
+    assert state(w, wid, "note") == "again"
+    w.svc.sent[-1].reply("an answer")
+    w.svc.sent[-2].fail("and again")      # after an answer the handler asks again for a whole count
+    assert len(w.svc.sent) == asked + 3
+
+
+def test_the_open_triggers_after_the_hosts_were_allowed_replace_the_request_that_is_still_out(tmp_path):
+    w = app_world(tmp_path)
+    w.svc = w.ck.brain_service = FakeService()
+    w.svc.on_change = w.desk._busy_changed
+    assert w.ck.submit(f":app {WEATHER}")["ok"]
+    first = w.svc.sent[0]      # not failed yet: it is out while the user answers
+    assert w.ck.submit("always")["ok"]
+    assert wait_for(lambda: len(w.svc.sent) == 2) and first.cancelled and not w.svc.sent[1].cancelled
+    wid = next(iter(w.desk._wins))
+    first.reply("1;Fog;2;3")      # a worker that was late
+    assert state(w, wid, "temp") == "-"
+    w.svc.sent[1].reply("21;Sunny;5;40")
+    assert state(w, wid, "temp") == "21 °C"
+    w.ck.close()
+
+
+def test_a_failed_handler_that_asks_again_is_not_asked_after_the_user_stopped_the_requests(world):
+    w = world()
+    w.ui.put_app("a", app(on={"oops": {"args": ["why"], "do": [{"set": {"note": "=why"}}, {"ask": "again", "reply": {"on": "back", "with": ["t"]}, "failed": {"on": "oops"}}]}}), "user")
+    wid = w.desk.open("a")
+    w.press(wid, "Both")
+    for _ in range(3):
+        assert w.ck.submit(":requests stop")["ok"]
+        assert wait_for(lambda: state(w, wid, "note") == "stopped by the user")
+        time.sleep(0.05)
+    assert len(w.svc.sent) == 2 and w.svc.sent[0].cancelled      # the two of the click, and nothing after the stop
+
+
+def loading(**kw):
+    """An app that shows "loading" until its request answers or fails (the failure handler gets what it was asked about)."""
+    return {"title": "T", "state": {"x": "", "t": "", "u": ""},
+            "on": {"go": {"do": [{"set": {"x": "loading"}}, {"ask": "q", "into": "u", "failed": {"on": "f", "with": ["=t"]}}]}, "f": {"args": ["why", "v"], "do": [{"set": {"x": "=why"}}]}},
+            "view": [{"type": "display", "text": "=x"}, {"type": "buttons", "items": [{"label": "Go", "on_click": {"on": "go"}}]}], **kw}
+
+
+def test_a_forget_of_other_text_tells_the_app_that_what_was_out_ended_and_a_late_answer_is_dropped(world):
+    w = world()
+    w.ui.put_app("a", loading(), "user")
+    wid = w.desk.open("a")
+    w.press(wid, "Go")
+    assert state(w, wid, "x") == "loading"
+    w.desk.scrub(lambda v: False)
+    assert state(w, wid, "x") == "ended by :forget"
+    w.svc.sent[0].reply("late")
+    assert state(w, wid, "x") == "ended by :forget" and state(w, wid, "u") == ""
+
+
+def test_a_forget_does_not_hand_a_forgotten_text_back_in_the_values_of_the_failed_handler(world):
+    w = world()
+    w.ui.put_app("a", loading(on={**loading()["on"], "go": {"do": [{"set": {"t": "secret plum"}}, {"ask": "q", "into": "u", "failed": {"on": "f", "with": ["=t"]}}, {"set": {"t": ""}}]},
+                                  "f": {"args": ["why", "v"], "do": [{"set": {"x": "=why + v"}}]}}), "user")
+    wid = w.desk.open("a")
+    w.press(wid, "Go")
+    assert state(w, wid, "t") == ""      # the state does not hold it any more, the request's values do
+    w.desk.scrub(lambda v: "plum" in str(v))
+    assert state(w, wid, "x") == "" and w.win(wid)["frame"]["error"] == "ended by :forget" and "plum" not in str(w.desk._wins[wid].inst.state)
+
+
+def test_a_reload_that_keeps_the_state_tells_the_app_that_what_was_out_ended_by_the_failed_handler_it_still_has_else_in_the_window(world):
+    w = world()
+    w.ui.put_app("a", loading(), "user")
+    wid = w.desk.open("a")
+    w.press(wid, "Go")
+    w.ui.put_app("a", loading(title="T2"), "user")
+    w.desk.sync()
+    assert w.desk._wins[wid].inst.defn["title"] == "T2" and state(w, wid, "x") == "ended: the app was changed"
+    w.press(wid, "Go")
+    other = {"go": {"do": [{"set": {"x": "loading"}}, {"ask": "q", "into": "u", "failed": {"on": "f", "with": ["=t", "=t"]}}]}, "f": {"args": ["why", "v", "more"], "do": [{"set": {"x": "=why"}}]}}
+    w.ui.put_app("a", loading(title="T3", on=other), "user")      # the handler takes other values now: the old request's would not fit it
+    w.desk.sync()
+    assert state(w, wid, "x") == "loading" and w.win(wid)["frame"]["error"] == "ended: the app was changed"
+    w.press(wid, "Go")
+    renamed = {"go": {"do": [{"set": {"x": "loading"}}, {"ask": "q", "into": "u", "failed": {"on": "g"}}]}, "g": {"args": ["why"], "do": [{"set": {"x": "=why"}}]}}
+    w.ui.put_app("a", loading(title="T4", on=renamed), "user")      # and now it has no handler of that name
+    w.desk.sync()
+    assert state(w, wid, "x") == "loading" and w.win(wid)["frame"]["error"] == "ended: the app was changed"
+
+
+def test_an_effect_of_an_epoch_that_is_gone_makes_no_request_and_replaces_none(world):
+    w = world()
+    w.ui.put_app("a", app(), "user")
+    wid = w.desk.open("a")
+    win = w.desk._wins[wid]
+    block, item = w.find(wid, "Go")
+    stale = win.inst.event(w.win(wid)["frame"]["rev"], block=block, item=item)[0]
+    w.desk.scrub(lambda v: False)
+    w.press(wid, "Go")
+    newer = w.svc.sent[-1]
+    asked = len(w.svc.sent)
+    w.desk._request(win, stale)
+    assert len(w.svc.sent) == asked and not newer.cancelled
+    newer.reply("Rome")
+    assert state(w, wid, "got") == "Rome"
+
+
+def test_quiet_reads_that_ask_for_each_other_stop_after_a_few_and_the_window_says_so(world):
+    w = world()
+    reading = {"title": "T", "state": {"n": 0, "x": ""}, "view": [{"type": "text", "text": "=str(n)"}],
+               "on": {"go": {"do": [{"run": "cat /home/a.txt", "into": "x"}]}, "ready": {"do": [{"set": {"n": "=n+1"}}]}},
+               "triggers": [{"at": "open", "on": "go"}, {"when": "=n % 2 == 1", "on": "go"}, {"when": "=n > 0 and n % 2 == 0", "on": "go"}]}
+    reads, real = [], w.ck.peek
+    w.ck.peek = lambda *a, **k: (reads.append(a[0]), real(*a, **k))[1]
+    w.ui.put_app("a", reading, "user")
+    wid = w.desk.open("a")
+    assert len(reads) <= D.READS_MAX + 1 and f"{D.READS_MAX} quiet reads in a row" in w.win(wid)["frame"]["error"]
+
+
+def test_the_weather_app_replaces_the_request_of_the_old_city_when_the_city_changes(tmp_path):
+    w = app_world(tmp_path)
+    w.svc = w.ck.brain_service = FakeService()
+    w.svc.on_change = w.desk._busy_changed
+    assert w.ck.submit(f":app {WEATHER}")["ok"] and w.ck.submit("always")["ok"]
+    assert wait_for(lambda: len(w.svc.sent) == 2)
+    wid = next(iter(w.desk._wins))
+    form = next(b["id"] for b in w.win(wid)["frame"]["blocks"] if b["type"] == "form")
+    w.desk.event(wid, w.win(wid)["frame"]["rev"], block=form, values={"place": "Rome"})
+    paris, rome = w.svc.sent[1], w.svc.sent[2]
+    assert "wttr.in/Rome" in rome.request.text and paris.cancelled and not rome.cancelled      # the open request for Paris was out: Rome replaced it
+    paris.reply("21;Sunny;5;40")      # a late worker
+    assert state(w, wid, "temp") == "-"
+    rome.reply("25;Hot;8;40")
+    assert state(w, wid, "temp") == "25 °C" and state(w, wid, "city") == "Rome"
+    w.ck.close()

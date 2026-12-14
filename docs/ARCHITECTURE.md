@@ -192,10 +192,13 @@ submits it at once (not after the visible turns of the same click) with the inst
 keeps the requests it has out: a newer one with the same `into` replaces the one out (its ticket is cancelled, and its reply is never stored: a reply or a failure is *claimed* once, under one lock, together with the
 instance's part of it), an unattended one equal to one out is not made again, and a request with `reply` alone replaces nothing. The reply comes back on a worker thread through `Instance.reply` (the epoch checked, the
 lowest of the effect's trust, a brain's own and web after a fetch applied, the text stored, the `reply` handler run) and a failure through `Instance.refused` (its `failed` handler, else the window shows the sentence).
-Closing the window, a reload that replaces its definition and `:forget` drop what it has out; `:requests stop [APP]` tells the app "stopped by the user" as a failure (nothing is told to a window that closed, a state
-that was forgotten or a request that was replaced). A `failed` handler that asks again by itself is followed only `FAILS_MAX` times in a row: a retry loop would otherwise turn at once once the hour's budget is spent.
+Closing the window, a reload that replaces its definition and `:forget` drop what it has out (an effect of an epoch that is gone makes no request and replaces none). `:requests stop [APP]` tells the app "stopped by the user"
+as a failure, and a request that its `failed` handler makes is not made. A window that closed, a state that started anew and a request that was replaced hear nothing; a state that stayed (a `:forget` of other text, a reload that kept it) is
+told as it is now, in its new epoch, that what was out "ended by :forget" or "ended: the app was changed" (the old request's `failed` handler when the definition still has it with that many arguments, else the sentence in the window; not
+with values that hold a forgotten text). A `failed` handler that asks again by itself is followed only `FAILS_MAX` times: only an answer or the user's own event starts the count again, another failure that asks for nothing does not,
+so a retry loop cannot turn at once. A read whose answer asks for another read (`ready` -> `run into`) is followed `READS_MAX` times in a row, then the window says so.
 The open triggers (`Instance.opened`) run after `start` when a window opens and when its state starts anew (a reload that cannot keep it, `:forget`), never on a retry of `start` or a reload that keeps it, and once
-more when the user answers the question about the hosts an app asked for (`session` or `always`: the first run could not fetch). `every` timers run on the tick thread, the first one interval after the window opened or
+more when the user answers the question about the hosts an app asked for (`session` or `always`: the first run could not fetch; what the window had out is ended first, or its twin would be dropped as a duplicate). `every` timers run on the tick thread, the first one interval after the window opened or
 its definition changed. The frontends mark a window that has requests out: `BrainService.on_change` makes the desktop send `busy` messages (app -> number out, numbered by `seq`; a page keeps the newest) and
 `snapshot()` carries the same, so a page that connects later is right.
 
@@ -435,9 +438,9 @@ request is dropped, a running one stops at once (the cancel event of `Brain.ask`
 stops at its next step. A worker never dies silently: an unexpected failure is a `Reply` with a sentence.
 
 *A fetch* of a request touches no per-turn state of the cockpit. It needs the policy and the URL check of `Gate.judge`, a network that is not closed, a host on what the user allowed for good or for the session
-(`NetAccess.standing_listed`: never a host of a question's `once`, which belongs to the turn running beside this) and the client's own `hosts`; a client that names none may fetch from every host the user allowed
-when its request is attended, and from none otherwise. `Net.fetch(permit=...)` asks all of it again at every redirect hop, read live (a `:net-deny` during a request counts). A refusal tells the brain, and the problem
-of a request that came to nothing tells the user, which line to type (`:net-allow HOST`) or that the app has to name the host in its `hosts`. Nobody is asked about a host.
+(`NetAccess.standing_listed`: never a host of a question's `once`, which belongs to the turn running beside this) and the client's own `hosts`; a client that has no `hosts` list (`None`) may fetch from every host the user allowed
+when its request is attended, and from none otherwise; an empty list is no host at all. `Net.fetch(permit=...)` asks all of it again at every redirect hop, read live (a `:net-deny` during a request counts). A refusal tells the brain, and the problem
+of a request that came to nothing tells the user, which line to type (`:net-allow HOST`) or that the app has to name the host in its `hosts` (under `[permissions] hosts`). Nobody is asked about a host.
 
 *Files.* `attach` holds absolute paths of tmk's own file system, read by `Cockpit._read_attached`: it waits for a running turn to end (in slices, so a cancel or a close interrupts it; a request without files waits for
 nothing), then, under the turn lock for the reads only, judges each path like a `cat` of it (the policy's scopes bind even a request at the user's own trust; the labels), reads it with `Runtime.read_file` (at most
@@ -449,7 +452,7 @@ The label lowers the reply's trust before anything is sent.
 router, the stores and the labels (each under its own lock), the brain objects (a one-shot `ask` keeps nothing), `Cockpit._system()` (reads of locked structures), `NetAccess` (its lists change under a lock
 that `standing_listed` takes) and the telemetry's count of brain calls (the service counts its own). The turn lock is taken only to read files.
 
-*The log.* `log()` keeps the last 50 requests: when, which app, attended or not, the start of the scrubbed message (one defanged line of 200 characters), the hosts fetched, the brain, the seconds and how it ended.
+*The log.* `log()` keeps the last 50 requests: when, which app, attended or not, the start of the scrubbed message (one defanged line of 200 characters), the hosts fetched (a redirect's too), the brain, the seconds and how it ended; refusals of one client for one reason that follow each other are one line with a count.
 `:requests` shows it (as output that no prompt quotes), `:requests stop [APP]` cancels, `:forget` empties it and stops what is out.
 
 ### `net` (tmk/net.py) and `netaccess` (tmk/netaccess.py)

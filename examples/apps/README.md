@@ -126,7 +126,7 @@ A handler (`[on.NAME]`, `do = [ ... ]`) is a list of steps, run in order:
 | `{ set = { var = value } }` | changes the state (`"=..."` is an expression) |
 | `{ if = "=...", then = [ ... ], else = [ ... ] }` | chooses |
 | `{ run = "cmd {var}" }` | a visible line: the transcript shows it, and it waits for `:approve` when it needs more trust than the window has (a window marked `web`) |
-| `{ run = "cmd {var}", into = "var" }` | a quiet read of the kernel: its text goes to `var`, then `[on.ready]` runs |
+| `{ run = "cmd {var}", into = "var" }` | a quiet read of the kernel: its text goes to `var`, then `[on.ready]` runs (a `ready` that starts a read again is followed 8 times in a row, then the window says so) |
 | `{ ask = "text {var}" }` | a visible question for a brain: the answer is drawn in the transcript (only in a handler that a click, key or form calls, never in one that a trigger or an answer calls) |
 | `{ ask = "text {var}", into = "var" }`, `reply`, `failed`, `attach` | a request to a brain, from any handler: the answer goes to `var` and to the handler `reply` names, a failure to the one `failed` names. See [Asking the brain](#asking-the-brain). A window that got an answer after the brain read a page is marked `web` |
 | `{ open = "calc" }`, `{ close = true }` | opens another installed app, closes this window (not in a handler that a trigger or an answer calls) |
@@ -149,7 +149,7 @@ and nothing in the window waits for it: requests run beside what you type and be
 | `into` | A state variable that gets the answer (cut to 8,192 characters). Then `ready` runs, unless there is a `reply` |
 | `reply` | `{ on = "got", with = [ ... ] }`: the handler is called with the answer first, then the `with` values, which are worked out when the request is made (so you can tell several answers apart) |
 | `failed` | The same for an answer that did not come: the handler gets a sentence of why (no brain, the network is off, a host you did not name, a limit, "stopped by the user") and then its `with` values. Without it the window shows the sentence as its error |
-| `attach` | At most 4 full paths of tmk's own file system (text or pictures, never a file of this computer), or expressions that give one. A file is read as a `cat` of it would be, at the app's trust: the policy's scopes bind it, and a file that came from the web makes the answer web |
+| `attach` | At most 4 full paths of at most 200 characters each, of tmk's own file system (text or pictures, never a file of this computer), or expressions that give one. A text file is cut at 8,000 characters. A file is read as a `cat` of it would be, at the app's trust: the policy's scopes bind it, and a file that came from the web makes the answer web |
 
 An `ask` with `into` or `reply` is a request; with neither it is the visible question of today. Both handlers must exist and take as many values as the answer and the `with` values make. A handler that an answer calls may ask again.
 Write in the message what form the answer must have (`"... answer with the number only"`, or the exact fields of a line), and take the answer apart as text from the web, because after a fetch it is: a `get` of a missing
@@ -187,16 +187,17 @@ no `open`, no `close`.
 - **Replacing.** A newer request with the same `into` replaces the one still out (a late "Paris" must not cover "Rome"): the old one is stopped and its answer never arrives. Requests with `reply` and no `into` replace nothing. A request that nobody
   asked for (a trigger or an answer made it) and that is equal to one still out is not made again: a slow brain does not pile up timers.
 - **Limits.** 4 requests run at once in all and 2 for one app; 8 more wait for each app, and the next gets a failure at once. What an app makes without your hand (a trigger, an answer, a failure) has an hour's budget: 30 for an app, 120 for all apps, so
-  `every = "5m"` fits and a handler that asks again from its own answer stops at the budget. A `failed` handler that asks again by itself is followed 5 times in a row, then the window shows the failure. A click, a key or a form is never counted. A request takes at most 5 minutes. The policy's
+  `every = "5m"` fits and a handler that asks again from its own answer stops at the budget. A `failed` handler that asks again by itself is followed 5 times, then the window shows the failure; only an answer or your own click, key or form starts the count again. A click, a key or a form is never counted. A request takes at most 5 minutes. The policy's
   brain calls per day count as for anything else.
 - **hosts.** `hosts = ["wttr.in"]` under `[permissions]` (with `ask = true`; at most 8 plain names) is the only place the brain of this app may fetch from, and only where you allowed it too (`:app` asks, `session` or `always`; a host you allowed for one
-  question only does not count). An app that names none may fetch from the hosts you allowed when your own click made the request, and from none when it came by itself. Every redirect is checked again. Nothing in an app ever allows a host.
+  question only does not count). An app with no `hosts` list at all (one made without a folder) may fetch from the hosts you allowed when your own click made the request, and from none when it came by itself; an empty list `hosts = []` is no host: nothing is fetched. Every redirect is checked again. Nothing in an app ever allows a host.
 - **What a request never sees.** Your conversation, the recent turns, the transcript, your files except the ones it attaches, the rest of the app's state, and `host.*` readings: an app that binds one cannot ask at all. The brain may `fetch` and `say` and do nothing else;
   nothing of the request is shown in the transcript, remembered or learned from.
 - **Secrets are placeholders.** What looks like a secret or is personal (a key, an e-mail address, a phone or card number) goes to the brain as a placeholder and comes back as one, such as `[secret-1a2b:1:email]`: an app is never given the text itself.
 - **Trust.** The answer has at most the trust of the brain, and the web's after a fetch: the window is marked `web` and what it does next waits for `:approve`, as for any text from the web.
 - **Seeing and stopping.** A window with requests out has a small mark in its title bar. `:requests` lists the last 50 (app, who asked, brain, hosts fetched, how it ended) and `:requests stop [APP]` takes back what is out: the app gets the failure "stopped by the user".
-  Closing the window, replacing its definition and `:forget` end its requests without telling it.
+  Closing the window ends its requests without telling it. Replacing its definition (when the state stays) and `:forget` (when the text was not in the app) tell the app that they ended, with the sentence "ended: the app was changed"
+  or "ended by :forget": its `failed` handler gets it, or the window shows it. An app whose state started anew hears nothing: its open triggers run.
 - **In `tests.spec`.** Opening runs the open triggers, `every` makes the timers due, `<text>` answers the last request, `fail` makes it fail, `! ask TEXT` says what was asked. [`weather/tests.spec`](weather/tests.spec) tests an answer in the wrong form, a failure and a second city.
 
 ## 4. Roll back

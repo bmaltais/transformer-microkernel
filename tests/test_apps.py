@@ -1392,8 +1392,8 @@ def test_a_request_may_attach_up_to_four_files_by_full_path_or_expression():
 
     def ok(**s):
         return validate_app({**d, "on": {"go": {"do": [{"ask": "q", "into": "o", **s}]}}, "keys": {}})
-    assert ok(attach=["/a"] * 4)
-    for bad, says in ((["/a"] * 5, "at most 4"), (["a.txt"], "full path"), ("/a", "at most 4"), ([5], "full path"), (["=nope"], "unknown name"), (["/" + "a" * 500], "full path")):
+    assert ok(attach=["/a"] * 4) and ok(attach=["/" + "a" * 199])
+    for bad, says in ((["/a"] * 5, "at most 4"), (["a.txt"], "full path"), ("/a", "at most 4"), ([5], "full path"), (["=nope"], "unknown name"), (["/" + "a" * 200], "full path")):
         with pytest.raises(AppError, match=says):
             ok(attach=bad)
 

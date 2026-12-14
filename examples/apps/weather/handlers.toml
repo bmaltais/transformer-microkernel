@@ -1,21 +1,19 @@
 # What happens on a click, a key, a trigger or an answer (the steps are listed in counter/handlers.toml).
 
-# One request to a brain. It is the same text in `refresh` and `set_city`; the message is data for the brain, not instructions, and the brain sees nothing else
-# of you (no conversation, no files). It may fetch a page and nothing more, and only from the hosts in app.toml.
-# The page is a few fields (a `?format=` of wttr.in), so little is read. The answer must have one exact form, because `got` takes it apart:
+# One handler asks for everything: the button, the key r, the two triggers and the city form all call `refresh`, so the question is written once.
+# `name` is the city to show; "" keeps the one the app has.
+# The request is one question to a brain. Its message is data for the brain, not instructions, and the brain sees nothing else of you (no conversation, no
+# files). It may fetch a page and nothing more, and only from the hosts in app.toml. The page is a few fields (a `?format=` of wttr.in), so little is read.
+# The answer must have one exact form, because `got` takes it apart:
 #   21;Partly cloudy;15;60       temperature in C; conditions; wind in km/h; humidity in %
-# `reply` is called with the brain's text, `failed` with a sentence of why it did not come (no brain, no network, a limit ...).
-# A newer request of this window with the same `into` would replace the one still out; this one has no `into`, so the answer goes to `got` only.
-
-# Update: the button, the key r, the trigger at open and the trigger every 15 minutes all call this.
+# `into` names the request: a newer request with the same `into` replaces the one still out, so when you change the city while the old one is out, the old
+# city's answer never lands under the new name (it is not delivered at all). `reply` is called with the brain's text, `failed` with a sentence of why it did not
+# come (no brain, no network, a limit ...).
 [on.refresh]
-do = [ { ask = "Fetch https://wttr.in/{city}?format=%t|%C|%w|%h&m and answer with one line, four fields separated by ; : the temperature in degrees Celsius as a number, the conditions in a few words, the wind in km/h as a number, the humidity in percent as a number. Example: 21;Partly cloudy;15;60", reply = { on = "got" }, failed = { on = "oops" } } ]
-
-# The city form: take the new city, then ask for it. (A trigger or a click calls `refresh`; a handler cannot call another, so the request is written twice.)
-[on.set_city]
 args = ["name"]
 do = [
-  { if = '=name != None and strip(name) != ""', then = [ { set = { city = "=strip(name)" } }, { ask = "Fetch https://wttr.in/{city}?format=%t|%C|%w|%h&m and answer with one line, four fields separated by ; : the temperature in degrees Celsius as a number, the conditions in a few words, the wind in km/h as a number, the humidity in percent as a number. Example: 21;Partly cloudy;15;60", reply = { on = "got" }, failed = { on = "oops" } } ] },
+  { set = { city = '=strip(name) if name != None and strip(name) != "" else city' } },
+  { ask = "Fetch https://wttr.in/{city}?format=%t|%C|%w|%h&m and answer with one line, four fields separated by ; : the temperature in degrees Celsius as a number, the conditions in a few words, the wind in km/h as a number, the humidity in percent as a number. Example: 21;Partly cloudy;15;60", into = "answer", reply = { on = "got" }, failed = { on = "oops" } },
 ]
 
 # The answer. A reply is text from the web: never trust its shape. `get` gives None for a field that is not there and `num` None for what is not a number,
@@ -39,14 +37,16 @@ args = ["why"]
 do = [ { set = { note = '="Could not update: " + why' } } ]
 
 [keys]
-r = ["refresh"]
+r = ["refresh", ""]
 
 # Triggers: what the app does by itself. open = when the window opens (and after `:forget`), every = a timer (5m to 24h), when = an expression that turns true.
-# A trigger's handler may set, if, read and ask, and nothing visible: no run, no ask without into or reply, no open, no close.
+# A trigger's handler may set, if, read and ask, and nothing visible: no run, no ask without into or reply, no open, no close. `with` is what the handler gets: no new city.
 [[triggers]]
 at = "open"
 on = "refresh"
+with = [""]
 
 [[triggers]]
 every = "15m"
 on = "refresh"
+with = [""]

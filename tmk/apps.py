@@ -78,7 +78,9 @@ KEY = re.compile(r"[!-~]|ctrl\+[a-z]|enter|backspace|delete|tab|space|up|down|le
 RESERVED = {*FUNCS, "now", "it", "i", "row"}
 TOP = {"title", "about", "icon", "window", "key", "state", "data", "tick", "on", "keys", "view", "hosts", "triggers"}
 CLOCKED = ("tick", "start")          # handlers of a clock: they only read
-REQUEST_MAX, SLOTS_MAX, ATTACH_MAX, PATH_MAX, TRIGGERS_MAX = 2000, 32_000, 4, 500, 8      # a request: its template, the values put in it, files, a path; triggers of an app
+REQUEST_MAX, SLOTS_MAX, ATTACH_MAX, TRIGGERS_MAX = 2000, 32_000, 4, 8      # a request: its template, the values put in it, files; triggers of an app
+MESSAGE_MAX = REQUEST_MAX + SLOTS_MAX      # the whole message of a request, which the brain service (tmk/brainservice.py) takes whole
+PATH_MAX = 200      # characters of the path of a file a request attaches (the runtime's own bound): the service takes the same
 EVERY = re.compile(r"([1-9][0-9]{0,4})([smh])")
 EVERY_MIN, EVERY_MAX = 300, 86_400          # seconds: 5m to 24h
 WHERE = {"clock": "a clock handler (tick, start)", "ready": "a ready handler", "called": "a handler that a trigger or a reply calls"}
@@ -676,13 +678,14 @@ class Instance:
             return self._stored(effect.into, text) if effect.into else []
 
     def refused(self, effect, problem, trust) -> list:
-        """A request that got no reply: the handler of `effect.failed` runs with the sentence of why and its values, else the window shows the error as for
-        `refuse`."""
+        """A request that got no reply: the handler of `effect.failed` runs with the sentence of why and its values (when the definition has it, with that many
+        arguments), else the window shows the error as for `refuse`."""
         with self._lock:
             if not self.live(effect.epoch) or effect.kind != "request":
                 return []
             self._lower(trust)
-            if effect.failed:
+            handler = self.defn.get("on", {}).get(effect.failed[0]) if effect.failed else None
+            if handler is not None and len(handler.get("args", [])) == 1 + len(effect.failed[1]):      # a definition that changed may have no such handler any more
                 return self._call(effect.failed[0], [_sentence(problem), *effect.failed[1]], "tick")
             self._show(problem)
             return []
@@ -1248,7 +1251,7 @@ A text that starts with = is an expression: names (state, data, now, a handler's
 calls abs min max round floor ceil int num str len sum fmt(x,n) bytes pct dur clock(t,"%H:%M") upper lower strip replace split join contains startswith slice pad push(list,item,max)
 col sort(rows,i,desc) filter(rows,i,text) get(x,k,d) keys if_none(x,d). A missing value is None, shown as "-". No loops, no other calls.
 Steps: {"set": {var: value|"=expr"}} (declared state only) | {"if": "=expr", "then": [...], "else"?: [...]} | {"run": "cmd {var}", "into": var} a quiet read (reads only: no > or <, tc tas persist write post; its text goes to var, then ready runs) | {"run": "cmd"} a visible line | {"ask": "text {var}"} |
-{"ask": "text {var}", "into"?: var, "reply"?: {"on": h, "with"?: [v]}, "failed"?: {"on": h, "with"?: [v]}, "attach"?: ["/path"]} a request to a brain (needs into or reply; many at once; a newer one with the same into replaces the one out): its last say, which may fetch a page, goes to var and calls h(text, v...), else ready; failed calls h(reason, v...). For the web ask for the form ("the number only") and name "hosts": ["wttr.in"] (8 at most) | {"open": app} | {"close": true}. tick, start, trigger and reply handlers: only set, if, run with into, requests (ready: no run). {var} is state or an argument, without shell characters.
+{"ask": "text {var}", "into"?: var, "reply"?: {"on": h, "with"?: [v]}, "failed"?: {"on": h, "with"?: [v]}, "attach"?: ["/path"]} a request to a brain (needs into or reply; many at once; a newer one with the same into replaces the one out): its last say, which may fetch a page, goes to var and calls h(text, v...), else ready; failed calls h(reason, v...). For the web ask for the form ("the number only") and name "hosts": ["wttr.in"] (8 at most) | {"open": app} | {"close": true}. tick, start, trigger and reply handlers: only set, if, run with into, requests (ready: no run). {var} is state or an argument: in a run without shell characters, in a request any text. attach: at most 4 paths.
 "triggers"?: [{"at": "open"} | {"every": "15m"} (5m to 24h) | {"when": "=expr"} (false to true), "on": h, "with"?: [v]], 8 at most.
 View blocks are those of UI above, never html, with expressions in any value; "show": "=expr" hides one. {"each": "=list", "item": template} (it, i) stands only where a list is expected inside a block (its items or rows), never as a block of the view. Callbacks are
 {"on": handler, "with": [values]}; a table's see row, i and id, a form's submit its field names. A field with no "value" is empty again once the app took the form without an error.

@@ -8,5 +8,6 @@ wind = "-"
 humidity = "-"
 updated = ""              # "HH:MM" of the last good answer, "" until there is one
 note = ""                 # what went wrong with the last update; "" when nothing did
+answer = ""              # the last answer of the brain as it said it; `got` takes it apart
 parts = []                # scratch: the fields of an answer, and whether they were all there, while `got` reads them
 ok = false

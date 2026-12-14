@@ -177,7 +177,7 @@ def test_an_answer_for_an_app_that_was_replaced_forgotten_or_closed_meanwhile_is
     else:
         inst = w.desk._wins[w.wid].inst
         assert inst.state["answer"] == "" and inst.state["shown"] == "-" and inst.trust == Trust.LOCAL and w.win(w.wid)["trust"] == ""      # the old trust is not applied to the new
-        assert error(w) == ""
+        assert error(w) == ("ended: the app was changed" if gap == "replace" else "")      # a kept state hears that the request ended; a state that started anew, nothing
 
 
 # ---- no other action ----------------------------------------------------------------------------------------------------------------------------
@@ -407,7 +407,7 @@ def test_a_failure_for_a_replaced_app_does_not_mark_the_new_one(world):
     go(w)
     assert wait_for(lambda: w.ck.brain_service.log() and w.ck.brain_service.log()[0].state == "finished")
     w.ck.brain_service.close()
-    assert error(w) == "" and w.win(w.wid)["trust"] == "" and w.desk._wins[w.wid].inst.trust == Trust.LOCAL
+    assert error(w) == "ended: the app was changed" and w.win(w.wid)["trust"] == "" and w.desk._wins[w.wid].inst.trust == Trust.LOCAL      # it is told that it ended, not that a brain failed
 
 
 def test_a_request_leaves_a_held_list_for_approve_and_shows_no_page_text_between_them(world):
@@ -619,3 +619,11 @@ def test_a_spec_folder_that_asks_into_a_variable_passes_and_needs_the_permission
     assert appspec.main([str(wrong), "--state-dir", str(tmp_path)]) == 1 and "expected the app to 'ask something else'" in capsys.readouterr().err
     nothing = write(tmp_path / "nothing", **{"tests.spec": "<5> | 5 C\n"})
     assert appspec.main([str(nothing), "--state-dir", str(tmp_path)]) == 1 and "no quiet read or request waits for an answer" in capsys.readouterr().err
+
+
+def test_the_requests_line_shows_how_many_refusals_in_a_row_one_line_stands_for(world):
+    from tmk.brainservice import Entry
+    w = world(FakeBrain("b", []))
+    w.ck.brain_service._log.append(Entry(0.0, "ticker", False, "again", state="finished", outcome="refused: 30 requests in an hour", kind="budget", count=7))
+    w.ck.submit(":requests")
+    assert "7 x refused: 30 requests in an hour" in texts(w.ck, "output")[-1]

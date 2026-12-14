@@ -402,7 +402,7 @@ def test_a_folder_says_its_hosts_only_when_it_asks_and_no_other_file_can(counter
     edit(counter, "app.toml", 'write = ["/tmp"]', 'write = ["/tmp"]\nhosts = ["wttr.in"]')      # an app that does not ask has no use for hosts: they are left out, nobody is asked about them
     assert "hosts" not in load(counter, P.DEV).definition and load(counter, P.DEV).hosts == ()
     edit(counter, "app.toml", 'hosts = ["wttr.in"]', "ask = true")
-    assert load(counter, P.DEV).definition["hosts"] == []                         # an app that asks and names no host fetches nothing unattended
+    assert load(counter, P.DEV).definition["hosts"] == []                         # an app that asks and names no host fetches nothing at all (an empty list is no host, not "none named")
     edit(counter, "app.toml", "\nask = true", '\nask = true\nhosts = ["wttr.in", "Open-Meteo.com."]')
     assert load(counter, P.DEV).definition["hosts"] == ["wttr.in", "open-meteo.com"]
     for file in ("handlers.toml", "state.toml", "data.toml"):

@@ -574,3 +574,43 @@ def test_the_log_shows_one_defanged_scrubbed_line_of_each_request_and_forget_emp
     assert svc.log() == [] and wait_for(lambda: svc.active() == {})
     svc.close()
     assert inbox.replies == []
+
+
+# ---- review fixes (#68) -----------------------------------------------------------------------------------------------------------------
+def test_the_end_of_the_longest_message_the_format_allows_reaches_the_brain(make):
+    brain = FakeBrain("b", [reply(say="ok")])
+    text = "A" * (S.MESSAGE_MAX - 40) + "THE-END-OF-IT"
+    ask(make(brain), text=text)[0].get()
+    prompt = brain.calls[0][1]
+    assert "THE-END-OF-IT" in prompt and "more characters" not in prompt
+
+
+def test_the_log_names_every_host_a_redirect_led_through_and_none_it_refused(make):
+    web = Web(**{PAGE: "http://other.example/there", "http://other.example/there": "http://third.example/x", "http://third.example/x": Resp(body=b"22")})
+    svc = make(FakeBrain("b", [reply(FETCH), reply(say="ok")]), web=web, access=access_to(web, "wx.example", "other.example", "third.example"))
+    ask(svc, hosts=("wx.example", "other.example"), attended=True)[0].get()
+    assert web.hops == ["wx.example", "other.example"] and svc.log()[0].hosts == ("wx.example", "other.example")      # third.example was refused: the app names no such host
+
+
+def test_an_empty_list_of_hosts_is_no_host_at_all_even_for_a_click_and_none_at_all_is_any_the_user_allowed(make):
+    web = Web(**{PAGE: Resp(body=b"22")})
+    access = access_to(web, "wx.example")
+    refused = ask(make(FakeBrain("b", [reply(FETCH)] * 3), web=web, access=access), hosts=(), attended=True)[0].get()
+    assert web.hops == [] and refused.text is None and "has to name wx.example in its hosts (add it under [permissions] hosts)" in refused.problem
+    ok = ask(make(FakeBrain("b", [reply(FETCH), reply(say="22")]), web=web, access=access), hosts=None, attended=True)[0].get()
+    assert ok.text == "22" and web.hops == ["wx.example"]
+
+
+def test_refusals_of_one_client_in_a_row_for_one_reason_are_one_log_line_with_a_count(make, monkeypatch):
+    monkeypatch.setattr(S, "UNATTENDED_PER_CLIENT", 1)
+    svc = make(FakeBrain("b", [reply(say="ok")] * 20))
+    assert ask(svc, client="a")[0].get().text == "ok"
+    for _ in range(5):
+        svc.clock.now += 1
+        assert "requests in an hour" in ask(svc, client="a", text="again")[0].get().problem
+    svc.clock.now += 600
+    assert "requests in an hour" in ask(svc, client="a")[0].get().problem      # the minutes in the sentence moved: still one reason
+    ask(svc, client="b")[0].get()      # a request that is taken breaks the row
+    for _ in range(2):
+        assert "requests in an hour" in ask(svc, client="a")[0].get().problem
+    assert [(e.client, e.count, e.outcome[:8]) for e in svc.log()] == [("a", 1, "ok"), ("a", 6, "refused:"), ("b", 1, "ok"), ("a", 2, "refused:")]

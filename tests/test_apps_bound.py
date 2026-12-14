@@ -134,7 +134,7 @@ def of_requests(expr, most=20):
     condition is the work too), a timer whose handler makes eight requests at the limits of a message (five values of 8,192 characters, four files), and replies
     and failures whose `with` values are the work. As many steps for each handler as 64 KB hold."""
     work = f"=({chain_of(expr)}) if {HIDDEN} else 0"
-    ask = {"ask": "{t}{t}{t}{t}{t}", "into": "o", "attach": ["=upper(slice(t, 0, 400))"] * 2 + ["/a/b"] * 2, "reply": {"on": "back", "with": [work, work]}, "failed": {"on": "oops", "with": [work, work]}}
+    ask = {"ask": "{t}{t}{t}{t}{t}", "into": "o", "attach": ["=upper(slice(t, 0, 150))"] * 2 + ["/a/b"] * 2, "reply": {"on": "back", "with": [work, work]}, "failed": {"on": "oops", "with": [work, work]}}
     for steps in range(most, 0, -1):
         d = {"title": "R", "state": {n: BIG[n] for n in used(expr) | {"t"}} | {"out": 0, "o": ""}, "tick": 250, "keys": {"g": ["ask8"]},
              "on": {"work": {"do": [{"set": {"out": work}}] * steps}, "ask8": {"do": [ask] * 8},
@@ -307,9 +307,9 @@ def test_the_trial_of_an_app_that_asks_everywhere_stays_in_its_bound():
 def test_eight_requests_at_the_limits_of_a_message_take_a_fraction_of_the_budget():
     """The biggest request an app can make, eight times in one call: five values of 8,192 characters cut to 32,000 in all, four files, and the callbacks."""
     big = {"title": "M", "state": {"t": T, "o": ""}, "keys": {"g": ["go"]},
-           "on": {"go": {"do": [{"ask": "{t}{t}{t}{t}{t}", "into": "o", "attach": ["/a/b", "/a/c", "='/a/' + slice(t, 0, 400)", "/a/d"], "reply": {"on": "back"}}] * 8}, "back": {"args": ["text"], "do": []}},
+           "on": {"go": {"do": [{"ask": "{t}{t}{t}{t}{t}", "into": "o", "attach": ["/a/b", "/a/c", "='/a/' + slice(t, 0, 150)", "/a/d"], "reply": {"on": "back"}}] * 8}, "back": {"args": ["text"], "do": []}},
            "view": [{"type": "text", "text": "=o"}]}
     inst, asked = A.Instance("m", big), []
     spent = cpu(lambda: asked.extend(inst.event(0, key="g")))
-    assert len(asked) == 8 and all(len(fx.text) == 32_000 and len(fx.attach) == 4 and len(fx.attach[2]) == 403 for fx in asked)
+    assert len(asked) == 8 and all(len(fx.text) == 32_000 and len(fx.attach) == 4 and len(fx.attach[2]) == 153 for fx in asked)
     assert spent < X.CPU_SECONDS / 10, spent
