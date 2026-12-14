@@ -427,7 +427,7 @@ built dice (dice)
   do what they say. Packs are not signed: read the sources. What a pack's tool prints counts as text from the web.
 - **Delete, rename and overwrite grown commands:** `:rm-cmd NAME` deletes one and frees its name at once, `:mv-cmd OLD NEW` renames one (into a name
   that `:rm-cmd` just freed too), and a brain does the same when you type it ("delete htop and rename htop2 to htop" is one answer: both happen, or neither).
-  Asking a brain to change a command rebuilds it under the same name; a brain changes only commands you name in your own line. The kernel's own commands can never be touched. Reflexes that ran a changed
+  Asking a brain to change a command rebuilds it under the same name; on a line you typed a brain may change any grown command ("clean up the tools I don't need"), never from a button, and the answer says that `:undo` takes it back. The kernel's own commands can never be touched. Reflexes that ran a changed
   command are forgotten, and pinned UIs follow a rename. `:undo` takes any of these back.
 - **Keys:** Up/Down history (from the first and last line of a longer text), Ctrl+R search, Tab completion. Ctrl+C cancels the running turn and rolls the kernel back.
 - **Function keys** (`--tui`, listed in the bottom bar, also clickable): F1 help, F2 stats, F3 canvas (the UIs drawn so far and your pins),
@@ -505,7 +505,7 @@ view, a little state and what each click or key does. Three ship with tmk-os and
   the window does, so the keys an app declares (the calculator's Enter) still reach it. New windows open over the canvas half, in free room beside the open ones.
   A window keeps the size you gave it when the page goes narrow and wide again.
 - **Ask a brain:** `make me an app called disk that shows how full / is, with a refresh button` is a typed request like any other. A brain may
-  make, replace or remove an app, open one, change the keys, the layout and the look, and click, type and test in the window of an app you named (`use`), only on a line you typed (never from a button or an app),
+  make, replace or remove an app, open one, change the keys, the layout and the look, and click, type and test in an open window of an app (`use`; it opens a closed one), only on a line you typed (never from a button or an app),
   and what it wants to change shows first when web text shaped it (`:approve`). `:rm-app NAME` removes one with its keys.
 - **Write one yourself:** an app can be a folder of small commented files that stays its source: `:app examples/apps/counter` checks it, runs its tests and
   installs it, and after an edit the same line updates the open window. Its `tests.spec` clicks buttons, sends forms and clicks, opens and toggles table rows and tree items by their hidden ids. The guide is [examples/apps](examples/apps/README.md).
