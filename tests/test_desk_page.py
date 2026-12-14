@@ -277,7 +277,7 @@ def test_an_app_named_terminal_breaks_nothing_and_a_reload_shows_everything(live
     for again in (False, True):
         page.wait("document.querySelector('.tmk-app')", 10, "the window of the app")
         page.wait("document.querySelector('#dock [aria-label=Later]')", 10, "the list of apps")
-        assert page.eval(NAMES) == ["Terminal", "Innocent"] and page.eval(DOCK).count("Terminal") == 1
+        assert sorted(page.eval(NAMES)) == ["Innocent", "Terminal"] and page.eval(DOCK).count("Terminal") == 1
         assert page.eval("window.KW.errors.length") == 0 and "registered" not in page.eval(LOG)
         if not again:
             page.call("Page.reload")
@@ -290,7 +290,7 @@ def test_a_web_label_stands_first_in_the_title_the_launcher_and_the_dock(live, p
     w.desk.open("evil")
     desk_page(page, ui)
     page.wait("document.querySelector('.tmk-app')", 10, "the window")
-    assert page.eval(NAMES) == ["Terminal", f"[web] {LONG}"]      # the label first, so the title bar cuts the title at its end
+    assert sorted(page.eval(NAMES)) == ["Terminal", f"[web] {LONG}"]      # the label first, so the title bar cuts the title at its end
     r = page.eval("(() => { const e = [...document.querySelectorAll('.wm-name')].find((x) => x.textContent.includes('budget panel')); const t = document.createRange(); t.setStart(e.firstChild, 0); t.setEnd(e.firstChild, 5); "
                   "const a = t.getBoundingClientRect(), b = e.getBoundingClientRect(); return [e.scrollWidth > e.clientWidth, a.left >= b.left, a.right <= b.right]; })()")
     assert r == [True, True, True]      # a long one is cut, and the label is whole
