@@ -160,7 +160,7 @@ def test_a_cancel_is_looked_for_between_words_and_a_size_needs_a_size_to_go_back
 
 
 def test_the_window_is_free_again_when_putting_the_size_back_fails(world):  # noqa: F811
-    w = life_world(world, FakeBrain("b", []))
+    w = life_world(world, FakeBrain("b", []), frontend=False)      # (no frontend draws: the app is told a size and nothing else)
     w.desk.resize(w.wid, 66, 35)
     calls, real = [], inst(w).resized
 
@@ -212,10 +212,11 @@ def test_fits_comes_from_the_report_of_the_terminal_in_the_words_of_the_app_acti
     v.desk.resize(v.wid, 66, 35)
     with v.desk.using("life", Trust.MODEL, lambda s: None) as win:
         assert appspec.play_lines(win, ["[Pause] | fits", "fits"], win.wait) == (2, 2, [])
-        assert "cannot be known here" in appspec.play_lines(win, ["{size 40x20} | fits"], win.wait)[2][0]      # the window was not resized
     u = life_world(world, FakeBrain("b", []), frontend=False)
+    u.desk.resize(u.wid, 66, 35)
     with u.desk.using("life", Trust.MODEL, lambda s: None) as win:
         assert "cannot be known here" in appspec.play_lines(win, ["[Pause] | fits"], win.wait)[2][0]       # no report: the browser
+        assert "cannot be known here: {size} told the app a size" in appspec.play_lines(win, ["{size 40x20} | fits"], win.wait)[2][0]      # and none draws it at that size
 
 
 def test_twenty_lines_are_allowed_and_lines_with_no_expected_side_are_setup_when_another_has_one(world):  # noqa: F811
@@ -274,7 +275,7 @@ def test_a_line_with_no_expected_side_tells_what_changed_and_asks_for_a_round_an
 
 
 def test_the_size_is_told_to_the_app_and_comes_back_a_real_wait_ends_at_ctrl_c_and_the_users_hand_works_during_it(world):  # noqa: F811
-    w = life_world(world, FakeBrain("b", [reply(use("{size 40x20} wait 10"))]))
+    w = life_world(world, FakeBrain("b", [reply(use("{size 40x20} wait 10"))]), frontend=False)
     del w.ck._pause                                                                      # the real wait of the turn
     w.desk.resize(w.wid, 66, 35)
     assert inst(w).size == (66, 35) and "cols 66" in w.text(w.wid)

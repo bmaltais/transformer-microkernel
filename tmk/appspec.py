@@ -362,12 +362,19 @@ def _click(app, frame, label):
     return app.event(frame["rev"], block=found[0][0]["id"], item=found[0][1]), ""
 
 
+class Cant(ValueError):
+    """The open window cannot have the room a `{size}` asked for: the word fails, the lines after it go on."""
+
+
 def _size(app, text):
     """`{size 60x20}`: the window's body is that many columns and rows, as the frontend would say (the instance runs `resized`, unless it ran with this size already)."""
     m = re.fullmatch(r"([0-9]{1,4})x([0-9]{1,4})", text.strip())
     if not m or not all(1 <= int(n) <= A.SIZE_MAX for n in m.groups()):
         return [], f"is {{size COLSxROWS}} with each from 1 to {A.SIZE_MAX}, such as {{size 60x20}}"
-    return app.resized(int(m[1]), int(m[2])), ""
+    try:
+        return app.resized(int(m[1]), int(m[2])), ""
+    except Cant as e:
+        return [], str(e)
 
 
 def _row(app, frame, word):
