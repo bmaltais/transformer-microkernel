@@ -146,7 +146,6 @@ def test_every_state_that_waits_for_the_user_keeps_the_bar_quiet(tmp_path, state
 def real(tmp_path_factory):
     """A real cockpit on a real runtime, with a tool that deletes and files that have awkward or web-labelled names."""
     d = tmp_path_factory.mktemp("real")
-    os.environ["XDG_CACHE_HOME"] = str(d / "xdg")
     ck = C.open_cockpit(types.SimpleNamespace(state_dir=str(d / "s"), brains=None, net=False, net_allow=[]))
     rt = ck.runtime
     assert rt.build("wipe_it", 'int wipe_it(int c, char **v) { unlink("/notes/a"); return 0; }', "wipe_it")["ok"]
