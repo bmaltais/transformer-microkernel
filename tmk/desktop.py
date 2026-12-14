@@ -116,6 +116,7 @@ class _Win:
         self.timers = []                               # [index of the `every` trigger, seconds, next time] of each, on the desktop's monotonic clock
         self.gone = []                                 # effects of requests that ended in a reload that is being taken back: the app is told after it
         self.want, self.sizing = None, False           # the newest body size not applied yet, and whether a call of `resize` is applying one (under Desktop._lock)
+        self.touched = 0                               # when the user last used it (`Desktop._touch`: opened, raised or clicked)
         self.report = None                             # how the terminal says it drew the window (`Desktop.drew`), in memory only
         self.using = None                              # while a brain's `use` works the window: its `_Using` (`named` is the list of what the app asks, `_apply`), else None
         self.out, self.fails = [], 0                   # the requests this window has out (`_Out`, oldest first, under Desktop._rlock); failures in a row that were answered by asking again
@@ -186,7 +187,7 @@ class _Using:
 
     def resized(self, cols, rows):
         self.step()
-        if self._old is None:
+        if self._old is None and not self._until(lambda: self._inst.size, self._pause):      # (a window opened a moment ago: its frontend tells its size as it draws it)
             raise ValueError("no frontend has told the size of the window yet, so a size told to the app could not be taken back")
         if self.sized is None:
             self._old = self._inst.size      # (the user may have changed it since the action began)
@@ -280,7 +281,7 @@ class Desktop:
         self._seen = (ui.generation, style.generation)
         self._known = {n: e.definition for n, e in ui.apps().items()}      # app -> its definition at the last sync
         self._changed = set()                                             # the apps whose definition this session changed (a fault may send them back)
-        self._last, self._synced = "ui", 0.0
+        self._last, self._synced, self._used = "ui", 0.0, 0      # (`_used`: the count that stamps `_Win.touched`)
         self._wake, self._thread = threading.Event(), None
         self._drawn, self._draws = threading.Condition(self._lock), 0      # told when a drawing comes; how many frontends report them
         cockpit.brain_service.on_change = self._busy_changed
@@ -407,6 +408,8 @@ class Desktop:
                     self._n += 1
                     win.id = f"w{self._n}"
                     self._wins[win.id] = win
+            if win.kind == "app":
+                self._touch(win)
         try:
             if new and win.kind == "app":
                 self._apply(win, effects, True)      # the app's first reads, with the sync lock let go
@@ -556,6 +559,17 @@ class Desktop:
             w = self._wins.get(win)
         return w.inst.shown()[0] if w and w.kind == "app" else None
 
+    def _touch(self, w):
+        with self._lock:
+            self._used += 1
+            w.touched = self._used
+
+    def last_used(self):
+        """The name of the open app window that was opened, raised or clicked last, or ''."""
+        with self._lock:
+            last = max((w for w in self._wins.values() if w.kind == "app"), key=lambda w: w.touched, default=None)
+        return last.name if last else ""
+
     def names(self):
         """The names of the apps that have a window open."""
         with self._lock:
@@ -622,6 +636,7 @@ class Desktop:
         if w.kind == "card":
             return self._turns(w, [functools.partial(self.cockpit.ui_event, w.uid, block, item, values)])
         w.fails = 0      # the user's own hand: a retry loop that was stopped may ask again
+        self._touch(w)
         self._after(w, w.inst.event(rev, block=block, item=item, key=key, values=values, act=act), hand=True)
 
     def resize(self, win, cols, rows, temp=False):

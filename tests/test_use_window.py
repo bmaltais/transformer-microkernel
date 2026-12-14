@@ -98,11 +98,11 @@ def test_the_trust_goes_both_ways_the_turn_lowers_the_window_before_the_event_an
 
 
 def test_a_refused_use_does_nothing_at_all(world):  # noqa: F811
-    brain = FakeBrain("b", [reply(use("[Pause]", "[Arm]", "{size 40x20}")), reply(say="ok"), reply(use("[Arm]", "{size 40x20}")), reply(say="ok")])
+    brain = FakeBrain("b", [reply(use("[Pause]", "[Arm]", "{size 40x20}", name="nope")), reply(say="ok"), reply(use("[Arm]", "{size 40x20}")), reply(say="ok")])
     w = life_world(world, brain)
     before = (inst(w).state, inst(w).size, inst(w).frame()["rev"])
-    assert w.ck.submit("do something else")["ok"]                                    # the line does not name the app
-    assert "no open window of life" in brain.calls[1][1] and (inst(w).state, inst(w).size, inst(w).frame()["rev"]) == before
+    assert w.ck.submit("do something else")["ok"]                                    # there is no such app: nothing is opened or done
+    assert "there is no app nope" in brain.calls[1][1] and w.desk.names() == {"life"} and (inst(w).state, inst(w).size, inst(w).frame()["rev"]) == before
     w.ck.app_event("ask", "do it", Trust.LOCAL, "life")                              # a request of an app is no line of the user's
     assert "only on a line the user typed" in brain.calls[3][1] and (inst(w).state, inst(w).size, inst(w).frame()["rev"]) == before
     held = life_world(world, FakeBrain("b", [reply(use("[Arm]"))]))

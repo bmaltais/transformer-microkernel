@@ -162,9 +162,9 @@ class _Dir(Node):
         return sorted(((n, k) for n in self.list() if (k := self.lookup(n)) and k.id > after), key=lambda p: p[1].id)
 
 
-def mount(vfs, see, source, note):
+def mount(vfs, see, source, note, known=frozenset):
     """The folder /sys/ui for `vfs`: `see()` the names of the windows that may be read, `source(name)` the (report, frame, trust) of an open window, `note(trust, name)`
-    called when a file gives its text to a reader."""
+    called when a file gives its text to a reader, `known()` the installed apps: one of them that is not open has the files too, and they say how to open it."""
     def block_ids(name):
         frame = source(name)[1]
         return [str(b["id"]) for b in frame["blocks"] if b["type"] != "pane"] if frame else []
@@ -174,8 +174,8 @@ def mount(vfs, see, source, note):
             def make():
                 report, frame, trust = source(name) if name in see() else (None, None, None)
                 if frame is None:
-                    return "", None
+                    return f"{name} is not open: open_app it first (a `use` of it opens it)\n", None
                 return (layout(report, frame) if file == "layout" else screen(frame, int(file[7:]) if file != "screen" else None) or ""), trust
             return _File(vfs, make, lambda low: note(low, name))
-        return _Dir(vfs, lambda: ["layout", "screen", *(f"screen.{i}" for i in block_ids(name))] if name in see() else [], kid)
-    return _Dir(vfs, lambda: sorted(see()), app)
+        return _Dir(vfs, lambda: ["layout", "screen", *(f"screen.{i}" for i in block_ids(name))] if name in see() else ["layout", "screen"] if name in known() else [], kid)
+    return _Dir(vfs, lambda: sorted(see() | known()), app)
