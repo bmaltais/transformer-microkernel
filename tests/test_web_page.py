@@ -1318,7 +1318,7 @@ def tree_site(site, page, width=1100, height=700, **kw):
 
 
 def test_a_tree_in_a_narrow_left_pane_is_a_tree_with_levels_open_state_selection_icons_and_one_tab_stop(site, page):
-    w, wid, log = tree_site(site, page)
+    _w, wid, _log = tree_site(site, page)
     rows = tree_rows(page, wid)
     assert rows[:6] == [["src", 1, "true", "false", -1], ["app", 2, "true", "false", -1], ["main", 3, None, "true", 0], ["util", 3, None, "false", -1], ["lib", 2, None, "false", -1],
                         ["f0", 2, None, "false", -1]], rows[:6]              # the selected row has the tab stop, and no leaf has aria-expanded
@@ -1336,7 +1336,7 @@ def test_a_tree_in_a_narrow_left_pane_is_a_tree_with_levels_open_state_selection
 
 
 def test_a_click_on_the_arrow_toggles_one_on_the_rest_of_the_row_acts_and_what_the_app_closes_leaves_the_page(site, page):
-    w, wid, log = tree_site(site, page)
+    _w, wid, log = tree_site(site, page)
     def row(label):
         return f".win[data-win={wid}] .tn:nth-child({[r[0] for r in tree_rows(page, wid)].index(label) + 1})"
     r = page.rect(row("app") + " .tw")
@@ -1365,7 +1365,7 @@ def test_a_click_on_the_arrow_toggles_one_on_the_rest_of_the_row_acts_and_what_t
 
 
 def test_the_keys_of_a_tree_in_the_page_are_those_of_the_wai_aria_pattern_and_moving_asks_nothing(site, page):
-    w, wid, log = tree_site(site, page)
+    _w, wid, log = tree_site(site, page)
     page.eval(f"document.querySelector('.win[data-win={wid}] .tn.sel').focus()")      # (what Tab does: the one tab stop is on the selected row)
     assert on_row(page) == "main"
     for key, want in (("ArrowUp", "app"), ("ArrowDown", "main"), ("Home", "src"), ("End", "docs"), ("ArrowUp", "f11"), ("Home", "src")):
@@ -1412,7 +1412,7 @@ def test_the_keys_of_a_tree_in_the_page_are_those_of_the_wai_aria_pattern_and_mo
 def test_enter_and_a_click_toggle_a_parent_in_a_tree_with_no_on_click(site, page):
     d = trees_app()
     del d["view"][1]["on_click"]
-    w, wid, log = tree_site(site, page, view=d["view"])
+    _w, wid, log = tree_site(site, page, view=d["view"])
     assert [r[3] for r in tree_rows(page, wid)][:2] == [None, None]           # nothing to select: no aria-selected
     page.eval(f"document.querySelectorAll('.win[data-win={wid}] .tn')[2].focus()")
     page.key("Enter")
@@ -1428,7 +1428,7 @@ def test_enter_and_a_click_toggle_a_parent_in_a_tree_with_no_on_click(site, page
 
 
 def test_a_live_update_keeps_a_trees_focus_cursor_scroll_and_rows(site, page):
-    w, wid, log = tree_site(site, page, 1100, 420)
+    w, wid, _log = tree_site(site, page, 1100, 420)
     tree = f".win[data-win={wid}] .tree"
     page.eval(f"document.querySelector('{tree}').scrollTop = 80")
     page.eval(f"[...document.querySelectorAll('{tree} .tn')].find((r) => r.textContent === 'f3').focus()")

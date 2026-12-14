@@ -1382,3 +1382,72 @@ def test_host_problem_is_the_one_reading_url_problem_and_net_allow_share():
     for gate, url in ((strict, "http://a.example/x"), (strict, "http://c.example/x"), (Gate(P.OFFLINE), "http://a.example/"), (Gate(P.DEV), "https://x.example")):
         assert gate.url_problem(url) == gate.host_problem(url.split("//")[1].split("/")[0])
     assert Gate(P.OFFLINE).net_problem() and not Gate(P.DEV).net_problem()
+
+
+# ---- the question window: an answer is a typed line bound to its question (Cockpit._ask_user) -----------------------------------------------------------
+def asks(ck):
+    return [e for e in ck.events() if e["type"] == "ask"]
+
+
+def test_a_hold_is_put_to_the_user_as_an_ask_event_with_a_brief_a_why_the_details_and_two_answers_and_its_long_text_carries_the_number(make):
+    ck, _rt, _ = tainted(make, evil("rm victim"))
+    ck.submit("summarise it")
+    [ev] = asks(ck)
+    assert ev["q"] == 1 and ev["why"] == "A web page read in this request may have shaped it." and ev["brief"] == ["run: rm victim"] and ev["details"] == "run: rm victim"
+    assert ev["answers"] == [["Run it", ":approve"], ["Don't", ":no"]]
+    assert [e["q"] for e in ck.events() if e.get("cmd") == "held"] == [1] and ck._qid == 1
+
+
+def test_an_answer_with_the_number_of_the_question_that_waits_answers_it_and_the_window_is_told_to_close(make):
+    ck, rt, _ = tainted(make, evil("rm victim"))
+    ck.submit("summarise it")
+    assert ck.submit(":approve", (), ask=1)["ok"] and rt.calls[-1] == "rm victim" and ck._qid == 0
+    assert [e["q"] for e in asks(ck)] == [1, 0]
+
+
+def test_an_answer_to_an_older_question_does_nothing_and_leaves_the_question_that_waits(make):
+    ck, rt, _ = tainted(make, evil("rm victim"), more(fetch()), evil("rm two"))
+    ck.submit("summarise it")
+    ck.submit("echo hi")                                    # the first question ends
+    ck.submit("summarise it again")                         # a second one
+    assert ck._qid == 2 and len(ck._held) == 1
+    n = len(ck.events())
+    assert ck.submit(":approve", (), ask=1) is None and ck.submit(":approve", (), ask=7) is None and ck.submit(":no", (), ask=1) is None
+    assert len(ck.events()) == n and ck._qid == 2 and len(ck._held) == 1 and "rm victim" not in rt.calls and "rm two" not in rt.calls
+    assert ck.submit(":approve", (), ask=2)["ok"] and rt.calls[-1] == "rm two"
+
+
+def test_no_drops_what_was_held_asks_no_brain_and_any_other_line_closes_the_window(make):
+    ck, rt, brain = tainted(make, evil("rm victim"), evil("rm again"))
+    ck.submit("summarise it")
+    assert ck.submit(":no", (), ask=1)["ok"] and not ck._held and ck._qid == 0 and len(brain.calls) == 2 and "rm victim" not in rt.calls
+    assert not ck.submit(":approve")["ok"] and [e["q"] for e in asks(ck)] == [1, 0]
+    ck, rt, _ = tainted(make, evil("rm victim"))
+    ck.submit("summarise it")
+    ck.submit("echo hi")
+    assert [e["q"] for e in asks(ck)] == [1, 0] and ck._qid == 0
+
+
+def test_nothing_a_button_an_app_or_a_brain_can_do_answers_the_window_and_each_of_them_only_ends_it(make):
+    ck, rt, _ = tainted(make, evil("rm victim"))
+    ck.submit("summarise it")
+    ck._uis["u99"] = {"title": "t", "blocks": [{"type": "button", "label": "ok", "on_click": {"run": ":approve"}},
+                                              {"type": "button", "label": "no", "on_click": {"run": ":no"}}]}
+    ck._ui_trust["u99"] = Trust.MODEL
+    ck.ui_event("u99", 0)                                    # a button's run line is a kernel line, never the meta line
+    assert "rm victim" not in rt.calls and not ck._held and ck._qid == 0
+    ck.submit("summarise it again")
+    ck.app_event("run", ":approve", Trust.KEYBOARD, "evil")      # an app's step, even with the user's own trust
+    assert "rm victim" not in rt.calls and ck._qid == 0 and not ck._held
+
+
+def test_a_question_about_a_host_is_an_ask_event_with_the_words_it_reads_and_only_its_own_number_answers_it(tmp_path):
+    from test_net_question import FETCH, W, weather_brain
+    w = W(tmp_path, [weather_brain()])
+    assert w.ck.submit("weather in Paris")["ok"]
+    [ev] = asks(w.ck)
+    assert ev["answers"] == [["Once", "once"], ["Always", "always"], ["No", "no"]] and "wttr.in" in ev["brief"][0] and "not allowed" in ev["why"] and FETCH["url"] in ev["details"]
+    assert [e["q"] for e in w.ck.events() if e.get("cmd") == "net"] == [ev["q"]]
+    assert w.ck.submit("once", (), ask=ev["q"] + 1) is None and w.ck._net_q is not None and w.net.calls == []      # not this one
+    assert w.ck.submit("once", (), ask=ev["q"])["ok"] and w.net.calls and [e["q"] for e in asks(w.ck)] == [ev["q"], 0]
+    w.ck.close()
