@@ -60,7 +60,7 @@ from dataclasses import replace
 from typing import NamedTuple
 
 from . import apps as appdefs
-from . import composer, dialect, introspect, packs, ui_schema
+from . import composer, dialect, introspect, packs, ui_schema, uifiles
 from . import netaccess as NA
 from . import policy as P
 from .actions import TOOL_NAME, UI_KINDS, Action, parse_reply
@@ -130,6 +130,7 @@ PREVIEW_WAIT = 0.25                # seconds `beside_problem` waits for a quiet 
 COMMIT_WAIT = 2.0                  # seconds a turn waits for the commit of an idle pass that holds the turn lock (a few milliseconds)
 READ_WAIT = 0.1                    # seconds a request that attaches files waits for the turn lock before it looks at its cancel again
 QUIET_TOKENS = 4_000_000           # kernel tokens a quiet line of an app may use (about 80 ms): it holds the turn lock meanwhile
+DRAW_WAIT = 1.0                    # seconds the host waits for a frontend to draw the app a brain made or changed
 APP_CHARS = 12000                  # characters of the definitions of the apps a request names, in a prompt
 PACK_USAGE = "usage: :pack list   or   :pack add FILE (a pack file on this computer), then :pack add NAME   or   :pack remove NAME"
 PSEUDO = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "packs", "pseudo", "pseudo.c")
@@ -138,7 +139,7 @@ _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 # turn is a turn with fields of its own, so a field that a turn assigns and is not here would leak between the two. `tests/test_cockpit_beside.py` fails when
 # the cockpit assigns a field that is neither here nor named there as shared.
 _TURN_FIELDS = ("_answering", "_asked", "_asked_text", "_atts", "_beside", "_brain", "_cancel", "_causes", "_context", "_cur", "_fx", "_had", "_ran_low", "_rec",
-                "_res", "_said_q", "_trust", "_turn", "_turn_low", "_turn_thread", "_typed",
+                "_res", "_said_q", "_see", "_again", "_trust", "_turn", "_turn_low", "_turn_thread", "_typed",
                 "_last_ask", "_last_rx", "_logged")      # the last three: what the next line's correction looks at; a line beside must not change them
 _BESIDE_LOOKS = frozenset({"stats", "brains", "help", "layers", "memory", "reflexes", "pins", "notes", "apps"})      # the `:` lines (with no argument) that look and change nothing
 
@@ -277,6 +278,7 @@ If an action fails you get the exact error, and what already ran, which you must
 
 
 APP_ACTIONS = """ {"kind":"app","name":"tally","def":{...}}                  make or replace an app of the desktop (a window that is data) and open it; see Apps below. Only on a line the user typed
+ {"kind":"app","name":"tally","set":{"window.h":700,"view.1.columns":24}}   change a part of an app: paths and new values (null takes a key out)
  {"kind":"remove_app","name":"tally"}                        remove an app, with its keys
  {"kind":"open_app","name":"tally"}                          open an app that is installed
  {"kind":"desk","set":{"keys":{"f6":"app:tally"}}}           change the function keys (f2 to f9: app:NAME, pin:NAME, none; null puts one back), the layout or what opens at start
@@ -319,6 +321,13 @@ class _Hold(Exception):
 
 class _Refused(Exception):
     """The policy stops the turn (no brain may be asked, or the day's spend is used up); not a failure of a brain."""
+
+
+class _Private(str):
+    """The record of a line that read the text of a window while a local brain was asking: it goes no further than local brains (`_PRIVATE` for the others)."""
+
+
+_PRIVATE = "run: (read a window; what it showed stays with the local brain that read it)"
 
 
 class _Fail(Exception):
@@ -466,6 +475,7 @@ class Cockpit:
                                  credential=self.gate.credential) if trace is not None and reload is not None else None)
         self._hits = self._brain_calls = 0     # telemetry: reflex hits and brain.ask() calls
         self._typed = None                     # the line the user typed in this turn (None for a UI event): what a remember action may quote
+        self._see, self._again = frozenset(), False      # the apps whose window files (/sys/ui) this turn may read: those it made or was told of; whether a drawing needs the brain again
         self._had = frozenset()                # the grown commands there were when this turn began: what a brain may change only when the user named it
         self._last_rx = None                   # the reflex line the previous turn used or taught: an explicit correction drops it
         self._lock = threading.Lock()          # events and subscribers
@@ -739,6 +749,7 @@ class Cockpit:
             t0, ok, cancelled = time.monotonic(), False, False
             self._context = list(self._recent)[-6:]          # what the prompt shows as "recent turns": before this input
             self._typed, self._had, self._atts = None, frozenset(self.runtime.tools()), ()
+            self._see, self._again = frozenset(), False
             self._trust, self._ran_low, self._turn_low, self._causes = trust, Trust.KEYBOARD, Trust.KEYBOARD, []
             self._beside = aside
             if aside:      # a turn of its own beside the one that waits: nothing of that one is dropped, answered or corrected
@@ -898,6 +909,8 @@ class Cockpit:
     def _line(self, line, atts):
         text = self._typed = sanitize(line).strip()
         self._atts = tuple(atts)
+        if self.desktop is not None and not text.startswith(":"):      # a line the user typed: the windows are theirs (a `:` line is evolve, sleep, a pack: none reads them)
+            self._see = self.desktop.names()
         if self._answering is not None:      # the word that answers the question: no reflex, no correction, no trace of its own
             return self._answer_net(*self._answering)
         if "\n" in text and not atts:
@@ -1458,11 +1471,15 @@ class Cockpit:
         if vision and any(getattr(b, "remote", True) for b in brains):
             self._status("images are sent as they are: the secret check does not read pictures")
         ran = list(ran)
+        if self.desktop is not None and self._typed:      # a brain reads the windows of the apps this line names, and of the ones it makes: no other (`_seeing`)
+            self._see = frozenset(self._named_tools(text, self._context, frozenset(self.desktop.ui.apps())))
         teach = learn and self.reflexes is not None and not ran
         before = (self.runtime.cwd(), self.runtime.reflex_commands()) if teach else None
         reasons = []
         try:
             for i, brain in enumerate(brains):
+                if getattr(brain, "remote", True):      # what a local brain read of a window stays on this machine
+                    ran[:] = [_PRIVATE if isinstance(r, _Private) else r for r in ran]
                 ok, fail, cmds, shown = self._attempt(brain, task, text, atts, ran, fail)
                 if ok:
                     if teach:
@@ -1571,6 +1588,7 @@ class Cockpit:
     def _carry_out(self, ans, brain, ran):
         """Run one answer (parsed, secrets put back and validated again by the gate: the checks see what will run). Returns (the failure
         text for the brain or "", whether it wants to see the results, the Reply)."""
+        self._again = False
         reply, talk = ans.value, self._talks.get(brain.name)
         if talk is not None and (reply is None or not (reply.say or reply.actions)):      # else it says "cancelled" until every action ran
             talk.unfinished = UNFINISHED["failed"]
@@ -1588,7 +1606,8 @@ class Cockpit:
                     if group[0].kind in _TOOL_KINDS:
                         self._tool_group(group, ran, trust)
                     else:
-                        ran.append(self._perform(group[0], trust))
+                        done = self._perform(group[0], trust)
+                        ran.append(_Private(done) if not getattr(brain, "remote", True) and self._shows_window() else done)
                 except _Hold as h:     # a group is held whole, with everything after it
                     for later in groups[n + 1:]:     # :approve would run those too: one that names no command of the user's is refused now, not held
                         if later[0].kind in _TOOL_KINDS:
@@ -1611,7 +1630,7 @@ class Cockpit:
             return self.gate.scrub(f.text), False, reply
         if talk is not None:
             talk.unfinished = ""
-        return "", reply.more, reply
+        return "", reply.more or self._again, reply
 
     def _net_on(self):
         """The network is on now (what the telemetry says): a Net, and with an access object, on and not closed by `:net off`."""
@@ -1630,10 +1649,11 @@ class Cockpit:
         apps = app_actions = ""
         if self.desktop is not None:
             app_actions = APP_ACTIONS
-            apps = f"Apps now: {', '.join(sorted(self.desktop.ui.apps())) or 'none yet'}. " + appdefs.REFERENCE + "\n"
+            apps = appdefs.REFERENCE + "\n"
         return SYSTEM.format(commands=", ".join(sorted(self.runtime.commands())), grown=", ".join(sorted(self.runtime.tools())) or "none yet",
                              example=TINY_C_EXAMPLE, writes=WRITES_EXAMPLE,
-                             ui=ui_schema.__doc__.strip(), net=net, remember=remember, apps=apps, app_actions=app_actions)
+                             ui=ui_schema.__doc__.strip(), net=net, remember=remember, apps=apps, app_actions=app_actions) + (
+            f"\nApps now: {', '.join(sorted(self.desktop.ui.apps())) or 'none yet'}." if self.desktop is not None else "")      # last: it changes, what is before it does not
 
     def _talk(self, brain):
         """The conversation with `brain` (made at its first question), or None: one-shot, or a brain that cannot keep one."""
@@ -2119,8 +2139,50 @@ class Cockpit:
         return changed, f"; {key.upper()} opens it" if desk.ui.keys().get(key) == f"app:{name}" else f"; {key.upper()} was taken"
 
     def _do_app(self, name, **a):
-        web = self._cur < Trust.MODEL      # text from the web shaped it: the app keeps that tag until one that was not replaces it
-        return self._ui_change(f"app {name} made" + (" (web)" if web else ""), lambda: self._install_app(name, a["def"], self._by(), web)[1], "app")
+        web, defn = self._cur < Trust.MODEL, a.get("def")      # text from the web shaped it: the app keeps that tag until one that was not replaces it
+        if defn is None:      # a change of a part: the same checks and the same trial as a whole definition (`_install_app`)
+            entry = self._desk().ui.apps().get(name)
+            if entry is None:
+                raise _Fail(f"app: there is no app {name} to change; make it with a whole def")
+            try:
+                defn, web = uifiles.patched(entry.definition, a["set"]), web or entry.web
+            except ValueError as e:
+                raise _Fail(f"app: {e}") from None
+        self._see |= {name}
+        return self._ui_change(f"app {name} made" + (" (web)" if web else ""), lambda: self._install_app(name, defn, self._by(), web)[1] + self._drawing(name), "app")
+
+    def _drawing(self, name):
+        """After an app was made or changed: what is wrong in how its window was drawn, one line for each with its path in the definition (the frontend's report,
+        waited for DRAW_WAIT seconds at most; none when no frontend draws). The brain is asked again by itself only then; all well: '' and no new round."""
+        report, frame, _ = self.desktop.seen(name, DRAW_WAIT)
+        bad = uifiles.problems(report, (frame or {}).get("error") or "")
+        if not bad:
+            return ""
+        self._again = True
+        self._status(f"{name}: {len(bad)} problem{'s' * (len(bad) > 1)} in how it was drawn: {self._brain} is asked to fix it")
+        return "; drawn" + (f" at {report['cols']}x{report['rows']}" if report else "") + ": " + "; ".join(bad)
+
+    # ---- the windows as files (tmk/uifiles.py) ---------------------------------------------------------------------------------------
+    def _seeing(self):
+        """The windows a file read on this thread may show now: the apps that this typed line was told of or made, and only on the thread of a turn. A callback, a
+        mini-app, an app's own read, sleep and `:evolve` have none, and every other name reads as not there."""
+        return self._see & self.desktop.names() if self.desktop is not None and self._turn_thread == threading.get_ident() else frozenset()
+
+    def _window_source(self, name):
+        report, frame, _ = self.desktop.seen(name)
+        return report, frame
+
+    def _window_trust(self, path):
+        """(the lowest trust of the windows that a read of `path` shows, the name of that window): web text in a window lowers the turn that reads it like a web file."""
+        parts = path.strip("/").split("/")
+        if parts[:2] != ["sys", "ui"] and parts not in ([""], ["sys"]):
+            return Trust.KEYBOARD, ""
+        names = parts[2:3] if parts[:2] == ["sys", "ui"] and len(parts) > 2 else sorted(self._seeing())
+        return min(((self.desktop.seen(n)[2] or Trust.KEYBOARD, n) for n in names if n in self._seeing()), default=(Trust.KEYBOARD, ""))
+
+    def _shows_window(self):
+        """The action that just ran read a file under /sys/ui."""
+        return bool(self._fx) and any(p == "/sys/ui" or p.startswith("/sys/ui/") for p in self._fx.reads)
 
     def _do_remove_app(self, name):
         return self._ui_change(f"app {name} removed", lambda: self._desk().remove_app(name, self._by()), "remove_app")
@@ -3035,6 +3097,8 @@ def open_cockpit(opts):
     from .style import StyleLayer
     from .uilayer import UILayer
     ck.desktop = Desktop(ck, UILayer(runtime.state, abi), StyleLayer(runtime.state, abi))
+    runtime.mount("/sys/ui", lambda vfs: uifiles.mount(vfs, ck._seeing, ck._window_source))      # what a brain reads of the windows it made (`cat /sys/ui/NAME/layout`)
+    gate.windows = ck._window_trust
     if getattr(opts, "sleep", 0):
         ck.start_sleep(opts.sleep)
     off = f"--net is ignored: the policy {gate.policy.name} forbids the network" if opts.net and net is None else None

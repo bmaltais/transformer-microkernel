@@ -231,6 +231,7 @@ class Runtime:
         self.pending = Pending(self.state.pending_path)
         self._tag = ""                      # UserFS.tag of the saved state the pending lines ran on
         self._npend = self._pend_tokens = 0
+        self.mounts = {}                    # path -> `make(vfs)`: the nodes this session's VFS has grafted on (`mount`); a new engine gets them again
         self.shell, self._repair = None, None     # _repair: (by, reason) of the next open's description of the tools (swap_tools)
         self._lockfd = lock_state(self.state)
         try:
@@ -246,6 +247,11 @@ class Runtime:
             if self.shell is not None:
                 self.shell.sh.kill()
             raise
+
+    def mount(self, path, make):
+        """Graft the node `make(vfs)` makes at `path` in the session's files (see `VFS.mount`), now and in every engine that is opened after this one."""
+        self.mounts[path] = make
+        self.shell.sh.vfs.mount(path, make(self.shell.sh.vfs))
 
     # ------------------------------------------------------------------ state dir
     def _release(self):
@@ -275,6 +281,8 @@ class Runtime:
                                    max_gen=ENGINE_MAX_GEN, repair=self._repair)
         self.shell.ledger.max_failures = 0   # nothing is ever "ready" to grow or optimize
         sh = self.shell.sh
+        for path, make in self.mounts.items():      # a new engine has a new VFS
+            sh.vfs.mount(path, make(sh.vfs))
         self._announce(sh.mounted, self.shell)
         self._ctx = self._base_ctx = sh.steps[-1]["context_tokens"] if sh.steps else (sh.mounted.get("context") or sh.boot["context"])
         self._publish_kernel()

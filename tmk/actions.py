@@ -43,9 +43,10 @@ TOOL_NAME = re.compile(r"[a-z][a-z0-9_]{0,11}")   # "<name>.tas" must fit the ke
 TOOL_REF = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,14}")   # a grown tool that exists already: what Runtime.build lets a tool be called; fullmatch
 _FIELDS = {"run": ("cmd",), "build": ("name", "source"), "ui": ("payload",), "persist": ("path", "text"), "fetch": ("url",),
            "remember": ("text",), "remove_tool": ("name",), "rename_tool": ("name", "to"),
-           "app": ("name", "def"), "remove_app": ("name",), "open_app": ("name",), "desk": ("set",), "style": ("set",)}
+           "app": ("name", "def|set"), "remove_app": ("name",), "open_app": ("name",), "desk": ("set",), "style": ("set",)}
 UI_KINDS = ("app", "remove_app", "open_app", "desk", "style")      # the apps, the keys and the look: the effect `ui`, and only on a line the user typed
 _OBJECTS = ("payload", "def", "set")
+_PATH = re.compile(r"[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*")
 _OPTIONAL = {"build": ("usage",)}
 
 
@@ -83,8 +84,10 @@ def validate(raw) -> Action:
     if not isinstance(raw, dict) or raw.get("kind") not in _FIELDS:
         raise ActionError(f"action kind must be one of {', '.join(_FIELDS)}")
     kind = raw["kind"]
+    if kind == "app" and "def" in raw and "set" in raw:
+        raise ActionError("app: give a whole 'def' or a 'set' of paths, not both")
     args = {}
-    for f in _FIELDS[kind]:
+    for f in (f if "|" not in f else "set" if "set" in raw else "def" for f in _FIELDS[kind]):      # an app is a whole `def` or a `set` of paths and their new values
         v = raw.get(f)
         if f in _OBJECTS and f != "payload" and not (isinstance(v, dict) and v):
             raise ActionError(f"{kind}: '{f}' must be a non-empty object")
@@ -127,12 +130,14 @@ def _ui_action(kind, args):
     body = args.get("def", args.get("set"))
     try:
         size = len(json.dumps(body, allow_nan=False)) if body is not None else 0
-        if size <= MAX_DOC and kind == "app":
+        if size <= MAX_DOC and kind == "app" and "def" in args:
             apps.validate_app(args["def"])
     except (ValueError, RecursionError) as e:     # an AppError, and a value that is not plain JSON
         raise ActionError(f"{kind}: {e}") from None
     if size > MAX_DOC:
         raise ActionError(f"{kind}: more than {MAX_DOC} characters")
+    if kind == "app" and "set" in args and not all(_PATH.fullmatch(p) for p in args["set"]):
+        raise ActionError("app: each key of 'set' is a path of keys and list indexes joined by dots, like view.1.columns")
 
 
 def parse_reply(text) -> Reply:
