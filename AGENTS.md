@@ -4,6 +4,23 @@
 it. Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) before changing the host side, [ROADMAP.md](ROADMAP.md) for where
 it is going, and [docs/RESEARCH.md](docs/RESEARCH.md) for the papers behind it.
 
+## Main principle: the OS changes itself
+tmk-os may change anything inside itself to do what it is asked: weights, tools, layers, and new layers. The answer to "it could break itself" is undo, not a
+rule that forbids it. Five limits stay fixed in the host, because undo does not help there: web text never gives orders; secrets never leave the machine;
+spending has a limit the user sets; nothing outside its own folder changes without the user; every self-change can be undone and the original system always starts.
+
+Do not add a rule that stops the OS from changing itself unless one of the five needs it. The older rules below that go further are being replaced step
+by step in #82, undo first: each stands until its step lands, so do not drop one in passing.
+
+## Layers first, minimal host
+The host is only the glue that lets the weights and their layers run. Before adding host code, ask in this order:
+1. Can a layer (`*.tmk`) or a grown tool do it? Then it goes there, where tmk can read, change, undo and evolve it.
+2. If not, what is the smallest general primitive the host must offer, so that a layer can do the rest? Prefer facts as files or data that any tool
+   can read over a new action, and leave the judgement (what is wrong, when to act, how often, the wording) to the layer.
+3. Only the five limits above stay in the host. A layer must not be able to loosen them.
+
+An issue or PR that adds host code says why a layer could not do it.
+
 ## Build and test
 ```bash
 uv sync && ./build.sh                       # kernel -> wasm32 -> weights + engine, into build-out/ (12 to 60 s)
