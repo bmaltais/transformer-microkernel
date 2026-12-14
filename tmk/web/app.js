@@ -136,7 +136,7 @@ function onEvent(ev) {
   switch (ev.type) {
     case "input":
       add("in", ...folded(ev.text), ev.attachments && ev.attachments.length ? h("span", { class: "att", text: `  [${ev.attachments.join(", ")}]` }) : null);
-      setBusy(true);
+      if (!ev.beside) setBusy(true);                   // a line beside a turn that waits for a brain (the server decides which may) is no turn of the bar
       break;
     case "output": {
       const bits = [ev.cmd, ev.tokens != null ? `${ev.tokens} tokens` : null, typeof ev.seconds === "number" ? `${ev.seconds.toFixed(2)} s` : null];
@@ -159,7 +159,7 @@ function onEvent(ev) {
       add("ui", `Canvas: ${ev.payload && ev.payload.title}`);
       break;
     case "status":
-      if (!busy) { add("note", ev.text); break; }      // outside a turn (a sleep pass says what it learned): a line of its own
+      if (!busy || ev.beside) { add("note", ev.text); break; }      // outside a turn (a sleep pass says what it learned), or of a line beside the turn that waits: a line of its own, the bar goes on
       if (!liveEl) liveEl = add("live", "");
       liveEl.textContent = ev.text;
       if (busy) { workText = ev.text; paintWorking(); }
@@ -168,7 +168,7 @@ function onEvent(ev) {
       add("err", ev.text);
       break;
     case "done":
-      setBusy(false);
+      if (!ev.beside) setBusy(false);
       if (ev.cancelled) add("note", "Cancelled.");
       else if (ev.ok === false) add("note", "The turn did not finish cleanly.");
       refreshState();
@@ -1015,7 +1015,6 @@ function insert(text) {                                        // at the caret, 
 async function send() {
   const typed = line.value;
   if (!typed.trim()) return;
-  if (busy) { note("A turn is running. Wait for it or press Stop.", true); return; }
   const text = expand(typed), n = chars(text);
   if (n > MAX_TEXT) { note(`A text can be at most ${MAX_TEXT.toLocaleString("en-US")} characters; this one has ${n.toLocaleString("en-US")}. Nothing was sent.`, true); return; }
   try {

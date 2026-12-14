@@ -158,3 +158,19 @@ def test_odd_events_never_raise_and_replayed_turns_use_events_only():
     ck.subs[0](None)
     s = m.snapshot()
     assert [x["kind"] for x in s["series"]] == ["other"] and s["series"][0]["label"] == "" and s["speed"] == []
+
+
+def test_a_line_beside_a_waiting_turn_is_a_short_turn_of_its_own_and_its_done_does_not_end_the_waiting_one():
+    ck = Fake()
+    m = Metrics(ck, clock=lambda: 100.0)
+    ck.emit("input", text="ask something")
+    ck.emit("status", text="b is working", working=True, brain="b", step=1)
+    ck.emit("input", text="ls", beside=True)                                 # the user's line, while the brain is asked
+    ck.emit("output", text="a", cmd="ls", tokens=10, seconds=0.2, beside=True)
+    ck.emit("done", ok=True, cancelled=False, seconds=0.2, beside=True)
+    assert m.snapshot()["turns"]["local"] == 1 and m.snapshot()["turns"]["brain"] == 0      # the line beside counted, the waiting turn is still open
+    ck.emit("output", text="b", cmd="echo hi", tokens=4, seconds=0.1)
+    ck.emit("done", ok=True, cancelled=False, seconds=3.0)
+    s = m.snapshot()
+    assert s["turns"] == {"local": 1, "brain": 1, "other": 0, "local_pct": 50} and [x["label"] for x in s["series"]] == ["ls", "ask something"]
+    assert {r["cmd"] for r in s["latency"]} == {"ls", "echo"}

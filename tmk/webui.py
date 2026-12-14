@@ -274,8 +274,8 @@ class WebUI:
         return fid
 
     def start_turn(self, fn, *args):
-        """Runs a turn in a thread. Waits `grace` seconds so a refusal (Busy, UIError) can still be answered as 409/400;
-        a turn still running after that is simply 202 and its outcome arrives as events."""
+        """Runs a turn in a thread. Waits `grace` seconds so a refusal (Busy, UIError) can still be answered as 409/400 (the cockpit says why: a line that
+        needs a brain waits for the turn that waits for one, and the page keeps its text); a turn still running after that is simply 202 and its outcome arrives as events."""
         box = {}
 
         def run():
@@ -291,7 +291,7 @@ class WebUI:
         t.join(self.grace)
         err = box.get("err")
         if isinstance(err, Busy):
-            raise HTTPError(409, "A turn is already running. Wait for it or press Stop.")
+            raise HTTPError(409, f"{str(err)[:1].upper()}{str(err)[1:]}. Wait for it or press Stop.")
         if isinstance(err, UIError):
             raise HTTPError(400, str(err))
         if err is not None:

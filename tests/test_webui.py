@@ -26,6 +26,7 @@ class FakeCockpit:
         self._events, self._subs, self._seq, self._lock = [], [], 0, threading.Lock()
         self.history, self.calls, self.running = ["ls", "cat notes"], [], False
         self.gate = None                       # set to an Event to hold a turn open
+        self.refusal = ""                      # set to a text: `submit` raises Busy with it (a line that may not run beside the turn that waits for a brain)
         self.router = type("R", (), {"scores": staticmethod(lambda: [{"brain": "fake", "task": "command", "passes": 3}])})()
 
     def emit(self, type_, **fields):
@@ -47,6 +48,8 @@ class FakeCockpit:
             return [e for e in self._events if e["id"] > since]
 
     def submit(self, line, attachments=()):
+        if self.refusal:
+            raise Busy(self.refusal)
         with self._lock:
             if self.running:
                 raise Busy("a turn is already running")
@@ -462,6 +465,18 @@ def test_serve_prints_the_url_and_stops_on_ctrl_c(fake, capsys, monkeypatch):
     webui.serve(fake, port=0)
     out = capsys.readouterr().out
     assert re.search(r"http://127\.0\.0\.1:\d+/#token=\S+", out) and fake._subs == []
+
+
+def test_a_refused_line_gets_the_cockpits_reason_in_the_409_and_the_page_keeps_its_text_and_ignores_the_events_of_a_line_beside(ui, fake):
+    """#34: the reason is the cockpit's (one decision, not a copy in the page); a line beside is no turn of the busy bar."""
+    fake.refusal = "a turn is waiting for a brain, and this line cannot run beside it: it needs a brain"
+    st, _, body = post(ui, "submit", {"line": "ask more"})
+    assert st == 409 and body["error"] == "A turn is waiting for a brain, and this line cannot run beside it: it needs a brain. Wait for it or press Stop."
+    fake.refusal = ""
+    js = (WEB / "app.js").read_text()
+    send = js[js.index("async function send()"):js.index("async function stop()")]
+    assert "if (busy)" not in send and 'setPrompt("")' in send and send.index("await api(") < send.index('setPrompt("")')     # sent first; the prompt is emptied only when the server took it
+    assert "if (!ev.beside) setBusy(true)" in js and "if (!ev.beside) setBusy(false)" in js and "!busy || ev.beside" in js
 
 
 def test_page_has_a_busy_indicator_and_the_script_drives_it_from_the_turn_events(ui):
