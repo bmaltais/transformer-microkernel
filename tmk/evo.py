@@ -14,13 +14,10 @@ next case sees the same state: one copy per candidate is enough, and the first d
 Fitness = the tokens of the judged lines. An optimization must save SAVING of the incumbent's. Verdicts of a candidate: brain (no usable answer),
 build (does not compile or does not install), output (a case differs), benchmark (right, but not cheap enough), won, lost.
 
-evo.tmk (EVO=5) is the lineage: per run the tool, per candidate brain, digest, tokens and verdict; the last KEEP_ENTRIES promotions also hold
-the journal entry before and after, which is all `undo` needs. It holds no task, example, trace line or output of its own, but the source of a tool
-in an entry may hold a value the user typed into a request (a brain copies what it is told).
-
-A promotion is written ahead: the run, with its before and after entries, is in evo.tmk (pending) BEFORE `swap_tools` installs anything, so a
-kill at any point leaves a tool that `undo` knows. At the next start a pending run is settled by comparing it with the live journal: the new
-version is there (an undoable promotion that was not fully checked: `unchecked`), or it is not (withdrawn)."""
+evo.tmk (EVO=5) is the lineage: per run the tool, per candidate brain, digest, tokens and verdict. It holds no task, example, trace line or output
+of its own. Putting a tool back is the history's: `swap_tools` writes the change ahead and settles it at the next start (tmk/history.py), and
+`:devolve` finds the change in history.tmk, so a kill at any point still leaves a tool that `:devolve` knows. A file made before history.tmk
+is set aside like any other the program cannot read."""
 
 from __future__ import annotations
 
@@ -28,6 +25,7 @@ import hashlib
 import re
 import threading
 import time
+from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import NamedTuple
@@ -36,6 +34,7 @@ from . import policy as P
 from .actions import ActionError, parse_reply
 from .brains import BrainError
 from .gate import Gate
+from .history import bare, digest
 from .jsonlayer import JsonLayer
 from .layers import LayerType
 from .manifest import Capability
@@ -50,14 +49,14 @@ NAME = "evo.tmk"
 MISSING = "/tmp/.nofile"       # a file that is not there
 TASK = "evolve"               # the scorecard's task type
 SAVING = 5                    # percent of the incumbent's tokens an optimization must save
-MAX_RUNS, KEEP_ENTRIES, MAX_CANDIDATES = 50, 3, 8
-MAX_ENTRY_BYTES = 3 << 20     # the entries kept with the lineage, in all (the file is at most 4 MiB)
+MAX_RUNS, MAX_CANDIDATES = 50, 8
 MAX_TRACE_CASES, MAX_FILE_CASES, FILE_MAX = 4, 2, 2048
 MAX_EXAMPLES, MAX_CMD = 8, 500
 GRACE = 5.0                   # seconds a brain that ignores a cancel is waited for
 VERDICTS = ("brain", "build", "output", "benchmark", "won", "lost")
-SUMMARY = ("Which brains tried to make which grown tool cheaper or to write a new one, with the tokens and the verdict of each, and what is needed "
-           "to put an evolved tool back. A tool's source may hold a value you typed. Private: never exported.")
+SUMMARY = "Which brains tried to make which grown tool cheaper or to write a new one, with the tokens and the verdict of each. Private: never exported."
+CAPABILITIES = (Capability("command", "evolution", ":evolution", "lists the tools brains tried to make cheaper"),
+                Capability("command", "devolve", ":devolve NAME", "puts the tool back as it was before its last evolution"))
 _TOOL = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,14}")
 _FENCE = re.compile(r"```[A-Za-z+]*[ \t]*\n(.*?)```", re.DOTALL)
 
@@ -112,14 +111,9 @@ def parse_request(text) -> Request:
 
 
 # ------------------------------------------------------------------ evo.tmk
-def _entry_ok(e):
-    return e is None or (isinstance(e, dict) and isinstance(e.get("name"), str))
-
-
 def _run_ok(r):
-    return (isinstance(r, dict) and set(r) == {"run", "time", "tool", "new", "promoted", "undone", "pending", "unchecked", "candidates", "before", "after"}
-            and type(r["run"]) is int and type(r["time"]) is int and isinstance(r["tool"], str) and len(r["tool"]) <= 15
-            and all(type(r[k]) is bool for k in ("new", "promoted", "undone", "pending", "unchecked")) and _entry_ok(r["before"]) and _entry_ok(r["after"])
+    return (isinstance(r, dict) and set(r) == {"run", "time", "tool", "new", "candidates"}
+            and type(r["run"]) is int and type(r["time"]) is int and isinstance(r["tool"], str) and len(r["tool"]) <= 15 and type(r["new"]) is bool
             and isinstance(r["candidates"], list) and len(r["candidates"]) <= MAX_CANDIDATES
             and all(isinstance(c, dict) and set(c) == {"brain", "digest", "tokens", "verdict"} and isinstance(c["brain"], str)
                     and len(c["brain"]) <= 100 and isinstance(c["digest"], str) and len(c["digest"]) <= 64
@@ -129,12 +123,6 @@ def _run_ok(r):
 def _valid(doc):
     return isinstance(doc, dict) and set(doc) == {"runs"} and isinstance(doc["runs"], list) and len(doc["runs"]) <= MAX_RUNS \
         and all(_run_ok(r) for r in doc["runs"])
-
-
-def installed(doc):
-    """One command per tool that an evolution put in and nobody took out: `:devolve NAME` puts it back as it was."""
-    names = dict.fromkeys(r["tool"] for r in doc["runs"] if r["promoted"] and not r["undone"])
-    return tuple(Capability("command", n, f":devolve {n}", "puts the tool back as it was before its last evolution") for n in names)
 
 
 def _empty():
@@ -240,13 +228,13 @@ def _trial(shadow, cancel):
         rt.close()
 
 
-def _bare(e):
-    """A journal entry without its generation, which is only its position."""
-    return {k: v for k, v in e.items() if k != "generation"}
-
-
 def _same_entries(a, b):
-    return [_bare(e) for e in a] == [_bare(e) for e in b]
+    return [bare(e) for e in a] == [bare(e) for e in b]
+
+
+def _first(entries, name):
+    """The entry the kernel runs for a tool: its first."""
+    return next((e for e in entries if e.get("name") == name), None)
 
 
 def _put(entries, name, entry):
@@ -256,6 +244,10 @@ def _put(entries, name, entry):
         return [e for e in entries if e.get("name") != name]
     first = next(i for i, e in enumerate(entries) if e.get("name") == name)
     return [entry if i == first else e for i, e in enumerate(entries)]
+
+
+def _why(name, new):      # what `swap_tools` is told when a winner is installed: `:devolve` takes back only the changes that carry exactly this text
+    return f"{'wrote' if new else 'evolved'} the tool {name}"
 
 
 def _digest(source):
@@ -309,10 +301,9 @@ class Evolution:
     def __init__(self, runtime, brains, router, trace, state, base_abi, system, gate=None):
         self.rt, self.brains, self.router, self.trace, self._system = runtime, list(brains), router, trace, system
         self.gate = gate or Gate()     # the dev profile: there is no ungated way to ask a brain
-        self._file = JsonLayer(state, NAME, LayerType.EVO, base_abi, _valid, _empty, SUMMARY, installed)
+        self._file = JsonLayer(state, NAME, LayerType.EVO, base_abi, _valid, _empty, SUMMARY, CAPABILITIES)
         self._doc, self.note = self._file.load()
         self._busy = threading.Lock()
-        self._settle()
 
     # -------------------------------------------------------------- run
     def run(self, request, cancel, status=None) -> Result:
@@ -386,7 +377,7 @@ class Evolution:
             if c.verdict == "won" and c is not winner:
                 c.verdict = "lost"
         run = self._new_run(request, incumbent, cands)
-        promoted, why = (False, "no candidate was both right and cheaper" if todo else "no brain gave a usable program") if winner is None else self._promote(run, request, incumbent, snap, winner, cases, cancel, say)
+        promoted, why = (False, "no candidate was both right and cheaper" if todo else "no brain gave a usable program") if winner is None else self._promote(request, incumbent, snap, winner, cases, cancel, say)
         if not promoted and winner is not None:
             winner.why, winner.noted = why, "its version won the trial but was not installed"
         self._record(run, cands)
@@ -575,9 +566,9 @@ class Evolution:
         c.verdict, c.why, c.detail = verdict, why, detail
 
     # -------------------------------------------------------------- promoting
-    def _promote(self, run, request, incumbent, snap, winner, cases, cancel, say):
+    def _promote(self, request, incumbent, snap, winner, cases, cancel, say):
         """(True, "") after the winner is installed and the live tools answered the cases the same; else (False, why) with every file as it was.
-        The run is in evo.tmk before anything is installed, and stays there when putting the old version back fails, so :devolve has it."""
+        The change is in history.tmk before anything is installed (`swap_tools`), and stays there when putting the old version back fails, so :devolve has it."""
         rt, name = self.rt, request.name
         if cancel.is_set():
             raise _Cancelled
@@ -585,21 +576,13 @@ class Evolution:
         if not _same_entries(live, snap):
             return False, "your tools changed while the brains were working, so nothing was installed"
         new = _put(live, name, winner.entry) if incumbent else [*live, winner.entry]
-        run.update(promoted=True, pending=True, after=winner.entry)
-        self._doc["runs"].append(run)
-        self._trim()
-        if err := self._write():
-            self._withdraw(run)
-            return False, f"the record of this evolution could not be written ({err}), so nothing was installed"
         say(f"installing {winner.brain.name}'s version")
         try:
-            res = rt.swap_tools(new, by=f"brain:{winner.brain.name}", reason=f"{'evolved' if incumbent else 'wrote'} the tool {name}")
-        except Exception as e:  # noqa: BLE001  (it may have gone in before it failed: the journal says)
-            res = {"ok": self._holds(run), "error": f"{type(e).__name__}: {e}"[:200]}
+            res = rt.swap_tools(new, by=f"brain:{winner.brain.name}", reason=_why(name, incumbent is None))
+        except Exception as e:  # noqa: BLE001  (a swap that raises has put the old files back: the next start settles anything else)
+            res = {"ok": False, "error": f"{type(e).__name__}: {e}"[:200]}
         if not res["ok"]:
-            self._withdraw(run)
             return False, f"the new version could not be installed ({res['error']}); the old one is as it was"
-        run["after"] = winner.entry = self._live_entry(name) or winner.entry   # as the live journal numbers it: what undo compares with
         try:
             bad = self._live_check(name, cases, cancel)
         except _Cancelled:
@@ -607,52 +590,13 @@ class Evolution:
         except Exception as e:  # noqa: BLE001  (an engine that dies or a runtime that fails in the check is a failed check)
             bad = f"the check itself failed ({type(e).__name__})"
         if bad is None:
-            run["pending"] = False
             return True, ""
         try:
-            back = rt.swap_tools(live, reason=f"put the tool {name} back after a failed check")
+            back = rt.undo(res["change"], by="host")
         except Exception as e:  # noqa: BLE001
             back = {"ok": False, "error": f"{type(e).__name__}: {e}"[:200]}
-        if back["ok"]:
-            self._withdraw(run)
-        else:
-            run.update(pending=False, unchecked=True)   # the new version stays in: :devolve has it
         gave = "cancelled while checking" if bad == "cancelled" else f"the live tools did not answer like the trial ({bad})"
         return False, f"{gave}; " + ("the old version was put back" if back["ok"] else f"PUTTING THE OLD VERSION BACK FAILED ({back['error']}): run :devolve {name}")
-
-    def _live_entry(self, name):
-        """The entry of the tool that is live: the kernel runs the first splice of a name."""
-        return next((e for e in self.rt.tool_entries() if e.get("name") == name), None)
-
-    def _holds(self, run):
-        """True when the live journal has the version a run installs."""
-        entry = self._live_entry(run["tool"])
-        return entry is not None and run["after"] is not None and _bare(entry) == _bare(run["after"])
-
-    @staticmethod
-    def _withdraw(run):
-        run.update(promoted=False, pending=False, unchecked=False, after=None)
-
-    def _settle(self):
-        """A run still pending was cut off by a kill: it is an undoable promotion when the live journal holds its version (it was not fully
-        checked), else it never happened."""
-        runs = [r for r in self._doc["runs"] if r["pending"]]
-        if not runs:
-            return
-        notes = []
-        for r in runs:
-            try:
-                installed = self._holds(r)
-            except (OSError, ValueError):   # the journal cannot be read: the next start tries again
-                continue
-            r["pending"] = False
-            if installed:
-                r["unchecked"] = True
-                notes.append(f"{r['tool']}: an evolution was installed but the program stopped before it was checked; :devolve {r['tool']} puts the old version back")
-            else:
-                self._withdraw(r)
-        self.note = " ".join(filter(None, [self.note, *notes]))
-        self._save()
 
     def _live_check(self, name, cases, cancel):
         """The cases that only read, on the live runtime (none that changes a file, whatever runs it, a set-up line too). The first difference, or None."""
@@ -676,76 +620,53 @@ class Evolution:
     # -------------------------------------------------------------- lineage
     def _new_run(self, request, incumbent, cands):
         number = max((r["run"] for r in self._doc["runs"]), default=0) + 1
-        return {"run": number, "time": int(time.time()), "tool": request.name, "new": incumbent is None, "promoted": False, "undone": False,
-                "pending": False, "unchecked": False, "before": incumbent, "after": None,
+        return {"run": number, "time": int(time.time()), "tool": request.name, "new": incumbent is None,
                 "candidates": [{k: c.row()[k] for k in ("brain", "digest", "tokens", "verdict")} for c in cands]}
 
     def _record(self, run, cands):
         for c in cands:   # every candidate is on the scorecard: a pass is a program that gave the right output
             self.router.record(c.brain, TASK, c.verdict in ("won", "lost", "benchmark"), c.seconds, c.noted or c.why or c.verdict)
-        if run not in self._doc["runs"]:
-            self._doc["runs"].append(run)
-        self._trim()
+        self._doc["runs"].append(run)
         self._save()
 
-    def _trim(self):
-        runs = self._doc["runs"]
-        del runs[:-MAX_RUNS]
-        kept, size = 0, 0
-        for r in reversed(runs):   # the entries stay only on the newest promotions that are still in force, and while they fit
-            if r["pending"]:       # being installed: its entries are what the next start needs
-                continue
-            if r["promoted"] and not r["undone"] and kept < KEEP_ENTRIES:
-                size += len(repr((r["before"], r["after"])))
-                if size <= MAX_ENTRY_BYTES:
-                    kept += 1
-                    continue
-            r["before"] = r["after"] = None
-
-    def _write(self):
-        """None, or what went wrong writing evo.tmk."""
+    def _save(self):
+        del self._doc["runs"][:-MAX_RUNS]
         try:
             self._file.save(self._doc)
         except (OSError, ValueError) as e:
-            return type(e).__name__
+            self.note = f"{NAME} could not be written ({type(e).__name__}): the record of this round is kept until you quit"
 
-    def _save(self):
-        if err := self._write():
-            self.note = f"{NAME} could not be written ({err}): the record of this round is kept until you quit"
-
-    # -------------------------------------------------------------- undo and tables
-    def undo(self, name=None) -> str:
-        """Put back the tool as it was before its latest promotion (the latest of all, or of `name`). Only that tool changes."""
+    # -------------------------------------------------------------- devolve and tables
+    def devolve(self, name=None) -> str:
+        """Put a tool back as it was before its latest evolution still in force (of `name`, or of any tool): the newest change evo itself made (by a brain,
+        with the text of `_why`) after which the tool has the entry it has now. Only that tool is swapped, in place (dropped when the change made it): an
+        ordinary change that `:undo` takes back. Repeating it goes further back."""
         if not self._busy.acquire(blocking=False):
             return "an evolution is running: wait for it, or cancel it"
         try:
-            run = next((r for r in reversed(self._doc["runs"]) if r["promoted"] and not r["undone"] and (name is None or r["tool"] == name)), None)
-            if run is None:
-                return f"no evolution of {name} to undo" if name else "no evolution to undo"
-            tool = run["tool"]
-            if run["after"] is None:
-                return f"{tool}: the record of that evolution is too old to put back (only the last {KEEP_ENTRIES} are kept)"
-            live = self.rt.tool_entries()
-            now = next((e for e in live if e.get("name") == tool), None)   # the first of a name is the one the kernel runs
-            if now is None or not _same_entries([now], [run["after"]]):
-                return f"{tool} is not the version that evolution installed any more (it was changed since), so it was not touched"
-            new = _put(live, tool, run["before"])
-            res = self.rt.swap_tools(new, by="user", reason=f"put the tool {tool} back")
-            if not res["ok"]:
-                return f"{tool} could not be put back ({res['error']}); it is as it was"
-            removed = run["before"] is None
-            run["undone"] = True
-            self._trim()
-            self._save()
-            return f"{tool} " + ("is removed again" if removed else f"is back as it was before evolution run {run['run']}")
+            h, rt = self.rt.history, self.rt
+            live = rt.tool_entries()
+            h.record(live, "host", "the tools changed outside the history")      # a change nobody recorded is the newest: it is never swept away
+            for c in reversed([c for c in h.changes() if not c["undone"] and c["who"].startswith("brain:")]):
+                for tool in (t for t in ([name] if name else c["tools"]) if c["why"] in (_why(t, True), _why(t, False))):
+                    if (now := _first(live, tool)) is None or digest(now) not in (after := h.after(c)):
+                        continue                # the change did not install the version the tool has now
+                    old = h.entries(list((Counter(c["before"]) - Counter(after)).elements()), live)      # the entry that left: the only one needed
+                    if old is None:
+                        return f"{tool}: the change that evolved it is too old to put back (only the newest changes keep their tools)"
+                    res = rt.swap_tools(_put(live, tool, old[0] if old else None), by="user", reason=f"put the tool {tool} back as it was before change {c['n']}")
+                    said = f"is back as it was before change {c['n']}" if old else f"is removed again (it was written by change {c['n']})"
+                    return f"{tool} {said}" if res["ok"] else f"{tool} could not be put back ({res['error']}); it is as it was"
+            return f"no evolution of {name} to undo" if name else "no evolution to undo"
         finally:
             self._busy.release()
 
     def rows(self):
-        """One row per candidate, newest run first: run, time, tool, brain, verdict, tokens, digest, promoted (it won and was installed), undone,
-        unchecked (installed, but the program stopped before its check ended, or putting the old one back failed)."""
+        """One row per candidate, newest run first: run, time, tool, brain, verdict, tokens, digest, live (the tool in use is this
+        version)."""
+        use = {t["name"]: _digest(t["source"]) for t in reversed(self.rt.tool_entries()) if t.get("source") and t.get("name")}
         return [{"run": r["run"], "time": r["time"], "tool": r["tool"], "brain": c["brain"], "verdict": c["verdict"], "tokens": c["tokens"],
-                 "digest": c["digest"], "promoted": r["promoted"] and c["verdict"] == "won", "undone": r["undone"], "unchecked": r["unchecked"]}
+                 "digest": c["digest"], "live": bool(c["digest"]) and use.get(r["tool"]) == c["digest"]}
                 for r in reversed(self._doc["runs"]) for c in r["candidates"]]
 
     # -------------------------------------------------------------- words

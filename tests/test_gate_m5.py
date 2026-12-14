@@ -28,6 +28,7 @@ from test_m5_cockpit import Evolution as FakeEvolution
 
 from tmk import cockpit as C
 from tmk import evo as E
+from tmk import history as HI
 from tmk import introspect, panels
 from tmk import layers as L
 from tmk import manifest as MF
@@ -262,18 +263,10 @@ def test_2_build_off_refuses_evolve_and_compile_with_one_plain_line_before_any_b
     assert evo.requests == [] and not brain.calls and rt.apart_calls == [] and rt.builds == []
 
 
-def test_2_devolve_and_the_settling_of_a_cut_off_run_stay_allowed_when_build_is_off(mk, tmp_path, monkeypatch):
+def test_2_devolve_stays_allowed_when_build_is_off(mk):
     evo = FakeEvolution()
     ck, _ = mk(Brain(), policy=P.STRICT, evolution=evo)
     assert ck.submit(":devolve dice")["ok"] and evo.undone == ["dice"]
-    a = Arena(tmp_path, monkeypatch)
-    a.run("lines", EvoBrain("a", fenced(src("3 lines\n", 400))))
-    strict = Gate.for_store(DirStore(tmp_path / "g"), P.STRICT, env={})
-    a.ev._doc["runs"][-1]["pending"] = True                                                 # the program was killed in the middle of that run
-    a.ev._save()
-    again = E.Evolution(a.rt, [], a.router, a.trace, a.state, ABI, lambda: "", strict)       # opening settles it: no brain, no build
-    assert "installed but the program stopped" in again.note and again.rows()[0]["unchecked"]
-    assert "back as it was" in again.undo() and a.live()[0]["source"] == INCUMBENT
 
 
 def test_the_trust_numbers_of_the_trace_are_those_of_the_gate():
@@ -445,14 +438,14 @@ def test_4_trace_says_what_it_is_in_a_manifest_and_keeps_its_mode_and_no_slot(tm
     assert next(i for i in introspect.layers(st) if i.name == "trace").manifest == again and "trace" in introspect.explain(introspect.layers(st), "trace")
 
 
-def test_4_evo_offers_one_devolve_per_installed_evolution(ar):  # noqa: F811
+def test_4_evo_says_what_it_offers_and_holds_no_text_a_user_typed(ar):  # noqa: F811
     ar.run("lines", EvoBrain("a", fenced(src("3 lines\n", 400))))
     path = os.path.join(ar.state.path, E.NAME)
     man = MF.describe(L.read_head(path))
-    assert [(c.name, c.example) for c in man.capabilities] == [("lines", ":devolve lines")] and man.summary == E.SUMMARY
+    assert [(c.name, c.example) for c in man.capabilities] == [("evolution", ":evolution"), ("devolve", ":devolve NAME")] and man.summary == E.SUMMARY
     assert b"zebra" not in L.read_head(path).manifest and b"tally" not in L.read_head(path).manifest
-    assert "back as it was" in ar.ev.undo("lines")
-    assert MF.describe(L.read_head(path)).capabilities == ()
+    assert "is back as it was" in ar.ev.devolve("lines")
+    assert MF.describe(L.read_head(path)).capabilities == man.capabilities
 
 
 def test_4_a_file_written_by_main_without_a_manifest_loads_and_gains_one_at_the_next_save_with_nothing_quarantined(tmp_path):
@@ -485,7 +478,7 @@ def test_5_a_candidate_is_built_by_its_brain_with_the_usage_of_the_tool_it_repla
     ar.rt.entries[0]["usage"] = "lines FILE"
     assert ar.run("lines", EvoBrain("claude", fenced(GOOD))).promoted
     assert ("lines", "lines FILE", "brain:claude") in ar.w.authors and ("brain:claude", "evolved the tool lines") in ar.w.swaps
-    assert "back as it was" in ar.ev.undo("lines") and ar.w.swaps[-1] == ("user", "put the tool lines back")
+    assert "is back as it was" in ar.ev.devolve("lines") and ar.w.swaps[-1] == ("user", "put the tool lines back as it was before change 2")
     assert ar.live()[0]["source"] == INCUMBENT
 
 
@@ -498,12 +491,10 @@ def test_5_a_new_tool_is_described_by_its_name_alone_so_no_typed_example_reaches
 def test_5_the_put_back_after_a_failed_live_check_is_the_hosts(ar):  # noqa: F811
     def lies(kind, rt):
         if kind == "run" and not rt.is_shadow:
-            for e in rt.entries:
-                if e["name"] == "lines":
-                    e["source"] = src("garbled\n", 1)
+            rt.lie = True
     ar.w.hook = lies
     assert not ar.run("lines", EvoBrain("a", fenced(GOOD))).promoted
-    assert ar.w.swaps[-1][0] == "host" and "after a failed check" in ar.w.swaps[-1][1]
+    assert ar.w.swaps[-1][0] == "host" and ar.w.swaps[-1][1].startswith("took back change 1")
 
 
 # ---- 8. the new layers describe themselves where the user looks ----------------------------------------------------------------------------
@@ -513,12 +504,12 @@ def test_8_trace_and_evo_come_in_stack_order_with_what_they_offer_in_explain_and
     ar.run("lines", EvoBrain("a", fenced(GOOD)))
     infos = introspect.layers(ar.state)
     names = [i.name for i in infos]
-    assert names == ["base", *[n for n in ("user-code", "user-fs", "reflex", "memory", "context", "trace", "evo") if n in names]]
+    assert names == ["base", *[n for n in ("user-code", "user-fs", "reflex", "memory", "context", "trace", "evo", "history") if n in names]]
     assert names.index("trace") < names.index("evo") and {"trace", "evo"} <= set(names)
     said = introspect.explain(infos, "trace")
     assert "trace layer, private" in said and "command" in said and ":sleep" in said and "tally the lines" not in said
     said = introspect.explain(infos, "evo.tmk")
-    assert "evo layer, private" in said and ":devolve lines" in said and "put the tool back" not in said
+    assert "evo layer, private" in said and ":devolve NAME" in said
     table = introspect.table(infos)
     assert next(ln for ln in table.splitlines() if ln.startswith("trace")).split()[1:3] == ["trace", "(private)"]
     rows = [{"name": i.name, "type": i.type.name, "bytes": 1, "summary": i.manifest.summary, "generation": i.manifest.generation} for i in infos if i.manifest]
@@ -628,12 +619,15 @@ def test_f4_5_sleep_drops_a_reflex_whose_line_holds_a_credential_instead_of_conf
     assert ck.submit(":sleep")["ok"] and ck.reflexes.list() == []
 
 
-def test_f4_6_evo_tmk_may_hold_a_value_typed_into_a_request_inside_a_tools_source_and_its_words_say_so(ar):  # noqa: F811
-    """The entries before and after hold the source of the tools; a brain that was told a value copies it there."""
+def test_f4_6_history_tmk_may_hold_a_value_typed_into_a_request_inside_a_tools_source_and_its_words_say_so(ar):  # noqa: F811
+    """The entries a change took out hold the source of the tools; a brain that was told a value copies it there. evo.tmk holds no source."""
     typed = "zebra-value-7731"
     res = ar.run("lines", EvoBrain("a", fenced(GOOD + f"// {typed}\n")))
-    assert res.promoted and typed.encode() in ar.file()
-    assert "may hold a value you typed" in E.SUMMARY and "may hold a value" in E.__doc__ and "no text the user typed" not in E.__doc__
+    assert res.promoted and typed.encode() not in ar.file()
+    assert ar.rt.swap_tools([], by="user", reason="removed the tool lines")["ok"]
+    with open(os.path.join(ar.state.path, HI.NAME), "rb") as f:
+        assert typed.encode() in f.read()
+    assert "may hold a value you typed" in HI.SUMMARY and "may hold a value" in HI.__doc__
 
 
 def test_f4_7_sleep_asks_no_reflex_question_when_a_part_of_its_prompt_was_withheld_and_an_awake_turn_still_tells_the_brain(mk, monkeypatch):

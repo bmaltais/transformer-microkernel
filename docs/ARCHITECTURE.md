@@ -28,7 +28,7 @@ exactly what the body holds, so the description cannot drift from the content. `
 A layer written before this format is still read, and gets its manifest at its next save. A build older than this format cannot read a layer
 that has one: it sets the file aside (nothing is lost).
 
-Two more header flags: `FLAG_PRIVATE` (forced on `user-fs`, `reflex`, `memory`, `evo`, `context`, `trace`: never exported) and
+Two more header flags: `FLAG_PRIVATE` (forced on `user-fs`, `reflex`, `memory`, `evo`, `history`, `context`, `trace`: never exported) and
 `FLAG_READ_ONLY` (`security.tmk`, packs).
 
 | Layer | Type | Status | Content |
@@ -42,12 +42,13 @@ Two more header flags: `FLAG_PRIVATE` (forced on `user-fs`, `reflex`, `memory`, 
 | `memory.tmk` | MEMORY=4 | M4 | Short facts the user asked to be remembered ("my editor is vim"), overwritten in place, forgettable on request. 512 slots, 400 characters each. Sleep adds facts from `trace.tmk` (M5). |
 | `net.tmk` | PACK=6, subtype `net` | #47 | The hosts the user kept for a brain's fetches (`:net-allow HOST --save`, or the answer `always`; 64 at most, each with whether it may reach this machine's own network) and the log of those changes (50). Canonical JSON, mode 0600, no rollback slot (an allowlist that came back from one could bring back a host the user denied: `:net-deny` is the undo), a damaged file is deleted and nothing is allowed. The manifest is constant text, never a host. Offers `:net-allow`, `:net-deny`, `:net`. |
 | `trace.tmk` | TRACE=10 | M5 | One record per typed line that ran or was answered: line, folder, commands, brain (the last one asked), `tried` (the brains asked, in order, only when more than one), ok, corrected (set by "no, wrong" or a retry only when the last brain turn was recorded), trust, slept, and `tokens` (the kernel tokens each command cost, one number per command, only for lines that ran after the key existed: `trace.spent` adds up uses and tokens per grown tool from the records that count as evidence, trust MODEL or more). No outputs. At most 500. No rollback slot (a forget has one file to clean). Mode 0600. Offers `:sleep`. |
-| `evo.tmk` | EVO=5 | M5 | The lineage of evolution rounds: per candidate brain, digest, tokens, verdict; the last three promotions keep the journal entry before and after. No request or example the user typed, but a tool's source in an entry may hold a value typed into a request. Offers `:devolve NAME` for every installed evolution. |
+| `evo.tmk` | EVO=5 | M5 | The lineage of evolution rounds: per candidate brain, digest, tokens and verdict. No task, example, source or change number: `:devolve` finds the change in `history.tmk`. Offers `:evolution` and `:devolve NAME`. |
+| `history.tmk` | HISTORY=11 | #85 | The changes made to grown tools (200 at most): number, time, who (`user`, `brain:NAME`, `host`), why, which tools, renames, whether web text shaped what came in, whether it was taken back, and the digests of the journal before it. Also `head` (the journal as the history knows it), the journal lines an undo puts back (as text, so the file comes back with the same bytes; 3 MB at most, the oldest change goes first) and the swap in flight. A tool's source may hold a value typed into a request, so the file is private and never exported. Rollback slot once per session. Offers `:undo` and `:history`. |
 | `ui.tmk` | PACK=6, subtype `ui` | #27 (M6) | What the cockpit shows: the apps (each a definition, with who made it and whether web text shaped it), the function keys, the layout of the page and what opens at start. Canonical JSON, mode 0600, a rollback slot per change, offers `:app NAME` per app and `:key` per mapped key. |
 | `style.tmk` | PACK=6, subtype `style` | #27 (M6) | How the cockpit looks: the theme (a name, or `auto` for the Omarchy one), the font, the density, the window tokens. Canonical JSON, mode 0600, a rollback slot per change, offers `:style KEY VALUE` per thing that is set. |
 | `packs/*.tmk` | PACK=6 | container: #15; use: M5 | Shareable tool packs: source and texts, read-only. Their tools are built only by a typed `:pack add NAME`, after the sources were shown. Not signed. |
 
-State dir (`--state-dir`, default `$XDG_DATA_HOME/tmk-os/default`): `user-fs.tmk`, `user-code.tmk`, `reflex.tmk`, `memory.tmk`, `trace.tmk`, `evo.tmk`, `ui.tmk`, `style.tmk`, `code/` (working
+State dir (`--state-dir`, default `$XDG_DATA_HOME/tmk-os/default`): `user-fs.tmk`, `user-code.tmk`, `reflex.tmk`, `memory.tmk`, `trace.tmk`, `evo.tmk`, `history.tmk`, `ui.tmk`, `style.tmk`, `code/` (working
 kernel = ROM + spliced user tools), `kernel/` (sources for clang grows), `slots/` (rollback), `cache/` (boot checkpoints).
 
 ## Where it runs ([#17](https://github.com/bmaltais/transformer-microkernel/issues/17))
@@ -183,7 +184,7 @@ open_cockpit(opts) -> Cockpit                          # builds the real ones fr
 ```
 Meta lines: `:pins :open :pin :unpin :notes :brains :stats :clear :help`, for M4 `:remember TEXT :recall WORDS :forget WHAT :memory :reflexes`, and for M5
 `:sleep :budget [N|off] :evolve NAME [TASK -- CMD => OUTPUT -- CMD => OUTPUT ...] :evolution :devolve [NAME] :compile NAME FILE`, and for grown commands (#32)
-`:rm-cmd NAME :mv-cmd OLD NEW`. The M5 lines are reached only by a typed line: no brain action, UI callback or mini-app can run them, because they
+`:rm-cmd NAME :mv-cmd OLD NEW :undo [N] :history`. The M5 lines are reached only by a typed line: no brain action, UI callback or mini-app can run them, because they
 change the tools or call brains. A brain's `remove_tool`, `rename_tool` and `build` of a grown name do the same as `:rm-cmd`, `:mv-cmd` and a rebuild,
 but only on a turn of a line the user typed (a button or a mini-app asks the user to type it). `:clear` is typed only too (see Conversations).
 Documents go through `open_store(state)` (`tmk/store.py`): `/ui/...` and `/memory/...` live in `user-fs.tmk`, next to the files and
@@ -635,7 +636,7 @@ subject "color of car is"), the forget line itself and a learned line it named, 
 with them; the recent turns, the prompt context, the events, the drawn UIs and their
 events (every string of a payload) lose every entry that shares a distinctive word with them. All reflexes go on probation.
 Limits, honestly: history lines that use a word of the fact without stating it, text a brain already received in a prompt, pinned UIs, kernel files and notes that hold the fact (`/memory/`,
-`/notes/`, `cat` them), a grown tool's usage line (the journal, the manifest of `user-code.tmk`, the layer list of a prompt) and its source (the journal, its rollback slots, `evo.tmk`), and SSD blocks (a forget unlinks and rewrites files; it does not wipe the device) are not touched.
+`/notes/`, `cat` them), a grown tool's usage line (the journal, the manifest of `user-code.tmk`, the layer list of a prompt) and its source (the journal, its rollback slots, `history.tmk`), and SSD blocks (a forget unlinks and rewrites files; it does not wipe the device) are not touched.
 
 **Isolation from `base.tmk`.** A layer has its own key space (a direct sum with the base's residual space), so a write never reaches a
 base slot: the AlphaEdit projection onto the base keys is zero, and Sparse Memory Finetuning's criterion holds at zero usage. It is
@@ -696,15 +697,25 @@ and standard input; or the user's examples). The judge is never a brain: the exp
 example. Fitness is generated tokens; an optimization must save 5 %. The current tool is measured first and the round is refused, before any
 brain is asked, when what it prints on the cases has fewer than two different non-empty texts (a program printing one constant would pass);
 a new tool needs two examples with different outputs, and a brain sees the first only. Only the winner reaches the live session, through
-`swap_tools`, and only if the tools did not change meanwhile. The run is written to `evo.tmk` (pending, with its before and after entries)
-before the swap, then finalised or withdrawn; a kill leaves a pending run, which the next start settles against the live journal (installed:
-an undoable promotion marked unchecked; not installed: withdrawn). An exception in the live check is a failed check and the old version is
-put back. A candidate that fails says why (`build`, `output`, `benchmark`, `brain`). `:devolve` puts back the
-journal entry kept for the last three promotions, on the entry that is live (the kernel runs the first splice of a name). Evo never touches
+`swap_tools`, and only if the tools did not change meanwhile. The swap is a change of `history.tmk` (see below).
+An exception in the live check is a failed check and the old version is put back (an undo of that change, by `host`).
+A candidate that fails says why (`build`, `output`, `benchmark`, `brain`). `:devolve` finds, in `history.tmk`, the newest change that evo made (`who` is `brain:NAME` and `why` is exactly the text its install writes, "evolved the tool NAME" or "wrote the tool NAME") after which the tool has the entry it has now (the kernel runs
+the first splice of a name). Only that tool goes back to the entry that left, in place (or is dropped when the change made it), as a change of its own that `:undo` takes back, and the newest change gets no other way; repeating it goes one version further back. A change by a brain that
+built or renamed a tool is not an evolution and `:devolve` leaves it. A file of `evo.tmk` made before `history.tmk` is set aside like any file the program cannot read. Evo never touches
 a tool that came from a pack, a base command or an entry without its source, or a tool built from web text (journal tag `web`). A policy without
 `build` refuses `:evolve` and `:compile` before any brain is asked. A trace case that read a web-labelled file, or came from a turn that web
 text shaped, is left out. The candidates are built as `brain:NAME` with the usage of the tool they replace, and the swap says who made it in the
-changelog of `user-code.tmk` (`brain:NAME`, `user` for `:devolve`, `host` for the put-back after a failed check). The body of that file holds a digest of the tools' frames, so an evolved tool that keeps its usage still leaves its line; a file made before the digest loads as before and records it at its next commit. A swap that fails puts the file back as it was.
+changelog of `user-code.tmk` (`brain:NAME`, `user` for `:undo` and `:devolve`, `host` for the put-back after a failed check). The body of that file holds a digest of the tools' frames, so an evolved tool that keeps its usage still leaves its line; a file made before the digest loads as before and records it at its next commit. A swap that fails puts the file back as it was.
+
+**History and `:undo`** (`tmk/history.py`, `Runtime.undo`, #85). A change holds the digests, in order, of the journal of grown tools before it. What came after a change is the `before` of the next
+change that is not taken back, or `head`. Everything that changes the journal is recorded, so the chain has no hole: `Runtime._swap` (after the new tools passed the cold check and before any file of
+`code/` changes; a write that fails refuses the swap), `build` and a typed `tas` or `persist` (after the splice; a kill in between loses only an undo, which `:rm-cmd` gives), and at each start
+whatever the journal differs by (a kill after a splice, tools moved onto a new base kernel). At every start a swap in flight is settled against the journal: it is the list the change leads to
+(done, and the user is told once), else it never happened; the settling and the record of a difference are written once, so no text is dropped before the change that needs it. `:undo` puts back the whole list before the newest change not taken back, or before change N, in one swap, and marks that change and
+every newer one; nothing is searched for or merged, and it refuses, touching nothing, when a line of that list was not kept. The list is checked cold like any swap, but what it holds twice or in
+another kind was in force once, so it stays. A line comes back as it was, tag and all: a tool that web text shaped stays `web`. A file saved with `persist` stays in the weights (taking it out
+would lose it); of one file saved several times, the copies the restored list holds stay and the newer ones are kept, so the newest content of a path still wins. The kept text is measured as the file holds it, escapes included, and a swap that then fails drops no change. After an undo the cockpit does what it does after an edit: a rename goes back for pins, drawn UIs and apps, reflexes that run a changed tool are dropped, and the pins and apps that run a command that is gone (a tool built and renamed since) are named. The reason it writes is cut to the 200 characters of a changelog line. `:history` lists who,
+what and why, never a source.
 
 `swap_tools` accepts a name or a persisted path that the current journal already holds twice (the first splice of a name and the last persist
 of a path win, so the kernel behaves the same) and refuses a new repeat. Its last step, rotating the old journal into `slots/`, is best
@@ -745,8 +756,8 @@ characters; a longer one is not shown, and the brain is told not to replace the 
 name. An entry with its own `source`, or one that `grown.plan` marked `"renamed"` (a typed `tas` tool has no source), wins instead (`grown.owns_name`, one
 predicate for both): it is kept and the `/src` file of that name is not compiled. Web text keeps what it shaped across that rebuild: a tool whose old entry said `web`, or whose `/src` file is labelled in the file labels (`/sys/provenance.json` of the cockpit's document store in the state dir, read by `evolve.web_files`, and counted as all web when it cannot be read), is spliced with the `web` tag; a labelled file that was never a tool is not built and is named in the notes. (A start killed twice between the two steps loses the old entry, so a labelled file is then not built either.)
 The user's `/src` files are never touched, so a removed tool that has no entry of
-its own is built again from its file at the next update of the base kernel: the answer to the removal says so and that `rm /src/NAME.c` prevents it. Not done: an undo (the old journal is in `slots/`), the usage texts inside a renamed tool,
-moving evolution history to a new name. `:devolve` of a tool that was removed, renamed or replaced refuses, as for any change since.
+its own is built again from its file at the next update of the base kernel: the answer to the removal says so and that `rm /src/NAME.c` prevents it. Every one of these edits is a change of `history.tmk`, so `:undo` takes it back. Not done: the usage texts inside a renamed tool,
+moving evolution history to a new name. `:devolve` of a tool that was removed, renamed or replaced since finds no evolution to put back.
 
 **Pseudocode** (`packs/pseudo/pseudo.c`, `Runtime.run_apart`). `:compile NAME FILE`: the compiler `pseudo` is a Tiny C tool built from the
 repo on first use with the tag `{"pack": "pseudo"}` (a tool named `pseudo` without that tag is the user's and is refused). It runs on FILE as a

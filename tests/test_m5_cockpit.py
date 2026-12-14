@@ -76,12 +76,12 @@ class Router(FakeRouter):
 
 
 class Evolution:
-    """What Cockpit asks of tmk.evo.Evolution: run(request, cancel, status), undo(name), rows()."""
+    """What Cockpit asks of tmk.evo.Evolution: run(request, cancel, status), devolve(name), rows()."""
 
     def __init__(self):
         self.requests, self.undone, self.block, self.started = [], [], False, threading.Event()
         self.result = E.Result(True, [{"brain": "scripted", "verdict": "won", "why": "", "tokens": 90, "seconds": 0.5, "digest": "ab12"}], "ok", "Evolution of dice: won")
-        self.table = [{"run": 1, "time": 0, "tool": "dice", "brain": "scripted", "verdict": "won", "tokens": 90, "digest": "ab12", "promoted": True, "undone": False}]
+        self.table = [{"run": 1, "time": 0, "tool": "dice", "brain": "scripted", "verdict": "won", "tokens": 90, "digest": "ab12", "live": True}]
 
     def run(self, request, cancel, status=None):
         self.requests.append(request)
@@ -92,7 +92,7 @@ class Evolution:
             return E.Result(False, [], "cancelled", "Evolution cancelled: nothing was changed.")
         return self.result
 
-    def undo(self, name=None):
+    def devolve(self, name=None):
         self.undone.append(name)
         return f"{name or 'dice'} is back as it was"
 
@@ -790,7 +790,7 @@ def test_close_waits_a_bounded_time_for_a_turn_that_ignores_the_cancel(mk, monke
 def test_evolution_and_devolve(mk):
     evo = Evolution()
     ck, _rt = mk(FakeBrain("b", []), evolution=evo)
-    assert ck.submit(":evolution")["ok"] and "dice" in texts(ck)[-1] and "installed" in texts(ck)[-1]
+    assert ck.submit(":evolution")["ok"] and "dice" in texts(ck)[-1] and "in use" in texts(ck)[-1]
     assert ck.submit(":devolve")["ok"] and ck.submit(":devolve dice")["ok"] and evo.undone == [None, "dice"]
     assert texts(ck)[-1] == "dice is back as it was" and not ck.submit(":devolve a b")["ok"]
     evo.table = []
@@ -956,8 +956,8 @@ def test_evolve_with_scripted_brains_installs_the_cheaper_tool_and_devolve_puts_
         assert ck.submit(LINE)["ok"] and len(chat.calls) == 3 and "3 lines" in texts(ck)[-1]          # the reflex still serves, with the new tool
         fast_tokens = next(e["tokens"] for e in reversed(ck.events()) if e["type"] == "output" and e["cmd"] == "lines /home/a.txt")
         assert fast_tokens < slow_tokens * 0.95 and "lines" in ck.complete("li") and "lines" in ck.layers()["tools"]
-        assert ck.submit(":evolution")["ok"] and "installed" in texts(ck)[-1]
-        assert ck.submit(":devolve")["ok"] and "back as it was" in texts(ck)[-1] and rt.tool_entries() == before
+        assert ck.submit(":evolution")["ok"] and "in use" in texts(ck)[-1]
+        assert ck.submit(":devolve")["ok"] and "is back as it was before change" in texts(ck)[-1] and rt.tool_entries() == before
         assert ck.submit(LINE)["ok"] and len(chat.calls) == 3 and "3 lines" in texts(ck)[-1] and "lines" in ck.complete("li")
         assert texts_before == texts(ck)[:len(texts_before)]
     finally:
