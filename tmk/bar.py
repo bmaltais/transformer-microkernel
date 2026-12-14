@@ -1,6 +1,7 @@
 """The input bar: a Tiny C tool (layers/input_bar/) chooses what the prompt offers while the user types: ghost text, one hint, the order of Tab's candidates. It never
 writes a line, and a taken ghost becomes a typed line with full trust, so each answer is checked here with the parsers Enter uses (`facts`, `kind` and `offer` are pure).
-The tool runs on a thread of its own in an engine of its own (a copy of a built folder kept in the cache, the copy removed at close); what is typed reaches it as a file in that engine's memory, never on disk."""
+The tool runs on a thread of its own in an engine of its own (a copy of a built folder kept in the cache, the copy removed at close); what is typed reaches it as a file in that engine's memory, never on disk.
+The built folder is made by a child process at low priority (`make_built`, one at a time by a lock of the OS), never by the screen's process: a first start compiles for 1.6 s of Python, which would stop the screen from drawing."""
 
 from __future__ import annotations
 
@@ -12,9 +13,11 @@ import os
 import queue
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
+import time
 import tomllib
 import unicodedata
 from dataclasses import dataclass
@@ -24,15 +27,17 @@ import psutil
 from rich.cells import cell_len
 
 from . import composer, dialect
-from .kernel import BUILD, shell_segments
+from .hostos import group_kwargs, kill_group, try_lock
+from .kernel import BUILD, ROOT, shell_segments
 from .runtime import Runtime, link_or_copy
+from .scheduler import lower_priority
 from .security import Trust
 from .uifiles import _File
 
 LAYER = Path(__file__).resolve().parent.parent / "layers" / "input_bar"
 DEBOUNCE = 0.02             # seconds after the last change of the text before the tool is asked (the design said 30 ms; with a build running that left no room under 60 ms)
 SWITCH = 0.0001             # seconds: Python's thread switch interval, 5 ms by default, which made a draw 127 ms while a build ran (a key to the ghost: 73 ms at 0.5 ms, 56 ms at this)
-OPEN_LIMIT = 30.0           # seconds the engine may take to start (it takes 0.3 s; a kept folder with damaged weights can hang it at full CPU)
+OPEN_LIMIT = 30.0           # seconds the builder, and then the engine, may take (the engine takes 0.3 s; a kept folder with damaged weights can hang it at full CPU)
 START_WAIT = 1.0            # seconds before the engine is built: the screen first
 CLOSE_WAIT = 0.3            # seconds close() waits for the thread: one that is still starting ends alone, and a folder it leaves is swept at the next start
 LIMIT = 2_000_000           # kernel tokens of one draw (a draw takes about 0.7M); a tool that loops stops here, in about 30 ms
@@ -170,13 +175,55 @@ def copy_state(src, dst):
                     copy_function=lambda a, b: link_or_copy(a, b) if os.path.getsize(a) > 1_000_000 else shutil.copy2(a, b))
 
 
+def make_built(layer, built):
+    """Make the folder `built` for the tool of `layer` (what `Bar.open` copies): wait for the lock on a file beside it (the OS drops it with the process, so a builder that
+    dies never holds it), return at once if the folder is there by then, else build in a folder of this process and rename it into place. Runs as `python -m tmk.bar`."""
+    layer, built = Path(layer), Path(built)
+    info = tomllib.loads((layer / "layer.toml").read_text())
+    lower_priority()
+
+    def late():      # an orphan of a tmk that died must not hold the lock for ever: the limit of the parent does not reach it
+        for c in psutil.Process().children(recursive=True):
+            c.kill()
+        os._exit(1)
+    timer = threading.Timer(OPEN_LIMIT, late)
+    timer.daemon = True
+    timer.start()
+    fd = os.open(built.parent / "build.lock", os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        while True:
+            try:
+                try_lock(fd)
+                break
+            except OSError:
+                time.sleep(0.05)
+        if built.exists():
+            return
+        tmp = Path(tempfile.mkdtemp(prefix=f"bar-{os.getpid()}-build-", dir=built.parent))
+        try:
+            rt = Runtime(tmp)
+            try:
+                got = rt.build(info["name"], (layer / info["source"]).read_text(), info["usage"], by="host")
+            finally:
+                rt.close()
+            if not got["ok"]:
+                sys.exit("the tool does not build: " + " ".join(str(got.get("error")).split()))
+            (tmp / "runtime.lock").unlink(missing_ok=True)
+            tmp.rename(built)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    finally:
+        os.close(fd)
+        timer.cancel()
+
+
 class Bar:
     """The thread and the engine. `ask(text)` says what is typed (the newest text waits, an older answer is thrown away); `deliver(Offer)` is called on this
     thread for each answer that still stands, and `deliver(str)` for a line to tell the user. `stop()` ends it without waiting, `close()` waits a moment too."""
 
     def __init__(self, cockpit, deliver, layer=LAYER):
         sys.setswitchinterval(SWITCH)
-        self.cockpit, self.deliver, self.layer, self.rt, self.folder, self.now, self.kinds = cockpit, deliver, layer, None, None, "", {}
+        self.cockpit, self.deliver, self.layer, self.rt, self.folder, self.child, self.now, self.kinds = cockpit, deliver, layer, None, None, None, "", {}
         self.q, self.stopped, self.fails = queue.SimpleQueue(), threading.Event(), collections.deque(maxlen=20)
         self.thread = threading.Thread(target=self.run, name="input-bar", daemon=True)
         self.thread.start()
@@ -196,7 +243,11 @@ class Bar:
         self.thread.join(CLOSE_WAIT)
 
     def kill_engine(self):
-        """The engine that is starting in this bar's folder (a child of this process with the folder in its command line): it would outlive tmk at full CPU."""
+        """What is starting for this bar: the builder with its engine (a group of its own), and the engine in this bar's folder (a child of this process with the folder in
+        its command line): they would outlive tmk at full CPU."""
+        if self.child is not None:
+            with contextlib.suppress(OSError):
+                kill_group(self.child)
         for child in psutil.Process().children(recursive=True) if self.folder is not None else ():
             with contextlib.suppress(psutil.Error):
                 if str(self.folder) in " ".join(child.cmdline()):
@@ -230,28 +281,24 @@ class Bar:
 
     def open(self):
         """The engine, in a folder of its own that is a copy of the built one (made once for these weights and this tool, kept in the cache): the tool is built
-        at the first start only, and a second tmk at once builds its own."""
+        at the first start only, by a child at low priority that the other starts at once wait for."""
         layer = tomllib.loads((self.layer / "layer.toml").read_text())
         source = (self.layer / layer["source"]).read_text()
         root = Path(os.environ.get("XDG_CACHE_HOME") or "~/.cache").expanduser() / "tmk-os"      # not /tmp: the copies are hard links, which need one disk
         root.mkdir(parents=True, exist_ok=True)
         built = root / ("built-" + hashlib.sha256(source.encode() + (self.layer / "layer.toml").read_bytes() + weights()).hexdigest()[:16])
-        for old in root.iterdir():      # a killed process's folder, and what older weights or a tool built
+        for old in root.iterdir():      # a killed process's folder (a live builder's stays: it may be another tmk's), and what older weights or a tool built
             m = re.fullmatch(r"bar-(\d+)-.*", old.name)
             if old != built and (m is None and old.name.startswith("built-") or m and not psutil.pid_exists(int(m[1]))):
                 shutil.rmtree(old, ignore_errors=True)
+        if not built.exists():
+            self.build_apart(built, root)
         folder = self.folder = Path(tempfile.mkdtemp(prefix=f"bar-{os.getpid()}-", dir=root))
-        try:
-            copy_state(built, folder)
-        except OSError:      # none yet, or another start just swept it
-            shutil.rmtree(folder, ignore_errors=True)
-            folder.mkdir()
         name, late = layer["name"], threading.Timer(OPEN_LIMIT, self.kill_engine)
         late.start()
         try:
+            copy_state(built, folder)
             rt = self.rt = Runtime(folder)
-            if name not in rt.tools() and not (got := rt.build(name, source, layer["usage"], by="host"))["ok"]:
-                raise RuntimeError(f"the tool does not build: {got.get('error')}")
         except Exception as e:
             shutil.rmtree(built, ignore_errors=True)      # a built folder that does not open is not kept: the next start builds again
             if late.finished.is_set():
@@ -261,13 +308,27 @@ class Bar:
             late.cancel()
         rt.mount("/sys/bar", lambda vfs: _File(vfs, lambda: (self.now, Trust.KEYBOARD), lambda *_: None))
         self.name = name      # from now on a draw may run
-        if not built.exists():
-            tmp = Path(tempfile.mkdtemp(prefix=f"bar-{os.getpid()}-pub-", dir=root))
-            copy_state(folder, tmp)
+
+    def build_apart(self, built, root):
+        """Run `make_built` in a child process (not in the screen's, whose Python it would stop for seconds) and wait here, on the bar's thread, at most OPEN_LIMIT."""
+        env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [ROOT, os.environ.get("PYTHONPATH")]))}
+        cmd = [sys.executable, "-m", "tmk.bar", str(self.layer), str(built)]
+        child = self.child = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, **group_kwargs())
+        try:
+            if self.stopped.is_set():
+                self.kill_engine()      # the stop came before the child was known
             try:
-                tmp.rename(built)      # two at once: the first one's stays
-            except OSError:
-                shutil.rmtree(tmp, ignore_errors=True)
+                err = child.communicate(timeout=OPEN_LIMIT)[1]
+            except subprocess.TimeoutExpired:
+                self.kill_engine()
+                child.communicate()
+                raise TimeoutError(f"the builder did not finish in {OPEN_LIMIT:g} s") from None
+            if child.returncode:
+                raise RuntimeError((err.strip().splitlines() or [f"the builder ended with {child.returncode}"])[-1])
+        finally:
+            self.child = None      # its process id may be another process's soon
+            for left in root.glob(f"bar-{child.pid}-*"):      # a builder that was killed leaves its folder
+                shutil.rmtree(left, ignore_errors=True)
 
     def draw(self, text):
         try:
@@ -287,3 +348,7 @@ class Bar:
             self.deliver("input bar off for this session: it failed too often; the prompt is as it was")
         elif result and self.q.empty():
             self.deliver(result)
+
+
+if __name__ == "__main__":
+    make_built(*sys.argv[1:3])

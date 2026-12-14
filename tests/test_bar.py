@@ -1,5 +1,6 @@
 """The input bar (tmk/bar.py, layers/input_bar/): the rules that make an offer harmless are pure and tested here with no engine; one engine, shared,
 runs the tool's cases and the thread's whole life. The adversarial tool is in test_bar_evil.py, the prompt's side in test_tui_bar.py."""
+import contextlib
 import glob
 import os
 import pathlib
@@ -322,17 +323,19 @@ def test_what_a_killed_process_or_older_weights_left_is_removed_at_the_next_star
     got.get(timeout=30)
     b.close()
     b.thread.join(10)
-    assert sorted(p.name for p in root.iterdir() if not p.name.startswith("built-")) == sorted(["bar-junk", f"bar-{os.getpid()}-x"])
+    assert sorted(p.name for p in root.iterdir() if not p.name.startswith("built-")) == sorted(["bar-junk", f"bar-{os.getpid()}-x", "build.lock"])
     assert len(list(root.glob("built-*"))) == 1 and not (root / "built-0123456789abcdef").exists()
 
 
 def test_the_second_start_reuses_the_built_folder_and_writes_almost_nothing(tmp_path, monkeypatch):
-    """The first start builds the tool and keeps the folder, keyed by the weights and the tool; the next one copies it (the big file as a link) and builds nothing."""
+    """The first start has the tool built, by a child (this process never compiles: a compile is seconds of Python that would stop the screen), and keeps the folder,
+    keyed by the weights and the tool; the next one copies it (the big file as a link) and builds nothing."""
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
     monkeypatch.setattr(bar, "START_WAIT", 0)
-    builds = []
-    real = bar.Runtime.build
-    monkeypatch.setattr(bar.Runtime, "build", lambda self, *a, **k: builds.append(a[0]) or real(self, *a, **k))
+    builds, compiles = [], []
+    real = bar.Bar.build_apart
+    monkeypatch.setattr(bar.Bar, "build_apart", lambda self, *a: builds.append(a[0]) or real(self, *a))
+    monkeypatch.setattr(bar.Runtime, "build", lambda *a, **k: compiles.append(a) or pytest.fail("the screen's process compiled"))
     for n in (1, 2):
         got = queue.Queue()
         b = bar.Bar(Stub(), got.put)
@@ -343,7 +346,7 @@ def test_the_second_start_reuses_the_built_folder_and_writes_almost_nothing(tmp_
         assert own < 5e6 and (b.folder / "code" / "microkernel.bin").stat().st_nlink == 2      # the weights are one file, linked from the built folder
         b.close()
         b.thread.join(10)
-        assert len(builds) == 1 and len(list((tmp_path / "tmk-os").glob("built-*"))) == 1 and not list((tmp_path / "tmk-os").glob("bar-*")), n
+        assert len(builds) == 1 and not compiles and len(list((tmp_path / "tmk-os").glob("built-*"))) == 1 and not list((tmp_path / "tmk-os").glob("bar-*")), n
     [built] = (tmp_path / "tmk-os").glob("built-*")
     assert not [f for f in built.rglob("*") if f.is_file() and "runtime.lock" in f.name] and (built / "code" / "microkernel.bin").stat().st_nlink == 1
 
@@ -426,3 +429,35 @@ def test_a_close_while_the_engine_starts_kills_the_engine(tmp_path, monkeypatch)
     b.close()
     b.thread.join(30)
     assert not b.thread.is_alive() and not [c for c in psutil.Process().children(recursive=True) if str(tmp_path) in " ".join(c.cmdline())]
+
+
+def test_two_starts_at_once_build_once(tmp_path, monkeypatch):
+    """Two builders on one empty cache (two tmk at once): the one that gets the lock builds, the other finds the folder there and builds nothing."""
+    builds, real = [], bar.Runtime.build
+    monkeypatch.setattr(bar.Runtime, "build", lambda self, *a, **k: builds.append(a[0]) or real(self, *a, **k))
+    monkeypatch.setattr(bar, "lower_priority", lambda: False)
+    built = tmp_path / "built-x"
+    ts = [threading.Thread(target=bar.make_built, args=(bar.LAYER, built)) for _ in range(2)]
+    [t.start() for t in ts]
+    [t.join(60) for t in ts]
+    assert len(builds) == 1 and (built / "code" / "microkernel.bin").exists() and sorted(p.name for p in tmp_path.iterdir()) == ["build.lock", "built-x"]
+
+
+def test_a_stop_while_the_builder_runs_ends_it_with_its_engine_and_leaves_no_folder(tmp_path, monkeypatch):
+    import psutil
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    monkeypatch.setattr(bar, "START_WAIT", 0)
+    root = tmp_path / "tmk-os"
+    b = bar.Bar(Stub(), lambda o: None)
+    end = time.monotonic() + 20
+    while not list(root.glob("bar-*-build-*")) and time.monotonic() < end:      # the builder is at work in its folder
+        time.sleep(0.01)
+    kid = psutil.Process(b.child.pid)
+    b.stop()
+    b.thread.join(10)
+    assert not b.thread.is_alive() and not kid.is_running() and not list(root.glob("bar-*")) and not list(root.glob("built-*"))
+    left = []
+    for c in psutil.process_iter():
+        with contextlib.suppress(psutil.Error):      # a zombie, or one that just went, is gone
+            left += [c] if c.status() != psutil.STATUS_ZOMBIE and str(tmp_path) in " ".join(c.cmdline()) else []
+    assert not left      # no builder, no engine
