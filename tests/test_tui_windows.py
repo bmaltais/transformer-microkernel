@@ -14,12 +14,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 pytest.importorskip("textual")
 from rich.cells import cell_len
 from rich.style import Style
-from test_desktop import World, panes_app, tables_app
+from test_desktop import World, panes_app, tables_app, trees_app
 from test_tui import FakeCockpit, home, run, until  # noqa: F401
 from textual import events
 from textual.widgets import Button, DataTable, Input
 
-from tmk import panels, tui, tui_blocks, tui_windows
+from tmk import panels, tui, tui_blocks, tui_windows, ui_schema
 from tmk.style import parse_setting
 
 G = 2 ** 30
@@ -990,6 +990,187 @@ def test_selecting_a_row_of_a_long_table_leaves_the_list_where_it_is(world):
             await until(pilot, lambda: t.cursor_row == 54, "the rows turned")
             await settle(pilot, 0.2)
             assert t.scroll_y == 5
+    run(go())
+
+
+# ---- trees: the arrow toggles, the rest of the row acts, the keys of the WAI-ARIA pattern, updates that keep the cursor ---------------------------------
+def tree_world(world, **replace):
+    w = world()
+    w.ui.put_app("trees", {**trees_app(), **replace}, "user")
+    return w, w.desk.open("trees")
+
+
+def lines(tree):
+    return [tree.get_row_at(i)[0].plain.rstrip() for i in range(tree.row_count)]
+
+
+def test_a_tree_in_a_narrow_left_pane_draws_indent_arrows_icons_and_a_bar_that_covers_the_row(world):
+    w, wid = tree_world(world)
+
+    async def go():
+        async with desktop(w, size=(100, 30)) as (app, pilot):
+            p = pane(app, "trees")
+            tree = p.query_one(tui_blocks.Tree)
+            await until(pilot, lambda: tree.scrollable_content_region.width > 5 and tree.get_row_at(0)[0].cell_len == tree.scrollable_content_region.width, "the rows at the width")
+            assert lines(tree)[:6] == ["▾ ■ src", "  ▾ ■ app", "      { main", "      ▪ util", "    lib", "    f0"], lines(tree)      # (an unknown icon draws none, a leaf has no arrow)
+            assert tree.cursor_row == 2 and tree.get_row_at(2)[0].style.bold          # the selected one: bold accent ink, and the cursor on it
+            assert tree.region.width < p.region.width // 2 and tree.styles.height.value == 16      # a left pane of its own; 16 rows, then it scrolls itself
+            assert all(tree.get_row_at(i)[0].cell_len == tree.scrollable_content_region.width for i in range(tree.row_count))      # the bar of the cursor covers the row
+            assert tui_blocks.GLYPHS.keys() == set(ui_schema.TREE_ICONS) and all(cell_len(g) == 1 for g in tui_blocks.GLYPHS.values())
+            w.desk.event(wid, w.win(wid)["frame"]["rev"], block=1, item=0, act="toggle")
+            await until(pilot, lambda: lines(tree)[0] == "▸ ■ src", "src shut")
+            assert [x.split()[-1] for x in lines(tree)] == ["src", "docs"]      # what is under it is out of the widget
+    run(go())
+
+
+def test_the_keys_of_a_tree_move_the_cursor_or_act_as_the_wai_aria_pattern_says(world):
+    w, wid = tree_world(world)
+
+    async def go():
+        async with desktop(w, size=(100, 30)) as (app, pilot):
+            tree = pane(app, "trees").query_one(tui_blocks.Tree)
+
+            def log():
+                return w.desk._wins[wid].inst.state["log"]
+            tree.focus()
+            await settle(pilot, 0.1)
+
+            async def key(name, cursor=None, n=None):
+                await pilot.press(name)
+                if n is not None:
+                    await until(pilot, lambda: len(log()) == n, f"{name} to act")
+                await settle(pilot, 0.1)
+                assert cursor is None or tree.cursor_row == cursor, (name, tree.cursor_row)
+            at = {x.split()[-1]: i for i, x in enumerate(lines(tree))}
+            await key("up", at["main"] - 1)
+            await key("down", at["main"])
+            await key("home", 0)
+            await key("end", tree.row_count - 1)
+            assert log() == []                                                         # moving the cursor asks for nothing
+            await key("home", 0)
+            await key("right", at["app"])                                              # an open parent: the first child (here, a parent: the cursor, no toggle)
+            await key("right", at["main"])
+            await key("right", at["main"])                                             # a leaf: nothing
+            assert log() == []
+            await key("left", at["app"])                                               # a leaf goes to its parent
+            await key("left", at["app"], 1)                                            # an open parent shuts
+            assert log() == [["flip", "app"]]
+            await key("left", 0)                                                       # a shut parent goes to its parent
+            await key("left", 0, 2)                                                    # a root that is open shuts
+            await key("left", 0)                                                       # a shut root: nothing
+            await key("right", 0, 3)                                                   # a shut parent opens, the cursor stays
+            assert [e[1] for e in log()] == ["app", "src", "src"] and tree.cursor_row == 0
+            await key("down", 1)
+            await key("enter", None, 4)                                                # Enter acts as a click does (the item has an on_click): pick, not flip
+            await key("space", None, 5)
+            assert log()[3:] == [["pick", "app", "app"]] * 2
+            await key("end", tree.row_count - 1)
+            await key("enter", None, 6)
+            assert log()[5] == ["pick", "docs", "docs"] and w.desk._wins[wid].inst.state["sel"] == "docs"
+    run(go())
+
+
+def test_enter_and_a_click_toggle_a_parent_when_the_tree_has_no_on_click_and_do_nothing_for_a_leaf(world):
+    d = trees_app()
+    del d["view"][1]["on_click"]
+    w, wid = tree_world(world, view=d["view"])
+
+    async def go():
+        async with desktop(w, size=(100, 30)) as (app, pilot):
+            tree = pane(app, "trees").query_one(tui_blocks.Tree)
+
+            def log():
+                return w.desk._wins[wid].inst.state["log"]
+            tree.focus()
+            await settle(pilot, 0.1)
+            tree.move_cursor(row=2)
+            await pilot.press("enter")
+            await pilot.press("space")
+            await settle(pilot, 0.2)
+            assert log() == []                                                         # a leaf: no on_click, nothing to toggle
+            tree.move_cursor(row=1)
+            await pilot.press("enter")
+            await until(pilot, lambda: len(log()) == 1, "the toggle")
+            await pilot.click(tree, offset=(10, 0))
+            await until(pilot, lambda: len(log()) == 2, "a click on a parent's name")
+            assert log() == [["flip", "app"], ["flip", "src"]]
+    run(go())
+
+
+def test_a_click_on_the_arrow_toggles_and_one_on_the_rest_of_the_row_acts_and_a_click_on_nothing_does_nothing(world):
+    w, wid = tree_world(world)
+
+    async def go():
+        async with desktop(w, size=(100, 30)) as (app, pilot):
+            tree = pane(app, "trees").query_one(tui_blocks.Tree)
+
+            def log():
+                return w.desk._wins[wid].inst.state["log"]
+            await pilot.click(tree, offset=(2, 1))                                     # the arrow of app (depth 1)
+            await until(pilot, lambda: len(log()) == 1, "the arrow")
+            await pilot.click(tree, offset=(9, 1))                                     # its name
+            await until(pilot, lambda: len(log()) == 2, "the name")
+            await pilot.click(tree, offset=(1, 1))                                     # the indent of a child: the row
+            await until(pilot, lambda: len(log()) == 3, "the indent")
+            assert log() == [["flip", "app"], ["pick", "app", "app"], ["pick", "app", "app"]] and tree.cursor_row == 1
+            await pilot.click(tree, offset=(2, 2))                                     # the arrow place of a leaf (lib, with app shut): a click on the row
+            await until(pilot, lambda: len(log()) == 4, "a leaf")
+            assert log()[3] == ["pick", "lib", "lib"]
+    run(go())
+
+
+def test_a_tree_keeps_the_cursor_on_its_item_the_scroll_and_the_focus_when_the_list_changes(world):
+    w, wid = tree_world(world)
+
+    async def go():
+        async with desktop(w, size=(100, 30)) as (app, pilot):
+            p = pane(app, "trees")
+            tree = p.query_one(tui_blocks.Tree)
+            tree.focus()
+            await settle(pilot, 0.1)
+            await pilot.press("end")
+            await pilot.press("up", "up")
+            await settle(pilot, 0.1)
+            on = lines(tree)[tree.cursor_row].split()[-1]
+            top = tree.scroll_y
+            assert tree.row_count > 16 and top > 0 and on not in ("src", "docs")
+            await pilot.press("u")                                                     # a new item at the top: every item moves down, the cursor is on the same one
+            await until(pilot, lambda: lines(tree)[0].endswith("new"), "the new item")
+            await settle(pilot, 0.1)
+            assert lines(tree)[tree.cursor_row].split()[-1] == on and tree.scroll_y == top and app.focused is tree
+            await pilot.press("t")                                                     # a frame that changes something else
+            await settle(pilot, 0.2)
+            assert lines(tree)[tree.cursor_row].split()[-1] == on and tree.scroll_y == top and app.focused is tree
+            tree.move_cursor(row=4)
+            assert lines(tree)[4].endswith("util")
+            await pilot.press("r")                                                     # an item above the cursor goes out of the list (the third one: `r` takes the third out)
+            await settle(pilot, 0.2)
+            assert lines(tree)[tree.cursor_row].endswith("util") and tree.cursor_row == 3 and all(not x.endswith("app") for x in lines(tree)) and app.focused is tree
+    run(go())
+
+
+def test_the_cursor_of_a_tree_goes_to_the_nearest_item_above_when_its_item_is_gone_and_to_the_selected_item_when_the_app_selects_another(world):
+    w, wid = tree_world(world)
+
+    async def go():
+        async with desktop(w, size=(100, 30)) as (app, pilot):
+            tree = pane(app, "trees").query_one(tui_blocks.Tree)
+            tree.focus()
+            await settle(pilot, 0.1)
+            assert lines(tree)[tree.cursor_row].endswith("main")                       # the selected one at the start
+            await pilot.press("r")                                                     # main is gone: the nearest one above it, app
+            await until(pilot, lambda: all(not x.endswith("main") for x in lines(tree)), "main gone")
+            await settle(pilot, 0.1)
+            assert lines(tree)[tree.cursor_row].endswith("app") and app.focused is tree
+            await pilot.press("s")                                                     # the app selects util: the cursor goes with the selection
+            await until(pilot, lambda: lines(tree)[tree.cursor_row].endswith("util"), "the cursor on util")
+            tree.move_cursor(row=0)
+            await pilot.press("t")                                                     # the same selection again: the cursor stays where the person put it
+            await settle(pilot, 0.2)
+            assert tree.cursor_row == 0
+            await pilot.press("x")                                                     # src shut (and docs open): the selected item is out of sight, the cursor's own item stays
+            await until(pilot, lambda: lines(tree)[0].startswith("▸"), "src shut")
+            assert tree.cursor_row == 0 and "selected" not in tree.b
     run(go())
 
 

@@ -179,6 +179,21 @@ table.data tr.sel td { background: color-mix(in srgb, var(--accent) 18%, var(--p
 table.data tr.sel.click:hover td { background: color-mix(in srgb, var(--accent) 28%, var(--panel)); }
 table.data tr.sel td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 .textblock { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* tree: the rows in sight of an app's tree, one under another; the indent is `--d` (set through the CSSOM: the CSP has no style attribute) steps of 16px, the arrow turns when the row is open */
+.tree { display: flex; flex-direction: column; overflow: auto; max-height: 60vh; font-size: var(--fs-m); }
+.tn { display: flex; align-items: center; gap: 4px; flex: none; padding: 3px 8px 3px calc(4px + var(--d, 0) * 16px); white-space: nowrap; border-radius: 4px; }
+.tn:focus-visible { outline-offset: -2px; }
+.tn.click { cursor: pointer; }
+.tn:hover, .tn:focus-visible { background: var(--chip); }
+.tn.sel { background: color-mix(in srgb, var(--accent) 18%, var(--panel)); font-weight: 600; box-shadow: inset 3px 0 0 var(--accent); }
+.tn.sel:hover { background: color-mix(in srgb, var(--accent) 28%, var(--panel)); }
+.tw { flex: none; width: 16px; height: 16px; color: var(--dim); }
+.tw svg { display: block; width: 16px; height: 16px; }
+.tn:not(.par) .tw svg { visibility: hidden; }
+.tn[aria-expanded="true"] .tw svg { transform: rotate(90deg); }
+.tn.par .tw:hover { color: var(--fg); }
+.ti { flex: none; width: 16px; height: 16px; color: var(--dim); }
+.tl { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
 form.ui { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 10px; align-items: center; }
 form.ui label { color: var(--dim); }

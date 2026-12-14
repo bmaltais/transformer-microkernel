@@ -414,6 +414,7 @@ function makeBlock(b, i, ctx) {
     }
     case "html": return app(b, i, ctx);
     case "pane": return pane(b);
+    case "tree": return tree(b, (k, act) => ctx.fire(i, k, {}, { act }), ctx.title);
     default: return h("p", { class: "textblock", text: `(unknown block type ${b.type})` });
   }
 }
@@ -505,11 +506,13 @@ function cell(v, num) {
 // onRow(values, index, extra) runs a row when the block has an `on_row` (a frame may add or drop it); `_patch(b)` keeps the table, its scroll and its rows,
 // and changes only the cells that differ. What a click does is decided from the block as it is when the person acts:
 // the first click of a chain runs the one-click callback (on_select, or on_row when activate is "click"), the second the double-click one (on_open, or on_row
-// otherwise) for the row the first click was on, with the rev it saw (extra: {open, rev}); Enter runs on_open if there is one, else the one-click
-// callback, Space the other way round. The row `selected` has the class `sel` and aria-current.
+// otherwise) for the row the first click was on, with the rev it saw (extra: {act: "click" or "open", rev}); Enter runs on_open if there is one, else the one-click
+// callback, Space the other way round. The row `selected` has the class `sel` and aria-current. The rows that run something are one tab stop with the arrows, Home and End
+// between them (`roving`).
 function table(b, onRow, opt = {}) {
   const head = h("thead"), body = h("tbody"), wrap = h("div", { class: "tablewrap" }, h("table", { class: "data" }, head, body));
   let cols = null, seen = null;
+  const hold = roving(body, () => [...body.children].filter((tr) => tr.classList.contains("click"))).hold;
   const isNum = (k) => (opt.num ? opt.num.includes(k) : typeof b.rows[0]?.[k] === "number");
   const live = () => !!onRow && !!(b.on_row || b.on_select || b.on_open);
   const hint = () => b.activate === "click" ? "Click or press Enter to run" : b.on_row ? "Double-click or press Enter to run"
@@ -526,17 +529,17 @@ function table(b, onRow, opt = {}) {
       const one = !!b.on_select || b.activate === "click", two = !!b.on_open || !!b.on_row && b.activate !== "click", was = seen;
       seen = null;
       if (e.detail === 2) {      // the row first pointed at, on the frame seen then; nothing when the first click was not on this table
-        if (two && was && Date.now() - was.t < 1000) go(was.r, was.k, { open: true, rev: was.rev });
+        if (two && was && Date.now() - was.t < 1000) go(was.r, was.k, { act: "open", rev: was.rev });
       } else if (e.detail < 2) {
         seen = { r: tr._r, k: tr._k, rev: opt.rev && opt.rev(), t: Date.now() };
-        if (one) go(tr._r, tr._k, { open: false, rev: seen.rev });
+        if (one) go(tr._r, tr._k, { act: "click", rev: seen.rev });
       }
     });
     tr.addEventListener("mousedown", (e) => { if (e.detail > 1 && live()) e.preventDefault(); });      // a double-click selects no word
     tr.addEventListener("keydown", (e) => {
       if (!live() || (e.key !== "Enter" && e.key !== " ")) return;
       e.preventDefault();
-      go(tr._r, tr._k, { open: e.key === "Enter" ? !!b.on_open : !b.on_select, rev: opt.rev && opt.rev() });
+      go(tr._r, tr._k, { act: (e.key === "Enter" ? !!b.on_open : !b.on_select) ? "open" : "click", rev: opt.rev && opt.rev() });
     });
     return tr;
   };
@@ -544,7 +547,7 @@ function table(b, onRow, opt = {}) {
     const on = live();
     if (tr.classList.contains("click") !== on) {
       tr.classList.toggle("click", on);
-      if (on) tr.tabIndex = 0; else { tr.removeAttribute("tabindex"); tr.removeAttribute("title"); }
+      if (on) tr.tabIndex = -1; else { tr.removeAttribute("tabindex"); tr.removeAttribute("title"); }      // (`roving` gives one of them the tab stop)
     }
     if (on && tr.title !== hint()) tr.title = hint();
   };
@@ -564,6 +567,7 @@ function table(b, onRow, opt = {}) {
   };
   wrap._patch = (nb) => {
     b = nb;
+    const settle = hold();
     const key = JSON.stringify(b.columns);
     if (key !== cols) {
       cols = key;
@@ -573,9 +577,127 @@ function table(b, onRow, opt = {}) {
     head.firstChild.childNodes.forEach((th, k) => { const cls = isNum(k) ? "num" : ""; if (th.className !== cls) th.className = cls; });
     while (body.children.length > b.rows.length) body.lastChild.remove();
     b.rows.forEach((r, k) => fill(body.children[k] || body.appendChild(row()), r, k));
+    settle();
   };
   wrap._patch(b);
   return wrap;
+}
+
+// roving: the rows of a list (those `rows()` gives, in order) are one tab stop (tabindex 0 on one row, -1 on the others) with Up, Down, Home and End between them: the
+// WAI-ARIA way for a long list, where Tab would otherwise stop on every row. The stop is on the row last focused; `hold()` is called before the rows change and the function
+// it returns after: the stop stays on its row, else goes to the nearest row above that is still there (else the selected row, else the first), and a focus that was on a row
+// moves with it. `move(row)` takes the stop and the focus.
+function roving(box, rows) {
+  let cur = null;
+  const mark = (row) => { cur = row; for (const r of rows()) r.tabIndex = r === row ? 0 : -1; };
+  const move = (row) => { mark(row); row.focus(); };
+  box.addEventListener("focusin", (e) => { if (rows().includes(e.target)) mark(e.target); });
+  box.addEventListener("keydown", (e) => {
+    const all = rows(), at = all.indexOf(e.target), to = { ArrowUp: at - 1, ArrowDown: at + 1, Home: 0, End: all.length - 1 }[e.key];
+    if (at < 0 || to === undefined || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    e.preventDefault();
+    if (all[to]) move(all[to]);
+  });
+  const hold = () => {
+    const was = rows(), at = was.indexOf(cur), held = !!cur && document.activeElement === cur;
+    return () => {
+      const all = rows();
+      let to = all.includes(cur) ? cur : null;
+      for (let k = at - 1; !to && k >= 0; k--) if (all.includes(was[k])) to = was[k];
+      to = to || all.find((r) => r.classList.contains("sel")) || all[0];
+      if (!to) { cur = null; return; }
+      mark(to);
+      if (held && document.activeElement !== to) to.focus({ preventScroll: true });
+    };
+  };
+  return { hold, move };
+}
+
+// The icons of a tree item, by the names of ui_schema.TREE_ICONS (the terminal draws one glyph for each: tmk/tui_blocks.py). A name that is not here draws nothing.
+const TREE_ICONS = {
+  folder: "M2 4.5h4l1.5 1.5H14v6.5H2z", "folder-open": "M2 12.5v-8h4l1.5 1.5H13v2 M2 12.5l2-4.5h10.5l-2 4.5z", file: "M4 2h5l3 3v9H4z M9 2v3h3",
+  text: "M4 2h5l3 3v9H4z M9 2v3h3 M6 8.5h4 M6 11h4", image: "M2.5 3.5h11v9h-11z M2.5 11l3.5-3.5 3 3 2-2 2.5 2.5 M10.5 6h.01",
+  audio: "M6 11.5v-8l6-1.5v8 M6 11.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0z M12 10a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0z", video: "M2.5 4h8v8h-8z M10.5 7l3-2v6l-3-2",
+  code: "M6 4.5L2.5 8 6 11.5 M10 4.5l3.5 3.5-3.5 3.5", archive: "M2.5 3h11v3h-11z M3.5 6v7h9V6 M6.5 9h3", app: "M2 3h12v10H2z M2 6h12 M4 4.5h.01",
+  home: "M2.5 8L8 3l5.5 5 M4 7v6.5h8V7", star: "M8 2l1.8 3.8 4.2.5-3.1 2.9.8 4.1L8 11.3 4.3 13.3l.8-4.1L2 6.3l4.2-.5z",
+  search: "M7 2.5a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9z M10.5 10.5l3 3", settings: "M2 5h12 M2 11h12 M5.5 3v4 M10.5 9v4",
+  trash: "M3 4.5h10 M6.5 4.5V3h3v1.5 M4.5 4.5l.7 9h5.6l.7-9 M7 7v4 M9 7v4", warning: "M8 2.5l6 10.5H2z M8 6.5v3 M8 11.2h.01",
+};
+
+function treeIcon(name) {
+  return TREE_ICONS[name] ? s("svg", { class: "ti", viewBox: "0 0 16 16", "aria-hidden": "true" },
+    s("path", { d: TREE_ICONS[name], fill: "none", stroke: "currentColor", "stroke-width": "1.4", "stroke-linecap": "round", "stroke-linejoin": "round" })) : null;
+}
+
+// tree: the items in sight as a flat list of rows (role treeitem, aria-level; there are no nested groups), one tab stop with the keys of the WAI-ARIA tree pattern: Up, Down,
+// Home and End move the cursor (the focus); Enter and Space act on the item, with its on_click, else on_toggle for a parent; Right opens a shut parent, else goes to its first
+// child; Left shuts an open parent, else goes to the parent. A click on the arrow toggles, a click on the rest of the row acts as Enter does. What is open belongs to the app: the
+// frame has no item under a shut parent, so an act only asks (`onAct(index, "click" | "toggle")`; the server checks it against the frame it sent). Rows are kept by id: a frame
+// moves, adds and removes rows without rebuilding the others, so the focus, the scroll and the cursor stay with their item.
+function tree(b, onAct, label) {
+  const box = h("div", { class: "tree", role: "tree", "aria-label": label || "Items" }), byId = new Map();
+  const rows = () => [...box.children];
+  const { hold, move } = roving(box, rows);
+  const depth = (row) => (row && row._it.depth) || 0;
+  const primary = (it) => (b.on_click ? "click" : b.on_toggle && it.expanded !== undefined ? "toggle" : null);
+  const act = (row, what) => { if (what && b["on_" + what] && (what === "click" || row._it.expanded !== undefined)) onAct(row._k, what); };
+  const make = () => {
+    const row = h("div", { class: "tn", role: "treeitem", tabindex: "-1" }, h("span", { class: "tw", "aria-hidden": "true" },
+      s("svg", { viewBox: "0 0 16 16" }, s("path", { d: "M6 4l4 4-4 4", fill: "none", stroke: "currentColor", "stroke-width": "1.6", "stroke-linecap": "round", "stroke-linejoin": "round" }))),
+    h("span", { class: "tl" }));
+    return row;
+  };
+  const fill = (row, it, k) => {
+    row._it = it;
+    row._k = k;
+    const d = Math.max(0, Math.min(it.depth || 0, 16)), parent = it.expanded !== undefined;
+    row.style.setProperty("--d", d);
+    row.setAttribute("aria-level", d + 1);
+    if (parent) row.setAttribute("aria-expanded", it.expanded ? "true" : "false"); else row.removeAttribute("aria-expanded");
+    if (b.on_click) row.setAttribute("aria-selected", b.selected === k ? "true" : "false"); else row.removeAttribute("aria-selected");
+    row.classList.toggle("sel", b.selected === k);
+    row.classList.toggle("par", parent);
+    const ico = treeIcon(it.icon), old = row.querySelector(".ti");
+    if (!ico || !old || old.firstChild.getAttribute("d") !== ico.firstChild.getAttribute("d")) { if (old) old.remove(); if (ico) row.firstChild.after(ico); }
+    const text = row.lastChild;
+    if (text.textContent !== it.label) { text.textContent = it.label; row.title = it.label; }
+    row.classList.toggle("click", !!primary(it));
+  };
+  box.addEventListener("click", (e) => {
+    const row = e.target.closest(".tn");
+    if (!row || !box.contains(row)) return;
+    act(row, row._it.expanded !== undefined && b.on_toggle && e.target.closest(".tw") ? "toggle" : primary(row._it));
+  });
+  box.addEventListener("keydown", (e) => {
+    const all = rows(), at = all.indexOf(e.target), row = all[at];
+    if (!row || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const it = row._it;
+    if (e.key === "Enter" || e.key === " ") act(row, primary(it));
+    else if (e.key === "ArrowRight") {
+      if (it.expanded === false) act(row, "toggle"); else if (it.expanded && depth(all[at + 1]) > depth(row)) move(all[at + 1]);
+    } else if (e.key === "ArrowLeft") {
+      const up = it.expanded ? null : all.slice(0, at).reverse().find((r) => depth(r) < depth(row));
+      if (it.expanded) act(row, "toggle"); else if (up) move(up);
+    } else return;
+    e.preventDefault();
+  });
+  box._patch = (nb) => {
+    b = nb;
+    const settle = hold(), keys = new Map(nb.items.map((it, k) => [`${typeof it.id}:${it.id}`, k]));
+    for (const [key, row] of byId) if (!keys.has(key)) { row.remove(); byId.delete(key); }      // (first: a row that stays is moved only when it is out of place, and a move drops its focus)
+    let prev = null;
+    nb.items.forEach((it, k) => {
+      const key = `${typeof it.id}:${it.id}`;
+      let row = byId.get(key);
+      if (!row) byId.set(key, row = make());
+      fill(row, it, k);
+      if (row.previousSibling !== prev || row.parentNode !== box) box.insertBefore(row, prev ? prev.nextSibling : box.firstChild);
+      prev = row;
+    });
+    settle();
+  };
+  box._patch(b);
+  return box;
 }
 
 // A form keeps what the user typed: a frame only changes a field whose value the server changed, and never the one being typed in.

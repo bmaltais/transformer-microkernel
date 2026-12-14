@@ -540,6 +540,140 @@ class Rows(DataTable):
                 self.activate(i, False)
 
 
+# the icon of a tree item as one plain cell wide glyph, by the names of ui_schema.TREE_ICONS (the page draws each as an SVG: tmk/web/app.js)
+GLYPHS = {"folder": "■", "folder-open": "□", "file": "▪", "text": "≡", "image": "▣", "audio": "♪", "video": "▶", "code": "{", "archive": "▤", "app": "◆", "home": "⌂",
+          "star": "★", "search": "◎", "settings": "☼", "trash": "×", "warning": "!"}
+
+
+class Tree(DataTable):
+    """A tree block: one column of rows (indent, an arrow for a parent, the item's icon glyph, its label) in a table that has no header. The app keeps what is open
+    (the frame holds only the items in sight), so a click on the arrow only asks. The row `selected` is drawn in bold accent ink as a table's, and the cursor goes
+    to it when another item is selected. The keys are those of the WAI-ARIA tree pattern: Up, Down, Home, End move the cursor only; Enter and Space act on the item
+    (`act`: "click", or "toggle" when there is no on_click and the item is a parent); Right opens a shut parent, else goes to the first child; Left shuts an open parent,
+    else goes to the parent. A click on the arrow toggles, one on the rest of the row acts as Enter does. A new block keeps the cursor on the same id (else on the
+    nearest item above it) and the scroll position. `rev_of()` is the rev of the frame shown (set by a window)."""
+    btype = "tree"
+
+    def __init__(self, b, ref=None, cap=CAP["card"]):
+        super().__init__(cursor_type="row", show_header=False, cell_padding=0, classes="blk")
+        self.ref, self.b, self.cap, self.roomy, self.rev_of, self.width, self.placed = ref, b, cap, False, lambda: None, 0, False
+        self.fill(b)
+
+    def line(self, it, width, p=None):
+        """The text of an item: indent, arrow, icon, label, cut to `width` and padded to it, so that the cursor's bar covers the row."""
+        arrow = " " if "expanded" not in it else "▾" if it["expanded"] else "▸"
+        glyph = GLYPHS.get(it.get("icon"), "")
+        t = f"{'  ' * it.get('depth', 0)}{arrow} {glyph + ' ' if glyph else ''}{clean(it['label'])}"
+        text = Rows.cell(t, p) if p is not None else Text(t)
+        text.truncate(max(width, 1), overflow="ellipsis", pad=True)
+        return text
+
+    def fill(self, b):
+        self.width = self.scrollable_content_region.width if self.is_attached else 0
+        self.clear(columns=True)
+        self.add_column("", width=max(self.width, 1))
+        p = Paint(getattr(self.app, "ink", None) if self.is_attached else None)
+        for i, it in enumerate(b["items"]):
+            self.add_row(self.line(it, self.width, p if i == b.get("selected") else None), key=str(i))
+        self.styles.height = min(len(b["items"]), self.cap) or 1
+
+    def on_mount(self):
+        self.redraw()
+
+    def on_resize(self, event=None):
+        if self.scrollable_content_region.width != self.width:
+            self.reload(self.b)
+
+    def redraw(self):
+        self.reload(self.b)
+
+    def accepts(self, b) -> bool:
+        return True
+
+    def set_block(self, b):
+        if b != self.b:
+            self.reload(b)
+
+    def set_roomy(self, roomy: bool):
+        self.roomy = roomy
+
+    @staticmethod
+    def chosen(b):
+        """The id of the selected item, wherever it is now (None: none is)."""
+        at = b.get("selected")
+        return b["items"][at]["id"] if at is not None else None
+
+    def reload(self, b):
+        """The items of `b`, the cursor on the item it was on (else on the nearest one above it that is still there, else the first), the scroll where it was; the cursor goes to the
+        selected item when another one is selected now."""
+        old, row, top, seen = self.b["items"], self.cursor_row, self.scroll_y, self.size.height > 0      # (before it has a size, a cursor would scroll a view of no height)
+        other = self.chosen(b) != self.chosen(self.b) or seen and not self.placed      # (the first time it has a size, the cursor goes to the selected item)
+        self.placed = self.placed or seen
+        self.b = b
+        self.fill(b)
+        now = {it["id"]: n for n, it in enumerate(b["items"])}
+        at = b.get("selected")
+        if b["items"]:
+            keep = next((now[old[n]["id"]] for n in range(min(row, len(old) - 1), -1, -1) if old[n]["id"] in now), 0) if old else 0
+            self.move_cursor(row=keep, animate=False, scroll=seen)
+            if not seen:
+                return
+            self.scroll_to(y=top, animate=False)
+            if at is not None and other:      # another item is selected: the cursor goes there (and scrolls to it if it is out of sight)
+                self.move_cursor(row=at)
+        if not other:      # the cursor brings its row into sight after the next refresh: not when the person scrolled away from it
+            self.call_after_refresh(self.scroll_to, y=top, animate=False)
+
+    def act(self, i, act):
+        """What the item's own callback is: `act`, or the one Enter and a click do: "click" with an on_click, else "toggle" of a parent that has an on_toggle. Posts it."""
+        it = self.b["items"][i]
+        if act is None:
+            act = "click" if self.b.get("on_click") else "toggle" if self.b.get("on_toggle") and "expanded" in it else None
+        if act and self.b.get("on_" + act) and (act == "click" or "expanded" in it):
+            self.post_message(Activate(self.ref, item=i, act=act, rev=self.rev_of()))
+
+    def on_data_table_row_selected(self, event: DataTable.RowSelected):
+        event.stop()      # Enter
+        if int(event.row_key.value) < len(self.b["items"]):
+            self.act(int(event.row_key.value), None)
+
+    def on_key(self, event):
+        items, i = self.b["items"], self.cursor_row
+        if not items or i >= len(items):
+            return
+        it, depth = items[i], items[i].get("depth", 0)
+        if event.key == "space":
+            event.stop()
+            self.act(i, None)
+        elif event.key in ("home", "end"):      # (a table's own scroll sideways: here they are the first and last item)
+            event.stop()
+            self.move_cursor(row=0 if event.key == "home" else len(items) - 1)
+        elif event.key in ("right", "left"):
+            event.stop()
+            if event.key == "right":
+                if it.get("expanded") is False:
+                    self.act(i, "toggle")
+                elif it.get("expanded") and i + 1 < len(items) and items[i + 1].get("depth", 0) > depth:
+                    self.move_cursor(row=i + 1)
+            elif it.get("expanded"):
+                self.act(i, "toggle")
+            else:
+                parent = next((n for n in range(i - 1, -1, -1) if items[n].get("depth", 0) < depth), None)
+                if parent is not None:
+                    self.move_cursor(row=parent)
+
+    def on_click(self, event):
+        meta = event.style.meta
+        i = meta.get("row", -1) if meta else -1
+        if not 0 <= i < len(self.b["items"]):
+            return
+        event.prevent_default()
+        event.stop()
+        self.move_cursor(row=i, scroll=False)      # the row is in sight: the list stays where it is under the pointer
+        depth = self.b["items"][i].get("depth", 0)
+        self.act(i, "toggle" if 2 * depth <= event.x < 2 * depth + 2 and "expanded" in self.b["items"][i] and self.b.get("on_toggle") else None)
+
+
 class Btn(Button):
     """A button block."""
     btype = "button"
@@ -651,10 +785,11 @@ def make_card(ev) -> Vertical:
 
 
 BUILDERS = {"text": TextBlock, "display": Display, "meters": Meters, "chart": Chart, "buttons": Tiles, "table": Rows, "form": Form, "button": Btn,
-            "image": image_block, "html": Notice}
+            "image": image_block, "html": Notice, "tree": Tree}
 
 CSS = """
 .blk { width: 1fr; height: auto; }
+Tree { scrollbar-gutter: stable; }
 .trow { height: auto; }
 .tile { height: 1; margin: 0 1 0 0; content-align: center middle; text-align: center; background: $tmk-raised; color: $tmk-fg; text-style: $tmk-tile-style; }
 .tgap { height: 1; }

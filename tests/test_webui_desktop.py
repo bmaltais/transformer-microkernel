@@ -508,7 +508,8 @@ def test_new_windows_cascade_inside_the_area_and_a_grabbed_window_follows_the_po
 
 
 def test_a_new_window_takes_free_room_over_the_canvas_half_beside_the_open_ones_before_it_cascades(geo):
-    inside_half = lambda r: r["x"] >= 500 and inside(r)
+    def inside_half(r):
+        return r["x"] >= 500 and inside(r)
     assert geo["free_first"] == {"x": 508, "y": 8, "w": 300, "h": 400}
     assert geo["place_canvas"] == geo["free_first"]                                    # the first one goes over the canvas half, not the console
     assert geo["free_beside"]["x"] == 8 + 300 + 8 + 500 and geo["free_beside"]["y"] == 8      # beside the open one, top aligned

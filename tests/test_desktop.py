@@ -136,6 +136,25 @@ def tables_app():
                      table("c", on_row=ev("c"), activate="double"), table("d", on_row=ev("d"))]}
 
 
+def trees_app():
+    """A tree of folders in a left pane (span 4) beside a text that says what was done. `open` is the open ids as a text (",src,app,"); a click picks (`sel`), the arrow
+    flips; the keys change the list while the person is in it: `r` takes `main` out, `u` puts a new item first, `x` shuts `src`, `s` selects `util`, `t` changes only the text."""
+    nodes = [{"id": "src", "d": 0, "dir": True, "icon": "folder"}, {"id": "app", "d": 1, "dir": True, "icon": "folder"}, {"id": "main", "d": 2, "icon": "code"},
+             {"id": "util", "d": 2, "icon": "file"}, {"id": "lib", "d": 1, "icon": "bogus"}] + [{"id": f"f{n}", "d": 1} for n in range(12)] + \
+            [{"id": "docs", "d": 0, "dir": True, "icon": "folder"}, {"id": "readme", "d": 1, "icon": "text"}]
+    shut = "=replace(open, ',' + id + ',', ',') if contains(open, ',' + id + ',') else open + id + ','"
+    return {"title": "Trees", "window": {"w": 760, "h": 420}, "state": {"nodes": nodes, "fresh": {"id": "new", "d": 0}, "open": ",src,app,", "sel": "main", "log": [], "n": 0},
+            "on": {"pick": {"args": ["id", "label"], "do": [{"set": {"sel": "=id", "log": "=push(log, ['pick', id, label], 20)"}}]},
+                   "flip": {"args": ["id"], "do": [{"set": {"open": shut, "log": "=push(log, ['flip', id], 20)"}}]},
+                   "r": {"do": [{"set": {"nodes": "=slice(nodes, 0, 2) + slice(nodes, 3, 99)"}}]}, "u": {"do": [{"set": {"nodes": "=[fresh] + nodes"}}]},
+                   "x": {"do": [{"set": {"open": ",docs,"}}]}, "s": {"do": [{"set": {"sel": "util"}}]}, "t": {"do": [{"set": {"n": "=n + 1"}}]}},
+            "keys": {"r": ["r"], "u": ["u"], "x": ["x"], "s": ["s"], "t": ["t"]},
+            "view": [{"type": "pane", "span": 4},
+                     {"type": "tree", "selected": "=sel", "on_click": {"on": "pick", "with": ["=id", "=item.label"]}, "on_toggle": {"on": "flip", "with": ["=id"]},
+                      "items": {"each": "=nodes", "item": {"id": "=it.id", "label": "=it.id", "depth": "=it.d", "icon": "=it.icon", "expanded": "=contains(open, ',' + it.id + ',') if it.dir else None"}}},
+                     {"type": "pane", "span": 8}, {"type": "text", "text": "=str(n) + ' ' + str(len(log))"}]}
+
+
 def panes_app():
     """A small three-pane app (nav, main, a side pane that opens and closes) under a heading, with a status pane of its own row: `side` shows the side
     pane, `wide` changes the span of the main one (`mid`, an expression), `add` takes a form (the main pane holds the only field)."""

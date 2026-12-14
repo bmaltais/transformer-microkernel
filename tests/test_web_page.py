@@ -13,7 +13,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 from cdp_page import CHROMIUM, Browser
-from test_desktop import World, panes_app, tables_app, world  # noqa: F401 - the fixture
+from test_desktop import World, panes_app, tables_app, trees_app, world  # noqa: F401 - the fixture
 from test_webui import home, post, req  # noqa: F401 - `home` is an autouse fixture: it keeps Omarchy out of the tests
 
 from tmk import policy as P
@@ -1276,6 +1276,195 @@ def test_the_tables_of_a_window_run_on_the_clicks_their_keys_and_their_highlight
     assert page.eval(f"[document.querySelector({row(1, 0)!r}).title, document.querySelector({row(2, 0)!r}).title, document.querySelector({row(3, 0)!r}).title, "
                      f"document.querySelector({row(4, 0)!r}).title]") == ["Click to select, double-click or press Enter to open", "Click or press Enter to run",
                                                                            "Double-click or press Enter to run", "Double-click or press Enter to run"]
+
+
+# ---- trees, and the one tab stop of live table rows ---------------------------------------------------------------------------------------------
+def tree_rows(page, wid):
+    """[(label, level, expanded, selected, tabindex)] of the rows of the tree of a window."""
+    return page.eval(f"[...document.querySelectorAll('.win[data-win={wid}] .tree .tn')].map((r) => [r.textContent, +r.getAttribute('aria-level'), r.getAttribute('aria-expanded'), "
+                     "r.getAttribute('aria-selected'), r.tabIndex])")
+
+
+def on_row(page):
+    """The text of the row that has the focus, '' when it is not a row of a tree."""
+    return page.eval("(() => { const a = document.activeElement; return a && a.classList.contains('tn') ? a.textContent : ''; })()")
+
+
+def tree_site(site, page, width=1100, height=700, **kw):
+    w, ui = site
+    w.ui.put_app("trees", {**trees_app(), **kw}, "user")
+    load(page, ui, width, height)
+    wid = opened(page, w, "trees")
+    page.wait(f"document.querySelectorAll('.win[data-win={wid}] .tree .tn').length > 3", what="the rows")
+    return w, wid, lambda: w.desk._wins[wid].inst.state["log"]
+
+
+def test_a_tree_in_a_narrow_left_pane_is_a_tree_with_levels_open_state_selection_icons_and_one_tab_stop(site, page):
+    w, wid, log = tree_site(site, page)
+    rows = tree_rows(page, wid)
+    assert rows[:6] == [["src", 1, "true", "false", -1], ["app", 2, "true", "false", -1], ["main", 3, None, "true", 0], ["util", 3, None, "false", -1], ["lib", 2, None, "false", -1],
+                        ["f0", 2, None, "false", -1]], rows[:6]              # the selected row has the tab stop, and no leaf has aria-expanded
+    assert sum(r[4] == 0 for r in rows) == 1 and rows[-1][0] == "docs" and rows[-1][2] == "false"      # (readme is under the shut docs: not in the page)
+    assert page.eval(f"document.querySelector('.win[data-win={wid}] .tree').getAttribute('role')") == "tree"
+    assert page.eval(f"[...document.querySelectorAll('.win[data-win={wid}] .tn')].slice(0, 5).map((r) => r.querySelectorAll('svg.ti').length)") == [1, 1, 1, 1, 0]      # lib has an unknown icon: none
+    assert page.eval(f"document.querySelectorAll('.win[data-win={wid}] .tn.sel').length") == 1
+    box = page.rect(f".win[data-win={wid}] .tree")
+    win = page.rect(f".win[data-win={wid}] .wbody")
+    assert box["w"] < win["w"] / 2 and box["x"] <= win["x"] + 20
+    ind = page.eval(f"[...document.querySelectorAll('.win[data-win={wid}] .tn')].slice(0, 3).map((r) => r.getBoundingClientRect().x + parseFloat(getComputedStyle(r).paddingLeft))")
+    assert ind[0] < ind[1] < ind[2]                                          # the indent grows with the depth
+
+
+def test_a_click_on_the_arrow_toggles_one_on_the_rest_of_the_row_acts_and_what_the_app_closes_leaves_the_page(site, page):
+    w, wid, log = tree_site(site, page)
+    def row(label):
+        return f".win[data-win={wid}] .tn:nth-child({[r[0] for r in tree_rows(page, wid)].index(label) + 1})"
+    r = page.rect(row("app") + " .tw")
+    page.click(r["cx"], r["cy"])                                             # the arrow of app
+    end = time.monotonic() + 5
+    while len(log()) < 1 and time.monotonic() < end:
+        time.sleep(0.02)
+    assert log() == [["flip", "app"]]
+    page.wait(f"[...document.querySelectorAll('.win[data-win={wid}] .tn')].every((r) => r.textContent !== 'main')", what="main gone from the page")
+    assert [r[0] for r in tree_rows(page, wid)][:4] == ["src", "app", "lib", "f0"] and tree_rows(page, wid)[1][2] == "false"
+    r = page.rect(row("lib") + " .tl")
+    page.click(r["cx"], r["cy"])                                             # the name of a leaf
+    end = time.monotonic() + 5
+    while len(log()) < 2 and time.monotonic() < end:
+        time.sleep(0.02)
+    assert log()[1] == ["pick", "lib", "lib"]
+    page.wait(f"document.querySelector('.win[data-win={wid}] .tn.sel')?.textContent === 'lib'", what="lib selected")
+    r = page.rect(row("lib") + " .tw")
+    page.click(r["cx"], r["cy"])                                             # the (empty) arrow place of a leaf: the row, so a pick
+    end = time.monotonic() + 5
+    while len(log()) < 3 and time.monotonic() < end:
+        time.sleep(0.02)
+    assert [e[0] for e in log()] == ["flip", "pick", "pick"]
+    assert page.eval(f"document.querySelector('.win[data-win={wid}] .tree').contains(document.activeElement)")       # a click focuses the row it is on: that is the tab stop now
+    assert page.eval("document.activeElement.textContent") == "lib" and [r[4] for r in tree_rows(page, wid) if r[0] == "lib"] == [0]
+
+
+def test_the_keys_of_a_tree_in_the_page_are_those_of_the_wai_aria_pattern_and_moving_asks_nothing(site, page):
+    w, wid, log = tree_site(site, page)
+    page.eval(f"document.querySelector('.win[data-win={wid}] .tn.sel').focus()")      # (what Tab does: the one tab stop is on the selected row)
+    assert on_row(page) == "main"
+    for key, want in (("ArrowUp", "app"), ("ArrowDown", "main"), ("Home", "src"), ("End", "docs"), ("ArrowUp", "f11"), ("Home", "src")):
+        page.key(key)
+        assert on_row(page) == want, (key, on_row(page))
+    assert log() == [] and [r[4] for r in tree_rows(page, wid)].count(0) == 1 and page.eval("document.activeElement.tabIndex") == 0      # the stop goes with the focus
+    page.key("ArrowRight")                                                    # src is open: its first child
+    assert on_row(page) == "app"
+    page.key("ArrowRight")
+    assert on_row(page) == "main"
+    page.key("ArrowRight")                                                    # a leaf: nothing
+    assert on_row(page) == "main" and log() == []
+    page.key("ArrowLeft")                                                     # a leaf goes to its parent
+    assert on_row(page) == "app"
+    def wait_log(n):
+        end = time.monotonic() + 5
+        while len(log()) < n and time.monotonic() < end:
+            time.sleep(0.02)
+        settle(page, 100)
+        assert len(log()) == n, log()
+    page.key("ArrowLeft")                                                     # an open parent shuts: the app is asked
+    wait_log(1)
+    assert log() == [["flip", "app"]]
+    page.key("ArrowLeft")                                                     # a shut parent goes to its parent
+    assert on_row(page) == "src"
+    page.key("ArrowLeft")
+    wait_log(2)
+    page.key("ArrowLeft")                                                     # a shut root: nothing
+    settle(page, 100)
+    assert on_row(page) == "src" and len(log()) == 2
+    page.key("ArrowRight")                                                    # a shut parent opens, the cursor stays
+    wait_log(3)
+    assert [e[1] for e in log()] == ["app", "src", "src"] and on_row(page) == "src"
+    page.key("ArrowDown")
+    page.key("Enter")                                                         # an item with an on_click: Enter picks (not toggles)
+    wait_log(4)
+    page.key(" ")
+    wait_log(5)
+    assert log()[3:] == [["pick", "app", "app"]] * 2 and page.eval("window.scrollY") == 0           # (Space did not scroll the page)
+    page.key("Tab")                                                           # one tab stop: Tab leaves the tree
+    assert not page.eval(f"document.querySelector('.win[data-win={wid}] .tree').contains(document.activeElement)")
+
+
+def test_enter_and_a_click_toggle_a_parent_in_a_tree_with_no_on_click(site, page):
+    d = trees_app()
+    del d["view"][1]["on_click"]
+    w, wid, log = tree_site(site, page, view=d["view"])
+    assert [r[3] for r in tree_rows(page, wid)][:2] == [None, None]           # nothing to select: no aria-selected
+    page.eval(f"document.querySelectorAll('.win[data-win={wid}] .tn')[2].focus()")
+    page.key("Enter")
+    page.key(" ")
+    settle(page, 200)
+    assert log() == []                                                        # a leaf with no on_click: nothing
+    page.eval(f"document.querySelectorAll('.win[data-win={wid}] .tn')[1].focus()")
+    page.key("Enter")
+    end = time.monotonic() + 5
+    while len(log()) < 1 and time.monotonic() < end:
+        time.sleep(0.02)
+    assert log() == [["flip", "app"]]
+
+
+def test_a_live_update_keeps_a_trees_focus_cursor_scroll_and_rows(site, page):
+    w, wid, log = tree_site(site, page, 1100, 420)
+    tree = f".win[data-win={wid}] .tree"
+    page.eval(f"document.querySelector('{tree}').scrollTop = 80")
+    page.eval(f"[...document.querySelectorAll('{tree} .tn')].find((r) => r.textContent === 'f3').focus()")
+    def where():      # the place of the focused row in the box of the tree (the browser keeps what is in sight where it is when a row comes in above it)
+        return page.eval(f"document.activeElement.getBoundingClientRect().top - document.querySelector('{tree}').getBoundingClientRect().top")
+    top, at = page.eval(f"document.querySelector('{tree}').scrollTop"), where()
+    assert top > 0 and on_row(page) == "f3" and 0 <= at < 300
+    page.eval(f"window.__kept = [...document.querySelectorAll('{tree} .tn')].find((r) => r.textContent === 'f3')")
+    def event(**kw):
+        w.desk.event(wid, w.win(wid)["frame"]["rev"], **kw)
+    event(key="u")                                                            # a new first item: every row moves down; focus, the stop and the scroll stay on f3
+    page.wait(f"document.querySelector('{tree} .tn').textContent === 'new'", what="the new item")
+    assert on_row(page) == "f3" and page.eval("document.activeElement === window.__kept") and abs(where() - at) < 1 and page.eval(f"document.querySelector('{tree}').scrollTop") >= top
+    assert [r[4] for r in tree_rows(page, wid)].count(0) == 1 and page.eval("document.activeElement.tabIndex") == 0
+    event(key="t")                                                            # a frame that changes something else
+    page.wait(f"document.querySelector('.win[data-win={wid}] .textblock').textContent.startsWith('1 ')", what="the text")
+    assert page.eval("document.activeElement === window.__kept") and abs(where() - at) < 1
+    event(key="x")                                                            # src shut, docs open: f3 (under src) leaves the page. The focus goes to the nearest row above that stays: src
+    page.wait(f"[...document.querySelectorAll('{tree} .tn')].every((r) => r.textContent !== 'f3')", what="f3 gone")
+    assert on_row(page) == "src" and [r[4] for r in tree_rows(page, wid)].count(0) == 1 and page.eval("document.activeElement.tabIndex") == 0
+    page.eval("document.activeElement.blur()")
+    event(key="s")                                                            # the app selects another: the highlight moves, nobody's focus is taken
+    page.wait(f"document.querySelector('{tree} .tn.sel') === null", what="util is out of sight: nothing is selected")
+    assert page.eval("document.activeElement === document.body || !document.activeElement.classList.contains('tn')")
+
+
+def test_the_rows_of_a_table_that_runs_something_are_one_tab_stop_with_the_arrow_keys_between_them_and_a_live_update_keeps_it(site, page):
+    w, ui = site
+    w.ui.put_app("tables", tables_app(), "user")
+    load(page, ui)
+    wid = opened(page, w, "tables")
+    page.wait("document.querySelectorAll('.win tbody tr').length === 8", what="the rows")
+    stops = f"[...document.querySelectorAll('.win[data-win={wid}] tbody tr')].map((r) => r.tabIndex)"
+    assert page.eval(stops) == [0, -1] * 4                                    # one stop for each table: the selected row of the first, else the first row
+    first = f".win[data-win={wid}] .tablewrap:nth-of-type(1) tbody tr"
+    page.eval(f"document.querySelectorAll({first!r})[0].focus()")
+    page.key("ArrowDown")
+    assert page.eval(f"document.activeElement === document.querySelectorAll({first!r})[1]") and page.eval(f"document.querySelectorAll({first!r})[1].tabIndex") == 0
+    assert page.eval(f"document.querySelectorAll({first!r})[0].tabIndex") == -1
+    page.key("ArrowDown")                                                     # the last row: nowhere to go
+    assert page.eval(f"document.activeElement === document.querySelectorAll({first!r})[1]")
+    page.key("Home")
+    assert page.eval(f"document.activeElement === document.querySelectorAll({first!r})[0]")
+    page.key("End")
+    assert page.eval(f"document.activeElement === document.querySelectorAll({first!r})[1]")
+    page.key("Tab")                                                           # one tab stop: Tab goes on to the next table, not to the next row
+    assert page.eval(f"document.activeElement.closest('.tablewrap') === document.querySelectorAll('.win[data-win={wid}] .tablewrap')[1]")
+    page.key("Enter")                                                         # (the row keys that were there stay: Enter runs)
+    end = time.monotonic() + 5
+    while not w.desk._wins[wid].inst.state["log"] and time.monotonic() < end:
+        time.sleep(0.02)
+    assert w.desk._wins[wid].inst.state["log"][0][0] == "b"
+    page.eval(f"document.querySelectorAll({first!r})[1].focus()")            # a frame that turns the rows of the first table keeps the stop on its row
+    w.desk.event(wid, w.win(wid)["frame"]["rev"], block=0, item=1)
+    page.wait(f"document.querySelectorAll({first!r})[0].textContent === 'Y'", what="the turned rows")
+    assert page.eval(f"document.querySelectorAll({first!r})[1].tabIndex") == 0 and page.eval(f"document.activeElement === document.querySelectorAll({first!r})[1]")
 
 
 def drop(page, text):
