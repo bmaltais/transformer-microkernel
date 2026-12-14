@@ -9,10 +9,13 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 pytest.importorskip("textual")
-from test_tui import run, until  # noqa: F401
-from test_tui_windows import desktop, pane, settle, world  # noqa: F401
+import test_tui_windows
+from test_tui import run, until
+from test_tui_windows import desktop, pane, settle
 
 from tmk import tui_windows
+
+world = test_tui_windows.world      # the fixture of the terminal's window tests
 
 
 def sized(**extra):
