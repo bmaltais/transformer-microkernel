@@ -195,7 +195,10 @@ class Gate:
             raise P.SelfLimit("off", f"the OS may not call {brain.name} by itself, because it sends the prompt off this machine (0 calls a day): `:budget 10` allows 10 a day")
         try:
             self.self_spend.charge(replace(self.policy, brain_calls=limit, brain_cost=None))
-        except P.Denied:
+        except P.Denied as e:
+            used = self.self_spend.used()
+            if used is None or used[0] < limit:      # the count cannot be read or written
+                raise P.SelfLimit("record", str(e)) from None
             raise P.SelfLimit("over", f"the {limit} calls a day that the OS may make to a remote brain by itself are used up for today (UTC); `:budget N` changes it") from None
 
     def charge(self, brain, own=False):

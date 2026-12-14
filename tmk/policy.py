@@ -694,7 +694,7 @@ SELF_SPEND = "/sys/self-spend.json"      # the Spend of calls that nobody typed 
 
 
 class SelfLimit(Denied):
-    """A call that nobody typed is refused: `kind` is "off" (`Policy.self_calls` is 0), "over" (today's calls are used) or "failed" (that brain failed
+    """A call that nobody typed is refused: `kind` is "off" (`Policy.self_calls` is 0), "over" (today's calls are used), "record" (the count cannot be kept) or "failed" (that brain failed
     in this idle period)."""
 
     def __init__(self, kind, text):
@@ -736,7 +736,7 @@ class Spend:
         with self._lock:
             try:
                 doc = self._doc()
-            except ValueError:
+            except (ValueError, OSError):
                 return None
             return (doc[1], doc[2]) if doc and doc[0] >= self._day() else (0, 0.0)
 
@@ -749,7 +749,7 @@ class Spend:
             today = self._day()
             try:
                 doc = self._doc()
-            except ValueError:
+            except (ValueError, OSError):
                 if capped:
                     raise Denied(f"{policy.name}: {self.PATH} is damaged, so today counts as spent; remove it to start again") from None
                 doc = None

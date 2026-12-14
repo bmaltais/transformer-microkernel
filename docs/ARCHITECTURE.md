@@ -677,8 +677,9 @@ pass's calls to a **remote** brain (`brain.remote`) per UTC day, one before each
 (a local brain is free and never limited), and one status line, once a day, says that `:budget 10` allows ten remote calls a day. `:budget N` (also `N calls`) sets it, `:budget off` or `0` ends it, `:budget` shows used and
 allowed today. The unit is calls, never money (`brain.cost` is a rank, and a subscription has no price per call):
 a `$` or a decimal is refused. It is written to `policy.tmk` by `policy.mount`, the one writer of that layer, and a damaged `policy.tmk` stays `strict`, which means 0; `:budget N` then refuses and tells the user to mount a policy first
-(`run.py --policy NAME` also puts the budget back to 0). At the limit a call is refused with `SelfLimit` (a `Denied`): the stage ends quietly, nothing is confirmed or dropped. Any failure of such a call (a usage limit of a subscription
-looks like any other failure to `brains.py`) ends the pass for that brain until the user types something.
+(`run.py --policy NAME` also puts the budget back to 0). At the limit a call is refused with `SelfLimit` (a `Denied`): the pass leaves that brain's
+lines for later and goes on with the other brains' (`Sleeper._skip`). A lower `:budget` holds in the session at once, also when the file cannot be written. Any failure of such a call (a usage limit of a subscription
+looks like any other failure to `brains.py`) means the OS does not ask that brain by itself again until the user types something.
 The pass writes only through `Cockpit._commit(fn)`: it takes the turn lock without waiting, runs `fn`, and gives up when a turn is on, one that waits for a brain
 included (it has let the lock go but keeps the layers it will write; the turn that IS the pass just runs it). A typed line, a UI event and `cancel()` stop the pass first (`IdleLoop.touch`); a turn that finds the lock taken
 waits up to 2 s only when no turn is running (`_running`, set under the same small lock that takes the turn lock), so two real turns are still

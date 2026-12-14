@@ -1049,6 +1049,14 @@ def test_a_damaged_policy_file_is_not_rewritten_by_the_budget(budgeted, tmp_path
     assert P.load(state(tmp_path))[0].self_calls == 0
 
 
+def test_budget_off_holds_in_the_session_even_when_the_file_cannot_be_written(budgeted, tmp_path):
+    ck, _rt = budgeted(FakeBrain("b", []))
+    assert ck.submit(":budget 9")["ok"]
+    Path(state(tmp_path).path, "policy.tmk").write_bytes(b"not a layer")
+    assert not ck.submit(":budget 20")["ok"] and ck.gate.policy.self_calls == 9
+    assert not ck.submit(":budget off")["ok"] and ck.gate.policy.self_calls == 0
+
+
 def test_a_bare_session_has_no_place_for_a_budget(mk):
     ck, _rt = mk(FakeBrain("b", []))
     assert not ck.submit(":budget 5")["ok"] and "no state folder" in errors(ck)[-1]
