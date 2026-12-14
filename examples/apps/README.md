@@ -111,7 +111,7 @@ Each line of `tests.spec` opens a fresh window, does the input from left to righ
 No command runs and no brain is asked: they are compared, not carried out. Data sources hold sample values (`SOURCES` in
 [`tmk/apps.py`](../../tmk/apps.py)), and the time stands still. An error in the window fails the test, also when a later
 key would clear it. When an app has the keys `|` and `!` (or `~`), do not
-press them in that order: ` | ! ` starts the expected side. Clicks on table rows cannot be written yet (give the app a button that does what the click does, as `books` does), nor can what a table or chart shows be expected. Your tests come on top of a trial
+press them in that order: ` | ! ` starts the expected side. Clicks on table rows cannot be written yet (give the app a button that does what the click does, as `books` does), nor can what a table, chart or label shows be expected. Your tests come on top of a trial
 that clicks every button and presses every key, also with all data missing.
 
 ## Steps in a handler

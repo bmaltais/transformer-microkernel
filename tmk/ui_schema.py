@@ -83,7 +83,7 @@ def _int_in(v, lo, hi):
 
 def table_keys(b, w):
     """UIError unless a table's `activate` is click or double and goes with on_row, and on_select and on_open come without on_row."""
-    _need(b.get("activate") is None or b["activate"] in ("click", "double") and b.get("on_row") is not None, f'{w}: activate is "click" or "double" and needs on_row')
+    _need("activate" not in b or b["activate"] in ("click", "double") and b.get("on_row") is not None, f'{w}: activate is "click" or "double" and needs on_row')
     _need(b.get("on_row") is None or b.get("on_select") is None and b.get("on_open") is None, f"{w}: on_select and on_open are used instead of on_row, not with it")
 
 

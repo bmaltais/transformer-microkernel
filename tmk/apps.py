@@ -410,7 +410,7 @@ def _rows(out, fuel):
     ids, cells = [], []
     for n, r in enumerate(rows):
         if isinstance(r, dict):
-            if set(r) != {"id", "cells"} or not isinstance(r["cells"], list) or not isinstance(r["id"], (str, int, float, bool)):
+            if set(r) != {"id", "cells"} or not isinstance(r["cells"], list) or isinstance(r["id"], (list, dict)):
                 raise ui_schema.UIError(f'row {n} of a table is a list of cells or {{"id": number or text, "cells": [cells]}}')
             r, i = r["cells"], r["id"]
         else:

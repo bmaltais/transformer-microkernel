@@ -1205,7 +1205,7 @@ def test_a_payload_may_use_activate_but_not_the_keys_of_apps():
     card = {"type": "table", "columns": ["a"], "rows": [[1]], "on_row": {"run": "ls"}}
     validate_payload({"title": "T", "blocks": [{**card, "activate": "double"}]})
     for extra, why in [({"on_select": {"run": "ls"}}, "for apps, not for a payload"), ({"selected": 0}, "for apps"), ({"ids": [1]}, "for apps"), ({"on_open": {"run": "ls"}}, "for apps"),
-                       ({"activate": "often"}, 'activate is "click" or "double"'), ({"on_row": None, "activate": "click"}, "needs on_row")]:
+                       ({"activate": "often"}, 'activate is "click" or "double"'), ({"activate": None}, 'activate is "click" or "double"'), ({"on_row": None, "activate": "click"}, "needs on_row")]:
         with pytest.raises(Exception, match=re.escape(why)):
             validate_payload({"title": "T", "blocks": [{**card, "on_row": None, **extra} if "on_row" not in extra else {**card, **extra}]})
 
@@ -1243,7 +1243,8 @@ def test_selected_is_an_id_or_an_index_and_the_first_match_wins():
     assert [at(v, [["p"], ["q"]]) for v in (0, 1, 1.0, 2, "1", True, None, -1)] == [0, 1, 1, None, None, None, None, None]      # no ids: an index
     assert [at(v, [["p"], {"id": "k", "cells": ["q"]}]) for v in (1, "k")] == [None, 1]                                          # one id: ids it is
     assert "not a list or an object" in at([1], ids) and "not a list or an object" in at({"a": 1}, ids)
-    assert "list of cells or" in at("a", [{"id": 1, "cells": ["x"], "more": 1}]) and "list of cells or" in at("a", [{"id": None, "cells": []}])
+    assert "list of cells or" in at("a", [{"id": 1, "cells": ["x"], "more": 1}]) and "list of cells or" in at("a", [{"id": [1], "cells": []}])
+    assert at("a", [{"id": None, "cells": ["x"]}, {"id": "a", "cells": ["y"]}]) == 1          # a source with no value yet: a row with no id, not a blank window
 
 
 def test_the_trial_fires_on_row_on_select_and_on_open_of_every_table_and_a_table_that_fails_is_reported(monkeypatch):

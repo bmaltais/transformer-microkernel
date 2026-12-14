@@ -439,17 +439,17 @@ class Rows(DataTable):
         self.b = b
         self.clear()
         self.fill(b)
-        moved = b.get("selected") is not None and b["selected"] != was      # the selected row changed: the cursor goes there, or two rows look current
         if b["rows"]:
-            self.move_cursor(row=b["selected"] if moved else min(row, len(b["rows"]) - 1), animate=False)
-        if not moved:
-            self.scroll_to(y=top, animate=False)
+            self.move_cursor(row=min(row, len(b["rows"]) - 1), animate=False)
+        self.scroll_to(y=top, animate=False)
+        if b.get("selected") not in (None, was):      # another row is selected: the cursor goes there, or two rows look current
+            self.move_cursor(row=b["selected"], scroll=False)      # (its own scroll goes to the old row first; the cursor scrolls to the new one if it is out of sight)
 
     def set_roomy(self, roomy: bool):
         self.roomy = roomy
 
     def fresh(self) -> bool:
-        return any(k in self.b for k in ("activate", "on_select", "on_open"))
+        return any(self.b.get(k) for k in ("activate", "on_select", "on_open"))
 
     def activate(self, i, open, rev=None, row=None):
         row = self.b["rows"][i] if row is None else row
@@ -458,10 +458,9 @@ class Rows(DataTable):
 
     def on_data_table_row_selected(self, event: DataTable.RowSelected):
         event.stop()      # Enter (a new-style table takes its clicks in on_click)
-        if self.fresh():
-            self.activate(int(event.row_key.value), "on_open" in self.b)
-        elif "on_row" in self.b:
-            self.activate(int(event.row_key.value), False)
+        i = int(event.row_key.value)
+        if i < len(self.b["rows"]) and (self.fresh() or "on_row" in self.b):      # a frame may have taken the row away since the key
+            self.activate(i, "on_open" in self.b)
 
     def on_key(self, event):
         if event.key == "space" and self.fresh() and self.b["rows"]:
@@ -475,7 +474,7 @@ class Rows(DataTable):
             return      # the header, and a table with only on_row: the base class
         event.prevent_default()
         event.stop()
-        self.move_cursor(row=i)
+        self.move_cursor(row=i, scroll=False)      # the row is in sight: the list stays where it is under the pointer
         one, two = "on_select" in self.b or self.b.get("activate") == "click", "on_open" in self.b or self.b.get("activate") == "double"
         seen, self.seen = self.seen, None
         if event.chain == 2 and seen and time.monotonic() - seen[3] < 1:      # the row the person first pointed at, on the frame they saw

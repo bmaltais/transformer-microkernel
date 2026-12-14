@@ -924,3 +924,46 @@ def test_the_selected_row_is_bold_accent_ink_underlined_when_there_is_no_accent_
             await settle(pilot, 0.1)
             assert a.cursor_row == 0          # a frame that does not move the selection leaves the cursor where the person put it
     run(go())
+
+
+def test_selecting_a_row_of_a_long_table_leaves_the_list_where_it_is(world):
+    w = world()
+    w.ui.put_app("long", {"title": "Long", "state": {"sel": None, "ids": list(range(60))}, "on": {"sel": {"args": ["id"], "do": [{"set": {"sel": "=id"}}]}},
+                          "view": [{"type": "table", "columns": ["n"], "rows": {"each": "=ids", "item": {"id": "=it", "cells": ["=it"]}}, "selected": "=sel",
+                                    "on_select": {"on": "sel", "with": ["=id"]}}]}, "user")
+    wid = w.desk.open("long")
+
+    async def go():
+        async with desktop(w) as (app, pilot):
+            t = pane(app, "long").query_one(tui_blocks.Rows)
+            t.scroll_to(y=20, animate=False)
+            await settle(pilot, 0.1)
+            assert t.scroll_y == 20
+            await pilot.click(t, offset=(2, 4))          # the fourth row in sight
+            await until(pilot, lambda: t.b.get("selected") is not None, "the selection")
+            await settle(pilot, 0.1)
+            assert w.desk._wins[wid].inst.state["sel"] == 23 and t.cursor_row == 23 and t.scroll_y == 20
+            w.desk.event(wid, w.win(wid)["frame"]["rev"], block=0, item=55)          # selected from elsewhere, out of sight: it is scrolled to
+            await until(pilot, lambda: t.cursor_row == 55 and t.scroll_y > 35, "the row in sight")
+    run(go())
+
+
+def test_a_card_table_with_activate_runs_on_the_clicks_it_says():
+    async def go():
+        fc, fired = FakeCockpit(), []
+        app = tui.Tui(fc)
+        app.fire = lambda ref, event=None, values=None: fired.append((ref[1], values["n"]))
+        async with app.run_test(size=(100, 40)) as pilot:
+            table = lambda activate: {"type": "table", "columns": ["n"], "rows": [["a"], ["b"]], "on_row": {"run": "cat {n}"}, "activate": activate}
+            fc.emit("ui", ui="u1", pinned=None, payload={"title": "T", "blocks": [table("click"), table("double")]})
+            await until(pilot, lambda: len(app.query(tui_blocks.Rows)) == 2 and app.query(tui_blocks.Rows)[1].region, "the card")
+            one, two = app.query(tui_blocks.Rows)
+            await pilot.click(one, offset=(2, 2))
+            await until(pilot, lambda: fired, "one click")
+            await pilot.click(two, offset=(2, 2))
+            await settle(pilot, 0.6)
+            assert fired == [(0, "b")]
+            await pilot.click(two, offset=(2, 2), times=2)
+            await until(pilot, lambda: len(fired) == 2, "two clicks")
+            assert fired[1] == (1, "b")
+    run(go())
