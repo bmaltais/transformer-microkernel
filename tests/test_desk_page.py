@@ -13,15 +13,16 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
+import test_desktop
+import test_web_page
 from cdp_page import CHROMIUM, Browser
-
 from fill_cases import app as fill_app
-from test_desktop import world  # noqa: F401 - the fixture
-from test_web_page import browser, counter, page, waiting_site  # noqa: F401 - the fixtures
 from test_webui import home  # noqa: F401 - `home` is an autouse fixture: it keeps Omarchy out of the tests
 
 from tmk import cockpit as C
 from tmk import webui
+
+world, browser, page, waiting_site, counter = test_desktop.world, test_web_page.browser, test_web_page.page, test_web_page.waiting_site, test_web_page.counter      # the fixtures of the old page's tests
 
 pytestmark = [pytest.mark.slow, pytest.mark.xdist_group("web-page"), pytest.mark.skipif(CHROMIUM is None, reason="chromium is not installed"),
               pytest.mark.skipif(not (webui.DESK / "index.html").is_file(), reason="tmk/web/desk is not built")]
@@ -81,7 +82,7 @@ def test_terminal_launcher_calculator_and_the_app_list(site):
 
 
 @pytest.fixture
-def live(world):  # noqa: F811
+def live(world):
     w = world()
     ui = webui.WebUI(w.ck, port=0)
     ui.heartbeat = 0.5
@@ -191,7 +192,9 @@ def test_a_line_beside_a_waiting_turn_runs_and_one_that_may_not_is_refused_and_k
 def _picture():
     """A small PNG (a gradient) as a data URL, made here so that the test needs no file."""
     rows = b"".join(b"\0" + bytes(c for x in range(48) for c in (x * 5, y * 8, 160)) for y in range(32))
-    chunk = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))  # noqa: E731
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
     png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 48, 32, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
     return "data:image/png;base64," + base64.b64encode(png).decode()
 
