@@ -28,6 +28,7 @@ import time
 from collections import OrderedDict
 from typing import ClassVar
 
+from rich.cells import cell_len
 from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -40,6 +41,7 @@ from textual.widgets import Button, Label, Static
 from textual.widgets.text_area import Selection
 
 from . import composer, panels, tui_blocks, tui_prompt, tui_windows
+from .bar import Bar
 from .cockpit import Busy
 from .metrics import Metrics
 from .panels import CANVAS_MAX, AppsPanel, Canvas, TextPanel, clean, fmt
@@ -248,6 +250,7 @@ class Tui(App):
         self.since, self.status, self.tele = 0.0, "", {}
         self.cc_at = 0.0                 # when the last idle Ctrl+C came
         self.leaving = False
+        self.inbar, self.hint = None, ""   # the input bar (tmk/bar.py: None not started or turned off by the user, False gone for this session) and the hint it gave for the text
         self.asking, self.asked = None, 0     # the `ask` event of the question that waits (None: none), and the newest number a window was opened for
         self.stop = threading.Event()    # ends the telemetry poller
         self.poke = threading.Event()    # poll now (a turn just ended, a panel opened)
@@ -462,6 +465,7 @@ class Tui(App):
         threading.Thread(target=self.poll, daemon=True).start()
         self.set_interval(0.25, self.refresh_status)
         self.set_interval(0.25, self.refresh_trace)
+        self.bar_ask(None)
         self.set_interval(2, self.poll_theme)
         self.apply_look()
         if self.desktop:
@@ -471,6 +475,8 @@ class Tui(App):
     def on_unmount(self):
         self.stop.set()
         self.poke.set()
+        if self.inbar:
+            self.inbar.close()
         for close in (getattr(self, "unsubscribe", None), self.unsub_desk, self.outbox and self.outbox.stop, self.metrics and self.metrics.close):
             with contextlib.suppress(Exception):      # leaving: nothing here may stop the rest
                 close()
@@ -623,6 +629,12 @@ class Tui(App):
             self.refresh_panel()
         elif m.kind == "desk":
             self.on_desk(m.value)
+        elif m.kind == "bar":
+            if isinstance(m.value, str):      # the bar turned itself off: for this session
+                self.inbar = False
+                self.note(m.value)
+            else:
+                self.query_one(Prompt).offer(m.value)
         elif m.kind == "refused":
             self.on_refused(*m.value)
         elif m.kind == "ended":
@@ -656,6 +668,8 @@ class Tui(App):
         info = "" if wide else f" | brain {fmt(t.get('brain'))} | {panels.short(t.get('tok_s'))} tok/s | net {net}"
         hint = "Ctrl+C cancels" if self.turn else "Ctrl+D leaves" if wide else ""   # F10 says it on a narrow bar, where the room is short
         bar = " | ".join(x for x in (self.state(), hint) if x) + info
+        if self.hint and cell_len(self.hint) < self.size.width - len(bar) - 4:      # the bar's hint, when it fits whole
+            bar += " | " + self.hint
         self.query_one("#status").update(Text(f" {bar}".ljust(self.size.width)))
         rows = [("tok/s", fmt(t.get("tok_s"))), ("context tokens", fmt(t.get("context_tokens"))),
                 ("instructions", fmt(t.get("instructions"))), ("weights MB", fmt(t.get("weights_mb"))),
@@ -683,6 +697,20 @@ class Tui(App):
             self.run_worker(self.rebuild_bar, exclusive=True, group="bar")      # the labels that fit changed
         if self.desk:
             self.call_after_refresh(self.desk.fit)      # the breakpoint classes come with this resize
+
+    def bar_ask(self, text):
+        """The prompt changed: the input bar is asked about `text` (None: nothing to offer), started when it is on, closed when the user turned it off."""
+        on = getattr(self.cockpit, "bar_on", False) and not self.leaving
+        if self.inbar and not on:
+            threading.Thread(target=self.inbar.close, daemon=True).start()
+            self.inbar = None
+        elif on and self.inbar is None:
+            self.inbar = Bar(self.cockpit, lambda o: self.post_message(Incoming("bar", o)))
+        if self.hint:
+            self.hint = ""
+            self.refresh_status()
+        if self.inbar and text is not None and not self.asking:
+            self.inbar.ask(text)
 
     def searching(self, p: Prompt):
         on, h = p.query_draft is not None, self.cockpit.history

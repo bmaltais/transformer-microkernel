@@ -1,0 +1,284 @@
+"""The prompt's side of the input bar: ghost text, the hint in the status row, Tab's order and the switch. The bar itself is a scripted one here (the tool is
+tested in test_bar.py); one test at the end runs the real thread and tool on the real prompt and times a key to the ghost."""
+import os
+import statistics
+import sys
+import tempfile
+import threading
+import time
+from typing import ClassVar
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+pytest.importorskip("textual")
+from test_bar import view
+from test_tui import FakeCockpit, home, prompt, run, session, shown, until  # noqa: F401
+
+from tmk import bar, tui
+
+
+class ScriptedBar:
+    """What `tui.Bar` is in these tests: it records what it is asked and does nothing else."""
+    made: ClassVar[list] = []
+
+    def __init__(self, cockpit, deliver):
+        self.deliver, self.asked, self.closed = deliver, [], False
+        ScriptedBar.made.append(self)
+
+    def ask(self, text):
+        self.asked.append(text)
+
+    def close(self):
+        self.closed = True
+
+
+class BarCockpit(FakeCockpit):
+    bar_on = True
+
+
+@pytest.fixture(autouse=True)
+def scripted(monkeypatch):
+    ScriptedBar.made = []
+    monkeypatch.setattr(tui, "Bar", ScriptedBar)
+
+
+def put(p, text, at=None):
+    p.value = text
+    p.cursor_position = len(text) if at is None else at
+
+
+async def offer(pilot, app, text, ghost="", hint="", tab=()):
+    app.post_message(tui.Incoming("bar", bar.Offer(text, ghost, hint, tab)))
+    await pilot.pause()
+    await pilot.pause()
+
+
+async def typed(pilot, app, text, ghost="", **kw):
+    put(prompt(app), text)
+    await pilot.pause()
+    await offer(pilot, app, text, ghost, **kw)
+
+
+def test_the_ghost_follows_an_offer_and_enter_never_sends_it():
+    async def go():
+        fc = BarCockpit()
+        async with session(fc) as (app, pilot):
+            await typed(pilot, app, "ls /h", "ls /home")
+            assert prompt(app).suggestion == "ome" and set(ScriptedBar.made[0].asked) == {"ls /h"} and prompt(app).value == "ls /h"
+            await pilot.press("enter")
+            await until(pilot, lambda: fc.sent, "the send")
+            assert fc.sent == [("ls /h", [])] and prompt(app).suggestion == ""
+    run(go())
+
+
+def test_typing_along_the_ghost_keeps_it_and_any_other_change_clears_it():
+    async def go():
+        async with session(BarCockpit()) as (app, pilot):
+            p = prompt(app)
+            await typed(pilot, app, "ls /h", "ls /home")
+            await pilot.press("o")
+            assert p.suggestion == "me"                       # typing along: the rest stays
+            await pilot.press("x")
+            assert p.suggestion == ""                         # another letter
+            await typed(pilot, app, "ls /h", "ls /home")
+            await pilot.press("backspace")
+            assert p.suggestion == ""                         # a deletion: Textual alone would keep it
+            await typed(pilot, app, "ls /h", "ls /home")
+            await pilot.press("left")
+            assert p.suggestion == ""                         # the cursor moved off the end
+            await typed(pilot, app, "ls /h", "ls /home")
+            put(p, "other")
+            assert p.suggestion == ""                         # the text was replaced
+            await typed(pilot, app, "ls /h", "ls /home")
+            await pilot.press("shift+left")
+            assert p.suggestion == ""                         # a selection
+    run(go())
+
+
+def test_right_and_end_take_the_ghost_and_ctrl_right_one_word():
+    async def go():
+        fc = BarCockpit()
+        async with session(fc) as (app, pilot):
+            p = prompt(app)
+            await typed(pilot, app, "git c", "git commit -m fix")
+            await pilot.press("ctrl+right")
+            assert p.value == "git commit" and p.suggestion == " -m fix"
+            await pilot.press("ctrl+right")
+            assert p.value == "git commit -m" and p.suggestion == " fix"
+            await pilot.press("right")
+            assert p.value == "git commit -m fix" and p.suggestion == "" and not fc.sent
+            await typed(pilot, app, "ls /h", "ls /home")
+            await pilot.press("end")
+            assert p.value == "ls /home" and p.suggestion == ""
+            await pilot.press("right", "end")                 # no ghost: the keys do what they did
+            assert p.value == "ls /home" and p.cursor_position == len("ls /home")
+    run(go())
+
+
+def test_the_ghost_is_shown_only_for_one_typed_line_with_the_cursor_at_its_end():
+    async def go():
+        async with session(BarCockpit(["ls /home", "ls /hub"])) as (app, pilot):
+            p = prompt(app)
+            await typed(pilot, app, "ls /h", "ls /home")
+            await offer(pilot, app, "ls /", "ls /home")                  # an answer for an older text
+            assert p.suggestion == "ome"
+            p.value = "a\nb"
+            p.cursor_position = 3
+            await offer(pilot, app, "a\nb", "a\nbc")
+            assert p.suggestion == ""                                    # several lines
+            put(p, "ls /h", 2)
+            await offer(pilot, app, "ls /h", "ls /home")
+            assert p.suggestion == ""                                    # the cursor is not at the end
+            put(p, "[Pasted text #1 +12 lines]")
+            await offer(pilot, app, p.value, p.value + "x")
+            assert p.suggestion == ""                                    # a token
+            await pilot.press("ctrl+r")
+            await offer(pilot, app, "", "x")
+            put(p, "ls")
+            await offer(pilot, app, "ls", "ls /home")
+            assert p.suggestion == "" and p.query_draft is not None      # a search
+            await pilot.press("escape")
+            put(p, "ls /h")
+            await pilot.press("up")                                      # history browsing
+            await offer(pilot, app, p.value, p.value + " x")
+            assert p.suggestion == ""
+    run(go())
+
+
+def test_the_bar_is_not_asked_while_a_question_waits_or_the_text_is_not_a_line():
+    async def go():
+        async with session(BarCockpit()) as (app, pilot):
+            asked = ScriptedBar.made[0].asked
+            put(prompt(app), "ls")
+            await pilot.pause()
+            assert set(asked) == {"ls"}
+            app.asking = {"q": 1}
+            put(prompt(app), "ls /")
+            put(prompt(app), "a\nb")
+            await pilot.pause()
+            assert set(asked) == {"ls"}
+    run(go())
+
+
+@pytest.mark.parametrize("size", [(120, 40), (30, 8), (50, 12)])
+def test_a_ghost_that_does_not_fit_the_row_is_dropped_whole(size):
+    async def go():
+        async with session(BarCockpit(), size=size) as (app, pilot):
+            p = prompt(app)
+            room = p.content_size.width
+            text = "ls /h"
+            fits = text + "x" * (room - len(text) - 2)
+            await typed(pilot, app, text, fits)
+            assert p.suggestion == fits[len(text):]
+            await typed(pilot, app, text, fits + "; rm -rf /notes")         # the tail would be cut off the screen
+            assert p.suggestion == ""
+            assert p.region.height == 1
+    run(go())
+
+
+def test_the_hint_stands_in_the_status_row_and_goes_with_the_text():
+    async def go():
+        async with session(BarCockpit(), size=(120, 40)) as (app, pilot):
+            before = (prompt(app).region, app.query_one("#status").region)
+            await typed(pilot, app, "grep", hint="grep hello FILE")
+            assert "grep hello FILE" in str(app.query_one("#status").content) and (prompt(app).region, app.query_one("#status").region) == before
+            await pilot.press("x")
+            await pilot.pause()
+            assert "grep hello FILE" not in str(app.query_one("#status").content)
+    run(go())
+    async def narrow():
+        async with session(BarCockpit(), size=(40, 10)) as (app, pilot):
+            await typed(pilot, app, "grep", hint="grep hello FILE and a long text that has no room in a row of forty columns")
+            assert "grep hello" not in str(app.query_one("#status").content) and app.query_one("#status").region.height == 1
+    run(narrow())
+
+
+def test_tab_lists_the_options_in_the_order_the_bar_chose_and_the_rest_after_them():
+    async def go():
+        async with session(BarCockpit()) as (app, pilot):
+            await typed(pilot, app, "/h")
+            await pilot.press("tab")
+            plain = shown(app)
+            assert "options: /home/  /home/a  /home/b  /hub" in plain
+            await typed(pilot, app, "/h", tab=("/hub", "/home/b", "/nope"))
+            await pilot.press("tab")
+            assert "options: /hub  /home/b  /home/  /home/a" in shown(app)
+            await typed(pilot, app, "/h")
+            await offer(pilot, app, "/", tab=("/hub",))                      # an answer for another text is not used
+            await pilot.press("tab")
+            assert shown(app).count("options: /home/  /home/a  /home/b  /hub") == 2
+    run(go())
+
+
+def test_with_the_bar_off_or_gone_the_prompt_is_as_it_was():
+    async def go():
+        async with session(FakeCockpit()) as (app, pilot):           # a cockpit with no bar
+            put(prompt(app), "ls /h")
+            await pilot.pause()
+            assert not ScriptedBar.made and app.inbar is None
+        fc = BarCockpit()
+        async with session(fc) as (app, pilot):
+            b = ScriptedBar.made[0]
+            await typed(pilot, app, "ls /h", "ls /home")
+            fc.bar_on = False                                         # `:bar off`
+            put(prompt(app), "ls /ho")
+            await pilot.pause()
+            await until(pilot, lambda: b.closed, "the bar to be closed")
+            assert app.inbar is None and set(b.asked) == {"ls /h"}
+            put(prompt(app), "ls /h")
+            await offer(pilot, app, "ls /h", "ls /home")
+            fc.bar_on = True                                          # `:bar on`: a new one
+            put(prompt(app), "ls /hu")
+            await pilot.pause()
+            assert len(ScriptedBar.made) == 2 and set(ScriptedBar.made[1].asked) == {"ls /hu"}
+            app.post_message(tui.Incoming("bar", "input bar off for this session: it failed"))      # it broke
+            await pilot.pause()
+            await pilot.pause()
+            assert app.inbar is False and "input bar off for this session" in shown(app)
+            put(prompt(app), "ls /hub")
+            await pilot.pause()
+            assert len(ScriptedBar.made) == 2 and set(ScriptedBar.made[1].asked) == {"ls /hu"}
+    run(go())
+
+
+def test_quitting_closes_the_bar():
+    async def go():
+        async with session(BarCockpit()) as (_, pilot):
+            await pilot.press("ctrl+d")
+            await until(pilot, lambda: ScriptedBar.made[0].closed, "the bar to be closed")
+    run(go())
+
+
+# ---- the real thread and tool on the real prompt ----------------------------------------------------------------------------------
+
+class Real(FakeCockpit):
+    bar_on = True
+
+    def bar_view(self, text):
+        return view([f"ls /home/dir{i % 20}" for i in range(300)] + ["cat /home/a"], self.complete(text))
+
+
+def test_a_key_to_the_ghost_through_the_real_thread_and_tool(monkeypatch, tmp_path):
+    """The numbers of the design (median under 60 ms) are measured by hand with a build running; this checks they are not off by orders of magnitude."""
+    monkeypatch.undo()
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(bar, "START_WAIT", 0)
+
+    async def go():
+        async with session(Real()) as (app, pilot):
+            p = prompt(app)
+            await until(pilot, lambda: app.inbar and hasattr(app.inbar, "name"), "the engine")
+            ts = []
+            for i in range(8):
+                put(p, "")
+                await pilot.pause(0.1)
+                t0 = time.perf_counter()
+                put(p, "ls /home/d")
+                await until(pilot, lambda: p.suggestion, "the ghost")
+                ts.append(time.perf_counter() - t0)
+            assert p.suggestion.startswith("ir") and statistics.median(ts) < 0.15, ts
+            threads = [t for t in threading.enumerate() if t.name == "input-bar"]
+        assert threads and not [t for t in threading.enumerate() if t.name == "input-bar" and t.is_alive()] and not list(tmp_path.iterdir())
+    run(go())

@@ -13,6 +13,7 @@ import tempfile
 import threading
 from typing import ClassVar
 
+from rich.cells import cell_len
 from textual import events
 from textual.binding import Binding
 from textual.message import Message
@@ -147,6 +148,7 @@ class Prompt(TextArea):
         self.rest = None                         # (step, text, cursor) as the history left them: the same key goes on from there
         self.gen = 0                             # counts the times the text was replaced: a Ctrl+V answer for an older one is dropped
         self.rows = 1
+        self.offered = None                      # the input bar's newest offer (tmk/bar.py), for Tab's order
         self.scratch = None                      # a folder for pictures when the cockpit has no state dir
 
     def on_mount(self):
@@ -176,6 +178,7 @@ class Prompt(TextArea):
 
     def load_text(self, text: str):
         self.spans = []
+        self.suggestion = ""
         super().load_text(text)
 
     def set(self, text: str, spans=(), cursor: int | None = None):
@@ -186,6 +189,8 @@ class Prompt(TextArea):
         self.cursor_position = len(text) if cursor is None else cursor
 
     def edit(self, edit):
+        if not edit.text:      # Textual keeps the ghost when text is deleted
+            self.suggestion = ""
         a, b = (self.document.get_index_from_location(x) for x in sorted((edit.from_location, edit.to_location)))
         result = super().edit(edit)
         self.spans = shift_spans(self.spans, a, b, len(edit.text))
@@ -202,6 +207,41 @@ class Prompt(TextArea):
         self.fit()
         if self.query_draft is not None:
             self.find(len(self.app.cockpit.history))
+        self.ask_bar()
+
+    def on_text_area_selection_changed(self, event):
+        if self.suggestion and not self.ghostly():
+            self.suggestion = ""
+
+    # -- the input bar: grey text after the cursor, only for one typed line with the cursor at its end (typing along it keeps it)
+
+    def ghostly(self) -> bool:
+        return bool(self.text) and self.query_draft is None and self.pos is None and "\n" not in self.text and not self.spans and self.selection.is_empty \
+            and self.cursor_position == len(self.text) and not composer.has_token(self.text)
+
+    def ask_bar(self):
+        self.offered = None
+        self.app.bar_ask(self.text if self.ghostly() else None)
+
+    def offer(self, o):
+        """The bar's answer for the text `o.text`, if the prompt still holds it. A ghost that does not fit whole on the row is dropped: its tail would hide."""
+        if o.text != self.text or not self.ghostly():
+            return
+        self.offered = o
+        self.suggestion = o.ghost[len(o.text):] if cell_len(o.ghost) < self.content_size.width else ""
+        self.app.hint = o.hint
+        self.app.refresh_status()
+
+    def take(self, word: bool = False) -> bool:
+        """Put the ghost (or its first word) into the text; False when there is none."""
+        if not self.suggestion:
+            return False
+        self.insert((re.match(r"\s*\S+", self.suggestion) or self.suggestion)[0] if word else self.suggestion)
+        return True
+
+    def action_cursor_word_right(self, select: bool = False):
+        if not self.take(True):
+            super().action_cursor_word_right(select)
 
     # -- height
 
@@ -215,7 +255,9 @@ class Prompt(TextArea):
             self.app.refit()
 
     def on_resize(self, event):
+        self.suggestion = ""
         self.call_after_refresh(self.fit)
+        self.call_after_refresh(self.ask_bar)
 
     # -- keys
 
@@ -237,6 +279,8 @@ class Prompt(TextArea):
         self.move_cursor((self.cursor_location[0], 0), select=select)
 
     def action_line_end(self, select: bool = False):
+        if not select and self.take():
+            return
         row = self.cursor_location[0]
         self.move_cursor((row, len(self.document[row])), select=select)
 
@@ -414,6 +458,8 @@ class Prompt(TextArea):
             cands = sorted(set(self.app.cockpit.complete(left)))
         except Exception:   # noqa: BLE001 - completion is a convenience: no candidates is the answer
             cands = []
+        if (o := self.offered) and o.text == left and o.tab:      # the input bar's order; what it left out follows
+            cands = [*(c for c in o.tab if c in cands), *(c for c in cands if c not in o.tab)]
         if not cands:
             return self.app.bell()
         if len(cands) == 1:
