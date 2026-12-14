@@ -635,8 +635,8 @@ class Tui(App):
                 self.inbar = False
                 self.note(m.value)
             else:
-                with contextlib.suppress(NoMatches):      # a window of a question is on top, or the screen is gone: the prompt is under it
-                    self.screen_stack[0].query_one(Prompt).offer(m.value)
+                if p := self.base_prompt():
+                    p.offer(m.value)
         elif m.kind == "refused":
             self.on_refused(*m.value)
         elif m.kind == "ended":
@@ -716,9 +716,14 @@ class Tui(App):
         if self.inbar and text is not None:
             self.inbar.ask(text)
 
-    def bar_guard(self):
+    def base_prompt(self):
+        """The prompt, also under the window of a question; None while the app ends."""
         with contextlib.suppress(NoMatches):
-            self.screen_stack[0].query_one(Prompt).guard()
+            return self.screen_stack[0].query_one(Prompt) if self.screen_stack else None
+
+    def bar_guard(self):
+        if p := self.base_prompt():
+            p.guard()
 
     def bar_open(self) -> bool:
         """The bar may offer: no window asks, and nothing else waits for the user's word (the cockpit says)."""
