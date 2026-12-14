@@ -68,6 +68,7 @@ class Rt(FakeRuntime):
         self.apart_calls = []
         self.inside, self.leave, self.busy, self.most = threading.Event(), threading.Event(), 0, 0
         self.hold = False
+        self.apart_hold, self.apart_in = None, threading.Event()      # a quiet read of an app that waits (an Event) until the test lets it go
         self.lock = threading.Lock()
 
     def run(self, cmd, tag=None, watch=None):
@@ -85,6 +86,9 @@ class Rt(FakeRuntime):
 
     def run_apart(self, cmd, limit=0, stage="tc"):
         self.apart_calls.append(cmd)
+        if self.apart_hold is not None:
+            self.apart_in.set()
+            assert self.apart_hold.wait(LIMIT), "the test never let the read go"
         return {"ok": True, "text": f"read {cmd}\n", "error": ""}
 
 
@@ -329,12 +333,12 @@ def test_a_reflex_that_changes_the_folder_waits(mk):
     turn.end()
 
 
-def test_a_grown_command_runs_beside_as_any_other_and_one_that_writes_is_judged_as_a_write(mk):
+def test_a_grown_command_runs_beside_as_any_other_and_a_click_of_a_web_window_that_may_write_is_held(mk):
     brain = Waiting("b", [reply(say="ok")])
     ck, rt = mk(brain)
     rt.grown, rt.cmds, rt.writes = {"roll", "stamp"}, rt.cmds | {"roll", "stamp"}, {"stamp"}
     turn = parked(ck, brain)
-    assert ck.beside_problem("roll 6") == "" and ck.beside_problem("roll 6 | wc") == "" and ck.beside_problem("stamp x") == ""      # typed: a write is the user's to make
+    assert ck.beside_problem("roll 6") == "" and ck.beside_problem("roll 6 | wc") == ""
     fx = ck.gate.judge(Action("run", {"cmd": "roll 6"}), Trust.KEYBOARD, "/", rt.tools(), rt.writers()).fx
     assert not fx.code and not fx.opaque and not fx.splice and fx.cwd == ("/",)       # why a grown command passes: the rule holds for it
     assert ck.submit("roll 6")["ok"] and rt.calls == ["roll 6"]
@@ -342,6 +346,21 @@ def test_a_grown_command_runs_beside_as_any_other_and_one_that_writes_is_judged_
     assert ck._beside_why_click("run", "roll 6", Trust.MODEL) == ""
     brain.go.set()
     turn.end()
+
+
+def test_a_grown_command_that_writes_does_not_run_beside_because_it_may_move_the_folder_from_under_the_answer(mk):
+    """tmk/vfs.py: a tool that calls tmk_rename or tmk_unlink may move or remove the current folder or one above it, and `Effects.cwd` cannot say so."""
+    brain = Waiting("b", [reply(say="ok")])
+    ck, rt = mk(brain)
+    rt.grown, rt.cmds, rt.writes = {"roll", "stamp"}, rt.cmds | {"roll", "stamp"}, {"stamp"}
+    turn = parked(ck, brain)
+    assert "move or remove the folder" in ck.beside_problem("stamp x") and "move or remove the folder" in ck.beside_problem("ls | stamp")
+    with pytest.raises(C.Busy, match="move or remove the folder"):
+        ck.submit("stamp x")
+    assert rt.calls == [] and ck.beside_problem("roll 6") == ""
+    brain.go.set()
+    turn.end()
+    assert ck.submit("stamp x")["ok"]       # a turn of its own: the same line runs when nothing waits
 
 
 # ---- clicks and apps ----------------------------------------------------------------------------------------------------------------
@@ -396,7 +415,7 @@ def test_cancel_while_parked_with_nothing_beside_cancels_it_and_the_kernel_is_no
     brain = Waiting("b", ["BLOCK"])
     ck, rt = mk(brain)
     turn = parked(ck, brain)
-    assert ck.cancel() and turn.end()["cancelled"]
+    assert ck.cancel() and turn.end()["cancelled"] and not rt.cancelled.is_set()
     stub = SimpleNamespace(_st=threading.Lock(), _busy=None, _op_id=7, _cancelled=0)
     assert RT.Runtime.cancel(stub) is False and stub._cancelled == 0           # the real Runtime: nothing running, so nothing is marked for the next operation
 
@@ -582,7 +601,7 @@ def test_two_threads_race_for_the_lock_while_a_turn_waits_and_every_line_is_take
         start.wait(LIMIT)
         for i in range(25):
             try:
-                results.append(("ran", ck.submit(f"echo {n}.{i}")["beside"]))
+                results.append(("ran", ck.submit(f"echo {n}.{i}").get("beside")))      # None: it waited for the turn's own retake of the lock and went on as a turn after it
             except C.Busy as e:
                 results.append(("busy", str(e)))
         if n == 0:
@@ -595,16 +614,17 @@ def test_two_threads_race_for_the_lock_while_a_turn_waits_and_every_line_is_take
         t.join(LIMIT)
     done = turn.end()
     assert done["ok"] and len(results) == 200 and rt.most == 1             # never two lines in the kernel at once
-    ran = [r for r in results if r[0] == "ran"]
+    ran = [r for r in results if r[0] == "ran" and r[1]]
+    assert len(ran) >= 1
     ins = [e["text"] for e in ck.events() if e["type"] == "input" and e.get("beside")]
     dones = [e for e in ck.events() if e["type"] == "done" and e.get("beside")]
     assert len(ins) == len(dones) == len(ran) >= 1 and len(set(ins)) == len(ins)
-    assert all(r[1] is True for r in ran) and rt.calls.count("echo one") == 1 and not ck._running and ck._parked is None
+    assert rt.calls.count("echo one") == 1 and not ck._running and ck._parked is None
     assert {r[1] for r in results if r[0] == "busy"} <= {"a turn is already running", "a line is already running beside the turn that waits for a brain"}
 
 
 # ---- the list of fields -----------------------------------------------------------------------------------------------------------------
-SHARED = {"_brain_calls", "_closed", "_held", "_held_named", "_held_talk", "_history", "_hits", "_idle", "_last_ui", "_net_q", "_running", "_seq", "_talks", "_trace_timer",
+SHARED = {"_beside_on", "_brain_calls", "_closed", "_held", "_held_named", "_held_talk", "_history", "_hits", "_idle", "_last_ui", "_net_q", "_running", "_seq", "_talks", "_trace_timer",
           "_ui_n", "_parked", "_turn_n"}      # what the cockpit keeps across turns: a line beside may leave it as it finds it (it never touches the held list or the question) or it is the turn's own to change
 
 
@@ -663,3 +683,145 @@ def test_the_terminal_and_the_page_and_the_metrics_do_not_copy_the_rules_of_the_
     for name in ("tui.py", "webui.py", "web/app.js", "metrics.py", "desktop.py"):
         src = open(os.path.join(root, name)).read()
         assert not re.search(r"_BESIDE|_beside_why", src), name
+
+
+# ---- the lock, however a line comes by it (the review of #34) ------------------------------------------------------------------------------
+class LockProxy:
+    """The turn lock, watched: what the cockpit says at each release, and the timed waits of the thread named `held` kept back until `let` is set."""
+
+    def __init__(self, ck, held=None):
+        self.ck, self.inner, self.held, self.let, self.waiting, self.seen = ck, ck._turn_lock, held, threading.Event(), threading.Event(), []
+
+    def acquire(self, blocking=True, timeout=-1):
+        if timeout != -1 and threading.current_thread().name == self.held:
+            self.waiting.set()
+            assert self.let.wait(LIMIT), "the test never let the line go on"
+        return self.inner.acquire(blocking, timeout)
+
+    def release(self):
+        self.seen.append((self.ck._turn_over.is_set(), self.ck._running))
+        self.inner.release()
+
+    def __enter__(self):
+        self.acquire()
+
+    def __exit__(self, *exc):
+        self.release()
+
+
+def on_thread(name, fn):
+    """`fn()` on a thread called `name`: (thread, box) where box has the result or the exception."""
+    box = {}
+
+    def run():
+        try:
+            box["done"] = fn()
+        except BaseException as e:   # noqa: BLE001 - the test reads it
+            box["error"] = e
+    t = threading.Thread(target=run, name=name, daemon=True)
+    t.start()
+    return t, box
+
+
+def quiet_read(ck, rt):
+    """An app's quiet read that holds the turn lock until `rt.apart_hold` is set; returns once it is inside."""
+    rt.apart_hold, rt.apart_in = threading.Event(), threading.Event()
+    t, _ = on_thread("read", lambda: ck.peek("ls", Trust.LOCAL))
+    assert rt.apart_in.wait(LIMIT)
+    return t
+
+
+@pytest.mark.parametrize("second", ["cd /tmp", "list the other stuff lying around", "ls", ":approve"])
+def test_a_line_that_waited_for_a_quiet_read_and_finds_a_turn_waiting_for_a_brain_is_decided_again_and_never_a_full_turn(mk, second):
+    brain = Waiting("b", ["BLOCK"])      # waits for the Stop
+    ck, rt = mk(brain)
+    proxy = ck._turn_lock = LockProxy(ck, held="B")
+    reader = quiet_read(ck, rt)                              # no turn runs: the lock is the read's for a few milliseconds
+    a, a_box = on_thread("A", lambda: ck.submit(LINE))
+    b, b_box = on_thread("B", lambda: ck.submit(second))
+    assert proxy.waiting.wait(LIMIT)                         # B waits for the lock, A too
+    rt.apart_hold.set()
+    reader.join(LIMIT)
+    assert brain.asked.wait(LIMIT)                           # A won it and waits for the brain
+    proxy.let.set()                                          # now B gets the lock
+    b.join(LIMIT)
+    assert not b.is_alive()
+    ran = ck._running and ck._parked is not None            # A is still the turn that waits, whatever B was
+    assert ran and not ck._turn_over.is_set()
+    if second == "ls":
+        assert b_box["done"]["beside"] is True and rt.calls == ["ls"]
+    else:
+        assert isinstance(b_box.get("error"), C.Busy) and "cannot run beside it" in str(b_box["error"]) and rt.calls == []
+    assert ck.cancel() is True                               # Stop reaches A
+    a.join(LIMIT)
+    assert a_box["done"]["cancelled"] is True and not ck._running and ck._turn_over.is_set()
+
+
+def test_the_end_of_a_turn_is_told_before_its_lock_goes_so_a_newer_turn_never_has_its_start_undone(mk):
+    ck, rt = mk()
+    proxy = ck._turn_lock = LockProxy(ck)
+    assert ck.submit("ls")["ok"] and ck.submit(":stats")["ok"]
+    assert proxy.seen == [(True, False)] * 2                 # at each release: `_turn_over` set and `_running` false already
+    brain = Waiting("b", [reply(say="ok")])
+    ck, rt = mk(brain)
+    proxy = ck._turn_lock = LockProxy(ck)
+    turn = parked(ck, brain)
+    proxy.seen.clear()
+    assert ck.submit("ls")["beside"]
+    assert proxy.seen[-1] == (False, True)                   # a line beside ends neither
+    brain.go.set()
+    turn.end()
+    assert proxy.seen[-1] == (True, False)
+
+
+def test_a_line_waits_a_moment_for_a_quiet_read_beside_a_waiting_turn_and_is_refused_as_beside_only_when_one_runs(mk):
+    brain = Waiting("b", [reply(say="ok")])
+    ck, rt = mk(brain)
+    turn = parked(ck, brain)
+    proxy = ck._turn_lock = LockProxy(ck, held="B")
+    reader = quiet_read(ck, rt)                              # the lock is an app's read for some milliseconds, no line is beside the turn
+    b, box = on_thread("B", lambda: ck.submit("ls"))
+    assert proxy.waiting.wait(LIMIT)
+    proxy.let.set()
+    rt.apart_hold.set()
+    reader.join(LIMIT)
+    b.join(LIMIT)
+    assert box["done"]["beside"] is True and rt.calls == ["ls"]      # waited, then ran: not "already running beside"
+    proxy.held, proxy.waiting, proxy.let = "P", threading.Event(), threading.Event()
+    reader = quiet_read(ck, rt)
+    p, answer = on_thread("P", lambda: ck.beside_problem("ls"))      # the question of a frontend waits a moment for the read too
+    assert proxy.waiting.wait(LIMIT)
+    proxy.let.set()
+    rt.apart_hold.set()
+    reader.join(LIMIT)
+    p.join(LIMIT)
+    assert answer["done"] == ""
+    brain.go.set()
+    turn.end()
+
+
+def test_a_cancel_at_any_moment_of_the_admission_of_a_line_beside_reaches_it_too(mk):
+    brain = Waiting("b", ["BLOCK"])
+    ck, rt = mk(brain)
+    turn = parked(ck, brain)
+    ask = ck._beside_why_typed
+    seen = []
+
+    def check(line, atts):      # the Stop arrives while the cockpit still decides whether the line may go beside
+        seen.append(ck.cancel())
+        return ask(line, atts)
+    ck._beside_why_typed = check
+    done = ck.submit("ls")
+    assert seen == [True] and done["beside"] is True and done["cancelled"] is True and "ls" not in rt.calls
+    assert turn.end()["cancelled"] is True
+
+
+def test_a_cancel_while_only_an_app_reads_beside_a_waiting_turn_stops_the_turn_and_not_the_read(mk):
+    brain = Waiting("b", ["BLOCK"])
+    ck, rt = mk(brain)
+    turn = parked(ck, brain)
+    reader = quiet_read(ck, rt)
+    assert ck.cancel() is True and not rt.cancelled.is_set()      # `Runtime.cancel` would abort the read: "it may use 2M kernel tokens"
+    rt.apart_hold.set()
+    reader.join(LIMIT)
+    assert turn.end()["cancelled"] is True and rt.apart_calls == ["ls"]

@@ -241,6 +241,7 @@ class Tui(App):
         self.look = Look(self.desktop.style if self.desktop else None)      # fonts are the terminal's business, not ours
         super().__init__(ansi_color=self.look.theme is None)
         self.cockpit, self.notice, self.closer, self.saving = cockpit, notice, close, False
+        self.open = False                # the cockpit has a turn open (its `input` came, its `done` did not), whoever started it
         self.turn = None                 # the running turn's thread
         self.pics = []                   # the attachments of the line this screen sent last: its `input` event draws the pictures among them
         self.since, self.status, self.tele = 0.0, "", {}
@@ -579,6 +580,8 @@ class Tui(App):
         bar is busy between them, and Ctrl+C, a typed line and leaving treat it as a typed turn. A turn the screen started has `self.turn` already
         and ends with `ended`."""
         kind = ev.get("type")
+        if ev.get("beside") is None and kind in ("input", "done"):      # the turns of the cockpit, whoever started them: `ended` ends the bar's only when none is open
+            self.open = kind == "input"
         if ev.get("beside"):      # a line beside the turn that waits for a brain is no turn of the bar: the cockpit's answer to `beside_problem` let it through
             return
         if kind == "input" and not self.turn:
@@ -601,13 +604,10 @@ class Tui(App):
             self.refresh_panel()
         elif m.kind == "desk":
             self.on_desk(m.value)
-        elif m.kind == "beside":      # a line beside the turn failed, or the turn went on before it began: the text is back in the prompt (when that is empty)
-            err, line = m.value
-            self.note(err, "warn" if line else "err")
-            if line and not (p := self.query_one(Prompt)).value:
-                p.set(line)
+        elif m.kind == "refused":
+            self.on_refused(*m.value)
         elif m.kind == "ended":
-            self.turn, self.status = None, ""
+            self.turn, self.status = (OTHER_TURN, "running") if self.open else (None, "")      # a turn began that the cockpit's events show (the one that ended was not the last)
             if m.value:
                 self.note(f"error: {clean(m.value)}", "err")
             self.poke.set()
@@ -792,28 +792,41 @@ class Tui(App):
     def start(self, fn, *args, status="", line=None):
         """A turn on a thread of its own; while one waits (`self.turn`) the cockpit has said that this one may run beside it (`refused`): it takes none of the bar.
         `line`: what to put back in the prompt if the cockpit refuses it after all (the turn went on meanwhile)."""
-        if self.turn:
-            threading.Thread(target=self.work_beside, args=(fn, args, line), daemon=True).start()
-            return
-        self.turn, self.since, self.status = threading.Thread(target=self.work, args=(fn, args), daemon=True), time.monotonic(), status
-        self.turn.start()
+        beside = bool(self.turn)
+        t = threading.Thread(target=self.work, args=(fn, args, line, beside), daemon=True)
+        if beside:
+            return t.start()
+        self.turn, self.since, self.status = t, time.monotonic(), status
+        t.start()
         self.refresh_status()
 
-    def work(self, fn, args):
+    def work(self, fn, args, line=None, beside=False):
+        """The thread of a call of the cockpit. Busy (the turn that ran when the line was typed ended, or one began that the screen did not know of) gives the
+        line back (`refused`); a turn of the bar ends with `ended`, a line beside one is no turn of it."""
         err = None
         try:
             fn(*args)
+        except Busy as e:
+            self.post_message(Incoming("refused", (str(e), line)))
         except Exception as e:   # noqa: BLE001 - a turn that fails says why on the screen, it never ends the program
             err = str(e) or type(e).__name__
-        self.post_message(Incoming("ended", err))
+        if not beside:
+            self.post_message(Incoming("ended", err))
+        elif err:
+            self.post_message(Incoming("refused", (None, err)))
 
-    def work_beside(self, fn, args, line):
-        try:
-            fn(*args)
-        except Busy as e:
-            self.post_message(Incoming("beside", (f"busy: {e}. The line is kept.", line)))
-        except Exception as e:   # noqa: BLE001 - a line that fails says why on the screen
-            self.post_message(Incoming("beside", (f"error: {clean(str(e) or type(e).__name__)}", None)))
+    def on_refused(self, why, line):
+        """The cockpit said Busy after the line was taken from the prompt (or a line beside a turn failed: `why` is None and `line` the error). The line is
+        never lost: it goes back to the prompt when that is empty, else into the history, where Up recalls it, and the note says which."""
+        if why is None:
+            return self.note(f"error: {clean(line)}", "err")
+        p = self.query_one(Prompt)
+        if line and not p.value:
+            p.set(line)
+            return self.note(f"busy: {why}. The line is back in the prompt.", "warn")
+        if line:
+            self.cockpit.keep_line(line)
+        self.note(f"busy: {why}." + (" The line is kept: Up recalls it." if line else ""), "warn")
 
     def refused(self, why: str) -> bool:
         """While a turn runs, `why` is the cockpit's answer to "may this line run beside it?" ("" = yes): a line it refuses stays where it is, with the reason."""

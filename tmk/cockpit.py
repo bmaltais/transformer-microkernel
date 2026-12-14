@@ -125,6 +125,7 @@ SOURCE_CHARS = 32000               # characters of grown sources in a prompt, fo
 FACTS_CHARS = 1500                 # characters of remembered facts in a prompt
 CLOSE_WAIT = 10                    # seconds close() waits for a running turn before it leaves the layers as they are
 TRACE_SAVE_SECONDS = 3.0           # the longest the newest turns of the trace wait for their write
+PREVIEW_WAIT = 0.25                # seconds `beside_problem` waits for a quiet read that holds the turn lock: it answers a frontend's key press
 COMMIT_WAIT = 2.0                  # seconds a turn waits for the commit of an idle pass that holds the turn lock (a few milliseconds)
 READ_WAIT = 0.1                    # seconds a request that attaches files waits for the turn lock before it looks at its cancel again
 QUIET_TOKENS = 2_000_000           # kernel tokens a quiet line of an app may use (about 40 ms): it holds the turn lock meanwhile
@@ -469,6 +470,7 @@ class Cockpit:
         self._uis, self._ui_n, self._last_ui = OrderedDict(), 0, None
         self._cancel, self._running, self._brain, self._closed = threading.Event(), False, None, False
         self._parked = None                    # the turn that waits for a brain, parked (`_waiting`): its saved `_TURN_FIELDS`; None = no turn waits. `_running` is true meanwhile
+        self._beside_on = False                # a line runs beside the turn that waits (set with the lock, under `_admit`): a second one is Busy, a cancel reaches the kernel
         self._beside = False                   # this turn is a line beside the one that waits (`_beside_why`): its events say so, and it drops and asks nothing
         self._unshown = []                     # the `_recent` entries a line beside made while a turn waited: that turn's brain was never shown them
         self._turn_n = 0                       # turns begun (`_turn` is the id of the one that holds the fields: a line beside takes the next, the waiting turn gets its own back)
@@ -717,19 +719,9 @@ class Cockpit:
         if self._closed:
             raise Busy("the cockpit is closed")      # close() has cancelled and waited: a new turn would start an engine nobody stops
         self._touch()      # the user is here: a sleep pass in flight stops before anything else
-        with self._admit:
-            got = self._turn_lock.acquire(blocking=False)
-            aside = got and self._parked is not None      # the lock is free because a turn waits for a brain: this line may run beside it
-            if got and not aside:
-                self._start_running()
-            waits = not got and not self._running      # the lock is a commit's (a few milliseconds), not another turn's
+        aside = self._take_the_lock()
         if aside:
             self._admit_beside(check)
-        elif not got:
-            if not (waits and self._turn_lock.acquire(timeout=COMMIT_WAIT)):
-                raise Busy(self._busy_text())
-            with self._admit:
-                self._start_running()
         try:
             if guard is not None and not guard():      # what asked for this turn is gone: seen under the lock that `:forget` and every change of an app need
                 return None
@@ -743,8 +735,7 @@ class Cockpit:
             self._trust, self._ran_low, self._turn_low, self._causes = trust, Trust.KEYBOARD, Trust.KEYBOARD, []
             self._beside = aside
             if aside:      # a turn of its own beside the one that waits: nothing of that one is dropped, answered or corrected
-                self._cancel = threading.Event()      # its own: `cancel()` sets this and the waiting turn's (in `_parked`)
-                self._cur = self._res = trust
+                self._cur = self._res = trust      # (`_cancel` is its own since `_take_the_lock`)
                 self._asked = self._said_q = False
                 held, asked, self._answering = [], None, None
             else:
@@ -782,31 +773,56 @@ class Cockpit:
             return self._emit("done", ok=ok and not cancelled, cancelled=cancelled, seconds=round(time.monotonic() - t0, 3))
         finally:
             self._turn_thread, self._rec, self._answering, self._beside = None, None, None, False
-            if not aside:      # the turn that waits is still there: `_running` is its
-                self._running = False
+            with self._admit:      # the end is told before the lock goes: a newer turn can only start after it, and it clears `_turn_over` then
+                if aside:      # the turn that waits is still there: `_running` is its
+                    self._beside_on = False
+                else:
+                    self._running = False
+                    self._turn_over.set()
             self._turn_lock.release()
-            if not aside:
-                self._turn_over.set()
             self._touch()      # the idle period starts when the turn ends
 
-    def _start_running(self):
-        """A turn takes the lock (called under `_admit`)."""
-        self._cancel, self._running = threading.Event(), True
-        self._turn_over.clear()
+    def _take_the_lock(self):
+        """Takes the turn lock for a line, whoever held it, and decides what the line is under `_admit` (the one place: every way to the lock ends here).
+        The lock is free, or is held for milliseconds by a commit, a quiet read, a preview or the file reader (no turn runs, or one waits for a brain and no line is
+        beside it): wait for it in slices up to COMMIT_WAIT, re-reading that state each time. Held by a turn or a line beside it: Busy. True = the line goes
+        beside the turn that waits for a brain (it has an event of its own from now on, so a cancel at any moment reaches it); False = it is a turn."""
+        got, end = False, None
+        while True:
+            with self._admit:
+                got = got or self._turn_lock.acquire(blocking=False)
+                if got:
+                    if self._parked is not None:
+                        self._beside_on, self._cancel = True, threading.Event()
+                        return True
+                    self._cancel, self._running = threading.Event(), True
+                    self._turn_over.clear()
+                    return False
+                brief = not self._running or (self._parked is not None and not self._beside_on)
+            end = end or time.monotonic() + COMMIT_WAIT
+            if not brief or time.monotonic() >= end:
+                raise Busy(self._busy_text())
+            got = self._turn_lock.acquire(timeout=0.02)
 
     def _busy_text(self):
-        return "a line is already running beside the turn that waits for a brain" if self._parked is not None else "a turn is already running"
+        with self._admit:
+            return "a line is already running beside the turn that waits for a brain" if self._parked is not None and self._beside_on else "a turn is already running"
 
     def _admit_beside(self, check):
         """The turn lock is ours and a turn waits for a brain: this line goes on if `check` finds no reason why not, else the lock is let go and Busy says why."""
         try:
             why = check() if check is not None else "it is not a line that runs beside another"
         except BaseException:
-            self._turn_lock.release()
+            self._leave_beside()
             raise
         if why:
-            self._turn_lock.release()
+            self._leave_beside()
             raise Busy(_waiting_for_a_brain(why))
+
+    def _leave_beside(self):
+        with self._admit:
+            self._beside_on = False
+        self._turn_lock.release()
 
     @contextlib.contextmanager
     def _waiting(self):
@@ -860,9 +876,11 @@ class Cockpit:
             if not self._running:
                 return False
             events = [self._cancel] + ([self._parked["_cancel"]] if self._parked is not None else [])
+            in_kernel = self._parked is None or self._beside_on      # a turn that only waits for a brain has nothing there: a quiet read of an app may be, and is not its to stop
         for event in events:
             event.set()
-        self.runtime.cancel()      # False when nothing runs in the kernel (a turn that waits for a brain): it marks no later line
+        if in_kernel:
+            self.runtime.cancel()
         return True
 
     def _check_cancel(self):
@@ -1110,9 +1128,9 @@ class Cockpit:
         with self._admit:
             if not self._running:
                 return ""
-            waiting = self._parked is not None
+            waiting = self._parked is not None and not self._beside_on
         why = []
-        if not waiting or not self._commit(lambda: why.append(check()), parked_ok=True):      # the lock is taken for the question only
+        if not waiting or not self._commit(lambda: why.append(check()), parked_ok=True, wait=PREVIEW_WAIT):      # the lock is taken for the question only (a quiet read of a few ms is waited for)
             return self._busy_text()
         return _waiting_for_a_brain(why[0]) if why[0] else ""
 
@@ -1163,7 +1181,7 @@ class Cockpit:
     def _beside_why_run(self, cmd, trust):
         """Why the kernel line `cmd` may not run beside a turn that waits for a brain, or "": the gate judges it at `trust` and says ok (a hold would overwrite the
         list the waiting turn may make, a denial is the same denial), what it does is known, it splices and grows no code (`tc`, `post` neither) and the folder is the
-        one it is: the waiting turn's answer will run in it. A grown command passes as any other: `Effects.code` is set only for a command that does not exist,
+        one it is: the waiting turn's answer will run in it. A grown command passes as any other unless it writes (`Effects.writer`: it may move the folder from under the answer): `Effects.code` is set only for a command that does not exist,
         `Effects.opaque` for a line the model does not cover."""
         cwd = self.runtime.cwd()
         try:
@@ -1180,6 +1198,8 @@ class Cockpit:
             return "it may splice or grow code (tas, persist, or a command the kernel does not have)"
         if word := P.refused_word(cmd, P.BUILDS):
             return f"{word} compiles or tests code"
+        if fx.writer:      # a grown tool that writes may rename or remove the folder it stands in or one above it (tmk_rename, tmk_unlink: tmk/vfs.py `_rename`, `_unlink_op`), which `fx.cwd` cannot see
+            return "it runs a command that may move or remove the folder the waiting turn goes on in"
         if fx.cwd != (P.norm(cwd),):
             return "it may change the folder that the waiting turn goes on in"
         return ""
@@ -2291,9 +2311,6 @@ class Cockpit:
     # ---- typed meta lines -----------------------------------------------------------------------------------------------
     def _meta_line(self, text):
         name, *args = text[1:].split()
-        if self._beside and (why := _beside_meta(name, args)):      # `_beside_why` lets only these through
-            self._emit("error", text=_waiting_for_a_brain(why))
-            return False
         fn = self._meta.get(name)
         if fn is None and name in self._raw:
             args, fn = text[1:].partition(" ")[2].strip(), self._raw[name]
@@ -2618,14 +2635,14 @@ class Cockpit:
         """The names in a folder as an awake prompt shows them (`_shown`), None when the folder is not there any more."""
         return self._shown(cwd.rstrip("/") or "/")
 
-    def _commit(self, fn, parked_ok=False):
+    def _commit(self, fn, parked_ok=False, wait=0):
         """fn() under the turn lock; False (fn not run) when a turn is on, one that waits for a brain included (it has let the lock go, but it keeps the
         layers, the facts and the trace it will write: a sleep pass stays out; `parked_ok`: a read of the kernel that changes none of them may go in
-        between). The turn that calls this IS the lock's holder: it just runs fn."""
+        between). `wait`: seconds to wait for a holder of a few milliseconds (a quiet read). The turn that calls this IS the lock's holder: it just runs fn."""
         if self._turn_thread == threading.get_ident():
             fn()
             return True
-        if not self._turn_lock.acquire(blocking=False):
+        if not self._turn_lock.acquire(timeout=wait) if wait else not self._turn_lock.acquire(blocking=False):
             return False
         try:
             if self._parked is not None and not parked_ok:
@@ -2837,6 +2854,10 @@ class Cockpit:
         except ValueError:
             return []
         return [s for s in data if isinstance(s, str)][-HISTORY_MAX:] if isinstance(data, list) else []
+
+    def keep_line(self, line):
+        """A line the cockpit refused (Busy) after its frontend took it from the prompt: it goes into the history, where the user can recall it."""
+        self._remember(sanitize(line))      # not under the turn lock: the same two writers as any history entry (a race loses one entry at worst)
 
     def _remember(self, line):
         if line.strip() and (not self._history or self._history[-1] != line):

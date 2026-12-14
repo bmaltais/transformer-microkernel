@@ -122,17 +122,17 @@ the frontends ask the same through `beside_problem` / `beside_problem_ui` and ke
 (`?line`, English the dialect does not know, `curl`, a click that `ask`s), and
 - a kernel or grown command (typed, a button's, an app's `run`) that `Gate.judge` calls ok at its own trust (a hold would overwrite the list the waiting turn may make), whose effects are known
   (`Effects.opaque` empty), that splices and grows no code (`Effects.splice`/`.code`: `tas`, `persist`, a command the kernel does not have; `tc` and `post` are left out too) and leaves the
-  folder as it is (`Effects.cwd` is the one place it stands in: the answer will run there; so no `cd`). A grown command passes like any other: `code` is set only for a command that does not exist;
+  folder as it is (`Effects.cwd` is the one place it stands in: the answer will run there; so no `cd`). A grown command passes like any other unless it writes (`Effects.writer`: a tool that calls `tmk_rename` or `tmk_unlink` may move or remove the folder the answer will run in, or one above it, which `Effects.cwd` cannot say: `tmk/vfs.py` `_rename`, `_unlink_op`); `code` is set only for a command that does not exist;
 - a details listing, a reflex hit (each command judged at MODEL trust as `_reflex_turn` does; a failure ends it with an error and drops the reflex, it never asks a brain);
 - the looks that change nothing: `:stats :brains :requests [stop [APP]] :help :layers :explain :memory :reflexes :recall :pins :notes :apps`.
 
-Everything else (`:clear :forget :approve :net... :remember :open :app...`, English "remember"/"forget", several lines, `cd`, a hold) is `Busy` with the reason. A second line while one runs beside is `Busy` too.
+Everything else (`:clear :forget :approve :net... :remember :open :app...`, English "remember"/"forget", several lines, `cd`, a hold) is `Busy` with the reason. A second line while one runs beside is `Busy` too; a line that finds the lock held for milliseconds (a quiet read, a preview, the file reader) waits for it up to COMMIT_WAIT and is decided then, by the one place that decides after any way to the lock (`_take_the_lock`: a turn waiting for a brain makes it a line beside, whatever it waited for), and its cancel event is made there, so a Stop at any moment reaches it. `cancel()` stops the kernel only when a turn or a line beside runs in it, never for a turn that only waits (an app's quiet read is not its to abort); `_running` and `_turn_over` change together under `_admit`, before the lock goes.
 A line beside is a short turn of its own: new `_turn` id (ids are counted by `_turn_n`, the waiting turn gets its own back), its own cancel event, trust, causes and trace record, its events marked
 `beside: true`. It drops no held list and no question about a host, makes no correction, teaches no reflex and sets neither `_last_ask` nor `_asked`. What it printed is in the recent turns, so the
 NEXT turn's prompt shows it and is lowered by it; the waiting turn's brain was never shown it, so `_attempt` does not mark it as seen (`_unshown`) and its own trust and trace record stay as they would have been.
 `cancel()` sets both events; `close()` waits for the turn itself (`_turn_over`), not for the lock; a sleep pass (`_commit`) stays out while a turn waits, a quiet read (`peek`) and the brain service's
 reading of attached files go in between (they change nothing the turn keeps). `:sleep` and `:evolve` call brains without `_attempt`: they do not park, and a line during one is `Busy` as before.
-A frontend takes the `input`, `done` and `status` of a `beside` event as lines of the transcript, never as the start, the end or the status of its busy bar (`Tui.follow`, `app.js`, `Metrics`).
+A frontend takes the `input`, `done` and `status` of a `beside` event as lines of the transcript, never as the start, the end or the status of its busy bar (`Tui.follow`, `app.js`, `Metrics`). The terminal's `ended` leaves the bar to a turn the events show as open (`Tui.open`), and a line the cockpit refuses with `Busy` after it left the prompt goes back there when it is empty, else into the history through `Cockpit.keep_line`, where Up recalls it.
 
 ### Events
 Both frontends only render events. An event is a JSON-able dict with `id` (increasing), `turn` and `type`:
@@ -162,6 +162,7 @@ open_cockpit(opts) -> Cockpit                          # builds the real ones fr
 .submit(line, attachments=()) -> dict                  # blocks; returns the turn's `done` event; raises Busy (not for a line that runs beside a turn that waits for a brain)
 .beside_problem(line, atts=()) -> str                  # "" when submit would take the line now, else the text of its Busy: what a frontend shows when it keeps the line
 .beside_problem_ui(ui, block, event=None, values=None) # the same for the callback of a drawn UI
+.keep_line(line)                                        # a line the cockpit refused (Busy) after the prompt was emptied: into the typed history
 .ui_event(ui, block, event=None, values={}) -> dict    # a declared callback fires; same return; UIError if not declared
 .cancel() -> bool                                      # any thread; False when idle
 .history -> list[str]                                  # persisted in /sys/history.json (last 2000)

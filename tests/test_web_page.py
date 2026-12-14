@@ -53,6 +53,29 @@ def site(world):  # noqa: F811
     ui.stop()
 
 
+@pytest.fixture
+def waiting_site(world):  # noqa: F811
+    """A page on a cockpit whose only brain waits for the Stop: a turn that asks it is parked (#34)."""
+    from test_cockpit import FakeBrain
+    brain = FakeBrain("b", ["BLOCK"])
+    w = world(brain)
+    ui = webui.WebUI(w.ck, port=0)
+    ui.grace, ui.heartbeat, ui.popout_grace, ui.popout_wait = 0.05, 0.5, 0.3, 5.0
+    ui.start()
+    yield w, ui, brain
+    w.ck.cancel()
+    ui.stop()
+
+
+def send_line(page, text):
+    page.eval("document.getElementById('line').focus()")
+    page.type(text + "\n")
+
+
+def transcript(page):
+    return page.eval("document.getElementById('transcript').innerText")
+
+
 def load(page, ui, width=1100, height=700):
     page.goto(ui.url, width, height)
     page.wait("typeof desk !== 'undefined' && desk.on && document.querySelector('#st-conn').textContent === 'live'", what="the page to connect")
@@ -350,7 +373,8 @@ def test_switching_to_the_desktop_layout_keeps_the_prompt_text_and_focus_and_doe
     served = []                                                                         # what the server was asked for: a reloaded iframe asks again
     dispatch = webui._Handler._dispatch
     monkeypatch.setattr(webui._Handler, "_dispatch", lambda self, method: (served.append(self.path), dispatch(self, method))[1])
-    frames = lambda: sum(1 for p in served if p.startswith("/frame/"))
+    def frames():
+        return sum(1 for p in served if p.startswith("/frame/"))
     w.ck._emit_ui({"title": "Mini", "blocks": [{"type": "html", "html": "<p>hi</p>", "callbacks": {}}]})
     load(page, ui)
     page.wait("document.querySelector('.card iframe[src]')", what="the mini-app's frame")
@@ -528,8 +552,10 @@ def test_the_focus_is_in_a_window_or_on_the_prompt_after_every_way_a_window_lose
     load(page, ui)
     if move == "append":
         page.eval("Element.prototype.moveBefore = undefined")
-    focus = lambda wid: page.eval(f"document.querySelector('.win[data-win={wid}]').focus()")
-    on_page = lambda wid: f"document.querySelector('.win[data-win={wid}]') && document.querySelector('.win[data-win={wid}]').getClientRects().length > 0"
+    def focus(wid):
+        return page.eval(f"document.querySelector('.win[data-win={wid}]').focus()")
+    def on_page(wid):
+        return f"document.querySelector('.win[data-win={wid}]') && document.querySelector('.win[data-win={wid}]').getClientRects().length > 0"
     a, b = opened(page, w, "calc"), opened(page, w, "sysmon")
     focus(a)
     page.key("ArrowDown", mods=("ctrl", "alt"))                                         # Ctrl+Alt+Down minimizes it
@@ -1188,9 +1214,12 @@ def test_the_tables_of_a_window_run_on_the_clicks_their_keys_and_their_highlight
     w.ui.put_app("tables", tables_app(), "user")
     load(page, ui)
     wid = opened(page, w, "tables")
-    log = lambda: w.desk._wins[wid].inst.state["log"]
-    row = lambda t, i: f".win[data-win={wid}] .tablewrap:nth-of-type({t}) tbody tr"
-    click = lambda t, i, n=1: page.click_on(row(t, i), i, n)
+    def log():
+        return w.desk._wins[wid].inst.state["log"]
+    def row(t, i):
+        return f".win[data-win={wid}] .tablewrap:nth-of-type({t}) tbody tr"
+    def click(t, i, n=1):
+        return page.click_on(row(t, i), i, n)
 
     def got(n, what):
         end = time.monotonic() + 5
@@ -1294,3 +1323,23 @@ def test_a_dropped_or_pasted_answer_and_net_line_work_as_typed_ones_in_the_real_
     assert w.ck._net_q is None and any("allowed for this question only" in e.get("text", "") for e in w.ck.events())
     brought_then_sent(":net-allow evil.example")
     assert access.names() == ("evil.example",)
+
+
+def test_a_line_that_needs_no_brain_runs_beside_a_turn_that_waits_for_one_and_a_refused_line_stays_in_the_box(waiting_site, page):
+    w, ui, brain = waiting_site
+    load(page, ui)
+    send_line(page, "make me something nice and long")                 # a line only a brain understands: the turn waits for it
+    assert brain.asked.wait(10)
+    page.wait("!document.getElementById('working').hidden && document.getElementById('line').value === ''", what="the busy bar, and the box emptied by the sent line")
+    send_line(page, "ls")                                              # needs no brain: its output comes, the page stays busy
+    page.wait("document.getElementById('transcript').innerText.includes('ran ls')", what="the listing of the line beside")
+    assert not page.eval("document.getElementById('working').hidden") and not page.eval("document.getElementById('stop').disabled")
+    assert page.eval("document.getElementById('line').value") == ""
+    send_line(page, "cd /tmp")                                         # may change the folder the waiting answer goes on in: refused, and kept
+    page.wait("document.getElementById('transcript').innerText.includes('cannot run beside it')", what="the reason")
+    assert page.eval("document.getElementById('line').value") == "cd /tmp" and not page.eval("document.getElementById('working').hidden")
+    assert "cannot run beside it: it may change the folder" in transcript(page)
+    page.eval("document.getElementById('stop').click()")
+    page.wait("document.getElementById('working').hidden", what="the end of the turn after Stop")
+    assert "Cancelled." in transcript(page)
+    assert w.ck.telemetry()["busy"] is False
