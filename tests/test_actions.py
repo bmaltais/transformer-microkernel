@@ -97,6 +97,7 @@ def test_a_card_has_no_tree_and_no_pane():
     for block in ({"type": "tree", "items": [{"id": "a", "label": "A"}], "on_click": {"run": "ls"}}, {"type": "pane", "span": 3}):
         with pytest.raises(UIError, match="unknown type"):
             validate_payload({"title": "T", "blocks": [block]})
+        assert validate_payload({"title": "T", "blocks": [{k: v for k, v in {**block, "id": 0}.items() if k != "on_click"}]}, app=True)      # the same block is an app's own: only `app` decides
 
 
 NEW_BLOCKS = {"title": "T", "blocks": [
