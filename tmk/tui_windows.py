@@ -261,15 +261,19 @@ class Pane(Vertical):
             self.rest = self.set_timer(REST, self.say_drawn)
 
     def say_drawn(self):
+        if self.refit():      # (a block came or went after the last one: its new heights are told when they are drawn)
+            return
         if (facts := self.facts()) is not None:
             self.app.outbox.latest(("drew", self.wid), self.app.desktop.drew, self.wid, self.rev, facts)
+        elif self.region.width > 0:      # (in sight, and a new block is not laid out yet: a busy machine)
+            self.at_rest()
 
     @staticmethod
     def cut(w, edge):
         """The columns of a block cut off: past `edge`, a button's label wider than its tile, a picture's row wider than the picture, a meter's or a tree's label that the room cut short."""
         wide = [cell_len(t.content.plain) - t.content_size.width for t in w.tiles] if isinstance(w, Tiles) else \
             [cell_len(x) - w.content_size.width for x in str(w.b.get("text", "")).split("\n")] if isinstance(w, Drawn) and w.has_class("-cells") else \
-            [cell_len(clean(m["label"])) - w.lw for m in w.b.get("items", []) if isinstance(m, dict)] if isinstance(w, Meters) else \
+            [cell_len(clean(m["label"])) - w.shape(w.content_size.width)[2] for m in w.b.get("items", []) if isinstance(m, dict)] if isinstance(w, Meters) else \
             [cell_len(w.line(it, 9999).plain.rstrip()) - w.width for it in w.b["items"]] if isinstance(w, Tree) else []
         return max(0, w.region.right - edge, *wide)
 
@@ -388,7 +392,7 @@ class Pane(Vertical):
 
     def refit(self):
         """The tallest buttons (`Tiles.tight`) with which the window does not scroll, a list that fills at its `floor`. One that scrolls with any, for a long table, keeps the look's own.
-        Then the lists that fill share what their column has left."""
+        Then the lists that fill share what their column has left. True when that gave one another height."""
         tiles, room = [w for w in self.widgets.values() if isinstance(w, Tiles) and w.is_mounted], self.grid.parent.size.height
 
         def rows(w):
@@ -406,6 +410,7 @@ class Pane(Vertical):
                 w.set_tight(tight)
         filling = [r for r in rows(self.grid) if any(isinstance(w, Listing) and w.fills for c in r for w in c.children)]
         share = max(room - height(self.grid, tight), 0) // max(len(filling), 1)      # (each row of columns with lists that fill takes an equal part of what is left)
+        moved = False
         for r in filling if room else ():
             tall = min(max(height(c, tight) for c in r), room)      # (a column taller than the window scrolls: a list beside it stays in sight)
             for col in r:
@@ -414,9 +419,12 @@ class Pane(Vertical):
                 for n, (k, row) in enumerate(lists):
                     base = min(max(height(w, tight) for w in k), room)      # (the floor, or a taller block beside it)
                     for w in row:
-                        w.styles.height = base - w.styles.margin.bottom + left // len(lists) + (left % len(lists) if n == len(lists) - 1 else 0)
-        if filling:
+                        h = base - w.styles.margin.bottom + left // len(lists) + (left % len(lists) if n == len(lists) - 1 else 0)
+                        if w.styles.height is None or w.styles.height.value != h:
+                            w.styles.height, moved = h, True
+        if moved:
             self.at_rest()      # (the lists' new heights are how the window is drawn)
+        return moved
 
     # -- the border: title, trust, marks
     def marks(self):

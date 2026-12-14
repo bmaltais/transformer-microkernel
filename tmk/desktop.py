@@ -153,6 +153,7 @@ class _Using:
         self._old, self._low = w.inst.size, Trust.KEYBOARD
         self.asked, self.hit, self.got = None, None, None      # the room asked of the frontends (`_room`), the newest report of a window of that size, the newest report of any size since
         self.ending, self.newest = False, None      # at the end the host tells the app its size, and a size that a frontend tells then (the user changed it meanwhile) is kept here (`Desktop.resize`)
+        self.heard = False      # the app was told the size `asked`
         self.cant = None      # the most a refused size could be ((0, 0): no report came)
 
     def __getattr__(self, name):      # `defn` and `size` are the app's
@@ -212,11 +213,12 @@ class _Using:
         report of the size `asked` counts (`hit`; one of that size that is there already counts at once, but not for the user's own size back). What the app asks meanwhile is named (`Desktop.resize`)."""
         with self._desk._drawn:
             r = self._w.report
+            self.heard = self._inst.size == asked
             self.asked, self.got, self.hit = asked, None, r if temp and r and (r["cols"], r["rows"]) == asked else None
         self._desk._send({"type": "room", "win": self._w.id, "size": temp})
 
     def _reported(self):
-        return self.hit is not None and not self._w.sizing
+        return self.hit is not None and not self._w.sizing and (self.ending or self.heard)      # (the drawing may be told before the size)
 
     def _until(self, get, pause):
         """`get()` once it is true: waits up to DRAW_WAIT seconds while a frontend that draws is open, `pause` by 0.05 (a cancel ends it)."""
@@ -646,6 +648,8 @@ class Desktop:
                         return
                 use = w.using
                 self._after(w, w.inst.resized(*size), hand=not (use and use.asked))      # (a brain's `use` has asked for a size: what the handler asks is named)
+                if use and use.asked == size:
+                    use.heard = True
         except BaseException:
             with self._lock:
                 w.sizing, w.want = False, None

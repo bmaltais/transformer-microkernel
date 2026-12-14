@@ -16,9 +16,10 @@ def heights(report):
     return [(b["id"], b["y"], b["h"]) for b in report["blocks"]]
 
 
-def test_a_list_that_fills_takes_the_height_that_is_left_at_three_sizes_and_a_block_that_comes_and_goes_changes_it(world):  # noqa: F811
+@pytest.mark.parametrize("cases", [list(CASES)[:4], list(CASES)[4:7], list(CASES)[7:]], ids=" ".join)      # (a busy machine: each well inside the 20 s of `run`)
+def test_a_list_that_fills_takes_the_height_that_is_left_at_three_sizes_and_a_block_that_comes_and_goes_changes_it(world, cases):  # noqa: F811
     w = world()
-    for case in CASES:
+    for case in cases:
         w.ui.put_app(case, app(case), "user")
         w.desk.open(case)
 
@@ -29,11 +30,15 @@ def test_a_list_that_fills_takes_the_height_that_is_left_at_three_sizes_and_a_bl
 
     async def go():
         async with desktop(w, size=(150, 60)) as (tui, pilot):
-            for case in CASES:
+            for case in cases:
                 p = pane(tui, case)
                 for wide, high in SIZES.values():
-                    tui.desk.place(p, (2, 1, wide // 8 + 4, high // 17 + 2))
+                    box = wide // 8 + 4, high // 17 + 2
+                    tui.desk.place(p, (2, 1, *box))
+                    await until(pilot, lambda p=p, box=box: tuple(p.outer_size) == box, f"{case} placed")
                     checks(holds(await drawn(pilot, case, p), LISTS[case], case), case)
+            if "show" not in cases:
+                return
             tall = holds(report := w.desk.seen("show")[0], 1)[0]["h"]      # (the last window is the small one)
             for _ in "ff":      # the buttons go, then come back
                 tui.desk.key(pane(tui, "show"), "f")

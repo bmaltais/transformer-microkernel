@@ -376,6 +376,9 @@ class Picture(Vertical):
         self.b, self.ref, self.roomy, self.data = b, ref, False, data
         self.token, self.asked, self.timer = 0, None, None
 
+    def on_mount(self):
+        self.call_after_refresh(self.on_resize)      # (on a busy machine the event of the first size may never come)
+
     def accepts(self, b) -> bool:
         return True
 
