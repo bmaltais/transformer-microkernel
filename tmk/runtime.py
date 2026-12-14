@@ -251,7 +251,14 @@ class Runtime:
     def mount(self, path, make):
         """Graft the node `make(vfs)` makes at `path` in the session's files (see `VFS.mount`), now and in every engine that is opened after this one."""
         self.mounts[path] = make
-        self.shell.sh.vfs.mount(path, make(self.shell.sh.vfs))
+        self._graft(path, make)
+
+    def _graft(self, path, make):
+        """A file of the user's where the mount goes is a note, and the session goes on without it: nothing of theirs is moved or deleted."""
+        try:
+            self.shell.sh.vfs.mount(path, make(self.shell.sh.vfs))
+        except ValueError as e:
+            self._note(f"{path} is not shown to a brain: {e}. Your files there are left as they are")
 
     # ------------------------------------------------------------------ state dir
     def _release(self):
@@ -282,7 +289,7 @@ class Runtime:
         self.shell.ledger.max_failures = 0   # nothing is ever "ready" to grow or optimize
         sh = self.shell.sh
         for path, make in self.mounts.items():      # a new engine has a new VFS
-            sh.vfs.mount(path, make(sh.vfs))
+            self._graft(path, make)
         self._announce(sh.mounted, self.shell)
         self._ctx = self._base_ctx = sh.steps[-1]["context_tokens"] if sh.steps else (sh.mounted.get("context") or sh.boot["context"])
         self._publish_kernel()

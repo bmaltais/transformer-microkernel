@@ -84,3 +84,20 @@ def test_the_saved_files_hold_nothing_of_the_windows_also_after_a_restart_and_af
         assert TEXT.encode() not in saved(state)
     finally:
         again.close()
+
+
+@pytest.mark.parametrize("setup", ["echo mine > /sys", "mkdir /sys; mkdir /sys/ui; echo mine > /sys/ui/note"])
+def test_a_file_of_the_user_where_the_mount_goes_is_a_start_note_and_nothing_of_theirs_is_moved_or_lost(tmp_path, setup):
+    first = Runtime(str(tmp_path))
+    for line in setup.split("; "):
+        read(first, line)
+    first._sync()
+    first.close()
+    again = mounted(Runtime(str(tmp_path)))      # no exception
+    try:
+        assert any("/sys/ui" in n for n in again.notes) and "mine" in read(again, "cat /sys" if setup.endswith("/sys") else "cat /sys/ui/note")
+        notes = len(again.notes)
+        assert again.build("seeker", "int seeker() { return 0; }", "seeker")["ok"]      # a new engine goes on in the same way
+        assert len(again.notes) == notes and "mine" in read(again, "cat /sys" if setup.endswith("/sys") else "cat /sys/ui/note")
+    finally:
+        again.close()
