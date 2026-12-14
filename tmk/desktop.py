@@ -88,6 +88,7 @@ RETRIES, RETRY = 5, 0.5     # an app with no clock whose first reads were droppe
 FAILS_MAX = 5               # failures whose `failed` handler asked again (by itself): the next one only shows the error, so that no retry loop spins; only a reply or the user's own event starts the count again
 READS_MAX = 32              # quiet reads that one event, tick or answer may lead to, with those their answers ask for
 STOPPED = "stopped by the user"
+SETTLE = 0.3                # seconds that several open frontends have at the end of a `use` to tell their sizes
 UNASKED = "not asked: a brain was testing this window"
 
 
@@ -151,7 +152,8 @@ class _Using:
         self.named, self.left, self.cut, self.sized = [], WAIT_MAX, False, None      # the effects named; seconds of waiting left; whether a wait was cut; the size it set
         self._old, self._low = w.inst.size, Trust.KEYBOARD
         self.asked, self.hit, self.got = None, None, None      # the room asked of the frontends (`_room`), the newest report of a window of that size, the newest report of any size since
-        self.cant, self.last = None, None      # the most a refused size could be ((0, 0): no report came); what the app asked at the newest size told while a room was asked
+        self.ending = False      # at the end the host tells the app its size, and the reports of the frontends change nothing (`Desktop.resize`)
+        self.cant = None      # the most a refused size could be ((0, 0): no report came)
 
     def __getattr__(self, name):      # `defn` and `size` are the app's
         return getattr(self._inst, name)
@@ -236,20 +238,18 @@ class _Using:
 
     def end(self):
         """The size the user had comes back unless they changed it meanwhile (the frontends take their room back; the app is told here, as the report of it comes later and changes nothing). A report of a
-        room that is still out (a refused size, a cancel) is waited for first, so that it is named too. What the app asks at a size the user gave it meanwhile is made now. A request that was only named
+        room that is still out (a refused size, a cancel) is waited for first, and with several frontends open each gets a moment to tell its own: none of them changes the app any more. A request that was only named
         and has a `failed` handler is refused (the handler runs: no window waits for ever for an answer nobody asked for; with none it would show an error that stops the next `use`), what that asks for dropped as for `:requests stop`."""
+        many, self.ending = False, True
         if self.sized and self.alive():
             if self._desk._draws:
-                late = self.hit is None and self.got is None
+                late, many = self.hit is None and self.got is None, self._desk._draws > 1
                 self._room(None, self._old)
-                if late:
+                if late or many:
                     self._until(self._reported, time.sleep)
-            if self._inst.size == self.sized:
+                    time.sleep(SETTLE * many)
+            if self._inst.size == self.sized or many:      # (the newest size may be that of a smaller page)
                 self._made(self._inst.resized(*self._old))
-        if self.last and self.last[1] == self._inst.size not in (self._old, self.sized):      # the user gave the window this size: what the app asked at it
-            mark, _, effects = self.last
-            del self.named[mark:mark + len(effects)]
-            self._desk._after(self._w, effects, hand=True)
         self._made([e for fx in list(self.named) if fx.kind == "request" and fx.failed for e in self._inst.refused(fx, UNASKED, fx.trust) if e.kind not in ("request", "read")])
 
     def fits(self):
@@ -628,7 +628,7 @@ class Desktop:
         call that applies takes it when it is done. An app with no `resized`, a card, a window that is gone and a size that is not a size are ignored."""
         with self._lock:
             w = self._wins.get(win)
-            if w is None or w.kind != "app":
+            if w is None or w.kind != "app" or w.using and w.using.ending:
                 return
             w.want = (cols, rows)
             if w.sizing:
@@ -642,10 +642,7 @@ class Desktop:
                         w.sizing = False
                         return
                 use = w.using
-                mark = len(use.named) if use else 0
                 self._after(w, w.inst.resized(*size), hand=not (use and use.asked))      # (a brain's `use` has asked for a size: what the handler asks is named)
-                if use and use.asked:
-                    use.last = mark, size, use.named[mark:]
         except BaseException:
             with self._lock:
                 w.sizing, w.want = False, None

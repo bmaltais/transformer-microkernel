@@ -230,7 +230,7 @@ def test_the_wait_of_fits_ends_at_a_cancel(world):  # noqa: F811
     assert time.monotonic() - t0 < 0.8
 
 
-def test_what_the_app_asks_at_a_size_the_user_gave_it_in_the_middle_is_made_at_the_end(world, made):  # noqa: F811
+def test_a_size_the_user_gives_the_window_in_the_middle_stays_and_what_the_app_asks_at_it_is_named(world, made):  # noqa: F811
     w = room_world(world, app=TALL)
     s = w.screens[0]
     made.clear()
@@ -238,5 +238,16 @@ def test_what_the_app_asks_at_a_size_the_user_gave_it_in_the_middle_is_made_at_t
         appspec.play_lines(win, ["{size 40x20}"], win.wait)
         s.user = s.size = (33, 9)      # the user drags a corner
         w.desk.resize(w.wid, 33, 9)
-        assert made == []      # (named while the action works)
-    assert made == ["size 33"] and inst(w).size == (33, 9)
+    assert made == [] and inst(w).size == (33, 9)
+
+
+@pytest.mark.parametrize("delays", [(0.01, 0.12), (0.12, 0.01)])
+def test_two_frontends_of_which_one_is_too_small_for_the_size_make_nothing_the_app_asks_and_the_user_size_comes_back(world, made, delays):  # noqa: F811
+    w = room_world(world, {"delay": delays[0]}, {"cap": (60, 17), "delay": delays[1]}, app=TALL)
+    before = inst(w).size
+    made.clear()
+    with w.desk.using("life", Trust.MODEL, w.ck._pause) as win:
+        appspec.play_lines(win, ["{size 60x30}"], win.wait)
+        w.desk.resize(w.wid, 60, 17)      # the capped size of the small one comes last
+    time.sleep(0.3)
+    assert made == [] and inst(w).size == before
