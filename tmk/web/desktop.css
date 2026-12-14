@@ -40,6 +40,11 @@ body[data-glass="1"] .win { backdrop-filter: blur(14px) saturate(1.15); }
 .ico { width: 16px; height: 16px; display: block; }
 .wname { flex: 1; min-width: 0; margin: 0; font: 600 var(--fs-m)/1 var(--sans); text-transform: none; letter-spacing: 0; color: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wtrust { flex: none; font-size: var(--fs-xs); color: var(--warn); border: 1px solid var(--warn); border-radius: 8px; padding: 0 6px; }
+.wbusy { flex: none; display: inline-flex; align-items: center; position: relative; }
+.wdot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); animation: wpulse 1.4s ease-in-out infinite; }
+@keyframes wpulse { 50% { opacity: 0.25; } }
+@media (prefers-reduced-motion: reduce) { .wdot { animation: none; } }
+.wsr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .wbtns { display: flex; gap: 2px; flex: none; }
 .wb { width: 28px; height: calc(var(--win-title) - 10px); max-height: 26px; padding: 0; display: grid; place-items: center; border: 0; background: transparent; color: var(--dim);
   border-radius: calc(var(--win-radius) * 0.6); }

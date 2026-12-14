@@ -134,7 +134,7 @@ Cockpit(runtime, router, store, net=None, reflexes=None, memory=None, trace=None
 open_cockpit(opts) -> Cockpit                          # builds the real ones from run.py options
 .subscribe(fn) -> unsubscribe                          # fn(event), called from the turn's thread
 .events(since=0) -> list[dict]                         # the last 500 events
-.submit(line, attachments=(), pasted=()) -> dict       # blocks; returns the turn's `done` event; raises Busy. pasted: the texts that came in by paste
+.submit(line, attachments=()) -> dict                  # blocks; returns the turn's `done` event; raises Busy
 .ui_event(ui, block, event=None, values={}) -> dict    # a declared callback fires; same return; UIError if not declared
 .cancel() -> bool                                      # any thread; False when idle
 .history -> list[str]                                  # persisted in /sys/history.json (last 2000)
@@ -162,7 +162,7 @@ evaluated frame goes to the terminal and to the browser.
 | Module | Holds |
 |---|---|
 | `tmk/uiexpr.py` | the expression language of a definition: a subset of Python expressions parsed with `ast`, walked by our own evaluator (never `eval`), bounded in size, depth and steps, every failure one `ExprError` |
-| `tmk/apps.py` | `validate_app`, `trial` and `Instance` (state, events, frames) of an app definition; the bundled apps of `packs/apps/*.json` (`sysmon`, `calc`, `telemetry`) |
+| `tmk/apps.py` | `validate_app`, `trial` and `Instance` (state, events, frames, the effects it asks the host for: a quiet read, a visible turn, a request, `open`, `close`; the replies and failures of requests; the `at`, `every` and `when` triggers) of an app definition; the bundled apps of `packs/apps/*.json` (`sysmon`, `calc`, `telemetry`) |
 | `tmk/appspec.py` | a spec folder (`examples/apps/*`: commented TOML, permissions, `tests.spec`) compiled into that same definition and checked; `:app DIR` installs it, `python -m tmk.appspec DIR` only checks. The permissions are compared with `policy.check_line` and the profile before the install; a running line is judged by the gate as ever |
 | `tmk/ui_schema.py` | the blocks (`display`, `meters`, `buttons` next to the older ones) and the `on` callbacks that only an app frame may carry |
 | `tmk/uilayer.py`, `tmk/style.py`, `tmk/livelayer.py` | `ui.tmk` and `style.tmk` and the code they share: one change = copy, edit, validate, trial, commit, read back, compare; undo, quarantine, poll |
@@ -175,22 +175,32 @@ evaluated frame goes to the terminal and to the browser.
 definition has at most 64 KB and state at most 64 KB; a tick handler may only `set`, `if` and quietly `run ... into`.
 
 **Threads and locks.** One daemon thread ticks every app that has a clock (a late tick is skipped, never queued; an app that is slow is slowed to ten times
-its cost) and, once a second, reads `ui.tmk` and `style.tmk` again. It does nothing while no frontend is subscribed. A visible effect of an app (`run`, `ask`) starts a
+its cost), fires the `every` triggers that are due (a late one fires once) and, once a second, reads `ui.tmk` and `style.tmk` again. It does nothing while no frontend is subscribed. A visible effect of an app (`run`, a plain `ask`) starts a
 turn on a thread of its own; a busy cockpit refuses it and the window gets a note. Frontends are subscribers: they are called from any thread after the
 desktop's locks are let go (except the sync lock) and must not block. Lock order, outermost first: the cockpit's turn lock (the desktop only ever *try*-takes it, for a
 quiet read and a turn, so a tick waits for nobody who waits for it); the sync lock (one `sync` at a time; the window table changes under it only, and the messages that carry a `gen`,
-`close` and the `snapshot` are made under it); a layer's lock; the sources' lock (held while one source is read); the metrics lock; the window table's lock, a leaf that calls nothing;
-an app instance's lock, a leaf. Evaluation of an app never holds a cockpit lock. `snapshot()` has a `gen`: a client ignores a `config`, `look` or `open` message whose gen is not above
+`close` and the `snapshot` are made under it); a layer's lock; the sources' lock (held while one source is read); the metrics lock; the requests' lock (one claim: a reply or failure is
+delivered to the instance, or a request is replaced or stopped, in one step); the window table's lock, a leaf that calls nothing; an app instance's lock, a leaf; the lock that numbers the `busy` messages. The
+callbacks of the brain service come on its worker threads and take none of the turn lock, the sync lock and the tick thread's: no turn and no tick ever waits for a request. Evaluation of an app never holds a cockpit lock. `snapshot()` has a `gen`: a client ignores a `config`, `look` or `open` message whose gen is not above
 it, and a `frame` whose `rev` is not above the one it holds.
 
 **Quiet lines.** `Cockpit.peek(cmd, trust)` runs a read for a window: judged by `Gate.judge`, it must write nothing, splice nothing and not be opaque, and is capped at 2M tokens.
 It takes the turn lock without waiting (busy = skipped, the old value stays) and leaves no event, history, trace, reflex or idle-timer mark.
 
-**An `ask` with `into`.** `Cockpit.app_answer(text, trust, app)` is a question of its own, so an app can show something from the web in its window: the brain gets the app's message as data
-and the usual system text, no recent turns, conversation, notes or facts, may `fetch` and answers with a `say`; any other action is refused (a reason goes back to the brain, nothing of that answer runs).
-It is a turn like any other (turn lock, Busy, cancel, `done`) but records nothing for a later prompt: not the recent turns, a conversation or its web mark, the trace, the reflexes, memory or the scorecard.
-Its `say` goes back through `Instance.result` (then `ready`) with the epoch of the effect and the lowest of the effect's trust, a brain's own and web after a fetch; a failure goes through `Instance.refuse`.
-Secrets in that `say` stay placeholders (the app is not the user, and could ask for another text's secret by its number), and the turn drops a held list like any other, so a page's text never sits between the list and `:approve`.
+**Requests and triggers.** An `ask` with `into` or `reply`, from any handler, is a request of the brain service ([The brain service](#the-brain-service-tmkbrainservicepy-68)), not a turn: `Desktop._request`
+submits it at once (not after the visible turns of the same click) with the instance's `hosts`, whether a click, row, form or key made it (`attended`) and the epoch of the effect as its `live` test, and returns. Each window
+keeps the requests it has out: a newer one with the same `into` replaces the one out (its ticket is cancelled, and its reply is never stored: a reply or a failure is *claimed* once, under one lock, together with the
+instance's part of it), an unattended one equal to one out is not made again, and a request with `reply` alone replaces nothing. The reply comes back on a worker thread through `Instance.reply` (the epoch checked, the
+lowest of the effect's trust, a brain's own and web after a fetch applied, the text stored, the `reply` handler run) and a failure through `Instance.refused` (its `failed` handler, else the window shows the sentence).
+Closing the window, a reload that replaces its definition and `:forget` drop what it has out (an effect of an epoch that is gone makes no request and replaces none). `:requests stop [APP]` tells the app "stopped by the user"
+as a failure, and a request or a quiet read that its `failed` handler makes is not made. A window that closed, a state that started anew and a request that was replaced hear nothing; a state that stayed (a `:forget` of other text, a reload that kept it) is
+told as it is now, in its new epoch, that what was out "ended by :forget" or "ended: the app was changed" (the old request's `failed` handler when the definition still has it, as a handler of a reply, failure or trigger and with that many arguments, else the sentence in the window; not
+with values that hold a forgotten text). A `failed` handler that asks again by itself is followed only `FAILS_MAX` times: only an answer or the user's own event starts the count again, another failure that asks for nothing does not,
+so a retry loop cannot turn at once. One event, tick or answer leads to at most `READS_MAX` quiet reads, those that their answers ask for included, then the window says so.
+The open triggers (`Instance.opened`) run after `start` when a window opens and when its state starts anew (a reload that cannot keep it, `:forget`), never on a retry of `start` or a reload that keeps it, and once
+more when the user answers the question about the hosts an app asked for (`session` or `always`: the first run could not fetch; what the window had out is ended first, or its twin would be dropped as a duplicate). `every` timers run on the tick thread, the first one interval after the window opened or
+its definition changed. The frontends mark a window that has requests out: `BrainService.on_change` makes the desktop send `busy` messages (app -> number out, numbered by `seq`; a page keeps the newest) and
+`snapshot()` carries the same, so a page that connects later is right.
 
 **Trust.** A window starts at LOCAL, or at WEB when its entry in `ui.tmk` is tagged `web` (an app that web text shaped is tagged for good, until a definition that was not
 replaces it). A quiet read of a web file lowers the window for good: the trust is the lower of the entry's and of what the state has touched, and it goes up only when the state is
@@ -231,8 +241,8 @@ Neither is part of a turn. A frontend that does not use them loses its stats pan
   `ink` (its font is the terminal's own); the web page loads it as `/theme.css`, after `style.css`.
 - The function keys of `--tui` are one table in `tmk/tui.py`; the panels are drawn by `tmk/panels.py`.
 - The brain trace (`:trace`, #33) is the one panel with no default key (`:key F7 trace` gives it one): `Tui` takes the typed line `:trace` itself, before the busy check, so it opens
-  while a turn runs; with arguments or pasted it is an ordinary line (the cockpit's `:trace` only says that the panel is in `--tui`). `BrainLog` (`tmk/brainlog.py`, `Gate.brainlog`,
-  `Cockpit.brainlog`) is a ring of the last 20 calls, memory only: `Gate.ask` opens each call (label turn, app, sleep or evolve, and the turn's id), the transports tell it the thinking and
+  while a turn runs; with arguments it is an ordinary line (the cockpit's `:trace` only says that the panel is in `--tui`). `BrainLog` (`tmk/brainlog.py`, `Gate.brainlog`,
+  `Cockpit.brainlog`) is a ring of the last 20 calls, memory only: `Gate.ask` opens each call (label turn, app, sleep or evolve, and the turn's id; a request of an app belongs to no turn: 0), the transports tell it the thinking and
   text through a sink, and `Cockpit._emit` adds the turn's own output, error and status events as steps (only when the turn has a call in the ring; only the line shown, scrubbed whole before it is cut, without setting `gate.withheld`; a fault there never breaks the turn). One lock; `snapshot()` gives copies. The panel redraws on the 0.25 s tick
   when `BrainLog.version` moved or a call runs, follows its end (`anchor()`) until the user scrolls up, and draws every text through `panels.clean()`.
 
@@ -426,6 +436,40 @@ before the question is sent that carries web text, so a cancel keeps it, and it 
 `:forget` do not. `:clear` also empties the recent turns (they would bring the old talk back); the screen, files, facts, reflexes and typed history stay. `:brains` shows a row per conversation.
 Sleep, `:evolve` and every other background call are one-shot and never use a conversation.
 
+### The brain service (tmk/brainservice.py, [#68](https://github.com/bmaltais/transformer-microkernel/issues/68))
+
+The brain is a service of the system and apps are its clients. A client hands `BrainService.submit` a `Request` (its name, a message, up to 4 files, the hosts it names, its trust, whether the user's hand made it,
+and a `live()` test) and a function to call with the `Reply` (text or a problem sentence, and its trust); the request runs on a worker thread of its own, beside the user's turns and the other requests. The module
+knows no app, window or cockpit: the cockpit gives it the gate, the ranking of the brains, the system text, the network (a `Net` and a `NetAccess`, read at every use), a file reader and clocks.
+
+A request asks what an `ask` with `into` always asked: the brain gets the message as data (scrubbed, and the secrets stay placeholders in its answer), the usual system text and the files, and answers with a `say`
+or `fetch`es (any other action refuses the whole answer, nothing of it runs); each brain has `REPAIRS` repairs and `ROUNDS` looks at what its fetches returned, then the next brain gets it. Nothing of it enters the
+transcript, the recent turns, a conversation, the trace, reflexes, memory or the scorecard, and it neither drops a held list nor the question about a host: it is no turn and shows no text.
+
+*Limits* (constants at the top of the module): 4 requests run at once, 2 for one client, 8 more wait for each client (the next gets a sentence, no brain), and the clients take turns (an attended request goes before the
+ones nobody asked for). What a client makes without the user's hand (`attended` false) has an hour's sliding budget: 30 for a client, 120 for all. A request has 5 minutes from the moment it starts (a brain call in
+flight ends at the limit). The policy's brain calls per day count as before. `Ticket.cancel`, `stop(client)` (`:requests stop [APP]`, a closed window), `forget()` (`:forget`) and `close()` (the cockpit's) cancel: a waiting
+request is dropped, a running one stops at once (the cancel event of `Brain.ask` kills a claude process) and `done` is not called. `done` is also not called when `live()` says the client has moved on, and the work
+stops at its next step. A worker never dies silently: an unexpected failure is a `Reply` with a sentence.
+
+*A fetch* of a request touches no per-turn state of the cockpit. It needs the policy and the URL check of `Gate.judge`, a network that is not closed, a host on what the user allowed for good or for the session
+(`NetAccess.standing_listed`: never a host of a question's `once`, which belongs to the turn running beside this) and the client's own `hosts`; a client that has no `hosts` list (`None`) may fetch from every host the user allowed
+when its request is attended, and from none otherwise; an empty list is no host at all. `Net.fetch(permit=...)` asks all of it again at every redirect hop, read live (a `:net-deny` during a request counts). A refusal tells the brain, and the problem
+of a request that came to nothing tells the user, which line to type (`:net-allow HOST`) or that the app has to name the host in its `hosts` (under `[permissions] hosts`). Nobody is asked about a host.
+
+*Files.* `attach` holds absolute paths of tmk's own file system, read by `Cockpit._read_attached`: it waits for a running turn to end (in slices, so a cancel or a close interrupts it; a request without files waits for
+nothing), then, under the turn lock for the reads only, judges each path like a `cat` of it (the policy's scopes bind even a request at the user's own trust; the labels), reads it with `Runtime.read_file` (at most
+10 MB) and gives back its bytes and the lowest label it read. The service makes an `Attachment` of it as `@path` of the terminal does (`brains.attachment`), puts a text through the same scrub and block as a typed
+line's attachments (`prompting.attachment_part`), and sends a picture beside the prompt to a vision brain. A file that is missing, refused, too big or neither text nor picture is a problem sentence and no brain call.
+The label lowers the reply's trust before anything is sent.
+
+*Threads.* A request shares with a turn running beside it: `Gate.ask` (its `withheld` flag is one per thread, so a request neither sets nor clears the one a turn reports), the vault, the day's spend count, the
+router, the stores and the labels (each under its own lock), the brain objects (a one-shot `ask` keeps nothing), `Cockpit._system()` (reads of locked structures), `NetAccess` (its lists change under a lock
+that `standing_listed` takes) and the telemetry's count of brain calls (the service counts its own). The turn lock is taken only to read files.
+
+*The log.* `log()` keeps the last 50 requests: when, which app, attended or not, the start of the scrubbed message (one defanged line of 200 characters), the hosts fetched (a redirect's too), the brain, the seconds and how it ended; refusals of one client for one reason that follow each other are one line with a count.
+`:requests` shows it (as output that no prompt quotes), `:requests stop [APP]` cancels, `:forget` empties it and stops what is out.
+
 ### `net` (tmk/net.py) and `netaccess` (tmk/netaccess.py)
 `--net` is off by default. `Net(allow=(), hosts=None, lan=None)`, `.fetch(url) -> Response(status, type, body, truncated)`, `NetError`. Caps: 256 KB,
 15 s, 3 redirects, GET only. A brain may only fetch hosts on `allow`; a typed `curl` may fetch any public host. Addresses that are not public are
@@ -449,14 +493,10 @@ or in what ran (so no page, web file, web-marked conversation or app can bring i
 4, each URL whole, the host as ASCII) to the user: `once`, `always` or `no`. Nothing of the answer from that fetch on runs. The words are read in
 `Cockpit._line` only for the very next line, with no attachment (`_turn_of` drops the question at any other turn, as it drops a held list).
 `once` asks the brain again with the same line, its attachments and what already ran (no fetch is run from the held list: the brain must read the
-page), with the host allowed until that turn ends, however it ends; `always` saves first. An app's `ask` with `into`, a button, a mini-app and
-`:approve` never ask; the failure goes back to the brain with the `:net-allow` line the user would type. `:app DIR` with `[permissions] hosts`
+page), with the host allowed until that turn ends, however it ends; `always` saves first. A request of an app to the brain service, a button, a mini-app and
+`:approve` never ask; the failure goes back to the brain with the `:net-allow` line the user would type, and a host allowed `once` is no host of a request. `:app DIR` with `[permissions] hosts`
 asks the same question (`session`, `always`, `no`) after the install.
-A line with anything pasted in it (`submit(pasted=...)`, #41; a pasted text may come from a page) is no answer to the question (it drops it, as any other line does), a turn whose line
-holds pasted text gets no question (`_outside`: the failure goes back with the `:net-allow` line to type), and `:net on` and `:net-allow` refuse a line with anything pasted in it
-and keep it out of the history (`:net`, `:net off` and `:net-deny` only show or narrow). A frontend counts a drop, a yank and every insert that is not a key as pasted. A pasted
-`:app DIR` still asks (the hosts come from the folder; the answer must be typed). Text pasted in an earlier turn may still lead a brain to a question in a later typed turn: accepted, as for
-an attachment (every URL is shown whole and the user types the word). A typed multi-line question still gets the question, and `once` resumes with the whole text.
+A multi-line question still gets the question, and `once` resumes with the whole text.
 
 ### Reflexes and memory (M4, [#11](https://github.com/bmaltais/transformer-microkernel/issues/11))
 Two optional layers on the host, `tmk/reflex.py` and `tmk/memory.py`, over one associative layer, `tmk/assoc.py`.
@@ -479,7 +519,7 @@ mini-app asks skip both layers and teach nothing. **A line that answers a brain'
 holds a `?`) is no command: no reflex lookup, no memory answer, no learning, and English "forget X" goes to the brain. A meta line
 (`:...`) and "remember that X" are unaffected.
 
-**What may be learned.** Only a typed line (one line, nothing in it pasted) without an attachment, answered by the first brain with its first answer (no repair), in
+**What may be learned.** Only a typed line (one line) without an attachment, answered by the first brain with its first answer (no repair), in
 one round, with run actions only. A reflex is live after `REPEATS` = 3 identical answers, in the folder they came from (anywhere once
 the same answer came from a second folder). The key of a line is its words with spacing collapsed, a final `?` or `!` and one final
 full stop dropped (not the dots of a path: "files in .", "files in .." and "files in sub/.." keep them) and a leading capital lowered.
@@ -547,7 +587,7 @@ The files are not encrypted (planned, #15). Remembered facts go to the brain you
 Not done: parameterised reflexes ("first N lines of F"), inference inside the engine.
 
 ### Sleep, evolution, pseudocode (M5, [#12](https://github.com/bmaltais/transformer-microkernel/issues/12))
-**Trace** (`tmk/trace.py`). `Cockpit._line` starts a record for a typed line (one line, nothing pasted) without attachments that goes to the kernel, a reflex, a memory
+**Trace** (`tmk/trace.py`). `Cockpit._line` starts a record for a typed line (one line) without attachments that goes to the kernel, a reflex, a memory
 answer or a brain; the folder is the one from before the line ran. Never recorded: meta lines, UI callbacks, mini-apps, cancelled turns,
 lines refused as secrets, answers to a brain's question, English remember/recall/forget that the memory handled. A save of a full trace takes about 7 ms and a kernel
 line about 1, so the file is written 3 seconds after the first unsaved turn (`TRACE_SAVE_SECONDS`), at `:forget`, before a pass and at close:

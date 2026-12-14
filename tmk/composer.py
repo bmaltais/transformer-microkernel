@@ -7,6 +7,7 @@ from __future__ import annotations
 import re
 
 MAX_TEXT = 200_000        # characters of one submitted text, pastes included
+MAX_ATTACH = 10 * 1024 * 1024    # bytes of one attached file or picture (`@path`, a pasted picture, an app's `attach`)
 FOLD_AT_LINES = 8         # a paste of more lines than this becomes a token
 FOLD_AT_CHARS = 2000      # and one of more characters than this
 LAST_SEEN = 10**8         # a token of the history with a higher number is no token of ours (a hostile paste): it does not move the count
@@ -74,11 +75,6 @@ class Pastes:
                 out += [text[at:a], self.texts[n]]
                 at = b
         return "".join(out) + text[at:]
-
-    def pieces(self, text: str, small) -> list[str]:
-        """What was pasted into `text`, the prompt as it stands: the whole of every token in it, however it got there, and the `small` pastes that
-        were put in as they are (they count even when they were edited since)."""
-        return list(dict.fromkeys([*(self.texts[n] for n in self.used(text, "text")), *small]))
 
     def used(self, text: str, kind: str) -> list[int]:
         return list(dict.fromkeys(n for _, _, k, n in self.tokens(text) if k == kind))

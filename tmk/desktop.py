@@ -4,30 +4,41 @@ send what the user did. The host knows how to run and draw *an* app, never *whic
 
 A window is an app (an `apps.Instance`) or a card (a drawn UI1 payload or a pin, whose callbacks go through `Cockpit.ui_event`). At most
 MAX_WINDOWS are open and an app opens once (asking again raises it). Messages go to the subscribers, from whatever thread caused them, and a
-subscriber must not block: open (a window dict, also when an open window is asked for again), frame, close, config, look, note. A frame is sent
+subscriber must not block: open (a window dict, also when an open window is asked for again), frame, close, config, look, note, busy. A frame is sent
 only when its `rev` changed; a client ignores a frame older than the one it holds. `open`, `config` and `look` carry a `gen`, and so does `snapshot()`: a client
 ignores one of these messages whose gen is not above the snapshot's, nor above the newest it has seen.
 
 Threads. One daemon thread ticks every app that has a clock (a late tick is skipped, never queued; an app whose ticks, with the quiet reads they ask
-for, take over SLOW seconds is slowed to ten times its cost) and, every POLL seconds, reads ui.tmk and style.tmk again. It does nothing while no frontend is subscribed. A
-visible effect of an app (`run`, `ask`) starts a turn on a thread of its own: a cockpit that is busy refuses it and the window gets a note,
-nothing is queued. An `ask` with `into` is a question of its own (`Cockpit.app_answer`): its answer comes back to the window as a quiet read's does (`result`, then
-`ready`), a failure through `refuse`. A quiet read (`run ... into`) is `Cockpit.peek`: judged by the gate, it writes nothing, takes the turn lock without waiting
-(busy = skipped, the old value stays) and leaves no event, history, trace, reflex or idle-timer trace.
+for, take over SLOW seconds is slowed to ten times its cost), fires the `every` triggers whose time has come (the first one an interval after the window
+opened or its definition changed; a late one fires once and the ones it missed are skipped; an app whose only clock is a timer is not ticked by it) and, every POLL seconds, reads ui.tmk and style.tmk again. It does nothing while
+no frontend is subscribed. A visible effect of an app (`run`, a plain `ask`) starts a turn on a thread of its own: a cockpit that is busy refuses it and the window gets a note,
+nothing is queued. A request (an `ask` with `into` or `reply`, from any handler) is no turn: it goes to the brain service (`Cockpit.brain_service`,
+tmk/brainservice.py), at once and whatever the visible turns of the same click do, and runs beside the user's turns; its reply or its failure comes back on a worker
+thread of the service, to the instance (`reply`, `refused`) and then through the effects it returns, only while the epoch of the effect is still the instance's.
+Each window keeps the requests it has out (`_Win.out`): a newer request of the same `into` replaces the one still out, an unattended one equal to one out is not made again,
+and a reply or failure is claimed once, under the request lock, so that a request that was replaced, stopped or closed with its window delivers nothing. Closing the window cancels its
+requests. The open triggers (`Instance.opened`) run after `start` when a window opens and when its state starts anew (a reload that cannot keep it, `:forget`), and again after the user
+allowed the hosts an app asked for (`reopen`, which ends the requests the window had out first); never on a retry of `start`. A quiet read (`run ... into`) is `Cockpit.peek`: judged by the gate, it writes nothing, takes the turn lock without waiting
+(busy = skipped, the old value stays) and leaves no event, history, trace, reflex or idle-timer trace. The frontends mark a window that has requests out: `busy` messages (and `snapshot()['busy']`) say how many each app has out, in order of their `seq`.
 
-Lock order, outermost first. The cockpit's turn lock is only ever TRY-taken by this module (peek, app_event, app_answer), so a tick can wait for nobody who waits for it.
+Lock order, outermost first. The cockpit's turn lock is only ever TRY-taken by this module (peek, app_event), so a tick can wait for nobody who waits for it. No request, and no
+callback of the service, ever holds or waits for the turn lock or the sync lock while it is served; the tick thread and a turn never wait for a request.
   1. the cockpit's turn lock    held by a turn; the actions `app`, `style` ... reach the layers and the desktop under it, and so does `:forget` (`scrub`)
   2. Desktop._sync_lock    (re-entrant) one `sync` at a time. It is the outermost lock of the desktop's own: the table of windows changes under it only (a window
      is made, put in the table, announced and closed under it), and the messages that carry a `gen` (config, look, open) and `close` are made and sent under it, so
      their order is the order of what they say; `snapshot` is built, `fault` decided and `scrub` (`:forget`) done under it too: a window that is being made is in the table
-     before a forget looks, so what it was made of is forgotten with the rest. It calls the layers (3), the sources (4), the cockpit's data
+     before a forget looks, so what it was made of is forgotten with the rest. It calls the layers (3), the sources (4), the request lock (6), the cockpit's data
      lock and the subscribers, never the turn lock (the reads a reload or an open asks for run after it is let go)
   3. a layer's lock (UILayer, StyleLayer)    held for one change or one poll: a stat, a trial and a write
   4. Sources._lock    held while a source is read (one reader at a time); a reader of `tmk.*` calls the cockpit's data lock (telemetry) or `_mlock` (stats)
   5. Desktop._mlock    guards the metrics of `tmk.stats`; it calls the cockpit's data lock (the replay of its events) and nothing of this module
-  6. Desktop._lock    a leaf: guards the window table, the subscribers, the pop-out slots and the `gen` counter; nothing is called while it is held (no layer, no
+  6. Desktop._rlock    guards the requests every window has out and is held for one claim: a request is put in, replaced, delivered or stopped, and the instance is told (`reply`,
+     `refused`) in the same step, so that what was replaced never lands after what replaced it. It calls an Instance's lock (8) and the leaf (7). Never held while a ticket is cancelled, a
+     request is submitted or an effect is applied: the service calls the frontends' mark, and an effect may take any lock above
+  7. Desktop._lock    a leaf: guards the window table, the subscribers, the pop-out slots and the `gen` counter; nothing is called while it is held (no layer, no
      instance, no subscriber, no cockpit), so it can be taken under any of the above and never waits for another lock
-  7. an Instance's lock    a leaf of its own: taken with no other lock of this module held except 1 and 2 (the turn lock asks `live` of it before a turn starts)
+  8. an Instance's lock    a leaf of its own: taken with no other lock of this module held except 1, 2 and 6 (the turn lock asks `live` of it before a turn starts)
+  9. Desktop._blk    orders the `busy` messages: it holds the sequence number and asks the service who has requests out (the service's own lock is a leaf), and nothing else; the message is sent after it is let go
 Subscribers are called after every lock of the desktop's is let go, except the sync lock. A clock-less app whose first quiet reads were dropped (a turn was on, a reload
 or a forget came) is started again from the tick thread, at most RETRIES times, each later than the one before, and quietly. Evaluation of an app (up to SLOW seconds) never holds the cockpit's locks.
 
@@ -54,9 +65,11 @@ import copy
 import functools
 import threading
 import time
+from dataclasses import replace
 
 from . import apps as A
-from .cockpit import CANCELLED, Busy
+from .brainservice import Request
+from .cockpit import Busy
 from .gate import defang
 from .jsonlayer import same_json
 from .security import Trust
@@ -70,6 +83,9 @@ POLL = 1.0                  # seconds between two looks at the files of ui.tmk a
 SLOW = 0.2                  # seconds a tick may take before the app is slowed down
 NOTES_KEPT = 20
 RETRIES, RETRY = 5, 0.5     # an app with no clock whose first reads were dropped is started again at most RETRIES times, the first after RETRY seconds, then twice as late
+FAILS_MAX = 5               # failures whose `failed` handler asked again (by itself): the next one only shows the error, so that no retry loop spins; only a reply or the user's own event starts the count again
+READS_MAX = 32              # quiet reads that one event, tick or answer may lead to, with those their answers ask for
+STOPPED = "stopped by the user"
 
 
 def safe(v):
@@ -93,6 +109,9 @@ class _Win:
         self.id, self.kind, self.name, self.inst, self.uid, self.payload, self._trust = "", kind, name, inst, uid, payload, trust
         self.due, self.sent, self.rev = 0.0, 0, 1      # next tick (or retry); last frame sent; a card's frame
         self.tries, self.redo = RETRIES, None          # retries left; the first read to make up for (an Effect), or None
+        self.timers = []                               # [index of the `every` trigger, seconds, next time] of each, on the desktop's monotonic clock
+        self.gone = []                                 # effects of requests that ended in a reload that is being taken back: the app is told after it
+        self.out, self.fails = [], 0                   # the requests this window has out (`_Out`, oldest first, under Desktop._rlock); failures in a row that were answered by asking again
 
     @property
     def defn(self):
@@ -108,8 +127,16 @@ class _Win:
         return self.inst.trust if self.inst else self._trust
 
 
+class _Out:
+    """A request of a window that is out. `state` moves once, under Desktop._rlock, from "out" to what became of it: "done" (its reply or failure was delivered), "stopped",
+    or "gone" (replaced, dropped with its epoch or its window): only the first claims the delivery."""
+
+    def __init__(self, fx):
+        self.fx, self.ticket, self.state = fx, None, "out"
+
+
 class Desktop:
-    """`cockpit`: peek, app_event, app_answer, ui_event, ui_card, ui_payload, pins, telemetry, subscribe and gate.policy; `ui`: a UILayer; `style`: a StyleLayer.
+    """`cockpit`: peek, app_event, brain_service, ui_event, ui_card, ui_payload, pins, telemetry, subscribe and gate.policy; `ui`: a UILayer; `style`: a StyleLayer.
     `clock` is epoch seconds (what an app's `now` is), `monotonic` drives the ticks; `thread=False` leaves the ticking to `tick_once()`."""
 
     def __init__(self, cockpit, ui, style, sources=None, clock=time.time, monotonic=time.monotonic, thread=True):
@@ -117,6 +144,7 @@ class Desktop:
         self._clock, self._mono = clock, monotonic
         self.look = Look(style)
         self._lock, self._sync_lock, self._mlock = threading.Lock(), threading.RLock(), threading.Lock()
+        self._rlock, self._blk, self._bseq = threading.Lock(), threading.Lock(), 0      # the requests of the windows; the busy messages and their number
         self._wins, self._n, self._subs, self._pop, self._closed, self._gen = {}, 0, [], set(), False, 0
         self._metrics = None
         self.sources = sources or Sources({"tmk.telemetry": cockpit.telemetry, "tmk.stats": lambda: self._stats()}, monotonic)
@@ -126,6 +154,7 @@ class Desktop:
         self._changed = set()                                             # the apps whose definition this session changed (a fault may send them back)
         self._last, self._synced = "ui", 0.0
         self._wake, self._thread = threading.Event(), None
+        cockpit.brain_service.on_change = self._busy_changed
         if thread:
             self._thread = threading.Thread(target=self._loop, name="tmk-desktop", daemon=True)
             self._thread.start()
@@ -174,7 +203,7 @@ class Desktop:
                 wins, gen = list(self._wins.values()), self._gen
             self.look.poll()
             out = {"gen": gen, "windows": [self._public(w) for w in wins], "config": self.ui.config, "apps": self._apps(wins), "pins": self.cockpit.pins(),
-                   "look": dict(self.look.tokens), "popouts": self.cockpit.gate.policy.popouts}
+                   "look": dict(self.look.tokens), "popouts": self.cockpit.gate.policy.popouts, "busy": self._busy()}
         self._finish(todo)
         return safe(out)
 
@@ -279,9 +308,20 @@ class Desktop:
         inst = A.Instance(name, entry.definition, self._clock, trust=Trust.WEB if entry.web else Trust.LOCAL)
         win = _Win("app", name, inst)
         epoch, data = self._readings(inst)
-        effects = inst.start(data, epoch)
+        effects = self._started(inst, data, epoch)
         win.due = self._mono() + (win.tick or 0) / 1000
+        self._arm(win)
         return win, effects
+
+    @staticmethod
+    def _started(inst, data, epoch):
+        """What an instance asks for when it starts and its open triggers have run: a window that opens, a state that starts anew. A retry of `start` is not this."""
+        return inst.start(data, epoch) + inst.opened(epoch)
+
+    def _arm(self, w):
+        """The `every` triggers of the window's definition, the first of each one interval from now."""
+        now = self._mono()
+        w.timers = [[n, seconds, now + seconds] for n, seconds in w.inst.timers()]
 
     def _install(self, name):
         """An app that ships, installed by "host" with its suggested key in one change (the layer maps the key only when nobody has said anything of it)."""
@@ -337,6 +377,7 @@ class Desktop:
             if gone is not None:
                 if gone.inst is not None:
                     gone.inst.close()
+                    self._drop_requests(gone)      # what it asked a brain is not wanted any more: a brain that is running is stopped
                 self._send({"type": "close", "win": win.id})
         return gone is not None
 
@@ -385,20 +426,24 @@ class Desktop:
             return
         if w.kind == "card":
             return self._turns(w, [functools.partial(self.cockpit.ui_event, w.uid, block, item, values)])
+        w.fails = 0      # the user's own hand: a retry loop that was stopped may ask again
         self._after(w, w.inst.event(rev, block=block, item=item, key=key, values=values, open=open))
 
-    def _apply(self, w, effects, first=False):
+    def _apply(self, w, effects, first=False, budget=None):
         """What an app asked for, in order. Reads run at once and their text goes back to the app; `run` and `ask` are visible turns. An effect made
         before the app was replaced, forgotten or closed is dropped: it asked of a state that is gone. `first`: these are the reads of a `start`, which
-        an app with no clock has no other chance to make: one that was dropped is made up for (`_later`)."""
-        visible, until = [], deadline()      # the quiet reads of one call share one CPU budget: eight of them are not eight events
+        an app with no clock has no other chance to make: one that was dropped is made up for (`_later`). `budget`: what is left for the quiet reads
+        of this call, shared with the calls their answers lead to: [reads (READS_MAX), the end of the CPU time]."""
+        visible, budget = [], budget or [READS_MAX, deadline()]      # eight reads are not eight events
         for fx in effects:
             if not w.inst.live(fx.epoch):
                 if first and fx.kind == "read":
                     self._later(w, fx)
                 break
             if fx.kind == "read":
-                self._read(w, fx, first, until)
+                self._read(w, fx, first, budget)
+            elif fx.kind == "request":      # at once: it waits for no turn of the same click, and a close after it ends it with the window
+                self._request(w, fx)
             elif fx.kind == "open":
                 try:
                     self.open(fx.text, install=False)
@@ -411,10 +456,13 @@ class Desktop:
         if visible:
             self._visible(w, visible)
 
-    def _read(self, w, fx, first=False, until=None):
+    def _read(self, w, fx, first, budget):
         """A quiet line at the trust of the effect. The answer goes back with the epoch it was asked for, and with its trust, in one step: what the
         line read lowers the app and puts its text in the state, or neither happens (the app was replaced or forgotten while the kernel read)."""
         inst = w.inst
+        if budget[0] <= 0:      # an answer may ask for reads whose answers ask for more: the number is bounded, so neither a chain nor a tree goes on
+            return inst.refuse(f"one event made {READS_MAX} quiet reads, each answer asking for more: the rest were not made", fx.epoch)
+        budget[0] -= 1
         try:
             q = self.cockpit.peek(fx.text, fx.trust, functools.partial(inst.live, fx.epoch))
         except Exception as e:   # noqa: BLE001 - peek has its own answers; whatever else it raises must not end the window's first call, nor the tick
@@ -423,7 +471,7 @@ class Desktop:
             inst.refuse(q.problem, fx.epoch, q.trust)
         elif q.text is not None:
             w.tries = RETRIES
-            self._apply(w, inst.result(fx.into, q.text, fx.epoch, q.trust, until))
+            self._apply(w, inst.result(fx.into, q.text, fx.epoch, q.trust, budget[1]), budget=budget)
         elif first:
             self._later(w, fx, q.busy)       # skipped: a turn is on, or the app was replaced or forgotten while it waited
 
@@ -447,29 +495,118 @@ class Desktop:
         if close:
             last = guards[-1]
             guards[-1] = lambda: last() and (self._close(w) or True)
-        self._turns(w, [functools.partial(self._answer, w, fx, g) if fx.kind == "ask" and fx.into
-                        else functools.partial(self.cockpit.app_event, fx.kind, fx.text, fx.trust, w.name, g) for fx, g in zip(effects, guards, strict=True)])
+        self._turns(w, [functools.partial(self.cockpit.app_event, fx.kind, fx.text, fx.trust, w.name, g) for fx, g in zip(effects, guards, strict=True)])
 
-    def _answer(self, w, fx, current):
-        """An `ask` with `into`: a question of its own (`Cockpit.app_answer`), then its answer goes back as a quiet read's does: with the epoch and the trust
-        of the effect and the trust it was answered at, in one step, then the handler `ready` and the new frame. A failure (busy, no brain, the policy, a
-        cancel, no answer) is shown in the window. Returns what `_turns` asks of a turn: whether the user cancelled it. An app replaced, forgotten or closed meanwhile takes nothing, and its old trust is not applied to the new."""
-        inst = w.inst
-        try:
-            q = self.cockpit.app_answer(fx.text, fx.trust, w.name, current)
-        except Exception as e:      # Busy, a closed cockpit or a fault: the window says so, then `_turns` tells the others too
-            inst.refuse(f"busy: {e}" if isinstance(e, Busy) else f"the question failed ({type(e).__name__})", fx.epoch)
-            self._frame(w)
-            raise
-        if q is None:      # the app was replaced, forgotten or closed before the turn began
-            return None
-        effects = []
-        if q.text is None:
-            inst.refuse(q.problem, fx.epoch, q.trust)
-        else:
-            effects = inst.result(fx.into, q.text, fx.epoch, q.trust)
+    # ---- requests: the brain as a service (tmk/brainservice.py) ------------------------------------------------------------------------
+    def _request(self, w, fx):
+        """A request of the window to the brain service. A newer one with the same `into` replaces the one still out (a late "Paris" must not cover "Rome"; a
+        request with `reply` alone replaces nothing) and an unattended one equal to one still out is not made again. What is out for an epoch that is gone
+        is dropped here too. The answer comes back to `_delivered` on a worker thread."""
+        inst, rec = w.inst, _Out(fx)
+        with self._rlock:
+            if self._named(w.name) is not w or not inst.live(fx.epoch):      # closed, replaced or forgotten since the effect was made: it must not replace a newer request
+                return
+            live = [o for o in w.out if inst.live(o.fx.epoch)]
+            if not fx.attended and any(o.fx == fx for o in live):
+                return
+            dropped = [o for o in w.out if o not in live or (fx.into and o.fx.into == fx.into)]
+            for o in dropped:
+                o.state = "gone"
+            w.out = [o for o in w.out if o not in dropped] + [rec]
+            tickets = [o.ticket for o in dropped if o.ticket is not None]
+        for t in tickets:
+            t.cancel()
+        ticket = self.cockpit.brain_service.submit(Request(w.name, fx.text, fx.attach, inst.hosts(), fx.trust, fx.attended, functools.partial(inst.live, fx.epoch)),
+                                                   functools.partial(self._delivered, w, rec))
+        with self._rlock:      # replaced, stopped or closed while it was being submitted: its ticket was not there to cancel
+            rec.ticket, gone = ticket, rec.state != "out"
+        if gone:
+            ticket.cancel()
+
+    def _delivered(self, w, rec, reply):
+        """`done` of a request: a worker thread of the service. The claim and the instance's part of it are one step, so a reply that was replaced, stopped or
+        dropped with its window is never stored. What a failure's handler asks for again is counted (FAILS_MAX) and not forgiven by another failure that asks for nothing: a retry loop
+        shows the error instead."""
+        inst, fx = w.inst, rec.fx
+        with self._rlock:
+            if rec.state != "out":
+                return
+            rec.state = "done"
+            w.out.remove(rec)
+            if reply.text is not None:
+                w.fails, effects = 0, inst.reply(fx, reply.text, reply.trust)      # an answer (or the user's hand, `event`) is the only thing that starts the count again
+            elif w.fails >= FAILS_MAX:
+                effects = inst.refused(replace(fx, failed=None), reply.problem, reply.trust)
+            else:
+                effects = inst.refused(fx, reply.problem, reply.trust)
+                w.fails += any(e.kind in ("request", "read") for e in effects)      # a read's `ready` may ask again
         self._after(w, effects)
-        return {"cancelled": q.problem == CANCELLED}
+
+    def _drop_requests(self, w):
+        """The window's requests are not wanted any more (it closed, its definition was replaced, `:forget`): nothing is delivered. Their effects, for
+        `_ended`."""
+        with self._rlock:
+            gone, w.out = w.out, []
+            for o in gone:
+                o.state = "gone"
+            tickets = [o.ticket for o in gone if o.ticket is not None]
+        for t in tickets:
+            t.cancel()
+        return [o.fx for o in gone]
+
+    def _ended(self, w, fxs, why, drawn=None):
+        """The effects of telling the app, as it is now, that requests it had out were ended while its state stayed (`:forget` of other text, a reload that kept
+        it): else a window that shows "loading" would show it for ever. The `failed` handler of each runs when the definition still has it (else the window
+        shows `why`); not when a value it was made with holds a forgotten text (`drawn`), which must not come back into the state."""
+        inst, effects = w.inst, []
+        for fx in fxs:
+            held = drawn is not None and fx.failed is not None and drawn(list(fx.failed[1]))
+            effects += inst.refused(replace(fx, epoch=inst.epoch, failed=None if held else fx.failed), why, fx.trust)
+        return effects
+
+    def stopped(self, app=None):
+        """`:requests stop [APP]` (the service has cancelled them): every request the user stopped gets the failure "stopped by the user", on a thread of its own
+        (the turn that typed the line holds the lock a handler's quiet read would try). A window that closed, a state that was forgotten and a request that was replaced
+        have nothing of it left here and hear nothing."""
+        threading.Thread(target=self._stopped, args=(app,), name="tmk-desktop-stop", daemon=True).start()
+
+    def _stopped(self, app):
+        for w in self._windows():
+            if w.kind != "app" or app not in (None, w.name):
+                continue
+            with self._rlock:
+                recs, w.out = w.out, []
+                for o in recs:
+                    o.state = "stopped"
+                effects = [e for o in recs for e in w.inst.refused(o.fx, STOPPED, o.fx.trust) if e.kind not in ("request", "read")]      # what the user stopped is not asked again, nor by way of a read's `ready`
+            for o in recs:
+                if o.ticket is not None:
+                    o.ticket.cancel()
+            self._after(w, effects)
+
+    def reopen(self, name):
+        """The open triggers of an app's window once more, on a thread of their own: the user has just answered the question about the hosts the app asked for,
+        and the first run could not fetch from them."""
+        w = self._named(name)
+        if w is not None and w.kind == "app":
+            threading.Thread(target=self._reopened, args=(w,), name=f"tmk-desktop-open-{w.id}", daemon=True).start()
+
+    def _reopened(self, w):
+        gone = self._drop_requests(w)      # the first one is out still, and without the host: its twin would be dropped as a duplicate
+        told = self._ended(w, [fx for fx in gone if fx.attended], "ended: the hosts of the app were allowed, so ask again")
+        self._after(w, told + w.inst.opened())
+
+    def _busy(self):
+        """{"seq", "apps": app -> requests out} now, for a snapshot: the one a `busy` message of a later `seq` replaces."""
+        with self._blk:
+            return {"seq": self._bseq, "apps": dict(self.cockpit.brain_service.active())}
+
+    def _busy_changed(self):
+        """The service's `on_change`: who has requests out. Numbered under the lock and sent after it: a page keeps the newest `seq`, so a message that arrives late says nothing."""
+        with self._blk:
+            self._bseq += 1
+            msg = {"type": "busy", "seq": self._bseq, "apps": dict(self.cockpit.brain_service.active())}
+        self._send(msg)
 
     def _turns(self, w, steps):
         """`steps` in order on a thread of their own: a cockpit that is busy says so in the window and nothing is queued. A cancel
@@ -543,8 +680,14 @@ class Desktop:
         with self._lock:
             due = [w for w in self._wins.values() if w.tick and w.due <= now]
             again = [w for w in self._wins.values() if w.redo is not None and w.due <= now]
+            timed = [(w, t) for w in self._wins.values() for t in w.timers if t[2] <= now]
         for w in again:
             self._restart(w)
+        for w, t in timed:
+            if w.id in self._wins:
+                self._after(w, w.inst.timer(t[0], w.inst.ticket()[0]))
+                after = self._mono()
+                t[2] = t[2] + t[1] if t[2] + t[1] > after else after + t[1]       # a late one fires once; the ones it missed are skipped, never queued
         if due:
             asked = [(w, *w.inst.ticket()) for w in due]
             names = {s for _, _, bound in asked for s in bound.values()}
@@ -559,7 +702,7 @@ class Desktop:
                 gap, after = max(w.tick / 1000, 10 * cost) if cost > SLOW else w.tick / 1000, self._mono()
                 w.due = w.due + gap if w.due + gap > after else after + gap       # a late tick is skipped, never queued
         with self._lock:
-            nxt = min([w.due for w in self._wins.values() if w.tick or w.redo is not None] + [self._synced + POLL])
+            nxt = min([w.due for w in self._wins.values() if w.tick or w.redo is not None] + [t[2] for w in self._wins.values() for t in w.timers] + [self._synced + POLL])
         return max(0.0, nxt - self._mono())
 
     def _restart(self, w):
@@ -622,6 +765,7 @@ class Desktop:
         inst, trust = w.inst, Trust.WEB if entry.web else Trust.LOCAL
         if same_json(entry.definition, w.defn):
             return inst.retrust(trust)
+        gone, w.gone = w.gone + self._drop_requests(w), []      # the replace below grows the epoch: nothing asked of the old definition is wanted
         try:
             fresh, epoch, data = self._fit(w, entry.definition, trust, True)
             if inst.undrawable():      # the state this window holds does not fit the new definition: a good change is not refused for that
@@ -632,13 +776,17 @@ class Desktop:
         if bad:
             back = self._send_back(w.name)
             self._note(f"{w.name}: its new definition could not be drawn ({bad}); " + ("it went back to the previous one" if back else "its window closed"))
+            w.gone = gone      # the definition it goes back to is told (the next `_reload`)
             if not back:
                 self._close(w)
         else:
             w.due = self._mono()
+            self._arm(w)
             if fresh:
-                todo.append((w, inst.start(data, epoch)))
+                todo.append((w, self._started(inst, data, epoch)))
             else:
+                if gone:      # the state stayed: the app hears that what it had out ended
+                    todo.append((w, self._ended(w, gone, "ended: the app was changed")))
                 self._frame(w)
 
     def _fit(self, w, defn, trust, keep):
@@ -794,9 +942,14 @@ class Desktop:
             self._cards()
             todo = []
             for w in self._windows():
-                if w.kind == "app" and w.inst.scrub(drawn):
-                    epoch, data = self._readings(w.inst)
-                    todo.append((w, w.inst.start(data, epoch)))
+                if w.kind == "app":
+                    again = w.inst.scrub(drawn)
+                    gone = self._drop_requests(w)      # the epoch grew and the service forgot what was out
+                    if again:      # the state started anew: what was out is no concern of it
+                        epoch, data = self._readings(w.inst)
+                        todo.append((w, self._started(w.inst, data, epoch)))
+                    elif gone:
+                        todo.append((w, self._ended(w, gone, "ended by :forget", drawn)))
             with self._lock:
                 self.notes = [n for n in self.notes if not drawn(n)]
         self._finish(todo)

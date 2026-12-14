@@ -24,7 +24,7 @@ class FakeCockpit:
 
     def __init__(self):
         self._events, self._subs, self._seq, self._lock = [], [], 0, threading.Lock()
-        self.history, self.calls, self.running, self.pasted = ["ls", "cat notes"], [], False, []
+        self.history, self.calls, self.running = ["ls", "cat notes"], [], False
         self.gate = None                       # set to an Event to hold a turn open
         self.router = type("R", (), {"scores": staticmethod(lambda: [{"brain": "fake", "task": "command", "passes": 3}])})()
 
@@ -46,14 +46,13 @@ class FakeCockpit:
         with self._lock:
             return [e for e in self._events if e["id"] > since]
 
-    def submit(self, line, attachments=(), pasted=()):
+    def submit(self, line, attachments=()):
         with self._lock:
             if self.running:
                 raise Busy("a turn is already running")
             self.running = True
         try:
             self.calls.append(("submit", line, tuple(attachments)))
-            self.pasted.append(tuple(pasted))
             self.emit("input", text=line, attachments=[a.name for a in attachments])
             if self.gate:
                 self.gate.wait(5)
@@ -374,21 +373,11 @@ def test_submit_is_202_then_409_while_busy(ui, fake):
     assert post(ui, "submit", {"line": "x" * (webui.MAX_LINE + 1)})[0] == 202           # a long text is no longer a "line": it is taken up to the composer's limit
 
 
-def test_submit_passes_the_pasted_texts_on_and_takes_a_text_of_many_lines(ui, fake):
+def test_submit_takes_a_text_of_many_lines(ui, fake):
     text = "look at this:\n" + "a log line\n" * 5000
-    assert post(ui, "submit", {"line": text, "pasted": [text[14:]]})[0] == 202
+    assert post(ui, "submit", {"line": text})[0] == 202
     wait_for(lambda: fake.calls)
-    assert fake.calls[0][1] == text and fake.pasted == [(text[14:],)]
-    wait_for(lambda: not fake.running)
-    assert post(ui, "submit", {"line": "ls"})[0] == 202
-    wait_for(lambda: len(fake.pasted) == 2)
-    assert fake.pasted[1] == ()
-
-
-@pytest.mark.parametrize("pasted", ["text", [1], [None], {"a": "b"}, ["x"] * (webui.MAX_PASTES + 1), ["x" * composer.MAX_TEXT] * 2 + ["y"]])
-def test_submit_refuses_pasted_that_is_not_a_short_list_of_texts(ui, fake, pasted):
-    st, _, body = post(ui, "submit", {"line": "ls", "pasted": pasted})
-    assert st == 400 and "pasted" in body["error"].lower() and fake.calls == []
+    assert fake.calls[0][1] == text
 
 
 def test_submit_takes_a_text_up_to_the_composers_limit_and_no_more(ui, fake):

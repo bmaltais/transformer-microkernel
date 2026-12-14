@@ -24,16 +24,6 @@ PNG = b"\x89PNG\r\n\x1a\n" + b"0123456789" * 4
 BIG = "\n".join(f"line {i}" for i in range(12))       # a paste that becomes a token
 
 
-class PasteCockpit(FakeCockpit):
-    """submit() takes the third parameter `pasted` of the cockpit; what it was called with is in `sent` (two items, or three with `pasted`)."""
-
-    def submit(self, line, attachments=(), *pasted):
-        self.sent.append((line, list(attachments), *pasted))
-        self.history.append(line)
-        self.emit("input", text=line, attachments=[a.name for a in attachments])
-        self._turn(line)
-
-
 async def paste(pilot, text):
     prompt(pilot.app).post_message(events.Paste(text))
     await pilot.pause()
@@ -54,7 +44,7 @@ def sent_text(fc):
 @pytest.mark.parametrize("key", ["shift+enter", "alt+enter", "ctrl+j"])
 def test_the_newline_keys_add_a_line_and_enter_sends_the_lines_as_one_turn(key):
     async def go():
-        fc = PasteCockpit()
+        fc = FakeCockpit()
         async with session(fc) as (app, pilot):
             await pilot.press("a", key, "b")
             assert prompt(app).value == "a\nb" and not fc.sent
@@ -91,14 +81,14 @@ def test_page_keys_scroll_the_transcript_not_the_text():
     run(go())
 
 
-def test_a_pasted_trace_line_is_an_ordinary_line_for_the_cockpit_and_opens_no_panel():
+def test_a_pasted_trace_line_opens_the_panel_like_a_typed_one():
     async def go():
-        fc = PasteCockpit()
+        fc = FakeCockpit()
         async with session(fc) as (app, pilot):
             await paste(pilot, ":trace")
             await pilot.press("enter")
-            await until(pilot, lambda: fc.sent, "the line")
-            assert fc.sent[0][0] == ":trace" and fc.sent[0][2:] == ([":trace"],) and app.panel is None
+            await until(pilot, lambda: app.panel is not None, "the panel")
+            assert not fc.sent
     run(go())
 
 
@@ -107,7 +97,7 @@ def test_a_paste_in_a_search_is_one_line_and_never_a_token():
         async with session(FakeCockpit(["echo a"])) as (app, pilot):
             await pilot.press("ctrl+r")
             await paste(pilot, BIG)
-            assert prompt(app).value == BIG.replace("\n", " ") and not prompt(app).pasted
+            assert prompt(app).value == BIG.replace("\n", " ")
     run(go())
 
 
@@ -209,7 +199,7 @@ def test_a_short_screen_keeps_a_usable_transcript_with_a_grown_prompt():
 
 def test_up_moves_in_the_text_first_then_walks_the_history_and_down_does_the_same_the_other_way():
     async def go():
-        async with session(PasteCockpit(["one", "two\nlines\nhere", "last"])) as (app, pilot):
+        async with session(FakeCockpit(["one", "two\nlines\nhere", "last"])) as (app, pilot):
             p = prompt(app)
             put(p, "d1\nd2")
             await pilot.press("up")
@@ -231,7 +221,7 @@ def test_up_moves_in_the_text_first_then_walks_the_history_and_down_does_the_sam
 
 def test_ctrl_p_and_ctrl_n_always_walk_the_history_even_with_lines_around_the_cursor():
     async def go():
-        async with session(PasteCockpit(["old"])) as (app, pilot):
+        async with session(FakeCockpit(["old"])) as (app, pilot):
             p = prompt(app)
             put(p, "a\nb\nc", 3)
             await pilot.press("ctrl+p")
@@ -243,20 +233,20 @@ def test_ctrl_p_and_ctrl_n_always_walk_the_history_even_with_lines_around_the_cu
 
 def test_the_draft_with_a_paste_comes_back_with_its_paste():
     async def go():
-        fc = PasteCockpit(["old"])
+        fc = FakeCockpit(["old"])
         async with session(fc) as (app, pilot):
             await paste(pilot, "p\nq")
             await pilot.press("up", "down")
             assert prompt(app).value == "p\nq"
             await pilot.press("enter")
             await until(pilot, lambda: fc.sent, "the send")
-            assert fc.sent == [("p\nq", [], ["p\nq"])]
+            assert fc.sent == [("p\nq", [])]
     run(go())
 
 
 def test_search_finds_multi_line_entries_and_takes_one_as_it_was_sent():
     async def go():
-        fc = PasteCockpit(["echo a", "multi\nline x", "ls"])
+        fc = FakeCockpit(["echo a", "multi\nline x", "ls"])
         async with session(fc) as (app, pilot):
             await pilot.press("ctrl+r")
             prompt(app).value = "line"
@@ -265,7 +255,7 @@ def test_search_finds_multi_line_entries_and_takes_one_as_it_was_sent():
             assert prompt(app).value == "multi\nline x" and not fc.sent
             await pilot.press("enter")
             await until(pilot, lambda: fc.sent, "the send")
-            assert fc.sent == [("multi\nline x", [], ["multi\nline x"])]
+            assert fc.sent == [("multi\nline x", [])]
             await pilot.press("ctrl+r", "x", "escape")
             assert prompt(app).value == ""
     run(go())
@@ -302,7 +292,7 @@ def test_ctrl_c_copies_a_selection_of_the_text_first_then_clears_the_line():
 
 def test_a_paste_keeps_every_line_whatever_its_line_ends_and_no_line_of_it_sends():
     async def go():
-        fc = PasteCockpit()
+        fc = FakeCockpit()
         async with session(fc) as (app, pilot):
             await paste(pilot, "one\r\ntwo\rthree\nfour")
             assert prompt(app).value == "one\ntwo\nthree\nfour" and not fc.sent
@@ -319,7 +309,7 @@ def test_a_paste_loses_control_bytes_but_keeps_tabs_and_newlines():
 
 def test_a_big_paste_is_one_token_that_goes_out_in_full_and_a_second_one_is_another():
     async def go():
-        fc = PasteCockpit()
+        fc = FakeCockpit()
         other = "\n".join(f"other {i}" for i in range(10))
         async with session(fc) as (app, pilot):
             await paste(pilot, BIG)
@@ -329,7 +319,7 @@ def test_a_big_paste_is_one_token_that_goes_out_in_full_and_a_second_one_is_anot
             assert prompt(app).value == "[Pasted text #1 +11 lines] [Pasted text #2 +9 lines]"
             await pilot.press("enter")
             await until(pilot, lambda: fc.sent, "the send")
-            assert fc.sent == [(f"{BIG} {other}", [], [BIG, other])]
+            assert fc.sent == [(f"{BIG} {other}", [])]
             assert "line 3" in shown(app) and "[... +" in shown(app)       # the transcript folds a long input
     run(go())
 
@@ -381,7 +371,7 @@ def test_a_text_over_the_limit_says_so_and_is_kept(monkeypatch):
     monkeypatch.setattr(composer, "MAX_TEXT", 100)
 
     async def go():
-        fc = PasteCockpit()
+        fc = FakeCockpit()
         async with session(fc) as (app, pilot):
             await paste(pilot, "\n".join("y" * 20 for _ in range(10)))
             await pilot.press("enter")
@@ -392,7 +382,7 @@ def test_a_text_over_the_limit_says_so_and_is_kept(monkeypatch):
 
 def test_a_line_without_a_paste_is_sent_exactly_as_before_with_two_arguments():
     async def go():
-        fc = PasteCockpit()
+        fc = FakeCockpit()
         async with session(fc) as (app, pilot):
             await paste(pilot, "text")
             await pilot.press("ctrl+c")                                  # emptied: the paste is forgotten
@@ -400,6 +390,18 @@ def test_a_line_without_a_paste_is_sent_exactly_as_before_with_two_arguments():
             await pilot.press("enter")
             await until(pilot, lambda: fc.sent, "the send")
             assert fc.sent == [("ls", [])]
+    run(go())
+
+
+@pytest.mark.parametrize("text", [":net-allow nas.home\n", ":net on\n", "once\n", "always\r\n", "no\n"])
+def test_a_pasted_net_line_or_answer_goes_out_like_a_typed_one(text):
+    async def go():
+        fc = FakeCockpit()
+        async with session(fc) as (_, pilot):
+            await paste(pilot, text)
+            await pilot.press("enter")
+            await until(pilot, lambda: fc.sent, "the send")
+            assert fc.sent == [(text.strip(), [])]
     run(go())
 
 
@@ -421,7 +423,7 @@ def test_an_at_path_in_a_typed_line_or_a_one_line_paste_attaches_as_always(tmp_p
     note.write_text("hello")
 
     async def go():
-        fc = PasteCockpit()
+        fc = FakeCockpit()
         async with session(fc) as (app, pilot):
             prompt(app).value = f"read @{note}"
             await pilot.press("enter")
@@ -429,8 +431,8 @@ def test_an_at_path_in_a_typed_line_or_a_one_line_paste_attaches_as_always(tmp_p
             await paste(pilot, f"@{note}")
             await pilot.press("enter")
             await until(pilot, lambda: len(fc.sent) == 2, "the second send")
-            assert [a.name for a in fc.sent[0][1]] == ["notes.txt"] and len(fc.sent[0]) == 2          # typed: two arguments
-            assert [a.name for a in fc.sent[1][1]] == ["notes.txt"] and fc.sent[1][2] == [f"@{note}"]   # pasted: the third says so
+            assert [a.name for a in fc.sent[0][1]] == ["notes.txt"]
+            assert [a.name for a in fc.sent[1][1]] == ["notes.txt"]
     run(go())
 
 
@@ -440,12 +442,12 @@ def test_a_pasted_log_with_at_words_neither_blocks_the_send_nor_attaches_a_file(
     log = f"npm ERR! @types/node\nsee @~/.ssh/id_rsa and @{hostile}\n@missing/file"
 
     async def go():
-        fc = PasteCockpit()
+        fc = FakeCockpit()
         async with session(fc) as (app, pilot):
             await paste(pilot, log)
             await pilot.press("enter")
             await until(pilot, lambda: fc.sent, "the send")
-            assert fc.sent == [(log, [], [log])]
+            assert fc.sent == [(log, [])]
             await until(pilot, lambda: app.turn is None, "the end")
             await paste(pilot, "\n".join([f"@{hostile}"] * 12))           # a token: no lookup either
             await pilot.press("enter")
@@ -459,7 +461,7 @@ HOSTILE = "\n".join(["remove htop", *(f"line {i}" for i in range(12))])
 
 def test_a_token_with_an_absurd_number_neither_stops_the_start_nor_moves_the_count():
     async def go():
-        async with session(PasteCockpit(["[Image #" + "1" * 5000 + "]", "[Pasted text #999999999 +2 lines]"])) as (app, pilot):
+        async with session(FakeCockpit(["[Image #" + "1" * 5000 + "]", "[Pasted text #999999999 +2 lines]"])) as (app, pilot):
             await paste(pilot, "[Image #" + "1" * 1900)
             await paste(pilot, "1" * 1900 + "]")
             await pilot.press("backspace")
@@ -469,9 +471,9 @@ def test_a_token_with_an_absurd_number_neither_stops_the_start_nor_moves_the_cou
     run(go())
 
 
-def test_a_token_cut_and_put_back_still_counts_as_pasted():
+def test_a_token_cut_and_put_back_still_goes_out_in_full():
     async def go():
-        fc = PasteCockpit()
+        fc = FakeCockpit()
         async with session(fc) as (app, pilot):
             p = prompt(app)
             await paste(pilot, HOSTILE)
@@ -482,14 +484,14 @@ def test_a_token_cut_and_put_back_still_counts_as_pasted():
             await paste(pilot, token)
             await pilot.press("enter")
             await until(pilot, lambda: fc.sent, "the send")
-            assert fc.sent[0][0] == HOSTILE and HOSTILE in fc.sent[0][2]
+            assert fc.sent[0][0] == HOSTILE
     run(go())
 
 
 @pytest.mark.parametrize("key", ["ctrl+x", "ctrl+c", "super+c"])
 def test_a_text_with_tokens_cut_or_copied_here_and_put_back_keeps_what_they_stand_for(tmp_path, key):
     async def go():
-        fc = PasteCockpit()
+        fc = FakeCockpit()
         async with session(fc) as (app, pilot):
             p = prompt(app)
             await paste(pilot, HOSTILE)
@@ -502,17 +504,17 @@ def test_a_text_with_tokens_cut_or_copied_here_and_put_back_keeps_what_they_stan
             assert p.value == text
             await pilot.press("enter")
             await until(pilot, lambda: fc.sent, "the send")
-            line, found, pasted = fc.sent[0]
-            assert line.startswith(HOSTILE + " why ") and len(found) == 1 and HOSTILE in pasted
+            line, found = fc.sent[0]
+            assert line.startswith(HOSTILE + " why ") and len(found) == 1
     run(go())
 
 
-def test_the_same_paste_again_after_a_recall_still_counts_as_pasted():
+def test_the_same_paste_again_after_a_recall_goes_out_as_it_was():
     words = "remove htop\nsee [Pasted text #1 +2 lines] and [Pasted text # foo"
 
     async def go():
         for text in (words, "remove htop\nsee [Pasted text # foo"):
-            fc = PasteCockpit()
+            fc = FakeCockpit()
             async with session(fc) as (app, pilot):
                 await paste(pilot, text)
                 await pilot.press("enter")
@@ -521,7 +523,7 @@ def test_the_same_paste_again_after_a_recall_still_counts_as_pasted():
                 await paste(pilot, text)
                 await pilot.press("enter")
                 await until(pilot, lambda fc=fc: len(fc.sent) == 2, "the second send")
-                assert fc.sent[1] == (text, [], [text])
+                assert fc.sent[1] == (text, [])
     run(go())
 
 
@@ -531,24 +533,24 @@ def test_every_kind_of_line_end_makes_a_paste_a_multi_line_one(tmp_path, end):
     f.write_text("x")
 
     async def go():
-        fc = PasteCockpit()
+        fc = FakeCockpit()
         async with session(fc) as (app, pilot):
             await paste(pilot, f"log one{end}see @{f}{end}remove htop")
             await pilot.press("enter")
             await until(pilot, lambda: fc.sent, "the send")
             text = f"log one\nsee @{f}\nremove htop"
-            assert fc.sent == [(text, [], [text])]
+            assert fc.sent == [(text, [])]
             await until(pilot, lambda: app.turn is None, "the end")
             await paste(pilot, end.join("ab" * 1 for _ in range(50)))
             assert prompt(app).value.startswith("[Pasted text #")
     run(go())
 
 
-def test_words_that_read_like_a_token_in_a_paste_stay_words_also_when_recalled(tmp_path):
-    words = "web page\nlook [Image #1] here, [Pasted text #2 +11 lines]"
+@pytest.mark.parametrize("words", ["web page\nlook [Image #1] here, [Pasted text #2 +11 lines]", "web page\nlook [Image #1] here"])
+def test_words_that_read_like_a_token_in_a_paste_stay_words_also_when_recalled(tmp_path, words):
 
     async def go():
-        fc = PasteCockpit()
+        fc = FakeCockpit()
         async with session(fc) as (app, pilot):
             p = prompt(app)
             p.pastes.add_image(picture(tmp_path))
@@ -560,27 +562,14 @@ def test_words_that_read_like_a_token_in_a_paste_stay_words_also_when_recalled(t
                     await paste(pilot, words)
                 await pilot.press("enter")
                 await until(pilot, lambda n=n: len(fc.sent) == n, "the send")
-                assert fc.sent[-1] == (words, [], [words])
+                assert fc.sent[-1] == (words, [])
                 await until(pilot, lambda: app.turn is None, "the end")
-    run(go())
-
-
-def test_a_recalled_one_line_paste_is_still_pasted():
-    async def go():
-        fc = PasteCockpit()
-        async with session(fc) as (app, pilot):
-            await paste(pilot, "count the files")
-            await pilot.press("enter")
-            await until(pilot, lambda: fc.sent and app.turn is None, "the send")
-            await pilot.press("up", "enter")
-            await until(pilot, lambda: len(fc.sent) == 2, "the second send")
-            assert fc.sent[1] == ("count the files", [], ["count the files"])
     run(go())
 
 
 def test_up_goes_on_through_a_recalled_line_that_only_wraps_and_a_recall_holds_no_escape_sequence():
     async def go():
-        async with session(PasteCockpit(["old\x1b]52;c;aGk=\x07", "word " * 60 + "end"])) as (app, pilot):
+        async with session(FakeCockpit(["old\x1b]52;c;aGk=\x07", "word " * 60 + "end"])) as (app, pilot):
             p = prompt(app)
             await pilot.press("up")
             assert p.value.endswith("end") and p.cursor_position == len(p.value) and p.rows > 1
@@ -596,7 +585,7 @@ def test_a_file_named_in_pasted_text_is_said_to_be_left_out(tmp_path):
     f.write_text("x")
 
     async def go():
-        fc = PasteCockpit([f"look at @{f}\nplease"])
+        fc = FakeCockpit([f"look at @{f}\nplease"])
         async with session(fc) as (app, pilot):
             await pilot.press("up", "enter")
             await until(pilot, lambda: fc.sent, "the send")
@@ -604,9 +593,9 @@ def test_a_file_named_in_pasted_text_is_said_to_be_left_out(tmp_path):
     run(go())
 
 
-def test_a_big_paste_whose_token_was_removed_no_longer_counts_as_pasted_but_an_edited_small_one_does():
+def test_a_big_paste_whose_token_was_removed_goes_out_without_it_and_an_edited_small_one_as_edited():
     async def go():
-        fc = PasteCockpit()
+        fc = FakeCockpit()
         async with session(fc) as (app, pilot):
             await pilot.press("h", "i")
             await paste(pilot, BIG)
@@ -617,13 +606,13 @@ def test_a_big_paste_whose_token_was_removed_no_longer_counts_as_pasted_but_an_e
             await paste(pilot, "a\nbc")
             await pilot.press("backspace", "enter")
             await until(pilot, lambda: len(fc.sent) == 2, "the second send")
-            assert fc.sent[1] == ("a\nb", [], ["a\nbc"])
+            assert fc.sent[1] == ("a\nb", [])
     run(go())
 
 
 def test_a_word_typed_beside_a_multi_line_paste_is_still_looked_up_wherever_the_paste_moved():
     async def go():
-        fc = PasteCockpit()
+        fc = FakeCockpit()
         async with session(fc) as (app, pilot):
             p = prompt(app)
             put(p, "hi ")
@@ -638,13 +627,13 @@ def test_a_word_typed_beside_a_multi_line_paste_is_still_looked_up_wherever_the_
     run(go())
 
 
-def test_a_recalled_multi_line_entry_counts_as_pasted_and_its_at_words_are_not_looked_up():
+def test_a_recalled_multi_line_entry_has_its_at_words_not_looked_up():
     async def go():
-        fc = PasteCockpit(["see @x/y\nmore"])
+        fc = FakeCockpit(["see @x/y\nmore"])
         async with session(fc) as (_, pilot):
             await pilot.press("up", "enter")
             await until(pilot, lambda: fc.sent, "the send")
-            assert fc.sent == [("see @x/y\nmore", [], ["see @x/y\nmore"])]
+            assert fc.sent == [("see @x/y\nmore", [])]
     run(go())
 
 
@@ -680,7 +669,7 @@ def test_ctrl_v_puts_the_picture_token_at_the_cursor_and_the_send_attaches_it_by
     clip_returns(monkeypatch, clipboard.Clip("image", picture(tmp_path)))
 
     async def go():
-        fc = PasteCockpit(["older [Image #7]"])
+        fc = FakeCockpit(["older [Image #7]"])
         async with session(fc) as (app, pilot):
             p = prompt(app)
             put(p, "look  now", 5)
@@ -689,8 +678,8 @@ def test_ctrl_v_puts_the_picture_token_at_the_cursor_and_the_send_attaches_it_by
             assert p.value == "look [Image #8] now"
             await pilot.press("enter")
             await until(pilot, lambda: fc.sent, "the send")
-            line, found, pasted = fc.sent[0][0], fc.sent[0][1], fc.sent[0][2:]
-            assert line == "look [Image #8] now" and pasted == () and [(a.name, a.mime, a.data) for a in found] == [("image-8.png", "image/png", PNG)]
+            line, found = fc.sent[0]
+            assert line == "look [Image #8] now" and [(a.name, a.mime, a.data) for a in found] == [("image-8.png", "image/png", PNG)]
     run(go())
 
 
@@ -698,7 +687,7 @@ def test_pictures_go_in_the_order_of_their_tokens_and_a_picture_that_is_gone_or_
     first, second = picture(tmp_path, name="a.png"), picture(tmp_path, name="b.png")
 
     async def go():
-        fc = PasteCockpit()
+        fc = FakeCockpit()
         async with session(fc) as (app, pilot):
             p = prompt(app)
             one, two = p.pastes.add_image(first), p.pastes.add_image(second)
@@ -721,12 +710,11 @@ def test_pictures_go_in_the_order_of_their_tokens_and_a_picture_that_is_gone_or_
 
 def test_ctrl_v_with_text_pastes_it_with_a_note_and_nothing_else_inserts_nothing(monkeypatch):
     async def go():
-        async with session(PasteCockpit()) as (app, pilot):
+        async with session(FakeCockpit()) as (app, pilot):
             p = prompt(app)
             clip_returns(monkeypatch, clipboard.Clip("text", "x\ny"))
             await pilot.press("ctrl+v")
             await until(pilot, lambda: p.value == "x\ny", "the text")
-            assert p.pasted == ["x\ny"]
             clip_returns(monkeypatch, clipboard.Clip("note", "Ctrl+V needs wl-paste (package wl-clipboard); until then attach a file with @path"))
             await pilot.press("ctrl+v")
             await until(pilot, lambda: "wl-clipboard" in shown(app), "the note")
@@ -739,7 +727,7 @@ def test_a_picture_that_arrives_after_the_line_was_sent_or_the_app_is_leaving_go
     clip_returns(monkeypatch, clipboard.Clip("image", picture(tmp_path)), gate=gate)
 
     async def go():
-        fc = PasteCockpit()
+        fc = FakeCockpit()
         async with session(fc) as (app, pilot):
             p = prompt(app)
             p.value = "hi"
@@ -763,12 +751,12 @@ def test_ctrl_v_saves_in_the_state_dir_of_the_cockpit_or_in_a_temp_folder_withou
     clip_returns(monkeypatch, clipboard.Clip("note", "nothing"), folders)
 
     async def go():
-        fc = PasteCockpit()
+        fc = FakeCockpit()
         fc.runtime = types.SimpleNamespace(state=types.SimpleNamespace(path=str(tmp_path / "state")))
         async with session(fc) as (_, pilot):
             await pilot.press("ctrl+v")
             await until(pilot, lambda: folders, "the read")
-        async with session(PasteCockpit()) as (_, pilot):
+        async with session(FakeCockpit()) as (_, pilot):
             await pilot.press("ctrl+v")
             await until(pilot, lambda: len(folders) == 2, "the second read")
             assert folders[0] == str(tmp_path / "state") and os.path.isdir(folders[1]) and folders[1] != folders[0]
@@ -785,7 +773,7 @@ def test_pictures_are_shown_under_the_input_of_the_turn_this_screen_sent(monkeyp
     note.write_text("t")
 
     async def go():
-        fc = PasteCockpit()
+        fc = FakeCockpit()
         async with session(fc) as (app, pilot):
             p = prompt(app)
             p.value = f"{p.pastes.add_image(picture(tmp_path))} and @{note}"
@@ -809,7 +797,7 @@ def test_a_picture_that_cannot_be_drawn_shows_nothing_and_never_hurts_the_turn(m
         monkeypatch.setitem(sys.modules, "tmk.tui_images", types.SimpleNamespace(attachment_widget=broken))
 
     async def go():
-        fc = PasteCockpit()
+        fc = FakeCockpit()
         async with session(fc) as (app, pilot):
             p = prompt(app)
             p.value = p.pastes.add_image(picture(tmp_path))

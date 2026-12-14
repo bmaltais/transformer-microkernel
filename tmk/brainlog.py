@@ -27,7 +27,7 @@ RUNNING, OK, FAILED, CANCELLED, REFUSED = "running", "ok", "failed", "cancelled"
 @dataclass
 class Call:
     id: int
-    turn: int               # the cockpit's turn that asked (0: sleep or an evolution outside a turn); #34 reads it
+    turn: int               # the cockpit's turn that asked (0: sleep, an evolution outside a turn, a request of an app); #34 reads it
     label: str              # what asked: turn, app, sleep, evolve
     brain: str
     started: float

@@ -51,6 +51,7 @@ import codecs
 import contextlib
 import json
 import math
+import mimetypes
 import os
 import queue
 import random
@@ -110,6 +111,19 @@ class Attachment:
     name: str
     mime: str
     data: bytes = field(repr=False)
+
+
+def attachment(name, data):
+    """The file `name` holding `data` as an Attachment: a picture when the name says so, else text/* when it is text (UTF-8) and the name's type is
+    none of the text types, text/plain. ValueError ("neither an image nor text") for anything else."""
+    mime = mimetypes.guess_type(name)[0] or ""
+    if not mime.startswith("image/"):
+        try:
+            data.decode("utf-8")
+        except UnicodeDecodeError:
+            raise ValueError("neither an image nor text") from None
+        mime = mime if mime.startswith("text/") else "text/plain"
+    return Attachment(name, mime, data)
 
 
 def _prepare(brain, prompt, attachments):

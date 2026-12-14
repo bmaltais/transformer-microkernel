@@ -106,6 +106,13 @@ def test_run_files_details_paths(rt, state):
     assert rt.details("/home") == [{"name": "u", "type": "dir", "size": 0}]
     with pytest.raises(FileNotFoundError):
         rt.details("/nope")
+    assert rt.read_file("/home/u/a.txt", 100) == b"hello\n\tworld\n" and rt.read_file("/home/u/sub/b.c", 22) == b"int b() { return 0; }\n"
+    with pytest.raises(ValueError, match="over"):
+        rt.read_file("/home/u/a.txt", 5)
+    with pytest.raises(IsADirectoryError):
+        rt.read_file("/home/u/sub", 100)
+    with pytest.raises(FileNotFoundError):
+        rt.read_file("/nope", 100)
     assert rt.paths("") == ["a.txt", "sub/"] and rt.paths("s") == ["sub/"] and rt.paths("sub/") == ["sub/b.c"]
     assert rt.paths("/h") == ["/home/"] and rt.paths("../u") == ["../u/"] and rt.paths("/home/u/zz") == []
     # an unknown command is reported, never grown (that would need clang), and the line is not kept for a replay

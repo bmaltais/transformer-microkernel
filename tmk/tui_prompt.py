@@ -2,8 +2,7 @@
 `.value`, `.cursor_position`) and grows with its text. Enter sends; Shift+Enter, Alt+Enter and Ctrl+J add a line. A bracketed paste keeps
 every line, and a big one stands in the text as a token (tmk/composer.py); Ctrl+V reads the system clipboard (tmk/clipboard.py).
 
-What the prompt knows about where text came from: `pasted` (the texts pasted into this prompt, and a recalled multi-line history entry) goes to
-the cockpit with the line, and `spans` (where a multi-line paste sits in the text) keep `@path` words of a pasted log from being looked up."""
+`spans` (where a multi-line paste, or a recalled multi-line entry, sits in the text) keep the `@path` words of a pasted log from being looked up."""
 
 from __future__ import annotations
 
@@ -141,11 +140,10 @@ class Prompt(TextArea):
         self.pos, self.draft = None, ""          # history browsing: index (None = the draft) and the unsent line
         self.query_draft, self.hit = None, None  # Ctrl+R: the line to restore (None = not searching) and the match index
         self.pastes = Pastes()                   # the tokens of this session; numbered above the history at mount
-        self.pasted: list[str] = []              # the texts pasted into the line being written and not folded into a token
         self.mine = None                         # what was last cut or copied from the prompt: its tokens are ours when it is pasted back
         self.spans: list[list[int]] = []         # where multi-line pastes sit in the text: [start, end] indexes
-        self.saved = self.query_saved = ([], [])     # (pasted, spans) of the draft that history browsing, and a search, put aside
-        self.sent: dict[str, list[str]] = {}     # a text this session sent -> what was pasted into it: recalled, it is still not typed
+        self.saved = self.query_saved = []       # the spans of the draft that history browsing, and a search, put aside
+        self.token_like: set[str] = set()        # the texts this session sent with a paste whose words read like a token: recalled, they are folded again
         self.rest = None                         # (step, text, cursor) as the history left them: the same key goes on from there
         self.gen = 0                             # counts the times the text was replaced: a Ctrl+V answer for an older one is dropped
         self.rows = 1
@@ -180,11 +178,11 @@ class Prompt(TextArea):
         self.spans = []
         super().load_text(text)
 
-    def set(self, text: str, pasted=(), spans=(), cursor: int | None = None):
-        """Replace the whole text; the pasted texts and spans that belong to it come along (none for a typed line)."""
+    def set(self, text: str, spans=(), cursor: int | None = None):
+        """Replace the whole text; the spans that belong to it come along (none for a typed line)."""
         self.gen += 1
         self.load_text(text)
-        self.pasted, self.spans = list(pasted), [list(s) for s in spans]
+        self.spans = [list(s) for s in spans]
         self.cursor_position = len(text) if cursor is None else cursor
 
     def edit(self, edit):
@@ -200,7 +198,7 @@ class Prompt(TextArea):
     def on_text_area_changed(self, event):
         event.stop()
         if not self.text:
-            self.pasted, self.spans = [], []
+            self.spans = []
         self.fit()
         if self.query_draft is not None:
             self.find(len(self.app.cockpit.history))
@@ -301,7 +299,7 @@ class Prompt(TextArea):
         self.paste(event.text)
 
     def paste(self, text: str):
-        """Insert pasted text: every line is kept, a big paste becomes a token, and the prompt remembers where it came from."""
+        """Insert pasted text: every line is kept, a big paste becomes a token, and a multi-line one leaves a span."""
         text = strip_controls(composer.newlines(text))
         if not text:
             return
@@ -310,7 +308,6 @@ class Prompt(TextArea):
         back = text == self.mine and next(self.pastes.tokens(text), None) is not None      # cut here and put back: its tokens go on standing for their texts
         if composer.needs_token(text) and not back:
             return self.put(self.pastes.add_text(text))
-        self.pasted.append(text)
         start = self.document.get_index_from_location(min(*self.selection))
         self.put(text)
         if "\n" in text:
@@ -352,14 +349,14 @@ class Prompt(TextArea):
     # -- history
 
     def recall(self, text: str, up: bool = False):
-        """An entry of the history in the prompt. One of several lines is the user's earlier text, whoever wrote it, so it counts as pasted."""
-        known, text = self.sent.get(text), strip_controls(composer.newlines(text))      # the browser's lines are in the history too, as they came
-        if composer.holds_text_token(text) or any(map(composer.reads_like_token, known or ())):
+        """An entry of the history in the prompt. One of several lines is a span, as a multi-line paste is: its `@path` words are not looked up."""
+        was, text = text, strip_controls(composer.newlines(text))      # the browser's lines are in the history too, as they came
+        if composer.holds_text_token(text) or was in self.token_like:
             return self.set(self.pastes.add_text(text))      # words that read like a token, never one of ours: those went out in full
         if "\n" not in text:
-            self.set(text, known or ())
+            self.set(text)
         else:
-            self.set(text, [text], [[0, len(text)]], text.index("\n") if up else None)
+            self.set(text, [[0, len(text)]], text.index("\n") if up else None)
 
     def action_history(self, step: int):
         self.accept()
@@ -367,13 +364,13 @@ class Prompt(TextArea):
         if self.pos is None:
             if step > 0:
                 return
-            self.draft, self.pos, self.saved = self.value, len(h), (self.pasted, self.spans)
+            self.draft, self.pos, self.saved = self.value, len(h), self.spans
         i = self.pos + step
         if i < 0:
             return
         if i >= len(h):
             self.pos = None
-            return self.set(self.draft, *self.saved)
+            return self.set(self.draft, self.saved)
         self.pos = i
         self.recall(h[i], up=step < 0)
         self.rest = (step, self.text, self.cursor_position)
@@ -381,7 +378,7 @@ class Prompt(TextArea):
     # Ctrl+R: the typed text is the query, the match shows above the prompt; Enter puts it on the line, Esc restores the draft.
     def action_search(self):
         if self.query_draft is None:
-            self.query_draft, self.hit, self.query_saved = self.value, None, (self.pasted, self.spans)
+            self.query_draft, self.hit, self.query_saved = self.value, None, self.spans
             self.set("")
             return self.app.searching(self)
         self.find(len(self.app.cockpit.history) if self.hit is None else self.hit, keep=True)
@@ -403,7 +400,7 @@ class Prompt(TextArea):
         if take:
             self.recall(h[hit])
         else:
-            self.set(draft, *self.query_saved)
+            self.set(draft, self.query_saved)
         self.app.searching(self)
 
     def action_complete(self):

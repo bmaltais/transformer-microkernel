@@ -208,6 +208,21 @@ def test_desktop_messages_are_a_named_event_without_an_id_and_replay_is_the_cock
     s2.close()
 
 
+def test_the_requests_an_app_has_out_reach_the_page_as_busy_messages_and_in_the_snapshot(site):
+    """#68: the mark of a window is made from `busy` messages, which every page gets, a pop-out too, and from the snapshot of a page that comes later."""
+    w, ui = site
+    assert get(ui, "/api/desk")[2]["busy"] == {"seq": 0, "apps": {}}
+    s = SSE(ui)
+    while s.next()[0] != "ready":
+        pass
+    w.ck.brain_service.active = lambda: {"calc": 2}
+    w.desk._busy_changed()
+    (_, id_, data), = desk_events(s, 1, kind="busy")
+    assert id_ is None and data == {"type": "busy", "seq": 1, "apps": {"calc": 2}}
+    assert get(ui, "/api/desk")[2]["busy"] == {"seq": 1, "apps": {"calc": 2}}
+    s.close()
+
+
 def test_a_slow_ticking_app_reaches_the_page_as_frames(site):
     w, ui = site
     wid = w.desk.open("sysmon")

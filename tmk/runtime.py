@@ -883,6 +883,29 @@ class Runtime:
                     raise PermissionError("denied by policy") from None
                 raise
 
+    def read_file(self, path, limit):
+        """The bytes of a file of the kernel's own files, from the host's side (no kernel line, no tokens), under the scopes the session's lines run
+        under. The caller judged the read (`Gate.judge` of a `cat`); this is what it needs to do it. FileNotFoundError for a missing path,
+        IsADirectoryError for a folder, PermissionError ("denied by policy"), ValueError when the file is over `limit` bytes (it is not read)."""
+        if not _ANY_PATH.fullmatch(path):
+            raise ValueError(f"path {path!r}: at most 200 characters, no control characters")
+        with self._op("read_file"):
+            self._refresh()
+            vfs = self.shell.sh.vfs
+            try:
+                found = vfs.stat(path)
+                if found is None:
+                    raise FileNotFoundError(path)
+                if found[0] == DIR:
+                    raise IsADirectoryError(path)
+                if found[1] > limit:
+                    raise ValueError(f"the file is over {limit >> 20} MB")
+                return vfs.read_file(path)
+            except VFSError as e:
+                if e.code == E_POLICY:
+                    raise PermissionError("denied by policy") from None
+                raise
+
     def _scan(self, sh):
         """Re-list every folder into the cache from the host's files, breadth first, at most MAX_SCAN_DIRS of them. The cache is the host's
         own (the folders the files hold, the user's completion); what a brain is shown comes through `names`, which keeps to the read scope."""

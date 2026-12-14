@@ -6,13 +6,16 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from tmk import cockpit as C
+from tmk import prompting
 from tmk.brains import Attachment, BrainError, Router
+from tmk.net import NetError
 from tmk.store import DirStore
 from tmk.ui_schema import UIError
 
@@ -31,6 +34,7 @@ class FakeRuntime:
         self.gone, self.on_run, self.on_write = set(), None, None      # paths the ramfs no longer holds (None: its tables cannot be read)
         self.dirs, self.abort = {"/", "/sub"}, None                    # the folders it holds; why a line is aborted (None: it is not)
         self.unreadable = set()                                        # folders the policy does not let a line read: a brain is shown none of their names
+        self.data = {}                                                 # path -> bytes: what Runtime.read_file gives (the files an app may attach)
 
     def check_line(self, cmd):
         if len(cmd.encode()) > self.limit:
@@ -64,6 +68,15 @@ class FakeRuntime:
 
     def folders(self):
         return frozenset(self.dirs)
+
+    def read_file(self, path, limit):
+        if path in self.dirs:
+            raise IsADirectoryError(path)
+        if path not in self.data:
+            raise FileNotFoundError(path)
+        if len(self.data[path]) > limit:
+            raise ValueError(f"the file is over {limit >> 20} MB")
+        return self.data[path]
 
     def absent(self, paths):
         """The paths the ramfs does not hold (the real one reads its inode table); None when that cannot be read."""
@@ -718,8 +731,10 @@ class FakeNet:
     def __init__(self, resp=None, error=None):
         self.resp, self.error, self.calls = resp or Resp(), error, []
 
-    def fetch(self, url, allowlist_only=False):
+    def fetch(self, url, allowlist_only=False, permit=None):
         self.calls.append((url, allowlist_only))
+        if permit is not None and (why := permit(urlsplit(url).hostname or "")):
+            raise NetError(why)
         if self.error:
             raise self.error
         return self.resp
@@ -873,10 +888,10 @@ def test_one_fetch_of_five_github_commits_fits_the_next_prompt_whole(make):
 
 def test_a_fetch_over_the_budget_loses_only_api_link_noise(make):
     body = json.loads(github_commits(5, per=9000))
-    out = C._compact_json(json.dumps(body, indent=2), 32_000)
+    out = prompting.compact_json(json.dumps(body, indent=2), 32_000)
     assert len(out) > 32_000 - 9_000 and "avatar_url" not in out and "html_url" in out and "*_url members left out" in out
     assert all(f"commit number {i}" in out for i in range(1, 6))
-    assert C._compact_json("not json {", 10) == "not json {" and C._compact_json('{"a": [1, 2]}', 100) == '{"a":[1,2]}'
+    assert prompting.compact_json("not json {", 10) == "not json {" and prompting.compact_json('{"a": [1, 2]}', 100) == '{"a":[1,2]}'
 
 
 def test_a_brain_fetch_is_a_working_status_and_a_folded_output_but_a_users_curl_is_neither(make):

@@ -21,7 +21,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import itertools
-import mimetypes
 import os
 import re
 import threading
@@ -53,7 +52,7 @@ WIDE = 100            # columns from which the telemetry pane shows; below it on
 ROOMY = 150           # columns from which there is more padding and a panel may grow
 DOUBLE_TAP = 2.0      # seconds: a second Ctrl+C on an empty line leaves
 LEAVE_WAIT = 2.0      # seconds to wait for a cancelled turn before leaving anyway
-MAX_ATTACH = 10 * 1024 * 1024
+MAX_ATTACH = composer.MAX_ATTACH
 MAX_ROWS = 1000       # transcript widgets kept
 FOLD_LINES = 6        # lines of a page a brain fetched that the transcript keeps; the rest is one summary line
 OTHER_TURN = object()   # `Tui.turn` while a turn runs that a window started (see `Tui.follow`)
@@ -84,7 +83,7 @@ def attach(line: str):
     """(attachments, errors) for the `@path` words of a line. A word only counts when the file exists, or when it looks like
     a path (a `/` or an extension), so `mail bob@x.com` and `@someone` are plain text. The first error stops the send."""
     from .brains import (
-        Attachment,  # lazy: the brains module is optional until a turn needs it
+        attachment,  # lazy: the brains module is optional until a turn needs it
     )
 
     found, errors, seen = [], [], set()
@@ -110,15 +109,10 @@ def attach(line: str):
             except OSError as e:
                 errors.append(f"@{word}: {e.strerror}")
                 continue
-            mime = mimetypes.guess_type(path)[0] or ""
-            if not mime.startswith("image/"):
-                try:
-                    data.decode("utf-8")
-                except UnicodeDecodeError:
-                    errors.append(f"@{word}: neither an image nor text")
-                    continue
-                mime = mime if mime.startswith("text/") else "text/plain"
-            found.append(Attachment(os.path.basename(path), mime, data))
+            try:
+                found.append(attachment(os.path.basename(path), data))
+            except ValueError as e:
+                errors.append(f"@{word}: {e}")
     return found, errors
 
 
@@ -814,7 +808,7 @@ class Tui(App):
             return
         if line in ("exit", "quit"):
             return self.run_worker(self.leave(), exclusive=True)
-        if TRACE_LINE.fullmatch(line) and not p.pastes.pieces(p.value, p.pasted):       # before `busy`: the moment to watch a brain is while it works
+        if TRACE_LINE.fullmatch(line):       # before `busy`: the moment to watch a brain is while it works
             p.set("")
             p.pos = None
             return self.run_worker(self.action_panel("trace"))      # no row in the transcript, no history, no brain
@@ -830,17 +824,16 @@ class Tui(App):
             for e in errors:
                 self.note("error: " + e, "err")
             return self.note("nothing was sent; the line is kept", "dim")
-        pasted = p.pastes.pieces(p.value, p.pasted)
-        args = (line, found, pasted) if pasted else (line, found)
         if left := tui_prompt.unseen(p.value, p.spans):
             self.note("not attached, it came in with pasted or recalled text: " + ", ".join("@" + w for w in left) + " (type it to attach it)")
-        p.sent[line] = pasted
+        if any(composer.reads_like_token(p.pastes.texts[n]) for n in p.pastes.used(p.value, "text")):
+            p.token_like.add(line)
         p.set("")
         p.pos = None
         self.pics = found
         if self.panel and self.panel != "trace" and self.size.width < WIDE:   # the panel covers the transcript: make room for the answer; the trace stays: it is what the user came to watch
             self.run_worker(self.close_panel())
-        self.start(self.cockpit.submit, *args, status="thinking")
+        self.start(self.cockpit.submit, line, found, status="thinking")
 
     # -- ui callbacks of the transcript and the canvas: each fires on a turn thread like a typed line (a window's go through its Pane)
 

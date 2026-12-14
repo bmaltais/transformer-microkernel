@@ -5,7 +5,8 @@ Pure: no cockpit, no engine, no network. The cockpit wires it (tmk/cockpit.py) a
 The state, `NetAccess`: whether the network is on, the hosts a brain may fetch with where each came from (`--net-allow` at the start, net.tmk,
 this session, or one question's `once`), which of them may reach a private address (`lan`: only the hosts of the flag, and those the user typed
 `--lan` for: a host allowed by a question reaches public addresses only), and a log of the changes. It pushes `allow` and `lan` into the one
-`Net` object at every change, which checks them again at every redirect hop. `closed` = the user typed `:net off`: nobody is asked anything.
+`Net` object at every change, which checks them again at every redirect hop. `closed` = the user typed `:net off`: nobody is asked anything. The lists change under a lock, because a request of the brain service reads them from a thread of its own
+(`standing_listed`: what the user allowed for good or for the session, never a question's `once`, which belongs to the turn running beside it).
 
 net.tmk (`PACK`, subtype `net`, `slots=False`, 0600, written by manifest.commit() through JsonLayer only: rule 13) holds the saved hosts and
 the log of their changes. Its manifest says what it is in constant texts: no host is in a manifest or a changelog. It has no rollback slot
@@ -19,8 +20,10 @@ it: a host that `Gate.host_problem` refuses is never added, and a saved host the
 
 from __future__ import annotations
 
+import functools
 import ipaddress
 import re
+import threading
 import time
 from dataclasses import dataclass
 from urllib.parse import urlsplit
@@ -179,6 +182,15 @@ def _now():
     return time.strftime("%Y-%m-%d %H:%M")
 
 
+def _locked(fn):
+    """A method of NetAccess that changes or reads more than one field: one at a time with the others and with `names`."""
+    @functools.wraps(fn)
+    def run(self, *args, **kwargs):
+        with self._lock:
+            return fn(self, *args, **kwargs)
+    return run
+
+
 @dataclass(frozen=True)
 class Question:
     """What the cockpit asks and waits for: "fetch" (a brain's fetch of hosts that are not allowed: the turn goes on again with the same line) or
@@ -190,6 +202,7 @@ class Question:
     ran: tuple = ()         # what already ran in that turn: not run twice
     brain: str = ""         # who asked, for the log
     ask: str = ""           # what the brain was asked (the line without a ? mark), the text the turn resumes with
+    app: str = ""           # for "app": the app whose window runs its open triggers again once the hosts are allowed
 
     def answer(self, text):
         """The word `text` is (exactly: once, always, no, or for an app session, always, no), else None: any other line is no answer."""
@@ -208,10 +221,13 @@ class WriteFailed(ValueError):
 class NetAccess:
     """`net`: the Net object whose `allow` and `lan` this changes (None = the policy forbids the network: every change is refused). `gate`: the
     policy (`net_problem`, `host_problem`, `policy`). `layer`: a JsonLayer or anything with `save(doc, by, reason)`. `flag`: the --net-allow hosts.
-    `on`: --net was given. `doc`: what net.tmk held. All of it is changed under the cockpit's turn lock, never from two threads."""
+    `on`: --net was given. `doc`: what net.tmk held. A change is made under the cockpit's turn lock; a request of the brain service (tmk/brainservice.py)
+    runs beside it and only reads (`closed`, `standing_listed`), so the changes and those two readings take `_lock` and a reader never meets a dict in the
+    middle of a change."""
 
     def __init__(self, net, gate, layer, flag=(), on=False, doc=None, note=""):
         self.net, self.gate, self._layer = net, gate, layer
+        self._lock = threading.RLock()
         self._flag = tuple(dict.fromkeys(h.strip().lower().rstrip(".") for h in flag))
         self._denied = set()                # flag hosts the user took out for this session
         doc = doc or _empty()
@@ -247,16 +263,31 @@ class NetAccess:
 
     def names(self):
         """The host names a brain may fetch now: the flag's (less those taken out), the saved ones the policy still allows, this session's, once's."""
+        with self._lock:
+            return tuple(sorted({*self._standing(), *self._once}))
+
+    def standing_names(self):
+        """The same without the `once` hosts: what the user allowed for good or for the session. A `once` host is one turn's, and a request of the
+        brain service runs beside that turn."""
+        with self._lock:
+            return tuple(sorted(self._standing()))
+
+    def _standing(self):
         usable = [h for h in self._saved if h not in self.inert]
-        return tuple(sorted({*(h for h in self._flag if h not in self._denied), *usable, *self._session, *self._once}))
+        return {*(h for h in self._flag if h not in self._denied), *usable, *self._session}
 
     def lan_names(self):
         """Those of them that may reach a private address: the flag's, and the ones the user typed --lan for."""
-        return tuple(sorted({*(h for h in self._flag if h not in self._denied), *(h for h, (lan, _) in self._saved.items() if lan and h not in self.inert),
-                             *(h for h, lan in self._session.items() if lan)}))
+        with self._lock:
+            return tuple(sorted({*(h for h in self._flag if h not in self._denied), *(h for h, (lan, _) in self._saved.items() if lan and h not in self.inert),
+                                 *(h for h, lan in self._session.items() if lan)}))
 
     def listed(self, host):
         return on_allowlist(host, self.names())
+
+    def standing_listed(self, host):
+        """`listed` without the `once` hosts."""
+        return on_allowlist(host, self.standing_names())
 
     def unaskable(self, host):
         """Why a question about `host` makes no sense ("" when it does): not a clean host name, or a private address that only --lan opens."""
@@ -273,6 +304,7 @@ class NetAccess:
             self.net.allow, self.net.lan = self.names(), self.lan_names()
 
     # ---- the typed lines ----------------------------------------------------------------------------------------------------------
+    @_locked
     def set_on(self, on):
         """`:net on` / `:net off`. A line to show."""
         if on and (why := self.gate.net_problem()):
@@ -285,6 +317,7 @@ class NetAccess:
         self._push()
         return "the network is on" if on else "the network is off for this session (:net on turns it back; nobody is asked about a host meanwhile)"
 
+    @_locked
     def allow(self, hosts, save=False, lan=False, by="user", ask_by=""):
         """Add `hosts` for a brain's fetches and turn the network on. `save`: keep them in net.tmk (written first: a write that fails changes nothing).
         `lan`: they may reach a private address. The lines to show. ValueError says what refused it (the policy, a bound, a write)."""
@@ -313,6 +346,7 @@ class NetAccess:
         reach = self.lan_names()      # what is in force: the flag, or another entry, may give a host more than this line did
         return [f"{h}: allowed {where}" + (" (it may reach this machine's own network)" if on_allowlist(h, reach) else " (public addresses only)") for h in hosts]
 
+    @_locked
     def deny(self, hosts, by="user"):
         """Take `hosts` out of the session, net.tmk and the flag's hosts (a flag host is back at the next start). The lines to show. A failed write of
         net.tmk does not leave the host in: it is out for this session and the lines say net.tmk still holds it."""
@@ -353,6 +387,7 @@ class NetAccess:
             out.append(f"net.tmk could not be written ({unwritten}) and still holds {', '.join(rest)}")
         return out
 
+    @_locked
     def begin_once(self, hosts, ask_by=""):
         """The hosts of an answered question are allowed until `end_once`: for the turn it resumes, public addresses only."""
         self._once = tuple(hosts)
@@ -360,6 +395,7 @@ class NetAccess:
                                      for h in hosts)][-MAX_LOG:]
         self._push()
 
+    @_locked
     def end_once(self):
         if self._once:
             self._once = ()
@@ -375,6 +411,7 @@ class NetAccess:
         self._behind = set()      # the file is what memory says now
 
     # ---- what the user is shown ---------------------------------------------------------------------------------------------------
+    @_locked
     def status(self):
         """The state as text for `:net`: on or off, the policy's limit, each host with where it came from, the last changes."""
         pol = self.gate.policy

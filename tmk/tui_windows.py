@@ -258,7 +258,9 @@ class Pane(Vertical):
         self.hits = [(x0 + 3 * i, x0 + 3 * i + 3, m) for i, m in enumerate(marks)]
         self.border_title = Content.assemble((glyphs, "$tmk-dim"), (title, "bold"), (fill, line)) if left else \
             Content.assemble((title, "bold"), (fill, line), (glyphs, "$tmk-dim"))
-        self.border_subtitle = Content.assemble((" from the web ", "$tmk-warn")) if self.win.get("trust") == "web" else ""
+        out = self.desk.out(self.wname) if self.win.get("kind") == "app" else 0
+        self.border_subtitle = Content.assemble(*([(" from the web ", "$tmk-warn")] if self.win.get("trust") == "web" else []),
+                                                *([(f" waiting for a brain ({out}) ", "$tmk-accent")] if out else []))
 
     def mark(self, trust: str):
         """The trust the desktop says the window has now."""
@@ -355,6 +357,7 @@ class Desk:
 
     def __init__(self, app):
         self.app, self.panes, self.geo, self.want, self.kept = app, {}, {}, set(), {}      # kept: the wish of a window that is docked now
+        self.busy = {"seq": 0, "apps": {}}      # app -> requests it has out to a brain, as of the newest `seq` heard
 
     # -- what is there
     def area(self):
@@ -383,9 +386,22 @@ class Desk:
         return not self.compact() and win.get("kind") == "app" and win["name"] in self.app.lay.get("panes", ())
 
     # -- messages of the desktop
+    def out(self, name: str) -> int:
+        return self.busy["apps"].get(name, 0)
+
+    def busy_in(self, b, snapshot=False):
+        """A `busy` message (or a snapshot's): only a newer `seq` counts, so one that arrives late says nothing."""
+        if isinstance(b, dict) and b["seq"] >= self.busy["seq"] + (not snapshot):
+            self.busy = {"seq": b["seq"], "apps": b.get("apps", {})}
+            for pane in self.panes.values():
+                pane.retitle()
+
     def handle(self, msg: dict):
         kind = msg.get("type")
-        if kind == "snapshot":
+        if kind == "busy":
+            self.busy_in(msg)
+        elif kind == "snapshot":
+            self.busy_in(msg.get("busy"), True)
             for win in msg["windows"]:
                 self.open(win)
         elif kind == "open":

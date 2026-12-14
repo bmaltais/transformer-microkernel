@@ -3,6 +3,7 @@ The cockpit with the fakes of tests/test_cockpit.py and a real NetAccess on a st
 (a local server and an injected resolver). No engine, no real network, no brain."""
 import json
 import os
+import queue
 import shutil
 import socket
 import sys
@@ -32,6 +33,7 @@ from tmk import netaccess as NA
 from tmk import policy as P
 from tmk import trace as T
 from tmk import userfs as U
+from tmk.brainservice import Request
 from tmk.gate import Gate
 from tmk.net import Net, NetError, on_allowlist
 from tmk.security import Trust
@@ -55,8 +57,10 @@ class FakeWeb:
         self.allow, self.lan, self.hosts, self.calls = (), (), None, []
         self.resp = resp or Resp(body=b"22 degrees")
 
-    def fetch(self, url, allowlist_only=False):
+    def fetch(self, url, allowlist_only=False, permit=None):
         self.calls.append((url, allowlist_only, self.allow))
+        if permit is not None and (why := permit(NA.url_host(url))):
+            raise NetError(why)
         if allowlist_only and not on_allowlist(NA.url_host(url), self.allow):
             raise NetError(f"{NA.url_host(url)} is not on the allowlist")
         return self.resp
@@ -208,10 +212,7 @@ def disturbances():
 
     def app_ask(w):
         w.ck.app_event("ask", "once", Trust.KEYBOARD, "calc")
-
-    def app_answer(w):
-        w.ck.app_answer("what is it", Trust.KEYBOARD, "calc")
-    return [typed, meta, approve, ui, app_run, app_ask, app_answer]
+    return [typed, meta, approve, ui, app_run, app_ask]
 
 
 @pytest.mark.parametrize("disturb", disturbances(), ids=lambda f: f.__name__)
@@ -328,6 +329,13 @@ def test_a_ui_button_or_form_cannot_allow_or_answer(world):
     assert w.ck._net_q is None and w.nothing_changed() and w.net.calls == [] and len(w.asked()) == 4      # the four by typed lines, none by the button
 
 
+def request(w, text, **kw):
+    """A request of an app to the brain service, and its reply."""
+    got = queue.Queue()
+    w.ck.brain_service.submit(Request("calc", text, **{"trust": Trust.KEYBOARD, "attended": True, **kw}), got.put)
+    return got.get(timeout=5)
+
+
 def test_an_app_cannot_allow_a_host_or_answer_and_its_own_fetches_never_ask(world):
     brain = FakeBrain("b", [reply(FETCH), reply(say="fine"), reply(FETCH, say="x"), reply(say="y"), reply(say="z")])
     w = world(brain)
@@ -335,17 +343,20 @@ def test_an_app_cannot_allow_a_host_or_answer_and_its_own_fetches_never_ask(worl
     assert done["ok"] is False and w.nothing_changed()
     w.ck.app_event("ask", "get the weather", Trust.KEYBOARD, "calc")
     assert w.asked() == [] and w.ck._net_q is None and "wttr.in is not allowed yet" in brain.calls[1][1]      # the failure goes back to the brain, no question
-    got = w.ck.app_answer("weather?", Trust.KEYBOARD, "calc")
-    assert w.asked() == [] and w.ck._net_q is None and w.nothing_changed() and got.text is not None
+    got = request(w, "weather?")
+    assert w.asked() == [] and w.ck._net_q is None and w.nothing_changed() and got.text == "y"
+    assert "wttr.in is not allowed" in brain.calls[3][1] and ":net-allow wttr.in" in brain.calls[3][1]      # the brain is told which line the user types
 
 
-def test_an_apps_answer_that_says_once_is_data_for_its_window_and_answers_nothing(world):
-    brain = FakeBrain("b", [reply(run("echo a"), FETCH), reply(say="once")])
+def test_a_request_leaves_the_question_about_a_host_waiting_and_its_say_of_once_answers_nothing(world):
+    brain = FakeBrain("b", [reply(run("echo a"), FETCH), reply(say="once"), reply(FETCH, say="Sunny")])
     w = world(brain)
     w.ck.submit("weather in Paris")
-    assert w.ck._net_q is not None
-    got = w.ck.app_answer("say a word", Trust.KEYBOARD, "calc")
-    assert got.text == "once" and w.ck._net_q is None and w.nothing_changed() and w.net.calls == []
+    q = w.ck._net_q
+    assert q is not None
+    got = request(w, "say a word")
+    assert got.text == "once" and w.ck._net_q is q and not w.access.names() and w.net.calls == []      # no turn: the question is still the user's
+    assert w.ck.submit("once")["ok"] and w.net.calls == [(WTTR, True, ("wttr.in",))]      # and their word still answers it
 
 
 @pytest.mark.parametrize("how", ["page_before", "web_file", "web_recent_turn", "plain_file"])
@@ -611,7 +622,7 @@ def counter(tmp_path):
 
 def with_hosts(folder, *hosts):
     f = folder / "app.toml"
-    f.write_text(f.read_text().replace('write = ["/tmp"]', f'write = ["/tmp"]\nhosts = {json.dumps(list(hosts))}'))
+    f.write_text(f.read_text().replace('write = ["/tmp"]', f'write = ["/tmp"]\nask = true\nhosts = {json.dumps(list(hosts))}'))      # hosts count for an app that asks
 
 
 def app_world(tmp_path, policy=P.DEV, flag=()):
@@ -773,52 +784,25 @@ def test_net_deny_takes_out_a_flag_host_that_is_not_a_plain_host_name(world):
     assert w.ck.submit(":net-deny [::1]")["ok"] and w.access.names() == () and w.net.allow == () and "removed (--net-allow)" in texts(w.ck)[-1]
 
 
-# ---- pasted text may come from a page: it widens nothing (#41 meets #47) --------------------------------------------------------------------
-@pytest.mark.parametrize("word, pasted", [("once", ["once"]), ("always", ["always"]), ("once", ["onc"]), ("always", ["ays"])])
-def test_a_line_with_anything_pasted_in_it_is_no_answer_to_the_question(world, word, pasted):
-    brain = FakeBrain("b", [reply(run("echo a"), FETCH, say="checking"), reply(say="ok")])
-    w = world(brain)
-    w.ck.submit("weather in Paris")
-    assert w.ck._net_q is not None
-    assert w.ck.submit(word, pasted=pasted)["ok"]
-    assert w.ck._net_q is None and w.nothing_changed() and w.net.calls == [] and "Request: " + word in brain.calls[-1][1]
-    assert any("dropped the question about allowing a host" in t for t in texts(w.ck, "status"))
-
-
-def test_a_typed_word_still_answers_when_the_question_was_not_pasted_over(world):
+# ---- a paste is the user's own typing: a clipboard often ends in a line end ----------------------------------------------------------------
+@pytest.mark.parametrize("word", ["once\n", "once\r\n", "always\n", "no\n"])
+def test_an_answer_to_the_question_with_a_line_end_at_its_end_still_answers(world, word):
     w = world(weather_brain())
     w.ck.submit("weather in Paris")
-    assert w.ck.submit("once", pasted=[])["ok"] and w.net.calls == [(WTTR, True, ("wttr.in",))]
+    assert w.ck._net_q is not None
+    assert w.ck.submit(word)["ok"] and w.ck._net_q is None
+    if word.startswith("once"):
+        assert w.net.calls == [(WTTR, True, ("wttr.in",))]
+    elif word.startswith("always"):
+        assert w.access.names() == ("wttr.in",) and os.path.exists(w.saved_file())
+    else:
+        assert w.nothing_changed() and w.net.calls == []
 
 
-def test_a_pasted_answer_to_the_question_of_an_app_widens_nothing(tmp_path, counter):
-    with_hosts(counter, "wttr.in")
-    w = app_world(tmp_path)
-    for pasted_app_line in (False, True):      # `:app DIR` pasted still shows the question (the hosts come from the folder): only its answer is the user's
-        assert w.ck.submit(f":app {counter}", pasted=[f":app {counter}"] * pasted_app_line)["ok"] and w.ck._net_q is not None
-        w.ck.submit("session", pasted=["session"])
-        assert w.ck._net_q is None and w.ck.access.names() == ()
-    w.ck.submit(f":app {counter}")
-    assert w.ck.submit("session")["ok"] and w.ck.access.names() == ("wttr.in",)
-
-
-@pytest.mark.parametrize("line, pasted", [(":net-allow nas.home", [":net-allow nas.home"]), (":net-allow nas.home", ["nas.home"]), (":net on", [":net on"]),
-                                          (":net on", ["on"]), (" :net-allow nas.home --lan", [":net-allow nas.home --lan"]), (":net-allow a.example --save", ["a.example"])])
-def test_net_allow_and_net_on_refuse_a_line_with_anything_pasted_in_it(world, line, pasted):
+@pytest.mark.parametrize("line", [":net-allow nas.home\n", ":net on\n", ":net-allow nas.home --lan\r\n"])
+def test_net_allow_and_net_on_work_with_a_line_end_at_their_end(world, line):
     w = world(FakeBrain("b", [reply(say="ok")]))
-    got = w.ck.submit(line, pasted=pasted)
-    assert not got["ok"] and w.nothing_changed() and w.net.allow == ()
-    [err] = texts(w.ck, "error")
-    assert "pasted" in err and "type" in err and "yourself" in err and "nas.home" not in err
-    assert w.ck.submit(line)["ok"] and w.access.on      # typed in full, it works
-
-
-def test_net_net_off_and_net_deny_may_be_pasted_because_they_only_show_or_narrow(world):
-    w = world(FakeBrain("b", []))
-    w.ck.submit(":net-allow a.example")
-    assert w.ck.submit(":net", pasted=[":net"])["ok"] and "a.example" in texts(w.ck)[-1]
-    assert w.ck.submit(":net-deny a.example", pasted=["a.example"])["ok"] and w.access.names() == ()
-    assert w.ck.submit(":net off", pasted=[":net off"])["ok"] and w.access.closed
+    assert w.ck.submit(line)["ok"] and w.access.on
 
 
 def test_no_line_of_a_multi_line_text_reaches_a_net_line_or_the_answer(world, monkeypatch):
@@ -832,26 +816,21 @@ def test_no_line_of_a_multi_line_text_reaches_a_net_line_or_the_answer(world, mo
     monkeypatch.setattr(w.ck, "_answer_net", lambda *a: answered.append(a) or True)
     for text in ("once\nonce", "echo hi\n:net-allow nas.home --lan", "echo hi\n :net on", "hello\n:net-deny x", ":net-allow nas.home\necho hi", "echo hi\nonce"):
         w.ck.submit(text)
-        w.ck.submit(text, pasted=[text])
     assert seen == [] and answered == [] and w.nothing_changed() and w.net.allow == ()
 
 
-def test_a_net_line_with_blanks_in_front_stays_out_of_prompts_also_when_pasted(world):
+def test_a_net_line_with_blanks_in_front_stays_out_of_prompts(world):
     brain = FakeBrain("b", [reply(say="ok")])
     w = world(brain)
     assert w.ck.submit(":net-allow nas.home --lan")["ok"]
-    assert w.ck.submit(" \t:net-allow other.home", pasted=[":net-allow other.home"]) and w.ck.submit(" :net-deny nas.home", pasted=["nas.home"])["ok"]
+    assert w.ck.submit(" \t:net-allow other.home") and w.ck.submit(" :net-deny nas.home")["ok"]
     w.ck.submit("what next")
     assert all(h not in brain.calls[0][1] and all(h not in r[1] for r in w.ck._recent) for h in ("nas.home", "other.home"))
 
 
-def test_a_turn_whose_line_holds_pasted_text_gets_no_question_and_the_brain_is_told_what_to_type(world):
-    for text, pasted in (("weather in Paris", ["Paris"]), ("weather in Paris\nand tomorrow", ["and tomorrow"]), ("weather in Paris\nand tomorrow", ["Paris\nand tomorrow"])):
-        brain = FakeBrain("b", [reply(FETCH), reply(say="ok")])
-        w = world(brain)
-        assert w.ck.submit(text, pasted=pasted)["ok"]
-        assert w.asked() == [] and w.ck._net_q is None and w.net.calls == [] and w.nothing_changed()
-        assert "type :net-allow wttr.in" in brain.calls[-1][1]      # told, like any failure: the user types the line
+def test_a_line_that_ends_in_a_line_end_still_gets_the_question(world):
+    w = world(weather_brain())
+    assert w.ck.submit("weather in Paris\n")["ok"] and len(w.asked()) == 1 and w.ck._net_q is not None
 
 
 def test_a_multi_line_typed_question_that_a_brain_answers_with_a_fetch_is_asked_and_once_resumes_with_the_whole_text(world):
@@ -861,21 +840,7 @@ def test_a_multi_line_typed_question_that_a_brain_answers_with_a_fetch_is_asked_
     assert w.ck.submit(text)["ok"] and len(w.asked()) == 1 and w.ck._net_q is not None
     assert w.ck.submit("once")["ok"] and w.net.calls == [(WTTR, True, ("wttr.in",))]
     assert brain.calls[1][1].endswith(text) and "Request: " + text in brain.calls[1][1] and texts(w.ck, "say")[-1] == "Sunny"
-    assert w.ck._typed == text and w.ck._own == text and not w.ck._outside      # the naming rule reads the user's own words of the first line, not "once"
-
-
-@pytest.mark.parametrize("line, pasted", [(":net-allow nas.home", ["nas.home"]), (" :net-allow nas.home --lan", [":net-allow nas.home --lan"]), (":net on", [":net on"]),
-                                          (":net  on", ["on"]), (": net-allow nas.home", ["nas.home"]), (":\tnet on", ["on"])])
-def test_a_refused_pasted_widening_line_is_not_kept_in_the_history_of_this_cockpit_or_the_next(world, tmp_path, line, pasted):
-    w = world(FakeBrain("b", [reply(say="ok")]))
-    assert not w.ck.submit(line, pasted=pasted)["ok"]
-    assert all("nas.home" not in h and "net on" not in h and "net  on" not in h for h in w.ck.history)
-    again = W(tmp_path, [FakeBrain("b", [])])
-    try:
-        assert all("nas.home" not in h and "net on" not in h and "net  on" not in h for h in again.ck.history)
-    finally:
-        again.ck.close()
-    assert w.ck.submit(line.strip())["ok"] and w.ck.history[-1] == line.strip()      # typed in full, it is kept as any line is
+    assert w.ck._typed == text      # the naming rule reads the first line, not "once"
 
 
 def test_a_second_question_in_a_resumed_turn_still_has_the_attachments_of_the_first_line(world):

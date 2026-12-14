@@ -129,6 +129,32 @@ def cpu(fn):
     return time.thread_time() - t0
 
 
+def of_requests(expr, most=20):
+    """An app that asks from every place there is, with `expr` as the work of everything behind the clock: three `at: open` triggers, four `when` triggers (the
+    condition is the work too), a timer whose handler makes eight requests at the limits of a message (five values of 8,192 characters, four files), and replies
+    and failures whose `with` values are the work. As many steps for each handler as 64 KB hold."""
+    work = f"=({chain_of(expr)}) if {HIDDEN} else 0"
+    ask = {"ask": "{t}{t}{t}{t}{t}", "into": "o", "attach": ["=upper(slice(t, 0, 150))"] * 2 + ["/a/b"] * 2, "reply": {"on": "back", "with": [work, work]}, "failed": {"on": "oops", "with": [work, work]}}
+    for steps in range(most, 0, -1):
+        d = {"title": "R", "state": {n: BIG[n] for n in used(expr) | {"t"}} | {"out": 0, "o": ""}, "tick": 250, "keys": {"g": ["ask8"]},
+             "on": {"work": {"do": [{"set": {"out": work}}] * steps}, "ask8": {"do": [ask] * 8},
+                    "start": {"do": [{"set": {"out": work}}] * steps}, "tick": {"do": [{"set": {"out": work}}] * steps},
+                    "back": {"args": ["text", "a", "b"], "do": [{"set": {"out": work}}] * steps}, "oops": {"args": ["why", "a", "b"], "do": [{"set": {"out": work}}] * steps}},
+             "triggers": [{"at": "open", "on": "work"}] * 3 + [{"when": work, "on": "work"}] * 4 + [{"every": "5m", "on": "ask8"}],
+             "view": [{"type": "text", "text": "=str(out)"}]}
+        if fits(d):
+            return d
+    raise AssertionError("no definition of 64 KB holds this")
+
+
+def calls_of(inst):
+    """The CPU seconds of each call that a host makes on an app that asks: start, opened, a tick, a timer, a key that asks (it may run out of what it may do: that is
+    the bound at work), and a reply and a failure of a request with values."""
+    ask = A.Effect("request", "q", "o", inst.epoch, reply=("back", (1, 2)), failed=("oops", (1, 2)))
+    return {"start": cpu(lambda: inst.start({})), "opened": cpu(inst.opened), "tick": cpu(lambda: inst.tick({})), "timer": cpu(lambda: inst.timer(7)),
+            "key": cpu(lambda: inst.event(0, key="g")), "reply": cpu(lambda: inst.reply(ask, "x" * 8192, None)), "failure": cpu(lambda: inst.refused(ask, "no", None))}
+
+
 @pytest.fixture
 def desk(tmp_path):
     w = World(tmp_path)
@@ -257,3 +283,33 @@ def test_a_rich_good_app_uses_under_a_tenth_of_the_budget():
     inst.frame()
     spent = cpu(lambda: (inst.tick(data), inst.frame()))
     assert not inst.frame()["error"] and spent < X.CPU_SECONDS / 10, (spent, inst.frame()["error"])
+
+
+@pytest.mark.parametrize("name", ["upper", "push rows", "== rows"])
+def test_requests_triggers_replies_and_conditions_at_the_limits_stay_in_their_bound(scaled, name):
+    """One fuel pays for a handler and the triggers that follow it, so a call is bounded however many of them hold the work."""
+    inst = A.Instance("r", of_requests({**FUNCS, **OPS}[name]), clock=lambda: 2e9)
+    got = calls_of(inst)
+    assert all(v <= LIMIT / SCALE for v in got.values()), got
+
+
+def test_requests_triggers_replies_and_conditions_at_full_scale():
+    got = calls_of(A.Instance("r", of_requests(FUNCS["upper"], 50), clock=lambda: 2e9))
+    assert all(v <= LIMIT for v in got.values()), got
+
+
+def test_the_trial_of_an_app_that_asks_everywhere_stays_in_its_bound():
+    """What the trial does with the requests, replies, failures, triggers and timers of such an app, not hidden behind the clock: it answers in about its limit."""
+    defn = json.loads(json.dumps(of_requests(FUNCS["upper"], 6)).replace(HIDDEN, "now > 0"))
+    assert cpu(lambda: A.trial(defn)) < A.TRIAL_SECONDS + 0.5
+
+
+def test_eight_requests_at_the_limits_of_a_message_take_a_fraction_of_the_budget():
+    """The biggest request an app can make, eight times in one call: five values of 8,192 characters cut to 32,000 in all, four files, and the callbacks."""
+    big = {"title": "M", "state": {"t": T, "o": ""}, "keys": {"g": ["go"]},
+           "on": {"go": {"do": [{"ask": "{t}{t}{t}{t}{t}", "into": "o", "attach": ["/a/b", "/a/c", "='/a/' + slice(t, 0, 150)", "/a/d"], "reply": {"on": "back"}}] * 8}, "back": {"args": ["text"], "do": []}},
+           "view": [{"type": "text", "text": "=o"}]}
+    inst, asked = A.Instance("m", big), []
+    spent = cpu(lambda: asked.extend(inst.event(0, key="g")))
+    assert len(asked) == 8 and all(len(fx.text) == 32_000 and len(fx.attach) == 4 and len(fx.attach[2]) == 153 for fx in asked)
+    assert spent < X.CPU_SECONDS / 10, spent

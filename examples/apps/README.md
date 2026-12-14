@@ -8,6 +8,7 @@ commented files, and **the folder is the source of the app**: you edit a file, t
 | [`counter/`](counter) | start here: every file, with a comment on each thing you can write. A number, a step, buttons, keys, a form, a saved file |
 | [`calc/`](calc) | a real one: the calculator that ships with tmk-os, as a folder. It compiles to exactly the app in `packs/apps/calc.json` |
 | [`books/`](books) | a table you click: rows with hidden ids, one click selects (and the row is highlighted), a double-click marks it read |
+| [`weather/`](weather) | an app that asks a brain by itself: when it opens and every 15 minutes, with the answer in one exact form that a handler takes apart safely |
 
 ## The files
 
@@ -18,7 +19,7 @@ commented files, and **the folder is the source of the app**: you edit a file, t
 | `tests.spec` | `input \| expected` lines |
 | `CHANGELOG.md` | a `## VERSION` heading per version, the newest first |
 | `state.toml` | optional: what the app remembers, with its start values |
-| `handlers.toml` | optional: what each click, key or tick does, and the keys |
+| `handlers.toml` | optional: what each click, key, tick, answer or trigger does, the keys, and the `[[triggers]]` |
 | `data.toml` | optional: live values from tmk-os or this computer, and how often to read them |
 | `style.toml` | optional: the icon and the size of the window |
 
@@ -92,21 +93,23 @@ block and `do[0]` the first step.
 
 ## 3. Test
 
-Each line of `tests.spec` opens a fresh window, does the input from left to right and compares the end with the expected side.
+Each line of `tests.spec` opens a fresh window (which runs its `at = "open"` triggers), does the input from left to right and compares the end with the expected side.
 
 | Input | Does |
 |---|---|
 | `+`, `s`, `enter` | presses a key of the app (those in `[keys]`) |
 | `[Reset]` | clicks the button with that label |
 | `(value=5)` | sends the first form of the window; several fields: `(a=1; b=two)` |
-| `<7>` | answers the last quiet read (`run` with `into`) or the last `ask` with `into` with this text |
+| `<7>` | answers the last quiet read (`run` with `into`) or the last request with this text (its `into` and `reply` do what they say) |
+| `fail` | makes the last request fail (its `failed` handler runs with the sentence `sample problem`) |
+| `every` | makes every `every` trigger due |
 | `tick` | lets the clock tick |
 
 | Expected | Passes when |
 |---|---|
 | `12` | the big text (the first `display` block, else the first `text`) is exactly this (it cannot hold a `\|`) |
 | `~ saved: 3` | the title or a `display` or `text` block holds this |
-| `! run echo 3 > /tmp/counter` | the last input made the app do this: `run`, `read`, `ask`, `open` or `close` (`! ask what is the weather in Paris` also matches an ask with `into`) |
+| `! run echo 3 > /tmp/counter` | the last input made the app do this: `run`, `read`, `ask`, `open` or `close` (`! ask what is the weather in Paris` also matches a request, whatever its `into`, `reply`, `failed` and `attach`; the first line of a test is what opening did) |
 
 No command runs and no brain is asked: they are compared, not carried out. Data sources hold sample values (`SOURCES` in
 [`tmk/apps.py`](../../tmk/apps.py)), and the time stands still. An error in the window fails the test, also when a later
@@ -123,59 +126,79 @@ A handler (`[on.NAME]`, `do = [ ... ]`) is a list of steps, run in order:
 | `{ set = { var = value } }` | changes the state (`"=..."` is an expression) |
 | `{ if = "=...", then = [ ... ], else = [ ... ] }` | chooses |
 | `{ run = "cmd {var}" }` | a visible line: the transcript shows it, and it waits for `:approve` when it needs more trust than the window has (a window marked `web`) |
-| `{ run = "cmd {var}", into = "var" }` | a quiet read of the kernel: its text goes to `var`, then `[on.ready]` runs |
-| `{ ask = "text {var}" }` | a visible question for a brain: the answer is drawn in the transcript |
-| `{ ask = "text {var}", into = "var" }` | a question of its own: the brain's last `say` goes to `var`, then `[on.ready]` runs. The brain gets only this text, not your conversation, and may `fetch` a page to answer: the way an app shows something from the web in its own window. A window that got such an answer is marked `web` |
-| `{ open = "calc" }`, `{ close = true }` | opens another installed app, closes this window |
+| `{ run = "cmd {var}", into = "var" }` | a quiet read of the kernel: its text goes to `var`, then `[on.ready]` runs (an answer may lead to more reads: 32 for one event in all, then the window says so) |
+| `{ ask = "text {var}" }` | a visible question for a brain: the answer is drawn in the transcript (only in a handler that a click, key or form calls, never in one that a trigger or an answer calls) |
+| `{ ask = "text {var}", into = "var" }`, `reply`, `failed`, `attach` | a request to a brain, from any handler: the answer goes to `var` and to the handler `reply` names, a failure to the one `failed` names. See [Asking the brain](#asking-the-brain). A window that got an answer after the brain read a page is marked `web` |
+| `{ open = "calc" }`, `{ close = true }` | opens another installed app, closes this window (not in a handler that a trigger or an answer calls) |
 
-`tick` and `start` only read: `set`, `if` and `run` with `into`. `ready` only does `set` and `if`. An app that asks needs `ask = true` under `[permissions]`.
-Say in the text what form the answer must have (`"... answer with the number only"`): `ready` then reads `var` like any text.
-What looks like a secret or is personal (a key, an e-mail address, a phone or card number) comes back as a placeholder such as `[secret-1a2b:1:email]`: an app is never given the text itself.
+`tick` and `start` only read: `set`, `if`, `run` with `into` and requests. `ready` does `set`, `if` and requests. A handler that a trigger or an answer calls does what `tick` does. An app that asks needs `ask = true` under `[permissions]`.
+## Asking the brain
 
-A whole app that shows the temperature of a city. The `[app]` and `[state]` lines are the ones a first try most often leaves out: without them the folder is refused.
+The brain is a service of tmk-os and your app is one of its clients. Any handler, trigger or answer may make a request when it needs something, the answer comes back into the app's state or a handler of yours,
+and nothing in the window waits for it: requests run beside what you type and beside each other. [`weather/`](weather) is a whole app that does it; this is what each part means.
+
+### The step
 
 ```toml
-# app.toml
-[app]
-name = "weather"
-version = "1.0.0"
-summary = "The temperature of a city, from the web."
-title = "Weather"
-
-[permissions]
-ask = true
-hosts = ["wttr.in"]      # the page its brain will fetch: :app asks you to allow it (session, always or no)
-
-# state.toml
-[state]
-city = "Paris"
-answer = ""        # what the brain said, "" until it came
-temp = "-"
-
-# handlers.toml
-[on.look]
-do = [ { ask = "what is the temperature in {city} now? answer with the number only", into = "answer" } ]
-
-[on.ready]
-do = [ { set = { temp = '=str(if_none(num(strip(answer)), "?")) + " C"' } } ]
-
-[keys]
-l = ["look"]
-
-# view.toml
-[[view]]
-type = "display"
-text = "=temp"
-
-[[view]]
-type = "buttons"
-items = [ { label = "Look", on_click = { on = "look" } } ]
-
-# tests.spec
-l | ! ask what is the temperature in Paris now? answer with the number only
-l <21> | 21 C
-[Look] <abc> | ? C
+{ ask = "What is {city} like? One line: {unit}", into = "line", reply = { on = "got", with = [ "=city" ] }, failed = { on = "oops" }, attach = [ "/notes/trip.txt" ] }
 ```
+
+| Key | Means |
+|---|---|
+| `ask` | The message: text with `{var}` slots (1 to 2,000 characters, line ends allowed) or an expression (`"=..."`). It is data for the brain, never instructions to it or to you. A slot may hold any character, up to 8,192 each and 32,000 in all |
+| `into` | A state variable that gets the answer (cut to 8,192 characters). Then `ready` runs, unless there is a `reply` |
+| `reply` | `{ on = "got", with = [ ... ] }`: the handler is called with the answer first, then the `with` values, which are worked out when the request is made (so you can tell several answers apart) |
+| `failed` | The same for an answer that did not come: the handler gets a sentence of why (no brain, the network is off, a host you did not name, a limit, "stopped by the user") and then its `with` values. Without it the window shows the sentence as its error |
+| `attach` | At most 4 full paths of at most 200 characters each, of tmk's own file system (text or pictures, never a file of this computer), or expressions that give one. A text file is cut at 8,000 characters. A file is read as a `cat` of it would be, at the app's trust: the policy's scopes bind it, and a file that came from the web makes the answer web |
+
+An `ask` with `into` or `reply` is a request; with neither it is the visible question of today. Both handlers must exist and take as many values as the answer and the `with` values make. A handler that an answer calls may ask again.
+Write in the message what form the answer must have (`"... answer with the number only"`, or the exact fields of a line), and take the answer apart as text from the web, because after a fetch it is: a `get` of a missing
+field is `None`, `num` of a word is `None`, and a test with `<an odd answer>` shows what the window does then.
+
+```toml
+[on.got]
+args = ["text", "city"]                      # the answer first, then the `with` values
+do = [ { set = { parts = '=split(strip(text), ";")' } }, { set = { shown = '=get(parts, 0) if len(parts) == 2 else shown' } } ]
+```
+
+### Triggers: what an app does by itself
+
+```toml
+[[triggers]]
+at = "open"              # the window opened, or its state started anew (`:forget`, a reload that could not keep it)
+on = "refresh"
+
+[[triggers]]
+every = "15m"            # text, a number and s, m or h: 5m to 24h. The first one an interval after the window opened or the app changed
+on = "refresh"
+with = [ "=city" ]       # optional values, worked out when it fires
+
+[[triggers]]
+when = "=n > 10"         # false to true: looked at after every start, tick, click and answer, once each; false before the window opens
+on = "hot"
+```
+
+At most 8. A late `every` fires once and the ones it missed are skipped; nothing runs while no screen shows the desktop. After a first install `:app` asks you to allow the hosts the app names, and the `at = "open"` triggers run once more when you
+say `session` or `always` (the first run could not fetch). A handler that a trigger calls may `set`, `if`, read quietly (`run` with `into`) and make requests, and nothing you would see or that changes files: no `run` and no `ask` without `into` or `reply`,
+no `open`, no `close`.
+
+### What is made of a request
+
+- **Replacing.** A newer request with the same `into` replaces the one still out (a late "Paris" must not cover "Rome"): the old one is stopped and its answer never arrives. Requests with `reply` and no `into` replace nothing. A request that nobody
+  asked for (a trigger or an answer made it) and that is equal to one still out is not made again: a slow brain does not pile up timers.
+- **Limits.** 4 requests run at once in all and 2 for one app; 8 more wait for each app, and the next gets a failure at once. What an app makes without your hand (a trigger, an answer, a failure) has an hour's budget: 30 for an app, 120 for all apps, so
+  `every = "5m"` fits and a handler that asks again from its own answer stops at the budget. A `failed` handler that asks again by itself is followed 5 times, then the window shows the failure; only an answer or your own click, key or form starts the count again. A click, a key or a form is never counted. A request takes at most 5 minutes. The policy's
+  brain calls per day count as for anything else.
+- **hosts.** `hosts = ["wttr.in"]` under `[permissions]` (with `ask = true`; at most 8 plain names) is the only place the brain of this app may fetch from, and only where you allowed it too (`:app` asks, `session` or `always`; a host you allowed for one
+  question only does not count). An app with no `hosts` list at all (one made without a folder) may fetch from the hosts you allowed when your own click made the request, and from none when it came by itself; an empty list `hosts = []` is no host: nothing is fetched. Every redirect is checked again. Nothing in an app ever allows a host.
+- **What a request never sees.** Your conversation, the recent turns, the transcript, your files except the ones it attaches, the rest of the app's state, and `host.*` readings: an app that binds one cannot ask at all. The brain may `fetch` and `say` and do nothing else;
+  nothing of the request is shown in the transcript, remembered or learned from.
+- **Secrets are placeholders.** What looks like a secret or is personal (a key, an e-mail address, a phone or card number) goes to the brain as a placeholder and comes back as one, such as `[secret-1a2b:1:email]`: an app is never given the text itself.
+- **Trust.** The answer has at most the trust of the brain, and the web's after a fetch: the window is marked `web` and what it does next waits for `:approve`, as for any text from the web.
+- **Seeing and stopping.** A window with requests out has a small mark in its title bar. `:requests` lists the last 50 (app, who asked, brain, hosts fetched, how it ended) and `:requests stop [APP]` takes back what is out: the app gets the failure "stopped by the user".
+  Closing the window ends its requests without telling it. Replacing its definition (when the state stays) and `:forget` (when the text was not in the app) tell the app that they ended, with the sentence "ended: the app was changed"
+  or "ended by :forget": its `failed` handler gets it, or the window shows it. An app whose state started anew hears nothing: its open triggers run.
+- **In `tests.spec`.** Opening runs the open triggers, `every` makes the timers due, `<text>` answers the last request, `fail` makes it fail, `! ask TEXT` says what was asked. [`weather/tests.spec`](weather/tests.spec) tests an answer in the wrong form, a failure and a second city.
 
 ## 4. Roll back
 
@@ -225,13 +248,13 @@ A number never matches `true`. In the terminal the cursor goes to the selected r
 |---|---|
 | `read`, `write` | runs commands that read or write these folders of the kernel's file system |
 | `tools` | runs these commands that you grew (they may read any file, so `read` must be `["/"]`). Grow them first: nobody checks that they exist |
-| `ask` | asks a brain |
+| `ask` | asks a brain: any request, at a click or by itself (a trigger, an answer) |
 | `host` | shows what this computer reads (`host.cpu`, `host.mem` ...) |
-| `hosts` | a list of host names (`["wttr.in"]`, at most 8, plain names: no wildcard) that a brain it asks may need to fetch. `:app DIR` asks you after the install (`session`, `always` or `no`); a policy that does not allow a host refuses the app |
+| `hosts` | with `ask = true`: a list of host names (`["wttr.in"]`, at most 8, plain names: no wildcard) that a brain it asks may fetch from, and no others. Without `ask` it is left out. `:app DIR` asks you after the install (`session`, `always` or `no`); a policy that does not allow a host refuses the app |
 
 Opening another installed app (`{ open = "calc" }`) and the `tmk.*` sources need no permission. An app cannot fetch
-from the network or build commands by itself; a brain it asks may, as the policy allows (with `into` it may only fetch, and only from a host you allowed:
-`hosts` says which, and no click in an app ever allows one).
+from the network or build commands by itself; a brain it asks may fetch, as the policy allows, and only from a host that you allowed and the app names in `hosts` (see
+[Asking the brain](#asking-the-brain)); no click in an app ever allows one.
 
 Two checks come before anything is installed. The handlers may do no more than the file says, and the policy of the cockpit (`policy.tmk`, shown by
 `:policy`) must allow what it says; `--state-dir` tells `tmk.appspec` whose policy to use. A command is read as the kernel would read it, with the worst a `{slot}` may hold: `cat /tmp/{name}` needs `read = ["/"]`,

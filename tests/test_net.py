@@ -285,3 +285,19 @@ def test_a_redirect_hop_is_checked_against_both_lists_again(url):
         other.fetch(url + "/other", allowlist_only=True)
     other.lan = ("127.0.0.1", "localhost")
     assert other.fetch(url + "/other", allowlist_only=True).body == b"hello"
+
+
+def test_a_permit_of_the_caller_is_asked_at_every_hop_and_read_live(url):
+    asked, refused = [], set()
+
+    def permit(host):
+        asked.append(host)
+        return f"{host} is not for this caller" if host in refused else ""
+    other = Net(allow=("127.0.0.1", "localhost"), lan=("127.0.0.1", "localhost"), resolve=lambda h: ["127.0.0.1"])
+    assert other.fetch(url + "/other", allowlist_only=True, permit=permit).body == b"hello" and asked == ["127.0.0.1", "localhost"]      # the redirect is a second hop
+    refused.add("localhost")      # changed between two hops of the next fetch: the first is let through, the second is not
+    asked.clear()
+    SEEN.clear()
+    with pytest.raises(NetError, match="localhost is not for this caller"):
+        other.fetch(url + "/other", allowlist_only=True, permit=permit)
+    assert asked == ["127.0.0.1", "localhost"] and [p for p, _ in SEEN] == ["/other"]      # only the first hop was ever connected to

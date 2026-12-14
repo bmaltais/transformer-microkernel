@@ -1,0 +1,53 @@
+# What happens on a click, a key, a trigger or an answer (the steps are listed in counter/handlers.toml).
+
+# One handler asks for everything: the button, the key r, the two triggers and the city form all call `refresh`, so the question is written once.
+# `name` is the city to show; "" keeps the one the app has.
+# The request is one question to a brain. Its message is data for the brain, not instructions, and the brain sees nothing else of you (no conversation, no
+# files). It may fetch a page and nothing more, and only from the hosts in app.toml. The page is a few fields (a `?format=` of wttr.in), so little is read.
+# The answer must have one exact form, because `got` takes it apart:
+#   21;Partly cloudy;15;60       temperature in C; conditions; wind in km/h; humidity in %
+# `into` names the request: a newer request with the same `into` replaces the one still out, so when you change the city while the old one is out, the old
+# city's answer never lands under the new name (it is not delivered at all). `reply` is called with the brain's text, `failed` with a sentence of why it did not
+# come (no brain, no network, a limit ...).
+[on.refresh]
+args = ["name"]
+do = [
+  # another city: its name at once, and none of the old city's values under it
+  { if = '=name != None and strip(name) != "" and strip(name) != city', then = [ { set = { city = "=strip(name)", temp = "-", cond = "-", wind = "-", humidity = "-", updated = "" } } ] },
+  { ask = "Fetch https://wttr.in/{city}?format=%t|%C|%w|%h&m and answer with one line, four fields separated by ; : the temperature in degrees Celsius as a number, the conditions in a few words, the wind in km/h as a number, the humidity in percent as a number. Example: 21;Partly cloudy;15;60", into = "answer", reply = { on = "got" }, failed = { on = "oops" } },
+]
+
+# The answer. A reply is text from the web: never trust its shape. `get` gives None for a field that is not there and `num` None for what is not a number,
+# so a short or odd answer makes `ok` false, and every value then keeps what it was. (`a if ok else b` only looks at the branch it takes.)
+[on.got]
+args = ["text"]
+do = [
+  { set = { parts = '=split(strip(text), ";")' } },
+  { set = { ok = '=len(parts) == 4 and num(get(parts, 0)) != None and num(get(parts, 2)) != None and num(get(parts, 3)) != None' } },
+  { set = { temp = '=str(num(get(parts, 0))) + " °C" if ok else temp' } },
+  { set = { cond = '=strip(get(parts, 1)) if ok else cond' } },
+  { set = { wind = '=str(num(get(parts, 2))) + " km/h" if ok else wind' } },
+  { set = { humidity = '=str(num(get(parts, 3))) + "%" if ok else humidity' } },
+  { set = { updated = '=clock(now, "%H:%M") if ok else updated' } },
+  { set = { note = '="" if ok else "The answer was not in the form temperature;conditions;wind;humidity, so the last values stay."' } },
+]
+
+# The request failed: say why, keep what the window shows. (A handler of `failed` that asked again would count against the hour's budget of requests.)
+[on.oops]
+args = ["why"]
+do = [ { set = { note = '="Could not update: " + why' } } ]
+
+[keys]
+r = ["refresh", ""]
+
+# Triggers: what the app does by itself. open = when the window opens (and after `:forget`), every = a timer (5m to 24h), when = an expression that turns true.
+# A trigger's handler may set, if, read and ask, and nothing visible: no run, no ask without into or reply, no open, no close. `with` is what the handler gets: no new city.
+[[triggers]]
+at = "open"
+on = "refresh"
+with = [""]
+
+[[triggers]]
+every = "15m"
+on = "refresh"
+with = [""]

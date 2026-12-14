@@ -431,3 +431,36 @@ def test_a_deny_that_fails_names_the_other_hosts_the_file_still_holds(st):
     acc.deny(["a.example"])
     lines = acc.deny(["b.example"])
     assert "b.example: removed" in lines[0] and "still holds a.example" in lines[-1]
+
+
+def test_a_request_beside_a_turn_sees_the_standing_hosts_and_never_the_once_hosts(st):
+    a = access(st)
+    a.allow(["kept.example", "session.example"], save=False)
+    a.begin_once(["once.example"])
+    assert a.names() == ("kept.example", "once.example", "session.example") and a.standing_names() == ("kept.example", "session.example")
+    assert a.listed("once.example") and not a.standing_listed("once.example") and a.standing_listed("kept.example")
+    a.end_once()
+    assert a.standing_names() == a.names()
+    a.deny(["kept.example"])
+    assert not a.standing_listed("kept.example")      # read live: a :net-deny counts for the next ask
+
+
+def test_the_lists_can_be_read_while_they_change(st):
+    import threading
+    a = access(st)
+    stop, errors = threading.Event(), []
+
+    def reader():
+        while not stop.is_set():
+            try:
+                a.names(), a.standing_names(), a.lan_names()
+            except RuntimeError as e:      # "dictionary changed size during iteration"
+                errors.append(e)
+    t = threading.Thread(target=reader)
+    t.start()
+    for i in range(300):
+        a.allow([f"h{i % 20}.example"])
+        a.deny([f"h{(i + 7) % 20}.example"])
+    stop.set()
+    t.join()
+    assert errors == []

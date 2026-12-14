@@ -139,11 +139,10 @@ built dice (dice)
   text, then scrolls. (A terminal without the kitty keyboard protocol cannot tell Shift+Enter or Alt+Enter from Enter: use Ctrl+J there.) A paste keeps every line and never sends by
   itself; one of more than 8 lines or 2000 characters shows as `[Pasted text #1 +40 lines]` and is sent in full (Backspace removes it whole). A text can be 200,000 characters long.
   Several lines go to the brain as one question, unless each of them is a whole command the kernel knows: then they run one by one and stop at the first that fails
-  or is held, saying how many were not run. Start the text with `?` to send commands to the brain instead. What you paste teaches no reflex and no brain may remember from it,
-  and the words of a pasted text of several lines cannot name a command for a brain to delete.
+  or is held, saying how many were not run. Start the text with `?` to send commands to the brain instead. A text of several lines teaches no reflex and leaves no trace record.
 - **Files and images:** `@path` in the terminal; drop, paste or pick in the browser. In the terminal Ctrl+V attaches a picture from the clipboard, shown
   as `[Image #1]` (Wayland needs `wl-clipboard`, X11 `xclip`; macOS uses `pngpaste` or its own tools; not on Windows, and over SSH the clipboard of your machine is out of
-  reach: copy the file and use `@path`). Pasted pictures are kept in `attachments/` of the state directory, the newest 50. An `@path` inside a pasted text attaches nothing.
+  reach: copy the file and use `@path`). Pasted pictures are kept in `attachments/` of the state directory, the newest 50. An `@path` inside a paste or a recalled entry of several lines attaches nothing; in a one-line paste it attaches.
   Attachments are sent to the brain you configured, and a picture needs a brain with `vision = true`.
 - **Pictures in the terminal:** image blocks and attached pictures are drawn in place in Ghostty and kitty (kitty graphics protocol) and in terminals with
   sixel (foot, WezTerm, xterm with sixel on). Elsewhere, and inside tmux, you see `[image: ...]` as before. `TMK_IMAGES=off`, `kitty` or `sixel` overrides what was detected.
@@ -205,7 +204,8 @@ built dice (dice)
   this machine; `dev` is the default. `:policy` shows the one in use. It applies from the next start.
 - **Network is off.** `--net` enables `curl URL` (public hosts, 256 KB, 15 s). A brain may only fetch hosts you allow: with `--net-allow HOST` at the start, or while you work: when a brain's
   fetch needs a host you have not allowed, you are asked (`once`, `always` or `no`), and `:net`, `:net-allow HOST [--save] [--lan]` and `:net-deny HOST` show and change the list (`--save` keeps
-  it in `net.tmk`). Only a line you type can widen it, and the policy limits even that.
+  it in `net.tmk`). Only a line you type can widen it, and the policy limits even that. An app that asks a brain can fetch only from the hosts it names itself *and* you have allowed
+  (`:app DIR` asks you about the ones it names); a host allowed for one question (`once`) is not one of them.
 
 Limits today: with a state dir your files live on the host, with no limit on their number, size (2 GiB) or the length of a name (255 bytes); the policy may
 set `fs_bytes` and `fs_files`. Without a state dir (the batch runner) the ramfs holds 32 entries of 128 KiB with names of 15 bytes. A file typed in, by `write_file` or a brain's `persist`, is at most
@@ -246,6 +246,9 @@ view, a little state and what each click or key does. Three ship with tmk-os and
   and what it wants to change shows first when web text shaped it (`:approve`). `:rm-app NAME` removes one with its keys.
 - **Write one yourself:** an app can be a folder of small commented files that stays its source: `:app examples/apps/counter` checks it, runs its tests and
   installs it, and after an edit the same line updates the open window. The guide is [examples/apps](examples/apps/README.md).
+- **Apps and the brain:** the brain is a service apps are clients of. An app may ask it from any handler, when it opens and on a timer, and many requests run at once beside what you
+  type (`examples/apps/weather` updates itself every 15 minutes). A window with requests out is marked in its title bar. `:requests` lists them (the last 50, with the app, who asked, the
+  brain, the hosts fetched and how it ended) and `:requests stop [APP]` takes them back; the app is told. An app that asks by itself has an hour's budget of 30 requests (120 for all apps).
 - **Restyle:** `:style` shows the settings. `:style theme nord`, `:style density roomy`, `:style font-size 14`, `:style radius 4`, `:style opacity 0.9`
   and so on; `default` takes one out again. A few themes ship (mocha, latte, nord, gruvbox-dark, solarized-light, paper). `auto` follows the Omarchy theme
   when there is one. In the browser, `:layout desktop` turns the page into a desktop (the console and the canvas become windows over a wallpaper,
