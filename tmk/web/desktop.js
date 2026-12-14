@@ -348,7 +348,7 @@ const desk = (() => {
     if (e.button !== 0 || st.narrow || w.docked || e.target.closest("button")) return;
     const bar = e.currentTarget, a0 = el("desk").getBoundingClientRect();
     const from = { x: e.clientX, y: e.clientY };
-    let base = { ...w.rect, ...(w.temp && { w: w.temp.base.w, h: w.temp.base.h }) }, moved = false, zone = "";      // (a move takes the place only: the size of a brain's `use` is not the user's)
+    let base = { ...w.rect, ...(w.temp && w.temp.base === w.want && { w: w.want.w, h: w.want.h }) }, moved = false, zone = "";      // (a move takes the place only: the size of a brain's `use` is not the user's)
     bar.setPointerCapture(e.pointerId);
     const at = (ev) => ({ x: ev.clientX - a0.left, y: ev.clientY - a0.top });
     const move = (ev) => {

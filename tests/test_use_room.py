@@ -230,7 +230,7 @@ def test_the_wait_of_fits_ends_at_a_cancel(world):  # noqa: F811
     assert time.monotonic() - t0 < 0.8
 
 
-def test_what_the_app_asks_at_a_size_the_user_gave_it_in_the_middle_is_made_at_the_end_if_it_is_short_else_the_answer_says_so(world, made):  # noqa: F811
+def test_what_the_app_asks_at_a_size_the_user_gave_it_in_the_middle_is_made_at_the_end(world, made):  # noqa: F811
     w = room_world(world, app=TALL)
     s = w.screens[0]
     made.clear()
@@ -239,12 +239,4 @@ def test_what_the_app_asks_at_a_size_the_user_gave_it_in_the_middle_is_made_at_t
         s.user = s.size = (33, 9)      # the user drags a corner
         w.desk.resize(w.wid, 33, 9)
         assert made == []      # (named while the action works)
-    assert made == ["size 33"] and inst(w).size == (33, 9) and win.dropped == 0
-    big = {**TALL, "on": {**TALL["on"], "resized": {"args": ["c", "r"], "do": [{"set": {"cols": "=c"}}, *[{"ask": f"q{i} {{c}}", "into": f"n{i}"} for i in range(5)]]}}, "state": {**TALL["state"], **{f"n{i}": "" for i in range(5)}}}
-    v = room_world(world, app=big)
-    made.clear()
-    with v.desk.using("life", Trust.MODEL, v.ck._pause) as win:
-        appspec.play_lines(win, ["{size 40x20}"], win.wait)
-        v.screens[0].user = v.screens[0].size = (33, 9)
-        v.desk.resize(v.wid, 33, 9)
-    assert made == [] and win.dropped == 5
+    assert made == ["size 33"] and inst(w).size == (33, 9)

@@ -2287,8 +2287,7 @@ class Cockpit:
             raise _Fail(f"use: {e}") from None
         named, free = list(dict.fromkeys(appspec.did(win.named))), not of
         parts = [*[f"{right} of {of} as expected"] * bool(of), *wrong, *[f"now: {' / '.join(now)[:400] or 'nothing changed'}"] * free,
-                 *[f"would: {', '.join(named)}"] * bool(named), *[f"waited {appspec.WAIT_MAX} s at most"] * win.cut,
-                 *[f"you resized the window meanwhile: what the app asks then ({win.dropped} lines) was not made"] * bool(win.dropped)]
+                 *[f"would: {', '.join(named)}"] * bool(named), *[f"waited {appspec.WAIT_MAX} s at most"] * win.cut]
         if wrong or free or named:      # the answer quotes the window
             self._read_window(win.trust, name)
         self._again = self._again or bool(wrong or free)

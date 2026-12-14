@@ -239,5 +239,16 @@ def test_a_move_by_the_users_hand_in_a_use_keeps_their_size_and_a_label_cut_by_a
     after = box(page, wid)
     assert (after[2], after[3]) == (mine[2], mine[3]) and (after[0], after[1]) != (mine[0], mine[1])      # the place is theirs now, the size is what it was
     assert page.eval("JSON.parse(sessionStorage.getItem('tmk-geo')).tall.rect.w") == int(mine[2][:-2])
+    seen = []
+
+    def grow_then_move(win):
+        r = page.rect(f".win[data-win={wid}] .rz.se")
+        page.drag(r["cx"], r["cy"], r["cx"] + 50, r["cy"] + 40)      # a size of their own, then a move: that size stays
+        page.pump(0.2)
+        seen.append(box(page, wid))
+        move(win)
+    using(w, "{size 30x10}", then=grow_then_move)
+    page.pump(0.6)
+    assert box(page, wid)[2:] == seen[0][2:] and seen[0][2] != mine[2]
     opened(page, w, "gauge")
     assert any("columns cut off" in x for x in uifiles.problems(newer(w, "gauge", None)))
