@@ -3,16 +3,23 @@ its own, no host name in it; the host feeds data in and carries effects out. Exp
 
 Definition (strict: an unknown key is an error, at most 64 KB):
   {"title": "=expr|text", "about"?, "icon"?, "window"?: {"w", "h"}, "key"?: "f2".."f9", "state"?: {var: json}, "data"?: {name: source},
-   "tick"?: 250..3600000 ms, "on"?: {handler: {"args"?: [names], "do": [steps]}}, "keys"?: {key: [handler, literal args...]}, "view": [blocks]}
+   "tick"?: 250..3600000 ms, "on"?: {handler: {"args"?: [names], "do": [steps]}}, "keys"?: {key: [handler, literal args...]}, "view": [blocks],
+   "hosts"?: [at most 8 host names], "triggers"?: [at most 8: {"at": "open"} | {"every": "15m"} | {"when": "=expr"}, plus "on": handler, "with"?: [values]]}
 Names are [a-z][a-z0-9_]{0,23} and may not be a function, `now`, `it`, `i` or `row`. A state value is plain JSON (at most 64 KB in all, always). A data
 name holds the latest value of a source (see SOURCES; any value may be None) and is read at open and before every tick.
 Steps (at most 50 per event, `if` nested 5 deep): {"set": {var: value|"=expr"}} (every value is computed from the state before the step) |
   {"if": "=expr", "then": [...], "else"?: [...]} | {"run": "cmd {name}", "into"?: var} (with into: a quiet read whose text comes back through
-  `result` and the handler `ready`; without: a visible turn) | {"ask": "text {name}", "into"?: var} (with into: a question of its own, whose answer comes
-  back through `result` and `ready` as for run; without: a visible turn) | {"open": app} | {"close": true}. `{name}` is a state
-  variable or argument; its value may not carry shell characters. In `tick` and `start` only set, if and run with into; in `ready` (which
-  takes the variable's name, or nothing) only set and if. No `ask` and no visible `run` in an app that binds host.* data (a visible line is in the
-  next prompt: host data never is). `start` runs at open (else `tick` does).
+  `result` and the handler `ready`; without: a visible turn) | {"ask": "text {name}"} (a visible turn) | a request {"ask": "text {name}" or "=expr", "into"?: var,
+  "reply"?: {"on": h, "with"?: [values]}, "failed"?: {"on": h, "with"?: [values]}, "attach"?: ["/path" or "=expr", at most 4]} (needs into or reply: a question of
+  its own to a brain, with any number out at once; the text is up to 2,000 characters over several lines, a value in it keeps any character up to 8,192 and 32,000
+  in all; the answer comes back through `reply` (`Instance.reply`: handler h takes the answer's text, then the `with` values as they were when the request
+  was made), else `ready` as for run; a failure through `failed` (the reason, then its values), else as an error in the window; a new request with the same
+  into replaces the one out) | {"open": app} | {"close": true}. `{name}` is a state variable or argument; in `run` its value may not carry shell characters.
+  In `tick`, `start`, a trigger's handler and a reply or failed handler only set, if, run with into and requests; in `ready` (which takes the variable's name,
+  or nothing) only set, if and requests. No `ask` and no request in an app that binds host.* data (a visible line is in the next prompt: host data never is).
+  `start` runs at open (else `tick` does). A trigger is {"at": "open"} (once, after start), {"every": "15m"} (text of a number and s, m or h, 5m to 24h; a late
+  one is skipped) or {"when": "=expr"} (once each time it goes from false to true, looked at after every start, tick, event and reply); "on" names its handler,
+  "with" gives the handler's values.
   A step that fails changes nothing: the error shows in the window.
 Keys: one printable character ("7", "+", "/"), ctrl+x, or enter backspace delete tab space up down left right home end pageup pagedown.
 View: a list of blocks of ui_schema (not html), any value may be an expression; "show": "=expr" hides a block, "span": 1..12.
@@ -1236,12 +1243,13 @@ EXAMPLE = {"title": "Tally", "state": {"n": 0, "note": ""}, "tick": 1000, "keys"
 
 REFERENCE = """Apps: a window that is data, made with the app action (name a-z0-9_, 16 at most). The definition is JSON, 64 KB at most, no other key:
 {"title": text|"=expr", "about"?, "icon"?, "window"?: {"w","h"}, "key"?: "f2".."f9", "state"?: {var: json}, "data"?: {name: source}, "tick"?: 250..3600000 ms,
- "on"?: {handler: {"args"?: [names], "do": [steps]}}, "keys"?: {"7": ["digit", "7"], "enter": ["equals"]}, "view": [blocks]}
+ "on"?: {handler: {"args"?: [names], "do": [steps]}}, "keys"?: {"7": ["digit", "7"], "enter": ["equals"]}, "hosts"?: [names], "triggers"?: [...], "view": [blocks]}
 A text that starts with = is an expression: names (state, data, now, a handler's args), + - * / // %, comparisons, and or not, `a if c else b`, lists, x[0], x.key, and the
 calls abs min max round floor ceil int num str len sum fmt(x,n) bytes pct dur clock(t,"%H:%M") upper lower strip replace split join contains startswith slice pad push(list,item,max)
 col sort(rows,i,desc) filter(rows,i,text) get(x,k,d) keys if_none(x,d). A missing value is None, shown as "-". No loops, no other calls.
 Steps: {"set": {var: value|"=expr"}} (declared state only) | {"if": "=expr", "then": [...], "else"?: [...]} | {"run": "cmd {var}", "into": var} a quiet read (reads only: no > or <, tc tas persist write post; its text goes to var, then ready runs) | {"run": "cmd"} a visible line | {"ask": "text {var}"} |
-{"ask": "text {var}", "into": var} a question of its own: the brain's last say, which may fetch a page, goes to var, then ready runs; this is how an app shows something from the web in its window (ask for the form: "the number only") | {"open": app} | {"close": true}. tick and start (runs at open) may only set, if and run with into; ready only set and if. {var} is state or an argument, without shell characters.
+{"ask": "text {var}", "into"?: var, "reply"?: {"on": h, "with"?: [v]}, "failed"?: {"on": h, "with"?: [v]}, "attach"?: ["/path"]} a question of its own (needs into or reply; any handler, many at once): the brain's last say, which may fetch a page, goes to var and calls h(text, v...), else ready; failed calls h(reason, v...). This is how an app shows something from the web: ask for the form ("the number only") and always name "hosts": ["wttr.in"] (8 at most) | {"open": app} | {"close": true}. tick, start (runs at open), trigger and reply handlers: only set, if, run with into, requests (ready: no run). {var} is state or an argument, without shell characters.
+"triggers"?: [{"at": "open"} | {"every": "15m"} (5m to 24h) | {"when": "=expr"} (false to true), "on": h, "with"?: [v]], 8 at most: for what should update by itself use open and every.
 View blocks are those of UI above, never html, with expressions in any value; "show": "=expr" hides one. {"each": "=list", "item": template} (it, i) stands only where a list is expected inside a block (its items or rows), never as a block of the view. Callbacks are
 {"on": handler, "with": [values]}; a table's see row, i and id, a form's submit its field names. A field with no "value" is empty again once the app took the form without an error.
 Table rows: [cells] or {"id": x, "cells": [...]} (id hidden), "selected": "=id" marks one. on_select: a click, on_open: a double-click; or on_row with "activate": "click"|"double" (default).
