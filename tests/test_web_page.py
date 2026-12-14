@@ -4,6 +4,7 @@ test; every wait is on a condition. Skipped without chromium; slow only because 
 import json
 import re
 import shutil
+import socket
 import sys
 import tempfile
 import threading
@@ -643,6 +644,24 @@ def test_the_focus_is_in_a_window_or_on_the_prompt_after_every_way_a_window_lose
     w.desk.close(c)                                                                     # the server closes the window that has the focus
     page.wait(f"!document.querySelector('.win[data-win={c}]')")
     in_place(page, "a window the server closes")
+
+
+def test_an_html_app_opens_no_connection_to_a_host_it_names(site, page):
+    """The name of a host can carry data out, so a card reaches nobody: not by a preconnect, not by leaving for another address."""
+    w, ui = site
+    with socket.create_server(("127.0.0.1", 0)) as spy:
+        load(page, ui)
+        url = f"http://127.0.0.1:{spy.getsockname()[1]}"
+        late = "<script>const l=document.createElement('link');l.rel='preconnect';l.href='URL';document.head.append(l)</script>"
+        for leak in ("<link rel=preconnect href=URL>", late, "<script>location.href='URL/nav'</script>", "<a id=a href=URL/a>x</a><script>a.click()</script>"):
+            w.ck._emit_ui({"title": "Mini", "blocks": [{"type": "html", "html": leak.replace("URL", url), "callbacks": {}}]})
+        page.wait("document.querySelectorAll('.card iframe[src]').length === 4", what="the cards' frames")
+        spy.settimeout(1.5)      # nothing says "it will not come": without the header the first one is there in 0.3 s
+        with pytest.raises(TimeoutError):
+            spy.accept()
+    page.pump()
+    assert len(page.errors) == 2 and all("frame-src 'self'" in e for e in page.errors)      # the two that tried to leave, as the console says it
+    page.errors.clear()
 
 
 def test_the_web_mark_of_a_window_follows_the_desktop_in_a_frame_an_open_and_a_snapshot(site, page):

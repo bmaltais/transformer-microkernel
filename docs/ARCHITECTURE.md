@@ -801,8 +801,10 @@ Limits: a pack is not signed and its tools are not sandboxed: they can read ever
 - A tool draws a UI by printing a `UI1 {json}` line. It only counts when the last stage of the line is a grown tool; what `cat` or
   `curl` prints is somebody else's text and stays text.
 - `html` blocks run in a sandboxed iframe with no network and no access to the page. Two policies hold together: the frame's own CSP
-  blocks requests, and the page's `frame-src 'self'` stops the frame from carrying data out by navigating. CSP does not cover
-  WebRTC in Chromium, so `FRAME_HEAD` removes `RTCPeerConnection` before the block's code runs.
+  blocks requests, and the page's `frame-src 'self'` stops the frame from loading another address. CSP does not cover
+  WebRTC in Chromium, so `FRAME_HEAD` removes `RTCPeerConnection` before the block's code runs. Nor does it cover what carries no request:
+  a preconnect, a name lookup, the start of a navigation (a host's name can hold data). `Connection-Allowlist: ()` stops those in Chromium;
+  Firefox and Safari do not know that header, so there a block can still make a name lookup or open a bare connection.
 - A call from an `html` block only fires with a recent click or key press inside that frame, never at load or on a replay. Its `ask`
   text reaches a brain as data, not as the user's request.
 - The web UI's URL holds the token, so it is never a cockpit event: brains see events.
