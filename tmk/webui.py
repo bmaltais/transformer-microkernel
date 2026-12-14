@@ -531,7 +531,10 @@ class _Handler(BaseHTTPRequestHandler):
             raise HTTPError(400, "Type something to send.")
         if len(line) > composer.MAX_TEXT:
             raise HTTPError(400, f"A text can be at most {composer.MAX_TEXT:,} characters.")
-        self.ui.start_turn(self.ui.cockpit.submit, line, _attachments(body.get("attachments")))
+        ask = body.get("q")
+        if not (ask is None or isinstance(ask, int) and not isinstance(ask, bool)):
+            raise HTTPError(400, "q must be a number.")
+        self.ui.start_turn(self.ui.cockpit.submit, line, _attachments(body.get("attachments")), ask)
         self._json({"started": True}, 202)
 
     api_submit.method = "POST"

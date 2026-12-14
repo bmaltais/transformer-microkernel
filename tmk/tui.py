@@ -553,7 +553,7 @@ class Tui(App):
             self.pop_screen()
         elif self.asking and not shown and self.asking["q"] != self.asked:
             self.asked = self.asking["q"]
-            self.push_screen(Ask(self.asking), lambda r: r and self.start(self.cockpit.submit, r[1], [], r[0], status="answering"))
+            self.push_screen(Ask(self.asking, self.look.theme is None), lambda r: r and self.start(self.cockpit.submit, r[1], [], r[0], status="answering"))
 
     def remember(self, ev: dict):
         """The canvas keeps the last CANVAS_MAX drawn UIs, a view replacing the older one of its name, and shows a new one at once."""

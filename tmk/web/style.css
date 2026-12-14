@@ -257,3 +257,10 @@ iframe.app { width: 100%; height: 320px; border: 1px solid var(--line); border-r
   * { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
   #spin { border-top-color: var(--line); background: var(--accent); }   /* no motion: a solid dot, and the clock still ticks */
 }
+
+/* The question window (app.js `ask`): a dialog of the page itself, in the top layer, above every window and app. */
+#ask { max-width: min(46rem, 92vw); max-height: 85vh; overflow: auto; color: var(--fg); background: var(--panel); border: 2px solid var(--warn); border-radius: 6px; }
+#ask::backdrop { background: rgb(0 0 0 / 0.55); }
+#ask-why { font-weight: 600; margin: 0 0 0.6rem; }
+#ask pre { max-height: 14rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+#ask-answers { display: flex; gap: 0.75rem; margin-top: 0.8rem; }
