@@ -754,7 +754,14 @@ ABI __attribute__((export_name("tmk_ram"))) void tmk_ram(int n) {
     for (; i + 4 <= n; i = i + 4) *(int *)(p + i) = 0;   /* words: a byte loop costs 4 times the tokens */
     for (; i < n; i++) p[i] = 0;
 }
-ABI __attribute__((export_name("tmk_sb"))) int tmk_sb(int a, int v) { if (in_ram(a, 1)) *hi(a) = v; return v; }
+/* in_ram(a, 1), written out: clang tests that one as an AND with a mask, which the lowering expands into about 100 instructions of bit tests.
+ * The barrier keeps it a subtraction and an unsigned compare (an address below tool RAM wraps to a large offset). */
+ABI __attribute__((export_name("tmk_sb"))) int tmk_sb(int a, int v) {
+    unsigned d = (unsigned)a - TMK_RAM;
+    __asm__("" : "+r"(d));
+    if (d < TMK_RAMSZ) *hi(a) = v;
+    return v;
+}
 ABI __attribute__((export_name("tmk_sw"))) int tmk_sw(int a, int v) { if (in_ram(a, 4)) *(int *)hi(a) = v; return v; }
 ABI __attribute__((export_name("tmk_ix"))) int tmk_ix(int base, int i) { return base + i + i + i + i; }
 ABI __attribute__((export_name("tmk_p4"))) void tmk_p4(unsigned w) {
