@@ -281,6 +281,9 @@ def test_the_words_added_to_the_prompt_are_few():
     assert len(line) <= 330 and len(C.APP_ACTIONS) <= 1150 and '"more"' in line      # about 106 tokens added to the system prompt
 
 
+ROWS = "\n".join(f"row {n}" for n in range(60))
+
+
 def test_in_the_real_terminal_the_pane_shows_what_the_use_did_and_the_size_it_had_comes_back():
     pytest.importorskip("textual")
     import asyncio
@@ -290,8 +293,9 @@ def test_in_the_real_terminal_the_pane_shows_what_the_use_did_and_the_size_it_ha
     from test_desktop import World
     from test_tui import run, until
     from test_tui_windows import desktop, pane, settle
-    app = {"title": "Go", "state": {"n": 0, "cols": 0}, "on": {"go": {"do": [{"set": {"n": "=n + 1"}}]}, "resized": {"args": ["c", "r"], "do": [{"set": {"cols": "=c"}}]}},
-           "view": [{"type": "text", "text": "=str(n) + ' ' + str(cols)"}, {"type": "button", "label": "Go", "on_click": {"on": "go"}}]}
+    app = {"title": "Go", "state": {"n": 0, "cols": 0, "more": ""}, "on": {"go": {"do": [{"set": {"n": "=n + 1"}}]}, "grow": {"do": [{"set": {"more": ROWS}}]}, "resized": {"args": ["c", "r"], "do": [{"set": {"cols": "=c"}}]}},
+           "view": [{"type": "text", "text": "=str(n) + ' ' + str(cols)"}, {"type": "button", "label": "Go", "on_click": {"on": "go"}},
+                    {"type": "button", "label": "Grow", "on_click": {"on": "grow"}}, {"type": "text", "text": "=more"}]}
     with tempfile.TemporaryDirectory() as root:
         w = World(Path(root), ())
         try:
@@ -309,6 +313,9 @@ def test_in_the_real_terminal_the_pane_shows_what_the_use_did_and_the_size_it_ha
                     await until(pilot, lambda: p.frame["blocks"][0]["text"] == f"1 {cols}", "the pane back at its size")
                     await settle(pilot, 0.2)
                     assert p.room() == (cols, rows) and p.frame["blocks"][0]["text"] == f"1 {cols}"
+                    with w.desk.using("go", Trust.MODEL, lambda s: None) as win:      # `fits` is of the window after the click, not of the one before it
+                        right, of, wrong = await asyncio.to_thread(appspec.play_lines, win, ["[Go] | fits", "[Grow] | fits"], win.wait)
+                    assert (right, of) == (1, 2) and "line 2:" in wrong[0] and "out of sight" in wrong[0], wrong
             run(go())
         finally:
             w.ck.close()

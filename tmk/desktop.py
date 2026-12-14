@@ -202,7 +202,7 @@ class _Using:
         """"" when the window as the terminal drew it now needs no more room than it has, else what is wrong, in the words of the app action (`Cockpit._drawing`)."""
         if self.sized:
             return "cannot be known here: {size} does not resize the window, and the terminal reports it at its own size"
-        report = self._desk.seen(self._w.name, DRAW_WAIT)[0]
+        report = self._desk.seen(self._w.name, DRAW_WAIT, self._inst.frame()["rev"])[0]      # (not how it was before the click)
         return "; ".join(uifiles.problems(report)) if report else "cannot be known here: no terminal reports how the window is drawn"
 
 
@@ -490,14 +490,14 @@ class Desktop:
         with self._lock:
             return frozenset(w.name for w in self._wins.values() if w.kind == "app")
 
-    def seen(self, name, wait=0.0):
+    def seen(self, name, wait=0.0, rev=0):
         """(how the open window `name` was drawn, its frame, its trust), each None when there is none. Waits up to `wait` seconds for the drawing of its current
-        definition when a frontend reports them (real time: the desktop's own clock may be a fake one)."""
+        definition, or of frame `rev` or newer, when a frontend reports them (real time: the desktop's own clock may be a fake one)."""
         def win():
             return next((x for x in self._wins.values() if x.kind == "app" and x.name == name), None)
 
         def drawn(w):
-            return w.report if w.report and w.report["rev"] >= w.inst.since else None
+            return w.report if w.report and w.report["rev"] >= max(w.inst.since, rev) else None
         with self._drawn:
             self._drawn.wait_for(lambda: (w := win()) is None or drawn(w), wait * bool(self._draws))
             w = win()
