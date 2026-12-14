@@ -560,6 +560,8 @@ class Gate:
                     f"change the app {_show(a['name'])}, paths and their new values:\n{_show(json.dumps(a['set'], indent=1, ensure_ascii=False), _TEXT)}")
         if action.kind in ("remove_app", "open_app"):
             return f"{action.kind.replace('_app', '')} the app {_show(a['name'])}"
+        if action.kind == "use":
+            return f"click, type and resize in the window of the app {_show(a['name'])}:\n{_show(chr(10).join(a['do']), _TEXT)}"
         if action.kind in ("desk", "style"):
             return f"change the {'look' if action.kind == 'style' else 'desk (keys, layout, start)'} with:\n{_show(json.dumps(a['set'], indent=1, ensure_ascii=False), _TEXT)}"
         return f"{action.kind}: {_show(a.get('payload', {}).get('title', '') if action.kind == 'ui' else a.get('text', ''))}"

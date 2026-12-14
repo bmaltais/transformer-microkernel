@@ -921,6 +921,11 @@ class Instance:
         if trust is not None:
             self.retrust(trust)
 
+    def lower(self, trust) -> None:
+        """What touched the state is no more trusted than `trust` (a brain that works the window: what it types is its own text)."""
+        with self._lock:
+            self._lower(trust)
+
     def _lower(self, trust):
         if trust is not None:
             self._low = min(self._low, trust)

@@ -18,6 +18,8 @@ Kinds (fields):
   open_app name                       open an app that is installed (a typed line of the user may also open one that ships with tmk-os)
   desk     set                        change the function keys, the layout or what opens at start (a patch of the config of ui.tmk)
   style    set                        change the look (a patch of style.tmk)
+  use      name, do                   work the open window of an app the user named or this turn made (the words of tests.spec: [Button], (field=v), keys, {size WxH}, wait S, then `| expected`); a line of the app that is not a
+                                      quiet read is named in the answer, never made (tmk/appspec.py `play_lines`, `Cockpit._do_use`)
   remember text                       keep a fact in memory.tmk; the cockpit accepts it only when the text is quoted from the line the
                                       user typed in this turn (so nothing from a file, a page or a mini-app can be promoted), and only
                                       when memory is on. Everything else about it (secrets, length) is memory.tell()'s to refuse.
@@ -36,6 +38,7 @@ from .ui_schema import UIError, validate_payload
 from .uilayer import APP_NAME
 
 MAX_ACTIONS = 8
+USE_LINES, USE_CHARS = 8, 300      # a `use` has at most this many lines, each this long
 MAX_CMD = 500           # kernel ARGCAP is 512
 MAX_SOURCE = FCAP - 1     # a kernel file holds FCAP bytes
 MAX_DOC = 64 * 1024
@@ -43,8 +46,8 @@ TOOL_NAME = re.compile(r"[a-z][a-z0-9_]{0,11}")   # "<name>.tas" must fit the ke
 TOOL_REF = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,14}")   # a grown tool that exists already: what Runtime.build lets a tool be called; fullmatch
 _FIELDS = {"run": ("cmd",), "build": ("name", "source"), "ui": ("payload",), "persist": ("path", "text"), "fetch": ("url",),
            "remember": ("text",), "remove_tool": ("name",), "rename_tool": ("name", "to"),
-           "app": ("name", "def"), "remove_app": ("name",), "open_app": ("name",), "desk": ("set",), "style": ("set",)}
-UI_KINDS = ("app", "remove_app", "open_app", "desk", "style")      # the apps, the keys and the look: the effect `ui`, and only on a line the user typed
+           "app": ("name", "def"), "remove_app": ("name",), "open_app": ("name",), "desk": ("set",), "style": ("set",), "use": ("name",)}
+UI_KINDS = ("app", "remove_app", "open_app", "desk", "style", "use")      # the apps, the keys and the look: the effect `ui`, and only on a line the user typed
 _OBJECTS = ("payload", "def", "set")
 _PATH = re.compile(r"[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*")
 _OPTIONAL = {"build": ("usage",)}
@@ -124,6 +127,11 @@ def validate(raw) -> Action:
         raise ActionError(f"persist: text is over {MAX_DOC} bytes")
     elif kind in UI_KINDS:
         _ui_action(kind, args)
+    if kind == "use":
+        do = [raw.get("do")] if isinstance(raw.get("do"), str) else raw.get("do")
+        if not (isinstance(do, list) and 0 < len(do) <= USE_LINES and all(isinstance(x, str) and x.strip() and len(x) <= USE_CHARS for x in do)):
+            raise ActionError(f"use: 'do' is a line or a list of 1 to {USE_LINES} lines, each of at most {USE_CHARS} characters: `input` or `input | expected`")
+        args["do"] = do
     return Action(kind, args)
 
 

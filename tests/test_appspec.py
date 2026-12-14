@@ -530,5 +530,5 @@ def test_tests_spec_opens_the_window_with_its_open_triggers_and_answers_fails_an
     count, problems = run_tests(defn, "<x> fail | 0\n<x> <y> | 0\n")
     assert (count, problems) == (2, ["tests.spec line 1: fail: no request waits to fail", "tests.spec line 2: <y>: no quiet read or request waits for an answer"])      # answered already
     count, problems = run_tests(defn, "nope | 0\n")
-    assert "is not a key of this app, [Button], (field=value), <answer>, {click ID}, {open ID}, {toggle ID}, {size 60x20}, tick, every or fail" in problems[0]
+    assert "is not a key of this app, [Button], (field=value), <answer>, {click ID}, {open ID}, {toggle ID}, {size 60x20}, wait SECONDS, tick, every or fail" in problems[0]
     assert run_tests(defn, "+ | ! ask n is 0\n")[1] == ["tests.spec line 1: expected the app to 'ask n is 0', it did nothing"]      # what a word did, not what opening did
