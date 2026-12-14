@@ -238,15 +238,16 @@ class Bar:
         except OSError:      # none yet, or another start just swept it
             shutil.rmtree(folder, ignore_errors=True)
             folder.mkdir()
-        self.name = layer["name"]
+        name = layer["name"]
         try:
             rt = self.rt = Runtime(folder)
-            if self.name not in rt.tools() and not (got := rt.build(self.name, source, layer["usage"], by="host"))["ok"]:
+            if name not in rt.tools() and not (got := rt.build(name, source, layer["usage"], by="host"))["ok"]:
                 raise RuntimeError(f"the tool does not build: {got.get('error')}")
         except Exception:
             shutil.rmtree(built, ignore_errors=True)      # a built folder that does not open is not kept: the next start builds again
             raise
         rt.mount("/sys/bar", lambda vfs: _File(vfs, lambda: (self.now, Trust.KEYBOARD), lambda *_: None))
+        self.name = name      # from now on a draw may run
         if not built.exists():
             tmp = Path(tempfile.mkdtemp(prefix=f"bar-{os.getpid()}-pub-", dir=root))
             copy_state(folder, tmp)
