@@ -1,7 +1,9 @@
 """The brain trace through the gate and the cockpit (#33): what it holds, and above all what it never reaches. Fake brains and a fake runtime: no engine."""
 import json
 import os
+import random
 import re
+import string
 import sys
 import threading
 
@@ -9,7 +11,6 @@ import pytest
 from test_cockpit import FakeBrain, FakeRouter, FakeRuntime, reply, run
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk import brainlog
 from tmk import cockpit as C
 from tmk import memory as M
 from tmk import policy as P
@@ -280,19 +281,24 @@ def test_a_turn_with_no_call_in_the_trace_scrubs_nothing_for_it(tmp_path):
     ck.close()
 
 
-def test_only_the_line_that_is_shown_is_scrubbed_and_a_secret_the_cut_would_split_is_still_hidden(tmp_path):
-    seen = []
-
+def test_a_secret_that_the_cut_to_a_line_would_split_is_hidden(tmp_path):
     def talk(ck):
-        real = ck.gate.scrub
-        ck.gate.scrub = lambda text, flag=True: seen.append(text) or real(text, flag)
-        ck._emit("output", record=False, text=("x" * 150 + SECRET + "\n") * 5000, cmd="")        # about 800 KB: one long line, then more
+        ck._emit("output", record=False, text="x" * 190 + SECRET + "\n", cmd="")
     ck = hooked(tmp_path, talk)
     assert ck.submit("go")["ok"]
     (call,) = ck.brainlog.snapshot()
     (label, _detail) = ((l, d) for _, l, d in call.steps).__next__()
     assert SECRET not in label and "[secret-" in label                                 # the key sat across the cut at 200 characters
-    assert [len(t) for t in seen if len(t) > 1000] == [brainlog.SCAN]
+    ck.close()
+
+
+def test_a_long_secret_in_a_step_is_learned_whole_so_no_later_prompt_shows_the_rest_of_it(tmp_path):
+    body = "".join(random.Random(7).choices(string.ascii_letters + string.digits, k=2600))
+    key = f"-----BEGIN PRIVATE KEY-----\\n{body}\\n-----END PRIVATE KEY-----"
+    ck = hooked(tmp_path, lambda ck: ck._emit("error", record=False, text="failed: " + key))
+    assert ck.submit("go")["ok"]
+    after = ck.gate.scrub("it said: " + key)
+    assert not [i for i in range(len(body) - 12) if body[i:i + 12] in after]
     ck.close()
 
 

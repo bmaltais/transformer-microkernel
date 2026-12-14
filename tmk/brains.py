@@ -550,20 +550,22 @@ NO_STREAM = (400, 404, 405, 415, 422, 501)     # what a server that does not kno
 class _SSE:
     """The server-sent events of one streamed chat completion, fed as the bytes come. It tells the sink the text and the thinking (`reasoning_content`
     or `reasoning` deltas: one of them), keeps the assembled text, and notes whether the answer was finished (`finished`: a `finish_reason` or `[DONE]`;
-    `done`: `[DONE]`, after which nothing is read). `over`: the answer (text and thinking) passed `MAX_RESPONSE_BYTES`, or the raw stream, an unfinished
+    `done`: `[DONE]`, after which nothing is read; `loose`: text came after a `finish_reason`, so this server's `finish_reason` proves nothing). `over`: the answer (text and thinking) passed `MAX_RESPONSE_BYTES`, or the raw stream, an unfinished
     line or one event passed its own, higher bound (STREAM_FACTOR times for the stream: events carry more than their text). `live` is set once the
     response is known to be a stream. Any odd data (`choices` that is no list, a usage that is no number) is ignored."""
 
     def __init__(self, on_event):
-        self.on_event, self.live, self.over, self.done = on_event, False, False, False
+        self.on_event, self.live, self.over, self.done, self.loose = on_event, False, False, False, False
         self.parts, self.size, self.raw, self.error, self.finished = [], 0, 0, "", False
-        self._held, self._data, self._data_size = b"", [], 0
+        self._held, self._data, self._data_size = bytearray(), [], 0
 
     def feed(self, chunk):
         self.raw += len(chunk)
-        *lines, self._held = (self._held + chunk).split(b"\n")
-        for line in lines:
-            self._line(line.rstrip(b"\r"))
+        self._held += chunk         # in place: a line that comes in many small pieces is not copied for each
+        if b"\n" in chunk:
+            *lines, self._held = self._held.split(b"\n")
+            for line in lines:
+                self._line(line.rstrip(b"\r"))
         if self.raw > STREAM_FACTOR * MAX_RESPONSE_BYTES or len(self._held) > MAX_RESPONSE_BYTES:
             self.over = True
 
@@ -571,7 +573,7 @@ class _SSE:
         """The connection ended: what is held is the last line, and an event that no blank line closed."""
         if self._held:
             self._line(self._held.rstrip(b"\r"))
-            self._held = b""
+            self._held = bytearray()
         self._dispatch()
 
     def _line(self, line):
@@ -604,6 +606,7 @@ class _SSE:
             delta = delta if isinstance(delta, dict) else {}
             think = next((delta[k] for k in ("reasoning_content", "reasoning") if isinstance(delta.get(k), str) and delta[k]), "")
             text = delta["content"] if isinstance(delta.get("content"), str) else ""
+            self.loose = self.loose or bool(text and self.finished)
             for kind, piece in (("thinking", think), ("text", text)):
                 if piece:
                     _tell(self.on_event, kind, piece)
@@ -708,7 +711,7 @@ class OpenAIBrain(Brain):
         out, dropped, held = {}, threading.Event(), []
 
         def streamed():
-            return sse is not None and sse.live and sse.finished
+            return sse is not None and sse.live and (sse.done or (sse.finished and not sse.loose))
 
         def work():
             r = None
@@ -722,7 +725,7 @@ class OpenAIBrain(Brain):
                 r = conn.getresponse()
                 if sse is not None and r.status == 200 and (r.getheader("Content-Type") or "").lower().startswith("text/event-stream"):
                     sse.live = True
-                    while not (sse.done or sse.over or dropped.is_set()) and (chunk := r.read1(65536)):
+                    while not (sse.done or sse.over or sse.error or dropped.is_set()) and (chunk := r.read1(65536)):
                         sse.feed(chunk)
                     sse.end()
                     out["res"] = (200, b"")

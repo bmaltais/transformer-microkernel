@@ -20,7 +20,6 @@ KEEP_CALLS = 20                 # calls the ring keeps
 THINK_CHARS, TEXT_CHARS = 1500, 3000    # characters kept of a call's thinking and of its streamed text (the tail)
 KEEP_STEPS, KEEP_ACTIONS = 40, 12       # steps and parsed actions kept per call
 PREVIEW = 200                   # characters of the request, of a step and of an error kept
-SCAN = 2000                     # characters of a step's text that are looked at for the line it shows
 REQUEST = "Request: "           # the cockpit's prompt ends with a blank line, this and the user's words; a recap quotes what follows it
 RUNNING, OK, FAILED, CANCELLED, REFUSED = "running", "ok", "failed", "cancelled", "refused"
 
@@ -69,8 +68,9 @@ def one_line(text, limit=PREVIEW) -> str:
 
 
 def shown(text, scrub) -> str:
-    """The line of `text` a step shows. The first SCAN characters are scrubbed whole and only then cut to a line, so no cut can split a secret."""
-    return one_line(scrub(str(text)[:SCAN]))
+    """The line of `text` a step shows. All of `text` is scrubbed and only then cut: a cut before would show a part of a secret, and teach the vault
+    that part as a secret of its own, so that later prompts hide it alone."""
+    return one_line(scrub(str(text)))
 
 
 def action_line(action) -> tuple:

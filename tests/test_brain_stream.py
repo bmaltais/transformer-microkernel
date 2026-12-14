@@ -392,6 +392,31 @@ def test_a_finished_answer_stands_when_the_connection_breaks_before_done(server)
         brain(server).ask(SYSTEM, "q", on_event=Sink())
 
 
+@pytest.mark.parametrize("chunked", [False, True], ids=["http10", "http11-chunked"])
+def test_a_finish_reason_on_every_chunk_is_no_proof_of_a_whole_answer(server, chunked):
+    part = lambda text: {"choices": [{"delta": {"content": text}, "finish_reason": "stop"}]}
+    server.chunked, server.reply = chunked, lambda body: (200, [*sse(part("half "), part("an "), done=False), *PING])
+    with pytest.raises(BrainError, match="timed out"):
+        brain(server, timeout=0.6).ask(SYSTEM, "q", on_event=Sink())
+    server.reply = lambda body: (200, sse(part("a whole "), part("answer")))
+    assert brain(server).ask(SYSTEM, "q", on_event=Sink()) == "a whole answer"
+
+
+def test_an_error_in_a_stream_is_told_at_once_though_the_connection_stays_open(server):
+    server.reply = lambda body: (200, [*sse("a", {"error": {"message": "out of memory"}}, done=False), *PING])
+    started = time.monotonic()
+    with pytest.raises(BrainError, match="out of memory"):
+        brain(server, timeout=5).ask(SYSTEM, "q", on_event=Sink())
+    assert time.monotonic() - started < 2
+
+
+def test_a_line_that_comes_in_many_small_pieces_is_not_copied_for_each():
+    sse_, started = brains._SSE(None), time.process_time()
+    for _ in range(150_000):
+        sse_.feed(b"0123456789")
+    assert time.process_time() - started < 2 and len(sse_._held) == 1_500_000
+
+
 def test_a_stream_of_many_small_events_is_no_oversized_answer(server):
     """About 280 bytes of events per token: 10,000 of them are 2.8 MB on the wire and 10,000 characters of answer."""
     pad = "p" * 190
