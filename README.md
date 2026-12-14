@@ -369,8 +369,8 @@ uv run python run.py --tui --sleep 10   # also learn from what you did after 10 
 ```
 
 The URL that `--ui` prints also works with `/desk/` in place of `/`: a **new desktop**, unkernel's browser desktop (MIT) with tmk behind it, with a Terminal window and a window
-and an icon for each app. It is new and not the default yet: the page at `/` stays the one to use until a later step moves everything over (security questions,
-the held list and the settings are still on the old page). It is built from a pinned commit of unkernel by `desktop/build.sh` (Node needed to build, not to run), with no Linux in it. Ctrl+A arms its shortcut help when no text field has the focus; in a field it selects all.
+and an icon for each app. It is new and not the default yet: the page at `/` stays the one to use until a later step moves everything over (a security question or a held list is written out in
+the Terminal and answered by typing, as in `run.py --tui`; the settings and the cards are still on the old page). It is built from a pinned commit of unkernel by `desktop/build.sh` (Node needed to build, not to run), with no Linux in it. Ctrl+A arms its shortcut help when no text field has the focus; in a field it selects all.
 
 Type what you like: `ls -al`, `Get-ChildItem` and `list the files with details` give the same listing without any LLM. What
 the kernel cannot do goes to a **brain**, which can run commands, grow a new command (Tiny C -> `tc` -> `tas` -> self-test ->

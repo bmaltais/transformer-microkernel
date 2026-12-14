@@ -308,10 +308,26 @@ commit (`desktop/PIN`) with our overlay (`desktop/overlay/`) by `desktop/build.s
 and bundles with a config of ours that swaps a few of their modules (`vite.config.ts` lists each with its why, and a text of theirs it changes must be there or the build stops).
 There is no Linux in the page: their SDK, Wayland link, data disk and Settings/System windows are swapped for stand-ins with the names the rest of their page imports, and their
 shortcuts, the prefix's help and the desktop's menu keep only the Terminal, the launcher and the window snaps. Ctrl+A in a text field selects all (the prefix is armed off a field).
-None of their files is edited. The build is committed in `tmk/web/desk/` (under 1 MB), so tmk needs no Node to run; `desktop/BUILT` holds the hash (`desktop/sources.py`) of what it was built from,
-and `tests/test_desk_build.py` fails when the overlay, the pin, `style.css` or the icon table of `desktop.js` changed without a new build. `bridge.ts` is the only glue: the token, `/api/*`, the event
-stream, the Terminal window and the windows of the apps. The renderer is `tmk/web/blocks.js`, loaded by the page from tmk's server when it runs (it is not in the build), the same file as the
-old page's: it also holds `paintFrame` (a frame drawn into a window in place, so focus, caret, open selects, scroll places and lists that fill stay), `fillLast` and `sendEvent`, shared by `desktop.js` and `bridge.ts`.
+None of their files is edited. The build is committed in `tmk/web/desk/` (under 1 MB), so tmk needs no Node to run; `desktop/BUILT` holds two hashes (`desktop/sources.py`), of what it was built from
+and of the files it made, and `tests/test_desk_build.py` fails when the overlay, the pin, `style.css` or the icon table of `desktop.js` changed without a new build, or when a built file was edited by hand.
+`bridge.ts` is the only glue: the token, `/api/*`, the event stream, the Terminal window and the windows of the apps; `apps.ts` is the launcher's and the dock's list; `settings.ts` holds what a person
+would later change by asking tmk (words, limits, the Terminal's name, id and size), so that it can come from tmk as data. The renderer is `tmk/web/blocks.js`, loaded by the page from tmk's server when it runs
+(it is not in the build), the same file as the old page's: it also holds `paintFrame` (a frame drawn into a window in place, so focus, caret, open selects, scroll places and lists that fill stay), `fillLast`,
+`sendEvent` and the key names (`keyName`, `typing`), shared by `desktop.js` and `bridge.ts`.
+
+Rules of the glue, each with a test in `tests/test_desk_page.py`:
+- *Names.* The Terminal's id (`tmk-os-terminal`) has a hyphen after `tmk-os`, which no app name has (`apps.py` NAME), and an app that gives a name tmk does not make is left out of the list, never breaking it.
+  The Terminal's icon and name are not for apps: a title or a field label that reads as "Terminal" or "tmk>" (case, accents, spaces, signs, a few letters of other scripts folded; a rule of looks, not a proof)
+  is shown as the app's own name, and its icon is the apps one. A window that web text shaped has `[web]` first in its title, in the launcher and in the dock, so a title bar that cuts a long title keeps it.
+- *Focus.* The window that the manager calls focused holds the browser's focus (a click on a title bar or a dock tile moves it), so it gets the keys. A window that tmk opens by itself does not take the focus
+  (a person may be typing) and opens under the others, in the place that they cover least; one that a click of this page asked for does. A snapshot changes neither focus nor what is minimized.
+- *Snapshot.* As the old page: a message with a `gen` counts only when newer than the snapshot's or the last applied; while a snapshot is on its way (at most 10 s) the messages wait and are applied after it.
+- *Questions.* An `ask` event (a held list, a host) is written out in the Terminal (why, each action, the held text, the words that answer it, typed as in `--tui`), once, and not when it is over by the end of
+  the replay of a reload. `:approve` is not sent while the page shows no question. A card (`ui` event) is said in one line, with where to see it (the old page). A 401 ends the stream with a message and
+  ends the busy state; a new address pasted in the same tab (`hashchange`) is taken, leaves the address bar and starts the stream again.
+- *Log and size.* The Terminal keeps 1000 lines, a reader who scrolled up stays where they are, and the page's own errors (`KW.report`) are said there (the top bar's error button is hidden). A window that the
+  manager made smaller for a smaller page goes back to what it was when the page grows. The Dock is offered an app once (`kw.tmk-offered`): a tile that the person took off stays off.
+
 It is new and not the default; the old page at `/` stays complete.
 
 ### What the frontends share: `Metrics` (tmk/metrics.py) and `Theme` (tmk/theme.py)
