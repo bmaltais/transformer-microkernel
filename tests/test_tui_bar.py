@@ -331,3 +331,20 @@ def test_a_question_that_comes_takes_the_ghost_back_and_a_late_offer_is_dropped(
             await pilot.press("right")
             assert p.value == "ls /h"
     run(go())
+
+
+@pytest.mark.parametrize("keys, sent", [(["enter", "right"], "ls /h"), (["enter", "end"], "ls /h"), (["enter", "ctrl+e"], "ls /h"), (["enter", "ctrl+right"], "ls /h"),
+                                        (["enter", "x"], "ls /h"), (["enter", "backspace"], "ls /h"), (["enter", "ctrl+u"], "ls /h"), (["enter", events.Paste("zz")], "ls /h"),
+                                        (["right", "enter"], "ls /home")])
+def test_the_line_sent_is_the_line_at_the_moment_of_enter(keys, sent):
+    """Keys that come in the same burst as Enter (a ghost taken, a letter, a delete, a paste) change the prompt, never the line that Enter sends."""
+    async def go():
+        fc = BarCockpit(["ls /home"])
+        async with session(fc) as (app, pilot):
+            await typed(pilot, app, "ls /h", "ls /home")
+            for k in keys:
+                app.post_message(k if isinstance(k, events.Event) else events.Key(k, k if len(k) == 1 else None))
+            await until(pilot, lambda: fc.sent, "the send")
+            await pilot.pause(0.2)
+            assert fc.sent == [(sent, [])], fc.sent
+    run(go())

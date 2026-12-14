@@ -905,7 +905,7 @@ class Tui(App):
         p = event.prompt
         if p.query_draft is not None:
             return p.accept()
-        full = p.pastes.expand(p.value)         # a big paste goes out in full
+        full = p.pastes.expand(event.value)         # a big paste goes out in full
         line = tui_prompt.tidy(full)
         if not line:
             return
@@ -917,9 +917,9 @@ class Tui(App):
             return self.run_worker(self.action_panel("trace"))      # no row in the transcript, no history, no brain
         if len(full) > composer.MAX_TEXT:
             return self.note(f"error: {len(full):,} characters is over the limit of {composer.MAX_TEXT:,}; nothing was sent, the text is kept", "err")
-        look = tui_prompt.visible(p.value, p.spans)      # a word that a multi-line paste brought is never looked up as a file
+        look = tui_prompt.visible(event.value, event.spans)      # a word that a multi-line paste brought is never looked up as a file
         found, errors = attach(look) if _ATTACH.search(look) else ([], [])
-        pics, bad = tui_prompt.pictures(p.pastes, p.value)
+        pics, bad = tui_prompt.pictures(p.pastes, event.value)
         found, errors = found + pics, errors + bad
         if errors:
             for e in errors:
@@ -927,9 +927,9 @@ class Tui(App):
             return self.note("nothing was sent; the line is kept", "dim")
         if self.turn and self.refused(self.cockpit.beside_problem(line, found)):
             return
-        if left := tui_prompt.unseen(p.value, p.spans):
+        if left := tui_prompt.unseen(event.value, event.spans):
             self.note("not attached, it came in with pasted or recalled text: " + ", ".join("@" + w for w in left) + " (type it to attach it)")
-        if any(composer.reads_like_token(p.pastes.texts[n]) for n in p.pastes.used(p.value, "text")):
+        if any(composer.reads_like_token(p.pastes.texts[n]) for n in p.pastes.used(event.value, "text")):
             p.token_like.add(line)
         p.set("")
         p.pos = None

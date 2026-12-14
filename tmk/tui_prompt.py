@@ -114,7 +114,7 @@ class Prompt(TextArea):
         Binding("ctrl+p", "history(-1)", show=False), Binding("ctrl+n", "history(1)", show=False),
         Binding("ctrl+r", "search", show=False), Binding("tab", "complete", show=False), Binding("ctrl+d", "eof", show=False),
         Binding("pageup", "app.page(-1)", show=False), Binding("pagedown", "app.page(1)", show=False),
-        Binding("ctrl+v", "clip", show=False),
+        Binding("ctrl+v", "clip", show=False), Binding("enter", "submit", show=False),
         Binding("home,ctrl+a", "line_start", show=False), Binding("end,ctrl+e", "line_end", show=False),
         Binding("shift+home", "line_start(True)", show=False), Binding("shift+end", "line_end(True)", show=False),
         Binding("ctrl+u,super+backspace", "kill_left", show=False), Binding("ctrl+k", "kill_right", show=False),
@@ -123,11 +123,11 @@ class Prompt(TextArea):
     ]
 
     class Submitted(Message):
-        """Enter was pressed."""
+        """Enter was pressed: `value` and `spans` are the line at that moment (keys of the same burst that come after it change the prompt, not this line)."""
 
         def __init__(self, prompt: Prompt):
             super().__init__()
-            self.prompt = prompt
+            self.prompt, self.value, self.spans = prompt, prompt.value, list(prompt.spans)
 
     class Clipped(Message):
         """What Ctrl+V found, from its thread; `gen` says which prompt state asked."""
@@ -149,6 +149,7 @@ class Prompt(TextArea):
         self.gen = 0                             # counts the times the text was replaced: a Ctrl+V answer for an older one is dropped
         self.rows = 1
         self.offered = None                      # the input bar's newest offer (tmk/bar.py), for Tab's order
+        self.entering = []                       # the lines of Enters whose binding has not run yet
         self.scratch = None                      # a folder for pictures when the cockpit has no state dir
 
     def on_mount(self):
@@ -246,7 +247,10 @@ class Prompt(TextArea):
         self.guard()
         if not self.suggestion:
             return False
-        self.insert((re.match(r"\s*\S+", self.suggestion) or self.suggestion)[0] if word else self.suggestion)
+        text = (re.match(r"\s*\S+", self.suggestion) or self.suggestion)[0] if word else self.suggestion
+        self.insert(text)
+        for m in self.entering:      # an Enter that came after this key in the same burst sends what was taken; one that came before sends the line as it was
+            m.value += text
         return True
 
     def action_cursor_right(self, select: bool = False):
@@ -283,9 +287,8 @@ class Prompt(TextArea):
 
     async def _on_key(self, event: events.Key):
         if event.key == "enter":
-            event.stop()
             event.prevent_default()
-            self.post_message(self.Submitted(self))
+            self.entering.append(self.Submitted(self))      # the line as it is now; the binding below sends it, in order with the keys that bind (Right before Enter has taken the ghost by then)
         elif event.key in NEWLINE_KEYS:
             event.stop()
             event.prevent_default()
@@ -294,6 +297,10 @@ class Prompt(TextArea):
 
     def action_noop(self):
         pass
+
+    def action_submit(self):
+        if self.entering:
+            self.post_message(self.entering.pop(0))
 
     def action_line_start(self, select: bool = False):
         self.move_cursor((self.cursor_location[0], 0), select=select)
