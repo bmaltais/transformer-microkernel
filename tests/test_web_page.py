@@ -13,7 +13,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 from cdp_page import CHROMIUM, Browser
-from test_desktop import World, tables_app, world  # noqa: F401 - the fixture
+from test_desktop import World, panes_app, tables_app, world  # noqa: F401 - the fixture
 from test_webui import home, post, req  # noqa: F401 - `home` is an autouse fixture: it keeps Omarchy out of the tests
 
 from tmk import policy as P
@@ -322,7 +322,7 @@ def test_drag_snap_and_resize_with_the_pointer_and_going_narrow_and_back_keeps_t
     bar = page.rect(f".win[data-win={wid}] .wtitle")
     page.drag(bar["x"] + 50, bar["y"] + 10, 3, 300, release=False)                      # to the left edge: the glass preview shows
     page.wait("document.getElementById('snap').classList.contains('on')", what="the snap preview")
-    page.call("Input.dispatchMouseEvent", type="mouseReleased", x=3, y=300, button="left", clickCount=1)
+    page.call("Input.dispatchMouseEvent", type="mouseReleased", x=3, y=300)
     page.wait(f"document.querySelector('.win[data-win={wid}]').offsetLeft < 20 && document.querySelector('.win[data-win={wid}]').offsetHeight > {a['h'] - 30}")
     left = rect(page, wid)
     assert left["w"] == pytest.approx((a["w"] - 3 * 8) / 2, abs=2) and left["x"] == 8
@@ -400,7 +400,7 @@ def test_switching_to_the_desktop_layout_keeps_the_prompt_text_and_focus_and_doe
     page.drag(bar["x"] + 50, bar["y"] + 10, 1096, 300, release=False)                  # to the right edge, where its resize handles stick out of the page
     page.wait("document.getElementById('snap').classList.contains('on')")
     assert page.eval("innerHeight === document.documentElement.clientHeight"), "no scrollbar for the handles"
-    page.call("Input.dispatchMouseEvent", type="mouseReleased", x=1096, y=300, button="left", clickCount=1)
+    page.call("Input.dispatchMouseEvent", type="mouseReleased", x=1096, y=300)
 
 
 def test_layout_side_and_panes_set_the_canvas_share_and_dock_apps_over_the_cards(site, page):
@@ -1343,3 +1343,101 @@ def test_a_line_that_needs_no_brain_runs_beside_a_turn_that_waits_for_one_and_a_
     page.wait("document.getElementById('working').hidden", what="the end of the turn after Stop")
     assert "Cancelled." in transcript(page)
     assert w.ck.telemetry()["busy"] is False
+
+
+# ---- columns (pane markers) and flat buttons (#63) ---------------------------------------------------------------------------------------------
+def column_boxes(page, wid):
+    """The heading and the columns of an app's window, each as {x, y, w, h}, in order: [heading, nav, main, side, status]."""
+    return page.eval(f"[document.querySelector('.win[data-win={wid}] .blocks > .textblock'), ...document.querySelectorAll('.win[data-win={wid}] .blocks > .pane')]"
+                     ".map((e) => { const r = e.getBoundingClientRect(); return {x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height)}; })")
+
+
+def test_columns_stand_side_by_side_wrap_when_their_spans_pass_12_and_stack_in_a_narrow_window(site, page):
+    w, ui = site
+    w.ui.put_app("panes", {**panes_app(), "window": {"w": 800, "h": 520}}, "user")
+    load(page, ui, 1300, 800)
+    wid = opened(page, w, "panes")
+    page.wait(f"document.querySelectorAll('.win[data-win={wid}] .pane').length === 4", what="the four columns")
+    head, nav, main, side, status = column_boxes(page, wid)
+    assert nav["y"] == main["y"] == side["y"] and nav["x"] < main["x"] < side["x"] and head["y"] < nav["y"] < status["y"]      # a row of three, a heading above, a row below
+    assert abs(main["w"] - 2 * nav["w"]) <= 12 and abs(side["w"] - nav["w"]) <= 2 and status["w"] >= main["w"] + side["w"], (nav, main, side)     # 3 : 6 : 3 (a gap between), and 12 for the status
+    assert page.eval(f"[...document.querySelectorAll('.win[data-win={wid}] .pane')].map((e) => e.classList.contains('brk'))") == [True, False, False, False]
+    click_label(page, "Wide", wid)                                       # the main column takes 9: 3 + 9 + 3 passes 12 and the side one starts a row
+    page.wait(f"document.querySelectorAll('.win[data-win={wid}] .pane')[2].getBoundingClientRect().y > document.querySelectorAll('.win[data-win={wid}] .pane')[1].getBoundingClientRect().y")
+    head, nav, main, side, status = column_boxes(page, wid)
+    assert side["x"] == nav["x"] and side["y"] > main["y"] and status["y"] > side["y"] and main["w"] > 2 * nav["w"]
+    click_label(page, "Side", wid)                                       # the side column shuts: gone from the page, the status stays below the rest
+    page.wait(f"document.querySelectorAll('.win[data-win={wid}] .pane').length === 3")
+    assert column_boxes(page, wid)[3]["y"] > column_boxes(page, wid)[2]["y"]
+    page.resize(430, 800)                                                # a narrow window: every column has a row of its own
+    page.wait(f"document.querySelector('.win[data-win={wid}] .wbody').clientWidth < 440")
+    head, nav, main, status = column_boxes(page, wid)
+    assert nav["x"] == main["x"] == status["x"] and head["y"] < nav["y"] < main["y"] < status["y"] and nav["w"] == main["w"]
+
+
+def test_a_span_that_changes_and_a_column_that_closes_and_opens_keep_the_field_its_text_caret_and_focus(site, page):
+    w, ui = site
+    w.ui.put_app("panes", {**panes_app(), "window": {"w": 800, "h": 520}}, "user")
+    load(page, ui, 1300, 800)
+    wid = opened(page, w, "panes")
+    page.wait(f"document.querySelectorAll('.win[data-win={wid}] .pane').length === 4")
+    page.click_on(f".win[data-win={wid}] input[type=text]")
+    page.type("abc")
+    page.eval("document.activeElement.setSelectionRange(1, 1); window.keep = [document.activeElement, document.querySelector('.pane:nth-of-type(2)')]")
+    for label, wait in (("Wide", "[...document.querySelectorAll('.pane')][1].style.getPropertyValue('--sp') === '9'"), ("Side", "document.querySelectorAll('.pane').length === 3"),
+                        ("Side", "document.querySelectorAll('.pane').length === 4"), ("Wide", "[...document.querySelectorAll('.pane')][1].style.getPropertyValue('--sp') === '6'")):
+        w.press(wid, label)
+        page.wait(wait, what=label)
+        assert page.eval("[document.activeElement === window.keep[0], document.activeElement.value, document.activeElement.selectionStart]") == [True, "abc", 1], label
+    page.type("Z")
+    assert page.eval("[document.activeElement === window.keep[0], document.activeElement.value]") == [True, "aZbc"]
+    assert page.eval("window.keep[0].isConnected && window.keep[0].closest('.pane') === [...document.querySelectorAll('.pane')][1]")      # never moved to another parent
+
+
+TOOLBAR = {"title": "Bar", "on": {"x": {"do": []}},
+           "view": [{"type": "buttons", "variant": "flat", "align": "left", "items": [{"label": l, "on_click": {"on": "x"}} for l in ("Open", "Rename", "Delete")]},
+                    {"type": "buttons", "columns": 2, "items": [{"label": "One", "on_click": {"on": "x"}}, {"label": "Two", "on_click": {"on": "x"}}]}]}
+
+
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_flat_buttons_have_their_own_width_from_the_left_no_box_and_a_visible_focus_hover_and_pressed_in_both_themes(site, page, scheme):
+    w, ui = site
+    w.ui.put_app("bar", TOOLBAR, "user")
+    page.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": scheme}])
+    load(page, ui, 1100, 700)
+    wid = opened(page, w, "bar")
+    style = lambda i, *props: page.eval(f"(() => {{ const s = getComputedStyle(document.querySelectorAll('.win[data-win={wid}] .wbody button')[{i}]); return {list(props)!r}.map((p) => s[p]); }})()")
+    flat = page.eval(f"[...document.querySelectorAll('.win[data-win={wid}] .buttons')[0].children].map((b) => b.getBoundingClientRect().width)")
+    boxed = page.eval(f"[...document.querySelectorAll('.win[data-win={wid}] .buttons')[1].children].map((b) => b.getBoundingClientRect().width)")
+    assert max(flat) < 100 and flat[1] > flat[0] and boxed[0] > 150, (flat, boxed)                                  # a label's width each, against the shared out columns
+    assert page.eval(f"document.querySelector('.win[data-win={wid}] .buttons').getBoundingClientRect().x === document.querySelector('.win[data-win={wid}] .buttons button').getBoundingClientRect().x")      # packed from the left
+    rest = style(0, "backgroundColor", "borderTopColor")
+    assert rest[0] == "rgba(0, 0, 0, 0)" and rest[1] == "rgba(0, 0, 0, 0)" and style(3, "backgroundColor")[0] != "rgba(0, 0, 0, 0)"      # no fill and no line; the boxed one has both
+    r = page.rect(f".win[data-win={wid}] .wbody button", 0)
+    page.mouse("mouseMoved", r["cx"], r["cy"])
+    page.wait(f"getComputedStyle(document.querySelector('.win[data-win={wid}] .wbody button')).backgroundColor !== 'rgba(0, 0, 0, 0)'", what="the hover fill")
+    hover = style(0, "backgroundColor")[0]
+    page.mouse("mousePressed", r["cx"], r["cy"])
+    page.wait(f"getComputedStyle(document.querySelector('.win[data-win={wid}] .wbody button')).backgroundColor !== {hover!r}", what="the pressed fill")
+    pressed = style(0, "backgroundColor")[0]
+    page.mouse("mouseReleased", r["cx"], r["cy"])
+    assert pressed != hover and hover != rest[0] and pressed != "rgba(0, 0, 0, 0)"
+    page.mouse("mouseMoved", 5, 5)
+    page.eval(f"document.querySelectorAll('.win[data-win={wid}] .wbody button')[1].focus()")
+    page.key("Tab")                                                      # the keyboard's focus, so :focus-visible shows
+    page.wait(f"document.activeElement === document.querySelectorAll('.win[data-win={wid}] .wbody button')[2]")
+    outline = page.eval("(() => { const s = getComputedStyle(document.activeElement); return [s.outlineStyle, s.outlineWidth, s.outlineColor, getComputedStyle(document.body).backgroundColor]; })()")
+    assert outline[0] == "solid" and outline[1] == "2px" and outline[2] != "rgba(0, 0, 0, 0)" and outline[2] != outline[3]      # a ring in the accent colour, not the page's own
+
+
+def test_a_window_with_columns_or_a_flat_toolbar_at_its_end_does_not_stretch_its_last_buttons_and_one_with_a_plain_row_still_does(site, page):
+    w, ui = site
+    load(page, ui, 1100, 700)
+    for name, view, fill in (("plain", [{"type": "text", "text": "x"}, {"type": "buttons", "items": [{"label": "a", "on_click": {"on": "x"}}]}], True),
+                             ("flat", [{"type": "text", "text": "x"}, {"type": "buttons", "variant": "flat", "items": [{"label": "a", "on_click": {"on": "x"}}]}], False),
+                             ("left", [{"type": "text", "text": "x"}, {"type": "buttons", "align": "left", "items": [{"label": "a", "on_click": {"on": "x"}}]}], False),
+                             ("panes", [{"type": "pane", "span": 12}, {"type": "text", "text": "x"}, {"type": "buttons", "items": [{"label": "a", "on_click": {"on": "x"}}]}], False)):
+        w.ui.put_app(name, {"title": name, "on": {"x": {"do": []}}, "view": view}, "user")
+        wid = opened(page, w, name)
+        page.wait(f"document.querySelector('.win[data-win={wid}] button')")
+        assert page.eval(f"document.querySelector('.win[data-win={wid}] .wbody').classList.contains('fill')") is fill, name
