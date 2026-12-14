@@ -523,6 +523,12 @@ class Form(Vertical):
         self.post_message(Activate(self.ref, values=self.values()))
 
 
+def image_block(b, ref=None):
+    """An image block: a picture where the terminal draws them, else the notice."""
+    from . import tui_images  # late: it builds on this module
+    return tui_images.image_block(b, ref)
+
+
 def make_card(ev) -> Vertical:
     """The widgets of a `ui` event as one bordered card, for the transcript and the canvas alike. Raises on a payload it cannot show."""
     p, uid = ev.get("payload") or {}, ev.get("ui")
@@ -532,7 +538,7 @@ def make_card(ev) -> Vertical:
 
 
 BUILDERS = {"text": TextBlock, "display": Display, "meters": Meters, "chart": Chart, "buttons": Tiles, "table": Rows, "form": Form, "button": Btn,
-            "image": Notice, "html": Notice}
+            "image": image_block, "html": Notice}
 
 CSS = """
 .blk { width: 1fr; height: auto; }
