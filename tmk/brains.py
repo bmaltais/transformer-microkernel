@@ -50,6 +50,7 @@ import base64
 import codecs
 import contextlib
 import json
+import math
 import os
 import queue
 import random
@@ -96,7 +97,6 @@ class BrainError(RuntimeError):
     from `why`, so the cockpit just passes str(error)."""
 
     cancelled = False
-
 
 
 class Cancelled(BrainError):
@@ -146,6 +146,11 @@ def _content(prompt, images):
         {"type": "image_url", "image_url": {"url": f"data:{a.mime};base64,{_b64(a)}"}} for a in images]
 
 
+def _shown(text, key=None, limit=200):
+    """`text` as an error shows it: the key replaced first, then cut, so that a cut can never leave a part of the key."""
+    return (text.replace(key, "***") if key else text)[:limit]
+
+
 def _tell(on_event, kind, text):
     """Tell the sink what a brain is doing. A sink that raises never breaks a call: it only watches."""
     if on_event is not None and isinstance(text, str) and text:
@@ -155,7 +160,7 @@ def _tell(on_event, kind, text):
 
 def _usage_text(tokens_in, tokens_out, cost=None) -> str:
     """"3,912 in, 812 out, $0.012" from the figures a brain reported (anything that is not a number is left out), or ''."""
-    num = lambda v: v if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 else None
+    num = lambda v: v if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0 else None
     parts = [f"{int(n):,} {what}" for n, what in ((num(tokens_in), "in"), (num(tokens_out), "out")) if n is not None]
     if (c := num(cost)) is not None:
         parts.append(f"${c:.4f}" if c < 0.01 else f"${c:.3f}")
@@ -311,7 +316,7 @@ def _event(raw):
     """One line of stream-json output as a dict, or None."""
     try:
         ev = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):     # JSON nested too deep is no event
         return None
     return ev if isinstance(ev, dict) else None
 
@@ -538,27 +543,29 @@ class CommandBrain(Brain):
         return _run(self.argv, f"{system}\n\n{prompt}".encode(), cancel, self.timeout, self.name, on_chunk=watch).strip()
 
 
+STREAM_FACTOR = 64      # the raw bytes of a stream may be this many times MAX_RESPONSE_BYTES (about 280 bytes of events carry a token)
 NO_STREAM = (400, 404, 405, 415, 422, 501)     # what a server that does not know `stream: true` may answer: the question is asked once more without it
 
 
 class _SSE:
     """The server-sent events of one streamed chat completion, fed as the bytes come. It tells the sink the text and the thinking (`reasoning_content`
-    and `reasoning` deltas), keeps the assembled text, and notes whether the stream was finished (`[DONE]` or a `finish_reason`). `over`: the raw bytes or
-    the text passed `MAX_RESPONSE_BYTES`. `live` is set once the response is known to be a stream."""
+    or `reasoning` deltas: one of them), keeps the assembled text, and notes whether the answer was finished (`finished`: a `finish_reason` or `[DONE]`;
+    `done`: `[DONE]`, after which nothing is read). `over`: the answer (text and thinking) passed `MAX_RESPONSE_BYTES`, or the raw stream, an unfinished
+    line or one event passed its own, higher bound (STREAM_FACTOR times for the stream: events carry more than their text). `live` is set once the
+    response is known to be a stream. Any odd data (`choices` that is no list, a usage that is no number) is ignored."""
 
     def __init__(self, on_event):
-        self.on_event, self.live, self.over = on_event, False, False
+        self.on_event, self.live, self.over, self.done = on_event, False, False, False
         self.parts, self.size, self.raw, self.error, self.finished = [], 0, 0, "", False
-        self._held, self._data = b"", []
+        self._held, self._data, self._data_size = b"", [], 0
 
     def feed(self, chunk):
         self.raw += len(chunk)
-        if self.raw > MAX_RESPONSE_BYTES:
-            self.over = True
-            return
         *lines, self._held = (self._held + chunk).split(b"\n")
         for line in lines:
             self._line(line.rstrip(b"\r"))
+        if self.raw > STREAM_FACTOR * MAX_RESPONSE_BYTES or len(self._held) > MAX_RESPONSE_BYTES:
+            self.over = True
 
     def end(self):
         """The connection ended: what is held is the last line, and an event that no blank line closed."""
@@ -572,33 +579,38 @@ class _SSE:
             self._dispatch()
         elif line.startswith(b"data:"):
             self._data.append(line[5:].removeprefix(b" "))
+            self._data_size += len(line)
+            self.over = self.over or self._data_size > MAX_RESPONSE_BYTES
 
     def _dispatch(self):
-        data, self._data = b"\n".join(self._data).strip(), []
+        data, self._data, self._data_size = b"\n".join(self._data).strip(), [], 0
         if data == b"[DONE]":
-            self.finished = True
+            self.finished = self.done = True
             return
         ev = _event(data) if data else None
         if ev is None:
             return
         if isinstance(ev.get("error"), (dict, str)):
             err = ev["error"]
-            self.error = str(err.get("message") if isinstance(err, dict) else err)[:200]
+            self.error = str(err.get("message") if isinstance(err, dict) else err)
         usage = ev.get("usage")
         if isinstance(usage, dict):
             _tell(self.on_event, "usage", _usage_text(usage.get("prompt_tokens"), usage.get("completion_tokens")))
-        for choice in ev.get("choices") or ():
+        choices = ev.get("choices")
+        for choice in choices if isinstance(choices, list) else ():
             if not isinstance(choice, dict):
                 continue
             delta = choice.get("delta")
             delta = delta if isinstance(delta, dict) else {}
-            for key, kind in (("reasoning_content", "thinking"), ("reasoning", "thinking"), ("content", "text")):
-                if isinstance(delta.get(key), str) and delta[key]:
-                    _tell(self.on_event, kind, delta[key])
+            think = next((delta[k] for k in ("reasoning_content", "reasoning") if isinstance(delta.get(k), str) and delta[k]), "")
+            text = delta["content"] if isinstance(delta.get("content"), str) else ""
+            for kind, piece in (("thinking", think), ("text", text)):
+                if piece:
+                    _tell(self.on_event, kind, piece)
+                    self.size += len(piece)
                     if kind == "text":
-                        self.parts.append(delta[key])
-                        self.size += len(delta[key])
-                        self.over = self.over or self.size > MAX_RESPONSE_BYTES
+                        self.parts.append(piece)
+            self.over = self.over or self.size > MAX_RESPONSE_BYTES
             if choice.get("finish_reason"):
                 self.finished = True
 
@@ -642,23 +654,26 @@ class OpenAIBrain(Brain):
             if not key:
                 raise BrainError(f"{self.name}: environment variable {self.api_key_env} is not set")
 
+        deadline = time.monotonic() + self.timeout      # one for the request and its retry without `stream`
+
         def post(sse):
             body = json.dumps({"model": self.model, "stream": sse is not None, "messages": messages}).encode()
             headers = {"Content-Type": "application/json", "Accept": "text/event-stream" if sse is not None else "application/json",
                        "User-Agent": "tmk-brain/0.1"}
             if key:
                 headers["Authorization"] = "Bearer " + key
-            return self._post(body, headers, cancel, sse)
+            return self._post(body, headers, cancel, deadline, sse)
         sse = _SSE(on_event) if on_event is not None and self.sse else None
         status, raw = post(sse)
         if sse is not None and status in NO_STREAM:
-            self.sse, sse = False, None
+            sse = None
             status, raw = post(None)
+            if status == 200:
+                self.sse = False        # remembered only when the plain request worked: a server that is down says nothing of `stream`
         if 300 <= status < 400:
             raise BrainError(f"{self.name}: refusing to follow the HTTP {status} redirect from {self.where}")
         if status != 200:
-            snippet = raw.decode(errors="replace").strip()[:200]
-            raise BrainError(f"{self.name}: HTTP {status} from {self.where}: {snippet.replace(key, '***') if key else snippet}")
+            raise BrainError(f"{self.name}: HTTP {status} from {self.where}: {_shown(raw.decode(errors='replace').strip(), key)}")
         if sse is not None and sse.live:
             text = self._streamed(sse, key)
         else:
@@ -675,25 +690,31 @@ class OpenAIBrain(Brain):
     def _streamed(self, sse, key):
         """The text of a stream that was read to its end: an error the server sent, too much, or an end before the answer was whole is a BrainError."""
         if sse.error:
-            raise BrainError(f"{self.name}: {sse.error.replace(key, '***') if key else sse.error}")
+            raise BrainError(f"{self.name}: {_shown(sse.error, key)}")
         if sse.over:
             raise BrainError(f"{self.name}: answer is over {MAX_RESPONSE_BYTES} bytes")
         if not sse.finished:
             raise BrainError(f"{TRANSPORT} {self.name}: the stream ended before the answer was complete ({self.where})")
         return sse.text
 
-    def _post(self, body, headers, cancel, sse=None):
-        """(status, body). The request runs in a thread; cancel or the deadline shuts its socket down, which ends the call at
+    def _post(self, body, headers, cancel, deadline, sse=None):
+        """(status, body). The request runs in a thread; cancel or `deadline` shuts its socket down, which ends the call at
         once and tells the server to stop. A connect that hangs (host switched off) has no socket to shut: the thread is left to its
         own short timeout, and never sends. Error text names the exception class only, never its message. A 200 that is `text/event-stream`, asked
-        for with `sse`, is read in pieces into it (and its body is b"")."""
+        for with `sse`, is read in pieces into it (and its body is b"") up to its `[DONE]`; when the answer was finished (`finish_reason`) and only the
+        end of the connection is missing (the deadline, or a connection that broke), that answer stands."""
         u = urlsplit(self.url)
         conn = (HTTPSConnection if u.scheme == "https" else HTTPConnection)(u.hostname, u.port, timeout=min(CONNECT_TIMEOUT, self.timeout))
-        out, dropped = {}, threading.Event()
+        out, dropped, held = {}, threading.Event(), []
+
+        def streamed():
+            return sse is not None and sse.live and sse.finished
 
         def work():
+            r = None
             try:
                 conn.connect()
+                held.append(conn.sock)      # http.client forgets it after the headers of an HTTP/1.0 or `Connection: close` answer: this one is ours to cut
                 if dropped.is_set():
                     return conn.close()
                 conn.sock.settimeout(self.timeout)
@@ -701,36 +722,48 @@ class OpenAIBrain(Brain):
                 r = conn.getresponse()
                 if sse is not None and r.status == 200 and (r.getheader("Content-Type") or "").lower().startswith("text/event-stream"):
                     sse.live = True
-                    while (chunk := r.read1(65536)) and not sse.over:
+                    while not (sse.done or sse.over or dropped.is_set()) and (chunk := r.read1(65536)):
                         sse.feed(chunk)
                     sse.end()
                     out["res"] = (200, b"")
                 else:
                     out["res"] = (r.status, r.read(MAX_RESPONSE_BYTES + 1))
-            except (OSError, HTTPException) as e:
-                out["err"] = e
+            except Exception as e:      # noqa: BLE001  (whatever the server sent, this thread ends in a BrainError and not a KeyError of the caller)
+                if streamed():
+                    sse.end()
+                    out["res"] = (200, b"")
+                else:
+                    out["err"] = e
+            finally:
+                if r is not None:
+                    r.close()
 
         t = threading.Thread(target=work, daemon=True)
         t.start()
-        deadline = time.monotonic() + self.timeout
         while t.is_alive():
             t.join(_POLL)
             if t.is_alive() and (cancel.is_set() or time.monotonic() > deadline):
                 dropped.set()
-                try:
-                    if conn.sock:
-                        conn.sock.shutdown(socket.SHUT_RDWR)
-                except OSError:
-                    pass
+                for sock in held:
+                    try:
+                        sock.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
                 if cancel.is_set():
                     raise Cancelled(f"{self.name}: cancelled")
-                raise BrainError(f"{TRANSPORT} {self.name}: timed out after {self.timeout:g}s ({self.where})")
+                if not streamed():
+                    raise BrainError(f"{TRANSPORT} {self.name}: timed out after {self.timeout:g}s ({self.where})")
+                t.join(1)       # the answer was finished: only the end of the connection did not come
+                break
         conn.close()
         if "res" in out:
             return out["res"]
-        e = out["err"]
-        what = "timed out" if isinstance(e, TimeoutError) else "cannot reach it"
-        raise BrainError(f"{TRANSPORT} {self.name}: {what} ({self.where}): {e.__class__.__name__}")
+        e = out.get("err")
+        if e is None:       # the thread did not end after the deadline's cut
+            raise BrainError(f"{TRANSPORT} {self.name}: timed out after {self.timeout:g}s ({self.where})")
+        if not isinstance(e, (OSError, HTTPException)):     # it answered, and not with anything this can read
+            raise BrainError(f"{self.name}: cannot read its answer ({self.where}): {e.__class__.__name__}")
+        raise BrainError(f"{TRANSPORT} {self.name}: {'timed out' if isinstance(e, TimeoutError) else 'cannot reach it'} ({self.where}): {e.__class__.__name__}")
 
 
 _COMMON = {"name", "kind", "cost", "timeout", "local", "context"}

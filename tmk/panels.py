@@ -519,7 +519,7 @@ def _trace_call(p, c, width, now) -> list[Text]:
     lines = [_trace_head(p, c, now)]
     if c.status == "refused":
         return lines + _wrap(p, c.error, width, "warn", "  ")
-    lines.append(p(f"  > {clean(c.asked)} ({c.sent:,} chars sent)", "dim"))
+    lines.append(p(f"  > {clean(c.asked)} (prompt of {c.sent:,} chars)", "dim"))
     if c.thinking:
         rows, gone = _tail_lines(c.thinking, width, " " * 12, TRACE_LINES["thinking"] - (not live))
         lines += [p(f"  ... {c.thinking_cut + gone:,} characters earlier", "dim")] if c.thinking_cut + gone else []
@@ -527,6 +527,7 @@ def _trace_call(p, c, width, now) -> list[Text]:
     if c.parsed and not live:
         lines.append(p("  " + (clean(c.say) or "(no say)"), "fg"))
         lines += [Text.assemble(p("  → ", "dim"), p(clean(kind), "accent"), p(f" {clean(what)}".rstrip())) for kind, what in c.actions]
+        lines += [p(f"  ... and {c.actions_more} more action{'s' * (c.actions_more != 1)}", "dim")] if c.actions_more else []
     elif c.text:
         rows, gone = _tail_lines(c.text, width, "  ", TRACE_LINES["text"] if live else 3)
         lines += ([p(f"  ... {c.text_cut + gone:,} characters earlier", "dim")] if c.text_cut + gone else []) + [p(ln) for ln in rows]

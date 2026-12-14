@@ -219,11 +219,23 @@ def test_a_done_call_shows_its_say_one_line_per_action_the_usage_and_the_last_st
     plain = panels.trace_text(trace_calls(), 100, None, now=1_700_000_007.3).plain.split("\n")
     first = plain.index(next(ln for ln in plain if ln.startswith("claude · turn") and "3,912 in, 812 out, $0.012" in ln))
     body = plain[first:first + 24]
-    assert any(ln.startswith("  > make me a tool") and "chars sent)" in ln for ln in body)
+    assert any(ln.startswith("  > make me a tool") and "chars)" in ln and "prompt of" in ln for ln in body)
     assert "  Here it is" in body and "  → build rev" in body and "  → run rev abc" in body
     assert any("● build rev19" in ln and "✓ 0.4 s" in ln for ln in body) and any("✗" not in ln and "rev: error: expected" in ln for ln in plain)
     assert any("earlier steps" in ln for ln in body) and any(ln.startswith("  · compiling rev") for ln in plain)
     assert "{\"say\"" not in "\n".join(body)                              # parsed: the raw JSON gives way to the say and the actions
+
+
+def test_actions_beyond_the_kept_ones_are_counted_in_the_panel():
+    from tmk.brainlog import KEEP_ACTIONS, BrainLog
+    log = BrainLog()
+    cid = log.open("claude", "turn", 1, "Request: many")
+    log.finish(cid, "ok", say="done", actions=[("run", f"c{n}") for n in range(KEEP_ACTIONS + 1)])
+    assert "  ... and 1 more action" in panels.trace_text(log.snapshot(), 80, None, now=1.0).plain.split("\n")
+    log = BrainLog()
+    cid = log.open("claude", "turn", 1, "Request: many")
+    log.finish(cid, "ok", say="done", actions=[("run", f"c{n}") for n in range(KEEP_ACTIONS + 7)])
+    assert "  ... and 7 more actions" in panels.trace_text(log.snapshot(), 80, None, now=1.0).plain.split("\n")
 
 
 def test_a_failed_a_cancelled_and_a_refused_call_say_so_and_a_refused_one_has_no_prompt():

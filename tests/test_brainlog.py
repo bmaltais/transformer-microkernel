@@ -19,6 +19,32 @@ def test_a_call_keeps_what_it_was_asked_and_the_request_line_is_the_users():
     assert B.request_line("no marker here\nsecond") == "no marker here" and B.request_line("") == ""
 
 
+def test_a_parsed_answer_with_more_actions_than_are_kept_says_how_many_more():
+    log = BrainLog()
+    cid = log.open("b", "turn", 1, "Request: x")
+    log.finish(cid, "ok", say="s", actions=[("run", f"cmd{n}") for n in range(B.KEEP_ACTIONS + 5)])
+    (c,) = log.snapshot()
+    assert len(c.actions) == B.KEEP_ACTIONS and c.actions_more == 5
+
+
+def test_a_step_is_looked_at_only_for_a_turn_that_has_a_call_and_shows_a_line_scrubbed_before_it_is_cut():
+    log = BrainLog()
+    assert not log.watches(1) and not log.watches(0)
+    log.refused("b", "turn", 1, "no")
+    assert not log.watches(1)                                         # a refused call keeps no steps
+    log.open("b", "turn", 2, "Request: x")
+    assert log.watches(2) and not log.watches(1) and not log.watches(0)
+    hide = lambda t: t.replace("SECRET" * 20, "[secret]")
+    assert B.shown("\n  " + "x" * 190 + "SECRET" * 20 + "\nmore", hide) == "x" * 190 + "[secret]"          # a cut at 200 would have left part of it
+    assert len(B.shown("y" * 5000, hide)) == B.PREVIEW
+
+
+def test_the_request_of_a_prompt_is_what_follows_its_last_request_block():
+    assert B.request_of(f"Recent turns:\nuser: x\n\n{B.REQUEST}one\ntwo") == "one\ntwo"
+    assert B.request_of(f"{B.REQUEST}typed {B.REQUEST}inside") == f"typed {B.REQUEST}inside"
+    assert B.request_of("a prompt that is not the cockpit's") == "a prompt that is not the cockpit's"
+
+
 def test_the_ring_keeps_the_last_calls_and_ids_do_not_repeat():
     log = BrainLog(keep=3)
     ids = [log.open("b", "turn", n, f"Request: {n}") for n in range(1, 6)]

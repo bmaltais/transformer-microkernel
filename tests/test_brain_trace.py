@@ -9,6 +9,7 @@ import pytest
 from test_cockpit import FakeBrain, FakeRouter, FakeRuntime, reply, run
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from tmk import brainlog
 from tmk import cockpit as C
 from tmk import memory as M
 from tmk import policy as P
@@ -17,7 +18,8 @@ from tmk import userfs as U
 from tmk.actions import parse_reply
 from tmk.brainlog import CANCELLED, FAILED, OK, REFUSED
 from tmk.brains import BrainError, Cancelled
-from tmk.gate import Gate
+from tmk.gate import WITHHELD, Gate
+from tmk.security import VaultFull
 from tmk.store import DirStore
 
 SECRET = "Zq7Rk2" + "Lm9Xv4Tb8Wc3"        # 18 characters: the value of an environment variable the vault knows
@@ -34,6 +36,26 @@ class StreamBrain(FakeBrain):
             on_event("text", TEXT)
             on_event("usage", "5 in, 6 out")
         return super().ask(system, prompt, attachments, cancel)
+
+
+class Hooked(FakeBrain):
+    """Runs `hook(ck)` inside its call, on the turn's own thread, then answers: where a test makes the cockpit report a step."""
+
+    def __init__(self, name, replies, hook):
+        super().__init__(name, replies)
+        self.hook, self.ck = hook, None
+
+    def ask(self, system, prompt, attachments=(), cancel=None):
+        self.hook(self.ck)
+        return super().ask(system, prompt, attachments, cancel)
+
+
+def hooked(tmp_path, hook):
+    """A cockpit whose brain runs `hook(ck)` inside its call."""
+    brain = Hooked("claude", [reply(say="done")], hook)
+    ck, _ = make(tmp_path, brain)
+    brain.ck = ck
+    return ck
 
 
 @pytest.fixture
@@ -120,6 +142,15 @@ def test_the_sink_is_given_only_to_a_brain_that_streams_and_what_ask_returns_doe
     loud_call, quiet_call = gate.brainlog.snapshot()
     assert (loud_call.thinking, loud_call.usage, quiet_call.thinking) == (THINK, "5 in, 6 out", "")
     assert TEXT in loud_call.text
+
+
+def test_json_nested_too_deep_is_an_answer_that_does_not_parse_and_any_other_failure_of_parse_ends_the_call(gate):
+    ans = gate.ask(FakeBrain("b", ["[" * 200_000 + "]" * 200_000]), "s", "p", json.loads)         # a parse that lets the RecursionError out
+    assert ans.value is None and ans.problem
+    with pytest.raises(KeyError):
+        gate.ask(FakeBrain("b", ["x"]), "s", "p", lambda raw: {}["missing"])
+    deep, odd = gate.brainlog.snapshot()
+    assert (deep.status, odd.status) == (OK, FAILED) and odd.error == "'missing'"        # never left "running" for ever
 
 
 def test_a_call_cancelled_in_the_middle_and_one_that_timed_out_are_marked_and_what_streamed_stays(gate):
@@ -236,3 +267,75 @@ def test_the_prompt_of_a_trace_is_the_scrubbed_one_with_its_size_and_the_users_r
     (call,) = ck.brainlog.snapshot()
     sent = brain.calls[0][1]
     assert call.sent == len(sent) and SECRET not in sent and re.fullmatch(r"my password is \[secret-[^\]]+\]", call.asked)
+
+
+# ---- the steps, and what must never happen to a turn because of them --------------------------------------------------------------------
+def test_a_turn_with_no_call_in_the_trace_scrubs_nothing_for_it(tmp_path):
+    ck, rt = make(tmp_path, FakeBrain("claude", []))
+    rt.cmds.add("echo")
+    flagged = []
+    real = ck.gate.scrub
+    ck.gate.scrub = lambda text, flag=True: flagged.append(text) if not flag else real(text, flag)
+    assert ck.submit("echo no brain here")["ok"] and flagged == []
+    ck.close()
+
+
+def test_only_the_line_that_is_shown_is_scrubbed_and_a_secret_the_cut_would_split_is_still_hidden(tmp_path):
+    seen = []
+
+    def talk(ck):
+        real = ck.gate.scrub
+        ck.gate.scrub = lambda text, flag=True: seen.append(text) or real(text, flag)
+        ck._emit("output", record=False, text=("x" * 150 + SECRET + "\n") * 5000, cmd="")        # about 800 KB: one long line, then more
+    ck = hooked(tmp_path, talk)
+    assert ck.submit("go")["ok"]
+    (call,) = ck.brainlog.snapshot()
+    (label, _detail) = ((l, d) for _, l, d in call.steps).__next__()
+    assert SECRET not in label and "[secret-" in label                                 # the key sat across the cut at 200 characters
+    assert [len(t) for t in seen if len(t) > 1000] == [brainlog.SCAN]
+    ck.close()
+
+
+def test_a_full_vault_shows_the_withheld_marker_in_the_trace_and_never_sets_the_flag_of_the_turn(tmp_path):
+    def talk(ck):
+        real = ck.gate.vault.scrub
+
+        def full(text):
+            raise VaultFull
+        ck.gate.vault.scrub = full
+        ck._emit("output", record=False, text="some output", cmd="echo")
+        ck.gate.vault.scrub = real
+    ck = hooked(tmp_path, talk)
+    assert ck.submit("go")["ok"] and not ck.gate.withheld
+    assert ck.brainlog.snapshot()[0].steps[0][:2] == ("ok", WITHHELD)
+    assert not [e for e in ck.events() if "vault is full" in (e.get("text") or "")]
+    ck.close()
+
+
+def test_a_trace_that_breaks_cannot_break_a_turn(tmp_path):
+    def talk(ck):
+        def boom(*a, **k):
+            raise RuntimeError("the trace broke")
+        ck.gate.brainlog.step = boom
+        ck._emit("error", text="an error")
+    ck = hooked(tmp_path, talk)
+    assert ck.submit("go")["ok"] and [e["text"] for e in ck.events() if e["type"] == "say"] == ["done"]
+    ck.close()
+
+
+def test_an_event_from_another_thread_is_no_step_of_the_turn(tmp_path):
+    class Blocks(FakeBrain):
+        def ask(self, system, prompt, attachments=(), cancel=None):
+            self.asked.set()
+            cancel.wait(5)
+            raise Cancelled("claude: cancelled")
+    brain = Blocks("claude", [])
+    ck, _ = make(tmp_path, brain)
+    t = threading.Thread(target=lambda: ck.submit("wait for it"))
+    t.start()
+    assert brain.asked.wait(5)
+    ck._emit("error", text="said from another thread")                    # the idle loop, a window: not the turn's own
+    ck.cancel()
+    t.join(10)
+    assert not t.is_alive() and not [s for s in ck.brainlog.snapshot()[0].steps if "another thread" in s[1]]
+    ck.close()

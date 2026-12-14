@@ -931,7 +931,7 @@ def test_trace_opens_while_a_turn_runs_and_other_lines_are_still_refused():
     run(go())
 
 
-def test_trace_with_an_argument_or_pasted_goes_the_normal_way_to_the_cockpit():
+def test_trace_with_an_argument_goes_the_normal_way_to_the_cockpit():
     async def go():
         fc = traced()
         async with session(fc) as (app, pilot):

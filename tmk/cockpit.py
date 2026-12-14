@@ -55,8 +55,9 @@ from . import netaccess as NA
 from . import policy as P
 from .actions import TOOL_NAME, UI_KINDS, Action, parse_reply
 from .assoc import distinctive, looks_like_secret, mentions, order_by_relevance, words
+from .brainlog import REQUEST, shown
 from .brains import TRANSPORT, BrainError, classify_task
-from .conversation import REQUEST, UNFINISHED, Conversation
+from .conversation import UNFINISHED, Conversation
 from .gate import Gate, defang, full_events
 from .gate import _show as gate_show
 from .gate import clip as _clip
@@ -578,7 +579,8 @@ class Cockpit:
             if type_ == "say" and (talk := self._talks.get(fields.get("brain"))) is not None:
                 talk.know([entry])      # a brain's own words are in its conversation already
         if self._turn_thread == threading.get_ident():
-            self._trace_step(type_, fields)
+            with contextlib.suppress(Exception):    # the trace only watches: it can never break a turn
+                self._trace_step(type_, fields)
         for fn in subs:
             with contextlib.suppress(Exception):   # a broken frontend must not break the turn or the other frontends
                 fn(ev)
@@ -586,8 +588,11 @@ class Cockpit:
 
     def _trace_step(self, type_, fields):
         """A turn's own event is a step of the brain call it follows, for the brain trace (`gate.brainlog`, memory only): an output ran, an error
-        failed, a status is a note. What it holds is scrubbed first: the trace shows no secret a line or a kernel printed."""
-        text = fields.get("text") if isinstance(fields.get("text"), str) else ""
+        failed, a status is a note. Only a turn that has a call in the trace is looked at, and only the line shown is scrubbed, without `gate.withheld`
+        (a full vault shows "[withheld ...]" here; telling the user is the turn's own business)."""
+        log, text = self.gate.brainlog, fields.get("text") if isinstance(fields.get("text"), str) else ""
+        if not log.watches(self._turn):
+            return
         if type_ == "output":
             kind, label, took = "ok", fields.get("cmd") or text, fields.get("seconds")
             detail = f"{took:.1f} s" if isinstance(took, (int, float)) and not isinstance(took, bool) and took else ""
@@ -595,7 +600,7 @@ class Cockpit:
             kind, label, detail = "err" if type_ == "error" else "note", text, ""
         else:
             return
-        self.gate.brainlog.step(self._turn, kind, self.gate.scrub(label), self.gate.scrub(detail))
+        log.step(self._turn, kind, shown(label, lambda t: self.gate.scrub(t, flag=False)), detail)
 
     def _status(self, text, **fields):
         self._emit("status", text=text, **fields)

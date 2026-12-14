@@ -20,6 +20,8 @@ KEEP_CALLS = 20                 # calls the ring keeps
 THINK_CHARS, TEXT_CHARS = 1500, 3000    # characters kept of a call's thinking and of its streamed text (the tail)
 KEEP_STEPS, KEEP_ACTIONS = 40, 12       # steps and parsed actions kept per call
 PREVIEW = 200                   # characters of the request, of a step and of an error kept
+SCAN = 2000                     # characters of a step's text that are looked at for the line it shows
+REQUEST = "Request: "           # the cockpit's prompt ends with a blank line, this and the user's words; a recap quotes what follows it
 RUNNING, OK, FAILED, CANCELLED, REFUSED = "running", "ok", "failed", "cancelled", "refused"
 
 
@@ -31,7 +33,7 @@ class Call:
     brain: str
     started: float
     asked: str = ""         # the request, one line (the prompt itself is not kept)
-    sent: int = 0           # characters of the scrubbed prompt that went out
+    sent: int = 0           # characters of the scrubbed prompt of this call (the system text and the conversation's record are not in it)
     status: str = RUNNING
     seconds: float = 0.0
     thinking: str = ""
@@ -41,22 +43,34 @@ class Call:
     usage: str = ""
     error: str = ""
     say: str = ""           # first line of the parsed answer's say
-    actions: tuple = ()     # (kind, summary) of each action of the parsed answer
+    actions: tuple = ()     # (kind, summary) of each action of the parsed answer, the first KEEP_ACTIONS
+    actions_more: int = 0   # the actions after those
     parsed: bool = False
     steps: list = field(default_factory=list)   # (kind "ok" | "err" | "note", label, detail): what the cockpit reports for this call's turn
     steps_cut: int = 0
 
 
+def request_of(prompt) -> str:
+    """What the user asked, from a prompt of the cockpit: the text after its last blank line and "Request: " (a typed line holds no blank
+    line, so a "Request: " inside it does not cut it), else the prompt."""
+    _, found, tail = ("\n\n" + str(prompt)).rpartition("\n\n" + REQUEST)
+    return tail if found else str(prompt)
+
+
 def request_line(prompt) -> str:
-    """The user's request in a cockpit prompt, as one line: what follows its last "Request: " block, else the first line."""
-    _, found, tail = ("\n\n" + str(prompt)).rpartition("\n\nRequest: ")
-    return one_line(tail if found else prompt, PREVIEW)
+    """The user's request in a cockpit prompt, as one line."""
+    return one_line(request_of(prompt), PREVIEW)
 
 
 def one_line(text, limit=PREVIEW) -> str:
     """The first non-blank line of `text`, cut at `limit` characters."""
     line = next((ln.strip() for ln in str(text).splitlines() if ln.strip()), "")
     return line if len(line) <= limit else line[:limit - 1] + "…"
+
+
+def shown(text, scrub) -> str:
+    """The line of `text` a step shows. The first SCAN characters are scrubbed whole and only then cut to a line, so no cut can split a secret."""
+    return one_line(scrub(str(text)[:SCAN]))
 
 
 def action_line(action) -> tuple:
@@ -108,10 +122,18 @@ class BrainLog:
                 return
             self.version += 1
 
+    def _of_turn(self, turn):
+        return next((c for c in reversed(self._calls) if c.turn == turn and c.status != REFUSED), None) if turn else None
+
+    def watches(self, turn) -> bool:
+        """`turn` has a call here: a step of it will be kept (so its text is worth scrubbing)."""
+        with self._lock:
+            return self._of_turn(turn) is not None
+
     def step(self, turn, kind, label, detail=""):
         """The cockpit reports a step of `turn` (an action ran, a check passed or failed): it goes to that turn's newest call. Already scrubbed."""
         with self._lock:
-            call = next((c for c in reversed(self._calls) if c.turn == turn and c.status != REFUSED), None) if turn else None
+            call = self._of_turn(turn)
             if call is None:
                 return
             call.steps.append((kind, one_line(label), one_line(detail)))
@@ -131,7 +153,7 @@ class BrainLog:
             if text and not call.text and not call.text_cut:
                 call.text, call.text_cut = _tail("", 0, text, TEXT_CHARS)
             if say is not None:
-                call.parsed, call.say, call.actions = True, one_line(say), tuple(actions[:KEEP_ACTIONS])
+                call.parsed, call.say, call.actions, call.actions_more = True, one_line(say), tuple(actions[:KEEP_ACTIONS]), max(len(actions) - KEEP_ACTIONS, 0)
             self.version += 1
 
     def clear(self):

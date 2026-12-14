@@ -8,7 +8,7 @@ import time
 
 import pytest
 from fake_claude import alive
-from fake_http import sse
+from fake_http import BREAK, CUT, PING, sse
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tmk import brains
@@ -222,6 +222,26 @@ def test_a_command_brain_cancelled_or_timed_out_in_the_middle_of_its_output():
     assert str(e.value).startswith(brains.TRANSPORT) and "timed out" in str(e.value)
 
 
+def test_whatever_ends_a_command_early_the_whole_group_is_killed(tmp_path):
+    """Not a cancel and not the deadline, which kill by themselves: something else raises in the wait loop, and the `finally` of `_run` still kills the group."""
+    class Broken:
+        def is_set(self):
+            raise RuntimeError("the caller's event broke")
+    pids = tmp_path / "pids"
+    slow = CommandBrain("slow", f"sh -c 'echo $$ > {pids}; sleep 30 & echo $! >> {pids}; printf start; wait'", timeout=30)
+    with pytest.raises(RuntimeError, match="event broke"):
+        slow.ask(SYSTEM, "q", on_event=Sink(), cancel=Broken())
+    shell, child = map(int, pids.read_text().split())
+
+    def gone(pid):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        return False
+    until(lambda: gone(shell) and gone(child), "the shell and the sleep it started are still running")
+
+
 def test_a_big_fast_output_is_returned_whole_and_told_in_bounded_pieces(tmp_path):
     big = "x" * 3_000_000
     script = tmp_path / "big.py"
@@ -331,6 +351,125 @@ def test_the_deadline_in_the_middle_of_a_stream_is_a_transport_timeout(server):
     with pytest.raises(BrainError) as e:
         brain(server, timeout=1).ask(SYSTEM, "q", on_event=Sink())
     assert time.monotonic() - started < 4 and str(e.value).startswith(brains.TRANSPORT) and "timed out" in str(e.value)
+
+
+@pytest.mark.parametrize("chunked", [False, True], ids=["http10", "http11-chunked"])
+@pytest.mark.parametrize("how", ["cancel", "timeout", "timeout-while-it-talks"])
+def test_cancel_and_the_deadline_cut_the_connection_and_the_server_sees_it(server, chunked, how):
+    """HTTP/1.0 and `Connection: close` answers make http.client forget `conn.sock` after the headers: the brain shuts down the socket it connected.
+    The last case never goes quiet, so the socket's own timeout never fires: only the deadline ends it."""
+    server.chunked, server.reply = chunked, lambda body: (200, [*sse("half", done=False), *(PING if how.endswith("talks") else [CUT])])
+    sink, started = Sink(), time.monotonic()
+    with pytest.raises(Cancelled if how == "cancel" else BrainError) as e:
+        brain(server, timeout=20 if how == "cancel" else 1).ask(SYSTEM, "q", on_event=sink, cancel=delayed_cancel(0.6) if how == "cancel" else None)
+    assert server.cut.wait(3), "the server never saw the connection cut: it would go on generating"
+    assert time.monotonic() - started < 4 and sink.of("text") == "half"
+    assert how == "cancel" or (str(e.value).startswith(brains.TRANSPORT) and "timed out" in str(e.value))
+
+
+def test_a_server_that_holds_the_connection_open_after_done_does_not_hold_the_answer(server):
+    server.reply = lambda body: (200, [*sse("whole"), CUT])
+    started = time.monotonic()
+    assert brain(server, timeout=20).ask(SYSTEM, "q", on_event=Sink()) == "whole" and time.monotonic() - started < 3
+    assert server.cut.wait(3), "the connection (and its fd) was left open after the answer"
+
+
+@pytest.mark.parametrize("chunked", [False, True], ids=["http10", "http11-chunked"])
+def test_a_finished_answer_stands_when_only_the_end_of_the_connection_is_missing(server, chunked):
+    done = [{"choices": [{"delta": {"content": "whole"}, "finish_reason": "stop"}]}]
+    server.chunked, server.reply = chunked, lambda body: (200, [*sse(*done, done=False), *PING])
+    started = time.monotonic()
+    assert brain(server, timeout=1).ask(SYSTEM, "q", on_event=Sink()) == "whole"          # the deadline passes: usage may follow a finish_reason, nothing did
+    assert 0.8 < time.monotonic() - started < 4 and server.cut.wait(3)
+
+
+def test_a_finished_answer_stands_when_the_connection_breaks_before_done(server):
+    server.chunked = True
+    server.reply = lambda body: (200, [*sse({"choices": [{"delta": {"content": "whole"}, "finish_reason": "stop"}]}, done=False), BREAK])
+    assert brain(server).ask(SYSTEM, "q", on_event=Sink()) == "whole"
+    server.reply = lambda body: (200, [*sse("half", done=False), BREAK])                  # no finish_reason: that is still an error
+    with pytest.raises(BrainError, match="cannot reach it"):
+        brain(server).ask(SYSTEM, "q", on_event=Sink())
+
+
+def test_a_stream_of_many_small_events_is_no_oversized_answer(server):
+    """About 280 bytes of events per token: 10,000 of them are 2.8 MB on the wire and 10,000 characters of answer."""
+    pad = "p" * 190
+    one = b"data: " + json.dumps({"id": "x", "model": "m", "choices": [{"index": 0, "delta": {"content": "t"}, "pad": pad}]}).encode() + b"\n\n"
+    assert 270 < len(one) < 290
+    server.reply = lambda body: (200, [one * 10_000, b"data: [DONE]\n\n"])
+    assert brain(server).ask(SYSTEM, "q", on_event=Sink()) == "t" * 10_000
+
+
+def test_the_limits_hold_for_thinking_a_long_line_and_a_long_event(server, monkeypatch):
+    monkeypatch.setattr(brains, "MAX_RESPONSE_BYTES", 2000)
+    server.reply = lambda body: (200, sse(*([{"choices": [{"delta": {"reasoning_content": "z" * 100}}]}] * 30), "ok"))
+    with pytest.raises(BrainError, match="over 2000 bytes"):          # thinking counts with the text
+        brain(server).ask(SYSTEM, "q", on_event=Sink())
+    server.reply = lambda body: (200, [b": " + b"c" * 3000, 0.01, b"\n"])        # a line with no end
+    with pytest.raises(BrainError, match="over 2000 bytes"):
+        brain(server).ask(SYSTEM, "q", on_event=Sink())
+    server.reply = lambda body: (200, [b"data: x\n" * 400, b"\n"])               # an event that never closes
+    with pytest.raises(BrainError, match="over 2000 bytes"):
+        brain(server).ask(SYSTEM, "q", on_event=Sink())
+
+
+def test_the_key_is_replaced_before_an_error_text_is_cut(server, monkeypatch):
+    key = "sk-" + "k" * 40
+    monkeypatch.setenv("LOCAL_KEY", key)
+    server.reply = lambda body: (200, sse({"error": {"message": "x" * 180 + key}}, done=False))
+    with pytest.raises(BrainError) as e:
+        brain(server, api_key_env="LOCAL_KEY").ask(SYSTEM, "q", on_event=Sink())
+    assert "kkkk" not in str(e.value) and "x" * 180 + "***" in str(e.value)
+    server.reply = (500, {"error": "y" * 180 + key})
+    with pytest.raises(BrainError, match="HTTP 500") as e:
+        brain(server, api_key_env="LOCAL_KEY").ask(SYSTEM, "q")
+    assert "kkkk" not in str(e.value) and "y" * 180 + "***" in str(e.value)
+
+
+def test_a_refusal_of_stream_is_remembered_only_when_the_plain_request_worked_and_shares_the_deadline(server):
+    server.reply = lambda body: (400, {"error": "no"}) if body["stream"] else (500, {"error": "down"})
+    b = brain(server)
+    with pytest.raises(BrainError, match="HTTP 500"):
+        b.ask(SYSTEM, "q", on_event=Sink())
+    assert b.sse                                                    # the server was down, not unable to stream
+    server.hold = 0.8
+    b = brain(server, timeout=1)
+    server.reply = lambda body: (400, {"error": "no"}) if body["stream"] else (200, {"choices": [{"message": {"content": "late"}}]})
+    started = time.monotonic()
+    with pytest.raises(BrainError, match="timed out"):             # 0.8 s for the first request leaves 0.2 s of the one second for the retry
+        b.ask(SYSTEM, "q", on_event=Sink())
+    assert time.monotonic() - started < 1.6 and b.sse
+
+
+@pytest.mark.parametrize("odd", [{"choices": 5}, {"choices": "x"}, {"choices": [5, None, {"delta": 3}]}, {"usage": {"prompt_tokens": float("inf"), "completion_tokens": float("nan")}},
+                                 {"usage": 7}, {"error": 5}])
+def test_odd_server_data_is_ignored_and_the_answer_stands(server, odd):
+    server.reply = lambda body: (200, sse("fine", odd))
+    sink = Sink()
+    assert brain(server).ask(SYSTEM, "q", on_event=sink) == "fine" and sink.of("text") == "fine" and sink.of("usage") == ""
+
+
+def test_a_deeply_nested_event_is_ignored(server):
+    server.reply = lambda body: (200, [b"data: " + b"[" * 100_000 + b"\n\n", *sse("fine")])
+    assert brain(server).ask(SYSTEM, "q", on_event=Sink()) == "fine"
+
+
+def test_a_plain_answer_of_the_wrong_shape_and_a_crash_in_the_reader_are_brain_errors(server, monkeypatch):
+    server.reply = (200, {"choices": 5})
+    with pytest.raises(BrainError, match="not a chat completion"):
+        brain(server).ask(SYSTEM, "q")
+    monkeypatch.setattr(brains._SSE, "feed", lambda self, chunk: 1 / 0)
+    server.reply = lambda body: (200, sse("a"))
+    with pytest.raises(BrainError, match="cannot read its answer .*ZeroDivisionError") as e:
+        brain(server).ask(SYSTEM, "q", on_event=Sink())
+    assert not str(e.value).startswith(brains.TRANSPORT)
+
+
+def test_one_of_reasoning_and_reasoning_content_is_shown(server):
+    server.reply = lambda body: (200, sse({"choices": [{"delta": {"reasoning_content": "same", "reasoning": "same"}}]}, "a"))
+    sink = Sink()
+    assert brain(server).ask(SYSTEM, "q", on_event=sink) == "a" and sink.of("thinking") == "same"
 
 
 def test_a_conversation_with_an_http_brain_streams_and_records_the_answer(server):

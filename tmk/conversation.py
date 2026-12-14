@@ -24,11 +24,11 @@ import threading
 from collections import deque
 from dataclasses import dataclass
 
+from .brainlog import request_of
 from .brains import TRANSPORT, BrainError, Cancelled, sink_args
 from .gate import clip
 from .security import Trust
 
-REQUEST = "Request: "           # the cockpit's prompt ends with a blank line, this and the user's words; a recap quotes what follows it
 BYTES_PER_TOKEN = 3
 IMAGE_TOKENS = 1600
 REQUEST_CHARS, ANSWER_CHARS, RECAP_CHARS = 300, 400, 6000      # one request and one answer in a recap, and the recap
@@ -57,13 +57,6 @@ class Exchange:
 
 def _line(**parts):
     return json.dumps(parts, ensure_ascii=False)
-
-
-def _request(prompt):
-    """What the user asked, from a prompt of the cockpit: the text after its last blank line and "Request: " (a typed line holds no blank
-    line, so a "Request: " inside it does not cut it)."""
-    _, found, tail = ("\n\n" + prompt).rpartition("\n\n" + REQUEST)
-    return tail if found else prompt
 
 
 class Conversation:
@@ -149,7 +142,7 @@ class Conversation:
         recap, up to RECAP_CHARS. Pictures are dropped (the recap says so). The process ends and the next one starts from `system`. What the
         brain has seen of the recent turns is forgotten: the recap holds no kernel output. `unfinished` stays: the recap does not tell it."""
         old = [row for row in self.recap.splitlines() if row != _PICTURES]
-        rows = old + [_line(user=clip(self.scrub(_request(e.prompt)), REQUEST_CHARS), assistant=clip(self.scrub(e.answer), ANSWER_CHARS))
+        rows = old + [_line(user=clip(self.scrub(request_of(e.prompt)), REQUEST_CHARS), assistant=clip(self.scrub(e.answer), ANSWER_CHARS))
                       for e in self.exchanges]
         if self.images() or _PICTURES in self.recap.splitlines():
             rows.append(_PICTURES)

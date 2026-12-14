@@ -357,6 +357,19 @@ def test_sleep_asks_the_brain_the_router_puts_first_and_says_what_it_learned_in_
     assert len(first.calls) == 3 and second.calls == []
 
 
+def test_a_sleep_pass_shows_in_the_trace_with_the_turn_of_a_typed_sleep_and_none_when_idle(mk):
+    brain = FakeBrain("b", [reply(run("ls"))] * 3)
+    ck, _ = mk(brain)
+    for _ in range(2):
+        ck.submit(LINE)
+    ck.submit(":sleep")
+    typed = ck._turn
+    brain.replies.append(reply(say=""))
+    ck._sleep_ask("p", threading.Event(), "b")                       # the idle loop asks outside a turn
+    assert [(c.label, c.turn) for c in ck.brainlog.snapshot()] == [("turn", 1), ("turn", 2), ("sleep", typed), ("sleep", 0)]
+    ck.close()
+
+
 def test_a_sleep_with_nothing_to_do_says_so(mk):
     ck, rt = mk(FakeBrain("b", []))
     assert ck.submit(":sleep")["ok"] and texts(ck)[-1].startswith("sleep: nothing learned")

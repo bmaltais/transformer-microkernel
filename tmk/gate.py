@@ -146,12 +146,13 @@ class Gate:
         return [n for d in (self.labels, self.doc_labels, self.names) if d is not None and (n := d.note)]
 
     # ---- to a brain ---------------------------------------------------------------------------------------------------
-    def scrub(self, text) -> str:
-        """The text with every secret behind a placeholder. Fails closed: past the vault's size the text is withheld."""
+    def scrub(self, text, flag=True) -> str:
+        """The text with every secret behind a placeholder. Fails closed: past the vault's size the text is withheld (and `withheld` says so, unless `flag`
+        is False: the trace's text is not a text a brain gets, so the user is not told about it)."""
         try:
             return self.vault.scrub(str(text))
         except VaultFull:
-            self.withheld = True
+            self.withheld = self.withheld or flag
             return WITHHELD
 
     def credential(self, *texts) -> bool:
@@ -205,17 +206,17 @@ class Gate:
         sink = {"on_event": lambda kind, piece: log.event(call, kind, piece)} if getattr(target, "streams", False) else {}
         try:
             raw = target.ask(system, text, files, cancel=cancel, **sink)
-        except BaseException as e:
+            try:
+                value = parse(raw)
+                reply = isinstance(value, Reply)
+                log.finish(call, OK, raw, say=value.say if reply else None, actions=[action_line(a) for a in value.actions] if reply else ())
+                return Answer(raw, self.restore(value) if restore else value, "")
+            except (ValueError, RecursionError) as e:      # ActionError is one ValueError; JSON nested too deep is no answer either
+                log.finish(call, OK, raw)
+                return Answer(raw, None, str(e))
+        except BaseException as e:      # a call that ends any other way is never left "running" in the trace
             log.finish(call, CANCELLED if getattr(e, "cancelled", False) else FAILED, error=self.scrub(e) if isinstance(e, Exception) else type(e).__name__)
             raise
-        try:
-            value = parse(raw)
-            reply = isinstance(value, Reply)
-            log.finish(call, OK, raw, say=value.say if reply else None, actions=[action_line(a) for a in value.actions] if reply else ())
-            return Answer(raw, self.restore(value) if restore else value, "")
-        except ValueError as e:      # ActionError is one
-            log.finish(call, OK, raw)
-            return Answer(raw, None, str(e))
 
     def restore(self, value):
         """A parsed answer with its placeholders put back: a Reply is checked again (restore_reply), a text or a JSON value is not."""
