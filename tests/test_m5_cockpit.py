@@ -81,7 +81,7 @@ class Evolution:
     def __init__(self):
         self.requests, self.undone, self.block, self.started = [], [], False, threading.Event()
         self.result = E.Result(True, [{"brain": "scripted", "verdict": "won", "why": "", "tokens": 90, "seconds": 0.5, "digest": "ab12"}], "ok", "Evolution of dice: won")
-        self.table = [{"run": 1, "time": 0, "tool": "dice", "brain": "scripted", "verdict": "won", "tokens": 90, "digest": "ab12", "promoted": True, "live": True}]
+        self.table = [{"run": 1, "time": 0, "tool": "dice", "brain": "scripted", "verdict": "won", "tokens": 90, "digest": "ab12", "live": True}]
 
     def run(self, request, cancel, status=None):
         self.requests.append(request)
@@ -957,7 +957,7 @@ def test_evolve_with_scripted_brains_installs_the_cheaper_tool_and_devolve_puts_
         fast_tokens = next(e["tokens"] for e in reversed(ck.events()) if e["type"] == "output" and e["cmd"] == "lines /home/a.txt")
         assert fast_tokens < slow_tokens * 0.95 and "lines" in ck.complete("li") and "lines" in ck.layers()["tools"]
         assert ck.submit(":evolution")["ok"] and "in use" in texts(ck)[-1]
-        assert ck.submit(":devolve")["ok"] and "took back change" in texts(ck)[-1] and rt.tool_entries() == before
+        assert ck.submit(":devolve")["ok"] and "is back as it was before change" in texts(ck)[-1] and rt.tool_entries() == before
         assert ck.submit(LINE)["ok"] and len(chat.calls) == 3 and "3 lines" in texts(ck)[-1] and "lines" in ck.complete("li")
         assert texts_before == texts(ck)[:len(texts_before)]
     finally:

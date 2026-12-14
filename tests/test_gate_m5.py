@@ -444,7 +444,7 @@ def test_4_evo_says_what_it_offers_and_holds_no_text_a_user_typed(ar):  # noqa: 
     man = MF.describe(L.read_head(path))
     assert [(c.name, c.example) for c in man.capabilities] == [("evolution", ":evolution"), ("devolve", ":devolve NAME")] and man.summary == E.SUMMARY
     assert b"zebra" not in L.read_head(path).manifest and b"tally" not in L.read_head(path).manifest
-    assert "took back change" in ar.ev.devolve("lines")
+    assert "is back as it was" in ar.ev.devolve("lines")
     assert MF.describe(L.read_head(path)).capabilities == man.capabilities
 
 
@@ -478,7 +478,7 @@ def test_5_a_candidate_is_built_by_its_brain_with_the_usage_of_the_tool_it_repla
     ar.rt.entries[0]["usage"] = "lines FILE"
     assert ar.run("lines", EvoBrain("claude", fenced(GOOD))).promoted
     assert ("lines", "lines FILE", "brain:claude") in ar.w.authors and ("brain:claude", "evolved the tool lines") in ar.w.swaps
-    assert "took back change" in ar.ev.devolve("lines") and ar.w.swaps[-1] == ("user", "took back change 2: evolved the tool lines")
+    assert "is back as it was" in ar.ev.devolve("lines") and ar.w.swaps[-1] == ("user", "put the tool lines back as it was before change 2")
     assert ar.live()[0]["source"] == INCUMBENT
 
 
