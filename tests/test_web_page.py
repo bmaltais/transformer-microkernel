@@ -946,6 +946,9 @@ def test_a_big_paste_is_a_token_that_goes_out_in_full_and_a_small_one_keeps_its_
     load(page, ui)
     paste(page, "a\r\nb\rc")
     assert val(page) == "a\nb\nc" and "Pasted" not in val(page)
+    page.eval(prompt_js("document.execCommand('undo')"))
+    assert val(page) == "", "Ctrl+Z takes a paste back"
+    paste(page, "a\r\nb\rc")
     put(page, "see ")
     paste(page, LOG)
     assert val(page) == "see [Pasted text #1 +11 lines]"
