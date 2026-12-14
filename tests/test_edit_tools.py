@@ -84,7 +84,7 @@ def swaps(monkeypatch):
     """One item for every swap a call makes."""
     n = []
     real = Runtime._swap
-    monkeypatch.setattr(Runtime, "_swap", lambda self, *a: n.append(1) or real(self, *a))
+    monkeypatch.setattr(Runtime, "_swap", lambda self, *a, **k: n.append(1) or real(self, *a, **k))
     return n
 
 
@@ -150,10 +150,12 @@ def test_a_rebuild_replaces_in_place_and_a_group_of_builds_and_a_rename_compiles
 def test_a_failing_compile_a_failing_gate_and_a_failing_post_each_change_nothing(rt, start, monkeypatch, swaps):
     _reset(rt, start)
     rt._sync()
-    before, entries, weights = _files(rt.state.path), rt.tool_entries(), _weights(rt)
+    def files():      # history.tmk is compared by its changes: a swap written ahead and dropped leaves no change, but its manifest counts the writes
+        return {k: v for k, v in _files(rt.state.path).items() if k != "history.tmk"}, rt.history.changes()
+    before, entries, weights = files(), rt.tool_entries(), _weights(rt)
 
     def unchanged():
-        assert rt.tool_entries() == entries and _weights(rt) == weights and _files(rt.state.path) == before
+        assert rt.tool_entries() == entries and _weights(rt) == weights and files() == before
         _alive(rt)
     swaps.clear()
     bad_c = rt.edit_tools([("remove", "keep"), ("build", "htop", "int htop() { return nothere; }")])      # tc refuses it

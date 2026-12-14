@@ -1,4 +1,5 @@
 import pathlib
+
 """Milestone 2 (Issue #7): layer-typed TMK2 container, sparse user-fs.tmk overlay in a --state-dir outside the repo,
 :sync / clean-exit write-back, --boot-checkpoint interaction, and base-ABI upgrade auto-rebuild of /src/*.c."""
 import hashlib
@@ -11,10 +12,10 @@ import sys
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk import layers as L  # noqa: E402
-from tmk import userfs as U  # noqa: E402
-from tmk.kernel import BUILD, KERNEL_BIN, KERNEL_TXT, ROOT  # noqa: E402
-from tmk.runner import ENGINE  # noqa: E402
+from tmk import layers as L
+from tmk import userfs as U
+from tmk.kernel import BUILD, KERNEL_BIN, KERNEL_TXT, ROOT
+from tmk.runner import ENGINE
 
 HAVE_ENGINE = os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)
 needs_engine = pytest.mark.skipif(not HAVE_ENGINE, reason="run ./build.sh first")
@@ -129,8 +130,8 @@ def test_corrupt_userfs_falls_back_to_rollback_slot(tmp_path):
     assert fs.files() == {"/etc/memory": b"gen1\n"} and "rollback slot" in warn
     assert any(".corrupt-" in f for f in os.listdir(st.path))              # the bad file is kept for inspection
     for s in st.slot_files(U.FS_NAME):
-        open(s, "wb").write(b"garbage")
-    open(st.fs_path, "wb").write(b"TMK2junk")
+        pathlib.Path(s).write_bytes(b"garbage")
+    pathlib.Path(st.fs_path).write_bytes(b"TMK2junk")
     fs, warn = U.load_userfs(st)
     assert fs.entries == {} and "empty" in warn
     with pytest.raises(L.LayerError):
@@ -139,9 +140,9 @@ def test_corrupt_userfs_falls_back_to_rollback_slot(tmp_path):
 
 # ------------------------------------------------------------------ 3/4/6. live persistence, isolation, checkpoint
 def _repo_fingerprint():
-    files = {f: hashlib.sha256(open(os.path.join(BUILD, f), "rb").read()).hexdigest()
+    files = {f: hashlib.sha256(pathlib.Path(BUILD, f).read_bytes()).hexdigest()
              for f in sorted(os.listdir(BUILD)) if f.startswith("microkernel.")}
-    st = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"], cwd=ROOT, capture_output=True, text=True).stdout
+    st = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"], cwd=ROOT, capture_output=True, text=True, check=False).stdout
     return files, st
 
 
@@ -157,7 +158,7 @@ def test_live_sync_restart_isolation_and_boot_checkpoint(tmp_path, monkeypatch):
     monkeypatch.setenv("TMK_BOOT_CHECKPOINT", "1")
     sd = str(tmp_path / "state")
     before = _repo_fingerprint()
-    out = lambda sh, ln: strip_echo(sh.run(ln)["stdout"])  # noqa: E731
+    out = lambda sh, ln: strip_echo(sh.run(ln)["stdout"])
     with LiveShell(state_dir=sd) as sh:
         assert sh.boot["checkpoint"] == "saved" and sh.mounted["entries"] == 0
         for ln in ("mkdir /src; mkdir /src/builtins; mkdir /etc; mkdir /home/u",
@@ -221,6 +222,7 @@ BAD = ['int broken() {', '  return 1 +;', '}']
 @pytest.mark.slow
 def test_base_abi_upgrade_rebuilds_src_and_keeps_data(tmp_path):
     from test_self_validate import live_copy
+
     from tmk.evolve import EvolvingShell, make_proposer
     from tmk.shell import strip_echo
 
@@ -337,7 +339,7 @@ def test_pending_set_aside_never_overwrites_an_earlier_failed_file(tmp_path):
         p.add("t", line)
         kept.append(p.set_aside())
     assert p.set_aside() is None and kept[0] == p.path + ".failed" and kept[1] != kept[0]
-    assert "one" in open(kept[0]).read() and "two" in open(kept[1]).read()
+    assert "one" in pathlib.Path(kept[0]).read_text() and "two" in pathlib.Path(kept[1]).read_text()
 
 
 def test_the_console_takes_the_cockpits_lock_and_leaves_its_unsaved_lines_alone(tmp_path):
@@ -356,7 +358,7 @@ def test_the_console_takes_the_cockpits_lock_and_leaves_its_unsaved_lines_alone(
     U.Pending(st.pending_path).add(fs.tag(), "echo x > /tmp/a")                # lines that still match the saved files
     with pytest.raises(U.PendingLines, match="open the cockpit once"):
         Console(opts)
-    assert open(st.pending_path).read().count("echo x") == 1                   # not replayed, not touched
+    assert pathlib.Path(st.pending_path).read_text().count("echo x") == 1                   # not replayed, not touched
     os.close(U.lock_state(st))                                                 # and the lock was given back
 
 
@@ -369,7 +371,7 @@ def test_a_damaged_file_takes_the_cockpits_unsaved_lines_out_of_the_way(tmp_path
     U.Pending(st.pending_path).add(fs.tag(), "echo x > /tmp/a")
     pathlib.Path(st.fs_path).write_bytes(b"damaged")
     warn = U.load_userfs(st)[1]
-    assert st.pending_path + ".failed" in warn and "echo x" in open(st.pending_path + ".failed").read()
+    assert st.pending_path + ".failed" in warn and "echo x" in pathlib.Path(st.pending_path + ".failed").read_text()
     assert not os.path.exists(st.pending_path)
 
 

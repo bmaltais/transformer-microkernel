@@ -1,6 +1,7 @@
 """Runtime.swap_tools / tool_entries / snapshot and tmk.shadow.Shadow (Milestone 5, section 1): grown tools are replaced and removed,
 the way back is byte for byte, a failure or a kill leaves the old tools and every file, and a shadow never touches the live state
 dir. Real engines (about 2 GB each); the tests share one Runtime and run in order."""
+import copy
 import hashlib
 import json
 import os
@@ -59,6 +60,12 @@ def _files(state, skip=("cache",)):
             p = os.path.join(d, n)
             out[os.path.relpath(p, state)] = hashlib.sha256(Path(p).read_bytes()).hexdigest()
     return out
+
+
+def _kept(rt):
+    """Every file of the state dir but history.tmk (its manifest counts the writes of a swap that was written ahead and then dropped), and the
+    document of history.tmk: a swap that failed leaves no record."""
+    return {k: v for k, v in _files(rt.state.path).items() if k != "history.tmk"}, copy.deepcopy(rt.history.changes()), copy.deepcopy(rt.history._doc["entries"])
 
 
 def _weights(r):
@@ -165,18 +172,18 @@ def test_a_tool_is_replaced_removed_built_again_and_the_way_back_is_byte_identic
 def test_a_failed_swap_leaves_the_old_files_tools_and_session(rt, grown, monkeypatch):
     _reset(rt, grown)
     rt._sync()
-    before, new = _files(rt.state.path), [grown["v2"], grown["v1"][1]]
+    before, new = _kept(rt), [grown["v2"], grown["v1"][1]]
 
     monkeypatch.setattr(RT, "resplice_live", lambda live: (_ for _ in ()).throw(RuntimeError("boom")))
     r = rt.swap_tools(new)
-    assert not r["ok"] and "boom" in r["error"] and _files(rt.state.path) == before
+    assert not r["ok"] and "boom" in r["error"] and _kept(rt) == before
     monkeypatch.undo()
 
     monkeypatch.setattr(EvolvingShell, "run_post", lambda self, sh=None: {"ok": False, "why": "injected", "tokens": 0, "seconds": 0})
     r = rt.swap_tools(new)                                                  # POST fails on the new weights
     assert not r["ok"] and "POST failed" in r["error"] and "injected" in r["error"] and "old tools are back" in r["error"], r
     monkeypatch.undo()
-    assert _files(rt.state.path) == before
+    assert _kept(rt) == before
     _alive(rt)
 
     class Flaky(EvolvingShell):                                             # the engine on the new weights does not start
@@ -191,7 +198,7 @@ def test_a_failed_swap_leaves_the_old_files_tools_and_session(rt, grown, monkeyp
     r = rt.swap_tools(new)
     assert not r["ok"] and "will not start" in r["error"], r
     monkeypatch.undo()
-    assert _files(rt.state.path) == before and Flaky.starts == 2
+    assert _kept(rt) == before and Flaky.starts == 2
     _alive(rt)
     assert rt.swap_tools(new)["ok"]                                         # the same swap works once the fault is gone
     _alive(rt, hi="v2\nv2\n")

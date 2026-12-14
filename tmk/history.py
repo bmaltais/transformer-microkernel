@@ -1,12 +1,10 @@
 """history.tmk (HISTORY=11): the changes the OS made to its own tools, and what `:undo` needs to take them back.
 
-A change holds the digests, in order, of the journal of grown tools (code/ext_tools.json) before it. What came after it is the `before` of the next
-change not taken back, or `head`: the journal as the history knows it. Whatever changes the journal is recorded (a swap, a build, a typed `tas`
-or `persist`, tools moved at a start), so the chain has no hole. `entries` keeps the text of the journal lines that a change not taken back needs
-and the journal has not now, so a tool comes back with the same bytes, tags and all. An undo puts back the whole list of change N in one swap and
-marks N and the newer changes: nothing is searched for or merged. A swap is written first (`pending`) and settled at the next start by looking
-at the journal: it is the list the change leads to (done) or it is not (it never happened). A tool's source may hold a value the user typed:
-the file is private and never exported."""
+A change holds the digests, in order, of the journal of grown tools (code/ext_tools.json) before it; what came after it is the `before` of the next change
+not taken back, or `head`. Whatever changes the journal is recorded (a swap, a build, a typed `tas` or `persist`, tools moved at a start), so the chain has
+no hole. `entries` keeps the text of the journal lines that a change not taken back needs and the journal has not now, so a tool comes back with the same
+bytes. An undo puts back the whole list of change N in one swap and marks N and the newer changes. A swap is written first (`pending`) and settled at the
+next start: the journal is the list it leads to (done) or it is not (it never happened). A source may hold a value the user typed: the file is private."""
 
 from __future__ import annotations
 
@@ -69,8 +67,7 @@ class History:
 
     def after(self, c):
         """The digests of the journal right after change `c`."""
-        later = next((x for x in self._doc["changes"] if x["n"] > c["n"] and not x["undone"]), None)
-        return later["before"] if later else self._doc["head"]
+        return next((x["before"] for x in self._doc["changes"] if x["n"] > c["n"] and not x["undone"]), self._doc["head"])
 
     def _pool(self, journal):
         return {**self._doc["entries"], **{digest(e): json.dumps(bare(e)) for e in journal}}

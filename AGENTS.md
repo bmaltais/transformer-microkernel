@@ -53,7 +53,7 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
 | `tmk/brains.py`, `conversation.py` | the brains (one-shot `ask`, and `chat` in a conversation: a claude process kept open, or the record resent) and the in-memory conversation per brain that `:clear` ends |
 | `tmk/cockpit.py` and its neighbours | the cockpit: see the diagram in ARCHITECTURE.md |
 | `tmk/assoc.py`, `reflex.py`, `memory.py` | M4: the associative layer (`TMK2` files `reflex.tmk`, `memory.tmk` in the state dir) and the two layers on it. The lookup runs on the host. |
-| `tmk/trace.py`, `jsonlayer.py`, `sleep.py`, `evo.py`, `history.py`, `shadow.py` | M5: `trace.tmk` (typed turns, no outputs) and `evo.tmk` (the lineage) as JSON in a `TMK2` file; `history.tmk` (the one list of changes to grown tools, with what `:undo` needs: `Runtime.swap_tools`, `build` and `Runtime.undo` write it); the idle pass that turns the trace into reflexes and facts; the arena where brains compete to improve a tool; a copy of the state to try things in. `packs/pseudo/pseudo.c` is the pseudocode compiler (Tiny C) that `:compile` builds. |
+| `tmk/trace.py`, `jsonlayer.py`, `sleep.py`, `evo.py`, `history.py`, `shadow.py` | M5: `trace.tmk` (typed turns, no outputs) and `evo.tmk` (the lineage) as JSON in a `TMK2` file; `history.tmk` (the list of changes to grown tools and what `:undo` needs: `Runtime.swap_tools`, `build`, a typed `tas` or `persist` and `Runtime.undo` write it); the idle pass that turns the trace into reflexes and facts; the arena where brains compete to improve a tool; a copy of the state to try things in. `packs/pseudo/pseudo.c` is the pseudocode compiler (Tiny C) that `:compile` builds. |
 | `tmk/uiexpr.py`, `apps.py`, `ui_schema.py` | M6: the expression language (`ast`, own evaluator, bounded), the app definition (`validate_app`, `trial`, `Instance`, the bundled `packs/apps/*.json`) and the blocks |
 | `tmk/brainservice.py`, `prompting.py` | the brain as a service: apps' requests on worker threads (limits, fairness, budget, cancel, log, files, fetches within the user's hosts), knowing no app, window or turn; the prompt helpers the cockpit and the service share |
 | `tmk/net.py`, `netaccess.py` | `Net` (HTTP GET: the hosts a brain may fetch, and the ones that may reach a private address) and what the user changes while they work: `:net`, `:net-allow`, `:net-deny`, the one-word question, and `net.tmk` (`PACK`, subtype `net`) for the hosts they keep; pure, no cockpit |
@@ -118,8 +118,8 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
    prints one constant is refused before a brain is asked: fewer than two different non-empty outputs for an optimization, fewer than two
    examples with different outputs for a new tool. A candidate is built and run in a copy of the state (`tmk/shadow.py`), never in the live one; the winner goes in through
    `Runtime.swap_tools`, which checks it cold and puts the old files back on any failure. Every swap of grown tools, by evo or anyone, is written
-   to `history.tmk` before `swap_tools` changes a file (the tool is not installed when that write fails), a `build` adds its record after the splice, and a change that
-   was cut off is settled at the next start against the journal, so an installed tool always has its `:undo`; `evo.tmk` keeps only the number of the change a run made, and `:devolve` is `:undo` of it. Evo never touches a base command, a reserved name, an
+   to `history.tmk` before `swap_tools` changes a file (the tool is not installed when that write fails), a `build`, a typed `tas` or `persist` adds its record after the splice, and a change that
+   was cut off is settled at the next start against the journal, so an installed tool always has its `:undo`; `evo.tmk` keeps no change number, and `:devolve` finds the change in `history.tmk`. Evo never touches a base command, a reserved name, an
    entry without its source or a tool of a pack, and `:evolve`, `:devolve`, `:undo`, `:sleep` and `:compile` are reached only by a typed meta line: never
    a brain action, a UI callback or a mini-app. A policy without `build` refuses `:evolve` and `:compile` with one line before any brain or compiler
    is asked (`:undo`, `:devolve`, the put-back after a failed check and the settling of a cut-off change stay allowed: they only restore, and an entry put back is the entry as it was, its `web` tag included). Web text never shapes
@@ -204,7 +204,7 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
   (`return n`) is not shown by the kernel's shell.
 
 - **Evolution and `:forget`:** `:forget` does not reach a tool's usage line (the journal entry, the manifest of `user-code.tmk`, the layer list of a prompt) nor what the brains wrote as tools: the Tiny C source in a journal entry (`"source"`), its rollback
-  slots (`slots/ext_tools.json.N`) and `history.tmk` (which holds the entries a change took out: no request or example the user typed, but a source may hold a value typed into a request). A fact that a source
+  slots (`slots/ext_tools.json.N`) and `history.tmk` (which holds the journal lines that an undo puts back: no request or example the user typed, but a source may hold a value typed into a request). A fact that a source
   holds stays until that tool is removed.
 
 - **M4 layers:** a reflex replays fixed commands, so it can be stale when a folder's content changed (`?line` asks a brain again). `reflex.tmk` and

@@ -191,7 +191,6 @@ def test_a_change_that_cannot_be_written_is_not_kept(tmp_path, monkeypatch):
 def test_a_swap_that_did_not_happen_leaves_the_file_as_it_was(tmp_path):
     h = hist(tmp_path, [])
     made(h, [], [tool("a")])
-    path = os.path.join(h._file.state.path, H.NAME)
     before = H.History(h._file.state, ABI)._doc
     assert h.begin("user", "x", [tool("a")], []) and H.History(h._file.state, ABI)._doc["pending"]
     assert h.finish(False) is None and H.History(h._file.state, ABI)._doc == before == h._doc
@@ -204,7 +203,7 @@ def test_a_pending_change_is_done_when_its_list_is_there_and_never_happened_when
     assert h.begin("brain:x", "evolved the tool a", [a], [b])
     again = H.History(h._file.state, ABI)
     note = again.start([b])
-    assert f"change 1 was installed" in note and ":undo takes it back" in note and newest(again) == 1 and again._doc["head"] == [H.digest(b)]
+    assert "change 1 was installed" in note and ":undo takes it back" in note and newest(again) == 1 and again._doc["head"] == [H.digest(b)]
     never = hist(tmp_path / "n", [a])
     never.begin("user", "removed the tool b", [a], [])
     assert H.History(never._file.state, ABI).start([a]) == "" and H.History(never._file.state, ABI).changes() == []
@@ -461,7 +460,10 @@ def test_a_typed_tas_and_a_persist_are_recorded_and_a_tool_typed_twice_comes_bac
         r.write_file("/p.txt", "hello")
         before = _bytes(r)
         assert "TMKW1" in r.run("persist /p.txt")["text"] and r.history.changes()[-1]["why"] == "ran persist"
-        assert r.undo()["ok"] and _bytes(r) == before and r.run("cat /p.txt")["text"] == "hello\n"      # the file is not lost
+        saved = _bytes(r)
+        got = r.undo()
+        assert got["ok"] and "stays" in got["text"] and _bytes(r) == saved and r.run("cat /p.txt")["text"] == "hello\n"      # the file is not lost
+        assert r.undo()["error"] == "no change to take back" and before != saved
 
 
 @real

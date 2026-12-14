@@ -226,8 +226,8 @@ flowchart LR
   `--sleep 10` does it by itself after 10 minutes away.
 - **`:evolve NAME`** lets brains compete to make a command cheaper. No brain is the judge: each version has to print exactly what the old one prints.
   `:devolve` puts the old one back.
-- **`:undo`** takes back the last change to a command, whoever made it: a brain's edit, `:evolve`, `:compile`, `:rm-cmd`, `:mv-cmd` or a new command.
-  `:undo 4` goes back to before change 4, newest first. `:history` lists the changes with who made them and why. A command you changed since is left alone and the line says so.
+- **`:undo`** takes back the last change to a command, whoever made it: a brain's edit, `:evolve`, `:compile`, a typed `tas`, `:rm-cmd`, `:mv-cmd` or a new command.
+  `:undo 4` takes back change 4 and every change after it, in one step. `:history` lists the changes with who made them and why. A file you saved with `persist` stays.
 - **`:budget N`** is how many calls a day the system may make by itself to a brain outside this machine. It is 0 until you set it.
 
 ### What holds it together
@@ -419,7 +419,7 @@ built dice (dice)
 - **Evolution:** `:evolve NAME` asks every brain for a cheaper version of a tool you grew; `:evolve NAME TASK -- COMMAND => OUTPUT -- COMMAND => OUTPUT` asks for a
   new one (two examples with different outputs at least: a brain sees the first, never the others). A tool is made cheaper only when what
   it prints on your commands and files has at least two different texts, so a program that prints one constant cannot win. Each answer is built and run in a throwaway copy of your state on your own commands (or your examples), and only a proven,
-  cheaper winner is installed. `:evolution` lists the rounds and `:devolve [NAME]` puts the old tool back (it is `:undo` of that change). No brain judges anything.
+  cheaper winner is installed. `:evolution` lists the rounds and `:devolve [NAME]` puts the old tool back, and leaves the changes made since. No brain judges anything.
 - **Pseudocode:** `:compile NAME FILE` turns indentation-based pseudocode in a kernel file into a tool, with no brain: the compiler is itself a
   tool built from `packs/pseudo/pseudo.c` the first time.
 - **Packs:** share tools as one file. `python -m tmk.packs export packs/textkit textkit.tmk` makes one (it refuses to pack a secret);
