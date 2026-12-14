@@ -186,15 +186,28 @@ def test_the_tool_stores_are_in_no_list_of_writes_that_skip_the_check():
     assert interpreter.TOOL_RAM == (LO, HI)
 
 
-def test_the_generic_embedding_does_not_exempt_the_tool_stores():
-    """The model without a program (program=None) marks the same opcodes as writes in the token embedding."""
+def test_the_generic_embedding_refuses_the_new_opcodes_and_marks_the_same_writes():
+    """The model without a program (program=None) has no sign extension for local.addi and no range check: it does not know the three
+    operations. Its token embedding marks the writes by the same list as the specialised machine (input_base included)."""
     import inspect
 
     from transformer_vm.wasm import interpreter
 
-    source = inspect.getsource(interpreter.build)
-    line = next(ln for ln in source.splitlines() if '"local.set", "local.tee", "i32.store8"' in ln)
-    assert "tool." not in line
+    tokens, _ = interpreter.build()
+    assert not {"local.addi", "tool.store8", "tool.store"} & set(tokens) and {"local.set", "i32.store", "input_base"} <= set(tokens)
+    assert "if op in WRITE_OPS else 0" in inspect.getsource(interpreter.build)
+
+
+def test_the_range_the_machine_checks_is_the_range_the_kernel_gives_tools():
+    """TOOL_RAM of the interpreter (and of this test) is the kernel's tool RAM: an address the kernel hands out must be one the stores accept."""
+    import json
+
+    from transformer_vm.wasm import interpreter
+
+    from tmk.kernel import ksyms_path
+
+    lo, size = json.load(open(ksyms_path()))["tool_ram"]
+    assert interpreter.TOOL_RAM == (lo, lo + size) == (LO, HI)
 
 
 def test_the_new_opcodes_are_known_to_the_splice_checks():

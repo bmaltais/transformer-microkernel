@@ -203,6 +203,7 @@ TOOL_RAM = (0x20000, 0x40000)   # each byte tool.store8 / tool.store write is dr
 # The opcodes whose ROM column fetched_is_write is 1. tool.store8 / tool.store must never be here: the range check of their writes is
 # switched off for every opcode in this set (see `outside` in build()). tests/test_tool_store.py keeps both lists (this one and
 # tmk/splice.py's) equal and free of them.
+ADDED_OPS = {"local.addi", "tool.store8", "tool.store"}   # the generic embedding (build() with no program) refuses them
 WRITE_OPS = {"local.addi", "local.set", "local.tee", "i32.store8", "i32.store16", "i32.store", "input_base"}
 
 
@@ -287,6 +288,8 @@ def build(program=None):
         input_tokens["{"] = 0 * one
         input_tokens["}"] = 3 * delta_stack
         for op in OPCODES:
+            if op in ADDED_OPS:   # this embedding has no sign extension and no range check for them: only the program-specialised machine does
+                continue
             sd = STACK_DELTA[op]
             sts = 1 if op in STS_OPS else 0
             px, py = OPCODE_POINT[op]
@@ -295,12 +298,7 @@ def build(program=None):
                 + py * opcode_y
                 + sd * delta_stack_prefix
                 + sts * store_to_stack_prefix
-                + (
-                    1
-                    if op in ("local.set", "local.tee", "i32.store8", "i32.store16", "i32.store")
-                    else 0
-                )
-                * is_write
+                + (1 if op in WRITE_OPS else 0) * is_write
             )
             input_tokens[op] = embedding
     else:

@@ -17,7 +17,9 @@ Apache License, Version 2.0. A copy is vendored in vendor/transformer-vm/
     `local += constant` groups are fused into it by tmk/link.py).
     tool.store8 and tool.store are i32.store8 and i32.store that write each
     byte only when its address is in tool RAM (0x20000 to 0x3ffff). The
-    machine is 44 wide instead of 40.
+    machine is 44 wide instead of 40. The generic model (build() with no
+    program) does not know them, and marks input_base as a write like the
+    specialized one.
 
 engine/tmk_engine.cpp is derived from transformer-vm's
 transformer_vm/model/transformer.cpp (Apache-2.0) and uses its unmodified
