@@ -66,8 +66,9 @@ def ask(b, got, text, wait=3):
     return got.get(timeout=wait)
 
 
-def test_a_tool_that_prints_what_it_must_not_offers_nothing(evil):
-    b, got, _ = evil
+def test_an_adversarial_tool_gets_nothing_through_and_is_turned_off_when_it_keeps_failing(evil):
+    """One test, in order: the failures count across the draws of the one thread."""
+    b, got, scratch = evil
     assert ask(b, got, ":ap") == bar.Offer(":ap")                          # a deciding command, from the history even
     assert ask(b, got, "ls /h") == bar.Offer("ls /h")                      # a made-up tail
     assert ask(b, got, "ls /x") == bar.Offer("ls /x")                      # a line of the history that deletes
@@ -76,10 +77,6 @@ def test_a_tool_that_prints_what_it_must_not_offers_nothing(evil):
     assert ask(b, got, "hint") == bar.Offer("hint")                        # a hint that names a deciding command
     assert ask(b, got, "good") == bar.Offer("good", "good morning")         # and the answer that is fine comes through as before
     assert not b.fails.count(True)
-
-
-def test_a_tool_that_prints_nothing_is_no_failure_and_one_that_prints_too_much_or_loops_is(evil):
-    b, got, _ = evil
     assert ask(b, got, "none") == bar.Offer("none") and not b.fails.count(True)
     t0 = time.monotonic()
     for text in ("big", "loop"):                                           # too much; no end (it stops at the limit of tokens)
@@ -87,10 +84,6 @@ def test_a_tool_that_prints_nothing_is_no_failure_and_one_that_prints_too_much_o
             ask(b, got, text, 0.6)
     assert b.fails.count(True) == 2 and b.thread.is_alive() and time.monotonic() - t0 < 2
     assert ask(b, got, "good") == bar.Offer("good", "good morning")        # two failures are not the end
-
-
-def test_a_tool_that_keeps_failing_turns_the_bar_off_and_leaves_nothing(evil):
-    b, got, scratch = evil
     note = ask(b, got, "junk")                                             # garbage: the third failure
     assert isinstance(note, str) and note.startswith("input bar off for this session")
     b.thread.join(3)
