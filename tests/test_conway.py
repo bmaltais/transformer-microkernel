@@ -120,6 +120,15 @@ def test_the_glider_gun_and_a_name_follow_life(rt):
 
 
 @pytest.mark.slow
+def test_a_name_with_accents_is_drawn_without_them_and_one_with_no_letter_is_refused(rt):
+    def said_back(text):
+        return rt.run_apart(f"conway 5 60 40 1 say {text}", 4_000_000, "read")["text"].split("\n")
+    for said, same in (("José Zoë", "JOSE ZOE"), ("Çağ", "CA"), ("cœur", "COEUR"), ("d\u2019Or", "D\u2019or"), ("Andre\u0301", "ANDRE"), ("ÿ 🙂", "Y")):
+        assert said_back(said) == said_back(same) and said_back(said)[1][:4] > "0000", said
+    assert said_back("🙂 日本")[:2] == ["5", "ERR letters"]
+    assert said_back("a " * 200)[1][:4] > "0000"      # longer than there is room for: cut, never an error
+
+
 def test_two_hundred_generations_of_the_gun_and_a_soup_follow_life(rt):
     for line in ("conway 3 60 40 200 gun", "conway 3 60 40 200 soup 42"):
         _, frames, (w, h, _, cells) = tool(rt, line)

@@ -301,6 +301,29 @@ void letter(int v, int x, int y) {
   if (v) setc(x, y);
 }
 
+/* the letters of UTF-8 text: a-z and the accented letters of Latin-1 (195, then 128 to 191) as their capital without the accent, a curly
+   apostrophe as ', OE for its ligature; any other character that is not ASCII is left out */
+char *la = "AAAAAAACEEEEIIIIDNOOOOOXOUUUUYTSAAAAAAACEEEEIIIIDNOOOOOXOUUUUYTY";
+int tl = 0;
+void text(char *p) {
+  int c, d;
+  if (tl && tl < 60) { tx[tl] = ' '; tl++; }
+  while (*p && tl < 59) {
+    c = *p;
+    p++;
+    if (c >= 97 && c <= 122) c -= 32;
+    if (c >= 128) {
+      d = *p;
+      if (c == 195 && d >= 128) c = la[d - 128];
+      else if (c == 197 && (d == 146 || d == 147)) { tx[tl] = 'O'; tl++; c = 'E'; }
+      else if (c == 226 && d == 128 && p[1] == 153) c = 39;
+      else c = 0;
+      while (*p >= 128 && *p < 192) p++;
+    }
+    if (c) { tx[tl] = c; tl++; }
+  }
+}
+
 /* say TEXT: the n characters of tx (upper case) in lines of the board's width, each centred, in the 5 x 7 font */
 void say(int n) {
   int i, j, k, l, cpl, nl, x0, y0, g, v, c, e;
@@ -415,12 +438,11 @@ int conway(int argc, char **argv) {
     setc(dx, dy + 2); setc(dx + 1, dy + 2); setc(dx + 4, dy + 2); setc(dx + 5, dy + 2); setc(dx + 6, dy + 2);
   } else if (p[0] == 's' && p[1] == 'a') {
     m = 1;
+    for (k = 6; k < argc; k++) text(argv[k]);
     j = 0;
-    for (k = 6; k < argc; k++) {
-      if (j) { tx[j] = ' '; j++; }
-      for (p = argv[k]; *p && j < 60; p++) { tx[j] = *p >= 97 && *p <= 122 ? *p - 32 : *p; j++; }
-    }
-    say(j);
+    for (k = 0; k < tl; k++) for (i = 0; gn[i]; i++) if (gn[i] == tx[k]) j = 1;
+    if (!j) { puts("ERR letters"); return 1; }
+    say(tl);
   } else {
     /* the state: WxH: and the letters, in this argument and the ones after it */
     ow = atoi(p);
