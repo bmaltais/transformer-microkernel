@@ -386,9 +386,13 @@ class Gate:
             return Trust.WEB
         if not fx:
             return Trust.KEYBOARD
-        paths = ("/",) if fx.opaque else fx.reads
-        lows = [self.labels.lowest(p) for p in paths] if self.labels else []
+        lows = [self.labels.lowest(p) for p in self._reads(fx)] if self.labels else []
         return min([*lows, self._window(fx)[0]])
+
+    @staticmethod
+    def _reads(fx):
+        """The paths a line may read: everything when its effects are not known."""
+        return ("/",) if fx.opaque else fx.reads
 
     def _window(self, fx):
         """(the lowest trust of the windows a line may read, the name of that window)."""
@@ -406,7 +410,7 @@ class Gate:
         if tool := self._web_tool(fx):
             return f"the tool {tool} was built from web text"
         if self.labels and fx:
-            for p in ("/",) if fx.opaque else fx.reads:
+            for p in self._reads(fx):
                 if (bad := self.labels.culprit(p)) is not None:
                     return f"{_path(bad)} is from the web ({_trust_hint(bad)} ends that, or rm it)"
         if (low := self._window(fx))[0] < Trust.LOCAL:
