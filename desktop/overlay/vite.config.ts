@@ -1,6 +1,6 @@
 // The build of tmk's desktop: unkernel's page (root = its web/), with tmk behind it. None of their files is edited: a few modules are swapped
 // here, in the bundler, and each says why. desktop/build.sh runs it from their tree, with this folder copied to web/tmk/.
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
@@ -17,6 +17,7 @@ const tmkWeb = process.env.TMK_WEB!;                 // the repo's tmk/web: the 
 const SWAP: Record<string, string> = {
 	"src/main.tsx": "entry.tsx",                     // boots a kernel; ours starts the same page with tmk behind it
 	"src/apps/index.ts": "apps.ts",                  // 100+ Linux apps; ours are tmk's
+	"src/components/Apps.tsx": "no-apps.tsx",       // the Settings and System windows of a Linux machine
 	"src/themes/index.ts": "themes.ts",              // five themes that imitate other systems; ours is the page's own
 };
 const swapped = new Map(Object.entries(SWAP).map(([k, v]) => [path.join(web, k), own(v)]));
@@ -57,20 +58,41 @@ const EDITS: Record<string, [from: string | RegExp, to: string, why: string][]> 
 	"ui.ts": [['base || "unkernel"', 'base || "tmk"', "their name"]],
 };
 
+// What boots or serves a Linux kernel (their SDK, the Wayland link, the data disk) has no use here: each is swapped for one stub, which has every name
+// the rest of their page imports from it and does nothing when one is used (a call at start-up, as their key table makes, must not fail). Found by reading their files, so a name they add is there.
+const NO_LINUX = ["sdk.ts", "wayland.ts", "data.ts"];
+const VALUES: Record<string, string> = { autoMemoryMiB: "() => ({ mib: 0, why: '' })", DEFAULT_MEMORY_FALLBACK_MIB: "[]", MAX_CPUS: "1" };      // read at start-up
+function stub(file: string): string {
+	const names = new Set<string>();
+	const from = new RegExp(`import\\s*\\{([^}]*)\\}\\s*from\\s*"[./@a-z]*\\/?${file.replace(".", "\\.")}"`, "g");
+	for (const f of readdirSync(src, { recursive: true, encoding: "utf8" }).filter((f) => /\.tsx?$/.test(f) && !f.startsWith("apps"))) {
+		for (const m of readFileSync(path.join(src, f), "utf8").matchAll(from)) {
+			for (const n of m[1].split(",")) if (n.trim() && !n.trim().startsWith("type ")) names.add(n.trim().split(" as ")[0]);
+		}
+	}
+	return `function NoLinux() {}\nexport const ${[...names].map((n) => `${n} = ${VALUES[n] ?? "NoLinux"}`).join(", ")};`;
+}
+
 const seams = (): Plugin => ({
 	name: "tmk:seams",
 	enforce: "pre",
 	async resolveId(id, importer, opts) {
 		if (id === "virtual:unkernel-kernel") return "\0kernel-stub";
+		if (id.startsWith("\0no-linux:")) return id;
+		if (id.startsWith("wland/")) return "\0no-linux:wland";      // the Wayland compositor (a wasm), imported by some applet's click handler
 		if (id === "virtual:tmk-icons") return "\0tmk-icons";
 		if (id === "/src/main.tsx") return own("entry.tsx");
 		if (id === "@tmk/blocks") return path.join(tmkWeb, "blocks.js");
 		if (id === "@tmk/style.css") return "\0tmk-style.css";
 		if (!importer || id.startsWith("\0")) return null;
 		const r = await this.resolve(id, importer, { ...opts, skipSelf: true });
+		const no = NO_LINUX.find((f) => r?.id === path.join(src, f));
+		if (no) return `\0no-linux:${no}`;
 		return (r && swapped.get(r.id)) || null;
 	},
 	load(id) {
+		if (id === "\0no-linux:wland") return 'export default "";';
+		if (id.startsWith("\0no-linux:")) return stub(id.slice(10));
 		if (id === "\0kernel-stub") return "export const kernelUrl = new URL(\"about:blank\"), kernelSmpUrl = null, glUrl = null, vkShaderUrl = null, distros = [];";
 		if (id === "\0tmk-style.css") return hostCss(readFileSync(path.join(tmkWeb, "style.css"), "utf8"));
 		if (id === "\0tmk-icons") {      // the pictures of the page of today: one list, read from its source
@@ -94,7 +116,7 @@ const report = (): Plugin => ({
 		if (!process.env.TMK_REPORT) return;
 		for (const [name, c] of Object.entries(bundle)) {
 			if (c.type !== "chunk") continue;
-			const mods = Object.entries(c.modules).map(([m, i]) => [i.renderedLength, m.replace(web, "")] as const).sort((a, b) => b[0] - a[0]).slice(0, 6);
+			const mods = Object.entries(c.modules).map(([m, i]) => [i.renderedLength, m.replace(web, "")] as const).sort((a, b) => b[0] - a[0]).slice(0, +process.env.TMK_REPORT! > 1 ? +process.env.TMK_REPORT! : 6);
 			console.log(`${String(c.code.length).padStart(8)} ${name}\n${mods.map(([n, m]) => `           ${n} ${m}`).join("\n")}`);
 		}
 	},
