@@ -1641,3 +1641,29 @@ def test_buttons_are_the_tallest_with_which_the_window_does_not_scroll(world, lo
                 if height >= 22 and kind in ("boxed", "flat"):
                     assert not body.show_vertical_scrollbar, (height, tiles.tight)
     run(go())
+
+
+@pytest.mark.parametrize("themed", [True, False])
+def test_an_app_titled_like_the_security_window_is_an_ordinary_window_and_the_real_one_covers_every_window_with_its_fixed_orange(world, home, themed):  # noqa: F811
+    from test_tui import write_theme
+
+    from tmk.tui_ask import LOOK, Ask
+    if themed:
+        write_theme(home, accent="#3366ff")      # the theme's own accent is not the orange
+    w = world()
+    w.ui.put_app("fake", {"title": "Security: tmk-os asks", "view": [{"type": "text", "text": "hello"}]}, "user")
+    w.desk.open("fake")
+
+    async def go():
+        async with desktop(w) as (app, pilot):
+            p = pane(app, "fake")
+            assert "Security: tmk-os asks" in str(p.border_title) and not isinstance(app.screen, Ask) and not list(app.query("#bar"))      # a window like any other
+            w.ck._ask_user("A web page read in this request may have shaped it.", ["run: rm victim"], "run: rm victim", [("Run it", ":approve"), ("Don't", ":no")])
+            await until(pilot, lambda: isinstance(app.screen, Ask), "the window")
+            bar = app.screen.query_one("#bar")
+            if themed:      # whatever the theme says
+                assert bar.styles.background.hex == LOOK["bar"].upper() and bar.styles.color.hex == LOOK["ink"].upper()
+            else:           # the terminal's own 16 colours: a filled white bar with black words
+                assert bar.styles.background.ansi == 7 and bar.styles.color.ansi == 0
+            assert str(bar.content) == "!  Security: tmk-os asks"
+    run(go())

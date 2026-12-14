@@ -1318,7 +1318,7 @@ def tree_site(site, page, width=1100, height=700, **kw):
 
 
 def test_a_tree_in_a_narrow_left_pane_is_a_tree_with_levels_open_state_selection_icons_and_one_tab_stop(site, page):
-    w, wid, log = tree_site(site, page)
+    _w, wid, _log = tree_site(site, page)
     rows = tree_rows(page, wid)
     assert rows[:6] == [["src", 1, "true", "false", -1], ["app", 2, "true", "false", -1], ["main", 3, None, "true", 0], ["util", 3, None, "false", -1], ["lib", 2, None, "false", -1],
                         ["f0", 2, None, "false", -1]], rows[:6]              # the selected row has the tab stop, and no leaf has aria-expanded
@@ -1336,7 +1336,7 @@ def test_a_tree_in_a_narrow_left_pane_is_a_tree_with_levels_open_state_selection
 
 
 def test_a_click_on_the_arrow_toggles_one_on_the_rest_of_the_row_acts_and_what_the_app_closes_leaves_the_page(site, page):
-    w, wid, log = tree_site(site, page)
+    _w, wid, log = tree_site(site, page)
     def row(label):
         return f".win[data-win={wid}] .tn:nth-child({[r[0] for r in tree_rows(page, wid)].index(label) + 1})"
     r = page.rect(row("app") + " .tw")
@@ -1365,7 +1365,7 @@ def test_a_click_on_the_arrow_toggles_one_on_the_rest_of_the_row_acts_and_what_t
 
 
 def test_the_keys_of_a_tree_in_the_page_are_those_of_the_wai_aria_pattern_and_moving_asks_nothing(site, page):
-    w, wid, log = tree_site(site, page)
+    _w, wid, log = tree_site(site, page)
     page.eval(f"document.querySelector('.win[data-win={wid}] .tn.sel').focus()")      # (what Tab does: the one tab stop is on the selected row)
     assert on_row(page) == "main"
     for key, want in (("ArrowUp", "app"), ("ArrowDown", "main"), ("Home", "src"), ("End", "docs"), ("ArrowUp", "f11"), ("Home", "src")):
@@ -1412,7 +1412,7 @@ def test_the_keys_of_a_tree_in_the_page_are_those_of_the_wai_aria_pattern_and_mo
 def test_enter_and_a_click_toggle_a_parent_in_a_tree_with_no_on_click(site, page):
     d = trees_app()
     del d["view"][1]["on_click"]
-    w, wid, log = tree_site(site, page, view=d["view"])
+    _w, wid, log = tree_site(site, page, view=d["view"])
     assert [r[3] for r in tree_rows(page, wid)][:2] == [None, None]           # nothing to select: no aria-selected
     page.eval(f"document.querySelectorAll('.win[data-win={wid}] .tn')[2].focus()")
     page.key("Enter")
@@ -1428,7 +1428,7 @@ def test_enter_and_a_click_toggle_a_parent_in_a_tree_with_no_on_click(site, page
 
 
 def test_a_live_update_keeps_a_trees_focus_cursor_scroll_and_rows(site, page):
-    w, wid, log = tree_site(site, page, 1100, 420)
+    w, wid, _log = tree_site(site, page, 1100, 420)
     tree = f".win[data-win={wid}] .tree"
     page.eval(f"document.querySelector('{tree}').scrollTop = 80")
     page.eval(f"[...document.querySelectorAll('{tree} .tn')].find((r) => r.textContent === 'f3').focus()")
@@ -1764,3 +1764,78 @@ def test_stacked_columns_and_a_window_without_columns_keep_the_table_and_the_tre
     settle(page, 100)
     h = heights(page, wid)
     assert h["content"] > 2 * h["body"] and h["table"][0] == h["table"][1] and h["tree"][0] == h["tree"][1], h      # one scrollbar: the window's
+
+
+# ---- the security window: a dialog of the page, never an app ---------------------------------------------------------------------------------------------
+ORANGE = "rgb(255, 153, 0)"
+
+
+def test_the_security_window_is_orange_modal_answers_nothing_at_first_refuses_on_esc_and_closes_with_the_question_and_an_app_of_that_name_is_ordinary(site, page):
+    from test_desktop import tiny
+
+    from tmk.actions import Action
+    w, ui = site
+    w.ui.put_app("fake", tiny("Security: tmk-os asks"), "user")
+    load(page, ui)
+    opened(page, w, "fake")
+    paint = "[...document.querySelectorAll('body *')].filter((e) => e.getClientRects().length && getComputedStyle(e).backgroundColor === '" + ORANGE + "').map((e) => e.id || e.tagName)"
+    assert page.eval("document.getElementById('ask').open") is False and page.eval(paint) == []      # an app of the name is an ordinary window: no orange, no dialog
+    w.ck._hold([Action("run", {"cmd": "rm victim"})], Trust.WEB, "test")
+    page.wait("document.getElementById('ask').open", what="the window")
+    assert page.eval("document.getElementById('ask').matches(':modal')") and page.eval("document.getElementById('ask-bar').textContent") == "Security: tmk-os asks"
+    assert "ask-bar" in page.eval(paint) and page.eval("document.activeElement.textContent") == "Don't"      # the bar is orange; the focus is on the refusal
+    assert "waiting for your answer: run: rm victim" in transcript(page) and "Held, nothing ran" not in transcript(page)
+    page.wait("armed", what="the window to arm")
+    page.eval("armed = false")
+    page.key("Enter")
+    page.key("Escape")
+    assert page.eval("document.getElementById('ask').open") and w.ck._held       # nothing answered
+    page.eval("armed = true")
+    page.key("Escape")
+    page.wait("!document.getElementById('ask').open", what="the window to close")
+    for _ in range(100):
+        if not w.ck._held:
+            break
+        time.sleep(0.05)
+    assert not w.ck._held and "rm victim" not in w.rt.calls
+    w.ck._hold([Action("run", {"cmd": "rm victim"})], Trust.WEB, "test")      # a question that another line ends closes its window
+    page.wait("document.getElementById('ask').open", what="the second window")
+    assert w.ck.submit("echo hi")["ok"]
+    page.wait("!document.getElementById('ask').open", what="the window to close with its question")
+
+
+def test_a_question_that_replaces_another_waits_its_own_half_second(site, page):
+    from tmk.actions import Action
+    w, ui = site
+    load(page, ui)
+    w.ck._hold([Action("run", {"cmd": "rm one"})], Trust.WEB, "test")
+    page.wait("document.getElementById('ask').open", what="the first window")
+    time.sleep(0.3)
+    w.ck._hold([Action("run", {"cmd": "rm two"})], Trust.WEB, "test")
+    page.wait("document.getElementById('ask-brief').textContent.includes('rm two')", what="the second question")
+    settle(page, 350)                                                                      # the first question's half second is over, the second's is not
+    assert page.eval("armed") is False
+    page.wait("armed", what="the second question to arm")
+
+
+def test_an_answer_that_gets_busy_leaves_the_window_open_because_the_question_still_waits(site, page):
+    from tmk.actions import Action
+    w, ui = site
+    load(page, ui)
+    w.ck._hold([Action("run", {"cmd": "rm victim"})], Trust.WEB, "test")
+    page.wait("document.getElementById('ask').open && armed", what="the armed window")
+    page.eval("api = async () => { throw Object.assign(new Error('Busy'), { status: 409 }); }")
+    page.eval("document.querySelector('#ask-answers').lastChild.click()")
+    settle(page, 200)
+    assert page.eval("document.getElementById('ask').open") and w.ck._held
+
+
+def test_the_security_window_scrolls_what_does_not_fit_and_its_title_bar_and_buttons_stay_in_sight(site, page):
+    w, ui = site
+    load(page, ui, 800, 400)
+    brief = [f"run: echo {i}" for i in range(60)]
+    w.ck._ask_user("A web page may have shaped it.", brief, "\n".join(brief), [("Run it", ":approve"), ("Don't", ":no")])
+    page.wait("document.getElementById('ask').open", what="the window")
+    seen = page.eval("(() => { const r = (id) => document.getElementById(id).getBoundingClientRect(); const b = document.getElementById('ask-body');"
+                     "return {bar: r('ask-bar').top, answers: r('ask-answers').bottom, high: innerHeight, more: b.scrollHeight > b.clientHeight}; })()")
+    assert seen["bar"] >= 0 and seen["answers"] <= seen["high"] and seen["more"]      # both ends in the viewport, and the text between them scrolls
