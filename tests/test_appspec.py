@@ -250,6 +250,64 @@ def test_what_is_expected_may_hold_a_bar_after_a_mark():
     assert run_tests(defn, "| | ! run cat /tmp/x | head -n 1\n | ~ a | b\n") == (2, [])
 
 
+@pytest.fixture
+def shelves(tmp_path):
+    """A copy of the shelves example (a tree beside a table) that a test may break."""
+    shutil.copytree(EXAMPLES / "shelves", tmp_path / "shelves")
+    return tmp_path / "shelves"
+
+
+def spec_problems(folder, text, old=None, new=""):
+    """The problems of tests.spec lines `text` on the app of `folder`, after replacing `old` by `new` in its view.toml: the folder's own tests are not what is tried."""
+    if old:
+        edit(folder, "view.toml", old, new)
+    (folder / "tests.spec").write_text(" | ~ Shelves\n")
+    return run_tests(load(folder, P.DEV).definition, text)[1]
+
+
+@pytest.mark.parametrize("line, says", [
+    ("{click 5} | 1", "{click 5}: no table row or tree item with the id '5' is in sight (the items under a closed parent are not)"),
+    ("{toggle 99} | 1", "{toggle 99}: no tree item with the id '99' is in sight"),
+    ("{open 2} | 1", "{open 2}: no table row with the id '2' is in sight"),      # (a word for tables only is never in doubt about a tree)
+    ("{toggle 2} | 1", "{toggle 2}: the item '2' is a leaf"),
+    ("{go 2} | 1", "{go 2}: is {click ID}, {open ID} or {toggle ID}"), ("{click} | 1", "{click}: is {click ID}, {open ID} or {toggle ID}"),
+    ("{toggle 4} {click 3} {toggle 4} {click 5} | 1", "{click 5}: no table row or tree item with the id '5' is in sight"),      # (what the words before it did is undone by the last one)
+])
+def test_a_word_for_a_row_or_an_item_says_what_is_not_there(shelves, line, says):
+    problems = spec_problems(shelves, f"{line}\n")
+    assert len(problems) == 1 and problems[0].startswith("tests.spec line 1: ") and says in problems[0], problems
+
+
+@pytest.mark.parametrize("line, without, says", [
+    ("{toggle 4}", 'on_toggle = { on = "toggle", with = [ "=id" ] }\n', "the tree has no on_toggle"),
+    ("{click 3}", 'on_click = { on = "pick", with = [ "=id" ] }\n', "the tree has no on_click"),
+    ("{open 101}", 'on_open = { on = "look", with = [ "=id" ] }\n', "the table has neither on_open nor on_row"),
+    ("{click 101}", 'on_select = { on = "choose", with = [ "=id" ] }\n', "the table has no on_select"),
+])
+def test_a_word_for_a_row_or_an_item_needs_the_callback_of_the_act(shelves, line, without, says):
+    assert says in spec_problems(shelves, f"{line} | 1\n", without)[0]
+
+
+def test_a_click_on_a_table_with_on_row_is_the_act_the_table_would_hear(shelves):
+    one_click = 'on_select = { on = "choose", with = [ "=id" ] }\non_open = { on = "look", with = [ "=id" ] }'
+    row = 'on_row = { on = "look", with = [ "=id" ] }'
+    assert "on_row runs on a double-click: write {open ID}" in spec_problems(shelves, "{click 101} | 1\n", one_click, row)[0]
+    assert spec_problems(shelves, "{open 101} | Dune\n") == []
+    assert spec_problems(shelves, "{click 101} | Dune\n", row, row + '\nactivate = "click"') == []
+
+
+def test_two_blocks_with_the_same_id_are_an_error_not_a_guess(shelves):
+    problems = spec_problems(shelves, "{click 3} | 1\n{click 101} | 1\n", 'id = "=i + 101"', 'id = "=i + 1"')
+    assert "2 blocks of the window (2, 4) have a table row or tree item with the id '3': give them ids that differ" in problems[0]
+    assert "{click 101}: no table row or tree item with the id '101'" in problems[1]
+
+
+def test_what_is_expected_may_be_a_cell_of_a_table_or_the_label_of_a_tree_item_in_sight(shelves):
+    assert spec_problems(shelves, " | ~ Poetry\n | ~ Kindred\n{toggle 4} | ~ Physics\n") == []
+    assert "expected a text with 'Physics'" in spec_problems(shelves, " | ~ Physics\n")[0]      # Science is shut
+    assert "expected a text with 'Quantum'" in spec_problems(shelves, "{toggle 4} | ~ Quantum\n")[0]      # and Physics under it
+
+
 def test_a_failing_test_refuses_the_folder_and_none_at_all_does_too(counter):
     edit(counter, "tests.spec", "(value=5) + + | 10", "(value=5) + + | 11\n+ | 2")
     assert refused(counter).count("\n") == 1                # every failing line is told
@@ -472,5 +530,5 @@ def test_tests_spec_opens_the_window_with_its_open_triggers_and_answers_fails_an
     count, problems = run_tests(defn, "<x> fail | 0\n<x> <y> | 0\n")
     assert (count, problems) == (2, ["tests.spec line 1: fail: no request waits to fail", "tests.spec line 2: <y>: no quiet read or request waits for an answer"])      # answered already
     count, problems = run_tests(defn, "nope | 0\n")
-    assert "is not a key of this app, [Button], (field=value), <answer>, tick, every or fail" in problems[0]
+    assert "is not a key of this app, [Button], (field=value), <answer>, {click ID}, {open ID}, {toggle ID}, tick, every or fail" in problems[0]
     assert run_tests(defn, "+ | ! ask n is 0\n")[1] == ["tests.spec line 1: expected the app to 'ask n is 0', it did nothing"]      # what a word did, not what opening did
