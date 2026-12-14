@@ -1362,3 +1362,52 @@ def test_a_hot_reload_that_drops_a_block_of_a_column_shifts_the_ids_after_it_and
             assert not p.err.display and set(p.cols) == {None, 1, 4, 6, 8} and len(p.query(tui_blocks.Tiles)) == 1
             assert p.cols[1].region.y == p.cols[4].region.y == p.cols[6].region.y < p.cols[8].region.y
     run(go())
+
+
+def kids_of(p):
+    """Every widget that stands in a column of the window: it is what is on the screen, whatever `p.widgets` says."""
+    return [w for c in p.cols.values() for w in c.children]
+
+
+def put_view(w, view, **state):
+    w.desk.put_app("rl", {"title": "Reload", "state": {"on": True, **state}, "on": {"x": {"do": [{"set": {"on": "=not on"}}]}}, "view": view}, "user")
+
+
+def test_a_hot_reload_that_makes_a_block_id_a_pane_marker_leaves_no_ghost_widget(world):
+    """The ids are places in the view: `[text, form, button, text]` then `[text, pane, form, pane, button, text]` makes ids 1 and 3 markers, which hold no widget."""
+    w = world()
+    form = {"type": "form", "fields": [{"name": "t", "type": "text"}], "submit": {"on": "x"}}
+    button = {"type": "button", "label": "Go", "on_click": {"on": "x"}}
+    put_view(w, [{"type": "text", "text": "A"}, form, button, {"type": "text", "text": "B"}])
+
+    async def go():
+        async with desktop(w, size=(120, 40)) as (app, pilot):
+            p = pane(app, "rl")
+            assert len(kids_of(p)) == 4
+            put_view(w, [{"type": "text", "text": "A"}, {"type": "pane", "span": 6}, form, {"type": "pane", "span": 6}, button, {"type": "text", "text": "B"}])
+            await until(pilot, lambda: set(p.cols) == {None, 1, 3}, "the columns")
+            await settle(pilot, 0.1)
+            assert len(kids_of(p)) == 4 and len(p.query(tui_blocks.Form)) == 1 and len(p.query(tui_blocks.Btn)) == 1 and set(p.widgets) == {0, 2, 4, 5}
+            assert {id(x) for x in kids_of(p)} == {id(x) for x in p.widgets.values()}
+    run(go())
+
+
+def test_a_block_that_is_hidden_inside_an_open_column_loses_its_widget_and_one_that_moves_to_another_column_gets_a_new_one(world):
+    w = world()
+    put_view(w, [{"type": "pane", "span": 6}, {"type": "text", "text": "A"}, {"type": "text", "text": "gone", "show": "=on"}, {"type": "text", "text": "C"},
+                 {"type": "pane", "span": 6}, {"type": "text", "text": "D"}, {"type": "button", "label": "ok", "on_click": {"on": "x"}}], on=True)
+
+    async def go():
+        async with desktop(w, size=(120, 40)) as (app, pilot):
+            p = pane(app, "rl")
+            assert len(kids_of(p)) == 5
+            w.press(p.wid, "ok")      # flips `on`: the block that shows only then is not in the frame any more
+            await until(pilot, lambda: len(kids_of(p)) == 4, "the hidden block's widget gone")
+            assert 2 not in p.widgets and {id(x) for x in kids_of(p)} == {id(x) for x in p.widgets.values()}
+            was = p.widgets[3]
+            put_view(w, [{"type": "pane", "span": 6}, {"type": "text", "text": "A"}, {"type": "text", "text": "B"}, {"type": "text", "text": "C"}, {"type": "text", "text": "D"}, {"type": "text", "text": "E"},
+                         {"type": "button", "label": "ok", "on_click": {"on": "x"}}])
+            await until(pilot, lambda: len(kids_of(p)) == 6 and set(p.cols) == {0}, "one column")      # id 4 was the second marker: its widgets moved to the first column
+            await settle(pilot, 0.1)
+            assert p.widgets[3] is was and all(x.is_attached and x.parent is p.cols[0] for x in p.widgets.values()) and {id(x) for x in kids_of(p)} == {id(x) for x in p.widgets.values()}
+    run(go())
