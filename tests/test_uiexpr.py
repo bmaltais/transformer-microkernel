@@ -279,7 +279,7 @@ def test_measure_counts_plain_json_and_stops_early():
 
 PIECES = ["a", "b", "s", "z", "cores", "d", "rows", "d.x", "1", "0", "2.5", "1e9", "'x'", '"y"', "None", "True", "[", "]", "(", ")", ",", "+", "-", "*", "/", "//", "%", "**",
           "<", ">", "==", "!=", "<=", "in", "not", "and", "or", "if", "else", "len", "sum", "push", "sort", "filter", "fmt", "bytes", "pad", "slice", "split", "join", "replace",
-          "clock", "col", "get", "keys", "min", "max", "round", "int", "num", "str", "if_none", ".", ":", "lambda", "for", "_", "__x", "\\", "'", '"', " ", " ", " ", "é", "\x00"]
+          "clock", "col", "get", "toggle", "find", "keys", "min", "max", "round", "int", "num", "str", "if_none", ".", ":", "lambda", "for", "_", "__x", "\\", "'", '"', " ", " ", " ", "é", "\x00"]
 
 
 def test_random_bytes_and_random_token_soup_only_raise_exprerror():

@@ -426,7 +426,7 @@ class _Eval:
 
     def n_Compare(self, n):
         left = self.value(n.left)
-        for op, c in zip(n.ops, n.comparators):
+        for op, c in zip(n.ops, n.comparators, strict=True):
             right, t = self.value(c), type(op)
             if t is ast.Eq:
                 ok = _same(self, left, right)

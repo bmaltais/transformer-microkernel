@@ -100,8 +100,8 @@ Each line of `tests.spec` opens a fresh window (which runs its `at = "open"` tri
 |---|---|
 | `+`, `s`, `enter` | presses a key of the app (those in `[keys]`) |
 | `[Reset]` | clicks the button with that label |
-| `{click 7}`, `{open 7}` | a click, a double-click (or Enter), on the row of a table or the item of a tree whose hidden id is 7 (text ids as they are written: `{click dune}`). `open` is for tables |
-| `{toggle 4}` | the arrow of the tree item with id 4: opens or shuts it |
+| `{click dune}`, `{open dune}` | a click, a double-click (or Enter), on the row of a table or the item of a tree whose hidden id is `dune` (a number as it is written: `{click 7}`). `open` is for tables |
+| `{toggle science}` | the arrow of the tree item with id `science`: opens or shuts it |
 | `(value=5)` | sends the first form of the window; several fields: `(a=1; b=two)` |
 | `<7>` | answers the last quiet read (`run` with `into`) or the last request with this text (its `into` and `reply` do what they say) |
 | `fail` | makes the last request fail (its `failed` handler runs with the sentence `sample problem`) |
@@ -123,10 +123,10 @@ that clicks every button and presses every key, also with all data missing.
 `{click ID}`, `{open ID}` and `{toggle ID}` do what a person does with the mouse or the keyboard, and name the row or the item by the id the app gave it, never by its place in the window. They are strict, so a test
 cannot pass by doing nothing; each of these is a sentence that names the line:
 
-- **The id is not in sight:** a row or an item that the window does not show (the items under a shut parent are not shown: open it first, `{toggle 4} {click 5}`).
+- **The id is not in sight:** a row or an item that the window does not show (the items under a shut parent are not shown: open it first, `{toggle science} {click physics}`).
 - **The block has no callback for the act:** `{open ID}` on a table with neither `on_open` nor `on_row`, `{click ID}` on a table with no `on_select` (or an `on_row` that runs on a double-click: write `{open ID}`), `{toggle ID}` on a
   tree with no `on_toggle` or on an item that is a leaf, `{click ID}` on a tree with no `on_click`.
-- **Two blocks have the id:** a table and a tree that both hold an item 3 leave the word with two ways to read it. Give them ids that differ (`shelves` numbers its books from 101, for this).
+- **Two blocks have the id:** a table and a tree that both hold an item `dune` leave the word with two ways to read it. Give them ids that differ (`shelves` has shelf ids and book ids that never meet).
 
 What a table or a tree shows can be expected with `~` (a cell, a label), but not that something is absent: have the app say it in a text, as `shelves` does with its status line.
 
@@ -251,7 +251,7 @@ in the terminal and in the browser. What was done reaches the app as an `act` ("
 
 `selected = "=sel"` highlights a row in both frontends: bold text in the accent colour in the terminal (bold and underlined when the terminal has no theme), a tint of the accent and a bar at
 its left in the browser. The value is the id of the row (the first row with that id; the position of the row when every row is a plain list), `None` or an id nobody has selects nothing, and a list is an error.
-A number never matches `true`. In the terminal the cursor goes to the selected row when another one is selected. A table with no `selected` looks as it did before.
+A number never matches `true`. In the terminal the cursor goes to the selected row when another one is selected. A table with no `selected` looks as it did before. Up and Down move the cursor, and Home and End go to the first and the last row (in a tree too).
 
 ## Trees
 
@@ -260,7 +260,7 @@ A `tree` block shows nested items, such as folders. The app keeps the **whole li
 ```toml
 [[view]]
 type = "tree"
-items = { each = "=shelves", item = { id = "=i + 1", label = "=it.name", depth = "=it.depth", icon = '="folder-open" if opened[i] else "folder"', expanded = '=opened[i] if it.size > 0 else None' } }
+items = { each = "=shelves", item = { id = "=it.id", label = "=it.name", depth = "=len(it.path)", icon = '="folder-open" if contains(opened, it.id) else "folder"', expanded = "=contains(opened, it.id) if it.group else None" } }
 selected = "=sel"
 on_click = { on = "pick", with = [ "=id" ] }
 on_toggle = { on = "toggle", with = [ "=id" ] }
@@ -268,14 +268,24 @@ on_toggle = { on = "toggle", with = [ "=id" ] }
 
 | Key of an item | Means |
 |---|---|
-| `id` | a number or text, different for every item, never drawn. A callback gets it as `id` (and the item as `item`, with `now`); it never gets a place in the list, because hidden items would make it ambiguous |
+| `id` | text or a number, different for every item, never drawn (a number is a whole number up to 2^53 - 1: the page cannot tell larger ones apart). A callback gets it as `id` (and the item as `item`, with `now`); it never gets a place in the list, because hidden items would make it ambiguous |
 | `label` | the text |
 | `depth` | how far in the item sits, 0 to 16 (0 when left out). The list is flat: an item is under the nearest item before it that is less deep |
-| `expanded` | `true` or `false` makes the item a parent that is open or shut; left out, or `None` (as in the example, for a leaf), it is a leaf |
+| `expanded` | `true` or `false` makes the item a parent that is open or shut; left out, or `None` (as in the example: `it.group` is missing from a leaf), it is a leaf |
 | `icon` | one of `folder`, `folder-open`, `file`, `text`, `image`, `audio`, `video`, `code`, `archive`, `app`, `home`, `star`, `search`, `settings`, `trash`, `warning` (a name that is not there is refused when you write it, and draws nothing when an expression gives it) |
 
-An app that wants a shelf to open puts it in its state (a list of open ids, or one true or false for each item, as `shelves` does with `opened`) and changes it in the `on_toggle` handler; the item's `expanded` reads it. At most 1,000 items.
-`selected = "=sel"` is an id, as in a table; one that is under a shut parent selects nothing in sight, so an app that wants the selection to move when a parent shuts says so in its handler (`shelves` does).
+An app that wants a shelf to open keeps the ids of the open ones in its state (`opened`, as `shelves` does) and changes the list in the `on_toggle` handler with `toggle`; the item's `expanded` reads it:
+
+```toml
+[on.toggle]
+args = ["id"]
+do = [ { set = { opened = "=toggle(opened, id)" } } ]      # out of the list when it is there, else in at its end
+```
+
+`toggle(list, x)` is the list without `x` when it holds it, else the list with `x` at its end (a list that is missing counts as empty, a list of 1,000 is full and refuses another item). `find(rows, key, value)` is the first row
+whose `key` equals the value (`find(shelves, "id", sel)`, and a column number for rows that are lists), or None: `find(shelves, "id", "nope").name` is None as well, so a view need not check first. At most 1,000 items from an `each` for a tree (200 for every other block).
+`selected = "=sel"` is an id, as in a table; one that is under a shut parent selects nothing in sight, so an app that wants the selection to move when a parent shuts says so in its handler (`shelves` does, with the `path` of the selected shelf).
+A toggle that was sent from an older frame, in which the item was in another state, is ignored (the second click of a quick double-click on an arrow does not undo the first).
 
 | | Mouse | Keyboard |
 |---|---|---|
@@ -284,7 +294,7 @@ An app that wants a shelf to open puts it in its state (a list of open ids, or o
 | neither | | Up, Down, Home and End move the cursor and ask nothing. Right on an open parent goes to its first child, Left on a leaf or a shut parent to its parent |
 
 With no `on_click`, Enter and Space toggle a parent. A tree has one tab stop (Tab leaves it, the arrows move inside), and the browser gives it the roles of the WAI-ARIA tree pattern. In the terminal, indent, arrows and icon glyphs
-are drawn with text. A tree keeps its cursor on the same item when the app changes the list, and its scroll. A card (a drawn UI, not an app) cannot hold a tree.
+are drawn with text. A tree keeps its cursor on the same item when the app changes the list, and its scroll. (Key names an app maps in `[keys]` are lowercase, see Good to know.) A card (a drawn UI, not an app) cannot hold a tree.
 
 ## Columns and flat buttons
 
@@ -316,9 +326,9 @@ span = '=9 if not preview else 6'   # a span may be an expression: a whole numbe
   A pane that is shown but has nothing visible in it keeps its width, so the others do not jump.
 - A block's `span` inside a column counts within that column (a column is a 12-part row of its own). A narrow window (under 28 columns in the terminal, 440 px in the browser) puts everything in one column.
 - When a span changes or a column opens or closes, what stays keeps its focus, its caret, a half-typed field and its scroll.
-- A column as a whole does not scroll, but a table or a tree in it does: in the browser, a table or a tree in side-by-side columns scrolls by itself and is at most as tall as the window's body, so that the header of a
-  table stays in view while its rows move; in the terminal a table or a tree shows 16 rows and scrolls by itself. In a narrow window (columns stacked) and in a window without columns, a table or a tree in the browser is as tall as its rows
-  and the window scrolls with them. A block is still named by its place in `view` (a `pane` takes a place, and a click on one does nothing); a card (a drawn UI, not an app) refuses `pane`.
+- A column as a whole does not scroll, but a table or a tree in it does: in the browser, in a wide window a table or a tree in side-by-side columns scrolls by itself and is at most as tall as the window's body, with a sticky header for a table (its header stays in view while its rows move);
+  in the terminal a table or a tree shows 16 rows and scrolls by itself. Stacked columns (a narrow window) and a window without columns scroll as one: a table or a tree in the browser is as tall as its rows
+  and the window scrolls with them, trees included. A block is still named by its place in `view` (a `pane` takes a place, and a click on one does nothing); a card (a drawn UI, not an app) refuses `pane`.
 - The trial tries what is on screen when the app opens. A handler that only a shut column reaches is checked as a handler behind `show = false` is: it must exist and take the right values, but it is not run. A
   `tests.spec` line that clicks the button which opens the column draws it, so its faults fail that test.
 
@@ -354,4 +364,5 @@ An app you install is yours and has the trust of your own files. **Read a folder
 - Colours, fonts and spacing are the user's (`:style`), never the app's.
 - TOML wants `{ ... }` on one line; a list `[ ... ]` inside it may go over several, as in the `handlers.toml` files here.
 - `run` is for commands of the kernel. The cockpit's own lines (`open FILE`, `:open PIN`) are not for an app written as a folder.
+- Key names in `[keys]` are lowercase: one printable character, `ctrl+x`, or `enter` `backspace` `delete` `tab` `space` `up` `down` `left` `right` `home` `end` `pageup` `pagedown` (`Enter` or `Return` is refused).
 - The language of the expressions: the top of [`tmk/uiexpr.py`](../../tmk/uiexpr.py). Steps, keys and the limits of an app: the top of [`tmk/apps.py`](../../tmk/apps.py).
