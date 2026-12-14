@@ -1391,6 +1391,7 @@ EXAMPLE = {"title": "Tally", "state": {"n": 0, "note": ""}, "tick": 1000, "keys"
 REFERENCE = """Apps: a window that is data, made with the app action (name a-z0-9_, 16 at most). JSON, 64 KB at most, no other key:
 {"title": text|"=expr", "about"?, "icon"?, "window"?: {"w","h"}, "key"?: "f2".."f9", "state"?: {var: json}, "data"?: {name: source}, "tick"?: 250..3600000 ms,
  "on"?: {handler: {"args"?: [names], "do": [steps]}}, "keys"?: {"7": ["digit", "7"]}, "hosts"?: [names], "triggers"?: [...], "view": [blocks]}
+window: pixels, 8x17 a character (420x480 if absent): all must fit, no scrolling; a row of buttons takes 2-4 lines; draw a board as 1 text, not a button a cell.
 A text starting with = is an expression: names (state, data, now, a handler's args), + - * / // %, comparisons, and or not, `a if c else b`, lists, x[0], x.key, and
 calls abs min max round floor ceil int num str len sum fmt(x,n) bytes pct dur clock(t,"%H:%M") upper lower strip replace split join contains startswith slice pad push(list,item,max) toggle(list,x)
 col sort(rows,i,desc) filter(rows,i,text) find(rows,i,x) get(x,k,d) keys if_none(x,d). A missing value (a source's too) is None, shown as "-". Keys: a character, ctrl+x, enter backspace delete tab space up down left right home end pageup pagedown.

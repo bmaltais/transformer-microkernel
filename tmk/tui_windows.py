@@ -30,7 +30,7 @@ from textual.widget import Widget
 from textual.widgets import DataTable, Input, Select, Static
 
 from .panels import clean
-from .tui_blocks import BUILDERS, Activate, Form, stack_rows
+from .tui_blocks import BUILDERS, Activate, Form, Tiles, stack_rows
 
 CELL_W, CELL_H = 8, 17          # pixels of a cell, to turn a definition's size into cells
 MIN_W, MIN_H = 18, 6
@@ -125,6 +125,7 @@ class Body(VerticalScroll):
     can_focus = False
 
     def on_resize(self, event=None):
+        self.parent.refit()
         self.parent.said_room()
 
 
@@ -163,6 +164,9 @@ class Flow(Widget):
 
 class Blocks(Flow):
     """The columns of a frame."""
+
+    def on_resize(self, event=None):      # the frame, the look or the room changed what the window has to hold
+        self.parent.parent.refit()
 
 
 class Column(Flow):
@@ -326,6 +330,20 @@ class Pane(Vertical):
             for w in self.widgets.values():
                 w.set_roomy(roomy)
         self.retitle()
+
+    def refit(self):
+        """The tallest buttons (`Tiles.tight`) with which the window does not scroll. One that scrolls with any, for a long table, keeps the look's own."""
+        tiles, room = [w for w in self.widgets.values() if isinstance(w, Tiles) and w.is_mounted], self.grid.parent.size.height
+
+        def height(w, tight):
+            if isinstance(w, Flow):
+                kids = list(w.children)
+                return sum(max(height(kids[i], tight) for i in row) for row in rows_of([c.styles.column_span for c in kids]))
+            return (w.lines(tight) if isinstance(w, Tiles) else w.outer_size.height) + w.styles.margin.bottom
+        if tiles and room:
+            tight = next((n for n in (0, 1, 2) if height(self.grid, n) <= room), 0)
+            for w in tiles:
+                w.set_tight(tight)
 
     # -- the border: title, trust, marks
     def marks(self):

@@ -385,7 +385,8 @@ class WrapLayout(Layout):
 
 class Tiles(Vertical):
     """The buttons block: rows of Tiles, `columns` to a row, an item's `span` of them wide. `align: "left"` gives each its own width, packed from the left and
-    wrapping (the columns and spans do not count; up and down do not move between rows), and `variant: "flat"` draws no box until hover or focus."""
+    wrapping (the columns and spans do not count; up and down do not move between rows), and `variant: "flat"` draws no box until hover or focus. `tight` is the
+    window's word on what fits: 0 the look's own height, 1 buttons of one line with a line between the rows, 2 without it."""
     btype = "buttons"
 
     def __init__(self, b, ref=None):
@@ -408,7 +409,7 @@ class Tiles(Vertical):
                 gap.styles.width = f"{cols - u}fr"
                 r.append(gap)
         super().__init__(*(tiles if self.left else [Horizontal(*r, classes="trow") for r in rows]), classes="blk tiles")
-        self.b, self.ref, self.roomy, self.cols, self.tiles = b, ref, False, cols, tiles
+        self.b, self.ref, self.roomy, self.tight, self.cols, self.tiles = b, ref, False, 0, cols, tiles
         self.set_class(self.left, "-left")
         self.set_class(b.get("variant") == "flat", "-flat")
         for t in tiles:
@@ -431,7 +432,24 @@ class Tiles(Vertical):
 
     def set_roomy(self, roomy: bool):
         self.roomy = roomy
-        self.set_class(roomy, "-tall")
+        self.set_class(roomy and not self.tight, "-tall")
+
+    def set_tight(self, tight: int):
+        if tight != self.tight:
+            self.tight = tight
+            self.set_class(tight > 0, "-tight")
+            self.set_class(tight == 1, "-apart")
+            self.set_roomy(self.roomy)
+
+    def lines(self, tight: int) -> int:
+        """The height of the block at each `tight`, whichever it has now (the heights and margins of CSS below)."""
+        rows = len({t.region.y for t in self.tiles}) if self.left else len(self.children)
+        if tight:
+            return rows * (3 - tight)
+        flat, plain = self.b.get("variant") == "flat", self.screen.has_class("-plain")
+        if plain:
+            return rows * (3 if not flat else 2 if self.left and self.roomy else 1)
+        return rows * (1 if not self.roomy else 2 if flat or self.left else 4)
 
     def use(self, index: int):
         self.post_message(Activate(self.ref, item=index))
@@ -858,6 +876,8 @@ Tree { scrollbar-gutter: stable; }
 .tiles.-tall .trow { margin-bottom: 1; }
 .tiles.-left .tile { width: auto; padding: 0 1; }
 .tiles.-left.-tall .tile { margin: 0 1 1 0; height: 1; }
+.tiles.-apart .trow { margin-bottom: 1; }
+.tiles.-apart.-left .tile { margin: 0 1 1 0; }
 /* flat: the label alone on the column's own background; hover is a faint fill, pressed a stronger one, focus the same bar as a boxed tile has */
 .tiles.-flat .tile { background: transparent; }
 .tiles.-flat .tile:hover { background: $tmk-raised; }
@@ -879,4 +899,8 @@ Screen.-plain .tiles.-flat .tile:hover { background: ansi_default; text-style: u
 Screen.-plain .tiles.-flat .tile.-down { text-style: underline reverse; }
 Screen.-plain .tiles.-flat .tile:focus { text-style: $tmk-tile-focus; }
 Screen.-plain .tiles.-flat .tgap { height: 1; }
+Screen.-plain .tiles.-tight .tile { height: 1; border: none; }
+Screen.-plain .tiles.-tight.-left .tile { padding: 0 2; }
+Screen.-plain .tiles.-tight.-left.-flat .tile { padding: 0 1; }
+Screen.-plain .tiles.-tight .tgap { height: 1; }
 """
