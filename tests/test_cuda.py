@@ -13,6 +13,7 @@ from tmk.kernel import KERNEL_BIN, KERNEL_TXT, input_tokens
 from tmk.runner import ENGINE
 
 from test_fused import random_program, write_model
+from test_tool_store import addi_program, as_dicts, edge_program, frames_program
 
 LIB = os.path.join(os.path.dirname(ENGINE), "libtmk_cuda.so")
 pytestmark = pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE) and os.path.exists(LIB)), reason="run ./build.sh first (needs nvcc)")
@@ -124,3 +125,19 @@ def test_random_programs_match_the_cpu_circuit(tmp_path):
             assert p.returncode == 0 and last.get("cpu_reruns", 0) == 0, (seed, p.stdout, p.stderr)
             out[device] = (tmp_path / device).read_text()
         assert out["cpu"] == out["cuda"] and len(out["cpu"]) > 5000, seed
+
+
+def test_tool_stores_and_local_addi_match_the_cpu_circuit(tmp_path):
+    """The edge cases of tool RAM and every value of local.addi: the GPU drops the same bytes and adds the same sums."""
+    from transformer_vm.wasm.interpreter import OPCODES
+
+    model, tok = str(tmp_path / "m.bin"), tmp_path / "in.tok"
+    tok.write_text("start 00 commit(+0,sts=0,bt=0)")
+    for code, _ in (edge_program(random_stores=150), addi_program(), frames_program()):
+        write_model(as_dicts(code + [(op, 1) for op in OPCODES if not op.startswith("global.")]), model)
+        out = {}
+        for device in ("cpu", "cuda"):
+            p = subprocess.run([ENGINE, model, "--device", device, "--max-gen", "400000", str(tok), str(tmp_path / device)], capture_output=True, text=True, timeout=100, check=False)
+            assert p.returncode == 0 and json.loads(p.stdout.splitlines()[0])["model"]["device"] == device, (p.stdout, p.stderr)
+            out[device] = (tmp_path / device).read_text()
+        assert out["cpu"] == out["cuda"] and len(out["cpu"]) > 500
