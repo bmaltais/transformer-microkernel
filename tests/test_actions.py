@@ -121,6 +121,22 @@ def test_display_meters_buttons_tone_span_and_chart_size_are_valid_payloads():
             validate_payload({"title": "T", "blocks": [b]})
 
 
+def test_a_card_may_have_flat_and_left_buttons_and_never_a_pane_nor_an_expression_for_a_span():
+    items = [{"label": "ls", "on_click": {"run": "ls"}}]
+    ok = {"title": "T", "blocks": [{"type": "buttons", "variant": "flat", "align": "left", "items": items}, {"type": "buttons", "variant": "flat", "items": items}]}
+    assert validate_payload(ok) is ok
+    for extra in ({"variant": "boxed"}, {"variant": None, "align": "right"}, {"align": 1}, {"variant": ["flat"]}):
+        with pytest.raises(UIError, match="variant is"):
+            validate_payload({"title": "T", "blocks": [{"type": "buttons", "items": items, **extra}]})
+    for pane in ({"type": "pane"}, {"type": "pane", "span": 3}, {"type": "pane", "span": 3, "show": True}):
+        with pytest.raises(UIError, match="unknown type 'pane'"):
+            validate_payload({"title": "T", "blocks": [pane, {"type": "text", "text": "x"}]})
+    with pytest.raises(UIError, match="span"):
+        validate_payload({"title": "T", "blocks": [{"type": "text", "text": "x", "span": "=w"}]})
+    with pytest.raises(UIError, match="span"):
+        validate_payload({"title": "T", "blocks": [{"type": "text", "text": "x", "span": None, "id": 0}]}, app=True)      # an app's span that came out as None is no width
+
+
 def test_on_callbacks_exist_only_in_the_frame_of_an_app():
     frame = {"title": "T", "blocks": [
         {"type": "buttons", "id": 0, "items": [{"label": "a", "on_click": {"on": "h", "with": [1, "x", None, True]}}, {"label": "b", "on_click": {"on": "g"}}]},

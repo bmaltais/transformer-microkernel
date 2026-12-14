@@ -13,7 +13,8 @@ Payload: {"title": str, "blocks": [block, ...]}. Block types:
   meters  {"items": [{"label", "value": 0..1 or null, "text"?, "tone"?}]}
   buttons {"columns"?: 1..12, "items": [{"label", "on_click": callback, "tone"?, "span"?}], "variant"?: "flat", "align"?: "left"}     a click runs the callback of that item;
            flat: no box until hover or focus; left: each button as wide as its label, packed from the left, wrapping (default: a box each, the columns shared out)
-  pane    {}     an app's only: a column of its view (tmk/apps.py); a card with one is refused
+  pane    {}     an app's only (a card with one is refused): a column. The blocks after it, up to the next pane, stack in it; columns stand side by side while their
+           spans fit in 12, else the next one starts a row; blocks before the first pane are one full-width area. "span" is the column's width, "show" hides it and its blocks
 Any block may carry "span": 1..12 (width on a 12-column row); text, display, button, meter and buttons items "tone": accent ok warn err dim;
 chart "height": s m l and "max": number.
 Callback: {"run": "<command template>"} (local, no brain) or {"ask": "<prompt template>"} (a brain turn). Templates

@@ -66,6 +66,17 @@ def test_the_books_example_draws_its_rows_with_hidden_ids_in_title_order_and_the
     assert table["selected"] == 2 and [r[2] for r in table["rows"]] == ["yes", "-", "yes", "-"]
 
 
+def test_the_frames_of_every_app_that_ships_are_the_ones_main_drew_before_panes_and_flat_buttons():
+    """tests/fixtures/app_frames.json was made by tests/frames_of_apps.py on the code before #63 slice 2 (the frame at open and after each thing the trial fires, with sample
+    data and with none): a change to how a view is drawn must leave every one of them as it was. An app added later is not in the file and is not compared."""
+    from frames_of_apps import every_app, fingerprints
+    want = json.loads((Path(__file__).parent / "fixtures" / "app_frames.json").read_text(encoding="utf-8"))
+    apps_now = every_app()
+    assert set(want) <= set(apps_now) and len(want) == 7
+    for name, prints in want.items():
+        assert fingerprints(apps_now[name]) == prints, name
+
+
 def test_the_calc_folder_compiles_into_exactly_the_bundled_calculator():
     assert same_json(load(EXAMPLES / "calc", P.DEV).definition, bundled()["calc"])
 
