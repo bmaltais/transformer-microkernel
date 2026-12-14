@@ -837,6 +837,8 @@ class Tui(App):
     def on_refused(self, why, line):
         """The cockpit said Busy after the line was taken from the prompt (or a line beside a turn failed: `why` is None and `line` the error). The line is
         never lost: it goes back to the prompt when that is empty, else into the history, where Up recalls it, and the note says which."""
+        self.asked = 0      # an answer to the question that waits may be what was refused: the question is still there, so its window comes back
+        self.sync_ask()
         if why is None:
             return self.note(f"error: {clean(line)}", "err")
         p = self.query_one(Prompt)

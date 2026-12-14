@@ -1286,3 +1286,19 @@ def test_esc_refuses_and_an_ask_that_ends_closes_the_window_and_one_that_waits_w
         async with session(fc) as (app, pilot):
             await until(pilot, lambda: isinstance(app.screen, Ask), "the window of a question that waited")
     run(go())
+
+
+def test_an_answer_that_gets_busy_brings_the_window_back_because_the_question_still_waits():
+    async def go():
+        fc = FakeCockpit()
+        async with session(fc) as (app, pilot):
+            fc.emit("ask", **ASK)
+            await until(pilot, lambda: isinstance(app.screen, Ask) and app.screen.armed, "the armed window")
+            fc.refuse = tui.Busy("a turn is already running")
+            await pilot.press("escape")
+            await until(pilot, lambda: fc.answers, "the answer")
+            await until(pilot, lambda: "busy: a turn is already running" in shown(app), "the refusal")
+            await until(pilot, lambda: isinstance(app.screen, Ask), "the window to come back")
+            fc.emit("ask", q=0)
+            await until(pilot, lambda: not isinstance(app.screen, Ask), "the window to close with its question")
+    run(go())
