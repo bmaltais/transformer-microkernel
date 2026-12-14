@@ -744,7 +744,13 @@ __attribute__((noinline, used, export_name("tmk_putc"))) void tmk_putc(int ch) {
  * A tool stores only through tmk_sb / tmk_sw, which write inside tool RAM and nowhere else, so it cannot damage the kernel
  * or the files. Functions that return a value leave it on the stack; the others (ram, p4, seek, lit, puts) leave nothing.
  * Output goes through tmk_putc (control-byte filter). tests/test_tc.py scans these for the two ops the lowering gets wrong. */
-static int in_ram(unsigned a, unsigned n) { return a >= TMK_RAM && a - TMK_RAM <= TMK_RAMSZ && n <= TMK_RAMSZ - (a - TMK_RAM); }
+/* [a, a + n) inside tool RAM. One subtraction and an unsigned compare: an address below tool RAM wraps to a large offset. The barrier keeps
+ * clang from testing the range as a shift by 17, which the lowering turns into a loop of about 250 tokens on every store of a tool. */
+static int in_ram(unsigned a, unsigned n) {
+    unsigned d = a - TMK_RAM;
+    __asm__("" : "+r"(d));
+    return d <= TMK_RAMSZ && n <= TMK_RAMSZ - d;
+}
 static int lit_at;
 #define ABI __attribute__((noinline, used))
 ABI __attribute__((export_name("tmk_ram"))) void tmk_ram(int n) {
