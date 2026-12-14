@@ -1,5 +1,6 @@
 """What the page says it drew (#80, slice C1): `drawn` in tmk/web/desktop.js, read back through `uifiles`, in the real page (headless chromium, tests/cdp_page.py) against what a
 person sees there (a window that scrolls): one set of small apps, the rounding, the answer of `fits` after a click, a page in the background, the cost, a pop-out."""
+import re
 import sys
 import time
 from pathlib import Path
@@ -140,3 +141,74 @@ def test_a_popped_out_window_is_reported_by_its_own_page_and_not_by_the_one_it_l
         assert page.eval("window.__posts") == 0      # the page it left said nothing
     finally:
         browser.drop(pop)
+
+
+# ---- a brain's {size} in a use: the page makes the room (slice C2) -----------------------------------------------------------------------
+TALL = {"title": "Tall", "window": {"w": 420, "h": 300}, "state": {"cols": 0}, "on": {"resized": {"args": ["c", "r"], "do": [{"set": {"cols": "=c"}}]}},
+        "view": [{"type": "text", "text": f"row {i}"} for i in range(14)]}
+
+
+def box(page, wid):  # noqa: F811
+    return page.eval(f"(() => {{ const s = document.querySelector('.win[data-win={wid}]').style; return [s.left, s.top, s.width, s.height]; }})()")
+
+
+def using(w, *lines, then=None):
+    """The lines worked on the open window of `tall` (the turn's pause is a real one); `then` looks at the window before the use ends."""
+    with w.desk.using("tall", Trust.MODEL, time.sleep) as win:
+        got = appspec.play_lines(win, list(lines), win.wait)
+        then and then(win)
+    return got
+
+
+def test_a_size_in_a_use_really_resizes_the_window_in_the_page_fits_is_judged_there_and_the_users_size_comes_back_unsaved(site, page):  # noqa: F811
+    w, ui = site
+    w.ui.put_app("tall", TALL, "user")
+    load(page, ui, 1100, 900)
+    wid = opened(page, w, "tall")
+    first, mine = newer(w, "tall", None), box(page, wid)
+    page.eval("sessionStorage.removeItem('tmk-geo')")
+    seen = {}
+
+    def mid(win):
+        seen.update(report=w.desk.seen("tall")[0], box=box(page, wid), scrolls=scrolls(page, wid), cols=win.state["cols"])
+    right, of, wrong = using(w, "{size 60x30} | fits", "{size 60x15} | fits", then=mid)
+    assert (right, of) == (1, 2) and "rows out of sight" in wrong[0] and wrong[0].startswith("line 2: ")      # 14 lines need 21 rows: they fit in 30, not in 15
+    assert (seen["report"]["cols"], seen["report"]["rows"], seen["cols"]) == (60, 15, 60) and seen["box"] != mine and seen["scrolls"]      # the window was that size: the app heard it, a person sees a scroll bar
+    back = newer(w, "tall", seen["report"])
+    assert (back["cols"], back["rows"]) == (first["cols"], first["rows"]) and box(page, wid) == mine and w.desk.seen("tall")[2] is not None      # the user's own, the same pixels
+    page.pump(0.5)
+    kept = page.eval("JSON.parse(sessionStorage.getItem('tmk-geo') || '{}')").get("tall", {}).get("rect")
+    assert kept is None or f"{kept['w']}px" == mine[2]      # nothing of it kept for a reload
+
+
+def test_a_room_the_page_cannot_give_fails_the_line_and_a_drag_by_the_user_ends_it(site, page):  # noqa: F811
+    w, ui = site
+    w.ui.put_app("tall", TALL, "user")
+    load(page, ui, 1100, 900)
+    wid = opened(page, w, "tall")
+    newer(w, "tall", None)
+    mine, held = box(page, wid), {}
+
+    def drag(win):
+        bar = page.rect(f".win[data-win={wid}] .wtitle")
+        page.drag(bar["x"] + 60, bar["y"] + 10, bar["x"] + 160, bar["y"] + 90)      # the user moves the window, as big as it is now: that is what they chose
+        held["box"] = box(page, wid)
+    right, of, wrong = using(w, "{size 300x30} | fits", "{size 60x24} | fits", then=drag)
+    assert (right, of) == (1, 2) and re.fullmatch(r"line 1: \{size 300x30\}: the window can be \d+x\d+ at most here", wrong[0])      # (a window as big as the page: the room it has)
+    page.pump(0.4)
+    assert box(page, wid) == held["box"] and held["box"][:2] != mine[:2] and held["box"][2:] != mine[2:]      # the end of the use did not move it back
+
+
+def test_a_snapshot_leaves_no_temporary_room_in_the_page(site, page):  # noqa: F811
+    w, ui = site
+    w.ui.put_app("tall", TALL, "user")
+    load(page, ui, 1100, 900)
+    wid = opened(page, w, "tall")
+    newer(w, "tall", None)
+    mine = box(page, wid)
+
+    def reconnect(win):
+        assert box(page, wid) != mine
+        page.eval("void desk.sync()")      # the page connects again: the snapshot says nothing of a room
+        page.wait(f"(() => {{ const s = document.querySelector('.win[data-win={wid}]').style; return [s.left, s.top, s.width, s.height].join() === {','.join(mine)!r}; }})()", what="the user's size")
+    using(w, "{size 60x20}", then=reconnect)

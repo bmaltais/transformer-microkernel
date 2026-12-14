@@ -165,9 +165,20 @@ const desk = (() => {
     const a = area();
     if (w.state === "max") w.rect = Geo.zoneRect("max", a);
     else if (w.state === "zone") w.rect = Geo.zoneRect(w.zone, a, gap());
-    else w.rect = Geo.clampRect(w.want || w.rect, a);
+    else w.rect = Geo.clampRect(w.temp && w.temp.base === w.want ? { ...w.want, w: w.temp.w, h: w.temp.h } : w.want || w.rect, a);
     place(w);
     w.el.hidden = !shown(w);
+  }
+
+  // A brain's `use` asks for a room of `size` (columns, rows) in the body of a window, or takes it back (null): a temporary size beside `want`, which stays the user's and is the
+  // only one saved. A drag, resize, snap or tile by the user puts a new `want` (or a state) in its place, which ends it; a window that cannot take it (docked, snapped, minimised, popped out) is left as it is.
+  function setRoom(w, size) {
+    w.temp = null;
+    if (size && w.kind === "app" && !w.docked && shown(w) && w.state === "normal") {
+      const m = room(w);
+      w.temp = { base: w.want, w: Math.ceil(size[0] * m.ch + w.rect.w - m.width) + 1, h: Math.ceil(size[1] * m.line + w.rect.h - m.height) + 1 };
+    }
+    fit(w);
   }
 
   // What the desktop says of the window's trust now ("web" or ""): every message about a window that is known has it.
@@ -618,6 +629,7 @@ const desk = (() => {
     switch (m.type) {
       case "open": openWin(m.win, false); break;
       case "frame": { const w = wins.get(m.win); if (w) { setTrust(w, m.trust ?? w.trust); frameIn(w, m.frame); } break; }
+      case "room": { const w = wins.get(m.win); if (w) setRoom(w, m.size); break; }
       case "close": closeWin(m.win); break;
       case "busy": busyIn(m, false); break;
       case "config": configIn(m); break;
@@ -644,7 +656,7 @@ const desk = (() => {
       for (const rec of d.windows) {
         if (st.popped && rec.win !== st.popped) continue;
         const w = wins.get(rec.win);
-        if (w) { setTrust(w, rec.trust || ""); frameIn(w, rec.frame); } else openWin(rec, true);
+        if (w) { setTrust(w, rec.trust || ""); frameIn(w, rec.frame); if (w.temp) setRoom(w, null); } else openWin(rec, true);
       }
       if (st.popped && !wins.has(st.popped)) { goneNote("This window is not open any more."); return; }
       applyLayout();
