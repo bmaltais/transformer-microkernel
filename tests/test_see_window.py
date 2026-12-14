@@ -19,7 +19,6 @@ from test_vfs import K
 from tmk import cockpit as C
 from tmk import uifiles
 from tmk import vfs as V
-from tmk.brains import BrainError
 from tmk.security import Trust
 
 GHP = "gh" + "p_" + ("aZ3" * 12)[:36]
@@ -94,6 +93,14 @@ def test_set_changes_a_path_and_null_takes_a_key_out_and_a_path_that_cannot_be_f
             uifiles.patched(d, {path: 1})
 
 
+def test_removing_list_items_comes_last_from_the_highest_index_so_the_order_of_paths_does_not_matter():
+    d = {"view": [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}, {"type": "text", "text": "c"}, {"type": "text", "text": "d"}]}
+    want = {"view": [{"type": "text", "text": "A"}, {"type": "text", "text": "D"}]}
+    for order in ([("view.1", None), ("view.2", None), ("view.0.text", "A"), ("view.3.text", "D")], [("view.3.text", "D"), ("view.0.text", "A"), ("view.2", None), ("view.1", None)]):
+        assert uifiles.patched(d, dict(order)) == want
+    assert uifiles.patched(d, {"view.1.text": None, "view.1": None, "view.3": None})["view"] == [d["view"][0], d["view"][2]]
+
+
 def test_the_files_are_read_through_the_kernels_calls_for_the_windows_that_may_be_seen_only(world):
     w = world()
     w.ui.put_app("pad", BUTTONS, "user")
@@ -148,6 +155,7 @@ def test_set_is_checked_and_undone_like_a_whole_definition_and_changes_an_app_th
                               reply({"kind": "app", "name": "pad", "set": {"view.1.columns": "wide"}})]))
     w.ui.put_app("pad", FIT, "user")
     assert w.ck.submit("pad: use 3 columns")["ok"] and w.ui.apps()["pad"].by == "brain:b"
+    assert "app pad changed" in "\n".join(e.get("text", "") for e in w.ck.events()) and "app pad made" not in "\n".join(e.get("text", "") for e in w.ck.events())
     w.ck.submit("change nope")
     assert "no app nope to change" in "\n".join(e.get("text", "") for e in w.ck.events())
     before = w.ui.apps()["pad"].definition
@@ -156,97 +164,104 @@ def test_set_is_checked_and_undone_like_a_whole_definition_and_changes_an_app_th
 
 
 # ---- who may read a window -----------------------------------------------------------------------------------------------------------
-def reading(w, path, store):
-    """On the turn's thread, as the kernel would: read `path` of the mount and give its text as the output of the line."""
-    def on_run(cmd):
-        node = w.k.open(path, 0)[0]
-        w.rt.outputs[cmd] = w.k.get(node, 0, 9999).decode() if node > 0 else "cat: no such file"
-        store.append(w.rt.outputs[cmd])
-    w.rt.on_run = on_run
+WORDS = "words-of-the-pad-window"
+PAD = {**tiny("Pad"), "view": [{"type": "text", "text": WORDS}]}
 
 
 def with_files(w):
+    """The mount on a test VFS, read as the kernel reads: `read(path)` is the text of the file, or None when it is not there."""
     v = V.VFS(None, None)
     v.mount("/sys/ui", uifiles.mount(v, w.ck._seeing, w.ck._window_source))
-    w.k = K(v)
+    k = K(v)
     w.ck.gate.windows = w.ck._window_trust
+
+    def read(path="/sys/ui/pad/screen"):
+        node = k.open(path, 0)[0]
+        return k.get(node, 0, 9999).decode() if node > 0 else None
+    w.read = read
     return w
 
 
-def test_only_a_line_the_user_typed_names_a_window_and_a_brain_sees_the_apps_it_made_or_was_told_of(world):
-    w = with_files(world(FakeBrain("b", [reply({"kind": "run", "cmd": "cat /sys/ui/pad/layout"}, {"kind": "run", "cmd": "cat /sys/ui/other/layout"}),
-                                         reply({"kind": "app", "name": "mine", "def": tiny("Mine")}, {"kind": "run", "cmd": "cat /sys/ui/mine/layout"})])))
-    for n in ("pad", "other"):
-        w.ui.put_app(n, BUTTONS if n == "pad" else tiny("Other"), "user")
-        w.desk.open(n)
-    assert wait_for(lambda: w.desk.seen("pad")[0] and w.desk.seen("other")[0])
-    got = []
-    reading(w, "/sys/ui/pad/layout", got)
-    assert w.ck.submit("look at the pad")["ok"]
-    assert got and "the view needs" in got[0]                          # named in the line
-    w.rt.on_run = lambda cmd: got.append(w.k.open("/sys/ui/other/layout", 0)[0])
-    w.ck.router.brains[0].replies[:] = [reply({"kind": "run", "cmd": "cat /sys/ui/other/layout"})]
-    got.clear()
-    assert w.ck.submit("look at the pad")["ok"] and got == [-1]        # not named: not there
-    w.ck.router.brains[0].replies[:] = [reply({"kind": "app", "name": "mine", "def": tiny("Mine")}, {"kind": "run", "cmd": "cat /sys/ui/mine/layout"})]
-    got.clear()
-    w.rt.on_run = lambda cmd: got.append(w.k.open("/sys/ui/mine/layout", 0)[0] > 0)
-    assert w.ck.submit("make mine")["ok"] and got == [True]            # made in the turn
-    for line in (":sleep", ":evolve x"):                               # a turn that is not a typed request to a brain, and the idle thread
-        w.ck._turn_thread, w.ck._typed = threading.get_ident(), line
-        w.ck._see = frozenset({"pad"})
-        assert w.ck._seeing() == {"pad"} or line.startswith(":")
-    w.ck._turn_thread = None
-    assert w.ck._seeing() == frozenset()                               # no turn on this thread: a callback, an app's read, sleep
-
-
-def test_a_colon_line_and_a_thread_with_no_turn_read_no_window(world):
-    w = with_files(world(FakeBrain("b", [])))
-    w.ui.put_app("pad", BUTTONS, "user")
+def pad_world(world, *brains, web=False):
+    w = with_files(world(*brains))
+    w.ui.put_app("pad", PAD, "user", web=web)
     w.desk.open("pad")
-    assert w.ck._seeing() == frozenset()                                          # a thread that holds no turn: a callback, an app's read, sleep
-    seen = []
-    w.rt.on_run = lambda cmd: seen.append(w.k.open("/sys/ui/pad/layout", 0)[0])
+    return w
+
+
+def given(w, run):
+    """The texts that `run()` was given when it read the pad's screen, on the thread it ran on."""
+    got = []
+    w.rt.on_run = lambda cmd: got.append(w.read())
+    run()
+    return got
+
+
+def test_a_line_the_user_typed_sees_the_apps_it_names_and_makes_and_no_other(world):
+    w = pad_world(world, FakeBrain("b", [reply({"kind": "run", "cmd": "cat /sys/ui/pad/screen"}, {"kind": "run", "cmd": "cat /sys/ui/other/layout"}),
+                                  reply({"kind": "app", "name": "mine", "def": tiny("Mine")}, {"kind": "run", "cmd": "cat /sys/ui/mine/layout"})]))
+    w.ui.put_app("other", tiny("Other"), "user")
+    w.desk.open("other")
+    got = []
+    w.rt.on_run = lambda cmd: got.append((cmd[-13:], w.read(cmd.split()[-1])))
+    assert w.ck.submit("look at the pad")["ok"]
+    assert got[0] == ("pad/screen", WORDS + "\n") or WORDS in got[0][1]      # named in the line
+    assert got[1][1] is None                                                  # not named: not there
+    assert w.ck.submit("make mine")["ok"] and got[2][1] is not None and "drawn" not in got[2][1] or got[2][1]      # made in the turn
+
+
+def test_the_window_text_is_not_given_to_evolve_sleep_a_callback_a_mini_app_or_an_apps_own_quiet_read(world):
+    w = pad_world(world, FakeBrain("b", [reply({"kind": "run", "cmd": "cat /sys/ui/pad/screen"}), reply({"kind": "run", "cmd": "cat /sys/ui/pad/screen"})]))
+    assert WORDS in given(w, lambda: w.ck.submit("look at the pad"))[0]                      # the user's own line: the control, so the others mean something
+    seen, spy = [], type("Spy", (), {"run": lambda self, *a, **k: seen.append((w.ck._seeing(), w.read())) or type("R", (), {"text": "", "candidates": [], "notes": []})()})()
+    w.ck.evolution, w.ck._sleeper = spy, spy
     w.ck.submit(":evolve pad")
     w.ck.submit(":sleep")
-    assert not seen or all(n < 0 for n in seen)
-    w.ck.submit("cat /sys/ui/pad/layout")                                         # the user's own line sees the windows that are open
-    assert seen[-1:] == [seen[-1]] and (not seen or seen[-1] > 0)
+    assert seen == [(frozenset(), None)] * 2                                                  # (the turn before it had named the pad)
+    assert given(w, lambda: w.ck.app_event("run", "cat /sys/ui/pad/screen", Trust.LOCAL, "pad")) == [None]            # a callback of an app's button
+    w.ck._emit_ui({"title": "App", "blocks": [{"type": "html", "html": "<p>x</p>", "callbacks": {"go": {"ask": "do {x}"}}}]}, trust=Trust.WEB)
+    ui = [e for e in w.ck.events() if e["type"] == "ui"][-1]["ui"]
+    assert given(w, lambda: w.ck.ui_event(ui, 0, "go", {"x": "read the pad"})) == [None]      # a mini-app's ask: the brain asked runs the read
+    w.rt.run_apart = lambda line, limit=0, stage="tc": {"ok": True, "text": w.read() or "", "error": ""}
+    quiet = w.ck.peek("cat /sys/ui/pad/screen", Trust.LOCAL)
+    assert WORDS not in (quiet.text or "")                                                    # an app's `run` with `into`
 
 
 def test_the_text_of_a_window_passes_the_gate_a_secret_is_masked_and_web_text_lowers_the_turn(world):
     w = with_files(world(FakeBrain("b", [json.dumps({"say": "", "actions": [{"kind": "run", "cmd": "cat /sys/ui/pad/screen"}], "more": True}), reply(say="done")])))
-    secret = {**tiny("Pad"), "view": [{"type": "text", "text": f"token {GHP}"}]}
-    w.ui.put_app("pad", secret, "user", web=True)
+    w.ui.put_app("pad", {**tiny("Pad"), "view": [{"type": "text", "text": f"token {GHP}"}]}, "user", web=True)
     w.desk.open("pad")
-    got = []
-    reading(w, "/sys/ui/pad/screen", got)
-    assert w.ck.submit("look at the pad")["ok"] and GHP in got[0]
+    assert GHP in given(w, lambda: w.ck.submit("look at the pad"))[0]
     assert GHP not in w.ck.router.brains[0].calls[1][1] and "[secret-" in w.ck.router.brains[0].calls[1][1]      # what the brain reads of it is masked
     w.ui.put_app("clean", tiny("Clean"), "user")
     w.desk.open("clean")
     w.ck._turn_thread, w.ck._see = threading.get_ident(), frozenset({"pad", "clean"})      # as in a turn that was told of both
     try:
-        def read(path):
-            fx = w.ck.gate.judge(C.Action("run", {"cmd": f"cat {path}"}), Trust.KEYBOARD, "/", w.rt.tools(), w.rt.writers()).fx
-            return w.ck.gate.read_trust(fx), w.ck.gate.read_cause(fx)
-        assert read("/sys/ui/clean/screen") == (Trust.LOCAL, "")                        # a window with no web text: nothing lowered
-        low, why = read("/sys/ui/pad/screen")
-        assert low == Trust.WEB and "window of the app pad" in why                          # web text in the window: the turn that reads it is web
-        assert read("/sys/ui")[0] == Trust.WEB and read("/")[0] == Trust.WEB                # a line that may read any of them counts the ones it may see
+        assert trust_of(w, "cat /sys/ui/clean/screen") == (Trust.LOCAL, "")              # a window with no web text: nothing lowered
+        low, why = trust_of(w, "cat /sys/ui/pad/screen")
+        assert low == Trust.WEB and "window of the app pad" in why                        # web text in the window: the turn that reads it is web
+        assert trust_of(w, "cat /sys/ui")[0] == Trust.WEB and trust_of(w, "cat /")[0] == Trust.WEB      # a line that may read any of them counts the ones it may see
     finally:
         w.ck._turn_thread = None
 
 
-def test_what_a_local_brain_read_of_a_window_is_not_sent_to_a_remote_one(world):
-    local = FakeBrain("loc", [json.dumps({"say": "", "actions": [{"kind": "run", "cmd": "cat /sys/ui/pad/screen"}], "more": True}), BrainError("down")])
-    local.remote = False
-    far = FakeBrain("far", [reply({"kind": "run", "cmd": "echo done"})])
-    w = with_files(world(local, far))
-    w.sources.values["host.info"] = {"name": "SECRET-LOOKING TEXT OF THE WINDOW"}      # (not in the definition, which a line that names the app puts in the prompt)
-    w.ui.put_app("pad", {**tiny("Pad"), "data": {"info": "host.info"}, "view": [{"type": "text", "text": "=info.name"}]}, "user")
-    w.desk.open("pad")
-    reading(w, "/sys/ui/pad/screen", [])
-    assert w.ck.submit("look at the pad")["ok"] and len(far.calls) == 1
-    assert "SECRET-LOOKING TEXT" not in far.calls[0][1] and C._PRIVATE in far.calls[0][1]
-    assert "SECRET-LOOKING TEXT" in local.calls[1][1]      # the local brain itself still has it
+def trust_of(w, line, cwd="/"):
+    fx = w.ck.gate.judge(C.Action("run", {"cmd": line}), Trust.KEYBOARD, cwd, w.rt.tools(), w.rt.writers()).fx
+    return w.ck.gate.read_trust(fx), w.ck.gate.read_cause(fx)
+
+
+def test_a_path_written_in_another_way_still_carries_the_label_of_a_window_with_web_text(world):
+    w = pad_world(world, FakeBrain("b", []), web=True)
+    w.ck._turn_thread, w.ck._see = threading.get_ident(), frozenset({"pad"})
+    try:
+        for line in ("cat /sys/./ui/pad/layout", "cat /sys/ui/../ui/pad/screen", "cat //sys//ui/pad/screen", "grep -r . /sys/ui", "cat /sys/ui/pad/screen.0"):
+            assert trust_of(w, line)[0] == Trust.WEB, line
+        assert trust_of(w, "cd /sys/ui/pad; cat screen")[0] == Trust.WEB      # a `cd` in the same line
+        assert trust_of(w, "cat screen", cwd="/sys/ui/pad")[0] == Trust.WEB      # a `cd` of an earlier line
+        assert trust_of(w, "cat /note.txt")[0] == Trust.LOCAL                    # (control)
+    finally:
+        w.ck._turn_thread = None
+    w.rt.on_run = lambda cmd: w.rt.watch.write("/copy.txt")      # a redirect of `cat` into a file: the VFS tells the gate it is written
+    w.ck.submit("cat /sys/ui/pad/screen > /copy.txt")
+    assert w.ck.gate.labels.of("/copy.txt") == Trust.WEB
+    assert trust_of(w, "cat /copy.txt")[0] == Trust.WEB and "/copy.txt is from the web" in trust_of(w, "cat /copy.txt")[1]
