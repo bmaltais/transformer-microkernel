@@ -68,7 +68,7 @@ function openRec(rec: Rec) {
 	v = { el, rev: -1, title: rec.title, web };
 	views.set(rec.win, v);
 	const app = tmk.apps.find((a) => a.name === rec.name);
-	const w = rec.w + 24, hgt = rec.h + 56;
+	const { area } = wm$.get(), w = Math.min(rec.w + 24, area.w - 32), hgt = Math.min(rec.h + 56, area.h - 32);
 	wm.open({ id, appId: `tmk-${rec.name}`, title: shownTitle(v), meta: { id: `tmk-${rec.name}`, title: app?.title ?? rec.title, icon: glyph(rec.icon), glyph: glyph(rec.icon) } as never,
 		content: el, w, h: hgt, ...place(w, hgt), minW: 220, minH: 160,
 		onClose: () => { api("/api/desk_close", { win: rec.win }).catch(() => {}); return false; } });
@@ -143,6 +143,7 @@ input.addEventListener("keydown", (e) => {
 		if (hi >= hist.length) hi = -1;
 	}
 });
+say("note", "tmk's desktop. ", h("a", { href: "/desk/licenses.md", target: "_blank", rel: "noopener" }, "Licences"), " of this page: MIT, and its packages.");
 const consoleEl = h("div", { class: "tmk-host tmk-console" }, log, working,
 	h("div", { class: "tmk-prompt" }, h("label", { class: "tmk-ps", text: "tmk>" }), input, stopBtn));
 consoleEl.addEventListener("click", (e) => { if (!getSelection()?.toString() && e.target === log) input.focus(); });

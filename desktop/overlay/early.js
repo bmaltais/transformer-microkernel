@@ -3,8 +3,8 @@
 	const KW = window.KW = { t0: Date.now(), errors: [], ui: null, started: false };
 	const root = document.documentElement;
 	try {
-		const p = localStorage.getItem("kw.theme");
-		const theme = p === "light" || (p !== "dark" && matchMedia("(prefers-color-scheme: light)").matches) ? "light" : "dark";
+		if (!localStorage.getItem("kw.theme")) localStorage.setItem("kw.theme", "dark");      // dark until the person says otherwise: the wallpaper is dark
+		const theme = localStorage.getItem("kw.theme") === "light" ? "light" : "dark";
 		root.setAttribute("data-theme", theme);
 		root.setAttribute("data-desktop", "tmk");
 		root.setAttribute("data-term-theme", theme);

@@ -5,6 +5,7 @@ import path from "node:path";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig, type Plugin } from "vite";
+import { LIST, licenses } from "./licenses.ts";
 
 const here = import.meta.dirname;                    // web/tmk
 const web = path.resolve(here, "..");
@@ -21,8 +22,8 @@ const SWAP: Record<string, string> = {
 const swapped = new Map(Object.entries(SWAP).map(([k, v]) => [path.join(web, k), own(v)]));
 
 // A text of theirs that we change must be there, or the build stops: an update of the pin that moved it is seen at once.
-function change(code: string, from: string, to: string, why: string): string {
-	if (!code.includes(from)) throw new Error(`tmk build: ${from} is not in their file any more (${why})`);
+function change(code: string, from: string | RegExp, to: string, why: string): string {
+	if (typeof from === "string" ? !code.includes(from) : !from.test(code)) throw new Error(`tmk build: ${from} is not in their file any more (${why})`);
 	return code.replace(from, to);
 }
 
@@ -38,6 +39,23 @@ function hostCss(css: string): string {
 	}
 	return `${keyframes.join("\n")}\n.tmk-host {\n${css.replaceAll(":root", "&")}\n}\n`;
 }
+
+// Small changes to a text of theirs, each said with its why. One that no longer matches stops the build (see change()).
+const APPLETS = /const APPLETS: \{[^\n]*\}\[\] = \[\n[\s\S]*?\n\];/;
+const EDITS: Record<string, [from: string | RegExp, to: string, why: string][]> = {
+	// Their table of apps by id is made once; tmk's list changes while the page runs, so it is looked up each time.
+	"appwindows.ts": [["const BY_ID = new Map(APPS.map((a) => [a.id, a]));", "const BY_ID = { get: (id: string) => APPS.find((a) => a.id === id) };", "the app table"]],
+	// The wallpaper of a first visit is a built-in one, not a random photo from another host (the content policy would not let it ask).
+	"desktop.ts": [
+		['wallpaper: { kind: "random" }, dim', 'wallpaper: { kind: "preset", id: "midnight" }, dim', "the default wallpaper"],
+		['let wallpaper: Wallpaper = { kind: "random" };', 'let wallpaper: Wallpaper = { kind: "preset", id: "midnight" };', "the wallpaper of a profile without one"],
+		['"https://picsum.photos"', '"/desk/no-photos"', "the photo wallpaper"]],
+	// The top bar's status items are the machine's (cpu, memory, network, usb, sound): tmk has none of them. Its logo is theirs too.
+	"components/TopBar.tsx": [[APPLETS, "const APPLETS: { id: string; Item: ComponentType<AppletItemProps>; Panel: ComponentType<PopoverProps> }[] = [];", "the status items"],
+		["<Mark size={16} />", "", "their logo"]],
+	"components/Dock.tsx": [['label="unkernel: Apps"', 'label="Apps"', "their name"]],
+	"ui.ts": [['base || "unkernel"', 'base || "tmk"', "their name"]],
+};
 
 const seams = (): Plugin => ({
 	name: "tmk:seams",
@@ -64,17 +82,8 @@ const seams = (): Plugin => ({
 		return null;
 	},
 	transform(code, id) {
-		// Their table of apps by id is made once; tmk's list changes while the page runs, so it is looked up each time.
-		if (id === path.join(src, "appwindows.ts")) return change(code, "const BY_ID = new Map(APPS.map((a) => [a.id, a]));", "const BY_ID = { get: (id: string) => APPS.find((a) => a.id === id) };", "the app table");
-		// The wallpaper photos come from another host: the page never asks it (the content policy would not let it either).
-		if (id === path.join(src, "desktop.ts")) {
-			// ... and the wallpaper of a first visit is a built-in one, not a random photo.
-			const midnight = 'wallpaper: { kind: "preset", id: "midnight" }';
-			code = change(code, 'wallpaper: { kind: "random" }, dim', `${midnight}, dim`, "the default wallpaper");
-			code = change(code, 'let wallpaper: Wallpaper = { kind: "random" };', `let wallpaper: Wallpaper = { kind: "preset", id: "midnight" };`, "the wallpaper of a profile without one");
-			return change(code, '"https://picsum.photos"', '"/desk/no-photos"', "the photo wallpaper");
-		}
-		return null;
+		const edits = EDITS[path.relative(src, id)];
+		return edits ? edits.reduce((c, [from, to, why]) => change(c, from, to, why), code) : null;
 	},
 });
 
@@ -91,13 +100,15 @@ const report = (): Plugin => ({
 	},
 });
 
+const outDir = process.env.TMK_OUT ?? path.join(web, "dist");
+
 export default defineConfig({
 	root: web,
 	base: "/desk/",
 	publicDir: false,
 	server: { host: "127.0.0.1", fs: { allow: [path.resolve(web, ".."), tmkWeb] } },
-	build: { target: "esnext", outDir: process.env.TMK_OUT ?? path.join(web, "dist"), emptyOutDir: true, sourcemap: false, reportCompressedSize: false },
+	build: { target: "esnext", outDir, emptyOutDir: true, sourcemap: false, reportCompressedSize: false, license: { fileName: LIST } },
 	define: { __KW_BUILD__: JSON.stringify({ linux: "", kernel: "none", commit: "", date: "" }), __KW_WISP__: JSON.stringify([]) },
 	resolve: { alias: { "@unk": src, "@own": here } },
-	plugins: [seams(), react(), tailwindcss(), report()],
+	plugins: [seams(), react(), tailwindcss(), report(), licenses(web, outDir)],
 });

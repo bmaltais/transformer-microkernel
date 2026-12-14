@@ -17,3 +17,5 @@
 .tmk-line { flex: 1; min-width: 0; background: transparent; border: 0; outline: 0; color: inherit; font: inherit; padding: 0; }
 .tmk-stop { padding: 2px 10px; }
 .tmk-working[hidden], .tmk-stop[hidden] { display: none; }
+/* Their top bar's Control Center and error button open the machine's panels (kernel, power, Linux apps): tmk has none. */
+#tb-status, #tb-errors { display: none; }
