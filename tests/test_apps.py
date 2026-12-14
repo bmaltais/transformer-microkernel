@@ -1461,7 +1461,7 @@ def test_drawing_a_tree_changes_nothing_of_the_state_and_an_older_frame_keeps_wh
     for _ in range(3):
         s.inst.event(f["rev"], block=0, item=1, act="toggle")
         s.inst._dirty = True
-        s.frame                                                         # drawn again and again
+        assert s.frame["blocks"]                                         # drawn again and again
     assert s.inst.state["items"] == before["items"] and s.inst._frames[f["rev"]] == kept      # the older frame is what it was
 
 
