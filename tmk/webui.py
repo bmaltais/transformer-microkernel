@@ -384,8 +384,12 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _static_desk(self, rel):
         """A file of the new desktop. Nothing secret in it, so no token; a path that leaves the folder, or a type we do not know, is a 404."""
-        f = (DESK / rel).resolve()
-        if DESK.resolve() not in f.parents or f.suffix not in DESK_TYPES or not f.is_file():
+        try:
+            f = (DESK / rel).resolve()
+            ok = DESK.resolve() in f.parents and f.suffix in DESK_TYPES and f.is_file()
+        except (ValueError, OSError):      # a NUL byte, a name that is too long: no such file
+            ok = False
+        if not ok:
             raise HTTPError(404, "Not found.")
         self._send(200, f.read_bytes(), DESK_TYPES[f.suffix], [("Content-Security-Policy", DESK_CSP), ("X-Frame-Options", "DENY")])
 

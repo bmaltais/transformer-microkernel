@@ -231,8 +231,9 @@ def test_the_new_desktop_is_served_from_its_folder_under_the_same_policy_plus_ow
     csp = r.getheader("Content-Security-Policy")
     assert st == 200 and body == b"<p>desk</p>" and "font-src 'self'" in csp and "unsafe-inline" not in csp and csp.replace("font-src 'self'; ", "") == webui.PAGE_CSP
     assert req(ui, "GET", "/desk/f.woff2", token=False)[2] == b"font"
-    for path in ("/desk/../secret.js", "/desk/%2e%2e/secret.js", "/desk/nothing.js", "/desk/f.exe"):
-        assert req(ui, "GET", path, token=False)[0] == 404
+    for path in ("/desk/../secret.js", "/desk/%2e%2e/secret.js", "/desk/nothing.js", "/desk/f.exe",
+                 "/desk/a%00b.js", f"/desk/{'a' * 300}.js", "/desk/" + "a/" * 3000 + "b.js"):      # a NUL byte and names that are too long are no files, not a 500
+        assert req(ui, "GET", path, token=False)[0] == 404, path
     assert req(ui, "GET", "/desk/", token=False, headers={"Host": "evil.example"})[0] == 403
 
 
