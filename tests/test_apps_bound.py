@@ -43,6 +43,8 @@ FUNCS = {
     "startswith": "startswith(t, u)", "slice": "len(slice(t, 1, 8000))", "slice list": "len(slice(l, 1, 999))", "pad": "len(pad(t, 8192))",
     "pad left": "len(pad('x', -8192))", "push": "len(push(l, 1, 1000))", "push rows": "len(push(rows, [1, 'a', 2], 1000))", "col": "len(col(rows, 1))",
     "sort": "len(sort(rows, 1, True))", "filter": "len(filter(rows, 1, 'n99'))", "get": "get(d, 'k5', 0)", "keys": "len(keys(d))", "if_none": "if_none(None, 1)",
+    "toggle out": "len(toggle(l, 999))", "toggle in": "len(toggle(slice(l, 0, 999), -1))", "toggle rows": "len(toggle(rows, [5000, 'x', 1.5]))",
+    "find": "len(find(nodes, 'id', 999))", "find in rows": "len(find(rows, 1, 'n299'))", "find none": "len(find(rows, 2, 'zz') or [])",
 }
 OPS = {
     "+ text": "len(slice(t, 0, 4096) + slice(t, 0, 4096))", "+ list": "len(slice(l, 0, 500) + slice(l, 500, 1000))", "-": "x - n", "*": "x * n", "/": "x / n",

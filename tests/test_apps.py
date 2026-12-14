@@ -1998,6 +1998,37 @@ def test_the_reference_says_a_span_expression_gives_a_whole_number_and_names_the
         validate_app(d)
 
 
+def test_the_tree_app_a_brain_writes_from_the_reference_alone_opens_and_closes_a_parent_and_keeps_a_leaf_a_leaf():
+    """The app a reader of REFERENCE writes for a tree: the ids of the open parents in a list changed by `toggle`, `expanded` null for a leaf (what `push(open, id, 100)` with
+    `contains` did not give: it never closed, and a leaf got an `expanded` of false)."""
+    for said in ('"expanded": "=contains(open, it.id)"', '{"set": {"open": "=toggle(open, id)"}}', "toggle(list,x)", "find(rows,i,x)", "null or absent: a leaf"):
+        assert said in apps.REFERENCE
+    items = [{"id": "docs", "label": "Docs", "depth": 0, "kids": True}, {"id": "guide", "label": "Guide", "depth": 1}, {"id": "api", "label": "Api", "depth": 1, "kids": True},
+             {"id": "calls", "label": "Calls", "depth": 2}, {"id": "notes", "label": "Notes", "depth": 0}]
+    defn = {"title": "Files", "state": {"items": items, "open": [], "sel": ""},
+            "on": {"flip": {"args": ["id"], "do": [{"set": {"open": "=toggle(open, id)"}}]}, "pick": {"args": ["id"], "do": [{"set": {"sel": "=id"}}]}},
+            "view": [{"type": "tree", "selected": "=sel", "on_click": {"on": "pick", "with": ["=id"]}, "on_toggle": {"on": "flip", "with": ["=id"]},
+                      "items": {"each": "=items", "item": {"id": "=it.id", "label": "=it.label", "depth": "=it.depth", "expanded": "=contains(open, it.id) if it.kids else None"}}},
+                     {"type": "text", "text": '=find(items, "id", sel).label + " selected"', "show": "=sel"}]}
+    assert validate_app(defn) and apps.trial(defn) == []
+    s = Screen("f", defn)
+    shown = lambda: [(it["id"], it.get("expanded")) for it in s.block(0)["items"]]  # noqa: E731
+    flip = lambda i: s.inst.event(s.frame["rev"], block=0, item=i, act="toggle")  # noqa: E731
+    assert shown() == [("docs", False), ("notes", None)]                       # a parent is shut, a leaf has no `expanded` at all
+    flip(0)
+    assert shown() == [("docs", True), ("guide", None), ("api", False), ("notes", None)] and s.inst.state["open"] == ["docs"]
+    flip(2)
+    assert shown() == [("docs", True), ("guide", None), ("api", True), ("calls", None), ("notes", None)]
+    flip(0)                                                                    # docs shuts: everything under it goes, and the app keeps api open
+    assert shown() == [("docs", False), ("notes", None)] and s.inst.state["open"] == ["api"]
+    flip(0)
+    assert shown() == [("docs", True), ("guide", None), ("api", True), ("calls", None), ("notes", None)] and s.inst.state["open"] == ["api", "docs"]
+    flip(1)                                                                    # a leaf's arrow is nothing: the frame has no parent there
+    assert s.inst.state["open"] == ["api", "docs"]
+    s.inst.event(s.frame["rev"], block=0, item=3, act="click")
+    assert s.inst.state["sel"] == "calls" and any(b.get("text") == "Calls selected" for b in s.frame["blocks"])
+
+
 def test_a_pane_marker_takes_only_span_and_show_and_a_shut_pane_hides_its_blocks_up_to_the_next_marker_without_evaluating_them(monkeypatch):
     for key in ("tone", "text", "items"):
         d = paned()

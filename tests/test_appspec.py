@@ -266,12 +266,12 @@ def spec_problems(folder, text, old=None, new=""):
 
 
 @pytest.mark.parametrize("line, says", [
-    ("{click 5} | 1", "{click 5}: no table row or tree item with the id '5' is in sight (the items under a closed parent are not)"),
-    ("{toggle 99} | 1", "{toggle 99}: no tree item with the id '99' is in sight"),
-    ("{open 2} | 1", "{open 2}: no table row with the id '2' is in sight"),      # (a word for tables only is never in doubt about a tree)
-    ("{toggle 2} | 1", "{toggle 2}: the item '2' is a leaf"),
-    ("{go 2} | 1", "{go 2}: is {click ID}, {open ID} or {toggle ID}"), ("{click} | 1", "{click}: is {click ID}, {open ID} or {toggle ID}"),
-    ("{toggle 4} {click 3} {toggle 4} {click 5} | 1", "{click 5}: no table row or tree item with the id '5' is in sight"),      # (what the words before it did is undone by the last one)
+    ("{click physics} | 1", "{click physics}: no table row or tree item with the id 'physics' is in sight (the items under a closed parent are not)"),
+    ("{toggle nope} | 1", "{toggle nope}: no tree item with the id 'nope' is in sight"),
+    ("{open novels} | 1", "{open novels}: no table row with the id 'novels' is in sight"),      # (a word for tables only is never in doubt about a tree)
+    ("{toggle novels} | 1", "{toggle novels}: the item 'novels' is a leaf"),
+    ("{go novels} | 1", "{go novels}: is {click ID}, {open ID} or {toggle ID}"), ("{click} | 1", "{click}: is {click ID}, {open ID} or {toggle ID}"),
+    ("{toggle science} {click poetry} {toggle science} {click physics} | 1", "{click physics}: no table row or tree item with the id 'physics' is in sight"),      # (what the words before it did is undone by the last one)
 ])
 def test_a_word_for_a_row_or_an_item_says_what_is_not_there(shelves, line, says):
     problems = spec_problems(shelves, f"{line}\n")
@@ -279,10 +279,10 @@ def test_a_word_for_a_row_or_an_item_says_what_is_not_there(shelves, line, says)
 
 
 @pytest.mark.parametrize("line, without, says", [
-    ("{toggle 4}", 'on_toggle = { on = "toggle", with = [ "=id" ] }\n', "the tree has no on_toggle"),
-    ("{click 3}", 'on_click = { on = "pick", with = [ "=id" ] }\n', "the tree has no on_click"),
-    ("{open 101}", 'on_open = { on = "look", with = [ "=id" ] }\n', "the table has neither on_open nor on_row"),
-    ("{click 101}", 'on_select = { on = "choose", with = [ "=id" ] }\n', "the table has no on_select"),
+    ("{toggle science}", 'on_toggle = { on = "toggle", with = [ "=id" ] }\n', "the tree has no on_toggle"),
+    ("{click poetry}", 'on_click = { on = "pick", with = [ "=id" ] }\n', "the tree has no on_click"),
+    ("{open dune}", 'on_open = { on = "look", with = [ "=id" ] }\n', "the table has neither on_open nor on_row"),
+    ("{click dune}", 'on_select = { on = "choose", with = [ "=id" ] }\n', "the table has no on_select"),
 ])
 def test_a_word_for_a_row_or_an_item_needs_the_callback_of_the_act(shelves, line, without, says):
     assert says in spec_problems(shelves, f"{line} | 1\n", without)[0]
@@ -291,21 +291,21 @@ def test_a_word_for_a_row_or_an_item_needs_the_callback_of_the_act(shelves, line
 def test_a_click_on_a_table_with_on_row_is_the_act_the_table_would_hear(shelves):
     one_click = 'on_select = { on = "choose", with = [ "=id" ] }\non_open = { on = "look", with = [ "=id" ] }'
     row = 'on_row = { on = "look", with = [ "=id" ] }'
-    assert "on_row runs on a double-click: write {open ID}" in spec_problems(shelves, "{click 101} | 1\n", one_click, row)[0]
-    assert spec_problems(shelves, "{open 101} | Dune\n") == []
-    assert spec_problems(shelves, "{click 101} | Dune\n", row, row + '\nactivate = "click"') == []
+    assert "on_row runs on a double-click: write {open ID}" in spec_problems(shelves, "{click dune} | 1\n", one_click, row)[0]
+    assert spec_problems(shelves, "{open dune} | Dune\n") == []
+    assert spec_problems(shelves, "{click dune} | Dune\n", row, row + '\nactivate = "click"') == []
 
 
 def test_two_blocks_with_the_same_id_are_an_error_not_a_guess(shelves):
-    problems = spec_problems(shelves, "{click 3} | 1\n{click 101} | 1\n", 'id = "=i + 101"', 'id = "=i + 1"')
-    assert "2 blocks of the window (2, 4) have a table row or tree item with the id '3': give them ids that differ" in problems[0]
-    assert "{click 101}: no table row or tree item with the id '101'" in problems[1]
+    problems = spec_problems(shelves, "{click novels} | 1\n{click dune} | 1\n", 'item = { id = "=it.id", cells', 'item = { id = "=sel", cells')
+    assert "2 blocks of the window (2, 4) have a table row or tree item with the id 'novels': give them ids that differ" in problems[0]
+    assert "{click dune}: no table row or tree item with the id 'dune'" in problems[1]
 
 
 def test_what_is_expected_may_be_a_cell_of_a_table_or_the_label_of_a_tree_item_in_sight(shelves):
-    assert spec_problems(shelves, " | ~ Poetry\n | ~ Kindred\n{toggle 4} | ~ Physics\n") == []
+    assert spec_problems(shelves, " | ~ Poetry\n | ~ Kindred\n{toggle science} | ~ Physics\n") == []
     assert "expected a text with 'Physics'" in spec_problems(shelves, " | ~ Physics\n")[0]      # Science is shut
-    assert "expected a text with 'Quantum'" in spec_problems(shelves, "{toggle 4} | ~ Quantum\n")[0]      # and Physics under it
+    assert "expected a text with 'Quantum'" in spec_problems(shelves, "{toggle science} | ~ Quantum\n")[0]      # and Physics under it
 
 
 def test_a_failing_test_refuses_the_folder_and_none_at_all_does_too(counter):
