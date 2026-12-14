@@ -13,7 +13,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 from cdp_page import CHROMIUM, Browser
-from test_desktop import World, world  # noqa: F401 - the fixture
+from test_desktop import World, tables_app, world  # noqa: F401 - the fixture
 from test_webui import home, post, req  # noqa: F401 - `home` is an autouse fixture: it keeps Omarchy out of the tests
 
 from tmk import policy as P
@@ -232,7 +232,7 @@ def test_a_table_that_gains_on_row_in_a_hot_reload_has_clickable_rows_and_loses_
     w.ui.put_app("pick", withrow, "user")
     w.desk.sync()
     page.wait("document.querySelectorAll('.win tbody tr.click').length === 2", what="rows that can be clicked")
-    page.click_on(".win tbody tr.click", 1)
+    page.click_on(".win tbody tr.click", 1, 2)
     page.wait("document.querySelector('.win .textblock').textContent === '1'", what="the row's handler")
     w.ui.put_app("pick", base, "user")
     w.desk.sync()
@@ -646,7 +646,7 @@ def test_a_row_that_goes_while_it_has_the_focus_leaves_the_focus_in_its_window(s
     w.ui.put_app("rows", rows, "user")
     load(page, ui)
     opened(page, w, "rows")
-    page.click_on(".win tbody tr", 2)                                                   # the last row has the focus when it is clicked away
+    page.click_on(".win tbody tr", 2, 2)                                                 # the last row has the focus when it is clicked away
     page.wait("document.querySelectorAll('.win tbody tr').length === 2")
     assert focused_in(page, ".win"), "the focus stays in the window"
 
@@ -1170,3 +1170,70 @@ def test_a_long_input_is_folded_in_the_transcript_and_a_short_multi_line_one_sho
     w.ck._emit("input", Trust.KEYBOARD, text="x" * 5000, attachments=[])
     page.wait("document.querySelectorAll('.item.in').length === 3")
     assert "+4700 characters" in page.eval("document.querySelectorAll('.item.in')[2].innerText")
+
+
+# ---- tables: one click, two clicks, Enter and Space, the selected row ------------------------------------------------------------------------
+def test_the_tables_of_a_window_run_on_the_clicks_their_keys_and_their_highlight_tell(site, page):
+    w, ui = site
+    w.ui.put_app("tables", tables_app(), "user")
+    load(page, ui)
+    wid = opened(page, w, "tables")
+    log = lambda: w.desk._wins[wid].inst.state["log"]
+    row = lambda t, i: f".win[data-win={wid}] .tablewrap:nth-of-type({t}) tbody tr"
+    click = lambda t, i, n=1: page.click_on(row(t, i), i, n)
+
+    def got(n, what):
+        end = time.monotonic() + 5
+        while len(log()) < n and time.monotonic() < end:
+            time.sleep(0.02)
+        settle(page, 120)           # (a later event would show)
+        assert len(log()) == n, (what, log())
+    page.wait("document.querySelectorAll('.win tbody tr').length === 8", what="the rows")
+    assert page.eval("[...document.querySelectorAll('.win tbody tr')].map((r) => r.classList.contains('sel') + ':' + (r.getAttribute('aria-current') || ''))") == \
+        ["true:true", "false:", "false:", "false:", "false:", "false:", "false:", "false:"]           # the app's selected row, and only it
+    click(1, 1)                                                           # one click: select y, and the rows turn: y is first, and selected
+    got(1, "the select")
+    assert log() == [["sel", "y", "Y"]]
+    page.wait(f"document.querySelector({row(1, 0)!r}).classList.contains('sel') && document.querySelector({row(1, 0)!r}).textContent === 'Y'", what="the new highlight")
+    assert page.eval("document.querySelectorAll('.win tr.sel').length") == 1
+    r = page.rect(row(1, 1), 1)                                           # a double-click on x (second row): the first click selects x, which turns the rows ...
+    page.click(r["cx"], r["cy"])
+    got(2, "the first click")
+    page.wait(f"document.querySelector({row(1, 0)!r}).textContent === 'X'", what="the rows turned")
+    for kind in ("mousePressed", "mouseReleased"):                        # ... the second opens the row first pointed at: x, not y, which is there now
+        page.call("Input.dispatchMouseEvent", type=kind, x=r["cx"], y=r["cy"], button="left", clickCount=2)
+    got(3, "the double-click")
+    assert log()[1:] == [["sel", "x", "X"], ["open", "x", "X"]]
+    click(1, 0, 3)                                                        # a third click of a chain does nothing more
+    got(5, "the first two clicks of three")
+    assert [e[0] for e in log()[3:]] == ["sel", "open"]
+    page.eval(f"document.querySelector({row(1, 0)!r}).focus()")
+    page.key("Enter")
+    got(6, "enter")
+    page.key(" ")
+    got(7, "space")
+    assert [e[0] for e in log()[5:]] == ["open", "sel"] and log()[5][1] == log()[6][1]
+    n = len(log())
+    click(2, 1)                                                           # activate click: one click runs it, the second of two does not
+    got(n + 1, "activate click")
+    click(2, 1, 2)
+    got(n + 2, "the second click of a click table")
+    r = page.rect(row(2, 0), 0)                                           # the second click of a pair whose first was on something else is nobody's
+    for kind in ("mousePressed", "mouseReleased"):
+        page.call("Input.dispatchMouseEvent", type=kind, x=r["cx"], y=r["cy"], button="left", clickCount=2)
+    got(n + 2, "a second click with no first")
+    click(3, 0)                                                           # activate double: one click does nothing, two run it
+    settle(page, 200)
+    assert len(log()) == n + 2
+    click(3, 0, 2)
+    got(n + 3, "activate double")
+    assert log()[n:] == [["b", "y", "Y"], ["b", "y", "Y"], ["c", "x", "X"]]
+    click(4, 1)                                                           # on_row alone is the same as activate double
+    settle(page, 200)
+    assert len(log()) == n + 3
+    click(4, 1, 2)
+    got(n + 4, "on_row alone")
+    assert log()[-1] == ["d", "y", "Y"] and page.eval("document.querySelectorAll('.win tr.sel').length") == 1
+    assert page.eval(f"[document.querySelector({row(1, 0)!r}).title, document.querySelector({row(2, 0)!r}).title, document.querySelector({row(3, 0)!r}).title, "
+                     f"document.querySelector({row(4, 0)!r}).title]") == ["Click to select, double-click or press Enter to open", "Click or press Enter to run",
+                                                                           "Double-click or press Enter to run", "Double-click or press Enter to run"]

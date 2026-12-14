@@ -1,0 +1,14 @@
+# `pick` runs on one click of a row and `flip` on a double-click or Enter, and on the button, which flips the selected book: a handler gets the id
+# of the row (`with = ["=id"]` in view.toml), never its place in the list.
+
+[on.pick]
+args = ["id"]
+do = [ { set = { sel = "=id" } } ]
+
+[on.flip]
+args = ["id"]
+do = [
+  { if = "=id > 0", then = [
+    { set = { read = "=slice(read, 0, id - 1) + [not read[id - 1]] + slice(read, id)", sel = "=id" } },
+  ] },
+]

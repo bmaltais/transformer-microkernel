@@ -33,6 +33,7 @@ Two more header flags: `FLAG_PRIVATE` (forced on `user-fs`, `reflex`, `memory`, 
 | `user-code.tmk` | USER_CODE=2 | M2 | Metadata for user tools compiled in-weights from `/src/*.c` and `/src/builtins/*.c` (`tc` -> `tas` -> splice), stamped with `base_abi_hash`. On a mismatch the working kernel and `<state>/kernel` are reset to the new ROM (user builtins kept) and the sources are rebuilt. |
 | `reflex.tmk` | REFLEX=3 | M4 | Lines a brain answered with the same run commands three times: the next time the cockpit runs those commands itself, with no brain call. 256 slots. |
 | `memory.tmk` | MEMORY=4 | M4 | Short facts the user asked to be remembered ("my editor is vim"), overwritten in place, forgettable on request. 512 slots, 400 characters each. Sleep adds facts from `trace.tmk` (M5). |
+| `net.tmk` | PACK=6, subtype `net` | #47 | The hosts the user kept for a brain's fetches (`:net-allow HOST --save`, or the answer `always`; 64 at most, each with whether it may reach this machine's own network) and the log of those changes (50). Canonical JSON, mode 0600, no rollback slot (an allowlist that came back from one could bring back a host the user denied: `:net-deny` is the undo), a damaged file is deleted and nothing is allowed. The manifest is constant text, never a host. Offers `:net-allow`, `:net-deny`, `:net`. |
 | `trace.tmk` | TRACE=10 | M5 | One record per typed line that ran or was answered: line, folder, commands, brain (the last one asked), `tried` (the brains asked, in order, only when more than one), ok, corrected (set by "no, wrong" or a retry only when the last brain turn was recorded), trust, slept. No outputs. At most 500. No rollback slot (a forget has one file to clean). Mode 0600. Offers `:sleep`. |
 | `evo.tmk` | EVO=5 | M5 | The lineage of evolution rounds: per candidate brain, digest, tokens, verdict; the last three promotions keep the journal entry before and after. No request or example the user typed, but a tool's source in an entry may hold a value typed into a request. Offers `:devolve NAME` for every installed evolution. |
 | `ui.tmk` | PACK=6, subtype `ui` | #27 (M6) | What the cockpit shows: the apps (each a definition, with who made it and whether web text shaped it), the function keys, the layout of the page and what opens at start. Canonical JSON, mode 0600, a rollback slot per change, offers `:app NAME` per app and `:key` per mapped key. |
@@ -128,6 +129,7 @@ Both frontends only render events. An event is a JSON-able dict with `id` (incre
 class Busy(RuntimeError)                               # a turn is already running
 Cockpit(runtime, router, store, net=None, reflexes=None, memory=None, trace=None, reload=None, evolution=None)
                                                        # collaborators are passed in; tests pass fakes; None = layer off.
+                                                       # `.access` (a NetAccess: :net, :net-allow, the question) is set by open_cockpit; None = `net` alone.
                                                        # Sleep needs trace and reload (a fresh (Reflexes, Memory) read from the files)
 open_cockpit(opts) -> Cockpit                          # builds the real ones from run.py options
 .subscribe(fn) -> unsubscribe                          # fn(event), called from the turn's thread
@@ -201,8 +203,8 @@ visible `run`, and a reload that drops the binding starts its state anew.
 **What each side may do.** The user changes the layers with a typed line (`:app` with a name or a spec folder, `:rm-app`, `:key`, `:layout`, `:style`, `:undo-ui`) and with the chrome of a frontend
 (launcher, dock, settings menu). A brain may make, replace or remove an app, open one, and set the keys, layout and look, through the actions `app remove_app open_app desk style`,
 only on a turn of a typed line (never from a button, an app or a mini-app), at MODEL trust or it is held; a definition with a credential in it is refused. A window, a click or a key
-can only open an app that is installed. A frontend sends a window id, the frame's `rev`, a block id, an item index, a key or form values, never a command or an expression; the server
-takes the callback from its own copy of the frame (the last eight are kept; an older `rev` is ignored). Every string of every frame is defanged before it is drawn. A frontend that
+can only open an app that is installed. A frontend sends a window id, the frame's `rev`, a block id, an item index, a key or form values (and, for a table row, whether it was opened: `open`, a bool), never a command or an
+expression; the server takes the callback from its own copy of the frame (the last eight are kept; an older `rev` is ignored). Every string of every frame is defanged before it is drawn. A frontend that
 cannot draw a frame calls `Desktop.fault`, which puts the app's previous definition back (`UILayer.revert`, from a rollback slot, so without a new trial) once for each change made in
 this session; a revert that cannot be made closes the window.
 
@@ -409,10 +411,35 @@ before the question is sent that carries web text, so a cancel keeps it, and it 
 `:forget` do not. `:clear` also empties the recent turns (they would bring the old talk back); the screen, files, facts, reflexes and typed history stay. `:brains` shows a row per conversation.
 Sleep, `:evolve` and every other background call are one-shot and never use a conversation.
 
-### `net` (tmk/net.py)
-`--net` is off by default. `Net(allow=())`, `.fetch(url) -> Response(status, type, body, truncated)`, `NetError`. Caps: 256 KB,
-15 s, 3 redirects, GET only. Addresses that are not public are refused unless the host is on the allowlist. A brain may
-only fetch hosts on the allowlist; a typed `curl` may fetch any public host.
+### `net` (tmk/net.py) and `netaccess` (tmk/netaccess.py)
+`--net` is off by default. `Net(allow=(), hosts=None, lan=None)`, `.fetch(url) -> Response(status, type, body, truncated)`, `NetError`. Caps: 256 KB,
+15 s, 3 redirects, GET only. A brain may only fetch hosts on `allow`; a typed `curl` may fetch any public host. Addresses that are not public are
+refused unless the host is on `lan` (the same list as `allow` unless given apart). Both lists and `hosts` (the policy's) are read at every hop.
+
+`NetAccess` (`Cockpit.access`; None in a bare cockpit = `net` alone) is what the user changes while they work: whether the network is on (`closed` after
+`:net off`: nobody is asked anything), the hosts a brain may fetch with where each came from (`--net-allow` flag, `net.tmk`, this session, or one
+question's `once`), and a log. It pushes `allow` and `lan` into the one `Net` after each change. The flag's hosts may reach this machine's own
+network; a host added from inside reaches public addresses only unless the user typed `--lan`. `net.tmk` (`PACK`, subtype `net`, mode 0600, no rollback
+slot, a damaged file is deleted: nothing is allowed) holds the saved hosts (64 at most) and the log of their changes (50); its manifest is constant
+text, never a host. An allow that is saved is written first and applied after (a failed write changes nothing); a `:net-deny` whose write fails still takes the host out
+of the session and says net.tmk holds it until the next write that works. `:net-deny` also takes a name exactly as `:net` shows it (a flag host such as `[::1]`).
+
+Typed lines (turn lock, never recorded for prompts): `:net` (state, policy limit, each host with its source, the last changes), `:net on|off`,
+`:net-allow HOST... [--save] [--lan]` (adds, turns the network on; a leading-dot wildcard only when typed), `:net-deny HOST...` (the undo).
+`Gate.host_problem(host)` is the one reading of the policy's hosts for every fetch and every host added: `net = off` and a host outside the
+policy's list (or, for `strict`, the flag's) refuse even the user's own line, and a saved host the policy now refuses is not used.
+
+**The question.** A brain's fetch of a host that is not allowed, in a turn of a line the user typed, with nothing below MODEL trust in the prompt
+or in what ran (so no page, web file, web-marked conversation or app can bring it up), puts the hosts of the answer's unallowed fetches (at most
+4, each URL whole, the host as ASCII) to the user: `once`, `always` or `no`. Nothing of the answer from that fetch on runs. The words are read in
+`Cockpit._line` only for the very next line, with no attachment (`_turn_of` drops the question at any other turn, as it drops a held list).
+`once` asks the brain again with the same line, its attachments and what already ran (no fetch is run from the held list: the brain must read the
+page), with the host allowed until that turn ends, however it ends; `always` saves first. An app's `ask` with `into`, a button, a mini-app and
+`:approve` never ask; the failure goes back to the brain with the `:net-allow` line the user would type. `:app DIR` with `[permissions] hosts`
+asks the same question (`session`, `always`, `no`) after the install.
+A line with anything pasted in it (`submit(pasted=...)`, #41; a pasted text may come from a page) is no answer to the question (it drops it, as any other line does), a turn whose line
+holds pasted text gets no question (`_outside`: the failure goes back with the `:net-allow` line to type), and `:net on` and `:net-allow` refuse a line with anything pasted in it
+(`:net`, `:net off` and `:net-deny` only show or narrow). A typed multi-line question still gets the question, and `once` resumes with the whole text.
 
 ### Reflexes and memory (M4, [#11](https://github.com/bmaltais/transformer-microkernel/issues/11))
 Two optional layers on the host, `tmk/reflex.py` and `tmk/memory.py`, over one associative layer, `tmk/assoc.py`.
@@ -632,7 +659,7 @@ state dir or this repo as you is outside this model. Every crossing has one plac
 |---|---|---|
 | To a brain | `Cockpit._attempt` | hides secrets, then counts the call against the policy |
 | From a brain | `Cockpit._carry_out`, `_perform` | puts the secrets back, validates again, judges each action by trust and by policy |
-| To the web | `Cockpit._fetch`, `Net.fetch` | no secret in a URL; only the hosts the policy allows, checked at every redirect |
+| To the web | `Cockpit._fetch`, `Net.fetch`, `Gate.host_problem` | no secret in a URL; only the hosts the policy allows, checked at every redirect; a host the user has not allowed is put to them (`Cockpit._net_question`), never allowed by a brain, a page or an app |
 | Outside text into files | `Gate.mark_file`, `write_doc` | labels what came from the web, across restarts |
 | Outside text into commands | `resolve_callback`, `Cockpit._show` | declared callbacks only, with the trust of the UI they belong to |
 
@@ -662,7 +689,7 @@ then a `; rm`). `:evolve` counts the requested name as a tool when it judges the
 | | `dev` (default) | `strict` | `offline` |
 |---|---|---|---|
 | a brain writes | anywhere in the ramfs | `/tmp` `/home` `/notes` `/memory` | anywhere in the ramfs |
-| fetches | hosts of `--net-allow` (brain), public hosts (typed) | hosts of `--net-allow` | none |
+| fetches | hosts the user allows (`--net-allow`, `:net-allow`, an answer) for a brain, public hosts (typed) | hosts of `--net-allow` only | none |
 | brains | all | all, 200 calls a day | local ones |
 | grows tools | yes | no | yes |
 | kernel tokens a turn | no limit | 10M | no limit |

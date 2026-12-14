@@ -666,7 +666,10 @@ class _Handler(BaseHTTPRequestHandler):
             raise HTTPError(400, "item must be an index or a name.")
         if not (key is None or (isinstance(key, str) and _KEYNAME.fullmatch(key))):
             raise HTTPError(400, "key must be a key name.")
-        self._guard(desk.event, self._win(body), rev, block, item, key, self._values(body.get("values")))
+        opened = body.get("open", False)
+        if not isinstance(opened, bool):
+            raise HTTPError(400, "open must be true or false.")
+        self._guard(desk.event, self._win(body), rev, block, item, key, self._values(body.get("values")), opened)
         self._json({"ok": True})
 
     api_desk_event.method = "POST"

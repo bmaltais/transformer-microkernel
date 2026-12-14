@@ -217,7 +217,7 @@ class Pane(Vertical):
     def make(self, b, span, gap=False):
         w = BUILDERS[b["type"]](b, (self.wid, b["id"]))
         if b["type"] == "table":
-            w.cap = 16
+            w.cap, w.rev_of = 16, lambda: self.rev
         if b["type"] != "button" or span < 12:      # a lone button keeps its own width; beside others it takes its share
             w.styles.width = f"{span}fr"
         if gap:
@@ -337,7 +337,7 @@ class Pane(Vertical):
         m.stop()
         if isinstance(self.widgets.get(m.ref[1]), Form):
             self.sent = (m.ref[1], self.rev)
-        self.desk.use(self, m.ref[1], m.item if m.item is not None else m.row, m.values)
+        self.desk.use(self, m.ref[1], m.item if m.item is not None else m.row, m.values, m.open, m.rev)
 
 
 # ---- the window manager --------------------------------------------------------------------------------------------------------------------
@@ -590,8 +590,9 @@ class Desk:
         return self.close(pane) if pane is not None and self.has_focus(pane) else self.show(name)
 
     # -- to the desktop
-    def use(self, pane, block, item, values):
-        self.app.outbox.put(self.app.desktop.event, pane.wid, pane.rev, block=block, item=item, values=values)
+    def use(self, pane, block, item, values, open=False, rev=None):
+        """`rev`: the frame the person acted on (None: the one the pane shows)."""
+        self.app.outbox.put(self.app.desktop.event, pane.wid, pane.rev if rev is None else rev, block=block, item=item, values=values, open=open)
 
     def key(self, pane, name):
         self.app.outbox.put(self.app.desktop.event, pane.wid, pane.rev, key=name)

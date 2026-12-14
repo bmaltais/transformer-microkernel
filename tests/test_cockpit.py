@@ -278,7 +278,7 @@ def test_the_third_brain_hears_the_first_ones_failure_and_never_the_seconds_erro
     assert f"failed at tc: {TC_ERROR}" in b.calls[0][1]
 
 
-def test_a_refusal_after_a_failed_brain_shows_that_failure_too_and_the_refused_brain_is_not_in_tried(make):
+def test_a_refusal_after_a_failed_brain_shows_that_failure_too_and_the_refused_brain_is_not_in_tried(make, tmp_path):
     from tmk import policy as P
     ck, _ = make(FakeBrain("a", [BrainError("down")]), FakeBrain("b", [reply(run("echo ok"))]))
     ck.gate.policy = P.effective(P.replace(P.DEV, name="capped", brain_calls=1))
@@ -286,7 +286,20 @@ def test_a_refusal_after_a_failed_brain_shows_that_failure_too_and_the_refused_b
     assert not ck._ask("do it", ())
     [err] = texts(ck, "error")
     assert err.startswith("no brain managed it: a could not answer: down; ") and "1 of 1 brain calls" in err
-    assert ck._rec["tried"] == ["a"] and ck._rec["brain"] == "b"
+    assert ck._rec["tried"] == ["a"] and ck._rec["brain"] == "a"      # the brain of the record is the last one really asked: b was refused before it was
+
+
+def test_the_trace_names_the_brain_that_failed_when_the_next_one_is_refused_before_it_is_asked(tmp_path):
+    from tmk import policy as P
+    from tmk import trace as T
+    from tmk import userfs as U
+    tr = T.Trace(U.StateDir(str(tmp_path / "st")), bytes(range(32)))
+    ck = C.Cockpit(FakeRuntime(), FakeRouter([FakeBrain("a", [BrainError("down")]), FakeBrain("b", [reply(run("echo ok"))])]), DirStore(tmp_path / "docs"), None, trace=tr)
+    ck.gate.policy = P.effective(P.replace(P.DEV, name="capped", brain_calls=1))
+    assert not ck.submit("do it please")["ok"]
+    ck.close()
+    [rec] = tr.records()
+    assert rec["brain"] == "a" and not rec["ok"]
 
 
 def test_a_record_names_the_brains_asked_only_when_there_were_several(make, tmp_path):

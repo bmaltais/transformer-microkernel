@@ -13,8 +13,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 pytest.importorskip("textual")
 from rich.cells import cell_len
-from test_desktop import World
+from rich.style import Style
+from test_desktop import World, tables_app
 from test_tui import FakeCockpit, home, run, until  # noqa: F401
+from textual import events
 from textual.widgets import Button, DataTable, Input
 
 from tmk import panels, tui, tui_blocks, tui_windows
@@ -833,4 +835,179 @@ def test_a_single_button_is_as_wide_as_its_label_and_stands_at_the_left_in_a_car
             await until(pilot, lambda: app.query(tui_blocks.Btn) and app.query_one(tui_blocks.Btn).region, "the card")
             card, btn = app.query_one(".ui"), app.query_one(tui_blocks.Btn)
             assert btn.region.x - card.region.x <= 2 and btn.region.width < 14 and btn.region.width < card.region.width // 2
+    run(go())
+
+
+# ---- tables: one click, two clicks, Enter and Space, the selected row ----------------------------------------------------------------
+def test_the_tables_of_a_window_run_on_the_clicks_their_keys_and_their_highlight_tell(world):
+    w = world()
+    w.ui.put_app("tables", tables_app(), "user")
+    wid = w.desk.open("tables")
+    log = lambda: w.desk._wins[wid].inst.state["log"]
+
+    async def go():
+        async with desktop(w) as (app, pilot):
+            p = pane(app, "tables")
+            a, b, c, d = p.query(tui_blocks.Rows)
+            rows = lambda tbl: [str(tbl.get_row_at(i)[0]) for i in range(tbl.row_count)]
+            click = lambda tbl, i, times=1: pilot.click(tbl, offset=(2, 1 + i), times=times)
+
+            async def got(n, what):
+                await until(pilot, lambda: len(log()) >= n, what)
+                await settle(pilot, 0.1)          # (a later event would show)
+                assert len(log()) == n, log()
+            await click(a, 1)                                         # one click: select, and the cursor is there
+            await got(1, "the select")
+            assert log() == [["sel", "y", "Y"]] and a.cursor_row == 0 and rows(a) == ["Y", "X"]      # the click put y first, and the cursor went with it
+            await click(a, 1)                                         # a double-click on row 1 (x): the first click selects x, which turns the rows ...
+            await got(2, "the first click")
+            await until(pilot, lambda: rows(a) == ["X", "Y"], "the rows turned")
+            a.post_message(events.Click(a, 2, 2, 0, 0, 1, False, False, False, style=Style.from_meta({"row": 1, "column": 0}), chain=2))      # ... the second opens the row first pointed at: x, not y, which is there now
+            await got(3, "the double-click")
+            assert log()[1:] == [["sel", "x", "X"], ["open", "x", "X"]]
+            await click(a, 0, 3)                                      # a third click of a chain does nothing more
+            await got(5, "the first two of three clicks")
+            assert [e[0] for e in log()[3:]] == ["sel", "open"]
+            a.focus()
+            await settle(pilot, 0.05)
+            a.move_cursor(row=0)
+            await pilot.press("enter")                                # Enter opens
+            await got(6, "enter")
+            await pilot.press("space")                                # Space selects
+            await got(7, "space")
+            assert [e[0] for e in log()[5:]] == ["open", "sel"] and log()[5][1] == log()[6][1]
+            n = len(log())
+            await click(b, 1)                                         # activate click: one click
+            await got(n + 1, "activate click")
+            await click(b, 1, 2)                                      # two clicks on it: the second does nothing
+            await got(n + 2, "the second click of a click table")
+            await click(c, 0)                                         # activate double: one click does nothing, two run it
+            await settle(pilot, 0.2)
+            assert len(log()) == n + 2
+            await click(c, 0, 2)
+            await got(n + 3, "activate double")
+            assert log()[n:] == [["b", "y", "Y"], ["b", "y", "Y"], ["c", "x", "X"]]
+            await click(d, 1)                                         # on_row alone is the same as activate double
+            await settle(pilot, 0.2)
+            assert len(log()) == n + 3 and d.cursor_row == 1
+            await click(d, 1, 2)
+            await got(n + 4, "on_row alone")
+            d.focus()
+            await settle(pilot, 0.05)
+            await pilot.press("space")                                # Space runs it too
+            await got(n + 5, "space")
+            assert log()[-2:] == [["d", "y", "Y"]] * 2
+            await click(a, -1)                                        # the header is the base class's: nothing runs
+            await settle(pilot, 0.1)
+            assert len(log()) == n + 5
+    run(go())
+
+
+def test_the_selected_row_is_bold_accent_ink_underlined_when_there_is_no_accent_and_the_cursor_follows_it(world):
+    w = world()
+    still = tables_app()
+    del still["on"]["sel"]["do"][0]["set"]["rows"]          # a click selects and the rows stay as they are
+    w.ui.put_app("tables", still, "user")
+    wid = w.desk.open("tables")
+
+    async def go():
+        async with desktop(w) as (app, pilot):
+            a, b = pane(app, "tables").query(tui_blocks.Rows)[:2]
+            cell = lambda tbl, i: tbl.get_row_at(i)[0]
+            assert a.cursor_row == 0 and cell(a, 0).style.bold and cell(a, 0).style.underline and cell(a, 0).style.color is None      # the plain look
+            assert not cell(a, 1).style and not cell(b, 0).style                                                                       # the others, and a table with no selected, as ever
+            app.ink = THEMED
+            app.desk.redraw()
+            assert cell(a, 0).style.bold and not cell(a, 0).style.underline and cell(a, 0).style.color.name == "#88aaff" and not cell(a, 1).style
+            w.desk.event(wid, w.win(wid)["frame"]["rev"], block=0, item=1)      # the app selects Y: the highlight moves down
+            await until(pilot, lambda: cell(a, 1).style and cell(a, 1).style.bold and not cell(a, 0).style, "the new highlight")
+            assert a.cursor_row == 1          # the selected row moved, so the cursor went with it (two rows would look current otherwise)
+            a.move_cursor(row=0)
+            w.tick(1)
+            await settle(pilot, 0.1)
+            assert a.cursor_row == 0          # a frame that does not move the selection leaves the cursor where the person put it
+    run(go())
+
+
+def test_selecting_a_row_of_a_long_table_leaves_the_list_where_it_is(world):
+    w = world()
+    w.ui.put_app("long", {"title": "Long", "state": {"sel": None, "ids": list(range(60))}, "on": {"sel": {"args": ["id"], "do": [{"set": {"sel": "=id"}}]}, "turn": {"do": [{"set": {"ids": "=slice(ids, 1, 60) + [ids[0]]"}}]}}, "keys": {"t": ["turn"]},
+                          "view": [{"type": "table", "columns": ["n"], "rows": {"each": "=ids", "item": {"id": "=it", "cells": ["=it"]}}, "selected": "=sel",
+                                    "on_select": {"on": "sel", "with": ["=id"]}}]}, "user")
+    wid = w.desk.open("long")
+
+    async def go():
+        async with desktop(w) as (app, pilot):
+            t = pane(app, "long").query_one(tui_blocks.Rows)
+            t.scroll_to(y=20, animate=False)
+            await settle(pilot, 0.1)
+            assert t.scroll_y == 20
+            await pilot.click(t, offset=(2, 4))          # the fourth row in sight
+            await until(pilot, lambda: t.b.get("selected") is not None, "the selection")
+            await settle(pilot, 0.1)
+            assert w.desk._wins[wid].inst.state["sel"] == 23 and t.cursor_row == 23 and t.scroll_y == 20
+            w.desk.event(wid, w.win(wid)["frame"]["rev"], block=0, item=55)          # selected from elsewhere, out of sight: it is scrolled to
+            await until(pilot, lambda: t.cursor_row == 55 and t.scroll_y > 35, "the row in sight")
+            t.scroll_to(y=5, animate=False)          # the person scrolls away, and the rows turn under the selection: the list stays where they are reading
+            await settle(pilot, 0.1)
+            w.desk.event(wid, w.win(wid)["frame"]["rev"], key="t")
+            await until(pilot, lambda: t.cursor_row == 54, "the rows turned")
+            await settle(pilot, 0.2)
+            assert t.scroll_y == 5
+    run(go())
+
+
+def test_a_card_table_with_activate_runs_on_the_clicks_it_says():
+    async def go():
+        fc, fired = FakeCockpit(), []
+        app = tui.Tui(fc)
+        app.fire = lambda ref, event=None, values=None: fired.append((ref[1], values["n"]))
+        async with app.run_test(size=(100, 40)) as pilot:
+            table = lambda activate: {"type": "table", "columns": ["n"], "rows": [["a"], ["b"]], "on_row": {"run": "cat {n}"}, "activate": activate}
+            fc.emit("ui", ui="u1", pinned=None, payload={"title": "T", "blocks": [table("click"), table("double")]})
+            await until(pilot, lambda: len(app.query(tui_blocks.Rows)) == 2 and app.query(tui_blocks.Rows)[1].region, "the card")
+            one, two = app.query(tui_blocks.Rows)
+            await pilot.click(one, offset=(2, 2))
+            await until(pilot, lambda: fired, "one click")
+            await pilot.click(two, offset=(2, 2))
+            await settle(pilot, 0.6)
+            assert fired == [(0, "b")]
+            await pilot.click(two, offset=(2, 2), times=2)
+            await until(pilot, lambda: len(fired) == 2, "two clicks")
+            assert fired[1] == (1, "b")
+    run(go())
+
+
+def test_rows_that_turn_round_under_a_selection_leave_the_cursor_where_the_person_took_it_and_a_second_click_on_another_table_is_nobodys(world):
+    w = world()
+    on = lambda tag: {"on": tag, "with": ["=id"]}
+    w.ui.put_app("live", {"title": "Live", "state": {"sel": "a", "log": [], "r": [{"id": x, "cells": [x]} for x in "abcd"]},
+                          "on": {"turn": {"do": [{"set": {"r": "=slice(r, 1, 4) + [r[0]]"}}]}, "sel": {"args": ["id"], "do": [{"set": {"sel": "=id"}}]},
+                                 "open": {"args": ["id"], "do": [{"set": {"log": "=push(log, id, 9)"}}]}}, "keys": {"t": ["turn"]},
+                          "view": [{"type": "table", "columns": ["n"], "rows": "=r", "selected": "=sel", "on_select": on("sel"), "on_open": on("open")}]}, "user")
+    wid = w.desk.open("live")
+    state = lambda: w.desk._wins[wid].inst.state
+
+    async def go():
+        async with desktop(w) as (app, pilot):
+            t = pane(app, "live").query_one(tui_blocks.Rows)
+
+            async def turn():
+                first = str(t.get_row_at(0)[0])
+                w.desk.event(wid, w.win(wid)["frame"]["rev"], key="t")
+                await until(pilot, lambda: str(t.get_row_at(0)[0]) != first, "the rows turned")
+            await turn()
+            assert t.b["selected"] == 3 and t.cursor_row == 3          # the cursor was on the selected row: it goes with it
+            t.focus()
+            t.move_cursor(row=1)
+            await turn()
+            assert t.b["selected"] == 2 and t.cursor_row == 1          # the person took it elsewhere: it stays there
+            at = t.b["ids"][1]
+            await pilot.press("enter")
+            await until(pilot, lambda: state()["log"], "the open")
+            assert state()["log"] == [at] and at != "a"
+            t.seen = None          # the first click of this pair was on something that is gone
+            t.post_message(events.Click(t, 2, 1, 0, 0, 1, False, False, False, style=Style.from_meta({"row": 0, "column": 0}), chain=2))
+            await settle(pilot, 0.2)
+            assert state()["log"] == [at] and state()["sel"] == "a"
     run(go())

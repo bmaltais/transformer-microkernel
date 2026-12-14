@@ -12,7 +12,7 @@ Kinds (fields):
   rename_tool  name, to               rename a grown command (same)
   ui       payload                    render an interactive UI (tmk/ui_schema.py)
   persist  path, text                 write a document to the state store
-  fetch    url                        HTTP GET, only with --net
+  fetch    url                        HTTP GET of a host the user allowed (--net-allow, :net-allow, or their answer to the question: tmk/netaccess.py)
   app      name, def                  make or replace an app of the desktop (tmk/apps.py; ui.tmk) and open it
   remove_app   name                   remove an app
   open_app name                       open an app that is installed (a typed line of the user may also open one that ships with tmk-os)

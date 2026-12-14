@@ -3,7 +3,8 @@ redirects, no hidden retries, so every rule below is enforced on the address we 
 
 Rules: http and https only, no credentials in URLs, 256 KB of body, 15 s of wall time for the whole fetch (a slow drip is cut),
 3 redirects. An address that is not globally routable (loopback, private, link-local, CGNAT, multicast, IPv4-mapped, NAT64 ...)
-is refused unless the host name is on the allowlist. The name is resolved once, the answer is checked, and the connection goes
+is refused unless the host name is on the `lan` list (which is the allowlist unless given apart: a host the user allows from inside
+tmk-os reaches public addresses only, unless they said `--lan`). The name is resolved once, the answer is checked, and the connection goes
 to that very address with the original Host header and TLS name, so a DNS rebind cannot swap in a private address between the
 check and the connect. Every redirect hop is checked again."""
 
@@ -76,13 +77,15 @@ def on_allowlist(host, allow):
 
 
 class Net:
-    """`allow`: host names that may resolve to non-public addresses (and the only ones a brain may fetch). `hosts`: the policy's
-    allowlist, None = any host; when it is a tuple, no fetch of anybody (a typed curl too) goes to a host outside it, on any redirect hop.
+    """`allow`: the host names a brain may fetch. `lan`: those of them that may resolve to a non-public address (default: all of `allow`).
+    `hosts`: the policy's allowlist, None = any host; when it is a tuple, no fetch of anybody (a typed curl too) goes to a host outside it,
+    on any redirect hop. `allow` and `lan` are read at every hop: tmk/netaccess.py changes them while the user works.
     The remaining keywords are the caps, and the resolver and connector (tests inject their own; there is no other use for them)."""
 
-    def __init__(self, allow=(), hosts=None, *, max_bytes=MAX_BYTES, timeout=TIMEOUT, max_redirects=MAX_REDIRECTS, resolve=_resolve,
+    def __init__(self, allow=(), hosts=None, lan=None, *, max_bytes=MAX_BYTES, timeout=TIMEOUT, max_redirects=MAX_REDIRECTS, resolve=_resolve,
                  connect=_connect, clock=time.monotonic):
         self.allow, self.hosts = tuple(allow), None if hosts is None else tuple(hosts)
+        self.lan = self.allow if lan is None else tuple(lan)
         self.max_bytes, self.timeout, self.max_redirects = max_bytes, timeout, max_redirects
         self._resolve, self._connect, self._clock = resolve, connect, clock
 
@@ -108,10 +111,9 @@ class Net:
         host, port, tls, target = self._parse(url)
         if self.hosts is not None and not on_allowlist(host, self.hosts):
             raise NetError(f"{host} is not a host the policy allows")
-        listed = on_allowlist(host, self.allow)
-        if allowlist_only and not listed:
-            raise NetError(f"{host} is not on the allowlist")
-        sock = self._open(host, port, listed, left)
+        if allowlist_only and not on_allowlist(host, self.allow):
+            raise NetError(f"{host} is not on the allowlist: only the user can allow it, with :net-allow {host}")
+        sock = self._open(host, port, on_allowlist(host, self.lan), left)
         try:
             if tls:
                 sock.settimeout(left())
@@ -152,7 +154,7 @@ class Net:
         path = quote(u.path or "/", safe="/%:@!$&'()*+,;=~-._[]")
         return host, port or (443 if tls else 80), tls, path + ("?" + quote(u.query, safe="=&%+:/?@!$'()*,;~-._[]") if u.query else "")
 
-    def _open(self, host, port, listed, left):
+    def _open(self, host, port, lan, left):
         """Resolve once, check, and connect to one of the checked addresses."""
         try:
             addrs = [host] if _is_ip(host) else self._resolve(host)
@@ -160,10 +162,10 @@ class Net:
             raise NetError(f"cannot resolve {host}: {e.strerror or e}") from None
         if not addrs:
             raise NetError(f"cannot resolve {host}")
-        if not listed:
+        if not lan:
             bad = [a for a in addrs if not public(a)]
             if bad:
-                raise NetError(f"{host} is not a public address ({bad[0]}); add it to the allowlist to fetch it")
+                raise NetError(f"{host} is not a public address ({bad[0]}); only the user can allow that, with :net-allow {host} --lan")
         err = None
         for ip in addrs:
             try:

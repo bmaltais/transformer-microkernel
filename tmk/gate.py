@@ -6,7 +6,7 @@ Three crossings, one place each:
                 clipped: a clip can cut a secret so that no pattern sees it). What feeds a later prompt is stored scrubbed.
   from a brain  restore_reply:  parse, restore the placeholders in `say` and in every action except `fetch` (and a build's `usage`:
                 manifests are public), validate again. judge() then sees the RESTORED text: a secret's value may hold `; rm x`.
-  to the web    url_problem / net_hosts:  no secret or placeholder in a URL, the policy's hosts (Net checks them on every hop).
+  to the web    url_problem / host_problem / net_hosts:  no secret or placeholder in a URL, the policy's hosts (Net checks them on every hop).
 
 Provenance: an action has the trust min(MODEL, the trust of its prompt); judge() says ok, hold (it needs more trust than it has: shown,
 not run, until the user types :approve) or deny (the policy forbids it, however sure the user is). Typed lines are KEYBOARD: the file
@@ -221,6 +221,22 @@ class Gate:
             return None
         return self.policy.hosts if self.policy.hosts is not None else self.net_allow
 
+    def net_problem(self) -> str:
+        """Why no host may be fetched at all (the policy says net = off), or ''."""
+        return f"{self.policy.name}: the network is off" if self.policy.net == "off" else ""
+
+    def host_problem(self, host) -> str:
+        """Why `host` may not be fetched under the policy (the network is off, or it is not on the hosts the policy allows), or ''. The one
+        reading of the policy's hosts: `url_problem` asks it for every fetch and `:net-allow` for every host the user adds. A host that is
+        not on `net_hosts()` is refused whoever asks: with `strict` the hosts of --net-allow are the whole list, and neither a saved host
+        nor an answer of the user widens it."""
+        if why := self.net_problem():
+            return why
+        hosts = self.net_hosts()
+        if hosts is not None and not on_allowlist(host, hosts):
+            return f"{self.policy.name}: {host or 'that host'} is not on the allowlist (--net-allow HOST)"
+        return ""
+
     def url_problem(self, url, typed=False) -> str:
         """Why a URL may not be fetched (a secret or a placeholder in it, a host or the network the policy forbids), or ''. A URL the user
         typed is refused for credentials only: a phone number, a card number, an e-mail, an id or the URL's own `?token=` in it is what they
@@ -228,13 +244,7 @@ class Gate:
         kinds = [k for k in self.vault.leaks(without_paging(url)) if not (typed and k in _URL_OWN)]
         if kinds:
             return f"the URL holds a secret ({', '.join(kinds)}): it stays on this machine"
-        if self.policy.net == "off":
-            return f"{self.policy.name}: the network is off"
-        hosts = self.net_hosts()
-        host = urlsplit(url if "://" in url else "https://" + url).hostname or ""
-        if hosts is not None and not on_allowlist(host, hosts):
-            return f"{self.policy.name}: {host or 'that host'} is not on the allowlist (--net-allow HOST)"
-        return ""
+        return self.host_problem(urlsplit(url if "://" in url else "https://" + url).hostname or "")
 
     # ---- trust --------------------------------------------------------------------------------------------------------
     def judge(self, action, trust, cwd="/", tools=(), writers=()) -> Verdict:

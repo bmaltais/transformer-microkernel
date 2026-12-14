@@ -1,0 +1,20 @@
+# The rows come from the state, sorted by title, so a row's place is not the book's id. Each row is { id, cells }: the id is not drawn, and
+# `selected = "=sel"` highlights the row with that id in both the terminal and the browser.
+# on_select runs on one click (and Space), on_open on a double-click (and Enter). They are used instead of on_row, never with it.
+# (A table whose rows do one thing has on_row: a double-click runs it, or one click with `activate = "click"`.)
+
+[[view]]
+type = "table"
+columns = [ "Title", "Author", "Read" ]
+rows = { each = '=sort(books, "title")', item = { id = "=it.id", cells = [ "=it.title", "=it.author", '="yes" if read[it.id - 1] else "-"' ] } }
+selected = "=sel"
+on_select = { on = "pick", with = [ "=id" ] }
+on_open = { on = "flip", with = [ "=id" ] }
+
+[[view]]
+type = "text"
+text = '="Click a book to select it." if sel == 0 else books[sel - 1].title + " by " + books[sel - 1].author + (": read" if read[sel - 1] else ": not read yet")'
+
+[[view]]
+type = "buttons"
+items = [ { label = "Mark read or unread", on_click = { on = "flip", with = [ "=sel" ] } } ]
