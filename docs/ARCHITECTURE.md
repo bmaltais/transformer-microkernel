@@ -162,7 +162,7 @@ evaluated frame goes to the terminal and to the browser.
 | Module | Holds |
 |---|---|
 | `tmk/uiexpr.py` | the expression language of a definition: a subset of Python expressions parsed with `ast`, walked by our own evaluator (never `eval`), bounded in size, depth and steps, every failure one `ExprError` |
-| `tmk/apps.py` | `validate_app`, `trial` and `Instance` (state, events, frames) of an app definition; the bundled apps of `packs/apps/*.json` (`sysmon`, `calc`, `telemetry`) |
+| `tmk/apps.py` | `validate_app`, `trial` and `Instance` (state, events, frames, the effects it asks the host for: a quiet read, a visible turn, a request, `open`, `close`; the replies and failures of requests; the `at`, `every` and `when` triggers) of an app definition; the bundled apps of `packs/apps/*.json` (`sysmon`, `calc`, `telemetry`) |
 | `tmk/appspec.py` | a spec folder (`examples/apps/*`: commented TOML, permissions, `tests.spec`) compiled into that same definition and checked; `:app DIR` installs it, `python -m tmk.appspec DIR` only checks. The permissions are compared with `policy.check_line` and the profile before the install; a running line is judged by the gate as ever |
 | `tmk/ui_schema.py` | the blocks (`display`, `meters`, `buttons` next to the older ones) and the `on` callbacks that only an app frame may carry |
 | `tmk/uilayer.py`, `tmk/style.py`, `tmk/livelayer.py` | `ui.tmk` and `style.tmk` and the code they share: one change = copy, edit, validate, trial, commit, read back, compare; undo, quarantine, poll |
@@ -175,20 +175,29 @@ evaluated frame goes to the terminal and to the browser.
 definition has at most 64 KB and state at most 64 KB; a tick handler may only `set`, `if` and quietly `run ... into`.
 
 **Threads and locks.** One daemon thread ticks every app that has a clock (a late tick is skipped, never queued; an app that is slow is slowed to ten times
-its cost) and, once a second, reads `ui.tmk` and `style.tmk` again. It does nothing while no frontend is subscribed. A visible effect of an app (`run`, `ask`) starts a
+its cost), fires the `every` triggers that are due (a late one fires once) and, once a second, reads `ui.tmk` and `style.tmk` again. It does nothing while no frontend is subscribed. A visible effect of an app (`run`, a plain `ask`) starts a
 turn on a thread of its own; a busy cockpit refuses it and the window gets a note. Frontends are subscribers: they are called from any thread after the
 desktop's locks are let go (except the sync lock) and must not block. Lock order, outermost first: the cockpit's turn lock (the desktop only ever *try*-takes it, for a
 quiet read and a turn, so a tick waits for nobody who waits for it); the sync lock (one `sync` at a time; the window table changes under it only, and the messages that carry a `gen`,
-`close` and the `snapshot` are made under it); a layer's lock; the sources' lock (held while one source is read); the metrics lock; the window table's lock, a leaf that calls nothing;
-an app instance's lock, a leaf. Evaluation of an app never holds a cockpit lock. `snapshot()` has a `gen`: a client ignores a `config`, `look` or `open` message whose gen is not above
+`close` and the `snapshot` are made under it); a layer's lock; the sources' lock (held while one source is read); the metrics lock; the requests' lock (one claim: a reply or failure is
+delivered to the instance, or a request is replaced or stopped, in one step); the window table's lock, a leaf that calls nothing; an app instance's lock, a leaf; the lock that numbers the `busy` messages. The
+callbacks of the brain service come on its worker threads and take none of the turn lock, the sync lock and the tick thread's: no turn and no tick ever waits for a request. Evaluation of an app never holds a cockpit lock. `snapshot()` has a `gen`: a client ignores a `config`, `look` or `open` message whose gen is not above
 it, and a `frame` whose `rev` is not above the one it holds.
 
 **Quiet lines.** `Cockpit.peek(cmd, trust)` runs a read for a window: judged by `Gate.judge`, it must write nothing, splice nothing and not be opaque, and is capped at 2M tokens.
 It takes the turn lock without waiting (busy = skipped, the old value stays) and leaves no event, history, trace, reflex or idle-timer mark.
 
-**An `ask` with `into`.** A request of the brain service ([The brain service](#the-brain-service-tmkbrainservicepy-68)), not a turn: `Desktop._answer` submits it (attended, with the epoch of the effect as its `live` test) and returns; the answer
-comes back on a worker thread through `Instance.result` (then `ready`) with the epoch of the effect and the lowest of the effect's trust, a brain's own and web after a fetch, a failure through `Instance.refuse`.
-Closing the window cancels what it asked, and an app that was replaced, reset or forgotten takes nothing (its epoch has moved on).
+**Requests and triggers.** An `ask` with `into` or `reply`, from any handler, is a request of the brain service ([The brain service](#the-brain-service-tmkbrainservicepy-68)), not a turn: `Desktop._request`
+submits it at once (not after the visible turns of the same click) with the instance's `hosts`, whether a click, row, form or key made it (`attended`) and the epoch of the effect as its `live` test, and returns. Each window
+keeps the requests it has out: a newer one with the same `into` replaces the one out (its ticket is cancelled, and its reply is never stored: a reply or a failure is *claimed* once, under one lock, together with the
+instance's part of it), an unattended one equal to one out is not made again, and a request with `reply` alone replaces nothing. The reply comes back on a worker thread through `Instance.reply` (the epoch checked, the
+lowest of the effect's trust, a brain's own and web after a fetch applied, the text stored, the `reply` handler run) and a failure through `Instance.refused` (its `failed` handler, else the window shows the sentence).
+Closing the window, a reload that replaces its definition and `:forget` drop what it has out; `:requests stop [APP]` tells the app "stopped by the user" as a failure (nothing is told to a window that closed, a state
+that was forgotten or a request that was replaced). A `failed` handler that asks again by itself is followed only `FAILS_MAX` times in a row: a retry loop would otherwise turn at once once the hour's budget is spent.
+The open triggers (`Instance.opened`) run after `start` when a window opens and when its state starts anew (a reload that cannot keep it, `:forget`), never on a retry of `start` or a reload that keeps it, and once
+more when the user answers the question about the hosts an app asked for (`session` or `always`: the first run could not fetch). `every` timers run on the tick thread, the first one interval after the window opened or
+its definition changed. The frontends mark a window that has requests out: `BrainService.on_change` makes the desktop send `busy` messages (app -> number out, numbered by `seq`; a page keeps the newest) and
+`snapshot()` carries the same, so a page that connects later is right.
 
 **Trust.** A window starts at LOCAL, or at WEB when its entry in `ui.tmk` is tagged `web` (an app that web text shaped is tagged for good, until a definition that was not
 replaces it). A quiet read of a web file lowers the window for good: the trust is the lower of the entry's and of what the state has touched, and it goes up only when the state is

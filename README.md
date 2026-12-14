@@ -201,7 +201,8 @@ built dice (dice)
   this machine; `dev` is the default. `:policy` shows the one in use. It applies from the next start.
 - **Network is off.** `--net` enables `curl URL` (public hosts, 256 KB, 15 s). A brain may only fetch hosts you allow: with `--net-allow HOST` at the start, or while you work: when a brain's
   fetch needs a host you have not allowed, you are asked (`once`, `always` or `no`), and `:net`, `:net-allow HOST [--save] [--lan]` and `:net-deny HOST` show and change the list (`--save` keeps
-  it in `net.tmk`). Only a line you type can widen it, and the policy limits even that.
+  it in `net.tmk`). Only a line you type can widen it, and the policy limits even that. An app that asks a brain can fetch only from the hosts it names itself *and* you have allowed
+  (`:app DIR` asks you about the ones it names); a host allowed for one question (`once`) is not one of them.
 
 Limits today: with a state dir your files live on the host, with no limit on their number, size (2 GiB) or the length of a name (255 bytes); the policy may
 set `fs_bytes` and `fs_files`. Without a state dir (the batch runner) the ramfs holds 32 entries of 128 KiB with names of 15 bytes. A file typed in, by `write_file` or a brain's `persist`, is at most
@@ -242,6 +243,9 @@ view, a little state and what each click or key does. Three ship with tmk-os and
   and what it wants to change shows first when web text shaped it (`:approve`). `:rm-app NAME` removes one with its keys.
 - **Write one yourself:** an app can be a folder of small commented files that stays its source: `:app examples/apps/counter` checks it, runs its tests and
   installs it, and after an edit the same line updates the open window. The guide is [examples/apps](examples/apps/README.md).
+- **Apps and the brain:** the brain is a service apps are clients of. An app may ask it from any handler, when it opens and on a timer, and many requests run at once beside what you
+  type (`examples/apps/weather` updates itself every 15 minutes). A window with requests out is marked in its title bar. `:requests` lists them (the last 50, with the app, who asked, the
+  brain, the hosts fetched and how it ended) and `:requests stop [APP]` takes them back; the app is told. An app that asks by itself has an hour's budget of 30 requests (120 for all apps).
 - **Restyle:** `:style` shows the settings. `:style theme nord`, `:style density roomy`, `:style font-size 14`, `:style radius 4`, `:style opacity 0.9`
   and so on; `default` takes one out again. A few themes ship (mocha, latte, nord, gruvbox-dark, solarized-light, paper). `auto` follows the Omarchy theme
   when there is one. In the browser, `:layout desktop` turns the page into a desktop (the console and the canvas become windows over a wallpaper,
