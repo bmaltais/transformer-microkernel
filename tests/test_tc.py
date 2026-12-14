@@ -17,6 +17,9 @@ from tmk.runner import ENGINE  # noqa: E402
 from tmk.shell import LiveShell, strip_echo  # noqa: E402
 from test_tas import live_copy  # noqa: E402
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bench"))
+from wasmmap import wasm_names
+
 pytestmark = pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
 
 
@@ -147,7 +150,7 @@ def test_tiny_c_runtime_avoids_unlowerable_sign_idioms():
 
     raw = open(os.path.join(os.path.dirname(KERNEL_BIN), "microkernel.wasm"), "rb").read()
     mod = decode(raw)
-    names = _wasm_names(raw)
+    names = wasm_names(raw)
     nimp = sum(1 for imp in mod.imports if imp.kind == 0)
     checked = set()
     for fi, func in enumerate(mod.functions):
@@ -178,36 +181,11 @@ def test_kernel_has_no_shift_by_a_variable():
     from transformer_vm.compilation.decoder import decode
 
     raw = open(os.path.join(os.path.dirname(KERNEL_BIN), "microkernel.wasm"), "rb").read()
-    mod, names = decode(raw), _wasm_names(raw)
+    mod, names = decode(raw), wasm_names(raw)
     nimp = sum(1 for imp in mod.imports if imp.kind == 0)
     bad = [(names.get(fi + nimp, fi), j) for fi, func in enumerate(mod.functions) for j, x in enumerate(func.instructions)
            if 0x74 <= x.opcode <= 0x76 and func.instructions[j - 1].opcode != 0x41]
     assert not bad, bad
-
-
-def _wasm_names(raw):
-    def leb(b, i):
-        r = s = 0
-        while True:
-            x = b[i]; i += 1; r |= (x & 0x7F) << s; s += 7
-            if x < 0x80:
-                return r, i
-    out, i = {}, 8
-    while i < len(raw):
-        sid = raw[i]; sz, i = leb(raw, i + 1); end = i + sz
-        if sid == 0:
-            nl, j = leb(raw, i)
-            if raw[j:j + nl] == b"name":
-                j += nl
-                while j < end:
-                    sub = raw[j]; ssz, j = leb(raw, j + 1); send = j + ssz
-                    if sub == 1:
-                        cnt, k = leb(raw, j)
-                        for _ in range(cnt):
-                            idx, k = leb(raw, k); ln, k = leb(raw, k); out[idx] = raw[k:k + ln].decode(); k += ln
-                    j = send
-        i = end
-    return out
 
 
 def test_shell_quotes_protect_semicolons():
@@ -736,7 +714,7 @@ def test_tc_uses_no_c_stack():
 
     raw = open(os.path.join(os.path.dirname(KERNEL_BIN), "microkernel.wasm"), "rb").read()
     mod, names = decode(raw), None
-    names = _wasm_names(raw)
+    names = wasm_names(raw)
     nimp = sum(1 for imp in mod.imports if imp.kind == 0)
     for fi, func in enumerate(mod.functions):
         nm = names.get(fi + nimp, "")

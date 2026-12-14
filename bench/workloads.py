@@ -72,13 +72,17 @@ def kernel_for(name):
         yield os.path.join(rt.live.out_dir, "microkernel.bin"), os.path.join(rt.live.out_dir, "microkernel.txt")
 
 
-def count_tokens(name):
-    """(tokens the engine generated for the workload, its script)."""
-    with kernel_for(name) as (weights, _):
-        results, _ = run_engine([script_of(name)], model=weights, tokens=False)
+def engine_tokens(name, weights):
+    """Tokens the real engine generates for the workload on these weights."""
+    results, _ = run_engine([script_of(name)], model=weights, tokens=False)
     if results[0]["aborted"]:
         raise RuntimeError(f"workload {name!r} stopped: {results[0]['aborted']}")
     return results[0]["generated_tokens"]
+
+
+def count_tokens(name):
+    with kernel_for(name) as (weights, _):
+        return engine_tokens(name, weights)
 
 
 def load_record():
