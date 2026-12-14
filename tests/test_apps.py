@@ -1260,3 +1260,19 @@ def test_the_trial_fires_on_row_on_select_and_on_open_of_every_table_and_a_table
     boom = {"args": ["v"], "do": [{"set": {"n": "=1 / 0"}}]}
     found = trial(app(state={"n": 0}, on={"s": noop, "o": boom}, view=[tables[2]]))
     assert found and found[0].startswith("with sample data: block 0 item 0: ")
+
+
+def test_a_trial_draws_a_frame_that_ran_out_of_cpu_time_once_more_and_never_gives_none_as_the_reason(monkeypatch):
+    d, real, late = app(view=[{"type": "text", "text": "x"}]), Instance._render, []
+
+    def render(self, v, env, fuel):
+        if late:
+            late.pop()
+            raise apps.Late("this takes too long to compute")
+        return real(self, v, env, fuel)
+    monkeypatch.setattr(Instance, "_render", render)
+    late.append(1)                                                  # a busy moment: the next look draws it
+    assert trial(d) == []
+    late += [1] * 4                                                 # every look is late: the reason is said
+    got = trial(d)
+    assert got and all("takes too long" in p for p in got)

@@ -890,8 +890,11 @@ def _try(defn, data, end):
         return inst
 
     def error(inst):
-        """The error of the frame, but a step that ran into the limit is the trial's end, not a finding about the app."""
+        """The error of the frame, but a step that ran into the limit is the trial's end, not a finding about the app. A frame that only ran out of its own
+        CPU time is drawn once more, as a window does at its next look: a busy machine refuses nobody."""
         got = _shown(inst)["error"]
+        if got and inst._late:
+            got = _shown(inst)["error"]
         if got and time.thread_time() > end:
             raise _TooLong
         return got
@@ -900,21 +903,21 @@ def _try(defn, data, end):
     for step in ("drawn", "ticked", "ticked again"):
         if step != "drawn":
             inst.tick(data)
-        if error(inst):
-            return [f"{step}: {_shown(inst)['error']}"]      # one problem is enough: every action below would repeat it
+        if why := error(inst):
+            return [f"{step}: {why}"]      # one problem is enough: every action below would repeat it
     found = []
     for act in _actions(_shown(inst), defn):
         one = fresh()
         one.event(_shown(one)["rev"], **act)
         one.tick(data)
-        if error(one):
+        if why := error(one):
             where = f"key {act['key']}" if "key" in act else f"block {act['block']}" + (f" item {act['item']}" if "item" in act else "")
-            found.append(f"{where}: {_shown(one)['error']}")
+            found.append(f"{where}: {why}")
     for var in sorted(inst._into())[:ACTIONS_MAX]:
         one = fresh()
         one.result(var, "sample text")
-        if error(one):
-            found.append(f"result of {var}: {_shown(one)['error']}")
+        if why := error(one):
+            found.append(f"result of {var}: {why}")
     return found
 
 

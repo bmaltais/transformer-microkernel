@@ -23,10 +23,10 @@ def text_of(app) -> str:
 
 
 async def settle(pilot, app, cards=0):
-    """Wait for what the screen shows to be there: the telemetry, what the open panel reads, the cards of the transcript. Then one idle pass."""
+    """Wait for what the screen shows to be there: the key bar, the telemetry, what the open panel reads, the cards of the transcript. Then one idle pass."""
     from tmk import tui
     for _ in range(300):
-        if app.tele and all(app.data.get(k) for k in tui.WANT.get(app.panel, ())) and len(app.query(".ui")) >= cards:
+        if app.tele and all(app.data.get(k) for k in tui.WANT.get(app.panel, ())) and len(app.query(".ui")) >= cards and "F10" in text_of(app):
             break
         await pilot.pause(0.02)
     await pilot.pause(0.1)
