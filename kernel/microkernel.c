@@ -957,16 +957,14 @@ static void sh_err(const char *msg) { verr = 0; err("sh", msg, 0); }
 #define NO_FILE "redirect with no file name"
 #define EMPTY_STAGE "empty pipe stage"
 
-/* A blank or an operator: a word of a command line ends here. The barriers keep the compares apart: clang folds them into one bit test
- * (1 << c & mask), and the lowering does a shift by a variable in a loop: 1100 tokens for one character, a fifth of a shell session. */
+/* A blank or an operator: a word of a command line ends here. Letters and digits leave after two or three compares. The barriers keep the
+ * compares apart: clang folds them into one bit test (1 << c & mask), and the lowering does a shift by a variable in a loop: 1100 tokens for
+ * one character, a fifth of a shell session. */
 static int ends_word(int c) {
+    if (c > '>') return c == '|';
+    __asm__("" : "+r"(c));
+    if (c > '&') { if (c == '<') return 1; __asm__("" : "+r"(c)); return c == '>'; }
     if (c == ' ') return 1;
-    __asm__("" : "+r"(c));
-    if (c == '|') return 1;
-    __asm__("" : "+r"(c));
-    if (c == '>') return 1;
-    __asm__("" : "+r"(c));
-    if (c == '<') return 1;
     __asm__("" : "+r"(c));
     if (c == '&') return 1;
     __asm__("" : "+r"(c));
