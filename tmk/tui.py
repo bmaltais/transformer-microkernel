@@ -416,7 +416,7 @@ class Tui(App):
     def start_desktop(self):
         self.outbox = Outbox(lambda text: self.post_message(Incoming("desk", {"type": "note", "text": text})))
         self.desk = Desk(self)
-        self.unsub_desk = self.desktop.subscribe(lambda msg: self.post_message(Incoming("desk", msg)))
+        self.unsub_desk = self.desktop.subscribe(lambda msg: self.post_message(Incoming("desk", msg)), draws=True)
         threading.Thread(target=self.load_desktop, daemon=True).start()
 
     def load_desktop(self):
