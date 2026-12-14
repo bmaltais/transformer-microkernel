@@ -957,6 +957,10 @@ static void sh_err(const char *msg) { verr = 0; err("sh", msg, 0); }
 #define NO_FILE "redirect with no file name"
 #define EMPTY_STAGE "empty pipe stage"
 
+/* A byte as an int. Clang carries a loaded char round a loop as an i8 and masks it (an and 255, 27 tokens) at every use; the empty asm hides that
+ * the value came from a load, so it is a plain int. */
+static inline __attribute__((always_inline)) int byte_at(const char *p) { int c = (unsigned char)*p; __asm__("" : "+r"(c)); return c; }
+
 /* A blank or an operator: a word of a command line ends here. Letters and digits leave after two or three compares. The barriers keep the
  * compares apart: clang folds them into one bit test (1 << c & mask), and the lowering does a shift by a variable in a loop: 1100 tokens for
  * one character, a fifth of a shell session. */
@@ -978,7 +982,7 @@ static void run_line(const char *s, const char *e) {
     st_first[0] = 0;
     int pending = 0; /* 1: next word is > target, 2: >>, 3: < */
     while (s < e) {
-        char ch = *s;
+        int ch = byte_at(s);
         if (ch == ' ') { s++; continue; }
         if (ch == '\t') { s++; continue; }
         if (ch == '#') break;
@@ -989,17 +993,21 @@ static void run_line(const char *s, const char *e) {
             st_argc[nst - 1] = na - st_first[nst - 1]; sargv[na] = 0; na++; st_first[nst] = na; nst++; s++; continue;
         }
         if (ch == '&') { s++; continue; }
-        if (ch == '>' || ch == '<') {
+        if (ch == '>') {   /* not '>' || '<': clang folds them into (ch | 2) == '>', and the lowering expands the or (400 tokens) */
             if (pending) { sh_err(NO_FILE); return; }
-            if (ch == '>' ? redir_out != 0 : redir_in != 0) { sh_err(ch == '>' ? "more than one > in a line" : "more than one < in a line"); return; }
+            if (redir_out != 0) { sh_err("more than one > in a line"); return; }
+            s++; pending = 1; if (s < e) { if (*s == '>') { s++; pending = 2; } } continue;
         }
-        if (ch == '>') { s++; pending = 1; if (s < e) { if (*s == '>') { s++; pending = 2; } } continue; }
-        if (ch == '<') { s++; pending = 3; continue; }
+        if (ch == '<') {
+            if (pending) { sh_err(NO_FILE); return; }
+            if (redir_in != 0) { sh_err("more than one < in a line"); return; }
+            s++; pending = 3; continue;
+        }
         char *w = abuf + apos;
         int quoted = 0;
         if (ch == '"') { quoted = 1; s++; }
         while (s < e) {
-            char d = *s;
+            int d = byte_at(s);
             if (quoted) { if (d == '"') { s++; break; } if (d == '\\') { if (s + 1 < e) { if (s[1] == '"' || s[1] == '\\') { s++; d = *s; } } } }
             else if (ends_word(d)) break;
             abuf[apos] = d; apos++;
@@ -1103,13 +1111,26 @@ static void run_script(const char *input) {
     const char *s = input;
     while (*s) {
         const char *e = s;
-        int q = 0, ws = 1;   /* ';' inside a "quoted word" does not split; \" and \\ escape inside quotes (run_line) */
-        while (*e) {
-            char c = *e;
-            if (*e == '\n') break;
-            if (q) { if (c == '\\') { if (e[1] == '"' || e[1] == '\\') e++; } else if (c == '"') { q = 0; ws = 2; } }
-            else { if (c == ';') break; if (c == '"') { if (ws) q = 1; } }
-            if (!q) { if (ws == 2) ws = 1; else ws = ends_word(c); }
+        int ws = 1;   /* the last byte ended a word: a '"' now opens a quoted word, where ';' does not split and \" and \\ escape (run_line) */
+        for (;;) {
+            int c = byte_at(e);
+            if (c == 0) break;
+            if (c == '\n') break;
+            if (c == ';') break;
+            if (c == '"') {
+                if (ws) {
+                    e++;
+                    while (*e) {
+                        if (*e == '\n') break;
+                        if (*e == '"') break;
+                        if (*e == '\\') { if (e[1] == '"' || e[1] == '\\') e++; }
+                        e++;
+                    }
+                    if (*e != '"') break;
+                    ws = 1; e++; continue;
+                }
+            }
+            ws = ends_word(c);
             e++;
         }
         const char *t = s;
