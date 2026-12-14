@@ -161,7 +161,11 @@ Bit-exact engine speedups (token traces identical to the previous engine and the
   session and all state in VRAM; launches stay near 15 ms because the desktop shares the GPU. `--device auto` uses it only for
   large batches (from about 230 sessions at 12 jobs), since one GPU thread is about 60 times slower than a CPU core. A session
   that outgrows its VRAM window runs again on the CPU.
-- [ ] Additive 32-bit word operations and superinstructions (Workstream 2 of #8): changes the Base ROM, so on its own.
+- [x] First superinstruction: `local.addi` (`local[a] += signed 24-bit constant`, the constant in bytes 0 to 2 and the local in byte 3) replaces
+  `local.get; i32.const; i32.add; local.set` (also const first, and sub); `tmk/link.py` fuses the kernel's groups (515 of them, 27,292 to
+  25,761 instructions). With `tool.store8` / `tool.store` (a store that writes only inside tool RAM, 0x20000 to 0x3ffff) the machine is 44 wide,
+  still 8 layers. Tokens of the cost workloads: shell -17.1 %, compile -12.8 %, tools -7.0 %. `tc` and `tas` do not emit the tool stores yet.
+- [ ] More superinstructions and additive 32-bit word operations (Workstream 2 of #8): each changes the Base ROM, so on its own.
 
 ## Milestone 2: Base ROM + TMK2 layers + user-fs overlay ([#7](https://github.com/bmaltais/transformer-microkernel/issues/7), slim) - done (on `main` at `cdb3422`)
 

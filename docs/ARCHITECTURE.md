@@ -8,6 +8,13 @@ with the same tokens (`engine/fused.h`); the engine uses it when the weights' ha
 points; there is no replay. Tools are added by **zero-replay live splices**: new knot neurons plus a branch in the
 ext chain. Each splice is checked by the `post` self-test under the per-turn watchdog and rolled back on failure.
 
+The machine has 37 operations besides the two globals the lowering removes (`vendor/transformer-vm/transformer_vm/wasm/interpreter.py`; width 44, 8
+layers). Three are ours: `local.addi` (`local[a] += signed 24-bit constant`; the constant in bytes 0 to 2 of the immediate and the local in byte 3),
+which `tmk/link.py` puts in place of every `local.get a; i32.const k; i32.add; local.set a` of the kernel (never across a jump target or an entry point),
+and `tool.store8` / `tool.store`, which write each byte only when its address is in `0x20000` to `0x3ffff`. The range check compares the very key that is
+written, so the address, its sign and the immediate cannot get around it; it only ever turns a write off. A block that never runs, in front of
+`ext_dispatch`, holds the operations the kernel does not use, so that the base ROM has each opcode once.
+
 ## Layers
 Every persistent artifact is a `TMK2` file (`tmk/layers.py`). The 64-byte header holds: magic, format/ABI version,
 `layer_type`, `base_abi_hash` (hash of the ROM the layer was built against), payload size and checksum. Loads are
