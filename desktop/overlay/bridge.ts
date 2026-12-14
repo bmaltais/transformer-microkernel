@@ -26,7 +26,7 @@ const warn = (e: Error) => say("err", e.message);
 setHost({ api, note: (t: string, bad?: boolean) => say(bad ? "err" : "note", t) });
 
 export const glyph = (name: string, label = "") => {
-	const d = (icons as Record<string, string>)[name];
+	const d = (icons as Record<string, string>)[name] ?? (icons as Record<string, string>).apps;      // an app with no picture of its own gets the apps one
 	return { svg: d ? `<path d="${d}" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>` : "", viewBox: "0 0 16 16" };
 };
 

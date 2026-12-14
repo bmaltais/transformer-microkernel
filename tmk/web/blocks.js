@@ -235,7 +235,7 @@ function table(b, onRow, opt = {}) {
   };
   wrap._patch = (nb) => {
     b = nb;
-    wrap.classList.toggle("fill", b.height === "fill");      // (a window gives it the height that is left: desktop.js `fillLists`; a card has no rule for it)
+    wrap.classList.toggle("fill", b.height === "fill");      // (a window gives it the height that is left: `fillLists` below; a card has no rule for it)
     const settle = hold();
     const key = JSON.stringify(b.columns);
     if (key !== cols) {

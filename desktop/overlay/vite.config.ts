@@ -38,7 +38,9 @@ function hostCss(css: string): string {
 		keyframes.push(css.slice(a, i));
 		css = css.slice(0, a) + css.slice(i);
 	}
-	return `${keyframes.join("\n")}\n.tmk-host {\n${css.replaceAll(":root", "&")}\n}\n`;
+	const dark = "@media (prefers-color-scheme: dark)";      // the series colours of the dark scheme: their page's scheme says which, not the system's
+	if (!css.includes(dark)) throw new Error("tmk build: style.css has no dark scheme any more");
+	return `${keyframes.join("\n")}\n.tmk-host {\n${css.replaceAll(":root", "&").replace(dark, ':root[data-theme="dark"] &')}\n}\n`;
 }
 
 // Small changes to a text of theirs, each said with its why. One that no longer matches stops the build (see change()).

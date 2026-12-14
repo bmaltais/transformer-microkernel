@@ -1,10 +1,13 @@
 """The new desktop (/desk/, built by desktop/build.sh) in headless chromium on a real tmk with a scratch state: its Terminal, the launcher and an app's window,
 a click in the app, the list of apps following the server, and nothing the content policy refuses; and a repaint that does not disturb a person (apps of tests/test_desktop.py's
 World, ticked by hand). Skipped without chromium or a build."""
+import base64
 import shutil
+import struct
 import sys
 import tempfile
 import types
+import zlib
 from pathlib import Path
 
 import pytest
@@ -183,3 +186,38 @@ def test_a_line_beside_a_waiting_turn_runs_and_one_that_may_not_is_refused_and_k
     page.eval("document.querySelector('.tmk-stop').click()")
     page.wait("document.querySelector('.tmk-stop').hidden", what="the end of the turn after Stop")
     assert "Cancelled." in page.eval(log) and w.ck.telemetry()["busy"] is False
+
+
+def _picture():
+    """A small PNG (a gradient) as a data URL, made here so that the test needs no file."""
+    rows = b"".join(b"\0" + bytes(c for x in range(48) for c in (x * 5, y * 8, 160)) for y in range(32))
+    chunk = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))  # noqa: E731
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 48, 32, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+    return "data:image/png;base64," + base64.b64encode(png).decode()
+
+
+# Every block type an app can show (an html frame is a card's: a card has no window on this page yet).
+ALL = {"title": "All blocks", "window": {"w": 760, "h": 620}, "state": {"n": 1},
+       "view": [{"type": "pane", "span": 6}, {"type": "text", "text": "A text of the app", "tone": "accent"}, {"type": "text", "text": "dim", "tone": "dim"},
+                {"type": "display", "text": "42", "sub": "a display", "tone": "ok"},
+                {"type": "meters", "items": [{"label": "cpu", "value": 0.7, "text": "70 %", "tone": "warn"}, {"label": "idle", "value": 0.2}]},
+                {"type": "buttons", "columns": 3, "items": [{"label": "One", "on_click": {"on": "x"}}, {"label": "Two", "tone": "accent", "on_click": {"on": "x"}}, {"label": "Del", "tone": "err", "on_click": {"on": "x"}}]},
+                {"type": "form", "fields": [{"name": "name", "label": "Name", "type": "text"}, {"name": "n", "label": "Count", "type": "number"},
+                                            {"name": "kind", "label": "Kind", "type": "select", "options": ["a", "b"]}, {"name": "on", "label": "On", "type": "checkbox"}], "submit": {"on": "x"}},
+                {"type": "pane", "span": 6},
+                {"type": "table", "columns": ["name", "n"], "rows": [{"id": str(i), "cells": [f"row {i}", i * 7]} for i in range(5)], "selected": "1", "on_select": {"on": "p", "with": ["=id"]}},
+                {"type": "tree", "items": [{"id": "a", "label": "src", "icon": "folder", "depth": 0, "expanded": True}, {"id": "b", "label": "main.c", "icon": "code", "depth": 1},
+                                           {"id": "c", "label": "docs", "icon": "folder", "depth": 0, "expanded": False}], "selected": 1, "on_click": {"on": "p", "with": ["=id"]}},
+                {"type": "image", "src": _picture(), "alt": "a gradient"},
+                {"type": "pane", "span": 12},
+                {"type": "chart", "kind": "bar", "labels": ["a", "b", "c"], "series": [{"name": "s", "values": [3, 1, 2]}, {"name": "t", "values": [1, 2, 3]}], "height": "s"},
+                {"type": "chart", "kind": "line", "labels": ["a", "b", "c", "d"], "series": [{"name": "s", "values": [1, 3, 2, 4]}], "height": "s"}],
+       "on": {"x": {"do": []}, "p": {"args": ["id"], "do": []}}}
+
+
+def test_every_block_type_of_an_app_is_drawn(live, page):
+    w, ui = live
+    w.ui.put_app("all", ALL, "user")
+    opened(page, w, ui, "all", (1280, 800))
+    for sel in (".textblock", ".display .dv", ".meters", ".buttons button", "form input[type=number]", "form select", "form input[type=checkbox]", "table.data", ".tree .tn", "img", ".chart path.line", ".chart rect"):
+        assert page.eval(f"document.querySelectorAll('.tmk-app {sel}').length") > 0, sel

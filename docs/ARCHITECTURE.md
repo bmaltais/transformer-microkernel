@@ -208,7 +208,7 @@ rows and the window scrolls. In the terminal a table or a tree shows at most 16 
 **A list that fills (#80, slice D).** A table or tree with `"height": "fill"` (null or absent: as before; refused otherwise, and on any other block) takes the height that its column leaves in a window, and scrolls by itself in it, even with few
 rows. Each row of columns that holds such lists takes an equal part of what the body has left, a column shares its part between its rows of lists (and may use what a taller column beside it leaves), the least is the header and two rows
 (a tree: three items), and when that does not fit the window scrolls. A card keeps its cap. The terminal: `Pane.refit` counts the blocks of each `Column` with the lists at `Listing.floor` and gives each list the rest as its `styles.height`, after
-every frame and every size, roomy or not (then it says how it drew: `at_rest`). The page: `fillLists` in `tmk/web/desktop.js` sets `--fh` on each list (`.tablewrap.fill`, `.tree.fill`, from `tmk/web/app.js`) the same way, and the last-buttons
+every frame and every size, roomy or not (then it says how it drew: `at_rest`). The page: `fillLists` in `tmk/web/blocks.js` (called by `fillLast`) sets `--fh` on each list (`.tablewrap.fill`, `.tree.fill`, from `tmk/web/app.js`) the same way, and the last-buttons
 block that grows to the window's end (`fillLast`) does not grow in a window that has one. `tests/fill_cases.py` is the one set of apps that `tests/test_tui_fill.py` and `tests/test_web_fill.py` draw at three sizes.
 
 **Trees.** A `tree` block is a flat list of items (`id`, `label`, `icon`, `depth`, `expanded`): the app owns what is open and `Instance._tree` leaves out of the frame every item deeper than a shut parent (`expanded` false), up to the next
@@ -306,9 +306,13 @@ holds the layer's lock for up to its 2 s, and `:forget` and `snapshot` hold the 
 `/desk/` serves static files (`webui._static_desk`, same Host check and a content policy that adds only `font-src 'self'`) of unkernel's browser desktop (MIT), built from a pinned
 commit (`desktop/PIN`) with our overlay (`desktop/overlay/`) by `desktop/build.sh`: it fetches their source into a cache, installs from their lock file with scripts off,
 and bundles with a config of ours that swaps a few of their modules (`vite.config.ts` lists each with its why, and a text of theirs it changes must be there or the build stops).
-None of their files is edited. The build is committed in `tmk/web/desk/`, so tmk needs no Node to run; `desktop/BUILT` holds the hash of what it was built from and
-`tests/test_desk_build.py` fails when the overlay or the pin changed without a new build. `bridge.ts` is the only glue: the token, `/api/*`, the event stream, the Terminal window
-and the windows of the apps, drawn by `tmk/web/blocks.js`, the renderer the page of today uses too. It is new and not the default; the old page at `/` stays complete.
+There is no Linux in the page: their SDK, Wayland link, data disk and Settings/System windows are swapped for stand-ins with the names the rest of their page imports, and their
+shortcuts, the prefix's help and the desktop's menu keep only the Terminal, the launcher and the window snaps. Ctrl+A in a text field selects all (the prefix is armed off a field).
+None of their files is edited. The build is committed in `tmk/web/desk/` (under 1 MB), so tmk needs no Node to run; `desktop/BUILT` holds the hash (`desktop/sources.py`) of what it was built from,
+and `tests/test_desk_build.py` fails when the overlay, the pin, `style.css` or the icon table of `desktop.js` changed without a new build. `bridge.ts` is the only glue: the token, `/api/*`, the event
+stream, the Terminal window and the windows of the apps. The renderer is `tmk/web/blocks.js`, loaded by the page from tmk's server when it runs (it is not in the build), the same file as the
+old page's: it also holds `paintFrame` (a frame drawn into a window in place, so focus, caret, open selects, scroll places and lists that fill stay), `fillLast` and `sendEvent`, shared by `desktop.js` and `bridge.ts`.
+It is new and not the default; the old page at `/` stays complete.
 
 ### What the frontends share: `Metrics` (tmk/metrics.py) and `Theme` (tmk/theme.py)
 Neither is part of a turn. A frontend that does not use them loses its stats panel or its colours, nothing else.
