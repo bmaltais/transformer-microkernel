@@ -2,6 +2,7 @@
 import os
 import sys
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -12,6 +13,7 @@ from test_tui import home, run, until  # noqa: F401
 from test_tui_windows import desktop, pane, settle, world  # noqa: F401
 
 from tmk import uifiles
+from tmk.tui_windows import Pane
 
 ROWS = [{"id": str(i), "cells": [f"row {i}", "x" * 10]} for i in range(40)]
 APP = {"title": "Pad", "window": {"w": 480, "h": 340}, "state": {"n": 0},
@@ -114,3 +116,12 @@ def test_a_report_that_waits_in_a_blocked_outbox_is_replaced_by_the_newer_facts_
             gate.set()
             await until(pilot, lambda: w.desk.seen("pad")[0]["cols"] == 30, "the newest facts")      # the one that waited was the newest, with its facts
     run(go())
+
+
+def test_a_window_with_a_block_that_is_not_laid_out_gives_no_report_not_a_fit():
+    def pane(width, widgets=True):
+        reg = SimpleNamespace(x=0, y=0, width=width, height=1, right=width, bottom=1)
+        return SimpleNamespace(room=lambda: (40, 10), grid=SimpleNamespace(is_mounted=True, region=SimpleNamespace(x=0, y=0)), cut=Pane.cut,
+                               frame={"blocks": [{"id": 0, "type": "pane"}, {"id": 1, "type": "text"}]}, widgets={1: SimpleNamespace(region=reg)} if widgets else {})
+    assert Pane.facts(pane(0)) is None and Pane.facts(pane(5, widgets=False)) is None      # hidden, or not laid out yet
+    assert [b["id"] for b in Pane.facts(pane(5))["blocks"]] == [1]                        # (a pane marker has no widget)
