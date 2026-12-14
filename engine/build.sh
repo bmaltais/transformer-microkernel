@@ -25,6 +25,10 @@ if [ -n "$fused" ] && [ -z "$exe" ]; then   # no CUDA backend on Windows
   # shellcheck disable=SC2012
   nvcc=${NVCC:-$(command -v nvcc || ls /opt/cuda/bin/nvcc /usr/local/cuda/bin/nvcc 2>/dev/null | head -n 1 || true)}
 fi
+if [ -n "$nvcc" ] && [ -n "${NVCC_CCBIN:-}" ] && ! command -v "$NVCC_CCBIN" >/dev/null; then
+  echo "  NVCC_CCBIN is $NVCC_CCBIN, which is not there: nvcc uses its default compiler" >&2
+  unset NVCC_CCBIN
+fi
 sha() { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi 2>/dev/null; }
 # shellcheck disable=SC2086
 key=$({

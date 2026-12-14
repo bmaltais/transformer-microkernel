@@ -11,6 +11,7 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="a POSIX shell s
 CXX = """#!/bin/sh
 case " $* " in *" --version "*) cat "$FAKE/version"; exit 0;; *" -fsyntax-only "*|*" -Q "*) exit 0;; esac
 echo built >>"$FAKE/log"
+echo "${NVCC_CCBIN:-none}" >"$FAKE/ccbin"
 [ ! -f "$FAKE/broken" ] || exit 1
 while [ $# -gt 0 ]; do [ "$1" = -o ] && { echo engine >"$2"; chmod +x "$2"; }; shift; done
 """
@@ -60,3 +61,10 @@ def test_a_missing_output_or_a_failed_build_is_built_again(build):
     (build.fake / "broken").unlink()
     (build.fake / "version").write_text("1")                       # the engine on disk is the older one, but its key is gone
     assert build() == (True, 7)
+
+
+def test_a_host_compiler_of_nvcc_that_is_gone_is_left_out(build):
+    (build.out / "tmk_circuit.h").write_text("// one")
+    assert build(NVCC_CCBIN="/nowhere/g++-15") == (True, 2) and (build.fake / "ccbin").read_text() == "none\n"
+    there = str(build.fake / "cxx")
+    assert build(NVCC_CCBIN=there) == (True, 4) and (build.fake / "ccbin").read_text() == there + "\n"
