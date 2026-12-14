@@ -1,0 +1,7 @@
+# The size the window opens with: a board of about 60 x 40 cells in the terminal (8 x 17 pixels a character).
+
+icon = "apps"
+
+[window]
+w = 512
+h = 544

@@ -9,8 +9,8 @@ file holds keys of that definition under their own names, and `apps.validate_app
 load() reads a folder, compiles it and checks all of it: what the app does against what it says it needs, that against the policy, and its tests. It
 writes nothing and runs nothing outside (the effects of a test are compared, never carried out). `[permissions] hosts` goes into the definition as `hosts`
 only when the app asks (`ask = true`): one that does not has no use for it. A test opens the app with its `at: open` triggers; its input words are [Button], (field=value),
-<answer> (to the last quiet read or request), {click ID} {open ID} {toggle ID} (a table row or a tree item, by its hidden id), `fail` (the last request fails), `every` (the timers
-are due), `tick` and a key. The typed line `:app DIR` installs the result;
+<answer> (to the last quiet read or request), {click ID} {open ID} {toggle ID} (a table row or a tree item, by its hidden id), {size 60x20} (the body of the window is that many columns and rows: `resized` runs),
+`fail` (the last request fails), `every` (the timers are due), `tick` and a key. A test sends no size unless it says so. The typed line `:app DIR` installs the result;
 `python -m tmk.appspec DIR` only checks. The permissions are a reader's summary and an early answer: what a running app does is still judged line
 by line, with the real values, by `Gate.judge`."""
 
@@ -262,6 +262,8 @@ def _test(defn, given, expected, end) -> str:
             effects, why = _click(app, frame, button)
         elif form:
             effects, why = _submit(app, frame, form)
+        elif row and row.startswith("size "):
+            effects, why = _size(app, row[5:])
         elif row:
             effects, why = _row(app, frame, row)
         elif answer is not None:
@@ -277,7 +279,7 @@ def _test(defn, given, expected, end) -> str:
             failed = next((e for e in reversed(effects) if e.kind == "request"), None)
             effects, why = (app.refused(failed, "sample problem", None), "") if failed else ([], "no request waits to fail")
         else:
-            why = "is not a key of this app, [Button], (field=value), <answer>, {click ID}, {open ID}, {toggle ID}, tick, every or fail"
+            why = "is not a key of this app, [Button], (field=value), <answer>, {click ID}, {open ID}, {toggle ID}, {size 60x20}, tick, every or fail"
         if why:
             return f"{m[0]}: {why}"
     frame = app.frame()
@@ -301,6 +303,14 @@ def _click(app, frame, label):
             if item["label"] == label:
                 return app.event(frame["rev"], block=b["id"], item=n), ""
     return [], "there is no such button in the window"
+
+
+def _size(app, text):
+    """`{size 60x20}`: the window's body is that many columns and rows, as the frontend would say (the instance runs `resized`, unless it ran with this size already)."""
+    m = re.fullmatch(r"([0-9]{1,4})x([0-9]{1,4})", text.strip())
+    if not m or not all(1 <= int(n) <= A.SIZE_MAX for n in m.groups()):
+        return [], f"is {{size COLSxROWS}} with each from 1 to {A.SIZE_MAX}, such as {{size 60x20}}"
+    return app.resized(int(m[1]), int(m[2])), ""
 
 
 def _row(app, frame, word):

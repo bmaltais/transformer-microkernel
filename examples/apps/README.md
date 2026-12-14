@@ -10,6 +10,7 @@ commented files, and **the folder is the source of the app**: you edit a file, t
 | [`books/`](books) | a table you click: rows with hidden ids, one click selects (and the row is highlighted), a double-click marks it read |
 | [`shelves/`](shelves) | the three things of a file manager: a tree of nested shelves, a table of what is on the selected one, a preview column that opens and closes, and a flat toolbar. Written with `pane`, `tree`, a span that is an expression, and tests that click rows and tree items by id |
 | [`weather/`](weather) | an app that asks a brain by itself: when it opens and every 15 minutes, with the answer in one exact form that a handler takes apart safely |
+| [`conway/`](conway) | a game whose every step is computed by the weights: a grown tool (`conway.c`), a board drawn as one text of half blocks, a queue of frames shown on the clock, and a window that follows `resized` ([how to install it](#the-conway-app-install-it)) |
 
 ## The files
 
@@ -107,6 +108,7 @@ Each line of `tests.spec` opens a fresh window (which runs its `at = "open"` tri
 | `fail` | makes the last request fail (its `failed` handler runs with the sentence `sample problem`) |
 | `every` | makes every `every` trigger due |
 | `tick` | lets the clock tick |
+| `{size 60x20}` | the body of the window is 60 columns and 20 rows: `resized` runs, as when a frontend says it (the same size twice runs it once). A test sends no size unless it has this word |
 
 | Expected | Passes when |
 |---|---|
@@ -144,7 +146,31 @@ A handler (`[on.NAME]`, `do = [ ... ]`) is a list of steps, run in order:
 | `{ ask = "text {var}", into = "var" }`, `reply`, `failed`, `attach` | a request to a brain, from any handler: the answer goes to `var` and to the handler `reply` names, a failure to the one `failed` names. See [Asking the brain](#asking-the-brain). A window that got an answer after the brain read a page is marked `web` |
 | `{ open = "calc" }`, `{ close = true }` | opens another installed app, closes this window (not in a handler that a trigger or an answer calls) |
 
-`tick` and `start` only read: `set`, `if`, `run` with `into` and requests. `ready` does `set`, `if` and requests. A handler that a trigger or an answer calls does what `tick` does. An app that asks needs `ask = true` under `[permissions]`.
+`tick`, `start` and `resized` only read: `set`, `if`, `run` with `into` and requests. `ready` does `set`, `if` and requests. A handler that a trigger or an answer calls does what `tick` does. An app that asks needs `ask = true` under `[permissions]`.
+
+### Knowing the size of the window: `resized`
+
+`[on.resized]` takes two values, the room of the window's body in characters: `cols` (columns) and `rows` (text rows). The body is what is left for blocks: no title bar, no border, and the room of a scroll bar is not taken off, so an app that fits needs none.
+Name the two values anything but a state variable (`args = ["w", "h"]`).
+
+```toml
+[on.resized]
+args = ["w", "h"]
+do = [ { set = { cols = "=w", rows = "=h" } } ]
+```
+
+- It runs after `start` once the frontend has measured the window (a window that opens is drawn first and told right after), and each time the size changes, in the terminal and in the browser. The same size is never told twice, a drag tells only its newest size, and a definition that is replaced or a state that starts anew is told the size again. An app with no `resized` is never told.
+- Columns are monospace characters; a row is the height of one line of a `text` block. What a block takes is more than its text:
+
+| Block | Terminal, a window under 24 rows or 30 columns | Terminal, a window of 24 rows and 30 columns or more | Browser, default style (in text rows) |
+|---|---|---|---|
+| `text`, one line | 1 | 2 | 1, and a gap of 0.6 before the next block |
+| `buttons`, one row | 1 | 5 (the buttons are 4 tall, plus 1) | 1.9, and the gap |
+| `form`, one field | 3 | 4 | 3.3, and the gap |
+
+  A larger window in the terminal adds one blank row after every block and makes buttons 4 tall; the browser puts 0.6 of a row between blocks and ignores the size. An app that subtracts rows for its other blocks should use the larger number of the two, so that it fits in both.
+- Five short buttons in a `columns = 5` block never wrap (they get narrower); with `align = "left"` they wrap into two rows in a body of 22 columns or less, in both.
+- A `text` made only of block elements (U+2580 to U+259F), spaces and newlines is a picture of cells: in the browser it is monospace, its rows touch (line height 1, so a row of it is 0.7 of a text row) and it does not wrap; in the terminal it is cut at the edge of the window, not wrapped. Make it as many columns and rows as `resized` gave, less the other blocks.
 ## Asking the brain
 
 The brain is a service of tmk-os and your app is one of its clients. Any handler, trigger or answer may make a request when it needs something, the answer comes back into the app's state or a handler of yours,
@@ -369,3 +395,22 @@ An app you install is yours and has the trust of your own files. **Read a folder
 - `run` is for commands of the kernel. The cockpit's own lines (`open FILE`, `:open PIN`) are not for an app written as a folder.
 - Key names in `[keys]` are lowercase: one printable character, `ctrl+x`, or `enter` `backspace` `delete` `tab` `space` `up` `down` `left` `right` `home` `end` `pageup` `pagedown` (`Enter` or `Return` is refused).
 - The language of the expressions: the top of [`tmk/uiexpr.py`](../../tmk/uiexpr.py). Steps, keys and the limits of an app: the top of [`tmk/apps.py`](../../tmk/apps.py).
+
+## The conway app: install it
+
+`conway` is Conway's Game of Life. It needs two things: the tool `conway` (the program that computes the generations, in the weights) and the app
+(the window that shows them). Type three lines in the cockpit, started in this folder of the repo:
+
+```
+:pack add packs/conway.tmk
+:pack add conway
+:app examples/apps/conway/
+```
+
+The first line installs the pack and shows its source, the second builds the tool (a few seconds), the third checks and installs the app and opens it (F7 opens it later).
+Keys: space plays or pauses, n steps, r is a new random board, g is a glider gun. Type a name in the form and it is drawn, then it lives.
+`packs/conway.tmk` holds a copy of `examples/apps/conway/conway.c`; a test fails when they differ. After you change the tool, make the pack again:
+
+```bash
+cp examples/apps/conway/conway.c packs/conway/ && uv run python -m tmk.packs export packs/conway packs/conway.tmk && rm packs/conway/conway.c
+```

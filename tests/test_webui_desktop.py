@@ -66,7 +66,7 @@ def test_without_a_desktop_the_page_has_no_windows_and_the_desk_endpoints_say_so
     ui = webui.WebUI(fake, port=0).start()
     try:
         assert get(ui, "/api/desk")[2] == {"desktop": False}
-        for name in ("desk_open", "desk_close", "desk_event", "desk_layout", "desk_undo"):
+        for name in ("desk_open", "desk_close", "desk_event", "desk_size", "desk_layout", "desk_undo"):
             assert post(ui, name, {"name": "calc", "win": "w1", "rev": 1, "block": 0, "web": "split"})[0] == 404
         st = get(ui, "/api/state")[2]
         assert st["theme"] == "" and st["look"] == {"stamp": ""}
@@ -93,6 +93,15 @@ def test_open_event_and_close_go_through_the_desktop(site):
     assert post(ui, "desk_close", {"win": d["win"]})[2] == {"closed": True}
     assert get(ui, "/api/desk")[2]["windows"] == []
     assert post(ui, "desk_open", {"name": "nothere"})[0] == 400
+
+
+def test_the_page_tells_the_size_of_a_window_body_and_the_app_hears_it(site):
+    w, ui = site
+    w.desk.put_app("sized", {"title": "Sized", "state": {"c": 0, "r": 0}, "on": {"resized": {"args": ["w", "h"], "do": [{"set": {"c": "=w", "r": "=h"}}]}},
+                             "view": [{"type": "text", "text": "=str(c) + 'x' + str(r)"}]}, "user")
+    wid = post(ui, "desk_open", {"name": "sized"})[2]["win"]
+    assert post(ui, "desk_size", {"win": wid, "cols": 70, "rows": 21})[0] == 200 and w.text(wid) == "70x21"
+    assert post(ui, "desk_size", {"win": "w99", "cols": 70, "rows": 21})[0] == 200          # a window that is gone: ignored, like an event for one
 
 
 def test_a_card_opens_by_its_ui_and_its_click_goes_through_ui_event(site):
@@ -144,6 +153,8 @@ BAD = [
     ("desk_event", {"win": "w1", "rev": 1, "block": 0, "values": {"a": [1]}}), ("desk_event", {"win": "w1", "rev": 1, "block": 0, "values": {"a": "x" * 8193}}),
     ("desk_event", {"win": "w1", "rev": 1, "block": 0, "values": {f"k{i}": 1 for i in range(65)}}),
     ("desk_event", {"win": "w1", "rev": 1, "block": 0, "values": {"": 1}}), ("desk_event", {"win": "w1;", "rev": 1, "block": 0}),
+    ("desk_size", {"win": "w1"}), ("desk_size", {"win": "w1", "cols": 0, "rows": 5}), ("desk_size", {"win": "w1", "cols": 5, "rows": 1001}), ("desk_size", {"win": "w1", "cols": "5", "rows": 5}),
+    ("desk_size", {"win": "w1", "cols": 5.5, "rows": 5}), ("desk_size", {"win": "w1", "cols": True, "rows": 5}), ("desk_size", {"cols": 5, "rows": 5}),
     ("desk_popout", {}), ("desk_popout", {"win": 3}), ("desk_fault", {"win": "w1"}), ("desk_fault", {"win": "w1", "why": 5}), ("desk_fault", {"win": "w1", "why": "x", "rev": "1"}), ("desk_fault", {"win": "w1", "why": "x", "rev": True}),
     ("desk_fault", {"win": "w1", "why": "x", "rev": -1}), ("desk_fault", {"win": "w1", "why": "x", "rev": 1.5}), ("desk_fault", {"win": "w1", "why": "x", "rev": [1]}),
     ("desk_layout", {}), ("desk_layout", {"web": "tiled"}), ("desk_layout", {"web": ["desktop"]}),
@@ -166,7 +177,7 @@ def test_a_malformed_request_is_a_400_and_changes_nothing(site, name, body):
 
 def test_the_desk_endpoints_need_the_token_and_the_origin(site):
     _, ui = site
-    for name in ("desk_open", "desk_event", "desk_layout", "desk_style", "desk_key", "desk_remove", "desk_undo", "desk_popout", "desk_fault", "desk_close"):
+    for name in ("desk_open", "desk_event", "desk_layout", "desk_style", "desk_key", "desk_remove", "desk_undo", "desk_popout", "desk_fault", "desk_close", "desk_size"):
         assert post(ui, name, {}, token=False)[0] == 401
         assert post(ui, name, {}, token="wrong")[0] == 401
         assert post(ui, name, {}, headers={"Origin": "http://evil.example"})[0] == 403

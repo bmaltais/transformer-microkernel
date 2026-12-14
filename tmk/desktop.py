@@ -17,7 +17,7 @@ tmk/brainservice.py), at once and whatever the visible turns of the same click d
 thread of the service, to the instance (`reply`, `refused`) and then through the effects it returns, only while the epoch of the effect is still the instance's.
 Each window keeps the requests it has out (`_Win.out`): a newer request of the same `into` replaces the one still out, an unattended one equal to one out is not made again,
 and a reply or failure is claimed once, under the request lock, so that a request that was replaced, stopped or closed with its window delivers nothing. Closing the window cancels its
-requests. The open triggers (`Instance.opened`) run after `start` when a window opens and when its state starts anew (a reload that cannot keep it, `:forget`), and again after the user
+requests. A frontend tells a window's body size (columns and text rows) to `resize`, the one place for both: the handler `resized` of the app runs once for each different size, and only the newest of the sizes that come while one is applied counts. The open triggers (`Instance.opened`) run after `start` when a window opens and when its state starts anew (a reload that cannot keep it, `:forget`), and again after the user
 allowed the hosts an app asked for (`reopen`, which ends the requests the window had out first); never on a retry of `start`. A quiet read (`run ... into`) is `Cockpit.peek`: judged by the gate, it writes nothing, takes the turn lock without waiting
 (busy = skipped, the old value stays) and leaves no event, history, trace, reflex or idle-timer trace. The frontends mark a window that has requests out: `busy` messages (and `snapshot()['busy']`) say how many each app has out, in order of their `seq`.
 
@@ -111,6 +111,7 @@ class _Win:
         self.tries, self.redo = RETRIES, None          # retries left; the first read to make up for (an Effect), or None
         self.timers = []                               # [index of the `every` trigger, seconds, next time] of each, on the desktop's monotonic clock
         self.gone = []                                 # effects of requests that ended in a reload that is being taken back: the app is told after it
+        self.want, self.sizing = None, False           # the newest body size not applied yet, and whether a call of `resize` is applying one (under Desktop._lock)
         self.out, self.fails = [], 0                   # the requests this window has out (`_Out`, oldest first, under Desktop._rlock); failures in a row that were answered by asking again
 
     @property
@@ -316,7 +317,7 @@ class Desktop:
     @staticmethod
     def _started(inst, data, epoch):
         """What an instance asks for when it starts and its open triggers have run: a window that opens, a state that starts anew. A retry of `start` is not this."""
-        return inst.start(data, epoch) + inst.opened(epoch)
+        return inst.start(data, epoch) + inst.sized(epoch) + inst.opened(epoch)
 
     def _arm(self, w):
         """The `every` triggers of the window's definition, the first of each one interval from now."""
@@ -428,6 +429,31 @@ class Desktop:
             return self._turns(w, [functools.partial(self.cockpit.ui_event, w.uid, block, item, values)])
         w.fails = 0      # the user's own hand: a retry loop that was stopped may ask again
         self._after(w, w.inst.event(rev, block=block, item=item, key=key, values=values, act=act))
+
+    def resize(self, win, cols, rows):
+        """The room of a window's body in characters (columns, text rows), from the frontend that draws it: the one place both frontends report to. Only the newest
+        size counts: while a call applies one (the handler `resized` runs, and what it asks for), a size that comes is kept in place of the one waiting, and the
+        call that applies takes it when it is done. An app with no `resized`, a card, a window that is gone and a size that is not a size are ignored."""
+        with self._lock:
+            w = self._wins.get(win)
+            if w is None or w.kind != "app":
+                return
+            w.want = (cols, rows)
+            if w.sizing:
+                return
+            w.sizing = True
+        try:
+            while True:
+                with self._lock:
+                    size, w.want = w.want, None
+                    if size is None:
+                        w.sizing = False
+                        return
+                self._after(w, w.inst.resized(*size))
+        except BaseException:
+            with self._lock:
+                w.sizing, w.want = False, None
+            raise
 
     def _apply(self, w, effects, first=False, budget=None):
         """What an app asked for, in order. Reads run at once and their text goes back to the app; `run` and `ask` are visible turns. An effect made
@@ -785,9 +811,12 @@ class Desktop:
             if fresh:
                 todo.append((w, self._started(inst, data, epoch)))
             else:
+                told = inst.sized()      # (a definition with a `resized` that the old one lacked, or a new one: it is told the size)
                 if gone:      # the state stayed: the app hears that what it had out ended
                     todo.append((w, self._ended(w, gone, "ended: the app was changed")))
                 self._frame(w)
+                if told:
+                    todo.append((w, told))
 
     def _fit(self, w, defn, trust, keep):
         """The window's instance takes `defn` (True when its state started anew) and the latest readings of what it binds, which are handed back too:

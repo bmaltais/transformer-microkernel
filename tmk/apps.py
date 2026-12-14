@@ -15,9 +15,11 @@ Steps (at most 50 per event, `if` nested 5 deep): {"set": {var: value|"=expr"}} 
   in all; the answer comes back through `reply` (`Instance.reply`: handler h takes the answer's text, then the `with` values as they were when the request
   was made), else `ready` as for run; a failure through `failed` (the reason, then its values), else as an error in the window; a new request with the same
   into replaces the one out) | {"open": app} | {"close": true}. `{name}` is a state variable or argument; in `run` its value may not carry shell characters.
-  In `tick`, `start`, a trigger's handler and a reply or failed handler only set, if, run with into and requests; in `ready` (which takes the variable's name,
+  In `tick`, `start`, `resized`, a trigger's handler and a reply or failed handler only set, if, run with into and requests; in `ready` (which takes the variable's name,
   or nothing) only set, if and requests. No `ask` and no request in an app that binds host.* data (a visible line is in the next prompt: host data never is).
-  `start` runs at open (else `tick` does). A trigger is {"at": "open"} (once, after start), {"every": "15m"} (text of a number and s, m or h, 5m to 24h; a late
+  `start` runs at open (else `tick` does). `resized` takes two values, `cols` and `rows`, the room of the window's body in characters (its width in columns and its
+  height in text rows, what is left for blocks: no title bar, border or scroll bar); the frontend measures it and the host calls it after `start` when it has the size
+  of a new window, and each time the size changes (`Instance.resized`: the same size twice is one call, a size is a whole number from 1 to 1,000). A trigger is {"at": "open"} (once, after start), {"every": "15m"} (text of a number and s, m or h, 5m to 24h; a late
   one is skipped) or {"when": "=expr"} (once each time it goes from false to true, looked at after every start, tick, event and reply); "on" names its handler,
   "with" gives the handler's values.
   A step that fails changes nothing: the error shows in the window.
@@ -92,13 +94,14 @@ RESERVED = {*FUNCS, "now", "it", "i", "row"}
 TOP = {"title", "about", "icon", "window", "key", "state", "data", "tick", "on", "keys", "view", "hosts", "triggers"}
 ACTS = {"table": ("click", "open"), "tree": ("click", "toggle")}      # what can be done to a block (the others: click)
 TREE_CALLS = ("on_click", "on_toggle")      # a tree's callbacks: they see the item that was acted on
-CLOCKED = ("tick", "start")          # handlers of a clock: they only read
+CLOCKED = ("tick", "start", "resized")          # handlers of a clock (and of a size): they only read
+SIZE_MAX = 1000      # the most columns or rows a frontend may say its window's body has
 REQUEST_MAX, SLOTS_MAX, ATTACH_MAX, TRIGGERS_MAX = 2000, 32_000, 4, 8      # a request: its template, the values put in it, files; triggers of an app
 MESSAGE_MAX = REQUEST_MAX + SLOTS_MAX      # the whole message of a request, which the brain service (tmk/brainservice.py) takes whole
 PATH_MAX = 200      # characters of the path of a file a request attaches (the runtime's own bound): the service takes the same
 EVERY = re.compile(r"([1-9][0-9]{0,4})([smh])")
 EVERY_MIN, EVERY_MAX = 300, 86_400          # seconds: 5m to 24h
-WHERE = {"clock": "a clock handler (tick, start)", "ready": "a ready handler", "called": "a handler that a trigger or a reply calls"}
+WHERE = {"clock": "a clock handler (tick, start, resized)", "ready": "a ready handler", "called": "a handler that a trigger or a reply calls"}
 _SLOT = ui_schema._SLOT      # the one pattern of a {slot}
 _SAMPLE_NOW = 1_700_000_000.0
 _TEXTY = ("text", "sub", "label", "name")
@@ -362,8 +365,8 @@ class _Check:
                 _var(a, f"{w}.args")
                 if a in self.names:
                     _fail(w, f"argument {a!r} is also a state variable or data name")
-            if name == "tick" and args or name == "ready" and len(args) > 1:
-                _fail(w, "tick takes no arguments and ready at most one")
+            if name == "tick" and args or name == "ready" and len(args) > 1 or name == "resized" and len(args) != 2:
+                _fail(w, "tick takes no arguments, ready at most one and resized two (cols, rows)")
         called = self.called()      # (all the headers are right before a step looks at a handler's arguments)
         for name, h in self.on.items():
             mode = "clock" if name in CLOCKED else "ready" if name == "ready" else "called" if name in called else "full"
@@ -686,6 +689,7 @@ class Instance:
         self._entry, self._low, self.epoch, self._closed, self.since = trust, Trust.KEYBOARD, 0, False, 1      # since: the rev of this definition's first frame
         self.started = -1       # the epoch `start` last ran in: a first read of an older epoch that was dropped is not made up for by it
         self._was = {}          # trigger index -> the `when` text last found true there (a reset, or a changed expression, counts as false)
+        self.size, self._told = None, None      # the body's (cols, rows) the frontend last said; the size the handler `resized` last ran with (a reset or a new definition forgets it)
 
     # -- the host's calls. `epoch` is the one `ticket()` gave when the host asked for what it hands back (None: the present one)
     @property
@@ -716,6 +720,24 @@ class Instance:
             self.started = self.epoch
             self._set_data(data)
             return self._call("start" if "start" in self.defn.get("on", {}) else "tick", [], "tick")
+
+    def resized(self, cols, rows, epoch=None) -> list:
+        """The room of the window's body in characters, as the frontend measured it (a whole number from 1 to SIZE_MAX each; anything else is ignored): the handler
+        `resized` runs with it unless it has run with this size already."""
+        with self._lock:
+            if any(not isinstance(n, int) or isinstance(n, bool) or not 1 <= n <= SIZE_MAX for n in (cols, rows)):
+                return []
+            self.size = (cols, rows)
+            return self.sized(epoch)
+
+    def sized(self, epoch=None) -> list:
+        """`resized` with the size the frontend last said, when the handler has not run with it since the state or the definition started anew: the host calls it
+        after `start` and after a new definition took the state."""
+        with self._lock:
+            if not self.live(epoch) or self.size is None or self.size == self._told:
+                return []
+            self._told = self.size
+            return self._call("resized", list(self.size), "tick") if "resized" in self.defn.get("on", {}) else []
 
     def tick(self, data, epoch=None) -> list:
         with self._lock:
@@ -833,7 +855,7 @@ class Instance:
         with self._lock:
             self.state, self.data = copy.deepcopy(self.defn.get("state", {})), {n: None for n in bindings(self.defn)}
             self.error, self._error_from, self._frames, self._cur, self._dirty = None, "", OrderedDict(), None, True
-            self._low, self.epoch, self.since, self._was = Trust.KEYBOARD, self.epoch + 1, self._rev + 1, {}
+            self._low, self.epoch, self.since, self._was, self._told = Trust.KEYBOARD, self.epoch + 1, self._rev + 1, {}, None
 
     def scrub(self, test) -> bool:
         """`:forget`: whatever was asked for before it is stale now (the epoch grows), and when `test(value)` is true of the state, the data, the error or a
@@ -876,7 +898,7 @@ class Instance:
             if fresh:
                 self._low, self._was = Trust.KEYBOARD, {}      # a state that started anew has touched nothing
             self.defn, self.error, self._error_from, self._frames, self._cur, self._dirty = new, None, "", OrderedDict(), None, True
-            self.epoch, self.since = self.epoch + 1, self._rev + 1
+            self.epoch, self.since, self._told = self.epoch + 1, self._rev + 1, None
             return fresh
 
     def undrawable(self) -> str:
@@ -1234,7 +1256,7 @@ def _actions(frame, defn):
 
 
 def trial(defn) -> list:
-    """Problems (plain sentences; empty = fine) found by opening the app with sample data and with every binding None, drawing it, ticking twice,
+    """Problems (plain sentences; empty = fine) found by opening the app with sample data and with every binding None, drawing it, ticking twice, telling it two body sizes,
     and firing everything a user can click or press (once per distinct handler and arguments) and every `ready`. Runs nothing outside: effects are
     dropped. It runs under a layer's lock, so the work is bounded: TRIAL_SECONDS of the thread's CPU in all (every fuel carries the limit, so no step runs on past it
     by more than itself), and the app is refused when it takes longer."""
@@ -1295,9 +1317,11 @@ def _try(defn, data, end):
         return ""
 
     inst, asked = fresh()
-    for step in ("drawn", "ticked", "ticked again"):
-        if step != "drawn":
+    for step in ("drawn", "ticked", "ticked again", "sized wide", "sized small"):
+        if step.startswith("ticked"):
             asked = inst.tick(data)
+        elif step.startswith("sized"):      # a body of a big terminal or page, and of the smallest window
+            asked = inst.resized(*((120, 40) if step.endswith("wide") else (14, 3)))
         if why := error(inst) or answer(inst, asked):
             return [f"{step}: {why}"]      # one problem is enough: every action below would repeat it
     found = []
@@ -1371,7 +1395,7 @@ window: pixels, 8x17 a character (420x480 if absent): all must fit, no scrolling
 A text starting with = is an expression: names (state, data, now, a handler's args), + - * / // %, comparisons, and or not, `a if c else b`, lists, x[0], x.key, and
 calls abs min max round floor ceil int num str len sum fmt(x,n) bytes pct dur clock(t,"%H:%M") upper lower strip replace split join contains startswith slice pad push(list,item,max) toggle(list,x)
 col sort(rows,i,desc) filter(rows,i,text) find(rows,i,x) get(x,k,d) keys if_none(x,d). A missing value (a source's too) is None, shown as "-". Keys: a character, ctrl+x, enter backspace delete tab space up down left right home end pageup pagedown.
-Steps: {"set": {var: value|"=expr"}} (declared state only) | {"if": "=expr", "then": [...], "else"?: [...]} | {"run": "cmd {var}", "into": var} a quiet read (reads only: no > or <, tc tas persist write post; its text goes to var, then ready runs) | {"run": "cmd"} a visible line | {"ask": "text {var}", "into"?: var, "reply"?: {"on": h, "with"?: [v]}, "failed"?: {"on": h, "with"?: [v]}, "attach"?: ["/path"]} a brain turn, or with into or reply a request (many at once; the same into replaces the older): its last say goes to var and calls h(text, v...), else ready; failed calls h(reason, v...). It may fetch a page: ask for the form ("the number only"), name "hosts": ["wttr.in"] (8 at most) | {"open": app} | {"close": true}. tick, start, trigger and reply handlers: only set, if, run with into, requests (ready: no run). {var} is state or an argument: in a run without shell characters, in a request any text. attach: at most 4 paths.
+Steps: {"set": {var: value|"=expr"}} (declared state only) | {"if": "=expr", "then": [...], "else"?: [...]} | {"run": "cmd {var}", "into": var} a quiet read (reads only: no > or <, tc tas persist write post; its text goes to var, then ready runs) | {"run": "cmd"} a visible line | {"ask": "text {var}", "into"?: var, "reply"?: {"on": h, "with"?: [v]}, "failed"?: {"on": h, "with"?: [v]}, "attach"?: ["/path"]} a brain turn, or with into or reply a request (many at once; the same into replaces the older): its last say goes to var and calls h(text, v...), else ready; failed calls h(reason, v...). It may fetch a page: ask for the form ("the number only"), name "hosts": ["wttr.in"] (8 at most) | {"open": app} | {"close": true}. tick, start, resized(cols,rows in characters), trigger and reply handlers: only set, if, run with into, requests (ready: no run). {var} is state or an argument: in a run without shell characters, in a request any text. attach: at most 4 paths.
 "triggers"?: [{"at": "open"} | {"every": "15m"} (5m to 24h) | {"when": "=expr"} (false to true), "on": h, "with"?: [v]], 8 at most.
 View blocks are those of UI above (a "pane" is a column), never html, with expressions in any value, "span" too (a whole number: use // not /); "show": "=expr" hides one. {"each": "=list", "item": template} (it, i) stands where a list is expected in a block (items, rows), never as a block. Callbacks are
 {"on": handler, "with": [values]}; a table's see row, i and id, a form's submit its field names. A field with no "value" empties when the app takes the form without an error.

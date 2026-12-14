@@ -1,0 +1,44 @@
+# What the app remembers. The board is not stored as cells: the tool's answer is kept as text, and `view.toml` turns one frame of it into half blocks.
+
+[state]
+# the room, from `resized`: the columns and rows of the body, what is shown (2: all, 1: no form, 0: buttons only), and the rows the other blocks take
+cols = 60
+rows = 28
+lvl = 2
+ovh = 10
+# the board asked for, in cells, and the generations asked for in one read
+bw = 60
+bh = 40
+nreq = 3
+# the tool's state "WxH:letters" of the last frame it computed, in two parts (a value in a command is cut at 400 characters)
+st1 = ""
+st2 = ""
+# what the next read starts with: "soup" (a new random board), "gun", "say" (a text) or "" (go on from the state above)
+mode = "soup"
+seed = 7
+text = ""
+# a read is told apart by its tag; `out` counts the ticks since it was asked (0: none is out)
+tag = 1
+out = 0
+# frames not shown yet (the lines of the tool), the frame shown, the number of the generation shown, ticks a frame stands still
+q = []
+cur = ""
+gen = -1
+hold = 0
+playing = true
+stepn = 0
+# the board on screen is not the one the app wants: the first frame that comes is shown at once
+stale = true
+note = ""
+# spaces before every row of the board
+indent = ""
+# scratch, with the last answer of the tool
+raw = ""
+lines = []
+n = 0
+pop = false
+ask = false
+fresh = false
+bad = false
+good = false
+chk = ""

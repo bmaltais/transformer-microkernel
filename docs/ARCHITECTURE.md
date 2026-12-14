@@ -229,6 +229,8 @@ and `act`, so a test never sees an index; an id that is not in sight, an act tha
 `ui.tmk` and `style.tmk` are `PACK` layers with a subtype in their body (`"ui"`, `"style"`), written through `jsonlayer`/`manifest.commit` like `trace.tmk`. A
 definition has at most 64 KB and state at most 64 KB; a tick handler may only `set`, `if` and quietly `run ... into`.
 
+**The size of a window.** An app may have a handler `resized(cols, rows)` (it does what `tick` does): the room of its window's body in characters, the width in monospace columns and the height in text rows, without the title bar, the border or a scroll bar's room. Only the frontend that draws the window can measure it, so each reports it to `Desktop.resize(win, cols, rows)` (the terminal's `Pane` when its body changes, through the outbox that keeps only the newest of the sizes waiting; the page by `POST /api/desk_size`, at most once per animation frame and only when the size changed, with one request in flight). `Desktop.resize` keeps only the newest size while one is being applied; `Instance.resized` runs the handler once for each different size and remembers the size, so a state that starts anew or a definition that replaces the old one is told it again (`Instance.sized`, after `start` and before the open triggers).
+
 **Threads and locks.** One daemon thread ticks every app that has a clock (a late tick is skipped, never queued; an app that is slow is slowed to ten times
 its cost), fires the `every` triggers that are due (a late one fires once) and, once a second, reads `ui.tmk` and `style.tmk` again. It does nothing while no frontend is subscribed. A visible effect of an app (`run`, a plain `ask`) starts a
 turn on a thread of its own; a busy cockpit refuses it (a `run` that needs no brain goes beside a turn that waits for one) and the window gets a note. Frontends are subscribers: they are called from any thread after the
@@ -239,7 +241,7 @@ delivered to the instance, or a request is replaced or stopped, in one step); th
 callbacks of the brain service come on its worker threads and take none of the turn lock, the sync lock and the tick thread's: no turn and no tick ever waits for a request. Evaluation of an app never holds a cockpit lock. `snapshot()` has a `gen`: a client ignores a `config`, `look` or `open` message whose gen is not above
 it, and a `frame` whose `rev` is not above the one it holds.
 
-**Quiet lines.** `Cockpit.peek(cmd, trust)` runs a read for a window: judged by `Gate.judge`, it must write nothing, splice nothing and not be opaque, and is capped at 2M tokens.
+**Quiet lines.** `Cockpit.peek(cmd, trust)` runs a read for a window: judged by `Gate.judge`, it must write nothing, splice nothing and not be opaque, and is capped at 4M tokens.
 It takes the turn lock without waiting (busy = skipped, the old value stays; free while a turn waits for a brain: it changes nothing that turn keeps) and leaves no event, history, trace, reflex or idle-timer mark.
 
 **Requests and triggers.** An `ask` with `into` or `reply`, from any handler, is a request of the brain service ([The brain service](#the-brain-service-tmkbrainservicepy-68)), not a turn: `Desktop._request`
