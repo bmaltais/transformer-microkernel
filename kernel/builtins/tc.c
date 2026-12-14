@@ -98,12 +98,14 @@ static void tc_m(const char *s, int n) {
     tc_on = tc_on + n;
 }
 #define TI(s) ({ _Static_assert(sizeof(s) <= 17, "mnemonic over 16 bytes"); tc_m(s, sizeof(s) - 1); })
+/* '0' + d: clang knows d < 10 there and writes d | 48, and the lowering expands the or (300 tokens); the empty asm hides the range */
+static inline __attribute__((always_inline)) char digit(int d) { __asm__("" : "+r"(d)); return '0' + d; }
 /* a number: below 100 by four steps, below 10000 by decimal digits, else hex (a shift by 4 is a division loop);
  * the empty asm keeps clang from turning the loops into divisions or an add into an or, which the lowering gets wrong */
 static void tc_num(int v) {
     char *o = tc_ob + tc_on;
     int k = 0, d, p = 1000, s = 0;
-    if (v >= 0 && v < 10) { o[0] = '0' + v; tc_on++; return; }
+    if (v >= 0 && v < 10) { o[0] = digit(v); tc_on++; return; }
     if (v >= 0 && v < 100) {
         d = 0;
         if (v >= 80) { v = v - 80; d = 8; }
@@ -113,7 +115,7 @@ static void tc_num(int v) {
         if (v >= 20) { v = v - 20; d = d + 2; }
         __asm__("" : "+r"(v), "+r"(d));
         if (v >= 10) { v = v - 10; d = d + 1; }
-        o[0] = '0' + d; o[1] = '0' + v; tc_on = tc_on + 2; return;
+        o[0] = digit(d); o[1] = digit(v); tc_on = tc_on + 2; return;
     }
     if (v < 0 && v > -10000) { o[0] = '-'; k = 1; v = 0 - v; }
     if (v >= 0 && v < 10000) {
@@ -122,7 +124,7 @@ static void tc_num(int v) {
             while (v >= p) { v = v - p; d++; __asm__("" : "+r"(v)); }
             s = s + d;
             if (p == 1) s = s + 1;
-            if (s) { o[k] = '0' + d; k++; }
+            if (s) { o[k] = digit(d); k++; }
             p = p == 1000 ? 100 : p == 100 ? 10 : p == 10 ? 1 : 0;
         }
     } else {
@@ -139,10 +141,10 @@ static void tc_num(int v) {
             __asm__("" : "+r"(h));
             if (d >= 16) { d = d - 16; h = h + 1; }
             s = s + h;
-            if (s) { o[k] = h < 10 ? '0' + h : 'W' + h; k++; }
+            if (s) { o[k] = h < 10 ? digit(h) : 'W' + h; k++; }
             s = s + d;
             if (!i) s = s + 1;
-            if (s) { o[k] = d < 10 ? '0' + d : 'W' + d; k++; }
+            if (s) { o[k] = d < 10 ? digit(d) : 'W' + d; k++; }
             i--;
         }
     }
