@@ -2,7 +2,8 @@
 out of one source operation (a divide by a constant, a mask, a shift). Developer tooling for scripts/hotspots.py and the tests.
 
 The kernel's wasm names its functions (the name section), but the program the engine runs has only positions: ksyms lists the exported
-ones. The positions of the rest are worked out the way tmk/link.py lays the program out, and checked against ksyms."""
+ones. The positions of the rest are worked out the way tmk/link.py lays the program out (the peephole that fuses `local.addi` included: the
+positions are first those of the lowered program, then moved with the same `where` map), and checked against ksyms."""
 import json
 import os
 import sys
@@ -18,6 +19,7 @@ from transformer_vm.compilation.decoder import decode
 from transformer_vm.compilation.lower import lower_hard_ops
 
 from tmk.kernel import KERNEL_WASM, ksyms_path
+from tmk.link import DEAD_OPS, entry_points, fuse_local_addi, link_program
 
 
 def wasm_names(raw):
@@ -134,6 +136,8 @@ def kernel_functions(wasm_path=KERNEL_WASM):
         raw = f.read()
     with open(ksyms_path()) as f:
         ksyms = json.load(f)
+    linked, _, plain = link_program(wasm_path)   # the layout before the peephole; `where` moves a position to the program that runs
+    _, where = fuse_local_addi([(op, int.from_bytes(bytes(b), "little")) for op, b in linked], pinned=entry_points(plain))
     mod, names = decode(raw), wasm_names(raw)
     nimp = sum(1 for imp in mod.imports if imp.kind == 0)
     exports = {e.name: e.index - nimp for e in mod.exports if e.kind == 0}
@@ -143,9 +147,10 @@ def kernel_functions(wasm_path=KERNEL_WASM):
     body_len = [len(compile_function(low, mod, local_func_idx=fi, is_main=fi == main,
                                      global_temp_local=_func_global_temp(low, mod, fi))) for fi, low in enumerate(lowered)]
 
-    # lay out like build_program (main first, then the rest in index order), from the end: ext_dispatch is cut out and goes to the tail
+    # lay out like build_program (main first, then the rest in index order), from the end: ext_dispatch is cut out and goes to the tail,
+    # behind the block that never runs
     cut = n_params[ext] + body_len[ext]
-    end = ksyms["ext_dispatch"] + cut
+    end = plain["ext_dispatch"] - len(DEAD_OPS) + cut
     spans = {}
     for fi in reversed(range(len(mod.functions))):
         if fi != main:
@@ -161,9 +166,10 @@ def kernel_functions(wasm_path=KERNEL_WASM):
         start, stop = start - shift, stop - shift
         if body_entries(low.instructions) != body_len[fi]:
             raise RuntimeError(f"{names.get(fi + nimp, fi)}: {body_entries(low.instructions)} entries counted, compile_function made {body_len[fi]}")
-        fn = Function(names.get(fi + nimp, f"function {fi}"), start, stop)
+        fn = Function(names.get(fi + nimp, f"function {fi}"), where[start], where[stop])
         if low is not mod.functions[fi]:
-            fn.expansions = expansions_of(mod.functions[fi].instructions, low.instructions, stop - body_len[fi])
+            fn.expansions = [Expansion(x.what, where[x.first], where[x.last])
+                             for x in expansions_of(mod.functions[fi].instructions, low.instructions, stop - body_len[fi])]
         functions.append(fn)
     for name, info in ksyms["funcs"].items():
         mine = next((f for f in functions if f.name == name), None)

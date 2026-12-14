@@ -30,9 +30,9 @@ import numpy as np
 
 COLS = ["fetched_opcode_x", "fetched_opcode_y", "fetched_stack_delta", "fetched_store_to_stack", "fetched_is_write",
         "immediate", "const_byte_0", "const_byte_1", "const_byte_2", "const_byte_3"]
-WRITE_OPS = {"local.set", "local.tee", "i32.store8", "i32.store16", "i32.store"}
+WRITE_OPS = {"local.addi", "local.set", "local.tee", "i32.store8", "i32.store16", "i32.store", "input_base"}
 IMM_OPS = {"local.get", "local.set", "local.tee", "i32.load", "i32.load8_s", "i32.load8_u", "i32.load16_s",
-           "i32.load16_u", "i32.store", "i32.store8", "i32.store16", "input_base"}
+           "i32.load16_u", "i32.store", "i32.store8", "i32.store16", "input_base", "tool.store8", "tool.store"}
 
 
 def _tables():
@@ -44,7 +44,11 @@ def _tables():
 def col_values(ins, prev_imm):
     """The 10 lookup values of one instruction (mirrors interpreter.build exactly)."""
     OPCODE_POINT, STACK_DELTA, STS_OPS = _tables()
+    from transformer_vm.wasm.interpreter import const_bytes
     op, b = ins["opcode"], ins["bytes"]
+    if op == "local.addi":
+        imm, b = b[3], const_bytes(ins)
+        return [OPCODE_POINT[op][0], OPCODE_POINT[op][1], 0, 0, 1, imm, b[0], b[1], b[2], b[3]], imm
     imm = sum(b[j] << (8 * j) for j in range(4)) if op in IMM_OPS else prev_imm
     return [OPCODE_POINT[op][0], OPCODE_POINT[op][1], STACK_DELTA[op], int(op in STS_OPS), int(op in WRITE_OPS),
             imm, b[0], b[1], b[2], b[3]], imm
