@@ -237,14 +237,18 @@ def test_nothing_scrolls_in_the_default_window_nor_in_a_small_one(rt, tmp_path):
             pane = W.pane(tui, "conway")
             for cols, rows in ((60, 30), (32, 18), (146, 44), (26, 40)):
                 tui.desk.place(pane, (2, 1, cols + 4, rows + 2))
-                await W.settle(pilot, 0.1)
-                for _ in range(4):
-                    w.tick(0.25)
-                    await pilot.pause(0.02)
-                await W.settle(pilot, 0.1)
                 body = pane.body
+
+                def board():
+                    return next(b for b in w.win(next(iter(w.desk._wins)))["frame"]["blocks"] if b.get("tone") == "accent")["text"].split("\n")
+
+                def there(cols=cols, rows=rows):      # the board of this size is on screen (the clock moves on while we wait)
+                    w.tick(0.25)
+                    st = w.desk._wins[next(iter(w.desk._wins))].inst.state
+                    return (body.size.width, body.size.height) == (cols, rows) and (st["cols"], st["rows"]) == (cols, rows) and not st["stale"] and len(board()) >= 8
+                await W.until(pilot, there, f"the board at {cols} x {rows}")
+                await W.settle(pilot, 0.1)
                 assert (body.size.width, body.size.height) == (cols, rows)
                 assert not (body.show_vertical_scrollbar or body.show_horizontal_scrollbar or body.max_scroll_y or body.max_scroll_x), (cols, rows)
-                board = next(b for b in w.win(next(iter(w.desk._wins)))["frame"]["blocks"] if b.get("tone") == "accent")["text"].split("\n")
-                assert 8 <= len(board) <= rows - 1 and max(map(len, board)) <= cols and not pane.err.display
+                assert len(board()) <= rows - 1 and max(map(len, board())) <= cols and not pane.err.display
     run(go())
