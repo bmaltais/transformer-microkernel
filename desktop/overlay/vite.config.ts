@@ -60,9 +60,9 @@ const EDITS: Record<string, [from: string | RegExp, to: string, why: string][]> 
 	"ui.ts": [['base || "unkernel"', 'base || "tmk"', "their name"]],
 	// Their commands (keys, the HUD that the prefix draws, the menus' hints): of those that work with no Linux, the Terminal (ours) and the launcher stay, and the window snaps (the desktop's own).
 	"keys.ts": [
-		['import { toggleDisplay } from "./display.ts";', 'import { openConsole } from "@own/bridge.ts";', "the Terminal is ours"],
+		['import { toggleDisplay } from "./display.ts";', 'import { openConsole } from "@own/bridge.ts";\nimport { TERMINAL } from "@own/settings.ts";', "the Terminal is ours"],
 		["const unregister = registry.register([...PAGE, ...TERMINALS]);", `PAGE.splice(0, PAGE.length, ...PAGE.filter((c) => c.id === "console" || c.id === "launcher"));
-Object.assign(PAGE[0], { label: "Terminal", run: openConsole });
+Object.assign(PAGE[0], { label: TERMINAL.title, run: openConsole });
 const unregister = registry.register(PAGE);      // (the digits, TERMINALS, are not bound: prefixBindings() lists a digit only when its terminal is)`, "the commands"]],
 	// A prefix is not armed in any field: Ctrl+A there selects all, as in every page, whether or not the field has text.
 	"wm.ts": [['import { hasText } from "./focus.ts";', 'import { isField } from "./focus.ts";', "fields"],
@@ -71,8 +71,8 @@ const unregister = registry.register(PAGE);      // (the digits, TERMINALS, are 
 		[' (${desktop.shortcuts.prefix} ${desktop.commands.keyFor("keys")} lists them)', " (the prefix alone lists them)", "the key of a list that is gone"]],
 	// The desktop's menu: the Terminal (ours) and the launcher. Their Settings, System and wallpaper are not here.
 	"components/DesktopMenu.tsx": [
-		['import { newTerminalWindow } from "../terminals.ts";', 'import { openConsole } from "@own/bridge.ts";', "the Terminal is ours"],
-		['{ label: "New Terminal", icon: <PromptIcon />, keys: menuKeys("new-window"), run: newTerminalWindow },', '{ label: "Terminal", icon: <PromptIcon />, keys: menuKeys("console"), run: openConsole },', "the Terminal"],
+		['import { newTerminalWindow } from "../terminals.ts";', 'import { openConsole } from "@own/bridge.ts";\nimport { TERMINAL } from "@own/settings.ts";', "the Terminal is ours"],
+		['{ label: "New Terminal", icon: <PromptIcon />, keys: menuKeys("new-window"), run: newTerminalWindow },', '{ label: TERMINAL.title, icon: <PromptIcon />, keys: menuKeys("console"), run: openConsole },', "the Terminal"],
 		[/\t\topenItem\(SETTINGS[^\n]*\n\t\topenItem\(SYSTEM[^\n]*\n/, "", "Settings and System"],
 		[/,\n\t\tnull,\n\t\t\{ label: "Change Wallpaper[^\n]*\n/, ",\n", "the wallpaper's settings"]],
 };
