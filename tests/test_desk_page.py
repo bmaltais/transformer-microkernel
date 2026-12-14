@@ -14,7 +14,7 @@ from cdp_page import CHROMIUM, Browser
 
 from fill_cases import app as fill_app
 from test_desktop import world  # noqa: F401 - the fixture
-from test_web_page import browser, counter, page  # noqa: F401 - the fixtures
+from test_web_page import browser, counter, page, waiting_site  # noqa: F401 - the fixtures
 from test_webui import home  # noqa: F401 - `home` is an autouse fixture: it keeps Omarchy out of the tests
 
 from tmk import cockpit as C
@@ -160,3 +160,26 @@ def test_the_shortcuts_and_menus_hold_only_what_works_and_a_field_keeps_its_keys
     assert page.eval("[...document.querySelectorAll('#desktop-menu [role=menuitem]')].map((e) => e.textContent.split('^')[0].trim())") == ["Terminal", "Apps…"]
     browser.drop(page)
     assert [e for e in page.errors if e] == []
+
+
+def test_a_line_beside_a_waiting_turn_runs_and_one_that_may_not_is_refused_and_kept(waiting_site, page):
+    w, ui, brain = waiting_site      # as the old page (tests/test_web_page.py): the server decides, the page shows the answer and keeps the busy state
+    page.goto(ui.url.replace("/#", "/desk/#"), 1100, 700)
+    page.wait("document.querySelector('.tmk-line')", 10, "the Terminal")
+
+    def send(text):
+        page.eval("document.querySelector('.tmk-line').focus()")
+        page.type(text + "\n")
+    log = "document.querySelector('.tmk-log').innerText"
+    send("make me something nice and long")      # only a brain understands it: the turn waits
+    assert brain.asked.wait(10)
+    page.wait("!document.querySelector('.tmk-stop').hidden && document.querySelector('.tmk-line').value === ''", what="the Stop button, and the box emptied")
+    send("ls")      # needs no brain: its answer comes, the page stays busy
+    page.wait(f"{log}.includes('ran ls')", what="the listing of the line beside")
+    assert page.eval("!document.querySelector('.tmk-stop').hidden")
+    send("cd /tmp")      # may change the folder the waiting turn goes on in: refused, with the reason, and kept
+    page.wait(f"{log}.includes('cannot run beside it')", what="the reason")
+    assert page.eval("document.querySelector('.tmk-line').value") == "cd /tmp" and page.eval("!document.querySelector('.tmk-stop').hidden")
+    page.eval("document.querySelector('.tmk-stop').click()")
+    page.wait("document.querySelector('.tmk-stop').hidden", what="the end of the turn after Stop")
+    assert "Cancelled." in page.eval(log) and w.ck.telemetry()["busy"] is False
