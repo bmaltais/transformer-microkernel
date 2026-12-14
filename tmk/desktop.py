@@ -152,7 +152,7 @@ class _Using:
         self.named, self.left, self.cut, self.sized = [], WAIT_MAX, False, None      # the effects named; seconds of waiting left; whether a wait was cut; the size it set
         self._old, self._low = w.inst.size, Trust.KEYBOARD
         self.asked, self.hit, self.got = None, None, None      # the room asked of the frontends (`_room`), the newest report of a window of that size, the newest report of any size since
-        self.ending = False      # at the end the host tells the app its size, and the reports of the frontends change nothing (`Desktop.resize`)
+        self.ending, self.newest = False, None      # at the end the host tells the app its size, and a size that a frontend tells then (the user changed it meanwhile) is kept here (`Desktop.resize`)
         self.cant = None      # the most a refused size could be ((0, 0): no report came)
 
     def __getattr__(self, name):      # `defn` and `size` are the app's
@@ -248,8 +248,8 @@ class _Using:
                 if late or many:
                     self._until(self._reported, time.sleep)
                     time.sleep(SETTLE * many)
-            if self._inst.size == self.sized or many:      # (the newest size may be that of a smaller page)
-                self._made(self._inst.resized(*self._old))
+            if self._inst.size == self.sized or many or self.newest:      # (the newest size of the app may be that of a smaller page)
+                self._made(self._inst.resized(*(self.newest or self._old)))
         self._made([e for fx in list(self.named) if fx.kind == "request" and fx.failed for e in self._inst.refused(fx, UNASKED, fx.trust) if e.kind not in ("request", "read")])
 
     def fits(self):
@@ -628,7 +628,10 @@ class Desktop:
         call that applies takes it when it is done. An app with no `resized`, a card, a window that is gone and a size that is not a size are ignored."""
         with self._lock:
             w = self._wins.get(win)
-            if w is None or w.kind != "app" or w.using and w.using.ending:
+            if w is None or w.kind != "app":
+                return
+            if w.using and w.using.ending:
+                w.using.newest = cols, rows
                 return
             w.want = (cols, rows)
             if w.sizing:

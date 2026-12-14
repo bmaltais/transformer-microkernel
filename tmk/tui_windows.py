@@ -200,7 +200,7 @@ class Pane(Vertical):
         self.err.display = False
         self.grid = Blocks()
         self.body = Body(classes="pbody")
-        self.told = None            # the (columns, rows) of the body the desktop was told last
+        self.told = self.own = None      # the (columns, rows) of the body the desktop was told last, and the one from before a brain's `use` asked for a room
         self.rest = None            # the timer that tells the desktop how the window was drawn, once it has been still for a moment
 
     def compose(self):
@@ -661,9 +661,12 @@ class Desk:
         if (g := self.geo.get(pane.wid)) is None:      # (docked: the dock sets its height)
             return
         cols, rows = pane.room()
-        if size is None:
+        if size is None:      # (the desktop is told a size then only when it is not the one from before: the user changed it meanwhile)
             self.temp.pop(pane.wid, None)
+            pane.told, pane.own = pane.own or pane.told, None
+            pane.call_after_refresh(pane.said_room)
         else:
+            pane.own = pane.own or pane.told
             self.temp[pane.wid] = (size[0] + pane.outer_size.width - cols, size[1] + pane.outer_size.height - rows, replace(g))
         self.apply(pane)
 
