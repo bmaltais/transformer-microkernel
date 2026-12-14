@@ -657,3 +657,117 @@ def test_app_dir_with_the_network_off_for_the_session_says_what_to_type(tmp_path
     w = app_world(tmp_path)
     w.ck.submit(":net off")
     assert w.ck.submit(f":app {counter}")["ok"] and w.ck._net_q is None and ":net on" in texts(w.ck)[-1]
+
+
+# ---- the second review of #47 ---------------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("pad", [" ", "\t", "\n", " \t\n "])
+def test_a_net_line_with_blanks_in_front_is_no_more_recorded_than_one_without(world, pad):
+    brain = FakeBrain("b", [reply(say="ok")])
+    w = world(brain)
+    assert w.ck.submit(pad + ":net-allow secret-host.invalid --lan")["ok"] and w.access.names() == ("secret-host.invalid",)      # `_line` strips: it ran
+    assert w.ck.submit(pad + ":net-deny secret-host.invalid")["ok"] and w.access.names() == ()
+    w.ck.submit("what next")
+    assert "secret-host" not in brain.calls[0][1] and all("secret-host" not in r[1] for r in w.ck._recent if r[0] != "user")
+
+
+def test_telemetry_says_whether_the_network_is_on_not_whether_a_net_object_exists(world):
+    w = world(FakeBrain("b", []))
+    assert w.net is not None and w.ck.telemetry()["net"] is False      # a default start has a Net and the network is off
+    w.ck.submit(":net on")
+    assert w.ck.telemetry()["net"] is True
+    w.ck.submit(":net off")
+    assert w.ck.telemetry()["net"] is False
+    w.ck.submit(":net-allow wttr.in")
+    assert w.ck.telemetry()["net"] is True
+    assert world(FakeBrain("b", []), on=True).ck.telemetry()["net"] is True
+    bare = C.Cockpit(w.rt, FakeRouter([]), w.store, FakeWeb())      # no access object: as before, a Net is a network
+    assert bare.telemetry()["net"] is True and C.Cockpit(w.rt, FakeRouter([]), w.store, None).telemetry()["net"] is False
+
+
+def open_real(monkeypatch, tmp_path, policy="dev", **kw):
+    from types import SimpleNamespace
+
+    import tmk.runtime
+    home = tmp_path / "home"
+    (home / "st").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("HOME", str(home))
+    if policy != "dev":
+        P.mount(U.StateDir(str(home / "st")), policy, bytes(32))
+
+    class Rt(FakeRuntime):
+        def __init__(self, state_dir, **k):
+            super().__init__()
+            self.state, self.notes, self.shell = U.StateDir(state_dir), [], SimpleNamespace(base_abi=bytes(32))
+    monkeypatch.setattr(tmk.runtime, "Runtime", Rt)
+    return C.open_cockpit(SimpleNamespace(**{"state_dir": "~/st", "brains": None, "net": False, "net_allow": [], "threads": 1, "turn_max_tokens": 0,
+                                             "turn_timeout_ms": 0, **kw}))
+
+
+def test_open_cockpit_wires_the_access_the_policys_hosts_and_the_flag(monkeypatch, tmp_path):
+    ck = open_real(monkeypatch, tmp_path, "strict", net_allow=["a.example"], net=True)
+    try:
+        assert ck.access is not None and ck.access.net is ck.net and ck.access.on and ck.telemetry()["net"] is True
+        assert ck.net.hosts == ("a.example",) and ck.net.allow == ("a.example",)      # strict: the flag's hosts are the policy's list, in the Net too
+        assert not ck.submit(":net-allow b.example")["ok"] and ck.net.allow == ("a.example",)
+    finally:
+        ck.close()
+    ck = open_real(monkeypatch, tmp_path / "two")
+    try:
+        assert ck.access is not None and ck.net is not None and ck.telemetry()["net"] is False and ck.net.hosts is None
+        assert ck.submit(":net-allow b.example")["ok"] and ck.telemetry()["net"] is True
+    finally:
+        ck.close()
+    ck = open_real(monkeypatch, tmp_path / "three", "offline", net=True)
+    try:
+        assert ck.net is None and ck.access is not None and ck.telemetry()["net"] is False and not ck.submit(":net on")["ok"]
+    finally:
+        ck.close()
+
+
+def test_a_question_about_a_question_mark_line_resumes_with_the_text_the_brain_was_asked(world):
+    brain = weather_brain()
+    w = world(brain)
+    assert w.ck.submit("?weather in Paris")["ok"] and w.asked()
+    assert w.ck.submit("once")["ok"]
+    assert brain.calls[1][1].endswith("Request: weather in Paris")
+    assert w.ck._typed == "?weather in Paris" and texts(w.ck, "say")[-1] == "Sunny"
+
+
+def test_the_question_ends_with_the_host_line_then_the_choices_and_names_the_third_way(world):
+    w = world(weather_brain())
+    w.ck.submit("weather in Paris")
+    [q] = w.asked()
+    lines = q.splitlines()
+    i = next(n for n, t in enumerate(lines) if t.startswith("host: wttr.in"))
+    assert lines[i + 1].startswith("Type once") and "any page of the host" in q and "for this question only" in q
+    assert "Typing :net-allow HOST instead allows it until you quit" in q and len(lines) - i <= 4
+
+
+def test_a_swapped_question_is_not_answered_by_a_word_read_for_the_old_one(world):
+    w = world(weather_brain(reply(say="x")))
+    w.ck.submit("weather in Paris")
+    old = w.ck._net_q
+    w.ck._net_q = NA.Question("fetch", ("other.example",), "something else", brain="b")      # another question stands when the turn starts
+    assert w.ck._turn_of("always", [], lambda: w.ck._line("always", ()), remember="always", trust=Trust.KEYBOARD, answer=(old, "always"))
+    assert w.access.names() == () and not os.path.exists(w.saved_file()) and w.ck._net_q.hosts == ("wttr.in",) and w.ck._net_q.line == "always"      # an ordinary line
+    assert any("dropped the question" in t for t in texts(w.ck, "status"))
+
+
+@pytest.mark.parametrize("url", ["http://10.0.0.5/x", "http://127.0.0.1:8080/x", "http://[::1]/x", "http://192.168.1.2/x", "http://169.254.169.254/latest"])
+def test_a_private_address_is_not_asked_about_and_the_brain_is_told_what_to_type(world, url):
+    brain = FakeBrain("b", [reply(fetch(url)), reply(say="ok")])
+    w = world(brain)
+    w.ck.submit("get it")
+    assert w.asked() == [] and w.ck._net_q is None and w.net.calls == [] and "--lan" in brain.calls[1][1] and "not a public address" in brain.calls[1][1]
+
+
+def test_a_public_address_literal_is_asked_about_like_a_host(world):
+    w = world(FakeBrain("b", [reply(fetch("http://93.184.216.34/x")), reply(say="ok")]))
+    w.ck.submit("get it")
+    assert w.ck._net_q is not None and w.ck._net_q.hosts == ("93.184.216.34",)
+
+
+def test_net_deny_takes_out_a_flag_host_that_is_not_a_plain_host_name(world):
+    w = world(FakeBrain("b", []), flag=("[::1]",), on=True)
+    assert w.access.names() == ("[::1]",)
+    assert w.ck.submit(":net-deny [::1]")["ok"] and w.access.names() == () and w.net.allow == () and "removed (--net-allow)" in texts(w.ck)[-1]

@@ -442,6 +442,7 @@ class Cockpit:
         self._held_talk = None                 # the conversation to tell how that went
         self._held_named = frozenset()         # the grown commands the user's line named when they were held: what :approve checks a change of them against
         self.access = None                     # tmk.netaccess.NetAccess (made by open_cockpit): what a brain may fetch and how the user changes it; None = as `net` alone
+        self._asked_text = ""                  # what the last `_ask` gave the brains (a `?line` without its ?)
         self._net_q = None                     # the NetAccess Question waiting for the user's one word (taken at the next turn, like _held)
         self._atts = ()                        # the attachments of this turn's line (what a question about a host keeps for the turn it resumes)
         self._answering = None                 # (the question, the word) this turn answers
@@ -690,7 +691,7 @@ class Cockpit:
             self._answering = answer if answer is not None and answer[0] is asked else None
             if not (label.startswith(":") or apart):      # a look at :stats does not answer the brain's question; nor does an app's question of its own
                 self._asked, self._said_q = self._said_q, False
-            self._emit("input", trust=trust, text=label, attachments=names, record=not label.startswith(_NET_LINES), **({"app": True} if app else {}))
+            self._emit("input", trust=trust, text=label, attachments=names, record=not sanitize(label).strip().startswith(_NET_LINES), **({"app": True} if app else {}))
             if held:
                 self._status(f"dropped {len(held)} held action{'s' * (len(held) != 1)}: they were not approved")
             if asked is not None and self._answering is None:
@@ -936,7 +937,7 @@ class Cockpit:
         who = gate_show(brain.name)[:40] or "a brain"
         lines = [f"{who} wants to fetch from {'a host' if len(urls) == 1 else 'hosts'} you have not allowed:",
                  *(f"  {NA.shown_url(u)}" for us in urls.values() for u in us), f"host{'s' * (len(urls) != 1)}: {', '.join(urls)}"]
-        return NA.Question("fetch", tuple(urls), self._typed, self._atts, tuple(ran), brain.name), lines
+        return NA.Question("fetch", tuple(urls), self._typed, self._atts, tuple(ran), brain.name, self._asked_text), lines
 
     def _ask_net(self, asked):
         """Put the question to the user (its lines, then the words it reads) and end the turn there, ok: nothing of the answer from the fetch on ran.
@@ -944,7 +945,8 @@ class Cockpit:
         q, lines = asked
         self._net_q, self._rec = q, None
         once, always, no = NA.ANSWERS[q.kind]
-        tail = (f"Type {once} (allow it for this question only), {always} (keep it in net.tmk) or {no}." if q.kind == "fetch"
+        tail = (f"Type {once} (any page of the host, for this question only), {always} (keep it in net.tmk) or {no}. "
+                f"Typing :net-allow HOST instead allows it until you quit." if q.kind == "fetch"
                 else f"Type {once} (allow it until you quit), {always} (keep it in net.tmk) or {no}.") + " Any other line drops this question."
         for text in full_events(lines, tail):
             self._emit("output", record=False, cmd="net", tokens=0, seconds=0, text=text)
@@ -972,7 +974,7 @@ class Cockpit:
             if word == NA.ONCE:
                 a.begin_once(q.hosts, q.brain)
                 self._emit("output", record=False, cmd="net", tokens=0, seconds=0, text="allowed for this question only")
-            return self._ask(q.line, q.atts, ran=list(q.ran), fail=NET_ALLOWED)
+            return self._ask(q.ask or q.line, q.atts, ran=list(q.ran), fail=NET_ALLOWED)      # what the brain was asked the first time: a ?line has no ? now
         finally:
             a.end_once()
 
@@ -995,7 +997,7 @@ class Cockpit:
 
     def _m_net_deny(self, args):
         a = self._need_access()
-        self._emit("output", record=False, text="\n".join(a.deny(NA.parse_deny(args))), cmd=":net-deny", tokens=0, seconds=0)
+        self._emit("output", record=False, text="\n".join(a.deny(NA.parse_deny(args, a.names()))), cmd=":net-deny", tokens=0, seconds=0)
 
     # ---- retry / correction heuristic -----------------------------------------------------------------------------------
     def _maybe_correct(self, text):
@@ -1221,6 +1223,7 @@ class Cockpit:
     def _ask(self, text, atts, ran=(), fail="", learn=False):
         """`ran` and `fail`: what a reflex did before it failed, so the brain gets the task with it. `learn`: a typed line without an
         attachment, which a clean first answer of the first brain may teach to the reflex layer."""
+        self._asked_text = text      # what the brain is asked: a question about a host resumes with this, not with the typed line
         unsupported = [a.name for a in atts if not (_is_image(a) or _is_text(a))]
         if unsupported:
             self._emit("error", text=f"unsupported attachment type: {', '.join(unsupported)} (images and text files only)")
@@ -1241,7 +1244,7 @@ class Cockpit:
                 ok, fail, cmds, shown = self._attempt(brain, task, text, atts, ran, fail)
                 if ok:
                     if teach:
-                        self._learn(text, cmds if i == 0 and not self._held and self._net_q is None else None, *before)
+                        self._learn(text, cmds if i == 0 and not self._held else None, *before)
                     return True
                 reasons.append(shown)
         except _Refused as r:
@@ -1330,7 +1333,7 @@ class Cockpit:
                 break
         self.router.record(brain, task, not first, round(time.monotonic() - t0, 3), f"repaired: {first}" if first and not fail else first)
         self._last_ask, self._logged = (text.lower(), time.monotonic()), False     # only a turn that left a record can be corrected
-        clean = (not (first or fail or rounds or n0 or self._held or self._net_q) and self._turn_low >= Trust.MODEL and reply is not None
+        clean = (not (first or fail or rounds or n0 or self._held) and self._turn_low >= Trust.MODEL and reply is not None
                  and bool(reply.actions) and all(a.kind == "run" for a in reply.actions))      # a prompt shaped by the web teaches nothing
         return not fail, fail, [a.args["cmd"] for a in reply.actions] if clean else None, shown or (_why_not(brain.name, fail) if fail else "")
 
@@ -1385,6 +1388,10 @@ class Cockpit:
         if talk is not None:
             talk.unfinished = ""
         return "", reply.more, reply
+
+    def _net_on(self):
+        """The network is on now (what the telemetry says): a Net, and with an access object, on and not closed by `:net off`."""
+        return self.net is not None and (self.access is None or (self.access.on and not self.access.closed))
 
     def _net_available(self):
         """A fetch may be tried: there is a Net, and the user did not close it with `:net off`."""
@@ -1956,8 +1963,9 @@ class Cockpit:
         if why := self.gate.url_problem(url, typed=not allowlist_only):      # a typed curl too: no credential in a URL, only the hosts the policy allows
             raise _Fail(f"fetch refused: {why}")
         if allowlist_only and access is not None and (host := NA.url_host(url)) and not access.listed(host):
-            raise _NeedHost(f"fetch refused: {host} is not allowed yet. Only the user can allow it (they type :net-allow {host}, with --save to keep it): "
-                            "tell them what you need it for", host)
+            why = access.unaskable(host)      # a private address: the user can allow it only with --lan, and the brain is told so
+            raise _NeedHost(f"fetch refused: {host} is not allowed yet" + (f": {why}. Only the user can allow it; " if why else
+                            f". Only the user can allow it (they type :net-allow {host}, with --save to keep it): ") + "tell them what you need it for", host)
         self._res = Trust.WEB
         self._cause("a page was fetched in this turn")
         if allowlist_only:   # a brain's: the turn goes on after it, so say so (the spinner of a frontend must not look finished)
@@ -2653,7 +2661,7 @@ class Cockpit:
         return {"layers": self.runtime.layers(), "tools": sorted(self.runtime.tools())}
 
     def telemetry(self):
-        return {**self.runtime.stats(), "busy": self._running, "brain": self._brain, "net": self._net_available(),
+        return {**self.runtime.stats(), "busy": self._running, "brain": self._brain, "net": self._net_on(),
                 "reflexes": self.reflexes.live() if self.reflexes is not None else 0, "reflex_hits": self._hits,
                 "brain_calls": self._brain_calls, "memories": self.memory.count() if self.memory is not None else 0,
                 "sleep": "off" if self._idle is None else "asleep" if self._idle.due_in() <= 0 else "waiting"}

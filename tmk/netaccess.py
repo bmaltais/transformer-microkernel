@@ -10,7 +10,8 @@ this session, or one question's `once`), which of them may reach a private addre
 net.tmk (`PACK`, subtype `net`, `slots=False`, 0600, written by manifest.commit() through JsonLayer only: rule 13) holds the saved hosts and
 the log of their changes. Its manifest says what it is in constant texts: no host is in a manifest or a changelog. It has no rollback slot
 (an allowlist that came back from a slot could bring back a host the user denied: `:net-deny` is the undo of `:net-allow`) and a damaged file
-is deleted, so it fails closed: nothing is allowed. A change that is saved is written first and applied after: a failed write changes nothing.
+is deleted, so it fails closed: nothing is allowed. An allow that is saved is written first and applied after: a failed write changes nothing. A deny
+whose write fails takes the host out of this session all the same (access is never left open); net.tmk still holds it until a write works.
 
 Who may widen: only a typed line (`:net-allow`, `:net on`, a saved host) and the answer to the question, which is a typed line too. This module
 has no caller but the cockpit's meta lines and `Cockpit._answer_net`; no action, UI callback, app or page reaches it. The policy wins over all of
@@ -121,7 +122,18 @@ def parse_allow(args):
     return _hosts(hosts, "usage: :net-allow HOST... [--save] [--lan]", MAX_TYPED), save, lan
 
 
-def parse_deny(args):
+def _same(name):
+    """A name as `on_allowlist` reads it, so a word the user types finds the entry `:net` shows (`[::1]`, `.lan`, a trailing dot)."""
+    return name.strip().lower().strip("[]").rstrip(".")
+
+
+def parse_deny(args, listed=()):
+    """`:net-deny HOST...` -> hosts. A word that is exactly an entry of `listed` (as `:net` shows it) is taken as that entry, whatever its form: a
+    flag host that `clean_host` would refuse or rewrite can still be taken out. Any other word must be a host name, as for `:net-allow`."""
+    own = {_same(n): n for n in listed}
+    if args and len(args) <= MAX_TYPED:
+        found = [own.get(_same(w)) for w in args]
+        return list(dict.fromkeys(f if f is not None else _hosts([w], "", 1)[0] for f, w in zip(found, args, strict=True)))
     return _hosts(args, "usage: :net-deny HOST...", MAX_TYPED)
 
 
@@ -177,11 +189,20 @@ class Question:
     atts: tuple = ()
     ran: tuple = ()         # what already ran in that turn: not run twice
     brain: str = ""         # who asked, for the log
+    ask: str = ""           # what the brain was asked (the line without a ? mark), the text the turn resumes with
 
     def answer(self, text):
         """The word `text` is (exactly: once, always, no, or for an app session, always, no), else None: any other line is no answer."""
         word = " ".join(str(text).lower().split())
         return word if word in ANSWERS[self.kind] else None
+
+
+class WriteFailed(ValueError):
+    """net.tmk could not be written. For an allow nothing was changed; a deny takes the host out of the session all the same."""
+
+    def __init__(self, why):
+        super().__init__(f"net.tmk could not be written ({why}): nothing was changed")
+        self.why = why
 
 
 class NetAccess:
@@ -288,21 +309,28 @@ class NetAccess:
         self.on, self.closed = True, False
         self._push()
         where = "kept in net.tmk" if save else "for this session"
-        return [f"{h}: allowed {where}" + (" (it may reach this machine's own network)" if lan else " (public addresses only)") for h in hosts]
+        reach = self.lan_names()      # what is in force: the flag, or another entry, may give a host more than this line did
+        return [f"{h}: allowed {where}" + (" (it may reach this machine's own network)" if on_allowlist(h, reach) else " (public addresses only)") for h in hosts]
 
     def deny(self, hosts, by="user"):
-        """Take `hosts` out of the session, net.tmk and the flag's hosts (a flag host is back at the next start). The lines to show."""
+        """Take `hosts` out of the session, net.tmk and the flag's hosts (a flag host is back at the next start). The lines to show. A failed write of
+        net.tmk does not leave the host in: it is out for this session and the lines say net.tmk still holds it."""
         hosts = list(dict.fromkeys(hosts))
         found = {h: [s for s, there in (("kept in net.tmk", h in self._saved), ("this session", h in self._session),
                                         ("--net-allow", h in self._flag and h not in self._denied)) if there] for h in hosts}
         gone = [h for h in hosts if found[h]]
         at = _now()
         entries = [{"at": at, "what": "deny", "host": h, "by": by} for h in gone if "kept in net.tmk" in found[h]]
+        unwritten = ""      # why net.tmk still holds what was denied: the host goes out of this session all the same, never left open
         if entries:
             saved = {h: v for h, v in self._saved.items() if h not in hosts}
             log = [*self._plog, *entries][-MAX_LOG:]
-            self._write(saved, log, "deny")
-            self._saved, self._plog = saved, log
+            try:
+                self._write(saved, log, "deny")
+            except WriteFailed as e:
+                unwritten = e.why
+            self._saved, self._plog = saved, log      # a later write that works then takes them out of the file too
+            self.inert = [h for h in self.inert if h not in hosts]
         self._slog = [*self._slog, *({"at": at, "what": "deny", "host": h, "by": by} for h in gone if "kept in net.tmk" not in found[h])][-MAX_LOG:]
         for h in hosts:
             self._session.pop(h, None)
@@ -315,6 +343,8 @@ class NetAccess:
             line = f"{h}: removed ({', '.join(found[h])})" if found[h] else f"{h}: was not on the list"
             if found[h] and "--net-allow" in found[h]:
                 line += "; the flag brings it back at the next start unless you leave it out"
+            if unwritten and "kept in net.tmk" in found[h]:
+                line += f"; net.tmk could not be written ({unwritten}) and still holds it: it is back at the next start unless a later :net-deny works"
             out.append(line + (f"; {'still ' if found[h] else ''}allowed by {cover} (:net-deny {cover} takes that out)" if cover else ""))
         return out
 
@@ -336,7 +366,7 @@ class NetAccess:
         try:
             self._layer.save(doc, by="user", reason=_REASON[what])
         except (OSError, LayerError) as e:
-            raise ValueError(f"net.tmk could not be written ({getattr(e, 'strerror', None) or type(e).__name__}): nothing was changed") from None
+            raise WriteFailed(getattr(e, "strerror", None) or type(e).__name__) from None
 
     # ---- what the user is shown ---------------------------------------------------------------------------------------------------
     def status(self):

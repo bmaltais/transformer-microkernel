@@ -421,7 +421,8 @@ refused unless the host is on `lan` (the same list as `allow` unless given apart
 question's `once`), and a log. It pushes `allow` and `lan` into the one `Net` after each change. The flag's hosts may reach this machine's own
 network; a host added from inside reaches public addresses only unless the user typed `--lan`. `net.tmk` (`PACK`, subtype `net`, mode 0600, no rollback
 slot, a damaged file is deleted: nothing is allowed) holds the saved hosts (64 at most) and the log of their changes (50); its manifest is constant
-text, never a host. A change that is saved is written first and applied after.
+text, never a host. An allow that is saved is written first and applied after (a failed write changes nothing); a `:net-deny` whose write fails still takes the host out
+of the session and says net.tmk holds it until the next write that works. `:net-deny` also takes a name exactly as `:net` shows it (a flag host such as `[::1]`).
 
 Typed lines (turn lock, never recorded for prompts): `:net` (state, policy limit, each host with its source, the last changes), `:net on|off`,
 `:net-allow HOST... [--save] [--lan]` (adds, turns the network on; a leading-dot wildcard only when typed), `:net-deny HOST...` (the undo).

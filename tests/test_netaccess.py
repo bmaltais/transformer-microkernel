@@ -153,8 +153,6 @@ def test_a_write_that_fails_changes_nothing(st):
     acc._layer = Broken()
     with pytest.raises(ValueError, match="nothing was changed"):
         acc.allow(["new.com"], save=True)
-    with pytest.raises(ValueError, match="nothing was changed"):
-        acc.deny(["kept.com"])
     assert (acc.net.allow, acc._saved, acc._plog) == before and not acc.listed("new.com") and acc.listed("kept.com")
     acc._layer = type("L", (), {"save": lambda *a, **k: (_ for _ in ()).throw(LayerError("no"))})()
     with pytest.raises(ValueError, match="nothing was changed"):
@@ -305,3 +303,58 @@ def test_the_manifest_and_the_changelog_never_hold_a_host(st):
     assert "invalid" not in json.dumps(asdict(info.manifest)) and info.type.name == "PACK" and not info.private and len(info.manifest.capabilities) == 3
     with open(path(st), "rb") as f:
         assert b"another-host.invalid" in f.read()      # the body holds it; only the manifest must not
+
+
+def test_a_deny_whose_write_fails_still_closes_the_host_and_says_net_tmk_holds_it(st):
+    class Broken:
+        def save(self, doc, by="host", reason=""):
+            raise OSError(28, "No space left on device")
+
+    acc = access(st, flag=("flag.com",), on=True)
+    acc.allow(["kept.com", "other.com"], save=True)
+    acc.allow(["sess.com"])
+    good = acc._layer
+    acc._layer = Broken()
+    lines = acc.deny(["kept.com", "sess.com", "flag.com"])
+    assert "removed for this session" not in lines[1] and "could not be written" in lines[0] and "No space left on device" in lines[0] and "still holds it" in lines[0]
+    assert "could not be written" not in lines[1] and "could not be written" not in lines[2]      # only what net.tmk holds
+    assert not acc.listed("kept.com") and not acc.listed("sess.com") and not acc.listed("flag.com") and acc.listed("other.com")
+    assert acc.net.allow == ("other.com",)      # access was never left open
+    acc._layer = good
+    acc.deny(["nothing.com", "other.com"])      # the next write that works takes the first out of the file too
+    assert access(st).names() == ()
+
+
+def test_deny_forgets_a_kept_host_the_policy_refused_so_it_is_no_longer_listed_as_not_used(st):
+    access(st).allow(["old.com"], save=True)
+    acc = access(st, policy=P.effective(P.replace(P.STRICT, name="lists", hosts=("a.com",))))
+    assert acc.inert == ["old.com"] and "old.com" in acc.status()
+    acc.deny(["old.com"])
+    assert acc.inert == [] and "not used" not in acc.status() and "old.com" not in access(st, policy=P.DEV).names()
+
+
+def test_allow_says_what_is_in_force_not_what_the_line_asked(st):
+    acc = access(st, flag=("flag.com",), on=True)
+    [line] = acc.allow(["flag.com"])
+    assert "it may reach this machine's own network" in line and "public addresses only" not in line      # the flag gives it that already
+    [line] = acc.allow(["plain.com"])
+    assert "public addresses only" in line
+    acc.allow([".example.com"], lan=True)
+    [line] = acc.allow(["a.example.com"])
+    assert "it may reach this machine's own network" in line      # the wildcard that covers it has --lan
+
+
+@pytest.mark.parametrize("flag, word", [("[::1]", "[::1]"), ("[::1]", "::1"), (".lan", ".lan"), ("host.example.", "host.example"), ("Host.Example", "HOST.example.")])
+def test_deny_takes_a_name_exactly_as_net_shows_it_even_when_it_is_not_a_clean_host(st, flag, word):
+    acc = access(st, flag=(flag,), on=True)
+    hosts = NA.parse_deny([word], acc.names())
+    assert len(hosts) == 1 and "removed (--net-allow)" in acc.deny(hosts)[0] and acc.names() == ()
+
+
+def test_net_allow_stays_as_strict_and_deny_without_an_entry_is_as_strict_too():
+    for word in ("[::1]x", ".lan", "a b", "host.example:80"):
+        with pytest.raises(ValueError):
+            NA.parse_allow([word])
+        with pytest.raises(ValueError):
+            NA.parse_deny([word])
+    assert NA.parse_deny(["[::1]"]) == ["::1"]      # nothing listed under that form: read as a host name, as before
