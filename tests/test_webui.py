@@ -221,6 +221,21 @@ def test_static_paths_are_a_whitelist(ui, path):
     assert st in (404, 401) and b"import" not in (body if isinstance(body, bytes) else b"")
 
 
+def test_the_new_desktop_is_served_from_its_folder_under_the_same_policy_plus_own_fonts(ui, tmp_path, monkeypatch):
+    (tmp_path / "desk").mkdir()
+    (tmp_path / "desk" / "index.html").write_text("<p>desk</p>")
+    (tmp_path / "desk" / "f.woff2").write_bytes(b"font")
+    (tmp_path / "secret.js").write_text("secret")
+    monkeypatch.setattr(webui, "DESK", tmp_path / "desk")
+    st, r, body = req(ui, "GET", "/desk/", token=False)
+    csp = r.getheader("Content-Security-Policy")
+    assert st == 200 and body == b"<p>desk</p>" and "font-src 'self'" in csp and "unsafe-inline" not in csp and csp.replace("font-src 'self'; ", "") == webui.PAGE_CSP
+    assert req(ui, "GET", "/desk/f.woff2", token=False)[2] == b"font"
+    for path in ("/desk/../secret.js", "/desk/%2e%2e/secret.js", "/desk/nothing.js", "/desk/f.exe"):
+        assert req(ui, "GET", path, token=False)[0] == 404
+    assert req(ui, "GET", "/desk/", token=False, headers={"Host": "evil.example"})[0] == 403
+
+
 # ---- token, Host, Origin, body ---------------------------------------------------------------------------------------------
 def test_every_api_call_needs_the_token(ui):
     for method, path in (("GET", "/api/state"), ("GET", "/api/events"), ("GET", "/api/complete?text=l"), ("POST", "/api/submit"),
