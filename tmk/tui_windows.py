@@ -198,8 +198,8 @@ class Pane(Vertical):
 
     def room(self) -> tuple:
         """(columns, text rows) of what is left of the body for blocks, as an app's `resized` takes them: the scroll bars are not taken off, the app is to fit without one."""
-        b = self.body
-        return b.size.width + b.scrollbar_size_vertical, b.size.height + b.scrollbar_size_horizontal
+        room = self.body.outer_size - self.body.styles.gutter.totals      # (not `size` or `gutter`: while the window is resized they still count a bar that goes)
+        return room.width, room.height
 
     def said_room(self):
         """Tell the desktop the room of the body when it is not the one it was told (an app's `resized`; it keeps the newest of the sizes of a drag)."""

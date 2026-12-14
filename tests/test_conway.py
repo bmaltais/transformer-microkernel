@@ -242,7 +242,7 @@ def test_nothing_scrolls_in_the_default_window_nor_in_a_small_one(rt, tmp_path):
                 def board():
                     return next(b for b in w.win(next(iter(w.desk._wins)))["frame"]["blocks"] if b.get("tone") == "accent")["text"].split("\n")
 
-                def there(cols=cols, rows=rows):      # the board of this size is on screen (the clock moves on while we wait)
+                def there(cols=cols, rows=rows, body=body):      # the board of this size is on screen (the clock moves on while we wait)
                     w.tick(0.25)
                     st = w.desk._wins[next(iter(w.desk._wins))].inst.state
                     return (body.size.width, body.size.height) == (cols, rows) and (st["cols"], st["rows"]) == (cols, rows) and not st["stale"] and len(board()) >= 8
