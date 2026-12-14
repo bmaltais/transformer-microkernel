@@ -7,13 +7,16 @@ import sys
 import threading
 import time
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from test_cockpit import FakeBrain
+from test_cockpit import FakeBrain, reply
 from test_see_window import world  # noqa: F401
-from test_use_window import LIFE, inst, life_world, wait_for
+from test_use_window import LIFE, inst, life_world, said, use, wait_for
 
 from tmk import appspec
+from tmk.cockpit import _Cancelled
 from tmk.security import Trust
 
 RESIZED = {"args": ["c", "r"], "do": [{"set": {"cols": "=c"}}, {"if": "=c != 47", "then": [{"ask": "size {c}", "into": "note"}]}]}
@@ -24,17 +27,21 @@ class Screen:
     """A frontend that draws windows of a room of its own (`user`), and gives a `room` message the size it asks for as far as `cap` allows: it tells the desktop the size and, a
     moment after, how it drew (a text is a row, a button 3 rows). `size` is what it shows now."""
 
-    def __init__(self, desk, user=(47, 12), cap=(200, 100), delay=0.05):
-        self.desk, self.user, self.cap, self.delay, self.size, self.temp, self.got = desk, user, cap, delay, user, None, []
+    def __init__(self, desk, user=(47, 12), cap=(200, 100), delay=0.05, floor=(1, 1)):
+        self.desk, self.user, self.cap, self.delay, self.size, self.temp, self.got, self.floor, self.mute = desk, user, cap, delay, user, None, [], floor, False
         self.wins, self.todo = {}, queue.Queue()
         threading.Thread(target=self.work, daemon=True).start()      # one thread: a screen tells its sizes in order
         desk.subscribe(self.on, draws=True)
 
     def work(self):
         while True:
-            self.tell(self.todo.get())
+            win = self.todo.get()
+            if not self.mute:
+                self.tell(win)
 
     def on(self, msg):
+        if self.mute:      # a page in the background says nothing
+            return
         if msg["type"] in ("open", "frame"):
             self.wins[msg["win"]["win"] if msg["type"] == "open" else msg["win"]] = msg["win"]["frame"] if msg["type"] == "open" else msg["frame"]
             win = msg["win"]["win"] if msg["type"] == "open" else msg["win"]
@@ -42,7 +49,7 @@ class Screen:
         elif msg["type"] == "room":
             self.got.append(msg["size"])
             self.temp = msg["size"]
-            self.size = tuple(min(a, b) for a, b in zip(msg["size"], self.cap, strict=True)) if msg["size"] else self.user
+            self.size = tuple(max(f, min(a, b)) for a, b, f in zip(msg["size"], self.cap, self.floor, strict=True)) if msg["size"] else self.user
             self.todo.put(msg["win"])
 
     def tell(self, win):
@@ -56,6 +63,11 @@ class Screen:
             blocks.append({"id": b["id"], "type": b["type"], "x": 0, "y": y, "w": cols, "h": h, "cut": 0, "out": max(0, min(h, y + h - rows))})
             y += h
         self.desk.drew(win, frame["rev"], {"cols": cols, "rows": rows, "need": y, "blocks": blocks})
+
+
+@pytest.fixture(autouse=True)
+def short_wait(monkeypatch):
+    monkeypatch.setattr("tmk.desktop.DRAW_WAIT", 0.3)      # (the wait for a report that does not come)
 
 
 def room_world(world, *screens, app=TALL, **kw):  # noqa: F811
@@ -87,7 +99,7 @@ def test_a_size_that_the_window_cannot_have_fails_with_what_there_is_and_the_res
     w = room_world(world, {"cap": (60, 25)})
     t0 = time.monotonic()
     (right, of, wrong), _ = play(w, "{size 100x30} | ~ cols", "[Arm] | ~ running", "{size 50x20} | fits")
-    assert (right, of) == (2, 3) and wrong == ["line 1: {size 100x30}: the window can be 60x25 at most here"] and time.monotonic() - t0 < 3
+    assert (right, of) == (2, 3) and wrong == ["line 1: {size 100x30}: cannot be 100x30 here: the window gets 60x25"] and time.monotonic() - t0 < 1.5
     assert inst(w).size == (47, 12) and w.screens[0].got[-1] is None
 
 
@@ -129,3 +141,110 @@ def test_the_prompt_line_has_the_size_and_stays_short():
     from tmk import cockpit as C
     line = next(x for x in C.APP_ACTIONS.splitlines() if '"kind":"use"' in x)
     assert '"{size 40x20} | fits"' in line and len(line) <= 330
+
+
+# ---- a size that is refused, a cancel, the quiet read at the end, the user's own drag (the review of C2) ----------------------------------------------------------
+ASK = {"args": ["c", "r"], "do": [{"set": {"cols": "=c"}}, {"ask": "size {c}", "into": "note"}]}      # asks at every size, the user's own too
+READ = {**TALL, "on": {**{k: v for k, v in TALL["on"].items() if k != "ready"}, "resized": {"args": ["c", "r"], "do": [{"set": {"cols": "=c"}}, {"run": "cat /f{c}", "into": "note"}]}},
+        "view": [*TALL["view"], {"type": "text", "text": "=note"}]}
+
+
+@pytest.fixture
+def made(monkeypatch):
+    """What the desktop really asked a brain for (a request of the app that was made, not named)."""
+    from tmk.desktop import Desktop
+    out = []
+    monkeypatch.setattr(Desktop, "_request", lambda self, win, fx: out.append(fx.text))
+    return out
+
+
+def test_a_size_that_was_refused_or_cut_by_a_cancel_asks_nothing_for_real_when_the_late_report_comes_and_the_user_size_comes_back(world, made):  # noqa: F811
+    w = room_world(world, {"cap": (60, 25)}, app={**TALL, "on": {**TALL["on"], "resized": ASK}})
+    made.clear()
+    time.sleep(0.2)
+    play(w, "{size 100x30}")      # refused: the window got 60x25, which the app heard
+    time.sleep(0.3)
+    assert made == [] and inst(w).size == (47, 12)
+    w.screens[0].delay = 0.4      # the report of the room comes late: the action is cancelled first
+    n = []
+
+    def pause(seconds):
+        n.append(seconds)
+        if len(n) > 2:
+            raise _Cancelled
+    with pytest.raises(_Cancelled), w.desk.using("life", Trust.MODEL, pause) as win:
+        appspec.play_lines(win, ["{size 40x20}"], win.wait)
+    time.sleep(0.8)
+    assert made == [] and inst(w).size == (47, 12) and w.screens[0].size == (47, 12)
+
+
+def test_what_the_app_reads_at_the_users_size_when_the_use_ends_is_made(world):  # noqa: F811
+    brain = FakeBrain("b", [reply(use("{size 40x20} | ~ cols 40"))])
+    w = world(brain)
+    w.ui.put_app("life", READ, "user")
+    for c in (47, 40):
+        w.rt.apart_text[f"cat /f{c}"] = f"text for {c}"
+    w.screens = [Screen(w.desk)]
+    w.wid = w.desk.open("life")
+    assert wait_for(lambda: inst(w).size == (47, 12) and w.desk.seen("life")[0])
+    assert w.ck.submit("test the life window")["ok"] and said(w) == ["use life: 1 of 1 as expected"]
+    assert wait_for(lambda: inst(w).state["note"] == "text for 47"), w.rt.apart_calls
+    assert [c for c, _ in w.rt.apart_calls] == ["cat /f47", "cat /f40", "cat /f47"], w.rt.apart_calls
+
+
+def test_after_one_refused_size_a_bigger_one_fails_at_once_a_smaller_one_still_goes_and_a_size_below_the_least_says_so(world):  # noqa: F811
+    w = room_world(world, {"cap": (60, 25), "floor": (20, 6)})
+    t0 = time.monotonic()
+    (right, of, wrong), _ = play(w, *["{size 100x30}"] * 20, "{size 50x20} | fits", "{size 60x40}", "{size 5x2}", "{size 40x20} | fits")
+    assert time.monotonic() - t0 < 1.5 and len(wrong) == 22 and (right, of) == (2, 2)
+    assert set(wrong[:20]) == {*wrong[:20]} and wrong[0] == "line 1: {size 100x30}: cannot be 100x30 here: the window gets 60x25"
+    assert wrong[20] == "line 22: {size 60x40}: cannot be 60x40 here: the window gets 60x25" and "cannot be 5x2 here: the window gets 20x6" in wrong[21]
+
+
+def test_a_page_that_says_nothing_is_not_known_and_an_old_report_is_not_what_it_got(world):  # noqa: F811
+    w = room_world(world)
+    w.screens[0].mute = True      # it had reported before (47x12): that is not what it gets now
+    time.sleep(0.3)
+    t0 = time.monotonic()
+    (_, _, wrong), _ = play(w, "{size 40x20}", "{size 30x10} | fits")
+    assert [x.partition(": ")[2] for x in wrong] == ["{size 40x20}: cannot be known here: no terminal or page reports how the window is drawn", "{size 30x10}: cannot be known here: no terminal or page reports how the window is drawn"]
+    assert time.monotonic() - t0 < 1      # (one wait, and one at the end for a report that may be late: the second size fails at once)
+
+
+def test_the_wait_of_fits_ends_at_a_cancel(world):  # noqa: F811
+    w = room_world(world)
+    w.screens[0].mute = True
+    time.sleep(0.3)
+    w.desk._wins[w.wid].report = None
+    w.desk.drawers(1)      # a page that is open and never answers
+    n = []
+
+    def pause(seconds):
+        n.append(seconds)
+        if len(n) > 2:
+            raise _Cancelled
+    t0 = time.monotonic()
+    with pytest.raises(_Cancelled), w.desk.using("life", Trust.MODEL, pause) as win:
+        appspec.play_lines(win, ["[Arm] | fits"], win.wait)
+    w.desk.drawers(-1)
+    assert time.monotonic() - t0 < 0.8
+
+
+def test_what_the_app_asks_at_a_size_the_user_gave_it_in_the_middle_is_made_at_the_end_if_it_is_short_else_the_answer_says_so(world, made):  # noqa: F811
+    w = room_world(world, app=TALL)
+    s = w.screens[0]
+    made.clear()
+    with w.desk.using("life", Trust.MODEL, w.ck._pause) as win:
+        appspec.play_lines(win, ["{size 40x20}"], win.wait)
+        s.user = s.size = (33, 9)      # the user drags a corner
+        w.desk.resize(w.wid, 33, 9)
+        assert made == []      # (named while the action works)
+    assert made == ["size 33"] and inst(w).size == (33, 9) and win.dropped == 0
+    big = {**TALL, "on": {**TALL["on"], "resized": {"args": ["c", "r"], "do": [{"set": {"cols": "=c"}}, *[{"ask": f"q{i} {{c}}", "into": f"n{i}"} for i in range(5)]]}}, "state": {**TALL["state"], **{f"n{i}": "" for i in range(5)}}}
+    v = room_world(world, app=big)
+    made.clear()
+    with v.desk.using("life", Trust.MODEL, v.ck._pause) as win:
+        appspec.play_lines(win, ["{size 40x20}"], win.wait)
+        v.screens[0].user = v.screens[0].size = (33, 9)
+        v.desk.resize(v.wid, 33, 9)
+    assert made == [] and win.dropped == 5

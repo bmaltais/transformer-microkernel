@@ -88,6 +88,7 @@ RETRIES, RETRY = 5, 0.5     # an app with no clock whose first reads were droppe
 FAILS_MAX = 5               # failures whose `failed` handler asked again (by itself): the next one only shows the error, so that no retry loop spins; only a reply or the user's own event starts the count again
 READS_MAX = 32              # quiet reads that one event, tick or answer may lead to, with those their answers ask for
 STOPPED = "stopped by the user"
+MINE_MAX = 4               # lines that the app asks at a size the user gave the window during a `use`, made when it ends (more are not, and the answer says so)
 UNASKED = "not asked: a brain was testing this window"
 
 
@@ -116,8 +117,7 @@ class _Win:
         self.gone = []                                 # effects of requests that ended in a reload that is being taken back: the app is told after it
         self.want, self.sizing = None, False           # the newest body size not applied yet, and whether a call of `resize` is applying one (under Desktop._lock)
         self.report = None                             # how the terminal says it drew the window (`Desktop.drew`), in memory only
-        self.asked, self.hit = None, None              # while a brain's `use` has asked for a room: its size, and the newest report of a window of that size (`Desktop.room`)
-        self.using = None                              # while a brain's `use` works the window: the list that names what the app asks (`_apply`), else None
+        self.using = None                              # while a brain's `use` works the window: its `_Using` (`named` is the list of what the app asks, `_apply`), else None
         self.out, self.fails = [], 0                   # the requests this window has out (`_Out`, oldest first, under Desktop._rlock); failures in a row that were answered by asking again
 
     @property
@@ -149,8 +149,10 @@ class _Using:
 
     def __init__(self, desk, w, trust, pause):
         self._desk, self._w, self._inst, self._turn, self._pause = desk, w, w.inst, trust, pause
-        self.named, self.left, self.cut, self.sized = w.using, WAIT_MAX, False, None      # the effects named; seconds of waiting left; whether a wait was cut; the size it set
+        self.named, self.left, self.cut, self.sized = [], WAIT_MAX, False, None      # the effects named; seconds of waiting left; whether a wait was cut; the size it set
         self._old, self._low = w.inst.size, Trust.KEYBOARD
+        self.asked, self.hit, self.got = None, None, None      # the room asked of the frontends (`_room`), the newest report of a window of that size, the newest report of any size since
+        self.cant, self.last, self.dropped = None, None, 0      # the most a refused size could be ((0, 0): no report came), what the app asked at the newest size told while a room was asked, the lines of the user's size not made
 
     def __getattr__(self, name):      # `defn` and `size` are the app's
         return getattr(self._inst, name)
@@ -184,25 +186,43 @@ class _Using:
         self.step()
         if self._old is None:
             raise ValueError("no frontend has told the size of the window yet, so a size told to the app could not be taken back")
-        self.sized = cols, rows
+        if self.sized is None:
+            self._old = self._inst.size      # (the user may have changed it since the action began)
         if not self._desk._draws:      # no frontend draws: the app is told a size, the window stays
+            self.sized = cols, rows
             return self._made(self._inst.resized(cols, rows))
-        n = len(self.named)
-        self._desk.room(self._w, [cols, rows], self.sized)      # the frontends make it; the app hears it from their own report of it (`Desktop.resize`)
+        if self.cant and (cols > self.cant[0] or rows > self.cant[1]):      # (a size that is not smaller than the one refused costs no wait)
+            raise Cant(self._why(cols, rows, self.cant))
+        self.sized, n = (cols, rows), len(self.named)
+        self._room([cols, rows], self.sized)      # the frontends make it; the app hears it from their own report of it (`Desktop.resize`)
         if not self._until(self._reported, self._pause):
-            at, self._w.asked = self._w.report or {}, None
-            raise Cant(f"the window can be {at['cols']}x{at['rows']} at most here" if at else "cannot be known here: no terminal or page reports how the window is drawn")
+            at = (self.got["cols"], self.got["rows"]) if self.got else (0, 0)
+            self.sized = self._inst.size      # what the app really got: the end takes that back
+            self.cant = at if at[0] <= cols and at[1] <= rows else None
+            raise Cant(self._why(cols, rows, at))
         return self.named[n:]
 
-    def _reported(self):
-        return self._w.hit is not None and not self._w.sizing
+    @staticmethod
+    def _why(cols, rows, at):
+        return f"cannot be {cols}x{rows} here: the window gets {at[0]}x{at[1]}" if at[0] else "cannot be known here: no terminal or page reports how the window is drawn"
 
-    def _until(self, ok, pause):
-        """Wait up to DRAW_WAIT seconds for `ok()`, `pause` by 0.05 (a cancel ends it)."""
-        end = time.monotonic() + DRAW_WAIT
-        while not ok() and time.monotonic() < end:
+    def _room(self, temp, asked):
+        """Tell the frontends to give the window `temp` (columns, rows) as a room beside the user's own, or to take it back (None). Each reports it as it draws, and the newest
+        report of the size `asked` counts (`hit`; one of that size that is there already counts at once, but not for the user's own size back). What the app asks meanwhile is named (`Desktop.resize`)."""
+        with self._desk._drawn:
+            r = self._w.report
+            self.asked, self.got, self.hit = asked, None, r if temp and r and (r["cols"], r["rows"]) == asked else None
+        self._desk._send({"type": "room", "win": self._w.id, "size": temp})
+
+    def _reported(self):
+        return self.hit is not None and not self._w.sizing
+
+    def _until(self, get, pause):
+        """`get()` once it is true: waits up to DRAW_WAIT seconds while a frontend that draws is open, `pause` by 0.05 (a cancel ends it)."""
+        end = time.monotonic() + DRAW_WAIT * bool(self._desk._draws)
+        while not (got := get()) and time.monotonic() < end:
             pause(0.05)
-        return ok()
+        return got
 
     def _made(self, effects):
         self._desk._after(self._w, effects)
@@ -216,21 +236,32 @@ class _Using:
         return []
 
     def end(self):
-        """The size the user had comes back unless they changed it meanwhile (the frontends take their temporary room back and tell it; the app hears it from them); a request that was only named and has a `failed` handler is refused (the handler runs: no window
-        waits for ever for an answer nobody asked for; with none it would show an error that stops the next `use`), what that asks for dropped as for `:requests stop`."""
+        """The size the user had comes back unless they changed it meanwhile (the frontends take their room back; the app is told here, as the report of it comes later and changes nothing). A report of a
+        room that is still out (a refused size, a cancel) is waited for first, so that it is named too. What the app asks at a size the user gave it meanwhile is made now, if it is short. A request that was only named
+        and has a `failed` handler is refused (the handler runs: no window waits for ever for an answer nobody asked for; with none it would show an error that stops the next `use`), what that asks for dropped as for `:requests stop`."""
         if self.sized and self.alive():
-            draws = bool(self._desk._draws)
-            if draws:
-                self._desk.room(self._w, None, self._old)
+            if self._desk._draws:
+                late = self.hit is None and self.got is None
+                self._room(None, self._old)
+                if late:
+                    self._until(self._reported, time.sleep)
             if self._inst.size == self.sized:
-                self._until(self._reported, time.sleep) if draws else self._made(self._inst.resized(*self._old))
+                self._made(self._inst.resized(*self._old))
+        if self.last and self.last[1] == self._inst.size not in (self._old, self.sized):      # the user gave the window this size: what the app asked at it
+            mark, _, effects = self.last
+            if len(effects) <= MINE_MAX:
+                del self.named[mark:mark + len(effects)]
+                self._desk._after(self._w, effects, hand=True)
+            else:
+                self.dropped = len(effects)
         self._made([e for fx in list(self.named) if fx.kind == "request" and fx.failed for e in self._inst.refused(fx, UNASKED, fx.trust) if e.kind not in ("request", "read")])
 
     def fits(self):
         """"" when the window as the terminal drew it now needs no more room than it has, else what is wrong, in the words of the app action (`Cockpit._drawing`)."""
         if self.sized and not self._desk._draws:
             return "cannot be known here: {size} told the app a size, and no terminal or page is open to draw the window at it"
-        report = self._desk.seen(self._w.name, DRAW_WAIT, self.frame()["rev"])[0]      # (not how it was before the click)
+        rev = self.frame()["rev"]      # (not how it was before the click)
+        report = self._until(lambda: self._desk.seen(self._w.name, 0, rev)[0], self._pause)
         return "; ".join(uifiles.problems(report)) if report else "cannot be known here: no terminal or page reports how the window is drawn"
 
 
@@ -516,8 +547,9 @@ class Desktop:
             if w is None or w.kind != "app" or not isinstance(rev, int) or isinstance(rev, bool) or rev < w.inst.since or not isinstance(report, dict):
                 return
             w.report = {**safe(report), "rev": rev}
-            if (w.report.get("cols"), w.report.get("rows")) == w.asked:
-                w.hit = w.report
+            if (use := w.using) is not None and use.asked is not None:
+                use.got = w.report
+                use.hit = w.report if (w.report.get("cols"), w.report.get("rows")) == use.asked else use.hit
             self._drawn.notify_all()
 
     def frame_of(self, win):
@@ -538,7 +570,7 @@ class Desktop:
             return next((x for x in self._wins.values() if x.kind == "app" and x.name == name), None)
 
         def drawn(w):
-            r = w.hit if w.asked else w.report
+            r = w.using.hit if w.using is not None and w.using.asked else w.report
             return r if r and r["rev"] >= max(w.inst.since, rev) else None
         with self._drawn:
             self._drawn.wait_for(lambda: (w := win()) is None or drawn(w), wait * bool(self._draws))
@@ -556,22 +588,14 @@ class Desktop:
             w = next((x for x in self._wins.values() if x.kind == "app" and x.name == name), None)
         if w is None or w.using is not None:
             raise ValueError(f"the window of {name} is not open" if w is None else f"the window of {name} is in use already")
-        w.using = []
-        use = _Using(self, w, trust, pause)
+        w.using = use = _Using(self, w, trust, pause)
         try:
             yield use
         finally:
             try:
                 use.end()
             finally:
-                w.using = w.asked = w.hit = None
-
-    def room(self, w, temp, asked):
-        """Tell the frontends to give the window `w` a room of `temp` (columns, rows) beside the user's own, or to take it back (None). Each reports it as it draws, and the
-        newest report of the size `asked` counts (`hit`; a report of that size already there counts at once). What the app asks of the sizes meanwhile is named (`resize`)."""
-        with self._drawn:
-            w.asked, w.hit = asked, w.report if w.report and (w.report["cols"], w.report["rows"]) == asked else None
-        self._send({"type": "room", "win": w.id, "size": temp})
+                w.using = None
 
     def _send_back(self, name):
         """The layer takes an app back to its previous definition, once for each change of it made in this session (the definition it goes back to is
@@ -621,7 +645,11 @@ class Desktop:
                     if size is None:
                         w.sizing = False
                         return
-                self._after(w, w.inst.resized(*size), hand=w.asked is None)      # (a brain's `use` has asked for a size: what the handler asks is named)
+                use = w.using
+                mark = len(use.named) if use else 0
+                self._after(w, w.inst.resized(*size), hand=not (use and use.asked))      # (a brain's `use` has asked for a size: what the handler asks is named)
+                if use and use.asked:
+                    use.last = mark, size, use.named[mark:]
         except BaseException:
             with self._lock:
                 w.sizing, w.want = False, None
@@ -831,7 +859,7 @@ class Desktop:
         failure is a note, never the end of the others' ticks. While a brain's `use` works the window, what comes of its clock and its answers is named (`using`);
         the user's own `hand` is made."""
         try:
-            self._apply(w, effects, first, named=None if hand else w.using)
+            self._apply(w, effects, first, named=None if hand or w.using is None else w.using.named)
         except Exception as e:   # noqa: BLE001 - one window must not stop the clock of the others
             self._note(f"{w.name}: {type(e).__name__}: {e}")
         self._frame(w)
