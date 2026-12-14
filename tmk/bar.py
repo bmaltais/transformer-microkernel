@@ -245,9 +245,9 @@ class Bar:
     def kill_engine(self):
         """What is starting for this bar: the builder with its engine (a group of its own), and the engine in this bar's folder (a child of this process with the folder in
         its command line): they would outlive tmk at full CPU."""
-        if self.child is not None:
+        if (builder := self.child) is not None:      # (read once: the bar's thread clears it when the builder ends)
             with contextlib.suppress(OSError):
-                kill_group(self.child)
+                kill_group(builder)
         for child in psutil.Process().children(recursive=True) if self.folder is not None else ():
             with contextlib.suppress(psutil.Error):
                 if str(self.folder) in " ".join(child.cmdline()):
