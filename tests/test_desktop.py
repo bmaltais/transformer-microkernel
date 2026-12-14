@@ -125,8 +125,10 @@ def tables_app():
     def table(name, **kw):
         rows = [{"id": "x", "cells": ["X"]}, {"id": "y", "cells": ["Y"]}]
         return {"type": "table", "columns": [name], "rows": "=rows" if name == "a" else rows, **kw}
-    ev = lambda tag: {"on": tag, "with": ["=id", "=row[0]"]}
-    log = lambda tag: {"args": ["id", "cell"], "do": [{"set": {"log": f"=push(log, ['{tag}', id, cell], 20)"}}]}
+    def ev(tag):
+        return {"on": tag, "with": ["=id", "=row[0]"]}
+    def log(tag):
+        return {"args": ["id", "cell"], "do": [{"set": {"log": f"=push(log, ['{tag}', id, cell], 20)"}}]}
     return {"title": "Tables", "state": {"log": [], "rows": [{"id": "x", "cells": ["X"]}, {"id": "y", "cells": ["Y"]}], "sel": "x"},
             "on": {"sel": {"args": ["id", "cell"], "do": [{"set": {"log": "=push(log, ['sel', id, cell], 20)", "sel": "=id", "rows": '=sort(rows, "id", id == "y")'}}]},
                    "open": log("open"), "b": log("b"), "c": log("c"), "d": log("d")},

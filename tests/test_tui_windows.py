@@ -228,7 +228,8 @@ def test_a_frame_updates_widgets_in_place_and_keeps_the_caret_the_half_typed_fie
             field.focus()
             await settle(pilot, 0.05)
             await pilot.press("f", "i")
-            cpu = lambda: p.query(tui_blocks.Display).first().b["text"]
+            def cpu():
+                return p.query(tui_blocks.Display).first().b["text"]
             old = cpu()
             for t in range(3):
                 w.sources.values["host.cpu"] = {**HOST["host.cpu"], "total": 90.0 + t, "cores": [90.0, 20.0, 30.0, 40.0]}
@@ -438,7 +439,8 @@ def test_a_figure_keeps_a_column_free_and_a_meter_gives_its_text_what_it_needs_a
     wid = max(map(len, big))
     d = tui_blocks.Display({"type": "display", "text": "75%"})
     d.roomy = True
-    drawn = lambda width, ink=None: d.draw(width, panels.Paint(ink)).plain.split("\n")
+    def drawn(width, ink=None):
+        return d.draw(width, panels.Paint(ink)).plain.split("\n")
     assert drawn(wid + 1) == [r.ljust(wid + 1) for r in big]                  # with a column to spare: the large figure
     assert drawn(wid) == ["75%".ljust(wid)]                                   # with none: bold text, so the next block's figure is not read as more digits
     m = tui_blocks.Meters({"type": "meters", "items": [{"label": "Disk", "value": 0.5, "text": "500 GB / 1000 GB"}, {"label": "Mem", "value": 0.2, "text": "6.0 GB / 16 GB"}]})
@@ -540,7 +542,8 @@ def test_going_narrow_or_opening_a_panel_and_back_leaves_every_window_where_it_w
             sysmon.focus()
             await pilot.press("ctrl+left")                            # a snapped window comes back as a half, not as what the narrow screen made of it
             await settle(pilot, 0.1)
-            boxes = lambda: {p.wname: (p.region.x, p.region.y, p.region.width, p.region.height) for p in (calc, sysmon)}
+            def boxes():
+                return {p.wname: (p.region.x, p.region.y, p.region.width, p.region.height) for p in (calc, sysmon)}
             before = boxes()
             await pilot.resize_terminal(70, 20)
             await until(pilot, lambda: calc.region.width <= 70 and app.screen.has_class("-compact"), "the narrow screen")
@@ -579,8 +582,10 @@ def test_a_config_look_or_open_older_than_one_already_applied_is_ignored(world):
     async def go():
         async with desktop(w) as (app, pilot):
             snap = w.desk.snapshot()
-            keys = lambda f7: {**snap["config"], "keys": {**snap["config"]["keys"], "f7": f7}}
-            send = lambda **m: app.post_message(tui.Incoming("desk", m))
+            def keys(f7):
+                return {**snap["config"], "keys": {**snap["config"]["keys"], "f7": f7}}
+            def send(**m):
+                return app.post_message(tui.Incoming("desk", m))
             send(type="config", gen=10, config=keys("app:calc"), apps=snap["apps"])
             await until(pilot, lambda: app.gen == 10 and "f7" in [k.key for k in app.query(tui.Key)], "the newer config")
             send(type="config", gen=9, config=keys("none"), apps=snap["apps"])      # an older one that arrives late
@@ -793,9 +798,11 @@ def test_the_web_mark_follows_the_desktop_in_an_open_a_snapshot_and_a_frame(worl
     async def go():
         async with desktop(w) as (app, pilot):
             p, win = pane(app, "calc"), w.desk.snapshot()["windows"][0]
-            marked = lambda: "web" in str(p.border_subtitle)
+            def marked():
+                return "web" in str(p.border_subtitle)
             assert not marked()
-            send = lambda **m: app.post_message(tui.Incoming("desk", m))
+            def send(**m):
+                return app.post_message(tui.Incoming("desk", m))
             send(type="frame", win=p.wid, frame={**p.frame, "rev": p.rev + 1}, trust="web")
             await until(pilot, marked, "the mark from a frame")
             send(type="frame", win=p.wid, frame={**p.frame, "rev": p.rev + 1}, trust="")
@@ -814,8 +821,10 @@ def test_a_window_with_requests_out_says_so_in_its_border_and_a_message_that_arr
     async def go():
         async with desktop(w) as (app, pilot):
             p, win = pane(app, "calc"), w.desk.snapshot()["windows"][0]
-            says = lambda: str(p.border_subtitle)
-            send = lambda **m: app.post_message(tui.Incoming("desk", m))
+            def says():
+                return str(p.border_subtitle)
+            def send(**m):
+                return app.post_message(tui.Incoming("desk", m))
             assert "brain" not in says()
             send(type="busy", seq=3, apps={"calc": 2, "other": 1})
             await until(pilot, lambda: "waiting for a brain (2)" in says(), "the mark")
@@ -835,7 +844,8 @@ def test_in_the_terminals_own_colours_a_tile_is_a_bordered_box_and_on_a_palette_
 
     async def go():
         async with desktop(w, size=(100, 24)) as (app, pilot):      # a window that is not tall: the palette's tile is one row
-            tile = lambda: next(t for t in app.query(tui_blocks.Tile) if str(t.content) == "7")
+            def tile():
+                return next(t for t in app.query(tui_blocks.Tile) if str(t.content) == "7")
             await until(pilot, lambda: tile().region.height == 3, "the plain tiles")
             assert tile().styles.border.top[0] == "round" and "reverse" not in str(tile().styles.text_style)      # the label is the default colour on the default one
             tile().focus()
@@ -865,14 +875,17 @@ def test_the_tables_of_a_window_run_on_the_clicks_their_keys_and_their_highlight
     w = world()
     w.ui.put_app("tables", tables_app(), "user")
     wid = w.desk.open("tables")
-    log = lambda: w.desk._wins[wid].inst.state["log"]
+    def log():
+        return w.desk._wins[wid].inst.state["log"]
 
     async def go():
         async with desktop(w) as (app, pilot):
             p = pane(app, "tables")
             a, b, c, d = p.query(tui_blocks.Rows)
-            rows = lambda tbl: [str(tbl.get_row_at(i)[0]) for i in range(tbl.row_count)]
-            click = lambda tbl, i, times=1: pilot.click(tbl, offset=(2, 1 + i), times=times)
+            def rows(tbl):
+                return [str(tbl.get_row_at(i)[0]) for i in range(tbl.row_count)]
+            def click(tbl, i, times=1):
+                return pilot.click(tbl, offset=(2, 1 + i), times=times)
 
             async def got(n, what):
                 await until(pilot, lambda: len(log()) >= n, what)
@@ -935,7 +948,8 @@ def test_the_selected_row_is_bold_accent_ink_underlined_when_there_is_no_accent_
     async def go():
         async with desktop(w) as (app, pilot):
             a, b = pane(app, "tables").query(tui_blocks.Rows)[:2]
-            cell = lambda tbl, i: tbl.get_row_at(i)[0]
+            def cell(tbl, i):
+                return tbl.get_row_at(i)[0]
             assert a.cursor_row == 0 and cell(a, 0).style.bold and cell(a, 0).style.underline and cell(a, 0).style.color is None      # the plain look
             assert not cell(a, 1).style and not cell(b, 0).style                                                                       # the others, and a table with no selected, as ever
             app.ink = THEMED
@@ -985,7 +999,8 @@ def test_a_card_table_with_activate_runs_on_the_clicks_it_says():
         app = tui.Tui(fc)
         app.fire = lambda ref, event=None, values=None: fired.append((ref[1], values["n"]))
         async with app.run_test(size=(100, 40)) as pilot:
-            table = lambda activate: {"type": "table", "columns": ["n"], "rows": [["a"], ["b"]], "on_row": {"run": "cat {n}"}, "activate": activate}
+            def table(activate):
+                return {"type": "table", "columns": ["n"], "rows": [["a"], ["b"]], "on_row": {"run": "cat {n}"}, "activate": activate}
             fc.emit("ui", ui="u1", pinned=None, payload={"title": "T", "blocks": [table("click"), table("double")]})
             await until(pilot, lambda: len(app.query(tui_blocks.Rows)) == 2 and app.query(tui_blocks.Rows)[1].region, "the card")
             one, two = app.query(tui_blocks.Rows)
@@ -1002,13 +1017,15 @@ def test_a_card_table_with_activate_runs_on_the_clicks_it_says():
 
 def test_rows_that_turn_round_under_a_selection_leave_the_cursor_where_the_person_took_it_and_a_second_click_on_another_table_is_nobodys(world):
     w = world()
-    on = lambda tag: {"on": tag, "with": ["=id"]}
+    def on(tag):
+        return {"on": tag, "with": ["=id"]}
     w.ui.put_app("live", {"title": "Live", "state": {"sel": "a", "log": [], "r": [{"id": x, "cells": [x]} for x in "abcd"]},
                           "on": {"turn": {"do": [{"set": {"r": "=slice(r, 1, 4) + [r[0]]"}}]}, "sel": {"args": ["id"], "do": [{"set": {"sel": "=id"}}]},
                                  "open": {"args": ["id"], "do": [{"set": {"log": "=push(log, id, 9)"}}]}}, "keys": {"t": ["turn"]},
                           "view": [{"type": "table", "columns": ["n"], "rows": "=r", "selected": "=sel", "on_select": on("sel"), "on_open": on("open")}]}, "user")
     wid = w.desk.open("live")
-    state = lambda: w.desk._wins[wid].inst.state
+    def state():
+        return w.desk._wins[wid].inst.state
 
     async def go():
         async with desktop(w) as (app, pilot):
