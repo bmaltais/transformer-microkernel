@@ -78,7 +78,7 @@ const desk = (() => {
     w.bClose.hidden = !!w.builtin;
     if (st.popped) { w.bMin.hidden = true; w.bMax.hidden = true; }
     w.body = h("div", { class: "wbody" });
-    if (!w.builtin) new ResizeObserver(() => { if (w.grid && w.frame && !w.el.hidden) fillLast(w); reportSize(w); }).observe(w.body);
+    if (!w.builtin) new ResizeObserver(() => { if (w.grid && w.frame && !w.el.hidden) fillLast(w); reportSize(w); atRest(w); }).observe(w.body);
     w.el = h("section", { class: "win", role: "region", "aria-labelledby": `wn-${w.id}`, tabindex: "-1", "data-win": w.id },
       h("header", { class: "wtitle" }, h("span", { class: "wicon" }, icon(w.icon || w.name, w.title)), w.titleEl, w.trustEl, w.busyEl,
         h("span", { class: "wbtns" }, w.bPop, w.bMin, w.bMax, w.bClose)),
@@ -165,9 +165,20 @@ const desk = (() => {
     const a = area();
     if (w.state === "max") w.rect = Geo.zoneRect("max", a);
     else if (w.state === "zone") w.rect = Geo.zoneRect(w.zone, a, gap());
-    else w.rect = Geo.clampRect(w.want || w.rect, a);
+    else w.rect = Geo.clampRect(w.temp && w.temp.base === w.want ? { ...w.want, w: w.temp.w, h: w.temp.h } : w.want || w.rect, a);
     place(w);
     w.el.hidden = !shown(w);
+  }
+
+  // A brain's `use` asks for a room of `size` (columns, rows) in the body of a window, or takes it back (null): a temporary size beside `want`, which stays the user's and is the
+  // only one saved. A drag, resize, snap or tile by the user puts a new `want` (or a state) in its place, which ends it; a window that cannot take it (docked, snapped, minimised, popped out) is left as it is.
+  function setRoom(w, size) {
+    w.temp = null;
+    if (size && w.kind === "app" && !w.docked && shown(w) && w.state === "normal") {
+      const m = room(w);
+      w.temp = { base: w.want, w: Math.ceil(size[0] * m.ch + w.rect.w - m.width) + 1, h: Math.ceil(size[1] * m.line + w.rect.h - m.height) + 1 };
+    }
+    fit(w);
   }
 
   // What the desktop says of the window's trust now ("web" or ""): every message about a window that is known has it.
@@ -337,7 +348,7 @@ const desk = (() => {
     if (e.button !== 0 || st.narrow || w.docked || e.target.closest("button")) return;
     const bar = e.currentTarget, a0 = el("desk").getBoundingClientRect();
     const from = { x: e.clientX, y: e.clientY };
-    let base = { ...w.rect }, moved = false, zone = "";
+    let base = { ...w.rect, ...(w.temp && w.temp.base === w.want && { w: w.want.w, h: w.want.h }) }, moved = false, zone = "";      // (a move takes the place only: the size of a brain's `use` is not the user's)
     bar.setPointerCapture(e.pointerId);
     const at = (ev) => ({ x: ev.clientX - a0.left, y: ev.clientY - a0.top });
     const move = (ev) => {
@@ -457,6 +468,7 @@ const desk = (() => {
     }
     if (had && (!document.activeElement || document.activeElement === document.body) && shown(w)) w.el.focus({ preventScroll: true });   // the row or button that had it is gone: the window keeps it
     fillLast(w);
+    atRest(w);
     paintDock();
   }
 
@@ -475,7 +487,7 @@ const desk = (() => {
 
   // The room of an app window's body in characters, for the app's `resized`: columns of a monospace character (at the size of a text block), rows of the line of a
   // text block, of the body less its padding and with its scroll bar's room kept (the app is to fit without one). Said when the window opens and when the size
-  // changes: at most once per animation frame, only when it differs from the last one said, and one request in flight at a time with only the newest size waiting.
+  // changes: at most once per animation frame, only when it differs from the last one said (`postNewest`). `ch`, `line`, `width` and `height` are in pixels.
   function room(w) {
     const b = w.body, cs = getComputedStyle(b), px = (k) => parseFloat(cs[k]) || 0;
     const probe = (cls, text) => {
@@ -488,27 +500,64 @@ const desk = (() => {
     };
     const ch = probe("textblock cells", "0".repeat(100)).width / 100, line = probe("textblock", "0").height;
     const width = b.offsetWidth - px("paddingLeft") - px("paddingRight"), height = b.offsetHeight - px("paddingTop") - px("paddingBottom");
-    return ch > 0 && line > 0 ? [Math.floor(width / ch + 1e-6), Math.floor(height / line + 1e-6)] : [0, 0];
+    return { ch, line, width, height, cols: ch > 0 ? Math.floor(width / ch + 1e-6) : 0, rows: line > 0 ? Math.floor(height / line + 1e-6) : 0 };
+  }
+
+  // One request of a kind for a window in flight at a time, the newest waiting: what is said meanwhile replaces what waits.
+  function postNewest(w, path, body) {
+    const q = ((w.posts ||= {})[path] ||= {});
+    q.next = body;
+    if (q.busy) return;
+    q.busy = true;
+    (async () => {
+      for (let b; (b = q.next); ) { q.next = null; try { await api(path, b); } catch (e) { note(e.message, true); } }
+      q.busy = false;
+    })();
   }
 
   function reportSize(w) {
     if (w.kind !== "app" || w.sizeFrame) return;
-    w.sizeFrame = requestAnimationFrame(async () => {
+    w.sizeFrame = requestAnimationFrame(() => {
       w.sizeFrame = 0;
       if (!wins.has(w.id) || !shown(w) || w.el.hidden) return;
-      const [cols, rows] = room(w);
+      const { cols, rows } = room(w);
       if (cols < 1 || rows < 1 || (w.told && w.told[0] === cols && w.told[1] === rows)) return;
       w.told = [cols, rows];
-      w.pending = w.told;
-      if (w.posting) return;
-      w.posting = true;
-      while (w.pending) {
-        const [c, r] = w.pending;
-        w.pending = null;
-        try { await api("/api/desk_size", { win: w.id, cols: c, rows: r }); } catch (e) { note(e.message, true); }
-      }
-      w.posting = false;
+      postNewest(w, "/api/desk_size", { win: w.id, cols, rows });
     });
+  }
+
+  // How the window was drawn (`Pane.facts`): each block's place and size in characters of `room` (nearest), the rows of it below the room (none for a table or tree with its header and a row in sight: it scrolls by itself) and the columns past the room's edge or cut by an ellipsis. Pixels decide: a block that ends within half a pixel of the body's end fits, one past it is at
+  // least one row out, so rounding never turns a fit into a fault or back. Null while a block is not laid out: no report is no "it fits".
+  function drawn(w) {
+    const m = room(w), g = w.grid.getBoundingClientRect(), blocks = [], rows = (px) => Math.round(px / m.line);
+    if (m.cols < 1 || m.rows < 1) return null;
+    for (const b of w.frame.blocks) {
+      if (b.type === "pane") continue;                                            // (a marker is not drawn)
+      const el = (w.views.get(b.id) || {}).el, r = el && el.getBoundingClientRect();
+      if (!r || r.width <= 0) return null;
+      const cs = getComputedStyle(el), flat = cs.overflowX === "visible", y = rows(r.top - g.top), h = Math.max(rows(r.height), 1);
+      const own = b.type === "table" || b.type === "tree";                       // (it scrolls by itself, as in the terminal: it is out of sight only with less than its header and a row in sight)
+      const bad = own ? Math.min(h, m.rows - y) < Math.min(h, 2) : r.bottom - g.top > m.height + 0.5;
+      const end = bad ? Math.max(y + h, m.rows + 1) : Math.min(y + h, m.rows), x = Math.floor((r.left - g.left) / m.ch + 1e-6);
+      const right = r.left + (flat ? Math.max(el.scrollWidth, el.offsetWidth) : el.offsetWidth);      // (a table scrolls sideways by itself, a picture row runs out)
+      const clipped = Math.max(0, ...[...el.querySelectorAll(".ml, .tl")].map((n) => n.scrollWidth - n.clientWidth));      // (the labels of a meter and a tree end in an ellipsis)
+      blocks.push({ id: b.id, x, y, w: Math.floor(r.width / m.ch + 1e-6), h: Math.max(end - y, 0), out: Math.max(Math.min(end - y, end - m.rows), 0),
+        cut: Math.max(Math.ceil((right - g.left - m.width - 0.5) / m.ch - 1e-6), Math.ceil((clipped - 0.5) / m.ch - 1e-6), 0) });
+    }
+    return { cols: m.cols, rows: m.rows, need: Math.max(0, ...blocks.map((b) => b.y + b.h)), blocks };
+  }
+
+  // Said 0.1 s after the last frame or size (as the terminal does, `Pane.at_rest`), so an app that ticks fast is not measured; not of a frame that waits to be drawn (the page
+  // is in the background), nor of a window that is minimised or popped out (the pop-out page says it of its own).
+  function atRest(w) {
+    clearTimeout(w.rest);
+    if (w.kind !== "app") return;
+    w.rest = setTimeout(() => {
+      if (!wins.has(w.id) || !shown(w) || w.el.hidden || w.dirty || document.hidden || !w.frame) return;
+      const d = drawn(w);
+      if (d) postNewest(w, "/api/desk_drew", { win: w.id, rev: w.rev, ...d });
+    }, 100);
   }
 
   // ---- messages --------------------------------------------------------------------------------------------------------------------
@@ -582,6 +631,7 @@ const desk = (() => {
     switch (m.type) {
       case "open": openWin(m.win, false); break;
       case "frame": { const w = wins.get(m.win); if (w) { setTrust(w, m.trust ?? w.trust); frameIn(w, m.frame); } break; }
+      case "room": { const w = wins.get(m.win); if (w) setRoom(w, m.size); break; }
       case "close": closeWin(m.win); break;
       case "busy": busyIn(m, false); break;
       case "config": configIn(m); break;
@@ -608,7 +658,7 @@ const desk = (() => {
       for (const rec of d.windows) {
         if (st.popped && rec.win !== st.popped) continue;
         const w = wins.get(rec.win);
-        if (w) { setTrust(w, rec.trust || ""); frameIn(w, rec.frame); } else openWin(rec, true);
+        if (w) { setTrust(w, rec.trust || ""); frameIn(w, rec.frame); if (w.temp) setRoom(w, null); } else openWin(rec, true);
       }
       if (st.popped && !wins.has(st.popped)) { goneNote("This window is not open any more."); return; }
       applyLayout();

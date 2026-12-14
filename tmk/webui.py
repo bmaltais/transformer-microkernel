@@ -74,6 +74,9 @@ FRAME_HEAD = ('<!doctype html><meta charset="utf-8"><script>window.tmk={call:fun
               'for(var n of["RTCPeerConnection","webkitRTCPeerConnection"])Object.defineProperty(window,n,{value:undefined})</script>')
 
 
+_DREW = {"id", "x", "y", "w", "h", "out", "cut"}
+
+
 class HTTPError(Exception):
     def __init__(self, code, why):
         super().__init__(why)
@@ -192,12 +195,14 @@ class WebUI:
         c = _Client(popout)
         with self._lock:
             self._clients.append(c)
+            self.desk and self.desk.drawers(1)      # a page that is open can draw: a brain's change of an app waits for its report
         return c
 
     def _drop_client(self, c):
         with self._lock:
             if c in self._clients:
                 self._clients.remove(c)
+                self.desk and self.desk.drawers(-1)
 
     # ---- pop-outs: the slot of the desktop is held by the pop-out's event stream ---------------------------------------------------
     def popout_open(self, win):
@@ -674,6 +679,23 @@ class _Handler(BaseHTTPRequestHandler):
         self._json({"ok": True})
 
     api_desk_size.method = "POST"
+
+    def api_desk_drew(self, body):
+        """How the page drew a window: whole numbers and the ids of the frame's blocks, nothing else (a block's type is the frame's own); only for its newest frame."""
+        desk, blocks = self._desk(), body.get("blocks")
+        if set(body) != {"win", "rev", "cols", "rows", "need", "blocks"} or not isinstance(blocks, list) or not all(isinstance(b, dict) and set(b) == _DREW for b in blocks):
+            raise HTTPError(400, "A report is win, rev, cols, rows, need and blocks of id, x, y, w, h, out and cut.")
+        if not all(type(n) is int and 0 <= n <= top for top, n in [(10**9, body["rev"]), (10**6, body["need"]), *((10**6, n) for b in blocks for n in b.values())]) or not all(type(body[k]) is int and 1 <= body[k] <= SIZE_MAX for k in ("cols", "rows")):
+            raise HTTPError(400, f"The numbers of a report are whole numbers from 0 to 1000000 (rev to 1000000000, cols and rows from 1 to {SIZE_MAX}).")
+        win, frame = self._win(body), desk.frame_of(self._win(body))
+        if frame is not None and frame["rev"] == body["rev"]:      # (one for a frame that is gone is of no use)
+            types = {b["id"]: b["type"] for b in frame["blocks"] if b["type"] != "pane"}
+            if sorted(types) != sorted(b["id"] for b in blocks):
+                raise HTTPError(400, "blocks must be the blocks of the frame.")
+            desk.drew(win, body["rev"], {**body, "blocks": [{**b, "type": types[b["id"]]} for b in blocks]})
+        self._json({"ok": True})
+
+    api_desk_drew.method = "POST"
 
     def api_desk_popout(self, body):
         win = self._win(body)

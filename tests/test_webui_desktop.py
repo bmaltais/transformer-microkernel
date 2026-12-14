@@ -66,7 +66,7 @@ def test_without_a_desktop_the_page_has_no_windows_and_the_desk_endpoints_say_so
     ui = webui.WebUI(fake, port=0).start()
     try:
         assert get(ui, "/api/desk")[2] == {"desktop": False}
-        for name in ("desk_open", "desk_close", "desk_event", "desk_size", "desk_layout", "desk_undo"):
+        for name in ("desk_open", "desk_close", "desk_event", "desk_size", "desk_drew", "desk_layout", "desk_undo"):
             assert post(ui, name, {"name": "calc", "win": "w1", "rev": 1, "block": 0, "web": "split"})[0] == 404
         st = get(ui, "/api/state")[2]
         assert st["theme"] == "" and st["look"] == {"stamp": ""}
@@ -139,6 +139,56 @@ def test_the_act_of_an_event_is_click_open_or_toggle_or_absent_reaches_the_app_a
     assert log()[5:] == [["flip", "t"], ["pick", "t"]]                                                  # (a tree is not opened)
 
 
+# ---- how the page drew a window (#80, slice C1): whole numbers and the ids of the frame's blocks ---------------------------------------------
+def drew_body(w, wid, **kw):
+    frame = w.win(wid)["frame"]
+    blocks = [{"id": b["id"], "x": 0, "y": n, "w": 10, "h": 1, "out": 0, "cut": 0} for n, b in enumerate(b for b in frame["blocks"] if b["type"] != "pane")]
+    return {"win": wid, "rev": frame["rev"], "cols": 40, "rows": 12, "need": len(blocks), "blocks": blocks, **kw}
+
+
+def test_a_report_of_the_page_is_numbers_and_the_ids_of_the_frame_and_its_types_are_the_frames_own(site):
+    w, ui = site
+    wid = w.desk.open("calc")
+    body = drew_body(w, wid)
+    first = body["blocks"][0]
+    assert post(ui, "desk_drew", body)[0] == 200
+    report = w.desk.seen("calc")[0]
+    assert report["cols"] == 40 and [b["type"] for b in report["blocks"]] == [b["type"] for b in w.win(wid)["frame"]["blocks"]]
+    bad = [{**body, "x": 1}, {k: v for k, v in body.items() if k != "need"}, {**body, "rev": True}, {**body, "cols": 0}, {**body, "rows": 1001}, {**body, "need": -1}, {**body, "need": "5"},
+           {**body, "win": "w1;"}, {**body, "blocks": "x"}, {**body, "blocks": [5]}, {**body, "blocks": body["blocks"][:-1]}, {**body, "blocks": [*body["blocks"], {**first, "id": 99}]},
+           {**body, "blocks": [{**first, "type": "text"}, *body["blocks"][1:]]}, {**body, "blocks": [{**first, "cut": 1.5}, *body["blocks"][1:]]},
+           {**body, "blocks": [{**first, "out": "1"}, *body["blocks"][1:]]}, {**body, "blocks": [{**first, "h": None}, *body["blocks"][1:]]}, {**body, "blocks": [{**first, "y": 10**7}, *body["blocks"][1:]]}]
+    for one in bad:
+        assert post(ui, "desk_drew", one)[0] == 400, one
+    assert w.desk.seen("calc")[0] is report                                              # none of them was taken
+    assert post(ui, "desk_drew", {**body, "rev": body["rev"] + 1, "cols": 41})[0] == 200 and w.desk.seen("calc")[0] is report     # not the newest frame: nothing to say
+    assert post(ui, "desk_drew", {**body, "win": "w99"})[0] == 200                       # a window that is gone: ignored, like an event for one
+    w.desk.drew(wid, body["rev"], {**report, "cols": 99})                                # the terminal says it too: the newest report counts
+    assert w.desk.seen("calc")[0]["cols"] == 99
+    assert post(ui, "desk_drew", {**body, "cols": 42})[0] == 200 and w.desk.seen("calc")[0]["cols"] == 42
+    assert post(ui, "desk_drew", {**body, "rev": 10**9})[0] == 200 and post(ui, "desk_drew", {**body, "rev": 10**9 + 1})[0] == 400      # a rev up to 10**9, as the other endpoints take it
+
+
+def test_a_brain_waits_for_a_drawing_only_while_a_page_with_an_open_stream_is_there(site):
+    w, ui = site
+    w.desk.open("calc")
+
+    def wait():
+        start = time.monotonic()
+        assert w.desk.seen("calc", 1)[0] is None
+        return time.monotonic() - start
+    assert wait() < 0.3                                                                  # no page: no wait
+    s = SSE(ui)
+    try:
+        assert 0.9 < wait() < 2                                                          # a page that may draw: the wait
+    finally:
+        s.close()
+    end = time.monotonic() + 3
+    while wait() > 0.3 and time.monotonic() < end:                                       # the stream is gone: no wait again
+        pass
+    assert wait() < 0.3
+
+
 # ---- what a page may send: only ids, indexes, keys and plain values -----------------------------------------------------------------------
 BAD = [
     ("desk_open", {}), ("desk_open", {"name": 5}), ("desk_open", {"name": "calc; rm x"}), ("desk_open", {"name": "Calc"}), ("desk_open", {"name": "pin:"}),
@@ -177,7 +227,7 @@ def test_a_malformed_request_is_a_400_and_changes_nothing(site, name, body):
 
 def test_the_desk_endpoints_need_the_token_and_the_origin(site):
     _, ui = site
-    for name in ("desk_open", "desk_event", "desk_layout", "desk_style", "desk_key", "desk_remove", "desk_undo", "desk_popout", "desk_fault", "desk_close", "desk_size"):
+    for name in ("desk_open", "desk_event", "desk_layout", "desk_style", "desk_key", "desk_remove", "desk_undo", "desk_popout", "desk_fault", "desk_close", "desk_size", "desk_drew"):
         assert post(ui, name, {}, token=False)[0] == 401
         assert post(ui, name, {}, token="wrong")[0] == 401
         assert post(ui, name, {}, headers={"Origin": "http://evil.example"})[0] == 403

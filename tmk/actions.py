@@ -37,7 +37,7 @@ from .ui_schema import UIError, validate_payload
 from .uilayer import APP_NAME
 
 MAX_ACTIONS = 8
-USE_LINES, USE_CHARS = 20, 300      # a `use` has at most this many lines, each this long
+USE_LINES, USE_CHARS = 20, 500      # a `use` has at most this many lines, each this long (checked when it runs, `Cockpit._do_use`: a bad one fails that action alone)
 MAX_CMD = 500           # kernel ARGCAP is 512
 MAX_SOURCE = FCAP - 1     # a kernel file holds FCAP bytes
 MAX_DOC = 64 * 1024
@@ -127,10 +127,7 @@ def validate(raw) -> Action:
     elif kind in UI_KINDS:
         _ui_action(kind, args)
     if kind == "use":
-        do = [raw.get("do")] if isinstance(raw.get("do"), str) else raw.get("do")
-        if not (isinstance(do, list) and 0 < len(do) <= USE_LINES and all(isinstance(x, str) and x.strip() and len(x) <= USE_CHARS for x in do)):
-            raise ActionError(f"use: 'do' is a line or a list of 1 to {USE_LINES} lines, each of at most {USE_CHARS} characters: `input` or `input | expected`")
-        args["do"] = do
+        args["do"] = [raw["do"]] if isinstance(raw.get("do"), str) else raw.get("do")      # (any JSON value: `Cockpit._do_use` checks it, so a bad one does not void the answer beside it)
     return Action(kind, args)
 
 

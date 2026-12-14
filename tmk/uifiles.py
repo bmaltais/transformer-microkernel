@@ -18,7 +18,7 @@ def _runs(text):
     return RUN.sub(lambda m: f"{m[1] if m[1] != ' ' else '_'} x{len(m[0])}", text)
 
 
-def _rows(b):
+def rows(b):
     """The lines of one frame block, as the terminal writes them."""
     t = b.get("type")
     if t in ("text", "display"):
@@ -45,13 +45,13 @@ def screen(frame, only=None):
     blocks = [b for b in frame["blocks"] if b["type"] != "pane" and (only is None or b["id"] == only)]
     if only is not None and not blocks:
         return None
-    text = _runs("\n".join(line for b in blocks for line in "\n".join(map(str, _rows(b))).split("\n")))
+    text = _runs("\n".join(line for b in blocks for line in "\n".join(map(str, rows(b))).split("\n")))
     return text if len(text) <= SCREEN_MAX else text[:SCREEN_MAX] + f"\n(cut: {len(text)} characters)"
 
 
 def _said(report, error):
     """The one place that words what is wrong with a drawing, for `problems` and `layout`: (the error line, {block id: [what is wrong with it]}); a table or tree that
-    scrolls by itself reports no `out`."""
+    scrolls by itself, with its header and a row in sight, reports no `out`."""
     wrong = {b["id"]: [*([f"{b['out']} of {b['h']} rows out of sight"] if b["out"] else []), *([f"{b['cut']} columns cut off"] if b["cut"] else [])]
              for b in (report or {}).get("blocks", ())}
     return ([f"error: {error}"] if error else []), wrong

@@ -550,3 +550,10 @@ def test_a_bar_inside_a_word_is_no_bar_and_two_buttons_of_one_name_are_told():
     assert run_tests(defn, "[A|B] | 1\n[A|B] [A|B] | 2\n")[1] == []
     defn["view"][1]["items"].append(go)
     assert run_tests(defn, "[Go] | 1\n")[1] == ["tests.spec line 1: [Go]: there are 2 buttons with that name: a word cannot say which"]
+
+def test_a_part_may_be_what_a_person_reads_in_a_button_a_field_or_a_meter_not_only_in_a_text():
+    defn = {"title": "Dice", "on": {"go": {"do": []}}, "state": {"n": 3},
+            "view": [{"type": "buttons", "items": [{"label": "Roll 3d6", "on_click": {"on": "go"}}, {"label": "Reset", "on_click": {"on": "go"}}]},
+                     {"type": "form", "fields": [{"name": "who", "value": "Ada"}], "submit": {"on": "go"}, "submit_label": "Send"}, {"type": "meters", "items": [{"label": "Memory", "value": 0.5}]}]}
+    assert run_tests(defn, " | ~ Roll 3d6\n | ~ Reset\n | ~ who: Ada\n | ~ Send\n | ~ Memory\n") == (5, [])
+    assert "expected a text with 'Roll 4d6'" in run_tests(defn, " | ~ Roll 4d6\n")[1][0]

@@ -15,9 +15,10 @@ from test_desktop_cockpit import texts, web_page
 from test_see_window import world  # noqa: F401
 
 from tmk import appspec, uifiles
-from tmk.actions import ActionError, validate
+from tmk.actions import validate
 from tmk.brainservice import Reply
 from tmk.cockpit import Quiet
+from tmk.gate import Gate
 from tmk.security import Trust
 
 # A window with a clock (`tick`), a button that arms a question for the clock, buttons that run a line, open an app, close the window, read and then ask, and a size.
@@ -160,7 +161,7 @@ def test_a_cancel_is_looked_for_between_words_and_a_size_needs_a_size_to_go_back
 
 
 def test_the_window_is_free_again_when_putting_the_size_back_fails(world):  # noqa: F811
-    w = life_world(world, FakeBrain("b", []))
+    w = life_world(world, FakeBrain("b", []), frontend=False)      # (no frontend draws: the app is told a size and nothing else)
     w.desk.resize(w.wid, 66, 35)
     calls, real = [], inst(w).resized
 
@@ -212,16 +213,15 @@ def test_fits_comes_from_the_report_of_the_terminal_in_the_words_of_the_app_acti
     v.desk.resize(v.wid, 66, 35)
     with v.desk.using("life", Trust.MODEL, lambda s: None) as win:
         assert appspec.play_lines(win, ["[Pause] | fits", "fits"], win.wait) == (2, 2, [])
-        assert "cannot be known here" in appspec.play_lines(win, ["{size 40x20} | fits"], win.wait)[2][0]      # the window was not resized
     u = life_world(world, FakeBrain("b", []), frontend=False)
+    u.desk.resize(u.wid, 66, 35)
     with u.desk.using("life", Trust.MODEL, lambda s: None) as win:
         assert "cannot be known here" in appspec.play_lines(win, ["[Pause] | fits"], win.wait)[2][0]       # no report: the browser
+        assert "cannot be known here: {size} told the app a size" in appspec.play_lines(win, ["{size 40x20} | fits"], win.wait)[2][0]      # and none draws it at that size
 
 
 def test_twenty_lines_are_allowed_and_lines_with_no_expected_side_are_setup_when_another_has_one(world):  # noqa: F811
     assert validate(use(*["[Pause]"] * 20)).args["do"] == ["[Pause]"] * 20
-    with pytest.raises(ActionError, match="1 to 20 lines"):
-        validate(use(*["[Pause]"] * 21))
     brain = FakeBrain("b", [reply(use("wait 1", "[Arm] wait 1", "[Pause] wait 1 | ~ running"))])
     w = life_world(world, brain)
     assert w.ck.submit("test the life window")["ok"] and len(brain.calls) == 1 and said(w) == ["use life: 1 of 1 as expected; would: ask late question"]      # nothing quoted, no round
@@ -274,7 +274,7 @@ def test_a_line_with_no_expected_side_tells_what_changed_and_asks_for_a_round_an
 
 
 def test_the_size_is_told_to_the_app_and_comes_back_a_real_wait_ends_at_ctrl_c_and_the_users_hand_works_during_it(world):  # noqa: F811
-    w = life_world(world, FakeBrain("b", [reply(use("{size 40x20} wait 10"))]))
+    w = life_world(world, FakeBrain("b", [reply(use("{size 40x20} wait 10"))]), frontend=False)
     del w.ck._pause                                                                      # the real wait of the turn
     w.desk.resize(w.wid, 66, 35)
     assert inst(w).size == (66, 35) and "cols 66" in w.text(w.wid)
@@ -322,15 +322,26 @@ def test_in_the_real_terminal_the_pane_shows_what_the_use_did_and_the_size_it_ha
                     p = pane(tui, "go")
                     cols, rows = p.room()
                     await until(pilot, lambda: p.told == (cols, rows) and f" {cols}" in p.frame["blocks"][0]["text"], "the size told")
-                    with w.desk.using("go", Trust.MODEL, lambda s: None) as win:
-                        got = await asyncio.to_thread(appspec.play_lines, win, ["{size 20x10} | ~ 0 20", "[Go] | ~ 1 20"], win.wait)
-                    assert got == (2, 2, [])
+                    def play(*lines):      # (on a thread of its own: the pane answers a size on the loop's)
+                        with w.desk.using("go", Trust.MODEL, lambda s: None) as win:
+                            return appspec.play_lines(win, list(lines), win.wait)
+                    assert await asyncio.to_thread(play, "{size 30x8} | ~ 0 30", "[Go] | ~ 1 30") == (2, 2, [])
                     await until(pilot, lambda: p.frame["blocks"][0]["text"] == f"1 {cols}", "the pane back at its size")
                     await settle(pilot, 0.2)
                     assert p.room() == (cols, rows) and p.frame["blocks"][0]["text"] == f"1 {cols}"
-                    with w.desk.using("go", Trust.MODEL, lambda s: None) as win:      # `fits` is of the window after the click, not of the one before it
-                        right, of, wrong = await asyncio.to_thread(appspec.play_lines, win, ["[Go] | fits", "[Grow] | fits"], win.wait)
+                    right, of, wrong = await asyncio.to_thread(play, "[Go] | fits", "[Grow] | fits")      # `fits` is of the window after the click, not of the one before it
                     assert (right, of) == (1, 2) and "line 2:" in wrong[0] and "out of sight" in wrong[0], wrong
             run(go())
         finally:
             w.ck.close()
+
+
+@pytest.mark.parametrize("do", [["[Pause]"] * 21, ["x" * 501], [5], "", {"a": 1}, None, [[1, 2]], []])
+def test_a_use_that_is_badly_formed_fails_alone_and_the_app_made_beside_it_stays(world, do):  # noqa: F811
+    made = {"kind": "app", "name": "dice", "def": {"title": "D", "view": [{"type": "text", "text": "hi"}]}}
+    brain = FakeBrain("b", [reply(made, {"kind": "use", "name": "dice", "do": do}), reply(say="ok")])
+    w = life_world(world, brain)
+    action = validate({"kind": "use", "name": "dice", "do": do})      # (a bad `do` is no bad answer)
+    assert "app dice" in Gate.describe(action)
+    assert w.ck.submit("make dice and test it")["ok"]
+    assert "dice" in w.desk.ui.apps() and "use: 'do' is a line or a list of 1 to 20 lines, each of at most 500 characters" in brain.calls[1][1]

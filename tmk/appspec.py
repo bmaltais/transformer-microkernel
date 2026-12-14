@@ -9,7 +9,7 @@ file holds keys of that definition under their own names, and `apps.validate_app
 load() reads a folder, compiles it and checks all of it: what the app does against what it says it needs, that against the policy, and its tests. It
 writes nothing and runs nothing outside (the effects of a test are compared, never carried out). `[permissions] hosts` goes into the definition as `hosts`
 only when the app asks (`ask = true`): one that does not has no use for it. A test opens the app with its `at: open` triggers; its input words are [Button], (field=value),
-<answer> (to the last quiet read or request), {click ID} {open ID} {toggle ID} (a table row or a tree item, by its hidden id), {size 60x20} (the body of the window is that many columns and rows: `resized` runs),
+<answer> (to the last quiet read or request), {click ID} {open ID} {toggle ID} (a table row or a tree item, by its hidden id), {size 60x20} (the body of the window is that many columns and rows: in an open window a temporary size, `resized` runs),
 `fail` (the last request fails), `every` (the timers are due), `tick`, `wait SECONDS` (the clock ticks that long) and a key. A test sends no size unless it says so. A brain's `use` fires the same words at an open window (`play_lines`), and has `fits` too. The typed line `:app DIR` installs the result;
 `python -m tmk.appspec DIR` only checks. The permissions are a reader's summary and an early answer: what a running app does is still judged line
 by line, with the real values, by `Gate.judge`."""
@@ -27,6 +27,7 @@ from pathlib import Path
 
 from . import apps as A
 from . import policy as P
+from . import uifiles
 from .netaccess import MAX_APP_HOSTS, clean_host
 from .ui_schema import slots
 
@@ -317,7 +318,7 @@ def _broken(frame) -> str:
 
 
 def _expect(app, effects, expected) -> str:
-    """"" when the window now, and the effects of the last word, are what the expected side says: `! run CMD`, `~ part of a text`, `fits` (in a `use`), or the main text."""
+    """"" when the window now, and the effects of the last word, are what the expected side says: `! run CMD`, `~ part of what a person reads in the window` (a text, a label, a field, a meter, a row), `fits` (in a `use`), or the main text."""
     frame = app.frame()
     if frame["error"]:
         return _broken(frame)
@@ -328,8 +329,7 @@ def _expect(app, effects, expected) -> str:
         return "" if expected[2:].strip() in done else f"expected the app to {expected[2:].strip()!r}, it did {', '.join(map(repr, done)) or 'nothing'}"
     texts = [b for b in frame["blocks"] if b["type"] in ("display", "text")]
     if expected.startswith("~ "):
-        shown = [frame["title"], *(b[k] for b in texts for k in ("text", "sub") if b.get(k)), *(str(c) for b in frame["blocks"] if b["type"] == "table" for r in b["rows"] for c in r),
-                 *(it["label"] for b in frame["blocks"] if b["type"] == "tree" for it in b["items"])]      # (what a table and a tree show, so a test can see a row appear)
+        shown = [frame["title"], *(str(x) for b in frame["blocks"] if b["type"] != "pane" for x in uifiles.rows(b))]      # (what a person reads: texts, labels of buttons, fields, meters, rows of a table or tree)
         return "" if any(expected[2:].strip() in s for s in shown) else f"expected a text with {expected[2:].strip()!r}, the window shows {str(shown)[:300]}"
     main = next((b["text"] for b in sorted(texts, key=lambda b: b["type"] != "display")), None)
     return "" if main == expected else f"expected {expected!r}, got {main!r}"
@@ -362,12 +362,19 @@ def _click(app, frame, label):
     return app.event(frame["rev"], block=found[0][0]["id"], item=found[0][1]), ""
 
 
+class Cant(ValueError):
+    """The open window cannot have the room a `{size}` asked for: the word fails, the lines after it go on."""
+
+
 def _size(app, text):
-    """`{size 60x20}`: the window's body is that many columns and rows, as the frontend would say (the instance runs `resized`, unless it ran with this size already)."""
+    """`{size 60x20}`: the window's body is that many columns and rows, as the frontend would say (the instance runs `resized`, unless it ran with this size already); an open window is really given that room (`_Using.resized`), or the line says why not."""
     m = re.fullmatch(r"([0-9]{1,4})x([0-9]{1,4})", text.strip())
     if not m or not all(1 <= int(n) <= A.SIZE_MAX for n in m.groups()):
         return [], f"is {{size COLSxROWS}} with each from 1 to {A.SIZE_MAX}, such as {{size 60x20}}"
-    return app.resized(int(m[1]), int(m[2])), ""
+    try:
+        return app.resized(int(m[1]), int(m[2])), ""
+    except Cant as e:
+        return [], str(e)
 
 
 def _row(app, frame, word):

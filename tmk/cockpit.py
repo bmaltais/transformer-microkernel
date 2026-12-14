@@ -63,7 +63,7 @@ from . import apps as appdefs
 from . import appspec, composer, dialect, introspect, packs, ui_schema, uifiles
 from . import netaccess as NA
 from . import policy as P
-from .actions import TOOL_NAME, UI_KINDS, Action, parse_reply
+from .actions import TOOL_NAME, UI_KINDS, USE_CHARS, USE_LINES, Action, parse_reply
 from .assoc import distinctive, looks_like_secret, mentions, order_by_relevance, words
 from .brainlog import REQUEST, shown
 from .brains import TRANSPORT, BrainError, classify_task
@@ -280,7 +280,7 @@ If an action fails you get the exact error, and what already ran, which you must
 
 APP_ACTIONS = """ {"kind":"app","name":"tally","def":{...}}                  make or replace an app of the desktop (a window that is data) and open it; see Apps below. Only on a line the user typed
  {"kind":"app","name":"tally","set":{"window.h":700,"view.1.columns":24}}   change a part of an app: paths and new values (null takes a key out)
- {"kind":"use","name":"tally","do":["[Pause] wait 1 | ~ paused"]}   work the window of an app the user named or you made: [Button] (field=v) {click ID} key {size WxH} wait S | text, ~ part, ! run CMD, fits. No | shows changes. A wrong line asks again by itself: no "more". What it would run, ask or open is named only
+ {"kind":"use","name":"tally","do":["[Pause] wait 1 | ~ paused","{size 40x20} | fits"]}   work the window of an app the user named or you made: [Button] (field=v) {click ID} key {size WxH} wait S | text, ~ part, ! run CMD, fits. No | shows changes. A wrong line asks again: no "more". What it would run, ask or open is named only
  {"kind":"remove_app","name":"tally"}                        remove an app, with its keys
  {"kind":"open_app","name":"tally"}                          open an app that is installed
  {"kind":"desk","set":{"keys":{"f6":"app:tally"}}}           change the function keys (f2 to f9: app:NAME, pin:NAME, none; null puts one back), the layout or what opens at start
@@ -2274,6 +2274,8 @@ class Cockpit:
         """The words of tests.spec worked on the window of an app this turn may see (`appspec.play_lines`). All expected lines right: one short line, no new round; a wrong
         line asks for a round by itself. A line with no expected side is setup, unless none has one: then it shows what changed (400 characters) and asks for a round. State,
         size and quiet reads are for real; a visible line, a question, an app to open or a close is named ("would: ..."), never made, also from the clock during a `wait`."""
+        if not (isinstance(do, list) and 0 < len(do) <= USE_LINES and all(isinstance(x, str) and x.strip() and len(x) <= USE_CHARS for x in do)):      # (here, not in `validate`: the app made beside it stays)
+            raise _Fail(f"use: 'do' is a line or a list of 1 to {USE_LINES} lines, each of at most {USE_CHARS} characters: `input` or `input | expected`")
         if name not in self._seeing():
             raise _Fail(f"use: no open window of {name} that you may use: the user's line must name the app, or you make it in this turn")
         try:

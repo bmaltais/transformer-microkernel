@@ -1,6 +1,7 @@
 """An app's `resized` in the terminal (tmk/tui_windows.py): the real Tui and Desktop, offscreen. The numbers an app is told are compared with the
 window's own region on screen, not with the code that measures them."""
 import os
+import re
 import sys
 import threading
 
@@ -13,7 +14,8 @@ import test_tui_windows
 from test_tui import run, until
 from test_tui_windows import desktop, pane, settle
 
-from tmk import tui_windows
+from tmk import appspec, tui_windows
+from tmk.security import Trust
 
 world = test_tui_windows.world      # the fixture of the terminal's window tests
 
@@ -103,4 +105,102 @@ def test_a_text_of_block_elements_keeps_its_rows_touching_and_is_cut_not_wrapped
             first, below = p.widgets[0], p.widgets[1]
             assert p.grid.size.width < 24 and first.region.height == 3        # three rows although each is wider than the window: cut, not wrapped
             assert below.region.y == first.region.y + 3                       # the next block follows at once
+    run(go())
+
+
+# ---- a brain's `{size}` in a `use` (Desk.room) --------------------------------------------------------------------------------------
+class Using:
+    """A `use` of the window on a thread of its own (the screen answers on the loop's): `play` the lines, then hold the window until `release`."""
+
+    def __init__(self, w, *lines, name="s"):
+        self.w, self.name, self.lines, self.mid, self.go, self.got = w, name, lines, threading.Event(), threading.Event(), None
+        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.thread.start()
+
+    def run(self):
+        with self.w.desk.using(self.name, Trust.MODEL, lambda s: None) as win:
+            self.got = appspec.play_lines(win, list(self.lines), win.wait)
+            self.mid.set()
+            self.go.wait(5)
+
+    async def release(self, pilot):
+        self.go.set()
+        while self.thread.is_alive():
+            await pilot.pause(0.05)
+
+
+def test_a_size_in_a_use_makes_the_room_in_the_pane_and_the_users_own_comes_back_with_nothing_saved(world):
+    w = world()
+    w.desk.put_app("s", sized(), "user")
+    w.desk.open("s")
+
+    async def go():
+        async with desktop(w, size=(150, 50)) as (app, pilot):
+            p = pane(app, "s")
+            await until(pilot, lambda: told(w)[2] == 1, "the first size")
+            first, geo = told(w)[:2], tui_windows.replace(app.desk.geo[p.wid])
+            use = Using(w, "{size 30x8} | ~ 30x8", "{size 30x8} | fits")
+            await until(pilot, use.mid.is_set, "the use")
+            assert use.got == (2, 2, []) and inner(p) == (30, 8) and told(w)[:2] == (30, 8)      # the window really is that size, and the app heard it from the screen
+            assert app.desk.geo[p.wid] == geo                                                        # the user's own place and size are not touched
+            await use.release(pilot)
+            await until(pilot, lambda: told(w)[:2] == first, "the user's size back")
+            await settle(pilot, 0.1)
+            assert inner(p) == first and app.desk.geo[p.wid] == geo and not app.desk.temp
+    run(go())
+
+
+def test_a_room_the_screen_cannot_give_fails_the_line_and_a_move_by_the_user_ends_it(world):
+    w = world()
+    w.desk.put_app("s", sized(), "user")
+    w.desk.open("s")
+
+    async def go():
+        async with desktop(w, size=(150, 50)) as (app, pilot):
+            p = pane(app, "s")
+            await until(pilot, lambda: told(w)[2] == 1, "the first size")
+            use = Using(w, "{size 300x80} | fits", "{size 30x8} | ~ 30x8")
+            await until(pilot, use.mid.is_set, "the use")
+            assert use.got[:2] == (1, 2) and re.fullmatch(r"line 1: \{size 300x80\}: cannot be 300x80 here: the window gets \d+x\d+", use.got[2][0])
+            x, y, bw, bh = app.desk.shown(p.wid)
+            app.desk.place(p, (x + 1, y + 1, bw + 4, bh + 2))      # the user drags a corner: this is their size now
+            await settle(pilot, 0.3)
+            assert inner(p) == (34, 10) and told(w)[:2] == (34, 10)      # while the use still holds the window: the room it asked for is gone
+            await use.release(pilot)
+            await settle(pilot, 0.2)
+            assert inner(p) == (34, 10) and told(w)[:2] == (34, 10) and not app.desk.temp
+    run(go())
+
+
+def test_a_move_by_the_users_hand_in_a_use_keeps_their_size_and_a_table_with_less_than_a_header_and_a_row_in_sight_is_out(world):
+    shelf = {"title": "Shelf", "window": {"w": 400, "h": 300}, "view": [*[{"type": "text", "text": f"line {i}"} for i in range(3)],
+                                                                            {"type": "table", "columns": ["a"], "rows": [{"id": str(i), "cells": [f"row {i}"]} for i in range(9)]}]}
+    gauge = {"title": "Gauge", "window": {"w": 160, "h": 160}, "view": [{"type": "meters", "items": [{"label": "A meter label that is far too long to show", "value": 0.5, "text": "50%"}]}]}
+    w = world()
+    for name, app in (("s", sized()), ("shelf", shelf), ("gauge", gauge)):
+        w.desk.put_app(name, app, "user")
+        w.desk.open(name)
+
+    async def go():
+        async with desktop(w, size=(150, 50)) as (app, pilot):
+            p = pane(app, "s")
+            await until(pilot, lambda: told(w)[2] == 1, "the first size")
+            geo = tui_windows.replace(app.desk.geo[p.wid])
+            use = Using(w, "{size 30x8}")
+            await until(pilot, use.mid.is_set, "the use")
+            r = p.region
+            await pilot.mouse_down(offset=(r.x + 3, r.y))      # the user moves the window by its title bar
+            await pilot.hover(offset=(r.x + 8, r.y + 2))
+            await pilot.mouse_up(offset=(r.x + 8, r.y + 2))
+            await settle(pilot, 0.2)
+            await use.release(pilot)
+            await settle(pilot, 0.3)
+            now = app.desk.geo[p.wid]
+            assert (now.w, now.h) == (geo.w, geo.h) and (now.x, now.y) != (geo.x, geo.y)      # the place is theirs, the size is not the brain's
+            for name, line, says in (("shelf", "{size 30x4} | fits", ["rows out of sight"]), ("shelf", "{size 30x5} | fits", []), ("gauge", "{size 20x4} | fits", ["columns cut off"])):
+                use = Using(w, line, name=name)
+                await until(pilot, use.mid.is_set, line)
+                got = use.got[2]
+                assert all(any(t in x for x in got) for t in says) and bool(got) == bool(says), (name, line, got)
+                await use.release(pilot)
     run(go())
