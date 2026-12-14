@@ -942,7 +942,7 @@ class Cockpit:
 
     def _app_line(self, text):
         """The app that this line opens by its name alone ("aitop", "open life"), or None. A command of the same name goes first, unless the line says open or launch."""
-        m = _OPEN_LINE.fullmatch(text) if self.desktop is not None and not self._asked else None
+        m = _OPEN_LINE.fullmatch(text.lower()) if self.desktop is not None and not self._asked else None
         if m is None or not m[1] and m[2] in self.runtime.commands():
             return None
         return m[2] if any(a["name"] == m[2] for a in self.desktop.apps()) else None
@@ -1606,7 +1606,7 @@ class Cockpit:
         if reply is None:
             return self.gate.scrub(ans.problem), False, None
         trust = min(Trust.MODEL, self._turn_low)               # what a brain says is at most its own, and at most the lowest prompt of this turn
-        if self._typed and self._trust >= Trust.MODEL and self._clear_would_help() and self._would_hold(reply.actions, trust):
+        if self._stale() and self._would_hold(reply.actions, trust):
             raise _Stale
         if reply.say:
             self._emit("say", trust=trust, text=reply.say, brain=brain.name)
@@ -1630,6 +1630,8 @@ class Cockpit:
                     return "", False, reply
                 except _NeedHost as need:     # nothing of the answer from this fetch on runs: the user is asked, or the brain is told
                     if (asked := self._net_question(need, reply.actions[start:], ran, brain)) is None:
+                        if self._stale():      # old web text is all that stops the question: it goes and the line is asked again
+                            raise _Stale from None
                         raise
                     if talk is not None:
                         talk.unfinished = UNFINISHED["failed"]
@@ -1889,6 +1891,10 @@ class Cockpit:
 
     def _would_hold(self, actions, trust) -> bool:
         return any(self.gate.judge(a, trust, self.runtime.cwd(), self.runtime.tools(), self.runtime.writers()).kind == "hold" for a in actions)
+
+    def _stale(self) -> bool:
+        """A line the user typed, whose answer web text of earlier turns alone lowered: that text can go (`_forget_web`) and the line be asked again."""
+        return bool(self._typed and self._trust >= Trust.MODEL and self._clear_would_help())
 
     def _clear_would_help(self) -> bool:
         """True when web text in the conversation or in the recent turns is the only thing that lowered this turn: `:clear` ends both, so the user may ask again."""

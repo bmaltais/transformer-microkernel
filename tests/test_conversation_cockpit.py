@@ -297,7 +297,7 @@ def test_a_brain_that_read_a_page_keeps_its_mark_through_every_disturbance_and_a
 
 def test_a_brain_that_read_a_page_keeps_its_conversation_and_its_mark_when_what_it_answers_changes_nothing(make, fake):
     fake.script(more(fetch()), say("read it"), say("hello"))
-    ck, rt = make(fake.brain(), net=web())
+    ck, _rt = make(fake.brain(), net=web())
     read_the_page(ck)
     old = talk(ck)
     assert ck.submit("and how are you")["ok"] and talk(ck) is old and old.low == Trust.WEB and len(old.exchanges) == 3 and not statuses(ck, "web text of earlier turns")
