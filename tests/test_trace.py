@@ -367,3 +367,44 @@ def test_a_failed_write_leaves_the_previous_file(st, monkeypatch):
     with pytest.raises(OSError):
         j.save({"v": 2})
     assert open(j.path, "rb").read() == before
+
+
+# ---------------------------------------------------------------- what each command cost (#86)
+def test_the_tokens_of_each_command_are_kept_as_copies_and_survive_a_restart(st):
+    t = T.Trace(st, H)
+    t.add("one line", "/", ["ls", "wc2 a"], "b", True, T.KEYBOARD, tokens=[5, 1200])
+    t.add("two line", "/", ["ls"], "b", True, T.KEYBOARD)
+    t.add("tri line", "/", ["ls"], "b", True, T.KEYBOARD, tokens=[1, 2])      # not one for each command: not kept
+    recs = t.records()
+    assert recs[0]["tokens"] == [5, 1200] and "tokens" not in recs[1] and "tokens" not in recs[2]
+    recs[0]["tokens"].append(9)
+    assert t.records()[0]["tokens"] == [5, 1200] and t.save()
+    assert T.Trace(st, H).records() == t.records()
+
+
+def test_a_file_from_before_tokens_loads_unchanged_and_a_new_record_joins_it(st):
+    write_doc(st, _doc())
+    t = T.Trace(st, H)
+    assert t.note == "" and "tokens" not in t.records()[0]
+    t.add("new line", "/", ["ls"], "b", True, T.KEYBOARD, tokens=[7])
+    assert t.save() and [r.get("tokens") for r in T.Trace(st, H).records()] == [None, [7]]
+
+
+@pytest.mark.parametrize("tokens", [[], [1, 2], "5", [-1], [1.5], [True], [None], [T.MAX_TOKENS + 1], None])
+def test_a_malformed_tokens_makes_the_file_damaged(st, tokens):
+    write_doc(st, _doc(tokens=tokens))
+    t = T.Trace(st, H)
+    assert t.records() == [] and t.note
+
+
+def _rec(trust, cmds, tokens=None):
+    return {"trust": trust, "cmds": cmds, **({} if tokens is None else {"tokens": tokens})}
+
+
+def test_spent_adds_up_uses_and_tokens_per_tool_from_records_that_count():
+    recs = [_rec(T.KEYBOARD, ["wc2 a", "ls"], [100, 3]), _rec(T.MODEL, ["cat f | wc2; up x"], [50]), _rec(T.LOCAL, ["up y"], [7]),
+            _rec(T.WEB, ["wc2 page"], [10_000]),                 # web text shaped the turn: no evidence
+            _rec(T.KEYBOARD, ["wc2 old"]),                       # a record from before tokens: no figure, so no use either
+            _rec(T.KEYBOARD, ["wc2x a", "echo wc2"], [4, 4])]    # another command; a word of an argument
+    assert T.spent(recs, ["wc2", "up", "idle"]) == {"wc2": [2, 150], "up": [2, 57], "idle": [0, 0]}
+    assert T.spent([], ["wc2"]) == {"wc2": [0, 0]} and T.spent(recs, []) == {}

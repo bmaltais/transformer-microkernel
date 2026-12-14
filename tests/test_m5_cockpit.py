@@ -151,6 +151,15 @@ def test_a_typed_line_leaves_one_record_with_the_folder_from_before_the_line(mk)
         (LINE, "/home", ["ls"], "b", True, T.KEYBOARD, False)]
 
 
+def test_a_record_keeps_the_tokens_each_command_cost_and_no_output(mk):
+    ck, _ = mk(FakeBrain("b", [reply(run("ls"), run("echo secret-looking-output"))]))
+    ck.submit("echo one")
+    ck.submit(LINE)
+    r = ck.trace.records()
+    assert [(x["cmds"], x["tokens"]) for x in r] == [(["echo one"], [7]), (["ls", "echo secret-looking-output"], [7, 7])]
+    assert "ran echo one" not in json.dumps(r)                 # the fake's output is nowhere in the record
+
+
 def test_a_reflex_a_memory_answer_and_a_dialect_line_are_recorded_with_no_brain(mk):
     ck, rt = mk(FakeBrain("b", []))
     teach(ck, 3)

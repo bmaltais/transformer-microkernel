@@ -855,7 +855,7 @@ class Cockpit:
         if self.gate.credential(rec["line"], *rec["cmds"]):      # trace.tmk is not encrypted: no credential goes in
             return
         trust = min(KEYBOARD, int(self._turn_low))      # a turn that web text shaped keeps that trust: sleep and :evolve learn nothing from it
-        added = self.trace.add(rec["line"], rec["cwd"], rec["cmds"], rec["brain"], ok, trust, rec.get("tried", ())) is not None
+        added = self.trace.add(rec["line"], rec["cwd"], rec["cmds"], rec["brain"], ok, trust, rec.get("tried", ()), rec.get("tokens", ())) is not None
         if rec["brain"]:
             self._logged = added
         if added and self._trace_timer is None:
@@ -1886,8 +1886,8 @@ class Cockpit:
         self._res = min(self._cur, read)      # its output is as trusted as the files it read
         if self._res < Trust.MODEL and why:
             self._cause(why)
-        if self._rec is not None and not res.get("missing"):
-            self._rec["cmds"].append(cmd)
+        if not res.get("missing"):
+            self._record_cmd(cmd, res.get("tokens", 0))
         res = {**res, "text": self._with_grown(cmd, res["text"])}
         bad = self._show(res["text"], cmd, res)
         if res.get("missing"):
@@ -1895,6 +1895,12 @@ class Cockpit:
         if bad:
             raise _Fail(f"`{cmd}` printed a UI1 line that was rejected: {bad}")
         return f"run {cmd} -> " + _clip(self.gate.scrub(res["text"].strip()), 1500)
+
+    def _record_cmd(self, cmd, tokens):
+        """A command this turn ran, with the kernel tokens it cost, for the trace (the two lists stay as long as each other)."""
+        if self._rec is not None:
+            self._rec["cmds"].append(cmd)
+            self._rec.setdefault("tokens", []).append(tokens)
 
     def _with_grown(self, cmd, text):
         """`help` prints the kernel's fixed list; the commands grown at run time follow it on a `grown:` line."""
@@ -2243,8 +2249,7 @@ class Cockpit:
         text = _grid(["name", "type", "size"], table) if table else "(empty)"
         web = self.gate.web_names(P.norm(path, self.runtime.cwd()))     # a name that web text chose is as little trusted as a page
         self._emit("output", trust=Trust.WEB if web else None, text=text, cmd="ls" if path == "." else f"ls {path}", tokens=0, seconds=0)       # names, kinds and sizes: no content
-        if self._rec is not None:
-            self._rec["cmds"].append("ls" if path == "." else f"ls {path}")
+        self._record_cmd("ls" if path == "." else f"ls {path}", 0)
         block = {"type": "table", "columns": ["name", "type", "size"], "rows": table}
         if _SAFE_PATH.match(path):
             block["on_row"] = {"run": "open " + ("" if path in (".", "") else path.rstrip("/") + "/") + "{name}"}
