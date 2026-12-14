@@ -123,6 +123,29 @@ def test_the_files_are_read_through_the_kernels_calls_for_the_windows_that_may_b
     assert k.open("/sys/ui/pad/layout", 0)[0] < 0                                                                       # a window that is no more seen is not there
 
 
+def test_a_file_is_made_once_for_each_open_so_its_size_and_every_chunk_come_from_the_same_text():
+    reads = []
+
+    def source(name, read=False):
+        reads.extend([name] * read)
+        return None, {"blocks": [{"id": 0, "type": "text", "text": "ab" * (5 + len(reads))}], "error": None}      # a window that changes at every look
+    v = V.VFS(None, None)
+    v.mount("/sys/ui", uifiles.mount(v, lambda: frozenset({"pad"}), source))
+    k = K(v)
+    node, size = k.open("/sys/ui/pad/screen", 0)
+    assert size == 12 and k.get(node, 0, 4) + k.get(node, 4, 99) == b"ab" * 6 and len(reads) == 1
+    assert k.open("/sys/ui/pad/screen", 0)[1] == 14 and len(reads) == 2
+
+
+def test_a_folder_that_holds_a_mount_cannot_be_moved_replaced_or_removed_so_the_mount_has_one_path():
+    v = V.VFS(None, None)
+    v.mount("/sys/ui", uifiles.mount(v, lambda: frozenset(), lambda n, read=False: (None, None)))
+    k = K(v)
+    k.mkdir("/spare")
+    assert k.rename("/sys", "/old") < 0 and k.rename("/sys", "/spare") < 0 and k.rename("/sys/ui", "/old") < 0 and k.unlink("/sys") < 0 and k.unlink("/sys/ui") < 0
+    assert k.stat("/sys/ui")[0] > 0 and k.stat("/old")[0] < 0 and k.rename("/spare", "/other") == 0      # a folder with no mount moves as it did
+
+
 # ---- the app action: set, and the round only when the drawing is wrong ---------------------------------------------------------------------
 def test_a_brain_is_told_in_one_line_what_does_not_fit_sends_a_set_and_the_turn_ends_and_an_app_that_fits_costs_no_second_call(world):
     first = reply({"kind": "app", "name": "pad", "def": BUTTONS})
