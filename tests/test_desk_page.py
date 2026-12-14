@@ -182,7 +182,7 @@ def test_a_line_beside_a_waiting_turn_runs_and_one_that_may_not_is_refused_and_k
     send("make me something nice and long")      # only a brain understands it: the turn waits
     assert brain.asked.wait(10)
     page.wait("!document.querySelector('.tmk-stop').hidden && document.querySelector('.tmk-line').value === ''", what="the Stop button, and the box emptied")
-    send("ls")      # needs no brain: its answer comes, the page stays busy
+    send("ls")      # needs no brain: its answer comes, the page stays busy (what is typed next is not wiped when the answer of this one returns)
     page.wait(f"{log}.includes('ran ls')", what="the listing of the line beside")
     assert page.eval("!document.querySelector('.tmk-stop').hidden")
     send("cd /tmp")      # may change the folder the waiting turn goes on in: refused, with the reason, and kept
@@ -470,6 +470,17 @@ def test_the_log_keeps_a_reader_where_they_scrolled_and_is_capped(live, page):
         out(w, f"cap {i}")
     page.wait(f"{LOG}.includes('cap 1099')", 20, "the lines")
     assert page.eval("document.querySelectorAll('.tmk-l').length") <= 1000
+
+
+def test_what_is_typed_while_a_line_is_on_its_way_stays_in_the_box(live, page):
+    _, ui = live
+    desk_page(page, ui)
+    page.eval("const g = window.fetch; window.fetch = async (u, o) => { const r = await g(u, o); if (String(u) === '/api/submit') await new Promise((s) => setTimeout(s, 600)); return r; };")      # the answer of the server is late
+    page.eval("document.querySelector('.tmk-line').focus()")
+    page.type("ls\n")
+    page.type("pw")      # typed before the answer to the first line came
+    page.wait(f"{LOG}.includes('ran ls')", 10, "the answer")
+    page.wait(f"{PROMPT} === 'pw'", 10, "the later text kept in the box, the sent line gone")
 
 
 def test_a_card_is_said_and_the_pages_own_error_is_shown_in_the_terminal(live, page):

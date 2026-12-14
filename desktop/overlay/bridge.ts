@@ -221,13 +221,14 @@ function setBusy(on: boolean) {
 	wm.update(CONSOLE, { status: on ? "busy" : undefined });
 }
 async function send() {
-	const line = input.value.trim();
+	const typed = input.value, line = typed.trim();
 	if (!line) return;
 	if (line === ":approve" && !asking) { say("err", WORDS.nothingAsked); return; }      // what it would run must be on the page first
 	try {
 		await api("/api/submit", { line });
 		if (hist[hist.length - 1] !== line) hist.push(line);
-		input.value = ""; hi = -1;
+		if (input.value.startsWith(typed)) input.value = input.value.slice(typed.length);      // only what was sent goes: what was typed while the answer was on its way stays (as the old page)
+		hi = -1;
 	} catch (e) { say("err", (e as Error).message); }
 }
 input.addEventListener("keydown", (e) => {
