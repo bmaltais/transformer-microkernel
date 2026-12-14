@@ -128,8 +128,8 @@ def _own_words(line, pieces):
     word for word leaves nothing the user can be told wrote it: "". One-line pieces stay in: they are what a one-line paste is today."""
     own = sanitize(line)
     for piece in pieces:
-        if "\n" in piece.strip():
-            if (piece := sanitize(piece)) not in own:
+        if "\n" in (piece := sanitize(piece).strip()):      # a log ends in a line end that the prompt trims: the blanks around a piece are nobody's words
+            if piece not in own:
                 return ""
             own = own.replace(piece, " ")
     return own.strip()
@@ -958,7 +958,7 @@ class Cockpit:
         """Nothing of `actions` runs: they are shown in full and wait for the user's :approve (the turn ends ok)."""
         self._held = [(a, trust, self._brain) for a in actions]
         self._held_talk = talk      # the conversation whose answer this is; None for a button's
-        self._held_named = frozenset(self._named_tools(self._own or "", self._context, self._had))     # what the user named when this was asked
+        self._held_named = frozenset(self._named_by_user())     # what the user named when this was asked
         for text in Gate.held_events(actions, why, self.runtime.tools(), CLEAR_WEB if self._clear_would_help() else ""):
             self._emit("output", record=False, cmd="held", tokens=0, seconds=0, text=text)
 
@@ -1468,6 +1468,11 @@ class Cockpit:
             return sorted(n for n in had if re.search(rf"(?<![\w-]){re.escape(n)}(?![\w-])", text, re.IGNORECASE))
         return named(line) or next((n for n in (named(t) for r, t, _ in reversed(turns) if r == "user" and not t.startswith("[ui] ")) if n), [])
 
+    def _named_by_user(self):
+        """The commands that the user's own words of this line name, or their newest line before it (_named_tools). A turn that is nothing but a multi-line
+        paste names none: "remove it" in a pasted page must not pick up the command of the line before."""
+        return [] if self._typed and not self._own else self._named_tools(self._own or "", self._context, self._had)
+
     def _grown_sources(self, text, turns, had):
         """(the stored source of the grown commands the request names (_named_tools), as data; the names among them that web text shaped).
         A brain that is asked to change a command must start from its code. The source is scrubbed before it is measured and shown, and one
@@ -1662,7 +1667,7 @@ class Cockpit:
                 if not self._typed:
                     raise _Fail("removing, renaming or replacing a command is done only on a line the user typed, never from a button, a mini-app or an "
                                 "attachment alone: tell the user to type the request, or build the command under a new name")
-                named = self._named_tools(self._own, self._context, self._had)
+                named = self._named_by_user()
             else:
                 named = self._held_named
             unnamed = [n for n in changed if n not in named]

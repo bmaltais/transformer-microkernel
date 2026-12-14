@@ -73,6 +73,12 @@ def visible(text: str, spans: list) -> str:
     return text
 
 
+def unseen(text: str, spans: list) -> list[str]:
+    """The `@path` words of `text` that name a file but came in by a multi-line paste: they are not attached, and the user is told."""
+    words = dict.fromkeys(w for a, b in spans for w in re.findall(r"(?<!\S)@(\S+)", text[a:b]))
+    return [w for w in words if os.path.isfile(os.path.expanduser(w))][:8]
+
+
 def pictures(pastes: Pastes, text: str):
     """(attachments, errors) of the `[Image #N]` tokens of `text`, in the order of the tokens."""
     from .brains import (
@@ -241,6 +247,12 @@ class Prompt(TextArea):
             self.delete((row, col), (row, len(self.document[row])), maintain_selection_offset=False)
         else:
             self.action_delete_right()
+
+    def pieces(self) -> list[str]:
+        """What was pasted into the text as it stands: a big paste whose token was removed is gone, a small one counts even when it was edited since."""
+        here = {self.pastes.texts[n] for n in self.pastes.used(self.text, "text")}
+        big = set(self.pastes.texts.values())
+        return [p for p in self.pasted if p not in big or p in here]
 
     def token_at(self, backwards: bool):
         """(start, end) of the token that Backspace (`backwards`) or Delete would touch: one the cursor is beside or inside."""

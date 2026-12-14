@@ -385,7 +385,7 @@ def test_submit_passes_the_pasted_texts_on_and_takes_a_text_of_many_lines(ui, fa
     assert fake.pasted[1] == ()
 
 
-@pytest.mark.parametrize("pasted", ["text", [1], [None], {"a": "b"}, ["x"] * (webui.MAX_PASTES + 1), ["x" * composer.MAX_TEXT, "y"]])
+@pytest.mark.parametrize("pasted", ["text", [1], [None], {"a": "b"}, ["x"] * (webui.MAX_PASTES + 1), ["x" * composer.MAX_TEXT] * 2 + ["y"]])
 def test_submit_refuses_pasted_that_is_not_a_short_list_of_texts(ui, fake, pasted):
     st, _, body = post(ui, "submit", {"line": "ls", "pasted": pasted})
     assert st == 400 and "pasted" in body["error"].lower() and fake.calls == []

@@ -135,7 +135,18 @@ built dice (dice)
   router learns from a scorecard (`:brains`) which one to ask for which kind of task.
   Each brain keeps one conversation until you type `:clear` (in memory only; `:brains` shows its size; `--one-shot` asks a fresh brain per question instead).
   A conversation that has read web text stays held for `:approve` until `:clear`.
-- **Files and images:** `@path` in the terminal; drop, paste or pick in the browser. They are sent to the brain you configured.
+- **Writing more than one line** (both frontends): Enter sends, Shift+Enter, Alt+Enter or Ctrl+J starts a new line, and the prompt grows with the
+  text, then scrolls. (A terminal without the kitty keyboard protocol cannot tell Shift+Enter or Alt+Enter from Enter: use Ctrl+J there.) A paste keeps every line and never sends by
+  itself; one of more than 8 lines or 2000 characters shows as `[Pasted text #1 +40 lines]` and is sent in full (Backspace removes it whole). A text can be 200,000 characters long.
+  Several lines go to the brain as one question, unless each of them is a command the kernel knows: then they run one by one and stop at the first that fails
+  or is held, saying how many were not run. Start the text with `?` to send commands to the brain instead. What you paste teaches no reflex or memory,
+  and the words of a pasted text of several lines cannot name a command for a brain to delete.
+- **Files and images:** `@path` in the terminal; drop, paste or pick in the browser. In the terminal Ctrl+V attaches a picture from the clipboard, shown
+  as `[Image #1]` (Wayland needs `wl-clipboard`, X11 `xclip`; macOS uses `pngpaste` or its own tools; not on Windows, and over SSH the clipboard of your machine is out of
+  reach: copy the file and use `@path`). Pasted pictures are kept in `attachments/` of the state directory, the newest 50. An `@path` inside a pasted text attaches nothing.
+  Attachments are sent to the brain you configured, and a picture needs a brain with `vision = true`.
+- **Pictures in the terminal:** image blocks and attached pictures are drawn in place in Ghostty and kitty (kitty graphics protocol) and in terminals with
+  sixel (foot, WezTerm, xterm with sixel on). Elsewhere, and inside tmux, you see `[image: ...]` as before. `TMK_IMAGES=off`, `kitty` or `sixel` overrides what was detected.
 - **Interactive UIs** work both ways: a click or a form runs a kernel command (no LLM) or asks a brain. `:pin NAME` keeps one,
   `:open NAME` brings it back.
 - **Reflexes:** a line you type that a brain answers with the same commands three times becomes a reflex: from then on the cockpit
@@ -168,7 +179,7 @@ built dice (dice)
   that `:rm-cmd` just freed too), and a brain does the same when you type it ("delete htop and rename htop2 to htop" is one answer: both happen, or neither).
   Asking a brain to change a command rebuilds it under the same name; a brain changes only commands you name in your own line. The kernel's own commands can never be touched. Reflexes that ran a changed
   command are forgotten, and pinned UIs follow a rename. There is no undo: the last journal is in `slots/`.
-- **Keys:** Up/Down history, Ctrl+R search, Tab completion. Ctrl+C cancels the running turn and rolls the kernel back.
+- **Keys:** Up/Down history (from the first and last line of a longer text), Ctrl+R search, Tab completion. Ctrl+C cancels the running turn and rolls the kernel back.
 - **Function keys** (`--tui`, listed in the bottom bar, also clickable): F1 help, F2 stats, F3 canvas (the UIs drawn so far and your pins),
   F4 brains, F5 layers and tools, F10 quit. The same key or Esc closes a panel. From 100 columns a panel opens beside the transcript,
   below that it takes its place. In the browser, F2 or the Stats button opens the stats (`:key F2 none` frees the key).

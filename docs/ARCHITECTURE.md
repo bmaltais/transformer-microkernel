@@ -132,7 +132,7 @@ Cockpit(runtime, router, store, net=None, reflexes=None, memory=None, trace=None
 open_cockpit(opts) -> Cockpit                          # builds the real ones from run.py options
 .subscribe(fn) -> unsubscribe                          # fn(event), called from the turn's thread
 .events(since=0) -> list[dict]                         # the last 500 events
-.submit(line, attachments=()) -> dict                  # blocks; returns the turn's `done` event; raises Busy
+.submit(line, attachments=(), pasted=()) -> dict       # blocks; returns the turn's `done` event; raises Busy. pasted: the texts that came in by paste
 .ui_event(ui, block, event=None, values={}) -> dict    # a declared callback fires; same return; UIError if not declared
 .cancel() -> bool                                      # any thread; False when idle
 .history -> list[str]                                  # persisted in /sys/history.json (last 2000)
@@ -167,7 +167,7 @@ evaluated frame goes to the terminal and to the browser.
 | `tmk/sources.py` | the read-only data an app may bind: `host.*` through psutil (the GPU on its own thread) and `tmk.*` from the cockpit |
 | `tmk/desktop.py` | the windows, the clock, events in and frames out, shared by both frontends |
 | `tmk/webui.py`, `tmk/web/` | the page: window chrome (`desktop.js`, `geometry.js`), dock, launcher, settings menu; the `desk_*` endpoints and the named SSE event `desk` |
-| `tmk/tui.py`, `tmk/tui_windows.py`, `tmk/tui_blocks.py` | the terminal: panes over the main area (`Desk`, `Pane`), the blocks as widgets, the Apps panel and the key bar from `ui.tmk` |
+| `tmk/tui.py`, `tmk/tui_prompt.py`, `tmk/tui_images.py`, `tmk/tui_windows.py`, `tmk/tui_blocks.py` | the terminal: panes over the main area (`Desk`, `Pane`), the blocks as widgets, the Apps panel and the key bar from `ui.tmk` |
 
 `ui.tmk` and `style.tmk` are `PACK` layers with a subtype in their body (`"ui"`, `"style"`), written through `jsonlayer`/`manifest.commit` like `trace.tmk`. A
 definition has at most 64 KB and state at most 64 KB; a tick handler may only `set`, `if` and quietly `run ... into`.
@@ -435,7 +435,7 @@ mini-app asks skip both layers and teach nothing. **A line that answers a brain'
 holds a `?`) is no command: no reflex lookup, no memory answer, no learning, and English "forget X" goes to the brain. A meta line
 (`:...`) and "remember that X" are unaffected.
 
-**What may be learned.** Only a typed line without an attachment, answered by the first brain with its first answer (no repair), in
+**What may be learned.** Only a typed line (one line, nothing in it pasted) without an attachment, answered by the first brain with its first answer (no repair), in
 one round, with run actions only. A reflex is live after `REPEATS` = 3 identical answers, in the folder they came from (anywhere once
 the same answer came from a second folder). The key of a line is its words with spacing collapsed, a final `?` or `!` and one final
 full stop dropped (not the dots of a path: "files in .", "files in .." and "files in sub/.." keep them) and a leading capital lowered.

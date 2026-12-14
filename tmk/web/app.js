@@ -925,8 +925,8 @@ $("panel").addEventListener("keydown", (e) => {
 const MAX_TEXT = 200_000, FOLD_AT_LINES = 8, FOLD_AT_CHARS = 2000, MAX_PASTES = 64;
 const TOKEN = /\[Pasted text #(\d+) (?:\+\d+ lines?|\d+ characters)\]/g;
 const pastes = new Map();                                      // token number -> the text it stands for
-let pasteLog = [], pasteN = 0, draftLog = [];                  // every text pasted into this prompt; the last token number used; the same for the draft that a recall leaves
-const piecesOf = new Map();                                    // a sent text -> its pasted texts (recalled from the history, it is still not the user's words)
+let pasteLog = [], pasteN = 0, draftLog = [], goneLog = [];    // every text pasted into this prompt; the last token number used; the log of the draft that a recall leaves, and of the text that was just emptied (Ctrl+Z brings it back)
+const piecesOf = new Map();                                    // a text this page sent -> its pasted texts (recalled from the history, they are still not the user's words)
 const chars = (t) => [...t].length;
 const plain = (t) => t.replace(/\r\n?/g, "\n");
 const isBig = (t) => t.split("\n").length > FOLD_AT_LINES || chars(t) > FOLD_AT_CHARS;
@@ -940,7 +940,13 @@ const pasteToken = (text) => {
   return `[Pasted text #${n} ${more ? `+${more} line${more === 1 ? "" : "s"}` : `${chars(text)} characters`}]`;
 };
 const expand = (text) => text.replace(TOKEN, (m, n) => (pastes.has(+n) ? pastes.get(+n) : m));      // one pass: a token inside a pasted text stays as it is
-const relevant = (text) => [...new Set(pasteLog)].filter((p) => text.includes(p)).sort((a, b) => b.includes("\n") - a.includes("\n")).slice(0, MAX_PASTES);
+// What was pasted into `typed`, the prompt as it stands. A text whose token was removed is gone; a small one counts even when it was edited since.
+function piecesIn(typed) {
+  const here = new Set([...typed.matchAll(TOKEN)].map((m) => pastes.get(+m[1]))), big = new Set(pastes.values());
+  const all = [...new Set(pasteLog)].filter((p) => !big.has(p) || here.has(p));
+  return all.length <= MAX_PASTES ? all : [...all.slice(0, MAX_PASTES - 1), "more\npastes"];      // a piece that is not in the text: the cockpit then takes no word of it as the user's own
+}
+const logOf = (text) => piecesOf.get(text) || (text.includes("\n") ? [text] : []);      // of a recalled text; nobody knows who wrote several lines of an older page: they count as pasted
 
 // A one-line prompt is as tall as an input was; more lines make it taller, up to 40% of the window, and then it scrolls.
 const probe = h("textarea", { id: "probe", rows: "1", tabindex: "-1", "aria-hidden": "true" });      // takes the rows of a text, with the width and the font of the prompt
@@ -964,7 +970,6 @@ window.addEventListener("resize", grow);
 function setPrompt(text, log = []) {                                // what a recall, a search or Ctrl+C puts in the prompt
   line.value = text;
   pasteLog = log;
-  if (!text) pastes.clear();
   grow();
 }
 
@@ -997,11 +1002,11 @@ async function send() {
   if (busy) { note("A turn is running. Wait for it or press Stop.", true); return; }
   const text = expand(typed), n = chars(text);
   if (n > MAX_TEXT) { note(`A text can be at most ${MAX_TEXT.toLocaleString("en-US")} characters; this one has ${n.toLocaleString("en-US")}. Nothing was sent.`, true); return; }
-  const pasted = relevant(text);
+  const pasted = piecesIn(typed);
   try {
     await api("/api/submit", { line: text, pasted, attachments: pending.map(({ name, mime, data }) => ({ name, mime, data })) });
     if (hist[hist.length - 1] !== text) hist.push(text);
-    if (pasted.length) piecesOf.set(text, pasted);
+    piecesOf.set(text, pasted);
     setPrompt("");
     hi = -1;
     pending = [];
@@ -1017,9 +1022,10 @@ async function stop() {
 
 $("prompt").addEventListener("submit", (e) => { e.preventDefault(); send(); });
 $("stop").addEventListener("click", stop);
-line.addEventListener("input", () => {
+line.addEventListener("input", (e) => {
   hints.textContent = "";
-  if (!line.value) { pasteLog = []; pastes.clear(); }
+  if (!line.value) { if (pasteLog.length) goneLog = pasteLog; pasteLog = []; }
+  else if (!pasteLog.length && /^history/.test(e.inputType || "")) pasteLog = goneLog;
   grow();
 });
 
@@ -1067,7 +1073,7 @@ function searchFind(from) {
   for (let k = Math.min(from, hist.length - 1); k >= 0; k--) {
     if (hist[k].includes(search.q)) {
       search.at = k;
-      setPrompt(hist[k], piecesOf.get(hist[k]) || []);
+      setPrompt(hist[k], logOf(hist[k]));
       return searchPaint(true);
     }
   }
@@ -1105,7 +1111,7 @@ function recall(older) {
   const back = hi >= hist.length;
   if (back) hi = -1;
   const text = back ? draft : hist[hi];
-  setPrompt(text, back ? draftLog : piecesOf.get(text) || []);
+  setPrompt(text, back ? draftLog : logOf(text));
   const at = older ? firstRowEnd(text) : text.length;
   line.setSelectionRange(at, at);
 }

@@ -313,13 +313,14 @@ def serve(cockpit, port=8765):
 
 
 def _pasted(raw):
-    """The texts that came into the prompt by paste, as the page sends them (`submit(pasted=...)`): a list of strings, at most MAX_PASTES, together no longer than a text."""
+    """The texts that came into the prompt by paste, as the page sends them (`submit(pasted=...)`): a list of strings, at most MAX_PASTES, together no longer than two texts (a piece that was
+    edited out of the text still counts)."""
     if raw is None:
         return ()
     if not isinstance(raw, list) or len(raw) > MAX_PASTES or not all(isinstance(t, str) for t in raw):
         raise HTTPError(400, f"pasted must be a list of at most {MAX_PASTES} texts.")
-    if sum(map(len, raw)) > composer.MAX_TEXT:
-        raise HTTPError(400, f"The pasted texts can be at most {composer.MAX_TEXT:,} characters together.")
+    if sum(map(len, raw)) > 2 * composer.MAX_TEXT:
+        raise HTTPError(400, f"The pasted texts can be at most {2 * composer.MAX_TEXT:,} characters together.")
     return tuple(raw)
 
 

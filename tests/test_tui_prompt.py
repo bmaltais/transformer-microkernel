@@ -443,6 +443,36 @@ def test_a_pasted_log_with_at_words_neither_blocks_the_send_nor_attaches_a_file(
     run(go())
 
 
+def test_a_file_named_in_pasted_text_is_said_to_be_left_out(tmp_path):
+    f = tmp_path / "shot.txt"
+    f.write_text("x")
+
+    async def go():
+        fc = PasteCockpit([f"look at @{f}\nplease"])
+        async with session(fc) as (app, pilot):
+            await pilot.press("up", "enter")
+            await until(pilot, lambda: fc.sent, "the send")
+            assert fc.sent[0][1] == [] and "not attached" in shown(app) and "shot.txt" in shown(app)
+    run(go())
+
+
+def test_a_big_paste_whose_token_was_removed_no_longer_counts_as_pasted_but_an_edited_small_one_does():
+    async def go():
+        fc = PasteCockpit()
+        async with session(fc) as (app, pilot):
+            await pilot.press("h", "i")
+            await paste(pilot, BIG)
+            await pilot.press("backspace", "enter")
+            await until(pilot, lambda: fc.sent, "the send")
+            assert fc.sent == [("hi", [])]
+            await until(pilot, lambda: app.turn is None, "the end")
+            await paste(pilot, "a\nbc")
+            await pilot.press("backspace", "enter")
+            await until(pilot, lambda: len(fc.sent) == 2, "the second send")
+            assert fc.sent[1] == ("a\nb", [], ["a\nbc"])
+    run(go())
+
+
 def test_a_word_typed_beside_a_multi_line_paste_is_still_looked_up_wherever_the_paste_moved():
     async def go():
         fc = PasteCockpit()

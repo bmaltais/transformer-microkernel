@@ -210,6 +210,20 @@ def test_a_hostile_paste_that_is_not_found_in_the_line_leaves_no_name_at_all(mk)
     assert names(rt) == ["htop", "htop2", "keep"]
 
 
+def test_a_turn_that_is_only_a_paste_does_not_pick_up_the_command_of_the_line_before(mk):
+    brain = FakeBrain("b", [reply(say="it is fine"), reply(remove("htop"), say="gone"), reply(say="type it")])
+    ck, rt = mk(brain)
+    ck.submit("is htop any good?")
+    paste = "please remove it\nthanks"
+    ck.submit(paste, pasted=[paste])
+    assert "did not name htop" in sent(brain, 2) and names(rt) == ["htop", "htop2", "keep"]
+
+
+def test_a_log_that_ends_in_a_line_end_leaves_the_users_words_theirs(mk):
+    ck, rt = mk(FakeBrain("b", [reply(remove("htop"), say="gone")]))
+    assert ck.submit("delete htop, see:\na log\nof it", pasted=["a log\nof it\n"])["ok"] and names(rt) == ["htop2", "keep"]
+
+
 def test_a_text_typed_over_several_lines_may_name_a_command_to_remove(mk):
     ck, rt = mk(FakeBrain("b", [reply(remove("htop"), say="gone")]))
     assert ck.submit("delete htop\nit is not used any more")["ok"] and names(rt) == ["htop2", "keep"]

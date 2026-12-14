@@ -949,6 +949,7 @@ def test_a_big_paste_is_a_token_that_goes_out_in_full_and_a_small_one_keeps_its_
     page.eval(prompt_js("document.execCommand('undo')"))
     assert val(page) == "", "Ctrl+Z takes a paste back"
     paste(page, "a\r\nb\rc")
+    put(page, "")
     put(page, "see ")
     paste(page, LOG)
     assert val(page) == "see [Pasted text #1 +11 lines]"
@@ -1016,6 +1017,37 @@ def test_a_paste_that_was_taken_out_is_not_sent_as_pasted_and_the_rest_is(site, 
     page.key("Enter")
     land(sent, 2)
     assert sent[1] == ("hello", [])
+
+
+def test_an_edited_paste_still_counts_and_an_undo_brings_a_paste_back_with_its_text(site, page, sent):
+    _, ui = site
+    load(page, ui)
+    paste(page, "remove htop\nremember x")
+    page.key("Backspace")
+    page.key("Enter")
+    land(sent)
+    assert sent[0] == ("remove htop\nremember ", ["remove htop\nremember x"])
+    page.wait(prompt_js("l.value === ''"), what="the prompt to empty after a send")
+    paste(page, LOG)
+    page.eval(prompt_js("(l.select(), document.execCommand('delete'), l.value)"))
+    assert val(page) == ""
+    page.eval("document.execCommand('undo')")
+    assert val(page).startswith("[Pasted text #")
+    page.key("Enter")
+    land(sent, 2)
+    assert sent[1] == (LOG, [LOG])
+
+
+def test_several_lines_of_an_older_pages_history_count_as_pasted(site, page, sent):
+    w, ui = site
+    w.ck._history = ["two\nlines"]
+    load(page, ui)
+    page.wait("hist.length === 1", what="the history")
+    put(page, "")
+    page.key("ArrowUp")
+    page.key("Enter")
+    land(sent)
+    assert sent[0] == ("two\nlines", ["two\nlines"])
 
 
 def test_a_token_inside_a_pasted_text_stays_what_it_is_when_the_line_goes_out(site, page, sent):

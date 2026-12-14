@@ -41,6 +41,8 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
 | `tmk/livelayer.py`, `uilayer.py`, `style.py` | M6: `ui.tmk` (apps, keys, layout, autostart) and `style.tmk` (theme, font, density, window tokens): `PACK` layers with a subtype, one change at a time, undo, poll |
 | `tmk/sources.py`, `desktop.py` | M6: the read-only data an app binds (`host.*`, `tmk.*`) and the windows both frontends share (clock, trust, pop-out slots) |
 | `tmk/web/desktop.js`, `geometry.js`, `desktop.css` | the page's windows, dock, launcher and settings; `geometry.js` is pure and runs in node from `tests/test_webui_desktop.py`; `tests/test_web_page.py` drives the real page in headless chromium over the DevTools protocol (`tests/cdp_page.py`, standard library only; skipped without chromium) |
+| `tmk/composer.py`, `tui_prompt.py`, `clipboard.py` | the prompt of both frontends: limits and the tokens of big pastes and pictures (pure; `tmk/web/app.js` has the same numbers), the terminal's `Prompt`, and the system clipboard behind Ctrl+V |
+| `tmk/tui_images.py` | pictures in the terminal: what it can draw (`detect`, once, before the screen starts), decoding with limits off the UI thread, kitty placeholders and sixel |
 | `tmk/tui_windows.py`, `tui_blocks.py` | the terminal's windows (`Desk`, `Pane`) and the blocks as widgets; `tests/test_tui_windows.py` drives them headless |
 
 ## Rules that must hold
@@ -54,7 +56,7 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
    Removing, renaming or replacing a grown command (`remove_tool`, `rename_tool`, a `build` of a grown name) is an action, but only on a turn of a line the user typed
    (not an attachment alone), never from a UI callback or a mini-app, and only for commands the user named: in that line, or, when it names none, in their newest
    line of the recent turns that names one, the set whose source the prompt shows (`Cockpit._tool_group`, `_named_tools`; a click is no typed line). Text from a file, a page
-   or an attachment cannot add a command to that set; what happens to a command the user did name is still the brain's choice. What the brain built
+   or an attachment, or a pasted text of several lines (`Cockpit.submit(pasted=...)`, `_own_words`), cannot add a command to that set; what happens to a command the user did name is still the brain's choice. What the brain built
    in this turn it may correct without a name. Base and reserved names are refused in `grown.plan`, whoever asks. The three kinds are `code` for the gate (`Gate.judge`; a policy
    with `build` off denies them, a typed `:rm-cmd` and `:mv-cmd` still work: nothing new is compiled): every action of a group is judged before anything of it runs, a denied one denies
    the group, a held one holds it and what follows, and `:approve` makes the held group one `edit_tools` call again (the naming rule is checked when the answer comes and again against what
@@ -68,7 +70,7 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
    parameter for them. An OS-specific call goes in `engine/platform.h` or `tmk/hostos.py`. The engine reads and writes files as bytes.
 10. **Offload is opt-in.** Nothing contacts another machine unless the user gave `--offload` or `$TMK_OFFLOAD`, and a peer's reply is checked
     before it is used.
-11. **Who may write `reflex.tmk` and `memory.tmk`.** A reflex is taught only by a typed line (no attachment, UI callback or mini-app) that the first brain
+11. **Who may write `reflex.tmk` and `memory.tmk`.** A reflex is taught only by a typed line (one line, no paste, attachment, UI callback or mini-app) that the first brain
    answered cleanly with run actions, and never a destructive one (`rm`, `>`, `>>`). Memory is written by the user (`:remember`; in English only "remember that X"
    with one plain statement) and by a brain's `remember` action only when its text is quoted from the line the user typed in the same turn
    (`assoc.mentions`; a negation in the line must be in the quote). Text from a file, a page, an attachment or a mini-app never is. A new
