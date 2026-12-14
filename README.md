@@ -430,6 +430,10 @@ built dice (dice)
   Asking a brain to change a command rebuilds it under the same name; a brain changes only commands you name in your own line. The kernel's own commands can never be touched. Reflexes that ran a changed
   command are forgotten, and pinned UIs follow a rename. `:undo` takes any of these back.
 - **Keys:** Up/Down history (from the first and last line of a longer text), Ctrl+R search, Tab completion. Ctrl+C cancels the running turn and rolls the kernel back.
+- **Input bar** (`--tui`): while you type one line, a small Tiny C tool in the weights (`layers/input_bar/`) offers grey text after the cursor from your own earlier lines
+  (Right or End takes it, Ctrl+Right one word; Enter never sends it), a one-line hint in the status row, and the order of Tab's options. It only chooses: the host checks every
+  offer, never offers `rm`, a `:` command that changes something, a secret or a line you did not type before, and with the bar off, late or broken the prompt is as it was.
+  `:bar off` and `:bar on` keep your choice. What you type stays in the bar's own engine's memory; no file of it is written.
 - **Function keys** (`--tui`, listed in the bottom bar, also clickable): F1 help, F2 stats, F3 canvas (the UIs drawn so far and your pins),
   F4 brains, F5 layers and tools, F10 quit. The same key or Esc closes a panel. From 100 columns a panel opens beside the transcript,
   below that it takes its place. In the browser, F2 or the Stats button opens the stats (`:key F2 none` frees the key).
