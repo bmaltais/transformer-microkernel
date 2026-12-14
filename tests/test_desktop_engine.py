@@ -7,8 +7,8 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from test_cockpit import FakeBrain, FakeRouter, reply, run
-from test_gate import more
 from test_desktop import Clock, Sources
+from test_gate import more
 
 from tmk import cockpit as C
 from tmk import desktop as D
