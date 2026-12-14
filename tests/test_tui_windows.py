@@ -1428,3 +1428,32 @@ def test_a_lone_button_is_as_wide_as_its_label_and_stands_at_the_left_in_a_wide_
             await settle(pilot, 0.1)
             assert 0 < btn.region.width == card.region.width < p.grid.region.width // 2 and btn.region.x == p.grid.region.x, (btn.region, card.region)
     run(go())
+
+
+COMBOS = {"boxed": {}, "flat": {"variant": "flat"}, "left": {"align": "left"}, "left flat": {"align": "left", "variant": "flat"}}
+
+
+@pytest.mark.parametrize("look", ["plain", "palette"])
+@pytest.mark.parametrize("room", ["roomy", "short"])
+def test_every_kind_of_buttons_block_shows_its_labels_in_both_looks_in_a_roomy_and_a_short_window(world, look, room):
+    """Boxes are 3 high in the plain look (a border has to fit) and flat ones 1; in a palette a box is a filled row (3 high in a roomy window, unless it is a left one)."""
+    w = world()
+    w.desk.put_app("kinds", {"title": "Kinds", "on": {"x": {"do": []}},
+                             "view": [{"type": "buttons", **kw, "items": [{"label": name, "on_click": {"on": "x"}}, {"label": name + "2", "on_click": {"on": "x"}}]} for name, kw in COMBOS.items()]}, "user")
+
+    async def go():
+        async with desktop(w, size=(120, 70) if room == "roomy" else (120, 12)) as (app, pilot):
+            if look == "palette":
+                w.desk.restyle(parse_setting("theme", "nord"), "user")
+                await until(pilot, lambda: app.ansi_color is False, "the palette")
+            p = pane(app, "kinds")
+            if room == "roomy":
+                p.styles.width, p.styles.height = 100, 60
+            await until(pilot, lambda: p.roomy == (room == "roomy"), "the room")
+            await settle(pilot, 0.1)
+            got = {name: tile_of(p, name) for name in COMBOS}
+            assert all(t.content_size.height >= 1 for t in got.values()), {n: (t.region.height, t.content_size.height) for n, t in got.items()}      # the label is on screen
+            plain, tall = look == "plain", room == "roomy"
+            box = 3 if plain or tall else 1
+            assert {n: t.region.height for n, t in got.items()} == {"boxed": box, "flat": 1, "left": 3 if plain else 1, "left flat": 1}, {n: t.region.height for n, t in got.items()}
+    run(go())

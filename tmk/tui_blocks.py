@@ -819,7 +819,9 @@ Screen.-plain .tile:hover { background: $tmk-raised; border: round $tmk-fg; }
 Screen.-plain .tile:focus { border: heavy $tmk-fg; }
 Screen.-plain .tgap { height: 3; }
 Screen.-plain .tiles.-tall .trow { margin-bottom: 0; }
+Screen.-plain .tiles.-left.-tall .tile { height: 3; margin: 0 1 0 0; }
 Screen.-plain .tiles.-flat .tile { height: 1; border: none; }
+Screen.-plain .tiles.-flat.-left.-tall .tile { height: 1; margin: 0 1 1 0; }
 Screen.-plain .tiles.-flat .tile:hover { background: ansi_default; text-style: underline; }
 Screen.-plain .tiles.-flat .tile.-down { text-style: underline reverse; }
 Screen.-plain .tiles.-flat .tile:focus { text-style: $tmk-tile-focus; }
