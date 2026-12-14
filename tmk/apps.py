@@ -27,7 +27,7 @@ View: a list of blocks of ui_schema (not html), any value may be an expression; 
   marker are one full-width area). A marker whose "show" is false hides itself and its blocks, which are not evaluated; so the frame never holds a shut column, and a block's id is still its index
   in the view (the front ends place the columns: tmk/tui_windows.py, tmk/web/desktop.js). The trial tries only what is on screen at first, so a handler that only a shut column reaches is checked
   as one behind a block whose show is false is: by the definition (it exists, takes these values, the names are known), not run.
-  {"each": "=list", "item": template} makes a list of the first 200 items: the template sees `it` and `i`. A text value that is a number or None is shown as text or "-".
+  {"each": "=list", "item": template} makes a list of the first 200 items (a tree's `items`: 1,000): the template sees `it` and `i`. A text value that is a number or None is shown as text or "-".
   Callbacks are {"on": handler, "with": [values]}: in a button or buttons item the values are computed with the frame; in a table's on_row, on_select and
   on_open they see `row` (the cells), `i`, `now` and `id` (the row's id, or None); in a form's submit the field values by name. A client names a block id
   and an item, row or key: never a command.
@@ -37,12 +37,13 @@ View: a list of blocks of ui_schema (not html), any value may be an expression; 
   id of the row to highlight (its index when every row is a plain list; None or no match: none; a list is an error). Both frontends send only the row's index, the
   frame's rev and what was done (`act`: "click", or "open" for a double-click or Enter): the id and the cells come from our copy of that frame.
   A tree: {"items", "selected"?, "on_click"?, "on_toggle"?}; an item is {"id": number|text, "label", "icon"?: a name of ui_schema.TREE_ICONS, "depth"?: 0..16 (0), "expanded"?: true|false}.
-  An id is required and no two are alike; `expanded` true or false makes an item a parent (open or shut), none (or null) a leaf, and the app keeps the whole list: the host leaves out
+  An id is required, no two are alike, and one that is a whole number is at most ui_schema.MAX_SAFE (2^53 - 1: the page cannot tell larger ones apart); `expanded` true or false makes an item a parent (open or shut), none (or null) a leaf, and the app keeps the whole list: the host leaves out
   of the frame every item deeper than a shut parent, up to the next item that is not. At most 1,000 items, paid for in fuel as table rows are. A literal icon that is not in the table
   is refused here; one that an expression gives and is not in it draws none. "selected" is an id (one that is not in sight, or a list: none, or an error). on_click (a click or
   Enter on an item) and on_toggle (a click on its arrow, Right or Left) see `id`, `item` (the item, as the frame holds it) and `now`, never an index: hidden items would make one
   ambiguous. The frontends send the item's index in the frame, its rev and `act` ("click" or "toggle"); an act the block has no meaning for ("toggle" for a table, "open" for a
-  tree or a button), a callback it has not, a toggle of a leaf, or an item that is not in that frame is ignored. A card (a payload) cannot hold a tree.
+  tree or a button), a callback it has not, a toggle of a leaf, or an item that is not in that frame is ignored, and so is a
+  toggle of an item that is open or shut another way now, or gone, than in the frame it was sent from (a second press before the new frame came). A card (a payload) cannot hold a tree.
 A frame is {"title", "blocks" (each with "id": its place in the view), "keys", "error", "rev"}; the last 8 are kept and an event on an older one is ignored.
 A table of a frame keeps rows as cell lists, and adds "ids" (one per row, None where it has none) when a row has an id and "selected" (an index) when one is.
 A tree of a frame keeps the items in sight, each with its id, and "selected" (an index) when one is; its callbacks are {"on": handler} only.
