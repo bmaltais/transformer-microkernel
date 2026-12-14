@@ -1,7 +1,8 @@
 """What a brain sees of the window of an app: read-only files under /sys/ui/NAME/ (a mount of the host's VFS, read by `cat` and `grep`).
   layout     the size, the rows the view needs and a line for each block: where it is, its size, rows out of sight, columns cut off; the error of an expression.
   screen     the text of the window, from the newest frame (runs shortened: `. x40`); `screen.N` is block N alone.
-A window is there only for the apps `Cockpit._seeing` allows. No cockpit and no desktop in here but through the callbacks."""
+A window is there only for the apps `Cockpit._seeing` allows. No cockpit and no desktop in here but through the callbacks.
+/sys/cmd/NAME is the Tiny C source of a grown command, for a brain that must change one the request does not name (`sources`)."""
 
 from __future__ import annotations
 
@@ -179,3 +180,8 @@ def mount(vfs, see, source, note, known=frozenset):
             return _File(vfs, make, lambda low: note(low, name))
         return _Dir(vfs, lambda: ["layout", "screen", *(f"screen.{i}" for i in block_ids(name))] if name in see() else ["layout", "screen"] if name in known() else [], kid)
     return _Dir(vfs, lambda: sorted(see() | known()), app)
+
+
+def sources(vfs, get):
+    """The folder /sys/cmd for `vfs`: a file for each name of `get()`, {grown command: its text}, as it is when the file is opened."""
+    return _Dir(vfs, lambda: sorted(get()), lambda name: _File(vfs, lambda: (get().get(name, ""), None), lambda low: None))

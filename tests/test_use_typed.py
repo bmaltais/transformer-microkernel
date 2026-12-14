@@ -38,7 +38,7 @@ def test_the_users_line_that_names_no_app_uses_the_one_open_window(world):  # no
     brain = FakeBrain("b", [reply(use("[Arm]", "{size 30x10}", "{size 80x30}"), run("cat /sys/ui/life/screen")), reply(say="done")])      # as Claude answered: the app is named by it
     w = told(life_world(world, brain, frontend=False))
     assert w.ck.submit(LINE)["ok"]
-    assert "Open app windows: life." in asked(brain, LINE) and "used last" not in asked(brain, LINE)      # one window: no question which
+    assert "Open app windows: life." in asked(brain, LINE) and '"The app" is' not in asked(brain, LINE)      # one window: no question which
     assert said(w) and inst(w).state["armed"] is True and not texts(w.ck, "error") and inst(w).size == (47, 12)      # done, and the size the user had is back
 
 
@@ -117,3 +117,40 @@ def test_a_callback_an_apps_own_request_and_sleep_still_see_no_window(world):  #
     w.ck.app_event("ask", "press the button", Trust.LOCAL, "life")      # an app's request: a turn that no line of the user's made
     assert inst(w).state["armed"] is False and "only on a line the user typed" in calls(brain)[1] and "Open app windows" not in calls(brain)[0]
     assert w.ck._windows_line() == "" and w.ck._seeing() == frozenset() and w.ck._seeing(True) == frozenset()      # sleep and `:evolve` ask outside a turn
+
+
+def test_a_line_that_names_no_app_shows_the_definition_of_the_window_used_last_and_a_brain_fixes_that_app(world):  # noqa: F811
+    fix = {"kind": "app", "name": "life", "set": {"title": "Life, roomier"}}
+    brain = FakeBrain("b", [reply(fix), reply(say="fixed"), reply(say="ok")])
+    w = life_world(world, brain)
+    w.desk.open("other")
+    w.press(w.wid, "Arm")      # life is the one the user used last
+    line = "the buttons are cut off when it is narrow, fix it"
+    assert w.ck.submit(line)["ok"] and w.ui.apps()["life"].definition["title"] == "Life, roomier" and not texts(w.ck, "error")
+    first = asked(brain, line)
+    assert "The request names no app: the app of the window used last:\n[data:definition of the app life" in first and "definition of the app other" not in first
+    w.desk.touch(w.desk.open("other"))      # now the other window is the one the user used last
+    w.ck.submit("and the same for this one")
+    assert "[data:definition of the app other" in asked(brain, "and the same for this one") and "definition of the app life" not in asked(brain, "and the same for this one")
+    w.ck.submit("fix other too")      # a line that names one: that one only, whatever was used last
+    assert "The app(s) the request names:\n[data:definition of the app other" in asked(brain, "fix other too")
+
+
+def test_the_owners_two_lines_work_with_two_windows_open_when_the_user_raised_the_one_they_mean(world):  # noqa: F811
+    for line in (LINE, "resizing the window down break the app look, did you test that?"):
+        brain = FakeBrain("b", [reply(use("[Arm]", "{size 30x10}", "{size 80x30}"), run("cat /sys/ui/life/screen")), reply(say="done")])
+        w = told(life_world(world, brain, frontend=False))
+        w.desk.open("other")
+        w.desk.touch(w.wid)      # the person raised the life window
+        assert w.ck.submit(line)["ok"]
+        assert '"The app" is life' in asked(brain, line) and "definition of the app life" in asked(brain, line)
+        assert said(w) and inst(w).state["armed"] is True and not texts(w.ck, "error") and inst(w).size == (47, 12)
+
+
+def test_a_reflex_asked_again_in_sleep_gets_the_prompt_an_awake_typed_line_got_with_the_windows_open(world):  # noqa: F811
+    brain = FakeBrain("b", [reply(say="a")])
+    w = life_world(world, brain)
+    w.desk.open("other")
+    w.ck.submit("look at it")
+    prompt, _ = w.ck.reflex_prompt("look at it", w.ck._listing())
+    assert prompt == asked(brain, "look at it") and "Open app windows: life, other." in prompt
