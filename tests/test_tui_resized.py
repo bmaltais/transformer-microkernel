@@ -89,3 +89,18 @@ def test_the_outbox_makes_only_the_newest_of_the_calls_that_wait_under_one_key()
     assert done.wait(5)
     box.stop()
     assert seen == [3, "o"]
+
+
+def test_a_text_of_block_elements_keeps_its_rows_touching_and_is_cut_not_wrapped(world):
+    picture = "\n".join(["█▀▄▌▐░▒▓ " * 3] * 3)
+    w = world()
+    w.desk.put_app("pic", {"title": "Pic", "window": {"w": 160, "h": 200}, "view": [{"type": "text", "text": picture}, {"type": "text", "text": "below"}]}, "user")
+    w.desk.open("pic")
+
+    async def go():
+        async with desktop(w, size=(150, 50)) as (app, pilot):
+            p = pane(app, "pic")
+            first, below = p.widgets[0], p.widgets[1]
+            assert p.grid.size.width < 24 and first.region.height == 3        # three rows although each is wider than the window: cut, not wrapped
+            assert below.region.y == first.region.y + 3                       # the next block follows at once
+    run(go())

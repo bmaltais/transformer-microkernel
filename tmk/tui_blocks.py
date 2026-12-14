@@ -106,12 +106,16 @@ def _tone(b, default=None):
     return t if t in TONES else default
 
 
+CELLS = re.compile("[\u2580-\u259f \n]*[\u2580-\u259f][\u2580-\u259f \n]*")      # a picture of block elements: tmk/web/app.js has the same rule
+
+
 class TextBlock(Drawn):
     btype = "text"
 
     def draw(self, width, p):
         t = p(clip(clean(self.b.get("text", ""))), _tone(self.b))
-        t.no_wrap = False      # a text block wraps
+        t.no_wrap = False      # a text block wraps, but a picture of cells is cut at the edge: its rows must not reflow
+        self.set_class(bool(CELLS.fullmatch(t.plain)), "-cells")
         return t
 
 
@@ -838,6 +842,7 @@ BUILDERS = {"text": TextBlock, "display": Display, "meters": Meters, "chart": Ch
 
 CSS = """
 .blk { width: 1fr; height: auto; }
+.blk.-cells { text-wrap: nowrap; text-overflow: clip; }
 Tree { scrollbar-gutter: stable; }
 .trow { height: auto; }
 .tile { height: 1; margin: 0 1 0 0; content-align: center middle; text-align: center; background: $tmk-raised; color: $tmk-fg; text-style: $tmk-tile-style; }
