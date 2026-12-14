@@ -233,9 +233,13 @@ view, a little state and what each click or key does. Three ship with tmk-os and
 - **Tables:** a row of an app's table can be a list of cells or `{"id": ..., "cells": [...]}`: the id is never drawn, and a callback gets it as `id` (so it never parses text). `selected` (an
   id, or an index when the rows are plain lists) highlights a row in both frontends. `on_select` runs on one click (and Space), `on_open` on a double-click (and Enter); `on_row` runs on a
   double-click, or on one click with `"activate": "click"`. See [`examples/apps/books`](examples/apps/books).
+- **Trees:** a `{"type": "tree", "items": [...]}` block shows nested items, each `{"id", "label", "icon"?, "depth"?, "expanded"?}`: `expanded` true or false makes an item a parent, and the app keeps what is open (the window leaves out
+  what lies under a shut parent). `selected` is an id; `on_click` runs on a click or Enter and `on_toggle` on a click on the arrow, Right or Left; both get `id`, never a place in the list. The keys are those of the WAI-ARIA tree pattern (Up, Down, Home, End
+  move; Right opens or goes in, Left shuts or goes out), with one tab stop. A table or a tree in side-by-side columns scrolls by itself in the browser, as tall as the window's body, with the header of a table kept in view; in a narrow window
+  and in a window without columns it is as tall as its rows and the window scrolls. In the terminal a table or a tree shows 16 rows and scrolls itself. See [`examples/apps/shelves`](examples/apps/shelves), which has a tree, a table, a preview column and a toolbar.
 - **Columns and flat buttons:** a `{"type": "pane", "span": 3}` block in the `view` opens a column: the blocks after it, up to the next `pane`, stack in it, and columns stand side by side while their spans fit in 12
   (the next one starts a new row past that; blocks before the first `pane` are one full-width area; every column stacks in a narrow window). `"show": "=expr"` on a `pane` hides it and its blocks,
-  which are not evaluated; a `span` (of a block or a pane) may be an expression that gives a whole number from 1 to 12. A `buttons` block takes `"variant": "flat"` (no box until hover or focus: a toolbar) and
+  which are not evaluated; a `span` (of a block or a pane) may be an expression that gives a whole number from 1 to 12 (`//`, not `/`, which gives a fraction). A `buttons` block takes `"variant": "flat"` (no box until hover or focus: a toolbar) and
   `"align": "left"` (each button as wide as its label, packed from the left, wrapping). What stays on screen when a span changes or a column opens or closes keeps its focus, caret, typed text and scroll.
 - **Keys in the terminal:** click or Ctrl+N to focus a window, drag its title to move it, its bottom-right corner to resize it. While a window has
   the focus: Ctrl+Left and Ctrl+Right snap it to a half, Ctrl+Up maximizes, Ctrl+Down restores and then minimizes, Ctrl+T tiles every window,
@@ -249,7 +253,7 @@ view, a little state and what each click or key does. Three ship with tmk-os and
   make, replace or remove an app, open one, and change the keys, the layout and the look, only on a line you typed (never from a button or an app),
   and what it wants to change shows first when web text shaped it (`:approve`). `:rm-app NAME` removes one with its keys.
 - **Write one yourself:** an app can be a folder of small commented files that stays its source: `:app examples/apps/counter` checks it, runs its tests and
-  installs it, and after an edit the same line updates the open window. The guide is [examples/apps](examples/apps/README.md).
+  installs it, and after an edit the same line updates the open window. Its `tests.spec` clicks buttons, sends forms and clicks, opens and toggles table rows and tree items by their hidden ids. The guide is [examples/apps](examples/apps/README.md).
 - **Apps and the brain:** the brain is a service apps are clients of. An app may ask it from any handler, when it opens and on a timer, and many requests run at once beside what you
   type (`examples/apps/weather` updates itself every 15 minutes). A window with requests out is marked in its title bar. `:requests` lists them (the last 50, with the app, who asked, the
   brain, the hosts fetched and how it ended) and `:requests stop [APP]` takes them back; the app is told. An app that asks by itself has an hour's budget of 30 requests (120 for all apps).

@@ -194,13 +194,24 @@ in rows of at most 12 spans (a column that does not fit starts the next row); un
 changes parent when spans change or a column opens or closes, because a move would drop its focus, caret and scroll: the terminal has one `Column` per marker in a `Flow` (`tmk/tui_windows.py`; `FlowLayout` places
 children in rows by `styles.column_span`, which `Pane.lay` sets, so a span only restyles), the page one `div.pane` per marker in the window's grid (a 12 column grid of its own; the first one has the class `brk`
 to start below the blocks before it; its width is the custom property `--sp`), and `paint` in `tmk/web/desktop.js` keeps the nodes of each parent in order without moving the ones that are in place.
+A table or a tree in side-by-side columns scrolls by itself in the page, up to the height of the window's body, with the header of a table kept in view; stacked (a narrow window) and in a window with no columns it is as tall as its
+rows and the window scrolls. In the terminal a table or a tree shows at most 16 rows (a card's 12) and scrolls by itself.
+
+**Trees.** A `tree` block is a flat list of items (`id`, `label`, `icon`, `depth`, `expanded`): the app owns what is open and `Instance._tree` leaves out of the frame every item deeper than a shut parent (`expanded` false), up to the next
+item that is not, so a front end never hears of a hidden item and an item's place in the frame is not its place in the app's list. An event therefore names an item by its index in the frame it saw (and that frame's `rev`) and what was
+done (`act`); the server finds the id, the callback and the values of `with` in its own copy of the frame (`Instance._click`): `on_click` for `act` "click", `on_toggle` for "toggle" (a leaf has nothing to toggle), a callback of the
+item sees `id`, `item` and `now` and never an index. `selected` is an id, as for a table, and the frame holds its index. Both front ends carry one tree and one set of keys, those of the WAI-ARIA tree pattern: the terminal's `Tree` is a
+`DataTable` of one column that draws the indent, the arrow, an icon glyph and the label (`tmk/tui_blocks.py`), the page's a `role=tree` list with `aria-level`, `aria-expanded` and `aria-selected`, one tab stop and arrow keys
+(`tmk/web/app.js`); a live update keeps the cursor on the same id, the scroll and the focus. Icons are names of one table (`ui_schema.TREE_ICONS`): an SVG in the page, one glyph in the terminal, never markup or a URL.
+**The tests of an app** (`tmk/appspec.py`) reach rows and items the same way: `{click ID}`, `{open ID}` and `{toggle ID}` look for the id among the rows and items in the frame of the moment and give `Instance.event` the index they found
+and `act`, so a test never sees an index; an id that is not in sight, an act that the block has no callback for, and an id that two blocks have are sentences that name the line.
 
 | Module | Holds |
 |---|---|
 | `tmk/uiexpr.py` | the expression language of a definition: a subset of Python expressions parsed with `ast`, walked by our own evaluator (never `eval`), bounded in size, depth and steps, every failure one `ExprError` |
 | `tmk/apps.py` | `validate_app`, `trial` and `Instance` (state, events, frames, the effects it asks the host for: a quiet read, a visible turn, a request, `open`, `close`; the replies and failures of requests; the `at`, `every` and `when` triggers) of an app definition; the bundled apps of `packs/apps/*.json` (`sysmon`, `calc`, `telemetry`) |
 | `tmk/appspec.py` | a spec folder (`examples/apps/*`: commented TOML, permissions, `tests.spec`) compiled into that same definition and checked; `:app DIR` installs it, `python -m tmk.appspec DIR` only checks. The permissions are compared with `policy.check_line` and the profile before the install; a running line is judged by the gate as ever |
-| `tmk/ui_schema.py` | the blocks (`display`, `meters`, `buttons` next to the older ones) and the `on` callbacks that only an app frame may carry; `pane`, an app's marker for a column, and `variant`/`align` of `buttons` |
+| `tmk/ui_schema.py` | the blocks (`display`, `meters`, `buttons` and `tree` next to the older ones) and the `on` callbacks that only an app frame may carry; `pane`, an app's marker for a column, and `variant`/`align` of `buttons` |
 | `tmk/uilayer.py`, `tmk/style.py`, `tmk/livelayer.py` | `ui.tmk` and `style.tmk` and the code they share: one change = copy, edit, validate, trial, commit, read back, compare; undo, quarantine, poll |
 | `tmk/sources.py` | the read-only data an app may bind: `host.*` through psutil (the GPU on its own thread) and `tmk.*` from the cockpit |
 | `tmk/desktop.py` | the windows, the clock, events in and frames out, shared by both frontends |
@@ -249,7 +260,7 @@ visible `run`, and a reload that drops the binding starts its state anew.
 **What each side may do.** The user changes the layers with a typed line (`:app` with a name or a spec folder, `:rm-app`, `:key`, `:layout`, `:style`, `:undo-ui`) and with the chrome of a frontend
 (launcher, dock, settings menu). A brain may make, replace or remove an app, open one, and set the keys, layout and look, through the actions `app remove_app open_app desk style`,
 only on a turn of a typed line (never from a button, an app or a mini-app), at MODEL trust or it is held; a definition with a credential in it is refused. A window, a click or a key
-can only open an app that is installed. A frontend sends a window id, the frame's `rev`, a block id, an item index, a key or form values (and, for a table row, whether it was opened: `open`, a bool), never a command or an
+can only open an app that is installed. A frontend sends a window id, the frame's `rev`, a block id, an item index, a key or form values (and, for a table row or a tree item, what was done: `act`, "click", "open" for a table row double-clicked or entered, or "toggle" for the arrow of a tree item; a block that has no meaning for it ignores it), never a command or an
 expression; the server takes the callback from its own copy of the frame (the last eight are kept; an older `rev` is ignored). Every string of every frame is defanged before it is drawn. A frontend that
 cannot draw a frame calls `Desktop.fault`, which puts the app's previous definition back (`UILayer.revert`, from a rollback slot, so without a new trial) once for each change made in
 this session; a revert that cannot be made closes the window.

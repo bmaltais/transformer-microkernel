@@ -8,6 +8,7 @@ commented files, and **the folder is the source of the app**: you edit a file, t
 | [`counter/`](counter) | start here: every file, with a comment on each thing you can write. A number, a step, buttons, keys, a form, a saved file |
 | [`calc/`](calc) | a real one: the calculator that ships with tmk-os, as a folder. It compiles to exactly the app in `packs/apps/calc.json` |
 | [`books/`](books) | a table you click: rows with hidden ids, one click selects (and the row is highlighted), a double-click marks it read |
+| [`shelves/`](shelves) | the three things of a file manager: a tree of nested shelves, a table of what is on the selected one, a preview column that opens and closes, and a flat toolbar. Written with `pane`, `tree`, a span that is an expression, and tests that click rows and tree items by id |
 | [`weather/`](weather) | an app that asks a brain by itself: when it opens and every 15 minutes, with the answer in one exact form that a handler takes apart safely |
 
 ## The files
@@ -99,6 +100,8 @@ Each line of `tests.spec` opens a fresh window (which runs its `at = "open"` tri
 |---|---|
 | `+`, `s`, `enter` | presses a key of the app (those in `[keys]`) |
 | `[Reset]` | clicks the button with that label |
+| `{click 7}`, `{open 7}` | a click, a double-click (or Enter), on the row of a table or the item of a tree whose hidden id is 7 (text ids as they are written: `{click dune}`). `open` is for tables |
+| `{toggle 4}` | the arrow of the tree item with id 4: opens or shuts it |
 | `(value=5)` | sends the first form of the window; several fields: `(a=1; b=two)` |
 | `<7>` | answers the last quiet read (`run` with `into`) or the last request with this text (its `into` and `reply` do what they say) |
 | `fail` | makes the last request fail (its `failed` handler runs with the sentence `sample problem`) |
@@ -108,14 +111,24 @@ Each line of `tests.spec` opens a fresh window (which runs its `at = "open"` tri
 | Expected | Passes when |
 |---|---|
 | `12` | the big text (the first `display` block, else the first `text`) is exactly this (it cannot hold a `\|`) |
-| `~ saved: 3` | the title or a `display` or `text` block holds this |
+| `~ saved: 3` | the title, a `display` or `text` block, a cell of a table or the label of a tree item that is in sight holds this |
 | `! run echo 3 > /tmp/counter` | the last input made the app do this: `run`, `read`, `ask`, `open` or `close` (`! ask what is the weather in Paris` also matches a request, whatever its `into`, `reply`, `failed` and `attach`; the first line of a test is what opening did) |
 
 No command runs and no brain is asked: they are compared, not carried out. Data sources hold sample values (`SOURCES` in
 [`tmk/apps.py`](../../tmk/apps.py)), and the time stands still. An error in the window fails the test, also when a later
 key would clear it. When an app has the keys `|` and `!` (or `~`), do not
-press them in that order: ` | ! ` starts the expected side. Clicks on table rows cannot be written yet (give the app a button that does what the click does, as `books` does), nor can what a table, chart or label shows be expected. Your tests come on top of a trial
+press them in that order: ` | ! ` starts the expected side. Your tests come on top of a trial
 that clicks every button and presses every key, also with all data missing.
+
+`{click ID}`, `{open ID}` and `{toggle ID}` do what a person does with the mouse or the keyboard, and name the row or the item by the id the app gave it, never by its place in the window. They are strict, so a test
+cannot pass by doing nothing; each of these is a sentence that names the line:
+
+- **The id is not in sight:** a row or an item that the window does not show (the items under a shut parent are not shown: open it first, `{toggle 4} {click 5}`).
+- **The block has no callback for the act:** `{open ID}` on a table with neither `on_open` nor `on_row`, `{click ID}` on a table with no `on_select` (or an `on_row` that runs on a double-click: write `{open ID}`), `{toggle ID}` on a
+  tree with no `on_toggle` or on an item that is a leaf, `{click ID}` on a tree with no `on_click`.
+- **Two blocks have the id:** a table and a tree that both hold an item 3 leave the word with two ways to read it. Give them ids that differ (`shelves` numbers its books from 101, for this).
+
+What a table or a tree shows can be expected with `~` (a cell, a label), but not that something is absent: have the app say it in a text, as `shelves` does with its status line.
 
 ## Steps in a handler
 
@@ -234,11 +247,44 @@ What a click does is told by one of two ways, never both (the app is refused wit
 
 A double-click is two clicks in a row on the same table. With `on_select` and `on_open` the first click runs `on_select` at once and the second `on_open`, **for the row that was first
 pointed at**, even when `on_select` has already changed the rows (if it took so many away that the second click lands outside the table, nothing opens). A second click that has no `on_open` (or `activate = "click"`) does nothing, and so does a third. All of it is the same
-in the terminal and in the browser.
+in the terminal and in the browser. What was done reaches the app as an `act` ("click", or "open" for a double-click or Enter) with the row's index in the frame the person saw; the app finds the callback and the id in its own copy of that frame.
 
 `selected = "=sel"` highlights a row in both frontends: bold text in the accent colour in the terminal (bold and underlined when the terminal has no theme), a tint of the accent and a bar at
 its left in the browser. The value is the id of the row (the first row with that id; the position of the row when every row is a plain list), `None` or an id nobody has selects nothing, and a list is an error.
 A number never matches `true`. In the terminal the cursor goes to the selected row when another one is selected. A table with no `selected` looks as it did before.
+
+## Trees
+
+A `tree` block shows nested items, such as folders. The app keeps the **whole list** and says which items are open; the window leaves out everything under a shut one.
+
+```toml
+[[view]]
+type = "tree"
+items = { each = "=shelves", item = { id = "=i + 1", label = "=it.name", depth = "=it.depth", icon = '="folder-open" if opened[i] else "folder"', expanded = '=opened[i] if it.size > 0 else None' } }
+selected = "=sel"
+on_click = { on = "pick", with = [ "=id" ] }
+on_toggle = { on = "toggle", with = [ "=id" ] }
+```
+
+| Key of an item | Means |
+|---|---|
+| `id` | a number or text, different for every item, never drawn. A callback gets it as `id` (and the item as `item`, with `now`); it never gets a place in the list, because hidden items would make it ambiguous |
+| `label` | the text |
+| `depth` | how far in the item sits, 0 to 16 (0 when left out). The list is flat: an item is under the nearest item before it that is less deep |
+| `expanded` | `true` or `false` makes the item a parent that is open or shut; left out, or `None` (as in the example, for a leaf), it is a leaf |
+| `icon` | one of `folder`, `folder-open`, `file`, `text`, `image`, `audio`, `video`, `code`, `archive`, `app`, `home`, `star`, `search`, `settings`, `trash`, `warning` (a name that is not there is refused when you write it, and draws nothing when an expression gives it) |
+
+An app that wants a shelf to open puts it in its state (a list of open ids, or one true or false for each item, as `shelves` does with `opened`) and changes it in the `on_toggle` handler; the item's `expanded` reads it. At most 1,000 items.
+`selected = "=sel"` is an id, as in a table; one that is under a shut parent selects nothing in sight, so an app that wants the selection to move when a parent shuts says so in its handler (`shelves` does).
+
+| | Mouse | Keyboard |
+|---|---|---|
+| `on_click` | a click on the item (not on its arrow) | Enter or Space |
+| `on_toggle` | a click on the arrow | Right opens a shut parent, Left shuts an open one |
+| neither | | Up, Down, Home and End move the cursor and ask nothing. Right on an open parent goes to its first child, Left on a leaf or a shut parent to its parent |
+
+With no `on_click`, Enter and Space toggle a parent. A tree has one tab stop (Tab leaves it, the arrows move inside), and the browser gives it the roles of the WAI-ARIA tree pattern. In the terminal, indent, arrows and icon glyphs
+are drawn with text. A tree keeps its cursor on the same item when the app changes the list, and its scroll. A card (a drawn UI, not an app) cannot hold a tree.
 
 ## Columns and flat buttons
 
@@ -264,12 +310,15 @@ type = "pane"
 span = '=9 if not preview else 6'   # a span may be an expression: a whole number from 1 to 12
 ```
 
+- A `span` that is an expression must give a **whole number** from 1 to 12: `'=12 // 2'`, not `'=12 / 2'`, since `/` gives a fraction (the window then says `cannot draw this app: ... span must be a whole number from 1 to 12`).
 - Columns stand side by side while their spans fit in 12; the one that does not fit starts a new row (a full-width status line under the columns is a `pane` with `span = 12`). There is no end marker.
 - `show = "=expr"` on a `pane` hides it and every block in it. Those blocks are not evaluated, so a hidden column costs nothing and may hold what would fail while it is shut (`=items[sel]` with nothing selected).
   A pane that is shown but has nothing visible in it keeps its width, so the others do not jump.
 - A block's `span` inside a column counts within that column (a column is a 12-part row of its own). A narrow window (under 28 columns in the terminal, 440 px in the browser) puts everything in one column.
 - When a span changes or a column opens or closes, what stays keeps its focus, its caret, a half-typed field and its scroll.
-- A column does not scroll by itself (a table does). A block is still named by its place in `view` (a `pane` takes a place, and a click on one does nothing); a card (a drawn UI, not an app) refuses `pane`.
+- A column as a whole does not scroll, but a table or a tree in it does: in the browser, a table or a tree in side-by-side columns scrolls by itself and is at most as tall as the window's body, so that the header of a
+  table stays in view while its rows move; in the terminal a table or a tree shows 16 rows and scrolls by itself. In a narrow window (columns stacked) and in a window without columns, a table or a tree in the browser is as tall as its rows
+  and the window scrolls with them. A block is still named by its place in `view` (a `pane` takes a place, and a click on one does nothing); a card (a drawn UI, not an app) refuses `pane`.
 - The trial tries what is on screen when the app opens. A handler that only a shut column reaches is checked as a handler behind `show = false` is: it must exist and take the right values, but it is not run. A
   `tests.spec` line that clicks the button which opens the column draws it, so its faults fail that test.
 
