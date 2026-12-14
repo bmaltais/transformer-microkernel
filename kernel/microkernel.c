@@ -834,7 +834,10 @@ ABI __attribute__((export_name("tmk_write"))) int tmk_write(int fd, const char *
 ABI __attribute__((export_name("tmk_read"))) int tmk_read(int fd, char *buf, int n) {
     if (n < 0) return -1;
     if (!in_ram((unsigned)buf, n)) return -1;
-    return k_read(fd, buf, n);
+    int r = k_read(fd, buf, n);   /* the host's answer for a host file is not clamped by h_read: the result is in [-1, n] whatever it says */
+    if (r > n) return n;
+    if (r < 0) { r = -1; __asm__("" : "+r"(r)); }   /* the barrier keeps clang from a sign-mask select, which the lowering gets wrong */
+    return r;
 }
 ABI __attribute__((export_name("tmk_getc"))) int tmk_getc(int fd) {
     unsigned char c;
