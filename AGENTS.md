@@ -198,7 +198,7 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
   `a < 0 ? -a : a` and other sign tricks that lower wrongly (ROADMAP, Phase 3.6).
 - **Change what the kernel costs:** a change to `kernel/`, `tc`, `tas` or the lowering must keep four fixed workloads (`bench/workloads.py`) within 1 % of the tokens in
   `bench/token_record.json`, up or down (a saving fails too, so the record stays tight); the test says which one. If the change was meant, `uv run python bench/workloads.py --update`
-  and commit the record. `uv run python scripts/hotspots.py [workload]` shows the busiest loops, the expanded operations (a divide or mask by a constant can be a loop) and fusable groups.
+  and commit the record. The record names its clang: under another version the test skips, so after a clang update run `--update` on an unchanged kernel. `uv run python scripts/hotspots.py [workload]` shows the busiest loops, the expanded operations (a divide or mask by a constant can be a loop) and fusable groups.
 - **Grow a tool at run time:** write Tiny C and call `Runtime.build(name, source)` (tc -> tas -> verifier -> dry run -> POST -> live
   splice). `build` refuses a name that is a command already; to replace, rename or remove a grown tool call `Runtime.edit_tools([("build", name, source, usage, tag),
   ("rename", old, new), ("remove", name)], by)`: the edits run in order, what has no frame is compiled once, and ONE `swap_tools` makes it all or nothing and leaves `user-code.tmk`

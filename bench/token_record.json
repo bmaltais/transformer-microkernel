@@ -1,6 +1,9 @@
 {
- "shell": 1262045,
- "compile": 918155,
- "tools": 2069633,
- "short": 89789
+ "clang": "23.1.5",
+ "tokens": {
+  "shell": 1262045,
+  "compile": 918155,
+  "tools": 2069633,
+  "short": 89789
+ }
 }

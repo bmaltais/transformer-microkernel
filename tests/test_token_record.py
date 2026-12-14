@@ -22,7 +22,10 @@ UPDATE = "uv run python bench/workloads.py --update"
 @pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
 @pytest.mark.parametrize("name", list(workloads.WORKLOADS))
 def test_workload_costs_what_the_record_says(name):
-    problems = workloads.compare({name: workloads.count_tokens(name)}, workloads.load_record())
+    clang, record = workloads.load_record()
+    if clang != workloads.clang_version():
+        pytest.skip(f"the record was made with clang {clang}, this kernel with {workloads.clang_version()}: {UPDATE} on the old kernel first")
+    problems = workloads.compare({name: workloads.count_tokens(name)}, record)
     assert not problems, f"{problems[0]}.\nIf the change was meant: {UPDATE}  (then look at scripts/hotspots.py for where the tokens went)"
 
 

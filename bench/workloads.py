@@ -1,7 +1,8 @@
 """The fixed workloads of the cost check, and their token counts.
 
-Speed here is counted in generated tokens (about 5 per executed instruction), and a token count is the same on every run and machine. A
-change that makes a command dearer shows up as a count, long before anyone times it. Each workload is one batch run of a script on the
+Speed here is counted in generated tokens (about 5 per executed instruction), and a kernel's token count is the same on every run and machine.
+A change that makes a command dearer shows up as a count, long before anyone times it. Another clang makes another kernel, so the record
+names the clang it was made with and is compared only under that one. Each workload is one batch run of a script on the
 real engine; the counts of the last accepted kernel are in bench/token_record.json.
 
   uv run python bench/workloads.py            # count every workload and compare with the record
@@ -12,6 +13,8 @@ import argparse
 import contextlib
 import json
 import os
+import re
+import subprocess
 import sys
 import tempfile
 
@@ -85,9 +88,19 @@ def count_tokens(name):
         return engine_tokens(name, weights)
 
 
+def clang_version():
+    """'23.1.5': the clang that builds the kernel here."""
+    from transformer_vm.compilation.compile_wasm import find_clang
+
+    text = subprocess.run([find_clang(), "--version"], capture_output=True, text=True, check=True).stdout
+    return re.search(r"version (\d+(?:\.\d+)*)", text).group(1)
+
+
 def load_record():
+    """(clang version, {workload: tokens}) of the last accepted kernel."""
     with open(RECORD) as f:
-        return json.load(f)
+        record = json.load(f)
+    return record["clang"], record["tokens"]
 
 
 def compare(counts, record):
@@ -112,11 +125,13 @@ def main():
     counts = {name: count_tokens(name) for name in WORKLOADS}
     if args.update:
         with open(RECORD, "w") as f:
-            json.dump(counts, f, indent=1)
+            json.dump({"clang": clang_version(), "tokens": counts}, f, indent=1)
             f.write("\n")
         print("record updated:", json.dumps(counts))
         return 0
-    record = load_record() if os.path.exists(RECORD) else {}
+    clang, record = load_record()
+    if clang != clang_version():
+        print(f"the record was made with clang {clang}, this is {clang_version()}: differences may come from the compiler")
     for name, now in counts.items():
         print(f"{name:8} {now:>10,} tokens  (record {record.get(name, 0):,})")
     problems = compare(counts, record)
