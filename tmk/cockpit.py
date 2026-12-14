@@ -122,6 +122,23 @@ def _plain(text):
     return composer.newlines(_LONE_SURROGATE.sub("\ufffd", text))
 
 
+def _goes_on(line):
+    """Does a shell read the next line as part of this one (an open quote, a backslash at the end)? Such lines are no list of commands."""
+    quote, i = "", 0
+    while i < len(line):
+        c = line[i]
+        if c == "\\" and quote != "'":
+            if i + 1 == len(line):
+                return True
+            i += 1
+        elif quote:
+            quote = "" if c == quote else quote
+        elif c in "'\"":
+            quote = c
+        i += 1
+    return bool(quote)
+
+
 def _own_words(line, pieces):
     """What the user wrote themselves: `line` less each multi-line pasted text in it, as sanitized and stripped as the line is (`_line`). A text
     pasted into it is no one's command (rule 4), so its words never name a command to remove. A multi-line piece that is not in the line
@@ -808,7 +825,7 @@ class Cockpit:
     def _multi_line(self, text):
         """A text with a line end is not a command line, and what it holds is never matched against a reflex, a remembered fact or an English memory
         command, never teaches a reflex, leaves no trace record and is not compared with the last ask (`_maybe_correct`). `:` is for one line; `?` sends it
-        all to a brain; when every line is something the kernel answers by itself (a run, a listing, a fetch: no English), the lines are carried out one
+        all to a brain; when every line is something the kernel answers by itself (a run, a listing, a fetch: no English, nothing that goes on on the next line), the lines are carried out one
         by one as typed ones are, stopping at the first that fails or is held; any other text goes to a brain whole, as one turn."""
         if text.startswith(":"):
             self._emit("error", text="a : command is one line. Start the text with ? to send it to a brain")
@@ -820,7 +837,7 @@ class Cockpit:
             if not (raw := raw.strip()) or raw.startswith("#"):
                 continue
             intent = dialect.interpret(raw, known)
-            if intent.kind not in _LOCAL_KINDS or intent.source == "english":
+            if intent.kind not in _LOCAL_KINDS or intent.source == "english" or _goes_on(raw):
                 return self._ask(text, (), learn=False)
             steps.append((n, raw, intent))
         if not steps:

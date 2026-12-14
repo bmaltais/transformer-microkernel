@@ -107,6 +107,8 @@ def test_a_missing_tool_names_the_package_and_the_way_around(box):
 
 def test_over_ssh_without_a_display_the_other_machines_clipboard_cannot_be_read(box):
     box.env("SSH_CONNECTION", "1.2.3.4 5 6.7.8.9 22")
+    box.env("WAYLAND_DISPLAY", "wayland-1")      # the desktop of the far machine, in an inherited environment: not the user's
+    box.env("DISPLAY", ":0")
     clip = box.read()
     assert clip.kind == "note" and "SSH" in clip.value and "@path" in clip.value and not box.calls
     box.env("DISPLAY", "localhost:10.0")                 # X forwarding: the clipboard is the user's own
@@ -194,3 +196,12 @@ def test_read_with_a_real_process_standing_in_for_wl_paste(monkeypatch, tmp_path
     monkeypatch.setattr(clipboard, "platform", lambda: "linux")
     clip = clipboard.read(str(tmp_path / "state"))
     assert clip.kind == "image" and pathlib.Path(clip.value).read_bytes() == PNG
+
+
+@pytest.mark.skipif(clipboard.os.name != "posix", reason="process groups")
+def test_the_time_limit_also_ends_a_helper_that_holds_the_pipe(monkeypatch):
+    monkeypatch.setattr(clipboard, "TIMEOUT", 0.3)
+    t0 = clipboard.time.monotonic()
+    with pytest.raises(clipboard.ClipError, match="did not answer"):
+        clipboard.run(["sh", "-c", "sleep 20; true"])
+    assert clipboard.time.monotonic() - t0 < 5

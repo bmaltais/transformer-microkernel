@@ -118,6 +118,14 @@ def test_when_every_line_is_a_command_they_run_one_by_one(mk):
     assert rt.calls == ["ls", "echo hi", "cat a.txt"] and brain.calls == [] and ck.trace.records() == []
 
 
+@pytest.mark.parametrize("text", ['echo "to clean up:\nls\necho done"', "echo one two \\\nls", "echo it's\nls"])
+def test_lines_that_a_shell_reads_as_one_command_are_not_run_one_by_one(mk, text):
+    brain = FakeBrain("b", [reply(say="ok")])
+    ck, rt = mk(brain)
+    before = len(rt.calls)
+    assert ck.submit(text)["ok"] and len(rt.calls) == before and text in sent(brain)
+
+
 def test_one_line_in_english_sends_the_whole_text_to_the_brain_and_nothing_runs(mk):
     brain = FakeBrain("b", [reply(say="ok")])
     ck, rt = mk(brain)

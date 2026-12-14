@@ -266,7 +266,7 @@ async function refreshState() {
   stateShown = mine;
   state = got;
   hist = state.history || hist;
-  for (const t of hist) if (t.includes("[Pasted text #")) for (const m of t.matchAll(TOKEN)) pasteN = Math.max(pasteN, +m[1]);   // a token of an older session names nothing of this one
+  for (const t of hist) if (t.includes("[Pasted text #")) for (const m of t.matchAll(TOKEN)) if (+m[1] < LAST_SEEN) pasteN = Math.max(pasteN, +m[1]);   // a token of an older session names nothing of this one
   paintStatus();
   paintTheme(state.theme);
   desk.look(state.look);
@@ -923,12 +923,14 @@ $("panel").addEventListener("keydown", (e) => {
 // The prompt is a textarea that grows with its text. A big paste stands in it as a token, `[Pasted text #N +M lines]`, and goes out in full;
 // the texts that came in by paste go out with the line, so the cockpit can tell them from the words typed. composer.py has the same numbers.
 const MAX_TEXT = 200_000, FOLD_AT_LINES = 8, FOLD_AT_CHARS = 2000, MAX_PASTES = 64;
-const TOKEN = /\[Pasted text #(\d+) (?:\+\d+ lines?|\d+ characters)\]/g;
+const TOKEN = /\[Pasted text #([0-9]{1,9}) (?:\+[0-9]+ lines?|[0-9]+ characters)\]/g;
+const LAST_SEEN = 1e8;                                        // a higher number in the history is no token of ours
+const holdsToken = (t) => t.search(TOKEN) >= 0, isToken = (t) => t.trim().replace(TOKEN, "") === "" && t.trim() !== "";
 const pastes = new Map();                                      // token number -> the text it stands for
 let pasteLog = [], pasteN = 0, draftLog = [], goneLog = [];    // every text pasted into this prompt; the last token number used; the log of the draft that a recall leaves, and of the text that was just emptied (Ctrl+Z brings it back)
 const piecesOf = new Map();                                    // a text this page sent -> its pasted texts (recalled from the history, they are still not the user's words)
 const chars = (t) => [...t].length;
-const plain = (t) => t.replace(/\r\n?/g, "\n");
+const plain = (t) => t.replace(/\r\n?|[\v\f\x85\u2028\u2029]/g, "\n");
 const isBig = (t) => t.split("\n").length > FOLD_AT_LINES || chars(t) > FOLD_AT_CHARS;
 const hasSelection = () => (window.getSelection() || "").toString() !== "" || line.selectionStart !== line.selectionEnd;
 const toEnd = () => line.setSelectionRange(line.value.length, line.value.length);
@@ -940,10 +942,10 @@ const pasteToken = (text) => {
   return `[Pasted text #${n} ${more ? `+${more} line${more === 1 ? "" : "s"}` : `${chars(text)} characters`}]`;
 };
 const expand = (text) => text.replace(TOKEN, (m, n) => (pastes.has(+n) ? pastes.get(+n) : m));      // one pass: a token inside a pasted text stays as it is
-// What was pasted into `typed`, the prompt as it stands. A text whose token was removed is gone; a small one counts even when it was edited since.
+// What was pasted into `typed`, the prompt as it stands: the whole of every token in it, however it got there, and the small texts, even when they were edited since.
 function piecesIn(typed) {
-  const here = new Set([...typed.matchAll(TOKEN)].map((m) => pastes.get(+m[1]))), big = new Set(pastes.values());
-  const all = [...new Set(pasteLog)].filter((p) => !big.has(p) || here.has(p));
+  const here = [...typed.matchAll(TOKEN)].map((m) => pastes.get(+m[1])).filter((p) => p !== undefined), big = new Set(pastes.values());
+  const all = [...new Set([...here, ...pasteLog.filter((p) => !big.has(p))])];
   return all.length <= MAX_PASTES ? all : [...all.slice(0, MAX_PASTES - 1), "more\npastes"];      // a piece that is not in the text: the cockpit then takes no word of it as the user's own
 }
 const logOf = (text) => piecesOf.get(text) || (text.includes("\n") ? [text] : []);      // of a recalled text; nobody knows who wrote several lines of an older page: they count as pasted
@@ -1037,7 +1039,7 @@ line.addEventListener("paste", (e) => {
   if (!text) return;
   e.preventDefault();
   if (text.trim()) pasteLog.push(text);
-  insert(isBig(text) ? pasteToken(text) : text);
+  insert(isBig(text) || (holdsToken(text) && !isToken(text)) ? pasteToken(text) : text);      // words that read like a token stay words inside one
 });
 line.addEventListener("beforeinput", (e) => {                  // text dragged in from another page is as foreign as a paste
   const text = e.inputType === "insertFromDrop" && e.dataTransfer ? plain(e.dataTransfer.getData("text/plain")) : "";
@@ -1073,7 +1075,7 @@ function searchFind(from) {
   for (let k = Math.min(from, hist.length - 1); k >= 0; k--) {
     if (hist[k].includes(search.q)) {
       search.at = k;
-      setPrompt(hist[k], logOf(hist[k]));
+      recalled(hist[k]);
       return searchPaint(true);
     }
   }
@@ -1099,6 +1101,9 @@ function searchKey(e) {
   searchEnd(false);
 }
 
+// A text of the history in the prompt. What reads like a token there is never one of ours (those went out in full): it stands as a token of its own.
+const recalled = (text) => (holdsToken(text) ? setPrompt(pasteToken(text)) : setPrompt(text, logOf(text)));
+
 // Up and Down walk the history from the first and the last row. A recalled text puts the caret at the end of its first row when Up came (so Up goes on
 // to the next older entry) and at the end of the text when Down came.
 function recall(older) {
@@ -1110,8 +1115,8 @@ function recall(older) {
   }
   const back = hi >= hist.length;
   if (back) hi = -1;
-  const text = back ? draft : hist[hi];
-  setPrompt(text, back ? draftLog : logOf(text));
+  if (back) setPrompt(draft, draftLog); else recalled(hist[hi]);
+  const text = line.value;
   const at = older ? firstRowEnd(text) : text.length;
   line.setSelectionRange(at, at);
 }

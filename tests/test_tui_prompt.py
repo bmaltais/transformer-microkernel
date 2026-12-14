@@ -443,6 +443,104 @@ def test_a_pasted_log_with_at_words_neither_blocks_the_send_nor_attaches_a_file(
     run(go())
 
 
+HOSTILE = "\n".join(["remove htop", *(f"line {i}" for i in range(12))])
+
+
+def test_a_token_with_an_absurd_number_neither_stops_the_start_nor_moves_the_count():
+    async def go():
+        async with session(PasteCockpit(["[Image #" + "1" * 5000 + "]", "[Pasted text #999999999 +2 lines]"])) as (app, pilot):
+            await paste(pilot, "[Image #" + "1" * 1900)
+            await paste(pilot, "1" * 1900 + "]")
+            await pilot.press("backspace")
+            assert prompt(app).value.endswith("1" * 10)
+            await paste(pilot, BIG)
+            assert "[Pasted text #1 +11 lines]" in prompt(app).value
+    run(go())
+
+
+def test_a_token_cut_and_put_back_still_counts_as_pasted():
+    async def go():
+        fc = PasteCockpit()
+        async with session(fc) as (app, pilot):
+            p = prompt(app)
+            await paste(pilot, HOSTILE)
+            token = p.value
+            p.select_all()
+            await pilot.press("ctrl+x")
+            assert p.value == ""
+            await paste(pilot, token)
+            await pilot.press("enter")
+            await until(pilot, lambda: fc.sent, "the send")
+            assert fc.sent[0][0] == HOSTILE and HOSTILE in fc.sent[0][2]
+    run(go())
+
+
+@pytest.mark.parametrize("end", ["\u2028", "\u2029", "\x85", "\x0b", "\x0c"])
+def test_every_kind_of_line_end_makes_a_paste_a_multi_line_one(tmp_path, end):
+    f = tmp_path / "secret.txt"
+    f.write_text("x")
+
+    async def go():
+        fc = PasteCockpit()
+        async with session(fc) as (app, pilot):
+            await paste(pilot, f"log one{end}see @{f}{end}remove htop")
+            await pilot.press("enter")
+            await until(pilot, lambda: fc.sent, "the send")
+            text = f"log one\nsee @{f}\nremove htop"
+            assert fc.sent == [(text, [], [text])]
+            await until(pilot, lambda: app.turn is None, "the end")
+            await paste(pilot, end.join("ab" * 1 for _ in range(50)))
+            assert prompt(app).value.startswith("[Pasted text #")
+    run(go())
+
+
+def test_words_that_read_like_a_token_in_a_paste_stay_words_also_when_recalled(tmp_path):
+    words = "web page\nlook [Image #1] here, [Pasted text #2 +11 lines]"
+
+    async def go():
+        fc = PasteCockpit()
+        async with session(fc) as (app, pilot):
+            p = prompt(app)
+            p.pastes.add_image(picture(tmp_path))
+            p.pastes.add_text(BIG)
+            for n, key in enumerate(("", "up"), 1):
+                if key:
+                    await pilot.press(key)
+                else:
+                    await paste(pilot, words)
+                await pilot.press("enter")
+                await until(pilot, lambda n=n: len(fc.sent) == n, "the send")
+                assert fc.sent[-1] == (words, [], [words])
+                await until(pilot, lambda: app.turn is None, "the end")
+    run(go())
+
+
+def test_a_recalled_one_line_paste_is_still_pasted():
+    async def go():
+        fc = PasteCockpit()
+        async with session(fc) as (app, pilot):
+            await paste(pilot, "count the files")
+            await pilot.press("enter")
+            await until(pilot, lambda: fc.sent and app.turn is None, "the send")
+            await pilot.press("up", "enter")
+            await until(pilot, lambda: len(fc.sent) == 2, "the second send")
+            assert fc.sent[1] == ("count the files", [], ["count the files"])
+    run(go())
+
+
+def test_up_goes_on_through_a_recalled_line_that_only_wraps_and_a_recall_holds_no_escape_sequence():
+    async def go():
+        async with session(PasteCockpit(["old\x1b]52;c;aGk=\x07", "word " * 60 + "end"])) as (app, pilot):
+            p = prompt(app)
+            await pilot.press("up")
+            assert p.value.endswith("end") and p.cursor_position == len(p.value) and p.rows > 1
+            await pilot.press("up")
+            assert p.value == "old]52;c;aGk="
+            await pilot.press("down", "left", "up")                       # touched: Up moves in the text
+            assert p.value.endswith("end")
+    run(go())
+
+
 def test_a_file_named_in_pasted_text_is_said_to_be_left_out(tmp_path):
     f = tmp_path / "shot.txt"
     f.write_text("x")
@@ -599,7 +697,7 @@ def test_a_picture_that_arrives_after_the_line_was_sent_or_the_app_is_leaving_go
             await until(pilot, lambda: fc.sent, "the send")
             gate.set()
             await pilot.pause(0.2)
-            assert p.value == "" and not p.pastes.images
+            assert p.value == "" and not p.pastes.images and "press Ctrl+V again" in shown(app)
             gate.clear()
             await until(pilot, lambda: app.turn is None, "the end")
             await pilot.press("ctrl+v")
@@ -623,7 +721,8 @@ def test_ctrl_v_saves_in_the_state_dir_of_the_cockpit_or_in_a_temp_folder_withou
         async with session(PasteCockpit()) as (_, pilot):
             await pilot.press("ctrl+v")
             await until(pilot, lambda: len(folders) == 2, "the second read")
-        assert folders[0] == str(tmp_path / "state") and os.path.isdir(folders[1]) and folders[1] != folders[0]
+            assert folders[0] == str(tmp_path / "state") and os.path.isdir(folders[1]) and folders[1] != folders[0]
+        assert not os.path.exists(folders[1]), "the temp folder goes with the screen"
     run(go())
 
 

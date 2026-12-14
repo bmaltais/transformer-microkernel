@@ -1038,6 +1038,35 @@ def test_an_edited_paste_still_counts_and_an_undo_brings_a_paste_back_with_its_t
     assert sent[1] == (LOG, [LOG])
 
 
+def test_what_reads_like_a_token_is_never_taken_for_one_and_a_token_put_back_still_counts(site, page, sent):
+    w, ui = site
+    w.ck._history = ["x [Pasted text #9007199254740993 +1 line]", "y [Pasted text #999999999 +1 line]"]
+    load(page, ui)
+    page.wait("hist.length === 2", what="the history")
+    paste(page, LOG)
+    token = val(page)
+    assert token == "[Pasted text #1 +11 lines]"
+    put(page, "")
+    paste(page, token)                                        # cut and put back: it stands for the log again, and the log is still no typed text
+    page.key("Enter")
+    land(sent)
+    assert sent[0][0] == LOG and LOG in sent[0][1]
+    page.wait(prompt_js("l.value === ''"), what="the prompt to empty after a send")
+    words = f"a transcript said {token} there"
+    paste(page, words)
+    page.key("Enter")
+    land(sent, 2)
+    assert sent[1] == (words, [words])
+    page.wait(prompt_js("l.value === ''"), what="the prompt to empty after a send")
+    page.key("ArrowUp")
+    page.key("Enter")
+    land(sent, 3)
+    assert sent[2] == (words, [words])
+    page.wait(prompt_js("l.value === ''"), what="the prompt to empty after a send")
+    paste(page, "a\u2028b")
+    assert val(page) == "a\nb"
+
+
 def test_several_lines_of_an_older_pages_history_count_as_pasted(site, page, sent):
     w, ui = site
     w.ck._history = ["two\nlines"]

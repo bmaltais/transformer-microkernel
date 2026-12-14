@@ -5,10 +5,12 @@ prompt says so and points at `@path`."""
 
 from __future__ import annotations
 
+import contextlib
 import itertools
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -44,20 +46,30 @@ def which(name: str) -> str | None:
     return shutil.which(name)
 
 
+def kill(proc):
+    """End the tool and whatever it started (its own process group; it was not waited for yet, so the number is still its own)."""
+    with contextlib.suppress(OSError):
+        if os.name == "posix":
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            proc.kill()
+
+
 def run(cmd: list[str], limit: int = MAX_IMAGE + 1) -> tuple[int | None, bytes]:
     """(exit code, the first `limit` bytes of the output) of a tool. One that is still running after TIMEOUT seconds is killed."""
     try:
-        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                start_new_session=os.name == "posix")      # wl-paste starts a helper that holds the pipe: the limit must end both
     except OSError as e:
         raise ClipError(f"{cmd[0]}: {e.strerror or e}") from e
     late = threading.Event()
-    timer = threading.Timer(TIMEOUT, lambda: (late.set(), proc.kill()))
+    timer = threading.Timer(TIMEOUT, lambda: (late.set(), kill(proc)))
     timer.start()
     try:
         out = proc.stdout.read(limit)
     finally:
         timer.cancel()
-        proc.kill()
+        kill(proc)
         proc.stdout.close()
         proc.wait()
     if late.is_set():
@@ -142,8 +154,9 @@ def fetch():
     env = os.environ
     if platform().startswith("win"):
         raise ClipError("Ctrl+V cannot read the clipboard on Windows; attach a file with @path")
-    display = env.get("WAYLAND_DISPLAY") or env.get("DISPLAY")
-    if not display and (env.get("SSH_CONNECTION") or env.get("SSH_TTY")):
+    if env.get("SSH_CONNECTION") or env.get("SSH_TTY"):
+        if not env.get("DISPLAY", "").startswith(":") and env.get("DISPLAY"):      # "host:10": the X of the user's own machine, forwarded (ssh -X)
+            return x11()
         raise ClipError("over SSH the clipboard of the other machine cannot be read: copy the file over and use @path")
     if platform() == "darwin":
         return mac()

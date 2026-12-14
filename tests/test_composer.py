@@ -69,3 +69,7 @@ def test_the_token_of_the_page_reads_what_the_composer_writes_and_nothing_else()
     out = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True, timeout=30).stdout
     ours, theirs = json.loads(out)
     assert ours == [[n] for n in (1, 2, 3, 4)] and theirs == [[]] * len(wrong)
+
+
+def test_the_numbers_of_a_session_start_above_the_history_but_never_at_an_absurd_one():
+    assert C.Pastes(["see [Image #7]", "[Pasted text #999999999 +1 line]", "[Image #" + "9" * 5000 + "]"]).last == 7

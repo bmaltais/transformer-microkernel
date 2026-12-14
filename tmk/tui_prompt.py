@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import tempfile
 import threading
 from typing import ClassVar
@@ -143,12 +144,18 @@ class Prompt(TextArea):
         self.pasted: list[str] = []              # the texts pasted into the line being written
         self.spans: list[list[int]] = []         # where multi-line pastes sit in the text: [start, end] indexes
         self.saved = self.query_saved = ([], [])     # (pasted, spans) of the draft that history browsing, and a search, put aside
+        self.sent: dict[str, list[str]] = {}     # a text this session sent -> what was pasted into it: recalled, it is still not typed
+        self.rest = None                         # (step, text, cursor) as the history left them: the same key goes on from there
         self.gen = 0                             # counts the times the text was replaced: a Ctrl+V answer for an older one is dropped
         self.rows = 1
         self.scratch = None                      # a folder for pictures when the cockpit has no state dir
 
     def on_mount(self):
         self.pastes = Pastes(seen=self.app.cockpit.history)
+
+    def on_unmount(self):
+        if self.scratch:
+            shutil.rmtree(self.scratch, ignore_errors=True)
 
     # -- the text
 
@@ -248,12 +255,6 @@ class Prompt(TextArea):
         else:
             self.action_delete_right()
 
-    def pieces(self) -> list[str]:
-        """What was pasted into the text as it stands: a big paste whose token was removed is gone, a small one counts even when it was edited since."""
-        here = {self.pastes.texts[n] for n in self.pastes.used(self.text, "text")}
-        big = set(self.pastes.texts.values())
-        return [p for p in self.pasted if p not in big or p in here]
-
     def token_at(self, backwards: bool):
         """(start, end) of the token that Backspace (`backwards`) or Delete would touch: one the cursor is beside or inside."""
         i = self.cursor_position
@@ -277,13 +278,17 @@ class Prompt(TextArea):
         """The cursor's row on the screen: wrapped rows count."""
         return self.wrapped_document.location_to_offset(self.cursor_location).y
 
+    def resting(self, step: int) -> bool:
+        """Nothing was touched since the history put this text here: the key that brought it goes on (either key, for a line that only wraps)."""
+        return self.rest is not None and self.rest[1:] == (self.text, self.cursor_position) and (self.rest[0] == step or "\n" not in self.text)
+
     def action_up(self):
-        if self.query_draft is None and self.row() > 0:
+        if self.query_draft is None and self.row() > 0 and not self.resting(-1):
             return self.action_cursor_up()
         self.action_history(-1)
 
     def action_down(self):
-        if self.query_draft is None and self.row() < self.wrapped_document.height - 1:
+        if self.query_draft is None and self.row() < self.wrapped_document.height - 1 and not self.resting(1):
             return self.action_cursor_down()
         self.action_history(1)
 
@@ -302,7 +307,7 @@ class Prompt(TextArea):
         if self.query_draft is not None:      # the query of a search is one line
             return self.put(text.replace("\n", " "))
         self.pasted.append(text)
-        if composer.is_big(text):
+        if composer.needs_token(text):
             return self.put(self.pastes.add_text(text))
         start = self.document.get_index_from_location(min(*self.selection))
         self.put(text)
@@ -328,18 +333,23 @@ class Prompt(TextArea):
         m.stop()
         if m.clip.kind == "note":
             return self.app.note(m.clip.value)
-        if m.gen != self.gen or self.app.leaving:      # the line was sent or replaced meanwhile: there is nothing to put it in
+        if self.app.leaving:
             return None
+        if m.gen != self.gen:      # the line was sent or replaced meanwhile: there is nothing to put it in
+            return self.app.note("the clipboard was read after that text was sent or replaced: nothing was pasted, press Ctrl+V again", "warn")
         return self.paste(m.clip.value) if m.clip.kind == "text" else self.put(self.pastes.add_image(m.clip.value))
 
     # -- history
 
     def recall(self, text: str, up: bool = False):
         """An entry of the history in the prompt. One of several lines is the user's earlier text, whoever wrote it, so it counts as pasted."""
-        text = composer.newlines(text)
+        known, text = self.sent.get(text), strip_controls(composer.newlines(text))      # the browser's lines are in the history too, as they came
+        if "[Pasted text #" in text or any(map(composer.reads_like_token, known or ())):
+            return self.set(self.pastes.add_text(text))      # words that read like a token, never one of ours: those went out in full
         if "\n" not in text:
-            return self.set(text)
-        self.set(text, [text], [[0, len(text)]], text.index("\n") if up else None)
+            self.set(text, known or ())
+        else:
+            self.set(text, [text], [[0, len(text)]], text.index("\n") if up else None)
 
     def action_history(self, step: int):
         self.accept()
@@ -356,6 +366,7 @@ class Prompt(TextArea):
             return self.set(self.draft, *self.saved)
         self.pos = i
         self.recall(h[i], up=step < 0)
+        self.rest = (step, self.text, self.cursor_position)
 
     # Ctrl+R: the typed text is the query, the match shows above the prompt; Enter puts it on the line, Esc restores the draft.
     def action_search(self):

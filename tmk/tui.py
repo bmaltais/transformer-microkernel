@@ -796,10 +796,11 @@ class Tui(App):
             for e in errors:
                 self.note("error: " + e, "err")
             return self.note("nothing was sent; the line is kept", "dim")
-        pasted = p.pieces()
+        pasted = p.pastes.pieces(p.value, p.pasted)
         args = (line, found, pasted) if pasted else (line, found)
         if left := tui_prompt.unseen(p.value, p.spans):
             self.note("not attached, it came in with pasted or recalled text: " + ", ".join("@" + w for w in left) + " (type it to attach it)")
+        p.sent[line] = pasted
         p.set("")
         p.pos = None
         self.pics = found

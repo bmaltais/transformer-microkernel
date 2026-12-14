@@ -503,7 +503,7 @@ The files are not encrypted (planned, #15). Remembered facts go to the brain you
 Not done: parameterised reflexes ("first N lines of F"), inference inside the engine.
 
 ### Sleep, evolution, pseudocode (M5, [#12](https://github.com/bmaltais/transformer-microkernel/issues/12))
-**Trace** (`tmk/trace.py`). `Cockpit._line` starts a record for a typed line without attachments that goes to the kernel, a reflex, a memory
+**Trace** (`tmk/trace.py`). `Cockpit._line` starts a record for a typed line (one line, nothing pasted) without attachments that goes to the kernel, a reflex, a memory
 answer or a brain; the folder is the one from before the line ran. Never recorded: meta lines, UI callbacks, mini-apps, cancelled turns,
 lines refused as secrets, answers to a brain's question, English remember/recall/forget that the memory handled. A save of a full trace takes about 7 ms and a kernel
 line about 1, so the file is written 3 seconds after the first unsaved turn (`TRACE_SAVE_SECONDS`), at `:forget`, before a pass and at close:
