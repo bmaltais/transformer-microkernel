@@ -930,4 +930,6 @@ class Tui(App):
 def run_tui(cockpit, notice="", close=None) -> None:
     """Runs until the user leaves. The caller owns the cockpit and closes it afterwards; `close`, when given, is called on leaving
     while the screen shows "saving...", and must be safe to call again. `notice` is a line for this screen only."""
+    from .tui_images import detect
+    detect()      # asks the terminal once for pictures, before the screen takes the tty; any failure means notices only
     Tui(cockpit, notice, close).run()
