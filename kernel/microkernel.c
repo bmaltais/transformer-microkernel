@@ -104,9 +104,12 @@ static int next_pid;
 static int cwd;
 
 /* ---------------------------------------------------------- helpers */
+/* A byte as an int. Clang carries a loaded char round a loop as an i8 and masks it (an and 255, 27 tokens) at every use; the empty asm hides that
+ * the value came from a load, so it is a plain int. */
+static inline __attribute__((always_inline)) int byte_at(const char *p) { int c = (unsigned char)*p; __asm__("" : "+r"(c)); return c; }
 static int slen(const char *s) { int n = 0; while (s[n]) n++; return n; }
 static int seq(const char *a, const char *b) {
-    while (*a) { if (*a != *b) return 0; a++; b++; }
+    while (*a) { if (byte_at(a) != byte_at(b)) return 0; a++; b++; }
     return *b == 0;
 }
 static void scpy(char *d, const char *s, int cap) {
@@ -956,10 +959,6 @@ static char *sargv[ARGCAP / 2 + MAXSTAGE];
 static void sh_err(const char *msg) { verr = 0; err("sh", msg, 0); }
 #define NO_FILE "redirect with no file name"
 #define EMPTY_STAGE "empty pipe stage"
-
-/* A byte as an int. Clang carries a loaded char round a loop as an i8 and masks it (an and 255, 27 tokens) at every use; the empty asm hides that
- * the value came from a load, so it is a plain int. */
-static inline __attribute__((always_inline)) int byte_at(const char *p) { int c = (unsigned char)*p; __asm__("" : "+r"(c)); return c; }
 
 /* A blank or an operator: a word of a command line ends here. Letters and digits leave after two or three compares. The barriers keep the
  * compares apart: clang folds them into one bit test (1 << c & mask), and the lowering does a shift by a variable in a loop: 1100 tokens for
