@@ -36,7 +36,7 @@ function s(tag, props = {}, ...kids) {
 
 // ctx (set by the page): {title, fire(block, item, values, extra), byIndex, rev()}. A callback of a block is chosen by an index (a table row of an app, a
 // buttons item) or by a name (an html block), and a form or a card's table row gives its values: a block never names a command.
-// A renderer may leave `_patch(b)` on its element: the desktop's windows (desktop.js) update it in place when a frame brings the same type.
+// A renderer may leave `_patch(b)` on its element: a window (paintFrame) updates it in place when a frame brings the same type.
 const TONES = ["accent", "ok", "warn", "err", "dim"];
 const tone = (t) => (TONES.includes(t) ? ` tone-${t}` : "");
 
@@ -461,6 +461,116 @@ window.addEventListener("message", (e) => {
   }
 });
 
+// Requests that are one person's actions in a row (keys, clicks) go one after the other: each is sent when the one before has been answered.
+const lanes = new Map();
+function inOrder(lane, fn) {
+  const next = (lanes.get(lane) || Promise.resolve()).then(fn);
+  lanes.set(lane, next.catch(() => {}));
+  return next;
+}
+
+// A window's event ({block, item, values, extra} or {key}) to the server, after the ones before it. The rev is the frame the person saw when they acted. A form that was sent is
+// noted in `w.sent`, so that the frame that answers it clears what it did not give a value.
+async function sendEvent(w, body) {
+  const rev = w.rev, v = w.views.get(body.block);
+  if (v && v.type === "form") w.sent = { block: body.block, rev };
+  try { await inOrder(`win:${w.id}`, () => host.api("/api/desk_event", { win: w.id, rev, ...body })); } catch (e) { host.note(e.message, true); }
+}
+
+// A frame drawn into a window in place, by block id: a block of the same type is patched (or kept), so the focus, the text and caret of a field, an open select and every
+// scroll place stay. `w`: {id, el (the window, takes the focus a gone block had), err (the error line), grid (the blocks' element), views (a Map, kept), sent, faulted,
+// sees (an optional ResizeObserver for blocks that size themselves later)}; `ctx` is the page's (see above). False when a block could not be drawn (said to the server once).
+function paintFrame(w, f, ctx) {
+  const err = f.error || "";
+  if (w.err.textContent !== err) w.err.textContent = err;
+  w.err.hidden = !err;
+  // `kids`: the nodes each parent holds, in order. A frame is flat: a pane marker (a column) comes with the blocks after it up to the next marker, which go in its own
+  // element, so a block never changes parent (that would drop its focus, caret and scroll) whatever the spans do; the blocks before the first marker stay in the grid.
+  const seen = new Set(), kids = new Map([[w.grid, []]]), had = w.el.contains(document.activeElement);
+  let parent = w.grid, columns = 0;
+  try {
+    for (const [k, b] of f.blocks.entries()) {
+      const id = Number.isInteger(b.id) ? b.id : k, sig = JSON.stringify(b);
+      let v = w.views.get(id);
+      if (v && v.type === b.type && v.el._patch) {
+        if (v.sig !== sig) { v.el._patch(b); span(v.el, b.span); }
+      } else if (v && v.type === b.type && v.sig === sig) {
+        /* unchanged */
+      } else {
+        const made = block(b, id, ctx);
+        if (v) v.el.replaceWith(made);
+        v = { el: made };
+        w.views.set(id, v);
+        if (w.sees && !["table", "tree", "pane"].includes(b.type)) w.sees.observe(made);
+      }
+      Object.assign(v, { type: b.type, sig });
+      seen.add(id);
+      if (b.type === "pane") {
+        v.el.classList.toggle("brk", columns++ === 0 && kids.get(w.grid).length > 0);      // the first column starts below the blocks that come before it
+        kids.get(w.grid).push(v.el);
+        kids.set(v.el, []);
+        parent = v.el;
+      } else kids.get(parent).push(v.el);
+    }
+  } catch (e) {
+    if (w.faulted !== f.rev) host.api("/api/desk_fault", { win: w.id, rev: f.rev, why: String(e && e.message || e) }).catch(() => {});   // once for a frame
+    w.faulted = f.rev;
+    return false;
+  }
+  for (const [id, v] of w.views) if (!seen.has(id)) { v.el.remove(); w.views.delete(id); }
+  if (w.sent && f.rev > w.sent.rev) {      // the answer to a form: the app took it (no error), so its fields with no value are empty again; with an error the text stays to be corrected
+    const { block: sent } = w.sent, v = w.views.get(sent), b = f.blocks.find((x) => x.id === sent);
+    w.sent = null;
+    if (!f.error && v && b && v.el._clear) v.el._clear(b);
+  }
+  for (const [into, order] of kids) {
+    let prev = null;
+    for (const node of order) {
+      if (node.parentNode !== into || node.previousSibling !== prev) into.insertBefore(node, prev ? prev.nextSibling : into.firstChild);
+      prev = node;
+    }
+  }
+  if (had && (!document.activeElement || document.activeElement === document.body) && w.el.getClientRects().length > 0) w.el.focus({ preventScroll: true });   // the row or button that had it is gone: the window keeps it
+  return true;
+}
+
+// A table or tree with "height": "fill" (class `fill`, from app.js) is given the height that its column has left, and scrolls by itself in it. Each such list is first set to its
+// least, the header and two rows (`--fh`, read by desktop.css); then every row of the window's grid that holds one (a list, or a column with one) takes an equal part of what the
+// body has left, a column shares its part between its rows of lists and may grow into the room a taller column beside it leaves. As the terminal does (`Pane.refit`).
+function fillLists(w) {
+  const lists = (el) => [...el.children].filter((k) => k.matches(".tablewrap.fill, .tree.fill")), top = (el) => Math.round(el.getBoundingClientRect().top);
+  const items = [...w.grid.children].filter((k) => lists(w.grid).includes(k) || k.classList.contains("pane") && lists(k).length);
+  if (!items.length) return;
+  const row = (l) => (l.querySelector("tbody tr, .tn") || l).offsetHeight, low = new Map();
+  for (const l of w.grid.querySelectorAll(".tablewrap.fill, .tree.fill")) {      // (the header and two rows of a table, three items of a tree, and the scrollbar along the bottom)
+    low.set(l, Math.min(l.scrollHeight, (l.querySelector("thead") || { offsetHeight: row(l) }).offsetHeight + 2 * row(l) + l.offsetHeight - l.clientHeight));
+    l.style.setProperty("--fh", low.get(l) + "px");
+  }
+  const cs = getComputedStyle(w.body), ext = (el) => Math.max(0, ...[...el.children].map((k) => k.getBoundingClientRect().bottom)) - el.getBoundingClientRect().top;
+  const room = w.body.clientHeight - (parseFloat(cs.paddingTop) || 0) - (parseFloat(cs.paddingBottom) || 0), left = Math.max(room - ext(w.grid), 0);
+  const share = left / new Set(items.map(top)).size, give = items.map((k) => (k.classList.contains("pane") ? Math.max(Math.min(k.offsetHeight, room) - ext(k), 0) : 0) + share);      // (a column taller than the window scrolls: a list beside it stays in sight)
+  for (const l of low.keys()) low.set(l, Math.min(Math.max(...[...l.parentElement.children].filter((k) => top(k) === top(l)).map((k) => k.offsetHeight)), room));      // (the least, or a taller block beside it)
+  items.forEach((k, n) => {
+    const mine = k.classList.contains("pane") ? lists(k) : [k], rows = new Set(mine.map(top)).size;
+    for (const l of mine) l.style.setProperty("--fh", Math.floor(low.get(l) + give[n] / rows) + "px");
+  });
+}
+
+// A buttons block that ends the window (and takes its whole width) is given the height that is left: the grid's last row is `1fr`. The rows of the grid are
+// counted as the browser lays them out (a narrow window stacks the blocks), so this runs again when the window changes size. Not in a window with columns (the
+// last block is the foot of one of them: a column is as tall as what it holds), not for a toolbar (flat or packed left), which keeps its own height, and not in a window
+// with a list that fills, which takes what is left. This one also sizes the lists that fill.
+function fillLast(w) {
+  fillLists(w);
+  const bs = (w.frame && w.frame.blocks) || [], last = bs[bs.length - 1];
+  const fill = !!last && last.type === "buttons" && (last.span || 12) === 12 && !last.variant && !last.align && !bs.some((b) => b.type === "pane" || b.height === "fill");
+  w.body.classList.toggle("fill", fill);
+  w.grid.style.gridTemplateRows = "";
+  if (!fill) return;
+  const rows = getComputedStyle(w.grid).gridTemplateRows.split(" ").length;
+  w.grid.style.gridTemplateRows = (rows > 1 ? `repeat(${rows - 1}, auto) ` : "") + "minmax(26px, 1fr)";
+}
+
 // ---- charts (small, own SVG) ----------------------------------------------------------------------------------------
 const numFmt = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 4 });
 const compactFmt = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 2 });
@@ -604,4 +714,4 @@ function chart(b, opt = {}) {
   return wrap;
 }
 
-export { app, block, buttons, chart, compactFmt, form, fullFmt, h, numFmt, pane, s, span, table, tree };
+export { app, block, buttons, chart, compactFmt, fillLast, form, fullFmt, h, inOrder, numFmt, pane, paintFrame, s, sendEvent, span, table, tree };

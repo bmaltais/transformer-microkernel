@@ -2,7 +2,7 @@
 // tmk's server decides what a window shows (frames); unkernel's window manager draws the window; tmk's own block renderer (tmk/web/blocks.js,
 // the one the page of today uses) draws the blocks. Nothing here builds a command: a click is {win, rev, block, item, values}.
 import { wm, wm$ } from "@unk/wm.ts";
-import { block, h, setHost } from "@tmk/blocks";
+import { fillLast, h, paintFrame, sendEvent, setHost } from "@tmk/blocks";
 import icons from "virtual:tmk-icons";
 
 export interface TmkApp { name: string; title: string; about: string; icon: string; installed: boolean; open: boolean }
@@ -23,7 +23,7 @@ export async function api(path: string, body?: unknown): Promise<any> {
 	return d;
 }
 const warn = (e: Error) => say("err", e.message);
-setHost({ api, note: (t: string) => say("note", t) });
+setHost({ api, note: (t: string, bad?: boolean) => say(bad ? "err" : "note", t) });
 
 export const glyph = (name: string, label = "") => {
 	const d = (icons as Record<string, string>)[name];
@@ -31,20 +31,20 @@ export const glyph = (name: string, label = "") => {
 };
 
 // ---- the windows of the apps ----
-const views = new Map<string, { el: HTMLElement; rev: number; title: string; web: boolean; frame?: Frame }>();
+// A window is what blocks.js `paintFrame` needs ({id, el, err, grid, views, sent, faulted, sees}), so a frame is drawn there in place, as on the page of today.
+interface View { id: string; el: HTMLElement; body: HTMLElement; err: HTMLElement; grid: HTMLElement; views: Map<number, unknown>; sent: unknown; faulted: number; sees: ResizeObserver;
+	rev: number; title: string; web: boolean; frame?: Frame }
+const views = new Map<string, View>();
 const shownTitle = (v: { title: string; web: boolean }) => (v.web ? `${v.title} (web)` : v.title);   // the label of web text is words, not a colour
 
-function paint(win: string, frame: Frame) {
-	const v = views.get(win);
-	if (!v || frame.rev < v.rev) return;
+function paint(v: View, frame: Frame) {
+	if (v.frame && frame.rev <= v.rev) return;      // an older frame than the one held
 	v.rev = frame.rev; v.frame = frame;
 	const ctx = { title: v.title, byIndex: true, fit: true, rev: () => v.rev,
-		fire: (b: number, item: unknown, values: unknown, extra: object) => api("/api/desk_event", { win, rev: v.rev, block: b, item: item ?? null, values: values || {}, ...extra }).catch(warn) };
-	const kids: HTMLElement[] = [];
-	if (frame.error) kids.push(h("p", { class: "werr", text: frame.error }));
-	frame.blocks.forEach((b, k) => kids.push(block(b, Number.isInteger(b.id) ? b.id : k, ctx)));
-	v.el.replaceChildren(h("div", { class: "blocks" }, ...kids));
-	if (frame.title && frame.title !== v.title) { v.title = frame.title; wm.update(`tmk-${win}`, { title: shownTitle(v) }); }
+		fire: (block: number, item: unknown, values: unknown, extra: object) => sendEvent(v, { block, item: item ?? null, values: values || {}, ...extra }) };
+	if (!paintFrame(v, frame, ctx)) return;
+	fillLast(v);
+	if (frame.title && frame.title !== v.title) { v.title = frame.title; wm.update(`tmk-${v.id}`, { title: shownTitle(v) }); }
 }
 
 /** Where a new window goes: the first corner of a grid of places that no open window covers much, else a cascade. */
@@ -63,19 +63,22 @@ function openRec(rec: Rec) {
 	const id = `tmk-${rec.win}`;
 	const web = rec.trust === "web";
 	let v = views.get(rec.win);
-	if (v) { v.web = web; wm.update(id, { title: shownTitle(v) }); wm.focus(id); paint(rec.win, rec.frame); return; }
-	const el = h("div", { class: "tmk-host tmk-app" });
-	v = { el, rev: -1, title: rec.title, web };
+	if (v) { v.web = web; wm.update(id, { title: shownTitle(v) }); wm.focus(id); paint(v, rec.frame); return; }
+	const err = h("p", { class: "werr", role: "alert", hidden: true }), grid = h("div", { class: "blocks" }), body = h("div", { class: "wbody" }, err, grid);
+	const el = h("div", { class: "tmk-host tmk-app", tabindex: "-1" }, body);
+	const view: View = v = { id: rec.win, el, body, err, grid, views: new Map(), sent: null, faulted: -1, rev: -1, title: rec.title, web,
+		sees: new ResizeObserver(() => { if (view.frame) fillLast(view); }) };      // a window sized again: the lists that fill take the room
+	view.sees.observe(body);
 	views.set(rec.win, v);
 	const app = tmk.apps.find((a) => a.name === rec.name);
 	const { area } = wm$.get(), w = Math.min(rec.w + 24, area.w - 32), hgt = Math.min(rec.h + 56, area.h - 32);
 	wm.open({ id, appId: `tmk-${rec.name}`, title: shownTitle(v), meta: { id: `tmk-${rec.name}`, title: app?.title ?? rec.title, icon: glyph(rec.icon), glyph: glyph(rec.icon) } as never,
 		content: el, w, h: hgt, ...place(w, hgt), minW: 220, minH: 160,
 		onClose: () => { api("/api/desk_close", { win: rec.win }).catch(() => {}); return false; } });
-	paint(rec.win, rec.frame);
+	paint(view, rec.frame);
 }
 
-function closeRec(win: string) { views.delete(win); wm.remove(`tmk-${win}`); }
+function closeRec(win: string) { views.get(win)?.sees.disconnect(); views.delete(win); wm.remove(`tmk-${win}`); }
 
 /** The same keys as the page of today (tmk/web/desktop.js appKey): one the focused app's frame declares goes to the app. */
 const NAMED: Record<string, string> = { Enter: "enter", Backspace: "backspace", Delete: "delete", Tab: "tab", " ": "space", ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right", Home: "home", End: "end", PageUp: "pageup", PageDown: "pagedown" };
@@ -91,7 +94,7 @@ document.addEventListener("keydown", (e) => {
 	const name = keyName(e);
 	if (!win || !name || /^(INPUT|TEXTAREA|SELECT)$/.test(focus!.tagName) || !(win[1].frame?.keys || []).includes(name)) return;
 	e.preventDefault();
-	api("/api/desk_event", { win: win[0], rev: win[1].rev, key: name }).catch(warn);
+	void sendEvent(win[1], { key: name });
 });
 
 /** What the server has now, as a snapshot: the apps, and the windows (the ones it lost are closed, the new ones opened). */
@@ -170,7 +173,7 @@ function onEvent(ev: any) {
 function onDesk(msg: any) {
 	switch (msg.type) {
 		case "open": openRec(msg.win); break;
-		case "frame": { const v = views.get(msg.win); if (v) { v.web = msg.trust === "web"; wm.update(`tmk-${msg.win}`, { title: shownTitle(v) }); } paint(msg.win, msg.frame); break; }
+		case "frame": { const v = views.get(msg.win); if (v) { v.web = msg.trust === "web"; wm.update(`tmk-${msg.win}`, { title: shownTitle(v) }); paint(v, msg.frame); } break; }
 		case "close": closeRec(msg.win); break;
 		case "config": tmk.apps = msg.apps ?? tmk.apps; tmk.onApps(tmk.apps); break;
 	}

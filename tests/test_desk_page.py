@@ -1,5 +1,6 @@
 """The new desktop (/desk/, built by desktop/build.sh) in headless chromium on a real tmk with a scratch state: its Terminal, the launcher and an app's window,
-a click in the app, the list of apps following the server, and nothing the content policy refuses. Skipped without chromium or a build."""
+a click in the app, the list of apps following the server, and nothing the content policy refuses; and a repaint that does not disturb a person (apps of tests/test_desktop.py's
+World, ticked by hand). Skipped without chromium or a build."""
 import shutil
 import sys
 import tempfile
@@ -10,6 +11,11 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 from cdp_page import CHROMIUM, Browser
+
+from fill_cases import app as fill_app
+from test_desktop import world  # noqa: F401 - the fixture
+from test_web_page import browser, counter, page  # noqa: F401 - the fixtures
+from test_webui import home  # noqa: F401 - `home` is an autouse fixture: it keeps Omarchy out of the tests
 
 from tmk import cockpit as C
 from tmk import webui
@@ -51,9 +57,11 @@ def test_terminal_launcher_calculator_and_the_app_list(site):
     r = page.eval(f"(() => {{ const r = {tile}.getBoundingClientRect(); return {{x: r.x + r.width / 2, y: r.y + r.height / 2}}; }})()")
     page.click(r["x"], r["y"])
     page.wait("document.querySelector('.tmk-app .dv')", what="the calculator")
+    page.pump(0.5)      # the window opens with a short animation: the buttons are aimed at where they stay
     for label in "7+5=":
         r = page.eval(f"(() => {{ const b = [...document.querySelectorAll('.tmk-app button')].find((x) => x.textContent === {label!r}); const r = b.getBoundingClientRect(); return {{x: r.x + r.width / 2, y: r.y + r.height / 2}}; }})()")
         page.click(r["x"], r["y"])
+        page.pump(0.2)      # the answer moves the buttons (the line above the display): the next click is aimed after it
     page.wait("document.querySelector('.tmk-app .dv').textContent === '12'", what="7+5 to show 12")
     assert "Calculator" in dock(page)
     page.eval("document.querySelector('.tmk-line').focus()")
@@ -67,3 +75,60 @@ def test_terminal_launcher_calculator_and_the_app_list(site):
     browser.drop(page)
     assert hosts == {ui.url.split("/")[2]}, hosts      # the page asked nobody but tmk
     assert [e for e in page.errors if e] == []         # and the content policy refused nothing
+
+
+@pytest.fixture
+def live(world):  # noqa: F811
+    w = world()
+    ui = webui.WebUI(w.ck, port=0)
+    ui.heartbeat = 0.5
+    ui.start()
+    yield w, ui
+    ui.stop()
+
+
+def opened(page, w, ui, name, size=(1100, 700)):
+    page.goto(ui.url.replace("/#", "/desk/#"), *size)
+    page.wait("document.querySelector('.tmk-line')", 10, "the Terminal")
+    wid = w.desk.open(name)
+    page.wait("document.querySelector('.tmk-app .wbody')", what=f"the window of {name}")
+    page.pump(0.5)      # the window opens with a short animation
+    return wid
+
+
+def ticks(w, page, n=3):
+    """Let the open apps tick n times and wait until the page shows what the last tick made."""
+    for _ in range(n):
+        w.tick()
+    want = w.text("w1").split(" | ")[0]
+    page.wait(f"[...document.querySelectorAll('.tmk-app .dv')].some((d) => d.textContent === {want!r})", what="the page to show the new frame")
+
+
+def test_a_repaint_keeps_the_text_the_caret_and_the_scroll_of_a_window(live, page):
+    w, ui = live
+    rows = [{"id": str(i), "cells": [f"row {i}"]} for i in range(60)]
+    form = {"type": "form", "fields": [{"name": "step", "label": "Step", "type": "text"}], "submit": {"on": "tick"}}
+    w.ui.put_app("counter", counter(view=[{"type": "display", "text": "=str(n)"}, form, {"type": "table", "columns": ["n"], "rows": rows}]), "user")
+    opened(page, w, ui, "counter")
+    page.click_on(".tmk-app input[type=text]")
+    page.type("abcdef")
+    page.eval("document.activeElement.setSelectionRange(2, 2); document.querySelector('.tmk-app .wbody').scrollTop = 120")
+    top = page.eval("document.querySelector('.tmk-app .wbody').scrollTop")
+    assert top > 0
+    ticks(w, page)
+    assert page.eval("[document.activeElement.tagName, document.activeElement.value, document.activeElement.selectionStart]") == ["INPUT", "abcdef", 2]
+    assert page.eval("document.querySelector('.tmk-app .wbody').scrollTop") == top
+
+
+def test_a_list_that_fills_keeps_its_place_when_a_frame_comes(live, page):
+    w, ui = live
+    w.ui.put_app("fill", fill_app("below"), "user")
+    wid = opened(page, w, ui, "fill", (1000, 800))
+    lists = "[...document.querySelectorAll('.tmk-app .fill:is(.tablewrap, .tree)')]"
+    page.wait(f"{lists}.length === 1 && {lists}[0].style.getPropertyValue('--fh')", what="the list to be given its height")
+    page.eval(f"{lists}.forEach((e) => {{ e.scrollTop = 500; }})")
+    top = page.eval(f"{lists}[0].scrollTop")
+    assert top > 0
+    w.desk.event(wid, w.desk.seen("fill")[1]["rev"], key="n")      # a frame: the app grows its list
+    page.wait(f"{lists}[0].querySelectorAll('tbody tr').length === 301", what="the new frame")
+    assert page.eval(f"{lists}[0].scrollTop") == top

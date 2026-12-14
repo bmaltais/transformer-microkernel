@@ -303,14 +303,6 @@ function paintTheme(stamp) {
 setInterval(() => document.visibilityState === "visible" && refreshState(), 3000);
 
 // ---- canvas ---------------------------------------------------------------------------------------------------------
-// Requests that are one person's actions in a row (keys, clicks) go one after the other: each is sent when the one before has been answered.
-const lanes = new Map();
-function inOrder(lane, fn) {
-  const next = (lanes.get(lane) || Promise.resolve()).then(fn);
-  lanes.set(lane, next.catch(() => {}));
-  return next;
-}
-
 async function fire(ui, block, event, values) {
   try {
     await inOrder(`ui:${ui}`, () => api("/api/ui_event", { ui, block, event: event ?? null, values: values || {} }));

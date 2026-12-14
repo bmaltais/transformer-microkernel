@@ -437,7 +437,7 @@ def test_the_new_files_are_served_with_the_pages_headers(site):
 
 
 def test_no_script_builds_markup_runs_strings_or_sets_a_style_attribute():
-    for name in ("app.js", "desktop.js", "geometry.js"):
+    for name in ("app.js", "desktop.js", "geometry.js", "blocks.js"):
         js = (WEB / name).read_text()
         for bad in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function", "setTimeout(\"", "setAttribute(\"style\"", "cssText", "srcdoc"):
             assert bad not in js, (name, bad)
@@ -450,7 +450,7 @@ def test_no_script_builds_markup_runs_strings_or_sets_a_style_attribute():
 
 
 def test_the_page_names_windows_and_never_a_command():
-    js = (WEB / "desktop.js").read_text()
+    js = (WEB / "desktop.js").read_text() + (WEB / "blocks.js").read_text()      # a window's event and fault are sent by blocks.js, for both pages
     for needle in ("/api/desk_open", "/api/desk_event", "/api/desk_close", "/api/desk_fault", "/api/desk_popout", "/api/desk_layout", "/api/desk_style", "/api/desk_key",
                    "/api/desk_remove", "/api/desk_undo", "/api/desk"):
         assert needle in js
