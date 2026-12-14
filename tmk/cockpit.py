@@ -1521,14 +1521,24 @@ class Cockpit:
 
     def _forget_web(self):
         """Web text of earlier turns, and the conversations that read it, go; the recent turns it did not shape stay. This turn is then as trusted as its line."""
-        for talk in self._talks.values():
-            talk.close()
-        self._talks, kept = {}, [e for e in self._recent if e[2] >= Trust.MODEL]
-        self._recent.clear()
-        self._recent.extend(kept)
-        self._context = [e for e in self._context if e[2] >= Trust.MODEL]
+        self._end_old(web_only=True)
         self._causes, self._turn_low = [], Trust.KEYBOARD
         self._status("the web text of earlier turns is dropped from the conversation, and the brain is asked again")
+
+    def _end_old(self, web_only=False):
+        """End the conversations with the brains and forget the recent turns: all of them, or, with `web_only`, only what web text shaped (a conversation
+        that read it, a turn below MODEL trust). Returns the conversations it ended, by brain name."""
+        def stays(trust):
+            return web_only and trust >= Trust.MODEL
+        ended = {n: t for n, t in self._talks.items() if not stays(t.low)}
+        self._talks = {n: t for n, t in self._talks.items() if n not in ended}
+        for talk in ended.values():
+            talk.close()
+        kept = [e for e in self._recent if stays(e[2])]
+        self._recent.clear()
+        self._recent.extend(kept)
+        self._context = [e for e in self._context if stays(e[2])]
+        return ended
 
     def _brains(self, task, vision=False):
         """(the brains for `task`, best first, that the policy allows; why there is none)."""
@@ -1926,8 +1936,9 @@ class Cockpit:
 
     def _stale(self) -> bool:
         """A line the user typed, whose answer web text of earlier turns alone lowered: that text can go (`_forget_web`) and the line be asked again,
-        but only while everything tried in this turn was a pure read (`_acted`): else the second answer would run on after the first one's effects."""
-        return bool(self._typed and self._trust >= Trust.MODEL and not self._acted and self._clear_would_help())
+        but only while everything tried in this turn was a pure read (`_acted`): else the second answer would run on after the first one's effects.
+        Not for a line of two words or fewer ("yes", "do it"): it points at what was said before, and the clean prompt no longer has that."""
+        return bool(self._typed and len(self._typed.split()) > 2 and self._trust >= Trust.MODEL and not self._acted and self._clear_would_help())
 
     def _clear_would_help(self) -> bool:
         """True when web text in the conversation or in the recent turns is the only thing that lowered this turn: `:clear` ends both, so the user may ask again."""
@@ -2546,12 +2557,8 @@ class Cockpit:
         reflexes and the typed history stay. Its own lines are not recorded: they would be the first recent turns of the next question."""
         if args:
             raise ValueError("usage: :clear")
-        ended = ", ".join(f"{name} ({t.count} questions, about {t.tokens()} tokens)" for name, t in sorted(self._talks.items()))
-        talks, self._talks = list(self._talks.values()), {}
-        for talk in talks:
-            talk.close()
-        self._recent.clear()
-        self._context = []
+        talks = self._end_old()
+        ended = ", ".join(f"{name} ({t.count} questions, about {t.tokens()} tokens)" for name, t in sorted(talks.items()))
         self._asked = self._said_q = False
         self._last_ask = None
         self.gate.brainlog.clear()

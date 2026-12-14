@@ -322,7 +322,7 @@ def test_approve_runs_what_was_held_and_does_not_clean_the_conversation_the_next
     rt.calls.clear()
     push_out(ck)                          # what the approval ran is in the recent turns too: let it leave them
     asked = len(fake.lines())
-    ck.submit("and again")
+    ck.submit("and then do it again")
     last = fake.lines()[-1]["text"]
     assert "rm victim" not in rt.calls and rt.calls[-1] == "rm again" and len(fake.lines()) == asked + 2 and len(held(ck)) == 1
     assert talk(ck) is not old and talk(ck).low >= Trust.MODEL and PAGE not in last and "summarise http" not in last

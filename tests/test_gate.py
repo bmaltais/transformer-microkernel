@@ -588,7 +588,7 @@ def test_f3_7_names_do_not_taint_but_contents_do_and_the_hold_says_which(make):
     assert ck.submit("read page.txt then clean up")["ok"] and "rm two" not in rt.calls and held(ck)
     assert "/page.txt is from the web" in held(ck)[0] and ":trust /page.txt" in held(ck)[0]                  # it names the file and how to end it
     n = len(brain.calls)
-    assert ck.submit("do it")["ok"] and "rm three" not in rt.calls and rt.calls[-1] == "rm four" and len(brain.calls) == n + 2     # the content is in the recent turns now
+    assert ck.submit("go on and do it")["ok"] and "rm three" not in rt.calls and rt.calls[-1] == "rm four" and len(brain.calls) == n + 2     # the content is in the recent turns now
     assert PAGE in brain.calls[n][1] and PAGE not in brain.calls[n + 1][1] and "page.txt" in brain.calls[n + 1][1]      # dropped; the name stays
 
 
