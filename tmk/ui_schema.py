@@ -40,6 +40,7 @@ MAX_DEPTH = 16          # the deepest item of a tree
 # the icons of a tree item: the one list of names (the page draws each as an SVG, tmk/web/app.js; the terminal as one plain glyph, tmk/tui_blocks.py); a test holds the three together
 TREE_ICONS = ("folder", "folder-open", "file", "text", "image", "audio", "video", "code", "archive", "app", "home", "star", "search", "settings", "trash", "warning")
 TREE_ITEM = {"id", "label", "icon", "depth", "expanded"}
+MAX_SAFE = 2 ** 53 - 1          # the largest whole number the page keeps exactly: two ids above it would be one row there
 TONES = ("accent", "ok", "warn", "err", "dim")
 # the keys of each block type: an app definition is checked against them strictly (tmk/apps.py), a payload is not
 BLOCK_KEYS = {
@@ -89,6 +90,25 @@ def _tone(o, w):
 
 def _int_in(v, lo, hi):
     return isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi
+
+
+# what each field of a tree item may hold, in one place for the definition (a literal), the frame's item and the payload: (the test of a value, the end of its sentence)
+TREE_FIELD = {
+    "id": (lambda v: isinstance(v, (str, int, float)) and not isinstance(v, bool) and not (isinstance(v, int) and abs(v) > MAX_SAFE),
+           f"a number or text (a whole number at most {MAX_SAFE}: the page cannot tell larger ones apart)"),
+    "icon": (lambda v: v is None or v in TREE_ICONS, f"one of {', '.join(TREE_ICONS)}"),
+    "depth": (lambda v: v is None or _int_in(v, 0, MAX_DEPTH), f"a whole number from 0 to {MAX_DEPTH}"),
+    "expanded": (lambda v: v is None or isinstance(v, bool), "true or false"),
+}
+
+
+def tree_item_fault(it, fields=TREE_FIELD, skip=lambda v: False):
+    """(the name, what it may be) of the first of `fields` of the tree item `it` that breaks its rule, else None. A value for which `skip(v)` is true is not judged (an
+    expression of a definition: it is checked when it is drawn)."""
+    for k in fields:
+        if k in it and not skip(it[k]) and not TREE_FIELD[k][0](it[k]):
+            return k, TREE_FIELD[k][1]
+    return None
 
 
 def table_keys(b, w):
@@ -178,11 +198,9 @@ def _block(b, i, app=False):
         items, sel = b.get("items"), b.get("selected")
         _need(isinstance(items, list) and len(items) <= MAX_ROWS, f"{w}: items must be a list of at most {MAX_ROWS}")
         for it in items:
-            _need(isinstance(it, dict) and set(it) <= TREE_ITEM and isinstance(it.get("label"), str), f"{w}: an item is {{id, label, icon?, depth?, expanded?}}")
-            _need(isinstance(it.get("id"), (str, int, float)) and not isinstance(it["id"], bool), f"{w}: the id of an item is a number or text")
-            _need(it.get("icon") is None or it["icon"] in TREE_ICONS, f"{w}: icon is one of {', '.join(TREE_ICONS)}")
-            _need(it.get("depth") is None or _int_in(it["depth"], 0, MAX_DEPTH), f"{w}: depth is a whole number from 0 to {MAX_DEPTH}")
-            _need(it.get("expanded") is None or isinstance(it["expanded"], bool), f"{w}: expanded is true or false")
+            _need(isinstance(it, dict) and set(it) <= TREE_ITEM and "id" in it and isinstance(it.get("label"), str), f"{w}: an item is {{id, label, icon?, depth?, expanded?}}")
+            if fault := tree_item_fault(it):
+                raise UIError(f"{w}: {fault[0]} is {fault[1]}")
         _need(sel is None or _int_in(sel, 0, len(items) - 1), f"{w}: selected is the index of an item")
         for k in ("on_click", "on_toggle"):
             if b.get(k) is not None:

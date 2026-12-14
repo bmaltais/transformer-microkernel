@@ -442,14 +442,8 @@ class _Check:
         for where, it in [(f"{w}.items.item", items.get("item"))] if each else [(f"{w}.items[{n}]", it) for n, it in enumerate(items if isinstance(items, list) else [])]:
             if isinstance(it, dict) and "each" not in it:      # (an each makes a list: here an item)
                 _only(it, ui_schema.TREE_ITEM, where, ("id", "label"))
-                if not (is_expr(it["id"]) or isinstance(it["id"], (str, int, float)) and not isinstance(it["id"], bool)):
-                    _fail(where, "id is a number or text")
-                if not is_expr(it.get("icon")) and it.get("icon") not in (*ui_schema.TREE_ICONS, None):
-                    _fail(where, f"icon is one of {', '.join(ui_schema.TREE_ICONS)}")
-                if not is_expr(it.get("depth")) and it.get("depth") is not None and not ui_schema._int_in(it["depth"], 0, ui_schema.MAX_DEPTH):
-                    _fail(where, f"depth is a whole number from 0 to {ui_schema.MAX_DEPTH}")
-                if not is_expr(it.get("expanded")) and not (it.get("expanded") is None or isinstance(it["expanded"], bool)):
-                    _fail(where, "expanded is true or false")
+                if fault := ui_schema.tree_item_fault(it, skip=is_expr):
+                    _fail(where, f"{fault[0]} is {fault[1]}")
 
     def table(self, b, w):
         """The combinations of a table's callbacks and `activate`, and the row objects written out in `rows` (or as the `item` of an `each`)."""
@@ -579,35 +573,39 @@ def _rows(out, fuel):
             out["selected"] = at
 
 
+def _text(v):
+    """A value where text belongs: text as it is, None as "-", a number or a bool as its text; a list or an object is left as it is (the frame is refused)."""
+    return v if isinstance(v, (str, list, dict)) else "-" if v is None else as_text(v)
+
+
 def _tree(out, fuel):
     """A rendered tree as a frame carries it: the items in sight, each with its `id` (every one is checked, whether it is in sight or not: an item is {"id", "label", "icon"?,
-    "depth"?, "expanded"?}, ids are numbers or text and all different, depth 0 to 16, at most 1,000 items), `selected` as the index of the item whose id it is (no key when it is none
-    of those in sight, and an error when it is a list), no `icon` that is not in the table (an expression may give any text) and no `expanded` that is null. Everything deeper than a
-    shut parent (`expanded` false) is left out, up to the next item that is not: the app keeps its whole list and what is open, the frontends draw what is in sight."""
+    "depth"?, "expanded"?}, ids are numbers or text and all different, a whole number at most ui_schema.MAX_SAFE, depth 0 to 16, at most 1,000 items), `selected` as the index of
+    the item whose id it is (no key when it is none of those in sight, and an error when it is a list), a label as text (as `each` makes it), no `icon` that is not in the table (an
+    expression may give any text) and no key that is null. Everything deeper than a shut parent (`expanded` false) is left out, up to the next item that is not: the app keeps
+    its whole list and what is open, the frontends draw what is in sight. Each item of the frame is a new dict: `items` may be the state's own list (or a data source's), which a
+    frame never changes, and an older frame keeps what it showed."""
     items, sel = out["items"], out.pop("selected", None)
     if len(items) > ui_schema.MAX_ROWS:
         raise ui_schema.UIError(f"a tree holds at most {ui_schema.MAX_ROWS} items")
-    fuel.spend(len(items) // 8 + 1)
+    fuel.spend(len(items) // 4 + 1)
     seen, shown, shut = set(), [], None
     for n, it in enumerate(items):
         if not isinstance(it, dict) or not set(it) <= ui_schema.TREE_ITEM or "id" not in it:
             raise ui_schema.UIError(f"item {n} of a tree is {{id, label, icon?, depth?, expanded?}}")
-        i, depth = it["id"], it.get("depth")
-        if not isinstance(i, (str, int, float)) or isinstance(i, bool):
-            raise ui_schema.UIError(f"the id of item {n} of a tree is a number or text")
+        if fault := ui_schema.tree_item_fault(it, ("id", "depth")):
+            raise ui_schema.UIError(f"the {fault[0]} of item {n} of a tree is {fault[1]}")
+        i, depth = it["id"], it.get("depth") or 0
         if i in seen:
             raise ui_schema.UIError(f"two items of a tree have the id {_sentence(i)[:40]!r}")
         seen.add(i)
-        if depth is not None and not ui_schema._int_in(depth, 0, ui_schema.MAX_DEPTH):
-            raise ui_schema.UIError(f"the depth of item {n} of a tree is a whole number from 0 to {ui_schema.MAX_DEPTH}")
-        if it.get("icon") not in (*ui_schema.TREE_ICONS, None):
-            del it["icon"]
-        if it.get("expanded") is None:
-            it.pop("expanded", None)
-        if shut is not None and (depth or 0) > shut:
+        if shut is not None and depth > shut:
             continue
-        shut = (depth or 0) if it.get("expanded") is False else None
-        shown.append(it)
+        shut = depth if it.get("expanded") is False else None
+        item = {k: _text(v) if k == "label" else v for k, v in it.items() if v is not None or k == "label"}
+        if item.get("icon") not in (*ui_schema.TREE_ICONS, None):
+            del item["icon"]
+        shown.append(item)
     out["items"] = shown
     if isinstance(sel, (list, dict)):
         raise ui_schema.UIError("selected is the id of an item, not a list or an object")
@@ -622,11 +620,11 @@ def _tidy(out, fuel):
     """A rendered dict with text where text belongs: a number or None in text, sub, label or name becomes text or "-". The lists it copies are
     charged to `fuel` (before the copy) by what they hold."""
     for k in _TEXTY:
-        if k in out and not isinstance(out[k], str):
-            out[k] = "-" if out[k] is None else as_text(out[k]) if not isinstance(out[k], (list, dict)) else out[k]
+        if k in out:
+            out[k] = _text(out[k])
     if isinstance(out.get("labels"), list):
         fuel.spend(len(out["labels"]) // 8 + 1)
-        out["labels"] = [x if isinstance(x, (str, list, dict)) else "-" if x is None else as_text(x) for x in out["labels"]]
+        out["labels"] = [_text(x) for x in out["labels"]]
     if out.get("type") == "tree" and isinstance(out.get("items"), list):
         _tree(out, fuel)
     if isinstance(out.get("rows"), list):
@@ -1090,6 +1088,8 @@ class Instance:
                 which = "on_toggle" if act == "toggle" else "on_click"
                 if not (isinstance(item, int) and not isinstance(item, bool) and 0 <= item < len(b["items"]) and b.get(which)) or (act == "toggle" and "expanded" not in b["items"][item]):
                     return []      # (an item that is not in this frame, a callback the block has not, a leaf has nothing to open or shut)
+                if act == "toggle" and self._moved(b, b["items"][item]):
+                    return []
                 cb = b[which]
                 names.update(item=b["items"][item], id=b["items"][item]["id"])
             elif b["type"] == "form":
@@ -1108,8 +1108,17 @@ class Instance:
             args = cb.get("with", [])
         return self._call(cb["on"], args, "event")
 
+    def _moved(self, tree, it) -> bool:
+        """True when the item `it` of a tree of an older frame is not as the frame now shows it (open or shut another way, a leaf now, or out of sight): a toggle asks to flip
+        what the person saw, so a second press before the new frame arrived must not flip it back. A toggle of the frame that is current always goes."""
+        if self._dirty or self._cur is None:
+            self._build()
+        now = next((x for b in self._cur["blocks"] if b["id"] == tree["id"] and b["type"] == "tree" for x in b["items"] if x["id"] == it["id"]), None)
+        return now is None or now.get("expanded") != it.get("expanded")
+
     # -- the frame
-    def _render(self, v, env, fuel):
+    def _render(self, v, env, fuel, limit=EACH_MAX):
+        """`v` with its expressions computed. `limit`: how many items an `each` right here makes (a tree's `items` hold as many as a tree does)."""
         fuel.spend()
         if isinstance(v, str):
             return evaluate(v, env, fuel) if is_expr(v) else v
@@ -1119,7 +1128,7 @@ class Instance:
             return v
         if "each" in v:
             src = evaluate(v["each"], env, fuel)
-            return [self._render(v["item"], ChainMap({"it": it, "i": n}, env), fuel) for n, it in enumerate((src if isinstance(src, list) else [])[:EACH_MAX])]
+            return [self._render(v["item"], ChainMap({"it": it, "i": n}, env), fuel) for n, it in enumerate((src if isinstance(src, list) else [])[:limit])]
         out = {}
         for k, x in v.items():
             if k in ("on_row", "on_select", "on_open", "submit") or k in TREE_CALLS and v.get("type") == "tree":      # (computed when it is used, not with the frame)
@@ -1127,7 +1136,7 @@ class Instance:
             elif k == "on_click":
                 out[k] = {"on": x["on"], "with": [self._render(w, env, fuel) for w in x.get("with", [])]}
             else:
-                out[k] = self._render(x, env, fuel)
+                out[k] = self._render(x, env, fuel, ui_schema.MAX_ROWS if k == "items" and v.get("type") == "tree" else EACH_MAX)
         return _tidy(out, fuel)
 
     def _build(self):
@@ -1213,7 +1222,7 @@ def _actions(frame, defn):
         add({"key": k}, ["key", *call])
     for b in frame["blocks"]:
         if b["type"] == "table" and len(b["rows"]) > 1:
-            rows(b, len(b["rows"]) - 1, f"last {b['id']}")
+            rows(b, len(b["rows"]) - 1, "last")
     return acts
 
 
