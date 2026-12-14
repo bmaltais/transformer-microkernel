@@ -120,6 +120,9 @@ OPCODES = {
     "i32.sub": 0x6B,
     "output": 0xFF,
     "input_base": 0xFE,
+    "tool.store8": 0xE1,
+    "tool.store": 0xE2,
+    "local.addi": 0xE0,
 }
 OPCODE_POINT = {op: points[i] for i, op in enumerate(OPCODES)}
 
@@ -165,6 +168,9 @@ STACK_DELTA = {
     "call": 0,
     "return": 0,
     "input_base": 0,
+    "tool.store8": -2,
+    "tool.store": -2,
+    "local.addi": 0,
 }
 STS_OPS = {
     "i32.const",
@@ -193,6 +199,18 @@ STS_OPS = {
 # Address stride between local variable slots per call depth
 # (each local occupies 4 bytes, 256 allows up to 64 locals)
 LOCAL_STRIDE = 256
+TOOL_RAM = (0x20000, 0x40000)   # each byte tool.store8 / tool.store write is dropped unless its address is inside [lo, hi)
+# The opcodes whose ROM column fetched_is_write is 1. tool.store8 / tool.store must never be here: the range check of their writes is
+# switched off for every opcode in this set (see `outside` in build()). tests/test_tool_store.py keeps both lists (this one and
+# tmk/splice.py's) equal and free of them.
+ADDED_OPS = {"local.addi", "tool.store8", "tool.store"}   # the generic embedding (build() with no program) refuses them
+WRITE_OPS = {"local.addi", "local.set", "local.tee", "i32.store8", "i32.store16", "i32.store", "input_base"}
+
+
+def const_bytes(ins):
+    """local.addi packs a 24-bit signed constant (bytes 0..2) and the local index (byte 3)."""
+    b = ins["bytes"]
+    return [b[0], b[1], b[2], 255 if b[2] >= 128 else 0] if ins["opcode"] == "local.addi" else b
 
 
 def build(program=None):
@@ -270,6 +288,8 @@ def build(program=None):
         input_tokens["{"] = 0 * one
         input_tokens["}"] = 3 * delta_stack
         for op in OPCODES:
+            if op in ADDED_OPS:   # this embedding has no sign extension and no range check for them: only the program-specialised machine does
+                continue
             sd = STACK_DELTA[op]
             sts = 1 if op in STS_OPS else 0
             px, py = OPCODE_POINT[op]
@@ -278,12 +298,7 @@ def build(program=None):
                 + py * opcode_y
                 + sd * delta_stack_prefix
                 + sts * store_to_stack_prefix
-                + (
-                    1
-                    if op in ("local.set", "local.tee", "i32.store8", "i32.store16", "i32.store")
-                    else 0
-                )
-                * is_write
+                + (1 if op in WRITE_OPS else 0) * is_write
             )
             input_tokens[op] = embedding
     else:
@@ -360,7 +375,6 @@ def build(program=None):
                 expr[r_neg[i - 1]] = -diff
             return persist(expr, name=name)
 
-        WRITE_OPS = {"local.set", "local.tee", "i32.store8", "i32.store16", "i32.store"}
         opx_vals = [OPCODE_POINT[ins["opcode"]][0] for ins in program]
         opy_vals = [OPCODE_POINT[ins["opcode"]][1] for ins in program]
         sd_vals = [STACK_DELTA[ins["opcode"]] for ins in program]
@@ -385,28 +399,31 @@ def build(program=None):
         IMM_OPS = {
             "local.get", "local.set", "local.tee",
             "i32.load", "i32.load8_s", "i32.load8_u", "i32.load16_s", "i32.load16_u",
-            "i32.store", "i32.store8", "i32.store16", "input_base",
+            "i32.store", "i32.store8", "i32.store16", "input_base", "tool.store8", "tool.store",
         }
         imm_vals = []
         _prev_imm = 0
         for ins in program:
-            if ins["opcode"] in IMM_OPS:
+            if ins["opcode"] == "local.addi":
+                _prev_imm = ins["bytes"][3]
+            elif ins["opcode"] in IMM_OPS:
                 _prev_imm = sum(ins["bytes"][j] * (1 << (8 * j)) for j in range(4))
             imm_vals.append(_prev_imm)
         immediate = _cursor_lookup(imm_vals, "immediate")
 
     # Derived instruction properties
     is_output = is_op("output")
+    is_tool_store = is_op("tool.store8") + is_op("tool.store")
     memory_write_gate = persist(
-        is_op("i32.store") + is_op("i32.store8") + is_op("i32.store16") + is_op("input_base")
+        is_op("i32.store") + is_op("i32.store8") + is_op("i32.store16") + is_op("input_base") + is_tool_store
     )
-    uses_top_byte = fetched_is_write + is_output
-    is_producing_bytes = fetched_store_to_stack + fetched_is_write
+    uses_top_byte = fetched_is_write + is_tool_store + is_output - is_op("local.addi")
+    is_producing_bytes = fetched_store_to_stack + fetched_is_write + is_tool_store
 
     # ── Local variables ─────────────────────────────────────────────
 
     local_write_key_dim = LOCAL_STRIDE * call_depth + 4 * immediate + byte_index
-    not_local_write = 1 - is_op("local.set") - is_op("local.tee") + is_boundary
+    not_local_write = 1 - is_op("local.set") - is_op("local.tee") - is_op("local.addi") + is_boundary
     local_byte = fetch(
         byte_number - 1,
         query=local_write_key_dim + 1,
@@ -441,7 +458,14 @@ def build(program=None):
     # ── Memory ───────────────────────────────────────────────────────
     memory_read_address = stack_top_value + immediate + byte_index
     memory_write_address = stack_second_value + immediate + byte_index - 1
-    not_memory_write_byte = 1 + is_boundary - memory_write_gate
+    # every write of an opcode not marked is_write is off outside tool RAM; the key itself is compared. Terms only add: they can
+    # switch a write off, never on.
+    # The gates are 4 * distance + 2 (never within 1 of the knee: ROM noise cannot leak into the 1e30 clear weight); is_write = 1
+    # pushes both below zero for every 33-bit key.
+    outside = stepglu(one, 4 * (TOOL_RAM[0] - 1 - memory_write_address) + 2 - (1 << 20) * fetched_is_write) + stepglu(
+        one, 4 * (memory_write_address - TOOL_RAM[1]) + 2 - (1 << 36) * fetched_is_write
+    )
+    not_memory_write_byte = 1 + is_boundary - memory_write_gate + outside
     memory_byte_dirty, memory_byte_dirty_position = fetch(
         [byte_number - 1, memory_write_address],
         query=memory_read_address,
@@ -505,7 +529,7 @@ def build(program=None):
     else:
         cb = []
         for b in range(4):
-            bvals = [ins["bytes"][b] for ins in program]
+            bvals = [const_bytes(ins)[b] for ins in program]
             cb.append(_cursor_lookup(bvals, f"const_byte_{b}"))
         const_byte = cb[0]
         for b in range(1, 4):
@@ -522,6 +546,10 @@ def build(program=None):
 
     byte_at_2 = stepglu(one, byte_index - 2)
 
+    addi_value = local_byte + const_byte + carry_late
+    addi_carry = stepglu(one, addi_value - 256)
+    addi_byte = addi_value - 256 * addi_carry
+
     result_byte_early = persist(
         reglu(local_byte, op_dot("local.get"))
         + reglu(top_byte, uses_top_byte)
@@ -532,6 +560,7 @@ def build(program=None):
     result_byte = persist(
         reglu(branch_sub_val, op_dot("i32.const"))
         + reglu(add_byte, op_dot("i32.add"))
+        + reglu(addi_byte, op_dot("local.addi"))
         + reglu(sub_byte, op_dot("i32.sub"))
         + result_byte_early
         + reglu(memory_byte, op_dot("i32.load"))
@@ -561,6 +590,7 @@ def build(program=None):
 
     result_carry = persist(
         reglu(add_carry, op_dot("i32.add"))
+        + reglu(addi_carry, op_dot("local.addi"))
         + reglu(sub_borrow, op_dot("i32.sub"))
         + reglu(memory_sign, op_dot("i32.load8_s") + is_boundary - 1)
         + reglu(carry_late, op_dot("i32.load8_s") - is_boundary)
@@ -572,6 +602,8 @@ def build(program=None):
     # ── Next-token prediction (linear in state) ──────────────────────
     byte_index_4 = stepglu(one, byte_index - 4)
     early_done = reglu(1 - is_boundary, op_dot("i32.store8")) + reglu(
+        1 - is_boundary, op_dot("tool.store8")
+    ) + reglu(
         byte_at_2, op_dot("i32.store16")
     )
     early_done = persist(early_done)

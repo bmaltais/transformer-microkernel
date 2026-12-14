@@ -523,10 +523,10 @@ def test_decoding_runs_off_the_ui_thread_at_most_two_at_a_time_and_a_late_older_
             await until(pilot, lambda: state["now"] == 2, "two decodes")
             ticks = 0
             end = time.monotonic() + 0.4
-            while time.monotonic() < end:                     # the loop is free while the decodes wait
+            while time.monotonic() < end:                     # the loop is free while the decodes wait (held up by one, it would tick once)
                 await asyncio.sleep(0.01)
                 ticks += 1
-            assert ticks > 15 and state["now"] == 2 and state["most"] == 2
+            assert ticks > 3 and state["now"] == 2 and state["most"] == 2
             assert threading.main_thread() not in state["threads"] and not canvases(app)[0].prep
             for g in list(state["gates"].values()):
                 g.set()

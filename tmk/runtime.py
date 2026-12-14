@@ -38,7 +38,7 @@ from .selfcheck import RESERVED
 from .session import changes_state
 from .shell import missing_commands, sanitize, strip_echo
 from .splice import read_program, verify_append
-from .tas import find_frame, frame_program, parse_frame, writes_files
+from .tas import find_frame, frame_program, parse_frame, typed, writes_files
 from .userfs import (
     CODE_NAME,
     FS_NAME,
@@ -701,7 +701,7 @@ class Runtime:
         try:
             base, ks = read_program(KERNEL_TXT), _read_json(ksyms_path(KERNEL_TXT))
             for e in fresh:   # alone on the Base ROM: the verifier's rules on what a frame appends do not depend on its place
-                verify_append(base, frame_program(base, ks, parse_frame(e["frame"])))
+                verify_append(base, frame_program(base, ks, parse_frame(e["frame"]), typed(e)))
             userfs.refresh_code_dir(types.SimpleNamespace(code_dir=stage), BUILD)   # it only needs the folder it fills
             L.atomic_write(os.path.join(stage, "ext_tools.json"), json.dumps(entries).encode())
             resplice_live(LiveKernel(self.live.kernel_dir, stage))

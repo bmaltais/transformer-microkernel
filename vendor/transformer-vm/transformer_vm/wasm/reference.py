@@ -211,6 +211,28 @@ def run(program, input_str="", max_tokens=1_000_000, input_base=None, trace=Fals
                 trace_tokens.append(_commit(+1, 1, 0))
             pc += 1
 
+        elif op == "local.addi":
+            L, c = imm >> 24, (imm & 0xFFFFFF) - ((imm & 0x800000) << 1)
+            x, c = locals_[L] & MASK32, c & MASK32
+            locals_[L] = result = (x + c) & MASK32
+            token_count += 5
+            if trace:
+                trace_tokens.extend(_byte_tokens(result, 4, _add_carries(x, c)))
+                trace_tokens.append(_commit(0, 0, 0))
+            pc += 1
+
+        elif op in ("tool.store8", "tool.store"):
+            val, addr = stack.pop() & MASK32, (stack.pop() & MASK32) + imm
+            n = 1 if op == "tool.store8" else 4
+            for i in range(n):
+                if 0x20000 <= addr + i < 0x40000:
+                    mem[addr + i] = (val >> (8 * i)) & 0xFF
+            token_count += n + 1
+            if trace:
+                trace_tokens.extend(_byte_tokens(val, n))
+                trace_tokens.append(_commit(-2, 0, 0))
+            pc += 1
+
         elif op == "local.set":
             val = stack.pop() & MASK32
             locals_[imm] = val

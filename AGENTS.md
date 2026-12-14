@@ -41,7 +41,7 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
 |---|---|
 | `kernel/microkernel.c`, `kernel/builtins/*.c` | the kernel and one file per command (`builtins.txt` is the dispatch order) |
 | `engine/` | `tmk_engine.cpp` (sparse engine, wait_input, live splice, watchdog, `--boot-checkpoint`, `peek`/`poke`), `fused.h` (runtime of the circuit that `tmk/fuse.py` compiles from the weights), `tmk_cuda.cu` + `cuda_host.h` (the same circuit on the GPU for batch sessions, `--device cpu\|cuda\|auto`), `fast_head.h` (exact vector CHT attention), `platform.h` (every OS call), `build.sh` (the engine's one build script: here, in CI and on an offload peer) |
-| `tmk/kernel.py`, `bake.py`, `fuse.py`, `splice.py`, `tas.py` | compile, bake, compile the weights into a circuit, splice, verify |
+| `tmk/kernel.py`, `link.py`, `bake.py`, `fuse.py`, `splice.py`, `tas.py` | compile, link (the guard, the tail and the `local.addi` peephole), bake, compile the weights into a circuit, splice, verify |
 | `tmk/manifest.py`, `introspect.py` | what a layer says about itself (summary, capabilities, changelog), the one writer of a layer, and `:layers` / `explain` |
 | `tmk/security.py`, `policy.py`, `gate.py` | the rules (trust, secrets, labels), the profiles, and the one place that applies both to a turn of the cockpit |
 | `tmk/packs.py` | export, import, list and remove pack files (hostile input; nothing here runs them: `Cockpit._m_pack` builds their tools) |
@@ -198,8 +198,9 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
   dense code, about 34 KB of ordinary code, and comments are nearly free. The largest programs take about 100M tokens (2 s) in `tc` and `tas`.
   A tool is run once in the dry run with no arguments and no input and must end within 30M tokens (a `getchar` loop that waits for
   `x` never does: refused); the same tool on a user line is cut at 35M tokens and rolled back. Tool RAM (arrays, strings, globals) is
-  128 KiB at `0x20000`, zeroed at every start. A compiled tool stores only through `tmk_sb`/`tmk_sw`, which drop a store outside tool
-  RAM (a wild pointer, an index past an array, a write into `argv` change nothing); loads are not checked. The exit status
+  128 KiB at `0x20000`, zeroed at every start. A compiled tool stores only with `tool.store8` / `tool.store` (the machine's own operations), which write each byte only inside tool
+  RAM (a wild pointer, an index past an array, a write into `argv` change nothing; a word across an end of tool RAM writes its inside
+  bytes, where `tmk_sw` drops it whole); loads are not checked. `tmk_sb`/`tmk_sw` stay in the kernel's ABI for tools saved before. The exit status
   (`return n`) is not shown by the kernel's shell.
 
 - **Evolution and `:forget`:** `:forget` does not reach a tool's usage line (the journal entry, the manifest of `user-code.tmk`, the layer list of a prompt) nor what the brains wrote as tools: the Tiny C source in a journal entry (`"source"`), its rollback
@@ -217,6 +218,16 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
 - **Change what the kernel costs:** a change to `kernel/`, `tc`, `tas` or the lowering must keep four fixed workloads (`bench/workloads.py`) within 1 % of the tokens in
   `bench/token_record.json`, up or down (a saving fails too, so the record stays tight); the test says which one. If the change was meant, `uv run python bench/workloads.py --update`
   and commit the record. The record names its clang: under another version the test skips, so after a clang update run `--update` on an unchanged kernel. `uv run python scripts/hotspots.py [workload]` shows the busiest loops, the expanded operations (a divide or mask by a constant can be a loop) and fusable groups.
+- **Add an operation to the machine** (`local.addi`, `tool.store8`, `tool.store` are the examples): the interpreter graph and the reference interpreter in
+  `vendor/transformer-vm/transformer_vm/wasm/` (record it in NOTICE), the lookup tables of `tmk/splice.py` (`WRITE_OPS`, `IMM_OPS`, `col_values`), the
+  cost model of `scripts/hotspots.py`, and `DEAD_OPS` in `tmk/link.py`: the base ROM must hold every opcode once or `tmk/fuse.py` makes no fast case for it.
+  `tests/test_link.py` fails when one is missing. An opcode in `WRITE_OPS` skips the range check of the tool stores: never add them there (`tests/test_tool_store.py`).
+  The template MILP is solved again (20 s) and a clean `./build.sh` takes about 50 s. Then `bench/workloads.py --update`.
+- **The verifier** (`tmk/tas.py` `verify_body`, one linear pass) holds every frame: only the ops of its table (no `output`, `input_base`, `halt`), no raw
+  `i32.store*` (a tool typed in `tas`, whose journal entry has no `source`, may still use them, as before: `tas.typed`), externs only from the kernel's exported ABI
+  (`ksyms` `funcs`: parameters and results, `ext_dispatch` out), the stack the same depth on every path to an instruction, never under its function's frame, 1 at a
+  `return`, an internal call taking the `local.set`s its callee opens with and giving 1, locals and `local.addi`'s packed index under 64.
+  A new ABI function is a kernel export; its counts come from the wasm type.
 - **Grow a tool at run time:** write Tiny C and call `Runtime.build(name, source)` (tc -> tas -> verifier -> dry run -> POST -> live
   splice). `build` refuses a name that is a command already; to replace, rename or remove a grown tool call `Runtime.edit_tools([("build", name, source, usage, tag),
   ("rename", old, new), ("remove", name)], by)`: the edits run in order, what has no frame is compiled once, and ONE `swap_tools` makes it all or nothing and leaves `user-code.tmk`

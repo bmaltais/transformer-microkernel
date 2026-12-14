@@ -53,7 +53,7 @@ def _ins(*items):
 
 
 def _verify(*items):
-    return T.verify_body(_ins(*items), {"funcs": {"tmk_putc": {"pc": 0}}})
+    return T.verify_body(_ins(*items), {"funcs": {"tmk_putc": {"pc": 0, "nparams": 1, "nresults": 0}}})
 
 
 def _R(i, start):
@@ -61,15 +61,15 @@ def _R(i, start):
 
 
 def test_verifier_accepts_several_functions_and_old_single_frames():
-    _verify(("i32.const", 0), ("call", 2), ("drop", 0), _R(3, 0), ("local.set", 0), ("local.get", 0), _R(6, 4))   # call at pc 1 -> the start at 4
+    _verify(("i32.const", 0), ("call", 1), _R(2, 0), ("local.set", 0), ("local.get", 0), _R(5, 3))   # call at pc 1 -> the start at 3, one parameter, one result
     _verify(("i32.const", 0), _R(1, 0))
 
 
 @pytest.mark.parametrize("prog,why", [
     ([("i32.const", 0), ("call", 3), _R(2, 0), ("local.set", 0), ("local.get", 0), ("drop", 0), _R(6, 3)], "function start"),   # call into the middle
     ([("br_if", 3), ("i32.const", 0), _R(2, 0), ("local.set", 0), ("local.get", 0), _R(5, 3)], "leaves its function"),         # branch across
-    ([("i32.const", 0), _R(1, 0), ("local.set", 0), _R(3, 2), _R(4, 0)], "not ~"),                                             # wrong start
-    ([("i32.const", 0), ("drop", 0), ("local.set", 0), _R(3, 2)], "falls through"),                                            # into a function
+    ([("i32.const", 0), _R(1, 0), ("local.set", 0), ("local.get", 0), _R(4, 2), _R(5, 0)], "not ~"),                          # wrong start
+    ([("i32.const", 0), ("drop", 0), ("local.set", 0), ("local.get", 0), _R(4, 2)], "falls through"),                          # into a function
 ])
 def test_verifier_rejects_broken_function_structure(prog, why):
     with pytest.raises(ValueError, match=why):
@@ -138,9 +138,9 @@ def test_tas_a_thousand_instructions_and_three_hundred_labels(sess):
     """A thousand instructions and 300 labels: far past the old limits of 200 and 64, in one turn."""
     n = 300
     lines = [".tool wide", "i32.const 0", "local.set 0"] + [x for k in range(n) for x in (f"lab{k}:", "local.get 0", "i32.const 1", "i32.add", "local.set 0")]
-    lines += [f"br_if lab{k}" for k in (0, n - 1)] + ["local.get 0", "call tmk_puti", "i32.const 10", "call tmk_putc", "i32.const 0", "return"]
+    lines += [x for k in (0, n - 1) for x in ("i32.const 0", f"br_if lab{k}")] + ["local.get 0", "call tmk_puti", "i32.const 10", "call tmk_putc", "i32.const 0", "return"]
     st = _tas(sess, "wide", lines)
-    assert st["generated_tokens"] < 45_000_000 and st["tas"]["pass"], st.get("tas")
+    assert st["generated_tokens"] < 45_000_000 and st["tas"]["pass"], st.get("tas", {}).get("reason") or st["tas"]
 
 
 @built
@@ -174,6 +174,37 @@ def test_runtime_abi_stores_only_in_tool_ram_and_reads_safely(sess):
     before = snap()
     out = strip_echo(sess.run("probe a b")["stdout"])
     assert out == "ZZ-1 -1 81 0 3 0\n", out
+    assert snap() == before
+
+
+@built
+def test_the_new_operations_run_and_a_store_outside_tool_ram_changes_nothing(sess):
+    """tool.store8 and tool.store write each byte inside tool RAM (a word across the end writes the bytes inside; tmk_sw drops it whole) and
+    nothing outside it; local.addi adds to a local."""
+    ks = _ksyms()
+    ram, size = ks["tool_ram"]
+    fdata, itab = ks["data"]["fdata"][0], ks["data"]["itab"][0]
+    src = [".tool newops",
+           f"i32.const {fdata + 32768}", "i32.const 85", "tool.store8 0",           # a file's data
+           f"i32.const {itab}", "i32.const 0x55555555", "tool.store 0",             # the inode table
+           f"i32.const {ram - 4}", "i32.const 0x55555555", "tool.store 0",          # just below tool RAM
+           f"i32.const {ram - 1}", "i32.const 0x55555555", "tool.store 0",          # one byte below, three inside
+           f"i32.const {ram + size}", "i32.const 85", "tool.store8 0",              # the first byte above it
+           f"i32.const {ram + size - 3}", "i32.const 0x55555555", "tool.store 0",   # a word across the end: three bytes inside
+           f"i32.const {ram + 16}", "i32.const 90", "tool.store8 0",                # inside
+           f"i32.const {ram + 16}", "i32.load8_u 0", "call tmk_putc",
+           f"i32.const {ram + size - 3}", "i32.load8_u 0", "call tmk_putc",
+           f"i32.const {ram + size - 4}", "i32.load8_u 0", "call tmk_puti",
+           f"i32.const {ram}", "i32.load8_u 0", "call tmk_puti",
+           "i32.const 7", "local.set 1", "local.addi 1,5", "local.addi 1,-2", "local.get 1", "call tmk_puti", "i32.const 10", "call tmk_putc",
+           "i32.const 0", "return"]
+    peeks = [(itab, 1280), (fdata + 32768, 64), (ram - 4, 4), (ram + size, 16)]
+
+    def snap():
+        return [sess.sh._meta(f"peek {a} {n}")["hex"] for a, n in peeks]
+    _tas(sess, "newops", src)
+    before = snap()
+    assert strip_echo(sess.run("newops")["stdout"]) == "ZU08510\n"   # Z; U at the end; 0 below it; 85 at the start (the word across the start wrote three bytes); 7 + 5 - 2
     assert snap() == before
 
 

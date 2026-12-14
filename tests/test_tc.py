@@ -335,6 +335,12 @@ class TasRun:
                 self.ram[a - RAM + i] = (v >> (8 * i)) & 255
         return v
 
+    def tool_store(self, a, v, n):
+        """tool.store8 / tool.store: each byte is written when its own address is in tool RAM (a word across an end writes the bytes inside)."""
+        for i in range(n):
+            if RAM <= (a + i) & 0xFFFFFFFF < RAM + RAMSZ:
+                self.ram[((a + i) & 0xFFFFFFFF) - RAM] = (v >> (8 * i)) & 255
+
     def ext(self, n, st):
         pop = st.pop
         if n == "tmk_putc": self.putc(pop())
@@ -382,6 +388,8 @@ class TasRun:
             elif op == "local.get": st.append(loc.get(int(a), 0))
             elif op == "local.set": loc[int(a)] = st.pop()
             elif op == "local.tee": loc[int(a)] = st[-1]
+            elif op == "local.addi": i, k = a.split(","); loc[int(i)] = (loc.get(int(i), 0) + int(k, 0)) & M
+            elif op in ("tool.store8", "tool.store"): v, ad = st.pop(), st.pop(); self.tool_store(ad, v, 1 if op == "tool.store8" else 4)
             elif op == "drop": st.pop()
             elif op == "i32.add": y = st.pop(); st[-1] = (st[-1] + y) & M
             elif op == "i32.sub": y = st.pop(); st[-1] = (st[-1] - y) & M
@@ -650,7 +658,8 @@ TEXT = b"the quick brown fox jumps over the lazy dog. The dog barks; the fox run
 GCC = pytest.mark.skipif(shutil.which("gcc") is None, reason="gcc not found")
 CASES = [  # (source, argv, stdin, files)
     (CORPUS_C1, ("x",), b"", None), (CORPUS_QUALS, ("x",), b"", None), (CORPUS_PEEP1, (), b"", None), (CORPUS_PEEP2, ("a", "b"), b"", None),
-    (CORPUS_TOPWORDS, ("t.txt",), b"", {"t.txt": TEXT}), (CORPUS_TOPWORDS, (), TEXT, None), (CORPUS_TOPWORDS, ("nofile",), b"", None)]
+    (CORPUS_TOPWORDS, ("t.txt",), b"", {"t.txt": TEXT}), (CORPUS_TOPWORDS, (), TEXT, None), (CORPUS_TOPWORDS, ("nofile",), b"", None),
+    (open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "tc_tools", "stores.c")).read(), (), b"", None)]   # every store and increment form
 
 
 @pytest.fixture(scope="module")
@@ -781,9 +790,9 @@ def test_tc_more_than_a_thousand_labels():
 
 # #42 added builtins to tc (fopen write unlink mkdir rename opendir readdir). A source that does not use them must compile to the same bytes
 # as before: the sha256 (first 16 hex digits) of `tc SRC -n x -o OUT` for every Tiny C source in the repo, recorded with the compiler of
-# the commit before the change. A function of one of those names in a source still wins over the builtin.
-SAME_BYTES = {"packs/pseudo/pseudo.c": "63134df2a95f43fd", "packs/textkit/nl.c": "5b725ecb21b99f7a", "packs/textkit/rev.c": "9402a4071bb99652",
-              "tests/tc_tools/suite.c": "cd71fbeacecb4140", "tests/tc_tools/topwords.c": "d32fd6897eccad65"}
+# the commit that made `tc` store with tool.store8 / tool.store and add with local.addi (re-recorded then). A function of one of those names in a source still wins over the builtin.
+SAME_BYTES = {"packs/pseudo/pseudo.c": "b7b74957ee5007f4", "packs/textkit/nl.c": "3954d592b2a4e485", "packs/textkit/rev.c": "2a130fac57e37299",
+              "tests/tc_tools/suite.c": "c5752fbd1edd0cfc", "tests/tc_tools/topwords.c": "4ca38685016d0221"}
 SHADOWING = """int write(int fd, char *b, int n) { return n + 1; }
 int rename(char *a) { return 7; }
 int mkdir;

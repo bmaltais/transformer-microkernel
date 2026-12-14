@@ -31,7 +31,7 @@ MAX_GROUP = 7   # instructions in one fused operation, at most
 CONST = "const"   # the key of the constant part of a value in describe_loop
 
 # tokens per executed instruction, as the reference interpreter (and so the engine) counts them; anything else costs 5
-TOKENS = {"br": 6, "call": 6, "return": 6, "drop": 1, "halt": 1, "output": 1, "i32.store8": 2, "i32.store16": 3}
+TOKENS = {"br": 6, "call": 6, "return": 6, "drop": 1, "halt": 1, "output": 1, "i32.store8": 2, "i32.store16": 3, "tool.store8": 2}   # tool.store: 4 bytes and the commit, 5 like the rest
 JUMPS = {"br", "br_if", "call", "return"}
 SEGMENT_ENDS = JUMPS | {"output", "halt", "input_base"}
 
@@ -112,6 +112,9 @@ def describe_loop(program, head, last):
             local[imm] = pop(pc)
         elif op == "local.tee":
             local[imm] = stack[-1]
+        elif op == "local.addi":
+            local_index, constant = imm >> 24, imm & 0xFFFFFF
+            local[local_index] = plus(local.get(local_index, {local_index: 1}), {CONST: constant - ((constant & 0x800000) << 1)})
         elif op == "i32.const":
             stack.append({CONST: signed(imm)} if imm else {})
         elif op in ("i32.add", "i32.sub"):
