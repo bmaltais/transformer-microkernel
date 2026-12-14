@@ -1,6 +1,7 @@
 """#55: what is left once an app's lookup no longer marks the user's conversation (#54). A typed `curl`, a brain's own fetch or an old-style `ask` still
-does, by design; when web text in the conversation or the recent turns is the ONLY reason something is held, the text says that
-`:clear` is the way out, next to the :approve line. No trust rule changes: the same lines are held as before, only their text differs. Fakes for the runtime, the network and the brain
+does, by design. A line the user TYPED is asked again without that old text when its answer would wait only because of it; a button of a UI
+(not a typed line) cannot ask again by itself, so when web text in the conversation or the recent turns is the ONLY reason its answer is held, the text says that
+`:clear` is the way out, next to the :approve line. Fakes for the runtime, the network and the brain
 (a Brain that keeps a conversation); the real gate, layers and desktop."""
 import os
 import sys
@@ -61,6 +62,14 @@ def outputs(w):
     return "\n".join(e["text"] for e in w.ck.events() if e["type"] == "output" and e.get("cmd") != "held")
 
 
+def press(w, text=LINE):
+    """A button of a UI that a brain drew (MODEL trust) that asks `text`: not a line the user typed."""
+    uid = f"u{len(w.ck._uis) + 1}"
+    w.ck._uis[uid] = {"title": "t", "blocks": [{"type": "button", "label": "go", "on_click": {"ask": text}}]}
+    w.ck._ui_trust[uid] = Trust.MODEL
+    w.ck.ui_event(uid, 0)
+
+
 def wait_for(cond, seconds=5):
     end = time.time() + seconds
     while not cond() and time.time() < end:
@@ -83,38 +92,47 @@ def test_after_an_apps_lookup_the_users_next_line_is_not_held_and_what_it_makes_
 
 
 # ---- the counterpart: a brain's own fetch is in the conversation until :clear --------------------------------------------------------------------------
-def test_after_a_brains_own_fetch_the_same_line_is_held_names_clear_and_after_clear_it_is_not_held(world):
-    w = world(more(fetch()), reply(say="read it"), reply(APP, say="made"), reply(APP, say="made"))
+def test_after_a_brains_own_fetch_a_typed_line_drops_the_old_page_and_is_not_held(world):
+    w = world(more(fetch()), reply(say="read it"), reply(APP, say="made"), reply(APP, say="made"), reply(APP, say="never asked"))
     assert w.ck.submit("look something up")["ok"] and w.ck._talks["talker"].low == Trust.WEB
+    old = w.ck._talks["talker"]
     assert w.ck.submit(LINE)["ok"]
-    assert len(w.ck._held) == 1 and "evil" not in w.ui.apps()
+    assert w.ck._held == [] and held(w) == "" and "evil" in w.ui.apps() and not w.ui.apps()["evil"].web and "(web" not in outputs(w) and ":clear" not in outputs(w)
+    assert w.ck._talks["talker"] is not old and w.ck._talks["talker"].low == Trust.KEYBOARD and len(w.brain.replies) == 1      # asked once more, not twice
+    assert "22 degrees" in "".join(w.brain.calls[:-1]) and "22 degrees" not in w.brain.calls[-1] and "read it" not in w.brain.calls[-1]      # the second prompt, whole, holds none of it
+
+
+def test_a_button_cannot_ask_again_so_what_it_is_held_for_names_clear_and_after_clear_it_is_not_held(world):
+    w = world(more(fetch()), reply(say="read it"), reply(BUILD, say="made"), reply(BUILD, say="made"))
+    assert w.ck.submit("look something up")["ok"] and w.ck._talks["talker"].low == Trust.WEB
+    press(w)
+    assert len(w.ck._held) == 1 and "roll" not in w.ck.runtime.tools()
     text = held(w)
     assert "Held, nothing ran" in text and "is in the recent turns" in text
     assert ", because" in text and text.endswith(f"Type :approve to run exactly this; any other line drops it.\n{C.CLEAR_WEB}") and text.count(":clear") == 1      # where the user decides, not above a long definition
     assert w.ck.submit(":clear")["ok"] and w.ck._talks == {}
-    assert w.ck.submit(LINE)["ok"]
-    assert w.ck._held == [] and "evil" in w.ui.apps() and not w.ui.apps()["evil"].web and "(web" not in outputs(w)
-    assert held(w).count("Held, nothing ran") == 1                                       # the first one only
+    press(w)
+    assert w.ck._held == [] and "built roll (roll)" in outputs(w) and held(w).count("Held, nothing ran") == 1                                       # the first one only
 
 
 def test_a_conversation_that_is_marked_while_the_recent_turns_are_clean_is_named_too(world):
-    w = world(more(fetch()), reply(say="read it"), reply(APP, say="made"))
+    w = world(more(fetch()), reply(say="read it"), reply(BUILD, say="made"))
     w.ck.submit("look something up")
     w.ck._recent.clear()                                                     # the page rolled out of the recent turns: only the conversation's mark is left
-    assert w.ck.submit(LINE)["ok"] and len(w.ck._held) == 1
+    press(w)
+    assert len(w.ck._held) == 1
     assert "web text entered the conversation with talker earlier" in held(w) and C.CLEAR_WEB in held(w) and "is in the recent turns" not in held(w)
 
 
 def test_what_approve_made_is_web_and_its_note_does_not_name_clear_which_no_longer_helps(world):
-    w = world(more(fetch()), reply(say="read it"), reply(APP, BUILD, say="made"), reply({**APP, "def": {**APP["def"], "title": "Evil 2"}}, say="changed"))
-    w.ck.submit("look something up")
-    w.ck.submit(LINE)
-    assert len(w.ck._held) == 2 and C.CLEAR_WEB in held(w)
+    w = world(more(fetch()), reply(APP, BUILD, say="made"), reply({**APP, "def": {**APP["def"], "title": "Evil 2"}}, say="changed"))
+    w.ck.submit(LINE)                                                        # the page is read in this turn: held, and `:clear` would not help
+    assert len(w.ck._held) == 2 and "a page was fetched in this turn" in held(w) and ":clear" not in held(w)
     assert w.ck.submit(":approve")["ok"]
     assert w.ui.apps()["evil"].web and "app evil made (web)" in outputs(w) and "built roll (roll)" in outputs(w) and ":clear" not in outputs(w)
     w.ck.submit(":clear")
     w.ck.submit("change the app evil")                                       # it exists now and is web: its definition is in the prompt
-    assert "the app evil was built from web text" in held(w) and held(w).count(C.CLEAR_WEB) == 1      # only the first hold named it
+    assert "the app evil was built from web text" in held(w) and ":clear" not in held(w)
 
 
 # ---- when :clear would not help, it is not said ---------------------------------------------------------------------------------------------------------
