@@ -743,6 +743,7 @@ class Cockpit:
             self._trust, self._ran_low, self._turn_low, self._causes = trust, Trust.KEYBOARD, Trust.KEYBOARD, []
             self._beside = aside
             if aside:      # a turn of its own beside the one that waits: nothing of that one is dropped, answered or corrected
+                self._cancel = threading.Event()      # its own: `cancel()` sets this and the waiting turn's (in `_parked`)
                 self._cur = self._res = trust
                 self._asked = self._said_q = False
                 held, asked, self._answering = [], None, None
