@@ -523,8 +523,9 @@ view, a little state and what each click or key does. Three ship with tmk-os and
   so a file that breaks is put aside and the last good one comes back. Edit one by hand and the open windows follow within a second.
   `:layers` lists both; `explain ui` and `explain style` say what each offers and what changed last. Window positions are not kept in them: the browser
   keeps them for the tab, the terminal until it ends.
-- **Data:** an app may show what this machine reads (`host.*`: CPU, memory, disk, network, processes, GPU) and tmk's own figures. Those readings never go to a
-  brain, so an app that shows them cannot ask one or run a command you can see. An app a brain made from web text runs as web text: what it asks to do waits for `:approve`.
+- **Data:** an app may show what this machine reads (`host.*`: CPU, memory, disk, network, processes, GPU) and tmk's own figures. Those readings are in no
+  prompt of their own accord, so an app that shows them cannot ask a brain or run a command you can see. A brain sees them only when it reads that window (process names
+  and the like included) on a line you typed. An app a brain made from web text runs as web text: what it asks to do waits for `:approve`.
 - **Pop-outs** (browser only): a window's title bar has a button that moves it into a browser window of its own. A policy decides how many at once, and none is
   allowed until you say so. Make a policy file that is the `dev` profile with room for two, mount it, and start the browser cockpit with it:
 
@@ -661,7 +662,7 @@ tmk/packs.py             Export, import, list and remove packs (python -m tmk.pa
 tmk/uiexpr.py, apps.py   The expression language and the app definitions: apps are data, never code (M6)
 tmk/appspec.py           An app written as a folder of commented spec files, compiled into that definition (python -m tmk.appspec)
 tmk/uilayer.py, style.py ui.tmk and style.tmk: the apps, keys and layout; the look (M6)
-tmk/uifiles.py           /sys/ui/NAME/layout and screen: how an app's window was drawn, as read-only files a brain reads (#80)
+tmk/uifiles.py           /sys/ui/NAME/layout and screen: how an app's window was drawn, and /sys/cmd/NAME: the source of a grown command, as read-only files a brain reads (#80)
 tmk/sources.py, desktop.py   What an app may read (host.*, tmk.*); the windows shared by both frontends (M6)
 tmk/tui_windows.py, tui_blocks.py   Terminal windows and the blocks as widgets (M6)
 tmk/assoc.py, reflex.py, memory.py   reflex.tmk and memory.tmk: the associative layer and the two layers on it (M4)

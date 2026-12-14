@@ -16,7 +16,7 @@ Steps (at most 50 per event, `if` nested 5 deep): {"set": {var: value|"=expr"}} 
   was made), else `ready` as for run; a failure through `failed` (the reason, then its values), else as an error in the window; a new request with the same
   into replaces the one out) | {"open": app} | {"close": true}. `{name}` is a state variable or argument; in `run` its value may not carry shell characters.
   In `tick`, `start`, `resized`, a trigger's handler and a reply or failed handler only set, if, run with into and requests; in `ready` (which takes the variable's name,
-  or nothing) only set, if and requests. No `ask` and no request in an app that binds host.* data (a visible line is in the next prompt: host data never is).
+  or nothing) only set, if and requests. No `ask` and no request in an app that binds host.* data (a visible line is in the next prompt, and host data must not be there).
   `start` runs at open (else `tick` does). `resized` takes two values, `cols` and `rows`, the room of the window's body in characters (its width in columns and its
   height in text rows, what is left for blocks: no title bar, border or scroll bar); the frontend measures it and the host calls it after `start` when it has the size
   of a new window, and each time the size changes (`Instance.resized`: the same size twice is one call, a size is a whole number from 1 to 1,000). A trigger is {"at": "open"} (once, after start), {"every": "15m"} (text of a number and s, m or h, 5m to 24h; a late

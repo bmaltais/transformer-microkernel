@@ -48,8 +48,8 @@ by: a quiet read of a web file lowers it, and so does the entry's trust before a
 goes up again only when the state is fresh (the window reset by `:forget`, a hot reload that started the state anew, or a window opened again). An effect an
 app makes carries the epoch and the trust of that moment and is judged by them; what the desktop asks of the world for an app (readings, a quiet line) is
 handed back with the epoch it was asked for. The epoch grows at every replace, reset, `:forget` and close, and anything of an older one is dropped: nothing an
-app made or was told before is applied to what it is now. Host data (`host.*`) never goes into a prompt because an app that binds it cannot ask or run a
-visible line; a reload that drops such a binding starts the state anew, so the data cannot move into an app that can.
+app made or was told before is applied to what it is now. Host data (`host.*`) is in no prompt of its own accord: an app that binds it cannot ask or run a
+visible line (a brain sees it only by reading that window on a line the user typed); a reload that drops such a binding starts the state anew, so the data cannot move into an app that can.
 
 Who changes the layers: the user (a typed `:line`, and the chrome of the frontend: launcher, dock, settings) and a brain on a turn of a typed line
 (tmk/cockpit.py checks that). A click in an app, a callback or a mini-app never installs, changes or removes an app, a key or the look: an app's
