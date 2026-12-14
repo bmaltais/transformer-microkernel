@@ -37,6 +37,7 @@ from .brainlog import CANCELLED, FAILED, OK, BrainLog, action_line
 from .net import on_allowlist
 from .security import (
     NAME_PROVENANCE,
+    PERSONAL,
     Labels,
     Trust,
     Vault,
@@ -49,8 +50,7 @@ DOC_LABELS = "/sys/doc-provenance.json"
 WITHHELD = "[withheld: too many distinct secrets in this session]"
 _ALL = ("/",)
 HELD_EVENT = 14_000     # characters of one event of a held list: the TUI cuts an event at 20,000 and does not say what it hides
-_PERSONAL = frozenset({"card", "iban", "ssn", "sin", "labelled-id", "email", "phone"})    # not credentials: a line or a reflex may hold them
-_URL_OWN = _PERSONAL | {"query"}      # in the URL the user typed, these are theirs to send: the URL's own `?token=` goes to the site it belongs to
+_URL_OWN = PERSONAL | {"query"}      # in the URL the user typed, these are theirs to send: the URL's own `?token=` goes to the site it belongs to
 _WHAT = {"read": "read files", "files": "write or remove files", "code": "build, replace, rename or remove code", "notes": "save a note",
          "fetch": "fetch a page", "show": "draw a UI", "memory": "remember a fact", "policy": "change the policy", "pack": "change a pack",
          "ui": "change the apps, the function keys or the look"}
@@ -157,9 +157,9 @@ class Gate:
 
     def credential(self, *texts) -> bool:
         """True when the vault finds a credential in a text (a key, a token, a password, a URL's own `?token=`, an environment value, a
-        placeholder): every kind but the personal ones (an e-mail address, a phone number, a card number: `_PERSONAL`). The files that keep
+        placeholder): every kind but the personal ones (an e-mail address, a phone number, a card number: `security.PERSONAL`). The files that keep
         what the user typed (trace.tmk, reflex.tmk) are not encrypted, so what holds a credential is not kept in them."""
-        return any(k not in _PERSONAL for text in texts for k in self.vault.leaks(text))
+        return any(k not in PERSONAL for text in texts for k in self.vault.leaks(text))
 
     def brain_problem(self, brain) -> str:
         """Why this brain may not be asked under the policy, or ''. A brain is remote unless its URL is loopback or its entry says local."""
