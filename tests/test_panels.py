@@ -6,9 +6,9 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 pytest.importorskip("textual")
-from rich.cells import cell_len  # noqa: E402
+from rich.cells import cell_len
 
-from tmk import panels  # noqa: E402
+from tmk import panels
 
 BLOCKS = panels.BLOCKS
 THEMED = {"bg": "#101820", "surface": "#18222c", "raised": "#222e3a", "line": "#44505c", "fg": "#e0e0e0", "dim": "#98a4b0",
@@ -163,3 +163,76 @@ def test_dim_text_off_omarchy_is_the_dim_attribute_not_bright_black():
     style = panels.Paint(None)("x", "dim").style
     assert style.dim and style.color is None
     assert panels.palette(None)["tmk-dim"] == "ansi_default" and panels.palette(None)["tmk-dim-style"] == "dim"
+
+
+# ---- the brain trace (:trace) ---------------------------------------------------------------------------------------------------------------
+def trace_calls():
+    """A ring with every kind of call: running with a long stream, done and parsed with steps, failed, cancelled, refused, an odd one."""
+    from tmk.brainlog import BrainLog
+    log = BrainLog(clock=lambda: 1_700_000_000.0)
+    done = log.open("claude", "turn", 1, "Layers: x\n\nRequest: make me a tool that reverses a line, a very long request " * 3)
+    log.event(done, "thinking", "The user wants a small C program. " * 80)
+    log.event(done, "text", '{"say":"Here it is","actions":[{"kind":"build","name":"rev"}]}')
+    log.event(done, "usage", "3,912 in, 812 out, $0.012")
+    for n in range(20):
+        log.step(1, "ok", f"build rev{n}", "0.4 s")
+    log.step(1, "err", "rev: error: expected ; before }")
+    log.step(1, "note", "compiling rev")
+    log.finish(done, "ok", say="Here it is", actions=[("build", "rev"), ("run", "rev abc")])
+    bad = log.open("local", "sleep", 0, "Request: x")
+    log.finish(bad, "failed", error="local: HTTP 500 from http://127.0.0.1:8080: boom " * 5)
+    gone = log.open("pi", "app", 2, "Request: y")
+    log.finish(gone, "cancelled", error="pi: cancelled")
+    log.refused("claude", "turn", 3, "dev: claude sends the prompt off this machine and this profile allows only local brains " * 2)
+    live = log.open("claude", "turn", 4, "Request: still working")
+    log.event(live, "text", "a" * 20_000 + "\x1b[31mred\x1b[0m\x07 and \x1b]0;title\x07\u0085 more\nsecond line\n" + "b" * 500)
+    log.event(live, "thinking", "pondering\x1b[3")
+    log.event(live, "thinking", "1m deeply")
+    return log.snapshot()
+
+
+@pytest.mark.parametrize("ink", [None, THEMED])
+@pytest.mark.parametrize("width", [1, 20, 40, 80, 160])
+def test_the_trace_has_no_line_wider_than_the_panel_and_no_control_character_in_either_theme(width, ink):
+    calls = trace_calls()
+    for shown in (calls, calls[:1], calls[-1:], []):
+        text = panels.trace_text(shown, width, ink, now=1_700_000_007.3)
+        assert all(cell_len(ln) <= max(width, 1) for ln in lines(text)), (width, [ln for ln in lines(text) if cell_len(ln) > width])
+        assert not any(ord(ch) < 32 and ch != "\n" or 0x7f <= ord(ch) <= 0x9f for ch in text.plain), repr(text.plain)
+
+
+def test_the_trace_reads_oldest_first_so_the_newest_call_is_at_the_bottom_where_the_panel_follows():
+    plain = panels.trace_text(trace_calls(), 100, None, now=1_700_000_007.3).plain
+    assert plain.index("local · sleep") < plain.index("pi · app") < plain.rindex("claude · turn")
+    assert plain.startswith("Brain trace") and "Esc closes" in plain.split("\n")[0]
+
+
+def test_a_running_call_shows_its_clock_a_spinner_and_the_tail_of_the_raw_stream_cleaned():
+    plain = panels.trace_text(trace_calls(), 100, None, now=1_700_000_007.3).plain
+    head = [ln for ln in plain.split("\n") if ln.startswith("claude · turn") and "7.30 s" in ln]
+    assert head and head[0].rstrip()[-1] in panels.SPIN
+    assert "red and  more" in plain and "pondering" in plain and "deeply" in plain and "\x1b" not in plain and "1m deeply" not in plain
+    assert "characters earlier" in plain                                  # a stream that is longer than its tail says so
+
+
+def test_a_done_call_shows_its_say_one_line_per_action_the_usage_and_the_last_steps():
+    plain = panels.trace_text(trace_calls(), 100, None, now=1_700_000_007.3).plain.split("\n")
+    first = plain.index(next(ln for ln in plain if ln.startswith("claude · turn") and "3,912 in, 812 out, $0.012" in ln))
+    body = plain[first:first + 24]
+    assert any(ln.startswith("  > make me a tool") and "chars sent)" in ln for ln in body)
+    assert "  Here it is" in body and "  → build rev" in body and "  → run rev abc" in body
+    assert any("● build rev19" in ln and "✓ 0.4 s" in ln for ln in body) and any("✗" not in ln and "rev: error: expected" in ln for ln in plain)
+    assert any("earlier steps" in ln for ln in body) and any(ln.startswith("  · compiling rev") for ln in plain)
+    assert "{\"say\"" not in "\n".join(body)                              # parsed: the raw JSON gives way to the say and the actions
+
+
+def test_a_failed_a_cancelled_and_a_refused_call_say_so_and_a_refused_one_has_no_prompt():
+    plain = panels.trace_text(trace_calls(), 100, None, now=1_700_000_007.3).plain
+    assert "local · sleep" in plain and " · failed" in plain and "HTTP 500" in plain
+    assert " · cancelled" in plain and " · refused" in plain
+    refused = plain[plain.index(" · refused"):].split("\n\n")[0]
+    assert "> " not in refused and "local brains" in refused
+
+
+def test_the_trace_with_no_call_says_what_it_is_for():
+    assert "no brain call yet" in panels.trace_text([], 60, None, now=0).plain

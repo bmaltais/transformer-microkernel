@@ -7,6 +7,7 @@ With `--include-partial-messages` (the argv has it, as the real CLI's does) it s
 lines, the whole `assistant` message, `message_stop`, a `rate_limit_event`, then the `result` with its usage and cost (FAKE_NO_STREAM in the environment
 makes it silent as an older CLI is).
 
+MIDSTREAM sends the thinking and the first piece of the text, then hangs as SLEEP does (a cancel or a timeout in the middle of an answer).
 A line whose last line holds SLEEP starts a child (`sleep 60`, its pid in <log>.child) and hangs; CRASH exits 3 with "boom" on stderr; BAD answers with an error."""
 import json
 import os
@@ -38,6 +39,10 @@ for line in sys.stdin:
         with open(log + ".child", "w") as f:
             f.write(str(subprocess.Popen(["sleep", "60"]).pid))
     note(event="line", text=text, pictures=sum(c["type"] == "image" for c in content), n=n)
+    if "MIDSTREAM" in tail:
+        for kind, key, text in (("thinking_delta", "thinking", "thinking it over"), ("text_delta", "text", "half an ans")):
+            print(json.dumps({{"type": "stream_event", "event": {{"type": "content_block_delta", "index": 0, "delta": {{"type": kind, key: text}}}}}}), flush=True)
+        time.sleep(60)
     if "SLEEP" in tail:
         time.sleep(60)
     if "CRASH" in tail:

@@ -545,6 +545,11 @@ class Cockpit:
                     self._subs.remove(fn)
         return unsubscribe
 
+    @property
+    def brainlog(self):
+        """The trace of the last brain calls (tmk/brainlog.py), for the terminal cockpit's `:trace` panel."""
+        return self.gate.brainlog
+
     def events(self, since=0):
         with self._lock:
             return [e for e in self._events if e["id"] > since]

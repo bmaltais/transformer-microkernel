@@ -771,7 +771,14 @@ class Tui(App):
 
     def action_page(self, step: int):
         target = self.query_one("#panel" if self.panel else "#transcript")
-        (target.scroll_page_down if step > 0 else target.scroll_page_up)(animate=False)
+        page = target.scroll_page_down if step > 0 else target.scroll_page_up
+        if step > 0 and self.panel == "trace":
+            def follow():      # a page down that reaches the end, or is pressed at it, follows the newest line again
+                if target.scroll_y >= target.max_scroll_y:
+                    target.anchor()
+            page(animate=False, on_complete=follow)
+        else:
+            page(animate=False)
 
     def action_leave(self):
         self.run_worker(self.leave(), exclusive=True)

@@ -877,3 +877,197 @@ def test_a_themed_start_uses_the_theme_from_the_first_frame(home):
             assert app.query(".me").first().styles.color.hex == ink["accent"].upper()
             assert app.query(".err").first().styles.color.hex == ink["err"].upper()
     run(go())
+
+
+# ---- the brain trace panel (#33) ---------------------------------------------------------------------------------------------------------------
+def traced(fc=None, **kw):
+    """A FakeCockpit that keeps a brain trace, as the real one does."""
+    from tmk.brainlog import BrainLog
+    fc = fc or FakeCockpit(**kw)
+    fc.brainlog = BrainLog()
+    return fc
+
+
+def a_call(fc, n=1, text="an answer", **kw):
+    cid = fc.brainlog.open("claude", "turn", n, f"Request: question {n}")
+    fc.brainlog.event(cid, "text", text)
+    return cid
+
+
+def test_trace_typed_opens_and_closes_the_panel_with_no_transcript_row_no_history_and_no_brain():
+    async def go():
+        fc = traced()
+        async with session(fc) as (app, pilot):
+            before = shown(app)
+            for want in ("trace", None, "trace"):
+                await typed(pilot, ":trace")
+                await pilot.press("enter")
+                await until(pilot, lambda want=want: app.panel == want, f"panel {want}")
+                assert prompt(app).value == "" and app.focused is prompt(app) and app.turn is None
+            assert fc.sent == [] and fc.history == [] and shown(app) == before
+            assert "Brain trace" in panel_text(app)
+    run(go())
+
+
+def test_trace_opens_while_a_turn_runs_and_other_lines_are_still_refused():
+    async def go():
+        fc = traced(block=True)
+        async with session(fc) as (app, pilot):
+            await typed(pilot, "slow")
+            await pilot.press("enter")
+            await until(pilot, lambda: app.turn is not None, "the turn")
+            a_call(fc)
+            await typed(pilot, "another line")
+            await pilot.press("enter")
+            assert "busy: a turn is running" in shown(app) and prompt(app).value == "another line"       # refused, kept
+            prompt(app).set("")
+            await typed(pilot, ":trace")
+            await pilot.press("enter")
+            await until(pilot, lambda: app.panel == "trace", "the panel while the turn runs")
+            await until(pilot, lambda: "question 1" in panel_text(app) and "an answer" in panel_text(app), "the call")
+            assert app.turn is not None and [line for line, _ in fc.sent] == ["slow"]
+            fc.cancelled.set()
+            await until(pilot, lambda: app.turn is None, "the end")
+    run(go())
+
+
+def test_trace_with_an_argument_or_pasted_goes_the_normal_way_to_the_cockpit():
+    async def go():
+        fc = traced()
+        async with session(fc) as (app, pilot):
+            await typed(pilot, ":trace now")
+            await pilot.press("enter")
+            await until(pilot, lambda: fc.sent, "the line")
+            assert fc.sent[0][0] == ":trace now" and app.panel is None
+    run(go())
+
+
+def test_a_key_mapped_to_trace_opens_it_and_the_bar_names_it():
+    async def go():
+        fc = traced()
+        async with session(fc) as (app, pilot):
+            app.keymap = {**app.keymap, "f7": "trace"}
+            await app.rebuild_bar()
+            assert ("F7", "Trace") in [(k.key.upper(), k.label) for k in app.query(tui.Key)]
+            await pilot.press("f7")
+            assert app.panel == "trace" and [k.name for k in app.query(".key.-on")] == ["trace"]
+            await pilot.press("f7")
+            assert app.panel is None
+    run(go())
+
+
+def test_the_panel_follows_a_call_as_it_streams_and_draws_on_the_tick_not_on_each_piece(monkeypatch):
+    async def go():
+        fc = traced()
+        async with session(fc) as (app, pilot):
+            draws = []
+            real = tui.panels.trace_text
+            monkeypatch.setattr(tui.panels, "trace_text", lambda *a, **k: draws.append(1) or real(*a, **k))
+            await pilot.press("f2")                         # the stats are drawn meanwhile: not counted
+            app.keymap = {**app.keymap, "f7": "trace"}
+            await pilot.press("f7")
+            await until(pilot, lambda: draws, "the first draw")
+            await pilot.pause(0.6)
+            idle = len(draws)
+            await pilot.pause(0.8)
+            assert len(draws) == idle                       # nothing changed and nothing runs: no draw
+            cid = fc.brainlog.open("claude", "turn", 1, "Request: stream me")
+            for n in range(2000):                           # a fast stream: far more pieces than ticks
+                fc.brainlog.event(cid, "text", f"piece {n} ")
+            await until(pilot, lambda: "1999" in panel_text(app), "the stream")
+            assert len(draws) - idle < 10                   # 2000 pieces, a few ticks
+            await pilot.pause(0.8)
+            assert len(draws) - idle < 20                   # a running call redraws for its clock, about 4 times a second
+            fc.brainlog.finish(cid, "ok", "")
+            await pilot.pause(0.5)
+            settled = len(draws)
+            await pilot.pause(0.8)
+            assert len(draws) == settled
+    run(go())
+
+
+def test_the_panel_stays_at_the_end_while_the_user_does_not_scroll_and_lets_go_when_they_scroll_up():
+    async def go():
+        fc = traced()
+        async with session(fc, size=(100, 20)) as (app, pilot):
+            for n in range(1, 8):
+                a_call(fc, n, text="line\n" * 6)
+            app.keymap = {**app.keymap, "f7": "trace"}
+            await pilot.press("f7")
+            box = app.query_one("#panel")
+            await until(pilot, lambda: box.max_scroll_y > 5 and box.scroll_y == box.max_scroll_y, "a long panel at its end")
+            for n in range(8, 12):
+                a_call(fc, n, text="more\n" * 6)
+            await until(pilot, lambda: "question 11" in panel_text(app), "new calls")
+            await until(pilot, lambda: box.scroll_y == box.max_scroll_y, "still at the end")       # pinned
+            await pilot.press("pageup", "pageup")
+            held = box.scroll_y
+            assert held < box.max_scroll_y
+            for n in range(12, 16):
+                a_call(fc, n, text="again\n" * 6)
+            await until(pilot, lambda: "question 15" in panel_text(app), "later calls")
+            await pilot.pause(0.5)
+            assert box.scroll_y == held                      # released: the view did not move
+            await pilot.press("pagedown", "pagedown", "pagedown", "pagedown", "pagedown", "pagedown", "pagedown", "pagedown")
+            a_call(fc, 16)
+            await until(pilot, lambda: "question 16" in panel_text(app), "the call after")
+            await until(pilot, lambda: box.scroll_y == box.max_scroll_y, "pinned again at the bottom")
+    run(go())
+
+
+def test_the_trace_panel_is_read_only_nothing_in_it_takes_focus_or_input():
+    async def go():
+        fc = traced()
+        async with session(fc) as (app, pilot):
+            fc.brainlog.finish(a_call(fc), "ok", "")      # a call that is done: nothing moves on the screen
+            app.keymap = {**app.keymap, "f7": "trace"}
+            await pilot.press("f7")
+            await until(pilot, lambda: "question 1" in panel_text(app), "the call")
+            assert not [w for w in app.query("#panel *") if w.can_focus] and not app.query("#panel Input, #panel TextArea, #panel Button")
+            assert app.focused is prompt(app)
+            before = panel_text(app)
+            await pilot.press("a", "b", "up", "down")
+            await pilot.pause(0.5)
+            assert panel_text(app) == before and app.focused is prompt(app) and prompt(app).value == "ab" and fc.sent == []      # typing goes to the prompt
+    run(go())
+
+
+def test_on_a_narrow_screen_a_submitted_line_leaves_the_trace_open_where_other_panels_close():
+    async def go():
+        for name, stays in (("trace", True), ("stats", False)):
+            fc = traced()
+            async with session(fc, size=(70, 20)) as (app, pilot):
+                app.keymap = {**app.keymap, "f7": "trace"}
+                await pilot.press("f7" if name == "trace" else "f2")
+                assert app.panel == name and not app.query_one("#transcript").display
+                await typed(pilot, "ls")
+                await pilot.press("enter")
+                await until(pilot, lambda fc=fc: fc.sent and app.turn is None, "the turn")
+                await pilot.pause(0.2)
+                assert (app.panel == "trace") is stays
+    run(go())
+
+
+@pytest.mark.parametrize("width", [40, 80, 160])
+@pytest.mark.parametrize("themed", [False, True])
+def test_the_panel_lines_fit_the_screen_in_both_themes(home, width, themed):
+    if themed:
+        write_theme(home)
+
+    async def go():
+        fc = traced()
+        async with session(fc, size=(width, 30)) as (app, pilot):
+            assert (app.ansi_color is False) is themed
+            cid = a_call(fc, 1, text="word " * 400)
+            fc.brainlog.event(cid, "thinking", "thought " * 100)
+            fc.brainlog.step(1, "ok", "run something long " * 10, "0.4 s")
+            app.keymap = {**app.keymap, "f7": "trace"}
+            await pilot.press("f7")
+            await until(pilot, lambda: "question 1" in panel_text(app), "the call")
+            body = app.query_one("#panel > .body")
+            room = body.content_size.width
+            assert room > 0 and all(cell_len(ln) <= room for w in app.query("#panel Static") for ln in str(w.content).split("\n"))
+            r = app.query_one("#panel").region
+            assert r.right <= width and r.bottom <= 30
+    from rich.cells import cell_len
+    run(go())
