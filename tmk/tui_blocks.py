@@ -55,12 +55,13 @@ def clip(s: str) -> str:
 
 
 class Activate(Message):
-    """A block was used: its `ref`, the `item` of a buttons block, the `row` of a table, the `values` of a form (or a table row's cells). A table row
-    also says whether it was `open`ed (double-click, Enter) and the `rev` of the frame it was on (None: the one the window shows now)."""
+    """A block was used: its `ref`, the `item` of a buttons block or a tree, the `row` of a table, the `values` of a form (or a table row's cells). A table row or a
+    tree item also says what was done (`act`: "click", "open" for a table row double-clicked or entered, "toggle" for a tree item's arrow) and the `rev` of the frame
+    it was on (None: the one the window shows now)."""
 
-    def __init__(self, ref, item=None, values=None, row=None, open=False, rev=None):
+    def __init__(self, ref, item=None, values=None, row=None, act="click", rev=None):
         super().__init__()
-        self.ref, self.item, self.values, self.row, self.open, self.rev = ref, item, values, row, open, rev
+        self.ref, self.item, self.values, self.row, self.act, self.rev = ref, item, values, row, act, rev
 
 
 # ---- text drawn for its width ------------------------------------------------------------------------------------------------------
@@ -507,7 +508,7 @@ class Rows(DataTable):
     def activate(self, i, open, rev=None, row=None):
         row = self.b["rows"][i] if row is None else row
         self.post_message(Activate(self.ref, values={**{str(k): v for k, v in enumerate(row)}, **dict(zip(self.b["columns"], row, strict=False))},
-                                   row=i, open=open, rev=self.rev_of() if rev is None else rev))
+                                   row=i, act="open" if open else "click", rev=self.rev_of() if rev is None else rev))
 
     def on_data_table_row_selected(self, event: DataTable.RowSelected):
         event.stop()      # Enter (on_click takes the clicks)

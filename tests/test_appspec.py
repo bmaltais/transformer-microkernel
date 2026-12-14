@@ -61,7 +61,7 @@ def test_the_books_example_draws_its_rows_with_hidden_ids_in_title_order_and_the
     assert [r[0] for r in table["rows"]] == ["Dune", "Kindred", "Neuromancer", "Solaris"] and table["ids"] == [1, 3, 4, 2] and table["selected"] == 1
     assert all(len(r) == 3 for r in table["rows"]) and table["rows"][0][2] == "yes"
     inst.event(inst.frame()["rev"], block=0, item=2)                                    # a click on Neuromancer selects it
-    inst.event(inst.frame()["rev"], block=0, item=2, open=True)                         # a double-click on it marks it read
+    inst.event(inst.frame()["rev"], block=0, item=2, act="open")                         # a double-click on it marks it read
     table = inst.frame()["blocks"][0]
     assert table["selected"] == 2 and [r[2] for r in table["rows"]] == ["yes", "-", "yes", "-"]
 
@@ -74,7 +74,8 @@ def test_the_frames_of_every_app_that_ships_are_the_ones_main_drew_before_panes_
     apps_now = every_app()
     assert set(want) <= set(apps_now) and len(want) == 7
     for name, prints in want.items():
-        assert fingerprints(apps_now[name]) == prints, name
+        got = fingerprints(apps_now[name])
+        assert {k: v[:len(prints[k])] for k, v in got.items()} == prints, name      # (the trial now also acts on the last row of a table, after all it did before: a frame for each more at the end)
 
 
 def test_a_folder_may_use_panes_a_span_expression_and_flat_buttons_and_its_tests_click_through_them(counter):

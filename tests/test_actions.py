@@ -93,6 +93,12 @@ def test_ui_payload_valid_and_each_rule():
             validate_payload(p)
 
 
+def test_a_card_has_no_tree_and_no_pane():
+    for block in ({"type": "tree", "items": [{"id": "a", "label": "A"}], "on_click": {"run": "ls"}}, {"type": "pane", "span": 3}):
+        with pytest.raises(UIError, match="unknown type"):
+            validate_payload({"title": "T", "blocks": [block]})
+
+
 NEW_BLOCKS = {"title": "T", "blocks": [
     {"type": "display", "text": "42", "sub": "tokens", "align": "right", "tone": "ok", "span": 6},
     {"type": "meters", "items": [{"label": "cpu", "value": 0.5, "text": "50%", "tone": "warn"}, {"label": "gpu", "value": None}], "span": 6},

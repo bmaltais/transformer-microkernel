@@ -15,6 +15,9 @@ Payload: {"title": str, "blocks": [block, ...]}. Block types:
            flat: no box until hover or focus; left: each button as wide as its label, packed from the left, wrapping (default: a box each, the columns shared out)
   pane    {}     an app's only (a card with one is refused): a column. The blocks after it, up to the next pane, stack in it; columns stand side by side while their
            spans fit in 12, else the next one starts a row; blocks before the first pane are one full-width area. "span" is the column's width, "show" hides it and its blocks
+  tree    {"items": [{"id", "label", "icon"?, "depth"?, "expanded"?}], "selected"?, "on_click"?, "on_toggle"?}     an app's only (a card with one is refused, as for a pane: the app owns what is open, and a card has no state to keep it in; a
+           card's table does call run/ask templates, but a tree's whole use is on_toggle): see tmk/apps.py. A frame holds only the items in sight (the host leaves out
+           those under an item with "expanded": false); its "selected" is the index of an item
 Any block may carry "span": 1..12 (width on a 12-column row); text, display, button, meter and buttons items "tone": accent ok warn err dim;
 chart "height": s m l and "max": number.
 Callback: {"run": "<command template>"} (local, no brain) or {"ask": "<prompt template>"} (a brain turn). Templates
@@ -33,12 +36,17 @@ import re
 
 MAX_BYTES = 256 * 1024
 MAX_BLOCKS, MAX_ROWS, MAX_FIELDS, MAX_ITEMS = 32, 1000, 32, 256
+MAX_DEPTH = 16          # the deepest item of a tree
+# the icons of a tree item: the one list of names (the page draws each as an SVG, tmk/web/app.js; the terminal as one plain glyph, tmk/tui_blocks.py); a test holds the three together
+TREE_ICONS = ("folder", "folder-open", "file", "text", "image", "audio", "video", "code", "archive", "app", "home", "star", "search", "settings", "trash", "warning")
+TREE_ITEM = {"id", "label", "icon", "depth", "expanded"}
 TONES = ("accent", "ok", "warn", "err", "dim")
 # the keys of each block type: an app definition is checked against them strictly (tmk/apps.py), a payload is not
 BLOCK_KEYS = {
     "text": {"text", "tone"}, "display": {"text", "sub", "align", "tone"}, "table": {"columns", "rows", "on_row", "activate", "on_select", "on_open", "selected"},
     "chart": {"kind", "labels", "series", "height", "max"}, "form": {"fields", "submit", "submit_label"}, "button": {"label", "on_click", "tone"},
     "image": {"src", "alt"}, "html": {"html", "callbacks"}, "meters": {"items"}, "buttons": {"columns", "items", "variant", "align"}, "pane": set(),
+    "tree": {"items", "selected", "on_click", "on_toggle"},
 }
 MARK = "UI1 "
 _SLOT = re.compile(r"\{([A-Za-z0-9_ -]{1,40})\}")
@@ -166,7 +174,20 @@ def _block(b, i, app=False):
         _need(isinstance(cbs, dict), f"{w}: callbacks must be an object")
         for n, cb in cbs.items():
             _callback(cb, f"{w}.{n}")
-    elif t != "pane" or not app:      # a pane is a marker of an app's view: a card has no use for one
+    elif t == "tree" and app:      # (the frame of an app's tree: tmk/apps.py `_tree` has hidden what is under a closed item and found the selected one)
+        items, sel = b.get("items"), b.get("selected")
+        _need(isinstance(items, list) and len(items) <= MAX_ROWS, f"{w}: items must be a list of at most {MAX_ROWS}")
+        for it in items:
+            _need(isinstance(it, dict) and set(it) <= TREE_ITEM and isinstance(it.get("label"), str), f"{w}: an item is {{id, label, icon?, depth?, expanded?}}")
+            _need(isinstance(it.get("id"), (str, int, float)) and not isinstance(it["id"], bool), f"{w}: the id of an item is a number or text")
+            _need(it.get("icon") is None or it["icon"] in TREE_ICONS, f"{w}: icon is one of {', '.join(TREE_ICONS)}")
+            _need(it.get("depth") is None or _int_in(it["depth"], 0, MAX_DEPTH), f"{w}: depth is a whole number from 0 to {MAX_DEPTH}")
+            _need(it.get("expanded") is None or isinstance(it["expanded"], bool), f"{w}: expanded is true or false")
+        _need(sel is None or _int_in(sel, 0, len(items) - 1), f"{w}: selected is the index of an item")
+        for k in ("on_click", "on_toggle"):
+            if b.get(k) is not None:
+                _callback(b[k], w, app)
+    elif t not in ("pane", "tree") or not app:      # a pane is a marker of an app's view and a tree needs an app to keep what is open: a card has no use for either
         raise UIError(f"block {i}: unknown type {t!r}")
 
 

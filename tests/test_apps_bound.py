@@ -29,7 +29,7 @@ T, U = "a" * 8192, "a" * 8191 + "b"
 BIG = {
     "t": T, "u": U, "tt": "needle", "l": list(range(1000)), "l2": list(range(1000)), "s": [f"item{i:03d}" for i in range(1000)],
     "rows": [[i, f"n{i}", i / 2] for i in range(300)], "rows2": [[i, f"n{i}", i / 2] for i in range(300)],
-    "h": list(range(400)), "h2": list(range(400)),
+    "h": list(range(400)), "h2": list(range(400)), "nodes": [{"id": i, "label": "n", "depth": i % 17} for i in range(1000)],
     "d": {f"k{i}": i for i in range(2500)}, "x": 3.14159, "n": 7, "idx": list(range(200)), "img": "data:image/png;base64," + "A" * 8000,
 }
 
@@ -66,6 +66,8 @@ BLOCKS = {          # one block at its limits, 32 times (the most a view holds):
     "table of ids": {"type": "table", "columns": ["a"], "rows": {"each": "=idx", "item": {"id": "=s[i]", "cells": ["=t"]}}, "selected": "=u",
                      "on_select": {"on": "pick", "with": ["=id"]}, "on_open": {"on": "pick", "with": ["=id"]}},
     "table of lists": {"type": "table", "columns": ["a"], "rows": {"each": "=idx", "item": "=l"}},
+    "tree": {"type": "tree", "items": "=nodes", "selected": "=tt", "on_click": {"on": "pick", "with": ["=item.label"]}, "on_toggle": {"on": "pick", "with": ["=id"]}},
+    "tree of each": {"type": "tree", "items": {"each": "=idx", "item": {"id": "=s[i]", "label": "=t", "depth": "=i % 17", "icon": "=u", "expanded": "=i % 2 == 0"}}, "selected": "=u"},
     "series of each": {"type": "chart", "kind": "line", "labels": "=s", "series": {"each": "=idx", "item": {"name": "n", "values": "=l", "labels": "=l", "rows": "=rows"}}},
 }
 
