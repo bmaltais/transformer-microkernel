@@ -1,0 +1,34 @@
+// What a person would later change by asking tmk (words, limits, names): all in this one file, so that it can come from tmk as data and
+// no edit of their code holds any of it (design, decision 14). The rules about who may look like the Terminal are in bridge.ts.
+
+/** The Terminal: tmk's own window. Its id has a hyphen after "tmk-os", which no app name can have (apps.py NAME: a-z, 0-9, _), so no app gets it. */
+export const TERMINAL = { id: "tmk-os-terminal", window: "tmk-console", title: "Terminal", icon: "console", prompt: "tmk>", box: { w: 600, h: 400, x: 16, y: 16 } };
+
+/** The colours of the tiles of tmk's apps, by their place in the list. */
+export const PALETTE: [string, string][] = [["#2563eb", "#1e1b4b"], ["#16a34a", "#052e16"], ["#d97706", "#451a03"], ["#db2777", "#500724"], ["#0891b2", "#083344"]];
+/** An app's name as tmk makes it (tmk/apps.py NAME). */
+export const APP_NAME = /^[a-z][a-z0-9_]{0,15}$/;
+export const appId = (name: string) => `tmk-${name}`;
+
+/** Said first in the title of what web text shaped: the title bar cuts a long title at its end, so this stays. */
+export const WEB_LABEL = "[web]";
+
+export const LOG_MAX = 1000;        // lines the Terminal keeps
+export const SYNC_MS = 10000;       // the longest a snapshot may take (as the old page)
+
+export const WORDS = {
+	greeting: "tmk's desktop. ",
+	licences: "Licences",
+	licencesAfter: " of this page: MIT, and its packages.",
+	noAccess: "No access: the token is not this tmk's any more. Open the address that tmk printed at start (in this tab, or a new one).",
+	unreachable: "The server is not reachable.",
+	asked: "tmk asks:",
+	askOver: "That question is over.",
+	nothingAsked: "Nothing is asked on this page, so there is nothing to approve here. A held list is shown in the Terminal when it comes.",
+	answer: (label: string, text: string) => `${label}: type ${text}`,
+	card: (title: string) => `A card "${title}" is drawn on the old page, not here yet: open / in this tab instead of /desk/ to see it.`,
+	pageError: "This page had a problem: ",
+	cancelled: "Cancelled.",
+	unclean: "The turn did not finish cleanly.",
+	badApp: "An app with a name that tmk does not make was left out of the list.",
+};

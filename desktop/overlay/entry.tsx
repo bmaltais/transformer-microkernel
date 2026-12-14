@@ -22,6 +22,6 @@ flushSync(() => createRoot(document.getElementById("root")!).render(<App />));
 ui$().set({ state: "running", label: "Running" });
 ui.bootDone();
 wm.remove("terminal-1");      // their console window (a terminal with no kernel behind it): ours is the Terminal
-await sync().catch(() => {});
+await sync();      // the list of apps comes before the Terminal can be used
 openConsole();
 void stream();

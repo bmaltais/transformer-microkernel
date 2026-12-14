@@ -15,6 +15,7 @@
 		const e = { t: Date.now() - KW.t0, kind, message: String(message), detail: detail ? String(detail) : "", fatal: !!fatal };
 		KW.errors.push(e);
 		try { if (KW.ui) KW.ui.onError(e); } catch {}
+		try { if (KW.onError) KW.onError(e); } catch {}      // the Terminal says it (the top bar's error button is hidden)
 		return e;
 	};
 	addEventListener("error", (ev) => KW.report("exception", ev.message || "Script error", ev.error?.stack || "", !KW.started), true);

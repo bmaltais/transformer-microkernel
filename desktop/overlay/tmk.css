@@ -12,6 +12,9 @@
 .tmk-l.err { color: var(--color-err); }
 .tmk-l.note { color: var(--color-muted); }
 .tmk-l.say { border-left: 3px solid var(--color-accent); padding-left: 8px; }
+.tmk-l.ask { border-left: 3px solid var(--color-warn); padding-left: 8px; margin: 6px 0; }
+.tmk-l.ask ul { margin: 4px 0; padding-left: 18px; }
+.tmk-l.ask pre { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; color: var(--color-muted); }
 .tmk-working { padding: 3px 10px; color: var(--color-muted); font-size: 12px; }
 .tmk-working::before { content: "\2026 "; }
 .tmk-prompt { display: flex; gap: 8px; align-items: center; padding: 6px 10px; border-top: 1px solid var(--color-line); }

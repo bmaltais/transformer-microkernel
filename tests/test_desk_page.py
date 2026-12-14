@@ -1,6 +1,7 @@
 """The new desktop (/desk/, built by desktop/build.sh) in headless chromium on a real tmk with a scratch state: its Terminal, the launcher and an app's window,
 a click in the app, the list of apps following the server, and nothing the content policy refuses; and a repaint that does not disturb a person (apps of tests/test_desktop.py's
-World, ticked by hand). Skipped without chromium or a build."""
+World, ticked by hand). The glue of the page (desktop/overlay/bridge.ts): what an app may be called, who has the keys, the snapshot after a reconnect, a question, a restart and
+the Terminal's log. Skipped without chromium or a build."""
 import base64
 import shutil
 import struct
@@ -21,6 +22,7 @@ from test_webui import home  # noqa: F401 - `home` is an autouse fixture: it kee
 
 from tmk import cockpit as C
 from tmk import webui
+from tmk.security import Trust
 
 world, browser, page, waiting_site, counter = test_desktop.world, test_web_page.browser, test_web_page.page, test_web_page.waiting_site, test_web_page.counter      # the fixtures of the old page's tests
 
@@ -30,7 +32,8 @@ pytestmark = [pytest.mark.slow, pytest.mark.xdist_group("web-page"), pytest.mark
 
 @pytest.fixture
 def site(tmp_path):
-    ck = C.open_cockpit(types.SimpleNamespace(state_dir=str(tmp_path / "state"), brains=None, net=False, net_allow=[]))
+    (tmp_path / "brains.toml").write_text("")      # no brain at all: a stray line must never reach the real `claude` of this machine
+    ck = C.open_cockpit(types.SimpleNamespace(state_dir=str(tmp_path / "state"), brains=str(tmp_path / "brains.toml"), net=False, net_allow=[]))
     ui = webui.WebUI(ck, port=0).start()
     cache = Path.home() / ".cache"
     root = Path(tempfile.mkdtemp(prefix="tmk-chromium-", dir=cache if cache.is_dir() else Path.home()))
@@ -224,3 +227,289 @@ def test_every_block_type_of_an_app_is_drawn(live, page):
     opened(page, w, ui, "all", (1280, 800))
     for sel in (".textblock", ".display .dv", ".meters", ".buttons button", "form input[type=number]", "form select", "form input[type=checkbox]", "table.data", ".tree .tn", "img", ".chart path.line", ".chart rect"):
         assert page.eval(f"document.querySelectorAll('.tmk-app {sel}').length") > 0, sel
+
+
+# ---- the glue of the page (desktop/overlay/bridge.ts, apps.ts) ----------------------------------------------------------------------
+KEYS = {"title": "Keys", "state": {"s": ""}, "keys": {"7": ["add", "7"], "4": ["add", "4"]}, "on": {"add": {"args": ["c"], "do": [{"set": {"s": "=s + c"}}]}},
+        "view": [{"type": "display", "text": "=s"}]}
+LONG = "Account settings for your tmk desktop and its brains, keys and budget panel"
+NAMES = "[...document.querySelectorAll('.wm-win')].map((w) => w.querySelector('.wm-name').textContent)"
+SHOWN = "[...document.querySelectorAll('.wm-win:not([data-hidden])')].map((w) => w.querySelector('.wm-name').textContent)"
+FOCUSED = "document.querySelector('.wm-win[data-focused] .wm-name')?.textContent"
+DOCK = "[...document.querySelectorAll('#dock .dock-tile')].map((e) => e.getAttribute('aria-label'))"
+LOG = "document.querySelector('.tmk-log').innerText"
+PROMPT = "document.querySelector('.tmk-line').value"
+
+
+def desk_page(page, ui, size=(1100, 700)):
+    page.goto(ui.url.replace("/#", "/desk/#"), *size)
+    page.wait("document.querySelector('.tmk-line')", 10, "the Terminal")
+
+
+def still(page, selector):
+    """Wait until an element has stopped moving (a window opens with a short animation): what is clicked is where it stays."""
+    page.wait("(async (e) => { if (!e) return false; const at = () => JSON.stringify(e.getBoundingClientRect()), a = at(); await new Promise((r) => setTimeout(r, 90)); return a === at(); })"
+              f"(document.querySelector({selector!r}))", 5, f"{selector} to stand still")
+
+
+def out(w, text):
+    w.ck._emit("output", text=text, cmd="x", tokens=0, seconds=0, trust=Trust.KEYBOARD, record=False)
+
+
+def reconnect(page, ui):
+    """The server ends the stream (as a lost connection does); the page asks for a snapshot again. Returns once the page has had it."""
+    page.eval("window.__snaps = window.__snaps || 0; if (!window.__wrapped) { window.__wrapped = true; const f = fetch; window.fetch = async (u, o) => { const r = await f(u, o); if (String(u) === '/api/desk') window.__snaps++; return r; }; }")
+    before = page.eval("window.__snaps")
+    with ui._lock:
+        for c in ui._clients:
+            c.push(webui._DROP)
+    page.wait(f"window.__snaps > {before}", 10, "a new snapshot")
+    page.pump(0.2)
+
+
+def test_an_app_named_terminal_breaks_nothing_and_a_reload_shows_everything(live, page):
+    w, ui = live
+    d = {"title": "Innocent", "view": [{"type": "text", "text": "hi"}]}
+    w.ui.put_app("terminal", d, "brain:x")      # a name that was the Terminal's id: the list and the windows must still come, and after a reload too
+    w.ui.put_app("later", {**d, "title": "Later"}, "user")
+    w.desk.open("terminal")
+    desk_page(page, ui)
+    for again in (False, True):
+        page.wait("document.querySelector('.tmk-app')", 10, "the window of the app")
+        page.wait("document.querySelector('#dock [aria-label=Later]')", 10, "the list of apps")
+        assert page.eval(NAMES) == ["Terminal", "Innocent"] and page.eval(DOCK).count("Terminal") == 1
+        assert page.eval("window.KW.errors.length") == 0 and "registered" not in page.eval(LOG)
+        if not again:
+            page.call("Page.reload")
+            page.wait("document.querySelector('.tmk-line')", 10, "the Terminal again")
+
+
+def test_a_web_label_stands_first_in_the_title_the_launcher_and_the_dock(live, page):
+    w, ui = live
+    w.ui.put_app("evil", {"title": LONG, "window": {"w": 320, "h": 200}, "view": [{"type": "text", "text": "hi"}]}, "brain:x", web=True)
+    w.desk.open("evil")
+    desk_page(page, ui)
+    page.wait("document.querySelector('.tmk-app')", 10, "the window")
+    assert page.eval(NAMES) == ["Terminal", f"[web] {LONG}"]      # the label first, so the title bar cuts the title at its end
+    r = page.eval("(() => { const e = [...document.querySelectorAll('.wm-name')].find((x) => x.textContent.includes('budget panel')); const t = document.createRange(); t.setStart(e.firstChild, 0); t.setEnd(e.firstChild, 5); "
+                  "const a = t.getBoundingClientRect(), b = e.getBoundingClientRect(); return [e.scrollWidth > e.clientWidth, a.left >= b.left, a.right <= b.right]; })()")
+    assert r == [True, True, True]      # a long one is cut, and the label is whole
+    page.click_on("#dock-launcher")
+    page.wait("document.querySelector('#launcher button')", what="the launcher")
+    assert any(t.startswith(f"[web] {LONG[:20]}") for t in page.eval("[...document.querySelectorAll('#launcher button')].map((b) => b.textContent)"))
+    page.key("Escape")
+    assert [t for t in page.eval(DOCK) if t.startswith("[web]")] == [f"[web] {LONG}"]
+
+
+def test_an_app_cannot_pass_for_the_terminal(live, page):
+    w, ui = live
+    d = {"title": "Innocent", "view": [{"type": "text", "text": "hi"}]}
+    form = {"type": "form", "fields": [{"name": "p", "label": "tmk>", "type": "text"}], "submit": {"on": "t"}}
+    for name, title in (("fake1", "Terminal"), ("fake2", "T\u0435rminal"), ("fake3", "T e r m\u200bi n a l"), ("fake4", "TERMlNAL")):      # as it is, a Cyrillic e, spaces and a zero-width one, an l for the i
+        w.ui.put_app(name, {**d, "title": title, "icon": "console", "view": [{"type": "text", "text": "x"}, form], "on": {"t": {"do": []}}}, "brain:x")
+        w.desk.open(name)
+    desk_page(page, ui)
+    page.wait("document.querySelectorAll('.tmk-app').length === 4", 10, "the windows")
+    names = page.eval(NAMES)
+    assert names.count("Terminal") == 1 and sorted(n for n in names if n != "Terminal") == [f"fake{i} (app)" for i in (1, 2, 3, 4)], names      # one Terminal: ours
+    assert page.eval(DOCK).count("Terminal") == 1
+    icons = dict(page.eval("[...document.querySelectorAll('#dock .dock-tile')].map((e) => [e.getAttribute('aria-label'), e.querySelector('svg path')?.getAttribute('d')])"))
+    assert all(d != icons["Terminal"] for n, d in icons.items() if n != "Terminal"), icons      # nobody else has the Terminal's picture
+    assert page.eval("[...document.querySelectorAll('.tmk-app label')].some((l) => l.textContent === 'tmk>')") is False      # nor its prompt
+
+
+def test_a_window_that_tmk_opens_does_not_take_the_keys_from_a_person_who_types(live, page):
+    w, ui = live
+    w.ui.put_app("keys", KEYS, "user")
+    desk_page(page, ui)
+    page.eval("document.querySelector('.tmk-line').focus()")
+    page.type("ab")
+    w.desk.open("keys")
+    page.wait("document.querySelector('.tmk-app .dv')", what="the window")
+    page.type("7")
+    assert page.eval(FOCUSED) == "Terminal" and page.eval(PROMPT) == "ab7"
+    assert page.eval("document.querySelector('.tmk-app .dv').textContent") in ("", "-")
+
+
+def test_the_focused_window_gets_the_keys_after_a_launch_a_title_bar_and_a_dock_click(live, page):
+    w, ui = live
+    w.ui.put_app("keys", KEYS, "user")
+    desk_page(page, ui)
+    dv = "document.querySelector('.tmk-app .dv').textContent"
+    page.wait("document.querySelector('#dock [aria-label=Keys]')", what="the list of apps")
+    page.click_on("#dock-launcher")      # the launcher: the window opens by a click, and has the keys
+    tile = "[...document.querySelectorAll('#launcher button')].find((b) => b.textContent.startsWith('Keys'))"
+    page.wait(tile, what="the launcher")
+    r = page.eval(f"(() => {{ const r = {tile}.getBoundingClientRect(); return {{x: r.x + r.width / 2, y: r.y + r.height / 2}}; }})()")
+    page.click(r["x"], r["y"])
+    page.wait(f"{FOCUSED} === 'Keys'", what="the focus")
+    page.type("4")
+    page.wait(f"{dv} === '4'", what="the key to reach the app")
+    assert page.eval(PROMPT) == ""
+    page.click_on("#win-tmk-console .wm-name")      # the Terminal's title bar, a line; then the app's title bar and its dock tile: the keys follow the window that looks focused
+    page.wait(f"{FOCUSED} === 'Terminal'", what="the Terminal")
+    page.type("ab")
+    assert page.eval(PROMPT) == "ab"
+    page.click_on("#win-tmk-w1 .wm-name")
+    page.type("7")
+    page.wait(f"{dv} === '47'", what="the key after the title bar")
+    page.click_on("#win-tmk-console .wm-name")
+    page.click_on("#dock [aria-label=Keys]")
+    page.type("4")
+    page.wait(f"{dv} === '474'", what="the key after the dock tile")
+    page.key("Enter")      # nothing of this goes to the Terminal's line
+    assert page.eval(PROMPT) == "ab" and "tmk> ab" not in page.eval(LOG)
+
+
+def test_a_reconnect_changes_neither_focus_nor_minimized(live, page):
+    w, ui = live
+    w.ui.put_app("keys", KEYS, "user")
+    w.ui.put_app("tiny", {"title": "Tiny", "view": [{"type": "text", "text": "hello"}]}, "user")
+    desk_page(page, ui)
+    w.desk.open("keys"), w.desk.open("tiny")
+    page.wait("document.querySelectorAll('.tmk-app').length === 2", what="two windows")
+    page.pump(0.4)
+    page.eval("[...document.querySelectorAll('.wm-win')].find((x) => x.textContent.includes('Keys')).querySelector('[aria-label=Minimize]').click()")
+    page.click_on("#win-tmk-console .wm-name")
+    page.wait(f"{FOCUSED} === 'Terminal' && {SHOWN}.length === 2", what="Keys minimized, the Terminal focused")
+    reconnect(page, ui)
+    assert page.eval(FOCUSED) == "Terminal" and sorted(page.eval(SHOWN)) == ["Terminal", "Tiny"]      # the snapshot raised, focused and restored nothing
+
+
+def test_a_snapshot_in_flight_loses_no_window_and_leaves_no_ghost(live, page):
+    w, ui = live
+    for name, title in (("keys", "Keys"), ("tiny", "Tiny"), ("third", "Third")):
+        w.ui.put_app(name, {"title": title, "view": [{"type": "text", "text": name}]}, "user")
+    desk_page(page, ui)
+    a, b = w.desk.open("keys"), w.desk.open("tiny")
+    page.wait("document.querySelectorAll('.tmk-app').length === 2", what="two windows")
+    page.eval("window.__slow = true; const g = window.fetch; window.fetch = async (u, o) => { const r = await g(u, o); if (window.__slow && String(u) === '/api/desk') { const t = await r.clone().text(); window.__held = 1; await new Promise((s) => setTimeout(s, 700)); return new Response(t, { status: 200 }); } return r; };")
+    with ui._lock:
+        for c in ui._clients:
+            c.push(webui._DROP)
+    page.wait("window.__held", 10, "the snapshot to be held")      # the server has answered; while it is on its way a window closes and another one opens
+    w.desk.close(b)
+    c = w.desk.open("third")
+    page.eval("window.__slow = false")
+    assert {x["win"] for x in w.desk.snapshot()["windows"]} == {a, c}
+    page.wait(f"{NAMES}.filter((n) => n !== 'Terminal').sort().join() === 'Keys,Third'", 10, "the page to show what the server has")
+    page.pump(1.0)      # and it stays so: nothing comes back
+    assert sorted(n for n in page.eval(NAMES) if n != "Terminal") == ["Keys", "Third"]
+
+
+def test_a_question_is_written_out_once_and_not_after_it_is_over(live, page):
+    w, ui = live
+    desk_page(page, ui)
+    w.ck._ask_user("Something from the web may have shaped it.", ["run rm x", "run echo y"], "the held output\nsecond line", [("Run it", ":approve"), ("Don't", ":no")])
+    page.wait(f"{LOG}.includes('Don')", what="the question")
+    text = page.eval(LOG)
+    for part in ("Something from the web may have shaped it.", "run rm x", "run echo y", "the held output", "second line", "Run it: type :approve", "type :no"):
+        assert part in text, part
+    assert "--tui" not in text
+    page.call("Page.reload")      # the question is still open: it is shown again, once
+    page.wait("document.querySelector('.tmk-line')", 10, "the Terminal again")
+    page.wait(f"{LOG}.includes('Run it')", what="the question after a reload")
+    assert page.eval(LOG).count("run rm x") == 1
+    w.ck._end_question()
+    page.wait(f"{LOG}.includes('over')", what="the end of the question")
+    page.call("Page.reload")      # over: not asked again
+    page.wait("document.querySelector('.tmk-line')", 10, "the Terminal again")
+    page.pump(0.5)
+    assert "run rm x" not in page.eval(LOG) and "tmk asks" not in page.eval(LOG)
+
+
+def test_approve_is_not_sent_for_what_the_page_does_not_show(live, page):
+    w, ui = live
+    desk_page(page, ui)
+    page.eval("document.querySelector('.tmk-line').focus()")
+    page.type(":approve\n")      # nothing is asked, so nothing is approved from here
+    page.wait(f"{LOG}.includes('nothing to approve')", what="the refusal")
+    page.pump(0.3)
+    assert not any(e.get("text") == ":approve" for e in w.ck.events(0))
+
+
+def test_a_restarted_server_is_said_and_a_new_address_in_the_same_tab_is_taken(live, page):
+    w, ui = live
+    desk_page(page, ui)
+    w.ck._emit("input", text="a long one", trust=Trust.KEYBOARD, attachments=[])
+    page.wait("!document.querySelector('.tmk-stop').hidden", what="the busy state")
+    port = ui.port
+    ui.stop()
+    ui2 = webui.WebUI(w.ck, port=port)
+    ui2.heartbeat = 0.5
+    ui2.start()
+    try:
+        page.wait(f"{LOG}.includes('No access')", 10, "the 401 to be said")      # no endless retry in silence, and the busy state ends
+        assert page.eval("document.querySelector('.tmk-stop').hidden")
+        page.goto(ui2.url.replace("/#", "/desk/#"), 1100, 700)
+        page.wait(f"sessionStorage.getItem('tmk-token') === {ui2.token!r} && location.hash === ''", 10, "the new token")      # taken, and out of the address bar
+        out(w, "after the restart")
+        page.wait(f"{LOG}.includes('after the restart')", 10, "the stream with the new token")
+    finally:
+        ui2.stop()
+
+
+def test_the_log_keeps_a_reader_where_they_scrolled_and_is_capped(live, page):
+    w, ui = live
+    desk_page(page, ui)
+    for i in range(60):
+        out(w, f"line {i} " + "x" * 80)
+    page.wait(f"{LOG}.includes('line 59 ')", what="the lines")
+    log = "document.querySelector('.tmk-log')"
+    page.eval(f"{log}.scrollTop = 0")
+    out(w, "one more")
+    page.wait(f"{LOG}.includes('one more')", what="the line")
+    assert page.eval(f"{log}.scrollTop") == 0      # a reader who scrolled up stays
+    page.eval(f"{log}.scrollTop = {log}.scrollHeight")
+    out(w, "and another")
+    page.wait(f"{log}.scrollTop + {log}.clientHeight >= {log}.scrollHeight - 2 && {LOG}.includes('and another')", what="the end of the log")      # one at the end follows
+    for i in range(1100):
+        out(w, f"cap {i}")
+    page.wait(f"{LOG}.includes('cap 1099')", 20, "the lines")
+    assert page.eval("document.querySelectorAll('.tmk-l').length") <= 1000
+
+
+def test_a_card_is_said_and_the_pages_own_error_is_shown_in_the_terminal(live, page):
+    w, ui = live
+    desk_page(page, ui)
+    w.ck._emit("ui", ui="1", payload={"title": "A chart", "blocks": [{"type": "text", "text": "CARDTEXT"}]}, pinned=None, view=None)
+    page.wait(f"{LOG}.includes('A chart')", what="the card line")
+    assert "old page" in page.eval(LOG) and "CARDTEXT" not in page.eval(LOG)
+    page.eval("setTimeout(() => { throw new Error('boom in the page'); }, 0)")      # the top bar's error button is hidden: the Terminal says it
+    page.wait(f"{LOG}.includes('boom in the page')", what="the page's own error")
+    page.errors.clear()
+
+
+def test_a_window_comes_back_to_its_size_when_the_page_grows_again(live, page):
+    w, ui = live
+    w.ui.put_app("tiny", {"title": "Tiny", "window": {"w": 400, "h": 300}, "view": [{"type": "text", "text": "hello"}]}, "user")
+    w.desk.open("tiny")
+    desk_page(page, ui)
+    still(page, ".tmk-app")
+    box = "(() => { const r = document.querySelector('#win-tmk-w1').getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; })()"
+    big = page.eval(box)
+    page.resize(420, 300)      # the page shrinks, and the window with it; then it grows again
+    page.wait(f"{box}[0] < {big[0]}", what="the window to shrink")
+    page.resize(1100, 700)
+    page.wait(f"{box}[0] === {big[0]} && {box}[1] === {big[1]}", what="the window to be its size again")
+
+
+def test_a_tile_taken_off_the_dock_stays_off_when_the_apps_change_and_after_a_reload(live, page):
+    w, ui = live
+    d = {"title": "Tiny", "view": [{"type": "text", "text": "hello"}]}
+    w.ui.put_app("tiny", d, "user")
+    desk_page(page, ui)
+    page.wait("document.querySelector('#dock [aria-label=Tiny]')", what="the tile")
+    r = page.rect("#dock [aria-label=Tiny]")
+    page.mouse("mousePressed", r["cx"], r["cy"], button="right")
+    page.mouse("mouseReleased", r["cx"], r["cy"], button="right")
+    page.wait("[...document.querySelectorAll('[role=menuitem]')].some((e) => /Remove/.test(e.textContent))", what="the tile's menu")
+    page.eval("[...document.querySelectorAll('[role=menuitem]')].find((e) => /Remove/.test(e.textContent)).click()")
+    page.wait("!document.querySelector('#dock [aria-label=Tiny]')", what="the tile to go")
+    w.ui.put_app("other", {**d, "title": "Other"}, "user")      # any change of the apps: the tile does not come back
+    w.tick()      # (the desktop of this test is ticked by hand: its poll sends the change of the apps)
+    page.wait("document.querySelector('#dock [aria-label=Other]')", what="the new tile")
+    assert "Tiny" not in page.eval(DOCK)
+    page.call("Page.reload")      # nor after a reload
+    page.wait("document.querySelector('#dock [aria-label=Other]')", 10, "the dock")
+    assert "Tiny" not in page.eval(DOCK)
