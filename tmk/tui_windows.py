@@ -280,7 +280,7 @@ class Pane(Vertical):
             for n, i in enumerate(row):
                 w, _, share = kids[i]
                 w.styles.column_span = spans[i]
-                w.styles.width = f"{spans[i]}fr" if share or spans[i] < 12 else None
+                w.styles.width = f"{spans[i]}fr" if share or spans[i] < 12 else "auto"      # (a lone button keeps the `auto` that `Btn` gave it: None would clear it)
                 w.set_class(n < len(row) - 1, "-gap")
 
     def make(self, b):

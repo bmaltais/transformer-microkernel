@@ -1411,3 +1411,20 @@ def test_a_block_that_is_hidden_inside_an_open_column_loses_its_widget_and_one_t
             await settle(pilot, 0.1)
             assert p.widgets[3] is was and all(x.is_attached and x.parent is p.cols[0] for x in p.widgets.values()) and {id(x) for x in kids_of(p)} == {id(x) for x in p.widgets.values()}
     run(go())
+
+
+@pytest.mark.parametrize("size", [(120, 30), (36, 30)])
+def test_a_lone_button_is_as_wide_as_its_label_and_stands_at_the_left_in_a_wide_and_in_a_narrow_window(world, size):
+    """What the terminal always drew for a `button` block (a `Btn` in a card): the width of its label, not the window's."""
+    w = world()
+    w.desk.put_app("one", {"title": "One", "view": [{"type": "text", "text": "x"}, {"type": "button", "label": "Go", "on_click": {"on": "x"}}], "on": {"x": {"do": []}}}, "user")
+
+    async def go():
+        async with desktop(w, size=size) as (app, pilot):
+            p = pane(app, "one")
+            btn = p.query_one(tui_blocks.Btn)
+            card = tui_blocks.Btn({"type": "button", "label": "Go"})
+            await app.mount(card)
+            await settle(pilot, 0.1)
+            assert 0 < btn.region.width == card.region.width < p.grid.region.width // 2 and btn.region.x == p.grid.region.x, (btn.region, card.region)
+    run(go())
