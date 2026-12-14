@@ -387,12 +387,14 @@ class Desktop:
             self._pop.discard(win)
 
     # ---- windows ----------------------------------------------------------------------------------------------------------------
-    def open(self, name, install=True):
+    def open(self, name, install=True, focus=False):
         """The id of the window of `name` (an app; `pin:NAME`; `ui:u12` for a drawn UI), opened now or already open. An app that ships with
         tmk-os and is not installed is installed first, by "host", with its suggested key when that key is free and the user has not mapped
         it; only the user's own lines and the chrome do that (`install=False` for an app, a brain on a line the user did not type, a callback).
         The entry is read, the window made and put in the table in one step under the sync lock: a change of ui.tmk that syncs meanwhile comes
-        before it (the window is made from it) or after (it is carried into the window), and two opens of one app make one window."""
+        before it (the window is made from it) or after (it is carried into the window), and two opens of one app make one window. `focus`: the user's own
+        typed line asks for it, so the `open` message says the window comes to the front and takes the keys (as one opened from the launcher does); a brain, a
+        trigger or a callback never says it."""
         if not isinstance(name, str):
             raise ValueError("open needs the name of an app")  # noqa: TRY004 - a ValueError is the sentence for the user
         effects = ()
@@ -417,7 +419,7 @@ class Desktop:
                     frame, trust, _ = win.inst.shown()
                     win.sent, win.mark = frame["rev"], _mark(trust)       # the `open` message carries this frame
                 self._wake.set()
-            self._announce(win)
+            self._announce(win, focus)
         return win.id
 
     def _room(self, name):
@@ -428,12 +430,12 @@ class Desktop:
         with self._lock:
             return next((w for w in self._wins.values() if w.name == name), None)
 
-    def _announce(self, w):
+    def _announce(self, w, focus=False):
         """The `open` message of a window (a new one, or an open one asked for again: the frontend raises it). Made and sent under the sync lock, with the
         next `gen`, and only while the window is in the table (a close goes out under that lock too, so an `open` never follows its own `close`)."""
         with self._sync_lock:
             if w.id in self._wins:
-                self._send({"type": "open", "gen": self._next_gen(), "win": self._public(w)})
+                self._send({"type": "open", "gen": self._next_gen(), "win": self._public(w), **({"focus": True} if focus else {})})
 
     def _app(self, name, install):
         entries = self.ui.apps()

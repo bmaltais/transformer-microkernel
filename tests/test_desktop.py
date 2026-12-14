@@ -757,6 +757,16 @@ def test_an_open_app_that_turns_web_shaped_and_draws_the_same_is_told_so_and_a_r
     assert len(w.frames(wid)) == sent + 1
 
 
+def test_only_a_line_the_user_typed_asks_the_frontends_to_bring_a_window_forward(world):
+    w = world()
+    w.ui.put_app("a", tiny(), "user")
+    w.desk.open("a")
+    w.desk.open("a")      # a brain, a trigger or a click: no word of focus
+    w.ck.submit(":app a")
+    w.ck.submit("open a")
+    assert ["focus" in m for m in w.got if m["type"] == "open"] == [False, False, True, True]
+
+
 def test_r1_the_trust_an_effect_has_is_the_one_of_the_moment_it_was_made(world):
     """A web-shaped app is asked, then forgotten and replaced by a clean one before the effect is applied: it is dropped, never sent as LOCAL."""
     w = world()

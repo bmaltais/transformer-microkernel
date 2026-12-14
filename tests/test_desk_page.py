@@ -336,6 +336,30 @@ def test_a_window_that_tmk_opens_does_not_take_the_keys_from_a_person_who_types(
     assert page.eval("document.querySelector('.tmk-app .dv').textContent") in ("", "-")
 
 
+def test_an_app_that_the_user_opens_by_a_typed_line_comes_to_the_front_and_one_that_tmk_opens_does_not(live, page):
+    w, ui = live
+    w.ui.put_app("keys", KEYS, "user")
+    w.ui.put_app("tiny", {"title": "Tiny", "view": [{"type": "text", "text": "hello"}]}, "user")
+    desk_page(page, ui)
+    page.click_on("#win-tmk-console [aria-label=Maximize]")      # a maximized Terminal covers every window that opens behind it
+    page.pump(0.5)
+    top = "(() => { const r = document.querySelector('.tmk-app').closest('.wm-win').getBoundingClientRect(); return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2).closest('.wm-win').querySelector('.wm-name').textContent; })()"
+    send_line(page, ":app keys")
+    page.wait(f"{FOCUSED} === 'Keys'", 10, "the window the line opened to take the focus")
+    page.pump(0.5)
+    assert page.eval(top) == "Keys"      # and it is seen, not hidden behind the Terminal
+    page.click_on("#win-tmk-console .wm-name")
+    page.wait(f"{FOCUSED} === 'Terminal'", what="the Terminal")
+    send_line(page, ":app keys")      # open already: it is raised, as a click on the launcher does
+    page.wait(f"{FOCUSED} === 'Keys'", 10, "the window that was open to be raised")
+    page.click_on("#win-tmk-console .wm-name")
+    page.wait(f"{FOCUSED} === 'Terminal'", what="the Terminal again")
+    w.desk.open("tiny")      # tmk's own open (a brain, a trigger): it does not take the focus from the person
+    page.wait(f"{NAMES}.includes('Tiny')", what="the window")
+    page.pump(0.5)
+    assert page.eval(FOCUSED) == "Terminal"
+
+
 def test_the_focused_window_gets_the_keys_after_a_launch_a_title_bar_and_a_dock_click(live, page):
     w, ui = live
     w.ui.put_app("keys", KEYS, "user")

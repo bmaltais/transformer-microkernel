@@ -88,7 +88,7 @@ function follow(force = false) {
 }
 document.addEventListener("pointerup", () => setTimeout(() => follow(), 0), true);
 
-let want = "";      // the window that a click of this page asked tmk to open: it takes the focus when it opens. One that tmk opens by itself does not (a person may be typing).
+let want = "";      // the window that a click of this page asked tmk to open: it takes the focus when it opens. One that tmk opens by itself does not (a person may be typing); one that a line the user typed opens says `focus`.
 function openRec(rec: Rec, take = false) {
 	const id = wid(rec.win), web = rec.trust === "web";
 	let v = views.get(rec.win);
@@ -163,7 +163,7 @@ function onDesk(msg: any) {
 		gen = msg.gen;
 	}
 	switch (msg.type) {
-		case "open": { const take = want === msg.win.win; if (take) want = ""; openRec(msg.win, take); break; }
+		case "open": { const take = want === msg.win.win || msg.focus === true; if (want === msg.win.win) want = ""; openRec(msg.win, take); break; }
 		case "frame": { const v = views.get(msg.win); if (v) { v.web = msg.trust === "web"; wm.update(wid(msg.win), { title: shownTitle(v) }); paint(v, msg.frame); } break; }
 		case "close": closeRec(msg.win); break;
 		case "config": tmk.apps = msg.apps ?? tmk.apps; tmk.onApps(tmk.apps); break;
