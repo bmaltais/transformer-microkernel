@@ -368,6 +368,10 @@ uv run python run.py --tui --ui     # both, on one session
 uv run python run.py --tui --sleep 10   # also learn from what you did after 10 minutes away (local brains; `:budget 10` lets it call remote ones too)
 ```
 
+The URL that `--ui` prints also works with `/desk/` in place of `/`: a **new desktop**, unkernel's browser desktop (MIT) with tmk behind it, with a Terminal window and a window
+and an icon for each app. It is new and not the default yet: the page at `/` stays the one to use until a later step moves everything over (security questions,
+the held list and the settings are still on the old page). It is built from a pinned commit of unkernel by `desktop/build.sh` (Node needed to build, not to run).
+
 Type what you like: `ls -al`, `Get-ChildItem` and `list the files with details` give the same listing without any LLM. What
 the kernel cannot do goes to a **brain**, which can run commands, grow a new command (Tiny C -> `tc` -> `tas` -> self-test ->
 live splice), draw a table, chart, form or small app, or keep a note:

@@ -301,6 +301,15 @@ holds the layer's lock for up to its 2 s, and `:forget` and `snapshot` hold the 
 **Pop-outs** (`--ui` only). A window can move into a browser window of its own (`/#popout=w3`). The slot is held by that page's event stream and freed when it ends; the cap is
 `Policy.popouts`, 0 in `dev`, `strict` and `offline`, so it is opt-in with a policy file (README). Only the window's own title-bar button asks for one.
 
+### The new desktop (`/desk/`, `desktop/`, `tmk/web/desk/`)
+
+`/desk/` serves static files (`webui._static_desk`, same Host check and a content policy that adds only `font-src 'self'`) of unkernel's browser desktop (MIT), built from a pinned
+commit (`desktop/PIN`) with our overlay (`desktop/overlay/`) by `desktop/build.sh`: it fetches their source into a cache, installs from their lock file with scripts off,
+and bundles with a config of ours that swaps a few of their modules (`vite.config.ts` lists each with its why, and a text of theirs it changes must be there or the build stops).
+None of their files is edited. The build is committed in `tmk/web/desk/`, so tmk needs no Node to run; `desktop/BUILT` holds the hash of what it was built from and
+`tests/test_desk_build.py` fails when the overlay or the pin changed without a new build. `bridge.ts` is the only glue: the token, `/api/*`, the event stream, the Terminal window
+and the windows of the apps, drawn by `tmk/web/blocks.js`, the renderer the page of today uses too. It is new and not the default; the old page at `/` stays complete.
+
 ### What the frontends share: `Metrics` (tmk/metrics.py) and `Theme` (tmk/theme.py)
 Neither is part of a turn. A frontend that does not use them loses its stats panel or its colours, nothing else.
 - `Metrics(cockpit).snapshot()` counts from the events, one object per frontend: turns by kind, tokens and tok/s per turn, latency per
