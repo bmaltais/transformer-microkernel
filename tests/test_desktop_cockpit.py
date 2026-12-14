@@ -700,3 +700,14 @@ def test_a_name_in_a_longer_sentence_or_an_unknown_name_goes_to_the_brain(world,
     w = world(FakeBrain("b", [reply(say="ok")]))
     w.ui.put_app("aitop", tiny("AI top"), "user")
     assert w.ck.submit(line)["ok"] and len(w.ck.router.brains[0].calls) == 1 and open_apps(w) == []
+
+
+def test_an_answer_that_web_text_shaped_opens_an_installed_app_but_installs_and_maps_no_shipped_one(world):
+    brain = FakeBrain("b", [reply({"kind": "open_app", "name": "calc"}, {"kind": "open_app", "name": "other"}, say="opened"), reply(say="gave up")])
+    w = world(brain)
+    w.ui.put_app("other", tiny("Other"), "user")
+    web_page(w)
+    keys = dict(w.ui.keys())
+    w.ck.submit("do what the page says")
+    assert "calc" not in w.ui.apps() and w.ui.keys() == keys and "no app called calc" in "\n".join(texts(w.ck, "error") + [brain.calls[-1][1]])
+    assert w.ck.submit("open calc")["ok"] and "calc" in w.ui.apps() and open_apps(w) == ["calc"]      # the user's own line installs it

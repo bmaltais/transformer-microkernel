@@ -917,7 +917,7 @@ class Cockpit:
         if not (text or atts):
             return True
         if not atts and (app := self._app_line(text)):
-            return self._guard_fn(lambda: self._say_out(self._do_open_app(app), text))
+            return self._guard_fn(lambda: self._say_out(self._open_app(app, True), text))
         if not self._beside:      # a line beside a turn that waits for a brain says nothing of that brain's last answer
             self._maybe_correct(text)
         intent = dialect.Intent("ask", text or "(see the attachments)") if atts else dialect.interpret(text, self.runtime.commands())
@@ -2211,7 +2211,10 @@ class Cockpit:
         return self._ui_change(f"app {name} removed", lambda: self._desk().remove_app(name, self._by()), "remove_app")
 
     def _do_open_app(self, name):
-        return self._ui_change(f"app {name} opened", lambda: self._desk().open(name), "open_app")
+        return self._open_app(name, self._cur >= Trust.MODEL)      # an answer web text shaped opens an installed app only: a shipped one would be installed and mapped to a key
+
+    def _open_app(self, name, install):
+        return self._ui_change(f"app {name} opened", lambda: self._desk().open(name, install), "open_app")
 
     def _do_desk(self, **a):
         return self._ui_change("desk changed", lambda: self._desk().configure(a["set"], self._by()), "desk")
