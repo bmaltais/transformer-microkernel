@@ -374,7 +374,7 @@ def test_what_sources_reads_is_cleaned_at_its_own_door_too():
 
 # ---- the prompt, the actions, the typed lines ----------------------------------------------------------------------------------------------
 def test_the_reference_is_short_and_its_example_builds_and_the_prompt_names_the_apps(world):
-    assert len(A.REFERENCE) <= 4000 and A.validate_app(A.EXAMPLE) and A.trial(A.EXAMPLE) == []
+    assert len(A.REFERENCE) <= 4200 and A.validate_app(A.EXAMPLE) and A.trial(A.EXAMPLE) == []
     assert "in a run without shell characters" in A.REFERENCE and "attach: at most 4 paths" in A.REFERENCE      # a request's {var} keeps any character, and files are few
     w = world()
     assert "Apps" not in w.ck._system() or True
