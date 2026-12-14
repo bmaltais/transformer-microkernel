@@ -993,6 +993,26 @@ def test_selecting_a_row_of_a_long_table_leaves_the_list_where_it_is(world):
     run(go())
 
 
+def test_home_and_end_move_the_cursor_of_a_table_to_its_first_and_last_row_as_they_do_in_a_tree_and_do_nothing_to_an_empty_table(world):
+    w = world()
+    w.ui.put_app("long", {"title": "Long", "view": [{"type": "table", "columns": ["n", "m"], "rows": [[str(n), "x" * 40] for n in range(60)]}, {"type": "table", "columns": ["n"], "rows": []}]}, "user")
+    w.desk.open("long")
+
+    async def go():
+        async with desktop(w, size=(50, 30)) as (app, pilot):
+            t, empty = pane(app, "long").query(tui_blocks.Rows)
+            t.focus()
+            await pilot.press("end")
+            await until(pilot, lambda: t.cursor_row == 59, "the last row")
+            assert t.scroll_x == 0 and t.scroll_y > 0
+            await pilot.press("home")
+            await until(pilot, lambda: t.cursor_row == 0, "the first row")
+            assert t.scroll_y == 0
+            empty.focus()
+            await pilot.press("end", "home")
+    run(go())
+
+
 # ---- trees: the arrow toggles, the rest of the row acts, the keys of the WAI-ARIA pattern, updates that keep the cursor ---------------------------------
 def tree_world(world, **replace):
     w = world()

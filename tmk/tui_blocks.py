@@ -437,11 +437,20 @@ class Tiles(Vertical):
 
 
 # ---- tables, forms, one button -----------------------------------------------------------------------------------------------------
+def edge_key(table, event, count: int) -> bool:
+    """Home and End of a table with `count` rows: the cursor goes to the first and last one (DataTable's own are a scroll sideways). True when the key was taken."""
+    if event.key not in ("home", "end") or not count:
+        return False
+    event.stop()
+    table.move_cursor(row=0 if event.key == "home" else count - 1)
+    return True
+
+
 class Rows(DataTable):
     """A table block: cells are literal text. The first click of a chain runs the one-click callback
     (on_select, or on_row when activate is "click"), the second the double-click one (on_open, or on_row otherwise) for the row the first
     click was on, with the rev the first click saw, as in the browser; Enter runs on_open if there is one, else the one-click callback, and Space the other way round.
-    The row `selected` is drawn in bold accent ink (underlined too when the look has no accent), and the cursor goes to it when another row is selected. A new block
+    The row `selected` is drawn in bold accent ink (underlined too when the look has no accent), and the cursor goes to it when another row is selected. Home and End go to the first and last row. A new block
     of the same columns refills the table and keeps the cursor row and the scroll position. `rev_of()` is the rev of the frame shown (set by a window)."""
     btype = "table"
 
@@ -520,6 +529,8 @@ class Rows(DataTable):
             self.activate(i, "on_open" in self.b)
 
     def on_key(self, event):
+        if edge_key(self, event, len(self.b["rows"])):
+            return
         if event.key == "space" and self.live() and self.b["rows"]:
             event.stop()
             self.activate(self.cursor_row, "on_select" not in self.b)
@@ -649,9 +660,8 @@ class Tree(DataTable):
         if event.key == "space":
             event.stop()
             self.act(i, None)
-        elif event.key in ("home", "end"):      # (a table's own scroll sideways: here they are the first and last item)
-            event.stop()
-            self.move_cursor(row=0 if event.key == "home" else len(items) - 1)
+        elif edge_key(self, event, len(items)):      # the first and last item
+            pass
         elif event.key in ("right", "left"):
             event.stop()
             if event.key == "right":
