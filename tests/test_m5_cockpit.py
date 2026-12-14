@@ -856,7 +856,7 @@ def test_help_and_completion_know_the_new_lines(mk):
 
 
 def test_the_web_page_shows_a_status_outside_a_turn_as_a_line():
-    assert 'if (!busy) { add("note", ev.text); break; }' in open(os.path.join(ROOT, "tmk", "web", "app.js")).read()
+    assert 'if (!busy || ev.beside) { add("note", ev.text); break; }' in open(os.path.join(ROOT, "tmk", "web", "app.js")).read()
 
 
 # ---- the real engine -----------------------------------------------------------------------------------------------------------------

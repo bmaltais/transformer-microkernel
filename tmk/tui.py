@@ -706,7 +706,9 @@ class Tui(App):
             self.refresh_panel()
 
     def app_rows(self) -> list[dict]:
-        ok = lambda res: res[1] if isinstance(res, tuple) and res[0] == "ok" and isinstance(res[1], list) else []
+        def ok(res):
+            return res[1] if isinstance(res, tuple) and res[0] == "ok" and isinstance(res[1], list) else []
+
         return panels.app_rows(ok(self.data.get("apps")), ok(self.data.get("pins")), self.desk.names() if self.desk else (),
                                self.desk.hidden() if self.desk else ())
 
