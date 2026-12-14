@@ -15,7 +15,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent))
 from cdp_page import CHROMIUM, Browser
 from test_desktop import World, panes_app, tables_app, trees_app, world  # noqa: F401 - the fixture
-from test_webui import home, post, req  # noqa: F401 - `home` is an autouse fixture: it keeps Omarchy out of the tests
+from test_webui import home, post, req, wait_for  # noqa: F401 - `home` is an autouse fixture: it keeps Omarchy out of the tests
 
 from tmk import policy as P
 from tmk import webui
@@ -531,6 +531,22 @@ def test_the_focus_goes_to_the_next_window_when_one_closes_and_app_keys_keep_wor
     page.eval(f"document.querySelector('.win[data-win={c}]').focus()")
     page.type("42")
     shows(page, "42", c)
+
+
+def test_a_window_the_person_clicks_or_focuses_is_the_one_used_last_and_one_the_desktop_opens_is_not_stamped_again(site, page):
+    w, ui = site
+    load(page, ui)
+    a = opened(page, w, "calc")
+    b = opened(page, w, "sysmon")
+    assert w.desk.last_used() == "sysmon"
+    r = rect(page, a)
+    page.click(r["x"] + 6, r["y"] + 6)                                                  # the title bar of the first: no button, no event to the app
+    wait_for(lambda: w.desk.last_used() == "calc", 5)           # the click on the window is told
+    page.eval(f"document.querySelector('.win[data-win={b}]').focus()")                  # a focus alone, as the keys of the page give it
+    wait_for(lambda: w.desk.last_used() == "sysmon", 5)         # and so is a focus
+    page.eval("window.dispatchEvent(new Event('resize'))")                             # a resize of the page may reach every window: it stamps none
+    settle(page)
+    assert w.desk.last_used() == "sysmon"
 
 
 PLACE = """(() => { const a = document.activeElement;

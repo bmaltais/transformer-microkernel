@@ -477,7 +477,7 @@ class Cockpit:
         self._typed = None                     # the line the user typed in this turn (None for a UI event): what a remember action may quote
         self._see, self._again = False, False      # whether this turn may read and `use` the open app windows (a line the user typed); whether a drawing needs the brain again
         self._window_read = None                         # while a kernel line runs: what to do when it reads a window (`_read_window`)
-        self._had = frozenset()                # the grown commands there were when this turn began: what a brain may change only when the user named it
+        self._had = frozenset()                # the grown commands there were when this turn began: what a button, a mini-app or an attachment alone may not change (`_check_typed`)
         self._last_rx = None                   # the reflex line the previous turn used or taught: an explicit correction drops it
         self._lock = threading.Lock()          # events and subscribers
         self._turn_lock = threading.Lock()     # one turn at a time (or one commit of an idle pass)
@@ -1118,7 +1118,7 @@ class Cockpit:
             if self.desktop is not None:
                 self.desktop.reopen(q.app)      # its open triggers could not fetch the first time
             return True
-        self._typed = q.line      # the naming rule of the tools and the quote rule of `remember` read the line the user typed first, not the word
+        self._typed = q.line      # the quote rule of `remember` and `_check_typed` read the line the user typed first, not the word
         self._atts = q.atts      # a second question needs the attachments again
         try:
             if word == NA.ONCE:
@@ -1686,7 +1686,7 @@ class Cockpit:
                     else:
                         ran.append(self._perform(group[0], trust))
                 except _Hold as h:     # a group is held whole, with everything after it
-                    for later in groups[n + 1:]:     # :approve would run those too: one that names no command of the user's is refused now, not held
+                    for later in groups[n + 1:]:     # :approve would run those too: one that changes a command with no line typed is refused now, not held
                         if later[0].kind in _TOOL_KINDS:
                             self._check_typed(later)
                     self._hold(reply.actions[start:], trust, h.why, talk)
@@ -3235,7 +3235,7 @@ def open_cockpit(opts):
     from .style import StyleLayer
     from .uilayer import UILayer
     ck.desktop = Desktop(ck, UILayer(runtime.state, abi), StyleLayer(runtime.state, abi))
-    runtime.mount("/sys/ui", lambda vfs: uifiles.mount(vfs, ck._seeing, lambda name: ck.desktop.seen(name), ck._window_note, lambda: ck._seeing(True)))      # what a brain reads of the windows it made (`cat /sys/ui/NAME/layout`)
+    runtime.mount("/sys/ui", lambda vfs: uifiles.mount(vfs, ck._seeing, lambda name: ck.desktop.seen(name), ck._window_note, lambda: ck._seeing(True)))      # what a brain reads of every open window on a line the user typed (`cat /sys/ui/NAME/layout`)
     gate.windows = ck._window_trust
     if getattr(opts, "sleep", 0):
         ck.start_sleep(opts.sleep)

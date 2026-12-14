@@ -116,7 +116,7 @@ class _Win:
         self.timers = []                               # [index of the `every` trigger, seconds, next time] of each, on the desktop's monotonic clock
         self.gone = []                                 # effects of requests that ended in a reload that is being taken back: the app is told after it
         self.want, self.sizing = None, False           # the newest body size not applied yet, and whether a call of `resize` is applying one (under Desktop._lock)
-        self.touched = 0                               # when the user last used it (`Desktop._touch`: opened, raised or clicked)
+        self.touched = 0                               # when the user last used it: opened, raised or focused (`Desktop.touch`, from a frontend), or clicked
         self.report = None                             # how the terminal says it drew the window (`Desktop.drew`), in memory only
         self.using = None                              # while a brain's `use` works the window: its `_Using` (`named` is the list of what the app asks, `_apply`), else None
         self.out, self.fails = [], 0                   # the requests this window has out (`_Out`, oldest first, under Desktop._rlock); failures in a row that were answered by asking again
@@ -557,6 +557,12 @@ class Desktop:
         with self._lock:
             w = self._wins.get(win)
         return w.inst.shown()[0] if w and w.kind == "app" else None
+
+    def touch(self, win):
+        """A frontend says the user raised or focused window `win` (not a resize, and not a window that tmk opened or raised by itself): it is the one used last."""
+        with self._lock:
+            if w := self._wins.get(win):
+                w.touched = time.monotonic_ns()
 
     def last_used(self):
         """The name of the open app window that was opened, raised or clicked last, or ''."""
