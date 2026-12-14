@@ -366,7 +366,7 @@ const desk = (() => {
 
   // ---- frames: in place, by block id ---------------------------------------------------------------------------------------------------
   function ctxOf(w) {
-    return { title: w.title, byIndex: w.kind === "app", fit: true, fire: (block, item, values) => send(w, { block, item: item ?? null, values: values || {} }) };
+    return { title: w.title, byIndex: w.kind === "app", fit: true, rev: () => w.rev, fire: (block, item, values, extra) => send(w, { block, item: item ?? null, values: values || {}, ...extra }) };
   }
 
   // The rev is the frame the person saw when they acted; the requests of one window go one after the other, so keys typed fast arrive in order.

@@ -376,16 +376,16 @@ class Desktop:
         return went
 
     # ---- events ------------------------------------------------------------------------------------------------------------------
-    def event(self, win, rev, block=None, item=None, key=None, values=None):
+    def event(self, win, rev, block=None, item=None, key=None, values=None, open=False):
         """A click, a row, a form or a key in a window. A client names a block and an item or row index, or a key: the callback comes from the
-        frame it saw (`rev`) and the values from our own copy of it. Ignored when the window is gone."""
+        frame it saw (`rev`) and the values from our own copy of it. `open`: a table row was double-clicked or opened with Enter. Ignored when the window is gone."""
         with self._lock:
             w = self._wins.get(win)
         if w is None:
             return
         if w.kind == "card":
             return self._turns(w, [functools.partial(self.cockpit.ui_event, w.uid, block, item, values)])
-        self._after(w, w.inst.event(rev, block=block, item=item, key=key, values=values))
+        self._after(w, w.inst.event(rev, block=block, item=item, key=key, values=values, open=open))
 
     def _apply(self, w, effects, first=False):
         """What an app asked for, in order. Reads run at once and their text goes back to the app; `run` and `ask` are visible turns. An effect made

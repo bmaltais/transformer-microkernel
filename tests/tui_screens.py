@@ -23,13 +23,18 @@ def text_of(app) -> str:
 
 
 async def settle(pilot, app, cards=0):
-    """Wait for what the screen shows to be there: the telemetry, what the open panel reads, the cards of the transcript. Then one idle pass."""
+    """Wait for what the screen shows to be there: the key bar, the telemetry, what the open panel reads, the cards of the transcript. Then until the screen is at rest."""
     from tmk import tui
     for _ in range(300):
         if app.tele and all(app.data.get(k) for k in tui.WANT.get(app.panel, ())) and len(app.query(".ui")) >= cards:
             break
         await pilot.pause(0.02)
-    await pilot.pause(0.1)
+    seen = ""
+    for _ in range(60):      # at rest: the key bar is there (it is drawn anew when its keys or its width change) and two looks in a row are the same
+        await pilot.pause(0.1)
+        if (now := text_of(app)) == seen and "F10" in now:
+            break
+        seen = now
 
 
 async def screens(make_tui) -> dict:

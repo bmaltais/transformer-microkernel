@@ -119,6 +119,21 @@ class World:
         return self.desk.tick_once()
 
 
+def tables_app():
+    """Four tables of two rows, each logging what ran: `a` one click selects (and puts that row first) and two open, `b` and `c` are on_row with
+    activate click and double, `d` is on_row alone. `a` shows the row `sel` as selected."""
+    def table(name, **kw):
+        rows = [{"id": "x", "cells": ["X"]}, {"id": "y", "cells": ["Y"]}]
+        return {"type": "table", "columns": [name], "rows": "=rows" if name == "a" else rows, **kw}
+    ev = lambda tag: {"on": tag, "with": ["=id", "=row[0]"]}
+    log = lambda tag: {"args": ["id", "cell"], "do": [{"set": {"log": f"=push(log, ['{tag}', id, cell], 20)"}}]}
+    return {"title": "Tables", "state": {"log": [], "rows": [{"id": "x", "cells": ["X"]}, {"id": "y", "cells": ["Y"]}], "sel": "x"},
+            "on": {"sel": {"args": ["id", "cell"], "do": [{"set": {"log": "=push(log, ['sel', id, cell], 20)", "sel": "=id", "rows": '=sort(rows, "id", id == "y")'}}]},
+                   "open": log("open"), "b": log("b"), "c": log("c"), "d": log("d")},
+            "view": [table("a", selected="=sel", on_select=ev("sel"), on_open=ev("open")), table("b", on_row=ev("b"), activate="click"),
+                     table("c", on_row=ev("c"), activate="double"), table("d", on_row=ev("d"))]}
+
+
 @pytest.fixture
 def world(tmp_path):
     made = []

@@ -7,6 +7,7 @@ commented files, and **the folder is the source of the app**: you edit a file, t
 |---|---|
 | [`counter/`](counter) | start here: every file, with a comment on each thing you can write. A number, a step, buttons, keys, a form, a saved file |
 | [`calc/`](calc) | a real one: the calculator that ships with tmk-os, as a folder. It compiles to exactly the app in `packs/apps/calc.json` |
+| [`books/`](books) | a table you click: rows with hidden ids, one click selects (and the row is highlighted), a double-click marks it read |
 
 ## The files
 
@@ -110,7 +111,7 @@ Each line of `tests.spec` opens a fresh window, does the input from left to righ
 No command runs and no brain is asked: they are compared, not carried out. Data sources hold sample values (`SOURCES` in
 [`tmk/apps.py`](../../tmk/apps.py)), and the time stands still. An error in the window fails the test, also when a later
 key would clear it. When an app has the keys `|` and `!` (or `~`), do not
-press them in that order: ` | ! ` starts the expected side. Clicks on table rows cannot be written yet, nor can what a table, chart or label shows be expected. Your tests come on top of a trial
+press them in that order: ` | ! ` starts the expected side. Clicks on table rows cannot be written yet (give the app a button that does what the click does, as `books` does), nor can what a table, chart or label shows be expected. Your tests come on top of a trial
 that clicks every button and presses every key, also with all data missing.
 
 ## Steps in a handler
@@ -189,6 +190,32 @@ l <21> | 21 C
 
   then `:app ~/tmk-apps/laps`. Any earlier version installs again this way, however long ago it was.
 - **Remove it:** `:rm-app laps` (and `:undo-ui` if you did not mean it). The folder stays.
+
+## Tables
+
+A `table` block has `columns` and `rows`. A row is a list of cells, or `{ id = ..., cells = [ ... ] }`: the **id** (a number or text) is never drawn, and the handler a row calls gets it as `id`
+(`with = [ "=id" ]`), so an app never has to parse what it showed. A callback of a row also sees `row` (its cells), `i` (its place in the list) and `now`; `id` is None for a row with no id.
+Rows made from a list with `each` write the object as the `item`:
+
+```toml
+rows = { each = '=sort(books, "title")', item = { id = "=it.id", cells = [ "=it.title", "=it.author" ] } }
+```
+
+What a click does is told by one of two ways, never both (the app is refused with one sentence if you mix them):
+
+| Write | One click | Double-click | Enter | Space |
+|---|---|---|---|---|
+| `on_select` and/or `on_open` | `on_select` | `on_open` | `on_open`, else `on_select` | `on_select`, else `on_open` |
+| `on_row`, `activate = "click"` | `on_row` | nothing more | `on_row` | `on_row` |
+| `on_row` (or with `activate = "double"`, the default) | nothing | `on_row` | `on_row` | `on_row` |
+
+A double-click is two clicks in a row on the same table. With `on_select` and `on_open` the first click runs `on_select` at once and the second `on_open`, **for the row that was first
+pointed at**, even when `on_select` has already changed the rows (if it took so many away that the second click lands outside the table, nothing opens). A second click that has no `on_open` (or `activate = "click"`) does nothing, and so does a third. All of it is the same
+in the terminal and in the browser.
+
+`selected = "=sel"` highlights a row in both frontends: bold text in the accent colour in the terminal (bold and underlined when the terminal has no theme), a tint of the accent and a bar at
+its left in the browser. The value is the id of the row (the first row with that id; the position of the row when every row is a plain list), `None` or an id nobody has selects nothing, and a list is an error.
+A number never matches `true`. In the terminal the cursor goes to the selected row when another one is selected. A table with no `selected` looks as it did before.
 
 ## Permissions
 

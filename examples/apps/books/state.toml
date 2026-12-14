@@ -1,0 +1,12 @@
+# The books and what is read. A book has an id the table never shows (it is how a click names the book, whatever order the rows are in).
+# `read` holds one true or false for each book, at its id minus one. `sel` is the id of the selected book (0: none).
+
+[state]
+sel = 3
+books = [
+  { id = 1, title = "Dune", author = "Frank Herbert" },
+  { id = 2, title = "Solaris", author = "Stanislaw Lem" },
+  { id = 3, title = "Kindred", author = "Octavia Butler" },
+  { id = 4, title = "Neuromancer", author = "William Gibson" },
+]
+read = [ true, false, false, false ]

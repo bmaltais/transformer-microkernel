@@ -1,0 +1,7 @@
+# Who the app is. A reading list needs nothing outside its window, so there is no [permissions].
+
+[app]
+name = "books"
+version = "1.0.0"
+summary = "A reading list: a click selects a book, a double-click marks it read or unread."
+title = "Books"
