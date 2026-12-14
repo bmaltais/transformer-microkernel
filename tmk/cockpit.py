@@ -1294,7 +1294,7 @@ class Cockpit:
         if cmds is None:
             return None
         self._hits += 1
-        self._see_typed()
+        self._see = self.desktop is not None and bool(self._typed)      # a typed line that asks a brain or replays a reflex: the open windows are the user's
         self._last_ask, self._last_rx = None, text
         self._status(f"reflex: {_clip('; '.join(cmds), 80)}  (?... asks a brain)", reflex=True)
         ran = []
@@ -1513,7 +1513,7 @@ class Cockpit:
             self._status("images are sent as they are: the secret check does not read pictures")
         ran, again = list(ran), (list(ran), fail, self._ran_low)
         kept = len(self._rec["cmds"]) if self._rec is not None else 0
-        self._see_typed()
+        self._see = self.desktop is not None and bool(self._typed)      # a typed line that asks a brain or replays a reflex: the open windows are the user's
         teach = learn and self.reflexes is not None and not ran
         before = (self.runtime.cwd(), self.runtime.reflex_commands()) if teach else None
         reasons = []
@@ -1826,8 +1826,7 @@ class Cockpit:
             parts.append(f"It failed: {fail}\nAnswer again with one JSON object holding only what is left to do.")
         elif prev is not None:
             parts.append("You asked to see the results: they are above. Answer with one JSON object holding what is left to do.")
-        if windows:
-            parts.append(windows)
+        parts += [windows] * bool(windows)
         parts.append(REQUEST + g.scrub(text))
         return g.scrub("\n\n".join(self._layer_lines() + parts)), low, causes
 
@@ -1845,16 +1844,12 @@ class Cockpit:
 
     def _named_tools(self, line, turns, had):
         """The grown commands (of `had`) this line names, else those the newest typed line of `turns` names (it may be a reply like "yes, that
-        one"): what a prompt shows the source of, and the only commands a brain may remove, rename or replace. Counted over the commands there
+        one"): what a prompt shows the source of. Counted over the commands there
         were when the turn began, so the answer is the same through the turn: a line that named a command it just removed still named one. A
         click ("[ui] ...") is no typed line: a brain or a tool's output wrote the words of the button."""
         def named(text):
             return sorted(n for n in had if re.search(rf"(?<![\w-]){re.escape(n)}(?![\w-])", text, re.IGNORECASE))
         return named(line) or next((n for n in (named(t) for r, t, _ in reversed(turns) if r == "user" and not t.startswith("[ui] ")) if n), [])
-
-    def _see_typed(self):
-        """`_see`: a line the user typed that asks a brain or replays a reflex lets it read and `use` every open app window, one it opens in the turn too."""
-        self._see = self.desktop is not None and bool(self._typed)
 
     def _grown_sources(self, text, turns, had):
         """(the stored source of the grown commands the request names (_named_tools), as data; the names among them that web text shaped).
@@ -2066,7 +2061,7 @@ class Cockpit:
         return f"build {name} -> ok"
 
     def _check_typed(self, group):
-        """_Fail when `group` removes, renames or replaces a command there was when the turn began, and no line was typed (a button, a mini-app, an attachment alone)."""
+        """_Fail when `group` changes a command there was when the turn began, and no line was typed (a button, a mini-app, an attachment alone)."""
         if not self._typed and (changed := sorted(self._had.intersection(a.args["name"] for a in group))):
             raise _Fail(f"{', '.join(changed)} can be removed, renamed or replaced only on a line the user typed, never from a button, a mini-app or an "
                         "attachment alone: build the command under a new name, or ask the user to type the request")
@@ -2075,8 +2070,8 @@ class Cockpit:
         """Carries out one group of build / remove_tool / rename_tool actions and adds its records to `ran`, each as soon as it is done. Builds of
         new names only go through build(), one by one (a live splice, no engine restart). Anything else is one Runtime.edit_tools() call: all or
         nothing, so on a failure the brain is told that none of the group happened. Removing, renaming or replacing a command there was when the turn
-        began needs a line the user typed (never a UI callback, a mini-app or a line that is only an attachment), checked when the answer comes; the line may name
-        any command: `:undo` takes the change back, and what web text shaped is held as any action is. The whole group is judged first: a denied action denies it, a held one holds it."""
+        began needs a line the user typed (never a UI callback, a mini-app or an attachment alone), named or not: `:undo` takes it back. The whole group is judged
+        first: a denied action denies it, a held one holds it."""
         self._check_typed(group)
         tools, names = self.runtime.tools(), [a.args["name"] for a in group]
         self._judge(group, trust, approved)
@@ -2095,8 +2090,7 @@ class Cockpit:
             except _Fail as f:
                 raise _Fail(f"{f.text}. This group of {len(group)} step(s) is all or nothing and NONE of it happened: answer with the whole group "
                             "again, corrected") from None
-            ran.extend(self.gate.scrub(f"{a.kind} {a.args['name']}" + (f" {a.args['to']}" if a.kind == "rename_tool" else "") + " -> ok"
-                                       + (" (:undo takes it back)" if a.kind != "build" or a.args["name"] in tools else "")) for a in group)
+            ran.extend(self.gate.scrub(f"{a.kind} {a.args['name']}" + (f" {a.args['to']}" if a.kind == "rename_tool" else "") + " -> ok") for a in group)
         finally:
             self._ran_low = min(self._ran_low, trust)     # what a failure says reaches the brain too
 
@@ -2259,17 +2253,12 @@ class Cockpit:
         if not (isinstance(do, list) and 0 < len(do) <= USE_LINES and all(isinstance(x, str) and x.strip() and len(x) <= USE_CHARS for x in do)):      # (here, not in `validate`: the app made beside it stays)
             raise _Fail(f"use: 'do' is a line or a list of 1 to {USE_LINES} lines, each of at most {USE_CHARS} characters: `input` or `input | expected`")
         opened = []
-        if name not in self._seeing():      # the user asked for the test: an installed app that is closed is opened for it
-            if not self._see:
-                raise _Fail("use: only on a line the user typed")
-            try:
-                if name not in self._desk().ui.apps():
-                    raise ValueError(f"there is no app {name}")
-                self._desk().open(name, False)
-            except ValueError as e:
-                raise _Fail(f"use: {e}") from None
-            opened = ["opened it"]
         try:
+            if name not in self._seeing():      # an installed app that is closed is opened: the user asked for the test
+                if name not in self._desk().ui.apps():
+                    raise ValueError(f"no window of {name} to use, and no installed app of that name")
+                self._desk().open(name, False)
+                opened = ["opened it"]
             with self._desk().using(name, self._cur, self._pause) as win:
                 before = uifiles.screen(win.frame()).split("\n")
                 right, of, wrong = appspec.play_lines(win, do, win.wait)
@@ -2295,22 +2284,19 @@ class Cockpit:
         self._check_cancel()
 
     # ---- the windows as files (tmk/uifiles.py) ---------------------------------------------------------------------------------------
-    def _seeing(self):
-        """The windows a file read on this thread may show: every open app window, when the user typed the line, on the thread of a turn only (a callback, an app's own
-        read, sleep and `:evolve` see none)."""
-        return self.desktop.names() if self._see and self.desktop is not None and self._turn_thread == threading.get_ident() else frozenset()
-
-    def _known_apps(self):
-        """The installed apps, for a reader that may see windows: a closed one has files too, which say it is not open."""
-        return frozenset(self.desktop.ui.apps()) if self._see and self.desktop is not None and self._turn_thread == threading.get_ident() else frozenset()
+    def _seeing(self, installed=False):
+        """The windows a file read on this thread may show: every open app window (`installed`: every installed app, open or not), when the user typed the line, on the thread
+        of a turn only (a callback, an app's own read, sleep and `:evolve` see none)."""
+        if not (self._see and self.desktop is not None and self._turn_thread == threading.get_ident()):
+            return frozenset()
+        return frozenset(self.desktop.ui.apps()) if installed else self.desktop.names()
 
     def _windows_line(self):
-        """One line for the request: the open app windows, and the one the user used last, so that "the app" means one (names only, a web-made one labelled); '' when none is open."""
+        """One line for the request: the open app windows and the one used last, so that "the app" means one (names only; '' when none is open)."""
         if not (names := sorted(self._seeing())):
             return ""
         web = {n for n, e in self.desktop.ui.apps().items() if e.web}
-        last = self.desktop.last_used()
-        return "Open app windows: " + ", ".join(n + " (web)" * (n in web) for n in names) + (f'. "The app" is {last}, the one used last; ask only when two are as likely.' if len(names) > 1 and last else ".")
+        return "Open app windows: " + ", ".join(n + " (web)" * (n in web) for n in names) + (f'. "The app" is {self.desktop.last_used()}, the one used last; ask only when two are as likely.' if len(names) > 1 else ".")
 
     def _window_note(self, low, name):
         """A file gave the text of the window `name` to a reader, made when the window had the trust `low`: a line that runs takes it (`_read_window`)."""
@@ -3249,7 +3235,7 @@ def open_cockpit(opts):
     from .style import StyleLayer
     from .uilayer import UILayer
     ck.desktop = Desktop(ck, UILayer(runtime.state, abi), StyleLayer(runtime.state, abi))
-    runtime.mount("/sys/ui", lambda vfs: uifiles.mount(vfs, ck._seeing, lambda name: ck.desktop.seen(name), ck._window_note, ck._known_apps))      # what a brain reads of the windows it made (`cat /sys/ui/NAME/layout`)
+    runtime.mount("/sys/ui", lambda vfs: uifiles.mount(vfs, ck._seeing, lambda name: ck.desktop.seen(name), ck._window_note, lambda: ck._seeing(True)))      # what a brain reads of the windows it made (`cat /sys/ui/NAME/layout`)
     gate.windows = ck._window_trust
     if getattr(opts, "sleep", 0):
         ck.start_sleep(opts.sleep)

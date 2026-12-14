@@ -281,7 +281,7 @@ class Desktop:
         self._seen = (ui.generation, style.generation)
         self._known = {n: e.definition for n, e in ui.apps().items()}      # app -> its definition at the last sync
         self._changed = set()                                             # the apps whose definition this session changed (a fault may send them back)
-        self._last, self._synced, self._used = "ui", 0.0, 0      # (`_used`: the count that stamps `_Win.touched`)
+        self._last, self._synced = "ui", 0.0
         self._wake, self._thread = threading.Event(), None
         self._drawn, self._draws = threading.Condition(self._lock), 0      # told when a drawing comes; how many frontends report them
         cockpit.brain_service.on_change = self._busy_changed
@@ -408,8 +408,7 @@ class Desktop:
                     self._n += 1
                     win.id = f"w{self._n}"
                     self._wins[win.id] = win
-            if win.kind == "app":
-                self._touch(win)
+            win.touched = time.monotonic_ns()
         try:
             if new and win.kind == "app":
                 self._apply(win, effects, True)      # the app's first reads, with the sync lock let go
@@ -559,16 +558,10 @@ class Desktop:
             w = self._wins.get(win)
         return w.inst.shown()[0] if w and w.kind == "app" else None
 
-    def _touch(self, w):
-        with self._lock:
-            self._used += 1
-            w.touched = self._used
-
     def last_used(self):
         """The name of the open app window that was opened, raised or clicked last, or ''."""
         with self._lock:
-            last = max((w for w in self._wins.values() if w.kind == "app"), key=lambda w: w.touched, default=None)
-        return last.name if last else ""
+            return max((w for w in self._wins.values() if w.kind == "app"), key=lambda w: w.touched, default=_Win("app", "")).name
 
     def names(self):
         """The names of the apps that have a window open."""
@@ -636,7 +629,7 @@ class Desktop:
         if w.kind == "card":
             return self._turns(w, [functools.partial(self.cockpit.ui_event, w.uid, block, item, values)])
         w.fails = 0      # the user's own hand: a retry loop that was stopped may ask again
-        self._touch(w)
+        w.touched = time.monotonic_ns()
         self._after(w, w.inst.event(rev, block=block, item=item, key=key, values=values, act=act), hand=True)
 
     def resize(self, win, cols, rows, temp=False):

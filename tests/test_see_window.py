@@ -279,7 +279,7 @@ PAD = {**tiny("Pad"), "view": [{"type": "text", "text": WORDS}]}
 def with_files(w):
     """The mount on a test VFS, read as the kernel reads: `read(path)` is the text of the file, or None when it is not there."""
     v = V.VFS(None, None)
-    v.mount("/sys/ui", uifiles.mount(v, w.ck._seeing, lambda name: w.desk.seen(name), w.ck._window_note, w.ck._known_apps))
+    v.mount("/sys/ui", uifiles.mount(v, w.ck._seeing, lambda name: w.desk.seen(name), w.ck._window_note, lambda: w.ck._seeing(True)))
     k = K(v)
     w.ck.gate.windows = w.ck._window_trust
 
