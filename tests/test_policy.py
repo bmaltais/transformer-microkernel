@@ -292,7 +292,7 @@ def rand_policy(r, i=0):
         f"p{i}", "random", r.sample(POOL, r.randint(0, 3)), r.sample(POOL, r.randint(0, 3)), net,
         r.sample(HOSTS, r.randint(0, 3)) if net == "allowlist" else None, r.random() < .5, r.random() < .5, r.random() < .5,
         r.choice([None, 1, 5, 100]), r.choice([None, 0, 3, 200]), r.choice([None, 0, 0.5, 2, 10.0]),
-        r.choice([None, 0, 4096, 10**9]), r.choice([None, 0, 10, 10_000]))
+        r.choice([None, 0, 4096, 10**9]), r.choice([None, 0, 10, 10_000]), self_calls=r.choice([0, 0, 3, 10, P.SELF_CALLS_MAX]))
 
 
 def hosts_ok(p, host):
@@ -333,6 +333,7 @@ def test_narrow_is_the_meet_of_both_sides():
                                                                 lows(a.brain_cost, b.brain_cost))
         assert P.NETS.index(n.net) == min(P.NETS.index(a.net), P.NETS.index(b.net))
         assert (n.fs_bytes, n.fs_files) == (lows(a.fs_bytes, b.fs_bytes), lows(a.fs_files, b.fs_files))
+        assert n.self_calls == min(a.self_calls, b.self_calls)
 
 
 def test_ceiling_and_the_profiles():
@@ -340,7 +341,7 @@ def test_ceiling_and_the_profiles():
     assert (P.STRICT.write, P.STRICT.net, P.STRICT.hosts, P.STRICT.build, P.STRICT.offload, P.STRICT.turn_tokens, P.STRICT.brain_calls) == (
         ("/home", "/memory", "/notes", "/tmp"), "allowlist", None, False, False, 10_000_000, 200)
     assert (P.OFFLINE.net, P.OFFLINE.remote_brains, P.OFFLINE.offload) == ("off", False, False) and P.OFFLINE.build
-    assert effect(P.replace(P.DEV, popouts=P.POPOUTS_MAX)) == effect(P.CEILING) and set(P.PROFILES) == {"dev", "strict", "offline"}
+    assert effect(P.replace(P.DEV, popouts=P.POPOUTS_MAX, self_calls=P.SELF_CALLS_MAX)) == effect(P.CEILING) and set(P.PROFILES) == {"dev", "strict", "offline"}
     assert [p.popouts for p in P.PROFILES.values()] == [0, 0, 0] and P.CEILING.popouts == 8       # a pop-out is opt-in, with a policy file
     assert P.STRICT.narrow(P.OFFLINE).net == "off" and P.STRICT.narrow(P.OFFLINE).hosts is None
     assert P.STRICT.hosts is None and P.STRICT.narrow(P.replace(P.STRICT, hosts=["a.example"])).hosts == ("a.example",)

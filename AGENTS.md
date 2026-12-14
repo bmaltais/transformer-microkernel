@@ -105,7 +105,8 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
    up when a turn is on (one that waits for a brain included), and checks again that the record it worked from still stands. A memory change it could not write is taken out again,
    so memory says what the report says. A pass asks each line of the brain that answered it, never another, and asks it with exactly the prompt an awake
    turn sends for that line (`Cockpit.reflex_prompt`, the same `_compose`), secrets hidden by the same vault: a different wording made a real brain answer
-   differently. A question whose prompt would carry web text (a web-labelled note), or lacks a part that a full vault withheld, is not asked, and a refusal by the gate (policy, a spent day, a full
+   differently. **The idle pass makes calls nobody typed**, so a remote brain is counted per UTC day against `Policy.self_calls` (`Gate.ask(own=True)`, `/sys/self-spend.json`; default 0, so `--sleep` asks local brains only; `:budget N` writes it to
+   `policy.tmk` through `policy.mount`, the one writer, a typed line only; a damaged policy is `strict` = 0; a typed `:sleep` is not counted; a failed own call ends the pass for that brain until the user types). A question whose prompt would carry web text (a web-labelled note), or lacks a part that a full vault withheld, is not asked, and a refusal by the gate (policy, a spent day, a full
    vault) ends the stage quietly: nothing is confirmed or dropped. `:forget` reaches `trace.tmk`
    before it changes memory (the file has no rollback slot and a damaged one is deleted) and removes every record that mentions its text, fact or
    not, so a fact cannot come back from a trace record. Neither `trace.tmk` nor `reflex.tmk` keeps a line or a command in which the vault finds a credential (`Gate.credential`: every kind but the personal ones, so an
@@ -131,14 +132,14 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
    per thing it offers, and a changelog line (`trace.tmk`: `:sleep`; `evo.tmk`: `:devolve NAME` per installed evolution; `ui.tmk`: `:app NAME` per app and `:key` per mapped key; `style.tmk`: `:style KEY VALUE` per setting; a user-code swap says who made it:
    `brain:NAME`, `user` or `host`; the body of `user-code.tmk` holds a digest of the tools' frames, so a tool replaced by another with the same usage still leaves one). No manifest or changelog text holds a line, a fact or a path of the user. Never call `write_layer` on the state dir: a layer that does not describe itself fails `commit`.
 14. **Everything to and from a brain passes `tmk/gate.py`.** `Gate.ask` is the one place that calls a brain (policy, the day's count, scrub,
-   restore); a test counts the `.ask(` calls and names the files that call `gate.ask(` (the cockpit, the evolver and `tmk/brainservice.py`, which asks for the apps' requests; a conversation is asked as a brain is: `.chat(` is called only inside a conversation). A `Gate` is shared by a turn and the requests beside it: what a call sets for the caller (`withheld`) is per thread. New text in a prompt is scrubbed before it is clipped and brings its trust
+   restore); a test counts the `.ask(` calls and names the files that call `gate.ask(` (the cockpit, the evolver and `tmk/brainservice.py`, which asks for the apps' requests; a conversation is asked as a brain is: `.chat(` is called only inside a conversation). `Gate.ask(own=True)` is for a call nobody typed (the idle pass today): it counts against `Policy.self_calls` first. A `Gate` is shared by a turn and the requests beside it: what a call sets for the caller (`withheld`) is per thread. New text in a prompt is scrubbed before it is clipped and brings its trust
    (`Trust.WEB` for anything an outsider wrote). New text shown in the transcript brings its trust too, because the next prompt quotes it. A new
    action or side effect gets a row in `NEEDS`, a rule in `Gate.judge`, and a test that plays the hostile page. When something cannot be
    known (a damaged label file, a line that does not parse), take the lower trust.
    A conversation's web mark is lowered before the question is sent (so a cancel keeps it) and only `:clear` raises it: not `:trust`, `:approve`, `:forget`, compaction
    or a restart of the brain's process. Background work (sleep, `:evolve`, a reflex prompt) never gets a conversation, and `:clear` is a typed line only.
    A held text, and the note of an app or tool made with the web mark, say "type :clear and ask again" only when web text in the conversation or the recent turns is the only reason (`Cockpit._clear_would_help`).
-15. **`security.tmk` is a copy to read.** Never load a rule from it. A policy may only narrow (`CEILING.narrow`).
+15. **`security.tmk` is a copy to read.** Never load a rule from it. A policy may only narrow (`CEILING.narrow`; `self_calls` takes the smaller value like the others, and a file without it means 0).
 16. **Apps, `ui.tmk` and `style.tmk` are data under the user's hand.**
    - *Who changes them.* A typed line (`:app`, `:rm-app`, `:key`, `:layout`, `:style`, `:undo-ui`), the chrome of a frontend, and a brain on a turn of a typed
      line (actions `app remove_app open_app desk style`, held at MODEL trust). Never a click in an app, a callback, a mini-app or a pop-out: an app's `open` opens

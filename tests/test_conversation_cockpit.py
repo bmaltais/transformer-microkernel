@@ -1,5 +1,6 @@
 """The cockpit with conversations (#52): real ClaudeBrain / OpenAIBrain objects against the fake `claude` (tests/fake_claude.py) and a fake HTTP
 server, the fake runtime and network of tests/test_cockpit.py. No engine, no model."""
+import dataclasses
 import json
 import os
 import re
@@ -465,6 +466,7 @@ def test_a_sleep_pass_asks_with_a_process_of_its_own_and_leaves_the_conversation
     ck.submit("hello")
     ours = talk(ck).process.p.pid
     prompt = "what do you do with this line"
+    ck.gate.policy = dataclasses.replace(ck.gate.policy, self_calls=1)      # an idle pass makes a call nobody typed: a remote brain needs a budget (`:budget`)
     ck._sleep_ask(prompt, threading.Event(), "claude")
     started, line = fake.starts()[-1], fake.lines()[-1]
     assert started["pid"] != ours and line["pid"] == started["pid"] and line["text"] == prompt

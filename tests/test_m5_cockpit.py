@@ -15,9 +15,11 @@ from test_cockpit import FakeBrain, FakeRouter, FakeRuntime, PAYLOAD, reply, run
 
 from tmk import cockpit as C
 from tmk import evo as E
+from tmk import layers as L
 from tmk import manifest as MF
 from tmk import memory as M
 from tmk import reflex as R
+from tmk import policy as P
 from tmk import sleep as S
 from tmk import trace as T
 from tmk import userfs as U
@@ -102,6 +104,8 @@ def mk(tmp_path):
     made = []
 
     def build(*brains, runtime=None, root=None, evolution=None, layers=True, router=None):
+        for b in brains:
+            b.remote = False       # these tests are about the idle pass, not about its budget (tests/test_self_spend.py): a local brain is not limited
         rt, root = runtime or Runtime(), root or tmp_path
         st = U.StateDir(str(root / "state"))
         rx, mem, tr = (R.Reflexes(st, H), M.Memory(st, H), T.Trace(st, H)) if layers else (None, None, None)
@@ -597,6 +601,7 @@ def test_a_forget_wins_over_a_pass_that_is_asking_a_brain(mk, tmp_path):
             gate.wait(5)
             return answer
     ck.router.brains[0] = slow = Slow("b", [])
+    slow.remote = False
     cancel = threading.Event()
     box = []
     t = threading.Thread(target=lambda: box.append(ck._sleeper.run(cancel)))     # a pass nobody touches: the forget alone must stop it
@@ -971,3 +976,151 @@ def test_sleep_on_the_real_runtime_reads_the_folder_from_the_cache_and_serves_th
     ck.close()
     ck2, _ = engine(FakeBrain("b", []))
     assert ck2.submit(LINE)["ok"] and ck2.router.brains[0].calls == []
+
+
+# ---- the calls the OS starts by itself: `:budget` (#82) ---------------------------------------------------------------------------------
+@pytest.fixture
+def budgeted(mk, tmp_path):
+    """A cockpit whose brain is remote, with a state folder for policy.tmk (scratch), and a helper that asks as the idle pass does."""
+    def build(brain):
+        ck, rt = mk(brain)
+        brain.remote = True
+        ck.policy_dir = (state(tmp_path), H)
+        return ck, rt
+    return build
+
+
+def own_ask(ck, name="b"):
+    """The call of an idle pass: from a thread that holds no turn."""
+    return ck._sleep_ask("prompt", threading.Event(), name)
+
+
+def statuses(ck):
+    return [e["text"] for e in ck.events() if e["type"] == "status" and e["text"].startswith("sleep:")]
+
+
+def test_the_budget_is_off_by_default_shows_so_and_a_typed_sleep_still_asks_a_remote_brain(budgeted, tmp_path):
+    brain = FakeBrain("b", [json.dumps({"say": "", "actions": []})] * 3)
+    ck, rt = budgeted(brain)
+    assert ck.submit(":budget")["ok"] and "0, none" in texts(ck)[-1] and "`:budget 10`" in texts(ck)[-1] and "calls a day" in texts(ck)[-1]
+    assert not os.path.exists(os.path.join(state(tmp_path).path, "policy.tmk"))
+    assert ck.submit(":policy")["ok"] and "self_calls: 0" in texts(ck)[-1]
+    ck.submit(FACT_LINE)
+    assert ck.submit(":sleep")["ok"] and brain.calls and ck.gate.self_spend.used() == (0, 0.0)      # the user's own line is nobody's budget
+
+
+def test_budget_n_sets_it_for_the_session_and_after_a_restart_and_off_removes_it(budgeted, tmp_path):
+    ck, rt = budgeted(FakeBrain("b", []))
+    for line in (":budget 10", ":budget 10 calls", ":budget  7 CALLS"):
+        assert ck.submit(line)["ok"]
+    assert ck.gate.policy.self_calls == 7 and "7; 0 of 7 calls used today" in texts(ck)[-1] and "`:budget off`" in texts(ck)[-1]
+    reread, note = P.load(state(tmp_path))
+    assert note is None and reread.self_calls == 7 and reread.name == "dev"
+    assert "self-started calls: 7 a day" in changelog(tmp_path)
+    for line in (":budget off", ":budget 0"):
+        assert ck.submit(f":budget 3")["ok"] and ck.submit(line)["ok"]
+        assert ck.gate.policy.self_calls == 0 and P.load(state(tmp_path))[0].self_calls == 0 and "0, none" in texts(ck)[-1]
+    assert b"self_calls" not in L.read_layer(os.path.join(state(tmp_path).path, "policy.tmk"), L.LayerType.POLICY).payload      # no key in the body: as it was before
+
+
+def changelog(tmp_path):
+    return " ".join(c.reason for c in MF.describe(L.read_head(os.path.join(state(tmp_path).path, "policy.tmk"))).changelog)
+
+
+@pytest.mark.parametrize("line", [":budget abc", ":budget -1", ":budget 1.5", ":budget $5", ":budget 0.20", ":budget 5 dollars", ":budget 10 20", ":budget 5000",
+                                  ":budget calls", ":budget 1e3", ":budget ten", ":budget 5 calls calls", ":budget $"])
+def test_nonsense_for_the_budget_is_refused_in_one_line_and_changes_nothing(budgeted, tmp_path, line):
+    ck, rt = budgeted(FakeBrain("b", []))
+    assert ck.submit(":budget 4")["ok"]
+    before = open(os.path.join(state(tmp_path).path, "policy.tmk"), "rb").read()
+    out = ck.submit(line)
+    assert not out["ok"] and ck.gate.policy.self_calls == 4 and open(os.path.join(state(tmp_path).path, "policy.tmk"), "rb").read() == before
+    said = errors(ck)[-1]
+    assert "\n" not in said and ("not money" in said if "$" in line or "." in line or "dollars" in line else "usage: :budget" in said)
+
+
+def test_a_damaged_policy_file_is_not_rewritten_by_the_budget(budgeted, tmp_path):
+    ck, rt = budgeted(FakeBrain("b", []))
+    path = os.path.join(state(tmp_path).path, "policy.tmk")
+    open(path, "wb").write(b"not a layer")
+    assert not ck.submit(":budget 5")["ok"] and "damaged" in errors(ck)[-1] and open(path, "rb").read() == b"not a layer" and ck.gate.policy.self_calls == 0
+    assert P.load(state(tmp_path))[0].self_calls == 0
+
+
+def test_a_bare_session_has_no_place_for_a_budget(mk):
+    ck, rt = mk(FakeBrain("b", []))
+    assert not ck.submit(":budget 5")["ok"] and "no state folder" in errors(ck)[-1]
+
+
+def test_the_idle_pass_asks_only_local_brains_until_a_budget_is_set_and_the_user_is_told_once_a_day(budgeted):
+    brain = FakeBrain("b", [])
+    ck, rt = budgeted(brain)
+    teach(ck, 2)
+    brain.replies.append(reply(run("ls")))
+    loop, n = idle(ck), len(brain.calls)                # the two typed lines asked it
+    for _ in range(3):
+        loop._mark -= 10
+        assert loop.step() is True                      # a pass runs; it asks nothing
+    assert len(brain.calls) == n and len(statuses(ck)) == 1 and "`:budget 10`" in statuses(ck)[0] and "Local brains" in statuses(ck)[0]
+    assert ck.submit(":budget 2")["ok"]
+    loop._mark -= 10
+    assert loop.step() is True and len(brain.calls) == n + 1 and ck.gate.self_spend.used()[0] == 1 and "1 reflex live" in statuses(ck)[-1]
+
+
+def test_at_the_limit_a_pass_stops_cleanly_and_the_user_is_told_once(budgeted, tmp_path):
+    brain = FakeBrain("b", [])
+    ck, rt = budgeted(brain)
+    assert ck.submit(":budget 1")["ok"]
+    teach(ck, 2)
+    brain.replies += [reply(run("ls")), reply(run("ls"))]
+    n = len(brain.calls)
+    own_ask(ck)                                                     # the one call of the day
+    ck.reflexes.save(), ck.trace.save()
+    files = {n: open(os.path.join(state(tmp_path).path, n), "rb").read() for n in (R.NAME, T.NAME)}
+    loop = idle(ck)
+    for _ in range(2):
+        loop._mark -= 10
+        loop._spent = None
+        assert loop.step() is True
+    assert len(brain.calls) == n + 1 and len([s for s in statuses(ck) if "used up" in s]) == 1
+    assert files == {n: open(os.path.join(state(tmp_path).path, n), "rb").read() for n in files}      # as a cancelled pass leaves it
+    assert ck.submit(":budget")["ok"] and "1 of 1 calls used today" in texts(ck)[-1]
+
+
+def test_a_failed_call_the_os_made_by_itself_ends_the_pass_and_the_brain_waits_until_the_user_types(budgeted):
+    brain = FakeBrain("b", [BrainError("claude failed: usage limit reached"), json.dumps({"say": "", "actions": []})])
+    ck, rt = budgeted(brain)
+    assert ck.submit(":budget 5")["ok"]
+    with pytest.raises(P.SelfLimit) as e:
+        own_ask(ck)
+    assert e.value.kind == "failed" and len(statuses(ck)) == 1 and "usage limit" not in statuses(ck)[0]       # no text of the failure goes on
+    with pytest.raises(P.SelfLimit):
+        own_ask(ck)
+    assert len(brain.calls) == 1 and ck.gate.self_spend.used()[0] == 1 and len(statuses(ck)) == 1
+    assert ck.submit("ls")["ok"]
+    assert own_ask(ck) is not None and len(brain.calls) == 2
+
+
+def test_a_budget_removed_while_a_pass_runs_stops_its_next_call(budgeted):
+    brain = FakeBrain("b", [json.dumps({"say": "", "actions": []})] * 2)
+    ck, rt = budgeted(brain)
+    assert ck.submit(":budget 5")["ok"]
+    own_ask(ck)
+    assert ck.submit(":budget off")["ok"]
+    with pytest.raises(P.SelfLimit):
+        own_ask(ck)
+    assert len(brain.calls) == 1
+
+
+def test_a_local_brain_is_asked_by_the_idle_pass_with_no_budget(mk):
+    brain = FakeBrain("b", [json.dumps({"say": "", "actions": []})] * 2)
+    ck, rt = mk(brain)                                              # `mk` makes it local
+    own_ask(ck), own_ask(ck)
+    assert len(brain.calls) == 2 and ck.gate.self_spend.used() == (0, 0.0) and statuses(ck) == []
+
+
+def test_budget_is_a_typed_line_only(budgeted, tmp_path):
+    ck, rt = budgeted(FakeBrain("b", [reply(run(":budget 99"))]))
+    ck.submit(LINE)                                                 # a brain's answer cannot make it a command
+    assert ck.gate.policy.self_calls == 0 and not os.path.exists(os.path.join(state(tmp_path).path, "policy.tmk"))
+    assert ":budget" not in ck._ui_verbs

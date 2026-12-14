@@ -735,3 +735,15 @@ def test_the_thread_waits_for_the_idle_period_and_a_touch_wakes_it_to_start_over
     assert not fake.ran.wait(0.1) and fake.runs == 0
     loop.stop()
     assert not loop._thread.is_alive()
+
+
+def test_a_call_the_os_may_not_make_by_itself_ends_the_pass_quietly_and_leaves_the_files_as_they_were(w):
+    from tmk.policy import SelfLimit
+    w.reflex()
+    w.say("my editor is vim and I like it a lot")
+    before = w.files()
+    w.brain = lambda prompt: SelfLimit("over", "used up")
+    rep = w.run()
+    assert (rep.brain_calls, rep.confirmed, rep.dropped, rep.facts, rep.interrupted, rep.notes) == (0, 0, 0, 0, False, [])
+    assert w.files() == before and fresh_lookup(w) is None
+    assert len(T.Trace(w.st, H).records()) == 3 and not any(r["slept"] for r in w.tr.records())       # nothing was slept on: the next pass asks again

@@ -6,7 +6,7 @@ may grow tools, and what a turn and a day may cost. policy.tmk (layer POLICY, wr
   mount / load     write policy.tmk with one `limit` capability per field / read it back: missing = dev, damaged = strict and a note
   line_effects     what a typed line reads and writes, found WITHOUT running it, by parsing it as kernel/microkernel.c does
   check_line       Denied when the effects are not inside the policy
-  Spend            brain calls and cost of the UTC day, counted before the call, in the document store
+  Spend            brain calls and cost of the UTC day, counted before the call, in the document store; a second one counts what the OS calls by itself
 
 The check is static and runs before the kernel sees the line, so the parser below is a port of the kernel's, not of bash: run_script
 splits at ';' and newline, run_line makes words (a '"' opens a quote only at a word start, '#' starts a comment only at a word start,
@@ -53,6 +53,7 @@ VERSION = 1
 MAX_BODY = 64 * 1024
 NETS = ("off", "allowlist", "public")     # narrowest first
 POPOUTS_MAX = 8
+SELF_CALLS_MAX = 1000         # calls a UTC day that `self_calls` may be (and the ceiling of this build): more is a typing mistake
 
 _K = kernel_defines()
 ARGCAP, MAXSTAGE = _K["ARGCAP"], _K["MAXSTAGE"]
@@ -135,6 +136,7 @@ def _limit(what, value, floor, whole):
 
 
 QUOTAS = ("fs_bytes", "fs_files")      # the optional fields: a policy with no limit on them is written as it always was
+OPTIONAL = (*QUOTAS, "self_calls")    # a policy.tmk of before has no `self_calls`: it reads as 0, nothing called by itself
 
 
 @dataclass(frozen=True)
@@ -154,6 +156,7 @@ class Policy:
     fs_bytes: int | None = None     # bytes the session's files may hold (None = no limit; absent from policy.tmk then, so older files stay as they are)
     fs_files: int | None = None     # files and folders the session may hold (the same)
     popouts: int = 0            # windows of the desktop that may be open in a browser window of their own at once (0 = none)
+    self_calls: int = 0         # calls per UTC day to a remote brain that nobody typed (the idle pass of sleep); 0 = none; absent from policy.tmk then
 
     def __post_init__(self):
         def put(k, v):
@@ -182,6 +185,9 @@ class Policy:
         put("fs_files", _limit("fs_files", self.fs_files, 0, True))
         if type(self.popouts) is not int or not 0 <= self.popouts <= POPOUTS_MAX:
             raise PolicyError(f"popouts must be a whole number from 0 to {POPOUTS_MAX}")
+        put("self_calls", _limit("self_calls", 0 if self.self_calls is None else self.self_calls, 0, True))
+        if self.self_calls > SELF_CALLS_MAX:
+            raise PolicyError(f"self_calls must be at most {SELF_CALLS_MAX} a day")
 
     def narrow(self, other: Policy) -> Policy:
         """Never wider than either side, whichever order: scopes intersect, hosts intersect, switches are and-ed, limits take the
@@ -199,23 +205,24 @@ class Policy:
             build=self.build and other.build, turn_tokens=_low(self.turn_tokens, other.turn_tokens),
             brain_calls=_low(self.brain_calls, other.brain_calls), brain_cost=_low(self.brain_cost, other.brain_cost),
             fs_bytes=_low(self.fs_bytes, other.fs_bytes), fs_files=_low(self.fs_files, other.fs_files),
-            popouts=min(self.popouts, other.popouts))
+            popouts=min(self.popouts, other.popouts), self_calls=min(self.self_calls, other.self_calls))
 
     def to_dict(self) -> dict:
-        d = {f.name: getattr(self, f.name) for f in fields(self) if f.name not in QUOTAS or getattr(self, f.name) is not None}
+        d = {f.name: getattr(self, f.name) for f in fields(self)
+             if (f.name not in QUOTAS or getattr(self, f.name) is not None) and (f.name != "self_calls" or self.self_calls)}
         d.update(read=list(self.read), write=list(self.write), hosts=None if self.hosts is None else list(self.hosts), version=VERSION)
         return d
 
     @classmethod
     def from_dict(cls, d) -> Policy:
         """Strict: exactly the known keys, of the right types. A key this build does not know is a policy from a newer one."""
-        want = {f.name for f in fields(cls) if f.name not in QUOTAS} | {"version"}
+        want = {f.name for f in fields(cls) if f.name not in OPTIONAL} | {"version"}
         if not isinstance(d, dict):
             raise PolicyError("not a policy")
         if "popouts" not in d:       # a policy.tmk written before the field existed: no pop-outs
             d = {**d, "popouts": 0}
-        if set(d) - set(QUOTAS) != want:      # the quotas may be there or not
-            extra, miss = sorted(set(d) - want - set(QUOTAS)), sorted(want - set(d))
+        if set(d) - set(OPTIONAL) != want:      # the quotas and the self budget may be there or not
+            extra, miss = sorted(set(d) - want - set(OPTIONAL)), sorted(want - set(d))
             raise PolicyError("; ".join(([f"unknown: {', '.join(extra)}"] if extra else [])
                                         + ([f"missing: {', '.join(miss)}"] if miss else [])))
         if d["version"] != VERSION or type(d["version"]) is not int:
@@ -255,14 +262,15 @@ def _low(a, b):
 
 
 _ALL = ("/",)
-CEILING = Policy("ceiling", "the most this build allows: no limits", _ALL, _ALL, "public", None, True, True, True, None, None, None, popouts=POPOUTS_MAX)
-DEV = replace(CEILING, name="dev", summary="what tmk-os does today: everything on, nothing counted", popouts=0)
+CEILING = Policy("ceiling", "the most this build allows: no limits", _ALL, _ALL, "public", None, True, True, True, None, None, None, popouts=POPOUTS_MAX,
+                 self_calls=SELF_CALLS_MAX)
+DEV = replace(CEILING, name="dev", summary="what tmk-os does today: everything on, nothing counted", popouts=0, self_calls=0)
 STRICT = replace(
     CEILING, name="strict", summary="writes only /tmp /home /notes /memory, fetches only from the hosts of --net-allow, no building or offload",
     write=("/tmp", "/home", "/notes", "/memory"), net="allowlist", hosts=None, offload=False, build=False,
-    turn_tokens=10_000_000, brain_calls=200, popouts=0)
+    turn_tokens=10_000_000, brain_calls=200, popouts=0, self_calls=0)
 OFFLINE = replace(CEILING, name="offline", summary="nothing leaves this machine: no fetches, no remote brain, no offload",
-                  net="off", remote_brains=False, offload=False, popouts=0)
+                  net="off", remote_brains=False, offload=False, popouts=0, self_calls=0)
 PROFILES = {p.name: p for p in (DEV, STRICT, OFFLINE)}
 
 
@@ -280,7 +288,8 @@ _ABOUT = {
     "build": "growing tools: tas, persist and the evolver", "turn_tokens": "kernel tokens one turn may use",
     "brain_calls": "brain calls a UTC day", "brain_cost": "brain cost a UTC day, in the registry's unit",
     "popouts": "windows of the desktop that may open in a browser window of their own at once"}
-_ABOUT_QUOTA = {"fs_bytes": "bytes the session's files may hold", "fs_files": "files and folders the session may hold"}
+_ABOUT_QUOTA = {"fs_bytes": "bytes the session's files may hold", "fs_files": "files and folders the session may hold",
+                "self_calls": "calls a UTC day to a remote brain that the OS starts by itself (:budget)"}
 
 
 def _text(value):
@@ -292,7 +301,7 @@ def _text(value):
 
 def capabilities(policy: Policy) -> tuple[Capability, ...]:
     """One `limit` per field, the example is the value: `:layers` shows the profile with no engine and no brain."""
-    about = {**_ABOUT, **{k: a for k, a in _ABOUT_QUOTA.items() if getattr(policy, k) is not None}}   # a limit that is not set adds no row
+    about = {**_ABOUT, **{k: a for k, a in _ABOUT_QUOTA.items() if getattr(policy, k) is not None and (k != "self_calls" or policy.self_calls)}}   # a limit that is not set (no self calls: 0) adds no row
     shown = {k: "the hosts of --net-allow" if k == "hosts" and policy.net == "allowlist" and policy.hosts is None else _text(getattr(policy, k))
              for k in about}
     return tuple(Capability("limit", k, f"{k}: {shown[k]}", a) for k, a in about.items())
@@ -323,11 +332,12 @@ def _spec(spec) -> Policy:
     return Policy.from_body(data)
 
 
-def mount(state, spec, base_abi) -> Policy:
+def mount(state, spec, base_abi, said=None) -> Policy:
     """Make `spec` the policy of the state dir: policy.tmk with its manifest, by the user. PolicyError for an unknown or malformed
     spec, LayerError when the file cannot be written; the file is as it was then. A damaged policy.tmk (which load() reads as strict at
     every start) is COPIED aside, under another name, just before the atomic replace: it stays where it is until the new one is there, so
-    a failure or a kill in between never leaves no file (which would read as dev). This mount is what ends the strict."""
+    a failure or a kill in between never leaves no file (which would read as dev). This mount is what ends the strict. `said`: the changelog line,
+    when it is not "mounted NAME" (`:budget` rewrites the one profile)."""
     policy = _spec(spec)
     caps = capabilities(policy)
     path = _path(state)
@@ -341,7 +351,7 @@ def mount(state, spec, base_abi) -> Policy:
                 aside.append(f"{path}.damaged-{unique_suffix()}")
                 shutil.copy2(path, aside[0])
     try:
-        commit(path, LayerType.POLICY, policy.body(), base_abi, Change("user", f"mounted {policy.name}", policy.summary, caps),
+        commit(path, LayerType.POLICY, policy.body(), base_abi, Change("user", said or f"mounted {policy.name}", policy.summary, caps),
                names=[c.name for c in caps], before_write=keep_damaged)
     except OSError as e:
         for copy in aside:      # the replace failed: the damaged file is still there and the copy would be litter
@@ -680,6 +690,18 @@ def check_line(policy: Policy, line: str, cwd="/", tools=(), dirs=None, writers=
 
 # ---------------------------------------------------------------- what a day may cost
 
+SELF_SPEND = "/sys/self-spend.json"      # the Spend of calls that nobody typed (`Spend(store, path=SELF_SPEND)`)
+
+
+class SelfLimit(Denied):
+    """A call that nobody typed is refused: `kind` is "off" (`Policy.self_calls` is 0), "over" (today's calls are used) or "failed" (that brain failed
+    in this idle period)."""
+
+    def __init__(self, kind, text):
+        super().__init__(text)
+        self.kind = kind
+
+
 class Spend:
     """Brain calls and cost of the UTC day: /sys/spend.json in a DocStore (tmk/store.py). charge() counts BEFORE the call, so a
     call that fails still counts. A record that cannot be read counts as spent while a cap is set (and is not overwritten: the owner
@@ -687,10 +709,10 @@ class Spend:
     last call of a day."""
     PATH = "/sys/spend.json"
 
-    def __init__(self, store, clock=time.time):
-        self.store, self.clock, self._lock = store, clock, threading.Lock()
+    def __init__(self, store, clock=time.time, path=PATH):
+        self.store, self.clock, self.PATH, self._lock = store, clock, path, threading.Lock()
 
-    def _day(self):
+    def day(self):
         return time.strftime("%Y-%m-%d", time.gmtime(self.clock()))
 
     def _doc(self):
@@ -716,7 +738,7 @@ class Spend:
                 doc = self._doc()
             except ValueError:
                 return None
-            return (doc[1], doc[2]) if doc and doc[0] >= self._day() else (0, 0.0)
+            return (doc[1], doc[2]) if doc and doc[0] >= self.day() else (0, 0.0)
 
     def charge(self, policy: Policy, cost=0.0):
         """Count one brain call of `cost`; Denied when that passes a cap of the policy. Nothing is counted then."""
@@ -724,7 +746,7 @@ class Spend:
             raise ValueError("cost must be a number of at least 0")
         capped = policy.brain_calls is not None or policy.brain_cost is not None
         with self._lock:
-            today = self._day()
+            today = self.day()
             try:
                 doc = self._doc()
             except ValueError:
@@ -741,3 +763,14 @@ class Spend:
             except OSError as e:
                 if capped:
                     raise Denied(f"{policy.name}: cannot record the spend ({e})") from None
+
+    def add_cost(self, extra):
+        """Add `extra` to the cost of today after the call (no call is counted, nothing is refused). The Spend of the calls nobody typed keeps the
+        tokens the brains reported there, for `:budget` to show: no cap looks at them. A record that cannot be read or written stays as it is."""
+        with self._lock:
+            try:
+                doc = self._doc()
+                day, calls, spent = doc if doc and doc[0] >= self.day() else (self.day(), 0, 0.0)
+                self.store.put(self.PATH, json.dumps({"day": day, "calls": calls, "cost": spent + extra}, sort_keys=True).encode())
+            except (ValueError, OSError):
+                pass

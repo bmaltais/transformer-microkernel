@@ -181,6 +181,13 @@ def _usage_text(tokens_in, tokens_out, cost=None) -> str:
     return ", ".join(parts)
 
 
+def _tell_used(on_event, tokens_in, tokens_out, cost=None):
+    """What a call used, to the sink: "usage" is the phrase; "tokens" is the number of tokens (the gate adds it up for the calls the OS starts by itself)."""
+    _tell(on_event, "usage", _usage_text(tokens_in, tokens_out, cost))
+    if n := sum(v for v in (tokens_in, tokens_out) if isinstance(v, int) and not isinstance(v, bool) and v >= 0):
+        _tell(on_event, "tokens", str(n))
+
+
 def _safely(fn, arg):
     """`fn` itself while it works, None once it has raised: a watcher that breaks stops watching and the call goes on."""
     try:
@@ -375,7 +382,7 @@ def _tell_usage(on_event, result):
     """What the `result` event says was used, as a phrase for the sink."""
     usage = result.get("usage")
     usage = usage if isinstance(usage, dict) else {}
-    _tell(on_event, "usage", _usage_text(usage.get("input_tokens"), usage.get("output_tokens"), result.get("total_cost_usd")))
+    _tell_used(on_event, usage.get("input_tokens"), usage.get("output_tokens"), result.get("total_cost_usd"))
 
 
 class _Live:
@@ -611,7 +618,7 @@ class _SSE:
             self.error = str(err.get("message") if isinstance(err, dict) else err)
         usage = ev.get("usage")
         if isinstance(usage, dict):
-            _tell(self.on_event, "usage", _usage_text(usage.get("prompt_tokens"), usage.get("completion_tokens")))
+            _tell_used(self.on_event, usage.get("prompt_tokens"), usage.get("completion_tokens"))
         choices = ev.get("choices")
         for choice in choices if isinstance(choices, list) else ():
             if not isinstance(choice, dict):

@@ -34,7 +34,7 @@ Two more header flags: `FLAG_PRIVATE` (forced on `user-fs`, `reflex`, `memory`, 
 | `reflex.tmk` | REFLEX=3 | M4 | Lines a brain answered with the same run commands three times: the next time the cockpit runs those commands itself, with no brain call. 256 slots. |
 | `memory.tmk` | MEMORY=4 | M4 | Short facts the user asked to be remembered ("my editor is vim"), overwritten in place, forgettable on request. 512 slots, 400 characters each. Sleep adds facts from `trace.tmk` (M5). |
 | `net.tmk` | PACK=6, subtype `net` | #47 | The hosts the user kept for a brain's fetches (`:net-allow HOST --save`, or the answer `always`; 64 at most, each with whether it may reach this machine's own network) and the log of those changes (50). Canonical JSON, mode 0600, no rollback slot (an allowlist that came back from one could bring back a host the user denied: `:net-deny` is the undo), a damaged file is deleted and nothing is allowed. The manifest is constant text, never a host. Offers `:net-allow`, `:net-deny`, `:net`. |
-| `trace.tmk` | TRACE=10 | M5 | One record per typed line that ran or was answered: line, folder, commands, brain (the last one asked), `tried` (the brains asked, in order, only when more than one), ok, corrected (set by "no, wrong" or a retry only when the last brain turn was recorded), trust, slept. No outputs. At most 500. No rollback slot (a forget has one file to clean). Mode 0600. Offers `:sleep`. |
+| `trace.tmk` | TRACE=10 | M5 | One record per typed line that ran or was answered: line, folder, commands, brain (the last one asked), `tried` (the brains asked, in order, only when more than one), ok, corrected (set by "no, wrong" or a retry only when the last brain turn was recorded), trust, slept, and `tokens` (the kernel tokens each command cost, one number per command, only for lines that ran after the key existed: `trace.spent` adds up uses and tokens per grown tool from the records that count as evidence, trust MODEL or more). No outputs. At most 500. No rollback slot (a forget has one file to clean). Mode 0600. Offers `:sleep`. |
 | `evo.tmk` | EVO=5 | M5 | The lineage of evolution rounds: per candidate brain, digest, tokens, verdict; the last three promotions keep the journal entry before and after. No request or example the user typed, but a tool's source in an entry may hold a value typed into a request. Offers `:devolve NAME` for every installed evolution. |
 | `ui.tmk` | PACK=6, subtype `ui` | #27 (M6) | What the cockpit shows: the apps (each a definition, with who made it and whether web text shaped it), the function keys, the layout of the page and what opens at start. Canonical JSON, mode 0600, a rollback slot per change, offers `:app NAME` per app and `:key` per mapped key. |
 | `style.tmk` | PACK=6, subtype `style` | #27 (M6) | How the cockpit looks: the theme (a name, or `auto` for the Omarchy one), the font, the density, the window tokens. Canonical JSON, mode 0600, a rollback slot per change, offers `:style KEY VALUE` per thing that is set. |
@@ -175,7 +175,7 @@ open_cockpit(opts) -> Cockpit                          # builds the real ones fr
 .close()                                               # stops the sleep loop, saves the history and the layers; both frontends show "saving..." meanwhile
 ```
 Meta lines: `:pins :open :pin :unpin :notes :brains :stats :clear :help`, for M4 `:remember TEXT :recall WORDS :forget WHAT :memory :reflexes`, and for M5
-`:sleep :evolve NAME [TASK -- CMD => OUTPUT -- CMD => OUTPUT ...] :evolution :devolve [NAME] :compile NAME FILE`, and for grown commands (#32)
+`:sleep :budget [N|off] :evolve NAME [TASK -- CMD => OUTPUT -- CMD => OUTPUT ...] :evolution :devolve [NAME] :compile NAME FILE`, and for grown commands (#32)
 `:rm-cmd NAME :mv-cmd OLD NEW`. The M5 lines are reached only by a typed line: no brain action, UI callback or mini-app can run them, because they
 change the tools or call brains. A brain's `remove_tool`, `rename_tool` and `build` of a grown name do the same as `:rm-cmd`, `:mv-cmd` and a rebuild,
 but only on a turn of a line the user typed (a button or a mini-app asks the user to type it). `:clear` is typed only too (see Conversations).
@@ -654,6 +654,14 @@ newest eligible line and only that brain's lines, a reflex question the brain th
 longer configured are left alone, with no call. Of two quoted facts about the same thing the newer line wins. A transport failure counts against
 the brain on the scorecard, an answer does not (nobody judged it). The idle loop runs no second pass after one that called a brain until the user
 did something (`touch`): refused or unanswered lines would otherwise be asked again every period; `:sleep` can retry at any time.
+*Calls the OS starts by itself.* An idle pass is a call nobody typed (`Gate.ask(own=True)`), and a typed `:sleep` is not. A second `Spend` (`/sys/self-spend.json`, same record as `/sys/spend.json`) counts the idle
+pass's calls to a **remote** brain (`brain.remote`) per UTC day, one before each call, so a kill between the count and the call costs one call and never gives one; two passes at once cannot pass the limit
+(one lock). The limit is `Policy.self_calls` in `policy.tmk` (an optional key like the quotas; absent = 0; `narrow` takes the smaller; the build's ceiling is 1000). **Default 0: the idle pass asks local brains only**
+(a local brain is free and never limited), and one status line, once a day, says that `:budget 10` allows ten remote calls a day. `:budget N` (also `N calls`) sets it, `:budget off` or `0` ends it, `:budget` shows used and
+allowed today and, where brains reported them (the claude CLI, a streaming HTTP brain), the tokens of those calls, as information only. The unit is calls, never money (`brain.cost` is a rank, and a subscription has no price per call):
+a `$` or a decimal is refused. It is written to `policy.tmk` by `policy.mount`, the one writer of that layer, and a damaged `policy.tmk` stays `strict`, which means 0; `:budget N` then refuses and tells the user to mount a policy first
+(`run.py --policy NAME` also puts the budget back to 0). At the limit a call is refused with `SelfLimit` (a `Denied`): the stage ends quietly, nothing is confirmed or dropped. Any failure of such a call (a usage limit of a subscription
+looks like any other failure to `brains.py`) ends the pass for that brain until the user types something.
 The pass writes only through `Cockpit._commit(fn)`: it takes the turn lock without waiting, runs `fn`, and gives up when a turn is on, one that waits for a brain
 included (it has let the lock go but keeps the layers it will write; the turn that IS the pass just runs it). A typed line, a UI event and `cancel()` stop the pass first (`IdleLoop.touch`); a turn that finds the lock taken
 waits up to 2 s only when no turn is running (`_running`, set under the same small lock that takes the turn lock), so two real turns are still
@@ -795,12 +803,13 @@ then a `; rm`). `:evolve` counts the requested name as a tool when it judges the
 | a brain writes | anywhere in the ramfs | `/tmp` `/home` `/notes` `/memory` | anywhere in the ramfs |
 | fetches | hosts the user allows (`--net-allow`, `:net-allow`, an answer) for a brain, public hosts (typed) | hosts of `--net-allow` only | none |
 | brains | all | all, 200 calls a day | local ones |
+| remote calls the OS starts by itself (`self_calls`) | 0 | 0 | 0 |
 | grows tools | yes | no | yes |
 | kernel tokens a turn | no limit | 10M | no limit |
 | offload | yes | no | no |
 | pop-out windows (`popouts`) | 0 | 0 | 0 |
 
-`popouts` is the number of app windows a frontend may take out of the page (0 to 8; the build's ceiling is 8, an older `policy.tmk` without the field reads as 0; a policy file of your own is how to allow some, see the README). A damaged `policy.tmk` stays where it is and reads as `strict` at every start; mounting a new one (`run.py --policy`) copies the damaged file aside
+`self_calls` (the calls a day the OS may make by itself to a remote brain, see Sleep; 0 in every profile; it is in the file only when it is not 0, and `:budget` is how a user sets it) is narrowed like the other limits. `popouts` is the number of app windows a frontend may take out of the page (0 to 8; the build's ceiling is 8, an older `policy.tmk` without the field reads as 0; a policy file of your own is how to allow some, see the README). A damaged `policy.tmk` stays where it is and reads as `strict` at every start; mounting a new one (`run.py --policy`) copies the damaged file aside
 just before the atomic replace, so a failure in between never leaves no file (which would read as `dev`). A profile can only narrow what the build allows (`CEILING.narrow`). What a line reads and writes is found before it runs (`policy.line_effects`, a
 port of the kernel's own parser); a line it cannot read is refused under a narrow scope. `:approve` never overrides the policy.
 
