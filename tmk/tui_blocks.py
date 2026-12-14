@@ -452,6 +452,8 @@ class Rows(DataTable):
         if at is not None and (other or row == was):      # another row is selected, or the cursor was on it and it moved: the cursor goes there. A cursor
             # that the person took elsewhere stays when the rows only turn round
             self.move_cursor(row=at, scroll=False)      # (its own scroll goes to the old row first; the cursor scrolls to the new one if it is out of sight)
+        if at is None or not other:      # the cursor brings its row into sight after the next refresh: not when the person scrolled away from it
+            self.call_after_refresh(self.scroll_to, y=top, animate=False)
 
     def set_roomy(self, roomy: bool):
         self.roomy = roomy

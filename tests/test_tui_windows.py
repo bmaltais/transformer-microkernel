@@ -928,7 +928,7 @@ def test_the_selected_row_is_bold_accent_ink_underlined_when_there_is_no_accent_
 
 def test_selecting_a_row_of_a_long_table_leaves_the_list_where_it_is(world):
     w = world()
-    w.ui.put_app("long", {"title": "Long", "state": {"sel": None, "ids": list(range(60))}, "on": {"sel": {"args": ["id"], "do": [{"set": {"sel": "=id"}}]}},
+    w.ui.put_app("long", {"title": "Long", "state": {"sel": None, "ids": list(range(60))}, "on": {"sel": {"args": ["id"], "do": [{"set": {"sel": "=id"}}]}, "turn": {"do": [{"set": {"ids": "=slice(ids, 1, 60) + [ids[0]]"}}]}}, "keys": {"t": ["turn"]},
                           "view": [{"type": "table", "columns": ["n"], "rows": {"each": "=ids", "item": {"id": "=it", "cells": ["=it"]}}, "selected": "=sel",
                                     "on_select": {"on": "sel", "with": ["=id"]}}]}, "user")
     wid = w.desk.open("long")
@@ -945,6 +945,12 @@ def test_selecting_a_row_of_a_long_table_leaves_the_list_where_it_is(world):
             assert w.desk._wins[wid].inst.state["sel"] == 23 and t.cursor_row == 23 and t.scroll_y == 20
             w.desk.event(wid, w.win(wid)["frame"]["rev"], block=0, item=55)          # selected from elsewhere, out of sight: it is scrolled to
             await until(pilot, lambda: t.cursor_row == 55 and t.scroll_y > 35, "the row in sight")
+            t.scroll_to(y=5, animate=False)          # the person scrolls away, and the rows turn under the selection: the list stays where they are reading
+            await settle(pilot, 0.1)
+            w.desk.event(wid, w.win(wid)["frame"]["rev"], key="t")
+            await until(pilot, lambda: t.cursor_row == 54, "the rows turned")
+            await settle(pilot, 0.2)
+            assert t.scroll_y == 5
     run(go())
 
 
