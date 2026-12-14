@@ -510,6 +510,34 @@ def test_a_secret_that_was_first_seen_cut_off_is_still_hidden_whole(head, tail, 
     assert v.restore(out) == text and v.scrub(out) == out and v.scrub(text) == out
 
 
+@pytest.mark.parametrize("cut", range(1, 40, 6))
+def test_a_cut_piece_that_starts_before_the_key_hides_the_key_whole(cut):
+    """Cut early, `deploy:ghp_ab` is learned as one value; whole, the detectors find the key alone. Both overlap: one hole for the two."""
+    key, v = "ghp_" + _fake(36, string.ascii_letters + string.digits, "edge"), Vault(env={})
+    v.scrub("credentials=deploy:" + key[:cut])
+    text = f"credentials=deploy:{key} and again {key}."
+    out = v.scrub(text)
+    assert not [i for i in range(4, len(key) - 8) if key[i:i + 8] in out] and v.restore(out) == text and v.scrub(out) == out
+
+
+def test_what_overlaps_a_known_value_goes_with_it():
+    v = Vault(env={})
+    v.scrub("mail bob@corp.com")
+    assert "Zx81Qpw9" not in v.scrub("curl -u bob@corp.com:Zx81Qpw9 https://corp.com")
+    rest = _fake(24, string.ascii_letters + string.digits, "rest")
+    v = Vault(env={"MY_TOKEN": "Env81Value42"})
+    assert rest not in v.scrub("api_key=Env81Value42" + rest) and v.scrub("so Env81Value42, then").startswith("so [secret-")
+
+
+@pytest.mark.parametrize("word", ["tic4", "elephants"])
+def test_a_short_or_plain_value_that_overlaps_a_known_one_is_not_hidden_inside_other_words(word):
+    v = Vault(env={})
+    v.scrub(f"login bob@corp.com:{word}")
+    v.scrub("password=x9:" + word + "q")
+    out = v.scrub(f"curl -u bob@corp.com:{word} and statistic4s of elephantsized {word}x")
+    assert out.endswith(f" and statistic4s of elephantsized {word}x")
+
+
 def test_many_known_values_scrub_fast():
     n = S.MAX_SECRETS - 500
     v = Vault(env={})
