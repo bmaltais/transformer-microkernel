@@ -87,7 +87,7 @@ def test_facts_are_none_for_a_text_the_tool_must_not_see():
 # ---- the answer ---------------------------------------------------------------------------------------------------------------------
 
 def test_a_ghost_is_a_line_of_the_history_or_a_candidate_completed_and_nothing_else():
-    v = view(cands=["/home/"])
+    v = view([*HIST, "ls /h"], cands=["/home/"])
     assert bar.offer("ls /h", "ghost ls /home\n", v, {}).ghost == "ls /home"
     assert bar.offer("cat /ho", "ghost cat /home/\n", v, {}).ghost == "cat /home/"                  # a candidate of the host, put in the last word
     for bad in ("ghost ls /hub",                       # made up

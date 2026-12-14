@@ -23,7 +23,6 @@ from . import composer, dialect
 from .kernel import shell_segments
 from .runtime import Runtime
 from .security import Trust
-from .shell import sanitize
 from .uifiles import _File
 
 LAYER = Path(__file__).resolve().parent.parent / "layers" / "input_bar"
@@ -69,7 +68,7 @@ def clean(text: str) -> bool:
 def kind(line: str, view: View):
     """'command', 'english' or 'meta' for a line the bar may offer or name to the tool; None for one it never may: unclean, a paste or picture token, a secret,
     remember or forget, a `:` line that is not a harmless look, a command that removes, writes or builds (also after `!`)."""
-    if not clean(line) or line != sanitize(line) or composer.has_token(line) or DANGER.search(line) or view.secret(line):
+    if not clean(line) or composer.has_token(line) or DANGER.search(line) or view.secret(line):
         return None
     if line.startswith(":"):
         return "meta" if (line[1:].split() or [""])[0] in view.looks else None
@@ -80,7 +79,7 @@ def kind(line: str, view: View):
         return "english"
     for seg in shell_segments(intent.text) if intent.kind == "run" else ():
         parsed = dialect.kernel_parse(seg)      # the stages and redirects as Enter reads them; a line the kernel refuses is not offered either
-        if parsed is None or parsed[2] or any(stage[0] in NEVER for stage in parsed[0]):
+        if parsed is None or any(stage[0] in NEVER for stage in parsed[0]):
             return None
     return "command"
 

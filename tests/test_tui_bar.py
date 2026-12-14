@@ -131,6 +131,11 @@ def test_the_ghost_is_shown_only_for_one_typed_line_with_the_cursor_at_its_end()
             put(p, "ls /h", 2)
             await offer(pilot, app, "ls /h", "ls /home")
             assert p.suggestion == ""                                    # the cursor is not at the end
+            put(p, "ls /h", 0)
+            await pilot.press("shift+end")
+            assert p.selected_text == "ls /h" and p.cursor_position == 5
+            await offer(pilot, app, "ls /h", "ls /home")
+            assert p.suggestion == ""                                    # the whole text is selected, the cursor at its end
             put(p, "[Pasted text #1 +12 lines]")
             await offer(pilot, app, p.value, p.value + "x")
             assert p.suggestion == ""                                    # a token
@@ -156,6 +161,7 @@ def test_the_bar_is_not_asked_while_a_question_waits_or_the_text_is_not_a_line()
             assert set(asked) == {"ls"}
             app.asking = {"q": 1}
             put(prompt(app), "ls /")
+            await pilot.pause()
             put(prompt(app), "a\nb")
             await pilot.pause()
             assert set(asked) == {"ls"}
@@ -205,8 +211,8 @@ def test_tab_lists_the_options_in_the_order_the_bar_chose_and_the_rest_after_the
             await typed(pilot, app, "/h", tab=("/hub", "/home/b", "/nope"))
             await pilot.press("tab")
             assert "options: /hub  /home/b  /home/  /home/a" in shown(app)
-            await typed(pilot, app, "/h")
-            await offer(pilot, app, "/", tab=("/hub",))                      # an answer for another text is not used
+            await typed(pilot, app, "/h", tab=("/hub",))
+            await pilot.press("left")                                         # the answer was for "/h": Tab looks at "/" now
             await pilot.press("tab")
             assert shown(app).count("options: /home/  /home/a  /home/b  /hub") == 2
     run(go())
@@ -248,6 +254,9 @@ def test_quitting_closes_the_bar():
         async with session(BarCockpit()) as (_, pilot):
             await pilot.press("ctrl+d")
             await until(pilot, lambda: ScriptedBar.made[0].closed, "the bar to be closed")
+        async with session(BarCockpit()):                      # any other end of the screen
+            pass
+        assert ScriptedBar.made[1].closed
     run(go())
 
 
