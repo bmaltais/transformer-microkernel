@@ -172,6 +172,19 @@ def test_tiny_c_runtime_avoids_unlowerable_sign_idioms():
     assert len(checked) >= 10 and abi <= checked, abi - checked
 
 
+def test_kernel_has_no_shift_by_a_variable():
+    """clang folds a chain of compares (c == ' ' || c == '|' ...) into a bit test, 1 << c & mask. The lowering does a shift by a variable one bit a
+    round: about 1100 tokens for one character (it was a fifth of a shell session). An empty asm barrier between the compares stops the fold."""
+    from transformer_vm.compilation.decoder import decode
+
+    raw = open(os.path.join(os.path.dirname(KERNEL_BIN), "microkernel.wasm"), "rb").read()
+    mod, names = decode(raw), _wasm_names(raw)
+    nimp = sum(1 for imp in mod.imports if imp.kind == 0)
+    bad = [(names.get(fi + nimp, fi), j) for fi, func in enumerate(mod.functions) for j, x in enumerate(func.instructions)
+           if 0x74 <= x.opcode <= 0x76 and func.instructions[j - 1].opcode != 0x41]
+    assert not bad, bad
+
+
 def _wasm_names(raw):
     def leb(b, i):
         r = s = 0
