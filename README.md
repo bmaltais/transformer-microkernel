@@ -298,15 +298,15 @@ git pull && uv sync && ./build.sh
 
 ## Compile & Bake
 
-Run `./build.sh` to compile the C microkernel to `wasm32`, lower it into the 35-opcode `transformer-vm` program, bake the analytical weights, and build the native sparse C++ engine:
+Run `./build.sh` to compile the C microkernel to `wasm32`, lower it into a program of 37 operations, bake the analytical weights, and build the native sparse C++ engine:
 
 ```bash
 ./build.sh
 ```
 
-A clean build takes **~12 s** and produces:
+A build takes about 15 s, or about 25 s with the CUDA backend, and produces:
 
-- `build-out/microkernel.bin` — baked sparse transformer weights (~89 MB, gitignored)
+- `build-out/microkernel.bin` — baked sparse transformer weights (~220 MB, gitignored)
 - `build-out/tmk_engine` — native `-O3 -march=native` multi-core C++ inference engine
 - `build-out/bake_stats.json` — instruction count, sparsity, and weight footprint
 
