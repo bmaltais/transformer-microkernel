@@ -209,6 +209,22 @@ int wild(int argc, char **argv) {
     assert out(rt, "topwords /home/words.txt") == top_words(TEXT)    # an earlier tool still runs: the dispatch chain is whole
 
 
+# what tests/tc_tools/stores.c prints: the output of gcc on the same source
+STORES_OUT = ("6 4 6\n7 87 88 86\n2 7 7 9 2 2 102\nabbd\n100\n2 3 8 7\n3 9 5 18 0 12 180\nd`cf\n100 102\nzzxf\n4 8 9 18 7\n3333\n"
+              "121233mnof\n2521\n")
+
+
+def test_every_store_and_increment_form_runs_on_the_engine_as_in_c_and_the_frame_has_the_new_operations_only(rt):
+    """Stores use tool.store8 / tool.store (no call, no drop), a constant added to a local is local.addi, and an assignment used as a value
+    still gives its value."""
+    built(rt, "stores", source("stores"))
+    assert out(rt, "stores") == STORES_OUT
+    frame = next(t["frame"] for t in json.load(open(os.path.join(rt.live.out_dir, "ext_tools.json"))) if t["name"] == "stores")
+    assert "R1:tmk_sb" not in frame and "R1:tmk_sw" not in frame
+    ops = {ln.split()[0] for ln in frame.splitlines()[1:-1]}
+    assert {"e0", "e1", "e2"} <= ops and not ops & {"36", "3a", "3b", "ff"}      # local.addi, tool.store8, tool.store; no raw store, no output
+
+
 def test_primes_and_a_tool_in_the_old_style_still_build_and_run(rt):
     primes = """int primes() {
   int n = 2, d, p, c = 0;

@@ -178,6 +178,37 @@ def test_runtime_abi_stores_only_in_tool_ram_and_reads_safely(sess):
 
 
 @built
+def test_the_new_operations_run_and_a_store_outside_tool_ram_changes_nothing(sess):
+    """tool.store8 and tool.store write each byte inside tool RAM (a word across the end writes the bytes inside; tmk_sw drops it whole) and
+    nothing outside it; local.addi adds to a local."""
+    ks = _ksyms()
+    ram, size = ks["tool_ram"]
+    fdata, itab = ks["data"]["fdata"][0], ks["data"]["itab"][0]
+    src = [".tool newops",
+           f"i32.const {fdata + 32768}", "i32.const 85", "tool.store8 0",           # a file's data
+           f"i32.const {itab}", "i32.const 0x55555555", "tool.store 0",             # the inode table
+           f"i32.const {ram - 4}", "i32.const 0x55555555", "tool.store 0",          # just below tool RAM
+           f"i32.const {ram - 1}", "i32.const 0x55555555", "tool.store 0",          # one byte below, three inside
+           f"i32.const {ram + size}", "i32.const 85", "tool.store8 0",              # the first byte above it
+           f"i32.const {ram + size - 3}", "i32.const 0x55555555", "tool.store 0",   # a word across the end: three bytes inside
+           f"i32.const {ram + 16}", "i32.const 90", "tool.store8 0",                # inside
+           f"i32.const {ram + 16}", "i32.load8_u 0", "call tmk_putc",
+           f"i32.const {ram + size - 3}", "i32.load8_u 0", "call tmk_putc",
+           f"i32.const {ram + size - 4}", "i32.load8_u 0", "call tmk_puti",
+           f"i32.const {ram}", "i32.load8_u 0", "call tmk_puti",
+           "i32.const 7", "local.set 1", "local.addi 1,5", "local.addi 1,-2", "local.get 1", "call tmk_puti", "i32.const 10", "call tmk_putc",
+           "i32.const 0", "return"]
+    peeks = [(itab, 1280), (fdata + 32768, 64), (ram - 4, 4), (ram + size, 16)]
+
+    def snap():
+        return [sess.sh._meta(f"peek {a} {n}")["hex"] for a, n in peeks]
+    _tas(sess, "newops", src)
+    before = snap()
+    assert strip_echo(sess.run("newops")["stdout"]) == "ZU08510\n"   # Z; U at the end; 0 below it; 85 at the start (the word across the start wrote three bytes); 7 + 5 - 2
+    assert snap() == before
+
+
+@built
 def test_tmk_ram_of_all_tool_ram_costs_about_two_million_tokens(sess):
     """A compiled tool's first act may be to zero its RAM (tc does): 32768 words. Measured against the same tool zeroing nothing."""
     costs = {}

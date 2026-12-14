@@ -658,7 +658,8 @@ TEXT = b"the quick brown fox jumps over the lazy dog. The dog barks; the fox run
 GCC = pytest.mark.skipif(shutil.which("gcc") is None, reason="gcc not found")
 CASES = [  # (source, argv, stdin, files)
     (CORPUS_C1, ("x",), b"", None), (CORPUS_QUALS, ("x",), b"", None), (CORPUS_PEEP1, (), b"", None), (CORPUS_PEEP2, ("a", "b"), b"", None),
-    (CORPUS_TOPWORDS, ("t.txt",), b"", {"t.txt": TEXT}), (CORPUS_TOPWORDS, (), TEXT, None), (CORPUS_TOPWORDS, ("nofile",), b"", None)]
+    (CORPUS_TOPWORDS, ("t.txt",), b"", {"t.txt": TEXT}), (CORPUS_TOPWORDS, (), TEXT, None), (CORPUS_TOPWORDS, ("nofile",), b"", None),
+    (open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "tc_tools", "stores.c")).read(), (), b"", None)]   # every store and increment form
 
 
 @pytest.fixture(scope="module")

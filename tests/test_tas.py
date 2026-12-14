@@ -312,3 +312,122 @@ def test_a_tool_writes_files_when_its_frame_calls_what_opens_removes_makes_or_mo
                   {"kind": "tas", "frame": good.rsplit(" ", 1)[0] + " 1\n"}):                            # whatever cannot be read may do anything
         assert writes_files(entry), entry
     assert not writes_files({"kind": "tas", "frame": good})
+
+
+# ---- the verifier's rules, each with a hostile frame (model-free)
+KS = {"funcs": {"tmk_putc": {"pc": 1, "nparams": 1, "nresults": 0}, "tmk_mul": {"pc": 2, "nparams": 2, "nresults": 1},
+                "tmk_sb": {"pc": 3, "nparams": 2, "nresults": 1}, "tmk_argc": {"pc": 4, "nparams": 0, "nresults": 1},
+                "ext_dispatch": {"pc": 5, "nparams": 1, "nresults": 1}}}
+
+
+def _body(*items, typed=False):
+    """A frame as the verifier gets it, from items: 'op', ('op', imm), ('call', 'extern'), ('br' | 'br_if' | 'call', pc) with the target's
+    pc, 'ret' (a return of the function that starts at 0) or ('ret', start). Verified as a tool built by tc is, unless `typed`."""
+    from tmk.tas import verify_body
+
+    ins = []
+    for i, it in enumerate(items):
+        op, arg = (it, 0) if isinstance(it, str) else it
+        if op == "ret":
+            ins.append(("return", ~(i - (arg if isinstance(it, tuple) else 0)) & 0xFFFFFFFF, None))
+        elif op in ("br", "br_if", "call") and isinstance(arg, int) and isinstance(it, tuple):
+            ins.append((op, (arg - i - 1) & 0xFFFFFFFF, None))
+        elif op == "call":
+            ins.append((op, 0, arg))
+        else:
+            ins.append((op, arg, None))
+    return verify_body({"ins": ins}, KS, raw_stores=typed)
+
+
+C = "i32.const"
+
+
+@pytest.mark.parametrize("prog,why", [
+    (["local.set", C, "ret"], "takes 1 from a stack of 0"),                                       # pops below the frame
+    (["drop", C, "ret"], "takes 1 from a stack of 0"),
+    ([C, C, "i32.add", "i32.add", "ret"], "takes 2 from a stack of 1"),
+    ([C, ("br_if", 4), C, C, "ret"], "stack is 2 deep on one path to 4 and 0 on another"),         # unbalanced branches: one path is deeper
+    ([C, C, ("br_if", 4), C, "ret"], "stack is 2 deep on one path to 4 and 1 on another"),        # different depths at a join
+    ([C, ("br", 0), C, "ret"], "stack is 1 deep at the jump from 1 and 0 at 0"),                   # a loop that grows the stack
+    ([C, ("call", "tmk_mul"), "ret"], "takes 2 from a stack of 1"),                                # a call with too few arguments
+    ([("call", "tmk_putc"), C, "ret"], "takes 1 from a stack of 0"),
+    ([C, C, "ret"], "with 2 on the stack, not 1"),                                                 # a return with the wrong depth
+    ([C, "drop", C, "drop", "ret"], "with 0 on the stack, not 1"),
+    ([C, ("call", "tmk_putc"), C, ("call", "tmk_argc"), "ret"], "with 2 on the stack, not 1"),
+    ([C, ("call", "ext_dispatch"), "ret"], "unknown extern"),                                      # a call off the list
+    ([C, ("call", "tmk_nothing"), "ret"], "unknown extern"),
+    ([C, C, "i32.store", C, "ret"], "raw i32.store at 2"),                                         # raw stores
+    ([C, C, "i32.store8", C, "ret"], "raw i32.store8 at 2"),
+    ([C, C, "i32.store16", C, "ret"], "raw i32.store16 at 2"),
+    ([C, "output", C, "ret"], "output"),
+    ([("local.addi", 64 << 24 | 1), C, "ret"], "local 64 >= 64"),                                  # the packed index
+    ([("local.addi", 255 << 24), C, "ret"], "local 255 >= 64"),
+    ([C, ("local.set", 64), C, "ret"], "local 64 >= 64"),
+])
+def test_the_verifier_refuses_each_hostile_frame(prog, why):
+    with pytest.raises(ValueError, match=why):
+        _body(*prog)
+
+
+def test_the_verifier_accepts_what_is_balanced_and_what_the_old_tc_wrote():
+    assert _body(C, C, ("call", "tmk_mul"), "ret")
+    assert _body(C, C, ("call", "tmk_sb"), "ret")                                                  # a frame saved before tool.store: it calls tmk_sb
+    assert _body(C, C, "tool.store8", C, C, "tool.store", ("local.addi", 63 << 24 | 0xFFFFFF), C, "ret")
+    assert _body(C, ("br_if", 4), C, "drop", C, "ret")                                             # a branch over code: the same depth on both paths
+    assert _body(C, "ret", C, C, "ret")                                                            # code that nothing reaches is not counted
+
+
+def test_a_tool_typed_in_tas_may_still_store_raw_and_nothing_else_is_widened():
+    assert _body(C, C, "i32.store8", C, "ret", typed=True)
+    for prog, why in (([C, "output", C, "ret"], "output"), ([C, "i32.store", C, "ret"], "takes 2 from a stack of 1"),
+                      ([C, ("call", "ext_dispatch"), "ret"], "unknown extern"), ([C, ("br", 0), C, "ret"], "stack is")):
+        with pytest.raises(ValueError, match=why):
+            _body(*prog, typed=True)
+
+
+def test_an_internal_call_takes_the_parameters_its_callee_sets_first():
+    def callee(start):
+        return [("local.set", 3), ("local.set", 2), ("local.get", 2), ("ret", start)]
+    assert _body(C, C, ("call", 4), "ret", *callee(4))
+    with pytest.raises(ValueError, match="takes 2 from a stack of 1"):
+        _body(C, ("call", 3), "ret", *callee(3))
+    with pytest.raises(ValueError, match="takes 1 from a stack of 0"):   # the entry of a tool has no parameters to set
+        _body(("local.set", 2), C, "ret")
+
+
+def test_verify_append_refuses_a_packed_local_index_of_64_in_a_region_that_never_met_the_verifier():
+    base, ks = S.read_program(KERNEL_TXT), json.load(open(ksyms_path()))
+
+    def region(index):
+        return S._region(base, ks, b"zz", lambda t0: [S._ins("local.addi", index << 24 | 1), S._ins("i32.const", 0), S._ins("return", ~2 & 0xFFFFFFFF)])
+    assert S.verify_append(base, region(63))
+    with pytest.raises(RuntimeError, match="local 64 >= 64"):
+        S.verify_append(base, region(64))
+
+
+def _assemble(sources):
+    """tas on the engine for each source (lines); the text it printed: a frame, or its error."""
+    from tmk.runner import run_engine
+
+    scripts = ["".join('echo "%s" %s a.s\n' % (ln, ">" if i == 0 else ">>") for i, ln in enumerate(src)) + "tas a.s\n" for src in sources]
+    res, _ = run_engine(scripts, jobs=3)
+    return [r["stdout"].replace("\x1e", "").split("$ tas a.s\n")[-1] for r in res]
+
+
+def _addi(index, k):
+    """The frame line of local.addi INDEX,K: the constant in bytes 0 to 2, the index in byte 3."""
+    return "e0 " + ((k & 0xFFFFFF) | index << 24).to_bytes(4, "little").hex()
+
+
+def test_tas_assembles_local_addi_and_the_tool_stores_and_refuses_what_does_not_fit():
+    tail = ["i32.const 0", "return"]
+    good = [(f"local.addi {i},{k}", _addi(i, k)) for i, k in ((3, 1), (3, -1), (0, 0), (63, 8388607), (2, -8388608), (7, 0x10), (5, -16))]
+    bad = ["local.addi 64,1", "local.addi 3,8388608", "local.addi 3,-8388609", "local.addi 3", "local.addi 3,", "local.addi ,1", "local.addi", "local.addi -1,1", "local.addi x,1",
+           "tool.store8 x"]
+    outs = _assemble([[".tool t", line, *tail] for line, _ in good] + [[".tool t", ".func f", "tool.store8 0", "tool.store 7", "return", *tail]] + [[".tool t", b, *tail] for b in bad])
+    for (line, want), got in zip(good, outs):
+        assert got.startswith("TMKS1 t 3 0\n" + want + "\n"), (line, got)
+    stores = outs[len(good)]
+    assert stores.startswith("TMKS1 t 5 0\ne1 00000000\ne2 07000000\n"), stores
+    for b, got in zip(bad, outs[len(good) + 1:]):
+        assert got.startswith("tas: line 2: bad arg"), (b, got)
