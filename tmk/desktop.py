@@ -4,7 +4,7 @@ send what the user did. The host knows how to run and draw *an* app, never *whic
 
 A window is an app (an `apps.Instance`) or a card (a drawn UI1 payload or a pin, whose callbacks go through `Cockpit.ui_event`). At most
 MAX_WINDOWS are open and an app opens once (asking again raises it). Messages go to the subscribers, from whatever thread caused them, and a
-subscriber must not block: open (a window dict, also when an open window is asked for again), frame, close, config, look, note. A frame is sent
+subscriber must not block: open (a window dict, also when an open window is asked for again), frame, close, config, look, note, busy. A frame is sent
 only when its `rev` changed; a client ignores a frame older than the one it holds. `open`, `config` and `look` carry a `gen`, and so does `snapshot()`: a client
 ignores one of these messages whose gen is not above the snapshot's, nor above the newest it has seen.
 
