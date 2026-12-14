@@ -243,6 +243,15 @@ def test_web_text_read_in_the_same_turn_is_still_held_and_the_brain_is_not_asked
     assert ck.submit("summarise it")["ok"] and "rm victim" not in rt.calls and held(ck) and len(brain.calls) == 2 and len(brain.replies) == 1
 
 
+def test_forget_takes_the_forgotten_text_out_of_the_ask_events_of_the_security_window_too(make):
+    ck, _rt, _brain = tainted(make, evil("rm zanzibarsecret"), memory=True)
+    ck.submit(":remember my project is zanzibarsecret")
+    ck.submit("summarise it")
+    assert any(e["type"] == "ask" and "zanzibarsecret" in str(e) for e in ck.events())
+    ck.submit(":forget my project is zanzibarsecret")
+    assert not [e for e in ck.events() if e["type"] == "ask" and "zanzibarsecret" in str(e)]
+
+
 def test_a_page_in_the_recent_turns_together_with_a_page_of_this_turn_is_one_hold_not_a_second_ask(make):
     ck, rt, brain = tainted(make, reply(say="read it"), more(fetch()), evil(), evil("rm again"))
     ck.submit("summarise http://example.com/p")

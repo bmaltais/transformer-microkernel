@@ -1455,7 +1455,8 @@ class Cockpit:
             for e in [e for e in self._events if e.get("view") in ("memory", "reflexes")]:     # tables that list the facts and lines whole
                 self._uis.pop(e["ui"], None)
             kept = [e for e in self._events if not (shares(e.get("text")) or shares(e.get("cmd")) or e.get("view") in ("memory", "reflexes")
-                                                      or (e["type"] == "ui" and drawn(e.get("payload"))))]
+                                                      or (e["type"] == "ui" and drawn(e.get("payload")))
+                                                      or (e["type"] == "ask" and drawn([e.get("why"), e.get("brief"), e.get("details")])))]
             self._events.clear()
             self._events.extend(kept)
             for ui in [u for u, p in self._uis.items() if drawn(p)]:
