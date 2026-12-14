@@ -159,6 +159,7 @@ table.data td.long { white-space: normal; min-width: 20ch; overflow-wrap: anywhe
 table.data tr.click { cursor: pointer; }
 table.data tr.click:hover, table.data tr.click:focus-visible { background: var(--chip); }
 table.data tr.sel td { background: color-mix(in srgb, var(--accent) 18%, var(--panel)); font-weight: 600; }      /* the selected row: a tint of the accent, bold, a bar at its left */
+table.data tr.sel.click:hover td { background: color-mix(in srgb, var(--accent) 28%, var(--panel)); }
 table.data tr.sel td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 .textblock { white-space: pre-wrap; overflow-wrap: anywhere; }
 

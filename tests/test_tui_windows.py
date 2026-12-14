@@ -855,7 +855,7 @@ def test_the_tables_of_a_window_run_on_the_clicks_their_keys_and_their_highlight
                 assert len(log()) == n, log()
             await click(a, 1)                                         # one click: select, and the cursor is there
             await got(1, "the select")
-            assert log() == [["sel", "y", "Y"]] and a.cursor_row == 1 and rows(a) == ["Y", "X"]      # the click put y first
+            assert log() == [["sel", "y", "Y"]] and a.cursor_row == 0 and rows(a) == ["Y", "X"]      # the click put y first, and the cursor went with it
             await click(a, 1)                                         # a double-click on row 1 (x): the first click selects x, which turns the rows ...
             await got(2, "the first click")
             await until(pilot, lambda: rows(a) == ["X", "Y"], "the rows turned")
@@ -966,4 +966,39 @@ def test_a_card_table_with_activate_runs_on_the_clicks_it_says():
             await pilot.click(two, offset=(2, 2), times=2)
             await until(pilot, lambda: len(fired) == 2, "two clicks")
             assert fired[1] == (1, "b")
+    run(go())
+
+
+def test_rows_that_turn_round_under_a_selection_leave_the_cursor_where_the_person_took_it_and_a_second_click_on_another_table_is_nobodys(world):
+    w = world()
+    on = lambda tag: {"on": tag, "with": ["=id"]}
+    w.ui.put_app("live", {"title": "Live", "state": {"sel": "a", "log": [], "r": [{"id": x, "cells": [x]} for x in "abcd"]},
+                          "on": {"turn": {"do": [{"set": {"r": "=slice(r, 1, 4) + [r[0]]"}}]}, "sel": {"args": ["id"], "do": [{"set": {"sel": "=id"}}]},
+                                 "open": {"args": ["id"], "do": [{"set": {"log": "=push(log, id, 9)"}}]}}, "keys": {"t": ["turn"]},
+                          "view": [{"type": "table", "columns": ["n"], "rows": "=r", "selected": "=sel", "on_select": on("sel"), "on_open": on("open")}]}, "user")
+    wid = w.desk.open("live")
+    state = lambda: w.desk._wins[wid].inst.state
+
+    async def go():
+        async with desktop(w) as (app, pilot):
+            t = pane(app, "live").query_one(tui_blocks.Rows)
+
+            async def turn():
+                first = str(t.get_row_at(0)[0])
+                w.desk.event(wid, w.win(wid)["frame"]["rev"], key="t")
+                await until(pilot, lambda: str(t.get_row_at(0)[0]) != first, "the rows turned")
+            await turn()
+            assert t.b["selected"] == 3 and t.cursor_row == 3          # the cursor was on the selected row: it goes with it
+            t.focus()
+            t.move_cursor(row=1)
+            await turn()
+            assert t.b["selected"] == 2 and t.cursor_row == 1          # the person took it elsewhere: it stays there
+            at = t.b["ids"][1]
+            await pilot.press("enter")
+            await until(pilot, lambda: state()["log"], "the open")
+            assert state()["log"] == [at] and at != "a"
+            t.seen = None          # the first click of this pair was on something that is gone
+            t.post_message(events.Click(t, 2, 1, 0, 0, 1, False, False, False, style=Style.from_meta({"row": 0, "column": 0}), chain=2))
+            await settle(pilot, 0.2)
+            assert state()["log"] == [at] and state()["sel"] == "a"
     run(go())

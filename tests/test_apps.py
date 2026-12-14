@@ -1201,13 +1201,27 @@ def test_a_table_with_ids_and_a_selected_row_is_checked_and_its_frame_keeps_the_
             validate_payload({"title": "T", "blocks": [{**new, **bad}]}, app=True)
 
 
-def test_a_payload_may_use_activate_but_not_the_keys_of_apps():
+def test_a_payload_may_use_activate_and_loses_the_keys_that_only_an_app_has():
     card = {"type": "table", "columns": ["a"], "rows": [[1]], "on_row": {"run": "ls"}}
     validate_payload({"title": "T", "blocks": [{**card, "activate": "double"}]})
-    for extra, why in [({"on_select": {"run": "ls"}}, "for apps, not for a payload"), ({"selected": 0}, "for apps"), ({"ids": [1]}, "for apps"), ({"on_open": {"run": "ls"}}, "for apps"),
-                       ({"activate": "often"}, 'activate is "click" or "double"'), ({"activate": None}, 'activate is "click" or "double"'), ({"on_row": None, "activate": "click"}, "needs on_row")]:
+    stray = {"on_select": {"run": "ls"}, "on_open": 5, "selected": 0, "ids": "x"}          # a UI of before that happens to have them is shown as it was, without them
+    assert validate_payload({"title": "T", "blocks": [{**card, **stray}]})["blocks"] == [card]
+    for extra, why in [({"activate": "often"}, 'activate is "click" or "double"'), ({"activate": None}, 'activate is "click" or "double"'),
+                       ({"on_row": None, "activate": "click"}, "needs on_row")]:
         with pytest.raises(Exception, match=re.escape(why)):
-            validate_payload({"title": "T", "blocks": [{**card, "on_row": None, **extra} if "on_row" not in extra else {**card, **extra}]})
+            validate_payload({"title": "T", "blocks": [{**card, **extra}]})
+
+
+def test_a_row_or_the_cells_of_a_row_may_be_an_each_like_any_other_list():
+    def shown(rows):
+        d = app(state={"m": [[1, 2], [3, 4]]}, view=[{"type": "table", "columns": ["a", "b"], "rows": rows}])
+        assert trial(d) == []
+        b = Instance("x", d).frame()["blocks"][0]
+        return b["rows"], b.get("ids")
+    twice = {"each": "=it", "item": "=it*2"}
+    assert shown({"each": "=m", "item": twice}) == ([[2, 4], [6, 8]], None)
+    assert shown([{"each": "=m[0]", "item": "=it"}]) == ([[1, 2]], None)
+    assert shown({"each": "=m", "item": {"id": "=i", "cells": twice}}) == ([[2, 4], [6, 8]], [0, 1])
 
 
 def test_a_table_event_hands_over_the_id_picks_the_callback_by_the_open_flag_and_uses_the_frame_the_client_saw():
@@ -1245,6 +1259,7 @@ def test_selected_is_an_id_or_an_index_and_the_first_match_wins():
     assert "not a list or an object" in at([1], ids) and "not a list or an object" in at({"a": 1}, ids)
     assert "list of cells or" in at("a", [{"id": 1, "cells": ["x"], "more": 1}]) and "list of cells or" in at("a", [{"id": [1], "cells": []}])
     assert at("a", [{"id": None, "cells": ["x"]}, {"id": "a", "cells": ["y"]}]) == 1          # a source with no value yet: a row with no id, not a blank window
+    assert at(1, [{"id": None, "cells": ["x"]}, {"id": None, "cells": ["y"]}]) is None          # nor does an id fall back to a position while the ids are missing
 
 
 def test_the_trial_fires_on_row_on_select_and_on_open_of_every_table_and_a_table_that_fails_is_reported(monkeypatch):

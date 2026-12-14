@@ -394,7 +394,7 @@ class Rows(DataTable):
     `activate`, `on_select` or `on_open` (new-style, as in the browser) fires on the clicks: the first click of a chain runs the one-click callback
     (on_select, or on_row when activate is "click"), the second runs the double-click one (on_open, or on_row when it is "double") for the row the first
     click was on, with the rev the first click saw; Enter runs on_open if there is one, else the one-click callback, and Space the other way round.
-    The row `selected` is drawn in bold accent ink (underlined too when the look has no accent), and the cursor goes to it when it changes. A new block
+    The row `selected` is drawn in bold accent ink (underlined too when the look has no accent), and the cursor goes to it when another row is selected. A new block
     of the same columns refills the table and keeps the cursor row and the scroll position. `rev_of()` is the rev of the frame shown (set by a window)."""
     btype = "table"
 
@@ -434,16 +434,24 @@ class Rows(DataTable):
         if b != self.b:
             self.reload(b)
 
+    @staticmethod
+    def chosen(b):
+        """What is selected, wherever its row is now: the id, or the index when the rows have no ids."""
+        at = b.get("selected")
+        return b["ids"][at] if at is not None and b.get("ids") else at
+
     def reload(self, b):
-        row, top, was = self.cursor_row, self.scroll_y, self.b.get("selected")
+        row, top, was, at = self.cursor_row, self.scroll_y, self.b.get("selected"), b.get("selected")
+        other = self.chosen(b) != self.chosen(self.b)
         self.b = b
         self.clear()
         self.fill(b)
         if b["rows"]:
             self.move_cursor(row=min(row, len(b["rows"]) - 1), animate=False)
         self.scroll_to(y=top, animate=False)
-        if b.get("selected") not in (None, was):      # another row is selected: the cursor goes there, or two rows look current
-            self.move_cursor(row=b["selected"], scroll=False)      # (its own scroll goes to the old row first; the cursor scrolls to the new one if it is out of sight)
+        if at is not None and (other or row == was):      # another row is selected, or the cursor was on it and it moved: the cursor goes there. A cursor
+            # that the person took elsewhere stays when the rows only turn round
+            self.move_cursor(row=at, scroll=False)      # (its own scroll goes to the old row first; the cursor scrolls to the new one if it is out of sight)
 
     def set_roomy(self, roomy: bool):
         self.roomy = roomy
@@ -477,10 +485,10 @@ class Rows(DataTable):
         self.move_cursor(row=i, scroll=False)      # the row is in sight: the list stays where it is under the pointer
         one, two = "on_select" in self.b or self.b.get("activate") == "click", "on_open" in self.b or self.b.get("activate") == "double"
         seen, self.seen = self.seen, None
-        if event.chain == 2 and seen and time.monotonic() - seen[3] < 1:      # the row the person first pointed at, on the frame they saw
-            if two:
+        if event.chain == 2:      # the row the person first pointed at, on the frame they saw; nothing when the first click was not on this table
+            if two and seen and time.monotonic() - seen[3] < 1:
                 self.activate(seen[0], True, seen[2], seen[1])
-        elif event.chain <= 2:
+        elif event.chain < 2:
             self.seen = (i, self.b["rows"][i], self.rev_of(), time.monotonic())
             if one:
                 self.activate(i, False)

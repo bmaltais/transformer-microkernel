@@ -515,8 +515,9 @@ function table(b, onRow, opt = {}) {
       if (!fresh()) return go(tr._r, tr._k);
       const one = !!b.on_select || b.activate === "click", two = !!b.on_open || b.activate === "double", was = seen;
       seen = null;
-      if (e.detail === 2 && was && Date.now() - was.t < 1000) { if (two) go(was.r, was.k, { open: true, rev: was.rev }); }      // the row first pointed at, on the frame seen then
-      else if (e.detail <= 2) {
+      if (e.detail === 2) {      // the row first pointed at, on the frame seen then; nothing when the first click was not on this table
+        if (two && was && Date.now() - was.t < 1000) go(was.r, was.k, { open: true, rev: was.rev });
+      } else if (e.detail < 2) {
         seen = { r: tr._r, k: tr._k, rev: opt.rev && opt.rev(), t: Date.now() };
         if (one) go(tr._r, tr._k, { open: false, rev: seen.rev });
       }

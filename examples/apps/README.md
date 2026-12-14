@@ -210,12 +210,12 @@ What a click does is told by one of two pairs, never both (the app is refused wi
 | `on_row` alone | `on_row` in the browser; a second click on the same row in the terminal | | `on_row` | `on_row` in the browser only |
 
 A double-click is two clicks in a row on the same table. With `on_select` and `on_open` the first click runs `on_select` at once and the second `on_open`, **for the row that was first
-pointed at**, even when `on_select` has already changed the rows. A second click that has no `on_open` (or `activate = "click"`) does nothing, and so does a third. **A table with
+pointed at**, even when `on_select` has already changed the rows (if it took so many away that the second click lands outside the table, nothing opens). A second click that has no `on_open` (or `activate = "click"`) does nothing, and so does a third. **A table with
 only `on_row` needs two clicks in the terminal and one in the browser: write `activate` to make them the same.** In the terminal Space does something only in a table written with `activate`, `on_select` or `on_open`.
 
 `selected = "=sel"` highlights a row in both frontends: bold text in the accent colour in the terminal (bold and underlined when the terminal has no theme), a tint of the accent and a bar at
-its left in the browser. The value is the id of the row (the first row with that id; the position of the row when no row has an id), `None` or an id nobody has selects nothing, and a list is an error.
-A number never matches `true`. In the terminal the cursor goes to the selected row when it changes. A table with no `selected` looks as it did before.
+its left in the browser. The value is the id of the row (the first row with that id; the position of the row when every row is a plain list), `None` or an id nobody has selects nothing, and a list is an error.
+A number never matches `true`. In the terminal the cursor goes to the selected row when another one is selected. A table with no `selected` looks as it did before.
 
 ## Permissions
 

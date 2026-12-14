@@ -20,7 +20,7 @@ name values as {field}; a table row gives {0}, {1}, ... and {column}. resolve_ca
 A table's "activate" (with on_row) says how many clicks run it, in both frontends: "click" one, "double" two; without it a click runs it in the browser and a second
 click on the same row does in the terminal. An app's table also has on_select (one click) and on_open (double-click or Enter) instead of on_row, rows that are
 {"id", "cells"} (the id is never drawn), and "selected" (the id of the row to highlight): see tmk/apps.py. Its frame carries "ids" (one per row, None where a row
-has none) and "selected" (the row's index), and a payload may carry none of the four.
+has none) and "selected" (the row's index), and a payload loses any of the four it has.
 
 A tool prints a payload as one line: "UI1 " + JSON (find_payload)."""
 
@@ -122,8 +122,10 @@ def _block(b, i, app=False):
         _need(_strs(cols) and cols, f"{w}: columns must be a list of strings")
         _need(isinstance(rows, list) and len(rows) <= MAX_ROWS, f"{w}: rows must be a list of at most {MAX_ROWS}")
         _need(all(isinstance(r, list) and len(r) == len(cols) and all(map(_scalar, r)) for r in rows), f"{w}: every row needs {len(cols)} scalars")
+        if not app:      # these mean something in the frame of an app only; a payload that has them is shown without, as it always was
+            for k in ("on_select", "on_open", "selected", "ids"):
+                b.pop(k, None)
         table_keys(b, w)
-        _need(app or all(b.get(k) is None for k in ("on_select", "on_open", "selected", "ids")), f"{w}: on_select, on_open, selected and ids are for apps, not for a payload")
         for k in ("on_row", "on_select", "on_open"):
             if b.get(k) is not None:
                 _callback(b[k], w, app)
@@ -166,7 +168,7 @@ def _block(b, i, app=False):
 
 
 def validate_payload(p, app=False) -> dict:
-    """Returns the payload unchanged, or raises UIError. app=True is the frame of an app (tmk/apps.py): its callbacks are {"on", "with"}
+    """Returns the payload (a table of a payload without the keys that only an app's has), or raises UIError. app=True is the frame of an app (tmk/apps.py): its callbacks are {"on", "with"}
     (a handler of the app) instead of run/ask, every block carries its template "id", and html is refused."""
     _need(isinstance(p, dict), "payload must be an object")
     _need(isinstance(p.get("title"), str) and 0 < len(p["title"]) <= 80, "title must be 1 to 80 characters")

@@ -23,7 +23,7 @@ View: a list of blocks of ui_schema (not html), any value may be an expression; 
   A table: {"columns", "rows", "on_row"?, "activate"?: "click"|"double", "on_select"?, "on_open"?, "selected"?}. A row is a list of cells or {"id": number|text,
   "cells": [cells]}: the id is never drawn. on_row runs on a click in the browser and on a second click on the row in the terminal, unless "activate" says "click"
   (one) or "double" (two) for both. on_select (one click, Space) and on_open (double-click, Enter) take its place and are refused beside on_row. "selected" is the
-  id of the row to highlight (its index when no row has an id; None or no match: none; a list is an error). Both frontends send only the row's index, the
+  id of the row to highlight (its index when every row is a plain list; None or no match: none; a list is an error). Both frontends send only the row's index, the
   frame's rev and whether it is a double-click (`open`): the id and the cells come from our copy of that frame.
 A frame is {"title", "blocks" (each with "id": its place in the view), "keys", "error", "rev"}; the last 8 are kept and an event on an older one is ignored.
 A table of a frame keeps rows as cell lists, and adds "ids" (one per row, None where it has none) when a row has an id and "selected" (an index) when one is.
@@ -314,11 +314,11 @@ class _Check:
         rows = b.get("rows")
         each = isinstance(rows, dict) and "each" in rows
         for where, r in [(f"{w}.rows.item", rows.get("item"))] if each else [(f"{w}.rows[{n}]", r) for n, r in enumerate(rows if isinstance(rows, list) else [])]:
-            if isinstance(r, dict):
+            if isinstance(r, dict) and "each" not in r:      # (an each makes a list: here a row of cells)
                 _only(r, {"id", "cells"}, where, ("id", "cells"))
                 if not (is_expr(r["id"]) or isinstance(r["id"], (str, int, float, bool))):
                     _fail(where, "id is a number or text")
-                if not (isinstance(r["cells"], list) or is_expr(r["cells"])):
+                if not (isinstance(r["cells"], list) or is_expr(r["cells"]) or isinstance(r["cells"], dict) and "each" in r["cells"]):
                     _fail(where, "cells is a list")
 
     def keys(self):
@@ -403,13 +403,14 @@ def _clean(v, left, d=0):
 
 def _rows(out, fuel):
     """A rendered table as a frame carries it: `rows` as cell lists, `ids` beside them when a row has an id (None for one that has none), `selected` as the
-    index of the first row whose id (its position when no row has an id) is the value of `selected` (a bool never equals a number), and no key when none is.
+    index of the first row whose id (its position when every row is a plain list) is the value of `selected` (a bool never equals a number), and no key when none is.
     A row object that is not {"id", "cells"} or a `selected` that is a list is a UIError: the frame is not drawn, and a trial reports it."""
     rows, sel = out["rows"], out.pop("selected", None)
     fuel.spend(len(rows) // 8 + 1)
-    ids, cells = [], []
+    ids, cells, objects = [], [], False
     for n, r in enumerate(rows):
         if isinstance(r, dict):
+            objects = True
             if set(r) != {"id", "cells"} or not isinstance(r["cells"], list) or isinstance(r["id"], (list, dict)):
                 raise ui_schema.UIError(f'row {n} of a table is a list of cells or {{"id": number or text, "cells": [cells]}}')
             r, i = r["cells"], r["id"]
@@ -423,7 +424,7 @@ def _rows(out, fuel):
     if isinstance(sel, (list, dict)):
         raise ui_schema.UIError("selected is the id of a row or its position, not a list or an object")
     if sel is not None:
-        keys = out.get("ids") or range(len(cells))
+        keys = ids if objects else range(len(cells))
         fuel.spend(len(cells) // 8 + sum(len(k) // 64 for k in keys if isinstance(k, str)) + len(str(sel)) // 64)
         at = next((n for n, k in enumerate(keys) if k == sel and isinstance(k, bool) == isinstance(sel, bool)), None)
         if at is not None:
@@ -976,7 +977,7 @@ Steps: {"set": {var: value|"=expr"}} (declared state only) | {"if": "=expr", "th
 {"ask": "text {var}", "into": var} a question of its own: the brain's last say, which may fetch a page, goes to var, then ready runs; this is how an app shows something from the web in its window (ask for the form: "the number only") | {"open": app} | {"close": true}. tick and start (runs at open) may only set, if and run with into; ready only set and if. {var} is state or an argument, without shell characters.
 View blocks are those of UI above, never html, with expressions in any value; "show": "=expr" hides one. {"each": "=list", "item": template} (it, i) stands only where a list is expected inside a block (its items or rows), never as a block of the view. Callbacks are
 {"on": handler, "with": [values]}; a table's on_row, on_select and on_open see row, i, id and now, a form's submit its field names. A field with no "value" is empty again once the app took the form without an error.
-A table's row is a list of cells or {"id": x, "cells": [...]} (the id is never shown); "selected": "=id" highlights that row (an index when no row has an id). on_row runs on one click in the browser but two in the terminal: write "activate": "click" or "double" to have both the same. For a click to select and a double-click or Enter to open, give on_select and on_open instead of on_row.
+A table's row is a list of cells or {"id": x, "cells": [...]} (the id is never shown); "selected": "=id" highlights that row (an index when the rows are plain lists). on_row runs on one click in the browser but two in the terminal: write "activate": "click" or "double" to have both the same. For a click to select and a double-click or Enter to open, give on_select and on_open instead of on_row.
 Sources, bound by name in "data": host.cpu {total,cores,load,freq,name} host.mem {total,used,available,percent,swap_total,swap_used,swap_percent} host.disk {total,used,percent,read,write}
 host.net {up,down,sent,received} host.procs [[pid,name,cpu,rss]] host.gpu {name,percent,mem_used,mem_total,temp,power} host.info {name,system,uptime} tmk.telemetry tmk.stats; any value may be None.
 An app that binds host.* can neither ask nor run a visible line. Example (valid):

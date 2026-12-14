@@ -215,7 +215,7 @@ view, a little state and what each click or key does. Three ship with tmk-os and
   F2, F4, F7, F8 and F9 are taken (and not from the browser: F7 does not start caret browsing); F1, F3, F5, F6 and F10 to F12 stay the browser's. F7 pressed in
   the prompt opens the app or moves the focus into it, and closes it only when pressed inside it.
 - **Tables:** a row of an app's table can be a list of cells or `{"id": ..., "cells": [...]}`: the id is never drawn, and a callback gets it as `id` (so it never parses text). `selected` (an
-  id, or an index when no row has an id) highlights a row in both frontends. `on_select` runs on one click (and Space), `on_open` on a double-click (and Enter); `on_row` alone runs on one click in
+  id, or an index when the rows are plain lists) highlights a row in both frontends. `on_select` runs on one click (and Space), `on_open` on a double-click (and Enter); `on_row` alone runs on one click in
   the browser but a second click on the same row in the terminal, so write `"activate": "click"` or `"double"` to make them the same. See [`examples/apps/books`](examples/apps/books).
 - **Keys in the terminal:** click or Ctrl+N to focus a window, drag its title to move it, its bottom-right corner to resize it. While a window has
   the focus: Ctrl+Left and Ctrl+Right snap it to a half, Ctrl+Up maximizes, Ctrl+Down restores and then minimizes, Ctrl+T tiles every window,

@@ -815,6 +815,10 @@ def test_the_tables_of_a_window_run_on_the_clicks_their_keys_and_their_highlight
     got(n + 1, "activate click")
     click(2, 1, 2)
     got(n + 2, "the second click of a click table")
+    r = page.rect(row(2, 0), 0)                                           # the second click of a pair whose first was on something else is nobody's
+    for kind in ("mousePressed", "mouseReleased"):
+        page.call("Input.dispatchMouseEvent", type=kind, x=r["cx"], y=r["cy"], button="left", clickCount=2)
+    got(n + 2, "a second click with no first")
     click(3, 0)                                                           # activate double: one click does nothing, two run it
     settle(page, 200)
     assert len(log()) == n + 2
