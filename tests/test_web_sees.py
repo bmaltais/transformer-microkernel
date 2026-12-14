@@ -23,7 +23,8 @@ APPS = {
     "wraps": ((420, 300), [{"type": "text", "text": "a long line of words that wraps in the window and does not run out of it " * 3}], False),
     "cells": ((420, 300), [{"type": "text", "text": "▀▄" * 40}], True),                                  # a picture row of 80 columns in a body of 47
     "scrolls": ((700, 300), [{"type": "pane", "span": 12}, TABLE], False),                             # a column's table scrolls by itself
-    "column": ((700, 300), [TABLE], True),                                                             # in one column the window does
+    "column": ((700, 300), [TABLE], False),                                                            # in one column the window scrolls, but a table is never out itself
+    "below": ((700, 300), [TABLE, {"type": "text", "text": "end"}], True),                              # what comes below a long table is out
     "panes": ((700, 300), [{"type": "pane", "span": 6}, {"type": "text", "text": "left"}, {"type": "pane", "span": 6}, {"type": "text", "text": "right"}], False),
 }
 GROW = {"title": "Grow", "window": {"w": 420, "h": 300}, "state": {"more": ""}, "on": {"grow": {"do": [{"set": {"more": "\n".join(["x"] * 40)}}]}},
@@ -53,12 +54,13 @@ def test_the_page_says_what_a_person_sees_there_in_the_words_of_the_terminal(sit
     for name, (_, _, sees) in APPS.items():
         report = newer(w, name, None)
         said = uifiles.problems(report)
-        assert bool(said) == sees == scrolls(page, wins[name]), (name, said)
+        assert bool(said) == sees == (scrolls(page, wins[name]) != (name == "column")), (name, said)
     got = {name: w.desk.seen(name)[0] for name in APPS}
     assert [x.split(": ", 1)[1] for x in uifiles.problems(got["cells"])] == ["33 columns cut off"]      # 80 columns in 47
-    assert uifiles.problems(got["column"]) == [f"view.0: {got['column']['blocks'][0]['out']} of {got['column']['blocks'][0]['h']} rows out of sight"]
+    assert uifiles.problems(got["column"]) == [] and got["column"]["need"] == got["column"]["rows"]      # (the terminal says the same of a table: it scrolls itself)
     assert got["tall"]["need"] > got["tall"]["rows"] and "rows out of sight" in uifiles.problems(got["tall"])[0]
-    assert got["column"]["blocks"][0]["out"] > 30 and got["scrolls"]["blocks"][0]["out"] == 0 and got["scrolls"]["blocks"][0]["h"] >= got["scrolls"]["rows"]      # the window scrolls, or the table does
+    assert got["column"]["blocks"][0]["out"] == got["scrolls"]["blocks"][0]["out"] == 0
+    assert uifiles.problems(got["below"]) == ["view.1: 1 of 1 rows out of sight"]
     assert [(b["type"], b["x"]) for b in got["panes"]["blocks"]] == [("text", 0), ("text", 40)] and got["panes"]["cols"] == 80      # two columns, the types the frame's own
     lines = page.eval(f"(() => {{ const r = document.createRange(); r.selectNodeContents(document.querySelector('.win[data-win={wins['label']}] .buttons button')); return r.getClientRects().length; }})()")
     assert lines > 1      # the label wraps in its tile: none of it is cut

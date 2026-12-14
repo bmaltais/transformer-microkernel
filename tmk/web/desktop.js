@@ -516,8 +516,7 @@ const desk = (() => {
     });
   }
 
-  // How the window was drawn (`Pane.facts`): each block's place and size in characters of `room` (nearest), the rows of it below the room (none for a table or tree with a
-  // `max-height`: it scrolls by itself) and the columns past the room's edge. Pixels decide: a block that ends within half a pixel of the body's end fits, one past it is at
+  // How the window was drawn (`Pane.facts`): each block's place and size in characters of `room` (nearest), the rows of it below the room (none for a table or tree: it scrolls by itself) and the columns past the room's edge. Pixels decide: a block that ends within half a pixel of the body's end fits, one past it is at
   // least one row out, so rounding never turns a fit into a fault or back. Null while a block is not laid out: no report is no "it fits".
   function drawn(w) {
     const m = room(w), g = w.grid.getBoundingClientRect(), blocks = [], rows = (px) => Math.round(px / m.line);
@@ -527,9 +526,10 @@ const desk = (() => {
       const el = (w.views.get(b.id) || {}).el, r = el && el.getBoundingClientRect();
       if (!r || r.width <= 0) return null;
       const cs = getComputedStyle(el), flat = cs.overflowX === "visible", y = rows(r.top - g.top), h = Math.max(rows(r.height), 1);
-      const end = r.bottom - g.top <= m.height + 0.5 ? Math.min(y + h, m.rows) : Math.max(y + h, m.rows + 1), x = Math.floor((r.left - g.left) / m.ch + 1e-6);
+      const own = b.type === "table" || b.type === "tree";                       // (it scrolls by itself, as in the terminal: what is below it is out, it is not)
+      const end = own || r.bottom - g.top <= m.height + 0.5 ? Math.min(y + h, m.rows) : Math.max(y + h, m.rows + 1), x = Math.floor((r.left - g.left) / m.ch + 1e-6);
       const right = r.left + (flat ? Math.max(el.scrollWidth, el.offsetWidth) : el.offsetWidth);      // (a table scrolls sideways by itself, a picture row runs out)
-      blocks.push({ id: b.id, x, y, w: Math.floor(r.width / m.ch + 1e-6), h: Math.max(end - y, 0), out: cs.maxHeight !== "none" ? 0 : Math.max(Math.min(end - y, end - m.rows), 0),
+      blocks.push({ id: b.id, x, y, w: Math.floor(r.width / m.ch + 1e-6), h: Math.max(end - y, 0), out: own ? 0 : Math.max(Math.min(end - y, end - m.rows), 0),
         cut: Math.max(Math.ceil((right - g.left - m.width - 0.5) / m.ch - 1e-6), 0) });
     }
     return { cols: m.cols, rows: m.rows, need: Math.max(0, ...blocks.map((b) => b.y + b.h)), blocks };
