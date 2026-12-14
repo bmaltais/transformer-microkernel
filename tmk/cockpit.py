@@ -32,7 +32,10 @@ turn that finds the lock taken while no turn runs waits a moment for the commit 
 meta lines only: no brain action and no UI callback reaches them, because they change the tools.
 
 Grown commands are removed, renamed and replaced (#32) by `:rm-cmd` and `:mv-cmd`, or by a brain's remove_tool, rename_tool and build of a grown name, and only on a
-line the user typed (never from a UI callback or a mini-app) that names the commands it changes (or, when it names none, the newest line before it that does). A run of such actions in one answer is one Runtime.edit_tools() call, all or nothing."""
+line the user typed (never from a UI callback or a mini-app) that names the commands it changes (or, when it names none, the newest line before it that does). A run of such actions in one answer is one Runtime.edit_tools() call, all or nothing.
+
+A text with line ends (#41, `_multi_line`) is one turn: local lines run one by one, anything else goes whole to a brain; it never meets a reflex, a fact or the trace. What a frontend says was
+pasted (`submit(pasted=...)`) teaches nothing and no brain may remember from it, and the words of a multi-line paste never name a command to remove (`_own_words`)."""
 
 from __future__ import annotations
 
@@ -47,7 +50,7 @@ from collections import OrderedDict, deque
 from typing import NamedTuple
 
 from . import apps as appdefs
-from . import dialect, introspect, packs, ui_schema
+from . import composer, dialect, introspect, packs, ui_schema
 from . import policy as P
 from .actions import TOOL_NAME, UI_KINDS, Action, parse_reply
 from .assoc import distinctive, looks_like_secret, mentions, order_by_relevance, words
@@ -79,6 +82,9 @@ from .userfs import quote
 REPAIRS = 2
 ROUNDS = 3                         # times a brain may look at its results and go on
 HISTORY_MAX = 2000
+_LOCAL_KINDS = ("run", "details", "fetch")      # what the kernel answers by itself: Intent kinds
+HISTORY_ENTRY_MAX = 16 * 1024      # characters: a longer entry stays in the session's history but is not written to /sys/history.json
+RETRY_COMPARE_MAX = 2000           # characters: a longer line is never compared with the last ask (difflib is quadratic)
 EVENTS_MAX = 500
 RETRY_SECONDS = 60
 SHOW_MAX = 20_000                  # characters of a fetched page shown as one output event
@@ -109,6 +115,24 @@ APP_CHARS = 12000                  # characters of the definitions of the apps a
 PACK_USAGE = "usage: :pack list   or   :pack add FILE (a pack file on this computer), then :pack add NAME   or   :pack remove NAME"
 PSEUDO = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "packs", "pseudo", "pseudo.c")
 _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def _plain(text):
+    """A text of the prompt with one kind of line end and no lone surrogate (a cut emoji from a web page cannot be written to any layer file, nor to the history)."""
+    return composer.newlines(_LONE_SURROGATE.sub("\ufffd", text))
+
+
+def _own_words(line, pieces):
+    """What the user wrote themselves: `line` less each multi-line pasted text in it, as sanitized and stripped as the line is (`_line`). A text
+    pasted into it is no one's command (rule 4), so its words never name a command to remove. A multi-line piece that is not in the line
+    word for word leaves nothing the user can be told wrote it: "". One-line pieces stay in: they are what a one-line paste is today."""
+    own = sanitize(line)
+    for piece in pieces:
+        if "\n" in piece.strip():
+            if (piece := sanitize(piece)) not in own:
+                return ""
+            own = own.replace(piece, " ")
+    return own.strip()
 EVOLVE_USAGE = (":evolve NAME   (make a grown tool cheaper)   or   :evolve NAME TASK -- COMMAND => OUTPUT -- COMMAND => OUTPUT [-- ...]   "
                 "(a new tool: at least two examples with different outputs)")
 HELP = """:approve       run what was held because text from the web shaped it (shown above); any other line drops it
@@ -441,6 +465,8 @@ class Cockpit:
                                  credential=self.gate.credential) if trace is not None and reload is not None else None)
         self._hits = self._brain_calls = 0     # telemetry: reflex hits and brain.ask() calls
         self._typed = None                     # the line the user typed in this turn (None for a UI event): what a remember action may quote
+        self._own = None                       # the user's own words of that line: it less the multi-line texts pasted into it; what names a command to remove
+        self._outside = False                  # something of this line came in by paste: it teaches nothing and a brain may not remember from it
         self._had = frozenset()                # the grown commands there were when this turn began: what a brain may change only when the user named it
         self._last_rx = None                   # the reflex line the previous turn used or taught: an explicit correction drops it
         self._lock = threading.Lock()          # events and subscribers
@@ -482,10 +508,10 @@ class Cockpit:
         with self._lock:
             return [e for e in self._events if e["id"] > since]
 
-    def _emit(self, type_, trust=None, record=True, **fields):
+    def _emit(self, type_, trust=None, record=True, role=None, **fields):
         """`trust` is what the prompts that quote this text count it as (LOCAL when not given); `record=False` keeps it out of them (so does the turn of
         `app_answer`, for everything it emits). An input and an output carry `low`, the trust of whoever chose what they say (the turn's, and the action's): a panel an app reads (tmk/metrics.py) hides
-        the text of one below LOCAL."""
+        the text of one below LOCAL. `role`: what the recent turns call it (an input is "user" unless it holds pasted text: see `submit`)."""
         if type_ == "input":
             fields.setdefault("low", int(trust))
         elif type_ == "output":
@@ -499,7 +525,7 @@ class Cockpit:
             subs = list(self._subs)
         if type_ == "say" and fields.get("brain") != "memory":
             self._said_q = "?" in fields.get("text", "")
-        role = "app" if fields.get("app") else {"input": "user", "say": "assistant", "output": "kernel"}.get(type_)
+        role = role or ("app" if fields.get("app") else {"input": "user", "say": "assistant", "output": "kernel"}.get(type_))
         if role and record and not self._apart and fields.get("text"):
             entry = (role, self.gate.scrub(fields["text"]), Trust.WEB if fields.get("app") else Trust.LOCAL if trust is None else trust)
             self._recent.append(entry)
@@ -518,11 +544,22 @@ class Cockpit:
         self._status(f"{brain} is working… step {step}" + (f": {what}" if what else ""), working=True, brain=brain, step=step)
 
     # ---- turns ----------------------------------------------------------------------------------------------------------
-    def submit(self, line, attachments=()):
+    def submit(self, line, attachments=(), pasted=()):
+        """A line the user typed. `pasted`: the texts that came into it by paste, as pasted (a frontend shows a big one as a token and sends it
+        in full). Such a line teaches no reflex, leaves no trace record, and a brain may not remember from it; the words of a multi-line paste
+        never name a command to remove (`_own_words`). A text with a line end is not one command line: `_multi_line`."""
         atts = tuple(attachments)
-        line = _LONE_SURROGATE.sub("\ufffd", line)      # a cut emoji from a web page cannot be written to any layer file, nor to the history
+        line, pieces = _plain(line), [_plain(p) for p in pasted]
+        if len(line) > composer.MAX_TEXT:
+            return self._turn_of(f"(a text of {len(line):,} characters)", [], lambda: self._too_long(len(line)))
         approving = not atts and line.strip() == ":approve"       # only a bare :approve keeps what was held; with an attachment it is an ask
-        return self._turn_of(line, [a.name for a in atts], lambda: self._line(line, atts), remember=line, trust=Trust.KEYBOARD, approving=approving)
+        own = _own_words(line, pieces)
+        return self._turn_of(line, [a.name for a in atts], lambda: self._line(line, atts, bool(pieces), own), remember=line, trust=Trust.KEYBOARD,
+                             approving=approving, role="pasted" if own != sanitize(line).strip() else None)
+
+    def _too_long(self, n):
+        self._emit("error", text=f"a text can be at most {composer.MAX_TEXT:,} characters and this one has {n:,}: nothing was sent")
+        return False
 
     def ui_event(self, ui, block, event=None, values=None):
         """A click, a filter or a form submit of a drawn UI. Only a callback the payload declared can fire (UIError otherwise)."""
@@ -629,7 +666,7 @@ class Cockpit:
         trust = self.gate.doc_trust(f"/ui/{name}.json")
         return self._register_ui(payload, trust), payload, trust
 
-    def _turn_of(self, label, names, body, remember=None, app=False, trust=Trust.KEYBOARD, approving=False, guard=None, apart=False):
+    def _turn_of(self, label, names, body, remember=None, app=False, trust=Trust.KEYBOARD, approving=False, guard=None, apart=False, role=None):
         """`apart`: an app's question of its own (`app_answer`). It takes the turn lock, shows, can be cancelled and ends with `done` like any turn, but it is not
         a turn of the conversation: nothing it emits is recorded for a prompt (`_emit`), and it does not move what "the brain asked a
         question" means for the user's next line."""
@@ -654,7 +691,7 @@ class Cockpit:
             self._turn += 1
             t0, ok, cancelled = time.monotonic(), False, False
             self._context = list(self._recent)[-6:]          # what the prompt shows as "recent turns": before this input
-            self._typed, self._had = None, frozenset(self.runtime.tools())
+            self._typed, self._own, self._outside, self._had = None, None, False, frozenset(self.runtime.tools())
             self._trust, self._ran_low, self._turn_low, self._causes = trust, Trust.KEYBOARD, Trust.KEYBOARD, []
             if trust < Trust.MODEL:
                 self._cause("a mini-app asked" if app else "this button belongs to a UI that web text drew")
@@ -664,7 +701,7 @@ class Cockpit:
                 self._held = []
             if not (label.startswith(":") or apart):      # a look at :stats does not answer the brain's question; nor does an app's question of its own
                 self._asked, self._said_q = self._said_q, False
-            self._emit("input", trust=trust, text=label, attachments=names, **({"app": True} if app else {}))
+            self._emit("input", trust=trust, role=role, text=label, attachments=names, **({"app": True} if app else {}))
             if held:
                 self._status(f"dropped {len(held)} held action{'s' * (len(held) != 1)}: they were not approved")
             if remember is not None:
@@ -724,8 +761,12 @@ class Cockpit:
         if self._cancel.is_set():
             raise _Cancelled
 
-    def _line(self, line, atts):
+    def _line(self, line, atts, outside=False, own=None):
+        """`outside`: some of the line came in by paste. `own`: the user's own words of it (`_own_words`), None when it has no multi-line paste."""
         text = self._typed = sanitize(line).strip()
+        self._own, self._outside = text if own is None else own, outside
+        if "\n" in text and not atts:
+            return self._multi_line(text)
         if text.startswith(":") and not atts:
             return self._meta_line(text)
         if not (text or atts):
@@ -744,21 +785,58 @@ class Cockpit:
             if done is not None:
                 return done
             intent = dialect.Intent("ask", text)       # memory is off, or "forget X" matched nothing: the normal route
-        if self.trace is not None and not atts and not answering and intent.kind != "fetch":
+        if self.trace is not None and not atts and not answering and intent.kind != "fetch" and not outside:
             self._rec = {"line": intent.text if intent.kind == "ask" else text, "cwd": self.runtime.cwd(), "cmds": [], "brain": ""}
-        if intent.kind == "run":
-            return self._guard(Action("run", {"cmd": intent.text}))
-        if intent.kind == "details":
-            return self._guard_fn(lambda: self._details(intent.text or "."))
-        if intent.kind == "fetch":
-            return self._guard_fn(lambda: self._curl(intent.text))
+        if intent.kind in _LOCAL_KINDS:
+            return self._local(intent)
         if not atts and not answering and intent.source != "forced":          # ?line asks a brain, always
             served = self._reflex_turn(intent.text)
             if served is not None:
                 return served
             if self._memory_turn(intent.text):
                 return True
-        return self._ask(intent.text, atts, learn=not atts and not answering)
+        return self._ask(intent.text, atts, learn=not atts and not answering and not outside)
+
+    def _local(self, intent):
+        """Carry out a line that the kernel answers by itself (a run, a listing, a fetch), through the guard as a typed line goes."""
+        if intent.kind == "run":
+            return self._guard(Action("run", {"cmd": intent.text}))
+        if intent.kind == "details":
+            return self._guard_fn(lambda: self._details(intent.text or "."))
+        return self._guard_fn(lambda: self._curl(intent.text))
+
+    def _multi_line(self, text):
+        """A text with a line end is not a command line, and what it holds is never matched against a reflex, a remembered fact or an English memory
+        command, never teaches a reflex, leaves no trace record and is not compared with the last ask (`_maybe_correct`). `:` is for one line; `?` sends it
+        all to a brain; when every line is something the kernel answers by itself (a run, a listing, a fetch: no English), the lines are carried out one
+        by one as typed ones are, stopping at the first that fails or is held; any other text goes to a brain whole, as one turn."""
+        if text.startswith(":"):
+            self._emit("error", text="a : command is one line. Start the text with ? to send it to a brain")
+            return False
+        if text.startswith("?"):
+            return self._ask(text[1:].strip(), (), learn=False)
+        steps, known = [], self.runtime.commands()
+        for n, raw in enumerate(text.split("\n"), 1):
+            if not (raw := raw.strip()) or raw.startswith("#"):
+                continue
+            intent = dialect.interpret(raw, known)
+            if intent.kind not in _LOCAL_KINDS or intent.source == "english":
+                return self._ask(text, (), learn=False)
+            steps.append((n, raw, intent))
+        if not steps:
+            return self._ask(text, (), learn=False)
+        for i, (n, raw, intent) in enumerate(steps):
+            ok = self._local(intent)
+            if ok and not self._held:
+                continue
+            if left := len(steps) - i - 1:      # never a line dropped without a word
+                note = f"line {n} ({_clip(raw, 60)}) {'failed' if not ok else 'is held'}: {left} more line{'s' * (left != 1)} not run"
+                if ok:
+                    self._status(note)
+                else:
+                    self._emit("error", text=note)
+            return ok
+        return True
 
     def _callback(self, kind, text, app=False, where="a mini-app"):
         if kind == "ask":
@@ -880,7 +958,7 @@ class Cockpit:
         """Nothing of `actions` runs: they are shown in full and wait for the user's :approve (the turn ends ok)."""
         self._held = [(a, trust, self._brain) for a in actions]
         self._held_talk = talk      # the conversation whose answer this is; None for a button's
-        self._held_named = frozenset(self._named_tools(self._typed or "", self._context, self._had))     # what the user named when this was asked
+        self._held_named = frozenset(self._named_tools(self._own or "", self._context, self._had))     # what the user named when this was asked
         for text in Gate.held_events(actions, why, self.runtime.tools(), CLEAR_WEB if self._clear_would_help() else ""):
             self._emit("output", record=False, cmd="held", tokens=0, seconds=0, text=text)
 
@@ -898,7 +976,8 @@ class Cockpit:
         prev = self._last_ask
         if prev is None:
             return
-        retry = time.monotonic() - prev[1] <= RETRY_SECONDS and difflib.SequenceMatcher(None, prev[0], low).ratio() >= 0.8
+        retry = (time.monotonic() - prev[1] <= RETRY_SECONDS and max(len(prev[0]), len(low)) <= RETRY_COMPARE_MAX
+                 and difflib.SequenceMatcher(None, prev[0], low).ratio() >= 0.8)
         # a habit typed again is served by its reflex: no sign that the brain that taught it was wrong
         habit = self.reflexes is not None and self.reflexes.serves(text, self.runtime.cwd(), self.runtime.reflex_commands())
         if (explicit or (retry and not habit)) and self.router.correct_last() and self.trace is not None and self._logged:
@@ -1319,7 +1398,7 @@ class Cockpit:
         the attachments and the pictures already."""
         g, parts, causes = self.gate, [], []
         if turns:
-            label = {"kernel": "kernel output", "app": "mini-app message"}
+            label = {"kernel": "kernel output", "app": "mini-app message", "pasted": "pasted text"}
             fresh = [e for e in turns if id(e) not in seen]
             shown = [f"{r}: " + (_data(label[r], t, 400) if r in label else _clip(t, 400)) for r, t, _ in fresh]    # stored scrubbed
             if shown:
@@ -1583,7 +1662,7 @@ class Cockpit:
                 if not self._typed:
                     raise _Fail("removing, renaming or replacing a command is done only on a line the user typed, never from a button, a mini-app or an "
                                 "attachment alone: tell the user to type the request, or build the command under a new name")
-                named = self._named_tools(self._typed, self._context, self._had)
+                named = self._named_tools(self._own, self._context, self._had)
             else:
                 named = self._held_named
             unnamed = [n for n in changed if n not in named]
@@ -1792,6 +1871,9 @@ class Cockpit:
         attachment or a mini-app says can never be promoted into memory. Stored unpinned (the user's own facts are never replaced by it)."""
         if self.memory is None:
             raise _Fail("remember: memory is off")
+        if self._outside:
+            raise _Fail("remember: part of this line was pasted, and a pasted text is not the user's words: only a line typed in full can be remembered from; "
+                        "do not remember")
         if self._typed is None or not mentions(self._typed.lstrip("? "), text):
             raise _Fail("remember: only words quoted from the line the user typed in this turn can be remembered; quote them as written, or do not remember")
         if _negated(self._typed) and not _negated(text):
@@ -2470,7 +2552,7 @@ class Cockpit:
 
     def _save_history(self):
         try:
-            self.store.put("/sys/history.json", json.dumps(self._history).encode())
+            self.store.put("/sys/history.json", json.dumps([h for h in self._history if len(h) <= HISTORY_ENTRY_MAX]).encode())
         except OSError:
             pass   # history is a convenience: a full disk must not stop a turn
 

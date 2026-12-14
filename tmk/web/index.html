@@ -27,14 +27,14 @@
       <div id="hints" aria-live="polite"></div>
       <div id="row">
         <label for="line" id="ps1">tmk&gt;</label>
-        <input id="line" type="text" spellcheck="false" autocapitalize="off" autocorrect="off" autofocus
-               aria-describedby="hints help">
+        <textarea id="line" rows="1" spellcheck="false" autocapitalize="off" autocorrect="off" autofocus
+                  aria-describedby="hints help"></textarea>
         <button type="button" id="attach" title="Attach files or images">Attach</button>
         <input id="file" type="file" multiple hidden>
         <button type="submit" id="send">Send</button>
         <button type="button" id="stop" disabled>Stop</button>
       </div>
-      <p id="help">Enter sends. Up/Down history. Tab completes. Ctrl+R searches history. Ctrl+C stops the running turn. Drop or paste files to attach. F2 shows live stats.</p>
+      <p id="help">Enter sends; Shift+Enter, Alt+Enter or Ctrl+J starts a new line. Up/Down history. Tab completes. Ctrl+R searches history. Ctrl+C stops the running turn. A big paste shows as a token and is sent in full. Drop or paste files to attach. F2 shows live stats.</p>
     </form>
   </section>
   <section id="canvas-wrap" aria-label="Canvas">
