@@ -24,6 +24,9 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.content import Content
 from textual.coordinate import Coordinate
+from textual.geometry import Offset
+from textual.layout import Layout, WidgetPlacement
+from textual.layouts.horizontal import HorizontalLayout
 from textual.message import Message
 from textual.widgets import Button, Checkbox, DataTable, Input, Label, Select, Static
 
@@ -328,6 +331,15 @@ class Tile(Static):
     def focus_on_click(self) -> bool:
         return False
 
+    def on_mouse_down(self, event):      # the pressed look (`.tile.-down`), until the button comes up or the pointer leaves
+        self.add_class("-down")
+
+    def on_mouse_up(self, event):
+        self.remove_class("-down")
+
+    def on_leave(self, event):
+        self.remove_class("-down")
+
     def on_click(self, event):
         event.stop()
         self.action_press()
@@ -341,39 +353,71 @@ class Tile(Static):
             self.tiles.tiles[to].focus()
 
 
+class WrapLayout(Layout):
+    """Children at their own width, from the left, to a new row when the next does not fit (a row is laid out as a Horizontal does)."""
+    name = "wrap"
+
+    def arrange(self, parent, children, size, greedy=True):
+        parent.pre_layout(self)
+        rows, used = [[]], 0
+        for c in children:
+            put = HorizontalLayout().arrange(parent, [c], size, False)[0]
+            used += put.region.width + put.margin.right
+            if rows[-1] and used > size.width:
+                rows.append([])
+                used = put.region.width + put.margin.right
+            rows[-1].append(c)
+        placements, y = [], 0
+        for row in rows:
+            put = HorizontalLayout().arrange(parent, row, size, False)
+            placements += WidgetPlacement.translate(put, Offset(0, y))
+            y += WidgetPlacement.get_bounds(put).height
+        return placements
+
+
 class Tiles(Vertical):
-    """The buttons block: rows of Tiles, `columns` to a row, an item's `span` of them wide."""
+    """The buttons block: rows of Tiles, `columns` to a row, an item's `span` of them wide. `align: "left"` gives each its own width, packed from the left and
+    wrapping (the columns and spans do not count; up and down do not move between rows), and `variant: "flat"` draws no box until hover or focus."""
     btype = "buttons"
 
     def __init__(self, b, ref=None):
-        cols, tiles, rows, used = min(max(int(b.get("columns") or 1), 1), 12), [], [], []
+        self.left = b.get("align") == "left"
+        cols, tiles, rows, used = (len(b["items"]) if self.left else min(max(int(b.get("columns") or 1), 1), 12)), [], [], []
         for n, it in enumerate(b["items"]):
             span = min(max(int(it.get("span") or 1), 1), cols)
             if not rows or used[-1] + span > cols:
                 rows.append([])
                 used.append(0)
             t = Tile(it, n)
-            t.styles.width = f"{span}fr"
+            if not self.left:
+                t.styles.width = f"{span}fr"
             rows[-1].append(t)
             tiles.append(t)
             used[-1] += span
         for r, u in zip(rows, used, strict=True):
-            if u < cols:      # a short row keeps the columns of the others
+            if u < cols and not self.left:      # a short row keeps the columns of the others
                 gap = Static(classes="tgap")
                 gap.styles.width = f"{cols - u}fr"
                 r.append(gap)
-        super().__init__(*[Horizontal(*r, classes="trow") for r in rows], classes="blk tiles")
+        super().__init__(*(tiles if self.left else [Horizontal(*r, classes="trow") for r in rows]), classes="blk tiles")
         self.b, self.ref, self.roomy, self.cols, self.tiles = b, ref, False, cols, tiles
+        self.set_class(self.left, "-left")
+        self.set_class(b.get("variant") == "flat", "-flat")
         for t in tiles:
             t.tiles = self
 
+    @property
+    def layout(self) -> Layout:
+        return WrapLayout() if self.left else super().layout
+
     def accepts(self, b) -> bool:
-        return len(b["items"]) == len(self.b["items"]) and b.get("columns") == self.b.get("columns") \
+        return len(b["items"]) == len(self.b["items"]) and b.get("columns") == self.b.get("columns") and (b.get("align") == "left") == self.left \
             and [i.get("span") for i in b["items"]] == [i.get("span") for i in self.b["items"]]
 
     def set_block(self, b):
         if b != self.b:
             self.b = b
+            self.set_class(b.get("variant") == "flat", "-flat")
             for t, it in zip(self.tiles, b["items"], strict=False):
                 t.set_item(it)
 
@@ -622,6 +666,15 @@ CSS = """
 .tile.-dim { color: $tmk-dim; text-style: $tmk-dim-style; }
 .tiles.-tall .tile { height: 3; }
 .tiles.-tall .trow { margin-bottom: 1; }
+.tiles.-left .tile { width: auto; padding: 0 1; }
+.tiles.-left.-tall .tile { margin: 0 1 1 0; height: 1; }
+/* flat: the label alone on the column's own background; hover is a faint fill, pressed a stronger one, focus the same bar as a boxed tile has */
+.tiles.-flat .tile { background: transparent; }
+.tiles.-flat .tile:hover { background: $tmk-raised; }
+.tiles.-flat .tile.-down { background: $tmk-line; }
+.tiles.-flat .tile:focus { background: $tmk-chip-bg; }
+.tiles.-flat.-tall .tile { height: 1; }
+.tile.-down { background: $tmk-line; }
 /* the terminal's own colours have no raised shade to fill a tile with, and a reverse bar is no tile: a bordered box, whose label is the default colour on
    the default background and the border the one grey the lines have, shows on a dark and on a light terminal alike */
 Screen.-plain .tile { height: 3; border: round $tmk-line; padding: 0; }
@@ -629,4 +682,9 @@ Screen.-plain .tile:hover { background: $tmk-raised; border: round $tmk-fg; }
 Screen.-plain .tile:focus { border: heavy $tmk-fg; }
 Screen.-plain .tgap { height: 3; }
 Screen.-plain .tiles.-tall .trow { margin-bottom: 0; }
+Screen.-plain .tiles.-flat .tile { height: 1; border: none; }
+Screen.-plain .tiles.-flat .tile:hover { background: ansi_default; text-style: underline; }
+Screen.-plain .tiles.-flat .tile.-down { text-style: underline reverse; }
+Screen.-plain .tiles.-flat .tile:focus { text-style: $tmk-tile-focus; }
+Screen.-plain .tiles.-flat .tgap { height: 1; }
 """

@@ -134,6 +134,25 @@ def tables_app():
                      table("c", on_row=ev("c"), activate="double"), table("d", on_row=ev("d"))]}
 
 
+def panes_app():
+    """A small three-pane app (nav, main, a side pane that opens and closes) under a heading, with a status pane of its own row: `side` shows the side
+    pane, `wide` changes the span of the main one (`mid`, an expression), `add` takes a form (the main pane holds the only field)."""
+    flip = lambda name, a, b: {"set": {name: f"={a} if {name} == {b} else {b}"}}
+    return {"title": "Panes", "state": {"side": True, "mid": 6, "items": [], "n": 2},
+            "on": {"side": {"do": [{"set": {"side": "=not side"}}]}, "wide": {"do": [flip("mid", 9, 6)]}, "add": {"args": ["t"], "do": [{"set": {"items": "=push(items, [t], 9)"}}]}},
+            "view": [{"type": "text", "text": "Heading"},
+                     {"type": "pane", "span": 3},
+                     {"type": "buttons", "variant": "flat", "align": "left", "items": [{"label": "Side", "on_click": {"on": "side"}}, {"label": "Wide", "on_click": {"on": "wide"}}]},
+                     {"type": "text", "text": "=str(n) + ' notes'"},
+                     {"type": "pane", "span": "=mid"},
+                     {"type": "form", "fields": [{"name": "t", "type": "text"}], "submit": {"on": "add", "with": ["=t"]}},
+                     {"type": "text", "text": "=str(len(items)) + ' items'"},
+                     {"type": "pane", "span": 3, "show": "=side"},
+                     {"type": "text", "text": "side pane"},
+                     {"type": "pane", "span": 12},
+                     {"type": "text", "text": "status"}]}
+
+
 @pytest.fixture
 def world(tmp_path):
     made = []

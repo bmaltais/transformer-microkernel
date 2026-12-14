@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 pytest.importorskip("textual")
 from rich.cells import cell_len
 from rich.style import Style
-from test_desktop import World, tables_app
+from test_desktop import World, panes_app, tables_app
 from test_tui import FakeCockpit, home, run, until  # noqa: F401
 from textual import events
 from textual.widgets import Button, DataTable, Input
@@ -1032,4 +1032,117 @@ def test_rows_that_turn_round_under_a_selection_leave_the_cursor_where_the_perso
             t.post_message(events.Click(t, 2, 1, 0, 0, 1, False, False, False, style=Style.from_meta({"row": 0, "column": 0}), chain=2))
             await settle(pilot, 0.2)
             assert state()["log"] == [at] and state()["sel"] == "a"
+    run(go())
+
+
+# ---- columns (a pane marker of an app's view) and flat buttons (#63) --------------------------------------------------------------------------
+def open_panes(w, **put):
+    w.desk.put_app("panes", {**panes_app(), **put}, "user")
+
+
+def tile_of(p, label):
+    return next(t for t in p.query(tui_blocks.Tile) if str(t.content) == label)
+
+
+def test_columns_stand_side_by_side_wrap_when_their_spans_pass_12_and_stack_in_a_narrow_window(world):
+    w = world()
+    open_panes(w)
+
+    async def go():
+        async with desktop(w, size=(120, 40)) as (app, pilot):
+            p = pane(app, "panes")
+            nav, mid, side, status, head = (p.cols[k].region for k in (1, 4, 7, 9, None))
+            assert nav.y == mid.y == side.y and nav.x < mid.x < side.x and head.y < nav.y < status.y and head.width == status.width
+            assert abs(nav.width * 2 - mid.width) <= 2 and abs(nav.width - side.width) <= 1, (nav, mid, side)      # 3 : 6 : 3 of 12
+            await hit(pilot, tile_of(p, "Wide"))                       # the main column takes 9: 3 + 9 + 3 passes 12 and the side one starts a row
+            await until(pilot, lambda: p.cols[7].region.y > p.cols[4].region.y, "the wrap")
+            assert p.cols[7].region.x == p.cols[1].region.x and p.cols[9].region.y > p.cols[7].region.y and p.cols[4].region.width > 2 * p.cols[1].region.width
+            await hit(pilot, tile_of(p, "Side"))                       # the side column closes: its widgets and its place are gone, the rest stays
+            await until(pilot, lambda: 7 not in p.cols, "the column closed")
+            assert 8 not in p.widgets and 5 in p.widgets and p.cols[9].region.y > p.cols[4].region.y
+            await pilot.resize_terminal(30, 40)                        # a narrow window: every column has its own row
+            await until(pilot, lambda: p.narrow, "the narrow window")
+            await settle(pilot, 0.1)
+            regions = [p.cols[k].region for k in (1, 4, 9)]
+            assert len({r.x for r in regions}) == 1 and regions[0].y < regions[1].y < regions[2].y, regions
+    run(go())
+
+
+def test_a_span_that_changes_and_a_column_that_closes_and_opens_keep_what_stays_the_focus_the_caret_and_the_half_typed_text(world):
+    w = world()
+    open_panes(w)
+
+    async def go():
+        async with desktop(w, size=(120, 40)) as (app, pilot):
+            p = pane(app, "panes")
+            form = p.query_one(tui_blocks.Form)
+            field = form.fields["t"][1]
+            kept = {k: id(x) for k, x in p.widgets.items() if k != 8}
+            field.focus()
+            await settle(pilot, 0.05)
+            await pilot.press("a", "b")
+            for label in ("Wide", "Side", "Side", "Wide"):            # the span changes, the side column closes and opens again, the span comes back
+                w.press(p.wid, label)
+                await settle(pilot, 0.1)
+                assert app.focused is field and field.value == "ab" and field.cursor_position == 2, label
+                await pilot.press("c")
+                await pilot.press("backspace")
+            await until(pilot, lambda: 7 in p.cols and p.cols[7].region.y == p.cols[4].region.y, "everything as it was")
+            assert {k: id(x) for k, x in p.widgets.items() if k != 8} == kept and form.parent is p.cols[4]
+            await pilot.press("d")
+            assert field.value == "abd" and app.focused is field
+    run(go())
+
+
+
+TOOLBAR_APP = {"title": "Bar", "view": [{"type": "buttons", "variant": "flat", "align": "left", "items": [{"label": l, "on_click": {"on": "x"}} for l in ("Open", "Rename", "Delete", "A longer one")]},
+                                        {"type": "buttons", "columns": 2, "items": [{"label": "One", "on_click": {"on": "x"}}, {"label": "Two", "on_click": {"on": "x"}}]}],
+               "on": {"x": {"do": []}}}
+
+
+def test_flat_buttons_have_their_own_width_from_the_left_wrap_and_show_focus_hover_and_pressed_without_a_box(world):
+    w = world()
+    w.desk.put_app("bar", TOOLBAR_APP, "user")
+
+    async def go():
+        async with desktop(w, size=(100, 30)) as (app, pilot):
+            w.desk.restyle(parse_setting("theme", "nord"), "user")      # a palette: a boxed tile is a filled row
+            await until(pilot, lambda: app.ansi_color is False, "the palette")
+            p = pane(app, "bar")
+            open_, rename, delete, longer = (tile_of(p, n) for n in ("Open", "Rename", "Delete", "A longer one"))
+            two = tile_of(p, "Two")
+            assert open_.region.x == p.cols[None].region.x and open_.region.width == len("Open") + 2 and rename.region.x == open_.region.right + 1      # packed from the left, no stretch
+            assert two.region.width > 20 and not two.has_class("-flat") and open_.parent.has_class("-flat")                                           # the boxed block still shares the row out
+            assert open_.styles.background.a == 0 and two.styles.background.a == 1
+            await settle(pilot, 0.05)
+            before = open_.styles.background
+            open_.focus()
+            await settle(pilot, 0.1)
+            assert open_.styles.background != before and open_.styles.background.a == 1      # the focus is a visible fill
+            await pilot.mouse_down(rename)
+            assert rename.has_class("-down")
+            await pilot.mouse_up(rename)
+            assert not rename.has_class("-down")
+            open_.focus()
+            await pilot.press("right", "right")                       # the arrows go along the toolbar
+            assert app.focused is delete
+            p.styles.width = 24                                       # a window too narrow for the row: the next button starts a second row, none is cut off
+            await until(pilot, lambda: longer.region.y > open_.region.y, "the wrap")
+            assert all(t.region.right <= p.grid.region.right for t in (open_, rename, delete, longer))
+    run(go())
+
+
+def test_flat_buttons_in_the_terminals_own_colours_have_no_box_and_the_focus_is_the_reverse_bar(world):
+    w = world()
+    w.desk.put_app("bar", TOOLBAR_APP, "user")
+
+    async def go():
+        async with desktop(w, size=(100, 30)) as (app, pilot):
+            p = pane(app, "bar")
+            open_, two = tile_of(p, "Open"), tile_of(p, "Two")
+            await until(pilot, lambda: two.region.height == 3, "the plain tiles")
+            assert open_.region.height == 1 and not open_.styles.border.top[0]      # a flat one is a label, not a box
+            open_.focus()
+            await settle(pilot, 0.1)
+            assert "reverse" in str(open_.styles.text_style)
     run(go())
