@@ -22,7 +22,7 @@ def test_a_list_that_fills_takes_the_height_that_is_left_at_three_sizes_and_a_bl
     load(page, ui, 1000, 800)
     for case in CASES:
         wid = opened(page, w, case)
-        report = None
+        report = newer(w, case, None)      # (the window is at rest before it is sized)
         for size, (wide, high) in SIZES.items():
             sized(page, wid, wide, high)
             report = newer(w, case, report)

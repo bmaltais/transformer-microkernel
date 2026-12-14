@@ -281,6 +281,12 @@ in the terminal and in the browser. What was done reaches the app as an `act` ("
 its left in the browser. The value is the id of the row (the first row with that id; the position of the row when every row is a plain list), `None` or an id nobody has selects nothing, and a list is an error.
 A number never matches `true`. In the terminal the cursor goes to the selected row when another one is selected. A table with no `selected` looks as it did before. Up and Down move the cursor, and Home and End go to the first and the last row (in a tree too).
 
+### A long list: `height = "fill"`
+
+A table or a tree with `height = "fill"` takes the height that the other blocks of its column leave, and scrolls by itself inside it. A button under it stays in view, at any window size, and the app needs no
+`resized` handler to count rows. It takes that height even with a few rows, so what is under it stays at the bottom of the window. Two lists in one column share what is left. Each column counts for itself. It is never
+less than the header and two rows: when that does not fit, the window scrolls as before. In a card (not a window) it does nothing. Without the key, or with one that gives `None`, a list is as it was. Any other value is refused, and so is `height` on a block that is not a table, a tree or a chart.
+
 ## Trees
 
 A `tree` block shows nested items, such as folders. The app keeps the **whole list** and says which items are open; the window leaves out everything under a shut one.
@@ -355,7 +361,7 @@ span = '=9 if not preview else 6'   # a span may be an expression: a whole numbe
 - A block's `span` inside a column counts within that column (a column is a 12-part row of its own). A narrow window (under 28 columns in the terminal, 440 px in the browser) puts everything in one column.
 - When a span changes or a column opens or closes, what stays keeps its focus, its caret, a half-typed field and its scroll.
 - A column as a whole does not scroll, but a table or a tree in it does: in the browser, in a wide window a table or a tree in side-by-side columns scrolls by itself and is at most as tall as the window's body, with a sticky header for a table (its header stays in view while its rows move);
-  in the terminal a table or a tree shows 16 rows and scrolls by itself. Stacked columns (a narrow window) and a window without columns scroll as one: a table or a tree in the browser is as tall as its rows
+  in the terminal a table or a tree shows 16 rows and scrolls by itself (both stop at that height unless the list has `height = "fill"`). Stacked columns (a narrow window) and a window without columns scroll as one: a table or a tree in the browser is as tall as its rows
   and the window scrolls with them, trees included. A block is still named by its place in `view` (a `pane` takes a place, and a click on one does nothing); a card (a drawn UI, not an app) refuses `pane`.
 - The trial tries what is on screen when the app opens. A handler that only a shut column reaches is checked as a handler behind `show = false` is: it must exist and take the right values, but it is not run. A
   `tests.spec` line that clicks the button which opens the column draws it, so its faults fail that test.

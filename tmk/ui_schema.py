@@ -19,7 +19,7 @@ Payload: {"title": str, "blocks": [block, ...]}. Block types:
            card's table does call run/ask templates, but a tree's whole use is on_toggle): see tmk/apps.py. A frame holds only the items in sight (the host leaves out
            those under an item with "expanded": false); its "selected" is the index of an item
 Any block may carry "span": 1..12 (width on a 12-column row); text, display, button, meter and buttons items "tone": accent ok warn err dim;
-chart "height": s m l and "max": number; table and tree "height": "fill" (an app's window: the height the other blocks leave).
+chart "height": s m l and "max": number.
 Callback: {"run": "<command template>"} (local, no brain) or {"ask": "<prompt template>"} (a brain turn). Templates
 name values as {field}; a table row gives {0}, {1}, ... and {column}. resolve_callback() fills them in.
 

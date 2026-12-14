@@ -1,7 +1,7 @@
 """The apps of `"height": "fill"` (tests/test_tui_fill.py, tests/test_web_fill.py): one set, drawn in both frontends at three sizes, and what each drawing must hold."""
 GO = {"on": "go"}
 SIZES = {"large": (680, 440), "default": (460, 340), "small": (320, 300)}      # the window in pixels (a character is 8x17 in the terminal)
-LISTS = {"alone": 1, "below": 1, "few": 1, "two": 2, "panes": 2, "show": 1}      # the lists that fill in each case
+LISTS = {"alone": 1, "below": 1, "few": 1, "wide": 1, "two": 2, "panes": 2, "show": 1}      # the lists that fill in each case
 TABLE = {"type": "table", "columns": ["n", "v"], "rows": "=rows", "height": "fill"}
 BUTTONS = {"type": "buttons", "columns": 2, "items": [{"label": "Add", "on_click": GO}, {"label": "Drop", "on_click": GO}]}
 TREE = {"type": "tree", "items": {"each": "=rows", "item": {"id": "=i", "label": "=it[0]"}}, "height": "fill"}
@@ -9,6 +9,7 @@ CASES = {
     "alone": [TABLE],
     "below": [TABLE, BUTTONS],
     "few": [{**TABLE, "rows": "=few"}, BUTTONS],
+    "wide": [{**TABLE, "rows": "=wide"}, BUTTONS],      # wider than the window: a scrollbar along the bottom of the list, inside its height
     "two": [TABLE, TABLE, BUTTONS],
     "panes": [{"type": "pane", "span": 6}, TABLE, BUTTONS, {"type": "pane", "span": 6}, TREE],
     "show": [TABLE, {**BUTTONS, "show": "=more"}],
@@ -17,7 +18,7 @@ CASES = {
 
 def app(case, size="default"):
     rows = [[f"row {i}", "x" * 8] for i in range(300)]
-    return {"title": "Fill", "window": dict(zip("wh", SIZES[size])), "state": {"rows": rows, "few": rows[:3], "more": True}, "on": {"go": {"do": []}, "flip": {"do": [{"set": {"more": "=not more"}}]}}, "keys": {"f": ["flip"]},
+    return {"title": "Fill", "window": dict(zip("wh", SIZES[size])), "state": {"rows": rows, "few": rows[:3], "wide": [[r[0], "x" * 150] for r in rows], "more": True}, "on": {"go": {"do": []}, "flip": {"do": [{"set": {"more": "=not more"}}]}}, "keys": {"f": ["flip"]},
             "view": CASES[case]}
 
 

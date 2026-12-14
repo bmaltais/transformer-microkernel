@@ -33,7 +33,6 @@ def test_a_list_that_fills_takes_the_height_that_is_left_at_three_sizes_and_a_bl
                 p = pane(tui, case)
                 for wide, high in SIZES.values():
                     tui.desk.place(p, (2, 1, wide // 8 + 4, high // 17 + 2))
-                    await settle(pilot, 0.2)
                     checks(holds(await drawn(pilot, case, p), LISTS[case]), case)
             tall = holds(report := w.desk.seen("show")[0], 1)[0]["h"]      # (the last window is the small one)
             for _ in "ff":      # the buttons go, then come back
