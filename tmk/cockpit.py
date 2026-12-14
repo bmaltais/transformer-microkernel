@@ -1165,13 +1165,11 @@ class Cockpit:
         self._say_out(f"the input bar is {'on' if self.bar_on else 'off'}", ":bar")
 
     def waiting(self):
-        """True while anything waits for the user's word: held actions, a question about a host, an open window that asks, a brain's question that this turn said and the
-        user has not answered yet, the line answering one now. The input bar offers nothing then: what is typed is an answer."""
+        """True while anything waits for the user's word (held actions, a question about a host, a window that asks, a brain's question not yet answered, an answer being given): the bar offers nothing."""
         return bool(self._held or self._net_q or self._qid or self._answering is not None or self._said_q)
 
     def bar_view(self, text):
-        """What the input bar may read for the typed `text` (tmk/bar.py), without the engine; None while something waits for the user's word or the bar is off. No tool
-        that web text shaped, no `:` word's names (apps and pins)."""
+        """What the input bar may read for the typed `text` (tmk/bar.py): none of a tool that web text shaped, or of a `:` word's names; None while something waits or it is off."""
         if not self.bar_on or self.waiting():
             return None
         entries, word = self.runtime.tool_entries(), text.split(" ")[0]
@@ -1181,7 +1179,7 @@ class Cockpit:
         usage = next((e["usage"] for e in entries if e.get("name") == word and e.get("usage") and not e.get("web")), "") or next(
             (m for m in _META if m.split()[0] == word), "") or (f"{base[0]}: {base[1]}" if base else "")
         safe = bar.READS | (self.runtime.tools() - self.runtime.writers() - web)      # a line offered runs these and nothing else
-        return bar.View(self.history, cands, frozenset(self.runtime.commands()), frozenset(self._meta) | frozenset(self._raw), _LOOKS, self._secret, usage, safe)
+        return bar.View(self.history, cands, frozenset(self.runtime.commands()), _LOOKS, self._secret, usage, safe)
 
     def _m_requests(self, args):
         """`:requests`: what the apps asked of a brain (the log of the brain service), and `:requests stop [APP]`: cancel what is still out. What an app or a

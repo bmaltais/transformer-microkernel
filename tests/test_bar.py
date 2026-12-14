@@ -17,14 +17,14 @@ from tmk import bar
 from tmk import cockpit as C
 
 KNOWN = frozenset({"ls", "cat", "rm", "echo", "tas", "persist", "write", "grep", "mkdir", "touch", "wipe_it", "mytool"})
-META = frozenset(m.split()[0][1:] for m in C._META) | {"evolve", "compile", "pack"}
+META = frozenset(m.split()[0][1:] for m in C._META) | {"evolve", "compile", "pack"}      # every `:` command
 HIST = ["ls /home", "cat /home/a", ":stats", ":approve", "rm /x", "echo hi > /f", "show me the weather", "show me the weather", "remember that I like tea",
         "ls /x; rm -rf /notes", "!rm /y", "tas /tmp/t.s", "persist /f", ":forget tea", "my password is hunter2", "ls /\u202etxt", "ls  /home", "a\nb", "ls /last"]
 
 
 def view(history=HIST, cands=(), usage="", tools=("mytool",)):
     """`tools`: the grown tools that do not write (a tool that writes, like wipe_it, is in KNOWN and not here)."""
-    return bar.View(list(history), list(cands), KNOWN, META, C._LOOKS, lambda t: "hunter2" in t, usage, bar.READS | set(tools))
+    return bar.View(list(history), list(cands), KNOWN, C._LOOKS, lambda t: "hunter2" in t, usage, bar.READS | set(tools))
 
 
 # ---- what a line may be -------------------------------------------------------------------------------------------------------------

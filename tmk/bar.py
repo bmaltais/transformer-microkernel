@@ -47,12 +47,10 @@ FAILS = 3                   # failures in the last 20 draws that turn the bar of
 
 @dataclass(frozen=True)
 class View:
-    """What the bar may read of the cockpit for one text: the history, Tab's candidates, the kernel's commands, the `:` commands (all, and the harmless looks), `secret`,
-    the usage, and the commands that a name the user never sent may be put in (`safe`: the reads and the tools that do not write)."""
+    """What the bar may read of the cockpit for one text; `safe` are the commands that a name the user never sent may be put in (the reads and the tools that do not write)."""
     history: list
     cands: list
     known: frozenset
-    meta: frozenset
     looks: frozenset
     secret: object
     usage: str = ""
@@ -68,18 +66,11 @@ class Offer:
     tab: tuple = ()
 
 
-def shown(c: str) -> bool:
-    """A character that the prompt draws as what it is: ASCII, a letter or mark of any language, punctuation, a digit, a currency sign, a wide emoji. Not a control, a
-    direction mark, a joiner, a blank or a look-alike of one."""
-    if " " <= c <= "~":
-        return True
-    cat = unicodedata.category(c)
-    return ord(c) not in BLANK and (cat[0] in "LMP" or cat in ("Nd", "Sc") or cat in ("So", "Sk") and cell_len(c) == 2)
-
-
 def clean(text: str) -> bool:
-    """Text that is safe to show whole, by what it may hold (`shown`); no blank at an end or run of blanks (they hide a tail), not long."""
-    return 0 < len(text) <= LINE_MAX and text == text.strip(" ") and "  " not in text and all(map(shown, text))
+    """Text that is safe to show whole: ASCII, letters and marks of any language, punctuation, digits, currency signs, wide emoji (no control, direction mark, joiner,
+    blank or look-alike of one); no blank at an end or run of blanks (they hide a tail); not long."""
+    return 0 < len(text) <= LINE_MAX and text == text.strip(" ") and "  " not in text and all(
+        " " <= c <= "~" or ord(c) not in BLANK and ((cat := unicodedata.category(c))[0] in "LMP" or cat in ("Nd", "Sc") or cat in ("So", "Sk") and cell_len(c) == 2) for c in text)
 
 
 def names(view: View) -> list:
@@ -89,18 +80,17 @@ def names(view: View) -> list:
 
 def kind(line: str, view: View, new: bool = False):
     """'command', 'english' or 'meta' for a line the bar may offer or name to the tool; None for one it never may: unclean, a paste or picture token, a secret, remember
-    or forget, a `:` line that is not a harmless look, a command that deletes, overwrites (`rm`, `>`) or changes the OS (`tas`, `persist`), also after `!`. A line the
-    user sent comes back whatever else it does; `new` is a line made of a name the user never sent: only reads and tools that do not write, no fetch. A line in plain
-    English (no command first) is words that Enter sends to a brain: it has no danger words."""
+    or forget, a `:` line that is not a look, a command with `rm`, `>`, `tas` or `persist` (also after `!`; plain English is only words). A line the user sent comes back
+    otherwise; `new` is a line made of a name the user never sent: only reads and tools that do not write, no fetch."""
     if not clean(line) or composer.has_token(line) or view.secret(line):
         return None
     if line.startswith(":"):
         return "meta" if (line[1:].split() or [""])[0] in view.looks else None
     intent = dialect.interpret(line, view.known)
-    if intent.kind not in ("run", "ask", "details", "recall", "fetch") or (intent.text.split() or [""])[0].lower() in ("remember", "forget") or new and intent.kind == "fetch":
+    first = (intent.text.split() or [""])[0]
+    if intent.kind not in ("run", "ask", "details", "recall", "fetch") or first.lower() in ("remember", "forget") or new and intent.kind == "fetch":
         return None
-    words = intent.text.split()
-    if intent.kind == "ask" and not (words and words[0] in view.known):
+    if intent.kind == "ask" and first not in view.known:
         return "english"      # plain English is words, not commands: it is only sent to a brain
     if DANGER.search(line) or DANGER.search(intent.text) or new and intent.kind == "ask":
         return None
@@ -133,32 +123,25 @@ def facts(text: str, view: View, kinds: dict | None = None):
     size, rows = sum(len(x.encode()) + 1 for x in out), 0
     for i in range(len(h) - 1, -1, -1):
         line = h[i]
-        if rows >= PAST_MAX:
-            break
-        if line in seen:
+        if line in seen or not (k := cached(line)):
             continue
         seen.add(line)
-        if not (k := cached(line)):
-            continue
-        row = f"past {k} {count[line]} {len(h) - 1 - i} {int(line in after)} {line}"
-        size += len(row.encode()) + 1
-        if size > FACTS_MAX:
+        size += len(row := f"past {k} {count[line]} {len(h) - 1 - i} {int(line in after)} {line}".encode()) + 1
+        if size > FACTS_MAX or rows == PAST_MAX:
             break
-        out.append(row)
+        out.append(row.decode())
         rows += 1
     return "\n".join(out) + "\n"
 
 
 def offer(text: str, out: str, view: View):
-    """What the tool's output `out` lets the prompt show for `text`, as an Offer; None when it is not an answer at all (a word that is none of ghost, hint, tab,
-    too much, two ghosts), which counts as a failure. Each part stands alone: one that fails a check is left out."""
+    """What the tool's output `out` lets the prompt show for `text`, as an Offer; None when it is no answer at all (an unknown word, too much, two ghosts): a failure.
+    Each part stands alone: one that fails a check is left out."""
     got = {"ghost": [], "hint": [], "tab": []}
     if len(out) > OUT_MAX:
         return None
-    for row in out.split("\n"):
+    for row in filter(None, out.split("\n")):
         word, _, rest = row.partition(" ")
-        if not row:
-            continue
         if word not in got:
             return None
         got[word].append(rest)
@@ -194,8 +177,6 @@ class Bar:
     def __init__(self, cockpit, deliver, layer=LAYER):
         sys.setswitchinterval(SWITCH)
         self.cockpit, self.deliver, self.layer, self.rt, self.folder, self.now, self.kinds = cockpit, deliver, layer, None, None, "", {}
-        self.late = False
-        self.opening = threading.Event()      # the engine of the folder is being started: `stop` and the limit kill it
         self.q, self.stopped, self.fails = queue.SimpleQueue(), threading.Event(), collections.deque(maxlen=20)
         self.thread = threading.Thread(target=self.run, name="input-bar", daemon=True)
         self.thread.start()
@@ -208,25 +189,18 @@ class Bar:
         """Begin to end it without waiting (the screen does this first, then saves the session, then `close`)."""
         self.stopped.set()
         self.q.put(None)
-        if self.rt is not None:
-            self.rt.cancel()
-        else:
-            self.kill_engine()
+        self.rt.cancel() if self.rt is not None else self.kill_engine()      # or the engine that is still starting
 
     def close(self):
         self.stop()
         self.thread.join(CLOSE_WAIT)
 
     def kill_engine(self):
-        """The engine that is starting in this bar's folder, if any: it is a child of this process whose command line holds the folder."""
-        for child in psutil.Process().children(recursive=True) if self.folder is not None and self.opening.is_set() else ():
+        """The engine that is starting in this bar's folder (a child of this process with the folder in its command line): it would outlive tmk at full CPU."""
+        for child in psutil.Process().children(recursive=True) if self.folder is not None else ():
             with contextlib.suppress(psutil.Error):
                 if str(self.folder) in " ".join(child.cmdline()):
                     child.kill()
-
-    def too_late(self):
-        self.late = True
-        self.kill_engine()
 
     def newest(self):
         """The text that was typed last, once DEBOUNCE seconds passed with no change; None when the bar is closed."""
@@ -272,8 +246,7 @@ class Bar:
         except OSError:      # none yet, or another start just swept it
             shutil.rmtree(folder, ignore_errors=True)
             folder.mkdir()
-        name, late = layer["name"], threading.Timer(OPEN_LIMIT, self.too_late)
-        self.opening.set()
+        name, late = layer["name"], threading.Timer(OPEN_LIMIT, self.kill_engine)
         late.start()
         try:
             rt = self.rt = Runtime(folder)
@@ -281,12 +254,11 @@ class Bar:
                 raise RuntimeError(f"the tool does not build: {got.get('error')}")
         except Exception as e:
             shutil.rmtree(built, ignore_errors=True)      # a built folder that does not open is not kept: the next start builds again
-            if self.late:
+            if late.finished.is_set():
                 raise TimeoutError(f"the engine did not start in {OPEN_LIMIT:g} s") from e
             raise
         finally:
             late.cancel()
-            self.opening.clear()
         rt.mount("/sys/bar", lambda vfs: _File(vfs, lambda: (self.now, Trust.KEYBOARD), lambda *_: None))
         self.name = name      # from now on a draw may run
         if not built.exists():

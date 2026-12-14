@@ -620,7 +620,8 @@ class Tui(App):
             self.follow(m.value)
             self.show(m.value)
             self.sync_ask()
-            self.bar_guard()      # a question may have come: no ghost over the answer
+            if p := self.base_prompt():
+                p.guard()      # a question may have come: no ghost over the answer
         elif m.kind == "tele":
             self.tele = m.value
             if self.panel == "stats":
@@ -720,14 +721,6 @@ class Tui(App):
         """The prompt, also under the window of a question; None while the app ends."""
         with contextlib.suppress(NoMatches):
             return self.screen_stack[0].query_one(Prompt) if self.screen_stack else None
-
-    def bar_guard(self):
-        if p := self.base_prompt():
-            p.guard()
-
-    def bar_open(self) -> bool:
-        """The bar may offer: nothing waits for the user's word (the cockpit says, a window that asks included)."""
-        return not self.cockpit.waiting()
 
     def searching(self, p: Prompt):
         on, h = p.query_draft is not None, self.cockpit.history

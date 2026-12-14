@@ -123,7 +123,7 @@ class Prompt(TextArea):
     ]
 
     class Submitted(Message):
-        """Enter was pressed: `value` and `spans` are the line at that moment (keys of the same burst that come after it change the prompt, not this line)."""
+        """Enter was pressed: `value` and `spans` are the line at that moment, whatever keys of the same burst do after it."""
 
         def __init__(self, prompt: Prompt):
             super().__init__()
@@ -218,15 +218,15 @@ class Prompt(TextArea):
     def ready(self) -> bool:
         """The ghost may be shown, and taken, only now: one typed line, the cursor at its end, nothing selected, no search, and nothing waits for the user's word."""
         return bool(self.text) and self.query_draft is None and self.pos is None and "\n" not in self.text and not self.spans and self.selection.is_empty \
-            and self.cursor_position == len(self.text) and self.app.bar_open()
+            and self.cursor_position == len(self.text) and not self.app.cockpit.waiting()
 
     def guard(self):
         """A ghost (and the hint) that may not be shown now goes: called when the cursor moved, and when the cockpit says something."""
-        if self.suggestion and not self.ready():
+        if not self.ready():
             self.suggestion = ""
-        if self.app.hint and not self.ready():
-            self.app.hint = ""
-            self.app.refresh_status()
+            if self.app.hint:
+                self.app.hint = ""
+                self.app.refresh_status()
 
     def ask_bar(self):
         self.offered = None
@@ -299,8 +299,7 @@ class Prompt(TextArea):
         pass
 
     def action_submit(self):
-        if self.entering:
-            self.post_message(self.entering.pop(0))
+        self.post_message(self.entering.pop(0))
 
     def action_line_start(self, select: bool = False):
         self.move_cursor((self.cursor_location[0], 0), select=select)
