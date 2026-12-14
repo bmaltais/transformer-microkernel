@@ -323,14 +323,14 @@ def test_in_the_real_terminal_the_pane_shows_what_the_use_did_and_the_size_it_ha
                     p = pane(tui, "go")
                     cols, rows = p.room()
                     await until(pilot, lambda: p.told == (cols, rows) and f" {cols}" in p.frame["blocks"][0]["text"], "the size told")
-                    with w.desk.using("go", Trust.MODEL, lambda s: None) as win:
-                        got = await asyncio.to_thread(appspec.play_lines, win, ["{size 20x10} | ~ 0 20", "[Go] | ~ 1 20"], win.wait)
-                    assert got == (2, 2, [])
+                    def play(*lines):      # (on a thread of its own: the pane answers a size on the loop's)
+                        with w.desk.using("go", Trust.MODEL, lambda s: None) as win:
+                            return appspec.play_lines(win, list(lines), win.wait)
+                    assert await asyncio.to_thread(play, "{size 30x8} | ~ 0 30", "[Go] | ~ 1 30") == (2, 2, [])
                     await until(pilot, lambda: p.frame["blocks"][0]["text"] == f"1 {cols}", "the pane back at its size")
                     await settle(pilot, 0.2)
                     assert p.room() == (cols, rows) and p.frame["blocks"][0]["text"] == f"1 {cols}"
-                    with w.desk.using("go", Trust.MODEL, lambda s: None) as win:      # `fits` is of the window after the click, not of the one before it
-                        right, of, wrong = await asyncio.to_thread(appspec.play_lines, win, ["[Go] | fits", "[Grow] | fits"], win.wait)
+                    right, of, wrong = await asyncio.to_thread(play, "[Go] | fits", "[Grow] | fits")      # `fits` is of the window after the click, not of the one before it
                     assert (right, of) == (1, 2) and "line 2:" in wrong[0] and "out of sight" in wrong[0], wrong
             run(go())
         finally:

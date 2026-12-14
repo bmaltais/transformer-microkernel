@@ -19,7 +19,7 @@ from __future__ import annotations
 import math
 import queue
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from rich.cells import cell_len
 from textual.containers import Horizontal, Vertical, VerticalScroll
@@ -504,6 +504,7 @@ class Desk:
 
     def __init__(self, app):
         self.app, self.panes, self.geo, self.want, self.kept = app, {}, {}, set(), {}      # kept: the wish of a window that is docked now
+        self.temp = {}      # window -> (width, height, the Geo it was asked over): the room a brain's `use` asked for, only while the user has not touched the geometry (`shown`)
         self.busy = {"seq": 0, "apps": {}}      # app -> requests it has out to a brain, as of the newest `seq` heard
 
     # -- what is there
@@ -559,6 +560,8 @@ class Desk:
                 pane.mark(msg.get("trust", ""))
                 if msg["frame"].get("rev", 0) > pane.rev:
                     pane.show(msg["frame"])
+        elif kind == "room" and (pane := self.panes.get(msg["win"])) is not None:
+            self.room(pane, msg["size"])
         elif kind == "close":
             self.drop(msg["win"])
 
@@ -569,6 +572,7 @@ class Desk:
             pane.mark(win.get("trust", ""))
             if win["frame"].get("rev", 0) > pane.rev:
                 pane.show(win["frame"])
+            self.room(pane, None)      # (a snapshot has no temporary room left)
             return self.raise_(pane, focus=self.wants(win))
         docked = self.docks(win)
         pane = Pane(self, win, docked)
@@ -598,6 +602,7 @@ class Desk:
             return
         self.geo.pop(wid, None)
         self.kept.pop(wid, None)
+        self.temp.pop(wid, None)
         had = self.has_focus(pane)
         pane.let_go()
         pane.remove()
@@ -631,10 +636,23 @@ class Desk:
         return max(0, min(x, W - w)), max(0, min(y, H - h)), w, h
 
     def shown(self, wid: str):
-        """The box a floating window has on screen now: its snapped place or its wish, kept inside the area."""
-        g = self.geo[wid]
+        """The box a floating window has on screen now: its snapped place or its wish (or the temporary room, while the user has not changed the geometry), kept inside the area."""
+        g, t = self.geo[wid], self.temp.get(wid)
         W, H = self.area()
-        return self.clamp({"max": (0, 0, W, H), "left": (0, 0, W // 2, H), "right": (W // 2, 0, W - W // 2, H)}.get(g.mode) or g.box())
+        box = {"max": (0, 0, W, H), "left": (0, 0, W // 2, H), "right": (W // 2, 0, W - W // 2, H)}.get(g.mode) or g.box()
+        return self.clamp((*box[:2], *t[:2]) if t and t[2] == g and not g.mode else box)
+
+    def room(self, pane, size):
+        """The body of a floating window gets the room `size` (columns, rows) that a brain's `use` asked for, or None: the room goes back. The window's own frame and padding
+        come on top. It is a temporary size beside the wish: nothing is kept, and a move, resize, snap or tile by the user (the Geo is not the one it was asked over) ends it."""
+        if (g := self.geo.get(pane.wid)) is None:      # (docked: the dock sets its height)
+            return
+        cols, rows = pane.room()
+        if size is None:
+            self.temp.pop(pane.wid, None)
+        else:
+            self.temp[pane.wid] = (size[0] + pane.outer_size.width - cols, size[1] + pane.outer_size.height - rows, replace(g))
+        self.apply(pane)
 
     def place(self, pane, box):
         """Put a floating window at `box` (kept inside the area): a move or a resize by hand, which leaves the snapped state."""
