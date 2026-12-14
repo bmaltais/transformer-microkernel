@@ -246,8 +246,7 @@ def _put(entries, name, entry):
     return [entry if i == first else e for i, e in enumerate(entries)]
 
 
-def _why(name, new):
-    """What `swap_tools` is told when a winner is installed. `:devolve` takes back only the changes that carry exactly this text."""
+def _why(name, new):      # what `swap_tools` is told when a winner is installed: `:devolve` takes back only the changes that carry exactly this text
     return f"{'wrote' if new else 'evolved'} the tool {name}"
 
 
@@ -639,9 +638,9 @@ class Evolution:
 
     # -------------------------------------------------------------- devolve and tables
     def devolve(self, name=None) -> str:
-        """Put a tool back as it was before its latest evolution still in force (of `name`, or of any tool): the newest change that evo itself made
-        (by a brain, with the text `_why` gives), after which the tool has the entry it has now. Only that tool is swapped, for the entry it had before
-        the change, in place (or dropped when the change made it): an ordinary change that `:undo` takes back. Repeating it goes further back."""
+        """Put a tool back as it was before its latest evolution still in force (of `name`, or of any tool): the newest change evo itself made (by a brain,
+        with the text of `_why`) after which the tool has the entry it has now. Only that tool is swapped, in place (dropped when the change made it): an
+        ordinary change that `:undo` takes back. Repeating it goes further back."""
         if not self._busy.acquire(blocking=False):
             return "an evolution is running: wait for it, or cancel it"
         try:
@@ -650,8 +649,7 @@ class Evolution:
             h.record(live, "host", "the tools changed outside the history")      # a change nobody recorded is the newest: it is never swept away
             for c in reversed([c for c in h.changes() if not c["undone"] and c["who"].startswith("brain:")]):
                 for tool in (t for t in ([name] if name else c["tools"]) if c["why"] in (_why(t, True), _why(t, False))):
-                    after, now = h.after(c), _first(live, tool)
-                    if now is None or digest(now) not in after:
+                    if (now := _first(live, tool)) is None or digest(now) not in (after := h.after(c)):
                         continue                # the change did not install the version the tool has now
                     old = h.entries(list((Counter(c["before"]) - Counter(after)).elements()), live)      # the entry that left: the only one needed
                     if old is None:

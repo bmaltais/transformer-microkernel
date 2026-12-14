@@ -94,28 +94,23 @@ class History:
             done = p["after"] == [digest(e) for e in journal]
             if done and (c := p.get("change")):
                 say = f"{', '.join(c['tools'])}: change {c['n']} was installed but the program stopped before it was finished; :undo takes it back"
-            self._settle(done)
-        changed = bool(p)
+            self.finish(done, save=False)
         if d["head"] is None:
             d["head"] = [digest(e) for e in journal]      # a new history starts from the tools there are
         else:
-            changed = self._record(journal, "host", "the tools changed while the program was not running") or changed
-        if changed:
-            self._save()      # once, after the record: no text is trimmed before the change that needs it is in the list
+            self.record(journal, "host", "the tools changed while the program was not running", save=not p)
+            if p:
+                self._save()      # once, after the record: no text is trimmed before the change that needs it is in the list
         return say
 
-    def _record(self, journal, who, why):
-        """Add the change from `head` to the journal, in memory. True when there was one."""
+    def record(self, journal, who, why, save=True):
+        """The journal changed by itself (a build, a typed `tas` or `persist`): add the change from `head` to it. An error text, or None."""
         d, now = self._doc, [digest(e) for e in journal]
         if now == d["head"]:
-            return False
+            return None
         d["changes"].append(self._change(who, why, d["head"], journal, self._pool(journal)))
         d["head"] = now
-        return True
-
-    def record(self, journal, who, why):
-        """The journal changed by itself (a build, a typed `tas` or `persist`): add the change from `head` to it. An error text, or None."""
-        return self._save() if self._record(journal, who, why) else None
+        return self._save() if save else None
 
     def begin(self, who, why, current, new, undo=None, renamed=()):
         """Write ahead a swap from journal `current` to journal `new` (an undo of change `undo`: `new` is its list). The number of the change,
@@ -133,7 +128,8 @@ class History:
             return None
         return undo or d["pending"]["change"]["n"]
 
-    def _settle(self, done):
+    def finish(self, done, save=True):
+        """The pending swap is in force (`done`) or it never happened. An error text when the file cannot be written (the next start settles it)."""
         d = self._doc
         p, d["pending"] = d["pending"], None
         if done:
@@ -143,11 +139,7 @@ class History:
                     c["undone"] = c["undone"] or c["n"] >= p["undo"]
             else:
                 d["changes"].append(p["change"])
-
-    def finish(self, done):
-        """The pending swap is in force (`done`) or it never happened. An error text when the file cannot be written (the next start settles it)."""
-        self._settle(done)
-        return self._save()
+        return self._save() if save else None
 
     def _change(self, who, why, before, after, pool, renamed=()):
         """The change from the digests `before` to the journal `after`; `pool` has the text of the entries that left."""
@@ -161,8 +153,8 @@ class History:
                 "undone": False, "renamed": [list(p) for p in renamed], "before": before}
 
     def _save(self, keep=False):
-        """None, or what went wrong writing the file. Trims first: the oldest change goes while the kept text, as the file holds it, is too big,
-        and the text that no change needs goes with it. `keep`: a swap is under way and may still fail, so only the copy that is written is trimmed."""
+        """None, or what went wrong writing the file. Trims first: the oldest change goes while the kept text, as the file holds it, is too big, and
+        the text no change needs goes too. `keep`: a swap is under way and may fail, so only the copy that is written is trimmed."""
         d = self._doc
         if keep:
             d = {**d, "changes": list(d["changes"]), "entries": dict(d["entries"])}

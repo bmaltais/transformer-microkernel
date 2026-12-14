@@ -860,10 +860,9 @@ class Runtime:
                 return {"ok": False, "error": why, "text": "", "edits": []}
             gone = [x for x in reversed(self.history.changes()) if x["n"] >= c["n"] and not x["undone"]]
             room, files = collections.Counter(map(digest, new)), []
-            for e in journal:      # by count: of the same file saved three times, the copies the restored list has stay, and the rest (the newest) are kept
-                if room[digest(e)]:
-                    room[digest(e)] -= 1
-                elif e.get("kind") == "wfs":
+            for e in journal:      # by count: of a file saved three times, the copies the restored list has stay and the rest, the newest, are kept
+                room[digest(e)] -= 1
+                if room[digest(e)] < 0 and e.get("kind") == "wfs":
                     files.append(e)
             new += files      # a file saved with persist stays: dropping it from the weights would lose it (the cold check refuses that too)
             swap = self._swap(new, by, f"took back change {c['n']}: {c['why']}"[:TEXT_MAX], undo=c["n"])
