@@ -532,3 +532,12 @@ def test_tests_spec_opens_the_window_with_its_open_triggers_and_answers_fails_an
     count, problems = run_tests(defn, "nope | 0\n")
     assert "is not a key of this app, [Button], (field=value), <answer>, {click ID}, {open ID}, {toggle ID}, {size 60x20}, wait SECONDS, tick, every or fail" in problems[0]
     assert run_tests(defn, "+ | ! ask n is 0\n")[1] == ["tests.spec line 1: expected the app to 'ask n is 0', it did nothing"]      # what a word did, not what opening did
+
+
+def test_wait_moves_the_sample_clock_and_fits_counts_the_rows_and_the_width_the_window_was_told():
+    defn = {"title": "T", "state": {"n": 0}, "tick": 250, "on": {"tick": {"do": [{"set": {"n": "=n + 1"}}]}},
+            "view": [{"type": "display", "text": "=str(n)"}, {"type": "text", "text": "a line of 19 chars"}]}
+    assert run_tests(defn, "wait 1 | 5\nwait 0.5 wait 0.5 | 5\nwait 2 | 9\n{size 40x2} | fits\n") == (4, [])      # the open runs the tick once: 1, then four a second
+    bad = run_tests(defn, "wait 0 | 1\nwait 6 | 1\nwait | 1\n{size 40x1} | fits\n{size 10x5} | fits\nfits\nwait 1 | fits\n")[1]
+    assert [p.split(": ", 2)[-1] for p in bad] == ["is wait SECONDS, from more than 0 to 5 (wait 1)"] * 3 + [
+        "it needs 2 rows, the window has 1", "a line of 18 characters is wider than the 10 of the window", "is not `input | expected`", "put {size 60x20} before it"]

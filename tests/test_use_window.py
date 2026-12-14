@@ -1,0 +1,160 @@
+"""A brain uses the window (#80, slice B): the `use` action (`Cockpit._do_use`, `Desktop.using`, `appspec.play_lines`). Fakes for the runtime, the brains and the frontend;
+the clock of the desktop is the fake one (`pause` moves it and ticks), except in the one test of the real wait. The words shared with tests.spec are tested in test_appspec.py."""
+import os
+import sys
+import threading
+import time
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from test_cockpit import FakeBrain, reply
+from test_desktop import tiny
+from test_desktop_cockpit import texts, web_page
+from test_see_window import world  # noqa: F401
+
+from tmk import appspec
+from tmk.security import Trust
+
+# A window with a clock (`tick`), a button that arms a question for the clock, buttons that run a line, open an app, close the window, read and then ask, and a size.
+LIFE = {"title": "Life", "state": {"n": 0, "armed": False, "paused": False, "note": "", "cols": 0}, "tick": 250,
+        "on": {"tick": {"do": [{"if": "=armed", "then": [{"ask": "late question", "into": "note"}]}, {"if": "=not paused", "then": [{"set": {"n": "=n + 1"}}]}]},
+               "pause": {"do": []},      # the bug of the acceptance test: the Pause button does nothing
+               "arm": {"do": [{"set": {"armed": True}}]},
+               "save": {"do": [{"run": "echo {n}"}, {"open": "other"}]},
+               "quit": {"do": [{"close": True}]},
+               "look": {"do": [{"run": "cat /f", "into": "note"}]},
+               "ready": {"args": ["v"], "do": [{"ask": "about {note}", "into": "note"}]},
+               "resized": {"args": ["c", "r"], "do": [{"set": {"cols": "=c"}}]}},
+        "view": [{"type": "display", "text": "=('paused ' if paused else 'running ') + str(n) + ' cols ' + str(cols)"},
+                 {"type": "buttons", "columns": 5, "items": [{"label": "Pause", "on_click": {"on": "pause"}}, {"label": "Arm", "on_click": {"on": "arm"}}, {"label": "Save", "on_click": {"on": "save"}},
+                                               {"label": "Quit", "on_click": {"on": "quit"}}, {"label": "Look", "on_click": {"on": "look"}}]}]}
+FIXED = {"on.pause.do": [{"set": {"paused": True}}]}
+
+
+def use(*do, name="life"):
+    return {"kind": "use", "name": name, "do": list(do)}
+
+
+def life_world(world, *brains, app=LIFE, web=False):  # noqa: F811
+    w = world(*brains)
+    w.ui.put_app("life", app, "user", web=web)
+    w.ui.put_app("other", tiny("Other"), "user")
+    w.wid = w.desk.open("life")
+    w.ck._pause = lambda seconds: w.tick(seconds)      # the wait of the turn, on the fake clock: one tick for each second
+    return w
+
+
+def said(w):
+    return [t for t in texts(w.ck) if t.startswith("use ")]
+
+
+def inst(w):
+    return next(x for x in w.desk._wins.values() if x.name == "life").inst
+
+
+def wait_for(cond, seconds=5):
+    end = time.time() + seconds
+    while not cond() and time.time() < end:
+        time.sleep(0.01)
+    return cond()
+
+
+# ---- the gate: a button is never a way round it ------------------------------------------------------------------------------------------
+def test_what_the_app_would_do_beyond_a_quiet_read_is_named_and_never_made_also_when_it_comes_late_and_the_users_own_hand_still_does_it(world):  # noqa: F811
+    w = life_world(world, FakeBrain("b", [reply(use("[Save] | ! run echo 1", "[Quit] | ! close", "[Arm] wait 1 | ~ running", "[Look] | ~ cols"))]))
+    w.rt.apart_text["cat /f"] = "file text"
+    res = w.ck.submit("test the life window")
+    assert res["ok"]
+    text = said(w)[0]
+    assert text.startswith("use life: 4 of 4 as expected; would: run echo 1, open other, close, ask late question, ask about file text"), text
+    assert w.rt.calls == [] and w.desk.names() == {"life"} and w.ck.brain_service.active() == {} and "[ui]" not in " ".join(texts(w.ck, "input"))      # nothing visible, no app, no window closed, no request
+    assert w.rt.apart_calls == [("cat /f", 4_000_000)]                                  # the quiet read was made, and its answer went to the app (the question it led to was named)
+    assert inst(w).state["note"] == "file text" and inst(w).state["armed"] is True       # the state is for real
+    w.press(w.wid, "Save")                                                              # the user's own hand outside the action: made
+    assert wait_for(lambda: w.rt.calls == ["echo 2"]) and "other" in w.desk.names()
+
+
+def test_the_trust_goes_both_ways_the_turn_lowers_the_window_before_the_event_and_the_window_the_turn(world):  # noqa: F811
+    w = life_world(world, FakeBrain("b", []))
+    seen = []
+    event = inst(w).event
+    inst(w).event = lambda *a, **k: seen.append(inst(w).trust) or event(*a, **k)
+    assert inst(w).trust == Trust.LOCAL
+    with w.desk.using("life", Trust.WEB, lambda s: None) as win:      # a turn that web text shaped
+        appspec.play_lines(win, ["[Pause]"], win.wait)
+    assert seen == [Trust.WEB] and inst(w).trust == Trust.WEB                       # lowered before the event, and for good: the user's next click runs at that trust
+    for web, line, lowered in ((True, "[Pause]", True), (False, "[Pause]", False), (True, "[Pause] | ~ running", False)):      # only an answer that shows the window text lowers the turn
+        v = life_world(world, FakeBrain("b", [reply(use(line)), reply(say="ok")]))
+        inst(v).lower(Trust.WEB if web else Trust.KEYBOARD)                              # the window has read web text (as a quiet read of a web file would have it)
+        assert v.ck.submit("test the life window")["ok"] and said(v)
+        assert (v.ck._ran_low == Trust.WEB and "window of the app life" in " ".join(v.ck._causes)) == lowered, (web, line)
+        assert inst(v).trust == (Trust.WEB if web else Trust.MODEL)                  # a brain's own turn lowers a window that was the user's to MODEL
+
+
+def test_a_refused_use_does_nothing_at_all(world):  # noqa: F811
+    brain = FakeBrain("b", [reply(use("[Pause]", "[Arm]", "{size 40x20}")), reply(say="ok"), reply(use("[Arm]", "{size 40x20}")), reply(say="ok")])
+    w = life_world(world, brain)
+    before = (inst(w).state, inst(w).size, inst(w).frame()["rev"])
+    assert w.ck.submit("do something else")["ok"]                                    # the line does not name the app
+    assert "no open window of life" in brain.calls[1][1] and (inst(w).state, inst(w).size, inst(w).frame()["rev"]) == before
+    w.ck.app_event("ask", "do it", Trust.LOCAL, "life")                              # a request of an app is no line of the user's
+    assert "only on a line the user typed" in brain.calls[3][1] and (inst(w).state, inst(w).size, inst(w).frame()["rev"]) == before
+    held = life_world(world, FakeBrain("b", [reply(use("[Arm]"))]))
+    web_page(held)
+    assert held.ck.submit("test the life window")["ok"] and held.ck._held and inst(held).state["armed"] is False      # web text shaped it: held, not done
+
+
+def test_words_that_invent_what_the_app_got_wait_beyond_five_seconds_and_a_window_that_is_in_use_are_refused(world):  # noqa: F811
+    w = life_world(world, FakeBrain("b", []))
+    with w.desk.using("life", Trust.MODEL, lambda s: None) as win:
+        right, of, wrong, free = appspec.play_lines(win, ["tick | ~ x", "<ok> | ~ x", "fail | ~ x", "wait 0 | ~ x", "wait 3 wait 3 | ~ running", "{size 40x20} | fits", "[Pause]"], win.wait)
+        assert (right, of, free) == (2, 6, True) and win.cut and win.left == 0
+        assert [x.split(": ", 1)[1].split(" ")[0] for x in wrong[:3]] == ["tick:", "<ok>:", "fail:"] and "tests.spec only" in wrong[0]
+        assert "wait SECONDS" in wrong[3] and "it needs 3 rows" not in " ".join(wrong) and "line 6" not in " ".join(wrong)      # the window is small but its text is two rows
+        with pytest.raises(ValueError, match="in use already"):
+            w.desk.using("life", Trust.MODEL, lambda s: None).__enter__()
+    with pytest.raises(ValueError, match="not open"):
+        w.desk.using("nope", Trust.MODEL, lambda s: None).__enter__()
+
+
+# ---- the answer, and the acceptance test --------------------------------------------------------------------------------------------------
+def test_a_fake_brain_finds_the_pause_that_does_nothing_in_the_same_answer_and_fixes_it_with_a_set_and_the_extra_round_is_short(world):  # noqa: F811
+    bug = reply({"kind": "app", "name": "life", "def": {**LIFE, "window": {"w": 400, "h": 300}}}, use("[Pause] wait 1 | ~ paused"))
+    fix = reply({"kind": "app", "name": "life", "set": FIXED}, use("[Pause] wait 1 | ~ paused"))
+    brain = FakeBrain("b", [bug, fix])
+    w = world(brain)
+    w.ck._pause = lambda seconds: w.tick(seconds)
+    w.ui.put_app("other", tiny("Other"), "user")
+    assert w.ck.submit("make a life game with a pause button")["ok"] and len(brain.calls) == 2
+    told = next(x for x in brain.calls[1][1].splitlines() if "use life" in x)      # what the brain is told of its first use
+    assert "0 of 1 as expected; line 1: expected a text with 'paused'" in told
+    assert said(w)[-1] == "use life: 1 of 1 as expected" and len(brain.calls) == 2         # the fix is right: no third round
+    extra = len(told) + len(fix)
+    print(f"characters of the extra round: {extra} (about {extra // 3} tokens)")
+    assert extra // 3 < 300 and w.ck.router.records[-1][2] is True
+
+
+def test_a_line_with_no_expected_side_tells_what_changed_and_asks_for_a_round_and_all_right_does_not(world):  # noqa: F811
+    brain = FakeBrain("b", [reply(use("[Arm]", "[Pause] wait 1")), reply(use("[Pause] wait 1 | ~ cols")), reply(use("{size 40x20}"))])
+    w = life_world(world, brain)
+    assert w.ck.submit("test the life window")["ok"] and len(brain.calls) == 2           # the first answer asked to see: a round; the second was right: none
+    assert said(w) == ["use life: now: running 2 cols 0; would: ask late question", "use life: 1 of 1 as expected; would: ask late question"]      # only the text that changed
+
+
+def test_the_size_is_told_to_the_app_and_comes_back_a_real_wait_ends_at_ctrl_c_and_the_users_hand_works_during_it(world):  # noqa: F811
+    w = life_world(world, FakeBrain("b", [reply(use("{size 40x20} wait 5"))]))
+    del w.ck._pause                                                                      # the real wait of the turn
+    w.desk.resize(w.wid, 66, 35)
+    assert inst(w).size == (66, 35) and "cols 66" in w.text(w.wid)
+    done = threading.Thread(target=lambda: w.ck.submit("test the life window"))
+    t0 = time.time()
+    done.start()
+    assert wait_for(lambda: w.ck._parked is not None and inst(w).size == (40, 20)) and "cols 40" in w.text(w.wid)      # small while it waits, and the turn lets go of the lock
+    w.press(w.wid, "Save")                                                              # the user's hand: made, with no deadlock
+    assert wait_for(lambda: w.rt.calls) and w.rt.calls[0].startswith("echo ")
+    w.ck.cancel()
+    done.join(5)
+    assert not done.is_alive() and time.time() - t0 < 4                                  # Ctrl+C ended the wait
+    assert inst(w).size == (66, 35) and "cols 66" in w.text(w.wid) and next(x for x in w.desk._wins.values()).using is None

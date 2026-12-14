@@ -60,7 +60,7 @@ from dataclasses import replace
 from typing import NamedTuple
 
 from . import apps as appdefs
-from . import composer, dialect, introspect, packs, ui_schema, uifiles
+from . import appspec, composer, dialect, introspect, packs, ui_schema, uifiles
 from . import netaccess as NA
 from . import policy as P
 from .actions import TOOL_NAME, UI_KINDS, Action, parse_reply
@@ -280,6 +280,7 @@ If an action fails you get the exact error, and what already ran, which you must
 
 APP_ACTIONS = """ {"kind":"app","name":"tally","def":{...}}                  make or replace an app of the desktop (a window that is data) and open it; see Apps below. Only on a line the user typed
  {"kind":"app","name":"tally","set":{"window.h":700,"view.1.columns":24}}   change a part of an app: paths and new values (null takes a key out)
+ {"kind":"use","name":"tally","do":["[Pause] wait 1 | ~ paused","{size 40x20} | fits"]}   click, type, resize, wait in the open window of an app the user named or you made, and test it: `[Button] (field=v) {click ID} key {size WxH} wait S`, then `| text`, `| ~ part`, `| ! run CMD` or `| fits`. Without `|` you get what changed. A line, ask or open it would make is named, not done
  {"kind":"remove_app","name":"tally"}                        remove an app, with its keys
  {"kind":"open_app","name":"tally"}                          open an app that is installed
  {"kind":"desk","set":{"keys":{"f6":"app:tally"}}}           change the function keys (f2 to f9: app:NAME, pin:NAME, none; null puts one back), the layout or what opens at start
@@ -2266,6 +2267,39 @@ class Cockpit:
             self._again = True
             return f"; {at}: " + "; ".join(bad)
         return f"; {at}, it fits" if report else ""
+
+    def _do_use(self, name, do):
+        """A brain works the window of an app it may see (`_seeing`) in the words of tests.spec (`appspec.play_lines`), and is told what came of it, short: all expected
+        lines right is one line and no new round; a wrong line, or one with no expected side (what changed in the window, 400 characters at most), asks for a round. The
+        app's state and size, and its quiet reads, are for real; a visible line, a question, an app to open or a close is named ("would: run ..."), never made, also when
+        the clock of the window comes to it during a `wait`: the brain does it with an action of its own, through the gate. The window's trust lowers the turn when the
+        answer shows its text (`_read_window`); the turn's lowers the window before the first event (`Desktop.using`)."""
+        if name not in self._seeing():
+            raise _Fail(f"use: no open window of {name} that you may use: the user's line must name the app, or you make it in this turn")
+        try:
+            with self._desk().using(name, self._cur, self._pause) as win:
+                before = uifiles.screen(win.frame()).split("\n")
+                right, of, wrong, free = appspec.play_lines(win, do, win.wait)
+                now = [x for x in uifiles.screen(win.frame()).split("\n") if x not in before]
+        except ValueError as e:
+            raise _Fail(f"use: {e}") from None
+        named = list(dict.fromkeys(appspec.did(win.named)))
+        parts = [*[f"{right} of {of} as expected"] * bool(of), *wrong, *[f"now: {' / '.join(now)[:400] or 'nothing changed'}"] * free,
+                 *[f"would: {', '.join(named)}"] * bool(named), *[f"waited {appspec.WAIT_MAX} s at most"] * win.cut]
+        trust = self.desktop.seen(name)[2]
+        if (wrong or free or named) and trust is not None:      # the answer quotes the window
+            self._read_window(trust, name)
+        self._again = self._again or bool(wrong or free)
+        text = f"use {name}: " + "; ".join(parts)
+        self._emit("output", trust=self._res, text=text, cmd="use", tokens=0, seconds=0)
+        return text
+
+    def _pause(self, seconds):
+        """A `use` waits `seconds` while the clock of the desktop runs: the turn lets go of the lock as for a brain (`_waiting`), so the quiet reads of the app go on; a cancel ends it."""
+        cancel = self._cancel
+        with self._waiting():
+            cancel.wait(seconds)
+        self._check_cancel()
 
     # ---- the windows as files (tmk/uifiles.py) ---------------------------------------------------------------------------------------
     def _seeing(self):
