@@ -533,7 +533,7 @@ def test_the_focus_goes_to_the_next_window_when_one_closes_and_app_keys_keep_wor
     shows(page, "42", c)
 
 
-def test_a_window_the_person_clicks_or_focuses_is_the_one_used_last_and_one_the_desktop_opens_is_not_stamped_again(site, page):
+def test_a_window_the_person_clicks_or_focuses_is_the_one_used_last_and_a_resize_of_the_page_stamps_none(site, page):
     w, ui = site
     load(page, ui)
     a = opened(page, w, "calc")
