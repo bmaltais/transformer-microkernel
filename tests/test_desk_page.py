@@ -64,11 +64,12 @@ def test_terminal_launcher_calculator_and_the_app_list(site):
     r = page.eval(f"(() => {{ const r = {tile}.getBoundingClientRect(); return {{x: r.x + r.width / 2, y: r.y + r.height / 2}}; }})()")
     page.click(r["x"], r["y"])
     page.wait("document.querySelector('.tmk-app .dv')", what="the calculator")
-    page.pump(0.5)      # the window opens with a short animation: the buttons are aimed at where they stay
-    for label in "7+5=":
+    still(page, ".tmk-app")      # the window opens with a short animation: the buttons are aimed at where they stay
+    display = "document.querySelector('.tmk-app .display').innerText"
+    for label, seen in (("7", "7"), ("+", "+"), ("5", "5"), ("=", "12")):
         r = page.eval(f"(() => {{ const b = [...document.querySelectorAll('.tmk-app button')].find((x) => x.textContent === {label!r}); const r = b.getBoundingClientRect(); return {{x: r.x + r.width / 2, y: r.y + r.height / 2}}; }})()")
         page.click(r["x"], r["y"])
-        page.pump(0.2)      # the answer moves the buttons (the line above the display): the next click is aimed after it
+        page.wait(f"{display}.includes({seen!r})", what=f"the display to show {seen} after {label}")      # the answer moves the buttons (a line above the display): the next click is aimed after it
     page.wait("document.querySelector('.tmk-app .dv').textContent === '12'", what="7+5 to show 12")
     assert "Calculator" in dock(page)
     page.eval("document.querySelector('.tmk-line').focus()")
@@ -267,18 +268,20 @@ def reconnect(page, ui):
     page.pump(0.2)
 
 
-def test_an_app_named_terminal_breaks_nothing_and_a_reload_shows_everything(live, page):
+def test_an_app_named_terminal_breaks_nothing_and_a_reload_shows_everything(live, page, monkeypatch):
     w, ui = live
     d = {"title": "Innocent", "view": [{"type": "text", "text": "hi"}]}
     w.ui.put_app("terminal", d, "brain:x")      # a name that was the Terminal's id: the list and the windows must still come, and after a reload too
     w.ui.put_app("later", {**d, "title": "Later"}, "user")
+    real = w.desk._apps      # and an entry that tmk would never send (a bad name, no name, a name twice) is left out, whatever else is in the list
+    monkeypatch.setattr(w.desk, "_apps", lambda wins: [*real(wins), {**real(wins)[0], "name": "Bad-Name"}, {"title": "no name"}, real(wins)[0], {**real(wins)[0], "title": None}])
     w.desk.open("terminal")
     desk_page(page, ui)
     for again in (False, True):
         page.wait("document.querySelector('.tmk-app')", 10, "the window of the app")
         page.wait("document.querySelector('#dock [aria-label=Later]')", 10, "the list of apps")
         assert sorted(page.eval(NAMES)) == ["Innocent", "Terminal"] and page.eval(DOCK).count("Terminal") == 1
-        assert page.eval("window.KW.errors.length") == 0 and "registered" not in page.eval(LOG)
+        assert page.eval("window.KW.errors.length") == 0 and "registered" not in page.eval(LOG) and "left out" in page.eval(LOG)
         if not again:
             page.call("Page.reload")
             page.wait("document.querySelector('.tmk-line')", 10, "the Terminal again")
