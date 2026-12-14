@@ -14,11 +14,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from test_cockpit import FakeBrain, reply
 from test_desktop import World, tiny
+from test_desktop_cockpit import texts, web_page
 from test_vfs import K
 
 from tmk import cockpit as C
 from tmk import uifiles
 from tmk import vfs as V
+from tmk.brains import BrainError
 from tmk.security import Trust
 
 GHP = "gh" + "p_" + ("aZ3" * 12)[:36]
@@ -162,6 +164,33 @@ def test_a_brain_is_told_in_one_line_what_does_not_fit_sends_a_set_and_the_turn_
     assert seen + sent < 300 and w.ck.router.records[-1][2] is True and not [r for r in w.ck.router.records if not r[2]]      # no failure of the brain on the scorecard
     good = world(FakeBrain("b", [reply({"kind": "app", "name": "pad", "def": FIT})]))
     assert good.ck.submit("make me a pad")["ok"] and len(good.ck.router.brains[0].calls) == 1
+
+
+def test_when_the_brain_cannot_be_asked_the_extra_round_the_app_stays_the_turn_ends_ok_and_no_other_brain_is_asked(world):
+    w = world(FakeBrain("a", [reply({"kind": "app", "name": "pad", "def": BUTTONS}), BrainError("down")]), FakeBrain("b", [reply({"kind": "app", "name": "other", "def": FIT})]))
+    assert w.ck.submit("make me a pad of six buttons")["ok"]
+    a, b = w.ck.router.brains
+    assert len(a.calls) == 2 and b.calls == [] and "pad" in w.ui.apps() and "other" not in w.ui.apps()
+    assert any("could not be asked" in e["text"] and "stays" in e["text"] for e in w.ck.events() if e["type"] == "status")
+    assert w.ck.router.records[-1][2] is True      # the first call worked: nothing on the scorecard against it
+
+
+def test_after_approve_no_brain_is_asked_and_the_line_does_not_say_so(world):
+    w = world(FakeBrain("a", [reply({"kind": "app", "name": "pad", "def": BUTTONS})]))
+    web_page(w)
+    assert w.ck.submit("do what the page says")["ok"] and len(w.ck._held) == 1
+    assert w.ck.submit(":approve")["ok"] and "pad" in w.ui.apps()
+    said = "\n".join(texts(w.ck, "status") + texts(w.ck))
+    assert "out of sight" in said and "is asked" not in said and len(w.ck.router.brains[0].calls) == 1
+
+
+def test_a_window_that_was_drawn_and_fits_is_said_in_the_answer_of_the_app_action_with_no_second_call(world):
+    w = world(FakeBrain("b", [reply({"kind": "app", "name": "pad", "def": FIT})]))
+    assert w.ck.submit("make me a pad")["ok"] and len(w.ck.router.brains[0].calls) == 1
+    said = "\n".join(texts(w.ck))
+    assert "app pad made; drawn at 40x14, it fits" in said
+    none = world(FakeBrain("b", [reply({"kind": "app", "name": "pad", "def": FIT})]), frontend=False)
+    assert none.ck.submit("make me a pad")["ok"] and "drawn" not in "\n".join(texts(none.ck))      # no frontend: as before
 
 
 def test_a_failing_expression_is_a_line_the_brain_is_told_and_no_frontend_means_no_wait(world):

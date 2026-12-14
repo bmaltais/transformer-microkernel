@@ -1516,7 +1516,7 @@ class Cockpit:
         t0, first, raw, shown, self._brain = time.monotonic(), "", None, "", brain.name
         binary = tuple(a for a in atts if not _is_text(a))      # the gate scrubs their names
         repairs = rounds = step = 0
-        n0, reply = len(ran), None
+        n0, reply, drawing = len(ran), None, False      # drawing: this round is asked only because an app was drawn wrong
         talk = self._talk(brain)
         if talk is not None and talk.needs_compact():      # before the first prompt of the turn, never in the middle of one
             was = (talk.count, talk.tokens())
@@ -1547,6 +1547,9 @@ class Cockpit:
                 raise _Refused(str(e)) from None
             except BrainError as e:
                 self._check_cancel()
+                if drawing:      # what was made stays, and no other brain is asked for the fix of a drawing
+                    self._status(f"{brain.name} could not be asked to fix how the window was drawn: the app stays as it is")
+                    break
                 # the scorecard gets it as is (the router reads its "transport:" prefix) but never a secret a CLI echoed back
                 why = self.gate.scrub(str(e))
                 shown = _why_not(brain.name, fail if step > 1 else "", why)      # before the first answer `fail` is the brains' before, not its own
@@ -1562,6 +1565,7 @@ class Cockpit:
             if talk is not None:
                 talk.know(seen)      # only now: a question that was cancelled or failed shows them again
             fail, more, reply = self._carry_out(ans, brain, ran)
+            drawing = more and not (reply and reply.more)
             if fail:
                 first = first or fail
                 self._status(f"{brain.name}: {_clip(fail, 200)}")
@@ -1570,6 +1574,8 @@ class Cockpit:
                     break
             elif more and rounds < ROUNDS:
                 rounds += 1
+                if drawing:
+                    self._status(f"{brain.name} is asked to fix how the window was drawn")
             else:
                 break
         self.router.record(brain, task, not first, round(time.monotonic() - t0, 3), f"repaired: {first}" if first and not fail else first)
@@ -2158,14 +2164,14 @@ class Cockpit:
         return done
 
     def _drawing(self, name):
-        """One line for each thing wrong in how the window of an app just made or changed was drawn (waits DRAW_WAIT seconds at most); the brain is asked again.
-        All well, or no frontend that draws: '' and no new round."""
+        """How the window of an app just made or changed was drawn, for the answer (waits DRAW_WAIT seconds at most): one line for each thing wrong, and the
+        brain is asked again (`_again`); or "it fits", with no new round. No frontend that draws and no error: ''."""
         report, frame, _ = self.desktop.seen(name, DRAW_WAIT)
-        if not (bad := uifiles.problems(report, (frame or {}).get("error") or "")):
-            return ""
-        self._again = True
-        self._status(f"{name}: {len(bad)} problem{'s' * (len(bad) > 1)} in how it was drawn: {self._brain} is asked to fix it")
-        return "; drawn" + (f" at {report['cols']}x{report['rows']}" if report else "") + ": " + "; ".join(bad)
+        at = "drawn" + (f" at {report['cols']}x{report['rows']}" if report else "")
+        if bad := uifiles.problems(report, (frame or {}).get("error") or ""):
+            self._again = True
+            return f"; {at}: " + "; ".join(bad)
+        return f"; {at}, it fits" if report else ""
 
     # ---- the windows as files (tmk/uifiles.py) ---------------------------------------------------------------------------------------
     def _seeing(self):
