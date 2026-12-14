@@ -475,7 +475,7 @@ def test_a_refused_line_gets_the_cockpits_reason_in_the_409_and_the_page_keeps_i
     fake.refusal = ""
     js = (WEB / "app.js").read_text()
     send = js[js.index("async function send()"):js.index("async function stop()")]
-    assert "if (busy)" not in send and 'setPrompt("")' in send and send.index("await api(") < send.index('setPrompt("")')     # sent first; the prompt is emptied only when the server took it
+    assert "if (busy)" not in send and 'setPrompt(' in send and send.index("await api(") < send.index('setPrompt(')     # sent first; the prompt is emptied only when the server took it
     assert "if (!ev.beside) setBusy(true)" in js and "if (!ev.beside) setBusy(false)" in js and "!busy || ev.beside" in js
 
 

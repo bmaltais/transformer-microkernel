@@ -6,6 +6,7 @@ import re
 import shutil
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -1065,6 +1066,23 @@ def test_a_paste_that_was_taken_out_is_not_sent_and_the_rest_is(site, page, sent
     page.key("Enter")
     land(sent, 2)
     assert sent[1] == "hello"
+
+
+def test_what_is_typed_while_a_send_is_on_its_way_stays_in_the_prompt(site, page, monkeypatch):
+    w, ui = site
+    calls, go = [], threading.Event()
+    monkeypatch.setattr(w.ck, "submit", lambda line, attachments=(): calls.append(line) or go.wait(5) and {"type": "done"})
+    load(page, ui)
+    for n, (then, left) in enumerate((("first and more", " and more"), ("other", "other"), ("first", "")), 1):      # typed on, typed anew, nothing
+        go.clear()
+        put(page, "first")
+        page.key("Enter")
+        land(calls, n)                                               # the server has it and has not answered
+        put(page, then)
+        go.set()
+        settle(page, 200)
+        assert val(page) == left, then
+    assert calls == ["first"] * 3
 
 
 def test_an_edited_paste_goes_out_as_edited_and_an_undo_brings_a_paste_back_with_its_text(site, page, sent):

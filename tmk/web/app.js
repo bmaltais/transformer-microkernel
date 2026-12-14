@@ -1159,12 +1159,13 @@ async function send() {
   if (!typed.trim()) return;
   const text = expand(typed), n = chars(text);
   if (n > MAX_TEXT) { note(`A text can be at most ${MAX_TEXT.toLocaleString("en-US")} characters; this one has ${n.toLocaleString("en-US")}. Nothing was sent.`, true); return; }
+  const files = [...pending];
   try {
-    await api("/api/submit", { line: text, attachments: pending.map(({ name, mime, data }) => ({ name, mime, data })) });
+    await api("/api/submit", { line: text, attachments: files.map(({ name, mime, data }) => ({ name, mime, data })) });
     if (hist[hist.length - 1] !== text) hist.push(text);
-    setPrompt("");
+    if (line.value.startsWith(typed)) setPrompt(line.value.slice(typed.length));      // only what was sent goes: what was typed or attached while the answer was on its way stays
     hi = -1;
-    pending = [];
+    pending = pending.filter((p) => !files.includes(p));
     paintChips();
   } catch (e) {
     note(e.message, true);
