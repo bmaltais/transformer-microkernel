@@ -1883,6 +1883,22 @@ def test_a_span_is_a_number_or_an_expression_that_gives_one_and_the_frame_carrie
             validate_app(d)
 
 
+def test_the_reference_says_a_span_expression_gives_a_whole_number_and_names_the_keys_it_accepts():
+    """`=6/2` is 3.0 and refused, `=6//2` is 3; the reference tells both, and the key names it lists are the ones that `keys` takes (and `Return` is refused)."""
+    d = paned()
+    d["view"][3]["span"] = "=6/2"
+    assert "cannot draw this app" in Screen("p", d).frame["error"]
+    d["view"][3]["span"] = "=6//2"
+    assert Screen("p", d).frame["blocks"][3]["span"] == 3
+    assert "use // not /" in apps.REFERENCE
+    listed = re.search(r"Keys: a character, ctrl\+x, ([a-z ]+)\.", apps.REFERENCE).group(1).split()
+    assert "enter" in listed and "pagedown" in listed and all(apps.KEY.fullmatch(k) for k in listed) and len(listed) == 13
+    d = paned()
+    d["keys"] = {"Return": ["add", "x"]}
+    with pytest.raises(AppError, match="not a key name"):
+        validate_app(d)
+
+
 def test_a_pane_marker_takes_only_span_and_show_and_a_shut_pane_hides_its_blocks_up_to_the_next_marker_without_evaluating_them(monkeypatch):
     for key in ("tone", "text", "items"):
         d = paned()

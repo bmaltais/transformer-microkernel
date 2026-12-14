@@ -1343,24 +1343,24 @@ def _load(f):
 # ---- what a brain is told, to write an app that works (tmk/cockpit.py puts it in the system prompt; a test builds EXAMPLE) ---------------
 
 EXAMPLE = {"title": "Tally", "state": {"n": 0, "note": ""}, "tick": 1000, "keys": {"+": ["inc", 1]},
-           "on": {"inc": {"args": ["by"], "do": [{"set": {"n": "=n + by"}}]}, "ready": {"args": ["v"], "do": [{"set": {"note": "=strip(note)"}}]},
+           "on": {"inc": {"args": ["by"], "do": [{"set": {"n": "=n + by"}}]},
                   "tick": {"do": [{"run": "wc notes", "into": "note"}]}},
            "view": [{"type": "display", "text": "=str(n)", "sub": "=note"},
                     {"type": "buttons", "items": [{"label": "+1", "on_click": {"on": "inc", "with": [1]}}]}]}
 
-REFERENCE = """Apps: a window that is data, made with the app action (name a-z0-9_, 16 at most). The definition is JSON, 64 KB at most, no other key:
+REFERENCE = """Apps: a window that is data, made with the app action (name a-z0-9_, 16 at most). JSON, 64 KB at most, no other key:
 {"title": text|"=expr", "about"?, "icon"?, "window"?: {"w","h"}, "key"?: "f2".."f9", "state"?: {var: json}, "data"?: {name: source}, "tick"?: 250..3600000 ms,
  "on"?: {handler: {"args"?: [names], "do": [steps]}}, "keys"?: {"7": ["digit", "7"]}, "hosts"?: [names], "triggers"?: [...], "view": [blocks]}
-A text that starts with = is an expression: names (state, data, now, a handler's args), + - * / // %, comparisons, and or not, `a if c else b`, lists, x[0], x.key, and the
+A text starting with = is an expression: names (state, data, now, a handler's args), + - * / // %, comparisons, and or not, `a if c else b`, lists, x[0], x.key, and
 calls abs min max round floor ceil int num str len sum fmt(x,n) bytes pct dur clock(t,"%H:%M") upper lower strip replace split join contains startswith slice pad push(list,item,max)
-col sort(rows,i,desc) filter(rows,i,text) get(x,k,d) keys if_none(x,d). A missing value is None, shown as "-". No loops.
-Steps: {"set": {var: value|"=expr"}} (declared state only) | {"if": "=expr", "then": [...], "else"?: [...]} | {"run": "cmd {var}", "into": var} a quiet read (reads only: no > or <, tc tas persist write post; its text goes to var, then ready runs) | {"run": "cmd"} a visible line | {"ask": "text {var}", "into"?: var, "reply"?: {"on": h, "with"?: [v]}, "failed"?: {"on": h, "with"?: [v]}, "attach"?: ["/path"]} a brain turn, or with into or reply a request (many at once; a newer one with the same into replaces it): its last say goes to var and calls h(text, v...), else ready; failed calls h(reason, v...). It may fetch a page: ask for the form ("the number only"), name "hosts": ["wttr.in"] (8 at most) | {"open": app} | {"close": true}. tick, start, trigger and reply handlers: only set, if, run with into, requests (ready: no run). {var} is state or an argument: in a run without shell characters, in a request any text. attach: at most 4 paths.
+col sort(rows,i,desc) filter(rows,i,text) get(x,k,d) keys if_none(x,d). A missing value (a source's too) is None, shown as "-". No loops. Keys: a character, ctrl+x, enter backspace delete tab space up down left right home end pageup pagedown.
+Steps: {"set": {var: value|"=expr"}} (declared state only) | {"if": "=expr", "then": [...], "else"?: [...]} | {"run": "cmd {var}", "into": var} a quiet read (reads only: no > or <, tc tas persist write post; its text goes to var, then ready runs) | {"run": "cmd"} a visible line | {"ask": "text {var}", "into"?: var, "reply"?: {"on": h, "with"?: [v]}, "failed"?: {"on": h, "with"?: [v]}, "attach"?: ["/path"]} a brain turn, or with into or reply a request (many at once; the same into replaces the older): its last say goes to var and calls h(text, v...), else ready; failed calls h(reason, v...). It may fetch a page: ask for the form ("the number only"), name "hosts": ["wttr.in"] (8 at most) | {"open": app} | {"close": true}. tick, start, trigger and reply handlers: only set, if, run with into, requests (ready: no run). {var} is state or an argument: in a run without shell characters, in a request any text. attach: at most 4 paths.
 "triggers"?: [{"at": "open"} | {"every": "15m"} (5m to 24h) | {"when": "=expr"} (false to true), "on": h, "with"?: [v]], 8 at most.
-View blocks are those of UI above (a "pane" is a column), never html, with expressions in any value, "span" too; "show": "=expr" hides one. {"each": "=list", "item": template} (it, i) stands where a list is expected inside a block (items, rows), never as a block. Callbacks are
+View blocks are those of UI above (a "pane" is a column), never html, with expressions in any value, "span" too (a whole number: use // not /); "show": "=expr" hides one. {"each": "=list", "item": template} (it, i) stands where a list is expected in a block (items, rows), never as a block. Callbacks are
 {"on": handler, "with": [values]}; a table's see row, i and id, a form's submit its field names. A field with no "value" empties when the app takes the form without an error.
 Table rows: [cells] or {"id": x, "cells": [...]} (id hidden), "selected": "=id" marks one. on_select: a click, on_open: a double-click; or on_row with "activate": "click"|"double" (default).
-tree: {"items": [{"id","label","icon"?,"depth"?: 0..16,"expanded"?: true|false}], "selected"?: "=id", "on_click"?, "on_toggle"?}: ids differ; expanded makes a parent, a false one hides its descendants (keep the whole list; on_toggle changes who is open); callbacks see id, item, now; icons folder folder-open file text image audio video code archive app home star search settings trash warning
+tree: {"items": [{"id","label","icon"?,"depth"?: 0..16,"expanded"?: true|false}], "selected"?: "=id", "on_click"?, "on_toggle"?}: ids differ; expanded makes a parent, false hides its descendants (keep the whole list; on_toggle changes who is open); callbacks see id, item, now; icons folder folder-open file text image audio video code archive app home star search settings trash warning
 Sources, bound by name in "data": host.cpu {total,cores,load,freq,name} host.mem {total,used,available,percent,swap_total,swap_used,swap_percent} host.disk {total,used,percent,read,write}
-host.net {up,down,sent,received} host.procs [[pid,name,cpu,rss]] host.gpu {name,percent,mem_used,mem_total,temp,power} host.info {name,system,uptime} tmk.telemetry tmk.stats; any value may be None.
-An app that binds host.* can neither ask nor run a visible line. Example (valid):
+host.net {up,down,sent,received} host.procs [[pid,name,cpu,rss]] host.gpu {name,percent,mem_used,mem_total,temp,power} host.info {name,system,uptime} tmk.telemetry tmk.stats.
+A host.* app can neither ask nor run a visible line. Example (valid):
 """ + json.dumps(EXAMPLE, separators=(",", ":"))
