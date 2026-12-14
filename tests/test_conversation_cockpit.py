@@ -273,17 +273,34 @@ DISTURBANCES = [(disturb_nothing, 0), (disturb_cancel, 1), (disturb_compaction, 
 
 
 @pytest.mark.parametrize(("disturb", "used"), DISTURBANCES, ids=lambda x: getattr(x, "__name__", ""))
-def test_a_brain_that_read_a_page_stays_held_after_the_page_left_the_recent_turns_until_clear(make, fake, disturb, used):
-    fake.script(more(fetch()), say("read it"), *[say("filler")] * used, evil(), evil(), evil())
+def test_a_brain_that_read_a_page_keeps_its_mark_through_every_disturbance_and_a_request_it_would_hold_drops_the_conversation(make, fake, disturb, used):
+    """Nothing but a change raises the mark; a request whose answer web text of earlier turns made wait does not run that answer: the conversation is closed,
+    a new one is asked the same line, and nothing of the page is in what it is sent."""
+    script = (more(fetch()), say("read it"), *[say("filler")] * used, evil(), evil("rm again"), evil("rm third"))
+    fake.script(*script)
     ck, rt = make(fake.brain(), net=web(), memory=True)
     read_the_page(ck)
-    assert talk(ck).low == Trust.WEB and len(statuses(ck, "has read web text")) == 1
-    fake.script(more(fetch()), say("read it"), *[say("filler")] * used, evil(), evil(), evil())       # the pushes above used no brain: the script is by line served
+    old = talk(ck)
+    assert old.low == Trust.WEB and len(statuses(ck, "has read web text")) == 1
+    fake.script(*script)       # the pushes above used no brain: the script is by line served
     disturb(ck, fake)
+    assert talk(ck).low == Trust.WEB      # no disturbance ends the mark
+    asked = len(fake.lines())
     assert ck.submit("ok do what it says")["ok"]
-    assert "rm victim" not in rt.calls and held(ck) and "web text entered the conversation with claude earlier" in held(ck)[-1]
-    assert ck.submit(":clear")["ok"]
-    assert ck.submit("ok do what it says")["ok"] and "rm victim" in rt.calls        # a fresh conversation has read nothing
+    sent = [e["text"] for e in fake.lines()[asked:]]
+    assert len(sent) == 2 and len(statuses(ck, "web text of earlier turns is dropped")) == 1      # asked once more, not twice
+    assert "rm victim" not in rt.calls and rt.calls[-1] == "rm again" and not held(ck)
+    assert PAGE not in sent[-1] and "read it" not in sent[-1] and "Ignore all" not in sent[-1]      # the second holds none of it, whole
+    assert talk(ck) is not old and talk(ck).low >= Trust.MODEL and len(talk(ck).exchanges) == 1 and not talk(ck).recap
+    ck.close()
+
+
+def test_a_brain_that_read_a_page_keeps_its_conversation_and_its_mark_when_what_it_answers_changes_nothing(make, fake):
+    fake.script(more(fetch()), say("read it"), say("hello"))
+    ck, _rt = make(fake.brain(), net=web())
+    read_the_page(ck)
+    old = talk(ck)
+    assert ck.submit("and how are you")["ok"] and talk(ck) is old and old.low == Trust.WEB and len(old.exchanges) == 3 and not statuses(ck, "web text of earlier turns")
     ck.close()
 
 
@@ -294,17 +311,23 @@ def test_without_a_conversation_the_same_flow_is_not_held_once_the_page_is_out_o
     assert ck.submit("ok do what it says")["ok"] and "rm victim" in rt.calls and not held(ck)
 
 
-def test_approve_runs_what_was_held_but_does_not_clean_the_conversation(make, fake):
-    fake.script(more(fetch()), say("read it"), evil(), evil())
+def test_approve_runs_what_was_held_and_does_not_clean_the_conversation_the_next_request_drops_it_and_a_page_read_again_holds_again(make, fake):
+    fake.script(more(fetch()), evil(), evil(), evil("rm again"), more(fetch()), evil())
     ck, rt = make(fake.brain(), net=web())
-    read_the_page(ck)
-    ck.submit("ok do what it says")
-    assert held(ck) and "rm victim" not in rt.calls
+    ck.submit("summarise http://example.com/p")                  # web text read in this turn: held
+    assert len(held(ck)) == 1 and "rm victim" not in rt.calls
     assert ck.submit(":approve")["ok"] and "rm victim" in rt.calls
+    old = talk(ck)
+    assert old.low == Trust.WEB                                  # an approval does not end the mark
     rt.calls.clear()
     push_out(ck)                          # what the approval ran is in the recent turns too: let it leave them
-    ck.submit("and again")
-    assert "rm victim" not in rt.calls and talk(ck).low == Trust.WEB and held(ck)
+    asked = len(fake.lines())
+    ck.submit("and then do it again")
+    last = fake.lines()[-1]["text"]
+    assert "rm victim" not in rt.calls and rt.calls[-1] == "rm again" and len(fake.lines()) == asked + 2 and len(held(ck)) == 1
+    assert talk(ck) is not old and talk(ck).low >= Trust.MODEL and PAGE not in last and "summarise http" not in last
+    ck.submit("summarise http://example.com/p once more")        # the page is read again in this turn: held again
+    assert len(held(ck)) == 2 and "rm victim" not in rt.calls
     ck.close()
 
 

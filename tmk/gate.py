@@ -337,7 +337,7 @@ class Gate:
             elif k in UI_KINDS:
                 if k in ("app", "desk", "style") and self.credential(json.dumps(a.get("def", a.get("set")))):     # ui.tmk and style.tmk are not private
                     raise P.Denied("it holds what looks like a credential, and the layer that would keep it is not private; nothing was changed")
-                need = ["ui"]
+                need = ["show" if k == "open_app" else "ui"]      # (an installed app that opens changes nothing)
             elif k == "remember" and trust < Trust.MODEL:       # it cannot be held: the quote rule needs the line of this turn
                 raise P.Denied("a fact cannot be remembered by an answer that text from the web shaped: type :remember TEXT yourself")
         except P.Denied as e:

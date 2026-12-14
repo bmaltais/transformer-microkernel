@@ -47,7 +47,9 @@ class FakeCockpit:
         with self._lock:
             return [e for e in self._events if e["id"] > since]
 
-    def submit(self, line, attachments=()):
+    def submit(self, line, attachments=(), ask=None):
+        if ask is not None:
+            self.calls.append(("ask", ask))
         if self.refusal:
             raise Busy(self.refusal)
         with self._lock:
@@ -592,3 +594,13 @@ def test_every_font_size_follows_the_base_size_and_the_default_is_unchanged():
 def test_narrow_pages_keep_the_canvas_bar_when_nothing_is_drawn():
     css = (WEB / "style.css").read_text()
     assert "#app:not(.has-ui) #canvas-wrap { display: none; }" not in css and "#app:not(.has-ui) #canvas { display: none; }" in css
+
+
+def test_a_line_can_say_which_question_it_answers_and_only_a_number_is_taken(ui, fake):
+    assert post(ui, "submit", {"line": ":approve", "q": 3})[0] == 202
+    deadline = time.time() + 5
+    while ("ask", 3) not in fake.calls and time.time() < deadline:
+        time.sleep(0.01)
+    assert ("ask", 3) in fake.calls
+    for bad in ("3", True, [3], {"n": 3}, 1.5):
+        assert post(ui, "submit", {"line": ":approve", "q": bad})[0] == 400

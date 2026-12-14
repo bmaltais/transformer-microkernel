@@ -365,7 +365,7 @@ def test_web_text_in_the_turn_gets_no_question(world, how):
     brain = {"page_before": FakeBrain("b", [page_first, reply(FETCH), reply(say="ok")]),
              "web_file": FakeBrain("b", [reply(run("cat page.txt"), FETCH), reply(say="ok")]),
              "plain_file": FakeBrain("b", [reply(run("cat page.txt"), FETCH), reply(say="ok")]),      # the control: a file that is the user's
-             "web_recent_turn": FakeBrain("b", [reply(FETCH), reply(say="ok")])}[how]
+             "web_recent_turn": FakeBrain("b", [reply(FETCH), reply(FETCH), reply(say="ok")])}[how]      # (the page of an earlier turn is dropped, the line asked again)
     w = world(brain)
     w.access.allow(["good.example"])
     w.rt.outputs["cat page.txt"] = "text of a page\n"
@@ -377,22 +377,34 @@ def test_web_text_in_the_turn_gets_no_question(world, how):
     assert WTTR not in [c[0] for c in w.net.calls]
     if how == "plain_file":
         assert w.ck._net_q is not None and len(w.asked()) == 1
+    elif how == "web_recent_turn":      # old web text alone does not stop the question: it is dropped, and the second prompt holds none of it
+        assert w.ck._net_q is not None and len(w.asked()) == 1 and len(brain.calls) == 2
+        assert "22 degrees" in brain.calls[0][1] and "22 degrees" not in brain.calls[1][1]
     else:
         assert w.asked() == [] and w.ck._net_q is None and "wttr.in is not allowed yet" in brain.calls[-1][1]      # told, like any failure
 
 
-def test_a_conversation_that_read_a_page_gets_no_question(world, fake):
+def test_a_conversation_that_read_a_page_in_an_earlier_turn_is_dropped_and_the_question_is_asked(world, fake):
     from test_conversation_cockpit import more, say
-    fake.script(more(fetch("https://good.example/p")), say("read it"), reply(FETCH), say("told"), reply(FETCH))      # by the line served in all
+    fake.script(more(fetch("https://good.example/p")), say("read it"), reply(FETCH), reply(FETCH), say("told"))      # by the line served in all
     w = world()
     w.ck.router = FakeRouter([fake.brain()])
     w.access.allow(["good.example"])
     assert w.ck.submit("summarise it")["ok"]
-    assert w.ck._talks["claude"].low == Trust.WEB
+    old = w.ck._talks["claude"]
+    assert old.low == Trust.WEB
     assert w.ck.submit("and the weather in Paris")["ok"]
-    assert w.asked() == [] and w.ck._net_q is None
-    assert w.ck.submit(":clear")["ok"]
-    assert w.ck.submit("and the weather in Paris")["ok"] and len(w.asked()) == 1       # a fresh conversation has read nothing
+    assert len(w.asked()) == 1 and w.ck._net_q is not None and w.ck._talks["claude"] is not old and w.ck._talks["claude"].low >= Trust.MODEL
+    assert "read it" not in fake.lines()[-1]["text"] and "22 degrees" not in fake.lines()[-1]["text"]
+
+
+def test_a_page_read_in_this_turn_gets_no_question_even_with_a_conversation_to_drop(world, fake):
+    from test_conversation_cockpit import more, say
+    fake.script(more(fetch("https://good.example/p")), reply(FETCH), say("told"))
+    w = world()
+    w.ck.router = FakeRouter([fake.brain()])
+    w.access.allow(["good.example"])
+    assert w.ck.submit("summarise it and the weather in Paris")["ok"] and w.asked() == [] and w.ck._net_q is None and len(fake.lines()) == 3
 
 
 def test_a_held_answer_approved_with_approve_asks_nothing_and_a_fetch_that_is_not_allowed_fails(world):

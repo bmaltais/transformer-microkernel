@@ -138,7 +138,11 @@ function onEvent(ev) {
       add("in", ...folded(ev.text), ev.attachments && ev.attachments.length ? h("span", { class: "att", text: `  [${ev.attachments.join(", ")}]` }) : null);
       if (!ev.beside) setBusy(true);                   // a line beside a turn that waits for a brain (the server decides which may) is no turn of the bar
       break;
+    case "ask":
+      ask(ev);
+      break;
     case "output": {
+      if (ev.q) break;                                 // the question window has it; the transcript keeps one line (`ask`)
       const bits = [ev.cmd, ev.tokens != null ? `${ev.tokens} tokens` : null, typeof ev.seconds === "number" ? `${ev.seconds.toFixed(2)} s` : null];
       const meta = h("div", { class: "meta", text: bits.filter(Boolean).join(" · ") });
       const lines = String(ev.text).split("\n").length;
@@ -175,6 +179,37 @@ function onEvent(ev) {
       break;
   }
 }
+
+// ---- the security window: a dialog of this page for an `ask` event; no app or brain can draw or press it. Its answer is the user's typed line with the question's number.
+const askBox = $("ask");
+let asking = null, armed = false, armTimer = null;
+function ask(ev) {
+  const was = asking;
+  asking = ev.q ? ev : null;
+  if (!asking) { if (was) askBox.close(); return; }
+  armed = false;
+  clearTimeout(armTimer);      // a question that replaces another waits its own half second
+  armTimer = setTimeout(() => { armed = true; }, 500);
+  add("note", `waiting for your answer: ${ev.brief[0] || ev.why}${ev.brief.length > 1 ? ` (and ${ev.brief.length - 1} more)` : ""}`);
+  $("ask-why").textContent = ev.why;
+  $("ask-brief").replaceChildren(...ev.brief.map((b) => h("li", { text: b })));
+  $("ask-details").textContent = ev.details;
+  $("ask-answers").replaceChildren(...ev.answers.map(([label, text]) => h("button", { type: "button", text: label, onclick: () => answer(text) })));
+  if (!askBox.open) askBox.showModal();
+  $("ask-answers").lastChild.focus();                 // the one that refuses
+}
+async function answer(text) {
+  if (!armed || !asking) return;
+  const was = asking;
+  asking = null;
+  askBox.close();
+  try { await api("/api/submit", { line: text, q: was.q }); } catch (e) {
+    note(e.message, true);
+    if (e.status === 409 && !asking) ask(was);      // busy: the line was not taken and the question still waits
+  }
+}
+askBox.addEventListener("keydown", (e) => { if (!armed) { e.preventDefault(); e.stopPropagation(); } });
+askBox.addEventListener("cancel", (e) => { e.preventDefault(); if (asking) answer(asking.answers[asking.answers.length - 1][1]); });      // Esc refuses
 
 function parseSSE(chunk) {
   let type = "message", data = [];

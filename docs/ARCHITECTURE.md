@@ -273,7 +273,7 @@ visible `run`, and a reload that drops the binding starts its state anew.
 **What each side may do.** The user changes the layers with a typed line (`:app` with a name or a spec folder, `:rm-app`, `:key`, `:layout`, `:style`, `:undo-ui`) and with the chrome of a frontend
 (launcher, dock, settings menu). A brain may make, replace or remove an app, open one, and set the keys, layout and look, through the actions `app remove_app open_app desk style`,
 only on a turn of a typed line (never from a button, an app or a mini-app), at MODEL trust or it is held; a definition with a credential in it is refused. A window, a click or a key
-can only open an app that is installed. A frontend sends a window id, the frame's `rev`, a block id, an item index, a key or form values (and, for a table row or a tree item, what was done: `act`, "click", "open" for a table row double-clicked or entered, or "toggle" for the arrow of a tree item; a block that has no meaning for it ignores it), never a command or an
+can only open an app that is installed, and so can a brain answer that web text shaped (`_do_open_app`: no install, no key mapped); an app that ships is installed only by the user's own line or a clean answer. A frontend sends a window id, the frame's `rev`, a block id, an item index, a key or form values (and, for a table row or a tree item, what was done: `act`, "click", "open" for a table row double-clicked or entered, or "toggle" for the arrow of a tree item; a block that has no meaning for it ignores it), never a command or an
 expression; the server takes the callback from its own copy of the frame (the last eight are kept; an older `rev` is ignored). Every string of every frame is defanged before it is drawn. A frontend that
 cannot draw a frame calls `Desktop.fault`, which puts the app's previous definition back (`UILayer.revert`, from a rollback slot, so without a new trial) once for each change made in
 this session; a revert that cannot be made closes the window.
@@ -502,7 +502,7 @@ turn starts with one fixed host sentence that says so (`UNFINISHED`; no outside 
 it is told only "<name> could not answer" (the text is for the user and the scorecard), in one-shot mode too, added to the scrubbed failure the brain before it was told (a compile error is not lost to a later brain that merely could not answer); a brain's own failed answer replaces that earlier failure. The turn's one error, "no brain managed it", names every brain asked and why each failed, in order.
 Size is estimated the same way for every brain (bytes / 3, 1600 per picture) and compared with its `context` (at least 8000 tokens: the system text alone is about 3700); over it, or after two refusals in a row, the cockpit starts the turn
 by compacting: the record becomes a short recap written by the host (no brain is asked; it holds no kernel output, so the recent turns are shown again), with one status line. **The web mark belongs to the conversation**: it is lowered
-before the question is sent that carries web text, so a cancel keeps it, and it survives a restart of the process, compaction and `:forget`. Only `:clear` ends it; `:trust`, `:approve` and
+before the question is sent that carries web text, so a cancel keeps it, and it survives a restart of the process, compaction and `:forget`. `:clear`, or a typed line whose answer would wait only because of it (`_forget_web`), ends it; `:trust`, `:approve` and
 `:forget` do not. `:clear` also empties the recent turns (they would bring the old talk back); the screen, files, facts, reflexes and typed history stay. `:brains` shows a row per conversation.
 Sleep, `:evolve` and every other background call are one-shot and never use a conversation.
 
@@ -816,8 +816,15 @@ password with no label, a secret in a picture, or an encoded one. Local brains g
 
 **Trust.** Four levels: web 0, model 1, local 2, keyboard 3. An action has the lowest trust of its author and of everything its author had read.
 Changing a file, building a tool or saving a note needs *model*, so a brain works as before until web text is in its prompt. From then on such an
-action is **held**: nothing runs, the whole action is shown, and only a typed `:approve` runs it. Any other line drops it. A button, a mini-app
-or a brain cannot approve. A file saved from the web keeps its label (`/sys/provenance.json`) and passes it on to what is made from it. The
+action is **held**: nothing runs, the whole action is shown, and only the user's answer runs it. Any other line drops it. A button, a mini-app
+or a brain cannot approve. Web text of *earlier* turns does not hold a typed line: `_carry_out` raises `_Stale` when the answer would wait only because of it
+(`_stale`: typed, more than two words, causes are only the recent turns or the conversation: "yes" points at what was said before, so it is held), `_forget_web` drops that text, closes the conversations that read it (`_end_old`, which `:clear` also uses) and `_ask` asks the line once more
+(only while every action tried in this turn was a pure read by the gate's own judgement, `_acted` is the flag, set before an action runs: else the answer is held, which opens the window; what the dropped answers chose leaves the trace record). A hold that stays is one of web text read in the same turn, or of a tool, app or note web text made.
+**The question window.** `_hold` and `_ask_net` call `_ask_user`, which emits an `ask` event (`q` number, `why`, `brief`, `details`, `answers`; its long text events carry the
+same `q`); `_end_question` emits `q: 0` at the next turn. The frontends draw a security window (`tmk/tui_ask.py`, the `<dialog id="ask">` of the page: fixed orange bar, dimmed
+and inert behind, always on top, what does not fit scrolls and the title bar and buttons stay in sight, focus on the refusal, nothing answers for 0.5 s, Esc refuses) and answer with `submit(line, ask=q)`: the line is `:approve`, `:no` or the word
+of the question, and it does nothing unless `q` is the question that waits. Only a frontend calls `submit`; a click, an app step or a brain's action is a kernel line or an ask
+and ends the question. A session without a window prints the long text and takes the typed `:approve` or word as before; a frontend that opens late replays the events and gets the window of a question that waits. A file saved from the web keeps its label (`/sys/provenance.json`) and passes it on to what is made from it. The
 label goes when the file is removed, or when you type `:trust PATH`. A damaged label
 document makes every file web until you type `:trust /`, and says so at every start while it is so. Only the *content* of a file taints, and the names a tool chose:
 `ls`, `ll`, `stat` and `cd` only look at names, kinds and sizes (`Effects.listed`: the scopes bind them, the file labels do not), because a name
