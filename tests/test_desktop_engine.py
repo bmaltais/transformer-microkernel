@@ -6,11 +6,12 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from test_cockpit import FakeRouter
+from test_cockpit import FakeBrain, FakeRouter, reply, run
 from test_desktop import Clock, Sources
 
 from tmk import cockpit as C
 from tmk import desktop as D
+from tmk import uifiles
 from tmk.kernel import KERNEL_BIN
 from tmk.runner import ENGINE
 from tmk.runtime import Runtime
@@ -62,5 +63,28 @@ def test_a_use_reads_quietly_in_the_real_engine_and_names_the_line_that_would_re
             right, of, wrong = appspec.play_lines(win, ["[Look] | ~ /f", "[Wipe] | ! run rm /f"], win.wait)
         assert (right, of, wrong) == (2, 2, []) and [str(e.text) for e in win.named] == ["rm /f"]      # read for real, the removal only named
         assert rt.read_file("/f", 100) == b"one two\n"
+    finally:
+        ck.close()
+
+
+def test_the_users_line_that_names_no_app_uses_and_reads_the_open_window_in_the_real_engine(tmp_path):
+    """What happened with the real Claude: one app window open, a line that does not name it. A brain answers with a `use` and a read of /sys/ui (the engine's own
+    file calls, through the mount), then removes a grown command nobody named: nothing is refused, and `:undo` takes the removal back."""
+    brain = FakeBrain("b", [reply({"kind": "use", "name": "w", "do": ["[Look] | ~ /f"]}, run("cat /sys/ui/w/screen"), {"kind": "remove_tool", "name": "old"}), reply(say="ok")])
+    rt = Runtime(str(tmp_path / "state"))
+    ck = C.Cockpit(rt, FakeRouter([brain]), DirStore(tmp_path / "docs"))
+    try:
+        rt.write_file("/f", "one two\n")
+        ck.desktop = desk = D.Desktop(ck, UILayer(rt.state, H), StyleLayer(rt.state, H), Sources(), monotonic=Clock(), thread=False)
+        rt.mount("/sys/ui", lambda vfs: uifiles.mount(vfs, ck._seeing, lambda name: ck.desktop.seen(name), ck._window_note, lambda: ck._seeing(True)))
+        ck.gate.windows = ck._window_trust
+        assert rt.build("old", 'int old() { puts("x"); return 0; }', "old")["ok"]
+        desk.ui.put_app("w", {"title": "W", "state": {"out": ""}, "on": {"look": {"do": [{"run": "wc /f", "into": "out"}]}},
+                              "view": [{"type": "text", "text": "=out"}, {"type": "button", "label": "Look", "on_click": {"on": "look"}}]}, "user")
+        desk.open("w")
+        assert ck.submit("test the app by using each buttons to make sure it display properly at different size")["ok"]
+        out = "\n".join(e.get("text", "") for e in ck.events() if e["type"] in ("output", "error"))
+        assert "use w: 1 of 1 as expected" in out and "[Look]" in out and "removed old" in out and ":undo takes it back" in out and "old" not in rt.tools()
+        assert ck.submit(":undo")["ok"] and "old" in rt.tools()
     finally:
         ck.close()
