@@ -140,18 +140,15 @@ class _Out:
 
 
 class _Using:
-    """The open window of an app, as a brain's `use` works it (`appspec.play_lines` fires its words at this): the app's own calls, and what it asks for after them goes through
-    `Desktop._after`, which makes the quiet reads and puts every other effect in `named`: it is told to the brain, never made. `wait` is `pause` for `left` seconds."""
+    """The open window of an app as a brain's `use` works it (`appspec.play_lines` fires words at it): what the app asks for goes through `Desktop._after`, which makes
+    the quiet reads and puts every other effect in `named`. `wait` pauses for the `left` seconds of the action."""
 
     def __init__(self, desk, w, pause):
         self._desk, self._w, self._pause = desk, w, pause
         self.named, self.left, self.cut, self.sized = w.using, WAIT_MAX, False, None      # the effects named; seconds of waiting left; whether a wait was cut; the size it set
 
-    defn = property(lambda self: self._w.inst.defn)
-    size = property(lambda self: self._w.inst.size)
-
-    def frame(self):
-        return self._w.inst.frame()
+    def __getattr__(self, name):      # `defn`, `size` and `frame` are the app's
+        return getattr(self._w.inst, name)
 
     def event(self, *a, **k):
         return self._made(self._w.inst.event(*a, **k))
@@ -474,9 +471,8 @@ class Desktop:
 
     @contextlib.contextmanager
     def using(self, name, trust, pause):
-        """The open window of the app `name` for a brain's `use`: what the brain's turn has touched lowers the window first (the user's next click is no more trusted than
-        what the brain typed), and until the block ends everything the app asks except a quiet read is named, not made (`_Using`). `pause(seconds)` waits while the clock
-        of the desktop runs. The size the user had is put back at the end, unless they changed it meanwhile. ValueError when there is no such window."""
+        """The open window of `name` for a brain's `use`: the turn's `trust` lowers it first (the user's next click is no more trusted than what the brain typed), and
+        until the block ends all it asks beyond a quiet read is named, not made (`_Using`). The size the user had comes back, unless they changed it meanwhile."""
         with self._lock:
             w = next((x for x in self._wins.values() if x.kind == "app" and x.name == name), None)
         if w is None or w.using is not None:

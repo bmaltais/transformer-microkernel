@@ -104,6 +104,8 @@ def test_a_refused_use_does_nothing_at_all(world):  # noqa: F811
     held = life_world(world, FakeBrain("b", [reply(use("[Arm]"))]))
     web_page(held)
     assert held.ck.submit("test the life window")["ok"] and held.ck._held and inst(held).state["armed"] is False      # web text shaped it: held, not done
+    held.ck.submit(":approve")
+    assert inst(held).state["armed"] is False      # approved, and the `:approve` line names no app: no window to use (documented)
 
 
 def test_words_that_invent_what_the_app_got_wait_beyond_five_seconds_and_a_window_that_is_in_use_are_refused(world):  # noqa: F811
@@ -158,3 +160,9 @@ def test_the_size_is_told_to_the_app_and_comes_back_a_real_wait_ends_at_ctrl_c_a
     done.join(5)
     assert not done.is_alive() and time.time() - t0 < 4                                  # Ctrl+C ended the wait
     assert inst(w).size == (66, 35) and "cols 66" in w.text(w.wid) and next(x for x in w.desk._wins.values()).using is None
+
+
+def test_the_words_added_to_the_prompt_are_few():
+    from tmk import cockpit as C
+    line = next(x for x in C.APP_ACTIONS.splitlines() if '"kind":"use"' in x)
+    assert len(line) <= 330 and len(C.APP_ACTIONS) <= 1150      # 318 characters added to the system prompt, about 106 tokens

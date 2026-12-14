@@ -280,7 +280,7 @@ If an action fails you get the exact error, and what already ran, which you must
 
 APP_ACTIONS = """ {"kind":"app","name":"tally","def":{...}}                  make or replace an app of the desktop (a window that is data) and open it; see Apps below. Only on a line the user typed
  {"kind":"app","name":"tally","set":{"window.h":700,"view.1.columns":24}}   change a part of an app: paths and new values (null takes a key out)
- {"kind":"use","name":"tally","do":["[Pause] wait 1 | ~ paused","{size 40x20} | fits"]}   click, type, resize, wait in the open window of an app the user named or you made, and test it: `[Button] (field=v) {click ID} key {size WxH} wait S`, then `| text`, `| ~ part`, `| ! run CMD` or `| fits`. Without `|` you get what changed. A line, ask or open it would make is named, not done
+ {"kind":"use","name":"tally","do":["[Pause] wait 1 | ~ paused","{size 40x20} | fits"]}   work the window of an app the user named or you made, then test it: [Button] (field=v) {click ID} key {size WxH} wait S | text, ~ part, ! run CMD, fits. No | shows what changed. What it would run, ask or open is named, not done
  {"kind":"remove_app","name":"tally"}                        remove an app, with its keys
  {"kind":"open_app","name":"tally"}                          open an app that is installed
  {"kind":"desk","set":{"keys":{"f6":"app:tally"}}}           change the function keys (f2 to f9: app:NAME, pin:NAME, none; null puts one back), the layout or what opens at start
@@ -2269,11 +2269,9 @@ class Cockpit:
         return f"; {at}, it fits" if report else ""
 
     def _do_use(self, name, do):
-        """A brain works the window of an app it may see (`_seeing`) in the words of tests.spec (`appspec.play_lines`), and is told what came of it, short: all expected
-        lines right is one line and no new round; a wrong line, or one with no expected side (what changed in the window, 400 characters at most), asks for a round. The
-        app's state and size, and its quiet reads, are for real; a visible line, a question, an app to open or a close is named ("would: run ..."), never made, also when
-        the clock of the window comes to it during a `wait`: the brain does it with an action of its own, through the gate. The window's trust lowers the turn when the
-        answer shows its text (`_read_window`); the turn's lowers the window before the first event (`Desktop.using`)."""
+        """The words of tests.spec worked on the window of an app this turn may see (`appspec.play_lines`). All expected lines right: one short line, no new round; a wrong
+        line, or one with no expected side (what changed, 400 characters), asks for a round. State, size and quiet reads are for real; a visible line, a question, an app
+        to open or a close is named ("would: ..."), never made, also from the clock during a `wait`: the brain does it with an action of its own, through the gate."""
         if name not in self._seeing():
             raise _Fail(f"use: no open window of {name} that you may use: the user's line must name the app, or you make it in this turn")
         try:
@@ -2295,7 +2293,7 @@ class Cockpit:
         return text
 
     def _pause(self, seconds):
-        """A `use` waits `seconds` while the clock of the desktop runs: the turn lets go of the lock as for a brain (`_waiting`), so the quiet reads of the app go on; a cancel ends it."""
+        """A `use` waits while the desktop's clock runs: the turn lets go of the lock as for a brain, so the app's quiet reads go on; a cancel ends it."""
         cancel = self._cancel
         with self._waiting():
             cancel.wait(seconds)

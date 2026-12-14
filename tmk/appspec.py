@@ -10,7 +10,7 @@ load() reads a folder, compiles it and checks all of it: what the app does again
 writes nothing and runs nothing outside (the effects of a test are compared, never carried out). `[permissions] hosts` goes into the definition as `hosts`
 only when the app asks (`ask = true`): one that does not has no use for it. A test opens the app with its `at: open` triggers; its input words are [Button], (field=value),
 <answer> (to the last quiet read or request), {click ID} {open ID} {toggle ID} (a table row or a tree item, by its hidden id), {size 60x20} (the body of the window is that many columns and rows: `resized` runs),
-`fail` (the last request fails), `every` (the timers are due), `tick` and a key. A test sends no size unless it says so. The typed line `:app DIR` installs the result;
+`fail` (the last request fails), `every` (the timers are due), `tick`, `wait SECONDS` (the clock ticks that long) and a key; expected: `fits` (the text needs no more than {size}). A test sends no size unless it says so. A brain's `use` fires the same words at an open window (`play_lines`). The typed line `:app DIR` installs the result;
 `python -m tmk.appspec DIR` only checks. The permissions are a reader's summary and an early answer: what a running app does is still judged line
 by line, with the real values, by `Gate.judge`."""
 
@@ -259,16 +259,15 @@ def _test(defn, given, expected, end) -> str:
 
 
 def _later(app, data, now, seconds):
-    """`wait SECONDS` in a test: the sample clock moves, and the tick and each timer run as often as they fall in it (100 times at most)."""
+    """`wait SECONDS` in a test: the sample clock moves and the tick runs as often as it falls in it (a timer is 5 minutes at least: none is due)."""
     now[0] += seconds
     tick = app.defn.get("tick")
-    return [e for _ in range(min(int(seconds * 1000 // tick), 100) if tick else 0) for e in app.tick(data)] + [
-        e for n, every in app.timers() for _ in range(min(int(seconds // every), 100)) for e in app.timer(n)]
+    return [e for _ in range(int(seconds * 1000 // tick) if tick else 0) for e in app.tick(data)]
 
 
 def _play(app, given, effects, wait, data=None, end=float("inf")):
-    """The words of `given` fired at `app` in order: (the effects of the last, why one failed). `app` has `defn`, `frame`, `event` and `resized`. `data`: the sample
-    readings of a test; None is a window that is open (`play_lines`): it has no sample words (`<answer>`, `fail`, `tick`, `every` invent what the app got)."""
+    """The words of `given` fired at `app` in order: (the effects of the last, why one failed). `data`: the sample readings of a test; None is an open window
+    (`play_lines`), which has no sample words (`<answer>`, `fail`, `tick`, `every` invent what the app got)."""
     words = WORD.finditer(given)
     for m in words:
         button, form, answer, row, key = m.groups()
@@ -291,7 +290,9 @@ def _play(app, given, effects, wait, data=None, end=float("inf")):
         elif key in app.defn.get("keys", {}):      # (a key of the app comes first: the words below are longer than any key name, so none is ever one)
             effects = app.event(frame["rev"], key=key)
         elif key == "wait":
-            effects, why = _wait(wait, next(words, None))
+            word = next(words, None)
+            seconds = float(word[0]) if word and re.fullmatch(r"[0-9]{1,3}(\.[0-9]{1,3})?", word[0]) else 0.0
+            effects, why = (wait(seconds), "") if 0 < seconds <= WAIT_MAX else ([], f"is wait SECONDS, from more than 0 to {WAIT_MAX} (wait 1)")
         elif key == "tick":
             effects = app.tick(data)
         elif key == "every":
@@ -306,20 +307,13 @@ def _play(app, given, effects, wait, data=None, end=float("inf")):
     return effects, ""
 
 
-def _wait(wait, word):
-    seconds = float(word[0]) if word and re.fullmatch(r"[0-9.]{1,6}", word[0]) else 0.0
-    if not 0 < seconds <= WAIT_MAX:      # (a bad number such as 1.2.3 is 0 too)
-        return [], f"is wait SECONDS, from more than 0 to {WAIT_MAX} (wait 1)"
-    return wait(seconds), ""
-
-
 def did(effects) -> list:
     """What the effects of an app ask for, in words: `run CMD`, `ask TEXT` (a request to a brain is an ask), `open APP`, `close`, `read CMD`."""
     return [f"{'ask' if e.kind == 'request' else e.kind} {e.text}".strip() for e in effects]
 
 
 def _expect(app, effects, expected) -> str:
-    """"" when the window as it is now, and the effects of the last word, are what the expected side says: `! run CMD`, `~ part of a text`, `fits`, or the main text."""
+    """"" when the window now, and the effects of the last word, are what the expected side says: `! run CMD`, `~ part of a text`, `fits`, or the main text."""
     frame = app.frame()
     if frame["error"]:
         return f"the window shows the error: {frame['error']}"
@@ -338,8 +332,7 @@ def _expect(app, effects, expected) -> str:
 
 
 def _fits(app, frame) -> str:
-    """`fits`: the text of the window needs no more rows, and no wider a line, than the size it was told (`{size 60x20}`, or the frontend's). It is the least a window
-    needs: a frontend adds room of its own. A table and a tree scroll by themselves."""
+    """`fits`: the text of the window needs no more rows, nor a wider line, than its size (a frontend adds room of its own; a table and a tree scroll)."""
     if app.size is None:
         return "fits needs a size: put {size 60x20} before it"
     cols, rows = app.size
@@ -355,8 +348,7 @@ def _split(line) -> tuple:
 
 
 def play_lines(app, lines, wait) -> tuple:
-    """`lines` (`input | expected`, or `input` alone to see what it did) worked on `app`, a window that is open: (how many of the lines with an expected side were right, how
-    many had one, a sentence for each line that was wrong, whether a line had none). `wait(seconds)` lets its clock run."""
+    """`lines` (`input | expected`, or `input` alone) worked on an open window: (lines right, lines with an expected side, a sentence for each wrong one, whether one had none)."""
     right, of, wrong, free = 0, 0, [], False
     for n, line in enumerate(lines, 1):
         given, expected = _split(line)
