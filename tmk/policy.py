@@ -712,7 +712,7 @@ class Spend:
     def __init__(self, store, clock=time.time, path=PATH):
         self.store, self.clock, self.PATH, self._lock = store, clock, path, threading.Lock()
 
-    def day(self):
+    def _day(self):
         return time.strftime("%Y-%m-%d", time.gmtime(self.clock()))
 
     def _doc(self):
@@ -738,7 +738,7 @@ class Spend:
                 doc = self._doc()
             except ValueError:
                 return None
-            return (doc[1], doc[2]) if doc and doc[0] >= self.day() else (0, 0.0)
+            return (doc[1], doc[2]) if doc and doc[0] >= self._day() else (0, 0.0)
 
     def charge(self, policy: Policy, cost=0.0):
         """Count one brain call of `cost`; Denied when that passes a cap of the policy. Nothing is counted then."""
@@ -746,7 +746,7 @@ class Spend:
             raise ValueError("cost must be a number of at least 0")
         capped = policy.brain_calls is not None or policy.brain_cost is not None
         with self._lock:
-            today = self.day()
+            today = self._day()
             try:
                 doc = self._doc()
             except ValueError:
@@ -763,14 +763,3 @@ class Spend:
             except OSError as e:
                 if capped:
                     raise Denied(f"{policy.name}: cannot record the spend ({e})") from None
-
-    def add_cost(self, extra):
-        """Add `extra` to the cost of today after the call (no call is counted, nothing is refused). The Spend of the calls nobody typed keeps the
-        tokens the brains reported there, for `:budget` to show: no cap looks at them. A record that cannot be read or written stays as it is."""
-        with self._lock:
-            try:
-                doc = self._doc()
-                day, calls, spent = doc if doc and doc[0] >= self.day() else (self.day(), 0, 0.0)
-                self.store.put(self.PATH, json.dumps({"day": day, "calls": calls, "cost": spent + extra}, sort_keys=True).encode())
-            except (ValueError, OSError):
-                pass

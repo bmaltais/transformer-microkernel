@@ -2665,14 +2665,10 @@ class Cockpit:
         """`:budget` shows the calls a UTC day that the OS may make by itself to remote brains (the idle pass of sleep), used and allowed; `:budget N` (or `N calls`)
         sets it, `:budget 0` or `off` ends it. It is kept in policy.tmk, written by `policy.mount`, so it survives a restart. The unit is calls: never money."""
         if args:
-            words = [a.lower() for a in args]
-            if any("$" in a or "." in a or a.startswith(("usd", "dollar")) for a in words):
-                raise ValueError("the budget is a number of calls a day, not money: :budget 10")
-            if words[-1] == "calls":
-                words.pop()
-            if len(words) != 1 or not (words[0] == "off" or re.fullmatch(r"\d{1,4}", words[0])) or (words[0] != "off" and int(words[0]) > P.SELF_CALLS_MAX):
-                raise ValueError(f"usage: :budget [N|off]: calls a day, from 0 to {P.SELF_CALLS_MAX} (0 or off: none)")
-            n = 0 if words[0] == "off" else int(words[0])
+            m = re.fullmatch(r"(off|\d{1,4})( calls)?", " ".join(args).lower())
+            n = 0 if m and m[1] == "off" else int(m[1]) if m else -1
+            if not 0 <= n <= P.SELF_CALLS_MAX:
+                raise ValueError(f"the budget is a number of calls a day, not money, from 0 to {P.SELF_CALLS_MAX}: `:budget 10`, or `:budget off`")
             if self.policy_dir is None:
                 raise ValueError("this session has no state folder to keep a budget in")
             current, note = P.load(self.policy_dir[0])
@@ -2681,7 +2677,7 @@ class Cockpit:
             P.mount(self.policy_dir[0], replace(current, self_calls=n), self.policy_dir[1], said=f"self-started calls: {n} a day")
             self.gate.policy = replace(self.gate.policy, self_calls=n)
         allowed, used = self.gate.policy.self_calls, self.gate.self_spend.used() if self.gate.self_spend else None
-        today = "unknown (the record is damaged)" if used is None else f"{used[0]} of {allowed} calls used today" + (f", {used[1] / 1000:.0f}k tokens" if used[1] else "")
+        today = "unknown (the record is damaged)" if used is None else f"{used[0]} of {allowed} calls used today"
         self._say_out(("calls a day that the OS may make by itself (the idle pass of --sleep) to remote brains: "
                        + (f"{allowed}; {today} (UTC)" if allowed else "0, none: it asks local brains only")
                        + ". A local brain is free and not limited; a typed line or :sleep is never counted. "

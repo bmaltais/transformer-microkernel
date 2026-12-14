@@ -10,7 +10,6 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tmk import policy as P
 from tmk.actions import parse_reply
-from tmk.brains import BrainError
 from tmk.gate import Gate
 from tmk.store import DirStore
 
@@ -20,16 +19,13 @@ DAY = 1_800_000_000          # a UTC day
 
 
 class Brain:
-    def __init__(self, name="b", remote=True, fail=None, tokens=None):
-        self.name, self.remote, self.cost, self.calls, self.fail, self.tokens = name, remote, 0.0, 0, fail, tokens
-        self.streams = tokens is not None
+    def __init__(self, name="b", remote=True, fail=None):
+        self.name, self.remote, self.cost, self.calls, self.fail = name, remote, 0.0, 0, fail
 
     def ask(self, system, prompt, attachments=(), cancel=None, on_event=None):
         self.calls += 1
         if self.fail:
             raise self.fail
-        if self.tokens is not None and on_event:
-            on_event("tokens", str(self.tokens))
         return REPLY
 
 
@@ -155,15 +151,3 @@ def test_a_damaged_count_counts_as_spent(tmp_path):
     with pytest.raises(P.SelfLimit):
         ask(g, b, own=True)
     assert b.calls == 0 and g.self_spend.store.get(P.SELF_SPEND) == b"{nope"
-
-
-def test_the_tokens_a_brain_reports_are_added_for_what_the_os_called_by_itself_only(tmp_path):
-    g, b = gate(tmp_path), Brain(tokens=4100)
-    ask(g, b, own=False)
-    assert g.self_spend.used() == (0, 0.0)
-    ask(g, b, own=True)
-    ask(g, Brain(remote=False, tokens=999), own=True)
-    assert g.self_spend.used() == (1, 4100.0)
-    with pytest.raises(BrainError):
-        ask(g, Brain(fail=BrainError("down"), tokens=5), own=True)
-    assert g.self_spend.used() == (2, 4100.0)                         # a call that failed counts as a call, with no tokens

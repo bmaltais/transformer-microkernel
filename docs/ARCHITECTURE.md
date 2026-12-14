@@ -658,7 +658,7 @@ did something (`touch`): refused or unanswered lines would otherwise be asked ag
 pass's calls to a **remote** brain (`brain.remote`) per UTC day, one before each call, so a kill between the count and the call costs one call and never gives one; two passes at once cannot pass the limit
 (one lock). The limit is `Policy.self_calls` in `policy.tmk` (an optional key like the quotas; absent = 0; `narrow` takes the smaller; the build's ceiling is 1000). **Default 0: the idle pass asks local brains only**
 (a local brain is free and never limited), and one status line, once a day, says that `:budget 10` allows ten remote calls a day. `:budget N` (also `N calls`) sets it, `:budget off` or `0` ends it, `:budget` shows used and
-allowed today and, where brains reported them (the claude CLI, a streaming HTTP brain), the tokens of those calls, as information only. The unit is calls, never money (`brain.cost` is a rank, and a subscription has no price per call):
+allowed today. The unit is calls, never money (`brain.cost` is a rank, and a subscription has no price per call):
 a `$` or a decimal is refused. It is written to `policy.tmk` by `policy.mount`, the one writer of that layer, and a damaged `policy.tmk` stays `strict`, which means 0; `:budget N` then refuses and tells the user to mount a policy first
 (`run.py --policy NAME` also puts the budget back to 0). At the limit a call is refused with `SelfLimit` (a `Denied`): the stage ends quietly, nothing is confirmed or dropped. Any failure of such a call (a usage limit of a subscription
 looks like any other failure to `brains.py`) ends the pass for that brain until the user types something.

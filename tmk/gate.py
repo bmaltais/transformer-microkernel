@@ -214,8 +214,7 @@ class Gate:
         The answer is parsed, and only then are the secrets put back, so a secret with a quote in it cannot break the JSON. `conversation`: the
         brain's Conversation (tmk/conversation.py), which asks it in its own way; the policy, the scrub and the count are the same. `restore=False`: the
         placeholders stay, for an answer that goes to a program and not to the user (an app could ask for the secrets of other texts by number).
-        `own`: nobody typed this call (the idle pass of sleep): it is also counted against `Policy.self_calls` (`charge_own`), and the tokens the brain
-        reports are added to that count, for `:budget` to show. `label` and `turn` say who asks, for the trace (`brainlog`): the scrubbed prompt, what the brain streams and its answer go there with their
+        `own`: nobody typed this call (the idle pass of sleep): it is also counted against `Policy.self_calls` (`charge_own`). `label` and `turn` say who asks, for the trace (`brainlog`): the scrubbed prompt, what the brain streams and its answer go there with their
         placeholders, an error after `scrub`, never a secret put back. A brain that streams (`streams`) gets a sink; one that does not still shows."""
         log, who = self.brainlog, getattr(brain, "name", "?")
         try:
@@ -233,13 +232,7 @@ class Gate:
             log.refused(who, label, turn, str(e))
             raise
         target, call = conversation or brain, log.open(who, label, turn, text)
-        used = []     # what the brain says it used (a "tokens" event)
-
-        def watch(kind, piece):
-            log.event(call, kind, piece)
-            if kind == "tokens" and piece.isdecimal():
-                used.append(int(piece))
-        sink = {"on_event": watch} if getattr(target, "streams", False) else {}
+        sink = {"on_event": lambda kind, piece: log.event(call, kind, piece)} if getattr(target, "streams", False) else {}
         try:
             raw = target.ask(system, text, files, cancel=cancel, **sink)
             try:
@@ -253,9 +246,6 @@ class Gate:
         except BaseException as e:      # a call that ends any other way is never left "running" in the trace
             log.finish(call, CANCELLED if getattr(e, "cancelled", False) else FAILED, error=self.scrub(e) if isinstance(e, Exception) else type(e).__name__)
             raise
-        finally:
-            if own and used and self.self_spend is not None and getattr(brain, "remote", True):
-                self.self_spend.add_cost(used[-1])
 
     def restore(self, value):
         """A parsed answer with its placeholders put back: a Reply is checked again (restore_reply), a text or a JSON value is not."""

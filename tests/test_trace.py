@@ -3,6 +3,7 @@ import os
 import stat
 import sys
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -180,9 +181,9 @@ def test_forget_is_on_disk_before_it_returns(st):
     add(t, "tell me about Felix the cat", ("cat felix",))
     add(t, "unrelated", ("ls",))
     t.save()
-    assert b"Felix" in open(os.path.join(st.path, T.NAME), "rb").read()
+    assert b"Felix" in Path(os.path.join(st.path, T.NAME)).read_bytes()
     assert t.forget(["Felix"]) == 1
-    raw = open(os.path.join(st.path, T.NAME), "rb").read()
+    raw = Path(os.path.join(st.path, T.NAME)).read_bytes()
     assert b"Felix" not in raw and b"felix" not in raw and [r["line"] for r in T.Trace(st, H).records()] == ["unrelated"]
     assert t.forget(["Felix"]) == 0 and t.forget([]) == 0 and t.forget([" "]) == 0
 
@@ -216,9 +217,9 @@ def test_forget_cleans_the_file_even_when_memory_no_longer_holds_the_record(st, 
     t.save()
     t.slept([0])
     assert t.prune([]) == 1                                  # dropped in memory, its save failed (disk full): the file still holds it
-    assert b"Felix" in open(os.path.join(st.path, T.NAME), "rb").read()
+    assert b"Felix" in Path(os.path.join(st.path, T.NAME)).read_bytes()
     assert t.forget(["Felix"]) == 0
-    assert b"Felix" not in open(os.path.join(st.path, T.NAME), "rb").read()
+    assert b"Felix" not in Path(os.path.join(st.path, T.NAME)).read_bytes()
 
 
 def test_forget_with_an_exact_text_drops_only_the_records_that_mention_it(st):
@@ -229,7 +230,7 @@ def test_forget_with_an_exact_text_drops_only_the_records_that_mention_it(st):
     t.save()
     assert t.forget([], exact=["my salary is ninety thousand"]) == 1
     assert [r["line"] for r in t.records()] == ["show the salary review", "unrelated"]
-    assert b"ninety" not in open(os.path.join(st.path, T.NAME), "rb").read()
+    assert b"ninety" not in Path(os.path.join(st.path, T.NAME)).read_bytes()
 
 
 def test_prune_drops_slept_records_that_ran_no_grown_tool(st):
@@ -261,7 +262,7 @@ def test_copies_of_the_name_that_something_else_left_are_deleted(st):
     add(t)
     t.save()
     for p in (os.path.join(st.slots, T.NAME + ".1"), os.path.join(st.path, T.NAME + ".corrupt-1.2.3"), os.path.join(st.path, T.NAME + ".tmp.9")):
-        open(p, "wb").write(b"old Felix")
+        Path(p).write_bytes(b"old Felix")
     back = T.Trace(st, H)
     assert stray_files(st) == [T.NAME] and "stray" in back.note and len(back.records()) == 1
 
@@ -362,11 +363,11 @@ def test_without_slots_no_copy_exists_ever(st):
 def test_a_failed_write_leaves_the_previous_file(st, monkeypatch):
     j = jl(st, slots=False)
     j.save({"v": 1})
-    before = open(j.path, "rb").read()
+    before = Path(j.path).read_bytes()
     monkeypatch.setattr(MF, "atomic_write", lambda *a, **k: (_ for _ in ()).throw(OSError(28, "full")))
     with pytest.raises(OSError):
         j.save({"v": 2})
-    assert open(j.path, "rb").read() == before
+    assert Path(j.path).read_bytes() == before
 
 
 # ---------------------------------------------------------------- what each command cost (#86)

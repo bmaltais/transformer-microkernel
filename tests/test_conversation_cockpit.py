@@ -87,7 +87,7 @@ def cancel_a_question(ck, fake, line="SLEEP please"):
 # ---- one conversation: same process, only what is new -----------------------------------------------------------------------------------
 def test_consecutive_questions_use_one_process_and_the_second_prompt_shows_only_what_is_new(make, fake):
     fake.script(reply(run("echo one"), say="one done"), say("two done"))
-    ck, rt = make(fake.brain())
+    ck, _rt = make(fake.brain())
     assert ck.submit("do the first thing")["ok"] and ck.submit("do the second thing")["ok"]
     lines = fake.lines()
     assert len(fake.starts()) == 1 and lines[0]["pid"] == lines[1]["pid"]
@@ -129,7 +129,7 @@ def test_one_shot_sends_the_prompts_and_the_command_of_today(make, fake):
 
 def test_a_fresh_conversations_first_prompt_is_the_one_sleep_asks_with_byte_for_byte(make, fake):
     fake.script(say("hello"))
-    ck, rt = make(fake.brain())
+    ck, _rt = make(fake.brain())
     ck.submit("what is lying around")
     ck.submit(":clear")
     fake.script(say("hello"), say("again"))
@@ -141,7 +141,7 @@ def test_a_fresh_conversations_first_prompt_is_the_one_sleep_asks_with_byte_for_
 
 def test_clear_ends_the_conversations_forgets_the_recent_turns_and_keeps_the_rest(make, fake):
     fake.script(reply(run("echo one"), say="one done"))
-    ck, rt = make(fake.brain(), memory=True)
+    ck, _rt = make(fake.brain(), memory=True)
     ck.submit(":remember my editor is vim")
     ck.submit("do the first thing")
     pid = fake.starts()[0]["pid"]
@@ -510,7 +510,7 @@ def test_brains_says_when_a_conversation_has_read_web_text_and_when_it_goes_on_f
     ck, _ = make(fake.brain(), net=web())
     ck.submit("summarise http://example.com/p")
     ck.submit(":brains")
-    scorecard, convs = texts(ck)[-1].split("\n\n")
+    _scorecard, convs = texts(ck)[-1].split("\n\n")
     assert "web" in convs.splitlines()[1] and "yes" not in convs.splitlines()[1]
     talk(ck).compact(ck._system())
     ck.submit(":brains")
@@ -604,7 +604,7 @@ def test_a_hold_that_was_not_approved_is_told_and_an_approval_that_runs_everythi
 
 def test_an_approval_that_fails_leaves_the_brain_told_that_something_failed(make, fake):
     fake.script(more(fetch()), reply(run("echo ok"), run("nosuchcmd")), say("x"))
-    ck, rt = make(fake.brain(), net=web())
+    ck, _rt = make(fake.brain(), net=web())
     ck.submit("summarise http://example.com/p")
     assert held(ck)
     assert not ck.submit(":approve")["ok"] and talk(ck).unfinished == UNFINISHED["failed"]

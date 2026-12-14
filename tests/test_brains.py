@@ -473,13 +473,3 @@ def test_a_file_becomes_an_attachment_by_its_name_and_content():
     assert attachment("README", b"hello").mime == "text/plain" and attachment("a.txt", b"").data == b""
     with pytest.raises(ValueError, match="neither an image nor text"):
         attachment("blob.bin", bytes(range(128, 256)))
-
-
-def test_a_result_tells_the_sink_the_phrase_and_the_number_of_tokens_it_used():
-    from tmk import brains as B
-    seen = []
-    B._tell_used(lambda kind, text: seen.append((kind, text)), 1200, 34, 0.012)
-    B._tell_used(lambda kind, text: seen.append((kind, text)), None, "x")                 # nothing usable: no number
-    B._tell_used(lambda kind, text: seen.append((kind, text)), True, -5)
-    B._tell_used(lambda kind, text: 1 / 0, 5, 5)                                         # a sink that raises never breaks the call
-    assert seen == [("usage", "1,200 in, 34 out, $0.012"), ("tokens", "1234")]
