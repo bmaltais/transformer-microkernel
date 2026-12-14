@@ -8,7 +8,7 @@ draw by themselves (display, meters, chart) is one rich Text for the width it ha
 
 Large figures are a 3 row font of box lines (BIG), shown when the window says there is room (`roomy`) and the figure fits with a column to spare, else bold text.
 Meters are bars of eighth blocks that flow into columns when there are many; charts are braille area/line plots with a scale on the left (btop's
-look), or horizontal bars. Text from outside passes `clean` before it is drawn."""
+look), or horizontal bars. A tree is a one column table with an arrow, an icon glyph and a label per item (`Tree`), the same keys and clicks as the page's: it keeps its cursor, scroll and focus when the app sends a new frame. Text from outside passes `clean` before it is drawn."""
 
 from __future__ import annotations
 
