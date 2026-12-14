@@ -1194,12 +1194,12 @@ class Cockpit:
         self._context = [r for r in self._context if not shares(r[1])]
         for talk in self._talks.values():     # a brain paraphrases: no exchange, summary or process of any conversation stays (its web mark does)
             talk.wipe()
-        self.gate.brainlog.clear()      # the trace holds prompts and answers too
         if self._last_ask is not None and shares(self._last_ask[0]):
             self._last_ask = None
         self._history = [h for h in self._history if not (typed(h) or any(mentions(h, t) for t in texts))]
         self._save_history()
         self.brain_service.forget()      # what apps asked a brain: the log goes, and what is out is stopped (its answer may hold the text)
+        self.gate.brainlog.clear()      # the trace holds prompts and answers too; after the requests were stopped, or one would open a new call in it
         if self.desktop is not None:      # the windows are drawn UIs too: a card whose UI went closes, an app whose state or frame holds it starts again
             self.desktop.scrub(drawn)
 

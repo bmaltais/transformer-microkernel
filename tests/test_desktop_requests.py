@@ -666,16 +666,56 @@ def test_an_effect_of_an_epoch_that_is_gone_makes_no_request_and_replaces_none(w
     assert state(w, wid, "got") == "Rome"
 
 
-def test_quiet_reads_that_ask_for_each_other_stop_after_a_few_and_the_window_says_so(world):
+@pytest.mark.parametrize("width", [1, 4])
+def test_quiet_reads_that_ask_for_more_stop_after_a_few_and_the_window_says_so(world, width):
+    """A chain (one read an answer) and a tree (four): what one event leads to is a number, not a depth."""
     w = world()
     reading = {"title": "T", "state": {"n": 0, "x": ""}, "view": [{"type": "text", "text": "=str(n)"}],
-               "on": {"go": {"do": [{"run": "cat /home/a.txt", "into": "x"}]}, "ready": {"do": [{"set": {"n": "=n+1"}}]}},
+               "on": {"go": {"do": [{"run": "cat /home/a.txt", "into": "x"}] * width}, "ready": {"do": [{"set": {"n": "=n+1"}}]}},
                "triggers": [{"at": "open", "on": "go"}, {"when": "=n % 2 == 1", "on": "go"}, {"when": "=n > 0 and n % 2 == 0", "on": "go"}]}
     reads, real = [], w.ck.peek
     w.ck.peek = lambda *a, **k: (reads.append(a[0]), real(*a, **k))[1]
     w.ui.put_app("a", reading, "user")
     wid = w.desk.open("a")
-    assert len(reads) <= D.READS_MAX + 1 and f"{D.READS_MAX} quiet reads in a row" in w.win(wid)["frame"]["error"]
+    assert len(reads) == D.READS_MAX and f"{D.READS_MAX} quiet reads" in w.win(wid)["frame"]["error"]
+
+
+def test_a_failure_that_asks_again_by_way_of_a_quiet_read_is_counted_too(world):
+    w = world()
+    w.ui.put_app("a", app(on={"oops": {"args": ["why"], "do": [{"set": {"note": "=why"}}, {"run": "cat /home/a.txt", "into": "got"}]},
+                              "ready": {"do": [{"ask": "again", "reply": {"on": "back", "with": ["t"]}, "failed": {"on": "oops"}}]}}), "user")
+    wid = w.desk.open("a")
+    w.press(wid, "Both")
+    w.svc.sent[0].fail("one")
+    for n in range(D.FAILS_MAX - 1):
+        assert w.svc.sent[-1].request.text == "again"
+        w.svc.sent[-1].fail(f"fail {n}")
+    asked = len(w.svc.sent)
+    w.svc.sent[-1].fail("the last")
+    assert len(w.svc.sent) == asked and w.win(wid)["frame"]["error"] == "the last"
+
+
+def test_a_reload_never_runs_a_buttons_handler_that_has_the_name_of_the_old_failed_one(world):
+    w = world()
+    w.ui.put_app("a", loading(), "user")
+    wid = w.desk.open("a")
+    w.press(wid, "Go")
+    turns = []
+    w.ck.app_event = lambda *a, **k: turns.append(a)
+    new = loading(title="T2", on={"go": {"do": [{"ask": "q", "into": "u"}]}, "f": {"args": ["why", "v"], "do": [{"run": "echo {why} > /home/note"}, {"close": True}]}})
+    new["view"][1]["items"].append({"label": "Save", "on_click": {"on": "f", "with": ["a", "b"]}})      # `f` is a button's now: it may do anything
+    w.ui.put_app("a", new, "user")
+    w.desk.sync()
+    assert not turns and w.win(wid)["frame"]["error"] == "ended: the app was changed" and state(w, wid, "x") == "loading"
+
+
+def test_a_request_the_user_made_before_allowing_the_hosts_is_told_that_it_ended(world):
+    w = world()
+    w.ui.put_app("a", loading(), "user")
+    wid = w.desk.open("a")
+    w.press(wid, "Go")
+    w.desk._reopened(w.desk._wins[wid])
+    assert w.svc.sent[0].cancelled and state(w, wid, "x").startswith("ended: the hosts")
 
 
 def test_the_weather_app_replaces_the_request_of_the_old_city_when_the_city_changes(tmp_path):

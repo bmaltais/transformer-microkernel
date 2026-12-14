@@ -84,7 +84,7 @@ SLOW = 0.2                  # seconds a tick may take before the app is slowed d
 NOTES_KEPT = 20
 RETRIES, RETRY = 5, 0.5     # an app with no clock whose first reads were dropped is started again at most RETRIES times, the first after RETRY seconds, then twice as late
 FAILS_MAX = 5               # failures whose `failed` handler asked again (by itself): the next one only shows the error, so that no retry loop spins; only a reply or the user's own event starts the count again
-READS_MAX = 8               # quiet reads that follow each other (a read's `ready` asks for another): the next one only says so in the window
+READS_MAX = 32              # quiet reads that one event, tick or answer may lead to, with those their answers ask for
 STOPPED = "stopped by the user"
 
 
@@ -110,6 +110,7 @@ class _Win:
         self.due, self.sent, self.rev = 0.0, 0, 1      # next tick (or retry); last frame sent; a card's frame
         self.tries, self.redo = RETRIES, None          # retries left; the first read to make up for (an Effect), or None
         self.timers = []                               # [index of the `every` trigger, seconds, next time] of each, on the desktop's monotonic clock
+        self.gone = []                                 # effects of requests that ended in a reload that is being taken back: the app is told after it
         self.out, self.fails = [], 0                   # the requests this window has out (`_Out`, oldest first, under Desktop._rlock); failures in a row that were answered by asking again
 
     @property
@@ -428,18 +429,19 @@ class Desktop:
         w.fails = 0      # the user's own hand: a retry loop that was stopped may ask again
         self._after(w, w.inst.event(rev, block=block, item=item, key=key, values=values, open=open))
 
-    def _apply(self, w, effects, first=False, depth=0):
+    def _apply(self, w, effects, first=False, budget=None):
         """What an app asked for, in order. Reads run at once and their text goes back to the app; `run` and `ask` are visible turns. An effect made
         before the app was replaced, forgotten or closed is dropped: it asked of a state that is gone. `first`: these are the reads of a `start`, which
-        an app with no clock has no other chance to make: one that was dropped is made up for (`_later`). `depth`: how many reads led to these effects (READS_MAX)."""
-        visible, until = [], deadline()      # the quiet reads of one call share one CPU budget: eight of them are not eight events
+        an app with no clock has no other chance to make: one that was dropped is made up for (`_later`). `budget`: what is left for the quiet reads
+        of this call, shared with the calls their answers lead to: [reads (READS_MAX), the end of the CPU time]."""
+        visible, budget = [], budget or [READS_MAX, deadline()]      # eight reads are not eight events
         for fx in effects:
             if not w.inst.live(fx.epoch):
                 if first and fx.kind == "read":
                     self._later(w, fx)
                 break
             if fx.kind == "read":
-                self._read(w, fx, first, until, depth)
+                self._read(w, fx, first, budget)
             elif fx.kind == "request":      # at once: it waits for no turn of the same click, and a close after it ends it with the window
                 self._request(w, fx)
             elif fx.kind == "open":
@@ -454,12 +456,13 @@ class Desktop:
         if visible:
             self._visible(w, visible)
 
-    def _read(self, w, fx, first=False, until=None, depth=0):
+    def _read(self, w, fx, first, budget):
         """A quiet line at the trust of the effect. The answer goes back with the epoch it was asked for, and with its trust, in one step: what the
         line read lowers the app and puts its text in the state, or neither happens (the app was replaced or forgotten while the kernel read)."""
         inst = w.inst
-        if depth >= READS_MAX:      # `ready` asks for a read that ends in `ready`: a few, then the window says so
-            return inst.refuse(f"{READS_MAX} quiet reads in a row, each asked for by the answer of the one before: the rest were not made", fx.epoch)
+        if budget[0] <= 0:      # an answer may ask for reads whose answers ask for more: the number is bounded, so neither a chain nor a tree goes on
+            return inst.refuse(f"one event made {READS_MAX} quiet reads, each answer asking for more: the rest were not made", fx.epoch)
+        budget[0] -= 1
         try:
             q = self.cockpit.peek(fx.text, fx.trust, functools.partial(inst.live, fx.epoch))
         except Exception as e:   # noqa: BLE001 - peek has its own answers; whatever else it raises must not end the window's first call, nor the tick
@@ -468,7 +471,7 @@ class Desktop:
             inst.refuse(q.problem, fx.epoch, q.trust)
         elif q.text is not None:
             w.tries = RETRIES
-            self._apply(w, inst.result(fx.into, q.text, fx.epoch, q.trust, until), depth=depth + 1)
+            self._apply(w, inst.result(fx.into, q.text, fx.epoch, q.trust, budget[1]), budget=budget)
         elif first:
             self._later(w, fx, q.busy)       # skipped: a turn is on, or the app was replaced or forgotten while it waited
 
@@ -536,7 +539,7 @@ class Desktop:
                 effects = inst.refused(replace(fx, failed=None), reply.problem, reply.trust)
             else:
                 effects = inst.refused(fx, reply.problem, reply.trust)
-                w.fails += any(e.kind == "request" and not e.attended for e in effects)
+                w.fails += any(e.kind in ("request", "read") for e in effects)      # a read's `ready` may ask again
         self._after(w, effects)
 
     def _drop_requests(self, w):
@@ -575,7 +578,7 @@ class Desktop:
                 recs, w.out = w.out, []
                 for o in recs:
                     o.state = "stopped"
-                effects = [e for o in recs for e in w.inst.refused(o.fx, STOPPED, o.fx.trust) if e.kind != "request"]      # what the user stopped is not asked again
+                effects = [e for o in recs for e in w.inst.refused(o.fx, STOPPED, o.fx.trust) if e.kind not in ("request", "read")]      # what the user stopped is not asked again, nor by way of a read's `ready`
             for o in recs:
                 if o.ticket is not None:
                     o.ticket.cancel()
@@ -589,8 +592,9 @@ class Desktop:
             threading.Thread(target=self._reopened, args=(w,), name=f"tmk-desktop-open-{w.id}", daemon=True).start()
 
     def _reopened(self, w):
-        self._drop_requests(w)      # the first one is out still, and without the host: its twin would be dropped as a duplicate
-        self._after(w, w.inst.opened())
+        gone = self._drop_requests(w)      # the first one is out still, and without the host: its twin would be dropped as a duplicate
+        told = self._ended(w, [fx for fx in gone if fx.attended], "ended: the hosts of the app were allowed, so ask again")
+        self._after(w, told + w.inst.opened())
 
     def _busy(self):
         """{"seq", "apps": app -> requests out} now, for a snapshot: the one a `busy` message of a later `seq` replaces."""
@@ -761,7 +765,7 @@ class Desktop:
         inst, trust = w.inst, Trust.WEB if entry.web else Trust.LOCAL
         if same_json(entry.definition, w.defn):
             return inst.retrust(trust)
-        gone = self._drop_requests(w)      # the replace below grows the epoch: nothing asked of the old definition is wanted
+        gone, w.gone = w.gone + self._drop_requests(w), []      # the replace below grows the epoch: nothing asked of the old definition is wanted
         try:
             fresh, epoch, data = self._fit(w, entry.definition, trust, True)
             if inst.undrawable():      # the state this window holds does not fit the new definition: a good change is not refused for that
@@ -772,6 +776,7 @@ class Desktop:
         if bad:
             back = self._send_back(w.name)
             self._note(f"{w.name}: its new definition could not be drawn ({bad}); " + ("it went back to the previous one" if back else "its window closed"))
+            w.gone = gone      # the definition it goes back to is told (the next `_reload`)
             if not back:
                 self._close(w)
         else:

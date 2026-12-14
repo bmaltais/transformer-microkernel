@@ -344,7 +344,8 @@ def test_a_cancel_kills_the_claude_process_that_is_running(make, tmp_path):
             os.kill(pid, 0)
         except ProcessLookupError:
             return True
-        return subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], check=False, capture_output=True, text=True).stdout.strip().startswith("Z")      # not yet reaped
+        stat = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], check=False, capture_output=True, text=True).stdout.strip()
+        return stat == "" or stat.startswith("Z")      # reaped since the look above, or not yet reaped
     assert wait_for(gone) and inbox.replies == []
 
 
@@ -601,7 +602,7 @@ def test_an_empty_list_of_hosts_is_no_host_at_all_even_for_a_click_and_none_at_a
     assert ok.text == "22" and web.hops == ["wx.example"]
 
 
-def test_refusals_of_one_client_in_a_row_for_one_reason_are_one_log_line_with_a_count(make, monkeypatch):
+def test_refusals_of_one_client_for_one_reason_are_one_log_line_with_a_count_also_when_another_client_asks_between(make, monkeypatch):
     monkeypatch.setattr(S, "UNATTENDED_PER_CLIENT", 1)
     svc = make(FakeBrain("b", [reply(say="ok")] * 20))
     assert ask(svc, client="a")[0].get().text == "ok"
@@ -610,7 +611,7 @@ def test_refusals_of_one_client_in_a_row_for_one_reason_are_one_log_line_with_a_
         assert "requests in an hour" in ask(svc, client="a", text="again")[0].get().problem
     svc.clock.now += 600
     assert "requests in an hour" in ask(svc, client="a")[0].get().problem      # the minutes in the sentence moved: still one reason
-    ask(svc, client="b")[0].get()      # a request that is taken breaks the row
+    ask(svc, client="b")[0].get()      # another client's does not break the row
     for _ in range(2):
         assert "requests in an hour" in ask(svc, client="a")[0].get().problem
-    assert [(e.client, e.count, e.outcome[:8]) for e in svc.log()] == [("a", 1, "ok"), ("a", 6, "refused:"), ("b", 1, "ok"), ("a", 2, "refused:")]
+    assert [(e.client, e.count, e.outcome[:8]) for e in svc.log()] == [("a", 1, "ok"), ("a", 8, "refused:"), ("b", 1, "ok")]

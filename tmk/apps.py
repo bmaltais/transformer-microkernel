@@ -678,14 +678,15 @@ class Instance:
             return self._stored(effect.into, text) if effect.into else []
 
     def refused(self, effect, problem, trust) -> list:
-        """A request that got no reply: the handler of `effect.failed` runs with the sentence of why and its values (when the definition has it, with that many
-        arguments), else the window shows the error as for `refuse`."""
+        """A request that got no reply: the handler of `effect.failed` runs with the sentence of why and its values, else the window shows the error as for
+        `refuse`. A definition that changed meanwhile must still have it, with that many arguments and as a handler that calls like this one may reach: a button's
+        handler of the same name could run a visible line that nobody asked for."""
         with self._lock:
             if not self.live(effect.epoch) or effect.kind != "request":
                 return []
             self._lower(trust)
             handler = self.defn.get("on", {}).get(effect.failed[0]) if effect.failed else None
-            if handler is not None and len(handler.get("args", [])) == 1 + len(effect.failed[1]):      # a definition that changed may have no such handler any more
+            if handler is not None and len(handler.get("args", [])) == 1 + len(effect.failed[1]) and effect.failed[0] in _Check(self.defn).called():
                 return self._call(effect.failed[0], [_sentence(problem), *effect.failed[1]], "tick")
             self._show(problem)
             return []

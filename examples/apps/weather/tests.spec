@@ -36,4 +36,7 @@ fail | ~ Could not update: sample problem
 (place=Rome) | ! ask Fetch https://wttr.in/Rome?format=%t|%C|%w|%h&m and answer with one line, four fields separated by ; : the temperature in degrees Celsius as a number, the conditions in a few words, the wind in km/h as a number, the humidity in percent as a number. Example: 21;Partly cloudy;15;60
 (place=Rome) <25;Sunny;8;40> | 25 °C
 (place=Rome) | ~ Weather: Rome
+<21;Partly cloudy;15;60> (place=Rome) fail | -
+<21;Partly cloudy;15;60> (place=Rome) fail | ~ Wind -, humidity -
+<21;Partly cloudy;15;60> (place=Paris) fail | 21 °C
 (place=) | ~ Weather: Paris

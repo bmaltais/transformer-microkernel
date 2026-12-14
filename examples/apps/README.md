@@ -126,7 +126,7 @@ A handler (`[on.NAME]`, `do = [ ... ]`) is a list of steps, run in order:
 | `{ set = { var = value } }` | changes the state (`"=..."` is an expression) |
 | `{ if = "=...", then = [ ... ], else = [ ... ] }` | chooses |
 | `{ run = "cmd {var}" }` | a visible line: the transcript shows it, and it waits for `:approve` when it needs more trust than the window has (a window marked `web`) |
-| `{ run = "cmd {var}", into = "var" }` | a quiet read of the kernel: its text goes to `var`, then `[on.ready]` runs (a `ready` that starts a read again is followed 8 times in a row, then the window says so) |
+| `{ run = "cmd {var}", into = "var" }` | a quiet read of the kernel: its text goes to `var`, then `[on.ready]` runs (an answer may lead to more reads: 32 for one event in all, then the window says so) |
 | `{ ask = "text {var}" }` | a visible question for a brain: the answer is drawn in the transcript (only in a handler that a click, key or form calls, never in one that a trigger or an answer calls) |
 | `{ ask = "text {var}", into = "var" }`, `reply`, `failed`, `attach` | a request to a brain, from any handler: the answer goes to `var` and to the handler `reply` names, a failure to the one `failed` names. See [Asking the brain](#asking-the-brain). A window that got an answer after the brain read a page is marked `web` |
 | `{ open = "calc" }`, `{ close = true }` | opens another installed app, closes this window (not in a handler that a trigger or an answer calls) |

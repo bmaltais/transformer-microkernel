@@ -18,7 +18,7 @@ once and without a brain. `done` is called once, on a worker thread, unless the 
 moved on (a window that was closed, replaced or forgotten): then nothing is delivered and the work stops at its next step, a running brain included.
 
 The log (`log()`, shown by `:requests`) keeps the last LOG_KEPT requests: when, whose, attended or not, the start of the scrubbed message, the hosts fetched, the
-brain, the seconds and how it ended; refusals of one client for one reason that follow each other are one line (the time of the last, and their `count`).
+brain, the seconds and how it ended; refusals of one client for one reason, with no other request of it between, are one line (the time of the last, and their `count`).
 `forget()` (`:forget`) empties it and cancels what runs."""
 
 from __future__ import annotations
@@ -111,7 +111,7 @@ class Entry:
     seconds: float = 0.0
     outcome: str = ""
     kind: str = ""                      # why it was refused, for the entries that are ("waiting", "budget", "budget-all")
-    count: int = 1                      # refusals of this client for this reason that follow each other: one entry, the time of the last one
+    count: int = 1                      # refusals of this client for this reason with none of its other requests between: one entry, the time of the last one
 
 
 class Ticket:
@@ -222,8 +222,8 @@ class BrainService:
                 return Ticket(self, job)
             refusal, kind = self._refusal(request)
             entry.kind = kind
-            last = self._log[-1] if self._log else None
-            if refusal and last is not None and last.kind == kind and last.client == request.client:      # a ticking app refused again: one line, not fifty
+            last = next((e for e in reversed(self._log) if e.client == request.client), None)
+            if refusal and last is not None and last.kind == kind:      # a ticking app refused again: one line, not fifty
                 last.time, last.count, last.outcome = entry.time, last.count + 1, "refused: " + refusal
             else:
                 self._log.append(entry)
