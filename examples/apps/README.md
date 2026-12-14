@@ -107,6 +107,7 @@ Each line of `tests.spec` opens a fresh window (which runs its `at = "open"` tri
 | `fail` | makes the last request fail (its `failed` handler runs with the sentence `sample problem`) |
 | `every` | makes every `every` trigger due |
 | `tick` | lets the clock tick |
+| `{size 60x20}` | the body of the window is 60 columns and 20 rows: `resized` runs, as when a frontend says it (the same size twice runs it once). A test sends no size unless it has this word |
 
 | Expected | Passes when |
 |---|---|
@@ -144,7 +145,31 @@ A handler (`[on.NAME]`, `do = [ ... ]`) is a list of steps, run in order:
 | `{ ask = "text {var}", into = "var" }`, `reply`, `failed`, `attach` | a request to a brain, from any handler: the answer goes to `var` and to the handler `reply` names, a failure to the one `failed` names. See [Asking the brain](#asking-the-brain). A window that got an answer after the brain read a page is marked `web` |
 | `{ open = "calc" }`, `{ close = true }` | opens another installed app, closes this window (not in a handler that a trigger or an answer calls) |
 
-`tick` and `start` only read: `set`, `if`, `run` with `into` and requests. `ready` does `set`, `if` and requests. A handler that a trigger or an answer calls does what `tick` does. An app that asks needs `ask = true` under `[permissions]`.
+`tick`, `start` and `resized` only read: `set`, `if`, `run` with `into` and requests. `ready` does `set`, `if` and requests. A handler that a trigger or an answer calls does what `tick` does. An app that asks needs `ask = true` under `[permissions]`.
+
+### Knowing the size of the window: `resized`
+
+`[on.resized]` takes two values, the room of the window's body in characters: `cols` (columns) and `rows` (text rows). The body is what is left for blocks: no title bar, no border, and the room of a scroll bar is not taken off, so an app that fits needs none.
+Name the two values anything but a state variable (`args = ["w", "h"]`).
+
+```toml
+[on.resized]
+args = ["w", "h"]
+do = [ { set = { cols = "=w", rows = "=h" } } ]
+```
+
+- It runs after `start` once the frontend has measured the window (a window that opens is drawn first and told right after), and each time the size changes, in the terminal and in the browser. The same size is never told twice, a drag tells only its newest size, and a definition that is replaced or a state that starts anew is told the size again. An app with no `resized` is never told.
+- Columns are monospace characters; a row is the height of one line of a `text` block. What a block takes is more than its text:
+
+| Block | Terminal, a window under 24 rows or 30 columns | Terminal, a window of 24 rows and 30 columns or more | Browser, default style (in text rows) |
+|---|---|---|---|
+| `text`, one line | 1 | 2 | 1, and a gap of 0.6 before the next block |
+| `buttons`, one row | 1 | 5 (the buttons are 4 tall, plus 1) | 1.9, and the gap |
+| `form`, one field | 3 | 4 | 3.3, and the gap |
+
+  A larger window in the terminal adds one blank row after every block and makes buttons 4 tall; the browser puts 0.6 of a row between blocks and ignores the size. An app that subtracts rows for its other blocks should use the larger number of the two, so that it fits in both.
+- Five short buttons in a `columns = 5` block never wrap (they get narrower); with `align = "left"` they wrap into two rows in a body of 22 columns or less, in both.
+- A `text` made only of block elements (U+2580 to U+259F), spaces and newlines is a picture of cells: in the browser it is monospace, its rows touch (line height 1, so a row of it is 0.7 of a text row) and it does not wrap; in the terminal it is cut at the edge of the window, not wrapped. Make it as many columns and rows as `resized` gave, less the other blocks.
 ## Asking the brain
 
 The brain is a service of tmk-os and your app is one of its clients. Any handler, trigger or answer may make a request when it needs something, the answer comes back into the app's state or a handler of yours,

@@ -17,7 +17,7 @@ tmk/brainservice.py), at once and whatever the visible turns of the same click d
 thread of the service, to the instance (`reply`, `refused`) and then through the effects it returns, only while the epoch of the effect is still the instance's.
 Each window keeps the requests it has out (`_Win.out`): a newer request of the same `into` replaces the one still out, an unattended one equal to one out is not made again,
 and a reply or failure is claimed once, under the request lock, so that a request that was replaced, stopped or closed with its window delivers nothing. Closing the window cancels its
-requests. The open triggers (`Instance.opened`) run after `start` when a window opens and when its state starts anew (a reload that cannot keep it, `:forget`), and again after the user
+requests. A frontend tells a window's body size (columns and text rows) to `resize`, the one place for both: the handler `resized` of the app runs once for each different size, and only the newest of the sizes that come while one is applied counts. The open triggers (`Instance.opened`) run after `start` when a window opens and when its state starts anew (a reload that cannot keep it, `:forget`), and again after the user
 allowed the hosts an app asked for (`reopen`, which ends the requests the window had out first); never on a retry of `start`. A quiet read (`run ... into`) is `Cockpit.peek`: judged by the gate, it writes nothing, takes the turn lock without waiting
 (busy = skipped, the old value stays) and leaves no event, history, trace, reflex or idle-timer trace. The frontends mark a window that has requests out: `busy` messages (and `snapshot()['busy']`) say how many each app has out, in order of their `seq`.
 
