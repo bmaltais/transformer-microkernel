@@ -67,7 +67,8 @@ def test_the_books_example_draws_its_rows_with_hidden_ids_in_title_order_and_the
 
 
 def test_the_calc_folder_compiles_into_exactly_the_bundled_calculator():
-    assert same_json(load(EXAMPLES / "calc", P.DEV).definition, bundled()["calc"])
+    folder = load(EXAMPLES / "calc", P.DEV).definition
+    assert folder.pop("hosts") == [] and same_json(folder, bundled()["calc"])      # (a folder always says its hosts; the shipped file, which fetches nothing, need not)
 
 
 # ---- a folder that is wrong -----------------------------------------------------------------------------------------------------------------
@@ -217,7 +218,7 @@ def test_the_permissions_must_fit_the_policy(counter):
 @pytest.mark.parametrize("line, says", [
     ("+ + | 3", "expected '3', got '2'"), ("+ + 2", "is not `input | expected`"), ("+ |", "is not `input | expected`"), ("z | 1", "z: is not a key of this app"),
     ("[Nope] | 1", "[Nope]: there is no such button"), ("(nope=1) | 1", "the form has no field 'nope'"), ("(value=x) | 1", "'x' is not a number"),
-    ("+ <5> | 1", "<5>: no quiet read or ask with into waits"), ("+ | ~ saved: 9", "expected a text with 'saved: 9'"), ("s | ! run rm /tmp/x", "it did 'run echo 0 > /tmp/counter'"),
+    ("+ <5> | 1", "<5>: no quiet read or request waits"), ("+ | ~ saved: 9", "expected a text with 'saved: 9'"), ("s | ! run rm /tmp/x", "it did 'run echo 0 > /tmp/counter'"),
     ("+ | ! close", "it did nothing"),
 ])
 def test_a_test_that_fails_says_its_line_and_what_it_got(line, says):
@@ -361,3 +362,92 @@ def test_hosts_the_session_policy_would_refuse_keep_the_app_from_being_installed
         with pytest.raises(appspec.SpecError, match=r"app.toml: \[permissions\] hosts: it wants to fetch wttr.in, and "):
             load(counter, gate.policy, host_problem=gate.host_problem)
     assert load(counter, P.STRICT, host_problem=Gate(P.STRICT, net_allow=("wttr.in",)).host_problem).hosts == ("wttr.in",)
+
+
+# ---- #68: requests, triggers and hosts in a folder ----------------------------------------------------------------------------------------------
+
+NAG = '''
+[on.back]
+args = ["text"]
+do = [ { set = { saved = "=text" } } ]
+
+[on.oops]
+args = ["why"]
+do = [ { set = { saved = "=why" } } ]
+
+[on.nag]
+do = [ { ask = "n is {n}", reply = { on = "back" }, failed = { on = "oops" } } ]
+
+[[triggers]]
+at = "open"
+on = "nag"
+
+[[triggers]]
+every = "15m"
+on = "nag"
+'''
+
+
+@pytest.fixture
+def nagging(counter):
+    """The counter, asking a brain from its open trigger and every 15 minutes, with the reply and the failure in handlers of its own."""
+    with (counter / "handlers.toml").open("a", encoding="utf-8") as f:
+        f.write(NAG)
+    edit(counter, "app.toml", '# ask = true ', 'ask = true ')
+    (counter / "tests.spec").write_text(" | 0\n+ | 1\n | ! ask n is 0\n", encoding="utf-8")      # (the counter's own lines answer its quiet read, which a request now follows)
+    return counter
+
+
+def test_a_folder_always_says_its_hosts_and_no_other_file_can(counter):
+    assert load(counter, P.DEV).definition["hosts"] == []                         # a folder that names no host fetches nothing
+    with_hosts(counter, '["wttr.in", "Open-Meteo.com."]')
+    assert load(counter, P.DEV).definition["hosts"] == ["wttr.in", "open-meteo.com"]
+    for file in ("handlers.toml", "state.toml", "data.toml"):
+        text = (counter / file).read_text(encoding="utf-8")
+        (counter / file).write_text('hosts = ["x.example"]\n' + text, encoding="utf-8")
+        assert f"{file}: unknown key 'hosts'" in refused(counter)
+        (counter / file).write_text(text, encoding="utf-8")
+    assert load(counter, P.DEV)
+
+
+def test_a_request_from_an_open_trigger_and_a_timer_is_a_folder_that_loads_and_passes_its_trial(nagging):
+    spec = load(nagging, P.DEV)
+    assert spec.definition["triggers"] == [{"at": "open", "on": "nag"}, {"every": "15m", "on": "nag"}] and spec.definition["on"]["nag"]["do"][0]["reply"] == {"on": "back"}
+    edit(nagging, "app.toml", "ask = true ", "# ask = true ")
+    assert "handlers.toml: on.nag.do[0]: it asks a brain; say ask = true" in refused(nagging)       # any request needs it
+
+
+@pytest.mark.parametrize("old, new, says", [
+    ('every = "15m"', 'every = "4m"', "handlers.toml: triggers[1]: every is text such as"),
+    ('at = "open"', 'at = "later"', 'handlers.toml: triggers[0]: at is "open"'),
+    ('on = "nag"\n\n[[triggers]]\nevery', 'on = "nope"\n\n[[triggers]]\nevery', "handlers.toml: triggers[0]: no handler 'nope'"),
+    ('do = [ { set = { saved = "=why" } } ]', 'do = [ { run = "ls" } ]', "handlers.toml: on.oops.do[0]: run without into is not allowed in a handler that a trigger or a reply calls"),
+    ('do = [ { set = { saved = "=text" } } ]', 'do = [ { open = "calc" } ]', "handlers.toml: on.back.do[0]: open is not allowed in a handler that a trigger or a reply calls"),
+    ('failed = { on = "oops" }', 'failed = { on = "back", with = [1] }', "handlers.toml: on.nag.do[0].failed: handler 'back' takes 1 values, and a reply gives its text first"),
+    ('args = ["why"]\ndo = [ { set = { saved = "=why" } } ]', 'args = []\ndo = [ { set = { saved = "x" } } ]', "handlers.toml: on.nag.do[0].failed: handler 'oops' takes 0 values, and a reply gives its text first"),
+])
+def test_a_wrong_request_or_trigger_names_the_file_and_where(nagging, old, new, says):
+    edit(nagging, "handlers.toml", old, new)
+    assert says in refused(nagging)
+
+
+def test_a_file_a_request_attaches_must_be_readable_by_the_permissions_and_a_computed_path_is_any_a_slot_could_be(nagging):
+    edit(nagging, "handlers.toml", 'failed = { on = "oops" }', 'failed = { on = "oops" }, attach = ["/home/a.txt"]')
+    assert "handlers.toml: on.nag.do[0].attach[0]: '/home/a.txt'" in refused(nagging)
+    edit(nagging, "app.toml", 'read = ["/tmp"]', 'read = ["/home", "/tmp"]')
+    load(nagging, P.DEV)
+    edit(nagging, "handlers.toml", 'attach = ["/home/a.txt"]', "attach = [\"='/home/' + str(n)\"]")
+    assert "on.nag.do[0].attach[0]" in refused(nagging)                            # `n` could be `../etc/passwd`
+    edit(nagging, "app.toml", 'read = ["/home", "/tmp"]', 'read = ["/"]')
+    assert load(nagging, P.DEV).definition["on"]["nag"]["do"][0]["attach"] == ["='/home/' + str(n)"]
+
+
+def test_tests_spec_opens_the_window_with_its_open_triggers_and_answers_fails_and_ticks_the_timers(nagging):
+    defn = load(nagging, P.DEV).definition
+    assert run_tests(defn, " | ! ask n is 0\n<sunny> | ~ saved: sunny\nfail | ~ saved: sample problem\n+ + every | ! ask n is 2\n+ every <rain> | ~ saved: rain\n"
+                     "every fail | ~ saved: sample problem\n") == (6, [])
+    count, problems = run_tests(defn, "<x> fail | 0\n<x> <y> | 0\n")
+    assert (count, problems) == (2, ["tests.spec line 1: fail: no request waits to fail", "tests.spec line 2: <y>: no quiet read or request waits for an answer"])      # answered already
+    count, problems = run_tests(defn, "nope | 0\n")
+    assert "is not a key of this app, [Button], (field=value), <answer>, tick, every or fail" in problems[0]
+    assert run_tests(defn, "+ | ! ask n is 0\n")[1] == ["tests.spec line 1: expected the app to 'ask n is 0', it did nothing"]      # what a word did, not what opening did

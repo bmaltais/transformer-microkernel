@@ -69,8 +69,13 @@ NAME = re.compile(r"[a-z][a-z0-9_]{0,15}")
 VAR = re.compile(r"[a-z][a-z0-9_]{0,23}")
 KEY = re.compile(r"[!-~]|ctrl\+[a-z]|enter|backspace|delete|tab|space|up|down|left|right|home|end|pageup|pagedown")
 RESERVED = {*FUNCS, "now", "it", "i", "row"}
-TOP = {"title", "about", "icon", "window", "key", "state", "data", "tick", "on", "keys", "view"}
+TOP = {"title", "about", "icon", "window", "key", "state", "data", "tick", "on", "keys", "view", "hosts", "triggers"}
 CLOCKED = ("tick", "start")          # handlers of a clock: they only read
+REQUEST_MAX, SLOTS_MAX, ATTACH_MAX, PATH_MAX, TRIGGERS_MAX = 2000, 32_000, 4, 500, 8      # a request: its template, the values put in it, files, a path; triggers of an app
+EVERY = re.compile(r"([1-9][0-9]{0,4})([smh])")
+EVERY_MIN, EVERY_MAX = 300, 86_400          # seconds: 5m to 24h
+WHERE = {"clock": "a clock handler (tick, start)", "ready": "a ready handler", "called": "a handler that a trigger or a reply calls"}
+_SLOT = ui_schema._SLOT      # the one pattern of a {slot}
 _SAMPLE_NOW = 1_700_000_000.0
 _TEXTY = ("text", "sub", "label", "name")
 
@@ -81,14 +86,27 @@ class AppError(ValueError):
 
 @dataclass(frozen=True)
 class Effect:
-    """What the host must do for an app: run (a visible turn), read (a quiet line whose text goes to `into`), ask (a brain turn; with `into`, a question
-    of its own whose answer goes to `into`), open, close. `epoch` and
-    `trust` are the instance's when it made the effect (not part of the comparison): the host judges the effect by them, and drops it when the epoch is gone."""
+    """What the host must do for an app: run (a visible turn), read (a quiet line whose text goes to `into`), ask (a visible brain turn), request (a
+    question of its own to a brain: the reply goes to `into` and to the handler of `reply`, a failure to the handler of `failed`; `attach` are files
+    of tmk's file system), open, close. `reply` and `failed` are None or (handler, (values...)), the values computed when the request was made.
+    `epoch`, `trust` and `attended` (a click, row, form or key made it) are the instance's when it made the effect, not part of the comparison: the host
+    judges the effect by them, and drops it when the epoch is gone."""
     kind: str
     text: str = ""
     into: str = ""
     epoch: int = field(default=0, compare=False)
     trust: int = field(default=Trust.KEYBOARD, compare=False)
+    attach: tuple = ()
+    reply: tuple | None = None
+    failed: tuple | None = None
+    attended: bool = field(default=False, compare=False)
+
+
+def every_seconds(text) -> int | None:
+    """The seconds of an `every` such as "15m", "300s" or "1h" (5m to 24h), else None."""
+    m = EVERY.fullmatch(text) if isinstance(text, str) else None
+    seconds = int(m[1]) * {"s": 1, "m": 60, "h": 3600}[m[2]] if m else 0
+    return seconds if EVERY_MIN <= seconds <= EVERY_MAX else None
 
 
 # ---- the data sources an app may bind: the one list of names and shapes (tmk/sources.py reads them from the machine) ------------------
@@ -181,6 +199,25 @@ class _Check:
             if slot not in names:
                 _fail(where, f"{{{slot}}} is not a state variable or argument")
 
+    def message(self, tpl, names, where):
+        """The message of a request: an expression, or text of up to REQUEST_MAX characters (lines too) with {slots}."""
+        if is_expr(tpl):
+            return self.expr(tpl, names, where)
+        if not (isinstance(tpl, str) and tpl.strip() and len(tpl) <= REQUEST_MAX):
+            _fail(where, f"must be text of 1 to {REQUEST_MAX} characters, or an expression")
+        for slot in ui_schema.slots(tpl):
+            if slot not in names:
+                _fail(where, f"{{{slot}}} is not a state variable or argument")
+
+    def attach(self, paths, names, where):
+        if not isinstance(paths, list) or len(paths) > ATTACH_MAX:
+            _fail(where, f"must be a list of at most {ATTACH_MAX} paths")
+        for n, p in enumerate(paths):
+            if is_expr(p):
+                self.expr(p, names, f"{where}[{n}]")
+            elif not (isinstance(p, str) and p.startswith("/") and len(p) <= PATH_MAX):
+                _fail(f"{where}[{n}]", "must be a full path of tmk's file system (it starts with /) or an expression")
+
     def steps(self, steps, names, where, mode, depth, count):
         if not isinstance(steps, list):
             _fail(where, "must be a list of steps")
@@ -194,9 +231,12 @@ class _Check:
             kind = next((k for k in ("set", "if", "run", "ask", "open", "close") if k in s), None)
             if kind is None:
                 _fail(w, "a step is set, if, run, ask, open or close")
-            _only(s, {"if": {"if", "then", "else"}, "run": {"run", "into"}, "ask": {"ask", "into"}}.get(kind, {kind}), w)
-            if mode != "full" and not (kind in ("set", "if") or kind == "run" and "into" in s and mode == "clock"):
-                _fail(w, f"{kind}{' without into' if kind == 'run' else ''} is not allowed in a {'clock handler (tick, start)' if mode == 'clock' else 'ready handler'}")
+            _only(s, {"if": {"if", "then", "else"}, "run": {"run", "into"}, "ask": {"ask", "into", "reply", "failed", "attach"}}.get(kind, {kind}), w)
+            request = kind == "ask" and ("into" in s or "reply" in s)      # else a visible turn of the user's
+            if kind == "ask" and not request and ("failed" in s or "attach" in s):
+                _fail(w, "failed and attach go with a request: add into or reply")
+            if mode != "full" and not (kind in ("set", "if") or request or kind == "run" and "into" in s and mode != "ready"):
+                _fail(w, f"{kind}{' without into' if kind == 'run' else ' without into or reply' if kind == 'ask' else ''} is not allowed in {WHERE[mode]}")
             if kind == "set":
                 if not isinstance(s["set"], dict) or not s["set"]:
                     _fail(w, "set needs an object of variables")
@@ -216,25 +256,32 @@ class _Check:
             elif kind in ("run", "ask"):
                 if self.host and (kind == "ask" or "into" not in s):     # a visible line is in the next prompt: host data must never be
                     _fail(w, f"an app that binds host data cannot {'ask a brain' if kind == 'ask' else 'run a visible line (only a quiet read, with into)'}")
-                self.template(s[kind], names, f"{w}.{kind}")
+                self.message(s[kind], names, f"{w}.{kind}") if request else self.template(s[kind], names, f"{w}.{kind}")
                 if "into" in s:
                     if not isinstance(s["into"], str) or s["into"] not in self.state:
                         _fail(w, f"into: {s['into']!r} is not a state variable")
                     self.into.add(s["into"])
+                if request:
+                    self.attach(s.get("attach", []), names, f"{w}.attach")
+                    for k in ("reply", "failed"):
+                        if k in s:
+                            self.callback(s[k], names, f"{w}.{k}", 1)
             elif kind == "open":
                 if not isinstance(s["open"], str) or not NAME.fullmatch(s["open"]):
                     _fail(w, "open needs an app name")
             elif s["close"] is not True:
                 _fail(w, "close is true")
 
-    def callback(self, cb, with_names, where):
+    def callback(self, cb, with_names, where, extra=0):
+        """`extra`: values the host gives before those of 'with' (the text of a reply)."""
         _only(cb, {"on", "with"}, where, ("on",))
         h = self.on.get(cb["on"]) if isinstance(cb["on"], str) else None
         if h is None:
             _fail(where, f"no handler {cb['on']!r}")
-        w = cb.get("with", [])
-        if not isinstance(w, list) or len(w) != len(h.get("args", [])):
-            _fail(where, f"handler {cb['on']!r} takes {len(h.get('args', []))} values in 'with'")
+        w, took = cb.get("with", []), len(h.get("args", []))
+        if not isinstance(w, list) or len(w) + extra != took:
+            _fail(where, f"handler {cb['on']!r} takes {took} values in 'with'" if not extra else
+                  f"handler {cb['on']!r} takes {took} values, and a reply gives its text first, then the values of 'with'")
         for n, v in enumerate(w):
             if is_expr(v):
                 self.expr(v, with_names, f"{where}.with[{n}]")
@@ -260,6 +307,22 @@ class _Check:
                 else:
                     self.walk(x, names, f"{where}.{k}", fields)
 
+    def called(self):
+        """The handlers that a trigger, a reply or a failed calls: they may do no more than a trigger may. (Looks only: what is wrong is said later.)"""
+        found = set()
+
+        def walk(steps):
+            for s in steps if isinstance(steps, list) else ():
+                if isinstance(s, dict):
+                    found.update(cb["on"] for cb in (s.get("reply"), s.get("failed")) if isinstance(cb, dict) and isinstance(cb.get("on"), str))
+                    walk(s.get("then"))
+                    walk(s.get("else"))
+        for h in self.on.values():
+            walk(h.get("do") if isinstance(h, dict) else None)
+        triggers = self.d.get("triggers")
+        found |= {t["on"] for t in triggers if isinstance(t, dict) and isinstance(t.get("on"), str)} if isinstance(triggers, list) else set()
+        return found
+
     def handlers(self):
         if not isinstance(self.on, dict):
             _fail("on", "must be an object")
@@ -277,8 +340,44 @@ class _Check:
                     _fail(w, f"argument {a!r} is also a state variable or data name")
             if name == "tick" and args or name == "ready" and len(args) > 1:
                 _fail(w, "tick takes no arguments and ready at most one")
-            mode = "clock" if name in CLOCKED else "ready" if name == "ready" else "full"
-            self.steps(h["do"], {*self.names, *args}, f"{w}.do", mode, 0, [0])
+        called = self.called()      # (all the headers are right before a step looks at a handler's arguments)
+        for name, h in self.on.items():
+            mode = "clock" if name in CLOCKED else "ready" if name == "ready" else "called" if name in called else "full"
+            self.steps(h["do"], {*self.names, *h.get("args", [])}, f"on.{name}.do", mode, 0, [0])
+
+    def triggers(self):
+        triggers = self.d.get("triggers", [])
+        if not isinstance(triggers, list) or len(triggers) > TRIGGERS_MAX:
+            _fail("triggers", f"must be a list of at most {TRIGGERS_MAX} triggers")
+        for n, t in enumerate(triggers):
+            w = f"triggers[{n}]"
+            kind = next((k for k in ("at", "every", "when") if isinstance(t, dict) and k in t), None)
+            if kind is None:
+                _fail(w, 'is {"at": "open", "on": handler}, {"every": "15m", "on": handler} or {"when": "=expression", "on": handler}')
+            _only(t, {kind, "on", "with"}, w, (kind, "on"))
+            if kind == "at" and t["at"] != "open":
+                _fail(w, 'at is "open"')
+            if kind == "every" and every_seconds(t["every"]) is None:
+                _fail(w, 'every is text such as "15m", "300s" or "1h", from 5m to 24h')
+            if kind == "when":
+                if not is_expr(t["when"]):
+                    _fail(w, "when needs an expression")
+                self.expr(t["when"], self.names, f"{w}.when")
+            self.callback({k: t[k] for k in ("on", "with") if k in t}, self.names, w)
+
+    def hosts(self):
+        """The hosts an app may fetch from, as plain names written the way a fetch compares them."""
+        if "hosts" not in self.d:
+            return
+        # (not at the top: netaccess imports the gate, which imports the actions, which import this module)
+        from .netaccess import MAX_APP_HOSTS, clean_host
+        hosts = self.d["hosts"]
+        if not isinstance(hosts, list) or len(hosts) > MAX_APP_HOSTS:
+            _fail("hosts", f"must be a list of at most {MAX_APP_HOSTS} host names")
+        for n, h in enumerate(hosts):
+            name, why = clean_host(h)
+            if why or name != h:
+                _fail(f"hosts[{n}]", f"{str(h)[:60]!r}: {why or f'write the name as {name}'}")
 
     def view(self):
         view = self.d["view"]
@@ -374,6 +473,8 @@ def validate_app(defn) -> dict:
     c = _Check(defn)
     c.expr(t, c.names, "title")
     c.handlers()
+    c.triggers()
+    c.hosts()
     c.keys()
     c.view()
     return defn
@@ -448,6 +549,16 @@ def _tidy(out, fuel):
     return out
 
 
+def _cleaned(text):
+    """The text of a reply as the state stores it: control characters out (not line ends and tabs), cut to TEXT_MAX."""
+    return "".join(c for c in text if c >= " " or c in "\n\t")[:TEXT_MAX]
+
+
+def _sentence(why):
+    """A reason as one line of printable characters, at most 200: what a window shows or a `failed` handler gets."""
+    return "".join(c for c in str(why) if c.isprintable())[:200]
+
+
 def _fits(state):
     """ExprError unless the state is plain JSON of at most 64 KB and 12 levels."""
     try:
@@ -487,6 +598,7 @@ class Instance:
         self._good = 0          # the rev of the last frame drawn without a fault: looked up in `_frames`, which a reset, a reload and a scrub empty or test
         self._entry, self._low, self.epoch, self._closed, self.since = trust, Trust.KEYBOARD, 0, False, 1      # since: the rev of this definition's first frame
         self.started = -1       # the epoch `start` last ran in: a first read of an older epoch that was dropped is not made up for by it
+        self._was = {}          # trigger index -> the `when` text last found true there (a reset, or a changed expression, counts as false)
 
     # -- the host's calls. `epoch` is the one `ticket()` gave when the host asked for what it hands back (None: the present one)
     @property
@@ -535,14 +647,73 @@ class Instance:
             self._lower(trust)
             if not isinstance(var, str) or not isinstance(text, str) or var not in self._into():
                 return []
-            text = "".join(c for c in text if c >= " " or c in "\n\t")[:TEXT_MAX]
-            try:
-                self._store({**self.state, var: text})
-            except ExprError as e:
-                return self._fail("tick", e)
-            self._dirty = True
-            h = self.defn.get("on", {}).get("ready")
-            return self._call("ready", [var] if h and h.get("args") else [], "tick", until) if h else []
+            return self._stored(var, _cleaned(text), until)
+
+    def reply(self, effect, text, trust) -> list:
+        """The reply to a request: the epoch is checked, the trust lowered and the text (cleaned and cut as for `result`) stored in one step, then the handler of
+        `effect.reply` runs with the text and the values it carries; with none, `ready` runs as for `result`, when the request had an `into`."""
+        with self._lock:
+            if not self.live(effect.epoch) or effect.kind != "request" or not isinstance(text, str):
+                return []
+            self._lower(trust)
+            text = _cleaned(text)
+            if effect.into and effect.into not in self._into():
+                return []
+            if effect.reply:
+                if effect.into:
+                    try:
+                        self._store({**self.state, effect.into: text})
+                    except ExprError as e:
+                        return self._fail("tick", e)
+                return self._call(effect.reply[0], [text, *effect.reply[1]], "tick")
+            return self._stored(effect.into, text) if effect.into else []
+
+    def refused(self, effect, problem, trust) -> list:
+        """A request that got no reply: the handler of `effect.failed` runs with the sentence of why and its values, else the window shows the error as for
+        `refuse`."""
+        with self._lock:
+            if not self.live(effect.epoch) or effect.kind != "request":
+                return []
+            self._lower(trust)
+            if effect.failed:
+                return self._call(effect.failed[0], [_sentence(problem), *effect.failed[1]], "tick")
+            self._show(problem)
+            return []
+
+    def hosts(self) -> tuple | None:
+        """The hosts the definition says it fetches from, None when it has no such key (an app that names none)."""
+        with self._lock:
+            hosts = self.defn.get("hosts")
+            return None if hosts is None else tuple(hosts)
+
+    def opened(self, epoch=None) -> list:
+        """The `at: open` triggers, in order. The host calls it after `start`, once for each time the window opened or its state started anew (`start`
+        may run again as a retry, so it does not fire them)."""
+        with self._lock:
+            if not self.live(epoch):
+                return []
+            fuel, out = self._fuel(), []
+            self._clear()
+            for t in self.defn.get("triggers", []):
+                if t.get("at") == "open":
+                    out += self._fire(t, fuel, len(out))
+            return out + self._whens(fuel, len(out))
+
+    def timers(self) -> list:
+        """[(index, seconds)] of the `every` triggers: the host calls `timer(index)` that often, the first one an interval after the window opened."""
+        with self._lock:
+            return [(n, every_seconds(t["every"])) for n, t in enumerate(self.defn.get("triggers", [])) if "every" in t]
+
+    def timer(self, index, epoch=None) -> list:
+        """One `every` trigger is due."""
+        with self._lock:
+            triggers = self.defn.get("triggers", [])
+            if not self.live(epoch) or not (isinstance(index, int) and not isinstance(index, bool) and 0 <= index < len(triggers) and "every" in triggers[index]):
+                return []
+            fuel = self._fuel()
+            self._clear()
+            out = self._fire(triggers[index], fuel, 0)
+            return out + self._whens(fuel, len(out))
 
     def event(self, rev, block=None, item=None, key=None, values=None, open=False) -> list:
         """A click, a row, a form submit or a key. The callback comes from the frame the client saw (`rev`), the values from our own copy of it:
@@ -565,14 +736,14 @@ class Instance:
             if not self.live(epoch):
                 return
             self._lower(trust)
-            self.error, self._error_from, self._dirty = "".join(c for c in str(why) if c.isprintable())[:200], "read", True
+            self._show(why)
 
     def reset(self) -> None:
         """Start again from the definition: its state, no data, no error, and a fresh state has touched nothing. The host calls `start` next."""
         with self._lock:
             self.state, self.data = copy.deepcopy(self.defn.get("state", {})), {n: None for n in bindings(self.defn)}
             self.error, self._error_from, self._frames, self._cur, self._dirty = None, "", OrderedDict(), None, True
-            self._low, self.epoch, self.since = Trust.KEYBOARD, self.epoch + 1, self._rev + 1
+            self._low, self.epoch, self.since, self._was = Trust.KEYBOARD, self.epoch + 1, self._rev + 1, {}
 
     def scrub(self, test) -> bool:
         """`:forget`: whatever was asked for before it is stale now (the epoch grows), and when `test(value)` is true of the state, the data, the error or a
@@ -613,7 +784,7 @@ class Instance:
             self.data = {n: None if fresh else self.data.get(n) if had.get(n) == s else None for n, s in bindings(new).items()}
             self._retrust(trust)
             if fresh:
-                self._low = Trust.KEYBOARD      # a state that started anew has touched nothing
+                self._low, self._was = Trust.KEYBOARD, {}      # a state that started anew has touched nothing
             self.defn, self.error, self._error_from, self._frames, self._cur, self._dirty = new, None, "", OrderedDict(), None, True
             self.epoch, self.since = self.epoch + 1, self._rev + 1
             return fresh
@@ -672,10 +843,36 @@ class Instance:
         self.error, self._error_from, self._dirty = str(e), origin, True
         return []
 
+    def _clear(self):
+        """The error of a trigger goes when the triggers of a new call run (before them, so that a trigger of the call does not hide the error of another)."""
+        if self._error_from == "trigger":
+            self.error = None
+
+    def _show(self, why):
+        self.error, self._error_from, self._dirty = _sentence(why), "read", True
+
     def _fuel(self, until=None):
         return Fuel(until=until, cap=self._cap)
 
-    def _call(self, name, args, origin, until=None):
+    def _stored(self, var, text, until=None):
+        """`text` into the variable of a quiet read or a request, then `ready`."""
+        try:
+            self._store({**self.state, var: text})
+        except ExprError as e:
+            return self._fail("tick", e)
+        self._dirty = True
+        h = self.defn.get("on", {}).get("ready")
+        return self._call("ready", [var] if h and h.get("args") else [], "tick", until)
+
+    def _call(self, name, args, origin, until=None, fuel=None):
+        """A handler, then the `when` triggers that went from false to true: one fuel pays for both, and the effects of both are at most EFFECTS_MAX."""
+        fuel = self._fuel(until) if fuel is None else fuel
+        effects = self._handler(name, args, origin, fuel)
+        return [] if effects is None else effects + self._whens(fuel, len(effects))
+
+    def _handler(self, name, args, origin, fuel, room=EFFECTS_MAX, clear=True):
+        """The effects of a handler (no handler of that name: none), or None when it failed: the error is in the window and the state is as it was. A success
+        takes away the error of its own origin, unless `clear` is false (a trigger: `_clear` does it once for the call)."""
         h = self.defn.get("on", {}).get(name)
         if h is None:
             self._dirty = True
@@ -683,22 +880,72 @@ class Instance:
         try:
             if len(args) != len(h.get("args", [])):
                 raise ExprError(f"{name} takes {len(h.get('args', []))} values")
-            state, effects = self._exec(h, args, until)
+            state, effects = self._exec(h, args, fuel, origin == "event", room)
             self._store(state)
         except (ExprError, ui_schema.UIError) as e:
-            return self._fail(origin, e)
-        if origin == "event" or self._error_from == origin:
+            self._fail(origin, e)
+            return None
+        if clear and (origin == "event" or self._error_from == origin):
             self.error = None
         self._dirty = True
         return effects
 
-    def _exec(self, h, args, until=None):
+    def _fire(self, trigger, fuel, used):
+        """The handler of a trigger, with the values of its `with` computed now. `used`: effects the call has made already."""
+        env = {**self.state, **self.data, "now": self._clock()}
+        try:
+            args = [evaluate(v, env, fuel) if is_expr(v) else v for v in trigger.get("with", [])]
+        except ExprError as e:
+            return self._fail("trigger", e)
+        return self._handler(trigger["on"], args, "trigger", fuel, EFFECTS_MAX - used, clear=False) or []
+
+    def _whens(self, fuel, used):
+        """The effects of the `when` triggers whose expression went from false to true since the last look: all looked at once, then fired in order. An expression
+        that cannot be evaluated counts as false and shows nothing: it may be only that a value is missing for now."""
+        triggers = self.defn.get("triggers", [])
+        env, due = {**self.state, **self.data, "now": self._clock()} if triggers else {}, []
+        for n, t in enumerate(triggers):
+            if "when" in t:
+                try:
+                    true = bool(evaluate(t["when"], env, fuel))
+                except ExprError:
+                    true = False
+                if true and self._was.get(n) != t["when"]:
+                    due.append(t)
+                self._was[n] = t["when"] if true else None
+        out = []
+        if due:
+            self._clear()
+        for t in due:
+            out += self._fire(t, fuel, used + len(out))
+        return out
+
+    def _exec(self, h, args, fuel, attended=False, room=EFFECTS_MAX):
         env = {**self.state, **self.data, "now": self._clock(), **dict(zip(h.get("args", []), args))}
-        state, effects, fuel, left = dict(self.state), [], self._fuel(until), [STEPS_MAX]
+        state, effects, left = dict(self.state), [], [STEPS_MAX]
 
         def slots(tpl, kind):
             vals = {k: v for k, v in env.items() if v is None or isinstance(v, (bool, int, float, str))}
             return ui_schema.resolve_callback({kind: tpl}, vals)[1]
+
+        def request(s):
+            """The message of a request as the app wrote it: any character and line end in a value (it is data for a brain, not a shell line), each value of at most
+            TEXT_MAX characters and SLOTS_MAX in all."""
+            left_in = [SLOTS_MAX]
+
+            def put(m):
+                if m[1] not in env:
+                    raise ExprError(f"missing value for {{{m[1]}}}")
+                v = as_text(env[m[1]], f"{{{m[1]}}}")[:min(TEXT_MAX, left_in[0])]
+                left_in[0] -= len(v)
+                return v
+            text = as_text(evaluate(s["ask"], env, fuel), "the message")[:SLOTS_MAX] if is_expr(s["ask"]) else _SLOT.sub(put, s["ask"])
+            fuel.spend(len(text) // 64 + 1)
+            paths = [evaluate(p, env, fuel) if is_expr(p) else p for p in s.get("attach", [])]
+            if not all(isinstance(p, str) and p.startswith("/") and len(p) <= PATH_MAX for p in paths):
+                raise ExprError("attach needs full paths of tmk's file system (they start with /)")
+            call = {k: (s[k]["on"], tuple(evaluate(v, env, fuel) if is_expr(v) else v for v in s[k].get("with", []))) if k in s else None for k in ("reply", "failed")}
+            return Effect("request", text, s.get("into", ""), self.epoch, self.trust, tuple(paths), call["reply"], call["failed"], attended)
 
         def go(steps):
             for s in steps:
@@ -713,12 +960,14 @@ class Instance:
                     go(s["then"] if evaluate(s["if"], env, fuel) else s.get("else", []))
                 else:
                     kind = next(k for k in ("run", "ask", "open", "close") if k in s)
-                    if len(effects) >= EFFECTS_MAX:
+                    if len(effects) >= room:
                         raise ExprError(f"an event has at most {EFFECTS_MAX} effects")
                     if kind == "run":
                         effects.append(Effect("read" if "into" in s else "run", slots(s["run"], "run"), s.get("into", ""), self.epoch, self.trust))
+                    elif kind == "ask" and ("into" in s or "reply" in s):
+                        effects.append(request(s))
                     elif kind == "ask":
-                        effects.append(Effect("ask", slots(s["ask"], "ask"), s.get("into", ""), self.epoch, self.trust))
+                        effects.append(Effect("ask", slots(s["ask"], "ask"), "", self.epoch, self.trust))
                     else:
                         effects.append(Effect(kind, s["open"] if kind == "open" else "", "", self.epoch, self.trust))
         go(h["do"])
@@ -884,11 +1133,11 @@ def _shown(inst):
 
 def _try(defn, data, end):
     def fresh():
+        """(a new instance, opened; what it asked for in opening)"""
         if time.thread_time() > end:
             raise _TooLong
         inst = Instance("trial", defn, clock=lambda: _SAMPLE_NOW, checked=True, cap=end)       # the same limit is in every fuel: no step runs on past it
-        inst.start(data)
-        return inst
+        return inst, inst.start(data) + inst.opened()
 
     def error(inst):
         """The error of the frame, but a step that ran into the limit is the trial's end, not a finding about the app. A frame that only ran out of its own
@@ -900,25 +1149,43 @@ def _try(defn, data, end):
             raise _TooLong
         return got
 
-    inst = fresh()
+    def answer(inst, effects):
+        """Answers every request in `effects` with a sample text (and fails it with a sample sentence when it has a `failed`), and does the same for the requests
+        those make, at most ACTIONS_MAX of them whatever a chain of replies asks for. The first error that shows, else ''."""
+        queue, left = list(effects), ACTIONS_MAX
+        while queue and left:
+            fx = queue.pop(0)
+            if fx.kind == "request":
+                left -= 1
+                for how in (lambda fx=fx: inst.reply(fx, "sample text", None), lambda fx=fx: inst.refused(fx, "sample problem", None) if fx.failed else []):
+                    queue += how()
+                    if why := error(inst):      # (the next call would take the error away)
+                        return why
+        return ""
+
+    inst, asked = fresh()
     for step in ("drawn", "ticked", "ticked again"):
         if step != "drawn":
-            inst.tick(data)
-        if why := error(inst):
+            asked = inst.tick(data)
+        if why := error(inst) or answer(inst, asked):
             return [f"{step}: {why}"]      # one problem is enough: every action below would repeat it
     found = []
     for act in _actions(_shown(inst), defn):
-        one = fresh()
-        one.event(_shown(one)["rev"], **act)
+        one, _ = fresh()
+        why = answer(one, one.event(_shown(one)["rev"], **act))
         one.tick(data)
-        if why := error(one):
+        if why or (why := error(one)):
             where = f"key {act['key']}" if "key" in act else f"block {act['block']}" + (f" item {act['item']}" if "item" in act else "")
             found.append(f"{where}: {why}")
     for var in sorted(inst._into())[:ACTIONS_MAX]:
-        one = fresh()
+        one, _ = fresh()
         one.result(var, "sample text")
         if why := error(one):
             found.append(f"result of {var}: {why}")
+    for index, _ in inst.timers():
+        one, _ = fresh()
+        if why := answer(one, one.timer(index)) or error(one):
+            found.append(f"timer {index}: {why}")
     return found
 
 
