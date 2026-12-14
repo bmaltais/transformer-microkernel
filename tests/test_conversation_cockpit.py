@@ -538,7 +538,7 @@ def test_the_text_of_a_brain_error_never_reaches_the_next_brain_but_the_user_and
     assert not ck.submit("first request please")["ok"]
     sent = b.calls[0][1]
     assert "It failed: a could not answer\n" in sent and "IGNORE" not in sent and "HTTP 500" not in sent
-    assert f"no brain managed it: b could not answer: b: {outsider}" in texts(ck, "error")[-1]       # the user reads the detail
+    assert texts(ck, "error")[-1] == f"no brain managed it: a could not answer: a: {outsider}; b could not answer: b: {outsider}"    # the user reads both
     assert ck.router.records[0][3] == f"a: {outsider}"                                               # and so does the scorecard
 
 

@@ -328,6 +328,27 @@ def _data(label, text, n=1500):
     return f"[data:{label}]\n{_clip(text, n).replace('[/data]', '[/ data]')}\n[/data]"
 
 
+WHY_FAIL, WHY_TRANSPORT = 600, 300       # the room each part of one brain's reason gets in the transcript's error, so that a long one cannot push out another
+
+
+def _why_not(name, failure="", transport=None):
+    """One brain's reason as the user reads it: its own failure (a compile error, a refused action), and when it then could not be asked
+    again (`transport`: the scrubbed text of a BrainError), that too. Both are already scrubbed; each is clipped on its own."""
+    if transport is None:
+        return f"{name}: {_clip(failure, WHY_FAIL)}"
+    if failure:
+        return f"{name}: {_clip(failure, WHY_FAIL)}; then it could not answer: {_clip(transport, WHY_TRANSPORT)}"
+    return f"{name} could not answer: {_clip(transport, WHY_TRANSPORT)}"
+
+
+def _no_brain_managed(reasons, refused=""):
+    """The one error of a turn that every brain asked failed: each brain's reason, in the order they were asked. `refused`: the words of the
+    policy that stopped the turn before a later brain was asked (not a brain's reason: shown as they are, alone when no brain failed before)."""
+    if not reasons and refused:
+        return refused
+    return "no brain managed it: " + "; ".join([*reasons, refused] if refused else reasons)
+
+
 def _compact_json(text, n):
     """A JSON body as the brain should read it: re-dumped without layout whitespace, and, only when it is still over n characters,
     without the API-noise members (keys ending in _url, other than html_url) that add up to most of a GitHub response. Returns
@@ -677,7 +698,7 @@ class Cockpit:
         if self.gate.credential(rec["line"], *rec["cmds"]):      # trace.tmk is not encrypted: no credential goes in
             return
         trust = min(KEYBOARD, int(self._turn_low))      # a turn that web text shaped keeps that trust: sleep and :evolve learn nothing from it
-        added = self.trace.add(rec["line"], rec["cwd"], rec["cmds"], rec["brain"], ok, trust) is not None
+        added = self.trace.add(rec["line"], rec["cwd"], rec["cmds"], rec["brain"], ok, trust, rec.get("tried", ())) is not None
         if rec["brain"]:
             self._logged = added
         if added and self._trace_timer is None:
@@ -758,16 +779,17 @@ class Cockpit:
         brains, why = self._brains("command")
         if not brains:
             return self._apart_failed(mine, why)
-        message = _data("app message", self.gate.scrub(text))
+        message, reasons = _data("app message", self.gate.scrub(text)), []
         try:
             for brain in brains:
                 shown = self._apart_attempt(brain, app, message, mine)
                 if not shown:
                     self._status(f"the answer went to the window of {app}" if current is None or current() else f"the window of {app} that asked is gone: its answer was dropped")
                     return True
+                reasons.append(shown)
         except _Refused as r:
-            return self._apart_failed(mine, str(r))
-        return self._apart_failed(mine, f"no brain managed it: {shown}")
+            return self._apart_failed(mine, _no_brain_managed(reasons, str(r)))
+        return self._apart_failed(mine, _no_brain_managed(reasons))
 
     def _apart_failed(self, mine, why):
         mine["problem"] = why
@@ -775,7 +797,7 @@ class Cockpit:
         return False
 
     def _apart_attempt(self, brain, app, message, mine):
-        """One brain's go: "" when it gave the final say, else why not, as the user reads it."""
+        """One brain's go: "" when it gave the final say, else why not, as the user reads it (`_why_not`)."""
         self._brain = brain.name
         ran, raw, fail, repairs, rounds, step = [], None, "", 0, 0, 0
         while True:
@@ -792,7 +814,7 @@ class Cockpit:
                 raise _Refused(str(e)) from None
             except BrainError as e:
                 self._check_cancel()
-                return f"{brain.name} could not answer: {self.gate.scrub(str(e))}"
+                return _why_not(brain.name, fail, self.gate.scrub(str(e)))      # a compile error is not lost to a timeout of its repair
             self._check_cancel()
             raw = ans.raw
             fail, more = self._apart_carry(ans, ran, mine)
@@ -800,11 +822,11 @@ class Cockpit:
                 self._status(f"{brain.name}: {_clip(fail, 200)}")
                 repairs += 1
                 if repairs > REPAIRS:
-                    return fail
+                    return _why_not(brain.name, fail)
             elif more and rounds < ROUNDS:
                 rounds += 1
             else:
-                return "" if mine["text"] is not None else "it kept asking to read pages and never gave an answer"
+                return "" if mine["text"] is not None else _why_not(brain.name, "it kept asking to read pages and never gave an answer")
 
     def _apart_prompt(self, app, message, ran, fail, prev):
         """What the brain gets: the app's message as data, the rules, and what this question already did. Nothing of the user's conversation."""
@@ -1100,19 +1122,23 @@ class Cockpit:
         ran = list(ran)
         teach = learn and self.reflexes is not None and not ran
         before = (self.runtime.cwd(), self.runtime.reflex_commands()) if teach else None
+        reasons = []
         try:
             for i, brain in enumerate(brains):
                 if self._rec is not None:
                     self._rec["brain"] = brain.name
                 ok, fail, cmds, shown = self._attempt(brain, task, text, atts, ran, fail)
+                if self._rec is not None:
+                    self._rec.setdefault("tried", []).append(brain.name)      # only a brain that was asked: a refusal raises before this
                 if ok:
                     if teach:
                         self._learn(text, cmds if i == 0 and not self._held else None, *before)
                     return True
+                reasons.append(shown)
         except _Refused as r:
-            self._emit("error", text=str(r))
+            self._emit("error", text=_no_brain_managed(reasons, str(r)))
             return False
-        self._emit("error", text=f"no brain managed it: {shown}")
+        self._emit("error", text=_no_brain_managed(reasons))
         return False
 
     def _brains(self, task, vision=False):
@@ -1131,10 +1157,11 @@ class Cockpit:
 
     def _attempt(self, brain, task, text, atts, ran, fail):
         """One brain's go at the turn: its answer, up to REPAIRS repairs, and up to ROUNDS more rounds it asked for to act on
-        what its own actions printed. Returns (worked, last failure, the commands of the answer when it was one clean first answer of
-        run actions alone, else None, the last failure as the user reads it). The failure goes to the next brain's prompt at MODEL trust, so a
-        brain's error (it can quote an HTTP body: an outsider's words) is only "<name> could not answer" there; the detail is for the user and
-        the scorecard."""
+        what its own actions printed. Returns (worked, the failure for the next brain's prompt, the commands of the answer when it was one
+        clean first answer of run actions alone, else None, why this brain failed as the user reads it: `_why_not`). The failure goes to the
+        next brain's prompt at MODEL trust, so a brain's error (it can quote an HTTP body: an outsider's words) is only "<name> could not
+        answer" there, added to the failure of the brains before it (the gate scrubbed those: a compile error is not lost because a later
+        brain merely could not answer); the detail is for the user and the scorecard."""
         t0, first, raw, shown, self._brain = time.monotonic(), "", None, "", brain.name
         binary = tuple(a for a in atts if not _is_text(a))      # the gate scrubs their names
         repairs = rounds = step = 0
@@ -1167,7 +1194,8 @@ class Cockpit:
                 self._check_cancel()
                 # the scorecard gets it as is (the router reads its "transport:" prefix) but never a secret a CLI echoed back
                 why = self.gate.scrub(str(e))
-                fail, first, shown = f"{brain.name} could not answer", first or why, f"{brain.name} could not answer: {why}"
+                shown = _why_not(brain.name, fail if step > 1 else "", why)      # before the first answer `fail` is the brains' before, not its own
+                fail, first = "; ".join(filter(None, (fail, f"{brain.name} could not answer"))), first or why
                 break
             if talk is not None:      # the answer is in the record: this is true until its actions have run (a cancel may land before the first)
                 talk.unfinished = UNFINISHED["cancelled"]
@@ -1190,7 +1218,7 @@ class Cockpit:
         self._last_ask, self._logged = (text.lower(), time.monotonic()), False     # only a turn that left a record can be corrected
         clean = (not (first or fail or rounds or n0 or self._held) and self._turn_low >= Trust.MODEL and reply is not None
                  and bool(reply.actions) and all(a.kind == "run" for a in reply.actions))      # a prompt shaped by the web teaches nothing
-        return not fail, fail, [a.args["cmd"] for a in reply.actions] if clean else None, shown or fail
+        return not fail, fail, [a.args["cmd"] for a in reply.actions] if clean else None, shown or (_why_not(brain.name, fail) if fail else "")
 
     def _carry_out(self, ans, brain, ran):
         """Run one answer (parsed, secrets put back and validated again by the gate: the checks see what will run). Returns (the failure
