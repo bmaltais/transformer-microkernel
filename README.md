@@ -304,7 +304,7 @@ Run `./build.sh` to compile the C microkernel to `wasm32`, lower it into a progr
 ./build.sh
 ```
 
-A build takes about 15 s, or about 25 s with the CUDA backend, and produces:
+The first build takes about 50 s with the CUDA backend. After that only what changed is built again: about 9 s for an edit of the kernel, 2 s when nothing changed (`rm -rf build-out` starts over). It produces:
 
 - `build-out/microkernel.bin` — baked sparse transformer weights (~220 MB, gitignored)
 - `build-out/tmk_engine` — native `-O3 -march=native` multi-core C++ inference engine
