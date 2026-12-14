@@ -1673,3 +1673,53 @@ def test_a_narrow_column_keeps_its_blocks_inside_it_and_does_not_touch_its_neigh
     assert len(inner) >= 8
     for e in inner:
         assert e["x"] >= left["x"] - 0.5 and e["r"] <= left["r"] + 0.5, (e, left)
+
+
+def scroll_app(columns=True, **kw):
+    """A tree (40 items) in a left column beside a table (80 rows), or the two under one another when `columns` is off; the key `t` changes a cell."""
+    tree = {"type": "tree", "items": [{"id": f"i{n}", "label": f"item {n}"} for n in range(40)], "on_click": {"on": "y"}}
+    table = {"type": "table", "columns": ["Name", "Size"], "rows": [[f"file {n}", str(n)] for n in range(80)]}
+    table["rows"][0][1] = "=str(n + 1)"
+    return {"title": "Scroll", "window": {"w": 700, "h": 400}, "state": {"n": 0}, "on": {"y": {"do": []}, "t": {"do": [{"set": {"n": "=n + 1"}}]}}, "keys": {"t": ["t"]},
+            "view": [{"type": "pane", "span": 4}, tree, {"type": "pane", "span": 8}, table] if columns else [tree, table], **kw}
+
+
+def heights(page, wid):
+    """The body's visible height and the height its content has, and the same for the table's box and the tree's."""
+    return page.eval(f"(() => {{ const q = (s) => document.querySelector('.win[data-win={wid}] ' + s), b = q('.wbody'), t = q('.tablewrap'), r = q('.tree'); "
+                     "return {body: b.clientHeight, content: b.scrollHeight, table: [t.clientHeight, t.scrollHeight], tree: [r.clientHeight, r.scrollHeight]}; })()")
+
+
+def test_in_a_wide_window_the_table_and_the_tree_of_columns_scroll_by_themselves_in_the_height_of_the_window_body_and_follow_it(site, page):
+    w, ui = site
+    w.ui.put_app("scroll", scroll_app(), "user")
+    load(page, ui, 1300, 800)
+    wid = opened(page, w, "scroll")
+    page.wait(f"document.querySelectorAll('.win[data-win={wid}] .tablewrap tbody tr').length === 80 && document.querySelectorAll('.win[data-win={wid}] .tn').length === 40")
+    settle(page, 100)
+    h = heights(page, wid)
+    assert h["content"] <= h["body"] + 1 and h["table"][0] <= h["body"] and h["tree"][0] <= h["body"], h      # the window does not scroll: the navigation stays
+    assert h["table"][1] > 3 * h["table"][0] and h["tree"][1] > 2 * h["tree"][0], h                          # the table and the tree do
+    table = f".win[data-win={wid}] .tablewrap"
+    page.eval(f"document.querySelector('{table}').scrollTop = 300")
+    top = page.eval(f"document.querySelector('{table}').scrollTop")
+    assert top > 200 and abs(page.eval(f"document.querySelector('{table} th').getBoundingClientRect().top - document.querySelector('{table}').getBoundingClientRect().top")) < 2      # the header stays
+    w.desk.event(wid, w.win(wid)["frame"]["rev"], key="t")                    # a live update: a cell changes, the scroll stays
+    page.wait(f"document.querySelector('{table} tbody tr td:nth-child(2)').textContent === '2'", what="the new cell")
+    assert page.eval(f"document.querySelector('{table}').scrollTop") == top
+    page.eval(f"document.querySelector('.win[data-win={wid}] .wtitle').dispatchEvent(new MouseEvent('dblclick', {{bubbles: true}}))")      # maximized: the body is taller, so are they
+    page.wait(f"document.querySelector('.win[data-win={wid}] .wbody').clientHeight > {h['body'] + 100}", what="the maximized window")
+    big = heights(page, wid)
+    assert big["table"][0] > h["table"][0] + 100 and big["table"][0] <= big["body"] and big["content"] <= big["body"] + 1, big
+
+
+@pytest.mark.parametrize("how", ["stacked", "no columns"])
+def test_stacked_columns_and_a_window_without_columns_keep_the_table_and_the_tree_as_long_as_they_are_and_the_window_scrolls(site, page, how):
+    w, ui = site
+    w.ui.put_app("scroll", scroll_app(columns=how == "stacked", window={"w": 400 if how == "stacked" else 700, "h": 400}), "user")
+    load(page, ui, 1300, 800)
+    wid = opened(page, w, "scroll")
+    page.wait(f"document.querySelectorAll('.win[data-win={wid}] .tablewrap tbody tr').length === 80 && document.querySelectorAll('.win[data-win={wid}] .tn').length === 40")
+    settle(page, 100)
+    h = heights(page, wid)
+    assert h["content"] > 2 * h["body"] and h["table"][0] == h["table"][1] and h["tree"][0] == h["tree"][1], h      # one scrollbar: the window's
