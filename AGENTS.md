@@ -15,6 +15,7 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
 - Each engine process takes about 2 GB. `tests/conftest.py` sizes `-n auto` by free memory.
 - CI (`.github/workflows/portable.yml`) builds on Linux, Windows and macOS; `scripts/portable_check.py` must give the same hashes on all three.
 - `TMK_TEST_PEER=host uv run pytest tests/test_offload.py -k live` checks offload against a real machine.
+- `tests/test_token_record.py` (3 s, in the fast loop) is the cost check: see "How to", *Change what the kernel costs*.
 - `bench/phase_bench.py` is a long benchmark that appends to a tracked record. Run it only when asked.
 - A new test should need no engine when a fake will do. Mark a test `slow` when it takes over 10 s.
 
@@ -195,6 +196,9 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
 - **Add a builtin to the base kernel:** write `kernel/builtins/<name>.c` with `static int cmd_<name>(void)`, add the name to
   `builtins.txt`, run `./build.sh`, add a case to the tests. Every string byte costs about 3 instructions; avoid
   `a < 0 ? -a : a` and other sign tricks that lower wrongly (ROADMAP, Phase 3.6).
+- **Change what the kernel costs:** a change to `kernel/`, `tc`, `tas` or the lowering must keep four fixed workloads (`bench/workloads.py`) within 1 % of the tokens in
+  `bench/token_record.json`, up or down (a saving fails too, so the record stays tight); the test says which one. If the change was meant, `uv run python bench/workloads.py --update`
+  and commit the record. The record names its clang: under another version the test skips, so after a clang update run `--update` on an unchanged kernel. `uv run python scripts/hotspots.py [workload]` shows the busiest loops, the expanded operations (a divide or mask by a constant can be a loop) and fusable groups.
 - **Grow a tool at run time:** write Tiny C and call `Runtime.build(name, source)` (tc -> tas -> verifier -> dry run -> POST -> live
   splice). `build` refuses a name that is a command already; to replace, rename or remove a grown tool call `Runtime.edit_tools([("build", name, source, usage, tag),
   ("rename", old, new), ("remove", name)], by)`: the edits run in order, what has no frame is compiled once, and ONE `swap_tools` makes it all or nothing and leaves `user-code.tmk`
