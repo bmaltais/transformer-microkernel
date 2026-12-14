@@ -414,3 +414,7 @@ Keys: space plays or pauses, n steps, r is a new random board, g is a glider gun
 ```bash
 cp examples/apps/conway/conway.c packs/conway/ && uv run python -m tmk.packs export packs/conway packs/conway.tmk && rm packs/conway/conway.c
 ```
+
+## What a brain sees of your app
+
+When a brain makes or changes an app on a line you type, it can read how the window was drawn: `cat /sys/ui/NAME/layout` (size, rows the view needs, each block's place and what is out of sight or cut off) and `/sys/ui/NAME/screen` (the text; `screen.N` is block N). It changes a part with `{"kind":"app","name":"NAME","set":{"window.h":700,"view.1.columns":24}}` (null takes a key out). If the window is drawn wrong, the host tells the brain once, in one line for each problem; a good window costs nothing more.
