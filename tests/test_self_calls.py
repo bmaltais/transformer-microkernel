@@ -148,6 +148,6 @@ def test_a_damaged_count_counts_as_spent(tmp_path):
     g = gate(tmp_path)
     g.self_spend.store.put(P.SELF_SPEND, b"{nope")
     b = Brain()
-    with pytest.raises(P.SelfLimit):
+    with pytest.raises(P.SelfLimit, match="is damaged.*remove it"):
         ask(g, b, own=True)
     assert b.calls == 0 and g.self_spend.store.get(P.SELF_SPEND) == b"{nope"

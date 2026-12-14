@@ -4,6 +4,7 @@ import contextlib
 import os
 import sys
 import threading
+import time
 import types
 
 import pytest
@@ -133,7 +134,8 @@ async def typed(pilot, text):
 
 
 async def until(pilot, cond, what="condition"):
-    for _ in range(300):
+    end = time.monotonic() + 15                # a busy machine runs twelve of these at once; `run` ends a test at 20
+    while time.monotonic() < end:
         if cond():
             return
         await pilot.pause(0.02)

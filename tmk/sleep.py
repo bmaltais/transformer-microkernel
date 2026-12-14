@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 
 from .assoc import mentions, tokens, words
 from .brains import BrainError
-from .policy import Denied
+from .policy import Denied, SelfLimit
 from .reflex import REPEATS, key
 from .trace import KEYBOARD, MODEL
 
@@ -68,6 +68,10 @@ class _Budget(Exception):
     """The pass has used its brain calls."""
 
 
+class _Skip(Exception):
+    """This brain may not be asked by itself now (its budget, or it just failed): the work of the others goes on."""
+
+
 @dataclass
 class Report:
     facts: int = 0
@@ -104,6 +108,7 @@ class Sleeper:
         self._configured, self._question, self._credential = configured, question, credential
         self._busy = threading.Lock()
         self._active = None
+        self._skip = set()       # the brains that refused this pass (_Skip)
 
     def interrupt(self):
         """Cancel the running pass, from any thread; returns at once. The brain call in flight sees the same event."""
@@ -122,11 +127,14 @@ class Sleeper:
 
     def _fact_lines(self, recs, kept=()):
         """The lines of ONE brain: the one that answered the newest line worth asking about, and still there. At most MAX_FACT_LINES."""
-        lines = [r for r in recs if self._fact_line(r, kept) and self._configured(r["brain"])]
+        lines = [r for r in recs if self._fact_line(r, kept) and self._may_ask(r["brain"])]
         return [r for r in lines if r["brain"] == lines[-1]["brain"]][-MAX_FACT_LINES:] if lines else []
 
     def _reflex_record(self, r):
-        return bool(r["brain"] and r["ok"] and not r["corrected"] and not r["slept"] and r["trust"] >= MODEL and self._configured(r["brain"]))
+        return bool(r["brain"] and r["ok"] and not r["corrected"] and not r["slept"] and r["trust"] >= MODEL and self._may_ask(r["brain"]))
+
+    def _may_ask(self, name):
+        return name not in self._skip and self._configured(name)
 
     def _reflex_work(self, recs, rows):
         """[(row, newest usable record, [ids of every unslept record of the line])], newest line first, at most MAX_REFLEXES."""
@@ -183,6 +191,7 @@ class Sleeper:
             rep.interrupted = True
         finally:
             self._active = None
+            self._skip.clear()
             self._busy.release()
             self._trace.slept(done)
             self._trace.prune(self._grown())
@@ -197,12 +206,15 @@ class Sleeper:
             raise _Stop
 
     def _call(self, prompt, brain):
-        """The gate's Answer of `brain`, or None when it failed. _Budget when the calls are used or the gate refuses, _Stop when the user is back."""
+        """The gate's Answer of `brain`, or None when it failed. _Budget when the calls are used or the gate refuses, _Skip when only this brain may not be asked, _Stop when the user is back."""
         self._stop_check()
         if self._rep.brain_calls >= self._max_calls:
             raise _Budget
         try:
             ans = self._ask(prompt, self._active, brain)
+        except SelfLimit:
+            self._skip.add(brain)
+            raise _Skip from None
         except Denied:
             raise _Budget from None      # nothing was asked and nothing spent
         except BrainError as e:
@@ -230,11 +242,16 @@ class Sleeper:
         ok, kept = self._kept()
         if not ok:
             raise _Stop
-        recs = self._fact_lines(self._trace.records(), kept)
-        if not recs:
-            return
-        lines = "\n".join(f"{n}: {r['line']}" for n, r in enumerate(recs, 1))
-        ans = self._call(FACTS_PROMPT.format(lines=_data("lines the user typed", lines, 20000)), recs[0]["brain"])
+        while True:      # until a brain may be asked: each refusal takes one out of _fact_lines
+            recs = self._fact_lines(self._trace.records(), kept)
+            if not recs:
+                return
+            lines = "\n".join(f"{n}: {r['line']}" for n, r in enumerate(recs, 1))
+            try:
+                ans = self._call(FACTS_PROMPT.format(lines=_data("lines the user typed", lines, 20000)), recs[0]["brain"])
+                break
+            except _Skip:
+                pass
         if ans is None:
             return
         if ans.value is None:
@@ -311,8 +328,14 @@ class Sleeper:
         ok, rows = self._read(self._reflexes.list)
         if not ok:
             raise _Stop
-        for row, rec, ids in self._reflex_work(self._trace.records(), rows):
-            self._reflex(row, rec, ids, done, live)
+        recs, seen = self._trace.records(), set()
+        while todo := [w for w in self._reflex_work(recs, rows) if w[0].line not in seen]:      # read again: a brain that refused leaves its room to others
+            row, rec, ids = todo[0]
+            seen.add(row.line)
+            try:
+                self._reflex(row, rec, ids, done, live)
+            except _Skip:
+                pass
 
     def _snapshot(self, line, folder):
         """(the prompt that asks `line` again, the facts it saw): read together under the turn lock. (None, ()) when the folder is gone or the

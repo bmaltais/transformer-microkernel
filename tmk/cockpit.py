@@ -2643,12 +2643,13 @@ class Cockpit:
         try:
             return self.gate.ask(brain, self._system(), prompt, parse_reply, (), cancel, label="sleep", turn=self._turn if typed else 0, own=not typed)
         except P.SelfLimit as e:
+            self._brain_calls -= 1       # refused before it was made
             self._tell_self_limit(e)
             raise
         except BrainError as e:
             if str(e).startswith(TRANSPORT):
                 self.router.record(brain, "command", False, round(time.monotonic() - t0, 3), str(e))
-            if own and not e.cancelled:      # a usage limit of a subscription looks like any other failure: it ends the pass, and the brain waits for the user
+            if own and not e.cancelled:      # a usage limit of a subscription looks like any other failure: the brain waits for the user
                 self._own_failed.add(brain.name)
                 self._tell_self_limit(failed)
                 raise failed from None
@@ -2671,16 +2672,19 @@ class Cockpit:
                 raise ValueError(f"the budget is a number of calls a day, not money, from 0 to {P.SELF_CALLS_MAX}: `:budget 10`, or `:budget off`")
             if self.policy_dir is None:
                 raise ValueError("this session has no state folder to keep a budget in")
+            live = self.gate.policy
+            self.gate.policy = replace(live, self_calls=min(n, live.self_calls))      # less holds at once, also when the file cannot be written
             current, note = P.load(self.policy_dir[0])
             if note:
                 raise ValueError(f"{note}: mount a policy (run.py --policy NAME) before :budget")
             P.mount(self.policy_dir[0], replace(current, self_calls=n), self.policy_dir[1], said=f"self-started calls: {n} a day")
-            self.gate.policy = replace(self.gate.policy, self_calls=n)
+            self.gate.policy = replace(live, self_calls=n)
+            self._told.clear()
         allowed, used = self.gate.policy.self_calls, self.gate.self_spend.used() if self.gate.self_spend else None
         today = "unknown (the record is damaged)" if used is None else f"{used[0]} of {allowed} calls used today"
         self._say_out(("calls a day that the OS may make by itself (the idle pass of --sleep) to remote brains: "
                        + (f"{allowed}; {today} (UTC)" if allowed else "0, none: it asks local brains only")
-                       + ". A local brain is free and not limited; a typed line or :sleep is never counted. "
+                       + ". A local brain is free and not limited; a typed line or :sleep is never counted, and what an app asks has its own hourly limit. "
                        + ("`:budget off` ends it." if allowed else "`:budget 10` allows 10 remote calls a day.")), ":budget")
 
     def _folder(self, cwd):
