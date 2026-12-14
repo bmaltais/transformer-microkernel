@@ -816,7 +816,7 @@ Changing a file, building a tool or saving a note needs *model*, so a brain work
 action is **held**: nothing runs, the whole action is shown, and only the user's answer runs it. Any other line drops it. A button, a mini-app
 or a brain cannot approve. Web text of *earlier* turns does not hold a typed line: `_carry_out` raises `_Stale` when the answer would wait only because of it
 (`_stale`: typed, causes are only the recent turns or the conversation), `_forget_web` drops that text, closes the conversations and `_ask` asks the line once more
-(what ran so far is not carried over: the first answer had only read). A hold that stays is one of web text read in the same turn, or of a tool, app or note web text made.
+(only while every action tried in this turn was a pure read by the gate's own judgement, `_acted` is the flag, set before an action runs: else the answer is held, which opens the window; what the dropped answers chose leaves the trace record). A hold that stays is one of web text read in the same turn, or of a tool, app or note web text made.
 **The question window.** `_hold` and `_ask_net` call `_ask_user`, which emits an `ask` event (`q` number, `why`, `brief`, `details`, `answers`; its long text events carry the
 same `q`); `_end_question` emits `q: 0` at the next turn. The frontends draw a security window (`tmk/tui_ask.py`, the `<dialog id="ask">` of the page: fixed orange bar, dimmed
 and inert behind, always on top, focus on the refusal, nothing answers for 0.5 s, Esc refuses) and answer with `submit(line, ask=q)`: the line is `:approve`, `:no` or the word

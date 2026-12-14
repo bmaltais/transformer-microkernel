@@ -384,7 +384,7 @@ built dice (dice)
   write `brains.toml` in the state directory; the top of [`tmk/brains.py`](tmk/brains.py) has an example. With several, the
   router learns from a scorecard (`:brains`) which one to ask for which kind of task.
   Each brain keeps one conversation until you type `:clear` (in memory only; `:brains` shows its size; `--one-shot` asks a fresh brain per question instead).
-  Web text read in an earlier turn does not stop a request you type: when the answer would wait only because of it, that text and those conversations are dropped and the same line is asked again.
+  Web text read in an earlier turn does not stop a request you type: when the answer would wait only because of it and nothing but reads was done so far, that text and those conversations are dropped and the same line is asked again.
 - **Writing more than one line** (both frontends): Enter sends, Shift+Enter, Alt+Enter or Ctrl+J starts a new line, and the prompt grows with the
   text, then scrolls. (A terminal without the kitty keyboard protocol cannot tell Shift+Enter or Alt+Enter from Enter: use Ctrl+J there.) A paste keeps every line and never sends by
   itself; one of more than 8 lines or 2000 characters shows as `[Pasted text #1 +40 lines]` and is sent in full (Backspace removes it whole). A text can be 200,000 characters long.
@@ -448,7 +448,7 @@ built dice (dice)
 - **Secrets stay here.** Keys, passwords, card numbers, e-mail addresses and the like are replaced by a placeholder before a brain sees them, and
   put back on this machine. It is a filter, not a guarantee.
 - **What runs without a question, and what asks.** A line you type runs: a command, an app opened by its name (`aitop`, `open life`, `the calc app`),
-  or a request to a brain. Web text from an earlier turn is dropped and the request asked again. What asks is what web text read *in the same request*
+  or a request to a brain. Web text from an earlier turn is dropped and the request asked again, when only reads were done so far (else it asks). What asks is what web text read *in the same request*
   (or a tool, app or note that web text made) wants to change, build or save, and a host a brain wants to fetch that you have not allowed. It opens
   a security window (orange title bar "Security: tmk-os asks", in the terminal and in the browser, drawn by the screen itself, never by an app or a
   brain) with one line of what it would do, one line of why, a Details part with the whole text, and two buttons, "Run it" and "Don't" (for a host: "Once", "Always", "No").

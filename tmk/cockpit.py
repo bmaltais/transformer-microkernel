@@ -138,7 +138,7 @@ _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 # What a turn sets for itself, saved when it parks to wait for a brain and put back when it goes on (`Cockpit._waiting`): the one list. A line beside the
 # turn is a turn with fields of its own, so a field that a turn assigns and is not here would leak between the two. `tests/test_cockpit_beside.py` fails when
 # the cockpit assigns a field that is neither here nor named there as shared.
-_TURN_FIELDS = ("_answering", "_asked", "_asked_text", "_atts", "_beside", "_brain", "_cancel", "_causes", "_context", "_cur", "_fx", "_had", "_ran_low", "_rec",
+_TURN_FIELDS = ("_acted", "_answering", "_asked", "_asked_text", "_atts", "_beside", "_brain", "_cancel", "_causes", "_context", "_cur", "_fx", "_had", "_ran_low", "_rec",
                 "_res", "_said_q", "_trust", "_turn", "_turn_low", "_turn_thread", "_typed",
                 "_last_ask", "_last_rx", "_logged")      # the last three: what the next line's correction looks at; a line beside must not change them
 _BESIDE_LOOKS = frozenset({"stats", "brains", "help", "layers", "memory", "reflexes", "pins", "notes", "apps"})      # the `:` lines (with no argument) that look and change nothing
@@ -453,6 +453,7 @@ class Cockpit:
         self._qseq = self._qid = 0             # the question that waits for the user now (held actions or a host), as the `ask` events number it; 0 = none
         self._atts = ()                        # the attachments of this turn's line (what a question about a host keeps for the turn it resumes)
         self._answering = None                 # (the question, the word) this turn answers
+        self._acted = False                    # an action of this turn was tried that was not a pure read (set before it runs: a line that failed may have half run)
         self._trust = Trust.KEYBOARD           # the author trust of what this turn performs (a typed line; a UI's own for its callbacks)
         self._ran_low = self._turn_low = Trust.KEYBOARD   # lowest result this turn; lowest prompt this turn (what a brain says is as little trusted)
         self._res = self._cur = Trust.KEYBOARD  # trust of the last action's result, of the action being performed
@@ -746,7 +747,7 @@ class Cockpit:
             t0, ok, cancelled = time.monotonic(), False, False
             self._context = list(self._recent)[-6:]          # what the prompt shows as "recent turns": before this input
             self._typed, self._had, self._atts = None, frozenset(self.runtime.tools()), ()
-            self._trust, self._ran_low, self._turn_low, self._causes = trust, Trust.KEYBOARD, Trust.KEYBOARD, []
+            self._trust, self._ran_low, self._turn_low, self._causes, self._acted = trust, Trust.KEYBOARD, Trust.KEYBOARD, [], False
             self._beside = aside
             if aside:      # a turn of its own beside the one that waits: nothing of that one is dropped, answered or corrected
                 self._cur = self._res = trust      # (`_cancel` is its own since `_take_the_lock`)
@@ -1494,6 +1495,7 @@ class Cockpit:
         if vision and any(getattr(b, "remote", True) for b in brains):
             self._status("images are sent as they are: the secret check does not read pictures")
         ran, again = list(ran), (list(ran), fail, self._ran_low)
+        kept = len(self._rec["cmds"]) if self._rec is not None else 0
         teach = learn and self.reflexes is not None and not ran
         before = (self.runtime.cwd(), self.runtime.reflex_commands()) if teach else None
         reasons = []
@@ -1511,6 +1513,8 @@ class Cockpit:
         except _Stale:      # what ran so far was asked for by an answer that web text shaped, so it only read: the line starts anew
             self._forget_web()
             self._ran_low = again[2]
+            if self._rec is not None:      # what the dropped answers chose is no part of the turn: the new answers record their own
+                del self._rec["cmds"][kept:], self._rec.get("tokens", [])[kept:]
             return self._ask(text, atts, *again[:2], learn)
         self._emit("error", text=_no_brain_managed(reasons))
         return False
@@ -1888,12 +1892,18 @@ class Cockpit:
             raise _Denied("the apps, the function keys and the look are changed only on a line the user typed, never from a button, an app, a mini-app or an "
                           "attachment alone: tell the user to type the request")
         v = self._judge([action], trust, approved)[0]
+        self._acted = self._acted or not self._pure_read(action, v.fx)
         self._cur, self._fx, self._res = trust, v.fx, trust
         try:
             record = getattr(self, "_do_" + action.kind)(**action.args)
         finally:
             self._ran_low = min(self._ran_low, self._res)     # a failure's text reaches the brain too, and may come from the page
         return self.gate.scrub(record)
+
+    def _pure_read(self, action, fx):
+        """A fetch, or by the gate's own judgement a line that writes nothing, builds nothing, hides nothing and leaves the shell where it stands."""
+        return action.kind == "fetch" or (action.kind == "run" and fx is not None and not (fx.writes or fx.opaque or fx.writer or fx.code)
+                                          and fx.cwd == (self.runtime.cwd(),))
 
     def _judge(self, actions, trust, approved):
         """The verdicts of `actions`, all judged before any of them runs. _Denied when one is denied (a policy forbids it: nobody can approve), else
@@ -1915,8 +1925,9 @@ class Cockpit:
         return any(self.gate.judge(a, trust, self.runtime.cwd(), self.runtime.tools(), self.runtime.writers()).kind == "hold" for a in actions)
 
     def _stale(self) -> bool:
-        """A line the user typed, whose answer web text of earlier turns alone lowered: that text can go (`_forget_web`) and the line be asked again."""
-        return bool(self._typed and self._trust >= Trust.MODEL and self._clear_would_help())
+        """A line the user typed, whose answer web text of earlier turns alone lowered: that text can go (`_forget_web`) and the line be asked again,
+        but only while everything tried in this turn was a pure read (`_acted`): else the second answer would run on after the first one's effects."""
+        return bool(self._typed and self._trust >= Trust.MODEL and not self._acted and self._clear_would_help())
 
     def _clear_would_help(self) -> bool:
         """True when web text in the conversation or in the recent turns is the only thing that lowered this turn: `:clear` ends both, so the user may ask again."""
@@ -2036,6 +2047,7 @@ class Cockpit:
         self._check_named(group, approved)
         tools, names = self.runtime.tools(), [a.args["name"] for a in group]
         self._judge(group, trust, approved)
+        self._acted = True
         try:
             if all(a.kind == "build" for a in group) and not tools.intersection(names) and len(set(names)) == len(names):
                 for a in group:
