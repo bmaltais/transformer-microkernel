@@ -2178,7 +2178,7 @@ class Cockpit:
         if parts[:2] != ["sys", "ui"] and parts not in ([""], ["sys"]):
             return Trust.KEYBOARD, ""
         names = parts[2:3] if parts[:2] == ["sys", "ui"] and len(parts) > 2 else sorted(self._seeing())
-        return min(((self.desktop.seen(n)[2] or Trust.KEYBOARD, n) for n in names if n in self._seeing()), default=(Trust.KEYBOARD, ""))
+        return min(((self.desktop.seen(n)[2], n) for n in names if n in self._seeing() and self.desktop.seen(n)[2] is not None), default=(Trust.KEYBOARD, ""))      # (WEB is 0)
 
     def _shows_window(self):
         """The action that just ran read a file under /sys/ui."""
