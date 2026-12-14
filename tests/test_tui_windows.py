@@ -1143,7 +1143,7 @@ def test_a_click_on_the_arrow_toggles_and_one_on_the_rest_of_the_row_acts_and_a_
 
 
 def test_a_tree_keeps_the_cursor_on_its_item_the_scroll_and_the_focus_when_the_list_changes(world):
-    w, wid = tree_world(world)
+    w, _wid = tree_world(world)
 
     async def go():
         async with desktop(w, size=(100, 30)) as (app, pilot):
@@ -1173,7 +1173,7 @@ def test_a_tree_keeps_the_cursor_on_its_item_the_scroll_and_the_focus_when_the_l
 
 
 def test_the_cursor_of_a_tree_goes_to_the_nearest_item_above_when_its_item_is_gone_and_to_the_selected_item_when_the_app_selects_another(world):
-    w, wid = tree_world(world)
+    w, _wid = tree_world(world)
 
     async def go():
         async with desktop(w, size=(100, 30)) as (app, pilot):
@@ -1456,7 +1456,8 @@ COMBOS = {"boxed": {}, "flat": {"variant": "flat"}, "left": {"align": "left"}, "
 @pytest.mark.parametrize("look", ["plain", "palette"])
 @pytest.mark.parametrize("room", ["roomy", "short"])
 def test_every_kind_of_buttons_block_shows_its_labels_in_both_looks_in_a_roomy_and_a_short_window(world, look, room):
-    """Boxes are 3 high in the plain look (a border has to fit) and flat ones 1; in a palette a box is a filled row (3 high in a roomy window, unless it is a left one)."""
+    """In a roomy window boxes are 3 high in the plain look (a border has to fit), and in a palette too (a filled row) unless they are left ones; flat ones are 1.
+    The short window would scroll with those, so every button in it is one line."""
     w = world()
     w.desk.put_app("kinds", {"title": "Kinds", "on": {"x": {"do": []}},
                              "view": [{"type": "buttons", **kw, "items": [{"label": name, "on_click": {"on": "x"}}, {"label": name + "2", "on_click": {"on": "x"}}]} for name, kw in COMBOS.items()]}, "user")
@@ -1474,8 +1475,7 @@ def test_every_kind_of_buttons_block_shows_its_labels_in_both_looks_in_a_roomy_a
             got = {name: tile_of(p, name) for name in COMBOS}
             assert all(t.content_size.height >= 1 for t in got.values()), {n: (t.region.height, t.content_size.height) for n, t in got.items()}      # the label is on screen
             plain, tall = look == "plain", room == "roomy"
-            box = 3 if plain or tall else 1
-            assert {n: t.region.height for n, t in got.items()} == {"boxed": box, "flat": 1, "left": 3 if plain else 1, "left flat": 1}, {n: t.region.height for n, t in got.items()}
+            assert {n: t.region.height for n, t in got.items()} == {"boxed": 3 if tall else 1, "flat": 1, "left": 3 if plain and tall else 1, "left flat": 1}, {n: t.region.height for n, t in got.items()}
     run(go())
 
 
@@ -1538,7 +1538,7 @@ def test_a_list_with_nothing_selected_draws_no_cursor_until_it_has_the_focus_and
     w = world()
     w.ui.put_app("lists", lists_app(), "user")
     wid = w.desk.open("lists")
-    log = lambda: w.desk._wins[wid].inst.state["log"]  # noqa: E731
+    log = lambda: w.desk._wins[wid].inst.state["log"]
 
     async def go():
         async with desktop(w, size=(80, 30)) as (app, pilot):
@@ -1606,4 +1606,38 @@ def test_a_table_wider_than_its_place_is_as_high_as_its_rows_and_its_horizontal_
             await until(pilot, lambda: not t.show_horizontal_scrollbar, "no scrollbar")
             await settle(pilot, 0.1)
             assert t.size.height == t.row_count + 1
+    run(go())
+
+
+# ---- a window whose buttons are many fits them (the owner's 12 x 12 board scrolled) -----------------------------------------------------------------
+def board_app(rows, kw):
+    return {"title": "Board", "on": {"x": {"do": []}}, "view": [{"type": "text", "text": "a board"},
+            {"type": "buttons", **({} if kw.get("align") else {"columns": 12}), **kw, "items": [{"label": ".", "on_click": {"on": "x"}} for _ in range(12 * rows)]}]}
+
+
+@pytest.mark.parametrize("look", ["plain", "palette"])
+@pytest.mark.parametrize("kind", COMBOS)
+def test_buttons_are_the_tallest_with_which_the_window_does_not_scroll(world, look, kind):
+    w = world()
+    w.desk.put_app("board", board_app(12, COMBOS[kind]), "user")
+
+    async def go():
+        async with desktop(w, size=(120, 70)) as (app, pilot):
+            if look == "palette":
+                w.desk.restyle(parse_setting("theme", "nord"), "user")
+                await until(pilot, lambda: app.ansi_color is False, "the palette")
+            p = pane(app, "board")
+            body, tiles = p.grid.parent, next(x for x in p.widgets.values() if isinstance(x, tui_blocks.Tiles))
+            for height in (64, 30, 22, 64, 8, 30):      # larger and smaller again: what a height shows does not depend on the one before
+                p.styles.width, p.styles.height = 62, height
+                await until(pilot, lambda h=height: p.size.height == h - 2, "the size")
+                await until(pilot, lambda: tiles.region.height == tiles.lines(tiles.tight) and tiles.tight == next(
+                    (n for n in (0, 1, 2) if p.grid.size.height - tiles.region.height + tiles.lines(n) <= body.size.height), 0), f"the buttons at {height}")
+                await settle(pilot, 0.05)
+                rest = p.grid.size.height - tiles.region.height
+                assert tiles.region.height == tiles.lines(tiles.tight), (height, tiles.tight)      # `lines` is what CSS draws
+                assert tiles.tight == next((n for n in (0, 1, 2) if rest + tiles.lines(n) <= body.size.height), 0), (height, rest, body.size.height)
+                assert body.show_vertical_scrollbar == (p.grid.size.height > body.size.height), height
+                if height >= 22 and kind in ("boxed", "flat"):
+                    assert not body.show_vertical_scrollbar, (height, tiles.tight)
     run(go())
