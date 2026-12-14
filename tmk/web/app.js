@@ -1068,9 +1068,14 @@ line.addEventListener("paste", (e) => {
 });
 let mine = null;                                               // what was last cut or copied from the prompt
 for (const kind of ["cut", "copy"]) line.addEventListener(kind, () => { mine = line.value.slice(line.selectionStart, line.selectionEnd); });
-line.addEventListener("beforeinput", (e) => {                  // text dragged in from another page is as foreign as a paste
-  const text = e.inputType === "insertFromDrop" && e.dataTransfer ? plain(e.dataTransfer.getData("text/plain")) : "";
-  if (text.trim()) pasteLog.push(text);
+// Text that comes in by anything but a key is as foreign as a paste: a drop (Chromium gives a textarea the text in `data`, and `dataTransfer` may be null),
+// a yank, a paste that no `paste` handler took. These are the ways of typing: keys, an IME composition, the spell checker's replacement, a transposed pair.
+const KEYED = new Set(["insertText", "insertCompositionText", "insertFromComposition", "insertReplacementText", "insertLineBreak", "insertParagraph", "insertTranspose"]);
+line.addEventListener("beforeinput", (e) => {
+  const kind = e.inputType || "";
+  if (!kind.startsWith("insert") || KEYED.has(kind)) return;
+  const text = plain((e.dataTransfer && e.dataTransfer.getData("text/plain")) || e.data || "");
+  pasteLog.push(text.trim() ? text : "text of an\nunknown origin");      // no text to read: a piece that is not in the line, so the cockpit takes no word of it as the user's own
 });
 
 const lcp = (a) => a.reduce((p, c) => { let k = 0; while (k < p.length && p[k] === c[k]) k++; return p.slice(0, k); });

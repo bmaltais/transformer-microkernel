@@ -862,3 +862,27 @@ def test_a_multi_line_typed_question_that_a_brain_answers_with_a_fetch_is_asked_
     assert w.ck.submit("once")["ok"] and w.net.calls == [(WTTR, True, ("wttr.in",))]
     assert brain.calls[1][1].endswith(text) and "Request: " + text in brain.calls[1][1] and texts(w.ck, "say")[-1] == "Sunny"
     assert w.ck._typed == text and w.ck._own == text and not w.ck._outside      # the naming rule reads the user's own words of the first line, not "once"
+
+
+@pytest.mark.parametrize("line, pasted", [(":net-allow nas.home", ["nas.home"]), (" :net-allow nas.home --lan", [":net-allow nas.home --lan"]), (":net on", [":net on"]),
+                                          (":net  on", ["on"])])
+def test_a_refused_pasted_widening_line_is_not_kept_in_the_history_of_this_cockpit_or_the_next(world, tmp_path, line, pasted):
+    w = world(FakeBrain("b", [reply(say="ok")]))
+    assert not w.ck.submit(line, pasted=pasted)["ok"]
+    assert all("nas.home" not in h and "net on" not in h and "net  on" not in h for h in w.ck.history)
+    again = W(tmp_path, [FakeBrain("b", [])])
+    try:
+        assert all("nas.home" not in h and "net on" not in h and "net  on" not in h for h in again.ck.history)
+    finally:
+        again.ck.close()
+    assert w.ck.submit(line.strip())["ok"] and w.ck.history[-1] == line.strip()      # typed in full, it is kept as any line is
+
+
+def test_a_second_question_in_a_resumed_turn_still_has_the_attachments_of_the_first_line(world):
+    from tmk.brains import Attachment
+    brain = FakeBrain("b", [reply(FETCH), reply(fetch("https://other.example/x")), reply(say="ok")])
+    w = world(brain)
+    w.ck.submit("weather for this", [Attachment("city.txt", "text/plain", b"Paris")])
+    assert w.ck.submit("once")["ok"] and w.ck._net_q is not None and w.ck._net_q.hosts == ("other.example",)
+    assert [a.name for a in w.ck._net_q.atts] == ["city.txt"]
+    assert w.ck.submit("once")["ok"] and "city.txt" in brain.calls[-1][1]

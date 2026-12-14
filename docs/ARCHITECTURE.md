@@ -439,7 +439,9 @@ page), with the host allowed until that turn ends, however it ends; `always` sav
 asks the same question (`session`, `always`, `no`) after the install.
 A line with anything pasted in it (`submit(pasted=...)`, #41; a pasted text may come from a page) is no answer to the question (it drops it, as any other line does), a turn whose line
 holds pasted text gets no question (`_outside`: the failure goes back with the `:net-allow` line to type), and `:net on` and `:net-allow` refuse a line with anything pasted in it
-(`:net`, `:net off` and `:net-deny` only show or narrow). A typed multi-line question still gets the question, and `once` resumes with the whole text.
+and keep it out of the history (`:net`, `:net off` and `:net-deny` only show or narrow). A frontend counts a drop, a yank and every insert that is not a key as pasted. A pasted
+`:app DIR` still asks (the hosts come from the folder; the answer must be typed). Text pasted in an earlier turn may still lead a brain to a question in a later typed turn: accepted, as for
+an attachment (every URL is shown whole and the user types the word). A typed multi-line question still gets the question, and `once` resumes with the whole text.
 
 ### Reflexes and memory (M4, [#11](https://github.com/bmaltais/transformer-microkernel/issues/11))
 Two optional layers on the host, `tmk/reflex.py` and `tmk/memory.py`, over one associative layer, `tmk/assoc.py`.

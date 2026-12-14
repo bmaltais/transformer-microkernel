@@ -102,6 +102,7 @@ _META = (":approve", ":trust PATH", ":layers", ":explain NAME", ":policy", ":pin
          ":apps", ":app NAME", ":app DIR", ":rm-app NAME", ":close NAME", ":key F7 app:NAME", ":layout desktop", ":style [KEY VALUE]", ":undo-ui",
          ":pack list", ":pack add FILE", ":pack remove NAME", ":net [on|off]", ":net-allow HOST [--save] [--lan]", ":net-deny HOST")
 _MEMORY_KINDS = ("remember", "recall", "forget")
+_WIDENING = re.compile(r"\s*:net(?:-allow|\s+on)(?:\s|$)")      # the lines that widen what a brain may fetch: a pasted one is refused and is not kept for the next Up and Enter
 _NET_LINES = (":net-allow", ":net-deny")      # the lines that name a host: no prompt quotes them (the host is the user's business, a LAN host perhaps)
 _TURNS_CAUSE = "web text (a page, a pack, a web file, a mini-app) is in the recent turns"      # the two reasons that `:clear` ends: when they are the only ones, say so
 _TALK_CAUSE = "web text entered the conversation with "
@@ -596,7 +597,8 @@ class Cockpit:
         q = self._net_q
         # one exact word, no attachment, nothing pasted (not even a part of the line: a pasted text may come from a page), the next line only
         answer = (q, q.answer(line)) if q is not None and not atts and not pieces and q.answer(line) else None
-        return self._turn_of(line, [a.name for a in atts], lambda: self._line(line, atts, bool(pieces), own), remember=line, trust=Trust.KEYBOARD,
+        return self._turn_of(line, [a.name for a in atts], lambda: self._line(line, atts, bool(pieces), own),
+                             remember=None if pieces and _WIDENING.match(sanitize(line)) else line, trust=Trust.KEYBOARD,
                              approving=approving, answer=answer, role="pasted" if own != sanitize(line).strip() else None)
 
     def _too_long(self, n):
@@ -1066,7 +1068,7 @@ class Cockpit:
         if q.kind == "app":
             return True
         self._typed = q.line      # the naming rule of the tools and the quote rule of `remember` read the line the user typed first, not the word
-        self._own, self._outside = q.line, False      # nothing of that line was pasted (`_net_question` asked nothing else), so all of it is the user's own words
+        self._own, self._outside, self._atts = q.line, False, q.atts      # nothing of that line was pasted (`_net_question` asked nothing else): all of it is the user's own words; a second question needs the attachments again
         try:
             if word == NA.ONCE:
                 a.begin_once(q.hosts, q.brain)
