@@ -844,6 +844,7 @@ class Tui(App):
         p = self.query_one(Prompt)
         if p.has_focus and p.selected_text:
             self.copy_to_clipboard(p.selected_text)
+            p.mine = p.selected_text
             p.selection = Selection.cursor(p.cursor_location)
             return None
         sel = self.screen.get_selected_text()

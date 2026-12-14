@@ -944,8 +944,8 @@ const pasteToken = (text) => {
 const expand = (text) => text.replace(TOKEN, (m, n) => (pastes.has(+n) ? pastes.get(+n) : m));      // one pass: a token inside a pasted text stays as it is
 // What was pasted into `typed`, the prompt as it stands: the whole of every token in it, however it got there, and the small texts, even when they were edited since.
 function piecesIn(typed) {
-  const here = [...typed.matchAll(TOKEN)].map((m) => pastes.get(+m[1])).filter((p) => p !== undefined), big = new Set(pastes.values());
-  const all = [...new Set([...here, ...pasteLog.filter((p) => !big.has(p))])];
+  const here = [...typed.matchAll(TOKEN)].map((m) => pastes.get(+m[1])).filter((p) => p !== undefined);
+  const all = [...new Set([...here, ...pasteLog])];
   return all.length <= MAX_PASTES ? all : [...all.slice(0, MAX_PASTES - 1), "more\npastes"];      // a piece that is not in the text: the cockpit then takes no word of it as the user's own
 }
 const logOf = (text) => piecesOf.get(text) || (text.includes("\n") ? [text] : []);      // of a recalled text; nobody knows who wrote several lines of an older page: they count as pasted
@@ -1038,9 +1038,13 @@ line.addEventListener("paste", (e) => {
   const text = plain(cd.getData("text/plain"));
   if (!text) return;
   e.preventDefault();
+  const back = text === mine && [...text.matchAll(TOKEN)].some((m) => pastes.has(+m[1]));      // cut here and put back: its tokens go on standing for their texts
+  if (!back && (isBig(text) || (holdsToken(text) && !isToken(text)))) { insert(pasteToken(text)); return; }      // words that read like a token stay words inside one
   if (text.trim()) pasteLog.push(text);
-  insert(isBig(text) || (holdsToken(text) && !isToken(text)) ? pasteToken(text) : text);      // words that read like a token stay words inside one
+  insert(text);
 });
+let mine = null;                                               // what was last cut or copied from the prompt
+for (const kind of ["cut", "copy"]) line.addEventListener(kind, () => { mine = line.value.slice(line.selectionStart, line.selectionEnd); });
 line.addEventListener("beforeinput", (e) => {                  // text dragged in from another page is as foreign as a paste
   const text = e.inputType === "insertFromDrop" && e.dataTransfer ? plain(e.dataTransfer.getData("text/plain")) : "";
   if (text.trim()) pasteLog.push(text);

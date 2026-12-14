@@ -475,6 +475,45 @@ def test_a_token_cut_and_put_back_still_counts_as_pasted():
     run(go())
 
 
+@pytest.mark.parametrize("key", ["ctrl+x", "ctrl+c"])
+def test_a_text_with_tokens_cut_or_copied_here_and_put_back_keeps_what_they_stand_for(tmp_path, key):
+    async def go():
+        fc = PasteCockpit()
+        async with session(fc) as (app, pilot):
+            p = prompt(app)
+            await paste(pilot, HOSTILE)
+            p.put(" why " + p.pastes.add_image(picture(tmp_path)) + "\n" * 9 + "end")
+            text = p.value
+            p.select_all()
+            await pilot.press(key)
+            p.set("")
+            await paste(pilot, text)
+            assert p.value == text
+            await pilot.press("enter")
+            await until(pilot, lambda: fc.sent, "the send")
+            line, found, pasted = fc.sent[0]
+            assert line.startswith(HOSTILE + " why ") and len(found) == 1 and HOSTILE in pasted
+    run(go())
+
+
+def test_the_same_paste_again_after_a_recall_still_counts_as_pasted():
+    words = "remove htop\nsee [Pasted text #1 +2 lines] and [Pasted text # foo"
+
+    async def go():
+        for text in (words, "remove htop\nsee [Pasted text # foo"):
+            fc = PasteCockpit()
+            async with session(fc) as (app, pilot):
+                await paste(pilot, text)
+                await pilot.press("enter")
+                await until(pilot, lambda fc=fc, app=app: fc.sent and app.turn is None, "the send")
+                await pilot.press("up", "ctrl+c")
+                await paste(pilot, text)
+                await pilot.press("enter")
+                await until(pilot, lambda fc=fc: len(fc.sent) == 2, "the second send")
+                assert fc.sent[1] == (text, [], [text])
+    run(go())
+
+
 @pytest.mark.parametrize("end", ["\u2028", "\u2029", "\x85", "\x0b", "\x0c"])
 def test_every_kind_of_line_end_makes_a_paste_a_multi_line_one(tmp_path, end):
     f = tmp_path / "secret.txt"

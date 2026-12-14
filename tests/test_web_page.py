@@ -1067,6 +1067,21 @@ def test_what_reads_like_a_token_is_never_taken_for_one_and_a_token_put_back_sti
     assert val(page) == "a\nb"
 
 
+def test_a_text_with_a_token_cut_here_and_put_back_keeps_what_it_stands_for(site, page, sent):
+    _, ui = site
+    load(page, ui)
+    paste(page, LOG)
+    page.type(" why")
+    text = val(page)
+    page.eval(prompt_js("(l.select(), l.dispatchEvent(new ClipboardEvent('cut', {bubbles: true})), document.execCommand('delete'))"))
+    assert val(page) == ""
+    paste(page, text)
+    assert val(page) == text
+    page.key("Enter")
+    land(sent)
+    assert sent[0][0] == LOG + " why" and LOG in sent[0][1]
+
+
 def test_several_lines_of_an_older_pages_history_count_as_pasted(site, page, sent):
     w, ui = site
     w.ck._history = ["two\nlines"]
