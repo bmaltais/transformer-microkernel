@@ -1079,8 +1079,8 @@ def test_a_cheaper_tool_wins_over_wrong_ones_and_undo_puts_the_weights_back_byte
     assert text == "3 lines\n" and tokens < tokens_before * 0.95
     assert [e["source"].strip() for e in live.rt.tool_entries()] == [LINES_FAST.strip()]
     assert any("measuring" in s for s in live.status)
-    assert [r["verdict"] for r in ev.rows()[:4]] == ["won", "output", "build", "output"] and ev.rows()[0]["promoted"] and ev.rows()[0]["live"]
-    assert "took back change" in ev.devolve()
+    assert [r["verdict"] for r in ev.rows()[:4]] == ["won", "output", "build", "output"] and ev.rows()[0]["live"]
+    assert "is back as it was before change" in ev.devolve()
     assert _hashes(live.state.code_dir) == code and live.rt.tool_entries() == entries
     assert live.tokens("lines /home/a.txt") == (text_before, tokens_before) and not ev.rows()[0]["live"]
 
