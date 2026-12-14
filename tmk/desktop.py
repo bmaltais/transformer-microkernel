@@ -68,8 +68,10 @@ import time
 from dataclasses import replace
 
 from . import apps as A
+from . import uifiles
+from .appspec import WAIT_MAX
 from .brainservice import Request
-from .cockpit import Busy
+from .cockpit import DRAW_WAIT, Busy
 from .gate import defang
 from .jsonlayer import same_json
 from .security import Trust
@@ -86,6 +88,7 @@ RETRIES, RETRY = 5, 0.5     # an app with no clock whose first reads were droppe
 FAILS_MAX = 5               # failures whose `failed` handler asked again (by itself): the next one only shows the error, so that no retry loop spins; only a reply or the user's own event starts the count again
 READS_MAX = 32              # quiet reads that one event, tick or answer may lead to, with those their answers ask for
 STOPPED = "stopped by the user"
+UNASKED = "not asked: a brain was testing this window"
 
 
 def safe(v):
@@ -113,6 +116,7 @@ class _Win:
         self.gone = []                                 # effects of requests that ended in a reload that is being taken back: the app is told after it
         self.want, self.sizing = None, False           # the newest body size not applied yet, and whether a call of `resize` is applying one (under Desktop._lock)
         self.report = None                             # how the terminal says it drew the window (`Desktop.drew`), in memory only
+        self.using = None                              # while a brain's `use` works the window: the list that names what the app asks (`_apply`), else None
         self.out, self.fails = [], 0                   # the requests this window has out (`_Out`, oldest first, under Desktop._rlock); failures in a row that were answered by asking again
 
     @property
@@ -135,6 +139,77 @@ class _Out:
 
     def __init__(self, fx):
         self.fx, self.ticket, self.state = fx, None, "out"
+
+
+class _Using:
+    """The open window of an app as a brain's `use` works it (`appspec.play_lines` fires words at it): what the app asks for goes through `Desktop._after`, which makes
+    the quiet reads and puts every other effect in `named`. `wait` pauses for the `left` seconds of the action. It is the instance it began with (a window that closed or was
+    made anew meanwhile ends the action): the turn's trust lowers it before each event, and `trust` is the lowest it had."""
+
+    def __init__(self, desk, w, trust, pause):
+        self._desk, self._w, self._inst, self._turn, self._pause = desk, w, w.inst, trust, pause
+        self.named, self.left, self.cut, self.sized = w.using, WAIT_MAX, False, None      # the effects named; seconds of waiting left; whether a wait was cut; the size it set
+        self._old, self._low = w.inst.size, Trust.KEYBOARD
+
+    def __getattr__(self, name):      # `defn` and `size` are the app's
+        return getattr(self._inst, name)
+
+    def frame(self):
+        """The frame shown now. What is read of the window counts at the trust it had then, also when its state starts anew later."""
+        frame, trust, _ = self._inst.shown()
+        self._low = min(self._low, trust)
+        return frame
+
+    @property
+    def trust(self):
+        return min(self._low, self._inst.trust)
+
+    def alive(self):
+        return self._desk._named(self._w.name) is self._w and self._w.inst is self._inst
+
+    def step(self):
+        """Before each event and after a wait: a cancel ends it, the window must be the one it began with, and the turn's trust lowers it."""
+        self._pause(0)
+        if not self.alive():
+            raise ValueError("the window closed")
+        self._inst.lower(self._turn)
+        self._low = min(self._low, self._inst.trust)
+
+    def event(self, *a, **k):
+        self.step()
+        return self._made(self._inst.event(*a, **k))
+
+    def resized(self, cols, rows):
+        self.step()
+        if self._old is None:
+            raise ValueError("no frontend has told the size of the window yet, so a size told to the app could not be taken back")
+        self.sized = cols, rows
+        return self._made(self._inst.resized(cols, rows))
+
+    def _made(self, effects):
+        self._desk._after(self._w, effects)
+        return effects
+
+    def wait(self, seconds):
+        self.cut |= seconds > self.left
+        self.left -= (seconds := min(seconds, self.left))
+        self._pause(seconds)
+        self.step()
+        return []
+
+    def end(self):
+        """The size the user had comes back unless they changed it meanwhile; a request that was only named and has a `failed` handler is refused (the handler runs: no window
+        waits for ever for an answer nobody asked for; with none it would show an error that stops the next `use`), what that asks for dropped as for `:requests stop`."""
+        if self.sized and self.alive() and self._inst.size == self.sized:
+            self._made(self._inst.resized(*self._old))
+        self._made([e for fx in list(self.named) if fx.kind == "request" and fx.failed for e in self._inst.refused(fx, UNASKED, fx.trust) if e.kind not in ("request", "read")])
+
+    def fits(self):
+        """"" when the window as the terminal drew it now needs no more room than it has, else what is wrong, in the words of the app action (`Cockpit._drawing`)."""
+        if self.sized:
+            return "cannot be known here: {size} does not resize the window, and the terminal reports it at its own size"
+        report = self._desk.seen(self._w.name, DRAW_WAIT, self.frame()["rev"])[0]      # (not how it was before the click)
+        return "; ".join(uifiles.problems(report)) if report else "cannot be known here: no terminal reports how the window is drawn"
 
 
 class Desktop:
@@ -421,14 +496,14 @@ class Desktop:
         with self._lock:
             return frozenset(w.name for w in self._wins.values() if w.kind == "app")
 
-    def seen(self, name, wait=0.0):
+    def seen(self, name, wait=0.0, rev=0):
         """(how the open window `name` was drawn, its frame, its trust), each None when there is none. Waits up to `wait` seconds for the drawing of its current
-        definition when a frontend reports them (real time: the desktop's own clock may be a fake one)."""
+        definition, or of frame `rev` or newer, when a frontend reports them (real time: the desktop's own clock may be a fake one)."""
         def win():
             return next((x for x in self._wins.values() if x.kind == "app" and x.name == name), None)
 
         def drawn(w):
-            return w.report if w.report and w.report["rev"] >= w.inst.since else None
+            return w.report if w.report and w.report["rev"] >= max(w.inst.since, rev) else None
         with self._drawn:
             self._drawn.wait_for(lambda: (w := win()) is None or drawn(w), wait * bool(self._draws))
             w = win()
@@ -437,6 +512,23 @@ class Desktop:
             return None, None, None
         frame, trust, _ = w.inst.shown()
         return report, frame, trust
+
+    @contextlib.contextmanager
+    def using(self, name, trust, pause):
+        """The open window of `name` for a brain's `use` (`_Using`): until the block ends all it asks beyond a quiet read is named, not made; `_Using.end` settles it after."""
+        with self._lock:
+            w = next((x for x in self._wins.values() if x.kind == "app" and x.name == name), None)
+        if w is None or w.using is not None:
+            raise ValueError(f"the window of {name} is not open" if w is None else f"the window of {name} is in use already")
+        w.using = []
+        use = _Using(self, w, trust, pause)
+        try:
+            yield use
+        finally:
+            try:
+                use.end()
+            finally:
+                w.using = None
 
     def _send_back(self, name):
         """The layer takes an app back to its previous definition, once for each change of it made in this session (the definition it goes back to is
@@ -465,7 +557,7 @@ class Desktop:
         if w.kind == "card":
             return self._turns(w, [functools.partial(self.cockpit.ui_event, w.uid, block, item, values)])
         w.fails = 0      # the user's own hand: a retry loop that was stopped may ask again
-        self._after(w, w.inst.event(rev, block=block, item=item, key=key, values=values, act=act))
+        self._after(w, w.inst.event(rev, block=block, item=item, key=key, values=values, act=act), hand=True)
 
     def resize(self, win, cols, rows):
         """The room of a window's body in characters (columns, text rows), from the frontend that draws it: the one place both frontends report to. Only the newest
@@ -486,17 +578,18 @@ class Desktop:
                     if size is None:
                         w.sizing = False
                         return
-                self._after(w, w.inst.resized(*size))
+                self._after(w, w.inst.resized(*size), hand=True)
         except BaseException:
             with self._lock:
                 w.sizing, w.want = False, None
             raise
 
-    def _apply(self, w, effects, first=False, budget=None):
+    def _apply(self, w, effects, first=False, budget=None, named=None):
         """What an app asked for, in order. Reads run at once and their text goes back to the app; `run` and `ask` are visible turns. An effect made
         before the app was replaced, forgotten or closed is dropped: it asked of a state that is gone. `first`: these are the reads of a `start`, which
         an app with no clock has no other chance to make: one that was dropped is made up for (`_later`). `budget`: what is left for the quiet reads
-        of this call, shared with the calls their answers lead to: [reads (READS_MAX), the end of the CPU time]."""
+        of this call, shared with the calls their answers lead to: [reads (READS_MAX), the end of the CPU time]. `named` (a list: a brain's `use`, `_Using`): what is not a
+        quiet read is put in it and not made."""
         visible, budget = [], budget or [READS_MAX, deadline()]      # eight reads are not eight events
         for fx in effects:
             if not w.inst.live(fx.epoch):
@@ -504,7 +597,9 @@ class Desktop:
                     self._later(w, fx)
                 break
             if fx.kind == "read":
-                self._read(w, fx, first, budget)
+                self._read(w, fx, first, budget, named)
+            elif named is not None:
+                named.append(fx)
             elif fx.kind == "request":      # at once: it waits for no turn of the same click, and a close after it ends it with the window
                 self._request(w, fx)
             elif fx.kind == "open":
@@ -519,7 +614,7 @@ class Desktop:
         if visible:
             self._visible(w, visible)
 
-    def _read(self, w, fx, first, budget):
+    def _read(self, w, fx, first, budget, named=None):
         """A quiet line at the trust of the effect. The answer goes back with the epoch it was asked for, and with its trust, in one step: what the
         line read lowers the app and puts its text in the state, or neither happens (the app was replaced or forgotten while the kernel read)."""
         inst = w.inst
@@ -534,7 +629,7 @@ class Desktop:
             inst.refuse(q.problem, fx.epoch, q.trust)
         elif q.text is not None:
             w.tries = RETRIES
-            self._apply(w, inst.result(fx.into, q.text, fx.epoch, q.trust, budget[1]), budget=budget)
+            self._apply(w, inst.result(fx.into, q.text, fx.epoch, q.trust, budget[1]), budget=budget, named=named)
         elif first:
             self._later(w, fx, q.busy)       # skipped: a turn is on, or the app was replaced or forgotten while it waited
 
@@ -603,7 +698,7 @@ class Desktop:
             else:
                 effects = inst.refused(fx, reply.problem, reply.trust)
                 w.fails += any(e.kind in ("request", "read") for e in effects)      # a read's `ready` may ask again
-        self._after(w, effects)
+        self._after(w, effects, hand=True)      # (the user's own chain, whatever a brain is testing)
 
     def _drop_requests(self, w):
         """The window's requests are not wanted any more (it closed, its definition was replaced, `:forget`): nothing is delivered. Their effects, for
@@ -645,7 +740,7 @@ class Desktop:
             for o in recs:
                 if o.ticket is not None:
                     o.ticket.cancel()
-            self._after(w, effects)
+            self._after(w, effects, hand=True)
 
     def reopen(self, name):
         """The open triggers of an app's window once more, on a thread of their own: the user has just answered the question about the hosts the app asked for,
@@ -688,11 +783,12 @@ class Desktop:
                     return self._note(f"{w.name}: {type(e).__name__}: {e}")
         threading.Thread(target=go, name=f"tmk-desktop-{w.id}", daemon=True).start()
 
-    def _after(self, w, effects, first=False):
+    def _after(self, w, effects, first=False, hand=False):
         """What an app asked for after a call of its own (an event, a tick, a reload that started it anew, a reset), then its new frame. One window's
-        failure is a note, never the end of the others' ticks."""
+        failure is a note, never the end of the others' ticks. While a brain's `use` works the window, what comes of its clock and its answers is named (`using`);
+        the user's own `hand` is made."""
         try:
-            self._apply(w, effects, first)
+            self._apply(w, effects, first, named=None if hand else w.using)
         except Exception as e:   # noqa: BLE001 - one window must not stop the clock of the others
             self._note(f"{w.name}: {type(e).__name__}: {e}")
         self._frame(w)

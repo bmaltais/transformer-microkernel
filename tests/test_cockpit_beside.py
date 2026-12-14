@@ -6,6 +6,7 @@ import os
 import re
 import sys
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -188,7 +189,7 @@ def test_a_waiting_turn_ends_as_it_would_have_without_the_lines_beside_it(mk):
 
 def test_what_a_line_beside_printed_counts_in_the_next_turn_and_never_in_the_waiting_one(mk):
     brain = Waiting("b", [reply(run("echo one")), reply(say="next")])
-    ck, rt = mk(brain)
+    ck, _rt = mk(brain)
     ck.gate.labels.mark("/page", Trust.WEB)
     turn = parked(ck, brain)
     assert ck.submit("cat page")["ok"]
@@ -203,7 +204,7 @@ def test_what_a_line_beside_printed_counts_in_the_next_turn_and_never_in_the_wai
 
 def test_the_events_of_a_line_beside_say_so_and_the_waiting_turn_keeps_its_own_id(mk):
     brain = Waiting("b", [reply(run("echo one"))])
-    ck, rt = mk(brain)
+    ck, _rt = mk(brain)
     turn = parked(ck, brain)
     first = ck.events()[0]
     done = ck.submit("ls")
@@ -263,14 +264,14 @@ def test_a_line_that_may_not_run_beside_is_busy_with_the_reason_and_leaves_nothi
     with pytest.raises(C.Busy) as busy:
         ck.submit(line)
     assert str(busy.value) == sent                                           # the frontends and the cockpit give the same answer
-    assert len(ck.events()) == n and rt.calls == calls and len(brain.prompts) == 1 and not ck.history[-1:] == [line]      # not an event, not a run, not a history line
+    assert len(ck.events()) == n and rt.calls == calls and len(brain.prompts) == 1 and ck.history[-1:] != [line]      # not an event, not a run, not a history line
     brain.go.set()
     assert turn.end()["ok"] and rt.calls[-1] == "echo one"
 
 
 def test_attachments_are_refused_beside_and_the_looks_and_the_commands_that_need_no_brain_are_not(mk):
     brain = Waiting("b", [reply(say="ok")])
-    ck, rt = mk(brain)
+    ck, _rt = mk(brain)
     turn = parked(ck, brain)
     att = [Attachment("a.txt", "text/plain", b"hi")]
     assert "attachments" in ck.beside_problem("ls", att)
@@ -287,7 +288,7 @@ def test_a_look_changes_nothing_a_turn_keeps(mk):
     """`:stats :brains :requests :layers :memory :reflexes :recall :pins :notes :apps :explain :help` leave the layers, the facts, the reflexes, the held list, the trace and the
     conversations as they were."""
     brain = ChatBrain("c", [reply(say="ok")])
-    ck, rt = mk(brain)
+    ck, _rt = mk(brain)
     ck.memory.tell("my editor is vim")
     turn = parked(ck, brain)
     looks = (":stats", ":brains", ":layers", ":help", ":memory", ":reflexes", ":recall editor", ":pins", ":notes", ":apps", ":requests", ":explain base")
@@ -324,7 +325,7 @@ def test_a_reflex_hit_runs_beside_and_a_failing_one_ends_with_an_error_and_asks_
 
 def test_a_reflex_that_changes_the_folder_waits(mk):
     brain = Waiting("b", [reply(say="ok")])
-    ck, rt = mk(brain)
+    ck, _rt = mk(brain)
     teach(ck, "go somewhere", ("cd /sub",))
     turn = parked(ck, brain)
     assert "folder" in ck.beside_problem("go somewhere")
@@ -387,7 +388,7 @@ def test_a_click_that_runs_a_line_goes_beside_and_one_that_asks_a_brain_or_is_he
 
 
 def test_a_hold_beside_is_an_error_and_never_the_held_list(mk):
-    ck, rt = mk()
+    ck, _rt = mk()
     ck._beside = True
     assert not ck._guard_fn(lambda: (_ for _ in ()).throw(C._Hold(Action("run", {"cmd": "rm x"}), Trust.WEB, "it would write")))
     assert ck._held == [] and "not run beside" in texts(ck, "error")[-1]
@@ -469,7 +470,7 @@ def test_a_brain_that_raises_while_a_line_runs_beside_ends_the_turn_with_its_own
 
 def test_a_brain_that_blows_up_with_a_bug_still_gives_the_lock_and_the_fields_back(mk):
     brain = Waiting("b", [RuntimeError("boom")])
-    ck, rt = mk(brain)
+    ck, _rt = mk(brain)
     turn = parked(ck, brain)
     assert ck.submit("ls")["beside"]
     brain.go.set()
@@ -513,7 +514,7 @@ def test_a_fact_a_reflex_and_the_trace_of_the_waiting_turn_are_its_own(mk):
 
 def test_a_line_beside_never_looks_for_a_correction_of_the_brains_last_answer(mk):
     brain = Waiting("b", [reply(run("ls")), reply(run("ls"))])
-    ck, rt = mk(brain)
+    ck, _rt = mk(brain)
     brain.go.set()
     ck.submit(LINE)
     looked = []
@@ -530,7 +531,7 @@ def test_a_line_beside_never_looks_for_a_correction_of_the_brains_last_answer(mk
 # ---- the traps of the design ----------------------------------------------------------------------------------------------------------
 def test_trap_1_a_follow_up_round_does_not_mark_what_a_line_beside_made_as_shown_and_the_next_turn_shows_it(mk):
     brain = ChatBrain("c", [more(run("echo one")), reply(say="all done"), reply(say="next")])
-    ck, rt = mk(brain)
+    ck, _rt = mk(brain)
     turn = parked(ck, brain, "do the first thing")
     assert ck.submit("ls")["beside"]
     brain.go.set()                       # round 1 answers; round 2 is asked and waits again
@@ -549,7 +550,7 @@ def test_trap_1_a_follow_up_round_does_not_mark_what_a_line_beside_made_as_shown
 
 def test_trap_2_and_5_a_commit_is_refused_while_parked_and_the_end_of_a_line_beside_leaves_running_true(mk):
     brain = Waiting("b", [reply(say="ok")])
-    ck, rt = mk(brain)
+    ck, _rt = mk(brain)
     turn = parked(ck, brain)
     assert ck._running and ck._parked is not None and not ck._commit(lambda: None)
     ck.submit("ls")
@@ -561,9 +562,9 @@ def test_trap_2_and_5_a_commit_is_refused_while_parked_and_the_end_of_a_line_bes
 
 def test_trap_9_an_event_from_the_asking_thread_while_parked_carries_the_asking_turns_id(mk):
     brain = Waiting("b", [reply(say="ok")])
-    ck, rt = mk(brain)
+    ck, _rt = mk(brain)
     turn = parked(ck, brain)
-    asking = [e for e in ck.events() if e["type"] == "input"][0]["turn"]
+    asking = next(e for e in ck.events() if e["type"] == "input")["turn"]
     ck.submit("ls")
     seen = []
     t = threading.Thread(target=lambda: seen.append(ck._emit("status", text="from some other thread")), daemon=True)      # a thread that is no turn: the asking thread's case
@@ -576,7 +577,7 @@ def test_trap_9_an_event_from_the_asking_thread_while_parked_carries_the_asking_
 
 def test_trap_10_the_lock_is_taken_back_on_every_way_out_before_a_field_is_touched(mk):
     brain = Waiting("b", [BrainError("down")] * 3)
-    ck, rt = mk(brain)
+    ck, _rt = mk(brain)
     seen = []
     real = ck._check_cancel
     ck._check_cancel = lambda: (seen.append((ck._turn_lock.locked(), ck._parked is None, ck._turn_thread == threading.get_ident())), real())
@@ -587,7 +588,7 @@ def test_trap_10_the_lock_is_taken_back_on_every_way_out_before_a_field_is_touch
 
 
 def test_trap_11_a_cancel_with_no_line_running_does_not_cancel_the_next_one(mk):
-    ck, rt = mk()
+    ck, _rt = mk()
     assert ck.cancel() is False and ck.submit("ls")["ok"] and not ck.submit("ls")["cancelled"]
 
 
@@ -624,13 +625,13 @@ def test_two_threads_race_for_the_lock_while_a_turn_waits_and_every_line_is_take
 
 
 # ---- the list of fields -----------------------------------------------------------------------------------------------------------------
-SHARED = {"_beside_on", "_brain_calls", "_closed", "_held", "_held_named", "_held_talk", "_history", "_hits", "_idle", "_last_ui", "_net_q", "_qid", "_qseq", "_running", "_seq", "_talks", "_trace_timer",
+SHARED = {"_beside_on", "_brain_calls", "_closed", "_held", "_held_named", "_held_see", "_held_talk", "_history", "_hits", "_idle", "_last_ui", "_net_q", "_qid", "_qseq", "_running", "_seq", "_talks", "_trace_timer",
           "_ui_n", "_parked", "_turn_n"}      # what the cockpit keeps across turns: a line beside may leave it as it finds it (it never touches the held list or the question) or it is the turn's own to change
 
 
 def assigned():
     """The attributes that a method of Cockpit other than __init__ assigns on self."""
-    tree = ast.parse(open(C.__file__).read())
+    tree = ast.parse(Path(C.__file__).read_text())
     cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Cockpit")
     found = set()
     for fn in cls.body:
@@ -650,7 +651,7 @@ def test_every_field_that_a_method_assigns_is_a_turn_field_or_named_here_as_shar
 
 def test_a_line_beside_changes_no_field_the_list_misses_and_every_field_comes_back_as_it_was(mk):
     brain = Waiting("b", [reply(say="ok")])
-    ck, rt = mk(brain)
+    ck, _rt = mk(brain)
     seen = set()
     ck._turn_thread, ck._atts, ck._typed = threading.get_ident(), (Attachment("x", "text/plain", b"x"),), "typed before"
     ck._turn_lock.acquire()
@@ -681,7 +682,7 @@ def test_a_field_dropped_from_the_list_is_found_by_the_check_above(monkeypatch):
 def test_the_terminal_and_the_page_and_the_metrics_do_not_copy_the_rules_of_the_decision():
     root = os.path.join(os.path.dirname(__file__), "..", "tmk")
     for name in ("tui.py", "webui.py", "web/app.js", "metrics.py", "desktop.py"):
-        src = open(os.path.join(root, name)).read()
+        src = Path(root, name).read_text()
         assert not re.search(r"_BESIDE|_beside_why", src), name
 
 
@@ -758,12 +759,12 @@ def test_a_line_that_waited_for_a_quiet_read_and_finds_a_turn_waiting_for_a_brai
 
 
 def test_the_end_of_a_turn_is_told_before_its_lock_goes_so_a_newer_turn_never_has_its_start_undone(mk):
-    ck, rt = mk()
+    ck, _rt = mk()
     proxy = ck._turn_lock = LockProxy(ck)
     assert ck.submit("ls")["ok"] and ck.submit(":stats")["ok"]
     assert proxy.seen == [(True, False)] * 2                 # at each release: `_turn_over` set and `_running` false already
     brain = Waiting("b", [reply(say="ok")])
-    ck, rt = mk(brain)
+    ck, _rt = mk(brain)
     proxy = ck._turn_lock = LockProxy(ck)
     turn = parked(ck, brain)
     proxy.seen.clear()

@@ -39,12 +39,12 @@ line the user typed (never from a UI callback or a mini-app) that names the comm
 
 A text with line ends (#41, `_multi_line`) is one turn: local lines run one by one, anything else goes whole to a brain; it never meets a reflex, a fact or the trace.
 
-Lines beside a turn (#34). A brain takes seconds to minutes, so around `gate.ask` and nowhere else (`_waiting`, in `_attempt`) the turn is parked: it saves its
+Lines beside a turn (#34). A brain takes seconds to minutes, so around `gate.ask` and around the `wait` of a brain's `use` (`_pause`), and nowhere else (`_waiting`, in `_attempt`), the turn is parked: it saves its
 per-turn fields (`_TURN_FIELDS`, the one list), gives up the turn lock and takes both back when the answer, the failure or the cancel is there. Meanwhile a line that needs no
 brain may take the lock and run as an ordinary short turn with fields of its own, its events marked `beside: true` (what `_beside_why` allows: a kernel or grown command that leaves the
 folder alone, a reflex hit, a look that changes nothing; the front ends ask the same `beside_problem`). The turn that waits ends as it would have without them: the lines beside
 drop no held list and no question about a host, correct and learn nothing, and what they printed counts in the NEXT turn's trust, never in the waiting one's (it never showed it to its brain).
-The actions of an answer run with the lock held, as before: nothing runs beside them. `_running` stays true while parked; `_parked` says which of the two states it is."""
+The actions of an answer run with the lock held, as before: nothing runs beside them, except while a `use` waits. `_running` stays true while parked; `_parked` says which of the two states it is."""
 
 from __future__ import annotations
 
@@ -60,7 +60,7 @@ from dataclasses import replace
 from typing import NamedTuple
 
 from . import apps as appdefs
-from . import composer, dialect, introspect, packs, ui_schema, uifiles
+from . import appspec, composer, dialect, introspect, packs, ui_schema, uifiles
 from . import netaccess as NA
 from . import policy as P
 from .actions import TOOL_NAME, UI_KINDS, Action, parse_reply
@@ -280,6 +280,7 @@ If an action fails you get the exact error, and what already ran, which you must
 
 APP_ACTIONS = """ {"kind":"app","name":"tally","def":{...}}                  make or replace an app of the desktop (a window that is data) and open it; see Apps below. Only on a line the user typed
  {"kind":"app","name":"tally","set":{"window.h":700,"view.1.columns":24}}   change a part of an app: paths and new values (null takes a key out)
+ {"kind":"use","name":"tally","do":["[Pause] wait 1 | ~ paused"]}   work the window of an app the user named or you made: [Button] (field=v) {click ID} key {size WxH} wait S | text, ~ part, ! run CMD, fits. No | shows changes. A wrong line asks again by itself: no "more". What it would run, ask or open is named only
  {"kind":"remove_app","name":"tally"}                        remove an app, with its keys
  {"kind":"open_app","name":"tally"}                          open an app that is installed
  {"kind":"desk","set":{"keys":{"f6":"app:tally"}}}           change the function keys (f2 to f9: app:NAME, pin:NAME, none; null puts one back), the layout or what opens at start
@@ -449,6 +450,7 @@ class Cockpit:
         self._held = []                        # (action, trust, brain name) waiting for :approve
         self._held_talk = None                 # the conversation to tell how that went
         self._held_named = frozenset()         # the grown commands the user's line named when they were held: what :approve checks a change of them against
+        self._held_see = frozenset()           # the windows that turn could see: a held `use` finds its window again when it is approved
         self.access = None                     # tmk.netaccess.NetAccess (made by open_cockpit): what a brain may fetch and how the user changes it; None = as `net` alone
         self._asked_text = ""                  # what the last `_ask` gave the brains (a `?line` without its ?)
         self._net_q = None                     # the NetAccess Question waiting for the user's one word (taken at the next turn, like _held)
@@ -856,7 +858,7 @@ class Cockpit:
     def _waiting(self):
         """The turn waits for a brain: its fields are saved and the turn lock is let go, so a line that needs no brain may run beside it (`_turn_of`). They
         come back before anything else after the wait, however it ends (an answer, a failure, a cancel): the lock is taken again, which waits for a line
-        beside to end (milliseconds, and a cancel stops it), then the fields are put back. Only the call of the brain goes in here, never an action."""
+        beside to end (milliseconds, and a cancel stops it), then the fields are put back. Only the call of a brain, and the `wait` of a brain's `use`, go in here."""
         if self._turn_thread != threading.get_ident():      # no turn holds the lock here (a caller of `_ask` outside `_turn_of`): nothing to give up
             yield
             return
@@ -1043,6 +1045,7 @@ class Cockpit:
         self._held = [(a, trust, self._brain) for a in actions]
         self._held_talk = talk      # the conversation whose answer this is; None for a button's
         self._held_named = frozenset(self._named_by_user())     # what the user named when this was asked
+        self._held_see = self._see
         tools = self.runtime.tools()
         q = self._ask_user("A web page read in this request may have shaped it." if "a page was fetched in this turn" in self._causes
                            else f"Something from the web may have shaped it{f' ({self._causes[0]})' if self._causes else ''}.",
@@ -1613,7 +1616,7 @@ class Cockpit:
                 if not refused:
                     self._check_cancel()
                 if drawing:      # what was made stays, and no other brain is asked for the fix of a drawing
-                    self._status(f"{brain.name} could not be asked to fix how the window was drawn: the app stays as it is")
+                    self._status(f"{brain.name} could not be asked again about the window: the app stays as it is")
                     break
                 if refused:
                     raise _Refused(str(e)) from None
@@ -1640,12 +1643,12 @@ class Cockpit:
                 if repairs > REPAIRS:
                     if drawing:      # the app was made: the turn is done, and no other brain makes it again
                         fail = ""
-                        self._status(f"{brain.name} gave no valid fix of how the window was drawn: the app stays as it is")
+                        self._status(f"{brain.name} gave no valid answer about the window: the app stays as it is")
                     break
             elif more and rounds < ROUNDS:
                 rounds += 1
                 if drawing:
-                    self._status(f"{brain.name} is asked to fix how the window was drawn")
+                    self._status(f"{brain.name} is asked again about the window")
             else:
                 break
         self.router.record(brain, task, not first, round(time.monotonic() - t0, 3), f"repaired: {first}" if first and not fail else first)
@@ -2267,6 +2270,37 @@ class Cockpit:
             return f"; {at}: " + "; ".join(bad)
         return f"; {at}, it fits" if report else ""
 
+    def _do_use(self, name, do):
+        """The words of tests.spec worked on the window of an app this turn may see (`appspec.play_lines`). All expected lines right: one short line, no new round; a wrong
+        line asks for a round by itself. A line with no expected side is setup, unless none has one: then it shows what changed (400 characters) and asks for a round. State,
+        size and quiet reads are for real; a visible line, a question, an app to open or a close is named ("would: ..."), never made, also from the clock during a `wait`."""
+        if name not in self._seeing():
+            raise _Fail(f"use: no open window of {name} that you may use: the user's line must name the app, or you make it in this turn")
+        try:
+            with self._desk().using(name, self._cur, self._pause) as win:
+                before = uifiles.screen(win.frame()).split("\n")
+                right, of, wrong = appspec.play_lines(win, do, win.wait)
+                now = [x for x in uifiles.screen(win.frame()).split("\n") if x not in before]
+        except ValueError as e:
+            raise _Fail(f"use: {e}") from None
+        named, free = list(dict.fromkeys(appspec.did(win.named))), not of
+        parts = [*[f"{right} of {of} as expected"] * bool(of), *wrong, *[f"now: {' / '.join(now)[:400] or 'nothing changed'}"] * free,
+                 *[f"would: {', '.join(named)}"] * bool(named), *[f"waited {appspec.WAIT_MAX} s at most"] * win.cut]
+        if wrong or free or named:      # the answer quotes the window
+            self._read_window(win.trust, name)
+        self._again = self._again or bool(wrong or free)
+        text = f"use {name}: " + "; ".join(parts)
+        self._emit("output", trust=self._res, text=text, cmd="use", tokens=0, seconds=0)
+        return text
+
+    def _pause(self, seconds):
+        """A `use` waits while the desktop's clock runs: the turn lets go of the lock as for a brain, so the app's quiet reads go on. A cancel ends it (`seconds` 0: just look)."""
+        cancel = self._cancel
+        if seconds:
+            with self._waiting():
+                cancel.wait(seconds)
+        self._check_cancel()
+
     # ---- the windows as files (tmk/uifiles.py) ---------------------------------------------------------------------------------------
     def _seeing(self):
         """The windows a file read on this thread may show: the apps this typed line names or made, on the thread of a turn only (a callback, an app's own read,
@@ -2529,7 +2563,7 @@ class Cockpit:
         self._end_question()
         if not held:
             raise ValueError("nothing is waiting for approval")
-        talk = self._held_talk
+        talk, self._see = self._held_talk, self._held_see
         if talk is not None:
             talk.unfinished = UNFINISHED["cancelled"]      # true if a cancel ends this before the last action
         try:

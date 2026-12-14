@@ -753,7 +753,7 @@ class Instance:
         with self._lock:
             if not self.live(epoch):
                 return []
-            self._lower(trust)
+            self.lower(trust)
             if not isinstance(var, str) or not isinstance(text, str) or var not in self._into():
                 return []
             return self._stored(var, _cleaned(text), until)
@@ -764,7 +764,7 @@ class Instance:
         with self._lock:
             if not self.live(effect.epoch) or effect.kind != "request" or not isinstance(text, str):
                 return []
-            self._lower(trust)
+            self.lower(trust)
             text = _cleaned(text)
             if effect.into and effect.into not in self._into():
                 return []
@@ -784,7 +784,7 @@ class Instance:
         with self._lock:
             if not self.live(effect.epoch) or effect.kind != "request":
                 return []
-            self._lower(trust)
+            self.lower(trust)
             handler = self.defn.get("on", {}).get(effect.failed[0]) if effect.failed else None
             if handler is not None and len(handler.get("args", [])) == 1 + len(effect.failed[1]) and effect.failed[0] in _Check(self.defn).called():
                 return self._call(effect.failed[0], [_sentence(problem), *effect.failed[1]], "tick")
@@ -847,7 +847,7 @@ class Instance:
         with self._lock:
             if not self.live(epoch):
                 return
-            self._lower(trust)
+            self.lower(trust)
             self._show(why)
 
     def reset(self) -> None:
@@ -921,9 +921,11 @@ class Instance:
         if trust is not None:
             self.retrust(trust)
 
-    def _lower(self, trust):
-        if trust is not None:
-            self._low = min(self._low, trust)
+    def lower(self, trust):
+        """What touched the state is no more trusted than `trust` (the host's too: what a brain types in the window is its own text)."""
+        with self._lock:
+            if trust is not None:
+                self._low = min(self._low, trust)
 
     # -- running a handler
     def _into(self):

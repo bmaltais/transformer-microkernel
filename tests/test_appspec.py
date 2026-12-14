@@ -530,5 +530,23 @@ def test_tests_spec_opens_the_window_with_its_open_triggers_and_answers_fails_an
     count, problems = run_tests(defn, "<x> fail | 0\n<x> <y> | 0\n")
     assert (count, problems) == (2, ["tests.spec line 1: fail: no request waits to fail", "tests.spec line 2: <y>: no quiet read or request waits for an answer"])      # answered already
     count, problems = run_tests(defn, "nope | 0\n")
-    assert "is not a key of this app, [Button], (field=value), <answer>, {click ID}, {open ID}, {toggle ID}, {size 60x20}, tick, every or fail" in problems[0]
+    assert "is not a key of this app, [Button], (field=value), <answer>, {click ID}, {open ID}, {toggle ID}, {size 60x20}, wait SECONDS, tick, every or fail" in problems[0]
     assert run_tests(defn, "+ | ! ask n is 0\n")[1] == ["tests.spec line 1: expected the app to 'ask n is 0', it did nothing"]      # what a word did, not what opening did
+
+
+def test_wait_moves_the_sample_clock_and_has_ten_seconds_at_most():
+    defn = {"title": "T", "state": {"n": 0}, "tick": 250, "on": {"tick": {"do": [{"set": {"n": "=n + 1"}}]}},
+            "view": [{"type": "display", "text": "=str(n)"}, {"type": "text", "text": "a line of 19 chars"}]}
+    assert run_tests(defn, "wait 1 | 5\nwait 0.5 wait 0.5 | 5\nwait 2 | 9\nwait 10 | 41\n") == (4, [])      # the open runs the tick once: 1, then four a second
+    bad = run_tests(defn, "wait 0 | 1\nwait 11 | 1\nwait | 1\n{size 40x1} | fits\n")[1]
+    assert [p.split(": ", 2)[-1] for p in bad] == ["is wait SECONDS, from more than 0 to 10 (wait 1)"] * 3 + ["expected 'fits', got '1'"]      # `fits` is a word of `use` only
+
+
+def test_a_bar_inside_a_word_is_no_bar_and_two_buttons_of_one_name_are_told():
+    assert appspec._split("[A|B] wait 1") == ("[A|B] wait 1", "") and appspec._split("[A|B] | ~ x") == ("[A|B] ", "~ x") and appspec._split("(a=b|c) <x|y>|5") == ("(a=b|c) <x|y>", "5")
+    assert appspec._split("[Go] | ~ a|b") == ("[Go] ", "~ a|b") and appspec._split("[Go] | 3|4") == ("[Go] | 3", "4")      # as before: a bar of the text counts
+    go = {"label": "Go", "on_click": {"on": "go"}}
+    defn = {"title": "T", "state": {"n": 0}, "on": {"go": {"do": [{"set": {"n": "=n + 1"}}]}}, "view": [{"type": "display", "text": "=str(n)"}, {"type": "buttons", "items": [go, {**go, "label": "A|B"}]}]}
+    assert run_tests(defn, "[A|B] | 1\n[A|B] [A|B] | 2\n")[1] == []
+    defn["view"][1]["items"].append(go)
+    assert run_tests(defn, "[Go] | 1\n")[1] == ["tests.spec line 1: [Go]: there are 2 buttons with that name: a word cannot say which"]

@@ -10,7 +10,7 @@ load() reads a folder, compiles it and checks all of it: what the app does again
 writes nothing and runs nothing outside (the effects of a test are compared, never carried out). `[permissions] hosts` goes into the definition as `hosts`
 only when the app asks (`ask = true`): one that does not has no use for it. A test opens the app with its `at: open` triggers; its input words are [Button], (field=value),
 <answer> (to the last quiet read or request), {click ID} {open ID} {toggle ID} (a table row or a tree item, by its hidden id), {size 60x20} (the body of the window is that many columns and rows: `resized` runs),
-`fail` (the last request fails), `every` (the timers are due), `tick` and a key. A test sends no size unless it says so. The typed line `:app DIR` installs the result;
+`fail` (the last request fails), `every` (the timers are due), `tick`, `wait SECONDS` (the clock ticks that long) and a key. A test sends no size unless it says so. A brain's `use` fires the same words at an open window (`play_lines`), and has `fits` too. The typed line `:app DIR` installs the result;
 `python -m tmk.appspec DIR` only checks. The permissions are a reader's summary and an early answer: what a running app does is still judged line
 by line, with the real values, by `Gate.judge`."""
 
@@ -33,10 +33,11 @@ from .ui_schema import slots
 PARTS = {"state.toml": ("state",), "data.toml": ("data", "tick"), "handlers.toml": ("on", "keys", "triggers"), "view.toml": ("view",), "style.toml": ("icon", "window")}
 HOME = {key: file for file, keys in PARTS.items() for key in keys} | dict.fromkeys(("title", "about", "key", "hosts"), "app.toml")      # where a key is written
 NEEDED = ("app.toml", "view.toml", "tests.spec", "CHANGELOG.md")
-FILE_MAX, TESTS_MAX, TESTS_SECONDS = 2 * A.DEF_MAX, 200, 5.0
+FILE_MAX, TESTS_MAX, TESTS_SECONDS, WAIT_MAX = 2 * A.DEF_MAX, 200, 5.0, 10     # WAIT_MAX: seconds of `wait` in one word of a test, and in one `use`
 VERSION = re.compile(r"\d{1,6}(\.\d{1,6}){0,2}")
 FILLS = ("", "../" * 8, "a /")      # what a {slot} may turn into: nothing, a way up to the root, one word more
 MARKED = re.compile(r"(.*?)\|\s*([!~] .*)")      # `input | ! run a | b`: what is expected may hold a bar when it starts with ! or ~
+BRACKETED = re.compile(r"\[[^\]]*\]|\([^()]*\)|\{[^{}]*\}|<[^<>]*>")
 WORD = re.compile(r"\[([^\]\s][^\]]*)\]|\(([^()\s][^()]*)\)|<(|[^<>\s][^<>]*)>|\{([^{}\s][^{}]*)\}|(\S+)")      # [Button] (field=value; ...) <answer> {click ID} key
 ROW_ACTS = {"click": ("table", "tree"), "open": ("table",), "toggle": ("tree",)}      # {act ID}: what can be done, and to which blocks
 
@@ -239,8 +240,8 @@ def run_tests(defn, text) -> tuple:
         return 0, [f"tests.spec: needs 1 to {TESTS_MAX} lines of the form `input | expected`"]
     problems, end = [], time.thread_time() + TESTS_SECONDS
     for n, line in lines:
-        given, bar, expected = (m[1], "|", m[2]) if (m := MARKED.fullmatch(line)) else line.rpartition("|")
-        why = _test(defn, given, expected.strip(), end) if bar and expected.strip() else "is not `input | expected`"
+        given, expected = _split(line)
+        why = _test(defn, given, expected, end) if expected else "is not `input | expected`"
         if time.thread_time() > end:
             problems.append(f"tests.spec line {n}: the tests take more than {TESTS_SECONDS:g} seconds; use fewer or smaller ones")
             break
@@ -251,14 +252,31 @@ def run_tests(defn, text) -> tuple:
 
 def _test(defn, given, expected, end) -> str:
     data = {name: A.SOURCES[source] for name, source in A.bindings(defn).items()}
-    app = A.Instance("test", defn, clock=lambda: A._SAMPLE_NOW, checked=True, cap=end)
-    effects = app.start(data) + app.opened()
-    for m in WORD.finditer(given):
+    now = [A._SAMPLE_NOW]
+    app = A.Instance("test", defn, clock=lambda: now[0], checked=True, cap=end)
+    effects, why = _play(app, given, app.start(data) + app.opened(), lambda seconds: _later(app, data, now, seconds), data, end)
+    return why or _expect(app, effects, expected)
+
+
+def _later(app, data, now, seconds):
+    """`wait SECONDS` in a test: the sample clock moves and the tick runs as often as it falls in it (a timer is 5 minutes at least: none is due)."""
+    now[0] += seconds
+    tick = app.defn.get("tick")
+    return [e for _ in range(int(seconds * 1000 // tick) if tick else 0) for e in app.tick(data)]
+
+
+def _play(app, given, effects, wait, data=None, end=float("inf")):
+    """The words of `given` fired at `app` in order: (the effects of the last, why one failed). `data`: the sample readings of a test; None is an open window
+    (`play_lines`), which has no sample words (`<answer>`, `fail`, `tick`, `every` invent what the app got)."""
+    words = WORD.finditer(given)
+    for m in words:
         button, form, answer, row, key = m.groups()
         frame, why = app.frame(), ""
         if frame["error"] or time.thread_time() > end:
             break
-        if button:
+        if data is None and (answer is not None or key in ("tick", "every", "fail")):
+            why = "is for tests.spec only: it invents what the app got (an open window has a clock of its own: wait)"
+        elif button:
             effects, why = _click(app, frame, button)
         elif form:
             effects, why = _submit(app, frame, form)
@@ -269,8 +287,12 @@ def _test(defn, given, expected, end) -> str:
         elif answer is not None:
             read = next((e for e in reversed(effects) if e.kind in ("read", "request")), None)      # a quiet read, or a request
             effects, why = ((app.reply(read, answer, None) if read.kind == "request" else app.result(read.into, answer)), "") if read else ([], "no quiet read or request waits for an answer")
-        elif key in defn.get("keys", {}):      # (a key of the app comes first: the words below are longer than any key name, so none is ever one)
+        elif key in app.defn.get("keys", {}):      # (a key of the app comes first: the words below are longer than any key name, so none is ever one)
             effects = app.event(frame["rev"], key=key)
+        elif key == "wait":
+            word = next(words, None)
+            seconds = float(word[0]) if word and re.fullmatch(r"[0-9]{1,3}(\.[0-9]{1,3})?", word[0]) else 0.0
+            effects, why = (wait(seconds), "") if 0 < seconds <= WAIT_MAX else ([], f"is wait SECONDS, from more than 0 to {WAIT_MAX} (wait 1)")
         elif key == "tick":
             effects = app.tick(data)
         elif key == "every":
@@ -279,15 +301,31 @@ def _test(defn, given, expected, end) -> str:
             failed = next((e for e in reversed(effects) if e.kind == "request"), None)
             effects, why = (app.refused(failed, "sample problem", None), "") if failed else ([], "no request waits to fail")
         else:
-            why = "is not a key of this app, [Button], (field=value), <answer>, {click ID}, {open ID}, {toggle ID}, {size 60x20}, tick, every or fail"
+            why = "is not a key of this app, [Button], (field=value), <answer>, {click ID}, {open ID}, {toggle ID}, {size 60x20}, wait SECONDS, tick, every or fail"
         if why:
-            return f"{m[0]}: {why}"
+            return effects, f"{m[0]}: {why}"
+    return effects, ""
+
+
+def did(effects) -> list:
+    """What the effects of an app ask for, in words: `run CMD`, `ask TEXT` (a request to a brain is an ask), `open APP`, `close`, `read CMD`."""
+    return [f"{'ask' if e.kind == 'request' else e.kind} {e.text}".strip() for e in effects]
+
+
+def _broken(frame) -> str:
+    return f"the window shows the error: {frame['error']}" if frame["error"] else ""
+
+
+def _expect(app, effects, expected) -> str:
+    """"" when the window now, and the effects of the last word, are what the expected side says: `! run CMD`, `~ part of a text`, `fits` (in a `use`), or the main text."""
     frame = app.frame()
     if frame["error"]:
-        return f"the window shows the error: {frame['error']}"
+        return _broken(frame)
+    if expected == "fits" and hasattr(app, "fits"):      # (only the open window of a `use` knows: `_Using.fits`)
+        return app.fits()
     if expected.startswith("! "):
-        did = [f"{'ask' if e.kind == 'request' else e.kind} {e.text}".strip() for e in effects]
-        return "" if expected[2:].strip() in did else f"expected the app to {expected[2:].strip()!r}, it did {', '.join(map(repr, did)) or 'nothing'}"
+        done = did(effects)
+        return "" if expected[2:].strip() in done else f"expected the app to {expected[2:].strip()!r}, it did {', '.join(map(repr, done)) or 'nothing'}"
     texts = [b for b in frame["blocks"] if b["type"] in ("display", "text")]
     if expected.startswith("~ "):
         shown = [frame["title"], *(b[k] for b in texts for k in ("text", "sub") if b.get(k)), *(str(c) for b in frame["blocks"] if b["type"] == "table" for r in b["rows"] for c in r),
@@ -297,12 +335,31 @@ def _test(defn, given, expected, end) -> str:
     return "" if main == expected else f"expected {expected!r}, got {main!r}"
 
 
+def _split(line) -> tuple:
+    """(input, expected) of `input | expected`; expected is "" for an input with no bar."""
+    flat = BRACKETED.sub(lambda m: "_" * len(m[0]), line)      # a bar inside a word, as in [A|B], is no bar
+    i = m.end(1) if (m := MARKED.fullmatch(flat)) else flat.rfind("|")
+    return (line[:i], line[i + 1:].strip()) if i >= 0 else (line, "")
+
+
+def play_lines(app, lines, wait) -> tuple:
+    """`lines` (`input | expected`, or `input` alone: setup, or a look at what changed when no line has an expected side) worked on an open window: (lines right, lines with an
+    expected side, a sentence for each wrong one)."""
+    right, of, wrong = 0, 0, []
+    for n, line in enumerate(lines, 1):
+        given, expected = ("", "fits") if line.strip() == "fits" else _split(line)      # (a brain writes it alone)
+        effects, why = _play(app, given, [], wait)
+        why = why or (_expect(app, effects, expected) if expected else _broken(app.frame()))
+        right, of = right + bool(expected and not why), of + bool(expected)
+        wrong += [f"line {n}: {why}"] * bool(why)
+    return right, of, wrong
+
+
 def _click(app, frame, label):
-    for b in frame["blocks"]:
-        for n, item in enumerate(b["items"]) if b["type"] == "buttons" else ((None, b),) if b["type"] == "button" else ():
-            if item["label"] == label:
-                return app.event(frame["rev"], block=b["id"], item=n), ""
-    return [], "there is no such button in the window"
+    found = [(b, n) for b in frame["blocks"] for n, item in (enumerate(b["items"]) if b["type"] == "buttons" else [(None, b)] if b["type"] == "button" else []) if item["label"] == label]
+    if len(found) != 1:
+        return [], "there is no such button in the window" if not found else f"there are {len(found)} buttons with that name: a word cannot say which"
+    return app.event(frame["rev"], block=found[0][0]["id"], item=found[0][1]), ""
 
 
 def _size(app, text):

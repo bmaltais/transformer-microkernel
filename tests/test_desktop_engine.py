@@ -45,3 +45,22 @@ def test_a_quiet_wc_result_reaches_the_state_of_an_app_and_leaves_the_session_al
         assert too_big.text is not None and too_big.trust == Trust.LOCAL
     finally:
         ck.close()
+
+
+def test_a_use_reads_quietly_in_the_real_engine_and_names_the_line_that_would_remove_the_file(tmp_path):
+    from tmk import appspec
+    rt = Runtime(str(tmp_path / "state"))
+    ck = C.Cockpit(rt, FakeRouter([]), DirStore(tmp_path / "docs"))
+    try:
+        rt.write_file("/f", "one two\n")
+        desk = D.Desktop(ck, UILayer(rt.state, H), StyleLayer(rt.state, H), Sources(), monotonic=Clock(), thread=False)
+        ck.desktop = desk
+        desk.ui.put_app("w", {"title": "W", "state": {"out": ""}, "on": {"look": {"do": [{"run": "wc /f", "into": "out"}]}, "wipe": {"do": [{"run": "rm /f"}]}},
+                              "view": [{"type": "text", "text": "=out"}, {"type": "buttons", "items": [{"label": "Look", "on_click": {"on": "look"}}, {"label": "Wipe", "on_click": {"on": "wipe"}}]}]}, "user")
+        desk.open("w")
+        with desk.using("w", Trust.MODEL, lambda s: None) as win:
+            right, of, wrong = appspec.play_lines(win, ["[Look] | ~ /f", "[Wipe] | ! run rm /f"], win.wait)
+        assert (right, of, wrong) == (2, 2, []) and [str(e.text) for e in win.named] == ["rm /f"]      # read for real, the removal only named
+        assert rt.read_file("/f", 100) == b"one two\n"
+    finally:
+        ck.close()
