@@ -12,7 +12,7 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from test_cockpit import FakeBrain, FakeRouter
-from test_grown_cockpit import Tools
+from test_grown_cockpit import KERNEL, Tools, src
 
 from tmk import cockpit as C
 from tmk import grown
@@ -23,6 +23,7 @@ from tmk import userfs as U
 from tmk.kernel import KERNEL_BIN
 from tmk.runner import ENGINE
 from tmk.runtime import Runtime
+from tmk.shell import LiveShell, strip_echo
 from tmk.store import DirStore
 
 ABI = bytes(range(32))
@@ -231,6 +232,41 @@ def test_tools_that_changed_while_the_program_was_off_are_a_change_of_the_host(t
     assert "not kept any more" in again.restore([tool("a", "moved"), tool("b", "moved")])[2]     # the old lines are gone: said, nothing is touched
 
 
+def test_a_kill_after_the_journal_was_replaced_and_a_typed_tool_rebuilt_still_leaves_the_text_an_undo_needs(tmp_path):
+    """The journal is the new one plus a tool that a rebuild from /src added after it: not `pending.after`, so the swap is settled as never made.
+    The tool that left must still be kept for the change that records the difference."""
+    old, new, typed = tool("old"), tool("new"), tool("t")
+    h = hist(tmp_path, [old])
+    assert h.begin("brain:x", "evolved the tool old", [old], [new])
+    again = H.History(h._file.state, ABI)
+    assert again.start([new, typed]) == ""
+    c, got, why = again.restore([new, typed])
+    assert (c["who"], got, why) == ("host", [old], "") and again._doc["pending"] is None
+    assert H.History(h._file.state, ABI).restore([new, typed])[1] == [old]          # and it is on disk
+
+
+def test_the_oldest_change_is_not_dropped_for_a_swap_that_then_fails(tmp_path, monkeypatch):
+    monkeypatch.setattr(H, "MAX_ENTRY_BYTES", 1500)
+    j = [[tool("a", str(i) * 300)] for i in range(7)]
+    h = hist(tmp_path, j[0])
+    for i in range(1, 6):
+        made(h, j[i - 1], j[i])
+    kept = [c["n"] for c in h.changes()]
+    assert len(kept) == 2 and h.begin("user", "big", j[5], j[6]) and h.finish(False) is None
+    assert [c["n"] for c in h.changes()] == kept and h.restore(j[5], kept[0])[1] == j[kept[0] - 1]       # as before the swap, in memory and on disk
+    assert [c["n"] for c in H.History(h._file.state, ABI).changes()] == kept
+
+
+def test_the_kept_text_is_measured_as_it_is_written_to_the_file_with_its_escapes(tmp_path, monkeypatch):
+    monkeypatch.setattr(H, "MAX_ENTRY_BYTES", 4000)
+    j = [[tool("a", '"' * 400 + str(i))] for i in range(5)]       # every quote is escaped twice in the file: the text is about 4 times its length
+    h = hist(tmp_path, j[0])
+    for i in range(1, 5):
+        made(h, j[i - 1], j[i])
+    assert sum(len(json.dumps(t, ensure_ascii=False).encode()) for t in h._doc["entries"].values()) <= 4000
+    assert len(h.changes()) < 4 and h.restore(j[4])[1] == j[3]
+
+
 # ------------------------------------------------------------------ the cockpit
 class Journal(Tools):
     """The fake runtime of the grown-command tests with a history: its edits are changes, and the real Runtime.undo runs over a swap without an engine."""
@@ -242,6 +278,11 @@ class Journal(Tools):
         super().__init__(*names)
         self.history = history
         history.start(self.entries)
+
+    def _set(self, entries):
+        self.entries = entries
+        self.grown = {e["name"] for e in entries if "name" in e}      # a file saved with persist has a path, not a name
+        self.cmds = KERNEL | self.grown
 
     def _journal(self):
         return copy.deepcopy(self.entries)
@@ -310,17 +351,68 @@ def test_no_change_yet_is_said_in_plain_words(cockpit):
     assert ck.submit(":undo")["ok"] and said(ck)[-1] == "no change to take back"
 
 
+class Desk:
+    """The apps of a desktop as far as a rename reaches them: the `run` step of each, followed like the real desktop follows it (tmk/desktop.py)."""
+
+    def __init__(self, **runs):
+        self.runs = runs
+
+    def follow(self, follow):
+        gone = {}
+        for app in self.runs:
+            self.runs[app], dead = follow(self.runs[app])
+            for n in dead:
+                gone.setdefault(n, []).append(app)
+        return gone, []
+
+    def scrub(self, drawn):
+        pass
+
+    def shutdown(self):
+        pass
+
+
 def test_after_an_undo_pins_apps_and_reflexes_follow_a_rename_back(cockpit):
     ck, rt = cockpit("hi", "keep", layers=True)
+    ck.desktop = Desk(greet="hi -a")
     payload = {"title": "Hi", "blocks": [{"type": "button", "label": "go", "on_click": {"run": "hi -a"}}]}
     ck.store.put("/ui/greet.json", json.dumps(payload).encode())
     for _ in range(3):
         ck.reflexes.observe("say hi", ["ho"], "/", {"ho", "ls"})
         ck.reflexes.observe("keep going", ["keep"], "/", {"keep", "ls"})
     assert ck.submit(":mv-cmd hi ho")["ok"] and json.loads(ck.store.get("/ui/greet.json"))["blocks"][0]["on_click"] == {"run": "ho -a"}
+    assert ck.desktop.runs == {"greet": "ho -a"}
     assert ck.submit(":undo")["ok"] and [e["name"] for e in rt.entries] == ["hi", "keep"]
     assert json.loads(ck.store.get("/ui/greet.json"))["blocks"][0]["on_click"] == {"run": "hi -a"}      # the pin runs hi again
+    assert ck.desktop.runs == {"greet": "hi -a"}                                                          # so does the run step of an app
     assert [r.line for r in ck.reflexes.list()] == ["keep going"]                                         # a reflex that ran a changed tool is gone
+
+
+def test_an_undo_keeps_each_file_saved_with_persist_by_count_so_the_newest_content_of_a_path_wins(cockpit):
+    ck, rt = cockpit("a")
+    for data in ("01", "02", "01"):
+        rt._set([*rt.entries, {"kind": "wfs", "path": "/p", "data": data}])
+        assert rt.history.record(rt.entries, "user", "ran persist") is None
+    assert ck.submit(":undo")["ok"] and [e["data"] for e in rt.entries if e["kind"] == "wfs"] == ["01", "02", "01"]       # the third is not dropped
+    assert ck.submit(":undo 1")["ok"] and [e["data"] for e in rt.entries if e["kind"] == "wfs"] == ["01", "02", "01"] and "stays" in said(ck)[-1]
+
+
+def test_the_reason_of_an_undo_fits_the_manifest(cockpit):
+    ck, rt = cockpit("a", "b")
+    assert rt.edit_tools([("remove", "a")], reason="x" * 200)["ok"]
+    swaps, real_swap = [], rt._swap
+    rt._swap = lambda *a, **k: swaps.append(a) or real_swap(*a, **k)
+    assert ck.submit(":undo")["ok"] and len(swaps[0][2]) == 200 and swaps[0][2].startswith("took back change 1: xxx")
+
+
+def test_after_an_undo_the_pins_that_run_a_command_that_is_gone_are_named(cockpit):
+    ck, rt = cockpit("keep", layers=True)
+    rt._set([*rt.entries, {"kind": "tas", "name": "x", "source": src("x")}])
+    assert rt.history.record(rt.entries, "user", "built the tool x") is None
+    ck.store.put("/ui/greet.json", json.dumps({"title": "Hi", "blocks": [{"type": "button", "label": "go", "on_click": {"run": "x -a"}}]}).encode())
+    assert ck.submit(":mv-cmd x y")["ok"] and json.loads(ck.store.get("/ui/greet.json"))["blocks"][0]["on_click"] == {"run": "y -a"}
+    assert ck.submit(":undo 1")["ok"] and [e["name"] for e in rt.entries] == ["keep"]
+    assert "pinned UIs that still run y, which is deleted: greet" in said(ck)[-1]       # y is gone, and so is x that it was renamed from: the pin is named
 
 
 # ------------------------------------------------------------------ the real engine
@@ -338,6 +430,15 @@ class Killed(BaseException):
 def _bytes(r, *names):
     """The journal file of the tools (and the files of the weights, when asked): what an undo must give back."""
     return [read(os.path.join(r.state.code_dir, f)) if os.path.exists(os.path.join(r.state.code_dir, f)) else b"" for f in ("ext_tools.json", *names)]
+
+
+def _weights(r, path):
+    """What a path holds in the weights themselves (a cold engine on microkernel.bin: the file system of the user does not answer)."""
+    cold = LiveShell(os.path.join(r.state.code_dir, "microkernel.bin"), os.path.join(r.state.code_dir, "microkernel.txt"))
+    try:
+        return strip_echo(cold.run(f"cat {path}")["stdout"])
+    finally:
+        cold.close()
 
 
 def _crash(r):
@@ -464,6 +565,10 @@ def test_a_typed_tas_and_a_persist_are_recorded_and_a_tool_typed_twice_comes_bac
         got = r.undo()
         assert got["ok"] and "stays" in got["text"] and _bytes(r) == saved and r.run("cat /p.txt")["text"] == "hello\n"      # the file is not lost
         assert r.undo()["error"] == "no change to take back" and before != saved
+        for text in ("v1", "v2", "v1"):                                          # the same content twice: the third persist is the one that wins
+            r.write_file("/q.txt", text)
+            assert "TMKW1" in r.run("persist /q.txt")["text"]
+        assert r.undo()["ok"] and _weights(r, "/q.txt") == "v1\n"                # what the weights hold, not only the journal
 
 
 @real

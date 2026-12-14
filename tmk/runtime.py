@@ -36,6 +36,7 @@ from .evolve import EvolvingShell, LiveKernel, dry_run_ok, resplice_live
 from .history import NAME as HISTORY_NAME
 from .history import History, bare, digest
 from .kernel import BASE_HELP, BUILD, FCAP, KERNEL_TXT, ROOT, builtin_names, ksyms_path
+from .manifest import TEXT_MAX
 from .selfcheck import RESERVED
 from .session import changes_state
 from .shell import missing_commands, sanitize, strip_echo
@@ -858,13 +859,21 @@ class Runtime:
             if c is None:
                 return {"ok": False, "error": why, "text": "", "edits": []}
             gone = [x for x in reversed(self.history.changes()) if x["n"] >= c["n"] and not x["undone"]]
-            files = [e for e in journal if e.get("kind") == "wfs" and digest(e) not in map(digest, new)]
+            room, files = collections.Counter(map(digest, new)), []
+            for e in journal:      # by count: of the same file saved three times, the copies the restored list has stay, and the rest (the newest) are kept
+                if room[digest(e)]:
+                    room[digest(e)] -= 1
+                elif e.get("kind") == "wfs":
+                    files.append(e)
             new += files      # a file saved with persist stays: dropping it from the weights would lose it (the cold check refuses that too)
-            swap = self._swap(new, by, f"took back change {c['n']}: {c['why']}", undo=c["n"])
+            swap = self._swap(new, by, f"took back change {c['n']}: {c['why']}"[:TEXT_MAX], undo=c["n"])
             if not swap["ok"]:
                 return {"ok": False, "error": f"change {c['n']} could not be taken back ({swap['error']}); the tools are as they were", "text": "", "edits": []}
             was, now = ({e["name"]: digest(e) for e in reversed(j) if "name" in e} for j in (journal, new))
-            edits = [("rename", b, a) for x in gone for a, b in reversed(x["renamed"])] + [("remove", k) for k in was if k not in now]
+            back, names = [("rename", b, a) for x in gone for a, b in reversed(x["renamed"])], list(was)
+            for _, b, a in back:
+                names = [a if n == b else n for n in names]      # a tool built and renamed since is gone under its first name: the pins that ran it are told
+            edits = back + [("remove", k) for k in names if k not in now]
             return {"ok": True, "error": "", "text": "\n".join(f"took back change {x['n']}: {x['why']}" for x in gone) + (" (a file saved with persist stays)" if files else ""),
                     "edits": edits + [("build", k) for k in was if k in now and was[k] != now[k]]}
 

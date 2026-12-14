@@ -94,21 +94,28 @@ class History:
             done = p["after"] == [digest(e) for e in journal]
             if done and (c := p.get("change")):
                 say = f"{', '.join(c['tools'])}: change {c['n']} was installed but the program stopped before it was finished; :undo takes it back"
-            self.finish(done)
+            self._settle(done)
+        changed = bool(p)
         if d["head"] is None:
             d["head"] = [digest(e) for e in journal]      # a new history starts from the tools there are
         else:
-            self.record(journal, "host", "the tools changed while the program was not running")
+            changed = self._record(journal, "host", "the tools changed while the program was not running") or changed
+        if changed:
+            self._save()      # once, after the record: no text is trimmed before the change that needs it is in the list
         return say
+
+    def _record(self, journal, who, why):
+        """Add the change from `head` to the journal, in memory. True when there was one."""
+        d, now = self._doc, [digest(e) for e in journal]
+        if now == d["head"]:
+            return False
+        d["changes"].append(self._change(who, why, d["head"], journal, self._pool(journal)))
+        d["head"] = now
+        return True
 
     def record(self, journal, who, why):
         """The journal changed by itself (a build, a typed `tas` or `persist`): add the change from `head` to it. An error text, or None."""
-        d, now = self._doc, [digest(e) for e in journal]
-        if now == d["head"]:
-            return None
-        d["changes"].append(self._change(who, why, d["head"], journal, self._pool(journal)))
-        d["head"] = now
-        return self._save()
+        return self._save() if self._record(journal, who, why) else None
 
     def begin(self, who, why, current, new, undo=None, renamed=()):
         """Write ahead a swap from journal `current` to journal `new` (an undo of change `undo`: `new` is its list). The number of the change,
@@ -121,13 +128,12 @@ class History:
             d["pending"] = {"after": after, "change": self._change(who, why, d["head"], new, self._pool(current), renamed)}
         else:
             d["pending"] = {"after": after, "undo": undo}
-        if self._save():
+        if self._save(keep=True):
             d["pending"] = None
             return None
         return undo or d["pending"]["change"]["n"]
 
-    def finish(self, done):
-        """The pending swap is in force (`done`) or it never happened. An error text when the file cannot be written (the next start settles it)."""
+    def _settle(self, done):
         d = self._doc
         p, d["pending"] = d["pending"], None
         if done:
@@ -137,6 +143,10 @@ class History:
                     c["undone"] = c["undone"] or c["n"] >= p["undo"]
             else:
                 d["changes"].append(p["change"])
+
+    def finish(self, done):
+        """The pending swap is in force (`done`) or it never happened. An error text when the file cannot be written (the next start settles it)."""
+        self._settle(done)
         return self._save()
 
     def _change(self, who, why, before, after, pool, renamed=()):
@@ -150,16 +160,18 @@ class History:
         return {"n": n, "time": int(time.time()), "who": who, "why": why[:200], "tools": [t for t in tools if t], "web": any(e.get("web") for e in new),
                 "undone": False, "renamed": [list(p) for p in renamed], "before": before}
 
-    def _save(self):
-        """None, or what went wrong writing the file. Trims first: the oldest change goes while the kept text is too big, and the text that
-        no change needs goes with it."""
+    def _save(self, keep=False):
+        """None, or what went wrong writing the file. Trims first: the oldest change goes while the kept text, as the file holds it, is too big,
+        and the text that no change needs goes with it. `keep`: a swap is under way and may still fail, so only the copy that is written is trimmed."""
         d = self._doc
+        if keep:
+            d = {**d, "changes": list(d["changes"]), "entries": dict(d["entries"])}
         del d["changes"][:-MAX_CHANGES]
         while True:
             p, head = d["pending"], set(d["head"] or ())
             need = {x for c in (*d["changes"], *([p["change"]] if p and "change" in p else [])) if not c["undone"] for x in c["before"]}
             d["entries"] = {k: v for k, v in d["entries"].items() if k in need and k not in head & set(p["after"] if p else head)}
-            if sum(map(len, d["entries"].values())) <= MAX_ENTRY_BYTES or len(d["changes"]) < 2:
+            if sum(len(json.dumps(v, ensure_ascii=False).encode()) for v in d["entries"].values()) <= MAX_ENTRY_BYTES or len(d["changes"]) < 2:
                 break
             del d["changes"][0]
         try:
