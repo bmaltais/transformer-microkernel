@@ -30,6 +30,8 @@ stepn = 0
 # the board on screen is not the one the app wants: the first frame that comes is shown at once
 stale = true
 note = ""
+# spaces before every row of the board
+indent = ""
 # scratch, with the last answer of the tool
 raw = ""
 lines = []

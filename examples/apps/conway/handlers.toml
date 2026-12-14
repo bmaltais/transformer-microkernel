@@ -41,6 +41,8 @@ do = [
     # a start begins at generation 0; a `say` text then stands still for about 2 seconds
     { set = { gen = '=-1 if mode != "" else gen', hold = '=8 if mode == "say" else hold', mode = "", note = "", out = 0 } },
     { set = { q = "=q + slice(lines, 1, n - 1)", st1 = "=slice(lines[n - 1], 0, 200)", st2 = "=slice(lines[n - 1], 200)" } },
+    # the board as wide as the tool made it (the first number of "60x40:letters"), in the middle of the window
+    { set = { indent = '=pad("", max(0, (cols - if_none(num(get(split(st1, "x"), 0, "")), cols)) // 2))' } },
     # the board on screen is old: show the first frame now, not at the next tick
     { set = { cur = "=q[0] if stale else cur", q = "=slice(q, 1) if stale else q", gen = "=gen + 1 if stale else gen", stale = false } },
   ] },

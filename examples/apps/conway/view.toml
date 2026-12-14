@@ -1,6 +1,6 @@
 # What the window shows. The board is one text block of half blocks: a letter a-p of the tool is a block of 2 x 2 cells, and here it becomes 2 characters,
 # each one cell wide and two cells high (space, upper half, lower half, full block). A character is about twice as high as wide, so the cells look square, and
-# a text of block elements only is drawn with its lines touching. "/" ends a row.
+# a text of block elements only is drawn with its lines touching. "/" ends a row. `indent` is spaces that put a board narrower than the window in the middle.
 
 [[view]]
 type = "text"
@@ -10,7 +10,7 @@ text = '=note if note != "" else "gen " + str(max(gen, 0)) + "  live " + str(if_
 [[view]]
 type = "text"
 tone = "accent"
-text = '=replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(slice(cur, 5), "a", "  "), "b", "▀ "), "c", " ▀"), "d", "▀▀"), "e", "▄ "), "f", "█ "), "g", "▄▀"), "h", "█▀"), "i", " ▄"), "j", "▀▄"), "k", " █"), "l", "▀█"), "m", "▄▄"), "n", "█▄"), "o", "▄█"), "p", "██"), "/", "\n")'
+text = '=indent + replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(slice(cur, 5), "a", "  "), "b", "▀ "), "c", " ▀"), "d", "▀▀"), "e", "▄ "), "f", "█ "), "g", "▄▀"), "h", "█▀"), "i", " ▄"), "j", "▀▄"), "k", " █"), "l", "▀█"), "m", "▄▄"), "n", "█▄"), "o", "▄█"), "p", "██"), "/", "\n" + indent)'
 
 [[view]]
 type = "buttons"
