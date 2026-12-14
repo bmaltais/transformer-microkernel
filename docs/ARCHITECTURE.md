@@ -697,8 +697,9 @@ brain is asked, when what it prints on the cases has fewer than two different no
 a new tool needs two examples with different outputs, and a brain sees the first only. Only the winner reaches the live session, through
 `swap_tools`, and only if the tools did not change meanwhile. The swap is a change of `history.tmk` (see below).
 An exception in the live check is a failed check and the old version is put back (an undo of that change, by `host`).
-A candidate that fails says why (`build`, `output`, `benchmark`, `brain`). `:devolve` finds, in `history.tmk`, the newest change by a brain that installed the entry the tool has now (the kernel runs the first splice of a name). When it is the
-newest change it is taken back; else only that tool goes back to the entry it had, in place, as a change of its own that `:undo` takes back. A file made before `history.tmk` loads, its rounds are listed and its promotions cannot be put back. Evo never touches
+A candidate that fails says why (`build`, `output`, `benchmark`, `brain`). `:devolve` finds, in `history.tmk`, the newest change that evo made (`who` is `brain:NAME` and `why` is exactly the text its install writes, "evolved the tool NAME" or "wrote the tool NAME") after which the tool has the entry it has now (the kernel runs
+the first splice of a name). Only that tool goes back to the entry that left, in place (or is dropped when the change made it), as a change of its own that `:undo` takes back, and the newest change gets no other way; repeating it goes one version further back. A change by a brain that
+built or renamed a tool is not an evolution and `:devolve` leaves it. A file of `evo.tmk` made before `history.tmk` is set aside like any file the program cannot read. Evo never touches
 a tool that came from a pack, a base command or an entry without its source, or a tool built from web text (journal tag `web`). A policy without
 `build` refuses `:evolve` and `:compile` before any brain is asked. A trace case that read a web-labelled file, or came from a turn that web
 text shaped, is left out. The candidates are built as `brain:NAME` with the usage of the tool they replace, and the swap says who made it in the
@@ -708,10 +709,10 @@ changelog of `user-code.tmk` (`brain:NAME`, `user` for `:undo` and `:devolve`, `
 change that is not taken back, or `head`. Everything that changes the journal is recorded, so the chain has no hole: `Runtime._swap` (after the new tools passed the cold check and before any file of
 `code/` changes; a write that fails refuses the swap), `build` and a typed `tas` or `persist` (after the splice; a kill in between loses only an undo, which `:rm-cmd` gives), and at each start
 whatever the journal differs by (a kill after a splice, tools moved onto a new base kernel). At every start a swap in flight is settled against the journal: it is the list the change leads to
-(done, and the user is told once), else it never happened. `:undo` puts back the whole list before the newest change not taken back, or before change N, in one swap, and marks that change and
+(done, and the user is told once), else it never happened; the settling and the record of a difference are written once, so no text is dropped before the change that needs it. `:undo` puts back the whole list before the newest change not taken back, or before change N, in one swap, and marks that change and
 every newer one; nothing is searched for or merged, and it refuses, touching nothing, when a line of that list was not kept. The list is checked cold like any swap, but what it holds twice or in
 another kind was in force once, so it stays. A line comes back as it was, tag and all: a tool that web text shaped stays `web`. A file saved with `persist` stays in the weights (taking it out
-would lose it). After an undo the cockpit does what it does after an edit: a rename goes back for pins, drawn UIs and apps, and reflexes that run a changed tool are dropped. `:history` lists who,
+would lose it); of one file saved several times, the copies the restored list holds stay and the newer ones are kept, so the newest content of a path still wins. The kept text is measured as the file holds it, escapes included, and a swap that then fails drops no change. After an undo the cockpit does what it does after an edit: a rename goes back for pins, drawn UIs and apps, reflexes that run a changed tool are dropped, and the pins and apps that run a command that is gone (a tool built and renamed since) are named. The reason it writes is cut to the 200 characters of a changelog line. `:history` lists who,
 what and why, never a source.
 
 `swap_tools` accepts a name or a persisted path that the current journal already holds twice (the first splice of a name and the last persist
