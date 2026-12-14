@@ -3,11 +3,13 @@ file holds keys of that definition under their own names, and `apps.validate_app
 
   app.toml       [app] name, version, summary (`about`), title, key?; [permissions] host?, ask?, read?, write?, tools?, hosts?
   view.toml      [[view]], one per block        state.toml?  [state]       data.toml?  tick, [data]
-  handlers.toml? [on.NAME], [keys]              style.toml?  icon, [window]
+  handlers.toml? [on.NAME], [keys], [[triggers]]   style.toml?  icon, [window]
   tests.spec     `input | expected` lines, each on a fresh app               CHANGELOG.md  "## VERSION", the newest first
 
 load() reads a folder, compiles it and checks all of it: what the app does against what it says it needs, that against the policy, and its tests. It
-writes nothing and runs nothing outside (the effects of a test are compared, never carried out). The typed line `:app DIR` installs the result;
+writes nothing and runs nothing outside (the effects of a test are compared, never carried out). `[permissions] hosts` goes into the definition as `hosts`
+(always: a folder that names no host fetches nothing). A test opens the app with its `at: open` triggers; its input words are [Button], (field=value),
+<answer> (to the last quiet read or request), `fail` (the last request fails), `every` (the timers are due), `tick` and a key. The typed line `:app DIR` installs the result;
 `python -m tmk.appspec DIR` only checks. The permissions are a reader's summary and an early answer: what a running app does is still judged line
 by line, with the real values, by `Gate.judge`."""
 
@@ -27,8 +29,8 @@ from . import policy as P
 from .netaccess import MAX_APP_HOSTS, clean_host
 from .ui_schema import slots
 
-PARTS = {"state.toml": ("state",), "data.toml": ("data", "tick"), "handlers.toml": ("on", "keys"), "view.toml": ("view",), "style.toml": ("icon", "window")}
-HOME = {key: file for file, keys in PARTS.items() for key in keys} | dict.fromkeys(("title", "about", "key"), "app.toml")      # where a key is written
+PARTS = {"state.toml": ("state",), "data.toml": ("data", "tick"), "handlers.toml": ("on", "keys", "triggers"), "view.toml": ("view",), "style.toml": ("icon", "window")}
+HOME = {key: file for file, keys in PARTS.items() for key in keys} | dict.fromkeys(("title", "about", "key", "hosts"), "app.toml")      # where a key is written
 NEEDED = ("app.toml", "view.toml", "tests.spec", "CHANGELOG.md")
 FILE_MAX, TESTS_MAX, TESTS_SECONDS = 2 * A.DEF_MAX, 200, 5.0
 VERSION = re.compile(r"\d{1,6}(\.\d{1,6}){0,2}")
@@ -66,7 +68,7 @@ def load(folder, policy, writers=(), host_problem=None) -> Spec:
     if extra := sorted(f for f in there if f.endswith(".toml") and f != "app.toml" and f not in PARTS):
         raise SpecError(f"{extra[0]}: not a file of an app; the files are app.toml, {', '.join(PARTS)}")
     app, permissions = _manifest(folder)
-    definition = {"title": app["title"], "about": app["summary"], **({"key": app["key"]} if "key" in app else {})}
+    definition = {"title": app["title"], "about": app["summary"], **({"key": app["key"]} if "key" in app else {}), "hosts": list(permissions["hosts"])}
     for file, keys in PARTS.items():
         if file in NEEDED or file in there:
             part = _table(file, _toml(folder, file), keys)
@@ -187,6 +189,10 @@ def _permitted(defn, asked, policy, writers=(), host_problem=None) -> list:
                 problems.append(f"{where}: it asks a brain; say ask = true under [permissions] in app.toml")
             elif "run" in step and (why := _line_problem(wants, step, tuple(asked["tools"]), tuple(writers))):
                 problems.append(f"{where}: {step['run']!r}: {why}")
+            for n, path in enumerate(step.get("attach", ())):      # a file a brain reads is a file `cat` reads; a computed path is any a {slot} could be, after the /
+                computed = A.is_expr(path)
+                if why := _line_problem(wants, {"run": "cat /{path}" if computed else "cat {path}"}, (), (), FILLS if computed else (path,)):
+                    problems.append(f"{where}.attach[{n}]: {path!r}: {why}")
     both = policy.narrow(wants)
     for k in ("read", "write"):
         if getattr(both, k) != getattr(wants, k):
@@ -199,9 +205,9 @@ def _permitted(defn, asked, policy, writers=(), host_problem=None) -> list:
     return problems
 
 
-def _line_problem(wants, step, tools, writers=()) -> str:
+def _line_problem(wants, step, tools, writers=(), fills=FILLS) -> str:
     lines = []
-    for fill in FILLS:
+    for fill in fills:
         line = step["run"]
         for slot in slots(line):
             line = line.replace(f"{{{slot}}}", fill)
@@ -243,7 +249,7 @@ def run_tests(defn, text) -> tuple:
 def _test(defn, given, expected, end) -> str:
     data = {name: A.SOURCES[source] for name, source in A.bindings(defn).items()}
     app = A.Instance("test", defn, clock=lambda: A._SAMPLE_NOW, checked=True, cap=end)
-    effects = app.start(data)
+    effects = app.start(data) + app.opened()
     for m in WORD.finditer(given):
         button, form, answer, key = m.groups()
         frame, why = app.frame(), ""
@@ -254,21 +260,26 @@ def _test(defn, given, expected, end) -> str:
         elif form:
             effects, why = _submit(app, frame, form)
         elif answer is not None:
-            read = next((e for e in reversed(effects) if e.kind in ("read", "ask") and e.into), None)      # a quiet read, or an ask with into
-            effects, why = (app.result(read.into, answer), "") if read else ([], "no quiet read or ask with into waits for an answer")
-        elif key in defn.get("keys", {}):
+            read = next((e for e in reversed(effects) if e.kind in ("read", "request")), None)      # a quiet read, or a request
+            effects, why = ((app.reply(read, answer, None) if read.kind == "request" else app.result(read.into, answer)), "") if read else ([], "no quiet read or request waits for an answer")
+        elif key in defn.get("keys", {}):      # (a key of the app comes first: the words below are longer than any key name, so none is ever one)
             effects = app.event(frame["rev"], key=key)
         elif key == "tick":
             effects = app.tick(data)
+        elif key == "every":
+            effects = [e for n, _ in app.timers() for e in app.timer(n)]
+        elif key == "fail":
+            failed = next((e for e in reversed(effects) if e.kind == "request"), None)
+            effects, why = (app.refused(failed, "sample problem", None), "") if failed else ([], "no request waits to fail")
         else:
-            why = "is not a key of this app, [Button], (field=value), <answer> or tick"
+            why = "is not a key of this app, [Button], (field=value), <answer>, tick, every or fail"
         if why:
             return f"{m[0]}: {why}"
     frame = app.frame()
     if frame["error"]:
         return f"the window shows the error: {frame['error']}"
     if expected.startswith("! "):
-        did = [f"{e.kind} {e.text}".strip() for e in effects]
+        did = [f"{'ask' if e.kind == 'request' else e.kind} {e.text}".strip() for e in effects]
         return "" if expected[2:].strip() in did else f"expected the app to {expected[2:].strip()!r}, it did {', '.join(map(repr, did)) or 'nothing'}"
     texts = [b for b in frame["blocks"] if b["type"] in ("display", "text")]
     if expected.startswith("~ "):

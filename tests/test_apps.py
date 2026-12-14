@@ -118,8 +118,8 @@ def with_(**kw):
     (with_(on={"x": {"do": [{"run": "ls", "into": "zzz"}]}}), "not a state variable"), (with_(on={"x": {"do": [{"open": "Bad Name"}]}}), "app name"),
     (with_(on={"x": {"do": [{"ask": "q", "into": "zzz"}]}}), "not a state variable"), (with_(on={"x": {"do": [{"ask": "q", "into": 5}]}}), "not a state variable"),
     (with_(on={"x": {"do": [{"ask": "q", "into": "name", "more": 1}]}}), "unknown key"),
-    (with_(on={"tick": {"do": [{"ask": "q", "into": "name"}]}}), "not allowed in a clock handler"), (with_(on={"start": {"do": [{"ask": "q", "into": "name"}]}}), "not allowed in a clock handler"),
-    (with_(on={"ready": {"do": [{"ask": "q", "into": "name"}]}}), "not allowed in a ready handler"),
+    (with_(on={"ready": {"do": [{"ask": "q"}]}}), "ask without into or reply is not allowed in a ready handler"),
+    (with_(on={"ready": {"do": [{"ask": "q", "into": "name", "bogus": 1}]}}), "unknown key 'bogus'"),
     (with_(data={"c": "host.cpu"}, on={"x": {"do": [{"ask": "why", "into": "name"}]}}), "cannot ask a brain"),
     (with_(on={"x": {"do": [{"close": False}]}}), "close is true"), (with_(on={"tick": {"args": ["a"], "do": []}}), "tick takes no arguments"),
     (with_(on={"tick": {"do": [{"run": "ls"}]}}), "not allowed in a clock handler"), (with_(on={"tick": {"do": [{"ask": "hi"}]}}), "not allowed in a clock handler"),
@@ -1005,14 +1005,14 @@ def test_an_ask_with_into_is_a_question_of_its_own_whose_answer_comes_back_like_
     inst = Instance("x", validate_app(d), trust=apps.Trust.LOCAL)
     assert trial(d) == [] and inst._into() == {"note"}
     asks = inst.event(0, key="g")
-    assert asks == [Effect("ask", "what is 0", "note"), Effect("ask", "visible")] and [fx.into for fx in asks] == ["note", ""]
+    assert asks == [Effect("request", "what is 0", "note"), Effect("ask", "visible")] and [fx.into for fx in asks] == ["note", ""]
     assert inst.result("note", "sunny\x1b", asks[0].epoch, apps.Trust.WEB) == [] and inst.state == {"note": "sunny\x1b"[:5], "n": 1}      # stored cleaned, ready ran
     assert inst.trust == apps.Trust.WEB
     assert inst.result("n", "x") == [] and inst.state["n"] == 1                       # not an `into` variable
     bad = app(state={"note": ""}, on={"go": {"do": [{"ask": "q", "into": "note"}]}, "ready": {"do": [{"set": {"note": "=1 / 0"}}]}}, keys={"g": ["go"]}, view=[{"type": "text", "text": "=note"}])
     assert any("result of note" in p for p in trial(bad))                                 # a handler `ready` that cannot read the answer is found by the trial
     many = Instance("x", validate_app(app(state={"note": ""}, on={"go": {"do": [{"ask": "q", "into": "note"}] * 9}}, keys={"g": ["go"]})))
-    assert many.event(0, key="g") == [] and "at most 8 effects" in many.frame()["error"]      # an ask with into is paid for like any effect
+    assert many.event(0, key="g") == [] and "at most 8 effects" in many.frame()["error"]      # a request is paid for like any effect
 
 
 def test_what_was_asked_for_before_a_replace_a_reset_a_forget_or_a_close_is_not_taken():
@@ -1291,3 +1291,364 @@ def test_a_trial_draws_a_frame_that_ran_out_of_cpu_time_once_more_and_never_give
     late += [1] * 4                                                 # every look is late: the reason is said
     got = trial(d)
     assert got and all("takes too long" in p for p in got)
+
+
+# ---- #68: a request from any handler and from a trigger; replies, failures, timers and conditions ---------------------------------------------
+
+def asker(**kw):
+    """An app that asks from a key and takes the reply and the failure in handlers of its own: values it carries are those of the moment of the request."""
+    d = app(state={"city": "Rome", "note": "", "bad": "", "n": 0},
+            on={"go": {"do": [{"ask": "weather {city}\nplease", "reply": {"on": "got", "with": ["=city"]}, "failed": {"on": "oops", "with": ["=city"]}}]},
+                "got": {"args": ["text", "where"], "do": [{"set": {"note": "=where + ': ' + text"}}]},
+                "oops": {"args": ["why", "where"], "do": [{"set": {"bad": "=why + ' (' + where + ')'"}}]}},
+            keys={"g": ["go"]}, view=[{"type": "display", "text": "=note", "sub": "=bad"}])
+    return {**d, **kw}
+
+
+def test_a_request_is_made_from_a_key_with_its_text_and_the_values_of_that_moment():
+    inst = Instance("x", asker())
+    inst.start({})
+    [fx] = inst.event(0, key="g")
+    assert fx == Effect("request", "weather Rome\nplease", "", attach=(), reply=("got", ("Rome",)), failed=("oops", ("Rome",))) and fx.attended is True
+    inst.state["city"] = "Oslo"                                                          # (the host's copy of the state is not the point: the effect holds what it was made with)
+    assert fx.reply == ("got", ("Rome",))
+    assert Effect("request", "q", epoch=3, trust=1, attended=True) == Effect("request", "q")      # epoch, trust and attended are not what the app asked for
+    assert Effect("request", "q", attach=("/a",)) != Effect("request", "q") and Effect("request", "q", reply=("h", ())) != Effect("request", "q", reply=("h", (1,)))
+
+
+def test_a_reply_goes_to_its_handler_first_the_text_then_the_values_and_is_stored_and_lowered_in_one_step():
+    inst = Instance("x", asker())
+    [fx] = inst.event(0, key="g")
+    assert inst.reply(fx, "sunny\x1b\ttoday", apps.Trust.WEB) == []
+    assert inst.state["note"] == "Rome: sunny\ttoday" and inst.trust == apps.Trust.WEB      # cleaned as `result` does, stored and lowered together
+    assert inst.state["bad"] == "" and inst.frame()["error"] is None
+    stale = inst.event(0, key="g")[0]
+    inst.reset()
+    assert inst.reply(stale, "late", apps.Trust.WEB) == [] and inst.state["note"] == "" and inst.trust == apps.Trust.LOCAL      # an older epoch: nothing stored, nothing lowered
+    assert inst.reply(Effect("read", "ls", "note"), "x", None) == [] and inst.reply(stale, 5, None) == []      # only a request is answered, with text
+
+
+def test_a_failed_request_goes_to_its_failed_handler_or_shows_as_an_error_in_the_window():
+    inst = Instance("x", asker())
+    [fx] = inst.event(0, key="g")
+    assert inst.refused(fx, "no brain\x1b is\nasked", apps.Trust.MODEL) == [] and inst.state["bad"] == "no brain isasked (Rome)" and inst.frame()["error"] is None
+    assert inst.trust == apps.Trust.MODEL and inst.state["note"] == ""
+    plain = Instance("x", asker(on={"go": {"do": [{"ask": "q", "reply": {"on": "got", "with": [1]}}]}, "got": {"args": ["text", "w"], "do": []}}))
+    [fx] = plain.event(0, key="g")
+    assert fx.failed is None
+    plain.refused(fx, "the brain is busy", None)
+    assert plain.frame()["error"] == "the brain is busy"                                 # as `refuse` shows it
+    plain.reset()
+    assert plain.refused(fx, "late", apps.Trust.WEB) == [] and plain.frame()["error"] is None and plain.trust == apps.Trust.LOCAL
+
+
+def test_a_reply_with_into_stores_the_text_and_runs_the_handler_and_one_without_a_handler_runs_ready():
+    d = asker(state={"city": "Rome", "note": "", "bad": "", "n": 0, "out": ""},
+              on={"go": {"do": [{"ask": "q", "into": "out", "reply": {"on": "got", "with": ["=city"]}}, {"ask": "r", "into": "out"}, {"ask": "s", "reply": {"on": "only", "with": []}}]},
+                  "got": {"args": ["text", "where"], "do": [{"set": {"note": "=where + text"}}]}, "only": {"args": ["text"], "do": [{"set": {"bad": "=text"}}]},
+                  "ready": {"args": ["v"], "do": [{"set": {"n": "=n + 1"}}]}})
+    inst = Instance("x", d)
+    first, second, third = inst.event(0, key="g")
+    assert [fx.into for fx in (first, second, third)] == ["out", "out", ""]
+    inst.reply(first, "A", None)
+    assert inst.state["out"] == "A" and inst.state["note"] == "RomeA" and inst.state["n"] == 0      # the handler ran, `ready` did not
+    inst.reply(second, "B", None)
+    assert inst.state["out"] == "B" and inst.state["n"] == 1                                         # no handler: stored, then `ready`
+    inst.reply(third, "C", None)
+    assert inst.state["out"] == "B" and inst.state["bad"] == "C"                                     # a reply alone stores nothing of its own
+    assert inst.reply(Effect("request", "q", "n", inst.epoch), "x", None) == [] and inst.state["n"] == 1      # an `into` that no step names is not stored
+    inst.reply(second, "B\x00" + "x" * 9000, None)
+    assert inst.state["out"] == "B" + "x" * (apps.TEXT_MAX - 1)                                    # cut like the text of a quiet read
+
+
+def test_the_message_of_a_request_keeps_any_character_and_line_end_and_is_cut_by_value_and_in_all():
+    t = "{y}\nline\ttwo"
+    d = app(state={"t": t, "n": 3.0, "l": [1], "o": "", "a": "a" * 9000, "b": "b" * 9000, "c": "c" * 9000, "d": "d" * 9000, "e": "e"},
+            on={"x": {"do": [{"ask": "a {t} b {n} c {o}.", "into": "o"}]}, "wide": {"do": [{"ask": "{a}", "into": "o"}]}, "all": {"do": [{"ask": "{b}{a}{c}{d}{e}", "into": "o"}]},
+                "bad": {"do": [{"ask": "{l}", "into": "o"}]}, "calc": {"do": [{"ask": "=t + '!' + str(n)", "into": "o"}]}, "list": {"do": [{"ask": "=l", "into": "o"}]},
+                "long": {"do": [{"ask": "x\n" * 999, "into": "o"}]}},
+            keys={"1": ["x"], "2": ["wide"], "3": ["all"], "4": ["bad"], "5": ["calc"], "6": ["list"], "7": ["long"]})
+    inst = Instance("x", d)
+
+    def asked(key):
+        return inst.event(0, key=key)
+    assert [fx.text for fx in asked("1")] == ["a {y}\nline\ttwo b 3 c ."]                # the value is not read as a template again; 3.0 is 3
+    assert len(asked("2")[0].text) == apps.TEXT_MAX
+    assert len(asked("3")[0].text) == 32_000 and asked("3")[0].text.endswith("d" * (32_000 - 3 * apps.TEXT_MAX))      # 3 whole values, a part of the 4th, none of the 5th
+    assert asked("5")[0].text == "{y}\nline\ttwo!3"
+    assert asked("7")[0].text == "x\n" * 999
+    for key, says in (("4", "needs text or a number"), ("6", "needs text or a number")):
+        assert asked(key) == [] and says in inst.frame()["error"]
+
+
+def test_a_request_may_attach_up_to_four_files_by_full_path_or_expression():
+    d = app(state={"name": "a.txt", "o": ""},
+            on={"go": {"do": [{"ask": "see", "into": "o", "attach": ["/home/a.txt", "='/home/' + name"]}]}, "none": {"do": [{"ask": "see", "into": "o"}]},
+                "wrong": {"do": [{"ask": "see", "into": "o", "attach": ["=name"]}]}},
+            keys={"g": ["go"], "n": ["none"], "w": ["wrong"]})
+    inst = Instance("x", d)
+    assert inst.event(0, key="g")[0].attach == ("/home/a.txt", "/home/a.txt") and inst.event(0, key="n")[0].attach == ()
+    assert inst.event(0, key="w") == [] and "full paths" in inst.frame()["error"]
+
+    def ok(**s):
+        return validate_app({**d, "on": {"go": {"do": [{"ask": "q", "into": "o", **s}]}}, "keys": {}})
+    assert ok(attach=["/a"] * 4)
+    for bad, says in ((["/a"] * 5, "at most 4"), (["a.txt"], "full path"), ("/a", "at most 4"), ([5], "full path"), (["=nope"], "unknown name"), (["/" + "a" * 500], "full path")):
+        with pytest.raises(AppError, match=says):
+            ok(attach=bad)
+
+
+def test_an_ask_with_neither_into_nor_reply_is_the_visible_turn_of_today_and_no_other_key_goes_with_it():
+    inst = Instance("x", asker(on={"go": {"do": [{"ask": "weather {city}"}]}}))
+    assert inst.event(0, key="g") == [Effect("ask", "weather Rome")] and inst.event(0, key="g")[0].attended is False
+    for extra in ({"failed": {"on": "oops"}}, {"attach": ["/a"]}):
+        with pytest.raises(AppError, match="failed and attach go with a request"):
+            validate_app(asker(on={"go": {"do": [{"ask": "q", **extra}]}, "oops": {"args": ["a"], "do": []}}))
+
+
+def ok_app(**on):
+    """A good definition with handlers `on` added to a small base."""
+    return app(state={"n": 0, "o": ""}, on={"back": {"args": ["text"], "do": [{"set": {"o": "=text"}}]}, "two": {"args": ["text", "w"], "do": [{"set": {"o": "=text"}}]},
+                                           "noarg": {"do": [{"set": {"n": 1}}]}, **on}, view=[{"type": "text", "text": "=o"}])
+
+
+@pytest.mark.parametrize("on, why", [
+    ({"x": {"do": [{"ask": "q", "reply": {"on": "nope"}}]}}, "no handler 'nope'"),
+    ({"x": {"do": [{"ask": "q", "reply": {"on": "noarg"}}]}}, "takes 0 values, and a reply gives its text first"),
+    ({"x": {"do": [{"ask": "q", "reply": {"on": "back", "with": [1]}}]}}, "takes 1 values, and a reply gives its text first"),
+    ({"x": {"do": [{"ask": "q", "reply": {"on": "two"}}]}}, "takes 2 values, and a reply gives its text first"),
+    ({"x": {"do": [{"ask": "q", "reply": {"on": "back"}, "failed": {"on": "noarg"}}]}}, r"\.failed: handler 'noarg' takes 0 values, and a reply"),
+    ({"x": {"do": [{"ask": "q", "reply": {"on": "two", "with": ["=zz"]}}]}}, "unknown name"),
+    ({"x": {"do": [{"ask": "q", "reply": {"on": "two", "with": [[1]]}}]}}, "a number, text"),
+    ({"x": {"do": [{"ask": "q", "reply": {"on": "back", "more": 1}}]}}, "unknown key 'more'"),
+    ({"x": {"do": [{"ask": "q", "reply": "back"}]}}, "must be an object"),
+    ({"x": {"do": [{"ask": "q" * 2001, "into": "o"}]}}, "1 to 2000 characters"), ({"x": {"do": [{"ask": " ", "into": "o"}]}}, "1 to 2000 characters"),
+    ({"x": {"do": [{"ask": "{zz}", "into": "o"}]}}, "{zz} is not a state variable"), ({"x": {"do": [{"ask": "=1 +", "into": "o"}]}}, "valid expression"),
+    ({"x": {"do": [{"ask": 5, "into": "o"}]}}, "1 to 2000 characters"),
+    ({"x": {"do": [{"ask": "q", "reply": {"on": "back"}, "more": 1}]}}, "unknown key 'more'"),
+    # what a trigger or a reply calls does not touch what the user sees or files
+    ({"x": {"do": [{"ask": "q", "reply": {"on": "back"}}]}, "back": {"args": ["text"], "do": [{"run": "ls"}]}}, "run without into is not allowed in a handler that a trigger or a reply calls"),
+    ({"x": {"do": [{"ask": "q", "reply": {"on": "back"}}]}, "back": {"args": ["text"], "do": [{"ask": "visible"}]}}, "ask without into or reply is not allowed in a handler that a trigger or a reply calls"),
+    ({"x": {"do": [{"ask": "q", "reply": {"on": "back"}}]}, "back": {"args": ["text"], "do": [{"open": "calc"}]}}, "open is not allowed in a handler that a trigger or a reply calls"),
+    ({"x": {"do": [{"ask": "q", "reply": {"on": "back"}}]}, "back": {"args": ["text"], "do": [{"if": "=1", "then": [{"close": True}]}]}}, "close is not allowed in a handler that a trigger or a reply calls"),
+    ({"x": {"do": [{"ask": "q", "reply": {"on": "back"}, "failed": {"on": "bad"}}]}, "bad": {"args": ["text"], "do": [{"run": "ls"}]}}, "not allowed in a handler that a trigger or a reply calls"),
+    ({"ready": {"args": ["v"], "do": [{"run": "ls", "into": "o"}]}}, "run without into is not allowed in a ready handler"),
+    ({"start": {"do": [{"open": "calc"}]}}, "not allowed in a clock handler"), ({"tick": {"do": [{"close": True}]}}, "not allowed in a clock handler"),
+])
+def test_a_wrong_request_is_refused_with_one_sentence_that_says_where(on, why):
+    with pytest.raises(AppError, match=why) as e:
+        validate_app(ok_app(**on))
+    assert "\n" not in str(e.value) and len(str(e.value)) < 400
+
+
+def test_a_request_is_allowed_in_every_handler_and_a_handler_may_serve_a_button_and_a_trigger():
+    ask = {"ask": "q {n}", "into": "o"}
+    good = app(state={"n": 0, "o": ""}, tick=500,
+               on={"tick": {"do": [ask]}, "start": {"do": [ask, {"run": "wc f", "into": "o"}]}, "ready": {"args": ["v"], "do": [{"ask": "again", "reply": {"on": "back"}}]},
+                   "back": {"args": ["text"], "do": [ask, {"set": {"n": "=n + 1"}}, {"run": "wc f", "into": "o"}, {"if": "=n", "then": [ask]}]},
+                   "go": {"do": [{"ask": "visible"}, {"run": "ls"}]}, "both": {"do": [ask, {"set": {"n": 1}}]}},
+               triggers=[{"at": "open", "on": "both"}, {"every": "5m", "on": "both"}],
+               keys={"b": ["both"], "g": ["go"]}, view=[{"type": "buttons", "items": [{"label": "b", "on_click": {"on": "both"}}]}])
+    assert validate_app(good) is good and trial(good) == []
+    for step in ({"ask": "visible"}, {"run": "ls"}):      # the same handler may not do what a trigger may not
+        with pytest.raises(AppError, match="not allowed in a handler that a trigger or a reply calls"):
+            validate_app({**good, "on": {**good["on"], "both": {"do": [step]}}})
+    assert validate_app({**good, "triggers": [], "on": {**good["on"], "both": {"do": [{"ask": "visible"}]}}})      # called by a button only: the user's own
+
+
+def test_an_app_that_binds_host_data_cannot_make_a_request():
+    for step in ({"ask": "q", "into": "o"}, {"ask": "q", "reply": {"on": "back"}}):
+        with pytest.raises(AppError, match="cannot ask a brain"):
+            validate_app({**ok_app(x={"do": [step]}), "data": {"c": "host.cpu"}})
+
+
+def test_the_hosts_of_a_definition_are_at_most_eight_plain_names():
+    good = app(hosts=["wttr.in", "open-meteo.com"])
+    assert validate_app(good) is good and Instance("x", good).hosts() == ("wttr.in", "open-meteo.com")
+    assert Instance("x", app(hosts=[])).hosts() == () and Instance("x", app()).hosts() is None      # none named: nothing may be fetched; no key: not said
+    for bad, says in (("wttr.in", "at most 8 host names"), ([f"h{i}.example" for i in range(9)], "at most 8 host names"), ([5], "give a host name"), ([".example.com"], "can only be typed by you"),
+                      (["*.example.com"], "not a valid host name"), (["https://wttr.in"], "host name only"), (["Wttr.in"], "write the name as wttr.in"), (["wttr.in:80"], "without a port"),
+                      ([""], "give a host name"), ([["a"]], "give a host name")):
+        with pytest.raises(AppError, match=f"^hosts.*{says}"):
+            validate_app(app(hosts=bad))
+
+
+def triggered(*triggers, **kw):
+    return app(state={"n": 0, "hits": 0, "seen": "", "zero": 0}, tick=500,
+               on={"tick": {"do": [{"set": {"n": "=n + 1"}}]}, "hit": {"args": ["by"], "do": [{"set": {"hits": "=hits + by"}}]},
+                   "ask": {"args": ["by"], "do": [{"ask": "n is {n}", "into": "seen"}]}, "boom": {"do": [{"set": {"n": "=n / zero"}}]}},
+               triggers=list(triggers), view=[{"type": "display", "text": "=str(hits)"}], **kw)
+
+
+@pytest.mark.parametrize("trigger, why", [
+    ({"at": "open"}, "needs 'on'"), ({"on": "hit"}, "is {\"at\": \"open\""), ({"at": "open", "on": "hit", "with": [1], "when": "=n"}, "unknown key"), ({"at": "start", "on": "hit", "with": [1]}, 'at is "open"'),
+    ({"at": "open", "on": "nope"}, "no handler 'nope'"), ({"at": "open", "on": "hit"}, "takes 1 values in 'with'"), ({"at": "open", "on": "hit", "with": ["=zz"]}, "unknown name"),
+    ({"when": "n > 1", "on": "boom"}, "when needs an expression"), ({"when": "=zz", "on": "boom"}, "unknown name 'zz'"), ({"when": "=1 +", "on": "boom"}, "valid expression"),
+    ({"every": 15, "on": "boom"}, "every is text such as"), ({"every": "15 m", "on": "boom"}, "every is text such as"), ({"every": "4m", "on": "boom"}, "every is text such as"),
+    ({"every": "299s", "on": "boom"}, "every is text such as"), ({"every": "25h", "on": "boom"}, "every is text such as"), ({"every": "86401s", "on": "boom"}, "every is text such as"),
+    ({"every": "1.5h", "on": "boom"}, "every is text such as"), ({"every": "0m", "on": "boom"}, "every is text such as"), ({"every": "15M", "on": "boom"}, "every is text such as"),
+    ({"every": "-5m", "on": "boom"}, "every is text such as"), ({"every": "", "on": "boom"}, "every is text such as"), ({"every": "015m", "on": "boom"}, "every is text such as"),
+    ("every 5m", "is {\"at\": \"open\""), ({"at": "open", "on": ["boom"]}, "no handler"),
+])
+def test_a_wrong_trigger_is_refused_with_one_sentence_that_says_where(trigger, why):
+    with pytest.raises(AppError, match=why) as e:
+        validate_app(triggered(trigger))
+    assert str(e.value).startswith("triggers[0]") and "\n" not in str(e.value) and len(str(e.value)) < 400
+
+
+def test_triggers_are_a_list_of_at_most_eight_and_every_goes_from_five_minutes_to_a_day():
+    for every in ("5m", "300s", "1h", "24h", "86400s", "90m"):
+        assert validate_app(triggered({"every": every, "on": "boom"}))
+    assert validate_app(triggered(*[{"at": "open", "on": "boom"}] * 8))
+    for bad in (triggered(*[{"at": "open", "on": "boom"}] * 9), triggered({"at": "open", "on": "boom"}) | {"triggers": {"at": "open"}}):
+        with pytest.raises(AppError, match="^triggers: must be a list of at most 8 triggers"):
+            validate_app(bad)
+    assert [apps.every_seconds(t) for t in ("5m", "300s", "1h", "24h", "4m", "x", None, 5)] == [300, 300, 3600, 86400, None, None, None, None]
+
+
+def test_the_open_triggers_fire_in_order_after_start_and_not_in_start_and_each_has_its_values():
+    d = triggered({"at": "open", "on": "hit", "with": [5]}, {"every": "5m", "on": "hit", "with": [100]}, {"at": "open", "on": "ask", "with": ["=n"]}, {"at": "open", "on": "hit", "with": ["=n"]})
+    inst = Instance("x", d)
+    assert inst.start({}) == [] and inst.state["hits"] == 0                              # `start` runs the handler of the clock only: a retry must not fire them
+    assert inst.opened() == [Effect("request", "n is 1", "seen")] and inst.state["hits"] == 6 and inst.frame()["error"] is None
+    assert inst.opened(inst.epoch + 1) == [] and inst.state["hits"] == 6                 # not the epoch of the host's ticket: nothing
+    epoch = inst.epoch
+    inst.reset()
+    assert inst.opened(epoch) == [] and inst.state["hits"] == 0 and inst.opened(inst.epoch) != [] and inst.state["hits"] == 5
+    assert all(fx.attended is False for fx in Instance("x", d).opened())                 # nobody clicked: a trigger's request is unattended
+    inst.close()
+    assert inst.opened() == [] and inst.timer(1) == []
+
+
+def test_each_every_trigger_is_a_timer_that_the_host_runs_by_its_index():
+    d = triggered({"at": "open", "on": "hit", "with": [1]}, {"every": "15m", "on": "hit", "with": [10]}, {"when": "=n > 99", "on": "hit", "with": [1]}, {"every": "1h", "on": "ask", "with": [0]})
+    inst = Instance("x", d)
+    inst.start({})
+    assert inst.timers() == [(1, 900), (3, 3600)]
+    assert inst.timer(1) == [] and inst.state["hits"] == 10
+    fx = inst.timer(3)
+    assert fx == [Effect("request", "n is 1", "seen")] and fx[0].attended is False
+    for index in (0, 2, 4, -1, True, "1", None):
+        assert inst.timer(index) == [], index                                            # not a timer
+    assert inst.state["hits"] == 10
+    epoch = inst.epoch
+    inst.reset()
+    assert inst.timer(1, epoch) == [] and inst.state["hits"] == 0 and inst.timer(1, inst.epoch) == [] and inst.state["hits"] == 10
+    assert Instance("x", app()).timers() == []
+
+
+def test_a_when_trigger_fires_once_each_time_its_expression_goes_from_false_to_true():
+    inst = Instance("x", triggered({"when": "=n >= 2", "on": "hit", "with": [1]}))
+    inst.start({})
+    assert inst.state["n"] == 1 and inst.state["hits"] == 0                              # false before the first look and after it
+    for _ in range(3):
+        inst.tick({})
+    assert inst.state["n"] == 4 and inst.state["hits"] == 1                              # it went true at the second tick, and stayed true
+    inst.event(0, key="x")
+    inst.reset()                                                                         # after a reset it counts as false again
+    inst.start({})
+    assert inst.state["hits"] == 0
+    inst.tick({})
+    assert inst.state["hits"] == 1
+    again = Instance("x", {**triggered({"when": "=n >= 1", "on": "hit", "with": [1]})})
+    again.start({})
+    assert again.state["hits"] == 1                                                      # true at the first look: it fires, after start
+
+
+def test_a_when_trigger_goes_false_and_true_again_and_a_hot_reload_does_not_fire_it_again():
+    d = triggered({"when": "=n % 2 == 0", "on": "hit", "with": [1]})
+    inst = Instance("x", d)
+    inst.start({})
+    hits = []
+    for _ in range(5):
+        inst.tick({})
+        hits.append(inst.state["hits"])
+    assert hits == [1, 1, 2, 2, 3]
+    assert inst.replace({**d, "title": "T2"}) is False
+    inst.tick({})
+    assert inst.state["hits"] == 3                                                       # n is 7: false, and the same expression had not changed
+    inst.tick({})
+    assert inst.state["hits"] == 4
+    inst.replace({**d, "triggers": [{"when": "=n % 2 == 0", "on": "hit", "with": [10]}]}, keep=False)
+    assert inst.state["hits"] == 0
+
+
+def test_a_when_that_cannot_be_evaluated_counts_as_false_and_shows_no_error():
+    inst = Instance("x", triggered({"when": "=1 / zero > 0", "on": "hit", "with": [1]}, {"when": "=1 / (n - 1) > 0", "on": "hit", "with": [1]}))
+    inst.start({})
+    assert inst.state["hits"] == 0 and inst.frame()["error"] is None                    # (both fail: zero, and n - 1 is 0)
+    inst.tick({})
+    assert inst.state["hits"] == 1 and inst.frame()["error"] is None                     # the second one is fine from n = 2
+
+
+def test_the_conditions_are_all_looked_at_once_and_a_trigger_that_changes_one_waits_for_the_next_call():
+    d = app(state={"a": False, "b": False, "log": ""}, tick=500, on={"tick": {"do": []}, "pa": {"do": [{"set": {"b": True, "log": "=log + 'a'"}}]}, "pb": {"do": [{"set": {"log": "=log + 'b'"}}]},
+                                                                      "flip": {"do": [{"set": {"a": True}}]}}, keys={"f": ["flip"]},
+            triggers=[{"when": "=a", "on": "pa"}, {"when": "=b", "on": "pb"}], view=[{"type": "text", "text": "=log"}])
+    inst = Instance("x", d)
+    inst.start({})
+    inst.event(0, key="f")
+    assert inst.state["log"] == "a"                                                      # b became true while the call ran: not looked at again in it
+    inst.tick({})
+    assert inst.state["log"] == "ab"
+    inst.tick({})
+    assert inst.state["log"] == "ab"
+
+
+def test_the_effects_of_triggers_count_in_the_cap_of_the_call_and_the_error_of_one_is_not_hidden_by_the_next():
+    ask = {"ask": "q", "into": "seen"}
+    d = triggered({"when": "=n >= 2", "on": "many"}, {"when": "=n >= 2", "on": "one"}, {"when": "=n >= 2", "on": "hit", "with": [1]})
+    d["on"].update({"many": {"do": [{"set": {"hits": 50}}, *[ask] * 8]}, "one": {"do": [ask]}, "tick": {"do": [{"set": {"n": "=n + 1"}}, ask]}})
+    inst = Instance("x", validate_app(d))
+    inst.start({})
+    effects = inst.tick({})
+    assert "at most 8 effects" in inst.frame()["error"] and inst.state["hits"] == 1       # the tick's own and the 8 of the first trigger are past the cap: none of that trigger's work stands
+    assert effects == [Effect("request", "q", "seen")] * 2                           # the tick's, and the second trigger's that fits (1 + 1), and the error is not hidden by it
+    inst.tick({})
+    assert "at most 8 effects" in inst.frame()["error"]                                   # it stays until a trigger runs again
+
+
+def test_a_failed_trigger_changes_nothing_and_shows_its_error_while_the_rest_of_the_call_stands():
+    inst = Instance("x", triggered({"at": "open", "on": "boom"}, {"at": "open", "on": "hit", "with": [3]}))
+    inst.start({})
+    inst.opened()
+    assert inst.state["hits"] == 3 and inst.state["n"] == 1 and "zero" in inst.frame()["error"]      # the first failed; the second ran after it, and did not hide the error
+
+
+@pytest.mark.parametrize("call", [lambda i, fx: i.reply(fx, "t", None), lambda i, fx: i.refused(fx, "p", None), lambda i, fx: i.opened(), lambda i, fx: i.timer(0),
+                                  lambda i, fx: i.timers(), lambda i, fx: i.hosts()], ids=["reply", "refused", "opened", "timer", "timers", "hosts"])
+def test_the_new_calls_hold_the_lock_of_the_instance(call):
+    inst = Instance("x", {**asker(), "hosts": ["wttr.in"], "triggers": [{"every": "5m", "on": "go"}]})
+    [fx] = inst.event(0, key="g")
+    done = threading.Event()
+    with inst._lock:
+        t = threading.Thread(target=lambda: (call(inst, fx), done.set()))
+        t.start()
+        assert not done.wait(0.2)                                                         # it waits for the lock another thread holds
+    t.join(5)
+    assert done.is_set()
+
+
+def test_a_trial_fires_the_open_triggers_the_timers_and_every_reply_and_failed_handler():
+    base = asker(state={"city": "Rome", "note": "", "bad": "", "n": 0, "zero": 0})
+    assert trial(base) == []
+    boom = {"set": {"n": "=1 / zero"}}
+    for place in ("got", "oops"):
+        d = {**base, "on": {**base["on"], place: {"args": base["on"][place]["args"], "do": [boom]}}}
+        assert any("key g: " in p and "division by zero" in p for p in trial(d)), place
+    on = {**base["on"], "bang": {"do": [boom]}}
+    assert any(": drawn: " in p and "division by zero" in p for p in trial({**base, "on": on, "triggers": [{"at": "open", "on": "bang"}]}))
+    assert any(": timer 0: " in p and "division by zero" in p for p in trial({**base, "on": on, "triggers": [{"every": "5m", "on": "bang"}]}))
+
+
+def test_a_trial_stops_a_chain_of_replies_that_ask_again_and_runs_nothing_outside():
+    d = app(state={"n": 0, "o": ""}, on={"go": {"do": [{"ask": "q", "reply": {"on": "again"}}]}, "again": {"args": ["t"], "do": [{"set": {"n": "=n + 1"}}, {"ask": "q", "reply": {"on": "again"}, "failed": {"on": "again"}}]}},
+            keys={"g": ["go"]}, view=[{"type": "text", "text": "=str(n)"}])
+    assert trial(d) == []
+    inst = Instance("x", d)
+    [fx] = inst.event(0, key="g")
+    while fx:
+        [fx] = inst.reply(fx, "again", None)
+        if inst.state["n"] >= 30:
+            break
+    assert inst.state["n"] == 30                                                         # a callback may ask again, without end: the host bounds it (they count as unattended)
