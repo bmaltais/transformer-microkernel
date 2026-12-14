@@ -957,6 +957,22 @@ static void sh_err(const char *msg) { verr = 0; err("sh", msg, 0); }
 #define NO_FILE "redirect with no file name"
 #define EMPTY_STAGE "empty pipe stage"
 
+/* A blank or an operator: a word of a command line ends here. The barriers keep the compares apart: clang folds them into one bit test
+ * (1 << c & mask), and the lowering does a shift by a variable in a loop: 1100 tokens for one character, a fifth of a shell session. */
+static int ends_word(int c) {
+    if (c == ' ') return 1;
+    __asm__("" : "+r"(c));
+    if (c == '|') return 1;
+    __asm__("" : "+r"(c));
+    if (c == '>') return 1;
+    __asm__("" : "+r"(c));
+    if (c == '<') return 1;
+    __asm__("" : "+r"(c));
+    if (c == '&') return 1;
+    __asm__("" : "+r"(c));
+    return c == '\t';
+}
+
 static void run_line(const char *s, const char *e) {
     int nst = 1, na = 0;
     if (e - s > ARGCAP - 1) { sh_err(TOO_LONG); return; }
@@ -987,7 +1003,7 @@ static void run_line(const char *s, const char *e) {
         while (s < e) {
             char d = *s;
             if (quoted) { if (d == '"') { s++; break; } if (d == '\\') { if (s + 1 < e) { if (s[1] == '"' || s[1] == '\\') { s++; d = *s; } } } }
-            else { if (d == ' ') break; if (d == '|') break; if (d == '>') break; if (d == '<') break; if (d == '&') break; if (d == '\t') break; }
+            else if (ends_word(d)) break;
             abuf[apos] = d; apos++;
             s++;
         }
@@ -1095,7 +1111,7 @@ static void run_script(const char *input) {
             if (*e == '\n') break;
             if (q) { if (c == '\\') { if (e[1] == '"' || e[1] == '\\') e++; } else if (c == '"') { q = 0; ws = 2; } }
             else { if (c == ';') break; if (c == '"') { if (ws) q = 1; } }
-            if (!q) { if (ws == 2) ws = 1; else ws = c == ' ' || c == '\t' || c == '|' || c == '>' || c == '<' || c == '&'; }
+            if (!q) { if (ws == 2) ws = 1; else ws = ends_word(c); }
             e++;
         }
         const char *t = s;
