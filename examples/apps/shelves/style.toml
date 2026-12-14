@@ -1,0 +1,7 @@
+# A window wide enough for three columns.
+
+icon = "apps"
+
+[window]
+w = 720
+h = 420

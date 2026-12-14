@@ -1,0 +1,7 @@
+# Who the app is. It reads nothing outside its window (the shelves are in state.toml), so there is no [permissions].
+
+[app]
+name = "shelves"
+version = "1.0.0"
+summary = "A library on shelves: a tree of shelves, a table of their books, a preview of one book."
+title = "Shelves"
