@@ -427,7 +427,7 @@ built dice (dice)
   do what they say. Packs are not signed: read the sources. What a pack's tool prints counts as text from the web.
 - **Delete, rename and overwrite grown commands:** `:rm-cmd NAME` deletes one and frees its name at once, `:mv-cmd OLD NEW` renames one (into a name
   that `:rm-cmd` just freed too), and a brain does the same when you type it ("delete htop and rename htop2 to htop" is one answer: both happen, or neither).
-  Asking a brain to change a command rebuilds it under the same name; a brain changes only commands you name in your own line. The kernel's own commands can never be touched. Reflexes that ran a changed
+  Asking a brain to change a command rebuilds it under the same name; on a line you typed a brain may change any grown command ("clean up the tools I don't need"), never from a button, and the answer says that `:undo` takes it back. The kernel's own commands can never be touched. Reflexes that ran a changed
   command are forgotten, and pinned UIs follow a rename. `:undo` takes any of these back.
 - **Keys:** Up/Down history (from the first and last line of a longer text), Ctrl+R search, Tab completion. Ctrl+C cancels the running turn and rolls the kernel back.
 - **Input bar** (`--tui`): while you type one line, a small Tiny C tool in the weights (`layers/input_bar/`) offers grey text after the cursor from your own earlier lines
@@ -509,7 +509,7 @@ view, a little state and what each click or key does. Three ship with tmk-os and
   the window does, so the keys an app declares (the calculator's Enter) still reach it. New windows open over the canvas half, in free room beside the open ones.
   A window keeps the size you gave it when the page goes narrow and wide again.
 - **Ask a brain:** `make me an app called disk that shows how full / is, with a refresh button` is a typed request like any other. A brain may
-  make, replace or remove an app, open one, change the keys, the layout and the look, and click, type and test in the window of an app you named (`use`), only on a line you typed (never from a button or an app),
+  make, replace or remove an app, open one, change the keys, the layout and the look, and click, type and test in an open window of an app (`use`; it opens a closed one), only on a line you typed (never from a button or an app),
   and what it wants to change shows first when web text shaped it (`:approve`). `:rm-app NAME` removes one with its keys.
 - **Write one yourself:** an app can be a folder of small commented files that stays its source: `:app examples/apps/counter` checks it, runs its tests and
   installs it, and after an edit the same line updates the open window. Its `tests.spec` clicks buttons, sends forms and clicks, opens and toggles table rows and tree items by their hidden ids. The guide is [examples/apps](examples/apps/README.md).
@@ -527,8 +527,9 @@ view, a little state and what each click or key does. Three ship with tmk-os and
   so a file that breaks is put aside and the last good one comes back. Edit one by hand and the open windows follow within a second.
   `:layers` lists both; `explain ui` and `explain style` say what each offers and what changed last. Window positions are not kept in them: the browser
   keeps them for the tab, the terminal until it ends.
-- **Data:** an app may show what this machine reads (`host.*`: CPU, memory, disk, network, processes, GPU) and tmk's own figures. Those readings never go to a
-  brain, so an app that shows them cannot ask one or run a command you can see. An app a brain made from web text runs as web text: what it asks to do waits for `:approve`.
+- **Data:** an app may show what this machine reads (`host.*`: CPU, memory, disk, network, processes, GPU) and tmk's own figures. Those readings are in no
+  prompt of their own accord, so an app that shows them cannot ask a brain or run a command you can see. A brain sees them only when it reads that window (process names
+  and the like included) on a line you typed. An app a brain made from web text runs as web text: what it asks to do waits for `:approve`.
 - **Pop-outs** (browser only): a window's title bar has a button that moves it into a browser window of its own. A policy decides how many at once, and none is
   allowed until you say so. Make a policy file that is the `dev` profile with room for two, mount it, and start the browser cockpit with it:
 
@@ -665,7 +666,7 @@ tmk/packs.py             Export, import, list and remove packs (python -m tmk.pa
 tmk/uiexpr.py, apps.py   The expression language and the app definitions: apps are data, never code (M6)
 tmk/appspec.py           An app written as a folder of commented spec files, compiled into that definition (python -m tmk.appspec)
 tmk/uilayer.py, style.py ui.tmk and style.tmk: the apps, keys and layout; the look (M6)
-tmk/uifiles.py           /sys/ui/NAME/layout and screen: how an app's window was drawn, as read-only files a brain reads (#80)
+tmk/uifiles.py           /sys/ui/NAME/layout, screen and definition: how an app's window was drawn and the app as stored, and /sys/cmd/NAME: the source of a grown command, as read-only files a brain reads (#80)
 tmk/sources.py, desktop.py   What an app may read (host.*, tmk.*); the windows shared by both frontends (M6)
 tmk/tui_windows.py, tui_blocks.py   Terminal windows and the blocks as widgets (M6)
 tmk/assoc.py, reflex.py, memory.py   reflex.tmk and memory.tmk: the associative layer and the two layers on it (M4)

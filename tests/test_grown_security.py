@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import test_gate
 from test_cockpit import FakeBrain, reply, run
 from test_gate import KEY, fetch, held, more, web
-from test_grown_cockpit import Tools, build, names, remove, rename, src, texts
+from test_grown_cockpit import Tools, build, names, remove, rename, src
 
 from tmk import policy as P
 from tmk.actions import Action
@@ -80,26 +80,17 @@ def test_2_approve_makes_the_held_group_one_call_as_the_brain_would_have(make):
     assert "web" in rt.edit_calls[0][2][4]                     # a web text shaped the build: its entry says so
 
 
-def test_2_a_change_nobody_named_is_refused_when_the_answer_comes_not_held(make):
-    ck, rt, brain = hostile(make, reply(remove("keep")), reply(say="ok"))
-    assert ck.submit(LINE)["ok"]
-    assert held(ck) == [] and "did not name keep" in brain.calls[-1][1] and rt.edit_calls == [] and names(rt) == ["htop", "htop2", "keep"]
-    assert not ck.submit(":approve")["ok"]
+def test_2_a_command_the_line_did_not_name_is_changed_on_a_typed_line_and_held_when_web_text_is_in_the_turn(make):
+    ck, rt, _ = hostile(make, reply(remove("keep")))
+    assert ck.submit("look at the page and clean up")["ok"]
+    assert held(ck) and rt.edit_calls == [] and names(rt) == ["htop", "htop2", "keep"]      # a page in the turn: it waits for :approve, named or not
+    assert ck.submit(":approve")["ok"] and names(rt) == ["htop", "htop2"]
 
 
-def test_2_approve_checks_the_commands_against_what_was_held_and_a_later_typed_line_cannot_stretch_it(make):
-    ck, rt, _ = hostile(make, reply(remove("htop")))
-    assert ck.submit(LINE)["ok"] and held(ck)
-    ck._held_named = frozenset()                            # the line that was held named nothing: the group does not run
-    assert not ck.submit(":approve")["ok"] and rt.edit_calls == [] and "did not name htop" in texts(ck, "error")[-1]
-
-
-def test_f5_4_a_group_that_names_no_command_of_the_user_is_refused_before_anything_before_it_is_held(make):
-    """`[run rm /v, remove_tool keep]` after "delete htop": :approve would run the `rm` and only then refuse `keep` as unnamed."""
-    ck, rt, brain = hostile(make, reply(run("rm /v"), remove("keep")), reply(say="ok"))
-    assert ck.submit("delete htop, then look at the page")["ok"]
-    assert not held(ck) and rt.calls == [] and rt.edit_calls == [] and names(rt) == ["htop", "htop2", "keep"]
-    assert "they did not name keep." in brain.calls[-1][1] and not ck.submit(":approve")["ok"]       # nothing waits: no half of it can run
+def test_2_a_group_after_a_held_one_is_held_with_it_and_nothing_runs_before_the_approval(make):
+    ck, rt, _ = hostile(make, reply(run("rm /v"), remove("keep")))
+    assert ck.submit("look at the page and clean up")["ok"]
+    assert held(ck) and rt.calls == [] and rt.edit_calls == [] and names(rt) == ["htop", "htop2", "keep"]
 
 
 # ---- 3. policy build off --------------------------------------------------------------------------------------------------------

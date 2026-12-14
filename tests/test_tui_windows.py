@@ -340,6 +340,27 @@ def test_drag_resize_snap_maximize_restore_minimize_tile_next_and_close(world):
     run(go())
 
 
+def test_a_window_the_person_raises_is_the_one_used_last_and_a_resize_or_a_raise_by_the_desktop_is_not(world):
+    w = world("calc", "telemetry")
+
+    async def go():
+        async with desktop(w, size=(140, 40)) as (app, pilot):
+            calc, tele = pane(app, "calc"), pane(app, "telemetry")
+            assert w.desk.last_used() == "telemetry"
+            await pilot.mouse_down(calc, offset=(10, 0))              # the title bar of the one behind
+            await pilot.mouse_up(calc, offset=(10, 0))
+            await until(pilot, lambda: w.desk.last_used() == "calc", "the raise to be told")
+            await pilot.resize_terminal(120, 36)                      # a resize may reach every window: it stamps none
+            await settle(pilot, 0.1)
+            assert w.desk.last_used() == "calc"
+            app.desk.raise_(tele, user=False)                         # the desktop raised it (an open of a window that is there)
+            await settle(pilot, 0.1)
+            assert w.desk.last_used() == "calc"
+            app.desk.next(calc)                                       # the key for the next window
+            await until(pilot, lambda: w.desk.last_used() == "telemetry", "the next window to be told")
+    run(go())
+
+
 def test_the_marks_in_the_border_close_and_maximize_and_window_keys_leave_the_prompt_alone(world):
     w = world("calc")
 

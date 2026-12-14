@@ -1,4 +1,4 @@
-"""Who may read a window (#80, review): `Cockpit._see` is empty unless the typed words name the app, a kernel line the user typed runs, or the turn made the app."""
+"""Who may read a window (#80, review): `Cockpit._see` is true only in a turn of a line the user typed (a brain asked, a reflex replayed, a kernel line run)."""
 import os
 import sys
 import threading
@@ -23,15 +23,14 @@ def test_a_line_with_only_an_attachment_sees_no_window(world):  # noqa: F811
     assert got == [None]
 
 
-def test_a_reflex_replays_with_no_window_unless_the_words_name_the_app(world):  # noqa: F811
+def test_a_reflex_replays_with_the_windows_of_a_typed_line_named_or_not(world):  # noqa: F811
     w = pad_world(world, FakeBrain("b", []))
     w.ck.reflexes = rx = R.Reflexes(w.state, bytes(range(32)))
-    for line in ("how are we doing", "how is the pad doing"):
-        for _ in range(3):
-            rx.observe(line, [CAT], "/", w.rt.reflex_commands())
-        assert rx.lookup(line, "/", w.rt.reflex_commands(), reinforce=False)
-    assert given(w, lambda: w.ck.submit("how are we doing")) == [None]
-    assert WORDS in given(w, lambda: w.ck.submit("how is the pad doing"))[0]
+    for _ in range(3):
+        rx.observe("how are we doing", [CAT], "/", w.rt.reflex_commands())
+    assert rx.lookup("how are we doing", "/", w.rt.reflex_commands(), reinforce=False)
+    assert WORDS in given(w, lambda: w.ck.submit("how are we doing"))[0]
+    assert given(w, lambda: w.ck.app_event("run", CAT, Trust.LOCAL, "pad")) == [None]      # a click is no line of the user's
 
 
 def test_a_kernel_line_the_user_typed_reads_every_open_window_and_a_click_reads_none(world):  # noqa: F811
@@ -39,33 +38,27 @@ def test_a_kernel_line_the_user_typed_reads_every_open_window_and_a_click_reads_
     got = given(w, lambda: w.ck.submit(CAT))
     assert got and WORDS in got[0]
     assert given(w, lambda: w.ck.app_event("run", CAT, Trust.LOCAL, "pad")) == [None]
-    assert w.ck._see == frozenset()      # and nothing stays after the line
+    assert w.ck._see is False      # and nothing stays after the line
 
 
-def test_a_refused_set_on_an_app_the_user_did_not_name_does_not_open_its_window(world):  # noqa: F811
-    w = pad_world(world, FakeBrain("b", [reply({"kind": "app", "name": "pad", "set": {"window.w": "wide"}}), reply({"kind": "run", "cmd": CAT})]))
-    got = given(w, lambda: w.ck.submit("do something else"))      # the brain is told of the refusal and answers again with a read
-    assert len(w.ck.router.brains[0].calls) == 2 and got == [None]
-
-
-def test_an_app_the_turn_made_is_seen_and_one_it_changed_after_the_user_named_it_stays_seen(world):  # noqa: F811
+def test_an_app_the_turn_made_or_changed_is_seen(world):  # noqa: F811
     w = pad_world(world, FakeBrain("b", [reply({"kind": "app", "name": "mine", "def": tiny("Mine")}, {"kind": "run", "cmd": "cat /sys/ui/mine/layout"}),
                                          reply({"kind": "app", "name": "pad", "set": {"title": "Pad2"}}, {"kind": "run", "cmd": CAT})]))
     seen = []
     w.rt.on_run = lambda cmd: seen.append(w.read(cmd.split()[-1]))
     w.ck.submit("make mine")
     assert seen and seen[-1] is not None
-    w.ck.submit("change the pad title")
+    w.ck.submit("change the title")
     assert WORDS in seen[-1]
 
 
 def test_an_apps_own_quiet_read_on_the_thread_of_a_turn_sees_no_window(world):  # noqa: F811
     w = pad_world(world, FakeBrain("b", []))
     w.rt.run_apart = lambda line, limit=0, stage="tc": {"ok": True, "text": w.read() or "", "error": ""}
-    w.ck._turn_thread, w.ck._see = threading.get_ident(), frozenset({"pad"})      # as inside a turn that was told of the pad
+    w.ck._turn_thread, w.ck._see = threading.get_ident(), True      # as inside a turn of a typed line
     try:
         quiet = w.ck.peek(CAT, Trust.LOCAL)
-        assert WORDS not in (quiet.text or "") and w.ck._see == frozenset({"pad"})      # the turn's own reading is back after it
+        assert WORDS not in (quiet.text or "") and w.ck._see is True      # the turn's own reading is back after it
     finally:
         w.ck._turn_thread = None
 
@@ -87,8 +80,3 @@ def test_a_window_that_turns_web_after_the_judgement_lowers_the_result_and_label
     w.rt.on_run = line
     assert w.ck.submit("look at the pad")["ok"]
     assert w.ck._ran_low == Trust.WEB and w.ck.gate.labels.of("/copy.txt") == Trust.WEB
-
-
-def test_a_whole_def_of_an_app_that_was_there_and_that_the_user_did_not_name_does_not_open_its_window(world):  # noqa: F811
-    w = pad_world(world, FakeBrain("b", [reply({"kind": "app", "name": "pad", "def": {**PAD, "title": "Pad2"}}, {"kind": "run", "cmd": CAT})]))
-    assert given(w, lambda: w.ck.submit("make me something nice")) == [None] and w.ui.apps()["pad"].definition["title"] == "Pad2"
