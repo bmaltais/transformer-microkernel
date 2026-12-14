@@ -7,7 +7,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from test_cockpit import FakeBrain, reply
 from test_desktop import tiny
-from test_see_window import WORDS, given, pad_world, world  # noqa: F401
+from test_see_window import PAD, WORDS, given, pad_world, world  # noqa: F401
 
 from tmk import cockpit as C
 from tmk import reflex as R
@@ -87,3 +87,8 @@ def test_a_window_that_turns_web_after_the_judgement_lowers_the_result_and_label
     w.rt.on_run = line
     assert w.ck.submit("look at the pad")["ok"]
     assert w.ck._ran_low == Trust.WEB and w.ck.gate.labels.of("/copy.txt") == Trust.WEB
+
+
+def test_a_whole_def_of_an_app_that_was_there_and_that_the_user_did_not_name_does_not_open_its_window(world):  # noqa: F811
+    w = pad_world(world, FakeBrain("b", [reply({"kind": "app", "name": "pad", "def": {**PAD, "title": "Pad2"}}, {"kind": "run", "cmd": CAT})]))
+    assert given(w, lambda: w.ck.submit("make me something nice")) == [None] and w.ui.apps()["pad"].definition["title"] == "Pad2"

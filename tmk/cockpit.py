@@ -1542,14 +1542,15 @@ class Cockpit:
             try:
                 with self._waiting():
                     ans = self.gate.ask(brain, system, prompt, parse_reply, files, cancel, whole=False, conversation=talk, turn=turn)
-            except P.Denied as e:
-                refused = True
-                raise _Refused(str(e)) from None
-            except BrainError as e:
-                self._check_cancel()
+            except (P.Denied, BrainError) as e:
+                refused = isinstance(e, P.Denied)      # a refusal is no brain of this turn's record
+                if not refused:
+                    self._check_cancel()
                 if drawing:      # what was made stays, and no other brain is asked for the fix of a drawing
                     self._status(f"{brain.name} could not be asked to fix how the window was drawn: the app stays as it is")
                     break
+                if refused:
+                    raise _Refused(str(e)) from None
                 # the scorecard gets it as is (the router reads its "transport:" prefix) but never a secret a CLI echoed back
                 why = self.gate.scrub(str(e))
                 shown = _why_not(brain.name, fail if step > 1 else "", why)      # before the first answer `fail` is the brains' before, not its own
@@ -1565,12 +1566,15 @@ class Cockpit:
             if talk is not None:
                 talk.know(seen)      # only now: a question that was cancelled or failed shows them again
             fail, more, reply = self._carry_out(ans, brain, ran)
-            drawing = more and not (reply and reply.more)
+            drawing = (drawing and bool(fail)) or (more and not (reply and reply.more))      # a bad answer to the extra round is still only about the drawing
             if fail:
                 first = first or fail
                 self._status(f"{brain.name}: {_clip(fail, 200)}")
                 repairs += 1
                 if repairs > REPAIRS:
+                    if drawing:      # the app was made: the turn is done, and no other brain makes it again
+                        fail = ""
+                        self._status(f"{brain.name} gave no valid fix of how the window was drawn: the app stays as it is")
                     break
             elif more and rounds < ROUNDS:
                 rounds += 1
@@ -1909,7 +1913,7 @@ class Cockpit:
             raise _Fail(str(e)) from None
         began = self._label(self.gate.begin, cmd, self._fx, self._cur, self.runtime.folders())    # before the line, so no failure leaves web text without its label
         read, why = began.read, began.why      # decided before the line: `cat page; rm page` drops the label
-        self._window_read = lambda low, app: self._read_window(began, low, app)
+        self._window_read = lambda low, app: self._read_window(low, app, began.watch)
         try:
             try:
                 res = self.runtime.run(cmd, {"web": True} if began.web else None, began.watch)    # what a grown tool writes is labelled by the VFS, before the data lands
@@ -2137,7 +2141,7 @@ class Cockpit:
         except ValueError as e:     # UILayerError and StyleError are ValueErrors
             raise _Fail(f"{cmd}: {e}") from None
         more = more if isinstance(more, str) else ""
-        self._emit("output", trust=self._cur, text=what + more, cmd=cmd, tokens=0, seconds=0)
+        self._emit("output", trust=self._res, text=what + more, cmd=cmd, tokens=0, seconds=0)
         return f"{cmd} -> ok{more}"
 
     def _install_app(self, name, defn, by, web=False):
@@ -2159,14 +2163,18 @@ class Cockpit:
                 defn, web = uifiles.patched(entry.definition, a["set"]), web or entry.web
             except ValueError as e:
                 raise _Fail(f"app: {e}") from None
-        done = self._ui_change(f"app {name} {'made' if 'def' in a else 'changed'}" + (" (web)" if web else ""), lambda: self._install_app(name, defn, self._by(), web)[1] + self._drawing(name), "app")
-        self._see |= {name} if "def" in a else frozenset()      # one this turn made: its window is its own work (a `set` needs the user to have named it)
+        new = "def" in a and name not in self._desk().ui.apps()
+        what = f"app {name} {'made' if 'def' in a else 'changed'}" + (" (web)" if web else "")
+        done = self._ui_change(what, lambda: self._install_app(name, defn, self._by(), web)[1] + self._drawing(name), "app")
+        self._see |= {name} if new else frozenset()      # one this turn made: its window is its own work (an app that was there needs the user to have named it)
         return done
 
     def _drawing(self, name):
         """How the window of an app just made or changed was drawn, for the answer (waits DRAW_WAIT seconds at most): one line for each thing wrong, and the
         brain is asked again (`_again`); or "it fits", with no new round. No frontend that draws and no error: ''."""
-        report, frame, _ = self.desktop.seen(name, DRAW_WAIT)
+        report, frame, trust = self.desktop.seen(name, DRAW_WAIT)
+        if (frame or {}).get("error") and trust is not None:      # the answer quotes the error of the window
+            self._read_window(trust, name)
         at = "drawn" + (f" at {report['cols']}x{report['rows']}" if report else "")
         if bad := uifiles.problems(report, (frame or {}).get("error") or ""):
             self._again = True
@@ -2184,13 +2192,13 @@ class Cockpit:
         if self._window_read:
             self._window_read(low, name)
 
-    def _read_window(self, began, low, app):
-        """A line read the window of `app` while it ran: the lowest trust it had then lowers the result of the line, and the files it writes are labelled with it."""
+    def _read_window(self, low, app, watch=None):
+        """The text of the window of `app` was read, at the trust `low`: it lowers the result of the action, and the files a line writes (`watch`) are labelled with it."""
         self._res = min(self._res, low)
         if low < Trust.MODEL:
             self._cause(Gate.window_cause(app))
-            if began.watch:
-                began.watch.taint()
+            if watch:
+                watch.taint()
 
     def _window_trust(self, path):
         """(the lowest trust of the windows a read of `path` shows, the name of that window): web text in a window lowers the turn that reads it like a web file."""
