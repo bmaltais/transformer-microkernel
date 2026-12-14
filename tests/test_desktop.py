@@ -742,6 +742,21 @@ def test_r1_the_answer_of_a_quiet_read_is_stored_and_lowers_the_app_in_one_step_
     assert "web" not in w.text(wid) and w.win(wid)["trust"] == "" and "from the web" not in json.dumps(w.desk._wins[wid].inst.state)
 
 
+def test_an_open_app_that_turns_web_shaped_and_draws_the_same_is_told_so_and_a_repeat_is_not_told_again(world):
+    w = world()
+    w.ui.put_app("a", tiny(), "user")
+    wid = w.desk.open("a")
+    assert w.win(wid)["trust"] == ""
+    sent = len(w.frames(wid))
+    w.ui.put_app("a", tiny(), "brain:x", web=True)      # the same definition, now one that web text shaped: the frame is the same, the label is not
+    w.desk.sync()
+    [msg] = w.frames(wid)[sent:]
+    assert msg["trust"] == "web" and w.win(wid)["trust"] == "web"
+    w.desk.sync()
+    w.tick(1)
+    assert len(w.frames(wid)) == sent + 1
+
+
 def test_r1_the_trust_an_effect_has_is_the_one_of_the_moment_it_was_made(world):
     """A web-shaped app is asked, then forgotten and replaced by a clean one before the effect is applied: it is dropped, never sent as LOCAL."""
     w = world()

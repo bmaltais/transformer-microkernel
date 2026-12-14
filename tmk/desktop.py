@@ -112,6 +112,7 @@ class _Win:
     def __init__(self, kind, name, inst=None, uid="", payload=None, trust=Trust.LOCAL):
         self.id, self.kind, self.name, self.inst, self.uid, self.payload, self._trust = "", kind, name, inst, uid, payload, trust
         self.due, self.sent, self.rev = 0.0, 0, 1      # next tick (or retry); last frame sent; a card's frame
+        self.mark = ""                                 # the mark of trust that went out with it: a change of the mark alone is a message too (`_frame`)
         self.tries, self.redo = RETRIES, None          # retries left; the first read to make up for (an Effect), or None
         self.timers = []                               # [index of the `every` trigger, seconds, next time] of each, on the desktop's monotonic clock
         self.gone = []                                 # effects of requests that ended in a reload that is being taken back: the app is told after it
@@ -413,7 +414,8 @@ class Desktop:
         finally:      # the window is in the table: its `open` goes out whatever its first reads did
             if new:
                 if win.kind == "app":
-                    win.sent = win.inst.frame()["rev"]       # the `open` message carries this frame
+                    frame, trust, _ = win.inst.shown()
+                    win.sent, win.mark = frame["rev"], _mark(trust)       # the `open` message carries this frame
                 self._wake.set()
             self._announce(win)
         return win.id
@@ -870,13 +872,15 @@ class Desktop:
             self._after(w, effects, True)
 
     def _frame(self, w):
-        """Send the window's frame when it changed since the last one sent."""
+        """Send the window's frame when it, or the mark of its trust, changed since the last one sent: an app that turned web-shaped and draws the same
+        must still get its `[web]` (a label that tells the user what to trust)."""
         frame, trust, _ = w.inst.shown()
+        mark = _mark(trust)
         with self._lock:
-            if frame["rev"] == w.sent or w.id not in self._wins:
+            if (frame["rev"], mark) == (w.sent, w.mark) or w.id not in self._wins:
                 return
-            w.sent = frame["rev"]
-        self._send({"type": "frame", "win": w.id, "frame": frame, "title": frame["title"], "trust": _mark(trust)})
+            w.sent, w.mark = frame["rev"], mark
+        self._send({"type": "frame", "win": w.id, "frame": frame, "title": frame["title"], "trust": mark})
 
     # ---- the clock ---------------------------------------------------------------------------------------------------------------
     def _readings(self, inst):
@@ -994,7 +998,8 @@ class Desktop:
             return
         inst, trust = w.inst, Trust.WEB if entry.web else Trust.LOCAL
         if same_json(entry.definition, w.defn):
-            return inst.retrust(trust)
+            inst.retrust(trust)
+            return self._frame(w)      # the trust alone may have changed: the window's mark with it
         gone, w.gone = w.gone + self._drop_requests(w), []      # the replace below grows the epoch: nothing asked of the old definition is wanted
         try:
             fresh, epoch, data = self._fit(w, entry.definition, trust, True)
