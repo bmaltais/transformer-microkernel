@@ -37,6 +37,7 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
 | `tmk/assoc.py`, `reflex.py`, `memory.py` | M4: the associative layer (`TMK2` files `reflex.tmk`, `memory.tmk` in the state dir) and the two layers on it. The lookup runs on the host. |
 | `tmk/trace.py`, `jsonlayer.py`, `sleep.py`, `evo.py`, `shadow.py` | M5: `trace.tmk` (typed turns, no outputs) and `evo.tmk` (the lineage) as JSON in a `TMK2` file; the idle pass that turns the trace into reflexes and facts; the arena where brains compete to improve a tool; a copy of the state to try things in. `packs/pseudo/pseudo.c` is the pseudocode compiler (Tiny C) that `:compile` builds. |
 | `tmk/uiexpr.py`, `apps.py`, `ui_schema.py` | M6: the expression language (`ast`, own evaluator, bounded), the app definition (`validate_app`, `trial`, `Instance`, the bundled `packs/apps/*.json`) and the blocks |
+| `tmk/net.py`, `netaccess.py` | `Net` (HTTP GET: the hosts a brain may fetch, and the ones that may reach a private address) and what the user changes while they work: `:net`, `:net-allow`, `:net-deny`, the one-word question, and `net.tmk` (`PACK`, subtype `net`) for the hosts they keep; pure, no cockpit |
 | `tmk/appspec.py`, `examples/apps/` | an app as a folder of commented spec files, compiled into the definition of `apps.py` (never a second format: a file holds keys of the definition under their own names); the guide for users |
 | `tmk/livelayer.py`, `uilayer.py`, `style.py` | M6: `ui.tmk` (apps, keys, layout, autostart) and `style.tmk` (theme, font, density, window tokens): `PACK` layers with a subtype, one change at a time, undo, poll |
 | `tmk/sources.py`, `desktop.py` | M6: the read-only data an app binds (`host.*`, `tmk.*`) and the windows both frontends share (clock, trust, pop-out slots) |
@@ -138,6 +139,12 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
    - *Frontends* send a window id, a `rev`, a block id, an item index, a key or values: never a command, an expression or a handler name. The lock order is in the docstring of `tmk/desktop.py`; keep it true when you add a lock.
    - *Pop-outs* need `Policy.popouts` above 0, which no built-in profile gives.
 
+17. **Only the user widens what a brain may fetch** (`tmk/netaccess.py`). A host is allowed by a typed line (`:net-allow`, `:net on`) or by the answer to the one-word question that
+   `Cockpit._net_question` puts after a brain's fetch of an unallowed host (`once`, `always`, `no`; for an app's `[permissions] hosts`, `session`, `always`, `no`). The question is
+   asked only for a line the user typed with nothing below MODEL trust in the prompt or in what ran, is read only as the very next line with no attachment (any other turn drops it), and is never
+   answered by an action, a button, a callback, an app, `:approve` or a page. A host added from inside reaches public addresses only unless the user typed `--lan`; the policy (`Gate.host_problem`) refuses
+   even their own line; `net.tmk` has no rollback slot and a damaged file allows nothing; a change that is saved is written first and applied after; no manifest or prompt holds a host.
+
 ## Known limits
 - ramfs (the batch engine and a `LiveShell` without a state dir; with one see the next bullet): 32 inodes x 128 KiB per file (FCAP), 15-byte names, pipes 128 KiB, command line 511 bytes. What does not fit, or cannot be carried out as written, is refused whole with one `sh:` error and no effect (nothing runs, no `>` target is made or emptied): a longer typed line, and a `;` part with more than 4 stages, an empty pipe stage (`a | | b`, `a |`, `| a`), a redirect with no file name (`echo a >`) or a second `>` (`>>` too) or `<` (the other `;` parts run). A line has one `<` (the first stage's stdin) and one `>` (the last stage's stdout), wherever it writes them. A command gets every word of a line (up to 256); `tmk/policy.py` `_parse` is the host's copy of this reading (`refusal(line)` says why a line is refused: `tmk/dialect.py` keeps no such line as a reflex, `tmk/appspec.py` refuses an app's `run` that is one) and `tests/test_shell_words.py` compares them. The buffers sit at fixed addresses from 0x20000
   (`kernel/microkernel.c`, "memory map": tool RAM, iobuf, pbuf, tc output, tas tables, fdata last; ends below 8 MiB) so every
@@ -204,6 +211,8 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
 - **Change or add a bundled app:** a JSON file in `packs/apps/`, no code. It must pass `validate_app` and `trial` (`tests/test_apps.py` runs every bundled file), fit the TUI at 80x24 and
   the web window at its suggested `window` size, and stay under the limits of the definition. Check it in both frontends and in a dark and a light look; a change to a shipped app is a new
   definition in `ui.tmk` only when the user asks (an installed copy is the user's).
+- **Change what a brain may fetch from inside:** only in `tmk/netaccess.py` (state, host names, the layer) and the cockpit's typed lines (`_m_net*`, `_answer_net`); a host is normalised by `clean_host`, the policy by `Gate.host_problem`.
+  A test per way in: a hostile page, an app, a button, `:approve`, the policy.
 - **Add a kind of secret:** a row in `DETECTORS` (`tmk/security.py`), with a line it must hide and an ordinary line it must leave alone in
   `tests/test_security.py`. Build the fake secret at run time: the repo holds nothing that looks like a key.
 - **Keep something across restarts:** a document in `DocStore` (`tmk/store.py`), never a new file format.

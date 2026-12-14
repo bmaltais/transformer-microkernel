@@ -189,7 +189,9 @@ built dice (dice)
   you saved from the web (`rm` ends it too). A brain's `remember` of such an answer is refused: type `:remember TEXT` yourself.
 - **Profiles:** `run.py --policy strict` limits where brains write, what they fetch and how often they are called; `offline` keeps everything on
   this machine; `dev` is the default. `:policy` shows the one in use. It applies from the next start.
-- **Network is off.** `--net` enables `curl URL` (public hosts, 256 KB, 15 s). A brain may only fetch hosts you name with `--net-allow HOST`.
+- **Network is off.** `--net` enables `curl URL` (public hosts, 256 KB, 15 s). A brain may only fetch hosts you allow: with `--net-allow HOST` at the start, or while you work: when a brain's
+  fetch needs a host you have not allowed, you are asked (`once`, `always` or `no`), and `:net`, `:net-allow HOST [--save] [--lan]` and `:net-deny HOST` show and change the list (`--save` keeps
+  it in `net.tmk`). Only a line you type can widen it, and the policy limits even that.
 
 Limits today: with a state dir your files live on the host, with no limit on their number, size (2 GiB) or the length of a name (255 bytes); the policy may
 set `fs_bytes` and `fs_files`. Without a state dir (the batch runner) the ramfs holds 32 entries of 128 KiB with names of 15 bytes. A file typed in, by `write_file` or a brain's `persist`, is at most
