@@ -88,3 +88,24 @@ def test_the_users_line_that_names_no_app_uses_and_reads_the_open_window_in_the_
         assert ck.submit(":undo")["ok"] and "old" in rt.tools()
     finally:
         ck.close()
+
+
+def test_an_undo_of_a_group_that_removed_a_name_and_renamed_another_to_it_names_the_apps_that_run_it_and_leaves_them_as_they_are(tmp_path):
+    """remove old, rename new1 to old: an app that ran new1 follows to old, and one that ran old now runs the other's code. `:undo` cannot tell them apart, so it moves none and says which."""
+    brain = FakeBrain("b", [reply({"kind": "remove_tool", "name": "old"}, {"kind": "rename_tool", "name": "new1", "to": "old"}), reply(say="ok")])
+    rt = Runtime(str(tmp_path / "state"))
+    ck = C.Cockpit(rt, FakeRouter([brain]), DirStore(tmp_path / "docs"))
+    try:
+        ck.desktop = desk = D.Desktop(ck, UILayer(rt.state, H), StyleLayer(rt.state, H), Sources(), monotonic=Clock(), thread=False)
+        for name in ("old", "new1"):
+            assert rt.build(name, f'int {name}() {{ puts("{name}"); return 0; }}', name)["ok"]
+        for app, cmd in (("ranold", "old"), ("rannew", "new1")):
+            desk.ui.put_app(app, {"title": app, "on": {"go": {"do": [{"run": cmd}]}}, "view": [{"type": "button", "label": "Go", "on_click": {"on": "go"}}]}, "user")
+        runs = lambda app: desk.ui.apps()[app].definition["on"]["go"]["do"][0]["run"]
+        assert ck.submit("clean up the commands")["ok"] and (runs("ranold"), runs("rannew")) == ("old", "old")      # new1 was followed to old
+        assert ck.submit(":undo")["ok"] and {"old", "new1"} <= set(rt.tools())
+        out = "\n".join(e.get("text", "") for e in ck.events() if e["type"] == "output")
+        assert (runs("ranold"), runs("rannew")) == ("old", "old")      # not moved: one of them ran old all along
+        assert "apps that run old: rannew, ranold. old is back as it was; one that ran new1 before the change runs old now: ask a brain to make it run new1 again" in out
+    finally:
+        ck.close()

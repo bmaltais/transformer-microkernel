@@ -2957,7 +2957,17 @@ class Cockpit:
         if args and not self._one(args, ":undo [N]").isdigit():
             raise ValueError("usage: :undo [N]")
         r = self.runtime.undo(int(args[0]) if args else None)
-        self._say_out("\n".join([r["text"], *self._tools_changed(r["edits"])]) if r["ok"] else r["error"], ":undo")
+        if not r["ok"]:
+            return self._say_out(r["error"], ":undo")
+        now, apps = self.runtime.commands(), self.desktop.follow if self.desktop else None
+        mixed = [(b, a) for verb, b, a in (e for e in r["edits"] if e[0] == "rename") if b in now]      # a name that came back as well as went back: what runs it now may have meant either
+        edits = [("build", e[1]) if e[0] == "rename" and e[1] in now else e for e in r["edits"]]      # (an app is not moved to the name it had: it may have run the one that came back)
+        lines = []
+        for b, a in mixed if apps else ():
+            still, _ = apps(lambda t, b=b: followed_commands(t, [("remove", b)], self._ui_verbs))      # (a probe: a removed name stays as it is)
+            if still.get(b):
+                lines.append(f"apps that run {b}: {', '.join(still[b])}. {b} is back as it was; one that ran {a} before the change runs {b} now: ask a brain to make it run {a} again")
+        self._say_out("\n".join([r["text"], *self._tools_changed(edits), *lines]), ":undo")
 
     def _m_history(self, args):
         cols = ["change", "when", "who", "what", "tools", "state"]
