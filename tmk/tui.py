@@ -982,6 +982,8 @@ class Tui(App):
         if self.leaving:
             return
         self.leaving = True
+        if self.inbar:
+            self.inbar.stop()      # it ends while the session is saved
         if self.turn:
             self.note("leaving: cancelling the running turn", "warn")
             self.cancel()

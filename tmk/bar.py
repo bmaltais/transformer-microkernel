@@ -158,13 +158,14 @@ class Bar:
         self.q.put(text)
 
     def stop(self):
+        """Begin to end it without waiting (the screen does this first, then saves the session, then `close`)."""
         self.stopped.set()
         self.q.put(None)
+        if self.rt is not None:
+            self.rt.cancel()
 
     def close(self):
         self.stop()
-        if self.rt is not None:
-            self.rt.cancel()
         self.thread.join(CLOSE_WAIT)
 
     def newest(self):
@@ -190,7 +191,8 @@ class Bar:
                 while (text := self.newest()) is not None:
                     self.draw(text)
         except Exception as e:   # noqa: BLE001 - the bar is a convenience: broken, it is off, and the prompt is as it was
-            self.deliver(f"input bar off: {type(e).__name__}: {e}")
+            if not self.stopped.is_set():
+                self.deliver(f"input bar off: {type(e).__name__}: {e}")
         finally:
             self.stopped.set()
             if self.rt is not None:

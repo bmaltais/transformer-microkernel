@@ -23,11 +23,14 @@ class ScriptedBar:
     made: ClassVar[list] = []
 
     def __init__(self, cockpit, deliver):
-        self.deliver, self.asked, self.closed = deliver, [], False
+        self.deliver, self.asked, self.closed, self.stopped = deliver, [], False, False
         ScriptedBar.made.append(self)
 
     def ask(self, text):
         self.asked.append(text)
+
+    def stop(self):
+        self.stopped = True
 
     def close(self):
         self.closed = True
@@ -253,6 +256,7 @@ def test_quitting_closes_the_bar():
         async with session(BarCockpit()) as (_, pilot):
             await pilot.press("ctrl+d")
             await until(pilot, lambda: ScriptedBar.made[0].closed, "the bar to be closed")
+            assert ScriptedBar.made[0].stopped      # before the session is saved
         async with session(BarCockpit()):                      # any other end of the screen
             pass
         assert ScriptedBar.made[1].closed
