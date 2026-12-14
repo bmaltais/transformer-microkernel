@@ -64,6 +64,7 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
 | `tmk/composer.py`, `tui_prompt.py`, `clipboard.py` | the prompt of both frontends: limits and the tokens of big pastes and pictures (pure; `tmk/web/app.js` has the same numbers), the terminal's `Prompt`, and the system clipboard behind Ctrl+V |
 | `tmk/tui_images.py` | pictures in the terminal: what it can draw (`detect`, once, before the screen starts), decoding with limits off the UI thread, kitty placeholders and sixel |
 | `tmk/tui_windows.py`, `tui_blocks.py` | the terminal's windows (`Desk`, `Pane`) and the blocks as widgets; `tests/test_tui_windows.py` drives them headless |
+| `tmk/tui_ask.py` | the terminal's security window for a held answer or a host (`Ask`): fixed orange, drawn by the screen, answered as a typed line with the question's number |
 
 ## Rules that must hold
 1. **Bit-exact.** The engine's token trace equals the reference interpreter's, with and without `--no-fused` (the generic sparse path)

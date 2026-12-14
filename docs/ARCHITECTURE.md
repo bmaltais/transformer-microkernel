@@ -499,7 +499,7 @@ turn starts with one fixed host sentence that says so (`UNFINISHED`; no outside 
 it is told only "<name> could not answer" (the text is for the user and the scorecard), in one-shot mode too, added to the scrubbed failure the brain before it was told (a compile error is not lost to a later brain that merely could not answer); a brain's own failed answer replaces that earlier failure. The turn's one error, "no brain managed it", names every brain asked and why each failed, in order.
 Size is estimated the same way for every brain (bytes / 3, 1600 per picture) and compared with its `context` (at least 8000 tokens: the system text alone is about 3700); over it, or after two refusals in a row, the cockpit starts the turn
 by compacting: the record becomes a short recap written by the host (no brain is asked; it holds no kernel output, so the recent turns are shown again), with one status line. **The web mark belongs to the conversation**: it is lowered
-before the question is sent that carries web text, so a cancel keeps it, and it survives a restart of the process, compaction and `:forget`. Only `:clear` ends it; `:trust`, `:approve` and
+before the question is sent that carries web text, so a cancel keeps it, and it survives a restart of the process, compaction and `:forget`. `:clear`, or a typed line whose answer would wait only because of it (`_forget_web`), ends it; `:trust`, `:approve` and
 `:forget` do not. `:clear` also empties the recent turns (they would bring the old talk back); the screen, files, facts, reflexes and typed history stay. `:brains` shows a row per conversation.
 Sleep, `:evolve` and every other background call are one-shot and never use a conversation.
 
@@ -813,8 +813,15 @@ password with no label, a secret in a picture, or an encoded one. Local brains g
 
 **Trust.** Four levels: web 0, model 1, local 2, keyboard 3. An action has the lowest trust of its author and of everything its author had read.
 Changing a file, building a tool or saving a note needs *model*, so a brain works as before until web text is in its prompt. From then on such an
-action is **held**: nothing runs, the whole action is shown, and only a typed `:approve` runs it. Any other line drops it. A button, a mini-app
-or a brain cannot approve. A file saved from the web keeps its label (`/sys/provenance.json`) and passes it on to what is made from it. The
+action is **held**: nothing runs, the whole action is shown, and only the user's answer runs it. Any other line drops it. A button, a mini-app
+or a brain cannot approve. Web text of *earlier* turns does not hold a typed line: `_carry_out` raises `_Stale` when the answer would wait only because of it
+(`_stale`: typed, causes are only the recent turns or the conversation), `_forget_web` drops that text, closes the conversations and `_ask` asks the line once more
+(what ran so far is not carried over: the first answer had only read). A hold that stays is one of web text read in the same turn, or of a tool, app or note web text made.
+**The question window.** `_hold` and `_ask_net` call `_ask_user`, which emits an `ask` event (`q` number, `why`, `brief`, `details`, `answers`; its long text events carry the
+same `q`); `_end_question` emits `q: 0` at the next turn. The frontends draw a security window (`tmk/tui_ask.py`, the `<dialog id="ask">` of the page: fixed orange bar, dimmed
+and inert behind, always on top, focus on the refusal, nothing answers for 0.5 s, Esc refuses) and answer with `submit(line, ask=q)`: the line is `:approve`, `:no` or the word
+of the question, and it does nothing unless `q` is the question that waits. Only a frontend calls `submit`; a click, an app step or a brain's action is a kernel line or an ask
+and ends the question. A session without a window prints the long text and takes the typed `:approve` or word as before; a frontend that opens late replays the events and gets the window of a question that waits. A file saved from the web keeps its label (`/sys/provenance.json`) and passes it on to what is made from it. The
 label goes when the file is removed, or when you type `:trust PATH`. A damaged label
 document makes every file web until you type `:trust /`, and says so at every start while it is so. Only the *content* of a file taints, and the names a tool chose:
 `ls`, `ll`, `stat` and `cd` only look at names, kinds and sizes (`Effects.listed`: the scopes bind them, the file labels do not), because a name

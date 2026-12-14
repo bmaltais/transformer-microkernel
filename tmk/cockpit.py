@@ -1071,8 +1071,7 @@ class Cockpit:
             self._emit("output", record=False, cmd="net", tokens=0, seconds=0, text=text, q=qid)
 
     def _ask_user(self, why, brief, details, answers):
-        """Put a question to the user as an `ask` event: a window in each frontend, drawn by the frontend itself (never by an app or a brain), whose last
-        answer is the one that refuses. An answer is a typed line, sent with this number (`submit`); the next turn closes the window (`_end_question`)."""
+        """Put a question to the user as an `ask` event: a window the frontend draws itself, whose last answer refuses. An answer is a typed line sent with this number."""
         self._qseq += 1
         self._qid = self._qseq
         self._emit("ask", q=self._qid, why=defang(why), brief=[defang(b) for b in brief], details=defang(details), answers=[list(a) for a in answers])

@@ -1,10 +1,7 @@
-"""The terminal's window for a question that only the user may answer (the `ask` event of `Cockpit._ask_user`: held actions, or a host that is not allowed).
-It is the secure prompt of the screen, plainly unlike every other window: a filled orange title bar and a thick orange border in one fixed orange that no theme,
-`style.tmk`, app, card or tool output can change (the colours below are literals, not `$tmk-*` tokens, and an app window is a `Pane`, never this screen), over a
-dimmed screen that takes no click or key while it is open, always on top. On the terminal's own 16 colours (the plain look) it is reverse video and the same words.
-It is drawn by the screen itself, and what it answers goes back as the user's own typed line with the number of the question (`Cockpit.submit`), so that an
-answer to an older question does nothing. The focus starts on the button that refuses, and for the first half second nothing answers, so a key typed for the
-prompt is not an answer; Esc refuses."""
+"""The terminal's secure prompt: the window for a question only the user may answer (the `ask` event of `Cockpit._ask_user`). Plainly unlike every other window:
+a filled orange bar and a thick orange border in one fixed orange (literals no theme, `style.tmk`, app or tool can change; an app window is a `Pane`, never this
+screen), over a dimmed screen that takes no key or click, always on top. Its answer goes back as the user's own typed line with the question's number
+(`Cockpit.submit`). The focus starts on the refusing button, nothing answers for the first half second, and Esc refuses."""
 
 from __future__ import annotations
 
@@ -20,8 +17,7 @@ ARM = 0.5      # seconds before a key or a click may answer
 TITLE = "!  Security: tmk-os asks"
 
 
-# Colours are literals set on the widgets (`paint`), not rules of a stylesheet: the app's own rules (`Screen`, `Button:focus` with the theme's colours) outrank a
-# screen's default CSS, and an inline style outranks every rule. The 16-colour terminal (the plain look) gets its own ANSI colours: filled white bar, same words.
+# Colours are set on the widgets (`paint`): the app's rules (`Screen`, `Button:focus`, the theme's colours) outrank a screen's CSS, an inline style outranks them all.
 LOOK = {"bar": "#ff9900", "ink": "#000000", "paper": "#1e1e1e", "text": "#eeeeee", "back": "#000000 65%", "key": "#333333", "keytext": "#ffffff"}
 PLAIN = {"bar": "ansi_white", "ink": "ansi_black", "paper": "ansi_default", "text": "ansi_default", "back": "#000000 65%", "key": "ansi_default", "keytext": "ansi_default"}
 

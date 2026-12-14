@@ -180,8 +180,7 @@ function onEvent(ev) {
   }
 }
 
-// ---- the question window: a dialog of this page, opened by an `ask` event of the cockpit. No app, card or brain can draw, press or imitate it; its answer
-// goes back as the user's own typed line with the question's number, so that an answer to an older question does nothing. Nothing answers in the first half second.
+// ---- the security window: a dialog of this page for an `ask` event; no app or brain can draw or press it. Its answer is the user's typed line with the question's number.
 const askBox = $("ask");
 let asking = null, armed = false;
 function ask(ev) {

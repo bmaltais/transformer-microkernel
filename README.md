@@ -234,7 +234,7 @@ flowchart LR
 
 The system can rewrite parts of itself, so a few rules stay in the host, out of its reach:
 
-1. Text from the web gives no orders: what it leads to waits for your `:approve`.
+1. Text from the web gives no orders: what it leads to waits for your answer in a security window (or `:approve`).
 2. What looks like a secret is hidden before a brain sees it.
 3. Calls it makes by itself to a remote brain have a daily budget, and that is 0 until you set it. What an app asks has an hourly limit of its own.
 4. Nothing outside its own folder changes without you.
@@ -384,7 +384,7 @@ built dice (dice)
   write `brains.toml` in the state directory; the top of [`tmk/brains.py`](tmk/brains.py) has an example. With several, the
   router learns from a scorecard (`:brains`) which one to ask for which kind of task.
   Each brain keeps one conversation until you type `:clear` (in memory only; `:brains` shows its size; `--one-shot` asks a fresh brain per question instead).
-  A conversation that has read web text stays held for `:approve` until `:clear`.
+  Web text read in an earlier turn does not stop a request you type: when the answer would wait only because of it, that text and those conversations are dropped and the same line is asked again.
 - **Writing more than one line** (both frontends): Enter sends, Shift+Enter, Alt+Enter or Ctrl+J starts a new line, and the prompt grows with the
   text, then scrolls. (A terminal without the kitty keyboard protocol cannot tell Shift+Enter or Alt+Enter from Enter: use Ctrl+J there.) A paste keeps every line and never sends by
   itself; one of more than 8 lines or 2000 characters shows as `[Pasted text #1 +40 lines]` and is sent in full (Backspace removes it whole). A text can be 200,000 characters long.
@@ -447,9 +447,13 @@ built dice (dice)
   use it and what changed last. No brain is asked. From the command line: `run.py --layers`, `run.py --explain memory`.
 - **Secrets stay here.** Keys, passwords, card numbers, e-mail addresses and the like are replaced by a placeholder before a brain sees them, and
   put back on this machine. It is a filter, not a guarantee.
-- **Web text cannot act.** Once a brain has read something from the web (a page, a file you saved from it, a note it made), what it wants to
-  change, build or save is shown and waits, and the message says which file, note or page caused it: type `:approve` to run exactly that,
-  anything else drops it. Only what is *in* a file counts: its name, and `ls` or `ll`, do not. `:trust PATH` clears the label of a file
+- **What runs without a question, and what asks.** A line you type runs: a command, an app opened by its name (`aitop`, `open life`, `the calc app`),
+  or a request to a brain. Web text from an earlier turn is dropped and the request asked again. What asks is what web text read *in the same request*
+  (or a tool, app or note that web text made) wants to change, build or save, and a host a brain wants to fetch that you have not allowed. It opens
+  a security window (orange title bar "Security: tmk-os asks", in the terminal and in the browser, drawn by the screen itself, never by an app or a
+  brain) with one line of what it would do, one line of why, a Details part with the whole text, and two buttons, "Run it" and "Don't" (for a host: "Once", "Always", "No").
+  The focus starts on the refusal, nothing answers in the first half second, Esc refuses. Without a window (a plain terminal, ssh) type `:approve`
+  to run exactly what is shown, or the word of the question; any other line drops it, and `:no` drops it without asking a brain. Only what is *in* a file counts: its name, and `ls` or `ll`, do not. `:trust PATH` clears the label of a file
   you saved from the web (`rm` ends it too). A brain's `remember` of such an answer is refused: type `:remember TEXT` yourself.
 - **Profiles:** `run.py --policy strict` limits where brains write, what they fetch and how often they are called; `offline` keeps everything on
   this machine; `dev` is the default. `:policy` shows the one in use. It applies from the next start.
