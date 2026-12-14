@@ -68,6 +68,25 @@ def test_a_use_reads_quietly_in_the_real_engine_and_names_the_line_that_would_re
         ck.close()
 
 
+def test_a_source_and_a_definition_of_10_kb_reach_a_brain_whole_in_the_real_engine(tmp_path):
+    src = 'int big() { puts("loud"); return 0; }\n/* ' + "z" * 10000 + " */"
+    brain = FakeBrain("b", [more(run("cat /sys/cmd/big"), run("cat /sys/ui/w/definition")), reply(say="ok")])
+    rt = Runtime(str(tmp_path / "state"))
+    ck = C.Cockpit(rt, FakeRouter([brain]), DirStore(tmp_path / "docs"))
+    try:
+        ck.desktop = desk = D.Desktop(ck, UILayer(rt.state, H), StyleLayer(rt.state, H), Sources(), monotonic=Clock(), thread=False)
+        rt.mount("/sys/cmd", lambda vfs: uifiles.sources(vfs, ck._command_sources))
+        rt.mount("/sys/ui", lambda vfs: uifiles.mount(vfs, ck._seeing, lambda name: ck.desktop.seen(name), ck._window_note, lambda: ck._seeing(True), ck._definition))
+        ck.gate.windows = ck._window_trust
+        assert rt.build("big", src, "big")["ok"]
+        desk.ui.put_app("w", {"title": "W", "state": {"s": "y" * 10000}, "view": [{"type": "text", "text": "hi"}]}, "user")
+        assert ck.submit("make big and w quieter")["ok"]
+        seen = brain.calls[1][1]
+        assert src in seen and "y" * 10000 in seen and "more characters]" not in seen
+    finally:
+        ck.close()
+
+
 def test_the_users_line_that_names_no_app_uses_and_reads_the_open_window_in_the_real_engine(tmp_path):
     """What happened with the real Claude: one app window open, a line that does not name it. A brain answers with a `use` and a read of /sys/ui (the engine's own
     file calls, through the mount), then removes a grown command nobody named: nothing is refused, and `:undo` takes the removal back."""
@@ -77,7 +96,7 @@ def test_the_users_line_that_names_no_app_uses_and_reads_the_open_window_in_the_
     try:
         rt.write_file("/f", "one two\n")
         ck.desktop = desk = D.Desktop(ck, UILayer(rt.state, H), StyleLayer(rt.state, H), Sources(), monotonic=Clock(), thread=False)
-        rt.mount("/sys/ui", lambda vfs: uifiles.mount(vfs, ck._seeing, lambda name: ck.desktop.seen(name), ck._window_note, lambda: ck._seeing(True)))
+        rt.mount("/sys/ui", lambda vfs: uifiles.mount(vfs, ck._seeing, lambda name: ck.desktop.seen(name), ck._window_note, lambda: ck._seeing(True), ck._definition))
         ck.gate.windows = ck._window_trust
         assert rt.build("old", 'int old() { puts("x"); return 0; }', "old")["ok"]
         desk.ui.put_app("w", {"title": "W", "state": {"out": ""}, "on": {"look": {"do": [{"run": "wc /f", "into": "out"}]}},

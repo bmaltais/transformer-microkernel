@@ -1,8 +1,9 @@
 """What a brain sees of the window of an app: read-only files under /sys/ui/NAME/ (a mount of the host's VFS, read by `cat` and `grep`).
   layout     the size, the rows the view needs and a line for each block: where it is, its size, rows out of sight, columns cut off; the error of an expression.
   screen     the text of the window, from the newest frame (runs shortened: `. x40`); `screen.N` is block N alone.
-A window is there only for the apps `Cockpit._seeing` allows. No cockpit and no desktop in here but through the callbacks.
-/sys/cmd/NAME is the Tiny C source of a grown command, for a brain that must change one the request does not name (`sources`)."""
+  definition the app as stored (compact JSON).
+A window is there only for the apps `Cockpit._seeing` allows; the cockpit and desktop come in through callbacks.
+/sys/cmd/NAME is the Tiny C source of a grown command (`sources`)."""
 
 from __future__ import annotations
 
@@ -112,8 +113,8 @@ def _key(node, key, path):
 
 # ---- the files ----------------------------------------------------------------------------------------------------------------------
 class _File(Node):
-    """A read-only file. Its text is made once for each open (`size` is asked by every open and by a stat), and the reads that follow are cut from it. Only the
-    first read says the window was read (`note`), at the trust it had when the text was made: a listing or a stat reads nothing."""
+    """A read-only file, made once for each open (`size`: every open, a stat); the reads that follow are cut from it. Only the first read says
+    the window was read (`note`), at the trust it had when made: a listing or a stat reads nothing."""
 
     def __init__(self, vfs, make, note):
         super().__init__(vfs)
@@ -163,9 +164,10 @@ class _Dir(Node):
         return sorted(((n, k) for n in self.list() if (k := self.lookup(n)) and k.id > after), key=lambda p: p[1].id)
 
 
-def mount(vfs, see, source, note, known=frozenset):
+def mount(vfs, see, source, note, known=frozenset, definition=None):
     """The folder /sys/ui for `vfs`: `see()` the names of the windows that may be read, `source(name)` the (report, frame, trust) of an open window, `note(trust, name)`
-    called when a file gives its text to a reader, `known()` the installed apps: one of them that is not open has the files too, and they say how to open it."""
+    called when a file gives its text to a reader, `known()` the installed apps (one that is not open has the files too, saying how to open it), `definition(name)`
+    the (text, trust) of its `definition`."""
     def block_ids(name):
         frame = source(name)[1]
         return [str(b["id"]) for b in frame["blocks"] if b["type"] != "pane"] if frame else []
@@ -173,12 +175,15 @@ def mount(vfs, see, source, note, known=frozenset):
     def app(name):
         def kid(file):
             def make():
+                if file == "definition":
+                    return definition(name)
                 report, frame, trust = source(name) if name in see() else (None, None, None)
                 if frame is None:
                     return f"{name} is not open: open_app it first (a `use` of it opens it)\n", None
                 return (layout(report, frame) if file == "layout" else screen(frame, int(file[7:]) if file != "screen" else None) or ""), trust
             return _File(vfs, make, lambda low: note(low, name))
-        return _Dir(vfs, lambda: ["layout", "screen", *(f"screen.{i}" for i in block_ids(name))] if name in see() else ["layout", "screen"] if name in known() else [], kid)
+        base = ["layout", "screen", *["definition"] * bool(definition)]
+        return _Dir(vfs, lambda: [*base, *(f"screen.{i}" for i in block_ids(name))] if name in see() else base if name in known() else [], kid)
     return _Dir(vfs, lambda: sorted(see() | known()), app)
 
 

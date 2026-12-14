@@ -279,13 +279,13 @@ PAD = {**tiny("Pad"), "view": [{"type": "text", "text": WORDS}]}
 def with_files(w):
     """The mount on a test VFS, read as the kernel reads: `read(path)` is the text of the file, or None when it is not there."""
     v = V.VFS(None, None)
-    v.mount("/sys/ui", uifiles.mount(v, w.ck._seeing, lambda name: w.desk.seen(name), w.ck._window_note, lambda: w.ck._seeing(True)))
+    v.mount("/sys/ui", uifiles.mount(v, w.ck._seeing, lambda name: w.desk.seen(name), w.ck._window_note, lambda: w.ck._seeing(True), w.ck._definition))
     k = K(v)
     w.ck.gate.windows = w.ck._window_trust
 
     def read(path="/sys/ui/pad/screen"):
         node = k.open(path, 0)[0]
-        return k.get(node, 0, 9999).decode() if node > 0 else None
+        return k.get(node, 0, 99999).decode() if node > 0 else None
     w.read = read
     return w
 
