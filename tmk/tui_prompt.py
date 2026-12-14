@@ -320,6 +320,10 @@ class Prompt(TextArea):
         super().action_cut()
         self.mine = composer.newlines(self.app.clipboard)
 
+    def action_copy(self):
+        super().action_copy()
+        self.mine = composer.newlines(self.app.clipboard)
+
     def action_clip(self):
         if self.query_draft is not None:
             return

@@ -475,7 +475,7 @@ def test_a_token_cut_and_put_back_still_counts_as_pasted():
     run(go())
 
 
-@pytest.mark.parametrize("key", ["ctrl+x", "ctrl+c"])
+@pytest.mark.parametrize("key", ["ctrl+x", "ctrl+c", "super+c"])
 def test_a_text_with_tokens_cut_or_copied_here_and_put_back_keeps_what_they_stand_for(tmp_path, key):
     async def go():
         fc = PasteCockpit()
