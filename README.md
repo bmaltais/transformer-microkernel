@@ -178,6 +178,7 @@ flowchart BT
 | `memory` | Facts you told it | `:remember` `:recall` `:memory` `:forget` |
 | `trace` | The lines you typed lately and what they ran: what `:sleep` learns from | `:sleep` |
 | `evo` | Which better versions of a command were tried, and which won | `:evolve` `:evolution` `:devolve` |
+| `history` | Every change made to a command you grew: who made it, what and why | `:undo` `:history` |
 | `ui`, `style` | Apps, function keys, layout, theme | `:app` `:key` `:layout` `:style` `:undo-ui` |
 | `packs` | Tools from others, as source you can read | `:pack` |
 
@@ -224,7 +225,9 @@ flowchart LR
 - **`:sleep`** goes over what you typed lately. It keeps a fact only when it can quote your own words, and turns an answer that keeps coming back into a reflex.
   `--sleep 10` does it by itself after 10 minutes away.
 - **`:evolve NAME`** lets brains compete to make a command cheaper. No brain is the judge: each version has to print exactly what the old one prints.
-  `:devolve` puts the old one back.
+  `:devolve` puts the old one back, as a change of its own that `:undo` takes back. It only touches what `:evolve` installed, never another change by a brain.
+- **`:undo`** takes back the last change to a command, whoever made it: a brain's edit, `:evolve`, `:compile`, a typed `tas`, `:rm-cmd`, `:mv-cmd` or a new command.
+  `:undo 4` takes back change 4 and every change after it, in one step. `:history` lists the changes with who made them and why. A file you saved with `persist` stays.
 - **`:budget N`** is how many calls a day the system may make by itself to a brain outside this machine. It is 0 until you set it.
 
 ### What holds it together
@@ -416,7 +419,7 @@ built dice (dice)
 - **Evolution:** `:evolve NAME` asks every brain for a cheaper version of a tool you grew; `:evolve NAME TASK -- COMMAND => OUTPUT -- COMMAND => OUTPUT` asks for a
   new one (two examples with different outputs at least: a brain sees the first, never the others). A tool is made cheaper only when what
   it prints on your commands and files has at least two different texts, so a program that prints one constant cannot win. Each answer is built and run in a throwaway copy of your state on your own commands (or your examples), and only a proven,
-  cheaper winner is installed. `:evolution` lists the rounds and `:devolve [NAME]` puts the old tool back. No brain judges anything.
+  cheaper winner is installed. `:evolution` lists the rounds and `:devolve [NAME]` puts the old tool back, and leaves the changes made since; repeat it to go back one more version. No brain judges anything.
 - **Pseudocode:** `:compile NAME FILE` turns indentation-based pseudocode in a kernel file into a tool, with no brain: the compiler is itself a
   tool built from `packs/pseudo/pseudo.c` the first time.
 - **Packs:** share tools as one file. `python -m tmk.packs export packs/textkit textkit.tmk` makes one (it refuses to pack a secret);
@@ -425,7 +428,7 @@ built dice (dice)
 - **Delete, rename and overwrite grown commands:** `:rm-cmd NAME` deletes one and frees its name at once, `:mv-cmd OLD NEW` renames one (into a name
   that `:rm-cmd` just freed too), and a brain does the same when you type it ("delete htop and rename htop2 to htop" is one answer: both happen, or neither).
   Asking a brain to change a command rebuilds it under the same name; a brain changes only commands you name in your own line. The kernel's own commands can never be touched. Reflexes that ran a changed
-  command are forgotten, and pinned UIs follow a rename. There is no undo: the last journal is in `slots/`.
+  command are forgotten, and pinned UIs follow a rename. `:undo` takes any of these back.
 - **Keys:** Up/Down history (from the first and last line of a longer text), Ctrl+R search, Tab completion. Ctrl+C cancels the running turn and rolls the kernel back.
 - **Function keys** (`--tui`, listed in the bottom bar, also clickable): F1 help, F2 stats, F3 canvas (the UIs drawn so far and your pins),
   F4 brains, F5 layers and tools, F10 quit. The same key or Esc closes a panel. From 100 columns a panel opens beside the transcript,

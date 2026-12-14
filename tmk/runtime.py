@@ -33,7 +33,10 @@ from . import layers as L
 from . import policy as P
 from .console import instruction_count
 from .evolve import EvolvingShell, LiveKernel, dry_run_ok, resplice_live
+from .history import NAME as HISTORY_NAME
+from .history import History, bare, digest
 from .kernel import BASE_HELP, BUILD, FCAP, KERNEL_TXT, ROOT, builtin_names, ksyms_path
+from .manifest import TEXT_MAX
 from .selfcheck import RESERVED
 from .session import changes_state
 from .shell import missing_commands, sanitize, strip_echo
@@ -185,11 +188,6 @@ def _read_json(path):
         return json.load(f)
 
 
-def _bare(entry):
-    """A journal entry without its generation, which is only its position."""
-    return {k: v for k, v in entry.items() if k != "generation"}
-
-
 def _key(entry):
     """What a journal entry is about: the kernel runs the first splice of a name, and the last persist of a path overrides the others."""
     return ("path", entry.get("path")) if entry.get("kind") == "wfs" else ("name", entry.get("name"))
@@ -239,6 +237,10 @@ class Runtime:
             from .shadow import sweep  # shadow.py imports this module
             sweep(self.state.cache)     # we hold the lock: what a killed trial left there belongs to nobody
             self._open()
+            self.history = History(self.state, self.shell.base_abi)
+            for note in (self.history.note, self.history.start(self._journal())):
+                if note:
+                    self._note(note)
         except BaseException:
             self._release()
             if self.shell is not None:
@@ -481,6 +483,9 @@ class Runtime:
                     self._stats["tok_s"] = round(step["generated_tokens"] / step["engine_seconds"]) if step["engine_seconds"] else 0
                 if step.get("tas") or step.get("persist"):
                     self._publish_kernel()    # the line was `tas` / `persist`, which splice
+                    word = "tas" if step.get("tas") else "persist"
+                    if self.history.record(self._journal(), "user", f"ran {word}"):
+                        self._note(f"{HISTORY_NAME} could not be written, so :undo cannot take back what {word} added")
                 if changes_state(cmd, miss) or self.shell.sh.vfs.changed:   # a tool may write files too
                     self._remember(cmd, step["generated_tokens"])
                     self._rescan()
@@ -570,6 +575,8 @@ class Runtime:
                 self._publish_kernel()
                 if self.shell.manifest_note:   # the tool is live; its description could not be written (repaired at the next open)
                     self._note(self.shell.manifest_note)
+                if self.history.record(self._journal(), by, f"built the tool {name}"):
+                    self._note(f"{name} is built but {HISTORY_NAME} could not be written, so :undo cannot take it back (:rm-cmd {name} does)")
                 return {"ok": True, "stage": "done", "error": "", "post": post, "aborted": None}
             res, bad = self._compile(name, source, splice)
             return bad or res
@@ -654,19 +661,22 @@ class Runtime:
         the file only; the engine is not asked."""
         return self._journal()
 
-    def _check_entries(self, entries, current):
+    def _check_entries(self, entries, current, known=None):
         """(the entries as new dicts numbered by position, "") or (None, what is wrong). The kernel dispatches the first splice of
         a name, so a name twice, a reserved or a base name would be dead or dangerous code. Only a frame builds a tool here: a
-        text or wfs entry can only be kept as it is in the journal."""
-        keep, base, held, seen, out = [_bare(e) for e in current], self.commands() - self.tools(), _held(current), collections.Counter(), []
+        text or wfs entry can only be kept as it is in the journal. `known`, for an undo, is the list that is put back: it was in force once,
+        so what it holds twice or in another kind stays (its names are still checked)."""
+        keep, base, seen, out = [bare(e) for e in current], self.commands() - self.tools(), collections.Counter(), []
+        known = known or current
+        held, was = _held(known), [bare(e) for e in known]
         for i, e in enumerate(entries):
             if not isinstance(e, dict):
                 return None, f"entry {i} is not a dict"
-            e = _bare(copy.deepcopy(e))
+            e = bare(copy.deepcopy(e))
             kind, name = e.get("kind"), e.get("name")
             if kind not in ("tas", "text", "wfs"):
                 return None, f"entry {i}: unknown kind {kind!r}"
-            if kind != "tas" and e not in keep:
+            if kind != "tas" and e not in was:
                 return None, f"entry {i}: a {kind} entry can only stay as it is in the journal"
             if kind != "wfs" and e not in keep:   # an entry the journal holds as it is passed these checks when it came in: it may stay
                 if not isinstance(name, str) or not _NAME.fullmatch(name) or len(name) > NAME_MAX:
@@ -675,7 +685,7 @@ class Runtime:
                     return None, f"entry {i}: {name!r} is a reserved or base command name"
             key = _key(e)
             seen[key] += 1
-            if seen[key] > 1 and (seen[key] > held[key] or e not in keep):   # a repeat the journal holds already stays; a new one is refused
+            if seen[key] > 1 and (seen[key] > held[key] or e not in was):   # a repeat the journal holds already stays; a new one is refused
                 what = f"the file {e.get('path')!r}" if kind == "wfs" else f"the tool {name!r}"
                 return None, f"{what} is in the entries twice"
             if kind == "tas":
@@ -696,8 +706,8 @@ class Runtime:
 
     def _stage_tools(self, stage, entries, current):
         """Base ROM + `entries`, re-spliced into `stage`, and checked cold. None, or what is wrong."""
-        old = [_bare(e) for e in current]
-        fresh = [e for e in entries if e["kind"] == "tas" and _bare(e) not in old]   # the others were checked when they were spliced
+        old = [bare(e) for e in current]
+        fresh = [e for e in entries if e["kind"] == "tas" and bare(e) not in old]   # the others were checked when they were spliced
         try:
             base, ks = read_program(KERNEL_TXT), _read_json(ksyms_path(KERNEL_TXT))
             for e in fresh:   # alone on the Base ROM: the verifier's rules on what a frame appends do not depend on its place
@@ -738,21 +748,22 @@ class Runtime:
         The same entries as now do nothing. The weights are the same bytes for the same entries. The description of the tools in
         user-code.tmk is renewed by the open that follows (so a kill between the two writes is repaired at the next open); `by` and
         `reason` are what its changelog says, and a swap that fails and puts the old tools back is described as a repair of the host's.
-        The usage of an entry is its own: it stays in the journal."""
+        The usage of an entry is its own: it stays in the journal. The change is in history.tmk before any file changes (`change` of the result is
+        its number, None when nothing changed): a kill leaves it pending, and the next start settles it against the journal."""
         with self._op("swap_tools"):
             return self._swap(entries, by, reason)
 
-    def _swap(self, entries, by="host", reason=None):
-        """swap_tools under the caller's _op."""
-        t0 = time.time()
+    def _swap(self, entries, by="host", reason=None, undo=None, renamed=()):
+        """swap_tools under the caller's _op. `undo`: the number of the change this swap takes back; `renamed`: (old, new) of each rename."""
+        t0, change = time.time(), None
 
         def result(ok, error="", post=None):
-            return {"ok": ok, "error": error, "post": post, "seconds": round(time.time() - t0, 3)}
+            return {"ok": ok, "error": error, "post": post, "seconds": round(time.time() - t0, 3), "change": change}
         current = self._journal()
-        new, error = self._check_entries(entries, current)
+        new, error = self._check_entries(entries, current, entries if undo else None)
         if error:
             return result(False, error)
-        if [_bare(e) for e in new] == [_bare(e) for e in current]:
+        if undo is None and [bare(e) for e in new] == [bare(e) for e in current]:
             return result(True)
         self._refresh()
         if self.shell.sh.mounted["errors"]:
@@ -765,6 +776,8 @@ class Runtime:
         try:
             if error := self._stage_tools(stage, new, current):
                 return result(False, error)
+            if (change := self.history.begin(by, reason or "replaced the tools", current, new, undo, renamed)) is None:
+                return result(False, f"the record of this change could not be written to {HISTORY_NAME}, so nothing was changed")
             for f in TOOL_FILES:
                 if os.path.exists(os.path.join(st.code_dir, f)):
                     link_or_copy(os.path.join(st.code_dir, f), os.path.join(prev, f))   # the old inode stays when the name is replaced
@@ -785,7 +798,11 @@ class Runtime:
                 self._put_back(prev)
                 self._repair = None
                 self._open()
+                self.history.finish(False)
+                change = None
                 return result(False, f"{e}; the old tools are back"[:400])
+            if err := self.history.finish(True):   # the file is settled at the next start
+                self._note(f"{HISTORY_NAME} could not be written ({err}): change {change} is settled at the next start")
             with self._st:
                 self._stats["post"] = {k: post.get(k) for k in ("ok", "why", "seed", "seconds")}
             if os.path.exists(os.path.join(prev, "ext_tools.json")):
@@ -829,8 +846,35 @@ class Runtime:
                 self._stop_if_cancelled()
             except Aborted as a:
                 return _fail("swap", _abort_text(a.reason, "swap", 0), aborted=a.reason)
-            swap = self._swap(new, by, reason or grown.reason(journal, edits))
+            swap = self._swap(new, by, reason or grown.reason(journal, edits), renamed=[e[1:] for e in edits if e[0] == "rename"])
             return {"ok": swap["ok"], "stage": "done" if swap["ok"] else "swap", "error": swap["error"], "post": swap["post"], "aborted": None}
+
+    def undo(self, n=None, by="user"):
+        """Take back change `n` of history.tmk and every change after it, or the newest one not taken back: the tools of before it come back in one
+        swap, checked cold like any other. {"ok", "error", "text", "edits"}: `edits` are what the cockpit follows (a rename back, a tool gone, a tool changed)."""
+        with self._op("undo"):
+            journal = self._journal()
+            self.history.record(journal, "host", "the tools changed outside the history")      # a change nobody recorded is the newest: it is never swept away
+            c, new, why = self.history.restore(journal, n)
+            if c is None:
+                return {"ok": False, "error": why, "text": "", "edits": []}
+            gone = [x for x in reversed(self.history.changes()) if x["n"] >= c["n"] and not x["undone"]]
+            room, files = collections.Counter(map(digest, new)), []
+            for e in journal:      # by count: of a file saved three times, the copies the restored list has stay and the rest, the newest, are kept
+                room[digest(e)] -= 1
+                if room[digest(e)] < 0 and e.get("kind") == "wfs":
+                    files.append(e)
+            new += files      # a file saved with persist stays: dropping it from the weights would lose it (the cold check refuses that too)
+            swap = self._swap(new, by, f"took back change {c['n']}: {c['why']}"[:TEXT_MAX], undo=c["n"])
+            if not swap["ok"]:
+                return {"ok": False, "error": f"change {c['n']} could not be taken back ({swap['error']}); the tools are as they were", "text": "", "edits": []}
+            was, now = ({e["name"]: digest(e) for e in reversed(j) if "name" in e} for j in (journal, new))
+            back, names = [("rename", b, a) for x in gone for a, b in reversed(x["renamed"])], list(was)
+            for _, b, a in back:
+                names = [a if n == b else n for n in names]      # a tool built and renamed since is gone under its first name: the pins that ran it are told
+            edits = back + [("remove", k) for k in names if k not in now]
+            return {"ok": True, "error": "", "text": "\n".join(f"took back change {x['n']}: {x['why']}" for x in gone) + (" (a file saved with persist stays)" if files else ""),
+                    "edits": edits + [("build", k) for k in was if k in now and was[k] != now[k]]}
 
     def _checked_build(self, edit, by):
         """The build edit with its usage and tag as build() checks them (ValueError says what to fix): ("build", name, source, usage, tag)."""

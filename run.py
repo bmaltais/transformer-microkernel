@@ -10,7 +10,7 @@
   uv run python run.py --interactive --evolve --proposer openai --proposer-url http://127.0.0.1:8080 --proposer-model qwen
   uv run python run.py --ssh                               # SSH console on 127.0.0.1:2222 (ssh -p 2222 127.0.0.1)
   uv run python run.py --tui                               # the cockpit in the terminal; --ui serves it in a browser (both: together)
-  uv run python run.py --tui --sleep 10                    # + learn from what you did when you have been away 10 minutes (calls a brain)
+  uv run python run.py --tui --sleep 10                    # + learn from what you did when you have been away 10 minutes (a local brain; a remote one only within :budget)
   uv run python run.py --hardware                          # what this machine has and what will run where
   uv run python run.py --cpu --interactive                 # never touch the GPU (--cuda: batches on the GPU; --no-fastpath: dense oracle)
 """
@@ -111,7 +111,7 @@ def cockpit_args(ap):
     ap.add_argument("--net", action="store_true", help="start with the network on: the cockpit's curl, and a brain's fetch of the hosts you allow (off by default; :net, :net-allow and :net-deny change it while you work)")
     ap.add_argument("--net-allow", action="append", default=[], metavar="HOST", help="host a brain may fetch, even if it resolves to this machine's own network (repeatable; needs --net; :net-allow HOST --save keeps one without a flag)")
     ap.add_argument("--sleep", type=int, default=None, metavar="MINUTES",
-                    help="when you have been away this long, learn from what you did (reflexes and facts); a pass may call a brain, so it is off without this")
+                    help="when you have been away this long, learn from what you did (reflexes and facts); a pass asks a local brain, and a remote one only within :budget, so it is off without this")
     ap.add_argument("--one-shot", action="store_true", help="a fresh brain call per question, no conversation (default: one conversation per brain until :clear)")
 
 
