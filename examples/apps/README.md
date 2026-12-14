@@ -334,6 +334,9 @@ span = '=9 if not preview else 6'   # a span may be an expression: a whole numbe
 
 `variant = "flat"` and `align = "left"` are keys of `buttons` and work alone or together, in apps and in cards. Without them a `buttons` block is as before: a box each, the columns shared out.
 
+In the terminal a window draws its buttons as tall as it can without a scroll bar: three lines, else one line with a line between the rows, else one line. A window that scrolls
+even so, for a long table, keeps the tall ones.
+
 ## Permissions
 
 `[permissions]` in `app.toml` says what the app does outside its window, so a person can read it in one place:
