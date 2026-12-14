@@ -78,7 +78,7 @@ const desk = (() => {
     w.bClose.hidden = !!w.builtin;
     if (st.popped) { w.bMin.hidden = true; w.bMax.hidden = true; }
     w.body = h("div", { class: "wbody" });
-    if (!w.builtin) new ResizeObserver(() => { if (w.grid && w.frame && !w.el.hidden) fillLast(w); }).observe(w.body);
+    if (!w.builtin) new ResizeObserver(() => { if (w.grid && w.frame && !w.el.hidden) fillLast(w); reportSize(w); }).observe(w.body);
     w.el = h("section", { class: "win", role: "region", "aria-labelledby": `wn-${w.id}`, tabindex: "-1", "data-win": w.id },
       h("header", { class: "wtitle" }, h("span", { class: "wicon" }, icon(w.icon || w.name, w.title)), w.titleEl, w.trustEl, w.busyEl,
         h("span", { class: "wbtns" }, w.bPop, w.bMin, w.bMax, w.bClose)),
@@ -471,6 +471,44 @@ const desk = (() => {
     if (!fill) return;
     const rows = getComputedStyle(w.grid).gridTemplateRows.split(" ").length;
     w.grid.style.gridTemplateRows = (rows > 1 ? `repeat(${rows - 1}, auto) ` : "") + "minmax(26px, 1fr)";
+  }
+
+  // The room of an app window's body in characters, for the app's `resized`: columns of a monospace character (at the size of a text block), rows of the line of a
+  // text block, of the body less its padding and with its scroll bar's room kept (the app is to fit without one). Said when the window opens and when the size
+  // changes: at most once per animation frame, only when it differs from the last one said, and one request in flight at a time with only the newest size waiting.
+  function room(w) {
+    const b = w.body, cs = getComputedStyle(b), px = (k) => parseFloat(cs[k]) || 0;
+    const probe = (cls, text) => {
+      const p = h("p", { class: cls, text });
+      Object.assign(p.style, { position: "absolute", visibility: "hidden", width: "max-content", margin: "0" });
+      w.grid.append(p);
+      const r = p.getBoundingClientRect();
+      p.remove();
+      return r;
+    };
+    const ch = probe("textblock cells", "0".repeat(100)).width / 100, line = probe("textblock", "0").height;
+    const width = b.offsetWidth - px("paddingLeft") - px("paddingRight"), height = b.offsetHeight - px("paddingTop") - px("paddingBottom");
+    return ch > 0 && line > 0 ? [Math.floor(width / ch + 1e-6), Math.floor(height / line + 1e-6)] : [0, 0];
+  }
+
+  function reportSize(w) {
+    if (w.kind !== "app" || w.sizeFrame) return;
+    w.sizeFrame = requestAnimationFrame(async () => {
+      w.sizeFrame = 0;
+      if (!wins.has(w.id) || !shown(w) || w.el.hidden) return;
+      const [cols, rows] = room(w);
+      if (cols < 1 || rows < 1 || (w.told && w.told[0] === cols && w.told[1] === rows)) return;
+      w.told = [cols, rows];
+      w.pending = w.told;
+      if (w.posting) return;
+      w.posting = true;
+      while (w.pending) {
+        const [c, r] = w.pending;
+        w.pending = null;
+        try { await api("/api/desk_size", { win: w.id, cols: c, rows: r }); } catch (e) { note(e.message, true); }
+      }
+      w.posting = false;
+    });
   }
 
   // ---- messages --------------------------------------------------------------------------------------------------------------------

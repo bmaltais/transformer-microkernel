@@ -181,6 +181,7 @@ table.data tr.sel td { background: color-mix(in srgb, var(--accent) 18%, var(--p
 table.data tr.sel.click:hover td { background: color-mix(in srgb, var(--accent) 28%, var(--panel)); }
 table.data tr.sel td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 .textblock { white-space: pre-wrap; overflow-wrap: anywhere; }
+.textblock.cells { font-family: var(--mono); line-height: 1; white-space: pre; overflow-wrap: normal; letter-spacing: 0; font-variant-ligatures: none; }
 /* tree: the rows in sight of an app's tree, one under another; the indent is `--d` (set through the CSSOM: the CSP has no style attribute) steps of 16px, the arrow turns when the row is open */
 .tree { display: flex; flex-direction: column; overflow: auto; max-height: 60vh; font-size: var(--fs-m); }
 .tn { display: flex; align-items: center; gap: 4px; flex: none; padding: 3px 8px 3px calc(4px + var(--d, 0) * 16px); white-space: nowrap; border-radius: 4px; }

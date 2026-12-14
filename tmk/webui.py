@@ -13,7 +13,7 @@ service even though it listens on loopback only:
 
 The windows of the desktop (tmk/desktop.py) reach the page as a named SSE event `desk` without an `id` (a replay with Last-Event-ID
 touches only the cockpit's events; after every (re)connect the page asks `/api/desk` for a snapshot). A client names a window id, a
-`rev`, a block id, an item index, a key or form values and nothing else: never a command, an expression or a handler name; every field
+`rev`, a block id, an item index, a key, form values or the size of a window's body (columns and rows) and nothing else: never a command, an expression or a handler name; every field
 is checked for type and size here and the desktop checks the rest. A pop-out is a second page of the same origin (`/#popout=w3`) whose own
 event stream holds the desktop's slot and frees it when the stream ends.
 
@@ -41,6 +41,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from . import composer
 from . import style as styles
+from .apps import SIZE_MAX
 from .cockpit import Busy
 from .metrics import Metrics
 from .ui_schema import UIError
@@ -660,6 +661,16 @@ class _Handler(BaseHTTPRequestHandler):
         self._json({"ok": True})
 
     api_desk_event.method = "POST"
+
+    def api_desk_size(self, body):
+        desk = self._desk()
+        cols, rows = body.get("cols"), body.get("rows")
+        if not all(isinstance(n, int) and not isinstance(n, bool) and 1 <= n <= SIZE_MAX for n in (cols, rows)):
+            raise HTTPError(400, f"cols and rows must be whole numbers from 1 to {SIZE_MAX}.")
+        desk.resize(self._win(body), cols, rows)
+        self._json({"ok": True})
+
+    api_desk_size.method = "POST"
 
     def api_desk_popout(self, body):
         win = self._win(body)

@@ -386,11 +386,15 @@ function block(b, i, ctx) {
   return span(makeBlock(b, i, ctx), b.span);
 }
 
+// A text of block elements (U+2580..U+259F), spaces and newlines is a picture of cells: monospace, rows that touch, no wrapping (style.css `.cells`).
+const CELLS = /^[\u2580-\u259F \n]*[\u2580-\u259F][\u2580-\u259F \n]*$/;
+const textClass = (b) => "textblock" + (typeof b.text === "string" && CELLS.test(b.text) ? " cells" : "") + tone(b.tone);
+
 function makeBlock(b, i, ctx) {
   switch (b.type) {
     case "text": {
-      const p = h("p", { class: "textblock" + tone(b.tone), text: b.text });
-      p._patch = (nb) => { p.className = "textblock" + tone(nb.tone); if (p.textContent !== nb.text) p.textContent = nb.text; };
+      const p = h("p", { class: textClass(b), text: b.text });
+      p._patch = (nb) => { p.className = textClass(nb); if (p.textContent !== nb.text) p.textContent = nb.text; };
       return p;
     }
     case "display": return display(b);
