@@ -210,22 +210,30 @@ class Prompt(TextArea):
         self.ask_bar()
 
     def on_text_area_selection_changed(self, event):
-        if self.suggestion and not self.ghostly():
-            self.suggestion = ""
+        self.guard()
 
     # -- the input bar: grey text after the cursor, only for one typed line with the cursor at its end (typing along it keeps it)
 
-    def ghostly(self) -> bool:
+    def ready(self) -> bool:
+        """The ghost may be shown, and taken, only now: one typed line, the cursor at its end, nothing selected, no search, and nothing waits for the user's word."""
         return bool(self.text) and self.query_draft is None and self.pos is None and "\n" not in self.text and not self.spans and self.selection.is_empty \
-            and self.cursor_position == len(self.text) and not composer.has_token(self.text)
+            and self.cursor_position == len(self.text) and self.app.bar_open()
+
+    def guard(self):
+        """A ghost (and the hint) that may not be shown now goes: called when the cursor moved, and when the cockpit says something."""
+        if self.suggestion and not self.ready():
+            self.suggestion = ""
+        if self.app.hint and not self.ready():
+            self.app.hint = ""
+            self.app.refresh_status()
 
     def ask_bar(self):
         self.offered = None
-        self.app.bar_ask(self.text if self.ghostly() else None)
+        self.app.bar_ask(self.text if self.ready() else None)
 
     def offer(self, o):
         """The bar's answer for the text `o.text`, if the prompt still holds it. A ghost that does not fit whole on the row is dropped: its tail would hide."""
-        if o.text != self.text or not self.ghostly():
+        if o.text != self.text or not self.ready():
             return
         self.offered = o
         self.suggestion = o.ghost[len(o.text):] if cell_len(o.ghost) < self.content_size.width else ""
@@ -233,15 +241,27 @@ class Prompt(TextArea):
         self.app.refresh_status()
 
     def take(self, word: bool = False) -> bool:
-        """Put the ghost (or its first word) into the text; False when there is none."""
+        """Put the ghost (or its first word) into the text, if it may be shown at this moment; False when it is not taken. Keys queued together (Left, Right) find
+        the text as the last one left it, and the ghost is dropped when it no longer holds."""
+        self.guard()
         if not self.suggestion:
             return False
         self.insert((re.match(r"\s*\S+", self.suggestion) or self.suggestion)[0] if word else self.suggestion)
         return True
 
+    def action_cursor_right(self, select: bool = False):
+        if select:      # a selection never takes it (Textual would)
+            self.suggestion = ""
+        elif self.take():
+            return
+        super().action_cursor_right(select)
+
     def action_cursor_word_right(self, select: bool = False):
-        if not self.take(True):
-            super().action_cursor_word_right(select)
+        if select:
+            self.suggestion = ""
+        elif self.take(True):
+            return
+        super().action_cursor_word_right(select)
 
     # -- height
 

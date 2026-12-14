@@ -1164,18 +1164,26 @@ class Cockpit:
             self.store.put("/sys/bar", b"on" if self.bar_on else b"off")
         self._say_out(f"the input bar is {'on' if self.bar_on else 'off'}", ":bar")
 
+    def waiting(self):
+        """True while anything waits for the user's word: held actions, a question about a host, an open window that asks, a brain's question that the next line
+        answers (or this turn's, said but not yet answered), the line answering one now. The input bar offers nothing then: what is typed is an answer."""
+        return bool(self._held or self._net_q or self._qid or self._answering is not None or self._asked or self._said_q)
+
     def bar_view(self, text):
-        """What the input bar may read for the typed `text` (tmk/bar.py), without the engine; None while a question, a held list or a brain's own question
-        waits, or the bar is off. No candidate for what follows a `:` word (names of apps and pins), none that web text shaped."""
-        if not self.bar_on or self._held or self._asked or self._answering is not None:
+        """What the input bar may read for the typed `text` (tmk/bar.py), without the engine; None while something waits for the user's word or the bar is off. Only
+        names that are local and plain: no tool that web text shaped, no file or folder with a web label, no `:` word's names (apps and pins)."""
+        if not self.bar_on or self.waiting():
             return None
         entries, word = self.runtime.tool_entries(), text.split(" ")[0]
         web = {e.get("name") for e in entries if e.get("web")}
-        cands = [] if text.startswith(":") and " " in text else [c for c in self.complete(text) if c not in web]
+        labels, cwd = self.gate.labels, self.runtime.cwd()
+        cands = [] if text.startswith(":") and " " in text else [
+            c for c in self.complete(text) if c not in web and not (labels and labels.of(c if c.startswith("/") else f"{cwd}/{c}") < Trust.LOCAL)]
         base = introspect.BUILTIN_USAGE.get(word)
-        usage = next((e["usage"] for e in entries if e.get("name") == word and e.get("usage")), "") or next((m for m in _META if m.split()[0] == word), "") or (
-            f"{base[0]}: {base[1]}" if base else "")
-        return bar.View(self.history, cands, frozenset(self.runtime.commands()), frozenset(self._meta) | frozenset(self._raw), _LOOKS, self._secret, usage)
+        usage = next((e["usage"] for e in entries if e.get("name") == word and e.get("usage") and not e.get("web")), "") or next(
+            (m for m in _META if m.split()[0] == word), "") or (f"{base[0]}: {base[1]}" if base else "")
+        safe = bar.READS | (self.runtime.tools() - self.runtime.writers() - web)      # a line offered runs these and nothing else
+        return bar.View(self.history, cands, frozenset(self.runtime.commands()), frozenset(self._meta) | frozenset(self._raw), _LOOKS, self._secret, usage, safe)
 
     def _m_requests(self, args):
         """`:requests`: what the apps asked of a brain (the log of the brain service), and `:requests stop [APP]`: cancel what is still out. What an app or a

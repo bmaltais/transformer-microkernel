@@ -620,6 +620,7 @@ class Tui(App):
             self.follow(m.value)
             self.show(m.value)
             self.sync_ask()
+            self.bar_guard()      # a question may have come: no ghost over the answer
         elif m.kind == "tele":
             self.tele = m.value
             if self.panel == "stats":
@@ -634,7 +635,8 @@ class Tui(App):
                 self.inbar = False
                 self.note(m.value)
             else:
-                self.query_one(Prompt).offer(m.value)
+                with contextlib.suppress(NoMatches):      # a window of a question is on top, or the screen is gone: the prompt is under it
+                    self.screen_stack[0].query_one(Prompt).offer(m.value)
         elif m.kind == "refused":
             self.on_refused(*m.value)
         elif m.kind == "ended":
@@ -700,17 +702,27 @@ class Tui(App):
 
     def bar_ask(self, text):
         """The prompt changed: the input bar is asked about `text` (None: nothing to offer), started when it is on, closed when the user turned it off."""
-        on = getattr(self.cockpit, "bar_on", False) and not self.leaving
+        if self.leaving:      # `leave` stopped it, and `on_unmount` closes it
+            return
+        on = getattr(self.cockpit, "bar_on", False)
         if self.inbar and not on:
-            threading.Thread(target=self.inbar.close, daemon=True).start()
+            self.inbar.stop()      # it ends and cleans up on its own thread
             self.inbar = None
         elif on and self.inbar is None:
             self.inbar = Bar(self.cockpit, lambda o: self.post_message(Incoming("bar", o)))
         if self.hint:
             self.hint = ""
             self.refresh_status()
-        if self.inbar and text is not None and not self.asking:
+        if self.inbar and text is not None:
             self.inbar.ask(text)
+
+    def bar_guard(self):
+        with contextlib.suppress(NoMatches):
+            self.screen_stack[0].query_one(Prompt).guard()
+
+    def bar_open(self) -> bool:
+        """The bar may offer: no window asks, and nothing else waits for the user's word (the cockpit says)."""
+        return not self.asking and not self.cockpit.waiting()
 
     def searching(self, p: Prompt):
         on, h = p.query_draft is not None, self.cockpit.history

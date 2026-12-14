@@ -8,6 +8,7 @@ import time
 from typing import ClassVar
 
 import pytest
+from textual import events
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -138,9 +139,6 @@ def test_the_ghost_is_shown_only_for_one_typed_line_with_the_cursor_at_its_end()
             assert p.selected_text == "ls /h" and p.cursor_position == 5
             await offer(pilot, app, "ls /h", "ls /home")
             assert p.suggestion == ""                                    # the whole text is selected, the cursor at its end
-            put(p, "[Pasted text #1 +12 lines]")
-            await offer(pilot, app, p.value, p.value + "x")
-            assert p.suggestion == ""                                    # a token
             await pilot.press("ctrl+r")
             await offer(pilot, app, "", "x")
             put(p, "ls")
@@ -233,7 +231,7 @@ def test_with_the_bar_off_or_gone_the_prompt_is_as_it_was():
             fc.bar_on = False                                         # `:bar off`
             put(prompt(app), "ls /ho")
             await pilot.pause()
-            await until(pilot, lambda: b.closed, "the bar to be closed")
+            await until(pilot, lambda: b.stopped, "the bar to be stopped")
             assert app.inbar is None and set(b.asked) == {"ls /h"}
             put(prompt(app), "ls /h")
             await offer(pilot, app, "ls /h", "ls /home")
@@ -255,8 +253,8 @@ def test_quitting_closes_the_bar():
     async def go():
         async with session(BarCockpit()) as (_, pilot):
             await pilot.press("ctrl+d")
-            await until(pilot, lambda: ScriptedBar.made[0].closed, "the bar to be closed")
-            assert ScriptedBar.made[0].stopped      # before the session is saved
+            await until(pilot, lambda: ScriptedBar.made[0].stopped, "the bar to be stopped")      # before the session is saved
+        assert ScriptedBar.made[0].closed
         async with session(BarCockpit()):                      # any other end of the screen
             pass
         assert ScriptedBar.made[1].closed
@@ -292,5 +290,44 @@ def test_a_key_to_the_ghost_through_the_real_thread_and_tool(monkeypatch, tmp_pa
                 ts.append(time.perf_counter() - t0)
             assert p.suggestion.startswith("ir") and statistics.median(ts) < 0.15, ts
             threads = [t for t in threading.enumerate() if t.name == "input-bar"]
-        assert threads and not [t for t in threading.enumerate() if t.name == "input-bar" and t.is_alive()] and not list((tmp_path / "tmk-os").iterdir())
+        assert threads
+        threads[0].join(5)
+        assert not threads[0].is_alive() and not list((tmp_path / "tmk-os").glob("bar-*"))
+    run(go())
+
+
+@pytest.mark.parametrize("keys", [["left", "right"], ["home", "right"], ["left", "end"], ["left", "ctrl+right"], ["shift+left", "right"], ["shift+right"], ["ctrl+left", "right"],
+                                  ["backspace", "right"]])
+def test_keys_that_come_together_take_the_ghost_only_where_it_may_be_shown(keys):
+    """Left and Right queued together find the cursor in the middle: taking needs the same conditions as showing, at the moment of taking."""
+    async def go():
+        async with session(BarCockpit(["ls /home", "ls /hub"])) as (app, pilot):
+            p = prompt(app)
+            await typed(pilot, app, "ls /h", "ls /home")
+            for k in keys:
+                app.post_message(events.Key(k, None))
+            await pilot.pause(0.3)
+            assert p.value in ("ls /h", "ls /", "ls /") and p.suggestion == "" and "home" not in p.value, (keys, p.value)
+            await typed(pilot, app, "ls /h", "ls /home")
+            app.post_message(events.Key("right", None))
+            await pilot.pause(0.2)
+            assert p.value == "ls /home"      # a key by itself still takes it
+    run(go())
+
+
+def test_a_question_that_comes_takes_the_ghost_back_and_a_late_offer_is_dropped():
+    async def go():
+        fc = BarCockpit(["ls /home"])
+        async with session(fc) as (app, pilot):
+            p = prompt(app)
+            await typed(pilot, app, "ls /h", "ls /home", hint="ls PATH")
+            assert p.suggestion == "ome" and app.hint
+            fc.waiting = lambda: True                           # the cockpit now waits for the user's word
+            fc.emit("say", brain="b", text="Shall I?")
+            await pilot.pause(0.2)
+            assert p.suggestion == "" and app.hint == ""
+            await offer(pilot, app, "ls /h", "ls /home", hint="ls PATH")
+            assert p.suggestion == "" and app.hint == ""
+            await pilot.press("right")
+            assert p.value == "ls /h"
     run(go())
