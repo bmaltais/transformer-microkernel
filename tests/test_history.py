@@ -103,6 +103,30 @@ def test_an_undo_is_one_list_a_reorder_cannot_loop_and_an_older_change_comes_bac
     assert (c["n"], got) == (1, [hi])
 
 
+def test_a_tool_that_left_came_back_and_is_taken_back_again_is_still_there_for_the_older_changes(tmp_path):
+    """A, B, A again: the first undo takes A out of the journal, and change 1 still needs its text."""
+    a, b = tool("a"), tool("b")
+    h = hist(tmp_path, [a])
+    made(h, [a], [b])
+    made(h, [b], [a])
+    for live, back in (([a], [b]), ([b], [a])):
+        c, got, why = h.restore(live)
+        assert (got, why) == (back, "")
+        made(h, live, got, undo=c["n"])
+    assert newest(h) == 0
+
+
+def test_a_killed_undo_whose_journal_a_rebuild_then_changed_still_comes_back(tmp_path):
+    a, b, typed = tool("a"), tool("b"), tool("t")
+    h = hist(tmp_path, [a])
+    made(h, [a], [b])
+    h.begin("user", "took back", [b], [a], undo=1)
+    again = H.History(h._file.state, ABI)
+    assert again.start([a, typed]) == ""
+    c, got, why = again.restore([a, typed])
+    assert (c["who"], got, why) == ("host", [b], "")
+
+
 def test_the_record_says_who_what_and_why_and_keeps_the_web_mark(tmp_path):
     h = hist(tmp_path, [tool("a")])
     n = made(h, [tool("a")], [tool("a"), tool("w", web=True)], "brain:x", "built the tool w")
@@ -413,6 +437,20 @@ def test_after_an_undo_the_pins_that_run_a_command_that_is_gone_are_named(cockpi
     assert ck.submit(":mv-cmd x y")["ok"] and json.loads(ck.store.get("/ui/greet.json"))["blocks"][0]["on_click"] == {"run": "y -a"}
     assert ck.submit(":undo 1")["ok"] and [e["name"] for e in rt.entries] == ["keep"]
     assert "pinned UIs that still run y, which is deleted: greet" in said(ck)[-1]       # y is gone, and so is x that it was renamed from: the pin is named
+
+
+def test_a_devolve_that_removes_a_command_names_the_pins_that_run_it(cockpit):
+    ck, rt = cockpit("keep", layers=True)
+    rt._set([*rt.entries, {"kind": "tas", "name": "x", "source": src("x")}])
+    ck.store.put("/ui/greet.json", json.dumps({"title": "Hi", "blocks": [{"type": "button", "label": "go", "on_click": {"run": "x -a"}}]}).encode())
+
+    class Evo:
+        def devolve(self, name):
+            rt._set(rt.entries[:-1])
+            return f"{name} is removed again"
+    ck.evolution = Evo()
+    assert ck.submit(":devolve x")["ok"]
+    assert said(ck)[-1].startswith("x is removed again\npinned UIs that still run x, which is deleted: greet")
 
 
 # ------------------------------------------------------------------ the real engine

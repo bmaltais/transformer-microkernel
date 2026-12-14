@@ -118,8 +118,8 @@ class History:
         if self.record(current, "host", "the tools changed outside the history"):
             return None
         d, after = self._doc, [digest(e) for e in new]
+        d["entries"].update({digest(e): json.dumps(bare(e)) for e in current if digest(e) not in after})      # what leaves: an older change may need it
         if undo is None:
-            d["entries"].update({digest(e): json.dumps(bare(e)) for e in current if digest(e) not in after})      # what leaves
             d["pending"] = {"after": after, "change": self._change(who, why, d["head"], new, self._pool(current), renamed)}
         else:
             d["pending"] = {"after": after, "undo": undo}
@@ -161,7 +161,7 @@ class History:
         del d["changes"][:-MAX_CHANGES]
         while True:
             p, head = d["pending"], set(d["head"] or ())
-            need = {x for c in (*d["changes"], *([p["change"]] if p and "change" in p else [])) if not c["undone"] for x in c["before"]}
+            need = {x for c in d["changes"] if not c["undone"] for x in c["before"]} | (head if p else set())      # (a swap that a kill cuts short: what it left)
             d["entries"] = {k: v for k, v in d["entries"].items() if k in need and k not in head & set(p["after"] if p else head)}
             if sum(len(json.dumps(v, ensure_ascii=False).encode()) for v in d["entries"].values()) <= MAX_ENTRY_BYTES or len(d["changes"]) < 2:
                 break

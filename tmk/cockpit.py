@@ -2748,7 +2748,9 @@ class Cockpit:
 
     def _m_devolve(self, args):
         evo = self._need(self.evolution)
-        self._say_out(evo.devolve(self._one(args, ":devolve [NAME]") if args else None), ":devolve")
+        had = set(self.runtime.tools())
+        text = evo.devolve(self._one(args, ":devolve [NAME]") if args else None)
+        self._say_out("\n".join([text, *self._tools_changed([("remove", n) for n in sorted(had - set(self.runtime.tools()))])]), ":devolve")
 
     def _m_undo(self, args):
         """The newest change to a tool, or change N and every one after it, taken back in one swap, whoever made them; then the follow-ups of an edit."""
