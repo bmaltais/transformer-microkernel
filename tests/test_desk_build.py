@@ -1,19 +1,14 @@
-"""The new desktop's build (desktop/build.sh) is made again whenever its overlay or its pin changes: the note it leaves (desktop/BUILT) holds the hash of what it was built from."""
-import hashlib
+"""The new desktop's build (desktop/build.sh) is made again whenever what it is made from changes: the note it leaves (desktop/BUILT) holds the hash of desktop/sources.py."""
+import sys
 from pathlib import Path
 
 DESKTOP = Path(__file__).parent.parent / "desktop"
+sys.path.insert(0, str(DESKTOP))
+from sources import source_hash
 
 
-def source_hash():
-    """The same as build.sh: sha256 of the `sha256sum` lines of the overlay, PIN and build.sh, in byte order of their paths."""
-    paths = sorted(str(p.relative_to(DESKTOP)) for p in [DESKTOP / "PIN", DESKTOP / "build.sh", *(DESKTOP / "overlay").rglob("*")] if p.is_file())
-    lines = "".join(f"{hashlib.sha256((DESKTOP / p).read_bytes()).hexdigest()}  {p}\n" for p in paths)
-    return hashlib.sha256(lines.encode()).hexdigest()
-
-
-def test_the_build_is_of_the_overlay_and_the_pin_there_are():
-    assert (DESKTOP / "BUILT").read_text().strip() == source_hash(), "the overlay, PIN or build.sh changed: run desktop/build.sh and commit tmk/web/desk with it"
+def test_the_build_is_of_what_there_is():
+    assert (DESKTOP / "BUILT").read_text().strip() == source_hash(), "the overlay, PIN, build.sh, style.css or the icons of desktop.js changed: run desktop/build.sh and commit tmk/web/desk with it"
 
 
 def test_the_pin_names_a_commit_and_its_tree():

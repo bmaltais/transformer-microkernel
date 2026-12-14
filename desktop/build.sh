@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds tmk's desktop (tmk/web/desk/) from unkernel's page at the commit in PIN, with the overlay beside it. Needs git, node and npm.
+# Builds tmk's desktop (tmk/web/desk/) from unkernel's page at the commit in PIN, with the overlay beside it. Needs git, node, npm and python3.
 # Nothing of theirs is edited, and nothing of theirs runs but the bundler: the install has its scripts off, from their lock file as it is.
 #   desktop/build.sh            build into tmk/web/desk/ and note what was built in desktop/BUILT
 # The cache (their source, the installed packages, the build) is $TMK_DESK_CACHE, by default ~/.cache/tmk-os-desk.
@@ -37,5 +37,5 @@ git -C "$src" diff --quiet || { echo "a file of theirs changed" >&2; exit 1; }
 
 # 5. Into the repo, with a note of what it was built from (tests/test_desk_build.py compares it).
 rm -rf "$repo/tmk/web/desk" && cp -r "$cache/out" "$repo/tmk/web/desk"
-(cd "$here" && find overlay PIN build.sh -type f | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -d' ' -f1) > "$here/BUILT"
+python3 "$here/sources.py" > "$here/BUILT"
 echo "built tmk/web/desk: $(du -sk "$repo/tmk/web/desk" | cut -f1) KB, from $commit"

@@ -11,7 +11,7 @@ const here = import.meta.dirname;                    // web/tmk
 const web = path.resolve(here, "..");
 const src = path.join(web, "src");
 const own = (f: string) => path.join(here, f);
-const tmkWeb = process.env.TMK_WEB!;                 // the repo's tmk/web: the block renderer and the styles, shared with the page of today
+const tmkWeb = process.env.TMK_WEB!;                 // the repo's tmk/web: the styles and the icon table, read here (desktop/sources.py hashes them); the block renderer is loaded when the page runs
 
 // What is swapped: their module -> ours.
 const SWAP: Record<string, string> = {
@@ -82,7 +82,7 @@ const seams = (): Plugin => ({
 		if (id.startsWith("wland/")) return "\0no-linux:wland";      // the Wayland compositor (a wasm), imported by some applet's click handler
 		if (id === "virtual:tmk-icons") return "\0tmk-icons";
 		if (id === "/src/main.tsx") return own("entry.tsx");
-		if (id === "@tmk/blocks") return path.join(tmkWeb, "blocks.js");
+		if (id === "@tmk/blocks") return { id: "/blocks.js", external: true };      // tmk's server gives the same file to this page and the old one: a change reaches both
 		if (id === "@tmk/style.css") return "\0tmk-style.css";
 		if (!importer || id.startsWith("\0")) return null;
 		const r = await this.resolve(id, importer, { ...opts, skipSelf: true });
