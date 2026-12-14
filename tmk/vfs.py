@@ -21,6 +21,7 @@ from __future__ import annotations
 import bisect
 import contextlib
 import itertools
+from typing import ClassVar
 
 from .blobs import CHUNK, BlobDamaged, BlobError, BlobStore, chunk_sizes
 from .dma import FILE_BYTES
@@ -101,7 +102,7 @@ class Node:
 class Chunk:
     """Up to CHUNK bytes of a file: `data` while it is in memory, else the `hash` it has in the store. Never changes content."""
 
-    __slots__ = ("n", "data", "hash")
+    __slots__ = ("data", "hash", "n")
 
     def __init__(self, n, data=None, hash=None):
         self.n, self.data, self.hash = n, data, hash
@@ -240,7 +241,7 @@ class _Res:
     """What a path leads to: `node` when it is there; else `parent` (a folder) and `leaf` when the last part is the one that is missing.
     `path` is the real path: the walk done lexically to the end, as policy.norm does."""
 
-    __slots__ = ("node", "parent", "leaf", "path")
+    __slots__ = ("leaf", "node", "parent", "path")
 
     def __init__(self, node, parent, leaf, path):
         self.node, self.parent, self.leaf, self.path = node, parent, leaf, path
@@ -402,7 +403,7 @@ class VFS:
             return
         try:
             self.on_write(path)
-        except Exception:
+        except Exception:  # noqa: BLE001 - whatever a host callback raises is a refusal, never a crash
             raise _Err(E_POLICY) from None
         self._noted.add(path)
 
@@ -411,7 +412,7 @@ class VFS:
             return
         try:
             self.on_move(old, new)
-        except Exception:
+        except Exception:  # noqa: BLE001 - whatever a host callback raises is a refusal, never a crash
             raise _Err(E_POLICY) from None
 
     def _over(self, room):
@@ -481,7 +482,7 @@ class VFS:
     def _mem(mem, op, *args):
         try:
             return getattr(mem, op)(*args)
-        except Exception:
+        except Exception:  # noqa: BLE001 - a bad address or a memory that fails is a refused call
             raise _Err(E_NO) from None
 
     def _node(self, nid, want=None):
@@ -592,7 +593,7 @@ class VFS:
             return E_DAMAGED, 0
         except OSError:     # a node that cannot do what was asked
             return E_NO, 0
-        except Exception as e:   # a bug in this module must not end the session: the request fails and the test of the fuzz sees it
+        except Exception as e:   # noqa: BLE001 - a bug in this module must not end the session: the request fails and the test of the fuzz sees it
             self.fault = e
             return E_NO, 0
 
@@ -783,7 +784,7 @@ class VFS:
         self._pipes.remove(p)
         self._forget(p)
 
-    _ops = {OPEN: _open, READ: _read, WRITE: _write, MKDIR: _mkdir, UNLINK: _unlink_op, STAT: _stat, READDIR: _readdir, PATH: _path_op,
+    _ops: ClassVar[dict] = {OPEN: _open, READ: _read, WRITE: _write, MKDIR: _mkdir, UNLINK: _unlink_op, STAT: _stat, READDIR: _readdir, PATH: _path_op,
             RENAME: _rename, PIPE: _pipe}
 
     # -------------------------------------------------------------- mounts
