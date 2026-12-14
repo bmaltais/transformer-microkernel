@@ -133,6 +133,7 @@ QUIET_TOKENS = 4_000_000           # kernel tokens a quiet line of an app may us
 APP_CHARS = 12000                  # characters of the definitions of the apps a request names, in a prompt
 PACK_USAGE = "usage: :pack list   or   :pack add FILE (a pack file on this computer), then :pack add NAME   or   :pack remove NAME"
 PSEUDO = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "packs", "pseudo", "pseudo.c")
+_OPEN_LINE = re.compile(r"(open |launch )?(?:the )?([a-z][a-z0-9_]{0,15})(?: app)?")      # a line that names an app and nothing else
 _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 # What a turn sets for itself, saved when it parks to wait for a brain and put back when it goes on (`Cockpit._waiting`): the one list. A line beside the
 # turn is a turn with fields of its own, so a field that a turn assigns and is not here would leak between the two. `tests/test_cockpit_beside.py` fails when
@@ -315,6 +316,10 @@ class _Hold(Exception):
     def __init__(self, action, trust, why):
         super().__init__(why)
         self.action, self.trust, self.why = action, trust, why
+
+
+class _Stale(Exception):
+    """The answer would wait for :approve only because of web text of earlier turns: that text goes and the same line is asked again (`_ask`)."""
 
 
 class _Refused(Exception):
@@ -906,6 +911,8 @@ class Cockpit:
             return self._meta_line(text)
         if not (text or atts):
             return True
+        if not atts and (app := self._app_line(text)):
+            return self._guard_fn(lambda: self._say_out(self._do_open_app(app), text))
         if not self._beside:      # a line beside a turn that waits for a brain says nothing of that brain's last answer
             self._maybe_correct(text)
         intent = dialect.Intent("ask", text or "(see the attachments)") if atts else dialect.interpret(text, self.runtime.commands())
@@ -932,6 +939,13 @@ class Cockpit:
             if self._memory_turn(intent.text):
                 return True
         return self._ask(intent.text, atts, learn=not atts and not answering)
+
+    def _app_line(self, text):
+        """The app that this line opens by its name alone ("aitop", "open life"), or None. A command of the same name goes first, unless the line says open or launch."""
+        m = _OPEN_LINE.fullmatch(text) if self.desktop is not None and not self._asked else None
+        if m is None or not m[1] and m[2] in self.runtime.commands():
+            return None
+        return m[2] if any(a["name"] == m[2] for a in self.desktop.apps()) else None
 
     def _local(self, intent):
         """Carry out a line that the kernel answers by itself (a run, a listing, a fetch), through the guard as a typed line goes."""
@@ -1457,7 +1471,7 @@ class Cockpit:
             return False
         if vision and any(getattr(b, "remote", True) for b in brains):
             self._status("images are sent as they are: the secret check does not read pictures")
-        ran = list(ran)
+        ran, again = list(ran), (list(ran), fail, self._ran_low)
         teach = learn and self.reflexes is not None and not ran
         before = (self.runtime.cwd(), self.runtime.reflex_commands()) if teach else None
         reasons = []
@@ -1472,8 +1486,23 @@ class Cockpit:
         except _Refused as r:
             self._emit("error", text=_no_brain_managed(reasons, str(r)))
             return False
+        except _Stale:      # what ran so far was asked for by an answer that web text shaped, so it only read: the line starts anew
+            self._forget_web()
+            self._ran_low = again[2]
+            return self._ask(text, atts, *again[:2], learn)
         self._emit("error", text=_no_brain_managed(reasons))
         return False
+
+    def _forget_web(self):
+        """Web text of earlier turns, and the conversations that read it, go; the recent turns it did not shape stay. This turn is then as trusted as its line."""
+        for talk in self._talks.values():
+            talk.close()
+        self._talks, kept = {}, [e for e in self._recent if e[2] >= Trust.MODEL]
+        self._recent.clear()
+        self._recent.extend(kept)
+        self._context = [e for e in self._context if e[2] >= Trust.MODEL]
+        self._causes, self._turn_low = [], Trust.KEYBOARD
+        self._status("the web text of earlier turns is dropped from the conversation, and the brain is asked again")
 
     def _brains(self, task, vision=False):
         """(the brains for `task`, best first, that the policy allows; why there is none)."""
@@ -1577,6 +1606,8 @@ class Cockpit:
         if reply is None:
             return self.gate.scrub(ans.problem), False, None
         trust = min(Trust.MODEL, self._turn_low)               # what a brain says is at most its own, and at most the lowest prompt of this turn
+        if self._typed and self._trust >= Trust.MODEL and self._clear_would_help() and self._would_hold(reply.actions, trust):
+            raise _Stale
         if reply.say:
             self._emit("say", trust=trust, text=reply.say, brain=brain.name)
         if not (reply.say or reply.actions):
@@ -1659,7 +1690,7 @@ class Cockpit:
             if talk.low < min(mine, Trust.MODEL):      # the mark comes from the conversation, not from this prompt
                 self._cause(f"{_TALK_CAUSE}{talk.brain.name} earlier")
             elif mine < Trust.MODEL <= talk.low:
-                self._status(f"{talk.brain.name} has read web text in this conversation: what it asks for waits for :approve until :clear")
+                self._status(f"{talk.brain.name} has read web text in this conversation: that text is dropped when you ask for a change")
             mine = talk.low = min(mine, talk.low)
         self._turn_low = mine
         return prompt
@@ -1855,6 +1886,9 @@ class Cockpit:
     def _web_tools(self):
         """The grown tools whose journal entry says that web text shaped them (read from the journal each time, so a restart and a swap count)."""
         return frozenset(e["name"] for e in self.runtime.tool_entries() if e.get("web"))
+
+    def _would_hold(self, actions, trust) -> bool:
+        return any(self.gate.judge(a, trust, self.runtime.cwd(), self.runtime.tools(), self.runtime.writers()).kind == "hold" for a in actions)
 
     def _clear_would_help(self) -> bool:
         """True when web text in the conversation or in the recent turns is the only thing that lowered this turn: `:clear` ends both, so the user may ask again."""
