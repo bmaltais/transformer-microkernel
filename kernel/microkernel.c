@@ -744,7 +744,7 @@ __attribute__((noinline, used, export_name("tmk_putc"))) void tmk_putc(int ch) {
 }
 
 /* ---------------------------------------------------------- runtime ABI of compiled tools (tc)
- * A tool stores only through tmk_sb / tmk_sw, which write inside tool RAM and nowhere else, so it cannot damage the kernel
+ * A tool built by tc stores with tool.store8 / tool.store (machine operations: tool RAM only); tmk_sb / tmk_sw do the same by call, and stay for the tools saved before; so it cannot damage the kernel
  * or the files. Functions that return a value leave it on the stack; the others (ram, p4, seek, lit, puts) leave nothing.
  * Output goes through tmk_putc (control-byte filter). tests/test_tc.py scans these for the two ops the lowering gets wrong. */
 static int in_ram(unsigned a, unsigned n) { return a >= TMK_RAM && a - TMK_RAM <= TMK_RAMSZ && n <= TMK_RAMSZ - (a - TMK_RAM); }

@@ -367,8 +367,18 @@ Memory map of the kernel (`kernel/microkernel.c`, all fixed addresses, the whole
 stays under 2^16 for the compiled circuit): tool RAM at `0x20000` (128 KiB, a frozen ABI address), `iobuf`, two `pbuf` pipe buffers, the
 `tc` output buffer and tables, the `tas` tables, and `fdata[32][FCAP]` last, low inodes first. FCAP and PIPECAP are 128 KiB.
 
-**A compiled tool can store only in tool RAM.** `tc` never emits a raw store: every write goes through the exported `tmk_sb` or `tmk_sw`,
-which write when the address is inside tool RAM and do nothing otherwise. A wild pointer, an index past an array, a write into `argv` or
+**A compiled tool can store only in tool RAM.** `tc` never emits a raw store: every write is `tool.store8 0` or `tool.store 0` (2 and 5 tokens), which write each
+byte when its address is inside tool RAM and do nothing otherwise (a word across an end of tool RAM writes the bytes inside; the exported `tmk_sb` and `tmk_sw`,
+which old saved tools still call, drop it whole). An assignment used as a value gives its value through local 1; `tc` also writes `local.addi` for `i++`,
+`++i`, `i--`, `i += K`, `i -= K`, `i = i + K` on a local. In `tas` source: `local.addi I,K` (one operand, a comma and no space: the local I below 64 and the constant K in 24
+signed bits, else "bad arg"), `tool.store8 0`, `tool.store 0`.
+
+**The verifier** (`verify_body` in `tmk/tas.py`, one linear pass over the frame; `verify_append` in `tmk/splice.py` also checks the packed index of every `local.addi`)
+refuses: any op outside its table (`output`, `input_base`, `halt`); a raw `i32.store`, `i32.store8` or `i32.store16`, unless the tool was typed in `tas` (its journal
+entry has no Tiny C `source`; that rule is as it was); an extern that is not an export of the kernel (the tool ABI, `funcs` of `ksyms.json` with `nparams` and
+`nresults` taken from the wasm types; `ext_dispatch` is not in it); a stack that is not the same depth on every path to an instruction, that goes below its function's frame
+(a function starts with its parameters: the `local.set`s it opens with, none for the tool's own entry) or is not 1 deep at a `return`; and a local index of 64 or more,
+`local.addi`'s included. Code that no path reaches is not counted. A frame saved by the earlier `tc` (calls to `tmk_sb`/`tmk_sw`) passes. A wild pointer, an index past an array, a write into `argv` or
 into the kernel's tables therefore changes nothing outside the tool. Loads are not checked (a tool can read kernel memory, and
 cannot write it). Tool RAM is zeroed at each start. Limits: a source file of up to 128 KiB, of which 24 KB (dense) to 34 KB (ordinary) of code, since `tc` writes at most 128 KiB of assembly,
 1000 functions and globals, 16384 `tas` instructions, 4096 labels, a program under 2^17 instructions in all. Cost of a build:
@@ -749,7 +759,7 @@ Limits: a pack is not signed and its tools are not sandboxed: they can read ever
 - A brain has no tools and no shell. Its whole reach is the action list, inside the files of the session and the policy's scopes. Its one write to a layer is
   `remember`, accepted only for words the user typed in that turn.
 - New code passes `tc`, the `tas` verifier, the dry-run gate and POST before it stays. `tas` checks structure, not memory
-  safety; a tool compiled by `tc` is held in its 128 KiB of tool RAM because `tc` stores only through `tmk_sb`/`tmk_sw` (see Tools grown
+  safety; a tool compiled by `tc` is held in its 128 KiB of tool RAM because `tc` stores only with `tool.store8`/`tool.store` (see Tools grown
   in Tiny C). Hand-written `tas` is trusted code inside the kernel, not a sandbox.
 - A UI can only fire callbacks its payload declared. Values that go into a command may not hold shell metacharacters.
 - A tool draws a UI by printing a `UI1 {json}` line. It only counts when the last stage of the line is a grown tool; what `cat` or

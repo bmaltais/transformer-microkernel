@@ -126,8 +126,8 @@ wait_input protocol and the `sanitize()` control-byte filter.
 - A grown tool is a program, not a one-liner: `tc` takes functions in any order, `int` `char` `char *` `int *` `char **`, arrays,
   strings, `for`/`break`/`continue`, `argc`/`argv`, `open`/`read`/`getc`/`getchar`; `tas` takes functions, 16384 instructions and 4096 labels;
   a file or pipe holds 128 KiB (was 1 KiB). The big buffers sit at fixed addresses (memory map in `kernel/microkernel.c`).
-- A compiled tool cannot damage the kernel: it stores only through `tmk_sb`/`tmk_sw`, which write inside its 128 KiB of tool RAM and
-  nowhere else.
+- A compiled tool cannot damage the kernel: it stores with `tool.store8` / `tool.store`, which write inside its 128 KiB of tool RAM and
+  nowhere else (it was `tmk_sb`/`tmk_sw`, kept for tools saved before).
 - The cockpit's engine runs a 200M token session (`--max-gen`; other users keep 50M); a build step has its own budget and a build that
   does not fit in what is left of the session starts in a new one. Typed text (`write_file`, `persist`) stays at 1 KiB: a typed byte
   costs about 1000 tokens.
@@ -164,7 +164,9 @@ Bit-exact engine speedups (token traces identical to the previous engine and the
 - [x] First superinstruction: `local.addi` (`local[a] += signed 24-bit constant`, the constant in bytes 0 to 2 and the local in byte 3) replaces
   `local.get; i32.const; i32.add; local.set` (also const first, and sub); `tmk/link.py` fuses the kernel's groups (515 of them, 27,292 to
   25,761 instructions). With `tool.store8` / `tool.store` (a store that writes only inside tool RAM, 0x20000 to 0x3ffff) the machine is 44 wide,
-  still 8 layers. Tokens of the cost workloads: shell -17.1 %, compile -12.8 %, tools -7.0 %. `tc` and `tas` do not emit the tool stores yet.
+  still 8 layers. Tokens of the cost workloads: shell -17.1 %, compile -12.8 %, tools -7.0 %. `tc` and `tas` use them: `tc` stores with the tool stores (no call, no drop)
+  and writes `i++`, `i--`, `i += K`, `i -= K`, `i = i + K` on a local as one `local.addi`; `tas` takes `local.addi I,K`, `tool.store8 0` and `tool.store 0`. Against the machine alone:
+  compile -2.3 %, tools -19.8 % (csieve alone 823,362 -> 481,989 tokens, -41.5 %). The verifier is strict (stack balance, the tool ABI, no raw store in a tool built by `tc`).
 - [ ] More superinstructions and additive 32-bit word operations (Workstream 2 of #8): each changes the Base ROM, so on its own.
 
 ## Milestone 2: Base ROM + TMK2 layers + user-fs overlay ([#7](https://github.com/bmaltais/transformer-microkernel/issues/7), slim) - done (on `main` at `cdb3422`)
