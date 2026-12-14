@@ -487,7 +487,7 @@ class Desktop:
         self._finish(todo)
 
     def drew(self, win, rev, report):
-        """A frontend says what it drew of frame `rev` once the window is at rest (`uifiles.layout` reads it): the newest report of each window, in memory only.
+        """A frontend (the terminal, or a page through `WebUI.api_desk_drew`) says what it drew of frame `rev` once the window is at rest (`uifiles.layout` reads it): the newest report of each window, in memory only.
         One about a frame older than the definition shown now is ignored, as a fault is."""
         with self._drawn:
             w = self._wins.get(win)
