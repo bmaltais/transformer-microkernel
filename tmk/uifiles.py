@@ -1,9 +1,7 @@
-"""What a brain sees of the window of an app: three kinds of files under /sys/ui/NAME/ (read-only, a mount of the host's VFS: `cat` and `grep` read them).
-  layout     the size, the rows the view needs and the rows there are; a line for each block (its path in the definition, type, place, size, rows out of sight,
-             columns cut off); the error of an expression. The facts come from the frontend (`Desktop.drew`); the same lines are what the app action answers with.
-  screen     the text of the window, one block after the other; `screen.N` the text of block N alone. It is the host's own reading of the frame, so it is
-             always the newest. A run of the same character is shortened (`. x40`).
-A window is there only for the turns that `Cockpit` says may see it (`see`). Pure but for the nodes: no cockpit, no desktop."""
+"""What a brain sees of the window of an app: read-only files under /sys/ui/NAME/ (a mount of the host's VFS, read by `cat` and `grep`).
+  layout     the size, the rows the view needs and a line for each block: where it is, its size, rows out of sight, columns cut off; the error of an expression.
+  screen     the text of the window, from the newest frame (runs shortened: `. x40`); `screen.N` is block N alone.
+A window is there only for the apps `Cockpit._seeing` allows. No cockpit and no desktop in here but through the callbacks."""
 
 from __future__ import annotations
 
@@ -43,7 +41,7 @@ def _rows(b):
 
 
 def screen(frame, only=None):
-    """The text of a frame (of block `only`, an id of its view), runs shortened; None when there is no such block."""
+    """The text of a frame, or of block `only`; None when there is no such block."""
     blocks = [b for b in frame["blocks"] if b["type"] != "pane" and (only is None or b["id"] == only)]
     if only is not None and not blocks:
         return None
@@ -52,8 +50,7 @@ def screen(frame, only=None):
 
 
 def problems(report, error=""):
-    """One line for each thing that is wrong in how a window was drawn, naming the path in the definition. Rows of a table or a tree that scrolls by itself are no fault
-    (the frontend reports no `out` for them)."""
+    """One line for each thing wrong in how a window was drawn, naming the path in the definition (a table or tree that scrolls by itself reports no `out`)."""
     out = [f"error: {error}"] if error else []
     for b in (report or {}).get("blocks", ()):
         if b["out"]:
@@ -64,7 +61,7 @@ def problems(report, error=""):
 
 
 def layout(report, frame):
-    """The text of the layout file: the facts of the drawing, then the errors."""
+    """The text of the layout file."""
     if report is None:
         return "not drawn: no window of a frontend shows it\n" + (f"error: {frame['error']}\n" if frame.get("error") else "")
     seen = max(report["need"] - report["rows"], 0)
@@ -75,22 +72,26 @@ def layout(report, frame):
 
 
 def patched(defn, sets):
-    """A copy of `defn` with each path of `sets` ("view.1.columns": a key, or the index of a list) given its new value; None takes the key (or list item) out. A missing
-    key on the way is made a table. ValueError says which path cannot be followed. The caller checks the result as it checks a whole definition."""
+    """A copy of `defn` with each path of `sets` ("view.1.columns": a key, or a list index) given its new value; a missing key on the way becomes a table. A null
+    takes the key or list item out, after every other change and from the highest index down, so the paths all mean the list as it was. ValueError names a path that
+    cannot be followed. The caller checks the result as it checks a whole definition."""
     out = copy.deepcopy(defn)
-    for path, value in sets.items():
+
+    def walk(path):
         *head, last = path.split(".")
         node = out
         for key in head:
             k = _key(node, key, path)
-            if isinstance(node, dict) and k not in node:
-                node[k] = {}
-            node = node[k]
-        k = _key(node, last, path)
-        if value is None:
-            node.pop(k, None) if isinstance(node, dict) else node.pop(k)
-        else:
+            node = node.setdefault(k, {}) if isinstance(node, dict) else node[k]
+        return node, _key(node, last, path)
+
+    for path, value in sets.items():
+        if value is not None:
+            node, k = walk(path)
             node[k] = value
+    for path in sorted((p for p, v in sets.items() if v is None), key=lambda p: [(k.isdigit(), int(k) if k.isdigit() else 0, k) for k in p.split(".")], reverse=True):
+        node, k = walk(path)
+        node.pop(k, None) if isinstance(node, dict) else node.pop(k)
     return out
 
 
@@ -104,7 +105,7 @@ def _key(node, key, path):
 
 # ---- the files ----------------------------------------------------------------------------------------------------------------------
 class _File(Node):
-    """One read-only file whose bytes are made when read: `make()` gives the text, or None when the window is not there for this turn."""
+    """A read-only file whose text `make()` makes when it is read."""
 
     def __init__(self, vfs, make):
         super().__init__(vfs)
@@ -119,11 +120,18 @@ class _File(Node):
 
 
 class _Dir(Node):
-    kind, size = DIR, -1
+    size = -1
 
     def __init__(self, vfs, names, make):
         super().__init__(vfs)
         self.kids, self.list, self.make = {}, names, make      # the nodes made so far; the names there are now; what makes one
+
+    @property
+    def kind(self):
+        """DIR. A listing is of the ids below the one `open` finds (`VFS._open` reads this first), so the files there are now are made here, not at the first read."""
+        for n in self.list():
+            self.lookup(n)
+        return DIR
 
     def lookup(self, name):
         if name not in self.list():
@@ -138,7 +146,7 @@ class _Dir(Node):
 
 
 def mount(vfs, see, source):
-    """The folder /sys/ui for `vfs`. `see()` the names of the windows this turn may read; `source(name)` -> (report, frame) of an open window, (None, None) of one that is not."""
+    """The folder /sys/ui for `vfs`: `see()` the names of the windows that may be read, `source(name)` the (report, frame) of an open window."""
     def block_ids(name):
         frame = source(name)[1]
         return [str(b["id"]) for b in frame["blocks"] if b["type"] != "pane"] if frame else []

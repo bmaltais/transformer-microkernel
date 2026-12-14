@@ -191,7 +191,7 @@ class Pane(Vertical):
         self.grid = Blocks()
         self.body = Body(classes="pbody")
         self.told = None            # the (columns, rows) of the body the desktop was told last
-        self.drawn, self.rest = None, None      # the facts the desktop was told last (`facts`), and the timer that tells them once the window has been still for a moment
+        self.rest = None            # the timer that tells the desktop how the window was drawn, once it has been still for a moment
 
     def compose(self):
         yield self.err
@@ -243,30 +243,26 @@ class Pane(Vertical):
         return None
 
     def at_rest(self):
-        """The frame or the room changed: a moment after the last change the desktop is told how the window was drawn (`say_drawn`)."""
+        """The frame or the room changed: a moment after the last change the desktop is told how the window was drawn."""
         if self.rest is not None:
             self.rest.stop()
         if self.is_running:
             self.rest = self.set_timer(REST, self.say_drawn)
 
     def say_drawn(self):
-        """Tell the desktop what was drawn of this frame: the facts when they are not what it knows, else only that the frame is drawn the same (a text that changes at
-        four frames a second costs the facts' measure, a few reads of widgets, and one small call)."""
-        facts = self.facts()
-        if facts is not None:
-            same, self.drawn = facts == self.drawn, facts
-            self.app.outbox.latest(("drew", self.wid), self.app.desktop.drew, self.wid, self.rev, None if same else facts)
+        if (facts := self.facts()) is not None:
+            self.app.outbox.latest(("drew", self.wid), self.app.desktop.drew, self.wid, self.rev, facts)
 
     @staticmethod
     def cut(w, edge):
-        """The columns of a block that are cut off: past `edge` (the right edge of the body), a button's label wider than its tile, a picture's row wider than the picture."""
+        """The columns of a block cut off: past `edge`, a button's label wider than its tile, a picture's row wider than the picture."""
         wide = [cell_len(t.content.plain) - t.content_size.width for t in w.tiles] if isinstance(w, Tiles) else \
             [cell_len(x) - w.content_size.width for x in str(w.b.get("text", "")).split("\n")] if isinstance(w, Drawn) and w.has_class("-cells") else []
         return max(0, w.region.right - edge, *wide)
 
     def facts(self):
-        """How the window was drawn, for `uifiles.layout`: the room of the body and the rows the view needs, and for each block its place and size in the view, the rows
-        of it out of sight (none for a table or a tree: it scrolls by itself) and the columns of it that are cut off (past the right edge, a picture's rows, a button's label)."""
+        """How the window was drawn (`uifiles.layout`): the room, the rows the view needs, and each block's place, size, rows out of sight (none for a table or a
+        tree: it scrolls by itself) and columns cut off."""
         cols, rows = self.room()
         if cols <= 0 or rows <= 0 or not self.grid.is_mounted:
             return None

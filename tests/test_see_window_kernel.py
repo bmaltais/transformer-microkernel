@@ -1,0 +1,85 @@
+"""The files of /sys/ui on the real kernel (#80): `cat`, `grep`, `ls`, a name that is not there, a write that is refused, and what the saved files hold of them.
+One Runtime in a scratch state dir, a fixed report and frame in place of a desktop."""
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from tmk import uifiles
+from tmk.runtime import Runtime
+
+TEXT = "drawn-text-of-the-window"
+FRAME = {"blocks": [{"id": 0, "type": "text", "text": TEXT}, {"id": 1, "type": "button", "label": "Go"}], "error": None}
+REPORT = {"cols": 40, "rows": 10, "need": 3, "rev": 1, "blocks": [{"id": 0, "type": "text", "x": 0, "y": 0, "w": 40, "h": 1, "cut": 0, "out": 0},
+                                                              {"id": 1, "type": "button", "x": 0, "y": 1, "w": 40, "h": 3, "cut": 0, "out": 0}]}
+SEEN = {"pad"}
+
+
+def mounted(rt):
+    rt.mount("/sys/ui", lambda vfs: uifiles.mount(vfs, lambda: frozenset(SEEN), lambda name: (REPORT, FRAME) if name == "pad" else (None, None)))
+    return rt
+
+
+@pytest.fixture(scope="module")
+def state(tmp_path_factory):
+    return str(tmp_path_factory.mktemp("seekernel"))
+
+
+@pytest.fixture(scope="module")
+def rt(state):
+    r = mounted(Runtime(state))
+    yield r
+    r.close()
+
+
+def read(rt, line):
+    res = rt.run(line)
+    assert not res["aborted"], res
+    return res["text"]
+
+
+def saved(state):
+    """Every byte the saved files of the state dir hold, for a search."""
+    out = b""
+    for root, _, files in os.walk(state):
+        for f in files:
+            if f.endswith(".tmk"):
+                out += open(os.path.join(root, f), "rb").read()
+    return out
+
+
+def test_ls_cat_and_grep_read_the_window_and_a_name_that_is_not_there_is_not(rt):
+    assert read(rt, "ls /sys/ui").split() == ["pad/"] and read(rt, "ls /sys/ui/pad").split() == ["layout", "screen", "screen.0", "screen.1"]      # the first look of all
+    assert "40x10 characters; the view needs 3 rows: it fits" in read(rt, "cat /sys/ui/pad/layout")
+    assert TEXT in read(rt, "cat /sys/ui/pad/screen") and read(rt, "cat /sys/ui/pad/screen.1").strip().endswith("[Go]")
+    assert "view.1 button at 0,1 40x3" in read(rt, "grep button /sys/ui/pad/layout") and TEXT not in read(rt, "grep button /sys/ui/pad/layout")
+    gone = read(rt, "cat /sys/ui/other/layout")
+    assert "40x10" not in gone and TEXT not in gone and "pad" not in gone
+
+
+def test_a_write_to_a_window_file_is_refused(rt):
+    for line in ("echo x > /sys/ui/pad/layout", "echo x > /sys/ui/pad/new", "rm /sys/ui/pad/layout", "mv /sys/ui/pad/layout /sys/ui/pad/other"):
+        read(rt, line)
+        assert "40x10 characters" in read(rt, "cat /sys/ui/pad/layout") and "new" not in read(rt, "ls /sys/ui/pad").split(), line
+
+
+def test_the_saved_files_hold_nothing_of_the_windows_also_after_a_restart_and_after_a_new_engine(rt, state):
+    read(rt, "echo note > /note.txt")
+    rt._sync()
+    for needle in (b"/sys/ui", TEXT.encode(), b"it fits"):
+        assert needle not in saved(state), needle
+    assert b"note" in saved(state) or os.path.getsize(os.path.join(state, "user-fs.tmk")) > 0
+    built = rt.build("seeker", "int seeker() { return 0; }", "seeker")      # a new engine: the window files are grafted again
+    assert built["ok"], built
+    assert TEXT in read(rt, "cat /sys/ui/pad/screen")
+    rt._sync()
+    assert TEXT.encode() not in saved(state) and b"/sys/ui" not in saved(state)
+    rt.close()
+    again = mounted(Runtime(state))      # a restart: the files are grafted by the new session, never read from the saved ones
+    try:
+        assert TEXT in read(again, "cat /sys/ui/pad/screen") and "note" in read(again, "cat /note.txt")
+        again._sync()
+        assert TEXT.encode() not in saved(state)
+    finally:
+        again.close()

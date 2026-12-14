@@ -323,13 +323,6 @@ class _Refused(Exception):
     """The policy stops the turn (no brain may be asked, or the day's spend is used up); not a failure of a brain."""
 
 
-class _Private(str):
-    """The record of a line that read the text of a window while a local brain was asking: it goes no further than local brains (`_PRIVATE` for the others)."""
-
-
-_PRIVATE = "run: (read a window; what it showed stays with the local brain that read it)"
-
-
 class _Fail(Exception):
     """An action failed in a way the brain could fix; the text goes back to it."""
 
@@ -1478,8 +1471,6 @@ class Cockpit:
         reasons = []
         try:
             for i, brain in enumerate(brains):
-                if getattr(brain, "remote", True):      # what a local brain read of a window stays on this machine
-                    ran[:] = [_PRIVATE if isinstance(r, _Private) else r for r in ran]
                 ok, fail, cmds, shown = self._attempt(brain, task, text, atts, ran, fail)
                 if ok:
                     if teach:
@@ -1606,8 +1597,7 @@ class Cockpit:
                     if group[0].kind in _TOOL_KINDS:
                         self._tool_group(group, ran, trust)
                     else:
-                        done = self._perform(group[0], trust)
-                        ran.append(_Private(done) if not getattr(brain, "remote", True) and self._shows_window() else done)
+                        ran.append(self._perform(group[0], trust))
                 except _Hold as h:     # a group is held whole, with everything after it
                     for later in groups[n + 1:]:     # :approve would run those too: one that names no command of the user's is refused now, not held
                         if later[0].kind in _TOOL_KINDS:
@@ -2140,23 +2130,21 @@ class Cockpit:
 
     def _do_app(self, name, **a):
         web, defn = self._cur < Trust.MODEL, a.get("def")      # text from the web shaped it: the app keeps that tag until one that was not replaces it
-        if defn is None:      # a change of a part: the same checks and the same trial as a whole definition (`_install_app`)
-            entry = self._desk().ui.apps().get(name)
-            if entry is None:
+        if defn is None:      # a change of a part: the same checks and trial as a whole definition (`_install_app`)
+            if (entry := self._desk().ui.apps().get(name)) is None:
                 raise _Fail(f"app: there is no app {name} to change; make it with a whole def")
             try:
                 defn, web = uifiles.patched(entry.definition, a["set"]), web or entry.web
             except ValueError as e:
                 raise _Fail(f"app: {e}") from None
         self._see |= {name}
-        return self._ui_change(f"app {name} made" + (" (web)" if web else ""), lambda: self._install_app(name, defn, self._by(), web)[1] + self._drawing(name), "app")
+        return self._ui_change(f"app {name} {'made' if 'def' in a else 'changed'}" + (" (web)" if web else ""), lambda: self._install_app(name, defn, self._by(), web)[1] + self._drawing(name), "app")
 
     def _drawing(self, name):
-        """After an app was made or changed: what is wrong in how its window was drawn, one line for each with its path in the definition (the frontend's report,
-        waited for DRAW_WAIT seconds at most; none when no frontend draws). The brain is asked again by itself only then; all well: '' and no new round."""
+        """After an app was made or changed: one line for each thing wrong in how its window was drawn (the frontend's report, waited for DRAW_WAIT seconds at most),
+        and the brain is asked again. All well, or no frontend that draws: '' and no new round."""
         report, frame, _ = self.desktop.seen(name, DRAW_WAIT)
-        bad = uifiles.problems(report, (frame or {}).get("error") or "")
-        if not bad:
+        if not (bad := uifiles.problems(report, (frame or {}).get("error") or "")):
             return ""
         self._again = True
         self._status(f"{name}: {len(bad)} problem{'s' * (len(bad) > 1)} in how it was drawn: {self._brain} is asked to fix it")
@@ -2164,25 +2152,20 @@ class Cockpit:
 
     # ---- the windows as files (tmk/uifiles.py) ---------------------------------------------------------------------------------------
     def _seeing(self):
-        """The windows a file read on this thread may show now: the apps that this typed line was told of or made, and only on the thread of a turn. A callback, a
-        mini-app, an app's own read, sleep and `:evolve` have none, and every other name reads as not there."""
+        """The windows a file read on this thread may show: the apps this typed line names or made, and only on the thread of a turn (a callback, an app's own
+        read, sleep and `:evolve` see none). A window file is like any file: what it shows is scrubbed and clipped by the gate, and what a line printed reaches later prompts."""
         return self._see & self.desktop.names() if self.desktop is not None and self._turn_thread == threading.get_ident() else frozenset()
 
     def _window_source(self, name):
-        report, frame, _ = self.desktop.seen(name)
-        return report, frame
+        return self.desktop.seen(name)[:2]
 
     def _window_trust(self, path):
-        """(the lowest trust of the windows that a read of `path` shows, the name of that window): web text in a window lowers the turn that reads it like a web file."""
+        """(the lowest trust of the windows a read of `path` shows, the name of that window): web text in a window lowers the turn that reads it like a web file."""
         parts = path.strip("/").split("/")
         if parts[:2] != ["sys", "ui"] and parts not in ([""], ["sys"]):
             return Trust.KEYBOARD, ""
-        names = parts[2:3] if parts[:2] == ["sys", "ui"] and len(parts) > 2 else sorted(self._seeing())
-        return min(((self.desktop.seen(n)[2], n) for n in names if n in self._seeing() and self.desktop.seen(n)[2] is not None), default=(Trust.KEYBOARD, ""))      # (WEB is 0)
-
-    def _shows_window(self):
-        """The action that just ran read a file under /sys/ui."""
-        return bool(self._fx) and any(p == "/sys/ui" or p.startswith("/sys/ui/") for p in self._fx.reads)
+        names = frozenset(parts[2:3]) if parts[:2] == ["sys", "ui"] and len(parts) > 2 else self._seeing()
+        return min(((t, n) for n in names & self._seeing() if (t := self.desktop.seen(n)[2]) is not None), default=(Trust.KEYBOARD, ""))      # (WEB is 0)
 
     def _do_remove_app(self, name):
         return self._ui_change(f"app {name} removed", lambda: self._desk().remove_app(name, self._by()), "remove_app")
