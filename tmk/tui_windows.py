@@ -24,14 +24,13 @@ from dataclasses import dataclass
 from rich.cells import cell_len
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.content import Content
-from textual.geometry import Offset
-from textual.layout import Layout, WidgetPlacement
+from textual.layout import Layout
 from textual.layouts.horizontal import HorizontalLayout
 from textual.widget import Widget
 from textual.widgets import DataTable, Input, Select, Static
 
 from .panels import clean
-from .tui_blocks import BUILDERS, Activate, Form
+from .tui_blocks import BUILDERS, Activate, Form, stack_rows
 
 CELL_W, CELL_H = 8, 17          # pixels of a cell, to turn a definition's size into cells
 MIN_W, MIN_H = 18, 6
@@ -133,12 +132,7 @@ class FlowLayout(Layout):
 
     def arrange(self, parent, children, size, greedy=True):
         parent.pre_layout(self)
-        placements, y = [], 0
-        for row in rows_of([c.styles.column_span for c in children]):
-            put = HorizontalLayout().arrange(parent, [children[i] for i in row], size, greedy)
-            placements += WidgetPlacement.translate(put, Offset(0, y))
-            y += WidgetPlacement.get_bounds(put).height
-        return placements
+        return stack_rows(HorizontalLayout().arrange(parent, [children[i] for i in row], size, greedy) for row in rows_of([c.styles.column_span for c in children]))
 
 
 FLOW = FlowLayout()

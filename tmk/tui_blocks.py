@@ -354,26 +354,29 @@ class Tile(Static):
             self.tiles.tiles[to].focus()
 
 
+def stack_rows(rows):
+    """The placements of `rows` (each the placements of a Horizontal layout of one row), one under another."""
+    placements, y = [], 0
+    for row in rows:
+        placements += WidgetPlacement.translate(row, Offset(0, y))
+        y += WidgetPlacement.get_bounds(row).height
+    return placements
+
+
 class WrapLayout(Layout):
-    """Children at their own width, from the left, to a new row when the next does not fit (a row is laid out as a Horizontal does)."""
+    """Children at their own width, from the left, to a new row when the next does not fit. One Horizontal layout puts them all in a line (each is as wide as itself:
+    `width: auto`), and the line is cut into rows, each moved back to the left."""
     name = "wrap"
 
     def arrange(self, parent, children, size, greedy=True):
         parent.pre_layout(self)
-        rows, used = [[]], 0
-        for c in children:
-            put = HorizontalLayout().arrange(parent, [c], size, False)[0]
-            used += put.region.width + put.margin.right
-            if rows[-1] and used > size.width:
+        rows, shifts = [], []
+        for put in HorizontalLayout().arrange(parent, children, size, False):
+            if not rows or put.region.right + put.margin.right - shifts[-1] > size.width:      # (the next one does not fit)
                 rows.append([])
-                used = put.region.width + put.margin.right
-            rows[-1].append(c)
-        placements, y = [], 0
-        for row in rows:
-            put = HorizontalLayout().arrange(parent, row, size, False)
-            placements += WidgetPlacement.translate(put, Offset(0, y))
-            y += WidgetPlacement.get_bounds(put).height
-        return placements
+                shifts.append(put.region.x - put.margin.left)
+            rows[-1].append(put)
+        return stack_rows([WidgetPlacement.translate(row, Offset(-shift, 0)) for row, shift in zip(rows, shifts, strict=True)])
 
 
 class Tiles(Vertical):

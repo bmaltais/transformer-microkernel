@@ -1457,3 +1457,44 @@ def test_every_kind_of_buttons_block_shows_its_labels_in_both_looks_in_a_roomy_a
             box = 3 if plain or tall else 1
             assert {n: t.region.height for n, t in got.items()} == {"boxed": box, "flat": 1, "left": 3 if plain else 1, "left flat": 1}, {n: t.region.height for n, t in got.items()}
     run(go())
+
+
+def test_the_wrap_layout_puts_every_child_where_a_row_by_row_arrangement_does():
+    """The first version arranged each child alone to measure it and again in its row; one Horizontal pass cut into rows must give the same places."""
+    from textual.app import App
+    from textual.geometry import Offset, Size
+    from textual.layout import WidgetPlacement
+    from textual.layouts.horizontal import HorizontalLayout
+
+    def by_rows(parent, children, size):
+        rows, used = [[]], 0
+        for c in children:
+            put = HorizontalLayout().arrange(parent, [c], size, False)[0]
+            used += put.region.width + put.margin.right
+            if rows[-1] and used > size.width:
+                rows.append([])
+                used = put.region.width + put.margin.right
+            rows[-1].append(c)
+        out, y = [], 0
+        for row in rows:
+            put = HorizontalLayout().arrange(parent, row, size, False)
+            out += WidgetPlacement.translate(put, Offset(0, y))
+            y += WidgetPlacement.get_bounds(put).height
+        return [(p.widget, p.region, p.margin) for p in out]
+
+    class Probe(App):
+        CSS = ".tile {height: 1; margin: 0 1 1 0;} .tiles.-left .tile {width: auto; padding: 0 1;} .tiles {height: auto;}"
+
+        def compose(self):
+            self.tiles = tui_blocks.Tiles({"type": "buttons", "align": "left", "items": [{"label": "x" * (1 + n * 7 % 11)} for n in range(40)]}, ("w", 0))
+            yield self.tiles
+
+    async def go():
+        app = Probe()
+        async with app.run_test(size=(80, 40)) as pilot:
+            await pilot.pause(0.1)
+            t = app.tiles
+            for width in (5, 20, 33, 80, 200):
+                got = tui_blocks.WrapLayout().arrange(t, list(t.children), Size(width, 40))
+                assert [(p.widget, p.region, p.margin) for p in got] == by_rows(t, list(t.children), Size(width, 40)), width
+    run(go())
