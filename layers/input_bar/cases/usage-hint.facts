@@ -1,0 +1,3 @@
+typed grep
+usage grep hello /home/note.txt: prints the lines that contain a text
+cand grep

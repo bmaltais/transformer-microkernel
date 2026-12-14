@@ -35,6 +35,10 @@ def needs_token(text: str) -> bool:
     return is_big(text) or reads_like_token(text)
 
 
+def has_token(text: str) -> bool:
+    return _TOKEN.search(text) is not None
+
+
 def holds_text_token(text: str) -> bool:
     return any(m[1] for m in _TOKEN.finditer(text))
 
