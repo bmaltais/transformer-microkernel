@@ -77,6 +77,14 @@ def test_the_frames_of_every_app_that_ships_are_the_ones_main_drew_before_panes_
         assert fingerprints(apps_now[name]) == prints, name
 
 
+def test_a_folder_may_use_panes_a_span_expression_and_flat_buttons_and_its_tests_click_through_them(counter):
+    edit(counter, "view.toml", '[[view]]\ntype = "buttons"\ncolumns = 3\n', '[[view]]\ntype = "pane"\nspan = 4\n\n[[view]]\ntype = "buttons"\nvariant = "flat"\nalign = "left"\ncolumns = 3\n')
+    edit(counter, "view.toml", '[[view]]\ntype = "form"\n', '[[view]]\ntype = "pane"\nspan = \'=12 - 4\'\nshow = "=n >= 0"\n\n[[view]]\ntype = "form"\n')
+    spec = load(counter, P.DEV)
+    assert [b["type"] for b in spec.definition["view"]][:5] == ["display", "pane", "buttons", "pane", "form"] and spec.definition["view"][3]["span"] == "=12 - 4"
+    assert spec.tests >= 5                                                  # the same tests, which click [Reset] and send the form, pass with the columns in the way
+
+
 def test_the_calc_folder_compiles_into_exactly_the_bundled_calculator():
     assert same_json(load(EXAMPLES / "calc", P.DEV).definition, bundled()["calc"])
 
