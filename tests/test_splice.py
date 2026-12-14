@@ -55,13 +55,8 @@ def test_guard_and_ext_dispatch_layout():
     assert "foo: command not found" in out
 
 
-@pytest.mark.slow
-def test_zero_milp_synthesis_bit_exact_vs_milp_bake(spliced):
-    """(1) synthesis == MILP-baked layer 2 for the base kernel; (2) offline splice == a fresh MILP bake of the
-    spliced program, knot for knot; (3) the spliced weights run bit-exact vs the reference interpreter."""
-    prog, new = spliced
-    c = S.compare_synthesis(KERNEL_BIN, ALLOC, prog)
-    assert c["knots_equal"] and c["base_equal"]
+def knots_equal_a_fresh_bake(prog, new):
+    """The offline splice of `new` over the kernel, and a fresh MILP bake of it (--no-merge), have the same knots. Returns (the folder with spliced.bin and milp.bin, seconds of the rows, of the bake)."""
     tmp = tempfile.mkdtemp(prefix="tmk_t3a_")
     t0 = time.perf_counter()
     edits = S.splice_rows(prog, new)
@@ -83,6 +78,17 @@ def test_zero_milp_synthesis_bit_exact_vs_milp_bake(spliced):
     assert sorted(ka) == sorted(kb) and all((ka[k] == kb[k]).all() for k in ka)
     assert S.compare_synthesis(os.path.join(tmp, "milp.bin"), os.path.join(tmp, "allocation.yaml"), new)["knots_equal"]
     assert t_rows * 100 < t_bake
+    return tmp, t_rows, t_bake
+
+
+@pytest.mark.slow
+def test_zero_milp_synthesis_bit_exact_vs_milp_bake(spliced):
+    """(1) synthesis == MILP-baked layer 2 for the base kernel; (2) offline splice == a fresh MILP bake of the
+    spliced program, knot for knot; (3) the spliced weights run bit-exact vs the reference interpreter."""
+    prog, new = spliced
+    c = S.compare_synthesis(KERNEL_BIN, ALLOC, prog)
+    assert c["knots_equal"] and c["base_equal"]
+    tmp, t_rows, t_bake = knots_equal_a_fresh_bake(prog, new)
     script = "hello\nhello > /tmp/h\ncat /tmp/h\nfoo\n"
     _, ref, ref_out = reference_trace(S.to_ref(new), script)
     for model in ("spliced.bin", "milp.bin"):
@@ -276,3 +282,64 @@ def test_rebuild_resplices_text_tools_and_sanitizes(tmp_path):
     toks, _, _ = engine(binp, "hello\nbye\n", program=txt)
     _, ref, out = reference_trace(S.to_ref(S.read_program(txt)), "hello\nbye\n")
     assert toks == ref and HELLO in out and "bye\n" in out
+
+
+# ------------------------------------------------------------------ a tool that uses the new operations
+def ops_program():
+    """The kernel with a tool `ops` that stores a byte and a word around the top of tool RAM, reads them back, and adds to a local:
+    prints A (0x20000), then A B (0x3fffe, 0x3ffff), then 0 and 0 (0x40000, 0x40001 were not written: +'0'), then i (100 + 5): AAB00i."""
+    prog = S.read_program(KERNEL_TXT)
+    with open(ksyms_path()) as f:
+        ks = json.load(f)
+    putc = ks["funcs"]["tmk_putc"]["pc"]
+
+    def body(tool0):
+        out = []
+
+        def put(*ins):
+            out.extend(ins)
+            out.append(S._ins("call", putc - (tool0 + len(out)) - 1))
+
+        def at(address):
+            return [S._ins("i32.const", address), S._ins("i32.load8_u", 0)]
+
+        out += [S._ins("i32.const", 0x20000), S._ins("i32.const", ord("A")), S._ins("tool.store8", 0)]
+        put(*at(0x20000))
+        out += [S._ins("i32.const", 0x3FFFE), S._ins("i32.const", 0x44434241), S._ins("tool.store", 0)]   # A B inside, C D past the end
+        put(*at(0x3FFFE))
+        put(*at(0x3FFFF))
+        out += [S._ins("i32.const", 0x40000), S._ins("i32.const", 0x5A), S._ins("tool.store8", 0)]       # outside: dropped
+        put(*at(0x40000), S._ins("i32.const", 48), S._ins("i32.add"))
+        put(*at(0x40001), S._ins("i32.const", 48), S._ins("i32.add"))
+        out += [S._ins("i32.const", 100), S._ins("local.set", 1), S._ins("local.addi", 1 << 24 | 5)]
+        put(S._ins("local.get", 1))
+        out += [S._ins("i32.const", 0), S._ins("return", ~(len(out) + 1) & 0xFFFFFFFF)]
+        return out
+
+    return prog, S._region(prog, ks, b"ops", body)
+
+
+def test_a_tool_that_uses_the_new_operations_splices_live_and_equals_the_reference(tmp_path):
+    prog, new = ops_program()
+    S.verify_append(prog, new)
+    edits = S.splice_rows(prog, new)
+    S.apply_offline(KERNEL_BIN, str(tmp_path / "s.bin"), ALLOC, edits)
+    assert S.compare_synthesis(str(tmp_path / "s.bin"), ALLOC, new)["knots_equal"]          # the synthesis knows the new opcodes' columns
+    lay = S.discover(S.TMK1(KERNEL_BIN), ALLOC)
+    rec = S.write_record(str(tmp_path / "r.splice"), lay, edits, prog, new)
+    with LiveShell(checkpoint="") as sh:
+        sh.run("echo kept > /f")
+        assert sh.splice(rec)["ok"]
+        out = strip_echo(sh.run("ops")["stdout"])
+        assert out == "AAB00i", repr(out)
+        assert sh.run("cat /f")["stdout"].endswith("kept\n\x1e")
+        got = sh.close()["tokens"]
+    _, ref, ref_out = reference_trace_swaps(S.to_ref(prog), ["echo kept > /f"], [(S.to_ref(new), ["ops", "cat /f"])])
+    assert got == ref
+
+
+@pytest.mark.slow
+def test_the_new_operations_give_the_knots_of_a_full_bake():
+    """A program with local.addi and the tool stores in its appended region: the zero-MILP synthesis equals a fresh MILP bake, knot for knot."""
+    prog, new = ops_program()
+    knots_equal_a_fresh_bake(prog, new)
