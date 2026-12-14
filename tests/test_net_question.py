@@ -622,7 +622,7 @@ def counter(tmp_path):
 
 def with_hosts(folder, *hosts):
     f = folder / "app.toml"
-    f.write_text(f.read_text().replace('write = ["/tmp"]', f'write = ["/tmp"]\nhosts = {json.dumps(list(hosts))}'))
+    f.write_text(f.read_text().replace('write = ["/tmp"]', f'write = ["/tmp"]\nask = true\nhosts = {json.dumps(list(hosts))}'))      # hosts count for an app that asks
 
 
 def app_world(tmp_path, policy=P.DEV, flag=()):
