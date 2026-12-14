@@ -24,11 +24,11 @@ import threading
 from collections import deque
 from dataclasses import dataclass
 
-from .brains import TRANSPORT, BrainError, Cancelled
+from .brainlog import request_of
+from .brains import TRANSPORT, BrainError, Cancelled, sink_args
 from .gate import clip
 from .security import Trust
 
-REQUEST = "Request: "           # the cockpit's prompt ends with a blank line, this and the user's words; a recap quotes what follows it
 BYTES_PER_TOKEN = 3
 IMAGE_TOKENS = 1600
 REQUEST_CHARS, ANSWER_CHARS, RECAP_CHARS = 300, 400, 6000      # one request and one answer in a recap, and the recap
@@ -59,13 +59,6 @@ def _line(**parts):
     return json.dumps(parts, ensure_ascii=False)
 
 
-def _request(prompt):
-    """What the user asked, from a prompt of the cockpit: the text after its last blank line and "Request: " (a typed line holds no blank
-    line, so a "Request: " inside it does not cut it)."""
-    head, found, tail = ("\n\n" + prompt).rpartition("\n\n" + REQUEST)
-    return tail if found else prompt
-
-
 class Conversation:
     def __init__(self, brain, scrub, system):
         """`scrub(text)`: the gate's. `system`: the text the conversation begins with."""
@@ -82,7 +75,12 @@ class Conversation:
         self._closed, self._lock = False, threading.Lock()
 
     # ---- the question -------------------------------------------------------------------------------------------------------
-    def ask(self, system, prompt, attachments=(), cancel=None) -> str:
+    @property
+    def streams(self) -> bool:
+        """The brain tells a sink what it does as it goes (Brain.streams): `ask` passes one on to it."""
+        return getattr(self.brain, "streams", False)
+
+    def ask(self, system, prompt, attachments=(), cancel=None, on_event=None) -> str:
         """Brain.ask's shape, so the gate calls it as it calls a brain. The exchange is recorded only after the brain answered."""
         if self._closed:
             raise Cancelled(f"{self.brain.name}: cancelled")
@@ -90,7 +88,7 @@ class Conversation:
         told = "" if self.follow else self.unfinished
         note = told + self._note(system)
         try:
-            answer = self.brain.chat(self, self.system, note + text, images, cancel or threading.Event())
+            answer = self.brain.chat(self, self.system, note + text, images, cancel or threading.Event(), *sink_args(on_event))
         except BrainError as e:
             if not (isinstance(e, Cancelled) or str(e).startswith(TRANSPORT)):
                 self.failures += 1
@@ -144,7 +142,7 @@ class Conversation:
         recap, up to RECAP_CHARS. Pictures are dropped (the recap says so). The process ends and the next one starts from `system`. What the
         brain has seen of the recent turns is forgotten: the recap holds no kernel output. `unfinished` stays: the recap does not tell it."""
         old = [row for row in self.recap.splitlines() if row != _PICTURES]
-        rows = old + [_line(user=clip(self.scrub(_request(e.prompt)), REQUEST_CHARS), assistant=clip(self.scrub(e.answer), ANSWER_CHARS))
+        rows = old + [_line(user=clip(self.scrub(request_of(e.prompt)), REQUEST_CHARS), assistant=clip(self.scrub(e.answer), ANSWER_CHARS))
                       for e in self.exchanges]
         if self.images() or _PICTURES in self.recap.splitlines():
             rows.append(_PICTURES)

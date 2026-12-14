@@ -406,6 +406,7 @@ def test_typed_lines_for_the_desktop(world):
     assert ck.submit(":app calc")["ok"] and [x["name"] for x in w.desk.snapshot()["windows"]] == ["calc"] and "calc" in w.ui.apps()
     assert ck.submit(":key F6 app:calc")["ok"] and w.ui.keys()["f6"] == "app:calc"
     assert ck.submit(":key F6 default")["ok"] and w.ui.keys()["f6"] == "apps"
+    assert ck.submit(":key F7 trace")["ok"] and w.ui.keys()["f7"] == "trace" and ck.submit(":key F7 default")["ok"]      # the brain trace (#33) takes a key like a panel
     assert not ck.submit(":key F1 quit")["ok"] and not ck.submit(":key F6")["ok"]
     assert ck.submit(":layout desktop")["ok"] and w.ui.config["layout"]["web"] == "desktop"
     assert ck.submit(":style density compact")["ok"] and ck.submit(":style opacity 0.9")["ok"] and w.style.doc["density"] == "compact"

@@ -846,7 +846,8 @@ const desk = (() => {
   function fkey(e) {
     if (!self.on || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || !FKEYS.includes(e.key)) return false;
     const target = (st.config.keys || {})[e.key.toLowerCase()] || "none";
-    if (e.repeat && /^(stats|brains|apps|canvas)$|^(app|pin):/.test(target)) return true;      // a held key acts once: its repeats are swallowed
+    if (e.repeat && /^(stats|trace|brains|apps|canvas)$|^(app|pin):/.test(target)) return true;      // a held key acts once: its repeats are swallowed
+    if (target === "trace") { note("The brain trace is a panel of the terminal cockpit: start tmk with --tui and type :trace there."); return true; }
     if (target === "stats" || target === "brains") { togglePanel(target); return true; }
     if (target === "apps") { launcher(); return true; }
     if (target === "canvas") { const w = wins.get("canvas"); if (w) activate(w); return !!w; }

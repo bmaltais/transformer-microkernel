@@ -34,9 +34,11 @@ from urllib.parse import urlsplit
 
 from . import policy as P
 from .actions import UI_KINDS, Reply, validate
+from .brainlog import CANCELLED, FAILED, OK, BrainLog, action_line
 from .net import on_allowlist
 from .security import (
     NAME_PROVENANCE,
+    PERSONAL,
     Labels,
     Trust,
     Vault,
@@ -49,8 +51,7 @@ DOC_LABELS = "/sys/doc-provenance.json"
 WITHHELD = "[withheld: too many distinct secrets in this session]"
 _ALL = ("/",)
 HELD_EVENT = 14_000     # characters of one event of a held list: the TUI cuts an event at 20,000 and does not say what it hides
-_PERSONAL = frozenset({"card", "iban", "ssn", "sin", "labelled-id", "email", "phone"})    # not credentials: a line or a reflex may hold them
-_URL_OWN = _PERSONAL | {"query"}      # in the URL the user typed, these are theirs to send: the URL's own `?token=` goes to the site it belongs to
+_URL_OWN = PERSONAL | {"query"}      # in the URL the user typed, these are theirs to send: the URL's own `?token=` goes to the site it belongs to
 _WHAT = {"read": "read files", "files": "write or remove files", "code": "build, replace, rename or remove code", "notes": "save a note",
          "fetch": "fetch a page", "show": "draw a UI", "memory": "remember a fact", "policy": "change the policy", "pack": "change a pack",
          "ui": "change the apps, the function keys or the look"}
@@ -134,6 +135,7 @@ class Gate:
         self.web_tools = web_tools
         self.vault, self.labels, self.doc_labels, self.spend, self.names = vault or Vault(), labels, doc_labels, spend, names
         self.net_allow = tuple(net_allow)
+        self.brainlog = BrainLog()  # what the last calls were asked and answered, for `:trace` (tmk/brainlog.py): memory only, scrubbed
         self._seen = threading.local()
 
     @property
@@ -155,19 +157,20 @@ class Gate:
         return [n for d in (self.labels, self.doc_labels, self.names) if d is not None and (n := d.note)]
 
     # ---- to a brain ---------------------------------------------------------------------------------------------------
-    def scrub(self, text) -> str:
-        """The text with every secret behind a placeholder. Fails closed: past the vault's size the text is withheld."""
+    def scrub(self, text, flag=True) -> str:
+        """The text with every secret behind a placeholder. Fails closed: past the vault's size the text is withheld (and `withheld` says so, unless `flag`
+        is False: the trace's text is not a text a brain gets, so the user is not told about it)."""
         try:
             return self.vault.scrub(str(text))
         except VaultFull:
-            self.withheld = True
+            self.withheld = self.withheld or flag
             return WITHHELD
 
     def credential(self, *texts) -> bool:
         """True when the vault finds a credential in a text (a key, a token, a password, a URL's own `?token=`, an environment value, a
-        placeholder): every kind but the personal ones (an e-mail address, a phone number, a card number: `_PERSONAL`). The files that keep
+        placeholder): every kind but the personal ones (an e-mail address, a phone number, a card number: `security.PERSONAL`). The files that keep
         what the user typed (trace.tmk, reflex.tmk) are not encrypted, so what holds a credential is not kept in them."""
-        return any(k not in _PERSONAL for text in texts for k in self.vault.leaks(text))
+        return any(k not in PERSONAL for text in texts for k in self.vault.leaks(text))
 
     def brain_problem(self, brain) -> str:
         """Why this brain may not be asked under the policy, or ''. A brain is remote unless its URL is loopback or its entry says local."""
@@ -185,31 +188,46 @@ class Gate:
         if self.spend is not None:
             self.spend.charge(self.policy, getattr(brain, "cost", 0.0))
 
-    def ask(self, brain, system, prompt, parse, attachments=(), cancel=None, whole=True, conversation=None, restore=True) -> Answer:
+    def ask(self, brain, system, prompt, parse, attachments=(), cancel=None, whole=True, conversation=None, restore=True, label="turn", turn=0) -> Answer:
         """THE call of a brain: every caller (a turn, a sleep pass, an evolution round) comes through here, so none can skip a step. The policy
         first (P.Denied when it allows no remote brain), the secret check (the text is scrubbed whole, so a secret a clip would have cut is
         found; `whole`: a full vault refuses the call with P.Denied, a turn that tells the user passes False and sends the withheld marker),
         the day's calls (P.Denied past a cap; a call that fails still counts), then the brain: `system` goes as it is (it holds no user text).
         The answer is parsed, and only then are the secrets put back, so a secret with a quote in it cannot break the JSON. `conversation`: the
         brain's Conversation (tmk/conversation.py), which asks it in its own way; the policy, the scrub and the count are the same. `restore=False`: the
-        placeholders stay, for an answer that goes to a program and not to the user (an app could ask for the secrets of other texts by number)."""
-        if why := self.brain_problem(brain):
-            raise P.Denied(why)
+        placeholders stay, for an answer that goes to a program and not to the user (an app could ask for the secrets of other texts by number).
+        `label` and `turn` say who asks, for the trace (`brainlog`): the scrubbed prompt, what the brain streams and its answer go there with their
+        placeholders, an error after `scrub`, never a secret put back. A brain that streams (`streams`) gets a sink; one that does not still shows."""
+        log, who = self.brainlog, getattr(brain, "name", "?")
         try:
-            text = self.vault.scrub(str(prompt))
-        except VaultFull:
-            if whole:
-                raise P.Denied("the secret vault is full: this text is withheld from brains until a restart") from None
-            self.withheld, text = True, WITHHELD
-        files = tuple(replace(a, name=self.scrub(a.name)) for a in attachments)
-        self.charge(brain)
-        target = conversation or brain
-        raw = target.ask(system, text, files, cancel=cancel)
+            if why := self.brain_problem(brain):
+                raise P.Denied(why)
+            try:
+                text = self.vault.scrub(str(prompt))
+            except VaultFull:
+                if whole:
+                    raise P.Denied("the secret vault is full: this text is withheld from brains until a restart") from None
+                self.withheld, text = True, WITHHELD
+            files = tuple(replace(a, name=self.scrub(a.name)) for a in attachments)
+            self.charge(brain)
+        except P.Denied as e:
+            log.refused(who, label, turn, str(e))
+            raise
+        target, call = conversation or brain, log.open(who, label, turn, text)
+        sink = {"on_event": lambda kind, piece: log.event(call, kind, piece)} if getattr(target, "streams", False) else {}
         try:
-            value = parse(raw)
-            return Answer(raw, self.restore(value) if restore else value, "")
-        except ValueError as e:      # ActionError is one
-            return Answer(raw, None, str(e))
+            raw = target.ask(system, text, files, cancel=cancel, **sink)
+            try:
+                value = parse(raw)
+                reply = isinstance(value, Reply)
+                log.finish(call, OK, raw, say=value.say if reply else None, actions=[action_line(a) for a in value.actions] if reply else ())
+                return Answer(raw, self.restore(value) if restore else value, "")
+            except (ValueError, RecursionError) as e:      # ActionError is one ValueError; JSON nested too deep is no answer either
+                log.finish(call, OK, raw)
+                return Answer(raw, None, str(e))
+        except BaseException as e:      # a call that ends any other way is never left "running" in the trace
+            log.finish(call, CANCELLED if getattr(e, "cancelled", False) else FAILED, error=self.scrub(e) if isinstance(e, Exception) else type(e).__name__)
+            raise
 
     def restore(self, value):
         """A parsed answer with its placeholders put back: a Reply is checked again (restore_reply), a text or a JSON value is not."""

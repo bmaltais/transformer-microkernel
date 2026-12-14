@@ -13,6 +13,7 @@ from fake_claude import alive
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tmk import conversation as CV
+from tmk.brainlog import REQUEST, request_of
 from tmk.brains import (
     Attachment,
     BrainError,
@@ -334,7 +335,7 @@ def test_the_size_estimate_is_bytes_over_three_and_a_flat_price_per_picture(serv
 def test_compaction_keeps_the_last_talk_in_a_recap_drops_the_process_and_the_next_process_starts_from_it(fake):
     c = talk(fake.brain(context=1000))
     for i in range(4):
-        ask(c, f"{'padding ' * 200}\n\n{CV.REQUEST}question number {i}")
+        ask(c, f"{'padding ' * 200}\n\n{REQUEST}question number {i}")
     assert c.needs_compact() and c.tokens() > 1000
     first, low = fake.starts()[0]["pid"], c.low
     c.known.append(("user", "x", Trust.LOCAL))
@@ -355,7 +356,7 @@ def test_a_recap_is_clipped_and_never_over_its_size_and_keeps_the_newest(server)
     server.reply = (200, {"choices": [{"message": {"content": "a" * 900}}]})
     for round_ in range(3):
         for i in range(12):
-            ask(c, f"{CV.REQUEST}{round_}-{i} " + "q" * 900)
+            ask(c, f"{REQUEST}{round_}-{i} " + "q" * 900)
         c.compact(SYSTEM)
     rows = [json.loads(line) for line in c.recap.splitlines()]
     assert len(c.recap) <= CV.RECAP_CHARS and all(len(r["user"]) < 400 and len(r["assistant"]) < 500 for r in rows)
@@ -368,10 +369,10 @@ def test_a_recap_is_clipped_and_never_over_its_size_and_keeps_the_newest(server)
 def test_a_second_compaction_folds_in_the_first_recap_oldest_first(server):
     c = talk(OpenAIBrain("local", server.url, "m"))
     for i in range(2):
-        ask(c, f"{CV.REQUEST}early {i}")
+        ask(c, f"{REQUEST}early {i}")
     c.compact(SYSTEM)
     for i in range(2):
-        ask(c, f"{CV.REQUEST}late {i}")
+        ask(c, f"{REQUEST}late {i}")
     c.compact(SYSTEM)
     assert [json.loads(line)["user"] for line in c.recap.splitlines()] == ["early 0", "early 1", "late 0", "late 1"]
 
@@ -557,6 +558,6 @@ def test_an_unfinished_answer_is_put_in_front_of_the_next_question_once_and_only
 
 def test_a_typed_line_that_holds_the_word_request_is_not_cut_in_the_recap():
     typed = "tell me what Request: means in HTTP"
-    assert CV._request(f"Recent turns:\nuser: x\n\n{CV.REQUEST}{typed}") == typed
-    assert CV._request(f"{CV.REQUEST}{typed}") == typed
-    assert CV._request("a prompt that is not the cockpit's") == "a prompt that is not the cockpit's"
+    assert request_of(f"Recent turns:\nuser: x\n\n{REQUEST}{typed}") == typed
+    assert request_of(f"{REQUEST}{typed}") == typed
+    assert request_of("a prompt that is not the cockpit's") == "a prompt that is not the cockpit's"

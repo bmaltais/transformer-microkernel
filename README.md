@@ -182,6 +182,9 @@ built dice (dice)
 - **Function keys** (`--tui`, listed in the bottom bar, also clickable): F1 help, F2 stats, F3 canvas (the UIs drawn so far and your pins),
   F4 brains, F5 layers and tools, F10 quit. The same key or Esc closes a panel. From 100 columns a panel opens beside the transcript,
   below that it takes its place. In the browser, F2 or the Stats button opens the stats (`:key F2 none` frees the key).
+- **Brain trace** (`--tui`): type `:trace` to watch a brain work, also while it is working: the request it got (scrubbed), its thinking, the answer as it streams, then its
+  say and actions, and the builds and checks of the turn. It shows the last 20 brain calls (a turn, a mini-app's question, `:sleep`, `:evolve`), read-only, in memory only
+  (`:forget` and `:clear` empty it). It has no key until you give it one: `:key F7 trace`. The browser and the console only say where it is.
 - **Stats** are live: tokens per turn, tok/s, the share of turns the local weights did without a brain, latency per command, memory and
   direct memory access, active layers and tools.
 - **Omarchy:** on an [Omarchy](https://omarchy.org) desktop both frontends take the colours of the active theme and follow `omarchy theme set`
@@ -224,7 +227,7 @@ view, a little state and what each click or key does. Three ship with tmk-os and
   (Enter opens). In the browser the Apps button, Ctrl+Alt+Space or the Apps tile of the dock opens the launcher: type to search, Enter opens,
   Esc closes. A row can take a function key or be removed there. The **Look** tile of the dock (and a row of the launcher) opens the look and layout menu.
 - **Function keys:** `:key F7 app:sysmon` makes F7 open that app, focus it when it is open and close it when it has the focus. F2 to F9 can be
-  set (`pin:NAME`, a panel such as `stats`, `none` or `default` too). F1 (help) and F10 (quit) stay. The terminal bar shows them. In the browser only
+  set (`pin:NAME`, a panel such as `stats` or `trace`, `none` or `default` too). F1 (help) and F10 (quit) stay. The terminal bar shows them. In the browser only
   F2, F4, F7, F8 and F9 are taken (and not from the browser: F7 does not start caret browsing); F1, F3, F5, F6 and F10 to F12 stay the browser's. F7 pressed in
   the prompt opens the app or moves the focus into it, and closes it only when pressed inside it.
 - **Tables:** a row of an app's table can be a list of cells or `{"id": ..., "cells": [...]}`: the id is never drawn, and a callback gets it as `id` (so it never parses text). `selected` (an

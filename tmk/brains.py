@@ -47,7 +47,10 @@ starts it again from a summary. The default is 100000 for claude and 32000 for t
 from __future__ import annotations
 
 import base64
+import codecs
+import contextlib
 import json
+import math
 import mimetypes
 import os
 import queue
@@ -94,9 +97,13 @@ class BrainError(RuntimeError):
     with TRANSPORT ("transport: ...") means the brain could not be reached or ran out of time; Router.record() reads that
     from `why`, so the cockpit just passes str(error)."""
 
+    cancelled = False
+
 
 class Cancelled(BrainError):
     """The caller's cancel event ended the call: nothing the brain did counts for or against it."""
+
+    cancelled = True
 
 
 @dataclass(frozen=True)
@@ -153,32 +160,136 @@ def _content(prompt, images):
         {"type": "image_url", "image_url": {"url": f"data:{a.mime};base64,{_b64(a)}"}} for a in images]
 
 
-def _run(cmd, data, cancel, timeout, who, cwd=None):
-    """Run a CLI in its own process group, feed it `data`, return stdout. Cancel or timeout kills the whole group."""
+def _shown(text, key=None, limit=200):
+    """`text` as an error shows it: the key replaced first, then cut, so that a cut can never leave a part of the key."""
+    return (text.replace(key, "***") if key else text)[:limit]
+
+
+def _tell(on_event, kind, text):
+    """Tell the sink what a brain is doing. A sink that raises never breaks a call: it only watches."""
+    if on_event is not None and isinstance(text, str) and text:
+        with contextlib.suppress(Exception):    # the call is not the sink's business
+            on_event(kind, text)
+
+
+def _usage_text(tokens_in, tokens_out, cost=None) -> str:
+    """"3,912 in, 812 out, $0.012" from the figures a brain reported (anything that is not a number is left out), or ''."""
+    num = lambda v: v if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0 else None
+    parts = [f"{int(n):,} {what}" for n, what in ((num(tokens_in), "in"), (num(tokens_out), "out")) if n is not None]
+    if (c := num(cost)) is not None:
+        parts.append(f"${c:.4f}" if c < 0.01 else f"${c:.3f}")
+    return ", ".join(parts)
+
+
+def _safely(fn, arg):
+    """`fn` itself while it works, None once it has raised: a watcher that breaks stops watching and the call goes on."""
     try:
-        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd, **group_kwargs())
+        fn(arg)
+    except Exception:   # noqa: BLE001
+        return None
+    return fn
+
+
+def _text_pieces(on_event):
+    """A function for the chunks of a CLI's stdout (b"" = the end) that tells the sink the text in them as they come. A character that is split between two
+    chunks is held until its rest comes: the decoder is incremental."""
+    decode = codecs.getincrementaldecoder("utf-8")(errors="replace").decode
+
+    def feed(chunk):
+        _tell(on_event, "text", decode(chunk, final=not chunk))
+    return feed
+
+
+def _line_pieces(handle):
+    """A function for the chunks of a CLI's stdout (b"" = the end) that calls `handle(line)` with each complete line (and a last one that has no end)."""
+    held = b""
+
+    def feed(chunk):
+        nonlocal held
+        *lines, held = (held + chunk).split(b"\n")
+        if not chunk and held:
+            lines, held = [*lines, held], b""
+        for line in lines:
+            handle(line)
+    return feed
+
+
+def _run(cmd, data, cancel, timeout, who, cwd=None, on_chunk=None):
+    """Run a CLI in its own process group, feed it `data`, return stdout. Cancel or timeout kills the whole group. `on_chunk(bytes)` gets stdout as it
+    comes (from the reader thread), then b"" at its end: the answer returned is the same with or without it. stderr goes to a file, where it cannot
+    fill anything; its first bytes are the text of an error."""
+    err = tempfile.TemporaryFile()      # noqa: SIM115 - closed in the finally below
+    try:
+        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, cwd=cwd, **group_kwargs())
     except OSError as e:
+        err.close()
         raise BrainError(f"{TRANSPORT} {who}: cannot start {cmd[0]!r} ({e.strerror})") from None
+    out, read = [], threading.Event()
+
+    def feed():
+        try:
+            p.stdin.write(data)
+            p.stdin.close()
+        except (OSError, ValueError):   # the process ended, or was killed, before it took everything
+            pass
+
+    def pump():
+        tell = on_chunk
+        try:
+            while chunk := p.stdout.read1(65536):
+                out.append(chunk)
+                tell = tell and _safely(tell, chunk)
+            if tell:
+                tell(b"")
+        except (OSError, ValueError):   # closed under it
+            pass
+        finally:
+            read.set()
+
+    threads = [threading.Thread(target=feed, daemon=True), threading.Thread(target=pump, daemon=True)]
     deadline = time.monotonic() + timeout
-    with p:
-        while True:
-            try:
-                out, err = p.communicate(data, timeout=_POLL)   # a retry may not pass input again: it is already being sent
-                break
-            except subprocess.TimeoutExpired:
-                data = None
+    try:
+        for t in threads:
+            t.start()
+        while not (read.wait(_POLL) and _ended(p)):
             if cancel.is_set():
                 _kill_group(p)
                 raise Cancelled(f"{who}: cancelled")
             if time.monotonic() > deadline:
                 _kill_group(p)
                 raise BrainError(f"{TRANSPORT} {who}: timed out after {timeout:g}s")
+        err.seek(0)
+        text = err.read(4096)
+    finally:
+        if p.poll() is None:
+            _kill_group(p)
+        pipes = [err]
+        for t, pipe in zip(threads, (p.stdin, p.stdout), strict=True):
+            t.join(0.5)
+            if not t.is_alive():        # a child that left the group and holds a pipe keeps its thread: closing under it would block
+                pipes.append(pipe)
+        for f in pipes:
+            try:
+                f.close()
+            except (OSError, ValueError):
+                pass
     if p.returncode != 0:
-        raise BrainError(f"{who}: exited {p.returncode}: {err.decode(errors='replace').strip()[:200]}")
-    return out.decode(errors="replace")
+        raise BrainError(f"{who}: exited {p.returncode}: {text.decode(errors='replace').strip()[:200]}")
+    return b"".join(out).decode(errors="replace")
+
+
+def _ended(p):
+    """The process has exited (its stdout is at its end: a moment later it is gone)."""
+    try:
+        p.wait(timeout=_POLL)
+    except subprocess.TimeoutExpired:
+        return False
+    return True
 
 
 class Brain:
+    streams = False         # True: `ask` and `chat` take `on_event(kind, text)` and tell it what the brain does as it goes (kinds: thinking, text, usage)
+
     def __init__(self, name, vision=False, cost=0.0, timeout=120.0, local=False, context=32_000):
         self.name, self.vision, self.cost, self.timeout = name, vision, float(cost), float(timeout)
         self.remote = not local
@@ -187,21 +298,26 @@ class Brain:
     def __repr__(self):
         return f"{type(self).__name__}({self.name!r})"
 
-    def ask(self, system, prompt, attachments=(), cancel=None) -> str:
+    def ask(self, system, prompt, attachments=(), cancel=None, on_event=None) -> str:
         images, prompt = self.prepare(prompt, attachments)
-        return self._call(system, prompt, images, cancel or threading.Event())
+        return self._call(system, prompt, images, cancel or threading.Event(), *sink_args(on_event))
 
     def prepare(self, prompt, attachments):
         """(images, the prompt with the text files appended); BrainError for what this brain cannot take."""
         return _prepare(self, prompt, attachments)
 
-    def chat(self, conversation, system, prompt, images, cancel) -> str:
+    def chat(self, conversation, system, prompt, images, cancel, on_event=None) -> str:
         """One question of a conversation. The default sends the record with the prompt, as one call: a brain that keeps something
         open for the conversation (ClaudeBrain) or has its own message list (OpenAIBrain) overrides it."""
-        return self._call(system, conversation.opening(prompt), [*conversation.images(), *images], cancel)
+        return self._call(system, conversation.opening(prompt), [*conversation.images(), *images], cancel, *sink_args(on_event))
 
     def _call(self, system, prompt, images, cancel):
         raise NotImplementedError
+
+
+def sink_args(on_event):
+    """The argument that hands a sink on to `_call` or `chat`: none without one, so a brain written before sinks keeps its signature."""
+    return () if on_event is None else (on_event,)
 
 
 def _line_of(prompt, images):
@@ -210,13 +326,56 @@ def _line_of(prompt, images):
     return json.dumps({"type": "user", "message": {"role": "user", "content": content + [{"type": "text", "text": prompt}]}}) + "\n"
 
 
-def _result(raw):
-    """The `result` event of one line of stream-json output, or None."""
+def _event(raw):
+    """One line of stream-json output as a dict, or None."""
     try:
         ev = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):     # JSON nested too deep is no event
         return None
-    return ev if isinstance(ev, dict) and ev.get("type") == "result" else None
+    return ev if isinstance(ev, dict) else None
+
+
+def _result(raw):
+    """The `result` event of one line of stream-json output, or None."""
+    ev = _event(raw)
+    return ev if ev is not None and ev.get("type") == "result" else None
+
+
+class _Stream:
+    """What the stream-json lines of one claude question say, told to a sink as they come: the thinking and the text from `content_block_delta`
+    lines (`--include-partial-messages`); the whole `assistant` message only when no delta came (an older CLI), so nothing shows twice. The `result`
+    event stays the one source of the answer; this only watches."""
+
+    def __init__(self, on_event):
+        self.on_event, self.deltas = on_event, False
+
+    def line(self, raw):
+        self.event(_event(raw))
+
+    def event(self, ev):
+        if ev is None:
+            return
+        kind = ev.get("type")
+        if kind == "stream_event":
+            inner = ev.get("event")
+            delta = inner.get("delta") if isinstance(inner, dict) and inner.get("type") == "content_block_delta" else None
+            if isinstance(delta, dict):
+                self.deltas = True
+                what = {"text_delta": "text", "thinking_delta": "thinking"}.get(delta.get("type"))
+                if what:
+                    _tell(self.on_event, what, delta.get(what))
+        elif kind == "assistant" and not self.deltas:
+            message = ev.get("message")
+            for block in (message.get("content") if isinstance(message, dict) else None) or ():
+                if isinstance(block, dict) and block.get("type") in ("text", "thinking"):
+                    _tell(self.on_event, block["type"], block.get("text") or block.get("thinking"))
+
+
+def _tell_usage(on_event, result):
+    """What the `result` event says was used, as a phrase for the sink."""
+    usage = result.get("usage")
+    usage = usage if isinstance(usage, dict) else {}
+    _tell(on_event, "usage", _usage_text(usage.get("input_tokens"), usage.get("output_tokens"), result.get("total_cost_usd")))
 
 
 class _Live:
@@ -226,8 +385,7 @@ class _Live:
 
     def __init__(self, cmd, who):
         self.who, self.closed, self._lock = who, False, threading.Lock()
-        self.dir = tempfile.mkdtemp(prefix="tmk-brain-")
-        self.err = tempfile.TemporaryFile()  # noqa: SIM115 - the process writes to it for as long as it lives; close() closes it
+        self.dir, self.err = tempfile.mkdtemp(prefix="tmk-brain-"), tempfile.TemporaryFile()   # noqa: SIM115 - closed by close()
         try:
             self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.err, cwd=self.dir, **group_kwargs())
         except OSError as e:
@@ -270,10 +428,11 @@ class _Live:
             if raw is None or _result(raw) is not None:
                 in_step = False
 
-    def turn(self, line, cancel, timeout):
-        """Send one user line; the `result` event it earns. Cancelled, BrainError (TRANSPORT after `timeout` seconds) or the process's end."""
+    def turn(self, line, cancel, timeout, on_event=None):
+        """Send one user line; the `result` event it earns. Cancelled, BrainError (TRANSPORT after `timeout` seconds) or the process's end. The lines
+        between are told to `on_event` from here, the caller's thread: the sink never runs on the reader thread, and never after the turn."""
         self.outgoing.put(line.encode())
-        deadline = time.monotonic() + timeout
+        deadline, stream = time.monotonic() + timeout, _Stream(on_event) if on_event is not None else None
         while True:
             if cancel.is_set():
                 raise Cancelled(f"{self.who}: cancelled")
@@ -285,7 +444,11 @@ class _Live:
                 continue
             if raw is None:
                 raise self._ended()
-            if (ev := _result(raw)) is not None:
+            ev = _event(raw)
+            if stream is not None:
+                stream.event(ev)
+            if ev is not None and ev.get("type") == "result":
+                _tell_usage(on_event, ev)
                 return ev
 
     def _ended(self):
@@ -328,7 +491,10 @@ class _Live:
 
 class ClaudeBrain(Brain):
     """`claude -p` with nothing to act with: no tools, no skills, no MCP, no settings files, no CLAUDE.md, no memory, no saved
-    session, and an empty temporary directory as cwd. It always talks stream-json, because that is the only way in for images."""
+    session, and an empty temporary directory as cwd. It always talks stream-json, because that is the only way in for images.
+    `--include-partial-messages` makes the CLI send the thinking and the text as they come, for the trace (#33); the answer is still the `result`."""
+
+    streams = True
 
     def __init__(self, name, model=None, exe="claude", vision=True, cost=1.0, timeout=120.0, local=False, context=100_000):
         super().__init__(name, vision, cost, timeout, local, context)
@@ -338,23 +504,21 @@ class ClaudeBrain(Brain):
         """The command of every call, one-shot or conversation: the isolation is here once."""
         cmd = [self.exe, "-p", "--tools", "", "--no-session-persistence", "--disable-slash-commands", "--strict-mcp-config",
                "--setting-sources", "", "--system-prompt", system,
-               "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
+               "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
         return cmd + ["--model", self.model] if self.model else cmd
 
-    def _call(self, system, prompt, images, cancel):
+    def _call(self, system, prompt, images, cancel, on_event=None):
         line = _line_of(prompt, images)
+        watch = _line_pieces(_Stream(on_event).line) if on_event is not None else None
         with tempfile.TemporaryDirectory(prefix="tmk-brain-") as empty:
-            out = _run(self._argv(system), line.encode(), cancel, self.timeout, self.name, cwd=empty)
+            out = _run(self._argv(system), line.encode(), cancel, self.timeout, self.name, cwd=empty, on_chunk=watch)
         result = None
         for raw in out.splitlines():
-            try:
-                ev = json.loads(raw)
-            except ValueError:
-                continue
-            if isinstance(ev, dict) and ev.get("type") == "result":
+            if (ev := _result(raw)) is not None:
                 result = ev
         if result is None:
             raise BrainError(f"{self.name}: claude sent no result")
+        _tell_usage(on_event, result)
         return self._text(result)
 
     def _text(self, result):
@@ -362,7 +526,7 @@ class ClaudeBrain(Brain):
             raise BrainError(f"{self.name}: claude failed: {str(result.get('result') or result.get('subtype'))[:200]}")
         return result["result"]
 
-    def chat(self, conversation, system, prompt, images, cancel):
+    def chat(self, conversation, system, prompt, images, cancel, on_event=None):
         """The conversation's own process takes the prompt. A process that is gone, or out of step (a result or the end of its output waits unasked), is replaced; one that fails, is cancelled or runs out of
         time is killed: tmk's record is the truth, and a new process starts from it (conversation.opening) with the pictures of the record."""
         live = conversation.process
@@ -373,26 +537,112 @@ class ClaudeBrain(Brain):
             live = conversation.keep(_Live(self._argv(system), self.name))
             prompt, images = conversation.opening(prompt), [*conversation.images(), *images]
         try:
-            return self._text(live.turn(_line_of(prompt, images), cancel, self.timeout))
+            return self._text(live.turn(_line_of(prompt, images), cancel, self.timeout, on_event))
         except BrainError:
             conversation.drop()
             raise
 
 
 class CommandBrain(Brain):
-    """Any CLI that reads the prompt on stdin and prints the answer. Text only."""
+    """Any CLI that reads the prompt on stdin and prints the answer. Text only. What it prints is told to the trace as it comes."""
+
+    streams = True
 
     def __init__(self, name, command, cost=0.0, timeout=120.0, local=False, context=32_000):
         super().__init__(name, False, cost, timeout, local, context)
         self.argv = shlex.split(command)
 
-    def _call(self, system, prompt, images, cancel):
-        return _run(self.argv, f"{system}\n\n{prompt}".encode(), cancel, self.timeout, self.name).strip()
+    def _call(self, system, prompt, images, cancel, on_event=None):
+        watch = _text_pieces(on_event) if on_event is not None else None
+        return _run(self.argv, f"{system}\n\n{prompt}".encode(), cancel, self.timeout, self.name, on_chunk=watch).strip()
+
+
+STREAM_FACTOR = 64      # the raw bytes of a stream may be this many times MAX_RESPONSE_BYTES (about 280 bytes of events carry a token)
+NO_STREAM = (400, 404, 405, 415, 422, 501)     # what a server that does not know `stream: true` may answer: the question is asked once more without it
+
+
+class _SSE:
+    """The server-sent events of one streamed chat completion, fed as the bytes come. It tells the sink the text and the thinking (`reasoning_content`
+    or `reasoning` deltas: one of them), keeps the assembled text, and notes whether the answer was finished (`finished`: a `finish_reason` or `[DONE]`;
+    `done`: `[DONE]`, after which nothing is read; `loose`: text came after a `finish_reason`, so this server's `finish_reason` proves nothing). `over`: the answer (text and thinking) passed `MAX_RESPONSE_BYTES`, or the raw stream, an unfinished
+    line or one event passed its own, higher bound (STREAM_FACTOR times for the stream: events carry more than their text). `live` is set once the
+    response is known to be a stream. Any odd data (`choices` that is no list, a usage that is no number) is ignored."""
+
+    def __init__(self, on_event):
+        self.on_event, self.live, self.over, self.done, self.loose = on_event, False, False, False, False
+        self.parts, self.size, self.raw, self.error, self.finished = [], 0, 0, "", False
+        self._held, self._data, self._data_size = bytearray(), [], 0
+
+    def feed(self, chunk):
+        self.raw += len(chunk)
+        self._held += chunk         # in place: a line that comes in many small pieces is not copied for each
+        if b"\n" in chunk:
+            *lines, self._held = self._held.split(b"\n")
+            for line in lines:
+                self._line(line.rstrip(b"\r"))
+        if self.raw > STREAM_FACTOR * MAX_RESPONSE_BYTES or len(self._held) > MAX_RESPONSE_BYTES:
+            self.over = True
+
+    def end(self):
+        """The connection ended: what is held is the last line, and an event that no blank line closed."""
+        if self._held:
+            self._line(self._held.rstrip(b"\r"))
+            self._held = bytearray()
+        self._dispatch()
+
+    def _line(self, line):
+        if not line:
+            self._dispatch()
+        elif line.startswith(b"data:"):
+            self._data.append(line[5:].removeprefix(b" "))
+            self._data_size += len(line)
+            self.over = self.over or self._data_size > MAX_RESPONSE_BYTES
+
+    def _dispatch(self):
+        data, self._data, self._data_size = b"\n".join(self._data).strip(), [], 0
+        if data == b"[DONE]":
+            self.finished = self.done = True
+            return
+        ev = _event(data) if data else None
+        if ev is None:
+            return
+        if isinstance(ev.get("error"), (dict, str)):
+            err = ev["error"]
+            self.error = str(err.get("message") if isinstance(err, dict) else err)
+        usage = ev.get("usage")
+        if isinstance(usage, dict):
+            _tell(self.on_event, "usage", _usage_text(usage.get("prompt_tokens"), usage.get("completion_tokens")))
+        choices = ev.get("choices")
+        for choice in choices if isinstance(choices, list) else ():
+            if not isinstance(choice, dict):
+                continue
+            delta = choice.get("delta")
+            delta = delta if isinstance(delta, dict) else {}
+            think = next((delta[k] for k in ("reasoning_content", "reasoning") if isinstance(delta.get(k), str) and delta[k]), "")
+            text = delta["content"] if isinstance(delta.get("content"), str) else ""
+            self.loose = self.loose or bool(text and self.finished)
+            for kind, piece in (("thinking", think), ("text", text)):
+                if piece:
+                    _tell(self.on_event, kind, piece)
+                    self.size += len(piece)
+                    if kind == "text":
+                        self.parts.append(piece)
+            self.over = self.over or self.size > MAX_RESPONSE_BYTES
+            if choice.get("finish_reason"):
+                self.finished = True
+
+    @property
+    def text(self):
+        return "".join(self.parts)
 
 
 class OpenAIBrain(Brain):
     """OpenAI-compatible /v1/chat/completions over http.client, so that a cancel can cut the connection and a local server stops
-    generating. Redirects are refused: one could forward the key to another host."""
+    generating. Redirects are refused: one could forward the key to another host. With a sink the request says `stream: true` and the answer is read as
+    server-sent events as it comes; a server that answers with a plain completion is read as ever, and one that refuses `stream` (NO_STREAM) is
+    asked again without it, and not asked to stream again in this session."""
+
+    streams = True
 
     def __init__(self, name, url, model, api_key_env=None, vision=False, cost=0.0, timeout=120.0, local=False, context=32_000):
         url = chat_completions_url(check_http_url(url, "url"))
@@ -400,86 +650,137 @@ class OpenAIBrain(Brain):
         super().__init__(name, vision, cost, timeout, local or local_brain(url), context)
         self.url, self.model, self.api_key_env = url, model, api_key_env
         self.where = f"{u.scheme}://{u.hostname}{f':{u.port}' if u.port else ''}"   # no userinfo, no query: safe to print
+        self.sse = True     # False once the server has refused `stream: true`
 
-    def _call(self, system, prompt, images, cancel):
-        return self._complete([{"role": "system", "content": system}, {"role": "user", "content": _content(prompt, images)}], cancel)
+    def _call(self, system, prompt, images, cancel, on_event=None):
+        return self._complete([{"role": "system", "content": system}, {"role": "user", "content": _content(prompt, images)}], cancel, on_event)
 
-    def chat(self, conversation, system, prompt, images, cancel):
+    def chat(self, conversation, system, prompt, images, cancel, on_event=None):
         """The whole record goes with every question: the recap in front of the first message, then each exchange, then the prompt."""
         lead, messages = conversation.lead(), [{"role": "system", "content": system}]
         for text, pictures, answer in conversation.history():
             messages += [{"role": "user", "content": _content(lead + text, pictures)}, {"role": "assistant", "content": answer}]
             lead = ""
         messages.append({"role": "user", "content": _content(lead + prompt, images)})
-        return self._complete(messages, cancel)
+        return self._complete(messages, cancel, on_event)
 
-    def _complete(self, messages, cancel):
+    def _complete(self, messages, cancel, on_event=None):
         key = None
         if self.api_key_env:
             key = os.environ.get(self.api_key_env)
             if not key:
                 raise BrainError(f"{self.name}: environment variable {self.api_key_env} is not set")
-        body = json.dumps({"model": self.model, "stream": False, "messages": messages}).encode()
-        headers = {"Content-Type": "application/json", "Accept": "application/json", "User-Agent": "tmk-brain/0.1"}
-        if key:
-            headers["Authorization"] = "Bearer " + key
-        status, raw = self._post(body, headers, cancel)
+
+        deadline = time.monotonic() + self.timeout      # one for the request and its retry without `stream`
+
+        def post(sse):
+            body = json.dumps({"model": self.model, "stream": sse is not None, "messages": messages}).encode()
+            headers = {"Content-Type": "application/json", "Accept": "text/event-stream" if sse is not None else "application/json",
+                       "User-Agent": "tmk-brain/0.1"}
+            if key:
+                headers["Authorization"] = "Bearer " + key
+            return self._post(body, headers, cancel, deadline, sse)
+        sse = _SSE(on_event) if on_event is not None and self.sse else None
+        status, raw = post(sse)
+        if sse is not None and status in NO_STREAM:
+            sse = None
+            status, raw = post(None)
+            if status == 200:
+                self.sse = False        # remembered only when the plain request worked: a server that is down says nothing of `stream`
         if 300 <= status < 400:
             raise BrainError(f"{self.name}: refusing to follow the HTTP {status} redirect from {self.where}")
         if status != 200:
-            snippet = raw.decode(errors="replace").strip()[:200]
-            raise BrainError(f"{self.name}: HTTP {status} from {self.where}: {snippet.replace(key, '***') if key else snippet}")
-        if len(raw) > MAX_RESPONSE_BYTES:
-            raise BrainError(f"{self.name}: answer is over {MAX_RESPONSE_BYTES} bytes")
-        try:
-            text = json.loads(raw)["choices"][0]["message"]["content"]
-        except (ValueError, KeyError, IndexError, TypeError):
-            raise BrainError(f"{self.name}: answer is not a chat completion") from None
+            raise BrainError(f"{self.name}: HTTP {status} from {self.where}: {_shown(raw.decode(errors='replace').strip(), key)}")
+        if sse is not None and sse.live:
+            text = self._streamed(sse, key)
+        else:
+            if len(raw) > MAX_RESPONSE_BYTES:
+                raise BrainError(f"{self.name}: answer is over {MAX_RESPONSE_BYTES} bytes")
+            try:
+                text = json.loads(raw)["choices"][0]["message"]["content"]
+            except (ValueError, KeyError, IndexError, TypeError):
+                raise BrainError(f"{self.name}: answer is not a chat completion") from None
         if not isinstance(text, str) or not text.strip():
             raise BrainError(f"{self.name}: empty answer")
         return text
 
-    def _post(self, body, headers, cancel):
-        """(status, body). The request runs in a thread; cancel or the deadline shuts its socket down, which ends the call at
+    def _streamed(self, sse, key):
+        """The text of a stream that was read to its end: an error the server sent, too much, or an end before the answer was whole is a BrainError."""
+        if sse.error:
+            raise BrainError(f"{self.name}: {_shown(sse.error, key)}")
+        if sse.over:
+            raise BrainError(f"{self.name}: answer is over {MAX_RESPONSE_BYTES} bytes")
+        if not sse.finished:
+            raise BrainError(f"{TRANSPORT} {self.name}: the stream ended before the answer was complete ({self.where})")
+        return sse.text
+
+    def _post(self, body, headers, cancel, deadline, sse=None):
+        """(status, body). The request runs in a thread; cancel or `deadline` shuts its socket down, which ends the call at
         once and tells the server to stop. A connect that hangs (host switched off) has no socket to shut: the thread is left to its
-        own short timeout, and never sends. Error text names the exception class only, never its message."""
+        own short timeout, and never sends. Error text names the exception class only, never its message. A 200 that is `text/event-stream`, asked
+        for with `sse`, is read in pieces into it (and its body is b"") up to its `[DONE]`; when the answer was finished (`finish_reason`) and only the
+        end of the connection is missing (the deadline, or a connection that broke), that answer stands."""
         u = urlsplit(self.url)
         conn = (HTTPSConnection if u.scheme == "https" else HTTPConnection)(u.hostname, u.port, timeout=min(CONNECT_TIMEOUT, self.timeout))
-        out, dropped = {}, threading.Event()
+        out, dropped, held = {}, threading.Event(), []
+
+        def streamed():
+            return sse is not None and sse.live and (sse.done or (sse.finished and not sse.loose))
 
         def work():
+            r = None
             try:
                 conn.connect()
+                held.append(conn.sock)      # http.client forgets it after the headers of an HTTP/1.0 or `Connection: close` answer: this one is ours to cut
                 if dropped.is_set():
                     return conn.close()
                 conn.sock.settimeout(self.timeout)
                 conn.request("POST", u.path + (f"?{u.query}" if u.query else ""), body, headers)
                 r = conn.getresponse()
-                out["res"] = (r.status, r.read(MAX_RESPONSE_BYTES + 1))
-            except (OSError, HTTPException) as e:
-                out["err"] = e
+                if sse is not None and r.status == 200 and (r.getheader("Content-Type") or "").lower().startswith("text/event-stream"):
+                    sse.live = True
+                    while not (sse.done or sse.over or sse.error or dropped.is_set()) and (chunk := r.read1(65536)):
+                        sse.feed(chunk)
+                    sse.end()
+                    out["res"] = (200, b"")
+                else:
+                    out["res"] = (r.status, r.read(MAX_RESPONSE_BYTES + 1))
+            except Exception as e:      # noqa: BLE001  (whatever the server sent, this thread ends in a BrainError and not a KeyError of the caller)
+                if streamed():
+                    sse.end()
+                    out["res"] = (200, b"")
+                else:
+                    out["err"] = e
+            finally:
+                if r is not None:
+                    r.close()
 
         t = threading.Thread(target=work, daemon=True)
         t.start()
-        deadline = time.monotonic() + self.timeout
         while t.is_alive():
             t.join(_POLL)
             if t.is_alive() and (cancel.is_set() or time.monotonic() > deadline):
                 dropped.set()
-                try:
-                    if conn.sock:
-                        conn.sock.shutdown(socket.SHUT_RDWR)
-                except OSError:
-                    pass
+                for sock in held:
+                    try:
+                        sock.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
                 if cancel.is_set():
                     raise Cancelled(f"{self.name}: cancelled")
-                raise BrainError(f"{TRANSPORT} {self.name}: timed out after {self.timeout:g}s ({self.where})")
+                if not streamed():
+                    raise BrainError(f"{TRANSPORT} {self.name}: timed out after {self.timeout:g}s ({self.where})")
+                t.join(1)       # the answer was finished: only the end of the connection did not come
+                break
         conn.close()
         if "res" in out:
             return out["res"]
-        e = out["err"]
-        what = "timed out" if isinstance(e, TimeoutError) else "cannot reach it"
-        raise BrainError(f"{TRANSPORT} {self.name}: {what} ({self.where}): {e.__class__.__name__}")
+        e = out.get("err")
+        if e is None:       # the thread did not end after the deadline's cut
+            raise BrainError(f"{TRANSPORT} {self.name}: timed out after {self.timeout:g}s ({self.where})")
+        if not isinstance(e, (OSError, HTTPException)):     # it answered, and not with anything this can read
+            raise BrainError(f"{self.name}: cannot read its answer ({self.where}): {e.__class__.__name__}")
+        raise BrainError(f"{TRANSPORT} {self.name}: {'timed out' if isinstance(e, TimeoutError) else 'cannot reach it'} ({self.where}): {e.__class__.__name__}")
 
 
 _COMMON = {"name", "kind", "cost", "timeout", "local", "context"}

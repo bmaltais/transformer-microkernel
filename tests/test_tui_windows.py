@@ -672,7 +672,7 @@ def test_the_help_of_main_is_kept_with_the_f6_row_and_the_window_keys_added():
     assert [t for t, _ in panels.HELP_ROWS if t not in dict(MAIN_HELP_ROWS)] == ["Windows"]
     assert [t for t, r in MAIN_HELP_ROWS if now[t] != r] == ["Function keys", "Editing", "History", "Attachments"]      # the groups that changed: F6, and the composer (#41) ...
     keys = now["Function keys"]
-    assert [r for r in keys if r[0] != "F6"] == list(MAIN_HELP_ROWS[0][1]) and keys[5][0] == "F6"      # ... by one row, after F5
+    assert [r for r in keys if r[0] not in ("F6", ":trace")] == list(MAIN_HELP_ROWS[0][1]) and keys[5][0] == "F6"      # ... by one row, after F5 (and the :trace row of #33)
 
 
 # ---- a form after it is sent ------------------------------------------------------------------------------------------------------------------

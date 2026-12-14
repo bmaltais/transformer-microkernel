@@ -56,13 +56,13 @@ MAX_ATTACH = composer.MAX_ATTACH
 MAX_ROWS = 1000       # transcript widgets kept
 FOLD_LINES = 6        # lines of a page a brain fetched that the transcript keeps; the rest is one summary line
 OTHER_TURN = object()   # `Tui.turn` while a turn runs that a window started (see `Tui.follow`)
-SPIN = "|/-\\"          # the busy bar's spinner: plain ASCII, it must draw in any terminal
+SPIN = panels.SPIN      # the busy bar's spinner: plain ASCII, it must draw in any terminal
 HELP = "Enter sends, Shift+Enter newline, Tab completes, Ctrl+R searches, Ctrl+C cancels, F1 help"
 HELP_SHORT = "Enter sends, Shift+Enter newline, F1 help"
 _ATTACH = re.compile(r"(?<!\S)@(\S+)")
 # the function keys: key -> what it does, and the label of each built-in (with the part a narrow screen drops). With a desktop the keys come
 # from ui.tmk over uilayer.DEFAULT_KEYS; without one this table is the bar.
-LABELS = {"help": ("Help", ""), "stats": ("Stats", ""), "canvas": ("Canvas", ""), "brains": ("Brains", ""), "layers": ("Layers", "/Tools"),
+LABELS = {"help": ("Help", ""), "stats": ("Stats", ""), "trace": ("Trace", ""), "canvas": ("Canvas", ""), "brains": ("Brains", ""), "layers": ("Layers", "/Tools"),
           "apps": ("Apps", ""), "quit": ("Quit", "")}
 FKEYS = tuple(f"f{i}" for i in range(1, 11))
 PLAIN_KEYS = {"f1": "help", "f2": "stats", "f3": "canvas", "f4": "brains", "f5": "layers", "f10": "quit"}
@@ -70,6 +70,7 @@ KEYS = tuple((k, n, *LABELS[n]) for k, n in PLAIN_KEYS.items())
 READ = {"layers": lambda c: c.layers(), "pins": lambda c: sorted(c.pins()), "scores": lambda c: list(c.router.scores()),
         "apps": lambda c: c.desktop.apps()}
 WANT = {"stats": ("layers",), "canvas": ("pins",), "brains": ("scores",), "layers": ("layers",), "apps": ("apps", "pins")}   # what a panel reads while it is open
+TRACE_LINE = re.compile(r"\s*:\s*trace\s*")     # the one line the screen takes itself, so that it opens while a turn runs
 BAR_GAP = 2           # cells between two entries of the key bar
 GROUPS = {"grown tools", "reflexes"}   # a summary row that starts a new group
 
@@ -247,6 +248,7 @@ class Tui(App):
         self.stop = threading.Event()    # ends the telemetry poller
         self.poke = threading.Event()    # poll now (a turn just ended, a panel opened)
         self.panel = None                # the open F-key panel's name
+        self.trace_seen = -1             # the version of the brain trace as last drawn
         self.data = {}                   # what the poller read for panels: kind -> None | ("ok", value) | ("err", why)
         self.canvas = OrderedDict()      # the last CANVAS_MAX drawn UIs (events), one per view; newest last
         self.metrics = None
@@ -454,6 +456,7 @@ class Tui(App):
         self.unsubscribe = self.cockpit.subscribe(lambda ev: self.post_message(Incoming("event", ev)))
         threading.Thread(target=self.poll, daemon=True).start()
         self.set_interval(0.25, self.refresh_status)
+        self.set_interval(0.25, self.refresh_trace)
         self.set_interval(2, self.poll_theme)
         self.apply_look()
         if self.desktop:
@@ -676,9 +679,23 @@ class Tui(App):
             return TextPanel(lambda w: panels.brains_text(d.get("scores"), self.tele.get("brain"), w, self.ink))
         if name == "layers":
             return TextPanel(lambda w: panels.layers_text(d.get("layers"), w, self.ink))
+        if name == "trace":
+            return TextPanel(lambda w: panels.trace_text(self.brainlog.snapshot() if self.brainlog else [], w, self.ink, time.time()))
         if name == "apps":
             return AppsPanel(self.app_rows, self.ink)
         return Canvas(make_card, self.canvas.values(), d.get("pins"), self.ink)
+
+    @property
+    def brainlog(self):
+        """The cockpit's brain trace (tmk/brainlog.py), or None when it keeps none."""
+        return getattr(self.cockpit, "brainlog", None)
+
+    def refresh_trace(self):
+        """On the tick, never on each piece of a stream: the open trace panel is drawn again when a call changed or one is running (its clock)."""
+        log = self.brainlog
+        if self.panel == "trace" and log is not None and (log.version != self.trace_seen or log.live):
+            self.trace_seen = log.version      # before the draw: a change that comes meanwhile draws on the next tick
+            self.refresh_panel()
 
     def app_rows(self) -> list[dict]:
         ok = lambda res: res[1] if isinstance(res, tuple) and res[0] == "ok" and isinstance(res[1], list) else []
@@ -710,7 +727,8 @@ class Tui(App):
         self.screen.add_class("-open")
         self.poke.set()
         await box.mount(self.body(name))
-        box.scroll_home(animate=False)
+        box.anchor(name == "trace")      # the trace follows its newest line until the user scrolls up (as the transcript does)
+        (box.scroll_end if name == "trace" else box.scroll_home)(animate=False)
         self.mark_bar()
         if self.desk:
             self.call_after_refresh(self.desk.fit)      # the windows leave the panel's room
@@ -724,6 +742,7 @@ class Tui(App):
             return
         self.panel = None
         self.screen.remove_class("-open")
+        self.query_one("#panel").anchor(False)
         await self.empty(self.query_one("#panel"))
         self.mark_bar()
         if self.desk:
@@ -746,7 +765,14 @@ class Tui(App):
 
     def action_page(self, step: int):
         target = self.query_one("#panel" if self.panel else "#transcript")
-        (target.scroll_page_down if step > 0 else target.scroll_page_up)(animate=False)
+        page = target.scroll_page_down if step > 0 else target.scroll_page_up
+        if step > 0 and self.panel == "trace":
+            def follow():      # a page down that reaches the end, or is pressed at it, follows the newest line again
+                if target.scroll_y >= target.max_scroll_y:
+                    target.anchor()
+            page(animate=False, on_complete=follow)
+        else:
+            page(animate=False)
 
     def action_leave(self):
         self.run_worker(self.leave(), exclusive=True)
@@ -782,6 +808,10 @@ class Tui(App):
             return
         if line in ("exit", "quit"):
             return self.run_worker(self.leave(), exclusive=True)
+        if TRACE_LINE.fullmatch(line):       # before `busy`: the moment to watch a brain is while it works
+            p.set("")
+            p.pos = None
+            return self.run_worker(self.action_panel("trace"))      # no row in the transcript, no history, no brain
         if self.busy():
             return
         if len(full) > composer.MAX_TEXT:
@@ -801,7 +831,7 @@ class Tui(App):
         p.set("")
         p.pos = None
         self.pics = found
-        if self.panel and self.size.width < WIDE:   # the panel covers the transcript: make room for the answer
+        if self.panel and self.panel != "trace" and self.size.width < WIDE:   # the panel covers the transcript: make room for the answer; the trace stays: it is what the user came to watch
             self.run_worker(self.close_panel())
         self.start(self.cockpit.submit, line, found, status="thinking")
 

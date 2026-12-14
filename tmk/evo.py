@@ -416,7 +416,7 @@ class Evolution:
         def work(c):
             t0 = time.monotonic()
             try:
-                answer = self.gate.ask(c.brain, system, prompt, _code, (), cancel)     # the source comes back with its secrets put in
+                answer = self.gate.ask(c.brain, system, prompt, _code, (), cancel, label="evolve")     # the source comes back with its secrets put in
             except (BrainError, P.Denied) as e:
                 c.why = self.gate.scrub(e)       # a CLI may echo what it was sent
             except Exception as e:  # noqa: BLE001  (a defective brain must not stop the others; its message may hold anything)

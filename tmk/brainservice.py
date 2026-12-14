@@ -456,7 +456,7 @@ class BrainService:
             with self._lock:
                 self.calls += 1
             try:
-                ans = self.gate.ask(brain, self._system(), prompt, parse_reply, binary, job.stop, whole=False, restore=False)
+                ans = self.gate.ask(brain, self._system(), prompt, parse_reply, binary, job.stop, whole=False, restore=False, label="app")
             except P.Denied as e:
                 raise _Refused(str(e)) from None
             except BrainError as e:

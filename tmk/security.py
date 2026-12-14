@@ -405,6 +405,27 @@ def _pieces(text: str, stages) -> list:
     return [p for p in pieces if type(p) is not str or p]
 
 
+PERSONAL = frozenset({"card", "iban", "ssn", "sin", "labelled-id", "email", "phone"})     # kinds that are no credentials: a line or a reflex may hold them
+
+
+def _weight(kind) -> int:
+    """How careful a kind makes the gate, 0 the most: an environment value goes nowhere, a credential into no file, a URL's own `?token=` may go to its site
+    when the user typed it, a personal one may be kept as well. A hole that holds several counts as the first of them."""
+    return 0 if kind == "env" else 3 if kind in PERSONAL else 2 if kind == "query" else 1
+
+
+def _groups(spans) -> list:
+    """The spans (start, end, ...) in order, those that overlap together in one list. Spans that only touch stay apart."""
+    out, end = [], -1
+    for s in sorted(spans, key=lambda s: (s[0], -s[1])):      # a stable sort: of equal spans the one that was given first stays first
+        if out and s[0] < end:
+            out[-1].append(s)
+        else:
+            out.append([s])
+        end = max(end, s[1])
+    return out
+
+
 # ------------------------------------------------------------------------------------------------------------------ vault
 class Vault:
     """Hides secrets behind placeholders `[secret-<tag>:<n>:<kind>]` on the way to a brain, and puts them back on the way home.
@@ -429,26 +450,46 @@ class Vault:
     def __repr__(self):
         return f"Vault({len(self._by_ph)} values)"
 
-    def _split_known(self, piece, present):
-        """The values of `present` in `piece`, leftmost and longest first: a hole each. Below 8 characters only as a whole word."""
-        hits, end = [], len(piece)
+    def _seen(self, piece, present):
+        """[(start, end, kind, derived)] of the environment's values and those of `present` in `piece`. A known value below 8 characters only as a
+        whole word."""
+        hits, end = [(*m.span(), d.kind, False) for d in self._env for m in d.pattern.finditer(piece)], len(piece)
         for v in present:
             n, i = len(v), piece.find(v)
             while i >= 0:
                 j = i + n
                 if n >= 8 or not ((i and _word(piece[i - 1])) or (j < end and _word(piece[j]))):
-                    hits.append((i, j, v))
+                    hits.append((i, j, *self._known[v]))
                     i = piece.find(v, j)
                 else:
                     i = piece.find(v, i + 1)
+        return hits
+
+    def _split_known(self, piece, present):
+        """The values of the environment and of `present` in `piece`, and what the detectors find in it as it stands: one hole for all that overlaps. A
+        known value may be a part of a secret (a text that was cut before it was scrubbed taught the vault the part, and perhaps a word in front of
+        it), or of the words that show one (the name in `curl -u NAME:SECRET`): hidden first and alone, it would leave the rest in clear."""
+        hits = self._seen(piece, present)
         if not hits:
             return [piece]
-        hits.sort(key=lambda h: (h[0], -h[1]))
+        found, pos = [], 0
+        for h in _pieces(piece, DETECTORS):
+            n = len(h if type(h) is str else h.orig)
+            if type(h) is not str:
+                found.append((pos, pos + n, h.kind, False))
+            pos += n
+        marks = {h[:2] for h in hits}
+        wide = {piece[a:b]: kind for spans in _groups(hits + found) if marks.intersection(s[:2] for s in spans) for a, b, kind, _ in spans if (a, b) not in marks}
+        for v, kind in wide.items():        # the same secret elsewhere in the piece, where no label shows it (a short one or a plain word may be any text)
+            if len(v) < 8 or _PLAIN_WORD.fullmatch(v):
+                continue
+            hits += [(m.start(), m.end(), kind, False) for m in re.finditer(re.escape(v), piece)]
         out, pos = [], 0
-        for i, j, v in hits:
-            if i >= pos:
-                out += [piece[pos:i], _Hole(self._known[v][0], v, derived=self._known[v][1])]
-                pos = j
+        for spans in _groups(hits + found):
+            a, b = spans[0][0], max(s[1] for s in spans)
+            kind = min(spans, key=lambda s: (_weight(s[2]), s[0] - s[1]))[2]       # the most careful, then the widest
+            out += [piece[pos:a], _Hole(kind, piece[a:b], derived=any(s == (a, b, kind, True) for s in spans))]
+            pos = b
         return out + [piece[pos:]]
 
     def _scan(self, text):
@@ -456,8 +497,8 @@ class Vault:
             raise TypeError("text must be a string")
         with self._lock:
             present = [v for v in self._known if v in text]
-            known = (lambda piece: self._split_known(piece, present),) if present else ()
-            return _pieces(text, self._env + known + DETECTORS)
+            known = (lambda piece: self._split_known(piece, present),) if present or self._env else ()
+            return _pieces(text, known + DETECTORS)
 
     def _placeholder(self, kind, value, derived=False):
         hit = self._by_val.get(value)

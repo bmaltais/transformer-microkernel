@@ -240,6 +240,11 @@ Neither is part of a turn. A frontend that does not use them loses its stats pan
   and a size of 5 to 40 points get through, and `Theme.ink` corrects a text colour with less than 4.5:1 contrast. The terminal uses
   `ink` (its font is the terminal's own); the web page loads it as `/theme.css`, after `style.css`.
 - The function keys of `--tui` are one table in `tmk/tui.py`; the panels are drawn by `tmk/panels.py`.
+- The brain trace (`:trace`, #33) is the one panel with no default key (`:key F7 trace` gives it one): `Tui` takes the typed line `:trace` itself, before the busy check, so it opens
+  while a turn runs; with arguments it is an ordinary line (the cockpit's `:trace` only says that the panel is in `--tui`). `BrainLog` (`tmk/brainlog.py`, `Gate.brainlog`,
+  `Cockpit.brainlog`) is a ring of the last 20 calls, memory only: `Gate.ask` opens each call (label turn, app, sleep or evolve, and the turn's id; a request of an app belongs to no turn: 0), the transports tell it the thinking and
+  text through a sink, and `Cockpit._emit` adds the turn's own output, error and status events as steps (only when the turn has a call in the ring; only the line shown, scrubbed whole before it is cut, without setting `gate.withheld`; a fault there never breaks the turn). One lock; `snapshot()` gives copies. The panel redraws on the 0.25 s tick
+  when `BrainLog.version` moved or a call runs, follows its end (`anchor()`) until the user scrolls up, and draws every text through `panels.clean()`.
 
 ### `Runtime` (tmk/runtime.py)
 The live weights, on the state dir of Milestone 2.
@@ -393,8 +398,8 @@ memory_subject(line) -> str | None                     # "my editor" for "what i
 ```python
 @dataclass(frozen=True) class Attachment: name: str; mime: str; data: bytes
 class BrainError(RuntimeError)                         # message never contains a secret
-class Brain: name, vision: bool, cost: float, context: int;  ask(system, prompt, attachments=(), cancel=None) -> str   # one call, no memory
-                                                       # chat(conversation, system, prompt, images, cancel) -> str: one question of a Conversation
+class Brain: name, vision: bool, cost: float, context: int, streams: bool;  ask(system, prompt, attachments=(), cancel=None, on_event=None) -> str   # one call, no memory
+                                                       # chat(conversation, system, prompt, images, cancel, on_event=None) -> str: one question of a Conversation
 load_brains(path=None) -> list[Brain]                  # TOML registry; without one: claude -p when it is on PATH
 classify_task(text, attachments=()) -> str             # "vision" | "build" | "ui" | "command"
 class Router(brains, store, rng=None, clock=time.time, scrub=None)   # scrub: the gate's; `record` stores nothing it did not scrub
@@ -403,6 +408,16 @@ class Router(brains, store, rng=None, clock=time.time, scrub=None)   # scrub: th
 .correct_last()                                        # the user retried or corrected: the last pass becomes a fail
 .scores() -> list[dict]
 ```
+
+**Streaming** (#33). A brain with `streams = True` takes `on_event(kind, text)` (kinds `thinking`, `text`, `usage`) and tells it what it does as it reads; the gate gives it one only then, so a brain written
+without the keyword still works. The sink only watches: what a call returns, cancel, the deadline and the errors are the same, and one that raises is ignored. Claude runs with `--include-partial-messages`
+(text and thinking from `content_block_delta` lines, the whole `assistant` message only when no delta came; the `result` stays the only source of the answer); a command brain's stdout is read in chunks
+(an incremental UTF-8 decoder); an HTTP brain sends `stream: true` only with a sink and reads `text/event-stream` (`reasoning_content` or `reasoning` deltas are thinking: one of them shows). A plain answer
+is read as ever; a 400, 404, 405, 415, 422 or 501 to the stream request is asked again without it, within the first request's deadline, and remembered when that retry answered 200. The read stops at `[DONE]`; a stream whose
+`finish_reason` came stands as the answer when only the end of the connection is missing (the deadline passed or it broke); one that ends with neither is a transport error, never half an answer. The size limit
+(`MAX_RESPONSE_BYTES`) is on the assembled text plus thinking; the raw stream, an unfinished line and one event have bounds of their own (64 times as much for the stream). Cancel and the deadline shut down the socket
+`connect()` made (http.client drops `conn.sock` after an HTTP/1.0 or `Connection: close` answer), so a local server stops generating; the response is closed at the end. Odd data from the server is ignored; whatever else
+kills the reader thread becomes a `BrainError`.
 
 **Conversations** (`tmk/conversation.py`). The cockpit keeps one `Conversation` per brain, made at that brain's first question and ended only by `:clear`
 (or `--one-shot`, which keeps today's fresh call per question). It lives in memory, never on disk. tmk's own list of exchanges is the truth; whatever the brain
