@@ -5,6 +5,7 @@ The tool runs on a thread of its own in an engine of its own (a scratch folder, 
 from __future__ import annotations
 
 import collections
+import hashlib
 import itertools
 import os
 import queue
@@ -21,8 +22,8 @@ from pathlib import Path
 import psutil
 
 from . import composer, dialect
-from .kernel import shell_segments
-from .runtime import Runtime
+from .kernel import BUILD, shell_segments
+from .runtime import Runtime, link_or_copy
 from .security import Trust
 from .uifiles import _File
 
@@ -30,18 +31,20 @@ LAYER = Path(__file__).resolve().parent.parent / "layers" / "input_bar"
 DEBOUNCE = 0.02             # seconds after the last change of the text before the tool is asked (the design said 30 ms; with a build running that left no room under 60 ms)
 SWITCH = 0.0001             # seconds: Python's thread switch interval, 5 ms by default, which made a draw 127 ms while a build ran (a key to the ghost: 73 ms at 0.5 ms, 56 ms at this)
 START_WAIT = 1.0            # seconds before the engine is built: the screen first
-CLOSE_WAIT = 3.0            # seconds close() waits for the thread
+CLOSE_WAIT = 0.3            # seconds close() waits for the thread: one that is still starting ends alone, and a folder it leaves is swept at the next start
 LIMIT = 2_000_000           # kernel tokens of one draw (a draw takes about 0.7M); a tool that loops stops here, in about 30 ms
 FACTS_MAX = 6000            # bytes of facts
 PAST_MAX, CAND_MAX, LINE_MAX, OUT_MAX = 100, 40, 200, 2000
-NEVER = frozenset({"rm", "tas", "persist", "write"})      # commands no offer may run, whoever's line it is
+READS = frozenset({"ls", "cat", "wc", "grep", "head", "tr", "stat", "ps", "cd", "pwd", "echo", "help", "uname"})      # the kernel's commands that only read: a line offered runs these and grown tools that do not write, nothing else
 DANGER = re.compile(r"(?<![\w-])(?:rm|tas|persist)(?![\w-])|>")      # in any line, a plain English one too: Enter may send a line like `ls; rm -rf /notes` to a brain
+SAFE_NAME = re.compile(r":?[A-Za-z0-9_./-]+")      # what a name may be to complete a line: only letters, digits and `_ . / -` (a `:` first for a `:` command): no mark that a shell or a reader could take for more than a name
 FAILS = 3                   # failures in the last 20 draws that turn the bar off for the session
 
 
 @dataclass(frozen=True)
 class View:
-    """What the bar may read of the cockpit for one text: the history, Tab's candidates, the kernel's commands, the `:` commands (all, and the harmless looks), `secret`, the usage."""
+    """What the bar may read of the cockpit for one text: the history, Tab's candidates, the kernel's commands, the `:` commands (all, and the harmless looks), `secret`,
+    the usage, and the commands a line offered may run (`safe`)."""
     history: list
     cands: list
     known: frozenset
@@ -49,6 +52,7 @@ class View:
     looks: frozenset
     secret: object
     usage: str = ""
+    safe: frozenset = READS
 
 
 @dataclass(frozen=True)
@@ -61,58 +65,69 @@ class Offer:
 
 
 def clean(text: str) -> bool:
-    """Text that is safe to show whole: no control, invisible or direction characters, no blank at an end or run of blanks (they hide a tail), not long."""
-    return 0 < len(text) <= LINE_MAX and text == text.strip(" ") and "  " not in text and all(c == " " or unicodedata.category(c)[0] not in "CZ" for c in text)
+    """Text that is safe to show whole, by what it may hold: ASCII, and the Latin letters with accents; no blank at an end or run of blanks (they hide a tail), not long.
+    Whatever else (controls, direction marks, blank-looking letters, other scripts) is left out."""
+    return 0 < len(text) <= LINE_MAX and text == text.strip(" ") and "  " not in text and all(
+        " " <= c <= "~" or "\u00c0" <= c <= "\u024f" and unicodedata.category(c)[0] == "L" for c in text)
+
+
+def names(view: View) -> list:
+    """The candidates that may complete a line or be told to the tool."""
+    return [c for c in view.cands if SAFE_NAME.fullmatch(c)]
+
+
+def deciding(text: str, view: View) -> set:
+    """What a free text names that decides, writes or deletes: a kernel command that is not a read, a tool that writes, remember, forget, `rm`, `tas`, `persist`, a `:`
+    command that is not a look, a `>`."""
+    words = set(re.findall(r"[\w-]+", text))
+    return (words & (view.known - view.safe | {"remember", "forget", "rm", "tas", "persist"})) | {w for w in re.findall(r":\s*([\w-]+)", text) if w in view.meta - view.looks} \
+        | set(re.findall(">", text))
 
 
 def kind(line: str, view: View):
     """'command', 'english' or 'meta' for a line the bar may offer or name to the tool; None for one it never may: unclean, a paste or picture token, a secret,
-    remember or forget, a `:` line that is not a harmless look, a command that removes, writes or builds (also after `!`)."""
+    remember or forget, a `:` line that is not a harmless look, a line that fetches, a command that is not a read or a tool that does not write (also after `!`)."""
     if not clean(line) or composer.has_token(line) or DANGER.search(line) or view.secret(line):
         return None
     if line.startswith(":"):
         return "meta" if (line[1:].split() or [""])[0] in view.looks else None
     intent = dialect.interpret(line, view.known)
-    if intent.kind in ("remember", "forget") or (intent.text.split() or [""])[0].lower() in ("remember", "forget"):
+    if intent.kind not in ("run", "ask", "details", "recall") or (intent.text.split() or [""])[0].lower() in ("remember", "forget"):
         return None
     if intent.kind == "ask":
         return "english"
     for seg in shell_segments(intent.text) if intent.kind == "run" else ():
         parsed = dialect.kernel_parse(seg)      # the stages and redirects as Enter reads them; a line the kernel refuses is not offered either
-        if parsed is None or any(stage[0] in NEVER for stage in parsed[0]):
+        if parsed is None or any(stage[0] not in view.safe for stage in parsed[0]):
             return None
     return "command"
 
 
-def facts(text: str, view: View, kinds: dict):
+def facts(text: str, view: View):
     """The facts for `text` as one string of at most FACTS_MAX bytes (what matters most first, whole lines only), or None for a text the tool must not see."""
-    if kinds.get(None) != view.known:      # a new command can change what a line is
-        kinds.clear()
-        kinds[None] = view.known
     if view.secret(text) or not clean(text.strip(" ")):
         return None
     h = view.history
     prev = h[-1] if h else ""
-
-    def cache(line):
-        return kinds[line] if line in kinds else kinds.setdefault(line, kind(line, view))
-
-    out = [f"typed {text}", *([f"prev {prev}"] if cache(prev) else []), *([f"usage {view.usage}"] if clean(view.usage) else []),
-           *(f"cand {c}" for c in view.cands[:CAND_MAX] if clean(c))]
+    out = [f"typed {text}", *([f"prev {prev}"] if kind(prev, view) else []), *([f"usage {view.usage}"] if clean(view.usage) else []),
+           *(f"cand {c}" for c in names(view)[:CAND_MAX])]
     count, after, seen = collections.Counter(h), {b for a, b in itertools.pairwise(h) if a == prev}, set()
-    size = sum(len(x.encode()) + 1 for x in out)
+    size, rows = sum(len(x.encode()) + 1 for x in out), 0
     for i in range(len(h) - 1, -1, -1):
         line = h[i]
-        if len(seen) >= PAST_MAX:
+        if rows >= PAST_MAX:
             break
-        if line in seen or not (k := cache(line)):
+        if line in seen:
             continue
         seen.add(line)
+        if not (k := kind(line, view)):
+            continue
         row = f"past {k} {count[line]} {len(h) - 1 - i} {int(line in after)} {line}"
         size += len(row.encode()) + 1
         if size > FACTS_MAX:
             break
         out.append(row)
+        rows += 1
     return "\n".join(out) + "\n"
 
 
@@ -134,28 +149,39 @@ def offer(text: str, out: str, view: View):
     ghost, hint = (got["ghost"] or [""])[0], (got["hint"] or [""])[0]
     head = text[:len(text) - len(text.rsplit(" ", 1)[-1])]
     # an offer is never an order: only a line of the user's own history, or one more word that the host's candidates have, that the rules of `kind` let through
-    if not (ghost.startswith(text) and len(ghost) > len(text) and (ghost in set(view.history) or ghost in {head + c for c in view.cands})
-            and kind(ghost, view)):
+    if not (ghost.startswith(text) and len(ghost) > len(text) and (ghost in set(view.history) or ghost in {head + c for c in names(view)}) and kind(ghost, view)):
         ghost = ""
-    typed = (text[1:].split() or [""])[0] if text.startswith(":") else ""
-    if not clean(hint) or any(m[1] in view.meta - view.looks and m[1] != typed for m in re.finditer(r":\s*([\w-]+)", hint)):      # a hint that names a deciding command
+    if not (clean(hint) and hint.isascii() and not view.secret(hint) and deciding(hint, view) <= {(text.lstrip(":").split() or [""])[0]}):      # the same check as a ghost, unless the user typed that command
         hint = ""
-    return Offer(text, ghost, hint, tuple(dict.fromkeys(c for c in got["tab"] if c in view.cands)))
+    return Offer(text, ghost, hint, tuple(dict.fromkeys(got["tab"])))
+
+
+def weights() -> bytes:
+    """What the built weights are: the bake and the engine's keys, and the size and time of the file (a new `./build.sh` changes them)."""
+    st = os.stat(os.path.join(BUILD, "microkernel.bin"))
+    return b"".join(Path(BUILD, f).read_bytes() for f in ("bake.key", "engine.key")) + f"{st.st_size} {st.st_mtime_ns}".encode()
+
+
+def copy_state(src, dst):
+    """`src`'s files into the folder `dst`: the big ones (the weights, which are only ever replaced, never written in place) as hard links, the rest copied."""
+    shutil.copytree(src, dst, dirs_exist_ok=True, ignore=shutil.ignore_patterns("runtime.lock"),
+                    copy_function=lambda a, b: link_or_copy(a, b) if os.path.getsize(a) > 1_000_000 else shutil.copy2(a, b))
 
 
 class Bar:
     """The thread and the engine. `ask(text)` says what is typed (the newest text waits, an older answer is thrown away); `deliver(Offer)` is called on this
-    thread for each answer that still stands, and `deliver(str)` for a line to tell the user. `close()` ends it and removes its folder."""
+    thread for each answer that still stands, and `deliver(str)` for a line to tell the user. `stop()` ends it without waiting, `close()` waits a moment too."""
 
     def __init__(self, cockpit, deliver, layer=LAYER):
         sys.setswitchinterval(SWITCH)
-        self.cockpit, self.deliver, self.layer, self.rt, self.now, self.kinds = cockpit, deliver, layer, None, "", {}
+        self.cockpit, self.deliver, self.layer, self.rt, self.folder, self.now = cockpit, deliver, layer, None, None, ""
         self.q, self.stopped, self.fails = queue.SimpleQueue(), threading.Event(), collections.deque(maxlen=20)
         self.thread = threading.Thread(target=self.run, name="input-bar", daemon=True)
         self.thread.start()
 
     def ask(self, text: str):
-        self.q.put(text)
+        if not self.stopped.is_set():      # a bar that is off keeps no queue
+            self.q.put(text)
 
     def stop(self):
         """Begin to end it without waiting (the screen does this first, then saves the session, then `close`)."""
@@ -179,39 +205,56 @@ class Bar:
         return text
 
     def run(self):
-        root = Path(os.environ.get("XDG_CACHE_HOME") or "~/.cache").expanduser() / "tmk-os"      # not /tmp: the weights are hard-linked, which needs their disk
-        root.mkdir(parents=True, exist_ok=True)
-        for old in root.glob("bar-*"):      # what a killed process left behind: a link that keeps old weights alive
-            if not psutil.pid_exists(int(old.name.split("-")[1])):
-                shutil.rmtree(old, ignore_errors=True)
-        folder = tempfile.mkdtemp(prefix=f"bar-{os.getpid()}-", dir=root)
         try:
             if not self.stopped.wait(START_WAIT):      # the screen first
-                self.open(folder)
+                self.open()
                 while (text := self.newest()) is not None:
                     self.draw(text)
         except Exception as e:   # noqa: BLE001 - the bar is a convenience: broken, it is off, and the prompt is as it was
             if not self.stopped.is_set():
-                self.deliver(f"input bar off: {type(e).__name__}: {e}")
+                self.deliver(f"input bar off for this session: it could not start ({type(e).__name__}: {e}); the prompt is as it was")
         finally:
             self.stopped.set()
             if self.rt is not None:
                 self.rt.close()
-            shutil.rmtree(folder, ignore_errors=True)
+            if self.folder is not None:
+                shutil.rmtree(self.folder, ignore_errors=True)
 
-    def open(self, folder):
+    def open(self):
+        """The engine, in a folder of its own that is a copy of the built one (made once for these weights and this tool, kept in the cache): the tool is built
+        at the first start only, and a second tmk at once builds its own."""
         layer = tomllib.loads((self.layer / "layer.toml").read_text())
+        source = (self.layer / layer["source"]).read_text()
+        root = Path(os.environ.get("XDG_CACHE_HOME") or "~/.cache").expanduser() / "tmk-os"      # not /tmp: the copies are hard links, which need one disk
+        root.mkdir(parents=True, exist_ok=True)
+        built = root / ("built-" + hashlib.sha256(source.encode() + (self.layer / "layer.toml").read_bytes() + weights()).hexdigest()[:16])
+        for old in root.iterdir():      # a killed process's folder, and what older weights or a tool built
+            m = re.fullmatch(r"bar-(\d+)-.*", old.name)
+            if old != built and (m is None and old.name.startswith("built-") or m and not psutil.pid_exists(int(m[1]))):
+                shutil.rmtree(old, ignore_errors=True)
+        folder = self.folder = Path(tempfile.mkdtemp(prefix=f"bar-{os.getpid()}-", dir=root))
+        try:
+            copy_state(built, folder)
+        except OSError:      # none yet, or another start just swept it
+            shutil.rmtree(folder, ignore_errors=True)
+            folder.mkdir()
         rt = self.rt = Runtime(folder)
-        built = {} if self.stopped.is_set() else rt.build(layer["name"], (self.layer / layer["source"]).read_text(), layer["usage"], by="host")
-        if built and (not built["ok"] or any(e.get("web") for e in rt.tool_entries())):      # a tool that web text shaped never runs as the bar
-            raise RuntimeError(f"the tool does not build: {built.get('error')}")
-        rt.mount("/sys/bar", lambda vfs: _File(vfs, lambda: (self.now, Trust.KEYBOARD), lambda *_: None))
         self.name = layer["name"]
+        if self.name not in rt.tools() and not (got := rt.build(self.name, source, layer["usage"], by="host"))["ok"]:
+            raise RuntimeError(f"the tool does not build: {got.get('error')}")
+        rt.mount("/sys/bar", lambda vfs: _File(vfs, lambda: (self.now, Trust.KEYBOARD), lambda *_: None))
+        if not built.exists():
+            tmp = Path(tempfile.mkdtemp(prefix=f"bar-{os.getpid()}-pub-", dir=root))
+            copy_state(folder, tmp)
+            try:
+                tmp.rename(built)      # two at once: the first one's stays
+            except OSError:
+                shutil.rmtree(tmp, ignore_errors=True)
 
     def draw(self, text):
         try:
-            view = self.cockpit.bar_view(text)      # None: a question, a held list or the brain's own question waits, or the bar is off
-            self.now = facts(text, view, self.kinds) if view else None
+            view = self.cockpit.bar_view(text)      # None: something waits for the user's word, or the bar is off
+            self.now = facts(text, view) if view else None
             if self.now is None:
                 return
             got = self.rt.run_apart(f"{self.name} /sys/bar", LIMIT, "read")

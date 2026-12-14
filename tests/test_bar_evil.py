@@ -86,4 +86,4 @@ def test_an_adversarial_tool_gets_nothing_through_and_is_turned_off_when_it_keep
     note = ask(b, got, "junk")                                             # garbage: the third failure
     assert isinstance(note, str) and note.startswith("input bar off for this session")
     b.thread.join(3)
-    assert not b.thread.is_alive() and not list((scratch / "tmk-os").iterdir())
+    assert not b.thread.is_alive() and not list((scratch / "tmk-os").glob("bar-*"))

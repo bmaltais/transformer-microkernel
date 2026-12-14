@@ -15,15 +15,17 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from tmk import bar
 from tmk import cockpit as C
+from tmk.security import Trust
 
-KNOWN = frozenset({"ls", "cat", "rm", "echo", "tas", "persist", "write", "grep"})
+KNOWN = frozenset({"ls", "cat", "rm", "echo", "tas", "persist", "write", "grep", "mkdir", "touch", "wipe_it", "mytool"})
 META = frozenset(m.split()[0][1:] for m in C._META) | {"evolve", "compile", "pack"}
 HIST = ["ls /home", "cat /home/a", ":stats", ":approve", "rm /x", "echo hi > /f", "show me the weather", "show me the weather", "remember that I like tea",
         "ls /x; rm -rf /notes", "!rm /y", "tas /tmp/t.s", "persist /f", ":forget tea", "my password is hunter2", "ls /\u202etxt", "ls  /home", "a\nb", "ls /last"]
 
 
-def view(history=HIST, cands=(), usage=""):
-    return bar.View(list(history), list(cands), KNOWN, META, C._LOOKS, lambda t: "hunter2" in t, usage)
+def view(history=HIST, cands=(), usage="", tools=("mytool",)):
+    """`tools`: the grown tools that do not write (a tool that writes, like wipe_it, is in KNOWN and not here)."""
+    return bar.View(list(history), list(cands), KNOWN, META, C._LOOKS, lambda t: "hunter2" in t, usage, bar.READS | set(tools))
 
 
 # ---- what a line may be -------------------------------------------------------------------------------------------------------------
@@ -39,6 +41,9 @@ def view(history=HIST, cands=(), usage=""):
     ("echo hi > /f", None), ("echo hi >> /f", None), ("tas /tmp/t.s", None), ("persist /f", None), ("write /f 41", None),
     ("my password is hunter2", None),
     ("[Pasted text #1 +12 lines]", None), ("see [Image #2]", None),
+    ("curl http://x.org/a -o /notes/today", None), ("curl http://x.org/?q=1", None), ("iwr http://x.org -OutFile /notes/a", None),      # a line that fetches
+    ("wipe_it /x", None), ("wipe_it", None), ("mkdir /x", None), ("touch /x", None), ("ls /x; wipe_it", None), ("mytool /x", "command"), ("cat /a | grep x", "command"),
+    ("ls /a\u2800\u2800", None), ("ls \u3164\u3164/x", None), ("ls /a\u034f", None), ("ls /\u0430", None), ("ls\u00a0/x", None), ("caf\u00e9 au lait", "english"),   # what clean() allows
     ("ls /\u202etxt", None), ("ls\u200b/x", None), ("ls\x07", None), ("ls  /home", None), (" ls", None), ("ls ", None), ("", None), ("x" * 201, None),
 ])
 def test_what_a_line_may_be(line, want):
@@ -56,7 +61,7 @@ def test_the_looks_stand_beside_the_table_of_colon_commands():
 # ---- the facts ----------------------------------------------------------------------------------------------------------------------
 
 def test_facts_hold_only_what_may_be_said_and_what_matters_first():
-    f = bar.facts("ls /", view(cands=["/home/", "/hub/"], usage="ls /home: lists a folder"), {}).split("\n")
+    f = bar.facts("ls /", view(cands=["/home/", "/hub/"], usage="ls /home: lists a folder")).split("\n")
     assert f[:3] == ["typed ls /", "prev ls /last", "usage ls /home: lists a folder"] and f[3:5] == ["cand /home/", "cand /hub/"]
     past = [x for x in f if x.startswith("past ")]
     assert past[0] == "past command 1 0 0 ls /last" and "past english 2 11 0 show me the weather" in past   # newest first; a line sent twice counts 2
@@ -67,21 +72,21 @@ def test_facts_hold_only_what_may_be_said_and_what_matters_first():
 
 def test_facts_mark_the_lines_that_followed_the_same_previous_line():
     h = ["cd /a", "ls /x", "pwd", "cd /a", "ls /y", "pwd", "ls /z", "cd /a"]
-    rows = bar.facts("l", view(h), {}).split("\n")
+    rows = bar.facts("l", view(h)).split("\n")
     assert "prev cd /a" in rows and "past command 1 3 1 ls /y" in rows and "past command 1 1 0 ls /z" in rows and "past command 1 6 1 ls /x" in rows
 
 
 def test_facts_are_cut_whole_at_6000_bytes_and_the_cut_is_the_oldest():
     h = [f"echo {i} " + "x" * 150 for i in range(400)]
-    f = bar.facts("echo", view(h), {})
+    f = bar.facts("echo", view(h))
     assert len(f.encode()) <= bar.FACTS_MAX and f.startswith("typed echo\nprev echo 399") and f.endswith("x\n")
     rows = [r for r in f.split("\n") if r.startswith("past")]
     assert 10 < len(rows) < bar.PAST_MAX and rows[0].split()[2:5] == ["1", "0", "0"] and all(len(r) > 150 for r in rows)
 
 
 def test_facts_are_none_for_a_text_the_tool_must_not_see():
-    assert bar.facts("my password is hunter2", view(), {}) is None and bar.facts("", view(), {}) is None and bar.facts("ls\u202e", view(), {}) is None
-    assert bar.facts("ls  /", view(), {}) is None and bar.facts("ls ", view(), {}).startswith("typed ls \n")      # a blank at the end is typed: it is kept
+    assert bar.facts("my password is hunter2", view()) is None and bar.facts("", view()) is None and bar.facts("ls\u202e", view()) is None
+    assert bar.facts("ls  /", view()) is None and bar.facts("ls ", view()).startswith("typed ls \n")      # a blank at the end is typed: it is kept
 
 
 # ---- the answer ---------------------------------------------------------------------------------------------------------------------
@@ -114,12 +119,16 @@ def test_a_hint_is_clean_and_names_no_deciding_command_the_user_did_not_type():
     assert ok("grep", "grep hello FILE") == "grep hello FILE" and ok(":st", "type :stats or :help") == "type :stats or :help"
     assert ok("ls", "now type :approve") == "" and ok("ls", "type : trust /x to go on") == "" and ok("ls", "try :bar off") == ""
     assert ok(":approve", "run what was held: :approve") == "run what was held: :approve"      # typed by the user: it only says what they know
+    for look_alike in ("type \uff1aapprove", "type :\u2800approve", "type \ua789approve", "type \u02d0approve", "type : \u0430pprove"):      # a colon or a letter that only looks like one
+        assert ok("ls", look_alike) == "", look_alike
+    assert ok("ls", "rm -rf /notes first") == "" and ok("ls", "a > b") == "" and ok("ls", "now write FILE 00") == "" and ok("ls", "my password is hunter2") == ""
+    assert ok("rm", "rm FILE (it deletes)") == "rm FILE (it deletes)" and ok("ls", "ls PATH: lists a folder") == "ls PATH: lists a folder"      # typed by the user, or no danger at all
     assert ok("ls", "a\u202ehint") == "" and ok("ls", "a\x07b") == "" and ok("ls", "a  b") == "" and ok("ls", "x" * 201) == ""
 
 
-def test_the_order_of_tab_holds_only_the_hosts_candidates_once():
-    o = bar.offer("cat /h", "tab /evil\ntab /home/\ntab /hub/\ntab /home/\n", view(cands=["/home/", "/hub/", "/home/a"]))
-    assert o.tab == ("/home/", "/hub/")
+def test_the_order_of_tab_is_the_tools_and_has_each_word_once():
+    """It only orders: the prompt takes from it the host's candidates that stand now (test_tui_bar), so a word of the host's is never added or changed."""
+    assert bar.offer("cat /h", "tab /evil\ntab /home/\ntab /hub/\ntab /home/\n", view()).tab == ("/evil", "/home/", "/hub/")
 
 
 @pytest.mark.parametrize("out", ["hello\n", "Ghost ls /home\n", "ghost ls /home\nghost ls /last\n", "hint a\nhint b\n", "ghost ls /home\nrun rm /x\n", "x" * (bar.OUT_MAX + 1),
@@ -133,6 +142,18 @@ def test_nothing_is_an_answer_that_offers_nothing():
 
 
 # ---- the cockpit's side -------------------------------------------------------------------------------------------------------------
+
+def test_a_candidate_completes_a_line_only_as_a_plain_name():
+    """A name is a word of the line, never a command: a `;`, `|`, `&`, `>`, a quote, a blank or a look-alike in it and it is no candidate."""
+    bad = ["/n;evil", "/n|evil", "/n&evil", "/n>x", "/n$x", "/n`x`", "/n'x", '/n"x', "/n x", "/n\u0430", "/n\u2800", "/n\\x", "/n(x)"]
+    for c in bad:
+        assert bar.offer("cat /n", f"ghost cat {c}\n", view(cands=[c])).ghost == "", c
+        assert bar.names(view(cands=[c])) == [] and "cand" not in bar.facts("cat /n", view(cands=[c]))
+    assert bar.offer("cat /n", "ghost cat /n_2.txt\n", view(cands=["/n_2.txt"])).ghost == "cat /n_2.txt"
+    assert bar.offer("cl", "ghost cl-a\n", view(cands=["cl-a"])).ghost == "cl-a" and bar.offer(":he", "ghost :help\n", view(cands=[":help"])).ghost == ":help"
+    assert bar.offer("wip", "ghost wipe_it\n", view(cands=["wipe_it"])).ghost == ""        # a tool that writes
+    assert bar.offer("myt", "ghost mytool\n", view(cands=["mytool"])).ghost == "mytool"
+
 
 def test_the_cockpit_gives_the_bar_its_view_and_keeps_the_switch(tmp_path):
     from test_cockpit import FakeRouter, FakeRuntime
@@ -151,6 +172,16 @@ def test_the_cockpit_gives_the_bar_its_view_and_keeps_the_switch(tmp_path):
     rt.paths = lambda p: ["webby", "mine", "mine2"]
     assert ck.bar_view("m").cands == ["mine"] and ck.bar_view("we").cands == []      # no tool that web text shaped is offered
     assert ck.bar_view(":open ").cands == [] and ck.bar_view("echo hi").secret("my password is hunter2")
+    assert ck.bar_view("mine").safe == bar.READS | {"mine"}      # the grown tools that do not write, and none that web text shaped
+    rt.writes = {"mine"}
+    assert ck.bar_view("mine").safe == bar.READS
+    rt.paths = lambda p: ["/notes/a", "/notes/page", "/notes/b;c", "/notes/d e", "pg"]      # a file that web text wrote, a name that is no plain name, a relative one
+    ck.gate.labels.mark("/notes/page", Trust.WEB)
+    ck.gate.labels.mark(rt.cwd().rstrip("/") + "/pg", Trust.WEB)
+    assert ck.bar_view("cat /notes/").cands == ["/notes/a", "/notes/b;c", "/notes/d e"] and ck.bar_view("cat p").cands == []      # the bar's `names` takes the plain ones
+    assert bar.names(ck.bar_view("cat /notes/")) == ["/notes/a"]
+    rt.tool_entries = lambda: [{"kind": "tas", "name": "webby", "web": True, "usage": "webby X (answer always)"}]
+    assert ck.bar_view("webby").usage == ""      # the status row never shows text of web origin
     ck._asked = True
     assert ck.bar_view("echo") is None            # the brain asked something: the next line answers it
     ck._asked, ck._held = False, [object()]
@@ -219,7 +250,7 @@ def test_the_cases_of_the_tool_give_their_answers_in_the_real_kernel(engine):
 def test_a_key_to_an_offer_goes_through_the_thread_and_an_older_text_is_dropped(engine):
     b, got, stub, _ = engine
     o = draw(b, got, "ls /h")
-    assert o == bar.Offer("ls /h", "ls /home") and bar.facts("ls /h", view(), {}).startswith("typed ls /h\n")
+    assert o == bar.Offer("ls /h", "ls /home") and bar.facts("ls /h", view()).startswith("typed ls /h\n")
     assert draw(b, got, "cat /h").tab == ("/home/",)      # the one candidate that a past line used comes first; the host adds the rest
     stub.asked.clear()
     for t in ("c", "ca", "cat", "show m"):
@@ -238,7 +269,14 @@ def test_the_tool_sees_the_typed_text_in_memory_only(engine):
     assert not [f for f in files if "past" in os.path.basename(f)]
 
 
-def test_closing_leaves_no_thread_and_no_folder(tmp_path, monkeypatch):
+def started(b, wait=30):
+    end = time.monotonic() + wait
+    while not hasattr(b, "name") and time.monotonic() < end and b.thread.is_alive():
+        time.sleep(0.02)
+    return hasattr(b, "name")
+
+
+def test_closing_leaves_no_thread_and_no_working_folder(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
     monkeypatch.setattr(bar, "START_WAIT", 0)
     before = set(threading.enumerate())
@@ -247,7 +285,9 @@ def test_closing_leaves_no_thread_and_no_folder(tmp_path, monkeypatch):
         time.sleep(wait)
         t0 = time.monotonic()
         b.close()
-        assert not b.thread.is_alive() and not list((tmp_path / "tmk-os").iterdir()) and time.monotonic() - t0 < bar.CLOSE_WAIT
+        assert time.monotonic() - t0 < 1.0      # a close does not wait for a build (the first time one takes seconds)
+        b.thread.join(30)
+        assert not b.thread.is_alive() and not list((tmp_path / "tmk-os").glob("bar-*"))
     assert not [t for t in set(threading.enumerate()) - before if t.name == "input-bar"]
 
 
@@ -258,14 +298,63 @@ def test_the_screen_comes_first(tmp_path, monkeypatch):
     b = bar.Bar(Stub(), lambda o: None)
     t0 = time.monotonic()
     b.close()
-    assert time.monotonic() - t0 < 0.5 and b.rt is None and not list((tmp_path / "tmk-os").iterdir())
+    assert time.monotonic() - t0 < 0.5 and b.rt is None and not (tmp_path / "tmk-os").exists()
 
 
-def test_a_folder_that_a_killed_process_left_is_removed_at_the_next_start(tmp_path, monkeypatch):
+def test_what_a_killed_process_or_older_weights_left_is_removed_at_the_next_start(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    monkeypatch.setattr(bar, "START_WAIT", 0)
     root = tmp_path / "tmk-os"
-    (root / "bar-999999999-x").mkdir(parents=True)
+    for old in ("bar-999999999-x", "built-0123456789abcdef", "bar-999999999-pub-y"):      # a killed bar, an older key, a killed publish
+        (root / old).mkdir(parents=True)
     (root / f"bar-{os.getpid()}-x").mkdir()      # a process that is alive keeps its folder
-    b = bar.Bar(Stub(), lambda o: None)
+    (root / "bar-junk").mkdir()                  # and what is no bar's folder is left alone
+    got = queue.Queue()
+    b = bar.Bar(Stub(), got.put)
+    assert started(b)
+    b.ask("ls /h")
+    got.get(timeout=30)
     b.close()
-    assert sorted(p.name for p in root.iterdir()) == [f"bar-{os.getpid()}-x"]
+    b.thread.join(10)
+    assert sorted(p.name for p in root.iterdir() if not p.name.startswith("built-")) == sorted(["bar-junk", f"bar-{os.getpid()}-x"])
+    assert len(list(root.glob("built-*"))) == 1 and not (root / "built-0123456789abcdef").exists()
+
+
+def test_the_second_start_reuses_the_built_folder_and_writes_almost_nothing(tmp_path, monkeypatch):
+    """The first start builds the tool and keeps the folder, keyed by the weights and the tool; the next one copies it (the big file as a link) and builds nothing."""
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    monkeypatch.setattr(bar, "START_WAIT", 0)
+    builds = []
+    real = bar.Runtime.build
+    monkeypatch.setattr(bar.Runtime, "build", lambda self, *a, **k: builds.append(a[0]) or real(self, *a, **k))
+    for n in (1, 2):
+        got = queue.Queue()
+        b = bar.Bar(Stub(), got.put)
+        assert started(b)
+        b.ask("ls /h")
+        assert got.get(timeout=5).ghost == "ls /home"
+        own = sum(f.stat().st_size for f in b.folder.rglob("*") if f.is_file() and f.stat().st_nlink == 1)      # what this start wrote
+        assert own < 5e6 and (b.folder / "code" / "microkernel.bin").stat().st_nlink == 2      # the weights are one file, linked from the built folder
+        b.close()
+        b.thread.join(10)
+        assert len(builds) == 1 and len(list((tmp_path / "tmk-os").glob("built-*"))) == 1 and not list((tmp_path / "tmk-os").glob("bar-*")), n
+    [built] = (tmp_path / "tmk-os").glob("built-*")
+    assert not [f for f in built.rglob("*") if f.is_file() and "runtime.lock" in f.name] and (built / "code" / "microkernel.bin").stat().st_nlink == 1
+
+
+def test_a_cache_that_cannot_be_written_turns_the_bar_off_with_one_plain_message(tmp_path, monkeypatch):
+    ro = tmp_path / "ro"
+    ro.mkdir()
+    ro.chmod(0o500)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(ro))
+    monkeypatch.setattr(bar, "START_WAIT", 0)
+    got = queue.Queue()
+    b = bar.Bar(Stub(), got.put)
+    b.thread.join(10)
+    try:
+        note = got.get(timeout=1)
+        assert not b.thread.is_alive() and isinstance(note, str) and note.startswith("input bar off for this session: it could not start") and got.empty()
+        b.ask("ls")
+        assert b.q.empty()      # a bar that is off keeps no queue
+    finally:
+        ro.chmod(0o700)
