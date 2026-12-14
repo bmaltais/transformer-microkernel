@@ -312,11 +312,15 @@ def did(effects) -> list:
     return [f"{'ask' if e.kind == 'request' else e.kind} {e.text}".strip() for e in effects]
 
 
+def _broken(frame) -> str:
+    return f"the window shows the error: {frame['error']}" if frame["error"] else ""
+
+
 def _expect(app, effects, expected) -> str:
     """"" when the window now, and the effects of the last word, are what the expected side says: `! run CMD`, `~ part of a text`, `fits` (in a `use`), or the main text."""
     frame = app.frame()
     if frame["error"]:
-        return f"the window shows the error: {frame['error']}"
+        return _broken(frame)
     if expected == "fits" and hasattr(app, "fits"):      # (only the open window of a `use` knows: `_Using.fits`)
         return app.fits()
     if expected.startswith("! "):
@@ -343,9 +347,9 @@ def play_lines(app, lines, wait) -> tuple:
     expected side, a sentence for each wrong one)."""
     right, of, wrong = 0, 0, []
     for n, line in enumerate(lines, 1):
-        given, expected = _split(line)
+        given, expected = ("", "fits") if line.strip() == "fits" else _split(line)      # (a brain writes it alone)
         effects, why = _play(app, given, [], wait)
-        why = why or (_expect(app, effects, expected) if expected else "")
+        why = why or (_expect(app, effects, expected) if expected else _broken(app.frame()))
         right, of = right + bool(expected and not why), of + bool(expected)
         wrong += [f"line {n}: {why}"] * bool(why)
     return right, of, wrong

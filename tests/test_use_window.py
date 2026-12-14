@@ -17,6 +17,7 @@ from test_see_window import world  # noqa: F401
 from tmk import appspec, uifiles
 from tmk.actions import ActionError, validate
 from tmk.brainservice import Reply
+from tmk.cockpit import Quiet
 from tmk.security import Trust
 
 # A window with a clock (`tick`), a button that arms a question for the clock, buttons that run a line, open an app, close the window, read and then ask, and a size.
@@ -210,7 +211,7 @@ def test_fits_comes_from_the_report_of_the_terminal_in_the_words_of_the_app_acti
     v = life_world(world, FakeBrain("b", []))
     v.desk.resize(v.wid, 66, 35)
     with v.desk.using("life", Trust.MODEL, lambda s: None) as win:
-        assert appspec.play_lines(win, ["[Pause] | fits"], win.wait) == (1, 1, [])
+        assert appspec.play_lines(win, ["[Pause] | fits", "fits"], win.wait) == (2, 2, [])
         assert "cannot be known here" in appspec.play_lines(win, ["{size 40x20} | fits"], win.wait)[2][0]      # the window was not resized
     u = life_world(world, FakeBrain("b", []), frontend=False)
     with u.desk.using("life", Trust.MODEL, lambda s: None) as win:
@@ -232,6 +233,20 @@ def test_a_label_with_a_bar_is_a_button_and_two_buttons_of_a_name_are_told(world
     w = life_world(world, brain, app=bar)
     assert w.ck.submit("test the life window")["ok"] and inst(w).state["armed"] is True
     assert "line 2: [Two]: there are 2 buttons with that name" in brain.calls[1][1] and "1 of 2 as expected" in brain.calls[1][1]
+
+
+def test_what_was_read_before_the_state_started_anew_keeps_its_label_and_a_setup_line_tells_an_error(world):  # noqa: F811
+    brain = FakeBrain("b", [reply(use("[Look] | ~ nothing", "wait 1")), reply(say="ok")])
+    w = life_world(world, brain)
+    w.ck.peek = lambda cmd, trust, current=None: Quiet("text of a web page", Trust.WEB)
+    w.ck._pause = lambda s: inst(w).reset() if s else None
+    assert w.ck.submit("test the life window")["ok"] and "0 of 1 as expected" in brain.calls[1][1]
+    assert w.ck._ran_low == Trust.WEB and w.ck._causes      # the first line's answer quotes the page
+    bad = {**LIFE, "on": {**LIFE["on"], "pause": {"do": [{"set": {"armed": True}}]}, "arm": {"do": [{"set": {"n": "=1 // (0 if armed else 1)"}}]}}}
+    told = FakeBrain("b", [reply(use("[Pause] | ~ running", "[Arm]")), reply(say="ok")])
+    v = life_world(world, told, app=bad)
+    assert v.ck.submit("test the life window")["ok"] and len(told.calls) == 2
+    assert "1 of 1 as expected; line 2: the window shows the error" in told.calls[1][1]
 
 
 # ---- the answer, and the acceptance test --------------------------------------------------------------------------------------------------

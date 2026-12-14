@@ -151,8 +151,14 @@ class _Using:
         self.named, self.left, self.cut, self.sized = w.using, WAIT_MAX, False, None      # the effects named; seconds of waiting left; whether a wait was cut; the size it set
         self._old, self._low = w.inst.size, Trust.KEYBOARD
 
-    def __getattr__(self, name):      # `defn`, `size` and `frame` are the app's
+    def __getattr__(self, name):      # `defn` and `size` are the app's
         return getattr(self._inst, name)
+
+    def frame(self):
+        """The frame shown now. What is read of the window counts at the trust it had then, also when its state starts anew later."""
+        frame, trust, _ = self._inst.shown()
+        self._low = min(self._low, trust)
+        return frame
 
     @property
     def trust(self):
@@ -202,7 +208,7 @@ class _Using:
         """"" when the window as the terminal drew it now needs no more room than it has, else what is wrong, in the words of the app action (`Cockpit._drawing`)."""
         if self.sized:
             return "cannot be known here: {size} does not resize the window, and the terminal reports it at its own size"
-        report = self._desk.seen(self._w.name, DRAW_WAIT, self._inst.frame()["rev"])[0]      # (not how it was before the click)
+        report = self._desk.seen(self._w.name, DRAW_WAIT, self.frame()["rev"])[0]      # (not how it was before the click)
         return "; ".join(uifiles.problems(report)) if report else "cannot be known here: no terminal reports how the window is drawn"
 
 
