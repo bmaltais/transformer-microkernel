@@ -24,8 +24,8 @@
  *             mkdir(path) rename(old, new) opendir(path) readdir(fd, buf, n) (0 at the end, 1 a file, 2 a folder; the name in buf)
  *             (a function of the same name in the file wins); puts adds \n. puts/print of a literal print it a word at a time; of a char *
  *             variable use puts(s). / % and puti call the kernel exports tmk_div tmk_mod tmk_puti (C semantics, truncating
- *             division, x/0 = 0, x%0 = x). Tool memory is written only through tmk_sb/tmk_sw (tool RAM only): a wild store
- *             changes nothing outside it. All output goes through tmk_putc (control bytes are dropped).
+ *             division, x/0 = 0, x%0 = x). Tool memory is written only by tool.store8 / tool.store (tool RAM only): a wild store
+ *             changes nothing outside it, a word across the end of tool RAM writes the bytes inside. All output goes through tmk_putc (control bytes are dropped).
  *   limits    source up to 128 KiB, 999 functions and globals, 3000 labels (labels and functions stay within tas's 4096 symbols),
  *             600 string literals, 62 local slots per function, nesting 400 (each level of block, bracket or prefix operator is a
  *             few calls, not C stack: no tc function has a stack frame), output under 128 KiB ("program too big"). A
@@ -73,7 +73,7 @@ _Static_assert(TC_OB + 16 <= FCAP + 16 && TC_TAB_AT >= TC_OB_AT + TC_OB + 16, "t
 #define tc_st TC_AT(O_ST, int)                   /* string slots: address, source start, length */
 #define tc_ob hi(TC_OB_AT)
 static int tc_hv, tc_gen, tc_on, tc_p, tc_n, tc_bad, tc_ng, tc_nl, tc_sb, tc_nv, tc_dep, tc_tk, tc_val, tc_ts, tc_tl;
-static int tc_eat, tc_fi, tc_fts, tc_lab, tc_nlab, tc_ram, tc_nstr, tc_nf, tc_pass, tc_ty, tc_lv, tc_la, tc_ls, tc_lt, tc_cv, tc_pq, tc_brk, tc_cnt, tc_sor, tc_lastf, tc_w;
+static int tc_eat, tc_fi, tc_fts, tc_lab, tc_nlab, tc_ram, tc_nstr, tc_nf, tc_pass, tc_ty, tc_lv, tc_la, tc_ls, tc_lt, tc_cv, tc_pq, tc_ak, tc_ap, tc_aa, tc_brk, tc_cnt, tc_sor, tc_lastf, tc_w;
 /* tc_eat: where the fault is, when the lexer has already read past it (-1: at the current token) */
 static void tc_fail(const char *m, int c) {
     int i, l = 1;
@@ -88,7 +88,7 @@ static void tc_fail(const char *m, int c) {
 static void tc_failat(int at, const char *m, int c) { tc_eat = at; tc_fail(m, c); tc_eat = -1; }
 /* ---- output. A line is a mnemonic literal of at most 16 bytes (copied as 4 words: the copy may read and write past it),
  * an operand, a newline. tc_ls is where the last line starts, tc_lt what it is: 1 constant, 2 compare, 3 eqz, 4 local.tee,
- * 5 post-increment (local.set), 6 return, 0 anything else */
+ * 5 post-increment (the old value, then local.addi), 6 return, 9 the add or sub of a constant to an int local (see tc_addk), 0 anything else */
 static void tc_m(const char *s, int n) {
     char *o = tc_ob + tc_on;
     tc_ls = tc_on; tc_lt = 0;
@@ -327,14 +327,47 @@ static int tc_skip(int p, const unsigned char *stop, int semi) {
     }
 }
 /* ---- expressions. The value of the last primary stays "lazy": tc_lv 0 on the stack, 1 local tc_la, 2 byte address and
- * 3 word address on the stack, 4 void call (nothing on the stack). tc_ty: 0 int, 1 char *, 2 int *, 3 char ** */
+ * 3 word address on the stack, 4 void call (nothing on the stack), 5 a tool.store just written (the stored value is wanted: tc_rv
+ * writes it again between local.tee 1 and local.get 1), 6 local tc_la that a local.addi has just changed (an rvalue only), 7 a
+ * post-increment of memory (the old value is in local 1). tc_ty: 0 int, 1 char *, 2 int *, 3 char ** */
 static void tc_rv(void) {
-    if (tc_lv == 1) TV("local.get ", tc_la);
-    else if (tc_lv == 2) TI("i32.load8_u\n");
-    else if (tc_lv == 3) TI("i32.load\n");
-    else if (tc_lv == 4) tc_const(0);
+    int lv = tc_lv, w;
+    if (!lv) return;
     tc_lv = 0;
+    if (lv == 1 || lv == 6) TV("local.get ", tc_la);
+    else if (lv == 2) TI("i32.load8_u\n");
+    else if (lv == 3) TI("i32.load\n");
+    else if (lv == 4) tc_const(0);
+    else if (lv == 7) TI("local.get 1\n");
+    else if (lv == 5) {
+        w = tc_ob[tc_ls + 10];                  /* "tool.store8 0" or "tool.store 0" */
+        tc_on = tc_ls; TI("local.tee 1\n"); tc_m(w == '8' ? "tool.store8 0\n" : "tool.store 0\n", w == '8' ? 14 : 13); TI("local.get 1\n");
+    }
 }
+/* a store of the value on the stack to the address under it (the word or the byte of a char lvalue): nothing is left */
+static void tc_store(int lv) {
+    tc_m(lv == 2 ? "tool.store8 0\n" : "tool.store 0\n", lv == 2 ? 14 : 13);
+    tc_lv = 5;
+}
+static void tc_addi(int la, int k) { TI("local.addi "); tc_num(la); tc_ob[tc_on] = ','; tc_on++; tc_num(k); tc_eol(); }
+/* the line that starts at q is not wanted */
+static void tc_cut(int q) {
+    int n = 1, i;
+    while (tc_ob[q + n - 1] != '\n') n++;
+    for (i = q; i + n < tc_on; i++) tc_ob[i] = tc_ob[i + n];
+    tc_on = tc_on - n;
+}
+/* o is + or -, the left operand an int local (lq, its line ended at le) and the right one the constant on the last line: then tc_ak is
+ * the number to add, and local.addi can do the whole job when the result is stored back to that local */
+static int tc_addk(int o, int lt, int lq, int le) {
+    int k = tc_cv;
+    if (lq < 0 || lt || tc_lt != 1 || tc_ty || tc_ls != le || o < 136 || o > 137) return 0;
+    if (k < -8388607 || k > 8388607) return 0;
+    tc_ak = o == 136 ? k : 0 - k;
+    return 1;
+}
+/* the text from q is local.get, constant, add or sub, or a compound assignment of a constant: it becomes one local.addi */
+static void tc_inplace(int q, int la, int ty) { tc_on = q; tc_addi(la, tc_ak); tc_lv = 6; tc_la = la; tc_ty = ty; }
 /* jump to l when the value is false: the last compare is inverted, a last eqz is removed */
 static void tc_jf(int l) {
     unsigned char *o = (unsigned char *)tc_ob + tc_ls + 4;
@@ -450,20 +483,18 @@ static void tc_arith(int o, int lt) {
 static void tc_incdec(int d, int post) {
     int lv = tc_lv, la = tc_la, ty = tc_ty, st = ty >= 2 ? 4 : 1, q = tc_on;
     if (lv < 1 || lv > 3) { tc_fail("not assignable", 0); return; }
+    if (d < 0) st = 0 - st;
     if (lv == 1) {
         if (post) TV("local.get ", la);
-        TV("local.get ", la); tc_const(st); tc_m(d > 0 ? "i32.add\n" : "i32.sub\n", 8);
-        tc_m(post ? "local.set " : "local.tee ", 10); tc_num(la); tc_eol();
-        tc_ls = q; tc_lt = post ? 5 : 4; tc_pq = q;
-        if (!post) tc_ls = tc_on - (la < 10 ? 12 : 13);
-    } else {
-        TI("local.tee 0\n"); TI("local.get 0\n"); if (lv == 2) TI("i32.load8_u\n"); else TI("i32.load\n");
-        if (post) TI("local.tee 1\n");
-        tc_const(st); tc_m(d > 0 ? "i32.add\n" : "i32.sub\n", 8);
-        tc_m(lv == 2 ? "call tmk_sb\n" : "call tmk_sw\n", 12);
-        if (post) { TI("drop\n"); TI("local.get 1\n"); }
+        tc_addi(la, st);
+        if (post) { tc_lt = 5; tc_pq = q; tc_lv = 0; } else tc_lv = 6;
+        return;
     }
-    tc_lv = 0;
+    TI("local.tee 0\n"); TI("local.get 0\n"); if (lv == 2) TI("i32.load8_u\n"); else TI("i32.load\n");
+    if (post) { tc_pq = tc_on; TI("local.tee 1\n"); }
+    tc_const(st); TI("i32.add\n");
+    tc_store(lv);
+    if (post) tc_lv = 7;
 }
 static void tc_prim(void) {
     int ts, tl, i, k, a, hv;
@@ -528,12 +559,13 @@ static void tc_unary(void) {
 }
 /* precedence climbing: level 0 binds tightest (see tc_next) */
 static void tc_bin(int lvl) {
-    int o, l, lt, a, b;
+    int o, l, lt, a, b, lq, lp, le;
     tc_unary();
     while (tc_tk >= 128 && tc_tk < 176) {
         o = tc_tk; l = (unsigned)(o - 128) >> 3;
         if (l > lvl) break;
-        tc_rv(); lt = tc_ty;
+        lq = tc_lv == 1 ? tc_la : -1; lp = tc_on;
+        tc_rv(); lt = tc_ty; le = tc_on;
         tc_next();
         if (l >= 4) {
             a = tc_new(); b = tc_new();
@@ -541,40 +573,46 @@ static void tc_bin(int lvl) {
             tc_bin(l - 1); tc_rv(); tc_bool(); TD("br L", b);
             tc_lb(a); tc_const(o == 160 ? 0 : 1); tc_lb(b);
             tc_ty = 0;
-        } else { tc_pre(o, lt); tc_bin(l - 1); tc_rv(); tc_arith(o, lt); }
+        } else {
+            tc_pre(o, lt); tc_bin(l - 1); tc_rv();
+            b = tc_addk(o, lt, lq, le);
+            tc_arith(o, lt);
+            if (b) { tc_ap = lp; tc_aa = lq; tc_lt = 9; }
+        }
     }
 }
 /* ?: and assignment, after the operand */
 static void tc_tail(void) {
-    int t = tc_tk, lv = tc_lv, ty = tc_ty, la = tc_la, a, b;
+    int t = tc_tk, lv = tc_lv, ty = tc_ty, la = tc_la, a, b, q, q2 = 0;
     if (t == '?') {
         tc_rv(); a = tc_new(); b = tc_new(); tc_next(); tc_jf(a);
         tc_expr(); tc_rv(); ty = tc_ty; TD("br L", b); tc_lb(a); tc_want(':'); tc_expr(); tc_rv(); tc_lb(b); if (ty) tc_ty = ty;
     } else if (t == '=' || (t >= 192 && t < 202)) {
         if (lv < 1 || lv > 3) { tc_fail("not assignable", 0); return; }
         tc_next();
-        if (t == '=') { tc_expr(); tc_rv(); }
-        else {
-            if (lv == 1) TV("local.get ", la);
+        q = tc_on;
+        if (t == '=') {
+            tc_expr(); tc_rv();
+            if (lv == 1 && tc_lt == 9 && tc_ap == q && tc_aa == la) { tc_inplace(q, la, ty); return; }      /* i = i + K */
+        } else {
+            if (lv == 1) { TV("local.get ", la); q2 = tc_on; }
             else { TI("local.tee 0\n"); TI("local.get 0\n"); if (lv == 2) TI("i32.load8_u\n"); else TI("i32.load\n"); }
-            tc_pre(t - 64, ty); tc_expr(); tc_rv(); tc_arith(t - 64, ty);
+            tc_pre(t - 64, ty); tc_expr(); tc_rv();
+            if (lv == 1 && tc_addk(t - 64, ty, la, q2)) { tc_inplace(q, la, ty); return; }      /* i += K, i -= K */
+            tc_arith(t - 64, ty);
         }
-        if (lv == 1) { TV("local.tee ", la); tc_lt = 4; } else tc_m(lv == 2 ? "call tmk_sb\n" : "call tmk_sw\n", 12);
-        tc_lv = 0; tc_ty = ty;
+        if (lv == 1) { TV("local.tee ", la); tc_lt = 4; tc_lv = 0; } else tc_store(lv);
+        tc_ty = ty;
     }
 }
 static void tc_expr(void) { tc_dive(); tc_bin(5); tc_tail(); tc_dep--; }
 /* the value of an expression statement is not wanted */
 static void tc_disc(void) {
-    int n, i;
-    if (tc_lv == 4 || tc_lv == 1) { tc_lv = 0; return; }
-    if (tc_lv == 0 && tc_lt == 4) { tc_ob[tc_ls + 6] = 's'; tc_ob[tc_ls + 8] = 't'; }      /* local.tee -> local.set */
-    else if (tc_lv == 0 && tc_lt == 5) {       /* i++: drop the copy of the old value */
-        n = 1;
-        while (tc_ob[tc_pq + n - 1] != '\n') n++;
-        for (i = tc_pq; i + n < tc_on; i++) tc_ob[i] = tc_ob[i + n];
-        tc_on = tc_on - n;
-    } else { tc_rv(); TI("drop\n"); }
+    int lv = tc_lv;
+    if (lv == 7 || (lv == 0 && tc_lt == 5)) tc_cut(tc_pq);      /* i++: not the copy of the old value */
+    else if (lv == 1 || lv >= 4) { tc_lv = 0; return; }      /* no value, a bare local, a store, a local.addi */
+    else if (tc_lv == 0 && tc_lt == 4) { tc_ob[tc_ls + 6] = 's'; tc_ob[tc_ls + 8] = 't'; }      /* local.tee -> local.set */
+    else { tc_rv(); TI("drop\n"); }
     tc_lv = 0; tc_lt = 0;
 }
 /* a condition: jump to l when false (&& chains jump directly; with || or ?: the value is computed) */
@@ -600,7 +638,7 @@ static void tc_ainit(int a, int w, int n) {
     while (tc_tk != '}' && tc_tk && !tc_bad) {
         if (k >= n) { tc_fail("too many initialisers", 0); return; }
         i = k; if (w == 4) { i = i + i; i = i + i; }
-        tc_const(a + i); tc_expr(); tc_rv(); tc_m(w == 1 ? "call tmk_sb\n" : "call tmk_sw\n", 12); TI("drop\n");
+        tc_const(a + i); tc_expr(); tc_rv(); tc_m(w == 1 ? "tool.store8 0\n" : "tool.store 0\n", w == 1 ? 14 : 13);
         k++;
         if (tc_tk == ',') tc_next(); else break;
     }
@@ -631,7 +669,7 @@ static void tc_dclr(int base, int stars, int ts, int tl, int hv, int glob) {    
     }
     if (glob) {
         a = tc_alloc(4); tc_addg(iobuf + ts, tl, 1, ty, a, 0);
-        if (tc_tk == '=') { tc_next(); tc_const(a); tc_expr(); tc_rv(); TI("call tmk_sw\n"); TI("drop\n"); }
+        if (tc_tk == '=') { tc_next(); tc_const(a); tc_expr(); tc_rv(); TI("tool.store 0\n"); }
         return;
     }
     n = tc_nv; tc_local(ts, tl, hv, 5, ty, n); tc_nv++;

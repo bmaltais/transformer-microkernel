@@ -8,7 +8,9 @@
  *   .func <label>         defines <label> and starts a function: a `return` is relative to the function it is in, and the
  *                         host verifier lets internal calls target only function starts (the first one is the tool entry)
  *   <label>:              label definition
- *   <op> [operand]        one of the 32 author-usable ops; operand = decimal, -n, 0xhex, 'c', or a label/extern
+ *   <op> [operand]        one of the 35 author-usable ops; operand = decimal, -n, 0xhex, 'c', or a label/extern
+ *   local.addi I,K        local[I] += K: I below 64, K in 24 signed bits (-8388608 to 8388607), one operand with a comma and no space
+ *   tool.store8 0         pops value and address, writes the byte only inside tool RAM (0x20000..0x3ffff); tool.store 0 the 4 bytes of a word, each on its own
  *   # or ; comment        (use # inside the live shell: ';' separates commands)
  * Up to 16384 instructions and 4096 labels per tool, source up to FCAP. Mnemonics are matched by a shift-add hash compare chain (no data tables -> no boot cost).
  * Cost: every executed wasm instruction is about 5 tokens, so this file is written in adds, subs and compares (the lowering turns a shift by a
@@ -26,7 +28,7 @@
 static int tas_nsym;
 static char tas_name[16];
 static int tas_w;
-static int tas_cls;   /* what an operand is: 0 none, 1 number, 2 label (branch), 3 label or extern (call), 4 return */
+static int tas_cls;   /* what an operand is: 0 none, 1 number, 2 label (branch), 3 label or extern (call), 4 return, 5 INDEX,CONSTANT (local.addi) */
 /* the mnemonic's op byte (-1: unknown) and, in tas_cls, its operand class. h = the mnemonic's characters as h = 2h + c.
  * The ops a compiler emits most come first. */
 static int tas_opc(unsigned h) {
@@ -42,6 +44,9 @@ static int tas_opc(unsigned h) {
     if (h == 6998u) { tas_cls = 4; return 0xf; } /* return */
     if (h == 20642u) { tas_cls = 1; return 0x28; } /* i32.load */
     if (h == 41621u) { tas_cls = 1; return 0x36; } /* i32.store */
+    if (h == 108265u) { tas_cls = 5; return 0xe0; } /* local.addi */
+    if (h == 227938u) { tas_cls = 1; return 0xe1; } /* tool.store8 */
+    if (h == 113941u) { tas_cls = 1; return 0xe2; } /* tool.store */
     if (h == 54159u) { tas_cls = 1; return 0x22; } /* local.tee */
     if (h == 5075u) { tas_cls = 0; return 0x46; } /* i32.eq */
     if (h == 5081u) { tas_cls = 0; return 0x47; } /* i32.ne */
@@ -187,6 +192,21 @@ static int tas_asm(unsigned char *b, int n, unsigned char save) {
             int si = tas_symi(t2, l2);
             if (si < 0) return tas_fail(line, "overflow");
             *pr = si;
+        } else if (tas_cls == 5) {   /* local.addi INDEX,CONSTANT: the local below 64 in byte 3, the constant in 24 signed bits below it */
+            int a, b;
+            for (k = 0; k < l2; k++) if (t2[k] == ',') break;
+            if (k == 0) return tas_fail(line, "bad arg");
+            if (k >= l2 - 1) return tas_fail(line, "bad arg");
+            if (!tas_isnum(t2)) return tas_fail(line, "bad arg");
+            if (!tas_isnum(t2 + k + 1)) return tas_fail(line, "bad arg");
+            a = tas_num(t2, k); b = tas_num(t2 + k + 1, l2 - k - 1);
+            if (a < 0) return tas_fail(line, "bad arg");
+            if (a > 63) return tas_fail(line, "bad arg");
+            if (b < -8388608) return tas_fail(line, "bad arg");
+            if (b > 8388607) return tas_fail(line, "bad arg");
+            if (b < 0) { __asm__("" : "+r"(b)); b = b + 16777216; }   /* the barrier: else clang writes b + ((b >> 7) & 2^24), a shift by 7 and a mask */
+            __asm__("" : "+r"(a), "+r"(b));   /* the two ranges are disjoint bit fields, and clang would write an or, which the lowering gets wrong */
+            *pi = b + a * 16777216;
         } else if (tas_cls == 4) *pi = fs - ni - 1;      /* return: ~(pc - start of its function) */
         else if (l2) return tas_fail(line, "bad arg");
         ni++; po++; pi++; pr++;
