@@ -158,7 +158,7 @@ def _usage_text(tokens_in, tokens_out, cost=None) -> str:
     num = lambda v: v if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 else None
     parts = [f"{int(n):,} {what}" for n, what in ((num(tokens_in), "in"), (num(tokens_out), "out")) if n is not None]
     if (c := num(cost)) is not None:
-        parts.append(f"${c:.3f}")
+        parts.append(f"${c:.4f}" if c < 0.01 else f"${c:.3f}")
     return ", ".join(parts)
 
 
