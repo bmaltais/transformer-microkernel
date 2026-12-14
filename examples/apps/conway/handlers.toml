@@ -44,7 +44,7 @@ do = [
     # the board on screen is old: show the first frame now, not at the next tick
     { set = { cur = "=q[0] if stale else cur", q = "=slice(q, 1) if stale else q", gen = "=gen + 1 if stale else gen", stale = false } },
   ] },
-  { if = "=bad", then = [ { set = { note = '="the board is too small for that" if get(lines, 1, "") == "ERR small" else "the tool said " + get(lines, 1, "")', mode = "", stale = false, out = 0 } } ] },
+  { if = "=bad", then = [ { set = { note = '="too small for that" if get(lines, 1, "") == "ERR small" else "the tool said " + get(lines, 1, "")', mode = "", stale = false, out = 0 } } ] },
 ]
 
 # A new size: the frames of the old size are no use (they count as computed), so the tool is asked at once for the board it holds, which it centres in the new size.
@@ -52,9 +52,11 @@ do = [
 [on.resized]
 args = ["w", "h"]
 do = [
-  { set = { cols = "=w", rows = "=h", lvl = "=2 if h >= 16 else 1 if h >= 13 else 0" } },
-  # 8 rows are for the other blocks (a status line, buttons, a form); a window too small for them drops the form, then the status line
-  { set = { bw = "=w", bh = "=max(16, 2 * (h - (8 if lvl == 2 else 5 if lvl == 1 else 3)))" } },
+  { set = { cols = "=w", rows = "=h", lvl = "=2 if h >= 13 else 1 if h >= 10 else 0" } },
+  # The rows left for the board. A window of 30 columns and 20 rows is roomy in the terminal: a blank row after every block, and the form and the status line
+  # take 4 and 2 (the buttons give way to what is spare, down to 1), 10 in all; the browser needs less. A smaller window needs 5, and drops the form (2), then the status line (1).
+  { set = { ovh = "=10 if w >= 30 and h >= 20 else 5 if lvl == 2 else 2 if lvl == 1 else 1" } },
+  { set = { bw = "=w", bh = "=max(16, 2 * (h - ovh))" } },
   { set = { nreq = "=3 if bw * bh > 1200 else 6", gen = "=gen + len(q)", q = [], tag = "=tag + 1", stale = true, out = '=1 if mode == "" or mode == "soup" else 0' } },
   { if = '=mode == "soup"', then = [ { run = "conway {tag} {bw} {bh} {nreq} soup {seed}", into = "raw" } ], else = [
     { if = '=mode == ""', then = [ { run = "conway {tag} {bw} {bh} {nreq} {st1} {st2}", into = "raw" } ] } ] },

@@ -1,10 +1,11 @@
 # What the app remembers. The board is not stored as cells: the tool's answer is kept as text, and `view.toml` turns one frame of it into half blocks.
 
 [state]
-# the room, from `resized`: the columns and rows of the body, and what is shown (2: all, 1: no form, 0: buttons only)
+# the room, from `resized`: the columns and rows of the body, what is shown (2: all, 1: no form, 0: buttons only), and the rows the other blocks take
 cols = 60
 rows = 28
 lvl = 2
+ovh = 10
 # the board asked for, in cells, and the generations asked for in one read
 bw = 60
 bh = 40
