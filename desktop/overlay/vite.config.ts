@@ -67,6 +67,7 @@ const unregister = registry.register(PAGE);      // (the digits, TERMINALS, are 
 	// A prefix is not armed in any field: Ctrl+A there selects all, as in every page, whether or not the field has text.
 	"wm.ts": [['import { hasText } from "./focus.ts";', 'import { isField } from "./focus.ts";', "fields"],
 		["!hasText(e.target as EventTarget | undefined)", "!isField(e.target as EventTarget | undefined)", "Ctrl+A in a field"],
+		// Their toast for a key that is no shortcut names the key of a list that is gone here: it said "undefined".
 		[' (${desktop.shortcuts.prefix} ${desktop.commands.keyFor("keys")} lists them)', " (the prefix alone lists them)", "the key of a list that is gone"]],
 	// The desktop's menu: the Terminal (ours) and the launcher. Their Settings, System and wallpaper are not here.
 	"components/DesktopMenu.tsx": [
@@ -127,28 +128,14 @@ const seams = (): Plugin => ({
 	},
 });
 
-// A list of what went into each file, for a person: TMK_REPORT=1.
-const report = (): Plugin => ({
-	name: "tmk:report",
-	generateBundle(_o, bundle) {
-		if (!process.env.TMK_REPORT) return;
-		for (const [name, c] of Object.entries(bundle)) {
-			if (c.type !== "chunk") continue;
-			const mods = Object.entries(c.modules).map(([m, i]) => [i.renderedLength, m.replace(web, "")] as const).sort((a, b) => b[0] - a[0]).slice(0, +process.env.TMK_REPORT! > 1 ? +process.env.TMK_REPORT! : 6);
-			console.log(`${String(c.code.length).padStart(8)} ${name}\n${mods.map(([n, m]) => `           ${n} ${m}`).join("\n")}`);
-		}
-	},
-});
-
 const outDir = process.env.TMK_OUT ?? path.join(web, "dist");
 
 export default defineConfig({
 	root: web,
 	base: "/desk/",
 	publicDir: false,
-	server: { host: "127.0.0.1", fs: { allow: [path.resolve(web, ".."), tmkWeb] } },
 	build: { target: "esnext", outDir, emptyOutDir: true, sourcemap: false, reportCompressedSize: false, license: { fileName: LIST } },
 	define: { __KW_BUILD__: JSON.stringify({ linux: "", kernel: "none", commit: "", date: "" }), __KW_WISP__: JSON.stringify([]) },
 	resolve: { alias: { "@unk": src, "@own": here } },
-	plugins: [seams(), react(), tailwindcss(), report(), licenses(web, outDir)],
+	plugins: [seams(), react(), tailwindcss(), licenses(web, outDir)],
 });
