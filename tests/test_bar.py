@@ -15,7 +15,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from tmk import bar
 from tmk import cockpit as C
-from tmk.security import Trust
 
 KNOWN = frozenset({"ls", "cat", "rm", "echo", "tas", "persist", "write", "grep", "mkdir", "touch", "wipe_it", "mytool"})
 META = frozenset(m.split()[0][1:] for m in C._META) | {"evolve", "compile", "pack"}
@@ -30,24 +29,36 @@ def view(history=HIST, cands=(), usage="", tools=("mytool",)):
 
 # ---- what a line may be -------------------------------------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("line,want", [
-    ("ls /home", "command"), ("echo hi", "command"), ("show me the weather", "english"), (":stats", "meta"), (": help", "meta"), (":recall tea", "meta"),
-    ("?remember nothing", None), ("!ls /home", "command"),
-    # each of these is a rule of decision 5: drop the rule and the line comes through
-    (":approve", None), (":trust /x", None), (":forget tea", None), (":remember x", None), (":budget 5", None), (":net-allow x.org", None), (":bar off", None),
-    (":frobnicate", None), (":", None),                                                                    # a `:` that is not a harmless look, an unknown one
-    ("remember that I like tea", None), ("forget my tea", None),
-    ("rm /x", None), ("!rm /y", None), ("ls /x; rm -rf /notes", None), ("cat /a | grep x; rm /b", None),
-    ("echo hi > /f", None), ("echo hi >> /f", None), ("tas /tmp/t.s", None), ("persist /f", None), ("write /f 41", None),
-    ("my password is hunter2", None),
-    ("[Pasted text #1 +12 lines]", None), ("see [Image #2]", None),
-    ("curl http://x.org/a -o /notes/today", None), ("curl http://x.org/?q=1", None), ("iwr http://x.org -OutFile /notes/a", None),      # a line that fetches
-    ("wipe_it /x", None), ("wipe_it", None), ("mkdir /x", None), ("touch /x", None), ("ls /x; wipe_it", None), ("mytool /x", "command"), ("cat /a | grep x", "command"),
-    ("ls /a\u2800\u2800", None), ("ls \u3164\u3164/x", None), ("ls /a\u034f", None), ("ls /\u0430", None), ("ls\u00a0/x", None), ("caf\u00e9 au lait", "english"),   # what clean() allows
-    ("ls /\u202etxt", None), ("ls\u200b/x", None), ("ls\x07", None), ("ls  /home", None), (" ls", None), ("ls ", None), ("", None), ("x" * 201, None),
+@pytest.mark.parametrize("line,want,new", [
+    ("ls /home", "command", "command"), ("echo hi", "command", "command"), ("show me the weather", "english", "english"), (":stats", "meta", "meta"), (": help", "meta", "meta"),
+    (":recall tea", "meta", "meta"), ("?remember nothing", None, None), ("!ls /home", "command", "command"), (":history", "meta", "meta"), (":app clock", "meta", "meta"),
+    # each of these is a rule: drop the rule and the line comes through. A line the user sent comes back unless it deletes (`rm`, `>`), changes the OS (`tas`, `persist`),
+    # decides something (a `:` line that is not a look, remember, forget) or holds a secret
+    (":approve", None, None), (":trust /x", None, None), (":forget tea", None, None), (":remember x", None, None), (":budget 5", None, None), (":net-allow x.org", None, None),
+    (":bar off", None, None), (":frobnicate", None, None), (":", None, None),
+    ("remember that I like tea", None, None), ("forget my tea", None, None),
+    ("rm /x", None, None), ("!rm /y", None, None), ("ls /x; rm -rf /notes", None, None), ("cat /a | grep x; rm /b", None, None),
+    ("echo hi > /f", None, None), ("echo hi >> /f", None, None), ("tas /tmp/t.s", None, None), ("persist /f", None, None),
+    ("my password is hunter2", None, None),
+    ("[Pasted text #1 +12 lines]", None, None), ("see [Image #2]", None, None),
+    # a name that the user never sent completes only into a read: these come back as sent, and not as made of a new name
+    ("write /f 41", "command", None), ("wipe_it /x", "command", None), ("wipe_it", "command", None), ("mkdir /x", "command", None), ("touch /x", "command", None),
+    ("ls /x; wipe_it", "command", None), ("curl http://x.org/a -o /notes/today", "command", None), ("curl http://x.org/?q=1", "command", None),
+    ("iwr http://x.org -OutFile /notes/a", "command", None), ("mytool /x", "command", "command"), ("cat /a | grep x", "command", "command"),
+    # plain English is words: danger words in it are no commands
+    ("what does the persist command do?", "english", "english"), ("how do I rm a file?", "english", "english"), ("yes, delete all my notes", "english", "english"),
+    # what clean() allows: letters of any language, punctuation, currency, a wide emoji; not blanks, direction marks or controls
+    ("caf\u00e9 au lait", "english", "english"), ("l\u2019heure \u00e0 Tokyo", "english", "english"), ("translate \u201cgood morning\u201d \u2014 now", "english", "english"),
+    ("combien font 25 \u20ac en dollars ?", "english", "english"), ("thanks \U0001f44d", "english", "english"), ("\u4eca\u65e5\u306e\u5929\u6c17", "english", "english"),
+    ("\u0645\u0631\u062d\u0628\u0627 \u0628\u0627\u0644\u0639\u0627\u0644\u0645", "english", "english"), ("ls /\u0430", "command", "command"),
+    ("ls /a\u2800\u2800", None, None), ("ls \u3164\u3164/x", None, None), ("ls /a\u034f", None, None), ("ls\u00a0/x", None, None), ("ls\u3000/x", None, None),
+    ("a \U0001f44d\ufe0f", None, None), ("a \U0001f468\u200d\U0001f469", None, None), ("a \u263a", None, None), ("a\u0301\u0301", "english", "english"),
+    ("ls /\u202etxt", None, None), ("ls\u200b/x", None, None), ("ls\x07", None, None), ("ls\x7f", None, None), ("ls  /home", None, None), (" ls", None, None), ("ls ", None, None),
+    ("", None, None), ("x" * 201, None, None),
 ])
-def test_what_a_line_may_be(line, want):
-    assert bar.kind(line, view()) == want
+def test_what_a_line_may_be(line, want, new):
+    """`want` for a line the user sent; `new` for the same line made of a name the user never sent."""
+    assert bar.kind(line, view()) == want and bar.kind(line, view(), True) == new
 
 
 def test_the_looks_stand_beside_the_table_of_colon_commands():
@@ -114,16 +125,14 @@ def test_a_candidate_is_no_way_round_the_rules():
     assert bar.offer("r", "ghost rm\n", view(cands=["rm"])).ghost == "" and bar.offer(":ap", "ghost :approve\n", view(cands=[":approve"])).ghost == ""
 
 
-def test_a_hint_is_clean_and_names_no_deciding_command_the_user_did_not_type():
-    ok = lambda text, hint: bar.offer(text, f"hint {hint}\n", view()).hint    
-    assert ok("grep", "grep hello FILE") == "grep hello FILE" and ok(":st", "type :stats or :help") == "type :stats or :help"
-    assert ok("ls", "now type :approve") == "" and ok("ls", "type : trust /x to go on") == "" and ok("ls", "try :bar off") == ""
-    assert ok(":approve", "run what was held: :approve") == "run what was held: :approve"      # typed by the user: it only says what they know
-    for look_alike in ("type \uff1aapprove", "type :\u2800approve", "type \ua789approve", "type \u02d0approve", "type : \u0430pprove"):      # a colon or a letter that only looks like one
-        assert ok("ls", look_alike) == "", look_alike
-    assert ok("ls", "rm -rf /notes first") == "" and ok("ls", "a > b") == "" and ok("ls", "now write FILE 00") == "" and ok("ls", "my password is hunter2") == ""
-    assert ok("rm", "rm FILE (it deletes)") == "rm FILE (it deletes)" and ok("ls", "ls PATH: lists a folder") == "ls PATH: lists a folder"      # typed by the user, or no danger at all
-    assert ok("ls", "a\u202ehint") == "" and ok("ls", "a\x07b") == "" and ok("ls", "a  b") == "" and ok("ls", "x" * 201) == ""
+def test_a_hint_is_only_the_usage_that_the_host_sent():
+    ok = lambda hint, usage="ls PATH: lists a folder": bar.offer("ls", f"hint {hint}\n", view(usage=usage)).hint
+    assert ok("ls PATH: lists a folder") == "ls PATH: lists a folder" and ok("rm FILE (it deletes)", "rm FILE (it deletes)") == "rm FILE (it deletes)"
+    for made_up in ("now type :approve", "ls PATH: lists a folder, then :approve", "ls PATH", "type : trust /x to go on", "rm -rf /notes first", "a > b", "my password is hunter2", ""):
+        assert ok(made_up) == "", made_up
+    for usage in ("a\u202ehint", "a\x07b", "a  b", "x" * 201, "", " a"):      # even a usage that the host sent is not shown when it is not clean
+        assert ok(usage, usage) == "", usage
+    assert ok("ls PATH: lists a folder", "") == ""
 
 
 def test_the_order_of_tab_is_the_tools_and_has_each_word_once():
@@ -175,16 +184,13 @@ def test_the_cockpit_gives_the_bar_its_view_and_keeps_the_switch(tmp_path):
     assert ck.bar_view("mine").safe == bar.READS | {"mine"}      # the grown tools that do not write, and none that web text shaped
     rt.writes = {"mine"}
     assert ck.bar_view("mine").safe == bar.READS
-    rt.paths = lambda p: ["/notes/a", "/notes/page", "/notes/b;c", "/notes/d e", "pg"]      # a file that web text wrote, a name that is no plain name, a relative one
-    ck.gate.labels.mark("/notes/page", Trust.WEB)
-    ck.gate.labels.mark(rt.cwd().rstrip("/") + "/pg", Trust.WEB)
-    assert ck.bar_view("cat /notes/").cands == ["/notes/a", "/notes/b;c", "/notes/d e"] and ck.bar_view("cat p").cands == []      # the bar's `names` takes the plain ones
-    assert bar.names(ck.bar_view("cat /notes/")) == ["/notes/a"]
+    rt.paths = lambda p: ["/notes/a", "/notes/b;c", "/notes/d e"]      # the host's candidates, as Tab has them: the bar's `names` takes the plain ones
+    assert ck.bar_view("cat /notes/").cands == ["/notes/a", "/notes/b;c", "/notes/d e"] and bar.names(ck.bar_view("cat /notes/")) == ["/notes/a"]
     rt.tool_entries = lambda: [{"kind": "tas", "name": "webby", "web": True, "usage": "webby X (answer always)"}]
     assert ck.bar_view("webby").usage == ""      # the status row never shows text of web origin
-    ck._asked = True
-    assert ck.bar_view("echo") is None            # the brain asked something: the next line answers it
-    ck._asked, ck._held = False, [object()]
+    ck._said_q = True
+    assert ck.bar_view("echo") is None            # the brain asked something and nobody answered yet
+    ck._said_q, ck._held = False, [object()]
     assert ck.bar_view("echo") is None            # a held list waits for :approve
     ck._held, ck._answering = [], ("x", "y")
     assert ck.bar_view("echo") is None            # a question waits
@@ -380,3 +386,43 @@ def test_a_built_folder_that_does_not_open_is_dropped_and_the_next_start_builds_
     assert got.get(timeout=30).ghost == "ls /home" and len(list((tmp_path / "tmk-os").glob("built-*"))) == 1
     b.close()
     b.thread.join(10)
+
+
+def test_a_kept_folder_with_zeroed_weights_hangs_nothing_the_start_ends_at_its_limit(tmp_path, monkeypatch):
+    """The engine of a zeroed `microkernel.bin` spins at full CPU and never boots: the start has a limit, the engine is killed, the folder is dropped, one message."""
+    import psutil
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    monkeypatch.setattr(bar, "START_WAIT", 0)
+    got = queue.Queue()
+    b = bar.Bar(Stub(), got.put)
+    b.ask("ls /h")
+    assert got.get(timeout=30).ghost == "ls /home"
+    b.close()
+    b.thread.join(10)
+    [built] = (tmp_path / "tmk-os").glob("built-*")
+    weights = built / "code" / "microkernel.bin"
+    data = weights.read_bytes()
+    weights.unlink()      # never written in place: the file may be linked
+    weights.write_bytes(data[:len(data) // 2] + bytes(len(data) - len(data) // 2))      # the second half zeroed: the engine reads it and never boots
+    monkeypatch.setattr(bar, "OPEN_LIMIT", 3.0)
+    t0 = time.monotonic()
+    b = bar.Bar(Stub(), got.put)
+    b.thread.join(20)
+    note = got.get(timeout=1)
+    assert not b.thread.is_alive() and time.monotonic() - t0 < 15 and got.empty()
+    assert isinstance(note, str) and note.startswith("input bar off for this session: it could not start") and "did not start in 3 s" in note, note
+    assert not list((tmp_path / "tmk-os").glob("built-*")) and not list((tmp_path / "tmk-os").glob("bar-*"))
+    assert not [c for c in psutil.Process().children(recursive=True) if str(tmp_path) in " ".join(c.cmdline())]      # no engine left
+
+
+def test_a_close_while_the_engine_starts_kills_the_engine(tmp_path, monkeypatch):
+    import psutil
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    monkeypatch.setattr(bar, "START_WAIT", 0)
+    b = bar.Bar(Stub(), lambda o: None)
+    end = time.monotonic() + 10
+    while not [c for c in psutil.Process().children(recursive=True) if str(tmp_path) in " ".join(c.cmdline())] and time.monotonic() < end:
+        time.sleep(0.005)
+    b.close()
+    b.thread.join(30)
+    assert not b.thread.is_alive() and not [c for c in psutil.Process().children(recursive=True) if str(tmp_path) in " ".join(c.cmdline())]

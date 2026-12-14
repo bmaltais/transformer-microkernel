@@ -1,7 +1,7 @@
 /* input_bar FILE: what the prompt offers for the text typed so far. Facts in, one per line, answers out: `ghost LINE`, `hint TEXT`, `tab WORD`.
  *   typed TEXT | prev LINE | usage TEXT | cand WORD | past KIND COUNT AGE PREVSAME LINE   (past: newest first; KIND command, english or meta)
  * The rule: from 2 characters, the newest past line that starts with the text and followed the same previous line; else the newest one;
- * an english line only when it was sent twice or more; else the one candidate there is. No ghost: the usage of the typed command is the hint.
+ * a line in plain english only from 4 characters; else the one candidate there is. No ghost: the usage of the typed command is the hint.
  * The tab words are the candidates that past lines used, the most used first. It only chooses: the host checks every answer. */
 char b[8192];
 char *pl[100]; int pk[100]; int pc[100]; int pp[100];
@@ -38,7 +38,7 @@ int input_bar(int argc, char **argv) {
   hit = -1;
   if (tl >= 2) {
     for (i = 0; i < np; i++)
-      if (starts(pl[i], typed) && pl[i][tl] && (pk[i] != 'e' || pc[i] > 1)) {
+      if (starts(pl[i], typed) && pl[i][tl] && (pk[i] != 'e' || tl >= 4)) {
         if (pp[i]) { hit = i; break; }
         if (hit < 0) hit = i;
       }

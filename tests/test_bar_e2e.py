@@ -55,7 +55,7 @@ async def settle(pilot, app, seconds=0.6):
 
 # ---- finding 1: nothing is offered while anything waits for the user's word ----------------------------------------------------------------
 
-HIST = ["always", "yes, delete all my notes", "ls", "yes, delete all my notes", "weather in Paris"]      # a line in plain English is offered once it was sent twice
+HIST = ["always", "yes, delete all my notes", "ls", "yes, delete all my notes", "weather in Paris"]      # a line in plain English is offered from 4 characters, once it was sent
 
 
 def asking_world(tmp_path, *replies):
@@ -65,7 +65,7 @@ def asking_world(tmp_path, *replies):
 
 
 def test_a_ghost_does_not_answer_a_question_of_the_brain(tmp_path):
-    """The brain asks "Shall I delete all your notes?": `ye` gets no `s, delete all my notes`, and Enter sends what was typed."""
+    """The brain asks "Shall I delete all your notes?": `yes,` gets no ` delete all my notes`, and Enter sends what was typed."""
     async def run():
         w = asking_world(tmp_path, reply(say="Shall I delete all your notes?"), reply(say="ok"))
         sent = spy(w.ck)
@@ -76,12 +76,33 @@ def test_a_ghost_does_not_answer_a_question_of_the_brain(tmp_path):
             await pilot.press("enter")
             await until(pilot, lambda: w.ck._said_q, "the question")
             await pilot.pause(0.3)
-            await type_keys(pilot, "ye")
+            await type_keys(pilot, "yes,")
             await settle(pilot, app)
-            assert p.value == "ye" and p.suggestion == "" and w.ck.bar_view("ye") is None
+            assert p.value == "yes," and p.suggestion == "" and w.ck.bar_view("yes,") is None
             await pilot.press("right", "enter")
             await until(pilot, lambda: len(sent) == 2, "the answer")
-            assert sent == ["tidy up", "ye"]
+            assert sent == ["tidy up", "yes,"]
+        w.ck.close()
+    go(run())
+
+
+def test_the_bar_is_back_once_the_question_is_answered(tmp_path):
+    """The question stands in `_said_q` until the next line; after the answer (and a reply with no question) nothing waits, and the next text gets its ghost again."""
+    async def run():
+        w = asking_world(tmp_path, reply(say="Shall I delete all your notes?"), reply(say="done"))
+        sent = spy(w.ck)
+        async with session(w.ck) as (app, pilot):
+            await ready(pilot, app)
+            p = app.query_one(tui.Prompt)
+            await type_keys(pilot, "tidy up")
+            await pilot.press("enter")
+            await until(pilot, lambda: w.ck._said_q, "the question")
+            await type_keys(pilot, "yes,")
+            await pilot.press("enter")
+            await until(pilot, lambda: len(sent) == 2 and app.turn is None and not w.ck.waiting(), "the answer, and a reply that asks nothing")
+            await type_keys(pilot, "yes,")
+            await until(pilot, lambda: p.suggestion, "a ghost after the answer")
+            assert p.value == "yes," and p.suggestion == " delete all my notes"
         w.ck.close()
     go(run())
 
@@ -98,18 +119,18 @@ def test_a_ghost_from_before_the_question_goes_and_a_late_answer_is_dropped(tmp_
             await type_keys(pilot, "tidy up")
             await pilot.press("enter")
             await pilot.pause(0.3)
-            await type_keys(pilot, "ye")
+            await type_keys(pilot, "yes,")
             await until(pilot, lambda: p.suggestion, "a ghost while the turn runs")
             gate.set()
             await until(pilot, lambda: w.ck._said_q, "the question")
             await pilot.pause(0.3)
             assert p.suggestion == ""                              # the question took it back
-            app.post_message(tui.Incoming("bar", bar.Offer("ye", "yes, delete all my notes")))      # an answer of the bar that was on its way
+            app.post_message(tui.Incoming("bar", bar.Offer("yes,", "yes, delete all my notes")))      # an answer of the bar that was on its way
             await pilot.pause(0.2)
             assert p.suggestion == ""
             await pilot.press("right", "enter")
             await until(pilot, lambda: len(sent) == 2, "the answer")
-            assert sent[1] == "ye"
+            assert sent[1] == "yes,"
         w.ck.close()
     go(run())
 
@@ -131,11 +152,11 @@ def test_a_question_about_a_host_is_no_time_for_a_ghost(tmp_path):
     go(run())
 
 
-@pytest.mark.parametrize("state", ["_held", "_net_q", "_qid", "_answering", "_asked", "_said_q"])
+@pytest.mark.parametrize("state", ["_held", "_net_q", "_qid", "_answering", "_said_q"])
 def test_every_state_that_waits_for_the_user_keeps_the_bar_quiet(tmp_path, state):
     w = asking_world(tmp_path)
     assert w.ck.bar_view("al") is not None and not w.ck.waiting()
-    setattr(w.ck, state, [object()] if state == "_held" else ("q", "w") if state == "_answering" else True if state[1:] in ("asked", "said_q") else 1 if state == "_qid" else object())
+    setattr(w.ck, state, [object()] if state == "_held" else ("q", "w") if state == "_answering" else True if state == "_said_q" else 1 if state == "_qid" else object())
     assert w.ck.waiting() and w.ck.bar_view("al") is None
     w.ck.close()
 
@@ -193,6 +214,6 @@ def test_a_tool_that_deletes_and_was_never_typed_is_not_offered(real):
 
 def test_nothing_of_web_origin_reaches_the_tool_or_the_screen(real):
     v = real.bar_view("cat /notes/z")
-    assert v.cands == [] and "wipe_it" not in v.safe and "webby" not in v.safe
+    assert v.cands == ["/notes/zz_from_page"] and "wipe_it" not in v.safe and "webby" not in v.safe
     assert real.bar_view("webby").usage == "" and "webby" not in "\n".join(bar.facts("we", real.bar_view("we")))
     assert all(bar.SAFE_NAME.fullmatch(c) for c in bar.names(real.bar_view("cat /notes/b")))

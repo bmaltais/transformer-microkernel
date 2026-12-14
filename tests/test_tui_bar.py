@@ -154,12 +154,13 @@ def test_the_ghost_is_shown_only_for_one_typed_line_with_the_cursor_at_its_end()
 
 def test_the_bar_is_not_asked_while_a_question_waits_or_the_text_is_not_a_line():
     async def go():
-        async with session(BarCockpit()) as (app, pilot):
+        fc = BarCockpit()
+        async with session(fc) as (app, pilot):
             asked = ScriptedBar.made[0].asked
             put(prompt(app), "ls")
             await pilot.pause()
             assert set(asked) == {"ls"}
-            app.asking = {"q": 1}
+            fc.waiting = lambda: True      # the cockpit says that a question waits (a window that asks is one of them)
             put(prompt(app), "ls /")
             await pilot.pause()
             put(prompt(app), "a\nb")

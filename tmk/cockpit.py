@@ -143,7 +143,7 @@ _TURN_FIELDS = ("_acted", "_answering", "_asked", "_asked_text", "_atts", "_besi
                 "_res", "_said_q", "_see", "_again", "_window_read", "_trust", "_turn", "_turn_low", "_turn_thread", "_typed",
                 "_last_ask", "_last_rx", "_logged")      # the last three: what the next line's correction looks at; a line beside must not change them
 _BESIDE_LOOKS = frozenset({"stats", "brains", "help", "layers", "memory", "reflexes", "pins", "notes", "apps"})      # the `:` lines (with no argument) that look and change nothing
-_LOOKS = _BESIDE_LOOKS | {"explain", "recall"}      # the `:` lines the input bar may offer as ghost text: a new command is not one until somebody says it only looks
+_LOOKS = _BESIDE_LOOKS | {"explain", "recall", "history", "app"}      # the `:` lines the input bar may offer as ghost text: a new command is not one until somebody says it only looks
 
 
 def _plain(text):
@@ -1165,20 +1165,18 @@ class Cockpit:
         self._say_out(f"the input bar is {'on' if self.bar_on else 'off'}", ":bar")
 
     def waiting(self):
-        """True while anything waits for the user's word: held actions, a question about a host, an open window that asks, a brain's question that the next line
-        answers (or this turn's, said but not yet answered), the line answering one now. The input bar offers nothing then: what is typed is an answer."""
-        return bool(self._held or self._net_q or self._qid or self._answering is not None or self._asked or self._said_q)
+        """True while anything waits for the user's word: held actions, a question about a host, an open window that asks, a brain's question that this turn said and the
+        user has not answered yet, the line answering one now. The input bar offers nothing then: what is typed is an answer."""
+        return bool(self._held or self._net_q or self._qid or self._answering is not None or self._said_q)
 
     def bar_view(self, text):
-        """What the input bar may read for the typed `text` (tmk/bar.py), without the engine; None while something waits for the user's word or the bar is off. Only
-        names that are local and plain: no tool that web text shaped, no file or folder with a web label, no `:` word's names (apps and pins)."""
+        """What the input bar may read for the typed `text` (tmk/bar.py), without the engine; None while something waits for the user's word or the bar is off. No tool
+        that web text shaped, no `:` word's names (apps and pins)."""
         if not self.bar_on or self.waiting():
             return None
         entries, word = self.runtime.tool_entries(), text.split(" ")[0]
         web = {e.get("name") for e in entries if e.get("web")}
-        labels, cwd = self.gate.labels, self.runtime.cwd()
-        cands = [] if text.startswith(":") and " " in text else [
-            c for c in self.complete(text) if c not in web and not (labels and labels.of(c if c.startswith("/") else f"{cwd}/{c}") < Trust.LOCAL)]
+        cands = [] if text.startswith(":") and " " in text else [c for c in self.complete(text) if c not in web]
         base = introspect.BUILTIN_USAGE.get(word)
         usage = next((e["usage"] for e in entries if e.get("name") == word and e.get("usage") and not e.get("web")), "") or next(
             (m for m in _META if m.split()[0] == word), "") or (f"{base[0]}: {base[1]}" if base else "")

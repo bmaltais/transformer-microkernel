@@ -726,8 +726,8 @@ class Tui(App):
             p.guard()
 
     def bar_open(self) -> bool:
-        """The bar may offer: no window asks, and nothing else waits for the user's word (the cockpit says)."""
-        return not self.asking and not self.cockpit.waiting()
+        """The bar may offer: nothing waits for the user's word (the cockpit says, a window that asks included)."""
+        return not self.cockpit.waiting()
 
     def searching(self, p: Prompt):
         on, h = p.query_draft is not None, self.cockpit.history
