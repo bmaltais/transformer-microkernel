@@ -606,6 +606,7 @@ function table(b, onRow, opt = {}) {
   };
   wrap._patch = (nb) => {
     b = nb;
+    wrap.classList.toggle("fill", b.height === "fill");      // (a window gives it the height that is left: desktop.js `fillLists`; a card has no rule for it)
     const settle = hold();
     const key = JSON.stringify(b.columns);
     if (key !== cols) {
@@ -730,6 +731,7 @@ function tree(b, onAct, label) {
   });
   box._patch = (nb) => {
     b = nb;
+    box.classList.toggle("fill", b.height === "fill");
     const settle = hold(), keys = new Map(nb.items.map((it, k) => [`${typeof it.id}:${it.id}`, k]));
     box.classList.toggle("icons", nb.items.some((it) => TREE_ICONS[it.icon]));
     for (const [key, row] of byId) if (!keys.has(key)) { row.remove(); byId.delete(key); }      // (first: a row that stays is moved only when it is out of place, and a move drops its focus)
