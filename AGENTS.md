@@ -4,6 +4,15 @@
 it. Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) before changing the host side, [ROADMAP.md](ROADMAP.md) for where
 it is going, and [docs/RESEARCH.md](docs/RESEARCH.md) for the papers behind it.
 
+## Main principle: layers first, minimal host
+The host is only the glue that lets the weights and their layers run. Before adding host code, ask in this order:
+1. Can a layer (`*.tmk`) or a grown tool do it? Then it goes there, where tmk can read, change, undo and evolve it.
+2. If not, what is the smallest general primitive the host must offer, so that a layer can do the rest? Prefer facts as files or data that any tool
+   can read over a new action, and leave the judgement (what is wrong, when to act, how often, the wording) to the layer.
+3. Safety stays in the host: trust labels, secrets, scopes, limits. A layer must not be able to loosen it.
+
+An issue or PR that adds host code says why a layer could not do it.
+
 ## Build and test
 ```bash
 uv sync && ./build.sh                       # kernel -> wasm32 -> weights + engine, into build-out/ (12 to 60 s)
