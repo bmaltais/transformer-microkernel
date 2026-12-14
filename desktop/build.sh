@@ -35,7 +35,7 @@ rm -rf "$src/web/tmk" "$cache/out" && cp -r "$here/overlay" "$src/web/tmk"
 git -C "$src" diff --quiet || { echo "a file of theirs changed" >&2; exit 1; }
 [ -z "$(find "$cache/out" -name '*.map')" ] || { echo "the build has source maps" >&2; exit 1; }
 
-# 5. Into the repo, with a note of what it was built from (tests/test_desk_build.py compares it).
+# 5. Into the repo, with a note of what it was built from and of what it made (tests/test_desk_build.py compares both).
 rm -rf "$repo/tmk/web/desk" && cp -r "$cache/out" "$repo/tmk/web/desk"
 python3 "$here/sources.py" > "$here/BUILT"
 echo "built tmk/web/desk: $(du -sk "$repo/tmk/web/desk" | cut -f1) KB, from $commit"
