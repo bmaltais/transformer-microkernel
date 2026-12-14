@@ -188,7 +188,7 @@ Type a command (ls -al, Get-ChildItem, cat f), plain English, or ! to force the 
 :compile NAME FILE   build a tool from pseudocode in the kernel file FILE (no brain; builds the compiler the first time)
 :rm-cmd NAME   delete a command that was grown here; its name is free at once
 :mv-cmd OLD NEW   rename a grown command (NEW may be a name that :rm-cmd just freed)
-:undo          take back the last change to a tool, whoever made it (a build, :evolve, :compile, :rm-cmd, :mv-cmd, a brain's edit); :undo N goes back to before change N
+:undo          take back the last change to a tool, whoever made it (a build, a typed tas, :evolve, :rm-cmd, :mv-cmd, a brain's edit); :undo N takes back change N and the ones after it
 :history       the changes made to the tools: who, what and why, and which are taken back
 :apps          the apps of the desktop    :app NAME   open one (an app that ships with tmk-os is installed first)    :close NAME|all   close windows
 :app DIR       make or update an app from its spec folder on this computer, after its checks and tests (the guide: examples/apps/README.md)
@@ -2612,7 +2612,7 @@ class Cockpit:
         self._check_cancel()
 
     def start_sleep(self, minutes):
-        """Run a sleep pass whenever the user has been away for `minutes` and there is something to learn. A pass may call a brain."""
+        """Run a sleep pass whenever the user has been away for `minutes` and there is something to learn. A pass asks a local brain, and a remote one only within :budget."""
         if self._sleeper is None:
             raise ValueError("sleep needs the trace and the reflex layer or the memory: this session has none")
         if self._idle is None and not self._closed:
@@ -2742,7 +2742,7 @@ class Cockpit:
     def _m_evolution(self, args):
         cols = ["run", "when", "tool", "brain", "verdict", "tokens", "digest", "state"]
         rows = [[r["run"], time.strftime("%Y-%m-%d %H:%M", time.localtime(r["time"])), r["tool"], r["brain"], r["verdict"],
-                 r["tokens"] if r["tokens"] is not None else "", r["digest"], "undone" if r["undone"] else "installed" if r["promoted"] else ""]
+                 r["tokens"] if r["tokens"] is not None else "", r["digest"], "in use" if r["live"] else ""]
                 for r in self._need(self.evolution).rows()]
         self._table("Evolution", "evolution", ":evolution", cols, rows, "no evolution yet: :evolve NAME")
 
@@ -2751,22 +2751,16 @@ class Cockpit:
         self._say_out(evo.devolve(self._one(args, ":devolve [NAME]") if args else None), ":devolve")
 
     def _m_undo(self, args):
-        """The newest change to a tool that can be taken back, or all the newer ones too back to before change N, newest first; it stops at the first that cannot."""
+        """The newest change to a tool, or change N and every one after it, taken back in one swap, whoever made them; then the follow-ups of an edit."""
         if args and not self._one(args, ":undo [N]").isdigit():
             raise ValueError("usage: :undo [N]")
-        stop = int(args[0]) if args else None
-        said, history = [], self.runtime.history
-        while (top := history.newest()) and (stop is None or top >= stop):
-            r = self.runtime.undo()
-            said.append(r["text"] if r["ok"] else r["error"])
-            if not r["ok"] or stop is None:
-                break
-        self._say_out("\n".join(said) or "no change to take back", ":undo")
+        r = self.runtime.undo(int(args[0]) if args else None)
+        self._say_out("\n".join([r["text"], *self._tools_changed(r["edits"])]) if r["ok"] else r["error"], ":undo")
 
     def _m_history(self, args):
         cols = ["change", "when", "who", "what", "tools", "state"]
         rows = [[c["n"], time.strftime("%Y-%m-%d %H:%M", time.localtime(c["time"])), c["who"], c["why"], " ".join(c["tools"]),
-                 " ".join(filter(None, ["web" if c["web"] else "", "pending" if c["pending"] else "", "taken back" if c["undone"] else ""]))]
+                 " ".join(filter(None, ["web" if c["web"] else "", "taken back" if c["undone"] else ""]))]
                 for c in reversed(self.runtime.history.changes())]
         self._table("History", "history", ":history", cols, rows, "no change to a tool yet")
 

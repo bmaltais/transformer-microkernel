@@ -1,18 +1,12 @@
-"""history.tmk (HISTORY=11): one list of the changes the OS made to its own tools, and what `:undo` needs to take each back.
+"""history.tmk (HISTORY=11): the changes the OS made to its own tools, and what `:undo` needs to take them back.
 
-A change is the difference between two journals of grown tools (code/ext_tools.json): the entries that left (`removed`, kept whole while they
-fit) and the entries that came (`added`, by digest only, they are in the journal). `p` of a removed entry is the digest of the entry before it,
-so putting it back needs no order of the whole journal. An entry is kept as the text of the journal line, so its keys come back in the order they had
-and the journal file is the same bytes. Undoing a change drops what it added and puts back what it removed: tools changed
-since by something else stay as they are, and a change whose own entries were touched since is refused, not guessed.
-
-A change is written before the files change (`pending`) and settled at the next start by looking at the journal: its entries are there
-(done) or they are not (it never happened). An undo is a change of its own that marks the one it took back. A build adds its record after
-the splice: a kill in between loses only an undo that `:rm-cmd` gives.
-
-The source of a tool may hold a value the user typed, so the file is private. A record keeps the `web` mark of what it installed, and an
-entry put back is the entry as it was, tag and all: an undo never makes anything more trusted. `layer` is "tools" for now: a later layer
-keeps its own slots and a record only names it."""
+A change holds the digests, in order, of the journal of grown tools (code/ext_tools.json) before it. What came after it is the `before` of the next
+change not taken back, or `head`: the journal as the history knows it. Whatever changes the journal is recorded (a swap, a build, a typed `tas`
+or `persist`, tools moved at a start), so the chain has no hole. `entries` keeps the text of the journal lines that a change not taken back needs
+and the journal has not now, so a tool comes back with the same bytes, tags and all. An undo puts back the whole list of change N in one swap and
+marks N and the newer changes: nothing is searched for or merged. A swap is written first (`pending`) and settled at the next start by looking
+at the journal: it is the list the change leads to (done) or it is not (it never happened). A tool's source may hold a value the user typed:
+the file is private and never exported."""
 
 from __future__ import annotations
 
@@ -26,170 +20,153 @@ from .layers import LayerType
 from .manifest import Capability
 
 NAME = "history.tmk"
-MAX_CHANGES, KEEP_ENTRIES, MAX_ENTRY_BYTES = 200, 20, 3 << 20    # records; the newest ones that keep their entries, and the bytes those may take
+MAX_CHANGES, MAX_ENTRY_BYTES = 200, 3 << 20    # changes kept; bytes of journal text kept for undo (the oldest change goes first)
 SUMMARY = ("The changes made to your grown tools, with who made each one and why, and what puts each back. A tool's source may hold a value "
            "you typed. Private: never exported.")
 CAPABILITIES = (Capability("command", "undo", ":undo", "takes back the last change to a tool"),
                 Capability("command", "history", ":history", "lists the changes made to the tools"))
-_KEYS = {"n", "time", "who", "why", "layer", "tools", "web", "undone", "pending", "undo_of", "removed", "added"}
+_TYPES = {"n": int, "time": int, "who": str, "why": str, "web": bool, "undone": bool, "tools": list, "renamed": list, "before": list}
 
 
-def _bare(e):
-    return {k: v for k, v in e.items() if k != "generation"}      # the generation is only a position
+def bare(e):
+    """A journal entry without its generation, which is only its position."""
+    return {k: v for k, v in e.items() if k != "generation"}
 
 
 def digest(e):
-    return hashlib.sha256(json.dumps(_bare(e), sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:12]
+    """Of the text of the line, key order included: the same tool with its keys in another order is another line, and comes back as it was."""
+    return hashlib.sha256(json.dumps(bare(e)).encode()).hexdigest()[:16]
+
+
+def _strs(v):
+    return isinstance(v, list) and all(isinstance(x, str) for x in v)
+
+
+def _change(c):
+    return (isinstance(c, dict) and c.keys() == _TYPES.keys() and all(type(c[k]) is t for k, t in _TYPES.items()) and _strs(c["tools"] + c["before"])
+            and all(_strs(p) and len(p) == 2 for p in c["renamed"]))
 
 
 def _valid(doc):
-    def entry(r):
-        return isinstance(r, dict) and set(r) == {"d", "p", "e"} and isinstance(r["d"], str) and isinstance(r["p"], str) \
-            and (r["e"] is None or isinstance(r["e"], str))
-
-    def change(c):
-        return isinstance(c, dict) and set(c) == _KEYS and type(c["n"]) is int and type(c["time"]) is int and c["layer"] == "tools" \
-            and all(isinstance(c[k], str) for k in ("who", "why")) and all(type(c[k]) is bool for k in ("web", "undone", "pending")) \
-            and (c["undo_of"] is None or type(c["undo_of"]) is int) and isinstance(c["tools"], list) and all(isinstance(t, str) for t in c["tools"]) \
-            and isinstance(c["removed"], list) and all(entry(r) for r in c["removed"]) \
-            and isinstance(c["added"], list) and all(isinstance(d, str) for d in c["added"])
-    return isinstance(doc, dict) and set(doc) == {"changes"} and isinstance(doc["changes"], list) and len(doc["changes"]) <= MAX_CHANGES \
-        and all(change(c) for c in doc["changes"])
-
-
-def diff(before, after):
-    """(removed, added) of two journals: the entries only `before` has, each with the digest of the one that came before it, and the
-    digests of the entries only `after` has."""
-    bd, ad = [digest(e) for e in before], [digest(e) for e in after]
-    gone, new = Counter(bd) - Counter(ad), Counter(ad) - Counter(bd)
-    removed, added = [], []
-    for i, (d, e) in enumerate(zip(bd, before)):
-        if gone[d] > 0:
-            gone[d] -= 1
-            removed.append({"d": d, "p": bd[i - 1] if i else "", "e": json.dumps(_bare(e))})
-    for d in ad:
-        if new[d] > 0:
-            new[d] -= 1
-            added.append(d)
-    return removed, added
+    p = doc.get("pending") if isinstance(doc, dict) else 0
+    return (isinstance(doc, dict) and doc.keys() == {"head", "changes", "entries", "pending"} and (doc["head"] is None or _strs(doc["head"]))
+            and isinstance(doc["changes"], list) and len(doc["changes"]) <= MAX_CHANGES and all(_change(c) for c in doc["changes"])
+            and isinstance(doc["entries"], dict) and all(isinstance(v, str) for v in doc["entries"].values())
+            and (p is None or isinstance(p, dict) and _strs(p.get("after")) and (p.keys() == {"after", "change"} and _change(p["change"])
+                                                                               or p.keys() == {"after", "undo"} and type(p["undo"]) is int)))
 
 
 class History:
-    """The history of one state dir. `note` says what happened to a damaged file."""
+    """The history of one state dir. `note` says what happened to a damaged file. Call `start` once, with the journal, before anything else."""
 
     def __init__(self, state, base_abi):
-        self._file = JsonLayer(state, NAME, LayerType.HISTORY, base_abi, _valid, lambda: {"changes": []}, SUMMARY, CAPABILITIES)
+        self._file = JsonLayer(state, NAME, LayerType.HISTORY, base_abi, _valid, lambda: {"head": None, "changes": [], "entries": {}, "pending": None},
+                               SUMMARY, CAPABILITIES)
         self._doc, self.note = self._file.load()
-        self._marks = {}      # number of a pending change -> the files as they were before it, to put back when it does not happen
 
-    # ------------------------------------------------------------ reading
     def changes(self):
-        """Every record, oldest first (the records themselves, not copies: read only)."""
-        return list(self._doc["changes"])
+        return list(self._doc["changes"])      # oldest first, read only
 
-    def get(self, n):
-        return next((c for c in self._doc["changes"] if c["n"] == n), None)
+    def after(self, c):
+        """The digests of the journal right after change `c`."""
+        later = next((x for x in self._doc["changes"] if x["n"] > c["n"] and not x["undone"]), None)
+        return later["before"] if later else self._doc["head"]
 
-    def newest(self):
-        """The number of the newest change that can be taken back (not pending, not undone, not an undo itself), or 0."""
-        return next((c["n"] for c in reversed(self._doc["changes"]) if self._undoable(c)), 0)
+    def _pool(self, journal):
+        return {**self._doc["entries"], **{digest(e): json.dumps(bare(e)) for e in journal}}
 
-    @staticmethod
-    def _undoable(c):
-        return not (c["pending"] or c["undone"] or c["undo_of"])
+    def entries(self, digests, journal):
+        """The journal entries with these digests, from the journal or the kept text; None when one is not there."""
+        pool = self._pool(journal)
+        return [json.loads(pool[d]) for d in digests] if all(d in pool for d in digests) else None
 
-    def target(self, n=None):
-        """(the change to take back: number `n`, or the newest that can be, "") or (None, why not)."""
-        c = self.get(n) if n else self.get(self.newest())
+    def restore(self, journal, n=None):
+        """(the change to take back: number `n` or the newest not taken back, the journal as it was before it, "") or (None, None, why not)."""
+        c = next((c for c in reversed(self._doc["changes"]) if not c["undone"] and n in (None, c["n"])), None)
         if c is None:
-            return None, f"there is no change {n}" if n else "no change to take back"
-        if not self._undoable(c):
-            return None, f"change {c['n']} cannot be taken back: " + ("it is an undo" if c["undo_of"] else "it was taken back already")
-        return c, ""
-
-    @staticmethod
-    def undo_journal(journal, c):
-        """(the journal with change `c` taken back, "") or (None, why it is not touched)."""
-        out = [_bare(e) for e in journal]
-        for d in c["added"]:
-            i = next((i for i, e in enumerate(out) if digest(e) == d), None)
-            if i is None:
-                return None, f"{', '.join(c['tools'])} is not as change {c['n']} left it (it was changed since), so it was not touched"
-            del out[i]
-        for r in c["removed"]:
-            if r["e"] is None:
-                return None, f"change {c['n']} is too old to put back (only the last {KEEP_ENTRIES} keep their tools)"
-            at = next((i + 1 for i, e in enumerate(out) if digest(e) == r["p"]), len(out)) if r["p"] else 0
-            out.insert(at, json.loads(r["e"]))
-        return out, ""
+            seen = any(x["n"] == n for x in self._doc["changes"])
+            return None, None, "no change to take back" if n is None else f"change {n} was taken back already" if seen else f"there is no change {n}"
+        old = self.entries(c["before"], journal)
+        return (c, old, "") if old is not None else (None, None, f"change {c['n']} cannot be taken back: its tools are not kept any more")
 
     # ------------------------------------------------------------ writing
-    def add(self, who, why, before, after, undo_of=None, pending=False, when=None):
-        """Write the change from journal `before` to journal `after`; its number, or None when the file cannot be written (nothing is kept)."""
-        removed, added = diff(before, after)
-        touched = {r["d"] for r in removed} | set(added)
-        names = list(dict.fromkeys(e.get("name", "") for e in (*before, *after) if digest(e) in touched))
-        n = max((c["n"] for c in self._doc["changes"]), default=0) + 1
-        web = any(e.get("web") for e in after if digest(e) in added)
-        c = {"n": n, "time": int(when or time.time()), "who": who, "why": why[:200], "layer": "tools", "tools": names, "web": web, "undone": False,
-             "pending": pending, "undo_of": undo_of, "removed": removed, "added": added}
-        mark = self._file.snapshot() if pending else None
-        self._doc["changes"].append(c)
-        if self._save():
-            self._doc["changes"].remove(c)
-            return None
-        if pending:
-            self._marks[n] = mark
-        return n
+    def start(self, journal):
+        """At the start: settle what a kill left, and record tools that changed while the program was off. What to tell the user, or ""."""
+        d, p, say = self._doc, self._doc["pending"], ""
+        if p:
+            done = p["after"] == [digest(e) for e in journal]
+            if done and (c := p.get("change")):
+                say = f"{', '.join(c['tools'])}: change {c['n']} was installed but the program stopped before it was finished; :undo takes it back"
+            self.finish(done)
+        if d["head"] is None:
+            d["head"] = [digest(e) for e in journal]      # a new history starts from the tools there are
+        else:
+            self.record(journal, "host", "the tools changed while the program was not running")
+        return say
 
-    def commit(self, n):
-        """The change is in force; the one it took back (an undo) is marked. An error text when the file cannot be written: settled at the next start."""
-        c = self.get(n)
-        c["pending"] = False
-        self._marks.pop(n, None)
-        if c["undo_of"] and (old := self.get(c["undo_of"])):
-            old["undone"] = True
+    def record(self, journal, who, why):
+        """The journal changed by itself (a build, a typed `tas` or `persist`): add the change from `head` to it. An error text, or None."""
+        d, now = self._doc, [digest(e) for e in journal]
+        if now == d["head"]:
+            return None
+        d["changes"].append(self._change(who, why, d["head"], journal, self._pool(journal)))
+        d["head"] = now
         return self._save()
 
-    def drop(self, n):
-        """The change did not happen: the file is as it was before it was written. An error text when that cannot be done."""
-        self._doc["changes"][:] = [c for c in self._doc["changes"] if c["n"] != n]
-        if (mark := self._marks.pop(n, None)) is None:
-            return self._save()
-        self._file.restore(mark)
-        return None
+    def begin(self, who, why, current, new, undo=None, renamed=()):
+        """Write ahead a swap from journal `current` to journal `new` (an undo of change `undo`: `new` is its list). The number of the change,
+        or None when the file cannot be written: nothing is kept then."""
+        if self.record(current, "host", "the tools changed outside the history"):
+            return None
+        d, after = self._doc, [digest(e) for e in new]
+        if undo is None:
+            d["entries"].update({digest(e): json.dumps(bare(e)) for e in current if digest(e) not in after})      # what leaves
+            d["pending"] = {"after": after, "change": self._change(who, why, d["head"], new, self._pool(current), renamed)}
+        else:
+            d["pending"] = {"after": after, "undo": undo}
+        if self._save():
+            d["pending"] = None
+            return None
+        return undo or d["pending"]["change"]["n"]
 
-    def settle(self, journal):
-        """At the start: a pending change whose entries are in the journal is done (and, for an undo, marks its target), else it never happened.
-        What to tell the user, or ""."""
-        have = {digest(e) for e in journal}
-        notes = []
-        for c in [c for c in self._doc["changes"] if c["pending"]]:
-            if all(d in have for d in c["added"]) and not any(r["d"] in have for r in c["removed"]):
-                self.commit(c["n"])
-                if not c["undo_of"]:
-                    notes.append(f"{', '.join(c['tools'])}: change {c['n']} was installed but the program stopped before it was finished; :undo takes it back")
+    def finish(self, done):
+        """The pending swap is in force (`done`) or it never happened. An error text when the file cannot be written (the next start settles it)."""
+        d = self._doc
+        p, d["pending"] = d["pending"], None
+        if done:
+            d["head"] = p["after"]
+            if "undo" in p:
+                for c in d["changes"]:
+                    c["undone"] = c["undone"] or c["n"] >= p["undo"]
             else:
-                self.drop(c["n"])
-        return " ".join(notes)
+                d["changes"].append(p["change"])
+        return self._save()
+
+    def _change(self, who, why, before, after, pool, renamed=()):
+        """The change from the digests `before` to the journal `after`; `pool` has the text of the entries that left."""
+        ad = [digest(e) for e in after]
+        gone, came = Counter(before) - Counter(ad), Counter(ad) - Counter(before)
+        new = [e for e, x in zip(after, ad) if came[x]]
+        left = [json.loads(pool[x]) for x in dict.fromkeys(before) if gone[x] and x in pool]
+        tools = dict.fromkeys(e.get("name") or e.get("path") or "" for e in (*left, *new))
+        n = max((c["n"] for c in self._doc["changes"]), default=0) + 1
+        return {"n": n, "time": int(time.time()), "who": who, "why": why[:200], "tools": [t for t in tools if t], "web": any(e.get("web") for e in new),
+                "undone": False, "renamed": [list(p) for p in renamed], "before": before}
 
     def _save(self):
-        """None, or what went wrong writing the file. Trims first: what cannot be put back any more loses its entries."""
-        kept = size = 0
-        for c in reversed(self._doc["changes"][-MAX_CHANGES:]):
-            if c["pending"]:
-                continue
-            if self._undoable(c):
-                size += len(repr(c["removed"]))
-                if kept < KEEP_ENTRIES and size <= MAX_ENTRY_BYTES:
-                    kept += 1
-                    continue
-                c["removed"] = [{**r, "e": None} for r in c["removed"]]
-            else:
-                c["removed"], c["added"] = [], []
-        del self._doc["changes"][:-MAX_CHANGES]
+        """None, or what went wrong writing the file. Trims first: the oldest change goes while the kept text is too big, and the text that
+        no change needs goes with it."""
+        d = self._doc
+        del d["changes"][:-MAX_CHANGES]
+        while True:
+            p, head = d["pending"], set(d["head"] or ())
+            need = {x for c in (*d["changes"], *([p["change"]] if p and "change" in p else [])) if not c["undone"] for x in c["before"]}
+            d["entries"] = {k: v for k, v in d["entries"].items() if k in need and k not in head & set(p["after"] if p else head)}
+            if sum(map(len, d["entries"].values())) <= MAX_ENTRY_BYTES or len(d["changes"]) < 2:
+                break
+            del d["changes"][0]
         try:
-            self._file.save(self._doc)
+            self._file.save(d)
         except (OSError, ValueError) as e:
             return type(e).__name__
         return None

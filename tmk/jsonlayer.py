@@ -138,7 +138,7 @@ class JsonLayer:
         with self.state.lock:
             if not os.path.exists(self.path) and same_json(doc, self.empty()):
                 return False
-            before = self.snapshot() if self.per_change else None
+            before = self._snapshot() if self.per_change else None
             try:
                 written = commit(self.path, self.type, payload, self.abi, Change(by, reason, self.summary, caps, merge=not self.per_change), names=[c.name for c in caps],
                                  before_replace=self._rotate if rotate else None, mode=MODE) is not None
@@ -146,7 +146,7 @@ class JsonLayer:
                     raise LayerError(f"{self.name} would not read back as written")
             except BaseException:
                 if before is not None:
-                    self.restore(before)
+                    self._restore(before)
                 raise
             self._rotated = self._rotated or written
         return written
@@ -156,20 +156,20 @@ class JsonLayer:
         one further back). The document, or None when no slot holds one."""
         with self.state.lock:
             for path, doc in self.slot_docs():
-                before = self.snapshot()
+                before = self._snapshot()
                 try:
                     self._save(doc, by, reason, rotate=False)
                     self._drop_through(path)      # renumbering the slots can fail too: then nothing of the undo stays (file, slots and memory agree)
                 except BaseException:
-                    self.restore(before)
+                    self._restore(before)
                     raise
                 return doc
             if self.per_change and self._is_first_change():
-                before = self.snapshot()
+                before = self._snapshot()
                 try:
                     self._save(doc := self.empty(), by, reason, rotate=False)
                 except BaseException:
-                    self.restore(before)
+                    self._restore(before)
                     raise
                 return doc
         return None
@@ -207,12 +207,12 @@ class JsonLayer:
         for i, p in enumerate(files[files.index(path) + 1:], 1):
             os.replace(p, os.path.join(self.state.slots, f"{self.name}.{i}"))
 
-    def snapshot(self):
+    def _snapshot(self):
         """The bytes of the file and of every rollback slot, to put back after a write that failed halfway."""
         return (_read(self.path) if os.path.exists(self.path) else None), {p: _read(p) for p in self.state.slot_files(self.name)}
 
-    def restore(self, snap):
-        if self.snapshot() == snap:
+    def _restore(self, snap):
+        if self._snapshot() == snap:
             return   # nothing was written: leave the files alone (a new inode would look like an outside edit)
         data, slots = snap
         with suppress(OSError):

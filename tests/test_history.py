@@ -1,6 +1,6 @@
 """One history of the changes to grown tools, and one `:undo` (#85, step 1 of #82). The first half has no engine: the journals, the settling of a
-change that was cut off, the trimming, the file. The second half runs the real Runtime (about 2 GB each, in order, one shared state): each kind of
-change is taken back byte for byte, and a kill at each step of a change leaves the old or the new tools."""
+change that was cut off, the trimming, the file, the cockpit. The second half runs the real Runtime (about 2 GB each, in order, one shared state):
+each kind of change is taken back byte for byte, and a kill at each step of a change leaves the old or the new tools."""
 import contextlib
 import copy
 import json
@@ -11,10 +11,14 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from test_cockpit import FakeBrain, FakeRouter, FakeRuntime
+from test_cockpit import FakeBrain, FakeRouter
+from test_grown_cockpit import Tools
 
 from tmk import cockpit as C
+from tmk import grown
 from tmk import history as H
+from tmk import layers as L
+from tmk import reflex as R
 from tmk import userfs as U
 from tmk.kernel import KERNEL_BIN
 from tmk.runner import ENGINE
@@ -38,20 +42,25 @@ def tool(name, source="x", **more):
     return {"kind": "tas", "name": name, "frame": "f-" + name + source, "source": source, **more}
 
 
-def hist(tmp_path):
-    return H.History(U.StateDir(str(tmp_path / "state")), ABI)
+def hist(tmp_path, journal=()):
+    h = H.History(U.StateDir(str(tmp_path / "state")), ABI)
+    h.start(list(journal))
+    return h
 
 
 def made(h, before, after, who="user", why="did it", **kw):
-    """A change from `before` to `after`, in force."""
-    n = h.add(who, why, before, after, **kw)
-    h.commit(n)
+    """The swap from `before` to `after`, in force: the number of its change."""
+    n = h.begin(who, why, before, after, **kw)
+    h.finish(True)
     return n
+
+
+def newest(h):
+    return next((c["n"] for c in reversed(h.changes()) if not c["undone"]), 0)
 
 
 # ------------------------------------------------------------------ the journals
 def test_taking_a_change_back_gives_the_journal_it_came_from_in_the_same_order(tmp_path):
-    h = hist(tmp_path)
     a, b, c, d = tool("a"), tool("b"), tool("c"), tool("d")
     cases = {
         "replace": ([a, b, c], [a, tool("b", "new"), c]),
@@ -63,198 +72,205 @@ def test_taking_a_change_back_gives_the_journal_it_came_from_in_the_same_order(t
         "rename in place": ([a, b, c], [a, tool("bb"), c]),
         "remove one and replace another": ([a, b, c, d], [a, tool("c", "new"), d]),
         "a name twice": ([a, b, tool("a", "dead")], [a, tool("b", "new"), tool("a", "dead")]),
+        "remove the only tool": ([a], []),
+        "the same tools in another order": ([a, b], [b, a]),
     }
     for what, (before, after) in cases.items():
+        h = hist(tmp_path / what, before)
         n = made(h, before, after)
-        got, why = h.undo_journal(after, h.get(n))
-        assert (got, why) == (before, ""), what
+        c, got, why = h.restore(after)
+        assert (c["n"], got, why) == (n, before, ""), what
 
 
-def test_a_change_made_since_is_kept_and_a_tool_touched_since_is_not_put_back(tmp_path):
-    h = hist(tmp_path)
-    a, b, c = tool("a"), tool("b"), tool("c")
-    n = made(h, [a, b, c], [a, tool("b", "new"), c])
-    later = [tool("z"), a, tool("b", "new"), c, tool("y")]                        # tools added around it since
-    assert h.undo_journal(later, h.get(n)) == ([tool("z"), a, b, c, tool("y")], "")
-    got, why = h.undo_journal([a, tool("b", "by hand"), c], h.get(n))
-    assert got is None and "b is not as change 1 left it" in why and "was not touched" in why
-    assert h.undo_journal([a, c], h.get(n))[0] is None
-
-
-def test_the_generation_of_an_entry_is_only_its_position(tmp_path):
-    h = hist(tmp_path)
-    a, b = tool("a"), tool("b")
-    n = made(h, [{**a, "generation": 1}, {**b, "generation": 2}], [{**b, "generation": 1}])
-    assert h.undo_journal([{**b, "generation": 1}], h.get(n)) == ([a, b], "")
+def test_an_undo_is_one_list_a_reorder_cannot_loop_and_an_older_change_comes_back_after_a_newer_one(tmp_path):
+    hi, keep, odd = tool("hi"), tool("keep"), {"source": "z", "name": "odd", "kind": "tas", "frame": "f-odd", "usage": "odd"}
+    h = hist(tmp_path, [hi, keep])
+    one = made(h, [hi, keep], [keep, hi], why="removed hi; built hi")                    # only the order changed
+    two = made(h, [keep, hi], [keep, hi, odd], why="built odd")
+    c, got, _ = h.restore([keep, hi, odd], one)                                          # back to before change 1: both changes in one list
+    assert (c["n"], got) == (one, [hi, keep])
+    assert made(h, [keep, hi, odd], got, undo=one) == one and [c["undone"] for c in h.changes()] == [True, True] and newest(h) == 0
+    assert h.restore(got)[2] == "no change to take back" and h.restore(got, two)[2] == f"change {two} was taken back already"
+    assert h.restore(got, 9)[2] == "there is no change 9"
+    h2 = hist(tmp_path / "again", [hi])
+    made(h2, [hi], [hi, odd])
+    made(h2, [hi, odd], [odd])
+    c, got, _ = h2.restore([odd])
+    assert got == [hi, odd] and json.dumps(got[1]) == json.dumps(odd)                    # the text of the line, so the bytes come back
+    made(h2, [odd], got, undo=2)
+    c, got, _ = h2.restore(got)
+    assert (c["n"], got) == (1, [hi])
 
 
 def test_the_record_says_who_what_and_why_and_keeps_the_web_mark(tmp_path):
-    h = hist(tmp_path)
+    h = hist(tmp_path, [tool("a")])
     n = made(h, [tool("a")], [tool("a"), tool("w", web=True)], "brain:x", "built the tool w")
-    c = h.get(n)
-    assert (c["who"], c["why"], c["tools"], c["web"], c["layer"], c["undone"], c["pending"]) == ("brain:x", "built the tool w", ["w"], True, "tools", False, False)
-    assert not h.get(made(h, [tool("a")], [tool("a"), tool("v")]))["web"]
-    gone = made(h, [tool("a"), tool("w", web=True)], [tool("a")])
-    assert h.undo_journal([tool("a")], h.get(gone)) == ([tool("a"), tool("w", web=True)], "")        # put back as it was: still web
+    c = h.changes()[0]
+    assert (c["n"], c["who"], c["why"], c["tools"], c["web"], c["undone"]) == (n, "brain:x", "built the tool w", ["w"], True, False)
+    plain = made(h, [tool("a"), tool("w", web=True)], [tool("a"), tool("w", web=True), tool("v")])
+    assert not h.changes()[plain - 1]["web"]
+    gone = made(h, [tool("a"), tool("w", web=True), tool("v")], [tool("a")], renamed=[("w", "x")])
+    assert h.changes()[gone - 1]["renamed"] == [["w", "x"]] and h.changes()[gone - 1]["tools"] == ["w", "v"]
+    assert h.restore([tool("a")])[1] == [tool("a"), tool("w", web=True), tool("v")]      # put back as it was: still web
 
 
-def test_the_newest_change_that_can_be_taken_back_is_found_and_an_undo_marks_its_target(tmp_path):
-    h = hist(tmp_path)
-    one = made(h, [], [tool("a")])
-    two = made(h, [tool("a")], [tool("a"), tool("b")])
-    assert h.newest() == two and h.target() == (h.get(two), "") and h.target(one)[0] is h.get(one)
-    n = made(h, [tool("a"), tool("b")], [tool("a")], who="user", why="took back", undo_of=two)
-    assert h.get(two)["undone"] and h.newest() == one and h.get(n)["removed"] == [] and h.get(n)["added"] == []
-    assert "taken back already" in h.target(two)[1] and "is an undo" in h.target(n)[1] and h.target(9) == (None, "there is no change 9")
-    made(h, [tool("a")], [], undo_of=one)
-    assert h.newest() == 0 and h.target() == (None, "no change to take back")
-
-
-def test_a_change_that_is_pending_is_not_taken_back(tmp_path):
-    h = hist(tmp_path)
-    n = h.add("user", "x", [], [tool("a")], pending=True)
-    assert h.newest() == 0 and h.target(n)[0] is None
+def test_a_journal_that_changed_outside_a_swap_is_recorded_first_so_an_undo_takes_it_back_first(tmp_path):
+    a, b = tool("a"), tool("b")
+    h = hist(tmp_path, [a])
+    assert h.record([a, b], "user", "ran tas") is None and h.record([a, b], "user", "again") is None
+    assert [(c["who"], c["why"], c["tools"]) for c in h.changes()] == [("user", "ran tas", ["b"])]
+    assert h.begin("user", "x", [a, b, tool("c")], [a, b], renamed=()) and [c["who"] for c in h.changes()] == ["user", "host"]
 
 
 # ------------------------------------------------------------------ the file
 def test_a_new_history_reads_what_the_last_one_wrote(tmp_path):
-    h = hist(tmp_path)
-    n = made(h, [tool("a")], [tool("b")], "brain:x", "why")
-    again = hist(tmp_path)
-    assert again.note == "" and again.changes() == h.changes() and again.undo_journal([tool("b")], again.get(n)) == ([tool("a")], "")
+    h = hist(tmp_path, [tool("a")])
+    made(h, [tool("a")], [tool("b")], "brain:x", "why")
+    again = H.History(h._file.state, ABI)
+    assert again.note == "" and again.changes() == h.changes() and again.restore([tool("b")])[1] == [tool("a")]
     raw = read(os.path.join(h._file.state.path, H.NAME))
     assert raw[:4] == b"TMK2" and int.from_bytes(raw[8:10], "little") == 11
 
 
-@pytest.mark.parametrize("damage", [b"garbage", b"", b"TMK2" + b"\x00" * 10])
-def test_a_damaged_history_starts_empty_with_a_note(tmp_path, damage):
-    h = hist(tmp_path)
-    made(h, [], [tool("a")])
-    write(os.path.join(h._file.state.path, H.NAME), damage)
-    again = hist(tmp_path)
-    assert again.note and again.changes() == [] and made(again, [], [tool("b")]) == 1
+def test_a_new_history_starts_from_the_tools_there_are_and_writes_nothing_until_a_change(tmp_path):
+    h = hist(tmp_path, [tool("a")])
+    assert h.changes() == [] and not os.path.exists(os.path.join(h._file.state.path, H.NAME))
+
+
+@pytest.mark.parametrize("damage", [b"garbage", b"", L.MAGIC + b"\x00" * 10, "newer"])
+def test_a_damaged_or_too_new_history_starts_again_with_a_note(tmp_path, damage):
+    h = hist(tmp_path, [tool("a")])
+    made(h, [tool("a")], [tool("b")])
+    path = os.path.join(h._file.state.path, H.NAME)
+    raw = read(path)
+    write(path, raw[:4] + (255).to_bytes(2, "little") + raw[6:] if damage == "newer" else damage)
+    again = H.History(h._file.state, ABI)
+    assert again.note and again.changes() == []
+    again.start([tool("b")])
+    assert made(again, [tool("b")], [tool("c")]) == 1 and again.restore([tool("c")])[1] == [tool("b")]
 
 
 def test_a_file_of_the_wrong_shape_is_refused(tmp_path):
     st = U.StateDir(str(tmp_path / "state"))
-    H.JsonLayer(st, H.NAME, H.LayerType.HISTORY, ABI, lambda d: True, dict, H.SUMMARY, ()).save({"changes": [{"n": "one"}]})
+    H.JsonLayer(st, H.NAME, L.LayerType.HISTORY, ABI, lambda d: True, dict, H.SUMMARY, ()).save({"changes": [{"n": "one"}]})
     assert H.History(st, ABI).changes() == []
 
 
-def test_only_the_newest_changes_keep_their_tools_and_a_taken_back_one_keeps_nothing(tmp_path, monkeypatch):
-    monkeypatch.setattr(H, "KEEP_ENTRIES", 3)
-    h = hist(tmp_path)
-    journals = [[tool("a", str(i))] for i in range(6)]
+def test_the_oldest_change_goes_when_the_kept_tools_are_too_big_and_the_newest_stays(tmp_path, monkeypatch):
+    monkeypatch.setattr(H, "MAX_ENTRY_BYTES", 1500)
+    j = [[tool("a", str(i) * 600)] for i in range(6)]
+    h = hist(tmp_path, j[0])
     for i in range(1, 6):
-        made(h, journals[i - 1], journals[i])
-    kept = [c["n"] for c in h.changes() if all(r["e"] for r in c["removed"])]
-    assert kept == [3, 4, 5] and "too old" in h.undo_journal(journals[1], h.get(1))[1]
-    assert h.undo_journal(journals[5], h.get(5)) == (journals[4], "")
-    made(h, journals[4], journals[3], undo_of=5)
-    assert h.get(5)["undone"] and h.get(5)["removed"] == [] and h.newest() == 4
-
-
-def test_tools_that_are_too_big_are_not_kept(tmp_path, monkeypatch):
-    monkeypatch.setattr(H, "MAX_ENTRY_BYTES", 500)
-    h = hist(tmp_path)
-    n = made(h, [tool("a", "x" * 600)], [tool("a", "y")])
-    assert "too old" in h.undo_journal([tool("a", "y")], h.get(n))[1]
+        made(h, j[i - 1], j[i])
+    kept = [c["n"] for c in h.changes()]
+    assert 5 in kept and 1 not in kept and len(kept) < 5 and h.restore(j[5])[1] == j[4]
+    assert sum(len(t) for t in h._doc["entries"].values()) <= 1500
+    big = hist(tmp_path / "big", [tool("a", "x" * 3000)])
+    made(big, [tool("a", "x" * 3000)], [tool("a", "y")])
+    assert [c["n"] for c in big.changes()] == [1] and big.restore([tool("a", "y")])[1] is not None      # the newest always stays
 
 
 def test_only_the_last_changes_are_listed(tmp_path, monkeypatch):
     monkeypatch.setattr(H, "MAX_CHANGES", 5)
-    h = hist(tmp_path)
+    h = hist(tmp_path, [tool("a", "0")])
     for i in range(8):
         made(h, [tool("a", str(i))], [tool("a", str(i + 1))])
     assert [c["n"] for c in h.changes()] == [4, 5, 6, 7, 8]
 
 
 def test_a_change_that_cannot_be_written_is_not_kept(tmp_path, monkeypatch):
-    h = hist(tmp_path)
+    h = hist(tmp_path, [])
 
     def full(doc, *a, **k):
         raise OSError("disk full")
     monkeypatch.setattr(h._file, "save", full)
-    assert h.add("user", "x", [], [tool("a")]) is None and h.changes() == []
+    assert h.begin("user", "x", [], [tool("a")]) is None and h.changes() == [] and h._doc["pending"] is None
+    assert h.record([tool("a")], "user", "x") == "OSError"
 
 
-def test_a_change_that_did_not_happen_leaves_the_file_as_it_was(tmp_path):
-    h = hist(tmp_path)
+def test_a_swap_that_did_not_happen_leaves_the_file_as_it_was(tmp_path):
+    h = hist(tmp_path, [])
     made(h, [], [tool("a")])
     path = os.path.join(h._file.state.path, H.NAME)
-
-    def slots():
-        return sorted(os.listdir(h._file.state.slots))
-    before, kept = read(path), slots()
-    n = h.add("user", "x", [tool("a")], [], pending=True)
-    assert read(path) != before
-    assert h.drop(n) is None and read(path) == before and slots() == kept and [c["n"] for c in h.changes()] == [1]
-    first = hist(tmp_path / "other")                       # and when there was no file at all
-    m = first.add("user", "x", [], [tool("a")], pending=True)
-    first.drop(m)
-    assert not os.path.exists(os.path.join(first._file.state.path, H.NAME))
+    before = H.History(h._file.state, ABI)._doc
+    assert h.begin("user", "x", [tool("a")], []) and H.History(h._file.state, ABI)._doc["pending"]
+    assert h.finish(False) is None and H.History(h._file.state, ABI)._doc == before == h._doc
 
 
 # ------------------------------------------------------------------ settling at the start
-def test_a_pending_change_is_done_when_its_tools_are_there_and_never_happened_when_they_are_not(tmp_path):
-    h = hist(tmp_path)
+def test_a_pending_change_is_done_when_its_list_is_there_and_never_happened_when_it_is_not(tmp_path):
     a, b = tool("a"), tool("b")
-    done = h.add("brain:x", "evolved the tool a", [a], [b], pending=True)
-    never = h.add("user", "built the tool c", [b], [b, tool("c")], pending=True)
-    again = hist(tmp_path)
-    note = again.settle([b])                                      # the journal has b: the first happened, the second did not
-    assert not again.get(done)["pending"] and again.get(never) is None
-    assert f"change {done} was installed" in note and ":undo takes it back" in note and again.newest() == done
-    assert hist(tmp_path).get(never) is None                      # written
-    withdrawn = hist(tmp_path)
-    withdrawn.add("user", "removed the tool b", [a, b], [a], pending=True)      # a removal that is still in the journal never happened
-    assert withdrawn.settle([a, b]) == "" and withdrawn.changes()[-1]["n"] == done
+    h = hist(tmp_path, [a])
+    assert h.begin("brain:x", "evolved the tool a", [a], [b])
+    again = H.History(h._file.state, ABI)
+    note = again.start([b])
+    assert f"change 1 was installed" in note and ":undo takes it back" in note and newest(again) == 1 and again._doc["head"] == [H.digest(b)]
+    never = hist(tmp_path / "n", [a])
+    never.begin("user", "removed the tool b", [a], [])
+    assert H.History(never._file.state, ABI).start([a]) == "" and H.History(never._file.state, ABI).changes() == []
 
 
-def test_a_pending_undo_that_was_done_marks_its_target_and_says_nothing(tmp_path):
-    h = hist(tmp_path)
+def test_a_pending_undo_that_was_done_marks_its_changes_and_says_nothing(tmp_path):
     a, b = tool("a"), tool("b")
-    one = made(h, [a], [b])
-    h.add("user", "took back", [b], [a], undo_of=one, pending=True)
-    again = hist(tmp_path)
-    assert again.settle([a]) == "" and again.get(one)["undone"] and again.newest() == 0
-    other = hist(tmp_path / "x")
-    two = made(other, [a], [b])
-    other.add("user", "took back", [b], [a], undo_of=two, pending=True)
-    assert hist(tmp_path / "x").settle([b]) == "" and not other.get(two)["undone"]
+    h = hist(tmp_path, [a])
+    made(h, [a], [b])
+    h.begin("user", "took back", [b], [a], undo=1)
+    again = H.History(h._file.state, ABI)
+    assert again.start([a]) == "" and newest(again) == 0 and again._doc["head"] == [H.digest(a)]
+    other = hist(tmp_path / "x", [a])
+    made(other, [a], [b])
+    other.begin("user", "took back", [b], [a], undo=1)
+    assert newest(H.History(other._file.state, ABI)) == 1 and H.History(other._file.state, ABI).start([b]) == ""
+
+
+def test_tools_that_changed_while_the_program_was_off_are_a_change_of_the_host(tmp_path):
+    a, b = tool("a"), tool("b")
+    h = hist(tmp_path, [a])
+    made(h, [a], [a, b])
+    again = H.History(h._file.state, ABI)
+    assert again.start([tool("a", "moved"), tool("b", "moved")]) == "" and [c["who"] for c in again.changes()] == ["user", "host"]
+    assert "not kept any more" in again.restore([tool("a", "moved"), tool("b", "moved")])[2]     # the old lines are gone: said, nothing is touched
 
 
 # ------------------------------------------------------------------ the cockpit
-class Journal(FakeRuntime):
-    """The fake runtime with a journal, and the real Runtime.undo over a swap that has no engine."""
+class Journal(Tools):
+    """The fake runtime of the grown-command tests with a history: its edits are changes, and the real Runtime.undo runs over a swap without an engine."""
 
     _op = staticmethod(lambda name: contextlib.nullcontext())
     undo = Runtime.undo
 
-    def __init__(self, history, entries):
-        super().__init__()
-        self.history, self.entries = history, entries
+    def __init__(self, history, *names):
+        super().__init__(*names)
+        self.history = history
+        history.start(self.entries)
 
     def _journal(self):
         return copy.deepcopy(self.entries)
 
-    def _swap(self, entries, by="host", reason=None, undo_of=None):
-        n = self.history.add(by, reason, self.entries, entries, undo_of, pending=True)
-        self.entries = copy.deepcopy(entries)
-        self.history.commit(n)
+    def _swap(self, entries, by="host", reason=None, undo=None, renamed=()):
+        n = self.history.begin(by, reason, self.entries, entries, undo, renamed)
+        self._set(copy.deepcopy(entries))
+        self.history.finish(True)
         return {"ok": True, "error": "", "change": n}
+
+    def edit_tools(self, edits, by="user", reason=None):
+        before = copy.deepcopy(self.entries)
+        res = super().edit_tools(edits, by, reason)
+        if res["ok"]:
+            self.history.begin(by, reason or grown.reason(before, edits), before, self.entries, renamed=[e[1:] for e in edits if e[0] == "rename"])
+            self.history.finish(True)
+        return res
 
 
 @pytest.fixture
 def cockpit(tmp_path):
     made_ = []
 
-    def build(entries=(), steps=()):
-        h = hist(tmp_path)
-        rt = Journal(h, list(entries))
-        for before, after, who, why in steps:
-            made(h, before, after, who, why)
-        ck = C.Cockpit(rt, FakeRouter([FakeBrain("a", [])]), DirStore(tmp_path / "docs"), None)
+    def build(*names, layers=False):
+        st = U.StateDir(str(tmp_path / "cstate"))
+        rt = Journal(H.History(st, ABI), *names)
+        rx = R.Reflexes(st, ABI) if layers else None
+        ck = C.Cockpit(rt, FakeRouter([FakeBrain("a", [])]), DirStore(tmp_path / "docs"), None, rx)
         made_.append(ck)
         return ck, rt
     yield build
@@ -267,24 +283,25 @@ def said(ck, kind="output"):
 
 
 def test_undo_takes_back_the_newest_change_whoever_made_it_and_history_lists_them(cockpit):
-    a, b, c = tool("a"), tool("b"), tool("c", web=True)
-    ck, rt = cockpit([a, tool("b", "new"), c], [([a, b], [a, tool("b", "new")], "brain:x", "evolved the tool b"), ([a, tool("b", "new")], [a, tool("b", "new"), c], "user", "built the tool c")])
+    ck, rt = cockpit("htop", "keep")
+    assert ck.submit(":rm-cmd htop")["ok"] and ck.submit(":mv-cmd keep stay")["ok"]
     assert ck.submit(":history")["ok"] and [ln.split()[0] for ln in said(ck)[-1].splitlines()] == ["change", "2", "1"]
-    assert "web" in said(ck)[-1].splitlines()[1] and "brain:x" in said(ck)[-1].splitlines()[2]
-    assert ck.submit(":undo")["ok"] and said(ck)[-1] == "took back change 2: built the tool c" and rt.entries == [a, tool("b", "new")]
-    assert ck.submit(":undo")["ok"] and said(ck)[-1] == "took back change 1: evolved the tool b" and rt.entries == [a, b]
+    assert ck.submit(":undo")["ok"] and said(ck)[-1].splitlines()[0] == "took back change 2: renamed the tool keep to stay" and [e["name"] for e in rt.entries] == ["keep"]
+    assert ck.submit(":undo")["ok"] and said(ck)[-1] == "took back change 1: removed the tool htop" and [e["name"] for e in rt.entries] == ["htop", "keep"]
     assert ck.submit(":undo")["ok"] and said(ck)[-1] == "no change to take back"
-    assert ck.submit(":history")["ok"] and len(said(ck)[-1].splitlines()) == 5 and said(ck)[-1].count("taken back") == 2
+    assert ck.submit(":history")["ok"] and said(ck)[-1].count("taken back") == 2
 
 
-def test_undo_n_goes_back_to_before_change_n_newest_first_and_stops_at_a_tool_changed_since(cockpit):
-    j = [[tool("a", str(i))] for i in range(5)]
-    steps = [(j[i], j[i + 1], "user", f"step {i + 1}") for i in range(4)]
-    ck, rt = cockpit(j[4], steps)
-    assert ck.submit(":undo 3")["ok"] and said(ck)[-1].splitlines() == ["took back change 4: step 4", "took back change 3: step 3"] and rt.entries == j[2]
-    assert ck.submit(":undo 9")["ok"] and said(ck)[-1] == "no change to take back"
-    rt.entries = [tool("a", "by hand")]
-    assert ck.submit(":undo 1")["ok"] and "was not touched" in said(ck)[-1] and rt.entries == [tool("a", "by hand")]
+def test_undo_n_takes_back_change_n_and_every_one_after_it_in_one_swap(cockpit):
+    ck, rt = cockpit("a", "b", "c", "d")
+    for name in ("a", "b", "c"):
+        assert ck.submit(f":rm-cmd {name}")["ok"]
+    swaps = []
+    real = rt._swap
+    rt._swap = lambda *a, **k: swaps.append(a) or real(*a, **k)
+    assert ck.submit(":undo 2")["ok"] and said(ck)[-1].splitlines()[:2] == ["took back change 3: removed the tool c", "took back change 2: removed the tool b"]
+    assert len(swaps) == 1 and [e["name"] for e in rt.entries] == ["b", "c", "d"]
+    assert ck.submit(":undo 9")["ok"] and said(ck)[-1] == "there is no change 9"
     assert not ck.submit(":undo x")["ok"] and not ck.submit(":undo 1 2")["ok"] and "usage: :undo [N]" in said(ck, "error")[-1]
 
 
@@ -292,6 +309,19 @@ def test_no_change_yet_is_said_in_plain_words(cockpit):
     ck, _ = cockpit()
     assert ck.submit(":history")["ok"] and said(ck)[-1] == "no change to a tool yet"
     assert ck.submit(":undo")["ok"] and said(ck)[-1] == "no change to take back"
+
+
+def test_after_an_undo_pins_apps_and_reflexes_follow_a_rename_back(cockpit):
+    ck, rt = cockpit("hi", "keep", layers=True)
+    payload = {"title": "Hi", "blocks": [{"type": "button", "label": "go", "on_click": {"run": "hi -a"}}]}
+    ck.store.put("/ui/greet.json", json.dumps(payload).encode())
+    for _ in range(3):
+        ck.reflexes.observe("say hi", ["ho"], "/", {"ho", "ls"})
+        ck.reflexes.observe("keep going", ["keep"], "/", {"keep", "ls"})
+    assert ck.submit(":mv-cmd hi ho")["ok"] and json.loads(ck.store.get("/ui/greet.json"))["blocks"][0]["on_click"] == {"run": "ho -a"}
+    assert ck.submit(":undo")["ok"] and [e["name"] for e in rt.entries] == ["hi", "keep"]
+    assert json.loads(ck.store.get("/ui/greet.json"))["blocks"][0]["on_click"] == {"run": "hi -a"}      # the pin runs hi again
+    assert [r.line for r in ck.reflexes.list()] == ["keep going"]                                         # a reflex that ran a changed tool is gone
 
 
 # ------------------------------------------------------------------ the real engine
@@ -308,7 +338,7 @@ class Killed(BaseException):
 
 def _bytes(r, *names):
     """The journal file of the tools (and the files of the weights, when asked): what an undo must give back."""
-    return [open(os.path.join(r.state.code_dir, f), "rb").read() for f in ("ext_tools.json", *names)]
+    return [read(os.path.join(r.state.code_dir, f)) if os.path.exists(os.path.join(r.state.code_dir, f)) else b"" for f in ("ext_tools.json", *names)]
 
 
 def _crash(r):
@@ -325,39 +355,9 @@ def rt(tmp_path_factory):
     r.close()
 
 
-@real
-@pytest.mark.slow
-@pytest.mark.xdist_group("history")
-def test_each_kind_of_change_is_taken_back_and_the_tools_file_is_the_same_byte_for_byte(rt):
-    base = rt.history.newest()
-    assert [c["why"] for c in rt.history.changes()] == ["built the tool hi", "built the tool keep"] and base == 2
-    start, weights = _bytes(rt), []
-
-    def check(what, who, why, tools):
-        c = rt.history.get(rt.history.newest())
-        assert (c["who"], c["why"], c["tools"]) == (who, why, tools), what
-        assert not os.path.exists(rt.state.marker)
-        got = rt.undo()
-        assert got["ok"] and got["text"] == f"took back change {c['n']}: {why}", (what, got)
-        assert _bytes(rt) == start, what
-        weights.append(_bytes(rt, "microkernel.txt", "microkernel.bin")[1:])      # the same tools give the same weights, whatever way they came
-        assert weights[-1] == weights[0], what
-        assert rt.history.newest() == base and rt.run("hi")["text"] == "v1\n" and rt.run("keep")["text"] == "keep\n", what
-
-    assert rt.edit_tools([("build", "hi", V2, "hi")], "brain:x")["ok"] and rt.run("hi")["text"] == "v2\n"                      # a rebuild under the same name
-    check("replace", "brain:x", "replaced the tool hi", ["hi"])
-    assert rt.edit_tools([("remove", "hi")], "user")["ok"] and "hi" not in rt.tools()                                      # :rm-cmd
-    check("remove", "user", "removed the tool hi", ["hi"])
-    assert rt.edit_tools([("rename", "hi", "ho")], "user")["ok"] and rt.tools() == {"ho", "keep"}                          # :mv-cmd
-    check("rename", "user", "renamed the tool hi to ho", ["hi", "ho"])
-    assert rt.edit_tools([("remove", "keep")], "user")["ok"]                                                              # the last tool of the journal
-    check("remove the last", "user", "removed the tool keep", ["keep"])
-    assert rt.build("newt", NEW, by="user")["ok"] and rt.run("newt")["text"] == "new\n"                                  # :compile, a grown tool
-    check("build", "user", "built the tool newt", ["newt"])
-    assert rt.tools() == {"hi", "keep"}
-    v2 = _other_hi(rt)
-    assert rt.swap_tools([v2 if e["name"] == "hi" else e for e in rt.tool_entries()], by="brain:y", reason="evolved the tool hi")["ok"]                                       # :evolve
-    check("evolve", "brain:y", "evolved the tool hi", ["hi"])
+def last(r):
+    """The number of the newest change that is not taken back."""
+    return newest(r.history)
 
 
 def _other_hi(rt):
@@ -369,32 +369,99 @@ def _other_hi(rt):
         return next(e for e in s.tool_entries() if e["name"] == "hi")
 
 
+def _grow_typed(r, name, src):
+    """A tool the way a user grows one by hand: its source in /src, then typed tc and tas."""
+    r.write_file(f"/src/{name}.c", src, parents=True)
+    assert "error" not in r.run(f"tc /src/{name}.c -n {name} -o /tmp/{name}.s")["text"].lower()
+    r.run(f"tas /tmp/{name}.s")
+    assert name in r.tools(), name
+
+
 @real
 @pytest.mark.slow
 @pytest.mark.xdist_group("history")
-def test_a_tool_changed_since_is_not_touched_and_an_undo_is_not_taken_back_twice(rt):
+def test_each_kind_of_change_is_taken_back_and_the_tools_file_is_the_same_byte_for_byte(rt):
+    base = last(rt)
+    assert [c["why"] for c in rt.history.changes()] == ["built the tool hi", "built the tool keep"] and base == 2
+    start, weights = _bytes(rt), []
+
+    def check(what, who, why, tools):
+        c = rt.history.changes()[last(rt) - 1]
+        assert (c["who"], c["why"], c["tools"]) == (who, why, tools), what
+        assert not os.path.exists(rt.state.marker)
+        got = rt.undo()
+        assert got["ok"] and got["text"] == f"took back change {c['n']}: {why}", (what, got)
+        assert _bytes(rt) == start, what
+        weights.append(_bytes(rt, "microkernel.txt", "microkernel.bin")[1:])      # the same tools give the same weights, whatever way they came
+        assert weights[-1] == weights[0], what
+        assert last(rt) == base and rt.run("hi")["text"] == "v1\n" and rt.run("keep")["text"] == "keep\n", what
+
+    assert rt.edit_tools([("build", "hi", V2, "hi")], "brain:x")["ok"] and rt.run("hi")["text"] == "v2\n"                      # a rebuild under the same name
+    check("replace", "brain:x", "replaced the tool hi", ["hi"])
+    assert rt.edit_tools([("remove", "hi")], "user")["ok"] and "hi" not in rt.tools()                                      # :rm-cmd
+    check("remove", "user", "removed the tool hi", ["hi"])
+    assert rt.edit_tools([("rename", "hi", "ho")], "user")["ok"] and rt.tools() == {"ho", "keep"}                          # :mv-cmd
+    check("rename", "user", "renamed the tool hi to ho", ["hi", "ho"])
+    assert rt.edit_tools([("remove", "keep")], "user")["ok"]                                                              # the last tool of the journal
+    check("remove the last", "user", "removed the tool keep", ["keep"])
+    assert rt.edit_tools([("remove", "hi"), ("build", "hi", V1)], "user")["ok"] and [e["name"] for e in rt.tool_entries()] == ["keep", "hi"]
+    check("the same tool in another place", "user", "removed the tool hi; built the tool hi", ["hi"])                        # only the order changed
+    assert rt.build("newt", NEW, by="user")["ok"] and rt.run("newt")["text"] == "new\n"                                  # :compile, a grown tool
+    check("build", "user", "built the tool newt", ["newt"])
+    assert rt.tools() == {"hi", "keep"}
+    v2 = _other_hi(rt)
+    assert rt.swap_tools([v2 if e["name"] == "hi" else e for e in rt.tool_entries()], by="brain:y", reason="evolved the tool hi")["ok"]                                       # :evolve
+    check("evolve", "brain:y", "evolved the tool hi", ["hi"])
+
+
+@real
+@pytest.mark.slow
+@pytest.mark.xdist_group("history")
+def test_undo_n_takes_back_the_newer_changes_in_one_swap_and_an_undone_change_is_not_taken_back_twice(rt):
     start = _bytes(rt)
-    assert rt.edit_tools([("build", "hi", V2, "hi")], "brain:x")["ok"]
-    assert rt.edit_tools([("build", "hi", V1)], "user")["ok"]
-    n = rt.history.newest()
-    got = rt.undo(n - 1)
-    assert not got["ok"] and "was not touched" in got["error"] and rt.run("hi")["text"] == "v1\n"
-    assert rt.undo()["ok"] and rt.undo()["ok"] and _bytes(rt) == start
-    assert not rt.undo(n)["ok"] and "taken back already" in rt.undo(n)["error"] and rt.history.newest() == 2
+    assert last(rt) == 2 and rt.edit_tools([("build", "hi", V2, "hi")], "brain:x")["ok"] and rt.edit_tools([("build", "hi", V1)], "user")["ok"]
+    n = last(rt)
+    assert not rt.undo(99)["ok"] and rt.undo(n - 1)["ok"] and _bytes(rt) == start and last(rt) == 2
+    assert not rt.undo(n)["ok"] and f"change {n} was taken back already" == rt.undo(n)["error"]
 
 
 @real
 @pytest.mark.slow
 @pytest.mark.xdist_group("history")
-def test_an_undo_never_loosens_trust_a_web_tag_stays_and_a_web_change_says_so(rt):
+def test_an_undo_never_loosens_trust_the_web_and_pack_tags_stay_and_a_web_change_says_so(rt):
     assert rt.edit_tools([("build", "hi", V2, "hi", {"web": True})], "brain:x")["ok"]
-    assert rt.history.get(rt.history.newest())["web"] and next(e for e in rt.tool_entries() if e["name"] == "hi")["web"]
+    assert rt.history.changes()[-1]["web"] and next(e for e in rt.tool_entries() if e["name"] == "hi")["web"]
     assert rt.edit_tools([("build", "hi", V1)], "user")["ok"] and "web" not in next(e for e in rt.tool_entries() if e["name"] == "hi")
-    assert not rt.history.get(rt.history.newest())["web"]
+    assert not rt.history.changes()[-1]["web"]
     assert rt.undo()["ok"] and next(e for e in rt.tool_entries() if e["name"] == "hi")["web"]            # the tool as it was: still web
     assert rt.edit_tools([("remove", "hi")], "user")["ok"] and rt.undo()["ok"]
     assert next(e for e in rt.tool_entries() if e["name"] == "hi")["web"] and rt.run("hi")["text"] == "v2\n"
     assert rt.undo()["ok"] and "web" not in next(e for e in rt.tool_entries() if e["name"] == "hi") and rt.run("hi")["text"] == "v1\n"
+    assert rt.edit_tools([("build", "hi", V2, "hi", {"pack": "p"})], "user")["ok"] and rt.edit_tools([("remove", "hi")], "user")["ok"]
+    assert rt.undo()["ok"] and next(e for e in rt.tool_entries() if e["name"] == "hi")["pack"] == "p"
+    assert rt.undo()["ok"] and rt.undo()["ok"] and "pack" not in next(e for e in rt.tool_entries() if e["name"] == "hi")
+
+
+@real
+@pytest.mark.slow
+@pytest.mark.xdist_group("history")
+def test_a_typed_tas_and_a_persist_are_recorded_and_a_tool_typed_twice_comes_back(tmp_path):
+    with Runtime(str(tmp_path / "s")) as r:
+        start = [b"[]"]
+        _grow_typed(r, "t", V1.replace("hi", "t"))
+        assert [(c["who"], c["why"], c["tools"]) for c in r.history.changes()] == [("user", "ran tas", ["t"])]      # it was not recorded before
+        assert r.undo()["ok"] and "t" not in r.tools() and _bytes(r) == start      # takes back the tas, not what came before it
+        _grow_typed(r, "t", V1.replace("hi", "t"))
+        once = _bytes(r)
+        r.run("tas /tmp/t.s")                                                     # the same tool again: a dead copy
+        assert len(r.tool_entries()) == 2 and last(r) == 3
+        assert r.edit_tools([("remove", "t")])["ok"] and r.tool_entries() == []
+        assert r.undo()["ok"] and len(r.tool_entries()) == 2 and r.run("t")["text"] == "v1\n"      # "in the entries twice" does not block an undo
+        assert r.undo()["ok"] and _bytes(r) == once and r.undo()["ok"] and _bytes(r) == start and r.undo()["error"] == "no change to take back"
+        r.write_file("/p.txt", "hello")
+        before = _bytes(r)
+        assert "TMKW1" in r.run("persist /p.txt")["text"] and r.history.changes()[-1]["why"] == "ran persist"
+        assert r.undo()["ok"] and _bytes(r) == before and r.run("cat /p.txt")["text"] == "hello\n"      # the file is not lost
 
 
 @real
@@ -424,9 +491,9 @@ def test_a_kill_at_each_step_of_a_change_leaves_the_old_or_the_new_tools_and_the
         with pytest.raises(Killed):
             r.swap_tools(swap, by="brain:a", reason="evolved the tool hi")
         monkeypatch.undo()
-        assert H.History(r.state, ABI).changes()[-1]["pending"], target
+        assert H.History(r.state, ABI)._doc["pending"], target
         r = restart(r)
-        assert [c["n"] for c in r.history.changes()] == [1, 2] and r.history.newest() == 2, target     # it never happened
+        assert [c["n"] for c in r.history.changes()] == [1, 2] and last(r) == 2, target     # it never happened
         assert r.run("hi")["text"] == "v1\n" and _bytes(r)[0] == old[0] and not any("change 3" in n for n in r.notes)
 
     monkeypatch.setattr(Runtime, "_open", lambda self: (_ for _ in ()).throw(Killed("open")))   # everything in place, the engine not yet
@@ -434,24 +501,24 @@ def test_a_kill_at_each_step_of_a_change_leaves_the_old_or_the_new_tools_and_the
         r.swap_tools(swap, by="brain:a", reason="evolved the tool hi")
     monkeypatch.undo()
     r = restart(r)
-    assert r.run("hi")["text"] == "v2\n" and r.history.newest() == 3 and not r.history.get(3)["pending"]
+    assert r.run("hi")["text"] == "v2\n" and last(r) == 3 and r.history._doc["pending"] is None
     assert len(r.notes) == 1 and "change 3 was installed" in r.notes[0] and ":undo takes it back" in r.notes[0]
     assert r.undo()["ok"] and _bytes(r) == old                              # and the settled change is undone like any other
 
-    real_commit = H.History.commit                                           # everything done, the record not yet marked
-    monkeypatch.setattr(H.History, "commit", lambda self, n: (_ for _ in ()).throw(Killed("commit")))
+    real_finish = H.History.finish                                           # everything done, the record not yet marked
+    monkeypatch.setattr(H.History, "finish", lambda self, done: (_ for _ in ()).throw(Killed("finish")))
     with pytest.raises(Killed):
         r.swap_tools(swap, by="brain:a", reason="evolved the tool hi")
-    monkeypatch.setattr(H.History, "commit", real_commit)
+    monkeypatch.setattr(H.History, "finish", real_finish)
     r = restart(r)
-    assert r.run("hi")["text"] == "v2\n" and r.history.get(r.history.newest())["pending"] is False and "was installed" in r.notes[-1]
+    assert r.run("hi")["text"] == "v2\n" and last(r) == 4 and "change 4 was installed" in r.notes[-1]
 
     monkeypatch.setattr(Runtime, "_open", lambda self: (_ for _ in ()).throw(Killed("open")))   # an undo that is cut off after its files are in place
     with pytest.raises(Killed):
         r.undo()
     monkeypatch.undo()
     r = restart(r)
-    assert r.run("hi")["text"] == "v1\n" and _bytes(r) == old and r.notes == [] and r.history.newest() == 2 and r.history.get(5)["undone"]
+    assert r.run("hi")["text"] == "v1\n" and _bytes(r) == old and r.notes == [] and last(r) == 2 and r.history.changes()[3]["undone"]
 
     assert r.swap_tools(swap, by="brain:a", reason="evolved the tool hi")["ok"]
     kill_before("ext_tools.json")                                           # an undo that is cut off before its journal is: it never happened
@@ -459,7 +526,7 @@ def test_a_kill_at_each_step_of_a_change_leaves_the_old_or_the_new_tools_and_the
         r.undo()
     monkeypatch.undo()
     r = restart(r)
-    assert r.run("hi")["text"] == "v2\n" and not r.history.get(7)["undone"] and r.history.newest() == 7 and r.history.get(8) is None
+    assert r.run("hi")["text"] == "v2\n" and last(r) == 5 and not r.history.changes()[-1]["undone"]
     assert r.undo()["ok"] and _bytes(r) == old
     r.close()
 
@@ -467,10 +534,37 @@ def test_a_kill_at_each_step_of_a_change_leaves_the_old_or_the_new_tools_and_the
 @real
 @pytest.mark.slow
 @pytest.mark.xdist_group("history")
-def test_a_swap_that_fails_leaves_no_record_and_the_history_file_as_it_was(rt):
-    path = os.path.join(rt.state.path, H.NAME)
-    before, slots, changes = read(path), sorted(os.listdir(rt.state.slots)), rt.history.changes()
+def test_a_swap_that_fails_leaves_no_record_and_the_history_as_it_was(rt):
+    before, changes = H.History(rt.state, ABI)._doc, rt.history.changes()
     bad = [{"kind": "tas", "name": "zz", "frame": "not a frame", "source": "x"}]
-    assert not rt.swap_tools(bad)["ok"] and read(path) == before and rt.history.changes() == changes
+    assert not rt.swap_tools(bad)["ok"] and H.History(rt.state, ABI)._doc == before and rt.history.changes() == changes
     assert json.loads(read(os.path.join(rt.state.code_dir, "ext_tools.json"))) == [{**e, "generation": i} for i, e in enumerate(rt.tool_entries(), 1)]
-    assert sorted(os.listdir(rt.state.slots)) == slots
+
+
+@real
+@pytest.mark.slow
+@pytest.mark.xdist_group("history")
+def test_history_unwritable_a_swap_is_refused_and_a_build_goes_in_with_a_note(tmp_path, monkeypatch):
+    with Runtime(str(tmp_path / "s")) as r:
+        assert r.build("hi", V1)["ok"]
+        start = _bytes(r)
+
+        def full(doc, *a, **k):
+            raise OSError("disk full")
+        monkeypatch.setattr(r.history._file, "save", full)
+        got = r.edit_tools([("build", "hi", V2, "hi")])
+        assert not got["ok"] and "could not be written" in got["error"] and _bytes(r) == start and r.run("hi")["text"] == "v1\n"
+        assert r.build("keep", KEEP)["ok"] and r.run("keep")["text"] == "keep\n" and any("could not be written" in n and "keep" in n for n in r.notes)
+
+
+@real
+@pytest.mark.slow
+@pytest.mark.xdist_group("history")
+def test_a_damaged_history_is_set_aside_and_the_os_starts_with_its_tools(tmp_path):
+    st = str(tmp_path / "s")
+    with Runtime(st) as r:
+        assert r.build("hi", V1)["ok"]
+    write(os.path.join(st, H.NAME), b"garbage")
+    with Runtime(st) as r:
+        assert r.notes and r.run("hi")["text"] == "v1\n" and r.history.changes() == []
+        assert r.build("keep", KEEP)["ok"] and r.undo()["ok"] and r.tools() == {"hi"}

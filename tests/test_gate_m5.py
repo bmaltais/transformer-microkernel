@@ -478,7 +478,7 @@ def test_5_a_candidate_is_built_by_its_brain_with_the_usage_of_the_tool_it_repla
     ar.rt.entries[0]["usage"] = "lines FILE"
     assert ar.run("lines", EvoBrain("claude", fenced(GOOD))).promoted
     assert ("lines", "lines FILE", "brain:claude") in ar.w.authors and ("brain:claude", "evolved the tool lines") in ar.w.swaps
-    assert "took back change" in ar.ev.devolve("lines") and ar.w.swaps[-1] == ("user", "took back change 1: evolved the tool lines")
+    assert "took back change" in ar.ev.devolve("lines") and ar.w.swaps[-1] == ("user", "took back change 2: evolved the tool lines")
     assert ar.live()[0]["source"] == INCUMBENT
 
 
