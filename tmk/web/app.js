@@ -624,9 +624,13 @@ const TREE_ICONS = {
   trash: "M3 4.5h10 M6.5 4.5V3h3v1.5 M4.5 4.5l.7 9h5.6l.7-9 M7 7v4 M9 7v4", warning: "M8 2.5l6 10.5H2z M8 6.5v3 M8 11.2h.01",
 };
 
+// (an item with no icon gets an empty place of the same width when another one has an icon, so the labels line up: the tree has the class `icons`)
 function treeIcon(name) {
-  return TREE_ICONS[name] ? s("svg", { class: "ti", viewBox: "0 0 16 16", "aria-hidden": "true" },
-    s("path", { d: TREE_ICONS[name], fill: "none", stroke: "currentColor", "stroke-width": "1.4", "stroke-linecap": "round", "stroke-linejoin": "round" })) : null;
+  const d = TREE_ICONS[name];
+  const el = d ? s("svg", { class: "ti", viewBox: "0 0 16 16", "aria-hidden": "true" },
+    s("path", { d, fill: "none", stroke: "currentColor", "stroke-width": "1.4", "stroke-linecap": "round", "stroke-linejoin": "round" })) : h("span", { class: "ti none", "aria-hidden": "true" });
+  el.dataset.i = d ? name : "";
+  return el;
 }
 
 // tree: the items in sight as a flat list of rows (role treeitem, aria-level; there are no nested groups), one tab stop with the keys of the WAI-ARIA tree pattern: Up, Down,
@@ -644,7 +648,7 @@ function tree(b, onAct, label) {
   const make = () => {
     const row = h("div", { class: "tn", role: "treeitem", tabindex: "-1" }, h("span", { class: "tw", "aria-hidden": "true" },
       s("svg", { viewBox: "0 0 16 16" }, s("path", { d: "M6 4l4 4-4 4", fill: "none", stroke: "currentColor", "stroke-width": "1.6", "stroke-linecap": "round", "stroke-linejoin": "round" }))),
-    h("span", { class: "tl" }));
+    treeIcon(""), h("span", { class: "tl" }));
     return row;
   };
   const fill = (row, it, k) => {
@@ -657,8 +661,8 @@ function tree(b, onAct, label) {
     if (b.on_click) row.setAttribute("aria-selected", b.selected === k ? "true" : "false"); else row.removeAttribute("aria-selected");
     row.classList.toggle("sel", b.selected === k);
     row.classList.toggle("par", parent);
-    const ico = treeIcon(it.icon), old = row.querySelector(".ti");
-    if (!ico || !old || old.firstChild.getAttribute("d") !== ico.firstChild.getAttribute("d")) { if (old) old.remove(); if (ico) row.firstChild.after(ico); }
+    const slot = row.children[1], name = TREE_ICONS[it.icon] ? it.icon : "";
+    if (slot.dataset.i !== name) slot.replaceWith(treeIcon(name));
     const text = row.lastChild;
     if (text.textContent !== it.label) { text.textContent = it.label; row.title = it.label; }
     row.classList.toggle("click", !!primary(it));
@@ -684,6 +688,7 @@ function tree(b, onAct, label) {
   box._patch = (nb) => {
     b = nb;
     const settle = hold(), keys = new Map(nb.items.map((it, k) => [`${typeof it.id}:${it.id}`, k]));
+    box.classList.toggle("icons", nb.items.some((it) => TREE_ICONS[it.icon]));
     for (const [key, row] of byId) if (!keys.has(key)) { row.remove(); byId.delete(key); }      // (first: a row that stays is moved only when it is out of place, and a move drops its focus)
     let prev = null;
     nb.items.forEach((it, k) => {

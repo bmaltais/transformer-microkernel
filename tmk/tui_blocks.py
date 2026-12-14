@@ -559,22 +559,23 @@ class Tree(DataTable):
         self.ref, self.b, self.cap, self.roomy, self.rev_of, self.width, self.placed = ref, b, cap, False, lambda: None, 0, False
         self.fill(b)
 
-    def line(self, it, width, p=None):
+    def line(self, it, width, p=None, icons=False):
         """The text of an item: indent, arrow, icon, label, cut to `width` and padded to it, so that the cursor's bar covers the row."""
-        arrow = " " if "expanded" not in it else "▾" if it["expanded"] else "▸"
-        glyph = GLYPHS.get(it.get("icon"), "")
-        t = f"{'  ' * it.get('depth', 0)}{arrow} {glyph + ' ' if glyph else ''}{clean(it['label'])}"
-        text = Rows.cell(t, p) if p is not None else Text(t)
-        text.truncate(max(width, 1), overflow="ellipsis", pad=True)
-        return text
+        parent, glyph = "expanded" in it, GLYPHS.get(it.get("icon"), "")
+        t = f"{'▾' if it.get('expanded') else '▸'} " if parent else ""
+        t += f"{glyph + ' ' if glyph else '  ' if icons else ''}{clean(it['label'])}"      # (when another item has an icon, one with none leaves its place, so the labels line up)
+        text = Text.assemble("  " * it.get("depth", 0) + ("" if parent else "  "), Rows.cell(t, p) if p is not None else t)      # (a leaf has no arrow, and the indent and the arrow's place have no style: an underline would run in from the edge)
+        text.truncate(max(width, 1), overflow="ellipsis")
+        return Text.assemble(text, " " * (width - text.cell_len))
 
     def fill(self, b):
         self.width = self.scrollable_content_region.width if self.is_attached else 0
         self.clear(columns=True)
         self.add_column("", width=max(self.width, 1))
         p = Paint(getattr(self.app, "ink", None) if self.is_attached else None)
+        icons = any(it.get("icon") in GLYPHS for it in b["items"])
         for i, it in enumerate(b["items"]):
-            self.add_row(self.line(it, self.width, p if i == b.get("selected") else None), key=str(i))
+            self.add_row(self.line(it, self.width, p if i == b.get("selected") else None, icons), key=str(i))
         self.styles.height = min(len(b["items"]), self.cap) or 1
 
     def on_mount(self):

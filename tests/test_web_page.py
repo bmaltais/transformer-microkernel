@@ -1313,6 +1313,8 @@ def test_a_tree_in_a_narrow_left_pane_is_a_tree_with_levels_open_state_selection
     assert box["w"] < win["w"] / 2 and box["x"] <= win["x"] + 20
     ind = page.eval(f"[...document.querySelectorAll('.win[data-win={wid}] .tn')].slice(0, 3).map((r) => r.getBoundingClientRect().x + parseFloat(getComputedStyle(r).paddingLeft))")
     assert ind[0] < ind[1] < ind[2]                                          # the indent grows with the depth
+    label_x = page.eval(f"Object.fromEntries([...document.querySelectorAll('.win[data-win={wid}] .tn')].map((r) => [r.textContent, r.querySelector('.tl').getBoundingClientRect().x]))")
+    assert label_x["app"] == label_x["lib"] == label_x["f0"] and label_x["src"] < label_x["app"] < label_x["main"]      # an item with no icon keeps the place of one, as another has an icon
 
 
 def test_a_click_on_the_arrow_toggles_one_on_the_rest_of_the_row_acts_and_what_the_app_closes_leaves_the_page(site, page):

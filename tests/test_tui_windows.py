@@ -1012,8 +1012,11 @@ def test_a_tree_in_a_narrow_left_pane_draws_indent_arrows_icons_and_a_bar_that_c
             p = pane(app, "trees")
             tree = p.query_one(tui_blocks.Tree)
             await until(pilot, lambda: tree.scrollable_content_region.width > 5 and tree.get_row_at(0)[0].cell_len == tree.scrollable_content_region.width, "the rows at the width")
-            assert lines(tree)[:6] == ["▾ ■ src", "  ▾ ■ app", "      { main", "      ▪ util", "    lib", "    f0"], lines(tree)      # (an unknown icon draws none, a leaf has no arrow)
-            assert tree.cursor_row == 2 and tree.get_row_at(2)[0].style.bold          # the selected one: bold accent ink, and the cursor on it
+            assert lines(tree)[:6] == ["▾ ■ src", "  ▾ ■ app", "      { main", "      ▪ util", "      lib", "      f0"], lines(tree)      # (an unknown icon draws none, but its place is kept as another item has one; a leaf has no arrow)
+            def bold(i):
+                return any("bold" in str(sp.style) for sp in tree.get_row_at(i)[0].spans)
+            assert tree.cursor_row == 2 and bold(2) and not bold(3) and not bold(0)          # the selected one: bold accent ink (not its indent), and the cursor on it
+            assert all(sp.start >= 4 for sp in tree.get_row_at(2)[0].spans)          # (the indent of a depth 2 item is 4 cells: the ink starts after it, or an underline would run in from the edge)
             assert tree.region.width < p.region.width // 2 and tree.styles.height.value == 16      # a left pane of its own; 16 rows, then it scrolls itself
             assert all(tree.get_row_at(i)[0].cell_len == tree.scrollable_content_region.width for i in range(tree.row_count))      # the bar of the cursor covers the row
             assert tui_blocks.GLYPHS.keys() == set(ui_schema.TREE_ICONS) and all(cell_len(g) == 1 for g in tui_blocks.GLYPHS.values())

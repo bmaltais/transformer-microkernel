@@ -193,6 +193,7 @@ table.data tr.sel td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 .tn[aria-expanded="true"] .tw svg { transform: rotate(90deg); }
 .tn.par .tw:hover { color: var(--fg); }
 .ti { flex: none; width: 16px; height: 16px; color: var(--dim); }
+.tree:not(.icons) .ti.none { display: none; }
 .tl { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
 form.ui { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 10px; align-items: center; }
