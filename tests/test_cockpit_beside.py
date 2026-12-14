@@ -821,7 +821,7 @@ def test_a_cancel_while_only_an_app_reads_beside_a_waiting_turn_stops_the_turn_a
     ck, rt = mk(brain)
     turn = parked(ck, brain)
     reader = quiet_read(ck, rt)
-    assert ck.cancel() is True and not rt.cancelled.is_set()      # `Runtime.cancel` would abort the read: "it may use 2M kernel tokens"
+    assert ck.cancel() is True and not rt.cancelled.is_set()      # `Runtime.cancel` would abort the read: "it may use 4M kernel tokens"
     rt.apart_hold.set()
     reader.join(LIMIT)
     assert turn.end()["cancelled"] is True and rt.apart_calls == ["ls"]
