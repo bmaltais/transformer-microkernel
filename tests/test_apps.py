@@ -833,7 +833,7 @@ def test_sysmon_with_no_data_at_all_and_with_parts_missing():
     f = s.frame
     assert f["error"] is None and [b["type"] for b in f["blocks"]].count("meters") == 1          # no cores, no gpu: those blocks are left out
     assert f["blocks"][0]["text"] == "   up -" and s.of("display")[0]["text"] == "CPU -"
-    for k in range(5):
+    for _ in range(5):
         s.tick({})
         assert s.frame["error"] is None
     assert all(m["value"] is None for m in s.of("meters")[0]["items"]) and table_rows(s) == []

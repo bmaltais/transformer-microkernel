@@ -152,8 +152,8 @@ h2, #panel h3 { font-size: var(--fs-s); font-weight: 600; text-transform: upperc
 .buttons.cols10 { grid-template-columns: repeat(10, minmax(0, 1fr)); } .buttons.cols11 { grid-template-columns: repeat(11, minmax(0, 1fr)); }
 .buttons.cols12 { grid-template-columns: repeat(12, minmax(0, 1fr)); }
 .buttons > button { padding: 0.55em 0.4em; min-width: 0; overflow-wrap: anywhere; }
-.buttons.left { display: flex; flex-wrap: wrap; justify-content: flex-start; }
-.buttons.left > button { flex: none; max-width: 100%; padding: 0.55em 0.8em; }
+.buttons.left { display: flex; flex-wrap: wrap; justify-content: flex-start; gap: 2px; }
+.buttons.left > button { flex: none; max-width: 100%; padding: 0.45em 0.7em; }
 button[class*="tone-"] { border-color: var(--tone); }
 button.tone-accent, button.tone-ok, button.tone-warn, button.tone-err { background: var(--tone); color: var(--on-accent); }
 button.tone-dim { color: var(--dim); }

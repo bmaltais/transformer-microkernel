@@ -8,7 +8,9 @@ to the next, Ctrl+W closes, Esc goes back to the prompt (the Tui does that); the
 the arrows home end pageup pagedown, ctrl+x and printable characters) go to it. On a compact screen a window fills the main area.
 
 A frame updates the widgets of the pane in place by block id when the type is unchanged (tmk/tui_blocks.py), so the focus, the caret, a
-half typed field and the scroll position stay and nothing flickers. A frame the terminal cannot draw is `Desktop.fault`. Nothing here waits on
+half typed field and the scroll position stay and nothing flickers. An app's `pane` markers make columns: a `Column` for each marker (and one for the blocks before the first), in a `Flow` that lays its children out
+in rows of at most 12 spans. A widget stays in its column, and a column in the window, whatever the spans do or whichever columns are open (a span only restyles: `Pane.lay`),
+because a widget that changes parent is unmounted and loses its focus, caret and half typed text. A frame the terminal cannot draw is `Desktop.fault`. Nothing here waits on
 the kernel: `Outbox` runs the calls that can take time (events, open, close, fault) in order on one daemon thread. Geometry is the terminal's
 own, in cells, in memory only; a default size is the definition's pixels over a cell of 8 x 17."""
 

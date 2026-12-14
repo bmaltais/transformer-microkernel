@@ -22,7 +22,11 @@ Steps (at most 50 per event, `if` nested 5 deep): {"set": {var: value|"=expr"}} 
   "with" gives the handler's values.
   A step that fails changes nothing: the error shows in the window.
 Keys: one printable character ("7", "+", "/"), ctrl+x, or enter backspace delete tab space up down left right home end pageup pagedown.
-View: a list of blocks of ui_schema (not html), any value may be an expression; "show": "=expr" hides a block, "span": 1..12.
+View: a list of blocks of ui_schema (not html), any value may be an expression; "show": "=expr" hides a block, "span": 1..12 or an expression that gives such a whole number (else the app
+  cannot draw its frame). A block {"type": "pane", "span"?, "show"?} is a marker, not a block that draws: the blocks after it, up to the next marker, are its column (those before the first
+  marker are one full-width area). A marker whose "show" is false hides itself and its blocks, which are not evaluated; so the frame never holds a shut column, and a block's id is still its index
+  in the view (the front ends place the columns: tmk/tui_windows.py, tmk/web/desktop.js). The trial tries only what is on screen at first, so a handler that only a shut column reaches is checked
+  as one behind a block whose show is false is: by the definition (it exists, takes these values, the names are known), not run.
   {"each": "=list", "item": template} makes a list of the first 200 items: the template sees `it` and `i`. A text value that is a number or None is shown as text or "-".
   Callbacks are {"on": handler, "with": [values]}: in a button or buttons item the values are computed with the frame; in a table's on_row, on_select and
   on_open they see `row` (the cells), `i`, `now` and `id` (the row's id, or None); in a form's submit the field values by name. A client names a block id
@@ -932,7 +936,7 @@ class Instance:
         return out
 
     def _exec(self, h, args, fuel, attended=False, room=EFFECTS_MAX):
-        env = {**self.state, **self.data, "now": self._clock(), **dict(zip(h.get("args", []), args))}
+        env = {**self.state, **self.data, "now": self._clock(), **dict(zip(h.get("args", []), args, strict=False))}
         state, effects, left = dict(self.state), [], [STEPS_MAX]
 
         def slots(tpl, kind):

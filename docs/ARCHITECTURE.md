@@ -187,12 +187,20 @@ never mounted; `/sys/...` (history, scorecard) is rewritten every turn and stays
 The host knows how to run and draw *an* app, never *which* one: no app name appears in `tmk/*.py` or `tmk/web/`. An app is JSON data and the same
 evaluated frame goes to the terminal and to the browser.
 
+**Columns.** A window's `view` stays a flat list, and a block's id stays its index in it. A `pane` block is a marker: the blocks after it, up to the next marker, belong to its column (the blocks before the
+first marker form one full-width area; there is no end marker). `Instance._build` skips a marker whose `show` is false together with its blocks, without evaluating them, so a front end never hears of a shut column
+(a handler behind one is checked by the definition, as for a block whose `show` is false, and is not tried by the trial). A `span` is a number or an expression, and the frame carries the number. Columns stand
+in rows of at most 12 spans (a column that does not fit starts the next row); under the narrow limits (28 columns in the terminal, a 440 px window in the page) every column and every block stacks. A widget never
+changes parent when spans change or a column opens or closes, because a move would drop its focus, caret and scroll: the terminal has one `Column` per marker in a `Flow` (`tmk/tui_windows.py`; `FlowLayout` places
+children in rows by `styles.column_span`, which `Pane.lay` sets, so a span only restyles), the page one `div.pane` per marker in the window's grid (a 12 column grid of its own; the first one has the class `brk`
+to start below the blocks before it; its width is the custom property `--sp`), and `paint` in `tmk/web/desktop.js` keeps the nodes of each parent in order without moving the ones that are in place.
+
 | Module | Holds |
 |---|---|
 | `tmk/uiexpr.py` | the expression language of a definition: a subset of Python expressions parsed with `ast`, walked by our own evaluator (never `eval`), bounded in size, depth and steps, every failure one `ExprError` |
 | `tmk/apps.py` | `validate_app`, `trial` and `Instance` (state, events, frames, the effects it asks the host for: a quiet read, a visible turn, a request, `open`, `close`; the replies and failures of requests; the `at`, `every` and `when` triggers) of an app definition; the bundled apps of `packs/apps/*.json` (`sysmon`, `calc`, `telemetry`) |
 | `tmk/appspec.py` | a spec folder (`examples/apps/*`: commented TOML, permissions, `tests.spec`) compiled into that same definition and checked; `:app DIR` installs it, `python -m tmk.appspec DIR` only checks. The permissions are compared with `policy.check_line` and the profile before the install; a running line is judged by the gate as ever |
-| `tmk/ui_schema.py` | the blocks (`display`, `meters`, `buttons` next to the older ones) and the `on` callbacks that only an app frame may carry |
+| `tmk/ui_schema.py` | the blocks (`display`, `meters`, `buttons` next to the older ones) and the `on` callbacks that only an app frame may carry; `pane`, an app's marker for a column, and `variant`/`align` of `buttons` |
 | `tmk/uilayer.py`, `tmk/style.py`, `tmk/livelayer.py` | `ui.tmk` and `style.tmk` and the code they share: one change = copy, edit, validate, trial, commit, read back, compare; undo, quarantine, poll |
 | `tmk/sources.py` | the read-only data an app may bind: `host.*` through psutil (the GPU on its own thread) and `tmk.*` from the cockpit |
 | `tmk/desktop.py` | the windows, the clock, events in and frames out, shared by both frontends |

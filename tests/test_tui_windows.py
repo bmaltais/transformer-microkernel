@@ -1095,7 +1095,7 @@ def test_a_span_that_changes_and_a_column_that_closes_and_opens_keep_what_stays_
 
 
 
-TOOLBAR_APP = {"title": "Bar", "view": [{"type": "buttons", "variant": "flat", "align": "left", "items": [{"label": l, "on_click": {"on": "x"}} for l in ("Open", "Rename", "Delete", "A longer one")]},
+TOOLBAR_APP = {"title": "Bar", "view": [{"type": "buttons", "variant": "flat", "align": "left", "items": [{"label": name, "on_click": {"on": "x"}} for name in ("Open", "Rename", "Delete", "A longer one")]},
                                         {"type": "buttons", "columns": 2, "items": [{"label": "One", "on_click": {"on": "x"}}, {"label": "Two", "on_click": {"on": "x"}}]}],
                "on": {"x": {"do": []}}}
 

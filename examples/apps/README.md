@@ -240,6 +240,41 @@ in the terminal and in the browser.
 its left in the browser. The value is the id of the row (the first row with that id; the position of the row when every row is a plain list), `None` or an id nobody has selects nothing, and a list is an error.
 A number never matches `true`. In the terminal the cursor goes to the selected row when another one is selected. A table with no `selected` looks as it did before.
 
+## Columns and flat buttons
+
+A window can have columns, as a file manager has. A `pane` block is a marker: the blocks after it, up to the next `pane`, stack in that column, and `span` is its width out of 12.
+
+```toml
+[[view]]
+type = "text"                   # before the first pane: a full-width area, as always
+text = "Files"
+
+[[view]]
+type = "pane"
+span = 3                        # a column a quarter wide ...
+
+[[view]]
+type = "buttons"
+variant = "flat"                # no box until you point at a button or Tab to it: a toolbar or a list of places
+align = "left"                  # each button as wide as its label, from the left, wrapping when the column is full
+items = [ { label = "Home", on_click = { on = "go", with = ["home"] } } ]
+
+[[view]]
+type = "pane"
+span = '=9 if not preview else 6'   # a span may be an expression: a whole number from 1 to 12
+```
+
+- Columns stand side by side while their spans fit in 12; the one that does not fit starts a new row (a full-width status line under the columns is a `pane` with `span = 12`). There is no end marker.
+- `show = "=expr"` on a `pane` hides it and every block in it. Those blocks are not evaluated, so a hidden column costs nothing and may hold what would fail while it is shut (`=items[sel]` with nothing selected).
+  A pane that is shown but has nothing visible in it keeps its width, so the others do not jump.
+- A block's `span` inside a column counts within that column (a column is a 12-part row of its own). A narrow window (under 28 columns in the terminal, 440 px in the browser) puts everything in one column.
+- When a span changes or a column opens or closes, what stays keeps its focus, its caret, a half-typed field and its scroll.
+- A column does not scroll by itself (a table does). A block is still named by its place in `view` (a `pane` takes a place, and a click on one does nothing); a card (a drawn UI, not an app) refuses `pane`.
+- The trial tries what is on screen when the app opens. A handler that only a shut column reaches is checked as a handler behind `show = false` is: it must exist and take the right values, but it is not run. A
+  `tests.spec` line that clicks the button which opens the column draws it, so its faults fail that test.
+
+`variant = "flat"` and `align = "left"` are keys of `buttons` and work alone or together, in apps and in cards. Without them a `buttons` block is as before: a box each, the columns shared out.
+
 ## Permissions
 
 `[permissions]` in `app.toml` says what the app does outside its window, so a person can read it in one place:

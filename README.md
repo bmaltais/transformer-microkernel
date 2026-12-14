@@ -233,6 +233,10 @@ view, a little state and what each click or key does. Three ship with tmk-os and
 - **Tables:** a row of an app's table can be a list of cells or `{"id": ..., "cells": [...]}`: the id is never drawn, and a callback gets it as `id` (so it never parses text). `selected` (an
   id, or an index when the rows are plain lists) highlights a row in both frontends. `on_select` runs on one click (and Space), `on_open` on a double-click (and Enter); `on_row` runs on a
   double-click, or on one click with `"activate": "click"`. See [`examples/apps/books`](examples/apps/books).
+- **Columns and flat buttons:** a `{"type": "pane", "span": 3}` block in the `view` opens a column: the blocks after it, up to the next `pane`, stack in it, and columns stand side by side while their spans fit in 12
+  (the next one starts a new row past that; blocks before the first `pane` are one full-width area; every column stacks in a narrow window). `"show": "=expr"` on a `pane` hides it and its blocks,
+  which are not evaluated; a `span` (of a block or a pane) may be an expression that gives a whole number from 1 to 12. A `buttons` block takes `"variant": "flat"` (no box until hover or focus: a toolbar) and
+  `"align": "left"` (each button as wide as its label, packed from the left, wrapping). What stays on screen when a span changes or a column opens or closes keeps its focus, caret, typed text and scroll.
 - **Keys in the terminal:** click or Ctrl+N to focus a window, drag its title to move it, its bottom-right corner to resize it. While a window has
   the focus: Ctrl+Left and Ctrl+Right snap it to a half, Ctrl+Up maximizes, Ctrl+Down restores and then minimizes, Ctrl+T tiles every window,
   Ctrl+W closes it, Esc goes back to the prompt. The keys an app declares (the calculator takes digits, Enter and Backspace) go to it.

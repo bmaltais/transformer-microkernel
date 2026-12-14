@@ -1395,7 +1395,7 @@ def test_a_span_that_changes_and_a_column_that_closes_and_opens_keep_the_field_i
 
 
 TOOLBAR = {"title": "Bar", "on": {"x": {"do": []}},
-           "view": [{"type": "buttons", "variant": "flat", "align": "left", "items": [{"label": l, "on_click": {"on": "x"}} for l in ("Open", "Rename", "Delete")]},
+           "view": [{"type": "buttons", "variant": "flat", "align": "left", "items": [{"label": name, "on_click": {"on": "x"}} for name in ("Open", "Rename", "Delete")]},
                     {"type": "buttons", "columns": 2, "items": [{"label": "One", "on_click": {"on": "x"}}, {"label": "Two", "on_click": {"on": "x"}}]}]}
 
 
@@ -1406,7 +1406,8 @@ def test_flat_buttons_have_their_own_width_from_the_left_no_box_and_a_visible_fo
     page.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": scheme}])
     load(page, ui, 1100, 700)
     wid = opened(page, w, "bar")
-    style = lambda i, *props: page.eval(f"(() => {{ const s = getComputedStyle(document.querySelectorAll('.win[data-win={wid}] .wbody button')[{i}]); return {list(props)!r}.map((p) => s[p]); }})()")
+    def style(i, *props):
+        return page.eval(f"(() => {{ const s = getComputedStyle(document.querySelectorAll('.win[data-win={wid}] .wbody button')[{i}]); return {list(props)!r}.map((p) => s[p]); }})()")
     flat = page.eval(f"[...document.querySelectorAll('.win[data-win={wid}] .buttons')[0].children].map((b) => b.getBoundingClientRect().width)")
     boxed = page.eval(f"[...document.querySelectorAll('.win[data-win={wid}] .buttons')[1].children].map((b) => b.getBoundingClientRect().width)")
     assert max(flat) < 100 and flat[1] > flat[0] and boxed[0] > 150, (flat, boxed)                                  # a label's width each, against the shared out columns
