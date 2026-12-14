@@ -1,23 +1,24 @@
-"""The input bar: a Tiny C tool (layers/input_bar/) decides what the prompt offers while the user types: ghost text after the cursor, one hint, the order of
-Tab's candidates. It only chooses; it never writes a line. A taken ghost becomes a typed line with the user's full trust, so every answer is checked here
-with the parsers that Enter uses. The tool runs in an engine of its own (a scratch folder, removed at close) on its own thread: the typed text and the
-history reach it as a file in that engine's memory and are never written to disk. With the bar off, late or broken the prompt is as it was.
-`facts`, `kind` and `offer` are pure; `Bar` is the thread. No cockpit and no terminal in here but through `View` and `deliver`."""
+"""The input bar: a Tiny C tool (layers/input_bar/) chooses what the prompt offers while the user types: ghost text, one hint, the order of Tab's candidates. It never
+writes a line, and a taken ghost becomes a typed line with full trust, so each answer is checked here with the parsers Enter uses (`facts`, `kind` and `offer` are pure).
+The tool runs on a thread of its own in an engine of its own (a scratch folder, removed at close); what is typed reaches it as a file in that engine's memory, never on disk."""
 
 from __future__ import annotations
 
 import collections
 import itertools
+import os
+import queue
 import re
 import shutil
 import sys
 import tempfile
 import threading
-import time
 import tomllib
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
+
+import psutil
 
 from . import composer, dialect
 from .kernel import shell_segments
@@ -26,7 +27,7 @@ from .security import Trust
 from .uifiles import _File
 
 LAYER = Path(__file__).resolve().parent.parent / "layers" / "input_bar"
-DEBOUNCE = 0.03             # seconds after the last change of the text before the tool is asked
+DEBOUNCE = 0.02             # seconds after the last change of the text before the tool is asked (the design said 30 ms; with a build running that left no room under 60 ms)
 SWITCH = 0.0001             # seconds: Python's thread switch interval, 5 ms by default, which made a draw 127 ms while a build ran (a key to the ghost: 73 ms at 0.5 ms, 56 ms at this)
 START_WAIT = 1.0            # seconds before the engine is built: the screen first
 CLOSE_WAIT = 3.0            # seconds close() waits for the thread
@@ -40,8 +41,7 @@ FAILS = 3                   # failures in the last 20 draws that turn the bar of
 
 @dataclass(frozen=True)
 class View:
-    """What the bar may read of the cockpit for one text: the history, the candidates of Tab, the commands the kernel knows, the names of `:` commands (all,
-    and the harmless looks among them), what looks like a secret, and the usage of the typed command."""
+    """What the bar may read of the cockpit for one text: the history, Tab's candidates, the kernel's commands, the `:` commands (all, and the harmless looks), `secret`, the usage."""
     history: list
     cands: list
     known: frozenset
@@ -53,7 +53,7 @@ class View:
 
 @dataclass(frozen=True)
 class Offer:
-    """What may be shown for `text`: the whole line of the ghost, one hint, and the candidates in the order the tool chose ('' and () for none)."""
+    """What may be shown for `text`: the whole ghost line, one hint, Tab's candidates in the tool's order ('' and () for none)."""
     text: str
     ghost: str = ""
     hint: str = ""
@@ -116,7 +116,7 @@ def facts(text: str, view: View, kinds: dict):
     return "\n".join(out) + "\n"
 
 
-def offer(text: str, out: str, view: View, kinds: dict):
+def offer(text: str, out: str, view: View):
     """What the tool's output `out` lets the prompt show for `text`, as an Offer; None when it is not an answer at all (a word that is none of ghost, hint, tab,
     too much, two ghosts), which counts as a failure. Each part stands alone: one that fails a check is left out."""
     got = {"ghost": [], "hint": [], "tab": []}
@@ -150,42 +150,49 @@ class Bar:
     def __init__(self, cockpit, deliver, layer=LAYER):
         sys.setswitchinterval(SWITCH)
         self.cockpit, self.deliver, self.layer, self.rt, self.now, self.kinds = cockpit, deliver, layer, None, "", {}
-        self.cv, self.text, self.at, self.stop, self.fails = threading.Condition(), None, 0.0, False, collections.deque(maxlen=20)
+        self.q, self.stopped, self.fails = queue.SimpleQueue(), threading.Event(), collections.deque(maxlen=20)
         self.thread = threading.Thread(target=self.run, name="input-bar", daemon=True)
         self.thread.start()
 
     def ask(self, text: str):
-        with self.cv:
-            self.text, self.at = text, time.monotonic()
-            self.cv.notify()
+        self.q.put(text)
+
+    def stop(self):
+        self.stopped.set()
+        self.q.put(None)
 
     def close(self):
-        with self.cv:
-            self.stop = True
-            self.cv.notify()
+        self.stop()
         if self.rt is not None:
             self.rt.cancel()
         self.thread.join(CLOSE_WAIT)
 
+    def newest(self):
+        """The text that was typed last, once DEBOUNCE seconds passed with no change; None when the bar is closed."""
+        text = self.q.get()
+        while text is not None:
+            try:
+                text = self.q.get(timeout=DEBOUNCE)
+            except queue.Empty:
+                break
+        return text
+
     def run(self):
-        folder = tempfile.mkdtemp(prefix="tmk-bar-")
+        root = Path(os.environ.get("XDG_CACHE_HOME") or "~/.cache").expanduser() / "tmk-os"      # not /tmp: the weights are hard-linked, which needs their disk
+        root.mkdir(parents=True, exist_ok=True)
+        for old in root.glob("bar-*"):      # what a killed process left behind: a link that keeps old weights alive
+            if not psutil.pid_exists(int(old.name.split("-")[1])):
+                shutil.rmtree(old, ignore_errors=True)
+        folder = tempfile.mkdtemp(prefix=f"bar-{os.getpid()}-", dir=root)
         try:
-            with self.cv:
-                self.cv.wait_for(lambda: self.stop, START_WAIT)
-            if not self.stop:
+            if not self.stopped.wait(START_WAIT):      # the screen first
                 self.open(folder)
-            while not self.stop:
-                with self.cv:
-                    self.cv.wait_for(lambda: self.stop or self.text is not None)
-                    while not self.stop and (left := self.at + DEBOUNCE - time.monotonic()) > 0:
-                        self.cv.wait(left)
-                    text, self.text = self.text, None
-                if not self.stop:
+                while (text := self.newest()) is not None:
                     self.draw(text)
         except Exception as e:   # noqa: BLE001 - the bar is a convenience: broken, it is off, and the prompt is as it was
             self.deliver(f"input bar off: {type(e).__name__}: {e}")
         finally:
-            self.stop = True
+            self.stopped.set()
             if self.rt is not None:
                 self.rt.close()
             shutil.rmtree(folder, ignore_errors=True)
@@ -193,12 +200,8 @@ class Bar:
     def open(self, folder):
         layer = tomllib.loads((self.layer / "layer.toml").read_text())
         rt = self.rt = Runtime(folder)
-        if self.stop:
-            return
-        built = rt.build(layer["name"], (self.layer / layer["source"]).read_text(), layer["usage"], by="host")
-        if self.stop:
-            return
-        if not built["ok"] or any(e.get("web") for e in rt.tool_entries()):      # a tool that web text shaped never runs as the bar
+        built = {} if self.stopped.is_set() else rt.build(layer["name"], (self.layer / layer["source"]).read_text(), layer["usage"], by="host")
+        if built and (not built["ok"] or any(e.get("web") for e in rt.tool_entries())):      # a tool that web text shaped never runs as the bar
             raise RuntimeError(f"the tool does not build: {built.get('error')}")
         rt.mount("/sys/bar", lambda vfs: _File(vfs, lambda: (self.now, Trust.KEYBOARD), lambda *_: None))
         self.name = layer["name"]
@@ -210,14 +213,14 @@ class Bar:
             if self.now is None:
                 return
             got = self.rt.run_apart(f"{self.name} /sys/bar", LIMIT, "read")
-            result = offer(text, got["text"], view, self.kinds) if got["ok"] else None
+            result = offer(text, got["text"], view) if got["ok"] else None
         except Exception:   # noqa: BLE001 - one bad draw is a failure, not the end
             result = None
-        if self.stop:
+        if self.stopped.is_set():
             return
         self.fails.append(result is None)
         if sum(self.fails) >= FAILS:
+            self.stop()
             self.deliver("input bar off for this session: it failed too often; the prompt is as it was")
-            self.stop = True
-        elif result and self.text is None:
+        elif result and self.q.empty():
             self.deliver(result)

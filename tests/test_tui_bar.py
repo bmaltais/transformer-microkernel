@@ -3,7 +3,6 @@ tested in test_bar.py); one test at the end runs the real thread and tool on the
 import os
 import statistics
 import sys
-import tempfile
 import threading
 import time
 from typing import ClassVar
@@ -272,7 +271,7 @@ class Real(FakeCockpit):
 def test_a_key_to_the_ghost_through_the_real_thread_and_tool(monkeypatch, tmp_path):
     """The numbers of the design (median under 60 ms) are measured by hand with a build running; this checks they are not off by orders of magnitude."""
     monkeypatch.undo()
-    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
     monkeypatch.setattr(bar, "START_WAIT", 0)
 
     async def go():
@@ -289,5 +288,5 @@ def test_a_key_to_the_ghost_through_the_real_thread_and_tool(monkeypatch, tmp_pa
                 ts.append(time.perf_counter() - t0)
             assert p.suggestion.startswith("ir") and statistics.median(ts) < 0.15, ts
             threads = [t for t in threading.enumerate() if t.name == "input-bar"]
-        assert threads and not [t for t in threading.enumerate() if t.name == "input-bar" and t.is_alive()] and not list(tmp_path.iterdir())
+        assert threads and not [t for t in threading.enumerate() if t.name == "input-bar" and t.is_alive()] and not list((tmp_path / "tmk-os").iterdir())
     run(go())

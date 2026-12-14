@@ -88,12 +88,12 @@ def test_facts_are_none_for_a_text_the_tool_must_not_see():
 
 def test_a_ghost_is_a_line_of_the_history_or_a_candidate_completed_and_nothing_else():
     v = view([*HIST, "ls /h"], cands=["/home/"])
-    assert bar.offer("ls /h", "ghost ls /home\n", v, {}).ghost == "ls /home"
-    assert bar.offer("cat /ho", "ghost cat /home/\n", v, {}).ghost == "cat /home/"                  # a candidate of the host, put in the last word
+    assert bar.offer("ls /h", "ghost ls /home\n", v).ghost == "ls /home"
+    assert bar.offer("cat /ho", "ghost cat /home/\n", v).ghost == "cat /home/"                  # a candidate of the host, put in the last word
     for bad in ("ghost ls /hub",                       # made up
                 "ghost ls /home; rm -rf /notes",       # the tail is made up too
                 "ghost ls /h", "ghost ls", "ghost cat /home/a"):       # not longer than the text, not an extension of it
-        assert bar.offer("ls /h", bad + "\n", v, {}).ghost == ""
+        assert bar.offer("ls /h", bad + "\n", v).ghost == ""
 
 
 @pytest.mark.parametrize("text,out", [
@@ -102,15 +102,15 @@ def test_a_ghost_is_a_line_of_the_history_or_a_candidate_completed_and_nothing_e
     ("my pass", "ghost my password is hunter2"), ("ls /", "ghost ls /\u202etxt"), ("ls /", "ghost ls  /home"),
 ])
 def test_a_ghost_that_is_in_the_history_still_has_to_pass_the_rules_of_a_line(text, out):
-    assert bar.offer(text, out + "\n", view(cands=["rm", "tas"]), {}).ghost == ""
+    assert bar.offer(text, out + "\n", view(cands=["rm", "tas"])).ghost == ""
 
 
 def test_a_candidate_is_no_way_round_the_rules():
-    assert bar.offer("r", "ghost rm\n", view(cands=["rm"]), {}).ghost == "" and bar.offer(":ap", "ghost :approve\n", view(cands=[":approve"]), {}).ghost == ""
+    assert bar.offer("r", "ghost rm\n", view(cands=["rm"])).ghost == "" and bar.offer(":ap", "ghost :approve\n", view(cands=[":approve"])).ghost == ""
 
 
 def test_a_hint_is_clean_and_names_no_deciding_command_the_user_did_not_type():
-    ok = lambda text, hint: bar.offer(text, f"hint {hint}\n", view(), {}).hint    
+    ok = lambda text, hint: bar.offer(text, f"hint {hint}\n", view()).hint    
     assert ok("grep", "grep hello FILE") == "grep hello FILE" and ok(":st", "type :stats or :help") == "type :stats or :help"
     assert ok("ls", "now type :approve") == "" and ok("ls", "type : trust /x to go on") == "" and ok("ls", "try :bar off") == ""
     assert ok(":approve", "run what was held: :approve") == "run what was held: :approve"      # typed by the user: it only says what they know
@@ -118,18 +118,18 @@ def test_a_hint_is_clean_and_names_no_deciding_command_the_user_did_not_type():
 
 
 def test_the_order_of_tab_holds_only_the_hosts_candidates_once():
-    o = bar.offer("cat /h", "tab /evil\ntab /home/\ntab /hub/\ntab /home/\n", view(cands=["/home/", "/hub/", "/home/a"]), {})
+    o = bar.offer("cat /h", "tab /evil\ntab /home/\ntab /hub/\ntab /home/\n", view(cands=["/home/", "/hub/", "/home/a"]))
     assert o.tab == ("/home/", "/hub/")
 
 
 @pytest.mark.parametrize("out", ["hello\n", "Ghost ls /home\n", "ghost ls /home\nghost ls /last\n", "hint a\nhint b\n", "ghost ls /home\nrun rm /x\n", "x" * (bar.OUT_MAX + 1),
                                  "ghost ls /home\n" * 200])
 def test_garbage_and_too_much_are_no_answer_at_all(out):
-    assert bar.offer("ls /h", out, view(), {}) is None
+    assert bar.offer("ls /h", out, view()) is None
 
 
 def test_nothing_is_an_answer_that_offers_nothing():
-    assert bar.offer("ls /h", "", view(), {}) == bar.Offer("ls /h") and bar.offer("ls /h", "\n", view(), {}) == bar.Offer("ls /h")
+    assert bar.offer("ls /h", "", view()) == bar.Offer("ls /h") and bar.offer("ls /h", "\n", view()) == bar.Offer("ls /h")
 
 
 # ---- the cockpit's side -------------------------------------------------------------------------------------------------------------
@@ -184,7 +184,7 @@ class Stub:
 def engine():
     """One bar on its own thread and engine for the whole file; the scratch folders go under a folder of the test."""
     with pytest.MonkeyPatch.context() as mp, tempfile.TemporaryDirectory() as tmp:
-        mp.setattr(tempfile, "tempdir", tmp)
+        mp.setenv("XDG_CACHE_HOME", tmp)
         mp.setattr(bar, "START_WAIT", 0)
         got, stub = queue.Queue(), Stub()
         b = bar.Bar(stub, got.put)
@@ -231,7 +231,7 @@ def test_the_tool_sees_the_typed_text_in_memory_only(engine):
     b, got, _, tmp = engine
     marker = "zqmarkerxq"
     draw(b, got, f"echo {marker}")
-    folders = glob.glob(os.path.join(tmp, "tmk-bar-*"))
+    folders = glob.glob(os.path.join(tmp, "tmk-os", "bar-*"))
     assert len(folders) == 1
     files = [os.path.join(d, f) for d, _, fs in os.walk(folders[0]) for f in fs]
     assert files and not [f for f in files if marker.encode() in pathlib.Path(f).read_bytes()]
@@ -239,7 +239,7 @@ def test_the_tool_sees_the_typed_text_in_memory_only(engine):
 
 
 def test_closing_leaves_no_thread_and_no_folder(tmp_path, monkeypatch):
-    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
     monkeypatch.setattr(bar, "START_WAIT", 0)
     before = set(threading.enumerate())
     for wait in (0, 0.4):                    # closed while the engine starts, and a moment later
@@ -247,15 +247,25 @@ def test_closing_leaves_no_thread_and_no_folder(tmp_path, monkeypatch):
         time.sleep(wait)
         t0 = time.monotonic()
         b.close()
-        assert not b.thread.is_alive() and not list(tmp_path.iterdir()) and time.monotonic() - t0 < bar.CLOSE_WAIT
+        assert not b.thread.is_alive() and not list((tmp_path / "tmk-os").iterdir()) and time.monotonic() - t0 < bar.CLOSE_WAIT
     assert not [t for t in set(threading.enumerate()) - before if t.name == "input-bar"]
 
 
 def test_the_screen_comes_first(tmp_path, monkeypatch):
     """Nothing is built before START_WAIT; a close in that time ends the thread at once."""
-    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
     monkeypatch.setattr(bar, "START_WAIT", 1.0)
     b = bar.Bar(Stub(), lambda o: None)
     t0 = time.monotonic()
     b.close()
-    assert time.monotonic() - t0 < 0.5 and b.rt is None and not list(tmp_path.iterdir())
+    assert time.monotonic() - t0 < 0.5 and b.rt is None and not list((tmp_path / "tmk-os").iterdir())
+
+
+def test_a_folder_that_a_killed_process_left_is_removed_at_the_next_start(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    root = tmp_path / "tmk-os"
+    (root / "bar-999999999-x").mkdir(parents=True)
+    (root / f"bar-{os.getpid()}-x").mkdir()      # a process that is alive keeps its folder
+    b = bar.Bar(Stub(), lambda o: None)
+    b.close()
+    assert sorted(p.name for p in root.iterdir()) == [f"bar-{os.getpid()}-x"]

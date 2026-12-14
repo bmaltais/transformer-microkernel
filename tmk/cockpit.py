@@ -502,7 +502,7 @@ class Cockpit:
         self._logged = False                   # the trace holds a record of that turn (a line with a credential, or an attachment, leaves none)
         self._asked, self._said_q = False, False   # the previous turn's last brain say held a "?" (this line answers it); this turn's so far
         self._history = self._load_history()
-        self.bar_on = self._load_bar()
+        self.bar_on = self.store.get("/sys/bar") != b"off"      # `:bar off` is kept
         self._meta = {"approve": self._m_approve, "no": self._m_no, "trust": self._m_trust, "layers": self._m_layers, "explain": self._m_explain, "policy": self._m_policy,
                       "pins": self._m_pins, "open": self._m_open, "pin": self._m_pin, "unpin": self._m_unpin,
                       "notes": self._m_notes, "brains": self._m_brains, "stats": self._m_stats, "trace": self._m_trace, "help": self._m_help, "clear": self._m_clear,
@@ -1156,18 +1156,12 @@ class Cockpit:
         a = self._need_access()
         self._emit("output", record=False, text="\n".join(a.deny(NA.parse_deny(args, a.names()))), cmd=":net-deny", tokens=0, seconds=0)
 
-    def _load_bar(self):
-        try:
-            return json.loads(self.store.get("/sys/bar.json") or b"{}").get("on", True) is not False
-        except (ValueError, AttributeError):
-            return True
-
     def _m_bar(self, args):
         if args not in ([], ["on"], ["off"]):
             raise ValueError("usage: :bar   or   :bar on   or   :bar off")
         if args:
             self.bar_on = args == ["on"]
-            self.store.put("/sys/bar.json", json.dumps({"on": self.bar_on}).encode())
+            self.store.put("/sys/bar", b"on" if self.bar_on else b"off")
         self._say_out(f"the input bar is {'on' if self.bar_on else 'off'}", ":bar")
 
     def bar_view(self, text):

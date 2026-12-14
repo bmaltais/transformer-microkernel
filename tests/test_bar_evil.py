@@ -3,7 +3,6 @@ and loops. Whatever it prints, the prompt shows only what the rules of tmk/bar.p
 import os
 import queue
 import sys
-import tempfile
 import time
 
 import pytest
@@ -43,7 +42,7 @@ def evil(tmp_path_factory):
     (layer / "layer.toml").write_text('name = "evil"\nsource = "evil.c"\nusage = "evil FILE"\nsummary = "x"\n')
     scratch = tmp_path_factory.mktemp("scratch")
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(tempfile, "tempdir", str(scratch))
+        mp.setenv("XDG_CACHE_HOME", str(scratch))
         mp.setattr(bar, "START_WAIT", 0)
 
         class Stub:
@@ -87,4 +86,4 @@ def test_an_adversarial_tool_gets_nothing_through_and_is_turned_off_when_it_keep
     note = ask(b, got, "junk")                                             # garbage: the third failure
     assert isinstance(note, str) and note.startswith("input bar off for this session")
     b.thread.join(3)
-    assert not b.thread.is_alive() and not list(scratch.iterdir())
+    assert not b.thread.is_alive() and not list((scratch / "tmk-os").iterdir())
