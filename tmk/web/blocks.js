@@ -714,4 +714,18 @@ function chart(b, opt = {}) {
   return wrap;
 }
 
-export { app, block, buttons, chart, compactFmt, fillLast, form, fullFmt, h, inOrder, numFmt, pane, paintFrame, s, sendEvent, span, table, tree };
+// The key an app is sent for a keydown: one of its names (apps.py KEY), or "" for a chord the page keeps. Both pages use it.
+const NAMED = { Enter: "enter", Backspace: "backspace", Delete: "delete", Tab: "tab", " ": "space", ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right",
+  Home: "home", End: "end", PageUp: "pageup", PageDown: "pagedown" };
+
+function keyName(e) {
+  const k = e.key;
+  if (e.ctrlKey && !e.altKey && !e.metaKey) return k.length === 1 && /[a-z]/i.test(k) ? `ctrl+${k.toLowerCase()}` : "";
+  if (e.ctrlKey || e.altKey || e.metaKey) return "";
+  return NAMED[k] || (k.length === 1 && k > " " && k <= "~" ? k : "");
+}
+
+/** A field that takes the keys itself. */
+const typing = (n) => !!n && (/^(INPUT|TEXTAREA|SELECT)$/.test(n.tagName) || n.isContentEditable);
+
+export { app, block, buttons, chart, compactFmt, fillLast, form, fullFmt, h, inOrder, keyName, numFmt, pane, paintFrame, s, sendEvent, span, table, tree, typing };

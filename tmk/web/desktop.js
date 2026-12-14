@@ -851,18 +851,7 @@ const desk = (() => {
   }
 
   // ---- keys -------------------------------------------------------------------------------------------------------------------------------
-  const NAMED = { Enter: "enter", Backspace: "backspace", Delete: "delete", Tab: "tab", " ": "space", ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right",
-    Home: "home", End: "end", PageUp: "pageup", PageDown: "pagedown" };
   const CHORD = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down", Digit1: "tl", Digit2: "tr", Digit3: "bl", Digit4: "br" };
-
-  function keyName(e) {
-    const k = e.key;
-    if (e.ctrlKey && !e.altKey && !e.metaKey) return k.length === 1 && /[a-z]/i.test(k) ? `ctrl+${k.toLowerCase()}` : "";
-    if (e.ctrlKey || e.altKey || e.metaKey) return "";
-    return NAMED[k] || (k.length === 1 && k > " " && k <= "~" ? k : "");
-  }
-
-  const typing = (n) => !!n && (/^(INPUT|TEXTAREA|SELECT)$/.test(n.tagName) || n.isContentEditable);
 
   // Ctrl+Alt+...: the window chords of the design (never with AltGr, which types characters on many keyboards).
   function chord(e) {
