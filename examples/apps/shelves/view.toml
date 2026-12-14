@@ -10,15 +10,15 @@ items = [
   { label = "Deselect", on_click = { on = "deselect" } },
 ]
 
-# The shelves. The app keeps the whole list and which are open; the window leaves out the shelves under a shut one. `expanded` makes a shelf a
-# parent (a leaf has none), and the item's id is the shelf's. A callback gets `id`, and `selected` is an id too.
+# The shelves. The app keeps the whole list and the ids of the open ones; the window leaves out what lies in a shut shelf. `expanded` makes a shelf a parent
+# (a shelf without `group` gives None: a leaf).
 [[view]]
 type = "pane"
 span = 3
 
 [[view]]
 type = "tree"
-items = { each = "=shelves", item = { id = "=i + 1", label = "=it.name", depth = "=it.depth", icon = '="folder-open" if opened[i] else "folder"', expanded = '=opened[i] if it.size > 0 else None' } }
+items = { each = "=shelves", item = { id = "=it.id", label = "=it.name", depth = "=len(it.path)", icon = '="folder-open" if contains(opened, it.id) else "folder"', expanded = "=contains(opened, it.id) if it.group else None" } }
 selected = "=sel"
 on_click = { on = "pick", with = [ "=id" ] }
 on_toggle = { on = "toggle", with = [ "=id" ] }
@@ -31,12 +31,12 @@ span = '=6 if preview else 9'
 [[view]]
 type = "table"
 columns = [ "Title", "Author" ]
-rows = { each = "=shelves[sel - 1].books", item = { id = "=i + 101", cells = [ "=it.title", "=it.author" ] } }
+rows = { each = '=find(shelves, "id", sel).books', item = { id = "=it.id", cells = [ "=it.title", "=it.author" ] } }
 selected = "=book"
 on_select = { on = "choose", with = [ "=id" ] }
 on_open = { on = "look", with = [ "=id" ] }
 
-# The preview. A column that is not shown costs nothing: what is in it is not worked out, so `books[book - 101]` may be written where no book is selected.
+# The preview. A column that is not shown is not worked out, and `find` gives None for no book, so these need no check of their own.
 [[view]]
 type = "pane"
 span = 3
@@ -44,20 +44,20 @@ show = "=preview"
 
 [[view]]
 type = "display"
-text = "=shelves[sel - 1].books[book - 101].title"
-sub = '=shelves[sel - 1].books[book - 101].author + ", " + str(shelves[sel - 1].books[book - 101].year)'
-show = "=book > 0"
+text = '=find(find(shelves, "id", sel).books, "id", book).title'
+sub = '=find(find(shelves, "id", sel).books, "id", book).author + ", " + str(find(find(shelves, "id", sel).books, "id", book).year)'
+show = "=book"
 
 [[view]]
 type = "text"
-text = "=shelves[sel - 1].books[book - 101].note"
-show = "=book > 0"
+text = '=find(find(shelves, "id", sel).books, "id", book).note'
+show = "=book"
 
 [[view]]
 type = "text"
 text = "Select a book to preview it."
 tone = "dim"
-show = "=book == 0"
+show = "=not book"
 
 [[view]]
 type = "pane"
@@ -65,4 +65,4 @@ span = 12
 
 [[view]]
 type = "text"
-text = '=shelves[sel - 1].name + ": " + str(len(shelves[sel - 1].books)) + " books" + (", " + shelves[sel - 1].books[book - 101].title + " selected" if book > 0 else "")'
+text = '=find(shelves, "id", sel).name + ": " + str(len(find(shelves, "id", sel).books)) + " books" + (", " + find(find(shelves, "id", sel).books, "id", book).title + " selected" if book else "")'

@@ -1,83 +1,86 @@
 # The library. The tree and the table are drawn from this: nothing here is read from a file or the network.
 #
-# A shelf's id is its place in the list, from 1 (the tree never draws it, a click names the shelf by it). `depth` is how far in it sits, `size` how many shelves lie under it
-# (the ones that follow it and are deeper), `opened` says for each shelf whether its shelves show. A book's id is 101 and up, in the order of its shelf: no shelf has an id that a book has, so `{click 2}` in tests.spec names one block.
+# Every shelf and every book has an id of its own: plain text, which a click, a test and the app's state all use. `path` lists the shelves a shelf lies in, outermost
+# first (so its depth is how long that is); `group` makes a shelf a parent, which can open and close. `opened` is the ids of the open shelves.
 
 [state]
-sel = 2                                   # the selected shelf (an id)
-book = 0                                   # the selected book of that shelf (0: none; the first book of a shelf is 101)
+sel = "novels"                            # the selected shelf (an id)
+book = ""                                 # the selected book of that shelf (an id; "" is none)
 preview = false                           # the preview column is open
-opened = [ true, false, false, false, false, false, false, false ]
+opened = [ "fiction" ]
 
 [[state.shelves]]
+id = "fiction"
 name = "Fiction"
-depth = 0
-size = 2
+group = true
+path = [ ]
 books = [
-  { title = "Ficciones", author = "Jorge Luis Borges", year = 1944, note = "Short stories of libraries, mirrors and labyrinths." },
-  { title = "The Aleph", author = "Jorge Luis Borges", year = 1949, note = "More stories; the title one holds every point of the universe." },
+  { id = "ficciones", title = "Ficciones", author = "Jorge Luis Borges", year = 1944, note = "Short stories of libraries, mirrors and labyrinths." },
+  { id = "aleph", title = "The Aleph", author = "Jorge Luis Borges", year = 1949, note = "More stories; the title one holds every point of the universe." },
 ]
 
 [[state.shelves]]
+id = "novels"
 name = "Novels"
-depth = 1
-size = 0
+path = [ "fiction" ]
 books = [
-  { title = "Dune", author = "Frank Herbert", year = 1965, note = "A desert planet, a spice and a prophecy." },
-  { title = "Kindred", author = "Octavia Butler", year = 1979, note = "A woman is pulled back to a plantation in the antebellum South." },
-  { title = "Solaris", author = "Stanislaw Lem", year = 1961, note = "A living ocean that answers back." },
+  { id = "dune", title = "Dune", author = "Frank Herbert", year = 1965, note = "A desert planet, a spice and a prophecy." },
+  { id = "kindred", title = "Kindred", author = "Octavia Butler", year = 1979, note = "A woman is pulled back to a plantation in the antebellum South." },
+  { id = "solaris", title = "Solaris", author = "Stanislaw Lem", year = 1961, note = "A living ocean that answers back." },
 ]
 
 [[state.shelves]]
+id = "poetry"
 name = "Poetry"
-depth = 1
-size = 0
+path = [ "fiction" ]
 books = [
-  { title = "Leaves of Grass", author = "Walt Whitman", year = 1855, note = "One book of poems that its author kept rewriting." },
-  { title = "Ariel", author = "Sylvia Plath", year = 1965, note = "Poems from the last months of her life." },
+  { id = "leaves", title = "Leaves of Grass", author = "Walt Whitman", year = 1855, note = "One book of poems that its author kept rewriting." },
+  { id = "ariel", title = "Ariel", author = "Sylvia Plath", year = 1965, note = "Poems from the last months of her life." },
 ]
 
 [[state.shelves]]
+id = "science"
 name = "Science"
-depth = 0
-size = 4
+group = true
+path = [ ]
 books = [
-  { title = "The Selfish Gene", author = "Richard Dawkins", year = 1976, note = "Evolution seen from the genes' side." },
-  { title = "Cosmos", author = "Carl Sagan", year = 1980, note = "A tour of the universe, from atoms to galaxies." },
+  { id = "gene", title = "The Selfish Gene", author = "Richard Dawkins", year = 1976, note = "Evolution seen from the genes' side." },
+  { id = "cosmos", title = "Cosmos", author = "Carl Sagan", year = 1980, note = "A tour of the universe, from atoms to galaxies." },
 ]
 
 [[state.shelves]]
+id = "physics"
 name = "Physics"
-depth = 1
-size = 1
+group = true
+path = [ "science" ]
 books = [
-  { title = "Six Easy Pieces", author = "Richard Feynman", year = 1994, note = "Six lectures chosen for readers who are not physicists." },
-  { title = "The Feynman Lectures", author = "Richard Feynman", year = 1964, note = "An introductory course in physics, from motion to quantum behaviour." },
+  { id = "pieces", title = "Six Easy Pieces", author = "Richard Feynman", year = 1994, note = "Six lectures chosen for readers who are not physicists." },
+  { id = "lectures", title = "The Feynman Lectures", author = "Richard Feynman", year = 1964, note = "An introductory course in physics, from motion to quantum behaviour." },
 ]
 
 [[state.shelves]]
+id = "quantum"
 name = "Quantum"
-depth = 2
-size = 0
+path = [ "science", "physics" ]
 books = [
-  { title = "QED", author = "Richard Feynman", year = 1985, note = "Light and matter explained with arrows and no equations." },
-  { title = "The Quantum Universe", author = "Brian Cox", year = 2011, note = "The theory behind the everyday world." },
+  { id = "qed", title = "QED", author = "Richard Feynman", year = 1985, note = "Light and matter explained with arrows and no equations." },
+  { id = "universe", title = "The Quantum Universe", author = "Brian Cox", year = 2011, note = "The theory behind the everyday world." },
 ]
 
 [[state.shelves]]
+id = "biology"
 name = "Biology"
-depth = 1
-size = 0
+path = [ "science" ]
 books = [
-  { title = "The Double Helix", author = "James Watson", year = 1968, note = "The discovery of the structure of DNA, told by one of its finders." },
-  { title = "Silent Spring", author = "Rachel Carson", year = 1962, note = "How pesticides travel through a food chain." },
+  { id = "helix", title = "The Double Helix", author = "James Watson", year = 1968, note = "The discovery of the structure of DNA, told by one of its finders." },
+  { id = "spring", title = "Silent Spring", author = "Rachel Carson", year = 1962, note = "How pesticides travel through a food chain." },
 ]
 
 [[state.shelves]]
+id = "reference"
 name = "Reference"
-depth = 0
-size = 0
+path = [ ]
 books = [
-  { title = "The Elements of Style", author = "Strunk and White", year = 1959, note = "A short guide to plain English." },
-  { title = "Roget's Thesaurus", author = "Peter Mark Roget", year = 1852, note = "Words grouped by idea, not by letter." },
+  { id = "style", title = "The Elements of Style", author = "Strunk and White", year = 1959, note = "A short guide to plain English." },
+  { id = "roget", title = "Roget's Thesaurus", author = "Peter Mark Roget", year = 1852, note = "Words grouped by idea, not by letter." },
 ]

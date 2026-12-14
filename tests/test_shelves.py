@@ -70,7 +70,7 @@ def test_the_page_draws_shelves_and_a_person_opens_selects_previews_and_closes(s
     page.click_on(f"{win} .tn:nth-child(5) .tw")                     # the arrow of Physics
     page.wait(f"document.querySelectorAll('{win} .tn').length === 8", what="Physics open")
     page.click_on(f"{win} .tn:nth-child(6) .tl")                     # the name Quantum
-    state_is(w, wid, "Quantum selected", lambda s: s["sel"] == 6)
+    state_is(w, wid, "Quantum selected", lambda s: s["sel"] == "quantum")
     page.wait(f"document.querySelector('{win} .tn.sel .tl').textContent === 'Quantum'", what="Quantum selected")
     assert rows(page, wid) == ["QED", "The Quantum Universe"] and status(page, wid) == "Quantum: 2 books"
     pic(page, "web-2-nested")
@@ -87,7 +87,7 @@ def test_the_page_draws_shelves_and_a_person_opens_selects_previews_and_closes(s
 
     page.click_on(f"{win} .tn:nth-child(4) .tw")                     # shut Science, with Quantum selected inside it
     page.wait(f"document.querySelectorAll('{win} .tn').length === 5", what="Science shut")
-    state_is(w, wid, "Science selected", lambda s: s["sel"] == 4 and s["book"] == 0)
+    state_is(w, wid, "Science selected", lambda s: s["sel"] == "science" and s["book"] == "")
     page.wait(f"document.querySelector('{win} .tn.sel .tl')?.textContent === 'Science'", what="Science selected in the tree")
     assert rows(page, wid) == ["The Selfish Gene", "Cosmos"] and "Select a book" in page.eval(f"document.querySelector('{win}').textContent")
     pic(page, "web-4-shut")
@@ -118,7 +118,7 @@ def test_the_page_keys_move_in_the_tree_and_a_narrow_page_stacks_the_columns(sit
     page.wait(f"document.querySelector('{win} .tn.sel .tl')?.textContent === 'Quantum'", what="Quantum selected in the page")
     page.key("ArrowLeft")                                            # to its parent Physics
     page.key("ArrowLeft")                                            # shuts it: Quantum was inside, so Physics takes the selection
-    state_is(w, wid, "Physics selected", lambda s: s["sel"] == 5 and not s["opened"][4])
+    state_is(w, wid, "Physics selected", lambda s: s["sel"] == "physics" and "physics" not in s["opened"])
     page.wait(f"document.querySelector('{win} .tn.sel .tl')?.textContent === 'Physics'", what="Physics selected in the tree")
     assert status(page, wid) == "Physics: 2 books"
     page.resize(380, 700)                                            # a phone: the window fills the page and the columns stack
@@ -153,35 +153,35 @@ def test_the_terminal_opens_selects_previews_and_closes_with_the_mouse_and_the_k
             st = lambda: tui_state(w, wid)  # noqa: E731
             assert [x.split()[-1] for x in lines(tree)] == ["Fiction", "Novels", "Poetry", "Science", "Reference"]
             await pilot.click(tree, offset=(0, 3))                       # the arrow of Science
-            await until(pilot, lambda: st()["opened"][3], "Science open")
+            await until(pilot, lambda: "science" in st()["opened"], "Science open")
             await until(pilot, lambda: tree.row_count == 7, "the shelves under it")
             await pilot.click(tree, offset=(2, 4))                       # the arrow of Physics (depth 1)
-            await until(pilot, lambda: st()["opened"][4], "Physics open")
+            await until(pilot, lambda: "physics" in st()["opened"], "Physics open")
             await pilot.click(tree, offset=(10, 5))                      # the name Quantum
-            await until(pilot, lambda: st()["sel"] == 6, "Quantum selected")
+            await until(pilot, lambda: st()["sel"] == "quantum", "Quantum selected")
             await until(pilot, lambda: table.row_count == 2, "the books of Quantum")
             snap(app, "tui-2-nested")
             await pilot.click(table, offset=(3, 2))                      # the second book (under the header)
-            await until(pilot, lambda: st()["book"] == 102, "a book selected")
+            await until(pilot, lambda: st()["book"] == "universe", "a book selected")
             await pilot.click(table, offset=(3, 1), times=2)             # a double-click on the first: the preview opens
-            await until(pilot, lambda: st()["preview"] and st()["book"] == 101, "the preview")
+            await until(pilot, lambda: st()["preview"] and st()["book"] == "qed", "the preview")
             snap(app, "tui-3-preview")
             tree.focus()
             await rest(pilot, 0.1)
             await pilot.press("left")                                    # Quantum goes to its parent, Physics
             await pilot.press("left")                                    # shuts it, with Quantum selected inside: Physics takes the selection
-            await until(pilot, lambda: st()["sel"] == 5 and not st()["opened"][4] and st()["book"] == 0, "Physics selected")
+            await until(pilot, lambda: st()["sel"] == "physics" and "physics" not in st()["opened"] and st()["book"] == "", "Physics selected")
             await rest(pilot, 0.1)
             assert "Select a book" in text_of(app) and "Physics: 2 books" in text_of(app)
             snap(app, "tui-4-shut")
             await pilot.press("down", "down", "enter")                   # Biology? no: Physics, Biology, Reference: two down is Reference
-            await until(pilot, lambda: st()["sel"] == 8, "Reference selected")
+            await until(pilot, lambda: st()["sel"] == "reference", "Reference selected")
             await hit(pilot, tile_of(p, "Hide preview"))
             await until(pilot, lambda: not st()["preview"], "the preview closed")
             table.focus()
             await rest(pilot, 0.1)
             await pilot.press("down", "enter")                           # the second book of Reference, by keyboard: Enter opens, as a double-click does
-            await until(pilot, lambda: st()["preview"] and st()["book"] == 102, "Enter on a book")
+            await until(pilot, lambda: st()["preview"] and st()["book"] == "roget", "Enter on a book")
             await rest(pilot, 0.2)
             assert "Roget's Thesaurus selected" in text_of(app) and "Words grouped by" in text_of(app)
     run(go())
