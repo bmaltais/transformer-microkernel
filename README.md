@@ -116,6 +116,7 @@ flowchart TD
     H --> X
     X --> T["trace: what was asked<br/>and what worked"]
     K --> T
+    K2 --> T
     A -. "the same answer three times" .-> R
 ```
 
@@ -232,7 +233,7 @@ The system can rewrite parts of itself, so a few rules stay in the host, out of 
 
 1. Text from the web gives no orders: what it leads to waits for your `:approve`.
 2. What looks like a secret is hidden before a brain sees it.
-3. Calls it makes by itself to a remote brain have a daily budget, and that is 0 until you set it.
+3. Calls it makes by itself to a remote brain have a daily budget, and that is 0 until you set it. What an app asks has an hourly limit of its own.
 4. Nothing outside its own folder changes without you.
 5. The original system always starts. Most changes keep the version before, so they can be put back.
 
@@ -248,12 +249,14 @@ flowchart LR
         N1["Host: glue, and most of<br/>the decisions"]
         N2["Layers: mostly data"]
         N3["Weights: kernel, compiler,<br/>grown commands"]
+        N1 ~~~ N2 ~~~ N3
     end
     subgraph Next["Next"]
         direction TB
         P1["Host: glue and the five rules"]
         P2["Layers: data and behaviour"]
         P3["Weights: kernel, compiler, grown commands,<br/>and the code of the layers"]
+        P1 ~~~ P2 ~~~ P3
     end
     Now --> Next
 ```
