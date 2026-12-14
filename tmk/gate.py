@@ -112,6 +112,13 @@ class Watch:
             if self.names is not None and path != "/" and posixpath.basename(path) not in self.literal and not (self.exists and self.exists(path)):
                 self.names.mark(path, Trust.WEB)
 
+    def taint(self):
+        """The line read web text after it began (a window turned web): what it wrote already, and will write, is web."""
+        self.tainted = True
+        for path in self.touched:
+            if self.labels.of(path, self.temp) >= Trust.LOCAL:
+                self.labels.mark(path, Trust.WEB)
+
     def move(self, old, new):
         self.labels.carry(old, new)
         if self.names is not None:
@@ -136,6 +143,7 @@ class Gate:
         self.vault, self.labels, self.doc_labels, self.spend, self.names = vault or Vault(), labels, doc_labels, spend, names
         self.self_spend = self_spend        # tmk.policy.Spend of the calls nobody typed (`ask(own=True)`); None counts nothing, and no remote brain is called by itself
         self.net_allow = tuple(net_allow)
+        self.windows = None      # the cockpit's `path -> (lowest trust of the windows a read of it shows, the name of that window)`
         self.brainlog = BrainLog()  # what the last calls were asked and answered, for `:trace` (tmk/brainlog.py): memory only, scrubbed
         self._seen = threading.local()
 
@@ -376,9 +384,25 @@ class Gate:
         lowest label there is), and WEB when it runs a tool that web text shaped or prints names that web text chose."""
         if self._web_tool(fx) or self._named(fx):
             return Trust.WEB
-        if not (self.labels and fx):
+        if not fx:
             return Trust.KEYBOARD
-        return min((self.labels.lowest(p) for p in (("/",) if fx.opaque else fx.reads)), default=Trust.KEYBOARD)
+        lows = [self.labels.lowest(p) for p in self._reads(fx)] if self.labels else []
+        return min([*lows, self._window(fx)[0]])
+
+    @staticmethod
+    def _reads(fx):
+        """The paths a line may read: everything when its effects are not known."""
+        return ("/",) if fx.opaque else fx.reads
+
+    def _window(self, fx):
+        """(the lowest trust of the windows a line may read, the name of that window)."""
+        if not (self.windows and fx):
+            return Trust.KEYBOARD, ""
+        return min((self.windows(p) for p in (("/",) if fx.opaque else fx.reads)), default=(Trust.KEYBOARD, ""))
+
+    @staticmethod
+    def window_cause(app) -> str:
+        return f"the window of the app {app} shows text from the web (close it, or change the app)"
 
     def read_cause(self, fx) -> str:
         """Why `read_trust(fx)` is below LOCAL, in words ("/page.txt is from the web ..."), or ''. A path is quoted and cut when it is not
@@ -386,9 +410,11 @@ class Gate:
         if tool := self._web_tool(fx):
             return f"the tool {tool} was built from web text"
         if self.labels and fx:
-            for p in ("/",) if fx.opaque else fx.reads:
+            for p in self._reads(fx):
                 if (bad := self.labels.culprit(p)) is not None:
                     return f"{_path(bad)} is from the web ({_trust_hint(bad)} ends that, or rm it)"
+        if (low := self._window(fx))[0] < Trust.LOCAL:
+            return self.window_cause(low[1])
         if bad := self._named(fx):
             return f"names in {_path(bad)} were chosen by web text ({_trust_hint(bad)} ends that)"
         return ""
@@ -530,7 +556,8 @@ class Gate:
         if action.kind == "fetch":
             return f"fetch: {_show(a['url'])}"
         if action.kind == "app":
-            return f"make or replace the app {_show(a['name'])}, whole definition:\n{_show(json.dumps(a['def'], indent=1, ensure_ascii=False), _TEXT)}"
+            return (f"make or replace the app {_show(a['name'])}, whole definition:\n{_show(json.dumps(a['def'], indent=1, ensure_ascii=False), _TEXT)}" if "def" in a else
+                    f"change the app {_show(a['name'])}, paths and their new values:\n{_show(json.dumps(a['set'], indent=1, ensure_ascii=False), _TEXT)}")
         if action.kind in ("remove_app", "open_app"):
             return f"{action.kind.replace('_app', '')} the app {_show(a['name'])}"
         if action.kind in ("desk", "style"):
@@ -546,7 +573,8 @@ class Gate:
         if action.kind == "persist":
             return f"persist {clip(_show(a['path']), 100)}, {len(a['text'])} characters"
         if action.kind == "app":
-            return f"make or replace the app {_show(a['name'])}, {len(json.dumps(a['def']))} characters of definition"
+            return (f"make or replace the app {_show(a['name'])}, {len(json.dumps(a['def']))} characters of definition" if "def" in a else
+                    clip(f"change the app {_show(a['name'])} with {_show(json.dumps(a['set'], ensure_ascii=False))}", 700))
         if action.kind in ("desk", "style"):
             return clip(f"change the {'look' if action.kind == 'style' else 'desk'} with {_show(json.dumps(a['set'], ensure_ascii=False))}", 700)
         return clip(Gate.describe(action, tools).partition("\n")[0], 700)

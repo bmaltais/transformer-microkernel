@@ -30,11 +30,12 @@ from textual.widget import Widget
 from textual.widgets import DataTable, Input, Select, Static
 
 from .panels import clean
-from .tui_blocks import BUILDERS, Activate, Form, Tiles, stack_rows
+from .tui_blocks import BUILDERS, Activate, Drawn, Form, Listing, Tiles, stack_rows
 
 CELL_W, CELL_H = 8, 17          # pixels of a cell, to turn a definition's size into cells
 MIN_W, MIN_H = 18, 6
 NARROW = 28                     # inner columns under which blocks stop standing side by side
+REST = 0.1                      # seconds a window is still before the desktop is told how it was drawn
 ROOMY_W, ROOMY_H = 30, 22       # inner size from which a window shows large figures, tall buttons and tall charts
 NAMED = ("enter", "backspace", "delete", "tab", "space", "up", "down", "left", "right", "home", "end", "pageup", "pagedown")
 NAV = ("enter", "space", "up", "down", "left", "right", "home", "end", "pageup", "pagedown")      # the keys a table or a list uses itself
@@ -190,6 +191,7 @@ class Pane(Vertical):
         self.grid = Blocks()
         self.body = Body(classes="pbody")
         self.told = None            # the (columns, rows) of the body the desktop was told last
+        self.rest = None            # the timer that tells the desktop how the window was drawn, once it has been still for a moment
 
     def compose(self):
         yield self.err
@@ -204,6 +206,7 @@ class Pane(Vertical):
     def said_room(self):
         """Tell the desktop the room of the body when it is not the one it was told (an app's `resized`; it keeps the newest of the sizes of a drag)."""
         cols, rows = self.room()
+        self.at_rest()
         if cols > 0 and rows > 0 and (cols, rows) != self.told:
             self.told = cols, rows
             self.app.outbox.latest(("size", self.wid), self.app.desktop.resize, self.wid, cols, rows)
@@ -236,7 +239,44 @@ class Pane(Vertical):
         self.err.display = bool(error) and not error.startswith("cannot draw")      # that one is already the text block
         self.err.update(clean(error))
         self.retitle()
+        self.at_rest()
         return None
+
+    def at_rest(self):
+        """The frame or the room changed: a moment after the last change the desktop is told how the window was drawn."""
+        if self.rest is not None:
+            self.rest.stop()
+        if self.is_running:
+            self.rest = self.set_timer(REST, self.say_drawn)
+
+    def say_drawn(self):
+        if (facts := self.facts()) is not None:
+            self.app.outbox.latest(("drew", self.wid), self.app.desktop.drew, self.wid, self.rev, facts)
+
+    @staticmethod
+    def cut(w, edge):
+        """The columns of a block cut off: past `edge`, a button's label wider than its tile, a picture's row wider than the picture."""
+        wide = [cell_len(t.content.plain) - t.content_size.width for t in w.tiles] if isinstance(w, Tiles) else \
+            [cell_len(x) - w.content_size.width for x in str(w.b.get("text", "")).split("\n")] if isinstance(w, Drawn) and w.has_class("-cells") else []
+        return max(0, w.region.right - edge, *wide)
+
+    def facts(self):
+        """How the window was drawn (`uifiles.layout`): the room, the rows the view needs, and each block's place, size, rows out of sight (none for a table or a
+        tree: it scrolls by itself) and columns cut off."""
+        cols, rows = self.room()
+        if cols <= 0 or rows <= 0 or not self.grid.is_mounted:
+            return None
+        top, out = self.grid.region, []
+        for b in self.frame["blocks"]:
+            if b["type"] == "pane":      # a marker has no widget
+                continue
+            w = self.widgets.get(b["id"])
+            if w is None or w.region.width <= 0:      # hidden, or not laid out yet: no report, never "it fits"
+                return None
+            r = w.region
+            out.append({"id": b["id"], "type": b["type"], "x": r.x - top.x, "y": r.y - top.y, "w": r.width, "h": r.height, "cut": self.cut(w, top.x + cols),
+                        "out": 0 if isinstance(w, Listing) else max(min(r.height, r.bottom - top.y - rows), 0)})
+        return {"cols": cols, "rows": rows, "need": max((b["y"] + b["h"] for b in out), default=0), "blocks": out}
 
     @staticmethod
     def columns(blocks):

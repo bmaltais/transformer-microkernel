@@ -112,6 +112,7 @@ class _Win:
         self.timers = []                               # [index of the `every` trigger, seconds, next time] of each, on the desktop's monotonic clock
         self.gone = []                                 # effects of requests that ended in a reload that is being taken back: the app is told after it
         self.want, self.sizing = None, False           # the newest body size not applied yet, and whether a call of `resize` is applying one (under Desktop._lock)
+        self.report = None                             # how the terminal says it drew the window (`Desktop.drew`), in memory only
         self.out, self.fails = [], 0                   # the requests this window has out (`_Out`, oldest first, under Desktop._rlock); failures in a row that were answered by asking again
 
     @property
@@ -155,6 +156,7 @@ class Desktop:
         self._changed = set()                                             # the apps whose definition this session changed (a fault may send them back)
         self._last, self._synced = "ui", 0.0
         self._wake, self._thread = threading.Event(), None
+        self._drawn, self._draws = threading.Condition(self._lock), 0      # told when a drawing comes; how many frontends report them
         cockpit.brain_service.on_change = self._busy_changed
         if thread:
             self._thread = threading.Thread(target=self._loop, name="tmk-desktop", daemon=True)
@@ -164,15 +166,18 @@ class Desktop:
                 self._note(note)
 
     # ---- messages ------------------------------------------------------------------------------------------------------------
-    def subscribe(self, fn):
+    def subscribe(self, fn, draws=False):
+        """`fn` gets every message. `draws`: this frontend reports its drawings (`drew`), so a brain's change of an app waits for them."""
         with self._lock:
             self._subs.append(fn)
+            self._draws += draws
         self._wake.set()
 
         def unsubscribe():
             with self._lock:
                 if fn in self._subs:
                     self._subs.remove(fn)
+                    self._draws -= draws
         return unsubscribe
 
     def _send(self, msg):
@@ -400,6 +405,38 @@ class Desktop:
             else:
                 self._close(w)
         self._finish(todo)
+
+    def drew(self, win, rev, report):
+        """A frontend says what it drew of frame `rev` once the window is at rest (`uifiles.layout` reads it): the newest report of each window, in memory only.
+        One about a frame older than the definition shown now is ignored, as a fault is."""
+        with self._drawn:
+            w = self._wins.get(win)
+            if w is None or w.kind != "app" or not isinstance(rev, int) or isinstance(rev, bool) or rev < w.inst.since or not isinstance(report, dict):
+                return
+            w.report = {**safe(report), "rev": rev}
+            self._drawn.notify_all()
+
+    def names(self):
+        """The names of the apps that have a window open."""
+        with self._lock:
+            return frozenset(w.name for w in self._wins.values() if w.kind == "app")
+
+    def seen(self, name, wait=0.0):
+        """(how the open window `name` was drawn, its frame, its trust), each None when there is none. Waits up to `wait` seconds for the drawing of its current
+        definition when a frontend reports them (real time: the desktop's own clock may be a fake one)."""
+        def win():
+            return next((x for x in self._wins.values() if x.kind == "app" and x.name == name), None)
+
+        def drawn(w):
+            return w.report if w.report and w.report["rev"] >= w.inst.since else None
+        with self._drawn:
+            self._drawn.wait_for(lambda: (w := win()) is None or drawn(w), wait * bool(self._draws))
+            w = win()
+            report = w and drawn(w)
+        if w is None:
+            return None, None, None
+        frame, trust, _ = w.inst.shown()
+        return report, frame, trust
 
     def _send_back(self, name):
         """The layer takes an app back to its previous definition, once for each change of it made in this session (the definition it goes back to is
