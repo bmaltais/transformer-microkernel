@@ -657,7 +657,13 @@ class Cockpit:
             except Exception as e:   # noqa: BLE001 - an engine that died in a quiet line is that line's refusal, not a failure of whoever asked
                 return found.append(Quiet(None, low, f"the kernel could not answer ({type(e).__name__})"))
             found.append(Quiet(res["text"], low) if res["ok"] else Quiet(None, low, f"the line did not finish: it may use {QUIET_TOKENS // 10**6}M kernel tokens"))
-        return found[0] if self._commit(read, parked_ok=True) else Quiet(None, trust, busy=True)       # a read changes nothing a waiting turn keeps: it may go in between
+        def apart():
+            see, self._see = self._see, frozenset()      # an app's own read, even on the thread of a turn, shows no window
+            try:
+                read()
+            finally:
+                self._see = see
+        return found[0] if self._commit(apart, parked_ok=True) else Quiet(None, trust, busy=True)       # a read changes nothing a waiting turn keeps: it may go in between
 
     def _read_attached(self, paths, trust, stop):
         """The file reader of the brain service: one `Read` for each path of tmk's own file system, or None when `stop` is set (or the cockpit closes)
@@ -902,8 +908,6 @@ class Cockpit:
     def _line(self, line, atts):
         text = self._typed = sanitize(line).strip()
         self._atts = tuple(atts)
-        if self.desktop is not None and not text.startswith(":"):      # the windows are the user's (a `:` line reads none)
-            self._see = self.desktop.names()
         if self._answering is not None:      # the word that answers the question: no reflex, no correction, no trace of its own
             return self._answer_net(*self._answering)
         if "\n" in text and not atts:
@@ -941,8 +945,12 @@ class Cockpit:
 
     def _local(self, intent):
         """Carry out a line that the kernel answers by itself (a run, a listing, a fetch), through the guard as a typed line goes."""
-        if intent.kind == "run":
-            return self._guard(Action("run", {"cmd": intent.text}))
+        if intent.kind == "run":      # a kernel line the user typed: the windows are theirs, while it runs
+            self._see = self.desktop.names() if self.desktop is not None else frozenset()
+            try:
+                return self._guard(Action("run", {"cmd": intent.text}))
+            finally:
+                self._see = frozenset()
         if intent.kind == "details":
             return self._guard_fn(lambda: self._details(intent.text or "."))
         return self._guard_fn(lambda: self._curl(intent.text))
@@ -1248,6 +1256,7 @@ class Cockpit:
         if cmds is None:
             return None
         self._hits += 1
+        self._see_named(text)
         self._last_ask, self._last_rx = None, text
         self._status(f"reflex: {_clip('; '.join(cmds), 80)}  (?... asks a brain)", reflex=True)
         ran = []
@@ -1464,8 +1473,7 @@ class Cockpit:
         if vision and any(getattr(b, "remote", True) for b in brains):
             self._status("images are sent as they are: the secret check does not read pictures")
         ran = list(ran)
-        if self.desktop is not None and self._typed:      # a brain reads the windows of the apps this line names, and of the ones it makes
-            self._see = frozenset(self._named_tools(text, self._context, frozenset(self.desktop.ui.apps())))
+        self._see_named(text)
         teach = learn and self.reflexes is not None and not ran
         before = (self.runtime.cwd(), self.runtime.reflex_commands()) if teach else None
         reasons = []
@@ -1760,6 +1768,11 @@ class Cockpit:
         def named(text):
             return sorted(n for n in had if re.search(rf"(?<![\w-]){re.escape(n)}(?![\w-])", text, re.IGNORECASE))
         return named(line) or next((n for n in (named(t) for r, t, _ in reversed(turns) if r == "user" and not t.startswith("[ui] ")) if n), [])
+
+    def _see_named(self, text):
+        """`_see`: a typed line that asks a brain or replays a reflex lets it read the windows of the apps its words name (`_named_tools`), and those it makes."""
+        if self.desktop is not None and self._typed:
+            self._see = frozenset(self._named_tools(text, self._context, frozenset(self.desktop.ui.apps())))
 
     def _named_by_user(self):
         """The commands that the line the user typed names, or their newest line before it (_named_tools)."""
@@ -2137,8 +2150,9 @@ class Cockpit:
                 defn, web = uifiles.patched(entry.definition, a["set"]), web or entry.web
             except ValueError as e:
                 raise _Fail(f"app: {e}") from None
-        self._see |= {name}
-        return self._ui_change(f"app {name} {'made' if 'def' in a else 'changed'}" + (" (web)" if web else ""), lambda: self._install_app(name, defn, self._by(), web)[1] + self._drawing(name), "app")
+        done = self._ui_change(f"app {name} {'made' if 'def' in a else 'changed'}" + (" (web)" if web else ""), lambda: self._install_app(name, defn, self._by(), web)[1] + self._drawing(name), "app")
+        self._see |= {name} if "def" in a else frozenset()      # one this turn made: its window is its own work (a `set` needs the user to have named it)
+        return done
 
     def _drawing(self, name):
         """One line for each thing wrong in how the window of an app just made or changed was drawn (waits DRAW_WAIT seconds at most); the brain is asked again.
