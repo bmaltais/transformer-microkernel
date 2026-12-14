@@ -98,7 +98,7 @@ def test_a_text_of_block_elements_keeps_its_rows_touching_and_is_cut_not_wrapped
     w.desk.open("pic")
 
     async def go():
-        async with desktop(w, size=(150, 50)) as (app, pilot):
+        async with desktop(w, size=(150, 50)) as (app, _pilot):
             p = pane(app, "pic")
             first, below = p.widgets[0], p.widgets[1]
             assert p.grid.size.width < 24 and first.region.height == 3        # three rows although each is wider than the window: cut, not wrapped
