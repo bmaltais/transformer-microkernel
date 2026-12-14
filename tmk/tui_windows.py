@@ -219,7 +219,7 @@ class Pane(Vertical):
         self.at_rest()
         if cols > 0 and rows > 0 and (cols, rows) != self.told:
             self.told = cols, rows
-            self.app.outbox.latest(("size", self.wid), self.app.desktop.resize, self.wid, cols, rows)
+            self.app.outbox.latest(("size", self.wid), self.app.desktop.resize, self.wid, cols, rows, self.desk.lent(self.wid) is not None)
 
     def on_mount(self):
         self.show(self.frame)
@@ -407,12 +407,14 @@ class Pane(Vertical):
         filling = [r for r in rows(self.grid) if any(isinstance(w, Listing) and w.fills for c in r for w in c.children)]
         share = max(room - height(self.grid, tight), 0) // max(len(filling), 1)      # (each row of columns with lists that fill takes an equal part of what is left)
         for r in filling if room else ():
+            tall = min(max(height(c, tight) for c in r), room)      # (a column taller than the window scrolls: a list beside it stays in sight)
             for col in r:
-                lists = [row for row in ([w for w in k if isinstance(w, Listing) and w.fills] for k in rows(col)) if row]
-                left = max(height(c, tight) for c in r) - height(col, tight) + share if lists else 0      # (and what a taller column beside leaves: a column shares it between its rows of lists)
-                for n, row in enumerate(lists):
+                lists = [(k, row) for k in rows(col) if (row := [w for w in k if isinstance(w, Listing) and w.fills])]
+                left = max(tall - height(col, tight), 0) + share      # (and what a taller column beside leaves: a column shares it between its rows of lists)
+                for n, (k, row) in enumerate(lists):
+                    base = min(max(height(w, tight) for w in k), room)      # (the floor, or a taller block beside it)
                     for w in row:
-                        w.styles.height = w.floor() + left // len(lists) + (left % len(lists) if n == len(lists) - 1 else 0)
+                        w.styles.height = base - w.styles.margin.bottom + left // len(lists) + (left % len(lists) if n == len(lists) - 1 else 0)
         if filling:
             self.at_rest()      # (the lists' new heights are how the window is drawn)
 
@@ -666,12 +668,17 @@ class Desk:
         w, h = max(min(MIN_W, W), min(w, W)), max(min(MIN_H, H), min(h, H))
         return max(0, min(x, W - w)), max(0, min(y, H - h)), w, h
 
+    def lent(self, wid: str):
+        """The temporary room of a window (`room`) while it holds: the user has not changed the geometry since."""
+        g, t = self.geo.get(wid), self.temp.get(wid)
+        return t if t and t[2] == g and not g.mode else None
+
     def shown(self, wid: str, own=False):
         """The box a floating window has on screen now: its snapped place or its wish (or the temporary room, while the user has not changed the geometry; not with `own`), kept inside the area."""
-        g, t = self.geo[wid], None if own else self.temp.get(wid)
+        g, t = self.geo[wid], None if own else self.lent(wid)
         W, H = self.area()
         box = {"max": (0, 0, W, H), "left": (0, 0, W // 2, H), "right": (W // 2, 0, W - W // 2, H)}.get(g.mode) or g.box()
-        return self.clamp((*box[:2], *t[:2]) if t and t[2] == g and not g.mode else box)
+        return self.clamp((*box[:2], *t[:2]) if t else box)
 
     def room(self, pane, size):
         """The body of a floating window gets the room `size` (columns, rows) that a brain's `use` asked for, or None: the room goes back. The window's own frame and padding

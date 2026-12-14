@@ -78,7 +78,8 @@ const desk = (() => {
     w.bClose.hidden = !!w.builtin;
     if (st.popped) { w.bMin.hidden = true; w.bMax.hidden = true; }
     w.body = h("div", { class: "wbody" });
-    if (!w.builtin) new ResizeObserver(() => { if (w.grid && w.frame && !w.el.hidden) fillLast(w); reportSize(w); atRest(w); }).observe(w.body);
+    w.sees = new ResizeObserver(() => { if (w.grid && w.frame && !w.el.hidden) fillLast(w); reportSize(w); atRest(w); });      // (the body, and the blocks that are drawn later: a chart, a picture)
+    if (!w.builtin) w.sees.observe(w.body);
     w.el = h("section", { class: "win", role: "region", "aria-labelledby": `wn-${w.id}`, tabindex: "-1", "data-win": w.id },
       h("header", { class: "wtitle" }, h("span", { class: "wicon" }, icon(w.icon || w.name, w.title)), w.titleEl, w.trustEl, w.busyEl,
         h("span", { class: "wbtns" }, w.bPop, w.bMin, w.bMax, w.bClose)),
@@ -160,12 +161,15 @@ const desk = (() => {
     return w.id === "console" ? { x: g, y: g, w: half, h: a.h - 2 * g } : { x: 2 * g + half, y: g, w: half, h: a.h - 2 * g };
   }
 
+  // Does the window have the temporary room of `setRoom` now?
+  const lent = (w) => !!w.temp && w.temp.base === w.want && w.state !== "max" && w.state !== "zone";
+
   // The rectangle the window should have now: a maximized or snapped one follows the area, a free one is kept inside it.
   function fit(w) {
     const a = area();
     if (w.state === "max") w.rect = Geo.zoneRect("max", a);
     else if (w.state === "zone") w.rect = Geo.zoneRect(w.zone, a, gap());
-    else w.rect = Geo.clampRect(w.temp && w.temp.base === w.want ? { ...w.want, w: w.temp.w, h: w.temp.h } : w.want || w.rect, a);
+    else w.rect = Geo.clampRect(lent(w) ? { ...w.want, w: w.temp.w, h: w.temp.h } : w.want || w.rect, a);
     place(w);
     w.el.hidden = !shown(w);
   }
@@ -442,6 +446,7 @@ const desk = (() => {
           if (v) v.el.replaceWith(made);
           v = { el: made };
           w.views.set(id, v);
+          if (!["table", "tree", "pane"].includes(b.type)) w.sees.observe(made);
         }
         Object.assign(v, { type: b.type, sig });
         seen.add(id);
@@ -482,7 +487,6 @@ const desk = (() => {
   function fillLists(w) {
     const lists = (el) => [...el.children].filter((k) => k.matches(".tablewrap.fill, .tree.fill")), top = (el) => Math.round(el.getBoundingClientRect().top);
     const items = [...w.grid.children].filter((k) => lists(w.grid).includes(k) || k.classList.contains("pane") && lists(k).length);
-    for (const l of w.grid.querySelectorAll(".tablewrap.fill, .tree.fill")) l.style.removeProperty("--fh");
     if (!items.length) return;
     const row = (l) => (l.querySelector("tbody tr, .tn") || l).offsetHeight, low = new Map();
     for (const l of w.grid.querySelectorAll(".tablewrap.fill, .tree.fill")) {      // (the header and two rows of a table, three items of a tree, and the scrollbar along the bottom)
@@ -491,10 +495,11 @@ const desk = (() => {
     }
     const cs = getComputedStyle(w.body), ext = (el) => Math.max(0, ...[...el.children].map((k) => k.getBoundingClientRect().bottom)) - el.getBoundingClientRect().top;
     const room = w.body.clientHeight - (parseFloat(cs.paddingTop) || 0) - (parseFloat(cs.paddingBottom) || 0), left = Math.max(room - ext(w.grid), 0);
-    const share = left / new Set(items.map(top)).size, give = items.map((k) => (k.classList.contains("pane") ? k.offsetHeight - ext(k) : 0) + share);
+    const share = left / new Set(items.map(top)).size, give = items.map((k) => (k.classList.contains("pane") ? Math.max(Math.min(k.offsetHeight, room) - ext(k), 0) : 0) + share);      // (a column taller than the window scrolls: a list beside it stays in sight)
+    for (const l of low.keys()) low.set(l, Math.min(Math.max(...[...l.parentElement.children].filter((k) => top(k) === top(l)).map((k) => k.offsetHeight)), room));      // (the least, or a taller block beside it)
     items.forEach((k, n) => {
       const mine = k.classList.contains("pane") ? lists(k) : [k], rows = new Set(mine.map(top)).size;
-      for (const l of mine) l.style.setProperty("--fh", Math.floor(low.get(l) + Math.max(give[n], 0) / rows) + "px");
+      for (const l of mine) l.style.setProperty("--fh", Math.floor(low.get(l) + give[n] / rows) + "px");
     });
   }
 
@@ -551,7 +556,7 @@ const desk = (() => {
       const { cols, rows } = room(w);
       if (cols < 1 || rows < 1 || (w.told && w.told[0] === cols && w.told[1] === rows)) return;
       w.told = [cols, rows];
-      postNewest(w, "/api/desk_size", { win: w.id, cols, rows });
+      postNewest(w, "/api/desk_size", { win: w.id, cols, rows, temp: lent(w) });
     });
   }
 

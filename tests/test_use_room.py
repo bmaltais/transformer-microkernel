@@ -60,7 +60,7 @@ class Screen:
         cols, rows = self.size
         if self.told != (cols, rows):
             self.told = cols, rows
-            self.desk.resize(win, cols, rows)
+            self.desk.resize(win, cols, rows, self.size != self.user)
         time.sleep(self.delay)
         frame = self.wins[win]
         y, blocks = 0, []
@@ -254,7 +254,9 @@ def test_two_frontends_of_which_one_is_too_small_for_the_size_make_nothing_the_a
     made.clear()
     with w.desk.using("life", Trust.MODEL, w.ck._pause) as win:
         appspec.play_lines(win, ["{size 60x30}"], win.wait)
-        w.desk.resize(w.wid, 60, 17)      # the capped size of the small one comes last
+        w.desk.resize(w.wid, 60, 17, True)      # the capped size of the small one comes last
+        threading.Timer(0.15, w.desk.resize, (w.wid, 60, 30, True)).start()      # and one comes late, while the action ends
+    w.desk.resize(w.wid, 60, 17, True)      # and one after it
     time.sleep(0.3)
     assert made == [] and inst(w).size == before
     with w.desk.using("life", Trust.MODEL, w.ck._pause) as win:

@@ -22,9 +22,9 @@ def test_a_list_that_fills_takes_the_height_that_is_left_at_three_sizes_and_a_bl
         w.ui.put_app(case, app(case), "user")
         w.desk.open(case)
 
-    async def drawn(pilot, case, p, rev=0):
+    async def drawn(pilot, case, p, rev=0, ok=lambda r: True):
         """The report of the window once it says what is on screen now."""
-        await until(pilot, lambda: (r := w.desk.seen(case)[0]) is not None and r["rev"] >= rev and (r["cols"], r["rows"]) == p.room() and heights(r) == heights(p.facts()), f"{case} drawn")
+        await until(pilot, lambda: (r := w.desk.seen(case)[0]) is not None and r["rev"] >= rev and (r["cols"], r["rows"]) == p.room() and heights(r) == heights(p.facts()) and ok(r), f"{case} drawn")
         return w.desk.seen(case)[0]
 
     async def go():
@@ -33,12 +33,11 @@ def test_a_list_that_fills_takes_the_height_that_is_left_at_three_sizes_and_a_bl
                 p = pane(tui, case)
                 for wide, high in SIZES.values():
                     tui.desk.place(p, (2, 1, wide // 8 + 4, high // 17 + 2))
-                    checks(holds(await drawn(pilot, case, p), LISTS[case]), case)
+                    checks(holds(await drawn(pilot, case, p), LISTS[case], case), case)
             tall = holds(report := w.desk.seen("show")[0], 1)[0]["h"]      # (the last window is the small one)
             for _ in "ff":      # the buttons go, then come back
                 tui.desk.key(pane(tui, "show"), "f")
-                now = await drawn(pilot, "show", pane(tui, "show"), report["rev"] + 1)
+                now = await drawn(pilot, "show", pane(tui, "show"), report["rev"] + 1, lambda r: (r["blocks"][0]["h"] > tall) == (len(r["blocks"]) == 1))
                 holds(now, 1)
-                assert (holds(now, 1)[0]["h"] > tall) == (len(now["blocks"]) == 1), now
                 report = now
     run(go())

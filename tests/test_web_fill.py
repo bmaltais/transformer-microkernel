@@ -26,8 +26,16 @@ def test_a_list_that_fills_takes_the_height_that_is_left_at_three_sizes_and_a_bl
         for size, (wide, high) in SIZES.items():
             sized(page, wid, wide, high)
             report = newer(w, case, report)
-            checks(holds(report, LISTS[case]), case)
-            assert not scrolls(page, wid), (case, size)      # a person sees no scroll bar on the window
+            checks(holds(report, LISTS[case], case), case)
+            assert scrolls(page, wid) == (case == "tall"), (case, size)      # a person sees no scroll bar on the window
+        if case in ("below", "panes"):      # a person who scrolled the list stays where they are: at a new size, and when a frame comes
+            lists = f"[...document.querySelectorAll('.win[data-win={wid}] .fill:is(.tablewrap, .tree)')]"
+            page.eval(f"{lists}.forEach((e) => {{ e.scrollTop = 1000; }})")
+            sized(page, wid, wide + 20, high + 20)
+            report = newer(w, case, report)
+            w.desk.event(wid, w.desk.seen(case)[1]["rev"], key="n")
+            report = newer(w, case, report)
+            assert page.eval(f"{lists}.map((e) => Math.round(e.scrollTop))") == [1000] * LISTS[case]
         if case == "show":
             tall = holds(report, 1)[0]["h"]
             for _ in "ff":      # the buttons go, then come back
