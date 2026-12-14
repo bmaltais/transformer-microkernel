@@ -17,8 +17,7 @@ chart "height": s m l and "max": number.
 Callback: {"run": "<command template>"} (local, no brain) or {"ask": "<prompt template>"} (a brain turn). Templates
 name values as {field}; a table row gives {0}, {1}, ... and {column}. resolve_callback() fills them in.
 
-A table's "activate" (with on_row) says how many clicks run it, in both frontends: "click" one, "double" two; without it a click runs it in the browser and a second
-click on the same row does in the terminal. An app's table also has on_select (one click) and on_open (double-click or Enter) instead of on_row, rows that are
+A table's "activate" (with on_row) says how many clicks run it, in both frontends: "click" one, "double" (the default) two. An app's table also has on_select (one click) and on_open (double-click or Enter) instead of on_row, rows that are
 {"id", "cells"} (the id is never drawn), and "selected" (the id of the row to highlight): see tmk/apps.py. Its frame carries "ids" (one per row, None where a row
 has none) and "selected" (the row's index), and a payload loses any of the four it has.
 

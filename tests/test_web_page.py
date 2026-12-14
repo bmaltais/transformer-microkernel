@@ -230,7 +230,7 @@ def test_a_table_that_gains_on_row_in_a_hot_reload_has_clickable_rows_and_loses_
     w.ui.put_app("pick", withrow, "user")
     w.desk.sync()
     page.wait("document.querySelectorAll('.win tbody tr.click').length === 2", what="rows that can be clicked")
-    page.click_on(".win tbody tr.click", 1)
+    page.click_on(".win tbody tr.click", 1, 2)
     page.wait("document.querySelector('.win .textblock').textContent === '1'", what="the row's handler")
     w.ui.put_app("pick", base, "user")
     w.desk.sync()
@@ -644,7 +644,7 @@ def test_a_row_that_goes_while_it_has_the_focus_leaves_the_focus_in_its_window(s
     w.ui.put_app("rows", rows, "user")
     load(page, ui)
     opened(page, w, "rows")
-    page.click_on(".win tbody tr", 2)                                                   # the last row has the focus when it is clicked away
+    page.click_on(".win tbody tr", 2, 2)                                                 # the last row has the focus when it is clicked away
     page.wait("document.querySelectorAll('.win tbody tr').length === 2")
     assert focused_in(page, ".win"), "the focus stays in the window"
 
@@ -825,9 +825,12 @@ def test_the_tables_of_a_window_run_on_the_clicks_their_keys_and_their_highlight
     click(3, 0, 2)
     got(n + 3, "activate double")
     assert log()[n:] == [["b", "y", "Y"], ["b", "y", "Y"], ["c", "x", "X"]]
-    click(4, 1)                                                           # on_row alone, as before: one click
-    got(n + 4, "an old table")
+    click(4, 1)                                                           # on_row alone is the same as activate double
+    settle(page, 200)
+    assert len(log()) == n + 3
+    click(4, 1, 2)
+    got(n + 4, "on_row alone")
     assert log()[-1] == ["d", "y", "Y"] and page.eval("document.querySelectorAll('.win tr.sel').length") == 1
     assert page.eval(f"[document.querySelector({row(1, 0)!r}).title, document.querySelector({row(2, 0)!r}).title, document.querySelector({row(3, 0)!r}).title, "
                      f"document.querySelector({row(4, 0)!r}).title]") == ["Click to select, double-click or press Enter to open", "Click or press Enter to run",
-                                                                           "Double-click or press Enter to run", "Click or press Enter to run"]
+                                                                           "Double-click or press Enter to run", "Double-click or press Enter to run"]

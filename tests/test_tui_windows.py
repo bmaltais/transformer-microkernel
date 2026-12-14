@@ -884,19 +884,19 @@ def test_the_tables_of_a_window_run_on_the_clicks_their_keys_and_their_highlight
             await click(c, 0, 2)
             await got(n + 3, "activate double")
             assert log()[n:] == [["b", "y", "Y"], ["b", "y", "Y"], ["c", "x", "X"]]
-            await click(d, 1)                                         # on_row alone, as before: the first click moves the cursor, the second runs it
+            await click(d, 1)                                         # on_row alone is the same as activate double
             await settle(pilot, 0.2)
             assert len(log()) == n + 3 and d.cursor_row == 1
-            await click(d, 1)
-            await got(n + 4, "the second click of an old table")
+            await click(d, 1, 2)
+            await got(n + 4, "on_row alone")
             d.focus()
             await settle(pilot, 0.05)
-            await pilot.press("space")                                # Space is not Enter's twin there
-            await settle(pilot, 0.2)
-            assert log()[-1] == ["d", "y", "Y"] and len(log()) == n + 4
+            await pilot.press("space")                                # Space runs it too
+            await got(n + 5, "space")
+            assert log()[-2:] == [["d", "y", "Y"]] * 2
             await click(a, -1)                                        # the header is the base class's: nothing runs
             await settle(pilot, 0.1)
-            assert len(log()) == n + 4
+            assert len(log()) == n + 5
     run(go())
 
 

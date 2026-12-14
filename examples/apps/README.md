@@ -200,18 +200,17 @@ Rows made from a list with `each` write the object as the `item`:
 rows = { each = '=sort(books, "title")', item = { id = "=it.id", cells = [ "=it.title", "=it.author" ] } }
 ```
 
-What a click does is told by one of two pairs, never both (the app is refused with one sentence if you mix them):
+What a click does is told by one of two ways, never both (the app is refused with one sentence if you mix them):
 
 | Write | One click | Double-click | Enter | Space |
 |---|---|---|---|---|
 | `on_select` and/or `on_open` | `on_select` | `on_open` | `on_open`, else `on_select` | `on_select`, else `on_open` |
 | `on_row`, `activate = "click"` | `on_row` | nothing more | `on_row` | `on_row` |
-| `on_row`, `activate = "double"` | nothing | `on_row` | `on_row` | `on_row` |
-| `on_row` alone | `on_row` in the browser; a second click on the same row in the terminal | | `on_row` | `on_row` in the browser only |
+| `on_row` (or with `activate = "double"`, the default) | nothing | `on_row` | `on_row` | `on_row` |
 
 A double-click is two clicks in a row on the same table. With `on_select` and `on_open` the first click runs `on_select` at once and the second `on_open`, **for the row that was first
-pointed at**, even when `on_select` has already changed the rows (if it took so many away that the second click lands outside the table, nothing opens). A second click that has no `on_open` (or `activate = "click"`) does nothing, and so does a third. **A table with
-only `on_row` needs two clicks in the terminal and one in the browser: write `activate` to make them the same.** In the terminal Space does something only in a table written with `activate`, `on_select` or `on_open`.
+pointed at**, even when `on_select` has already changed the rows (if it took so many away that the second click lands outside the table, nothing opens). A second click that has no `on_open` (or `activate = "click"`) does nothing, and so does a third. All of it is the same
+in the terminal and in the browser.
 
 `selected = "=sel"` highlights a row in both frontends: bold text in the accent colour in the terminal (bold and underlined when the terminal has no theme), a tint of the accent and a bar at
 its left in the browser. The value is the id of the row (the first row with that id; the position of the row when every row is a plain list), `None` or an id nobody has selects nothing, and a list is an error.

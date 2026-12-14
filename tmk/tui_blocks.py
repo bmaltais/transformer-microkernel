@@ -390,10 +390,9 @@ class Tiles(Vertical):
 
 # ---- tables, forms, one button -----------------------------------------------------------------------------------------------------
 class Rows(DataTable):
-    """A table block: cells are literal text. A table with only `on_row` fires it on Enter or on a second click on the row the cursor is on. One with
-    `activate`, `on_select` or `on_open` (new-style, as in the browser) fires on the clicks: the first click of a chain runs the one-click callback
-    (on_select, or on_row when activate is "click"), the second runs the double-click one (on_open, or on_row when it is "double") for the row the first
-    click was on, with the rev the first click saw; Enter runs on_open if there is one, else the one-click callback, and Space the other way round.
+    """A table block: cells are literal text. The first click of a chain runs the one-click callback
+    (on_select, or on_row when activate is "click"), the second the double-click one (on_open, or on_row otherwise) for the row the first
+    click was on, with the rev the first click saw, as in the browser; Enter runs on_open if there is one, else the one-click callback, and Space the other way round.
     The row `selected` is drawn in bold accent ink (underlined too when the look has no accent), and the cursor goes to it when another row is selected. A new block
     of the same columns refills the table and keeps the cursor row and the scroll position. `rev_of()` is the rev of the frame shown (set by a window)."""
     btype = "table"
@@ -458,8 +457,8 @@ class Rows(DataTable):
     def set_roomy(self, roomy: bool):
         self.roomy = roomy
 
-    def fresh(self) -> bool:
-        return any(self.b.get(k) for k in ("activate", "on_select", "on_open"))
+    def live(self) -> bool:
+        return any(self.b.get(k) for k in ("on_row", "on_select", "on_open"))
 
     def activate(self, i, open, rev=None, row=None):
         row = self.b["rows"][i] if row is None else row
@@ -467,25 +466,25 @@ class Rows(DataTable):
                                    row=i, open=open, rev=self.rev_of() if rev is None else rev))
 
     def on_data_table_row_selected(self, event: DataTable.RowSelected):
-        event.stop()      # Enter (a new-style table takes its clicks in on_click)
+        event.stop()      # Enter (on_click takes the clicks)
         i = int(event.row_key.value)
-        if i < len(self.b["rows"]) and (self.fresh() or "on_row" in self.b):      # a frame may have taken the row away since the key
+        if i < len(self.b["rows"]) and self.live():      # a frame may have taken the row away since the key
             self.activate(i, "on_open" in self.b)
 
     def on_key(self, event):
-        if event.key == "space" and self.fresh() and self.b["rows"]:
+        if event.key == "space" and self.live() and self.b["rows"]:
             event.stop()
             self.activate(self.cursor_row, "on_select" not in self.b)
 
     def on_click(self, event):
         meta = event.style.meta
         i = meta.get("row", -1) if meta else -1
-        if not self.fresh() or not 0 <= i < len(self.b["rows"]):
-            return      # the header, and a table with only on_row: the base class
+        if not self.live() or not 0 <= i < len(self.b["rows"]):
+            return      # the header, and a table that calls nothing: the base class
         event.prevent_default()
         event.stop()
         self.move_cursor(row=i, scroll=False)      # the row is in sight: the list stays where it is under the pointer
-        one, two = "on_select" in self.b or self.b.get("activate") == "click", "on_open" in self.b or self.b.get("activate") == "double"
+        one, two = "on_select" in self.b or self.b.get("activate") == "click", "on_open" in self.b or bool(self.b.get("on_row")) and self.b.get("activate") != "click"
         seen, self.seen = self.seen, None
         if event.chain == 2:      # the row the person first pointed at, on the frame they saw; nothing when the first click was not on this table
             if two and seen and time.monotonic() - seen[3] < 1:

@@ -1,7 +1,7 @@
 # The rows come from the state, sorted by title, so a row's place is not the book's id. Each row is { id, cells }: the id is not drawn, and
 # `selected = "=sel"` highlights the row with that id in both the terminal and the browser.
 # on_select runs on one click (and Space), on_open on a double-click (and Enter). They are used instead of on_row, never with it.
-# (A table with only on_row needs one click in the browser but two in the terminal: add `activate = "click"` or `"double"` to make them the same.)
+# (A table whose rows do one thing has on_row: a double-click runs it, or one click with `activate = "click"`.)
 
 [[view]]
 type = "table"

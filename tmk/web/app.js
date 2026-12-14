@@ -491,17 +491,16 @@ function cell(v, num) {
 
 // opt.num: the right-aligned columns when their cells are text (units); never read from a payload.
 // onRow(values, index, extra) runs a row when the block has an `on_row` (a frame may add or drop it); `_patch(b)` keeps the table, its scroll and its rows,
-// and changes only the cells that differ. A table with `activate`, `on_select` or `on_open` is new-style, decided from the block as it is when the person acts:
+// and changes only the cells that differ. What a click does is decided from the block as it is when the person acts:
 // the first click of a chain runs the one-click callback (on_select, or on_row when activate is "click"), the second the double-click one (on_open, or on_row
-// when it is "double") for the row the first click was on, with the rev it saw (extra: {open, rev}); Enter runs on_open if there is one, else the one-click
-// callback, Space the other way round. One with only `on_row` runs on one click, as ever. The row `selected` has the class `sel` and aria-current.
+// otherwise) for the row the first click was on, with the rev it saw (extra: {open, rev}); Enter runs on_open if there is one, else the one-click
+// callback, Space the other way round. The row `selected` has the class `sel` and aria-current.
 function table(b, onRow, opt = {}) {
   const head = h("thead"), body = h("tbody"), wrap = h("div", { class: "tablewrap" }, h("table", { class: "data" }, head, body));
   let cols = null, seen = null;
   const isNum = (k) => (opt.num ? opt.num.includes(k) : typeof b.rows[0]?.[k] === "number");
-  const fresh = () => !!(b.activate || b.on_select || b.on_open);
   const live = () => !!onRow && !!(b.on_row || b.on_select || b.on_open);
-  const hint = () => !fresh() || b.activate === "click" ? "Click or press Enter to run" : b.activate === "double" ? "Double-click or press Enter to run"
+  const hint = () => b.activate === "click" ? "Click or press Enter to run" : b.on_row ? "Double-click or press Enter to run"
     : b.on_select && b.on_open ? "Click to select, double-click or press Enter to open" : b.on_select ? "Click or press Enter to select" : "Double-click or press Enter to open";
   const go = (r, k, extra) => {
     const values = {};
@@ -512,8 +511,7 @@ function table(b, onRow, opt = {}) {
     const tr = h("tr");
     tr.addEventListener("click", (e) => {
       if (!live()) return;
-      if (!fresh()) return go(tr._r, tr._k);
-      const one = !!b.on_select || b.activate === "click", two = !!b.on_open || b.activate === "double", was = seen;
+      const one = !!b.on_select || b.activate === "click", two = !!b.on_open || !!b.on_row && b.activate !== "click", was = seen;
       seen = null;
       if (e.detail === 2) {      // the row first pointed at, on the frame seen then; nothing when the first click was not on this table
         if (two && was && Date.now() - was.t < 1000) go(was.r, was.k, { open: true, rev: was.rev });
@@ -522,11 +520,11 @@ function table(b, onRow, opt = {}) {
         if (one) go(tr._r, tr._k, { open: false, rev: seen.rev });
       }
     });
-    tr.addEventListener("mousedown", (e) => { if (e.detail > 1 && live() && fresh()) e.preventDefault(); });      // a double-click selects no word
+    tr.addEventListener("mousedown", (e) => { if (e.detail > 1 && live()) e.preventDefault(); });      // a double-click selects no word
     tr.addEventListener("keydown", (e) => {
       if (!live() || (e.key !== "Enter" && e.key !== " ")) return;
       e.preventDefault();
-      go(tr._r, tr._k, fresh() ? { open: e.key === "Enter" ? !!b.on_open : !b.on_select, rev: opt.rev && opt.rev() } : undefined);
+      go(tr._r, tr._k, { open: e.key === "Enter" ? !!b.on_open : !b.on_select, rev: opt.rev && opt.rev() });
     });
     return tr;
   };

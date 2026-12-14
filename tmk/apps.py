@@ -21,8 +21,8 @@ View: a list of blocks of ui_schema (not html), any value may be an expression; 
   on_open they see `row` (the cells), `i`, `now` and `id` (the row's id, or None); in a form's submit the field values by name. A client names a block id
   and an item, row or key: never a command.
   A table: {"columns", "rows", "on_row"?, "activate"?: "click"|"double", "on_select"?, "on_open"?, "selected"?}. A row is a list of cells or {"id": number|text,
-  "cells": [cells]}: the id is never drawn. on_row runs on a click in the browser and on a second click on the row in the terminal, unless "activate" says "click"
-  (one) or "double" (two) for both. on_select (one click, Space) and on_open (double-click, Enter) take its place and are refused beside on_row. "selected" is the
+  "cells": [cells]}: the id is never drawn. on_row runs on a double-click, or on one click
+  when "activate" is "click", in both frontends. on_select (one click, Space) and on_open (double-click, Enter) take its place and are refused beside on_row. "selected" is the
   id of the row to highlight (its index when every row is a plain list; None or no match: none; a list is an error). Both frontends send only the row's index, the
   frame's rev and whether it is a double-click (`open`): the id and the cells come from our copy of that frame.
 A frame is {"title", "blocks" (each with "id": its place in the view), "keys", "error", "rev"}; the last 8 are kept and an event on an older one is ignored.
@@ -977,7 +977,7 @@ Steps: {"set": {var: value|"=expr"}} (declared state only) | {"if": "=expr", "th
 {"ask": "text {var}", "into": var} a question of its own: the brain's last say, which may fetch a page, goes to var, then ready runs; this is how an app shows something from the web in its window (ask for the form: "the number only") | {"open": app} | {"close": true}. tick and start (runs at open) may only set, if and run with into; ready only set and if. {var} is state or an argument, without shell characters.
 View blocks are those of UI above, never html, with expressions in any value; "show": "=expr" hides one. {"each": "=list", "item": template} (it, i) stands only where a list is expected inside a block (its items or rows), never as a block of the view. Callbacks are
 {"on": handler, "with": [values]}; a table's see row, i and id, a form's submit its field names. A field with no "value" is empty again once the app took the form without an error.
-Table rows: [cells] or {"id": x, "cells": [...]} (id hidden), "selected": "=id" marks one. on_select: a click, on_open: a double-click; or on_row with "activate": "click"|"double".
+Table rows: [cells] or {"id": x, "cells": [...]} (id hidden), "selected": "=id" marks one. on_select: a click, on_open: a double-click; or on_row with "activate": "click"|"double" (default).
 Sources, bound by name in "data": host.cpu {total,cores,load,freq,name} host.mem {total,used,available,percent,swap_total,swap_used,swap_percent} host.disk {total,used,percent,read,write}
 host.net {up,down,sent,received} host.procs [[pid,name,cpu,rss]] host.gpu {name,percent,mem_used,mem_total,temp,power} host.info {name,system,uptime} tmk.telemetry tmk.stats; any value may be None.
 An app that binds host.* can neither ask nor run a visible line. Example (valid):
