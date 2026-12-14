@@ -103,13 +103,23 @@ def kind(line: str, view: View):
     return "command"
 
 
-def facts(text: str, view: View):
-    """The facts for `text` as one string of at most FACTS_MAX bytes (what matters most first, whole lines only), or None for a text the tool must not see."""
+def facts(text: str, view: View, kinds: dict | None = None):
+    """The facts for `text` as one string of at most FACTS_MAX bytes (what matters most first, whole lines only), or None for a text the tool must not see.
+    `kinds` keeps the kind of each history line between draws (the 60 ms of a key to the ghost have no room for 100 parses each time); it starts again when a command or
+    a tool that writes appears."""
     if view.secret(text) or not clean(text.strip(" ")):
         return None
+    kinds = {} if kinds is None else kinds
+    if kinds.get(None) != (view.known, view.safe):
+        kinds.clear()
+        kinds[None] = (view.known, view.safe)
     h = view.history
     prev = h[-1] if h else ""
-    out = [f"typed {text}", *([f"prev {prev}"] if kind(prev, view) else []), *([f"usage {view.usage}"] if clean(view.usage) else []),
+
+    def cached(line):
+        return kinds[line] if line in kinds else kinds.setdefault(line, kind(line, view))
+
+    out = [f"typed {text}", *([f"prev {prev}"] if cached(prev) else []), *([f"usage {view.usage}"] if clean(view.usage) else []),
            *(f"cand {c}" for c in names(view)[:CAND_MAX])]
     count, after, seen = collections.Counter(h), {b for a, b in itertools.pairwise(h) if a == prev}, set()
     size, rows = sum(len(x.encode()) + 1 for x in out), 0
@@ -120,7 +130,7 @@ def facts(text: str, view: View):
         if line in seen:
             continue
         seen.add(line)
-        if not (k := kind(line, view)):
+        if not (k := cached(line)):
             continue
         row = f"past {k} {count[line]} {len(h) - 1 - i} {int(line in after)} {line}"
         size += len(row.encode()) + 1
@@ -174,7 +184,7 @@ class Bar:
 
     def __init__(self, cockpit, deliver, layer=LAYER):
         sys.setswitchinterval(SWITCH)
-        self.cockpit, self.deliver, self.layer, self.rt, self.folder, self.now = cockpit, deliver, layer, None, None, ""
+        self.cockpit, self.deliver, self.layer, self.rt, self.folder, self.now, self.kinds = cockpit, deliver, layer, None, None, "", {}
         self.q, self.stopped, self.fails = queue.SimpleQueue(), threading.Event(), collections.deque(maxlen=20)
         self.thread = threading.Thread(target=self.run, name="input-bar", daemon=True)
         self.thread.start()
@@ -259,7 +269,7 @@ class Bar:
     def draw(self, text):
         try:
             view = self.cockpit.bar_view(text)      # None: something waits for the user's word, or the bar is off
-            self.now = facts(text, view) if view else None
+            self.now = facts(text, view, self.kinds) if view else None
             if self.now is None:
                 return
             got = self.rt.run_apart(f"{self.name} /sys/bar", LIMIT, "read")
