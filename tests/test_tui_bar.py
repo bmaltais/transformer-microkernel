@@ -349,3 +349,33 @@ def test_the_line_sent_is_the_line_at_the_moment_of_enter(keys, sent):
             await pilot.pause(0.2)
             assert fc.sent == [(sent, [])], fc.sent
     run(go())
+
+
+def test_an_enter_that_met_the_window_of_a_question_is_not_sent_later():
+    """The window opens between the prompt's Enter and its binding (which then goes to the window): the next Enter sends its own line, not that one."""
+    async def go():
+        fc = BarCockpit([])
+        async with session(fc) as (app, pilot):
+            p = prompt(app)
+            put(p, "old line")
+            app.asking, real, met = {"q": 1, "why": "Allow it?", "brief": [], "details": "", "answers": [["Yes", "yes"], ["No", "no"]]}, app._check_bindings, []
+
+            async def late(key, priority=False):      # the window opens before the key has come up from the prompt to the app
+                if key == "enter" and not priority and not met:
+                    met.append(key)
+                    app.sync_ask()
+                return await real(key, priority)
+            app._check_bindings = late
+            app.post_message(events.Key("enter", None))
+            await until(pilot, lambda: met, "the key")
+            await pilot.pause(0.2)
+            assert not fc.sent
+            app.asking = None
+            app.sync_ask()
+            await pilot.pause(0.3)
+            assert app.focused is p
+            put(p, "new line")
+            await pilot.press("enter")
+            await until(pilot, lambda: fc.sent, "the send")
+            assert fc.sent == [("new line", [])], fc.sent
+    run(go())

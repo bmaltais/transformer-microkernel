@@ -559,6 +559,8 @@ class Tui(App):
             self.pop_screen()
         elif self.asking and not shown and self.asking["q"] != self.asked:
             self.asked = self.asking["q"]
+            if p := self.base_prompt():
+                p.entering.clear()      # an Enter on its way goes to the window now: its line stays in the prompt, and is not sent by a later Enter
             self.push_screen(Ask(self.asking, self.look.theme is None), lambda r: r and self.start(self.cockpit.submit, r[1], [], r[0], status="answering"))
 
     def remember(self, ev: dict):

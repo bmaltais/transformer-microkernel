@@ -288,7 +288,8 @@ class Prompt(TextArea):
     async def _on_key(self, event: events.Key):
         if event.key == "enter":
             event.prevent_default()
-            self.entering.append(self.Submitted(self))      # the line as it is now; the binding below sends it, in order with the keys that bind (Right before Enter has taken the ghost by then)
+            if self.screen.is_current:      # (else the window of a question gets the key)
+                self.entering.append(self.Submitted(self))      # the line as it is now; the binding below sends it, in order with the keys that bind (Right before Enter has taken the ghost by then)
         elif event.key in NEWLINE_KEYS:
             event.stop()
             event.prevent_default()
@@ -299,7 +300,8 @@ class Prompt(TextArea):
         pass
 
     def action_submit(self):
-        self.post_message(self.entering.pop(0))
+        if self.entering:
+            self.post_message(self.entering.pop(0))
 
     def action_line_start(self, select: bool = False):
         self.move_cursor((self.cursor_location[0], 0), select=select)
