@@ -132,3 +132,31 @@ def test_a_list_that_fills_keeps_its_place_when_a_frame_comes(live, page):
     w.desk.event(wid, w.desk.seen("fill")[1]["rev"], key="n")      # a frame: the app grows its list
     page.wait(f"{lists}[0].querySelectorAll('tbody tr').length === 301", what="the new frame")
     assert page.eval(f"{lists}[0].scrollTop") == top
+
+
+def test_the_shortcuts_and_menus_hold_only_what_works_and_a_field_keeps_its_keys(site):
+    _, ui, browser = site
+    page = browser.page(1280, 800)
+    page.goto(ui.url.replace("/#", "/desk/#"), 1280, 800)
+    page.wait("document.querySelector('.tmk-line')", 10, "the Terminal")
+    page.pump(0.5)
+    page.eval("window.__ctrl = []; addEventListener('keydown', (e) => setTimeout(() => window.__ctrl.push([e.key, e.defaultPrevented]), 0)); const i = document.querySelector('.tmk-line'); i.focus();")
+    for text in ("hello", ""):      # in the prompt, with text or without, Ctrl+A, C and V are left to the browser (a shortcut that took one would have stopped it), and the prefix is not armed
+        page.eval(f"document.querySelector('.tmk-line').value = {text!r}")
+        for k in "acv":
+            page.key(k, mods=("ctrl",))
+        page.wait("window.__ctrl.length >= 3", what="the keys")
+        assert page.eval("window.__ctrl.every(([, prevented]) => !prevented) && !document.body.innerText.includes('then')")
+        page.eval("window.__ctrl = []")
+    page.eval("document.activeElement.blur()")      # off the field, the prefix is armed: the help lists the Terminal, the launcher and the window snaps
+    page.key("a", mods=("ctrl",))
+    page.wait("document.body.innerText.includes('then')", what="the prefix's help")
+    words = page.eval("document.body.innerText")
+    assert {"console", "apps", "snap"} <= set(words.split()) and not {"settings", "reboot", "suspend", "wayland", "browser", "disk", "memory", "errors"} & set(words.split()), words
+    page.key("Escape")
+    page.mouse("mousePressed", 800, 500, button="right", clicks=1)
+    page.mouse("mouseReleased", 800, 500, button="right")
+    page.wait("document.querySelector('#desktop-menu')", what="the desktop's menu")
+    assert page.eval("[...document.querySelectorAll('#desktop-menu [role=menuitem]')].map((e) => e.textContent.split('^')[0].trim())") == ["Terminal", "Apps…"]
+    browser.drop(page)
+    assert [e for e in page.errors if e] == []
