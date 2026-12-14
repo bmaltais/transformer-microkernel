@@ -20,6 +20,253 @@ $ cat /tmp/lab/hi | wc
 
 ---
 
+## How it works: an operating system made of weights
+
+A normal operating system is machine code that a CPU runs. `tmk-os` is a **transformer whose weights are the operating system**. Nothing was trained: the
+kernel is written in C, compiled, and the compiled program is written into the weights by calculation. Running the system means generating tokens, and
+about every token is one step of the machine. The shell, the pipes, the file commands and a C compiler are all in there.
+
+That changes what an operating system can be:
+
+| | A usual OS | `tmk-os` |
+|---|---|---|
+| The program is | machine code in files | numbers in the weights of a transformer |
+| Running it is | a CPU executing instructions | the model generating tokens, with the same result as the original program, bit for bit |
+| A new command is | a package you install | neurons added to the running model, without a restart |
+| A missing command is | an error | a request: a brain (an LLM) writes it, the system compiles, tests and keeps it |
+| What it learns about you is | spread over settings files | layers you can list, read, change and forget |
+| Away from the keyboard it | waits | can go over the day and learn from it (`:sleep`) |
+
+Two words that are easy to mix up: the **weights** here are an exact, calculated program, not a language model. A **brain** is a language model outside
+of them (Claude, a local server, Gemini) that is asked only when the weights cannot do something.
+
+### From C to weights
+
+```mermaid
+flowchart LR
+    C["Kernel in C<br/>shell, files, pipes,<br/>a C compiler"] --> W["WebAssembly<br/>reduced to 37 operations"]
+    W --> B["Bake<br/>each instruction<br/>becomes neurons"]
+    B --> M["Transformer weights<br/>8 layers, width 44"]
+    M --> F["Circuit<br/>the same weights proven<br/>and turned into integer code"]
+    F --> E["Engine<br/>about 50 million<br/>tokens a second on one core"]
+```
+
+The circuit is only a faster way to run the same weights: it gives the same tokens, and the engine uses it only when the weights match the ones it was made
+from. See [Compilation & Inference Pipeline](#compilation--inference-pipeline).
+
+### The big picture: host, weights, layers, brains
+
+```mermaid
+flowchart TB
+    You(["You<br/>terminal, browser or SSH"])
+
+    subgraph Host["Host: the glue"]
+        Cockpit["Cockpit<br/>takes your line, draws the answer"]
+        Gate["Gate<br/>secrets, trust, limits, :approve"]
+        Engine["Engine<br/>runs the weights"]
+        Disk["Files and layers on disk,<br/>with the version before"]
+    end
+
+    subgraph Weights["Weights: the operating system"]
+        Kernel["Kernel<br/>shell, files, pipes, built-in commands"]
+        Compiler["tc, tas, post<br/>C compiler, assembler, self-test"]
+        Grown["Grown commands<br/>neurons added while it runs"]
+    end
+
+    subgraph Layers["Layers: what makes it yours"]
+        Learned["reflex, memory, trace, evo"]
+        Look["ui, style: apps and look"]
+        Own["user-code, user-fs:<br/>your commands and files"]
+        Rules["policy, net: what is allowed"]
+    end
+
+    Brains(["Brains<br/>Claude, a local model, Gemini"])
+
+    You <--> Cockpit
+    Cockpit <--> Engine
+    Engine <--> Weights
+    Cockpit <--> Gate
+    Gate <--> Brains
+    Cockpit <--> Layers
+    Own -. "kept across restarts" .-> Grown
+    Layers <--> Disk
+```
+
+- **Host** (Python and C++): the part that has to touch the real machine. It runs the weights, keeps the files, draws the screen, reaches brains and the
+  network, and holds the limits.
+- **Weights**: the operating system itself. The base is the same for everyone and is built from this repository. Commands you grow are spliced in next to it.
+- **Layers**: one file for each thing the system learned or was told. Each says what it holds, what it offers and what changed last.
+- **Brains**: outside help. A brain has no shell and no tools here: it answers with a short list of actions, and the host checks each one.
+
+### What happens when you type a line
+
+The weights get the first try, then what the system has learned. A brain comes last, and each time one answers, there is something to learn from it.
+
+```mermaid
+flowchart TD
+    L(["You type a line"]) --> D{"A command, in any dialect?<br/>ls -al, Get-ChildItem,<br/>list the files"}
+    D -- yes --> K["The weights run it<br/>milliseconds, no LLM"]
+    D -- no --> R{"A reflex or a<br/>remembered fact?"}
+    R -- yes --> K2["Answered here<br/>no LLM"]
+    R -- no --> B["The router picks a brain"]
+    B --> A["The brain answers<br/>with a list of actions"]
+    A --> G{"The gate:<br/>is this allowed?"}
+    G -- yes --> X["Run commands, grow a command,<br/>draw an app, keep a note"]
+    G -- "shaped by web text" --> H["Shown and held<br/>until :approve"]
+    H --> X
+    X --> T["trace: what was asked<br/>and what worked"]
+    K --> T
+    K2 --> T
+    A -. "the same answer three times" .-> R
+```
+
+### How it grows a command
+
+This is the part a usual system has no equal for. The compiler runs **inside the weights**, and what it makes becomes **more weights**, in the live session.
+
+```mermaid
+sequenceDiagram
+    actor You
+    participant Host as Cockpit (host)
+    participant Brain
+    participant OS as The weights
+
+    You->>Host: make a command called dice
+    Host->>Brain: the task, with secrets hidden
+    Brain-->>Host: a small C program
+    Host->>OS: tc: compile this C
+    OS-->>Host: assembly
+    Host->>OS: tas: assemble it
+    OS-->>Host: a frame of instructions
+    Host->>Host: verify the frame, then try it in a copy
+    Host->>OS: add the frame as new neurons
+    Host->>OS: post: the self-test
+    alt it passes
+        OS-->>You: dice works, now and after a restart
+    else it fails
+        Host->>OS: take the neurons out again
+        Host->>Brain: here is what went wrong
+    end
+```
+
+A command made this way can write only in its own 128 KiB of memory, so a bug in it cannot damage the kernel. `:compile NAME FILE` does the same from
+pseudocode, with no brain at all.
+
+### The layers
+
+The base is at the bottom. Everything above it is yours, lives in the state directory, and can be shown with `:layers` and `explain NAME`.
+
+```mermaid
+flowchart BT
+    base["<b>base</b><br/>the kernel and its commands, as weights"]
+    rules["<b>security, policy, net</b><br/>what is allowed"]
+    code["<b>user-code</b><br/>the commands you grew, as weights"]
+    learn["<b>reflex, memory, trace, evo</b><br/>what it learned"]
+    look["<b>ui, style</b><br/>apps, keys, layout, look"]
+    packs["<b>packs</b><br/>tools to share"]
+    base --> rules --> code --> learn --> look
+    packs -. ":pack add" .-> code
+```
+
+| Layer | What it holds | Commands |
+|---|---|---|
+| `base` | The kernel and built-in commands. Changes only with an update of this repository | |
+| `security`, `policy`, `net` | The trust rules, the profile in use, the hosts you allowed | `:policy` `:net` `:budget` |
+| `user-fs` | Your files | `ls` `cat` `rm` ... |
+| `user-code` | The commands you grew | `:rm-cmd` `:mv-cmd` `:compile` |
+| `reflex` | Lines it answers by itself since a brain gave the same answer three times | `:reflexes` |
+| `memory` | Facts you told it | `:remember` `:recall` `:memory` `:forget` |
+| `trace` | The lines you typed lately and what they ran: what `:sleep` learns from | `:sleep` |
+| `evo` | Which better versions of a command were tried, and which won | `:evolve` `:evolution` `:devolve` |
+| `ui`, `style` | Apps, function keys, layout, theme | `:app` `:key` `:layout` `:style` `:undo-ui` |
+| `packs` | Tools from others, as source you can read | `:pack` |
+
+### Apps
+
+An app is a description, not a program: a view, a bit of state, and what each click does. So a brain can write one in a single answer, and the same app works
+in the terminal and in the browser.
+
+```mermaid
+flowchart LR
+    Spec["App description<br/>view, state, actions"] --> UI["ui layer"]
+    UI --> Desk["Desktop<br/>windows, clock, clicks"]
+    Desk --> Term["Terminal window"]
+    Desk --> Web["Browser window"]
+    Term -- click or key --> Act{"The action"}
+    Web -- click or key --> Act
+    Act -- calculate --> State["Its own state"]
+    Act -- run --> Cmd["A command in the weights"]
+    Act -- ask --> Br["A brain"]
+    State --> Desk
+    Cmd --> Desk
+    Br --> Desk
+```
+
+A command you grew can be the engine of an app: the weights do the work, the app shows it. See [App windows](#app-windows---tui---ui).
+
+### It improves while you are away: `:sleep` and `:evolve`
+
+```mermaid
+flowchart LR
+    Day["Your day<br/>trace"] --> S[":sleep"]
+    S --> F["Facts you mentioned<br/>memory"]
+    S --> Rx["Answers that repeat<br/>reflex"]
+    Day --> V[":evolve NAME"]
+    V --> Race["Every brain writes<br/>a cheaper version"]
+    Race --> Judge{"Same output on<br/>your own commands,<br/>5 % fewer tokens?"}
+    Judge -- yes --> Swap["Swapped in, live<br/>user-code, evo"]
+    Judge -- no --> Keep["The old one stays"]
+    F --> Next["Tomorrow: less waiting,<br/>fewer brain calls"]
+    Rx --> Next
+    Swap --> Next
+```
+
+- **`:sleep`** goes over what you typed lately. It keeps a fact only when it can quote your own words, and turns an answer that keeps coming back into a reflex.
+  `--sleep 10` does it by itself after 10 minutes away.
+- **`:evolve NAME`** lets brains compete to make a command cheaper. No brain is the judge: each version has to print exactly what the old one prints.
+  `:devolve` puts the old one back.
+- **`:budget N`** is how many calls a day the system may make by itself to a brain outside this machine. It is 0 until you set it.
+
+### What holds it together
+
+The system can rewrite parts of itself, so a few rules stay in the host, out of its reach:
+
+1. Text from the web gives no orders: what it leads to waits for your `:approve`.
+2. What looks like a secret is hidden before a brain sees it.
+3. Calls it makes by itself to a remote brain have a daily budget, and that is 0 until you set it. What an app asks has an hourly limit of its own.
+4. Nothing outside its own folder changes without you.
+5. The original system always starts. Most changes keep the version before, so they can be put back.
+
+### Where this is going
+
+The goal is a host that is only glue, with everything else in layers that the system can change itself. It is not there yet. Today the kernel, the compiler and the
+grown commands run in the weights. Most other layers hold **data** that the host's Python acts on, so the *rules* of `:sleep`, say, are still host code.
+
+```mermaid
+flowchart LR
+    subgraph Now["Today"]
+        direction TB
+        N1["Host: glue, and most of<br/>the decisions"]
+        N2["Layers: mostly data"]
+        N3["Weights: kernel, compiler,<br/>grown commands"]
+        N1 ~~~ N2 ~~~ N3
+    end
+    subgraph Next["Next"]
+        direction TB
+        P1["Host: glue and the five rules"]
+        P2["Layers: data and behaviour"]
+        P3["Weights: kernel, compiler, grown commands,<br/>and the code of the layers"]
+        P1 ~~~ P2 ~~~ P3
+    end
+    Now --> Next
+```
+
+The first step is `:sleep` as a layer whose decisions run in the weights ([#86](https://github.com/bmaltais/transformer-microkernel/issues/86)), with one history
+and one undo for every change ([#85](https://github.com/bmaltais/transformer-microkernel/issues/85)). The whole plan is in
+[#82](https://github.com/bmaltais/transformer-microkernel/issues/82).
+
+---
+
 ## Feature Highlights
 
 - **Zero-training analytical weights** — The kernel binary is baked straight into Layer 2 FFN weights via the First Futamura Projection (99.1% sparse, 100% bit-exact against the reference WASM interpreter and `wasmtime`). Prompts hold only your shell commands.
@@ -51,15 +298,15 @@ git pull && uv sync && ./build.sh
 
 ## Compile & Bake
 
-Run `./build.sh` to compile the C microkernel to `wasm32`, lower it into the 35-opcode `transformer-vm` program, bake the analytical weights, and build the native sparse C++ engine:
+Run `./build.sh` to compile the C microkernel to `wasm32`, lower it into a program of 37 operations, bake the analytical weights, and build the native sparse C++ engine:
 
 ```bash
 ./build.sh
 ```
 
-A clean build takes **~12 s** and produces:
+A build takes about 15 s, or about 25 s with the CUDA backend, and produces:
 
-- `build-out/microkernel.bin` — baked sparse transformer weights (~89 MB, gitignored)
+- `build-out/microkernel.bin` — baked sparse transformer weights (~220 MB, gitignored)
 - `build-out/tmk_engine` — native `-O3 -march=native` multi-core C++ inference engine
 - `build-out/bake_stats.json` — instruction count, sparsity, and weight footprint
 
@@ -361,7 +608,9 @@ ssh -p 2222 127.0.0.1 'mkdir /tmp/x; echo hi > /tmp/x/f; cat /tmp/x/f'
 
 ---
 
-## How It Works & Architecture
+## Architecture in Detail
+
+The idea is in [How it works](#how-it-works-an-operating-system-made-of-weights) above; the full reference is [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ### The Kernel (`kernel/microkernel.c`)
 
@@ -483,15 +732,18 @@ Single-core sparse inference runs the 7-command demo (`run.py --demo --verify`, 
 
 See [ROADMAP.md](ROADMAP.md) and the Phase 3 design spec in [docs/phase3-spec.md](docs/phase3-spec.md) for details:
 
-| Phase | Tracking Issue | Status |
+| Step | Issue | Status |
 |---|---|---|
-| Phase 1: Batch kernel baked into weights | Initial commit `a1c88b8` | Done |
-| Phase 2: Live persistent shell, self-evolving loop & cross-session persistence | [#1](https://github.com/bmaltais/transformer-microkernel/issues/1) | Done |
-| Console bridge: Telnet / SSH console bridge for live persistent shell | [#4](https://github.com/bmaltais/transformer-microkernel/issues/4) | In progress |
-| Phase 3: Direct FFN neuron splicing, `tas` in-weights assembler & weight-native filesystem | [#2](https://github.com/bmaltais/transformer-microkernel/issues/2) · [spec](docs/phase3-spec.md) | Planned |
-| Phase 3.5: Self-validating autonomy & multi-protocol proposer | [#5](https://github.com/bmaltais/transformer-microkernel/issues/5) | Open |
-| Phase 3.6: Self-hosting in-weights Tiny C compiler (`tc`, C4-style) | [#6](https://github.com/bmaltais/transformer-microkernel/issues/6) | Open |
-| Phase 4: Natural-language TUI & app builder | [#3](https://github.com/bmaltais/transformer-microkernel/issues/3) | Open |
+| Batch kernel baked into weights | Initial commit `a1c88b8` | Done |
+| Live persistent shell, self-evolving loop, persistence | [#1](https://github.com/bmaltais/transformer-microkernel/issues/1) | Done |
+| SSH console bridge | [#4](https://github.com/bmaltais/transformer-microkernel/issues/4) | Done |
+| Splicing neurons, the `tas` assembler and the filesystem in the weights | [#2](https://github.com/bmaltais/transformer-microkernel/issues/2) · [spec](docs/phase3-spec.md) | Done |
+| Self-validating autonomy and proposers | [#5](https://github.com/bmaltais/transformer-microkernel/issues/5) | Done |
+| Tiny C compiler in the weights (`tc`) | [#6](https://github.com/bmaltais/transformer-microkernel/issues/6) | Done |
+| Layers on disk, cockpit and brains, reflexes and memory, sleep and evolution | [#7](https://github.com/bmaltais/transformer-microkernel/issues/7) [#10](https://github.com/bmaltais/transformer-microkernel/issues/10) [#11](https://github.com/bmaltais/transformer-microkernel/issues/11) [#12](https://github.com/bmaltais/transformer-microkernel/issues/12) | Done |
+| The OS may change itself: layers whose behaviour runs in the weights | [#82](https://github.com/bmaltais/transformer-microkernel/issues/82) | In progress |
+
+All steps in order: [#13](https://github.com/bmaltais/transformer-microkernel/issues/13).
 
 ---
 
