@@ -343,3 +343,47 @@ def test_the_new_operations_give_the_knots_of_a_full_bake():
     """A program with local.addi and the tool stores in its appended region: the zero-MILP synthesis equals a fresh MILP bake, knot for knot."""
     prog, new = ops_program()
     knots_equal_a_fresh_bake(prog, new)
+
+
+def test_splice_rows_equal_the_synthesis_for_random_regions_one_on_another():
+    """Whatever follows a local.addi (it leaves the local's index in the immediate column): the edits of splice_rows give the knots of the new program."""
+    import random
+
+    prog, ks = ops_program()[0], json.load(open(ksyms_path(KERNEL_TXT)))
+
+    def knots(p):
+        _, a, s = S.synthesize(p)
+        return {int(x): tuple(map(int, row)) for x, row in zip(a, s)}
+
+    r = random.Random(1)
+    imm = {"local.addi": lambda: r.randrange(64) << 24 | r.randrange(1 << 24), "i32.const": lambda: r.randrange(1 << 32), "local.get": lambda: r.randrange(64),
+           "local.set": lambda: r.randrange(64), "tool.store": lambda: r.randrange(1 << 16), "i32.load": lambda: r.randrange(1 << 16)}
+    for _ in range(4):
+        old = prog
+        for name in (b"aa", b"bb", b"cc"):
+            code = [S._ins(op, imm.get(op, int)()) for op in r.choices([*imm, "i32.add", "drop", "tool.store8"], k=40)]
+            new = S._region(old, ks, name, lambda t0, code=code: code + [S._ins("i32.const", 0), S._ins("return", ~(len(code) + 1) & 0xFFFFFFFF)])
+            got = {**knots(old), **{a: tuple(map(int, row)) for a, row in S.splice_rows(old, new).items()}}
+            assert {a: row for a, row in got.items() if any(row)} == knots(new)
+            old = new
+
+
+def test_a_callee_cannot_reach_its_callers_locals(tmp_path):
+    """The caller's local 1 holds 'A'; the callee runs a local.addi and then writes its own local 1. The splice must keep the frames apart."""
+    prog = S.read_program(KERNEL_TXT)
+    ks = json.load(open(ksyms_path(KERNEL_TXT)))
+    putc = ks["funcs"]["tmk_putc"]["pc"]
+    callee = [S._ins("i32.const", 0x20000), S._ins("i32.load8_u", 67), S._ins("drop"), S._ins("local.addi", 3 << 24), S._ins("i32.const", 0),
+              S._ins("i32.const", ord("Z")), S._ins("local.set", 1), S._ins("drop"), S._ins("return", ~8 & 0xFFFFFFFF)]
+
+    def body(t0):
+        return [S._ins("i32.const", ord("A")), S._ins("local.set", 1), S._ins("call", 4), S._ins("local.get", 1),
+                S._ins("call", putc - (t0 + 4) - 1), S._ins("i32.const", 0), S._ins("return", ~6 & 0xFFFFFFFF), *callee]
+
+    new = S._region(prog, ks, b"aa", body)
+    S.verify_append(prog, new)
+    rec = S.write_record(str(tmp_path / "r.splice"), S.discover(S.TMK1(KERNEL_BIN), ALLOC), S.splice_rows(prog, new), prog, new)
+    with LiveShell(checkpoint="") as sh:
+        assert sh.splice(rec)["ok"]
+        out = sh.run("aa")["stdout"]
+    assert out.endswith("\nA\x1e"), repr(out)

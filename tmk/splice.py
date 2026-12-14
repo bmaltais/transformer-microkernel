@@ -33,6 +33,7 @@ COLS = ["fetched_opcode_x", "fetched_opcode_y", "fetched_stack_delta", "fetched_
 WRITE_OPS = {"local.addi", "local.set", "local.tee", "i32.store8", "i32.store16", "i32.store", "input_base"}
 IMM_OPS = {"local.get", "local.set", "local.tee", "i32.load", "i32.load8_s", "i32.load8_u", "i32.load16_s",
            "i32.load16_u", "i32.store", "i32.store8", "i32.store16", "input_base", "tool.store8", "tool.store"}
+SETS_IMM = IMM_OPS | {"local.addi"}   # the ops that leave a value in the `immediate` column for the instructions after them (col_values)
 
 
 def _tables():
@@ -271,8 +272,8 @@ def splice_rows(prog_old, prog_new):
     if n_new < n_old:
         raise ValueError("splice is append/mutate only")
     mutated = [i for i in range(n_old) if prog_old[i] != prog_new[i]]
-    for i in mutated:   # M4: a mutated IMM_OPS instruction changes v^imm up to the next IMM op, not just PC i
-        if i != n_old - 3 and (prog_old[i]["opcode"] in IMM_OPS or prog_new[i]["opcode"] in IMM_OPS):
+    for i in mutated:   # M4: a mutated SETS_IMM instruction changes v^imm up to the next one, not just PC i
+        if i != n_old - 3 and (prog_old[i]["opcode"] in SETS_IMM or prog_new[i]["opcode"] in SETS_IMM):
             raise ValueError(f"splice_rows: mutation at pc {i} carries/changes an immediate outside the tail stub "
                              f"({prog_old[i]['opcode']} -> {prog_new[i]['opcode']}); use a full rebuild")
     changed = mutated + list(range(n_old, n_new))
@@ -289,8 +290,8 @@ def splice_rows(prog_old, prog_new):
         lo = max(0, a - 1)
         prev = 0
         for i in range(lo - 1, -1, -1):
-            if prog[i]["opcode"] in IMM_OPS:
-                b = prog[i]["bytes"]; prev = sum(b[j] << (8 * j) for j in range(4)); break
+            if prog[i]["opcode"] in SETS_IMM:
+                prev = col_values(prog[i], 0)[1]; break
         vs = {}
         for i in range(lo, min(n, a + 2)):
             vs[i], prev = col_values(prog[i], prev)
