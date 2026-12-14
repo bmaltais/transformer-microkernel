@@ -1518,3 +1518,92 @@ def test_the_wrap_layout_puts_every_child_where_a_row_by_row_arrangement_does():
                 got = tui_blocks.WrapLayout().arrange(t, list(t.children), Size(width, 40))
                 assert [(p.widget, p.region, p.margin) for p in got] == by_rows(t, list(t.children), Size(width, 40)), width
     run(go())
+
+
+# ---- a list shows its cursor only while it has the focus; a table wider than its place keeps the room of its scrollbar -----------------------------------------------
+def lists_app(**table):
+    """A table with no row selected and a tree with no item selected, each calling a handler that logs what it was given."""
+    return {"title": "Lists", "state": {"log": []},
+            "on": {"pick": {"args": ["id"], "do": [{"set": {"log": "=push(log, id, 20)"}}]}},
+            "view": [{"type": "table", "columns": ["a", "b", "c"], "rows": {"each": "=[1, 2, 3]", "item": {"id": "=it", "cells": ["=it", "x", "y"]}}, "on_select": {"on": "pick", "with": ["=id"]}, **table},
+                     {"type": "tree", "items": [{"id": "r", "label": "root", "expanded": True}, {"id": "k", "label": "kid", "depth": 1}], "on_click": {"on": "pick", "with": ["=id"]}}]}
+
+
+def painted(widget, y):
+    """The background colours (hex) a line of a widget is drawn with."""
+    return {seg.style.bgcolor.get_truecolor().hex for seg in widget.render_line(y) if seg.style and seg.style.bgcolor and seg.style.bgcolor.get_truecolor()}
+
+
+def test_a_list_with_nothing_selected_draws_no_cursor_until_it_has_the_focus_and_keeps_working_by_keyboard_and_a_card_keeps_its_cursor(world):
+    w = world()
+    w.ui.put_app("lists", lists_app(), "user")
+    wid = w.desk.open("lists")
+    log = lambda: w.desk._wins[wid].inst.state["log"]  # noqa: E731
+
+    async def go():
+        async with desktop(w, size=(80, 30)) as (app, pilot):
+            w.desk.restyle(parse_setting("theme", "nord"), "user")
+            await until(pilot, lambda: app.ansi_color is False, "the theme")
+            await settle(pilot, 0.1)
+            accent = tui.panels.Paint(app.ink).ink["accent"].lower()
+            table, tree = pane(app, "lists").query_one(tui_blocks.Rows), pane(app, "lists").query_one(tui_blocks.Tree)
+            for lst, first in ((table, 1), (tree, 0)):
+                assert lst.show_cursor is False and accent not in painted(lst, first), lst      # no cursor, so no row that looks selected
+            table.focus()
+            await until(pilot, lambda: table.show_cursor, "the cursor of the table")
+            await settle(pilot, 0.1)
+            assert accent in painted(table, 1) and tree.show_cursor is False                      # (the first row is the cursor)
+            await pilot.press("down", "enter")                                                    # still usable by keyboard with nothing selected
+            await until(pilot, lambda: log() == [2], "Enter on the second row")
+            tree.focus()
+            await until(pilot, lambda: tree.show_cursor and not table.show_cursor, "the cursor moved to the tree")
+            await pilot.press("down", "enter")
+            await until(pilot, lambda: log() == [2, "k"], "Enter on the second item")
+            card = tui_blocks.Rows({"type": "table", "columns": ["a"], "rows": [["x"]], "id": 0}, ("card", 0))
+            assert card.show_cursor is True and not card.in_window                                # a card is as it was
+    run(go())
+
+
+def test_a_click_on_a_blurred_list_selects_the_row_under_the_pointer_wherever_the_list_was_scrolled_and_shows_the_cursor_there(world):
+    w = world()
+    w.ui.put_app("long", {"title": "Long", "state": {"log": [], "ids": list(range(60))}, "on": {"sel": {"args": ["id"], "do": [{"set": {"log": "=push(log, id, 20)"}}]}},
+                          "view": [{"type": "table", "columns": ["n"], "rows": {"each": "=ids", "item": {"id": "=it", "cells": ["=it"]}}, "on_select": {"on": "sel", "with": ["=id"]}}]}, "user")
+    wid = w.desk.open("long")
+
+    async def go():
+        async with desktop(w) as (app, pilot):
+            t = pane(app, "long").query_one(tui_blocks.Rows)
+            t.scroll_to(y=20, animate=False)
+            await settle(pilot, 0.1)
+            assert t.show_cursor is False
+            await pilot.click(t, offset=(2, 4))
+            await until(pilot, lambda: w.desk._wins[wid].inst.state["log"] == [23], "the row under the pointer")
+            assert t.show_cursor and t.cursor_row == 23 and t.scroll_y == 20
+    run(go())
+
+
+def test_a_table_wider_than_its_place_is_as_high_as_its_rows_and_its_horizontal_scrollbar(world):
+    w = world()
+    wide = lists_app()
+    wide["state"]["text"] = "long text " * 6
+    wide["on"]["shorter"] = {"do": [{"set": {"text": "x"}}]}
+    wide["keys"] = {"s": ["shorter"]}
+    wide["view"] = [{"type": "table", "columns": ["a", "b", "c"], "rows": {"each": "=[1, 2, 3, 4]", "item": ["=it", "=text", "=text"]}}]
+    w.ui.put_app("wide", wide, "user")
+    wid = w.desk.open("wide")
+
+    async def go():
+        async with desktop(w, size=(50, 30)) as (app, pilot):
+            t = pane(app, "wide").query_one(tui_blocks.Rows)
+            await until(pilot, lambda: t.show_horizontal_scrollbar, "the scrollbar")
+            await settle(pilot, 0.1)
+            assert t.scrollable_content_region.height == t.row_count + 1 and t.size.height == t.row_count + 2      # the header, every row, and the bar
+            t.focus()
+            await pilot.press("end")                                                               # the last row, and the bar does not cover it
+            await settle(pilot, 0.1)
+            assert t.cursor_row == t.row_count - 1 and t.scroll_y == 0
+            w.desk.event(wid, w.win(wid)["frame"]["rev"], key="s")                                 # short cells: no bar, no spare line
+            await until(pilot, lambda: not t.show_horizontal_scrollbar, "no scrollbar")
+            await settle(pilot, 0.1)
+            assert t.size.height == t.row_count + 1
+    run(go())

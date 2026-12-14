@@ -280,7 +280,7 @@ class Pane(Vertical):
     def make(self, b):
         w = BUILDERS[b["type"]](b, (self.wid, b["id"]))
         if b["type"] in ("table", "tree"):
-            w.cap, w.rev_of = 16, lambda: self.rev
+            w.windowed(lambda: self.rev)
         w.set_roomy(self.roomy)
         return w
 

@@ -33,7 +33,7 @@ from textual.widgets import Button, Checkbox, DataTable, Input, Label, Select, S
 from .panels import Paint, caption, clean, num, short
 
 MAX_CHARS = 20000     # per text block: a runaway output must not freeze the screen
-CAP = {"card": 12, "window": 20}   # rows a table shows before it scrolls
+CAP = {"card": 12, "window": 16}   # rows a table shows before it scrolls
 EIGHTHS = " ▏▎▍▌▋▊▉"
 MIN_BAR = 3                             # the narrowest bar of a meter
 HEIGHTS = {"s": 3, "m": 5, "l": 8}      # chart rows when there is room
@@ -446,7 +446,50 @@ def edge_key(table, event, count: int) -> bool:
     return True
 
 
-class Rows(DataTable):
+class Listing(DataTable):
+    """What a table block and a tree block share: a list of rows with a cursor, drawn in a window or in a card. In a card the cursor is always drawn, as it always was. In a
+    window (`windowed`) it is drawn only while the list has the focus: a list that has none shows just the row `selected` (and a cursor on the first row of a list with no
+    selection would look like one), and keeps the room for a horizontal scrollbar, which would otherwise cover its last row."""
+
+    def __init__(self, **kw):
+        super().__init__(cursor_type="row", **kw)
+        self.cap, self.lines, self.in_window, self.rev_of = CAP["card"], 0, False, lambda: None
+
+    def windowed(self, rev_of):
+        """The list of a window: `rev_of()` is the rev of the frame it shows, and the cursor shows only with the focus."""
+        self.cap, self.rev_of, self.in_window = CAP["window"], rev_of, True
+        self.show_cursor = self.has_focus
+        self.fit(self.lines)
+
+    def focus_on_click(self) -> bool:
+        return not self.in_window      # (a click gives the focus itself, after it moved the cursor: showing the cursor scrolls to it, and the row under the pointer would go)
+
+    def on_focus(self, event=None):
+        if self.in_window:
+            self.show_cursor = True
+
+    def on_blur(self, event=None):
+        if self.in_window:
+            self.show_cursor = False
+
+    def fit(self, lines: int):
+        """Height for `lines` rows (the header counts), at most `cap`, and one more when the list is wider than its place and has a scrollbar along the bottom."""
+        self.lines = lines
+        self.styles.height = min(lines, self.cap) + (1 if self.show_horizontal_scrollbar else 0)
+
+    def watch_show_horizontal_scrollbar(self, shown: bool):
+        if self.lines:
+            self.fit(self.lines)
+
+    def set_block(self, b):
+        if b != self.b:
+            self.reload(b)
+
+    def set_roomy(self, roomy: bool):
+        self.roomy = roomy
+
+
+class Rows(Listing):
     """A table block: cells are literal text. The first click of a chain runs the one-click callback
     (on_select, or on_row when activate is "click"), the second the double-click one (on_open, or on_row otherwise) for the row the first
     click was on, with the rev the first click saw, as in the browser; Enter runs on_open if there is one, else the one-click callback, and Space the other way round.
@@ -454,9 +497,9 @@ class Rows(DataTable):
     of the same columns refills the table and keeps the cursor row and the scroll position. `rev_of()` is the rev of the frame shown (set by a window)."""
     btype = "table"
 
-    def __init__(self, b, ref=None, cap=CAP["card"]):
-        super().__init__(cursor_type="row", classes="blk")
-        self.ref, self.b, self.cap, self.roomy, self.seen, self.rev_of = ref, b, cap, False, None, lambda: None
+    def __init__(self, b, ref=None):
+        super().__init__(classes="blk")
+        self.ref, self.b, self.roomy, self.seen = ref, b, False, None
         self.add_columns(*[Text(clean(c)) for c in b["columns"]])
         self.fill(b)
         if b.get("selected") is not None:
@@ -464,9 +507,11 @@ class Rows(DataTable):
 
     def fill(self, b):
         p = Paint(getattr(self.app, "ink", None) if self.is_attached else None)
+        for col in self.columns.values():      # (a column only ever grows: clear() keeps what the old rows made of it, and a table whose cells got shorter would stay wide)
+            col.content_width = col.label.cell_len
         for i, row in enumerate(b["rows"]):
             self.add_row(*[self.cell(c, p) if i == b.get("selected") else Text(clean(c)) for c in row], key=str(i))
-        self.styles.height = min(len(b["rows"]) + 1, self.cap)
+        self.fit(len(b["rows"]) + 1)
 
     @staticmethod
     def cell(c, p):
@@ -485,10 +530,6 @@ class Rows(DataTable):
 
     def accepts(self, b) -> bool:
         return b["columns"] == self.b["columns"]
-
-    def set_block(self, b):
-        if b != self.b:
-            self.reload(b)
 
     @staticmethod
     def chosen(b):
@@ -510,9 +551,6 @@ class Rows(DataTable):
             self.move_cursor(row=at, scroll=False)      # (its own scroll goes to the old row first; the cursor scrolls to the new one if it is out of sight)
         if at is None or not other:      # the cursor brings its row into sight after the next refresh: not when the person scrolled away from it
             self.call_after_refresh(self.scroll_to, y=top, animate=False)
-
-    def set_roomy(self, roomy: bool):
-        self.roomy = roomy
 
     def live(self) -> bool:
         return any(self.b.get(k) for k in ("on_row", "on_select", "on_open"))
@@ -539,10 +577,12 @@ class Rows(DataTable):
         meta = event.style.meta
         i = meta.get("row", -1) if meta else -1
         if not self.live() or not 0 <= i < len(self.b["rows"]):
+            self.focus()
             return      # the header, and a table that calls nothing: the base class
         event.prevent_default()
         event.stop()
         self.move_cursor(row=i, scroll=False)      # the row is in sight: the list stays where it is under the pointer
+        self.focus()
         one, two = "on_select" in self.b or self.b.get("activate") == "click", "on_open" in self.b or bool(self.b.get("on_row")) and self.b.get("activate") != "click"
         seen, self.seen = self.seen, None
         if event.chain == 2:      # the row the person first pointed at, on the frame they saw; nothing when the first click was not on this table
@@ -559,7 +599,7 @@ GLYPHS = {"folder": "■", "folder-open": "□", "file": "▪", "text": "≡", "
           "star": "★", "search": "◎", "settings": "☼", "trash": "×", "warning": "!"}
 
 
-class Tree(DataTable):
+class Tree(Listing):
     """A tree block: one column of rows (indent, an arrow for a parent, the item's icon glyph, its label) in a table that has no header. The app keeps what is open
     (the frame holds only the items in sight), so a click on the arrow only asks. The row `selected` is drawn in bold accent ink as a table's, and the cursor goes
     to it when another item is selected. The keys are those of the WAI-ARIA tree pattern: Up, Down, Home, End move the cursor only; Enter and Space act on the item
@@ -568,9 +608,9 @@ class Tree(DataTable):
     nearest item above it) and the scroll position. `rev_of()` is the rev of the frame shown (set by a window)."""
     btype = "tree"
 
-    def __init__(self, b, ref=None, cap=CAP["card"]):
-        super().__init__(cursor_type="row", show_header=False, cell_padding=0, classes="blk")
-        self.ref, self.b, self.cap, self.roomy, self.rev_of, self.width, self.placed = ref, b, cap, False, lambda: None, 0, False
+    def __init__(self, b, ref=None):
+        super().__init__(show_header=False, cell_padding=0, classes="blk")
+        self.ref, self.b, self.roomy, self.width, self.placed = ref, b, False, 0, False
         self.fill(b)
 
     def line(self, it, width, p=None, icons=False):
@@ -590,7 +630,7 @@ class Tree(DataTable):
         icons = any(it.get("icon") in GLYPHS for it in b["items"])
         for i, it in enumerate(b["items"]):
             self.add_row(self.line(it, self.width, p if i == b.get("selected") else None, icons), key=str(i))
-        self.styles.height = min(len(b["items"]), self.cap) or 1
+        self.fit(len(b["items"]) or 1)
 
     def on_mount(self):
         self.redraw()
@@ -604,13 +644,6 @@ class Tree(DataTable):
 
     def accepts(self, b) -> bool:
         return True
-
-    def set_block(self, b):
-        if b != self.b:
-            self.reload(b)
-
-    def set_roomy(self, roomy: bool):
-        self.roomy = roomy
 
     @staticmethod
     def chosen(b):
@@ -680,10 +713,12 @@ class Tree(DataTable):
         meta = event.style.meta
         i = meta.get("row", -1) if meta else -1
         if not 0 <= i < len(self.b["items"]):
+            self.focus()
             return
         event.prevent_default()
         event.stop()
         self.move_cursor(row=i, scroll=False)      # the row is in sight: the list stays where it is under the pointer
+        self.focus()
         depth = self.b["items"][i].get("depth", 0)
         self.act(i, "toggle" if 2 * depth <= event.x < 2 * depth + 2 and "expanded" in self.b["items"][i] and self.b.get("on_toggle") else None)
 
