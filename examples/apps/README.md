@@ -10,6 +10,7 @@ commented files, and **the folder is the source of the app**: you edit a file, t
 | [`books/`](books) | a table you click: rows with hidden ids, one click selects (and the row is highlighted), a double-click marks it read |
 | [`shelves/`](shelves) | the three things of a file manager: a tree of nested shelves, a table of what is on the selected one, a preview column that opens and closes, and a flat toolbar. Written with `pane`, `tree`, a span that is an expression, and tests that click rows and tree items by id |
 | [`weather/`](weather) | an app that asks a brain by itself: when it opens and every 15 minutes, with the answer in one exact form that a handler takes apart safely |
+| [`conway/`](conway) | a game whose every step is computed by the weights: a grown tool (`conway.c`), a board drawn as one text of half blocks, a queue of frames shown on the clock, and a window that follows `resized` ([how to install it](#the-conway-app-install-it)) |
 
 ## The files
 
@@ -394,3 +395,22 @@ An app you install is yours and has the trust of your own files. **Read a folder
 - `run` is for commands of the kernel. The cockpit's own lines (`open FILE`, `:open PIN`) are not for an app written as a folder.
 - Key names in `[keys]` are lowercase: one printable character, `ctrl+x`, or `enter` `backspace` `delete` `tab` `space` `up` `down` `left` `right` `home` `end` `pageup` `pagedown` (`Enter` or `Return` is refused).
 - The language of the expressions: the top of [`tmk/uiexpr.py`](../../tmk/uiexpr.py). Steps, keys and the limits of an app: the top of [`tmk/apps.py`](../../tmk/apps.py).
+
+## The conway app: install it
+
+`conway` is Conway's Game of Life. It needs two things: the tool `conway` (the program that computes the generations, in the weights) and the app
+(the window that shows them). Type three lines in the cockpit, started in this folder of the repo:
+
+```
+:pack add packs/conway.tmk
+:pack add conway
+:app examples/apps/conway/
+```
+
+The first line installs the pack and shows its source, the second builds the tool (a few seconds), the third checks and installs the app and opens it (F7 opens it later).
+Keys: space plays or pauses, n steps, r is a new random board, g is a glider gun. Type a name in the form and it is drawn, then it lives.
+`packs/conway.tmk` holds a copy of `examples/apps/conway/conway.c`; a test fails when they differ. After you change the tool, make the pack again:
+
+```bash
+cp examples/apps/conway/conway.c packs/conway/ && uv run python -m tmk.packs export packs/conway packs/conway.tmk && rm packs/conway/conway.c
+```

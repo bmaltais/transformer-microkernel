@@ -1,0 +1,12 @@
+[pack]
+name = "conway"
+version = "1.0"
+summary = "Conway's Game of Life, every generation computed by the weights: the tool of the app examples/apps/conway."
+
+[[tool]]
+name = "conway"
+source = "conway.c"
+usage = "conway TAG W H N STATE | soup SEED | gun | acorn | say TEXT"
+
+[[file]]
+path = "README.md"
