@@ -1652,3 +1652,96 @@ def test_a_trial_stops_a_chain_of_replies_that_ask_again_and_runs_nothing_outsid
         if inst.state["n"] >= 30:
             break
     assert inst.state["n"] == 30                                                         # a callback may ask again, without end: the host bounds it (they count as unattended)
+
+
+# ---- #63: panes (a marker in the flat view), `span` as an expression, flat buttons ------------------------------------------------------------
+def paned(side=False, w=6, view=None, **kw):
+    """Three columns under a heading: `side` shows the last one, `w` is the span of the middle one; the last holds a text that divides by `k` and a button
+    whose handler divides by zero (neither is a fault until the column shows)."""
+    return app(state={"side": side, "w": w, "n": 1, "k": 5, "items": []},
+               on={"open": {"do": [{"set": {"side": True}}]}, "wide": {"args": ["v"], "do": [{"set": {"w": "=v"}}]}, "add": {"args": ["t"], "do": [{"set": {"items": "=push(items, [t], 9)"}}]},
+                   "boom": {"do": [{"set": {"n": "=1 / 0"}}]}, "tick": {"do": [{"set": {"n": "=n + 1"}}]}},
+               view=view or [{"type": "text", "text": "head"}, {"type": "pane", "span": 3},
+                             {"type": "buttons", "variant": "flat", "align": "left", "items": [{"label": "Open", "on_click": {"on": "open"}}, {"label": "Wide", "on_click": {"on": "wide", "with": [9]}}]},
+                             {"type": "pane", "span": "=w"}, {"type": "text", "text": "main"}, {"type": "form", "fields": [{"name": "q"}], "submit": {"on": "add", "with": ["=q"]}},
+                             {"type": "pane", "span": 3, "show": "=side"}, {"type": "text", "text": "=str(10 // k)"}, {"type": "button", "label": "Boom", "on_click": {"on": "boom"}}], **kw)
+
+
+def test_a_span_is_a_number_or_an_expression_that_gives_one_and_the_frame_carries_the_number():
+    s = Screen("p", paned())
+    assert [(b["id"], b["type"], b.get("span")) for b in s.frame["blocks"]] == [(0, "text", None), (1, "pane", 3), (2, "buttons", None), (3, "pane", 6), (4, "text", None), (5, "form", None)]
+    s.inst.event(s.frame["rev"], block=2, item=1)                            # Wide: the handler sets w to 9
+    assert s.frame["blocks"][3]["span"] == 9 and not s.frame["error"]
+    for bad in ("x", 0, 13, True, 2.5, None):
+        s = Screen("p", paned(w=bad))
+        assert "cannot draw this app" in s.frame["error"] and "span" in s.frame["error"], bad
+        assert trial(paned(w=bad)) and "span" in trial(paned(w=bad))[0], bad     # the trial refuses an app that cannot draw its own first frame
+    d = paned()
+    d["view"][3]["span"] = "=w + 1"
+    assert Screen("p", d).frame["blocks"][3]["span"] == 7 and trial(d) == []
+    for bad in (None, {}, 13, True, "w", "=nope"):
+        d = paned()
+        d["view"][3]["span"] = bad
+        with pytest.raises(AppError, match="span|unknown name"):
+            validate_app(d)
+
+
+def test_a_pane_marker_takes_only_span_and_show_and_a_shut_pane_hides_its_blocks_up_to_the_next_marker_without_evaluating_them(monkeypatch):
+    for key in ("tone", "text", "items"):
+        d = paned()
+        d["view"][1][key] = "x"
+        with pytest.raises(AppError, match="unknown key"):
+            validate_app(d)
+    d = paned()
+    d["state"]["k"] = 0                                                   # the text of the side column divides by zero, but is not drawn
+    s = Screen("p", d)
+    assert {b["id"] for b in s.frame["blocks"]} == {0, 1, 2, 3, 4, 5} and not s.frame["error"]
+    s.inst.event(s.frame["rev"], block=2, item=0)                         # Open
+    assert "cannot draw this app" in s.frame["error"] and "division" in s.frame["error"]
+    from tmk import uiexpr
+    many = [{"type": "text", "text": "x"}, {"type": "pane", "span": 4, "show": "=side"}] + [{"type": "text", "text": {"each": "=xs", "item": "=str(it)"}}] * 5
+    monkeypatch.setattr(uiexpr, "EVENT_FUEL", 400)
+    shut, opened = paned(view=many), paned(side=True, view=many)
+    shut["state"]["xs"] = opened["state"]["xs"] = list(range(200))
+    s = Screen("p", shut)
+    assert not s.frame["error"] and [b["type"] for b in s.frame["blocks"]] == ["text"]      # a column that is shut is not in the frame and costs no fuel
+    assert "too much work" in Screen("p", opened).frame["error"]                                   # and the same column open does
+
+
+def test_an_event_for_a_marker_or_a_block_of_a_shut_column_is_ignored_and_keys_and_ticks_go_on():
+    s = Screen("p", paned(keys={"o": ["open"]}, tick=1000))
+    rev, n = s.frame["rev"], s.inst.state["n"]
+    for block in (1, 3, 6, 7, 8, 99):                                      # a marker, a block of the shut column, none at all: nothing runs
+        assert s.inst.event(rev, block=block, item=0) == [] and s.inst.state["n"] == n and not s.inst.state["side"], block
+    s.inst.tick({})
+    assert s.inst.state["n"] == n + 1
+    s.inst.event(s.frame["rev"], block=5, values={"q": "milk"})            # a form in a column that is open takes its value
+    assert s.inst.state["items"] == [["milk"]]
+    s.inst.event(s.frame["rev"], key="o")                                  # a key opens the side column
+    assert s.inst.state["side"] is True and s.frame["blocks"][-1]["id"] == 8
+    assert s.inst.event(rev, block=8, item=0) == [] and s.inst.state["n"] == n + 1      # a client that saw the frame without Boom: its click is ignored, not run
+
+
+def test_a_handler_behind_a_column_that_starts_shut_is_checked_like_one_behind_a_block_that_is_not_shown():
+    """Only what is on screen is tried; the definition's own checks (the handler exists, takes these values, the names are known) hold for every block, shown or not."""
+    plain = paned(view=[{"type": "text", "text": "x"}, {"type": "button", "label": "Boom", "on_click": {"on": "boom"}, "show": "=side"}])
+    assert trial(paned()) == [] and trial(plain) == []                    # `boom` divides by zero, and neither is ever clicked by the trial
+    for d in (paned(), plain):
+        d["view"][-1]["on_click"] = {"on": "nobody"}
+        with pytest.raises(AppError, match="no handler 'nobody'"):
+            validate_app(d)
+    assert trial(paned(side=True))                                        # the same block when its column starts open: tried, and Boom is reported
+
+
+def test_buttons_may_be_flat_and_packed_left_and_nothing_else_is_taken():
+    d = app(view=[{"type": "buttons", "variant": "flat", "align": "left", "items": [{"label": "a", "on_click": {"on": "x"}}]}], on={"x": {"do": []}})
+    assert validate_app(d)
+    assert Screen("p", d).frame["blocks"][0]["variant"] == "flat" and trial(d) == []
+    for key, bad in (("variant", "bold"), ("variant", "Flat"), ("align", "right"), ("align", "center"), ("variant", 1)):
+        e = copy.deepcopy(d)
+        e["state"], e["view"][0][key] = {"pick": bad}, "=pick"                  # an expression gives the key a value the page cannot take: the app is refused its frame
+        assert "cannot draw" in Screen("p", e).frame["error"], (key, bad)
+    e = copy.deepcopy(d)
+    e["view"][0]["variant"] = "=nope"
+    with pytest.raises(AppError, match="unknown name"):
+        validate_app(e)
