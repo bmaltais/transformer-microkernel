@@ -126,6 +126,11 @@ h2, #panel h3 { font-size: var(--fs-s); font-weight: 600; text-transform: upperc
 .sp1 { grid-column: span 1; } .sp2 { grid-column: span 2; } .sp3 { grid-column: span 3; } .sp4 { grid-column: span 4; } .sp5 { grid-column: span 5; } .sp6 { grid-column: span 6; }
 .sp7 { grid-column: span 7; } .sp8 { grid-column: span 8; } .sp9 { grid-column: span 9; } .sp10 { grid-column: span 10; } .sp11 { grid-column: span 11; }
 @container (max-width: 440px) { .blocks > * { grid-column: 1 / -1; } }
+/* A column (an app's pane marker) is a grid of its own in the window's grid, `--sp` columns wide (set by app.js); the first one starts a row of its own (`brk`) below the
+   blocks that come before it. Rules of the same weight, in this order: the width, then narrow (stack), then the row start. */
+.blocks > .pane { grid-column: auto / span var(--sp, 12); }
+@container (max-width: 440px) { .blocks > .pane { grid-column: 1 / -1; } }
+.blocks > .pane.brk { grid-column-start: 1; }
 .tone-accent { --tone: var(--accent); } .tone-ok { --tone: var(--ok); } .tone-warn { --tone: var(--warn); } .tone-err { --tone: var(--err); } .tone-dim { --tone: var(--dim); }
 .textblock[class*="tone-"], .display[class*="tone-"] .dv { color: var(--tone); }
 .display { container-type: inline-size; padding: 6px 10px; border-radius: 8px; background: color-mix(in srgb, var(--fg) 5%, transparent); min-width: 0; }
@@ -147,11 +152,18 @@ h2, #panel h3 { font-size: var(--fs-s); font-weight: 600; text-transform: upperc
 .buttons.cols10 { grid-template-columns: repeat(10, minmax(0, 1fr)); } .buttons.cols11 { grid-template-columns: repeat(11, minmax(0, 1fr)); }
 .buttons.cols12 { grid-template-columns: repeat(12, minmax(0, 1fr)); }
 .buttons > button { padding: 0.55em 0.4em; min-width: 0; overflow-wrap: anywhere; }
+.buttons.left { display: flex; flex-wrap: wrap; justify-content: flex-start; }
+.buttons.left > button { flex: none; max-width: 100%; padding: 0.55em 0.8em; }
 button[class*="tone-"] { border-color: var(--tone); }
 button.tone-accent, button.tone-ok, button.tone-warn, button.tone-err { background: var(--tone); color: var(--on-accent); }
 button.tone-dim { color: var(--dim); }
 .buttons > .sp1 { grid-column: span 1; } .buttons > .sp2 { grid-column: span 2; } .buttons > .sp3 { grid-column: span 3; } .buttons > .sp4 { grid-column: span 4; }
 .buttons > .sp5 { grid-column: span 5; } .buttons > .sp6 { grid-column: span 6; } .buttons > .sp7 { grid-column: span 7; } .buttons > .sp8 { grid-column: span 8; }
+/* flat: no box, no fill, until hover or focus (the outline of :focus-visible stays); a tone colours the label, not a fill. Pressed is a stronger hover. */
+.buttons.flat > button { background: transparent; border-color: transparent; }
+.buttons.flat > button[class*="tone-"] { background: transparent; border-color: transparent; color: var(--tone); }
+.buttons.flat > button:hover:not(:disabled) { background: color-mix(in srgb, var(--fg) 8%, transparent); border-color: transparent; }
+.buttons.flat > button:active:not(:disabled) { background: color-mix(in srgb, var(--fg) 18%, transparent); }
 .buttons > .sp9 { grid-column: span 9; } .buttons > .sp10 { grid-column: span 10; } .buttons > .sp11 { grid-column: span 11; }
 
 .tablewrap { overflow: auto; max-height: 60vh; }

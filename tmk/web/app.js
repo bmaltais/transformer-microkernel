@@ -413,6 +413,7 @@ function makeBlock(b, i, ctx) {
       return img;
     }
     case "html": return app(b, i, ctx);
+    case "pane": return pane(b);
     default: return h("p", { class: "textblock", text: `(unknown block type ${b.type})` });
   }
 }
@@ -467,7 +468,17 @@ function meters(b) {
   return el;
 }
 
-// buttons: a grid of `columns`; a click names the item's index, and the server takes the callback from its own copy of the block.
+// pane: the marker of a column of an app's window, drawn as a 12 column grid of its own (class `blocks`) that holds the blocks up to the next marker. Its width in the
+// window's grid is the custom property `--sp` (style.css), not an `spN` class, so that a column can start a row (`brk`, set by the window) and still be N wide.
+function pane(b) {
+  const el = h("div", { class: "blocks pane" });
+  el._patch = (nb) => { el.style.setProperty("--sp", Number.isInteger(nb.span) ? nb.span : 12); };
+  el._patch(b);
+  return el;
+}
+
+// buttons: a grid of `columns`; a click names the item's index, and the server takes the callback from its own copy of the block. `variant: "flat"` has no box
+// until hover or focus, `align: "left"` gives each button its own width, packed from the left (both only in CSS, by the classes `flat` and `left`).
 function buttons(b, onClick) {
   const el = h("div", { class: "buttons" });
   const one = (k) => {
@@ -476,7 +487,7 @@ function buttons(b, onClick) {
     return btn;
   };
   el._patch = (nb) => {
-    el.className = `buttons cols${nb.columns || 1}`;
+    el.className = `buttons cols${nb.columns || 1}${nb.variant === "flat" ? " flat" : ""}${nb.align === "left" ? " left" : ""}`;
     while (el.children.length > nb.items.length) el.lastChild.remove();
     while (el.children.length < nb.items.length) el.append(one(el.children.length));
     nb.items.forEach((it, k) => el.children[k]._set(it));

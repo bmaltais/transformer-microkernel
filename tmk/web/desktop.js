@@ -410,7 +410,10 @@ const desk = (() => {
     const err = f.error || "";
     if (w.err.textContent !== err) w.err.textContent = err;
     w.err.hidden = !err;
-    const ctx = ctxOf(w), seen = new Set(), order = [], had = w.el.contains(document.activeElement);
+    // `kids`: the nodes each parent holds, in order. A frame is flat: a pane marker (a column) comes with the blocks after it up to the next marker, which go in its own
+    // element, so a block never changes parent (that would drop its focus, caret and scroll) whatever the spans do; the blocks before the first marker stay in the grid.
+    const ctx = ctxOf(w), seen = new Set(), kids = new Map([[w.grid, []]]), had = w.el.contains(document.activeElement);
+    let parent = w.grid, columns = 0;
     try {
       for (const [k, b] of f.blocks.entries()) {
         const id = Number.isInteger(b.id) ? b.id : k, sig = JSON.stringify(b);
@@ -427,7 +430,12 @@ const desk = (() => {
         }
         Object.assign(v, { type: b.type, sig });
         seen.add(id);
-        order.push(v.el);
+        if (b.type === "pane") {
+          v.el.classList.toggle("brk", columns++ === 0 && kids.get(w.grid).length > 0);      // the first column starts below the blocks that come before it
+          kids.get(w.grid).push(v.el);
+          kids.set(v.el, []);
+          parent = v.el;
+        } else kids.get(parent).push(v.el);
       }
     } catch (e) {
       if (w.faulted !== f.rev) api("/api/desk_fault", { win: w.id, rev: f.rev, why: String(e && e.message || e) }).catch(() => {});   // once for a frame
@@ -440,10 +448,12 @@ const desk = (() => {
       w.sent = null;
       if (!f.error && v && b && v.el._clear) v.el._clear(b);
     }
-    let prev = null;
-    for (const node of order) {
-      if (node.parentNode !== w.grid || node.previousSibling !== prev) w.grid.insertBefore(node, prev ? prev.nextSibling : w.grid.firstChild);
-      prev = node;
+    for (const [into, order] of kids) {
+      let prev = null;
+      for (const node of order) {
+        if (node.parentNode !== into || node.previousSibling !== prev) into.insertBefore(node, prev ? prev.nextSibling : into.firstChild);
+        prev = node;
+      }
     }
     if (had && (!document.activeElement || document.activeElement === document.body) && shown(w)) w.el.focus({ preventScroll: true });   // the row or button that had it is gone: the window keeps it
     fillLast(w);
@@ -451,10 +461,11 @@ const desk = (() => {
   }
 
   // A buttons block that ends the window (and takes its whole width) is given the height that is left: the grid's last row is `1fr`. The rows of the grid are
-  // counted as the browser lays them out (a narrow window stacks the blocks), so this runs again when the window changes size.
+  // counted as the browser lays them out (a narrow window stacks the blocks), so this runs again when the window changes size. Not in a window with columns (the
+  // last block is the foot of one of them: a column is as tall as what it holds) and not for a toolbar (flat or packed left), which keeps its own height.
   function fillLast(w) {
-    const last = w.frame && w.frame.blocks[w.frame.blocks.length - 1];
-    const fill = !!last && last.type === "buttons" && (last.span || 12) === 12;
+    const bs = (w.frame && w.frame.blocks) || [], last = bs[bs.length - 1];
+    const fill = !!last && last.type === "buttons" && (last.span || 12) === 12 && !last.variant && !last.align && !bs.some((b) => b.type === "pane");
     w.body.classList.toggle("fill", fill);
     w.grid.style.gridTemplateRows = "";
     if (!fill) return;
