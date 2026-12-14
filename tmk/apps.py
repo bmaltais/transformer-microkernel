@@ -415,6 +415,10 @@ class _Check:
             t = b.get("type") if isinstance(b, dict) else None
             if not isinstance(t, str) or t not in ui_schema.BLOCK_KEYS or t == "html":
                 _fail(w, f"type must be one of {', '.join(k for k in ui_schema.BLOCK_KEYS if k != 'html')}")
+            if "height" in b and t not in ("table", "tree", "chart"):
+                _fail(w, 'height is for a table or tree ("fill") or a chart (s, m, l)')
+            if t in ("table", "tree") and "height" in b and not is_expr(b["height"]) and b["height"] not in (None, "fill"):
+                _fail(w, 'height is "fill", or an expression that gives "fill" or none')
             _only(b, ui_schema.BLOCK_KEYS[t] | {"type", "show", "span"}, w, ("items",) if t == "tree" else ())
             if "show" in b:
                 self.expr(b["show"], self.names, f"{w}.show")

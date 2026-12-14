@@ -25,7 +25,7 @@ from tmk.apps import (
     trial,
     validate_app,
 )
-from tmk.ui_schema import validate_payload
+from tmk.ui_schema import UIError, validate_payload
 
 NOW = 1_700_000_000.0
 
@@ -1267,6 +1267,20 @@ def in_sight(screen, block=0):
     return [(it["id"], it.get("depth", 0), it.get("expanded")) for it in screen.block(block)["items"]]
 
 
+def test_height_fill_is_for_a_table_or_a_tree_and_says_what_is_allowed():
+    table = {"type": "table", "columns": ["a"], "rows": [["x"]]}
+    for block, why in [({**table, "height": "tall"}, 'height is "fill"'), ({**table, "height": 12}, 'height is "fill"'), ({"type": "tree", "items": [], "height": "m"}, 'height is "fill"'),
+                       ({"type": "text", "text": "x", "height": "fill"}, "height is for a table or tree"), ({"type": "meters", "items": [], "height": "fill"}, "height is for a table or tree")]:
+        with pytest.raises(AppError, match=re.escape(why)):
+            validate_app(app(view=[block]))
+    for height in ("fill", None, '=if_none(None, "fill")', "=None"):
+        defn = app(view=[{**table, "height": height}, {"type": "tree", "items": [], "height": height}])
+        assert validate_app(defn) and trial(defn) == []
+    assert [Screen("t", app(view=[{**table, "height": "fill"}])).block(0)["height"], Screen("t", forest(height="=None")).block(0)["height"]] == ["fill", None]
+    assert validate_payload({"title": "T", "blocks": [{**table, "height": "fill"}]}) and pytest.raises(UIError, validate_payload, {"title": "T", "blocks": [{**table, "height": 3}]})      # (a card holds it, and keeps its cap)
+    assert trial(app(view=[{**table, "height": '="tall"'}]))      # an expression that gives anything else is a fault of the frame, as for a chart
+
+
 def test_a_tree_is_checked_in_its_definition_strictly():
     for tree, why in [
         ({"on_row": {"on": "pick"}}, "unknown key 'on_row'"), ({"on_select": {"on": "pick"}}, "unknown key 'on_select'"), ({"columns": ["a"]}, "unknown key 'columns'"),
@@ -1350,10 +1364,10 @@ def test_a_tree_event_hands_over_id_item_and_now_picks_the_callback_by_the_act_a
     assert s.inst.state["log"][-1] == ["flip", "app"] and s.inst.state["open"] == ",src,"
     assert in_sight(s) == [("src", 0, True), ("app", 1, False), ("lib", 1, None), ("docs", 0, False)]      # main and util are out of sight now
     n = len(s.inst.state["log"])
-    for what in (dict(item=2, act="toggle"), dict(item=4, act="toggle"),                         # a leaf has nothing to open or shut
-                 dict(item=0, act="open"), dict(item=0, act="OPEN"), dict(item=0, act="doubleclick"), dict(item=0, act=None), dict(item=0, act=True), dict(item=0, act=["toggle"]),
-                 dict(item=99, act="click"), dict(item=-1, act="click"), dict(item=True, act="click"), dict(item="0", act="click"), dict(item=None), dict(item=0.0, act="click"),
-                 dict(item=0, act="toggle", rev=10 ** 6), dict(item=0, act="toggle", block=7), dict(item=0, act="toggle", block=True), dict(block=None, item=0)):
+    for what in ({"item": 2, "act": "toggle"}, {"item": 4, "act": "toggle"},                         # a leaf has nothing to open or shut
+                 {"item": 0, "act": "open"}, {"item": 0, "act": "OPEN"}, {"item": 0, "act": "doubleclick"}, {"item": 0, "act": None}, {"item": 0, "act": True}, {"item": 0, "act": ["toggle"]},
+                 {"item": 99, "act": "click"}, {"item": -1, "act": "click"}, {"item": True, "act": "click"}, {"item": "0", "act": "click"}, {"item": None}, {"item": 0.0, "act": "click"},
+                 {"item": 0, "act": "toggle", "rev": 10 ** 6}, {"item": 0, "act": "toggle", "block": 7}, {"item": 0, "act": "toggle", "block": True}, {"block": None, "item": 0}):
         kw = {"rev": s.frame["rev"], "block": 0, **what}
         assert s.inst.event(kw.pop("rev"), **kw) == [], what
     assert len(s.inst.state["log"]) == n and s.inst.error is None
@@ -2012,8 +2026,8 @@ def test_the_tree_app_a_brain_writes_from_the_reference_alone_opens_and_closes_a
                      {"type": "text", "text": '=find(items, "id", sel).label + " selected"', "show": "=sel"}]}
     assert validate_app(defn) and apps.trial(defn) == []
     s = Screen("f", defn)
-    shown = lambda: [(it["id"], it.get("expanded")) for it in s.block(0)["items"]]  # noqa: E731
-    flip = lambda i: s.inst.event(s.frame["rev"], block=0, item=i, act="toggle")  # noqa: E731
+    shown = lambda: [(it["id"], it.get("expanded")) for it in s.block(0)["items"]]
+    flip = lambda i: s.inst.event(s.frame["rev"], block=0, item=i, act="toggle")
     assert shown() == [("docs", False), ("notes", None)]                       # a parent is shut, a leaf has no `expanded` at all
     flip(0)
     assert shown() == [("docs", True), ("guide", None), ("api", False), ("notes", None)] and s.inst.state["open"] == ["docs"]
