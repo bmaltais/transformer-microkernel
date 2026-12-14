@@ -1633,3 +1633,43 @@ def test_a_window_with_columns_or_a_flat_toolbar_at_its_end_does_not_stretch_its
         wid = opened(page, w, name)
         page.wait(f"document.querySelector('.win[data-win={wid}] button')")
         assert page.eval(f"document.querySelector('.win[data-win={wid}] .wbody').classList.contains('fill')") is fill, name
+
+
+# ---- narrow columns, and tables and trees that scroll by themselves in a column (#63) ----------------------------------------------------------
+ITEMS = [{"id": f"i{n}", "label": f"item {n}", "depth": n % 2, "expanded": None if n % 2 else n % 4 == 0} for n in range(60)]
+INSIDE = ".tree, .tablewrap, form.ui, .buttons, .textblock, input, button"
+
+
+def column_app(span, rows=60, **kw):
+    """A left column of `span` (a tree, a table, a form, buttons, a text) beside the rest of the window."""
+    return {"title": "Cols", "window": {"w": 700, "h": 520}, "on": {"x": {"args": ["t"], "do": []}, "y": {"do": []}},
+            "view": [{"type": "pane", "span": span},
+                     {"type": "tree", "items": [{**it, "id": it["id"]} for it in ITEMS[:rows]], "on_click": {"on": "y"}} if rows else {"type": "text", "text": "no tree"},
+                     {"type": "table", "columns": ["Name", "Size"], "rows": [[f"file {n}", str(n)] for n in range(rows)]},
+                     {"type": "form", "fields": [{"name": "t", "type": "text", "label": "A rather long label"}], "submit": {"on": "x", "with": ["=t"]}},
+                     {"type": "buttons", "columns": 2, "items": [{"label": "One", "on_click": {"on": "y"}}, {"label": "Two", "on_click": {"on": "y"}}]},
+                     {"type": "text", "text": "a text that is long enough to wrap in a narrow column"},
+                     {"type": "pane", "span": 12 - span}, {"type": "text", "text": "main"}], **kw}
+
+
+def boxes(page, wid, selector, within=".blocks"):
+    """{x, y, r, b, w, h} of every element that `selector` matches in the window (in its first column when `within` is a column)."""
+    return page.eval(f"[...document.querySelector('.win[data-win={wid}] {within}').querySelectorAll({selector!r})].map((e) => {{ const r = e.getBoundingClientRect(); "
+                     "return {x: r.x, y: r.y, r: r.right, b: r.bottom, w: r.width, h: r.height}; })")
+
+
+@pytest.mark.parametrize("span", [1, 2])
+@pytest.mark.parametrize("width", [480, 560, 700, 900])
+def test_a_narrow_column_keeps_its_blocks_inside_it_and_does_not_touch_its_neighbour(site, page, span, width):
+    w, ui = site
+    w.ui.put_app("cols", column_app(span, window={"w": width, "h": 520}), "user")
+    load(page, ui, 1300, 800)
+    wid = opened(page, w, "cols")
+    page.wait(f"document.querySelectorAll('.win[data-win={wid}] .pane').length === 2 && document.querySelectorAll('.win[data-win={wid}] .tn').length > 3")
+    settle(page, 100)
+    left, right = boxes(page, wid, ".blocks > .pane")
+    assert left["r"] <= right["x"] + 0.5 and left["y"] == right["y"], (left, right)      # side by side, no overlap
+    inner = boxes(page, wid, INSIDE, ".blocks > .pane")
+    assert len(inner) >= 8
+    for e in inner:
+        assert e["x"] >= left["x"] - 0.5 and e["r"] <= left["r"] + 0.5, (e, left)
