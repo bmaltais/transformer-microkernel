@@ -29,7 +29,7 @@ class Screen:
 
     def __init__(self, desk, user=(47, 12), cap=(200, 100), delay=0.05, floor=(1, 1)):
         self.desk, self.user, self.cap, self.delay, self.size, self.temp, self.got, self.floor, self.mute = desk, user, cap, delay, user, None, [], floor, False
-        self.wins, self.todo = {}, queue.Queue()
+        self.wins, self.todo, self.told, self.own = {}, queue.Queue(), None, None
         threading.Thread(target=self.work, daemon=True).start()      # one thread: a screen tells its sizes in order
         desk.subscribe(self.on, draws=True)
 
@@ -50,11 +50,17 @@ class Screen:
             self.got.append(msg["size"])
             self.temp = msg["size"]
             self.size = tuple(max(f, min(a, b)) for a, b, f in zip(msg["size"], self.cap, self.floor, strict=True)) if msg["size"] else self.user
+            if msg["size"]:      # (as the real ones: a size is told when it is another, and after the room goes back when it is not the one from before)
+                self.own = self.own or self.told
+            else:
+                self.told, self.own = self.own or self.told, None
             self.todo.put(msg["win"])
 
     def tell(self, win):
         cols, rows = self.size
-        self.desk.resize(win, cols, rows)
+        if self.told != (cols, rows):
+            self.told = cols, rows
+            self.desk.resize(win, cols, rows)
         time.sleep(self.delay)
         frame = self.wins[win]
         y, blocks = 0, []
@@ -251,3 +257,9 @@ def test_two_frontends_of_which_one_is_too_small_for_the_size_make_nothing_the_a
         w.desk.resize(w.wid, 60, 17)      # the capped size of the small one comes last
     time.sleep(0.3)
     assert made == [] and inst(w).size == before
+    with w.desk.using("life", Trust.MODEL, w.ck._pause) as win:
+        appspec.play_lines(win, ["{size 40x20}"], win.wait)
+        w.screens[0].user = w.screens[0].size = (33, 9)      # the user drags a corner of the window in the first
+        w.desk.resize(w.wid, 33, 9)
+    time.sleep(0.3)
+    assert made == [] and inst(w).size == (33, 9)

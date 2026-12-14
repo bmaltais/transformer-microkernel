@@ -172,13 +172,17 @@ const desk = (() => {
 
   // A brain's `use` asks for a room of `size` (columns, rows) in the body of a window, or takes it back (null): a temporary size beside `want`, which stays the user's and is the
   // only one saved. A drag, resize, snap or tile by the user puts a new `want` (or a state) in its place, which ends it; a window that cannot take it (docked, snapped, minimised, popped out) is left as it is.
+  // Taken back, the desktop is told a size only when it is not the one from before (the user changed it meanwhile).
   function setRoom(w, size) {
     w.temp = null;
+    if (size) w.own = w.own || w.told;
+    else if (w.own) [w.told, w.own] = [w.own, null];
     if (size && w.kind === "app" && !w.docked && shown(w) && w.state === "normal") {
       const m = room(w);
       w.temp = { base: w.want, w: Math.ceil(size[0] * m.ch + w.rect.w - m.width) + 1, h: Math.ceil(size[1] * m.line + w.rect.h - m.height) + 1 };
     }
     fit(w);
+    reportSize(w);
   }
 
   // What the desktop says of the window's trust now ("web" or ""): every message about a window that is known has it.
