@@ -400,8 +400,8 @@ class _Check:
             _only(b, ui_schema.BLOCK_KEYS[t] | {"type", "show", "span"}, w)
             if "show" in b:
                 self.expr(b["show"], self.names, f"{w}.show")
-            if "span" in b and not (isinstance(b["span"], int) and not isinstance(b["span"], bool) and 1 <= b["span"] <= 12):
-                _fail(w, "span is a whole number from 1 to 12")
+            if "span" in b and not (is_expr(b["span"]) or isinstance(b["span"], int) and not isinstance(b["span"], bool) and 1 <= b["span"] <= 12):
+                _fail(w, "span is a whole number from 1 to 12, or an expression that gives one")
             fields = set()
             if t == "table":
                 self.table(b, w)
@@ -411,7 +411,7 @@ class _Check:
                 for n in names:
                     _var(n, f"{w}.fields")      # before the set: an unhashable name would be a TypeError, not a sentence
                 fields = set(names)
-            self.walk({k: x for k, x in b.items() if k not in ("type", "show", "span")}, self.names, w, fields)
+            self.walk({k: x for k, x in b.items() if k not in ("type", "show")}, self.names, w, fields)
 
     def table(self, b, w):
         """The combinations of a table's callbacks and `activate`, and the row objects written out in `rows` (or as the `item` of an `each`)."""
@@ -1045,9 +1045,13 @@ class Instance:
     def _build(self):
         env, fuel, d = {**self.state, **self.data, "now": self._clock()}, self._fuel(), self.defn
         try:
-            blocks = []
+            blocks, closed = [], False
             for n, tpl in enumerate(d["view"]):
-                if "show" in tpl and not evaluate(tpl["show"], env, fuel):
+                if tpl["type"] == "pane":      # a marker whose `show` is false hides itself and the blocks after it, up to the next marker: they are not even evaluated
+                    closed = off = "show" in tpl and not evaluate(tpl["show"], env, fuel)
+                else:
+                    off = closed or "show" in tpl and not evaluate(tpl["show"], env, fuel)
+                if off:
                     continue
                 b = self._render({k: x for k, x in tpl.items() if k != "show"}, env, fuel)
                 blocks.append({**b, "id": n})

@@ -22,6 +22,10 @@ from dataclasses import dataclass
 from rich.cells import cell_len
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.content import Content
+from textual.geometry import Offset
+from textual.layout import Layout, WidgetPlacement
+from textual.layouts.horizontal import HorizontalLayout
+from textual.widget import Widget
 from textual.widgets import DataTable, Input, Select, Static
 
 from .panels import clean
@@ -107,12 +111,50 @@ class Body(VerticalScroll):
     can_focus = False
 
 
-class Blocks(Vertical):
-    """The rows of a frame."""
+def rows_of(spans) -> list:
+    """The positions of `spans` in rows: consecutive ones that fit in 12 columns stand side by side, the one that does not starts a new row."""
+    rows, used = [], 0
+    for i, span in enumerate(spans):
+        if not rows or used + span > 12:
+            rows.append([])
+            used = 0
+        rows[-1].append(i)
+        used += span
+    return rows
 
 
-class Row(Horizontal):
-    """Blocks that stand side by side (a block's `span` of 12 columns); `by` holds them by block id."""
+class FlowLayout(Layout):
+    """Children in rows of at most 12 columns, each `styles.column_span` wide (`rows_of`). A row shares its width out as a Horizontal does ({span}fr, the
+    gaps are margins) and the rows stack. Rows are not containers: a span that changes moves a child to another row without it changing parent, so its
+    focus, caret, half typed text and scroll stay (moving a widget to another parent unmounts it)."""
+    name = "flow"
+
+    def arrange(self, parent, children, size, greedy=True):
+        parent.pre_layout(self)
+        placements, y = [], 0
+        for row in rows_of([c.styles.column_span for c in children]):
+            put = HorizontalLayout().arrange(parent, [children[i] for i in row], size, greedy)
+            placements += WidgetPlacement.translate(put, Offset(0, y))
+            y += WidgetPlacement.get_bounds(put).height
+        return placements
+
+
+FLOW = FlowLayout()
+
+
+class Flow(Widget):
+    """A container that lays its children out in rows by their spans: a window's columns (`Blocks`), or the blocks of one column (`Column`)."""
+    @property
+    def layout(self) -> Layout:
+        return FLOW
+
+
+class Blocks(Flow):
+    """The columns of a frame."""
+
+
+class Column(Flow):
+    """The blocks of a pane marker, or those before the first one (key None): the widgets of a column stay in it for as long as the app draws it."""
 
 
 class Pane(Vertical):
@@ -126,7 +168,7 @@ class Pane(Vertical):
         self.hits = []
         self.sent = None            # (block id, rev of the frame it was sent from) of the form sent last, until a newer frame answers it
         self.grab = None            # a drag in progress: (kind, screen x, screen y, geo at the start)
-        self.rows = {}
+        self.cols = {}              # the Column of each pane marker (its block id), and of the blocks before the first one (None)
         self.err = Static(classes="perr", markup=False)
         self.err.display = False
         self.grid = Blocks()
@@ -150,7 +192,7 @@ class Pane(Vertical):
             self.reconcile(frame["blocks"])
         except Exception as e:   # noqa: BLE001 - one frame the terminal cannot draw must not take the cockpit with it
             self.widgets.clear()
-            self.rows.clear()
+            self.cols.clear()
             self.grid.remove_children()
             self.err.update(f"this window could not be drawn: {type(e).__name__}")
             self.err.display = True
@@ -166,62 +208,81 @@ class Pane(Vertical):
         self.retitle()
         return None
 
-    def groups(self, blocks):
-        """The blocks in rows: consecutive blocks whose spans fit in 12 stand side by side, unless the window is narrow."""
-        rows, used = [], 0
+    @staticmethod
+    def columns(blocks):
+        """[(key, marker block, blocks)]: the blocks before the first pane marker (key None; none when the frame starts with a marker), then each marker (key
+        its block id) with the blocks up to the next one. A frame without markers is one column of all its blocks."""
+        out = []
         for b in blocks:
-            span = max(1, min(int(b.get("span") or 12), 12))
-            if self.narrow:
-                span = 12
-            if not rows or used + span > 12:
-                rows.append([])
-                used = 0
-            rows[-1].append((b, span))
-            used += span
-        return rows
+            if b["type"] == "pane":
+                out.append((b["id"], b, []))
+            else:
+                if not out:
+                    out.append((None, None, []))
+                out[-1][2].append(b)
+        return out
 
     def reconcile(self, blocks):
-        """A row whose blocks (id, type, span) are the same as before keeps its widgets, and each takes its new block (or is replaced when it
-        cannot); a row that is new is built, a row that is gone goes. So a frame that only changes values touches no widget but the changed ones."""
-        want, widgets = [], {}
-        for g in self.groups(blocks):
-            key = tuple((b["id"], b["type"], span) for b, span in g)
-            row = self.rows.get(key)
-            if row is None:
-                made = [self.make(b, span, i < len(g) - 1) for i, (b, span) in enumerate(g)]
-                row = Row(*made)
-                row.key, row.by = key, {b["id"]: w for (b, _), w in zip(g, made, strict=True)}
+        """A column for each pane marker, a widget for each block in its column. A block of the same id and type keeps its widget, which takes the new block (or is
+        replaced when it cannot); a new block gets one, a block that is gone loses it, a pane that is gone loses its column. Spans only restyle (`lay`): no widget
+        changes parent, so a frame that moves the columns or the rows keeps the focus, caret, half typed text and scroll of what stays on screen."""
+        have, widgets, gone, cols = self.widgets, {}, [], {}
+        for key, marker, items in self.columns(blocks):
+            col, kids = self.cols.get(key), []
+            for b in items:
+                w = have.get(b["id"])
+                if w is not None and col is not None and w.parent is col and w.accepts(b):
+                    w.set_block(b)
+                else:
+                    gone += [w] if w is not None else []
+                    w = self.make(b)
+                kids.append((w, b))
+                widgets[b["id"]] = w
+            if col is None:
+                col = Column(*[w for w, _ in kids])
             else:
-                for b, span in g:
-                    w = row.by[b["id"]]
-                    if w.accepts(b):
-                        w.set_block(b)
-                    else:
-                        new = self.make(b, span, w.styles.margin.right > 0)
-                        row.mount(new, before=w)
-                        w.remove()
-                        row.by[b["id"]] = new
-            widgets.update(row.by)
-            want.append(row)
-        for key in [k for k in self.rows if k not in {r.key for r in want}]:
-            self.rows.pop(key).remove()
-        for i, row in enumerate(want):
-            cur = list(self.grid.children)
-            if row.parent is None:
-                self.grid.mount(row, before=i if i < len(cur) else None)
-            elif cur[i] is not row:
-                self.grid.move_child(row, before=i)
-            self.rows[row.key] = row
+                self.place(col, [w for w, _ in kids], gone)
+            self.lay(col, [(w, b.get("span"), b["type"] != "button") for w, b in kids])
+            cols[key] = (col, marker)
+        for key in [k for k in self.cols if k not in cols]:
+            self.cols.pop(key).remove()
+        for w in gone:
+            w.remove()
+        self.place(self.grid, [c for c, _ in cols.values()], gone)
+        self.lay(self.grid, [(c, m and m.get("span"), True) for c, m in cols.values()])
+        self.cols = {k: c for k, (c, _) in cols.items()}
         self.widgets = widgets
 
-    def make(self, b, span, gap=False):
+    @staticmethod
+    def place(parent, wanted, gone=()):
+        """`wanted` are the children of `parent`, in this order: a new one is mounted in its place, one that stands in the wrong place moves there (within its
+        parent, which Textual does without unmounting it)."""
+        have = [c for c in parent.children if c not in gone and not c._pruning]
+        for i, node in enumerate(wanted):
+            if node.parent is None:
+                parent.mount(node, before=have[i] if i < len(have) else None)
+                have.insert(i, node)
+            elif have[i] is not node:
+                parent.move_child(node, before=have[i])
+                have.remove(node)
+                have.insert(i, node)
+
+    def lay(self, parent, kids):
+        """The span (None: the whole row) of each of `kids` = (widget, span, shares), a child of `parent`: its place in the rows (the layout reads `column_span`), its
+        share of its row's width (a lone button that does not `share` keeps its own width), and a gap at its right unless it ends its row. Every span is 12 in a
+        narrow window."""
+        spans = [12 if self.narrow else max(1, min(int(span or 12), 12)) for _, span, _ in kids]
+        for row in rows_of(spans):
+            for n, i in enumerate(row):
+                w, _, share = kids[i]
+                w.styles.column_span = spans[i]
+                w.styles.width = f"{spans[i]}fr" if share or spans[i] < 12 else None
+                w.set_class(n < len(row) - 1, "-gap")
+
+    def make(self, b):
         w = BUILDERS[b["type"]](b, (self.wid, b["id"]))
         if b["type"] == "table":
             w.cap, w.rev_of = 16, lambda: self.rev
-        if b["type"] != "button" or span < 12:      # a lone button keeps its own width; beside others it takes its share
-            w.styles.width = f"{span}fr"
-        if gap:
-            w.styles.margin = (0, 1, 0, 0)
         w.set_roomy(self.roomy)
         return w
 
@@ -635,9 +696,10 @@ Pane.-docked { layer: base; position: relative; width: 100%; }
 Pane:focus-within { border: heavy $tmk-accent; border-title-color: $tmk-accent; }
 Pane .pbody { height: 1fr; padding: 0 1; background: $tmk-bg; }
 Pane .perr { height: auto; padding: 0 1; color: $tmk-err; text-style: bold; }
-Pane Blocks { height: auto; }
-Pane Row { height: auto; }
-Pane.-roomy Row { margin-bottom: 1; }
+Flow { width: 1fr; height: auto; overflow: hidden hidden; }
+Flow > .-gap { margin: 0 1 0 0; }
+Pane.-roomy Column > * { margin-bottom: 1; }
+Pane.-roomy Column > .-gap { margin: 0 1 1 0; }
 Screen.-d-compact Pane .pbody { padding: 0; }
 Screen.-d-roomy Pane .pbody { padding: 1 2; }
 #dock { height: auto; max-height: 70%; }

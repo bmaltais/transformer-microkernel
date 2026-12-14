@@ -11,7 +11,9 @@ Payload: {"title": str, "blocks": [block, ...]}. Block types:
   html    {"html": str, "callbacks"?: {name: callback}}     runs in a sandboxed iframe; may only call its named callbacks
   display {"text", "sub"?, "align"?: "left"|"center"|"right"}     one large value
   meters  {"items": [{"label", "value": 0..1 or null, "text"?, "tone"?}]}
-  buttons {"columns"?: 1..12, "items": [{"label", "on_click": callback, "tone"?, "span"?}]}     a click runs the callback of that item
+  buttons {"columns"?: 1..12, "items": [{"label", "on_click": callback, "tone"?, "span"?}], "variant"?: "flat", "align"?: "left"}     a click runs the callback of that item;
+           flat: no box until hover or focus; left: each button as wide as its label, packed from the left, wrapping (default: a box each, the columns shared out)
+  pane    {}     an app's only: a column of its view (tmk/apps.py); a card with one is refused
 Any block may carry "span": 1..12 (width on a 12-column row); text, display, button, meter and buttons items "tone": accent ok warn err dim;
 chart "height": s m l and "max": number.
 Callback: {"run": "<command template>"} (local, no brain) or {"ask": "<prompt template>"} (a brain turn). Templates
@@ -35,7 +37,7 @@ TONES = ("accent", "ok", "warn", "err", "dim")
 BLOCK_KEYS = {
     "text": {"text", "tone"}, "display": {"text", "sub", "align", "tone"}, "table": {"columns", "rows", "on_row", "activate", "on_select", "on_open", "selected"},
     "chart": {"kind", "labels", "series", "height", "max"}, "form": {"fields", "submit", "submit_label"}, "button": {"label", "on_click", "tone"},
-    "image": {"src", "alt"}, "html": {"html", "callbacks"}, "meters": {"items"}, "buttons": {"columns", "items"},
+    "image": {"src", "alt"}, "html": {"html", "callbacks"}, "meters": {"items"}, "buttons": {"columns", "items", "variant", "align"}, "pane": set(),
 }
 MARK = "UI1 "
 _SLOT = re.compile(r"\{([A-Za-z0-9_ -]{1,40})\}")
@@ -89,7 +91,7 @@ def table_keys(b, w):
 def _block(b, i, app=False):
     _need(isinstance(b, dict), f"block {i} is not an object")
     t, w = b.get("type"), f"block {i} ({b.get('type')})"
-    _need(b.get("span") is None or _int_in(b["span"], 1, 12), f"{w}: span must be a whole number from 1 to 12")
+    _need("span" not in b or _int_in(b["span"], 1, 12) or b["span"] is None and not app, f"{w}: span must be a whole number from 1 to 12")      # (an app's span is an expression that may give None: not a width)
     _need(not app or _int_in(b.get("id"), 0, 10_000), f"{w}: an app block needs its id")
     _need(not (app and t == "html"), f"{w}: an app cannot show html")
     if t in ("text", "display", "button"):
@@ -111,6 +113,7 @@ def _block(b, i, app=False):
         items = b.get("items")
         _need(isinstance(items, list) and 1 <= len(items) <= MAX_ITEMS, f"{w}: 1 to {MAX_ITEMS} items")
         _need(b.get("columns") is None or _int_in(b["columns"], 1, 12), f"{w}: columns must be a whole number from 1 to 12")
+        _need(b.get("variant") in (None, "flat") and b.get("align") in (None, "left"), f'{w}: variant is "flat" and align is "left"')
         for it in items:
             _need(isinstance(it, dict) and isinstance(it.get("label"), str) and it["label"], f"{w}: a button needs a label")
             _need(it.get("span") is None or _int_in(it["span"], 1, 12), f"{w}: span must be a whole number from 1 to 12")
@@ -162,7 +165,7 @@ def _block(b, i, app=False):
         _need(isinstance(cbs, dict), f"{w}: callbacks must be an object")
         for n, cb in cbs.items():
             _callback(cb, f"{w}.{n}")
-    else:
+    elif t != "pane" or not app:      # a pane is a marker of an app's view: a card has no use for one
         raise UIError(f"block {i}: unknown type {t!r}")
 
 
