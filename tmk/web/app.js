@@ -182,13 +182,14 @@ function onEvent(ev) {
 
 // ---- the security window: a dialog of this page for an `ask` event; no app or brain can draw or press it. Its answer is the user's typed line with the question's number.
 const askBox = $("ask");
-let asking = null, armed = false;
+let asking = null, armed = false, armTimer = null;
 function ask(ev) {
   const was = asking;
   asking = ev.q ? ev : null;
   if (!asking) { if (was) askBox.close(); return; }
   armed = false;
-  setTimeout(() => { armed = true; }, 500);
+  clearTimeout(armTimer);      // a question that replaces another waits its own half second
+  armTimer = setTimeout(() => { armed = true; }, 500);
   add("note", `waiting for your answer: ${ev.brief[0] || ev.why}${ev.brief.length > 1 ? ` (and ${ev.brief.length - 1} more)` : ""}`);
   $("ask-why").textContent = ev.why;
   $("ask-brief").replaceChildren(...ev.brief.map((b) => h("li", { text: b })));
@@ -199,10 +200,13 @@ function ask(ev) {
 }
 async function answer(text) {
   if (!armed || !asking) return;
-  const q = asking.q;
+  const was = asking;
   asking = null;
   askBox.close();
-  try { await api("/api/submit", { line: text, q }); } catch (e) { note(e.message, true); }
+  try { await api("/api/submit", { line: text, q: was.q }); } catch (e) {
+    note(e.message, true);
+    if (e.status === 409 && !asking) ask(was);      // busy: the line was not taken and the question still waits
+  }
 }
 askBox.addEventListener("keydown", (e) => { if (!armed) { e.preventDefault(); e.stopPropagation(); } });
 askBox.addEventListener("cancel", (e) => { e.preventDefault(); if (asking) answer(asking.answers[asking.answers.length - 1][1]); });      // Esc refuses

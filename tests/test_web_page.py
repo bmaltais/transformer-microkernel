@@ -1802,3 +1802,29 @@ def test_the_security_window_is_orange_modal_answers_nothing_at_first_refuses_on
     page.wait("document.getElementById('ask').open", what="the second window")
     assert w.ck.submit("echo hi")["ok"]
     page.wait("!document.getElementById('ask').open", what="the window to close with its question")
+
+
+def test_a_question_that_replaces_another_waits_its_own_half_second(site, page):
+    from tmk.actions import Action
+    w, ui = site
+    load(page, ui)
+    w.ck._hold([Action("run", {"cmd": "rm one"})], Trust.WEB, "test")
+    page.wait("document.getElementById('ask').open", what="the first window")
+    time.sleep(0.3)
+    w.ck._hold([Action("run", {"cmd": "rm two"})], Trust.WEB, "test")
+    page.wait("document.getElementById('ask-brief').textContent.includes('rm two')", what="the second question")
+    settle(page, 350)                                                                      # the first question's half second is over, the second's is not
+    assert page.eval("armed") is False
+    page.wait("armed", what="the second question to arm")
+
+
+def test_an_answer_that_gets_busy_leaves_the_window_open_because_the_question_still_waits(site, page):
+    from tmk.actions import Action
+    w, ui = site
+    load(page, ui)
+    w.ck._hold([Action("run", {"cmd": "rm victim"})], Trust.WEB, "test")
+    page.wait("document.getElementById('ask').open && armed", what="the armed window")
+    page.eval("api = async () => { throw Object.assign(new Error('Busy'), { status: 409 }); }")
+    page.eval("document.querySelector('#ask-answers').lastChild.click()")
+    settle(page, 200)
+    assert page.eval("document.getElementById('ask').open") and w.ck._held
