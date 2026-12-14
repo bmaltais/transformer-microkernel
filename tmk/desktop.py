@@ -155,6 +155,7 @@ class _Using:
         self.asked, self.hit, self.got = None, None, None      # the room asked of the frontends (`_room`), the newest report of a window of that size, the newest report of any size since
         self.ending, self.newest = False, None      # at the end the host tells the app its size, and a size that a frontend tells then (the user changed it meanwhile) is kept here (`Desktop.resize`)
         self.heard = False      # the app was told the size `asked`
+        self.blind = False      # a size was told to the app as data only: no frontend drew the window at it, so how it looks is not known
         self.cant = None      # the most a refused size could be ((0, 0): no report came)
 
     def __getattr__(self, name):      # `defn` and `size` are the app's
@@ -187,12 +188,13 @@ class _Using:
 
     def resized(self, cols, rows):
         self.step()
-        if self._old is None and not self._until(lambda: self._inst.size, self._pause):      # (a window opened a moment ago: its frontend tells its size as it draws it)
-            raise ValueError("no frontend has told the size of the window yet, so a size told to the app could not be taken back")
+        if self._old is None:
+            self._until(lambda: self._inst.size, self._pause)      # (a window opened a moment ago: its frontend tells its size as it draws it)
         if self.sized is None:
             self._old = self._inst.size      # (the user may have changed it since the action began)
-        if not self._desk._draws:      # no frontend draws: the app is told a size, the window stays
+        if not self._desk._draws or self._old is None:      # no frontend draws, or none has told a size: the app is told it as data, the window stays, and nothing is put back
             self.sized = cols, rows
+            self.blind = True
             return self._made(self._inst.resized(cols, rows))
         if self.cant and (cols > self.cant[0] or rows > self.cant[1]):      # (a size that is not smaller than the one refused costs no wait)
             raise Cant(self._why(cols, rows, self.cant))
@@ -245,20 +247,20 @@ class _Using:
         and has a `failed` handler is refused (the handler runs: no window waits for ever for an answer nobody asked for; with none it would show an error that stops the next `use`), what that asks for dropped as for `:requests stop`."""
         many, self.ending = False, True
         if self.alive():
-            if self.sized and self._desk._draws:
+            if self.sized and self._desk._draws and not self.blind:
                 late, many = self.hit is None and self.got is None, self._desk._draws > 1
                 self._room(None, self._old)
                 if late or many:
                     self._until(self._reported, time.sleep)
                     time.sleep(SETTLE * many)
-            if self.newest or self.sized and (self._inst.size == self.sized or many):      # (the newest size of the app may be that of a smaller page)
-                self._made(self._inst.resized(*(self.newest or self._old)))
+            if (back := self.newest or self._old) and (self.newest or self.sized and (self._inst.size == self.sized or many)):      # (the newest size of the app may be that of a smaller page)
+                self._made(self._inst.resized(*back))
         self._made([e for fx in list(self.named) if fx.kind == "request" and fx.failed for e in self._inst.refused(fx, UNASKED, fx.trust) if e.kind not in ("request", "read")])
 
     def fits(self):
         """"" when the window as the terminal drew it now needs no more room than it has, else what is wrong, in the words of the app action (`Cockpit._drawing`)."""
-        if self.sized and not self._desk._draws:
-            return "cannot be known here: {size} told the app a size, and no terminal or page is open to draw the window at it"
+        if self.blind:
+            return "cannot be known here: {size} told the app a size, and no terminal or page drew the window at it"
         rev = self.frame()["rev"]      # (not how it was before the click)
         report = self._until(lambda: self._desk.seen(self._w.name, 0, rev)[0], self._pause)
         return "; ".join(uifiles.problems(report)) if report else "cannot be known here: no terminal or page reports how the window is drawn"

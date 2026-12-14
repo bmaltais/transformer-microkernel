@@ -155,9 +155,13 @@ def test_a_cancel_is_looked_for_between_words_and_a_size_needs_a_size_to_go_back
     n, event = [], inst(w).event
     inst(w).event = lambda *a, **k: n.append(w.ck.cancel()) or event(*a, **k)
     assert w.ck.submit("test the life window")["cancelled"] and len(n) == 1
-    brain = FakeBrain("b", [reply(use("{size 40x20} | ~ cols 40")), reply(say="ok")])
-    v = life_world(world, brain)
-    assert v.ck.submit("test the life window")["ok"] and inst(v).size is None and "cols 0" in v.text(v.wid) and "no frontend has told the size" in brain.calls[1][1]
+
+
+def test_a_size_with_no_frontend_that_told_one_goes_to_the_app_as_data_the_other_lines_go_on_and_the_answer_says_nothing_drew_it(world):  # noqa: F811
+    brain = FakeBrain("b", [reply(use("[Arm]", "{size 40x20} | ~ cols 40", "{size 60x20} | fits", "[Save]")), reply(say="ok")])
+    v = life_world(world, brain)      # (a page is open, and has told no size: the new desktop does not report one yet)
+    assert v.ck.submit("test the life window")["ok"] and inst(v).state["armed"] is True and "cols 60" in v.text(v.wid) and inst(v).size == (60, 20)
+    assert "1 of 2 as expected; line 3: cannot be known here: {size} told the app a size, and no terminal or page drew the window at it" in brain.calls[1][1]      # the others went on
 
 
 def test_the_window_is_free_again_when_putting_the_size_back_fails(world):  # noqa: F811
