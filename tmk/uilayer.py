@@ -8,7 +8,7 @@ holds what it shares with style.tmk: the change, the rollback slot per change, u
 
 `config` is strict for a change (a new key or value that is not right is refused) and every key is optional; what a file already holds that this build cannot
 use (a key or a value of a newer build) stays in it, is not used, and is said in `note`, as an app that does not validate is; config / keys() / layout fill in the defaults. A key is f2..f9 (F1 always helps, F10 always
-quits) and goes to help stats canvas brains layers apps quit, `app:NAME`, `pin:NAME` or `none`. An app is checked by tmk.apps.validate_app,
+quits) and goes to help stats trace canvas brains layers apps quit, `app:NAME`, `pin:NAME` or `none`. An app is checked by tmk.apps.validate_app,
 and a new or changed one by its trial (tmk.apps.trial) before anything is written; both are imported when first needed and can be handed in
 (`validate=`, `trial=`). An entry that fails validation in a document that is otherwise good (an older or newer build wrote it) stays in the
 file and is not offered, with a note: a bad app can never take the others, or the cockpit's UI, with it. `web` says that text from the web
@@ -30,7 +30,7 @@ from .security import Trust
 NAME = "ui.tmk"
 APP_NAME = re.compile(r"[a-z][a-z0-9_]{0,15}")
 PIN_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,31}")
-BUILTINS = ("help", "stats", "canvas", "brains", "layers", "apps", "quit")
+BUILTINS = ("help", "stats", "trace", "canvas", "brains", "layers", "apps", "quit")
 KEY_NAMES = tuple(f"f{i}" for i in range(2, 10))
 DEFAULT_KEYS = {"f1": "help", "f2": "stats", "f3": "canvas", "f4": "brains", "f5": "layers", "f6": "apps", "f7": "none", "f8": "none",
                 "f9": "none", "f10": "quit"}

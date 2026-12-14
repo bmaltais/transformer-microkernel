@@ -24,7 +24,7 @@ import threading
 from collections import deque
 from dataclasses import dataclass
 
-from .brains import TRANSPORT, BrainError, Cancelled
+from .brains import TRANSPORT, BrainError, Cancelled, sink_args
 from .gate import clip
 from .security import Trust
 
@@ -62,7 +62,7 @@ def _line(**parts):
 def _request(prompt):
     """What the user asked, from a prompt of the cockpit: the text after its last blank line and "Request: " (a typed line holds no blank
     line, so a "Request: " inside it does not cut it)."""
-    head, found, tail = ("\n\n" + prompt).rpartition("\n\n" + REQUEST)
+    _, found, tail = ("\n\n" + prompt).rpartition("\n\n" + REQUEST)
     return tail if found else prompt
 
 
@@ -82,7 +82,12 @@ class Conversation:
         self._closed, self._lock = False, threading.Lock()
 
     # ---- the question -------------------------------------------------------------------------------------------------------
-    def ask(self, system, prompt, attachments=(), cancel=None) -> str:
+    @property
+    def streams(self) -> bool:
+        """The brain tells a sink what it does as it goes (Brain.streams): `ask` passes one on to it."""
+        return getattr(self.brain, "streams", False)
+
+    def ask(self, system, prompt, attachments=(), cancel=None, on_event=None) -> str:
         """Brain.ask's shape, so the gate calls it as it calls a brain. The exchange is recorded only after the brain answered."""
         if self._closed:
             raise Cancelled(f"{self.brain.name}: cancelled")
@@ -90,7 +95,7 @@ class Conversation:
         told = "" if self.follow else self.unfinished
         note = told + self._note(system)
         try:
-            answer = self.brain.chat(self, self.system, note + text, images, cancel or threading.Event())
+            answer = self.brain.chat(self, self.system, note + text, images, cancel or threading.Event(), *sink_args(on_event))
         except BrainError as e:
             if not (isinstance(e, Cancelled) or str(e).startswith(TRANSPORT)):
                 self.failures += 1

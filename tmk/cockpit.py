@@ -96,7 +96,7 @@ _SAFE_PATH = re.compile(r"^[\w./-]*$")
 _CORRECTION = re.compile(r"^(no[,.!]|wrong\b|that'?s not\b|that is not\b)", re.IGNORECASE)
 _BRAIN_PATHS = ("/memory/", "/notes/")   # where a brain may persist; /ui, /sys are the cockpit's
 _TEXT_TYPES = {"application/json", "application/xml", "application/javascript", "application/x-yaml", "application/toml"}
-_META = (":approve", ":trust PATH", ":layers", ":explain NAME", ":policy", ":pins", ":open NAME", ":pin NAME", ":unpin NAME", ":notes", ":brains", ":stats",
+_META = (":approve", ":trust PATH", ":layers", ":explain NAME", ":policy", ":pins", ":open NAME", ":pin NAME", ":unpin NAME", ":notes", ":brains", ":stats", ":trace",
          ":clear", ":help", ":remember TEXT", ":recall WORDS", ":forget WHAT", ":memory", ":reflexes",
          ":sleep", ":evolve NAME", ":evolution", ":devolve NAME", ":compile NAME FILE", ":rm-cmd NAME", ":mv-cmd OLD NEW",
          ":apps", ":app NAME", ":app DIR", ":rm-app NAME", ":close NAME", ":key F7 app:NAME", ":layout desktop", ":style [KEY VALUE]", ":undo-ui",
@@ -162,6 +162,7 @@ Type a command (ls -al, Get-ChildItem, cat f), plain English, or ! to force the 
 :pins          list pinned UIs        :open NAME   open a pinned UI
 :pin NAME      pin the last UI        :unpin NAME  remove a pin
 :brains        scorecard per brain    :stats       live telemetry
+:trace         watch a brain work: its prompt, thinking, answer and checks as they happen (the terminal cockpit, --tui; it opens during a turn too)
 :notes         what brains saved      :help        this text
 :clear         end the conversations with the brains and forget the recent turns (screen, files, facts and reflexes stay)
 :remember TEXT  keep a fact           :recall WORDS  what is remembered about them
@@ -522,7 +523,7 @@ class Cockpit:
         self._history = self._load_history()
         self._meta = {"approve": self._m_approve, "trust": self._m_trust, "layers": self._m_layers, "explain": self._m_explain, "policy": self._m_policy,
                       "pins": self._m_pins, "open": self._m_open, "pin": self._m_pin, "unpin": self._m_unpin,
-                      "notes": self._m_notes, "brains": self._m_brains, "stats": self._m_stats, "help": self._m_help, "clear": self._m_clear,
+                      "notes": self._m_notes, "brains": self._m_brains, "stats": self._m_stats, "trace": self._m_trace, "help": self._m_help, "clear": self._m_clear,
                       "remember": self._m_remember, "recall": self._m_recall, "forget": self._m_forget, "memory": self._m_memory,
                       "reflexes": self._m_reflexes, "sleep": self._m_sleep, "evolution": self._m_evolution, "devolve": self._m_devolve,
                       "rm-cmd": self._m_rm_cmd, "mv-cmd": self._m_mv_cmd}
@@ -571,10 +572,25 @@ class Cockpit:
             self._recent.append(entry)
             if type_ == "say" and (talk := self._talks.get(fields.get("brain"))) is not None:
                 talk.know([entry])      # a brain's own words are in its conversation already
+        if self._turn_thread == threading.get_ident():
+            self._trace_step(type_, fields)
         for fn in subs:
             with contextlib.suppress(Exception):   # a broken frontend must not break the turn or the other frontends
                 fn(ev)
         return ev
+
+    def _trace_step(self, type_, fields):
+        """A turn's own event is a step of the brain call it follows, for the brain trace (`gate.brainlog`, memory only): an output ran, an error
+        failed, a status is a note. What it holds is scrubbed first: the trace shows no secret a line or a kernel printed."""
+        text = fields.get("text") if isinstance(fields.get("text"), str) else ""
+        if type_ == "output":
+            kind, label, took = "ok", fields.get("cmd") or text, fields.get("seconds")
+            detail = f"{took:.1f} s" if isinstance(took, (int, float)) and not isinstance(took, bool) and took else ""
+        elif type_ == "error" or (type_ == "status" and not fields.get("working")):
+            kind, label, detail = "err" if type_ == "error" else "note", text, ""
+        else:
+            return
+        self.gate.brainlog.step(self._turn, kind, self.gate.scrub(label), self.gate.scrub(detail))
 
     def _status(self, text, **fields):
         self._emit("status", text=text, **fields)
@@ -939,7 +955,7 @@ class Cockpit:
             self._working(brain.name, step)
             self._brain_calls += 1
             try:
-                ans = self.gate.ask(brain, self._system(), prompt, parse_reply, (), self._cancel, whole=False, restore=False)
+                ans = self.gate.ask(brain, self._system(), prompt, parse_reply, (), self._cancel, whole=False, restore=False, label="app", turn=self._turn)
             except P.Denied as e:
                 raise _Refused(str(e)) from None
             except BrainError as e:
@@ -1320,6 +1336,7 @@ class Cockpit:
         self._context = [r for r in self._context if not shares(r[1])]
         for talk in self._talks.values():     # a brain paraphrases: no exchange, summary or process of any conversation stays (its web mark does)
             talk.wipe()
+        self.gate.brainlog.clear()      # the trace holds prompts and answers too
         if self._last_ask is not None and shares(self._last_ask[0]):
             self._last_ask = None
         self._history = [h for h in self._history if not (typed(h) or any(mentions(h, t) for t in texts))]
@@ -1408,7 +1425,8 @@ class Cockpit:
                 talk.follow = follow
             refused = False
             try:
-                ans = self.gate.ask(brain, self._system(), prompt, parse_reply, () if follow else binary, self._cancel, whole=False, conversation=talk)
+                ans = self.gate.ask(brain, self._system(), prompt, parse_reply, () if follow else binary, self._cancel, whole=False, conversation=talk,
+                                    turn=self._turn)
             except P.Denied as e:
                 refused = True
                 raise _Refused(str(e)) from None
@@ -2360,6 +2378,7 @@ class Cockpit:
         self._context = []
         self._asked = self._said_q = False
         self._last_ask = None
+        self.gate.brainlog.clear()
         said = (f"ended the conversation{'s' * (len(talks) != 1)} with {ended}" if talks
                 else "no brain is asked in a conversation in this session (--one-shot)" if self._one_shot else "no conversation was open")
         self._emit("output", record=False, cmd=":clear", tokens=0, seconds=0, text=f"{said}; the recent turns are forgotten")
@@ -2424,7 +2443,7 @@ class Cockpit:
 
     def _m_key(self, args):
         if len(args) != 2:
-            raise ValueError("usage: :key F2..F9 app:NAME | pin:NAME | help stats canvas brains layers apps quit | none | default")
+            raise ValueError("usage: :key F2..F9 app:NAME | pin:NAME | help stats trace canvas brains layers apps quit | none | default")
         key, target = args[0].lower(), args[1]
         self._desk().configure({"keys": {key: None if target == "default" else target}}, "user")
         self._say_out(f"{key.upper()} " + ("is as it was" if target == "default" else f"now: {target}"), ":key")
@@ -2450,6 +2469,10 @@ class Cockpit:
 
     def _m_stats(self, args):
         self._say_out("\n".join(f"{k}: {v}" for k, v in self.telemetry().items()), ":stats")
+
+    def _m_trace(self, args):
+        """The trace is a panel of the terminal cockpit, which opens it itself (even while a turn runs, when no line is taken); here there is none."""
+        self._say_out("the brain trace is a panel of the terminal cockpit: start tmk with --tui and type :trace there (or map a key: :key F7 trace)", ":trace")
 
     def _m_help(self, args):
         self._say_out(HELP, ":help")
@@ -2517,7 +2540,8 @@ class Cockpit:
             self._working(brain.name, 1, "sleeping")
         self._brain_calls += 1
         try:
-            return self.gate.ask(brain, self._system(), prompt, parse_reply, (), cancel)
+            return self.gate.ask(brain, self._system(), prompt, parse_reply, (), cancel, label="sleep",
+                                 turn=self._turn if self._turn_thread == threading.get_ident() else 0)
         except BrainError as e:
             if str(e).startswith(TRANSPORT):
                 self.router.record(brain, "command", False, round(time.monotonic() - t0, 3), str(e))

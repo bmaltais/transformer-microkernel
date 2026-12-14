@@ -3,6 +3,10 @@ event per line, nothing in between, exit 0 at the end of stdin). Every process s
 a log, so a test can say which process answered which question. What it answers: the k-th line served in all (counted over the log) gets
 answers[k] when the test wrote one with `script()`, else a reply that says "answer N of PID" (N: lines this process has served: its memory).
 
+With `--include-partial-messages` (the argv has it, as the real CLI's does) it streams as the real one does: a thinking and three text `content_block_delta`
+lines, the whole `assistant` message, `message_stop`, a `rate_limit_event`, then the `result` with its usage and cost (FAKE_NO_STREAM in the environment
+makes it silent as an older CLI is).
+
 A line whose last line holds SLEEP starts a child (`sleep 60`, its pid in <log>.child) and hangs; CRASH exits 3 with "boom" on stderr; BAD answers with an error."""
 import json
 import os
@@ -43,7 +47,19 @@ for line in sys.stdin:
     bad = "BAD" in tail
     out = answers[served] if served < len(answers) else json.dumps({{"say": f"answer {{n}} of {{os.getpid()}}", "actions": []}})
     print(json.dumps({{"type": "system", "subtype": "init"}}), flush=True)
-    print(json.dumps({{"type": "result", "subtype": "error" if bad else "success", "is_error": bad, "result": "went wrong" if bad else out}}), flush=True)
+    if "--include-partial-messages" in sys.argv and not bad:
+        def delta(kind, key, text):
+            return {{"type": "stream_event", "event": {{"type": "content_block_delta", "index": 0, "delta": {{"type": kind, key: text}}}}}}
+        if not os.environ.get("FAKE_NO_STREAM"):
+            print(json.dumps(delta("thinking_delta", "thinking", "thinking it over")), flush=True)
+            third = max(len(out) // 3, 1)
+            for i in range(0, len(out), third):
+                print(json.dumps(delta("text_delta", "text", out[i:i + third])), flush=True)
+        print(json.dumps({{"type": "assistant", "message": {{"role": "assistant", "content": [{{"type": "text", "text": out}}]}}}}), flush=True)
+        print(json.dumps({{"type": "stream_event", "event": {{"type": "message_stop"}}}}), flush=True)
+        print(json.dumps({{"type": "rate_limit_event", "rate_limit_info": {{"status": "allowed"}}}}), flush=True)
+    print(json.dumps({{"type": "result", "subtype": "error" if bad else "success", "is_error": bad, "result": "went wrong" if bad else out,
+                       "usage": {{"input_tokens": 12, "output_tokens": 34}}, "total_cost_usd": 0.0123, "duration_ms": 5}}), flush=True)
 '''
 
 
