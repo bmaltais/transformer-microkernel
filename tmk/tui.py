@@ -40,6 +40,7 @@ from textual.widgets import Button, Label, Static
 from textual.widgets.text_area import Selection
 
 from . import composer, panels, tui_blocks, tui_prompt, tui_windows
+from .cockpit import Busy
 from .metrics import Metrics
 from .panels import CANVAS_MAX, AppsPanel, Canvas, TextPanel, clean, fmt
 from .style import Look
@@ -240,6 +241,7 @@ class Tui(App):
         self.look = Look(self.desktop.style if self.desktop else None)      # fonts are the terminal's business, not ours
         super().__init__(ansi_color=self.look.theme is None)
         self.cockpit, self.notice, self.closer, self.saving = cockpit, notice, close, False
+        self.open = False                # the cockpit has a turn open (its `input` came, its `done` did not), whoever started it
         self.turn = None                 # the running turn's thread
         self.pics = []                   # the attachments of the line this screen sent last: its `input` event draws the pictures among them
         self.since, self.status, self.tele = 0.0, "", {}
@@ -521,9 +523,9 @@ class Tui(App):
         elif kind == "error":
             self.note(f"error: {text}", "err")
         elif kind == "status":
-            if self.turn:
+            if self.turn and not ev.get("beside"):
                 self.status = clean(text)
-            else:      # outside a turn (a sleep pass says what it learned): the bar shows nothing then, so it is a line
+            else:      # outside a turn (a sleep pass says what it learned), or of a line beside the turn that waits (the bar is the turn's): a line
                 self.note(text)
         elif kind == "done":
             if ev.get("cancelled"):
@@ -578,6 +580,10 @@ class Tui(App):
         bar is busy between them, and Ctrl+C, a typed line and leaving treat it as a typed turn. A turn the screen started has `self.turn` already
         and ends with `ended`."""
         kind = ev.get("type")
+        if ev.get("beside") is None and kind in ("input", "done"):      # the turns of the cockpit, whoever started them: `ended` ends the bar's only when none is open
+            self.open = kind == "input"
+        if ev.get("beside"):      # a line beside the turn that waits for a brain is no turn of the bar: the cockpit's answer to `beside_problem` let it through
+            return
         if kind == "input" and not self.turn:
             self.turn, self.since, self.status = OTHER_TURN, time.monotonic(), "asking" if ev.get("app") else "running"
         elif kind == "done" and self.turn is OTHER_TURN:
@@ -598,8 +604,10 @@ class Tui(App):
             self.refresh_panel()
         elif m.kind == "desk":
             self.on_desk(m.value)
+        elif m.kind == "refused":
+            self.on_refused(*m.value)
         elif m.kind == "ended":
-            self.turn, self.status = None, ""
+            self.turn, self.status = (OTHER_TURN, "running") if self.open else (None, "")      # a turn began that the cockpit's events show (the one that ended was not the last)
             if m.value:
                 self.note(f"error: {clean(m.value)}", "err")
             self.poke.set()
@@ -698,7 +706,9 @@ class Tui(App):
             self.refresh_panel()
 
     def app_rows(self) -> list[dict]:
-        ok = lambda res: res[1] if isinstance(res, tuple) and res[0] == "ok" and isinstance(res[1], list) else []
+        def ok(res):
+            return res[1] if isinstance(res, tuple) and res[0] == "ok" and isinstance(res[1], list) else []
+
         return panels.app_rows(ok(self.data.get("apps")), ok(self.data.get("pins")), self.desk.names() if self.desk else (),
                                self.desk.hidden() if self.desk else ())
 
@@ -779,23 +789,50 @@ class Tui(App):
 
     # -- turns
 
-    def start(self, fn, *args, status=""):
-        self.turn, self.since, self.status = threading.Thread(target=self.work, args=(fn, args), daemon=True), time.monotonic(), status
-        self.turn.start()
+    def start(self, fn, *args, status="", line=None):
+        """A turn on a thread of its own; while one waits (`self.turn`) the cockpit has said that this one may run beside it (`refused`): it takes none of the bar.
+        `line`: what to put back in the prompt if the cockpit refuses it after all (the turn went on meanwhile)."""
+        beside = bool(self.turn)
+        t = threading.Thread(target=self.work, args=(fn, args, line, beside), daemon=True)
+        if beside:
+            return t.start()
+        self.turn, self.since, self.status = t, time.monotonic(), status
+        t.start()
         self.refresh_status()
 
-    def work(self, fn, args):
+    def work(self, fn, args, line=None, beside=False):
+        """The thread of a call of the cockpit. Busy (the turn that ran when the line was typed ended, or one began that the screen did not know of) gives the
+        line back (`refused`); a turn of the bar ends with `ended`, a line beside one is no turn of it."""
         err = None
         try:
             fn(*args)
+        except Busy as e:
+            self.post_message(Incoming("refused", (str(e), line)))
         except Exception as e:   # noqa: BLE001 - a turn that fails says why on the screen, it never ends the program
             err = str(e) or type(e).__name__
-        self.post_message(Incoming("ended", err))
+        if not beside:
+            self.post_message(Incoming("ended", err))
+        elif err:
+            self.post_message(Incoming("refused", (None, err)))
 
-    def busy(self) -> bool:
-        if self.turn:
-            self.note("busy: a turn is running. The line is kept; Ctrl+C cancels the turn.", "warn")
-        return bool(self.turn)
+    def on_refused(self, why, line):
+        """The cockpit said Busy after the line was taken from the prompt (or a line beside a turn failed: `why` is None and `line` the error). The line is
+        never lost: it goes back to the prompt when that is empty, else into the history, where Up recalls it, and the note says which."""
+        if why is None:
+            return self.note(f"error: {clean(line)}", "err")
+        p = self.query_one(Prompt)
+        if line and not p.value:
+            p.set(line)
+            return self.note(f"busy: {why}. The line is back in the prompt.", "warn")
+        if line:
+            self.cockpit.keep_line(line)
+        self.note(f"busy: {why}." + (" The line is kept: Up recalls it." if line else ""), "warn")
+
+    def refused(self, why: str) -> bool:
+        """While a turn runs, `why` is the cockpit's answer to "may this line run beside it?" ("" = yes): a line it refuses stays where it is, with the reason."""
+        if why:
+            self.note(f"busy: {why}. The line is kept; Ctrl+C cancels the turn.", "warn")
+        return bool(why)
 
     def on_prompt_submitted(self, event: Prompt.Submitted):
         event.stop()
@@ -812,8 +849,6 @@ class Tui(App):
             p.set("")
             p.pos = None
             return self.run_worker(self.action_panel("trace"))      # no row in the transcript, no history, no brain
-        if self.busy():
-            return
         if len(full) > composer.MAX_TEXT:
             return self.note(f"error: {len(full):,} characters is over the limit of {composer.MAX_TEXT:,}; nothing was sent, the text is kept", "err")
         look = tui_prompt.visible(p.value, p.spans)      # a word that a multi-line paste brought is never looked up as a file
@@ -824,6 +859,8 @@ class Tui(App):
             for e in errors:
                 self.note("error: " + e, "err")
             return self.note("nothing was sent; the line is kept", "dim")
+        if self.turn and self.refused(self.cockpit.beside_problem(line, found)):
+            return
         if left := tui_prompt.unseen(p.value, p.spans):
             self.note("not attached, it came in with pasted or recalled text: " + ", ".join("@" + w for w in left) + " (type it to attach it)")
         if any(composer.reads_like_token(p.pastes.texts[n]) for n in p.pastes.used(p.value, "text")):
@@ -833,12 +870,12 @@ class Tui(App):
         self.pics = found
         if self.panel and self.panel != "trace" and self.size.width < WIDE:   # the panel covers the transcript: make room for the answer; the trace stays: it is what the user came to watch
             self.run_worker(self.close_panel())
-        self.start(self.cockpit.submit, line, found, status="thinking")
+        self.start(self.cockpit.submit, line, found, status="thinking", line=line)
 
     # -- ui callbacks of the transcript and the canvas: each fires on a turn thread like a typed line (a window's go through its Pane)
 
     def fire(self, ref, event=None, values=None):
-        if not self.busy():
+        if not (self.turn and self.refused(self.cockpit.beside_problem_ui(ref[0], ref[1], event, values or {}))):
             self.start(self.cockpit.ui_event, ref[0], ref[1], event, values or {}, status="ui callback")
 
     def on_activate(self, m: Activate):
@@ -848,7 +885,7 @@ class Tui(App):
     def on_button_pressed(self, event: Button.Pressed):
         event.stop()
         b = event.button
-        if hasattr(b, "pin") and not self.busy():      # a pinned UI of the canvas: the same as typing :open NAME
+        if hasattr(b, "pin") and not (self.turn and self.refused(self.cockpit.beside_problem(f":open {b.pin}"))):      # a pinned UI of the canvas: the same as typing :open NAME
             self.start(self.cockpit.submit, f":open {b.pin}", [], status="opening")
 
     # -- keys

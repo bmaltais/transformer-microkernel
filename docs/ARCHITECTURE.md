@@ -111,6 +111,29 @@ A **turn** is one prompt line. Local weights get the first try, a brain only see
    back to the same brain (at most `REPAIRS` = 2 times), then the next brain gets the task.
 5. The outcome goes to the scorecard, and a clean typed answer may teach a reflex.
 
+### Lines beside a turn that waits for a brain ([#34](https://github.com/bmaltais/transformer-microkernel/issues/34))
+A brain takes seconds to minutes; a line that needs none takes milliseconds. A turn is a process, the turn lock is the CPU and waiting for a brain is I/O: around
+`gate.ask` in `Cockpit._attempt`, and nowhere else, the turn is **parked** (`Cockpit._waiting`): it saves its per-turn fields (`_TURN_FIELDS`, the one list), lets the turn
+lock go, and takes both back on every way out of the call (an answer, a failure, a cancel), before any field is touched. The actions of an answer run with the lock held, as before: nothing runs beside them.
+`_running` stays true while parked and `_parked` (the saved fields) says which state it is; `telemetry()["busy"]` stays true.
+
+A line may run **beside** the waiting turn when the cockpit's one decision says so (`Cockpit._beside_why_typed` / `_beside_why_click` / `_beside_why_run`, asked under the lock by `_turn_of`;
+the frontends ask the same through `beside_problem` / `beside_problem_ui` and keep a refused line in their prompt with the text of the `Busy`): one line, no attachment, no brain and no network
+(`?line`, English the dialect does not know, `curl`, a click that `ask`s), and
+- a kernel or grown command (typed, a button's, an app's `run`) that `Gate.judge` calls ok at its own trust (a hold would overwrite the list the waiting turn may make), whose effects are known
+  (`Effects.opaque` empty), that splices and grows no code (`Effects.splice`/`.code`: `tas`, `persist`, a command the kernel does not have; `tc` and `post` are left out too) and leaves the
+  folder as it is (`Effects.cwd` is the one place it stands in: the answer will run there; so no `cd`). A grown command passes like any other unless it writes (`Effects.writer`: a tool that calls `tmk_rename` or `tmk_unlink` may move or remove the folder the answer will run in, or one above it, which `Effects.cwd` cannot say: `tmk/vfs.py` `_rename`, `_unlink_op`); `code` is set only for a command that does not exist;
+- a details listing, a reflex hit (each command judged at MODEL trust as `_reflex_turn` does; a failure ends it with an error and drops the reflex, it never asks a brain);
+- the looks that change nothing: `:stats :brains :requests [stop [APP]] :help :layers :explain :memory :reflexes :recall :pins :notes :apps`.
+
+Everything else (`:clear :forget :approve :net... :remember :open :app...`, English "remember"/"forget", several lines, `cd`, a hold) is `Busy` with the reason. A second line while one runs beside is `Busy` too; a line that finds the lock held for milliseconds (a quiet read, a preview, the file reader) waits for it up to COMMIT_WAIT and is decided then, by the one place that decides after any way to the lock (`_take_the_lock`: a turn waiting for a brain makes it a line beside, whatever it waited for), and its cancel event is made there, so a Stop at any moment reaches it. `cancel()` stops the kernel only when a turn or a line beside runs in it, never for a turn that only waits (an app's quiet read is not its to abort); `_running` and `_turn_over` change together under `_admit`, before the lock goes.
+A line beside is a short turn of its own: new `_turn` id (ids are counted by `_turn_n`, the waiting turn gets its own back), its own cancel event, trust, causes and trace record, its events marked
+`beside: true`. It drops no held list and no question about a host, makes no correction, teaches no reflex and sets neither `_last_ask` nor `_asked`. What it printed is in the recent turns, so the
+NEXT turn's prompt shows it and is lowered by it; the waiting turn's brain was never shown it, so `_attempt` does not mark it as seen (`_unshown`) and its own trust and trace record stay as they would have been.
+`cancel()` sets both events; `close()` waits for the turn itself (`_turn_over`), not for the lock; a sleep pass (`_commit`) stays out while a turn waits, a quiet read (`peek`) and the brain service's
+reading of attached files go in between (they change nothing the turn keeps). `:sleep` and `:evolve` call brains without `_attempt`: they do not park, and a line during one is `Busy` as before.
+A frontend takes the `input`, `done` and `status` of a `beside` event as lines of the transcript, never as the start, the end or the status of its busy bar (`Tui.follow`, `app.js`, `Metrics`). The terminal's `ended` leaves the bar to a turn the events show as open (`Tui.open`), and a line the cockpit refuses with `Busy` after it left the prompt goes back there when it is empty, else into the history through `Cockpit.keep_line`, where Up recalls it.
+
 ### Events
 Both frontends only render events. An event is a JSON-able dict with `id` (increasing), `turn` and `type`:
 
@@ -124,9 +147,11 @@ Both frontends only render events. An event is a JSON-able dict with `id` (incre
 | `error` | `text` |
 | `done` | `ok`, `cancelled`, `seconds` |
 
+Every event of a line that ran beside a waiting turn (`input`, `output`, `status`, `done`...) also has `beside: true`.
+
 ### `Cockpit` (tmk/cockpit.py)
 ```python
-class Busy(RuntimeError)                               # a turn is already running
+class Busy(RuntimeError)                               # a turn is already running; its text says more when a turn waits for a brain and the line cannot run beside it
 Cockpit(runtime, router, store, net=None, reflexes=None, memory=None, trace=None, reload=None, evolution=None)
                                                        # collaborators are passed in; tests pass fakes; None = layer off.
                                                        # `.access` (a NetAccess: :net, :net-allow, the question) is set by open_cockpit; None = `net` alone.
@@ -134,7 +159,10 @@ Cockpit(runtime, router, store, net=None, reflexes=None, memory=None, trace=None
 open_cockpit(opts) -> Cockpit                          # builds the real ones from run.py options
 .subscribe(fn) -> unsubscribe                          # fn(event), called from the turn's thread
 .events(since=0) -> list[dict]                         # the last 500 events
-.submit(line, attachments=()) -> dict                  # blocks; returns the turn's `done` event; raises Busy
+.submit(line, attachments=()) -> dict                  # blocks; returns the turn's `done` event; raises Busy (not for a line that runs beside a turn that waits for a brain)
+.beside_problem(line, atts=()) -> str                  # "" when submit would take the line now, else the text of its Busy: what a frontend shows when it keeps the line
+.beside_problem_ui(ui, block, event=None, values=None) # the same for the callback of a drawn UI
+.keep_line(line)                                        # a line the cockpit refused (Busy) after the prompt was emptied: into the typed history
 .ui_event(ui, block, event=None, values={}) -> dict    # a declared callback fires; same return; UIError if not declared
 .cancel() -> bool                                      # any thread; False when idle
 .history -> list[str]                                  # persisted in /sys/history.json (last 2000)
@@ -176,7 +204,7 @@ definition has at most 64 KB and state at most 64 KB; a tick handler may only `s
 
 **Threads and locks.** One daemon thread ticks every app that has a clock (a late tick is skipped, never queued; an app that is slow is slowed to ten times
 its cost), fires the `every` triggers that are due (a late one fires once) and, once a second, reads `ui.tmk` and `style.tmk` again. It does nothing while no frontend is subscribed. A visible effect of an app (`run`, a plain `ask`) starts a
-turn on a thread of its own; a busy cockpit refuses it and the window gets a note. Frontends are subscribers: they are called from any thread after the
+turn on a thread of its own; a busy cockpit refuses it (a `run` that needs no brain goes beside a turn that waits for one) and the window gets a note. Frontends are subscribers: they are called from any thread after the
 desktop's locks are let go (except the sync lock) and must not block. Lock order, outermost first: the cockpit's turn lock (the desktop only ever *try*-takes it, for a
 quiet read and a turn, so a tick waits for nobody who waits for it); the sync lock (one `sync` at a time; the window table changes under it only, and the messages that carry a `gen`,
 `close` and the `snapshot` are made under it); a layer's lock; the sources' lock (held while one source is read); the metrics lock; the requests' lock (one claim: a reply or failure is
@@ -185,7 +213,7 @@ callbacks of the brain service come on its worker threads and take none of the t
 it, and a `frame` whose `rev` is not above the one it holds.
 
 **Quiet lines.** `Cockpit.peek(cmd, trust)` runs a read for a window: judged by `Gate.judge`, it must write nothing, splice nothing and not be opaque, and is capped at 2M tokens.
-It takes the turn lock without waiting (busy = skipped, the old value stays) and leaves no event, history, trace, reflex or idle-timer mark.
+It takes the turn lock without waiting (busy = skipped, the old value stays; free while a turn waits for a brain: it changes nothing that turn keeps) and leaves no event, history, trace, reflex or idle-timer mark.
 
 **Requests and triggers.** An `ask` with `into` or `reply`, from any handler, is a request of the brain service ([The brain service](#the-brain-service-tmkbrainservicepy-68)), not a turn: `Desktop._request`
 submits it at once (not after the visible turns of the same click) with the instance's `hosts`, whether a click, row, form or key made it (`attended`) and the epoch of the effect as its `live` test, and returns. Each window
@@ -457,7 +485,7 @@ stops at its next step. A worker never dies silently: an unexpected failure is a
 when its request is attended, and from none otherwise; an empty list is no host at all. `Net.fetch(permit=...)` asks all of it again at every redirect hop, read live (a `:net-deny` during a request counts). A refusal tells the brain, and the problem
 of a request that came to nothing tells the user, which line to type (`:net-allow HOST`) or that the app has to name the host in its `hosts` (under `[permissions] hosts`). Nobody is asked about a host.
 
-*Files.* `attach` holds absolute paths of tmk's own file system, read by `Cockpit._read_attached`: it waits for a running turn to end (in slices, so a cancel or a close interrupts it; a request without files waits for
+*Files.* `attach` holds absolute paths of tmk's own file system, read by `Cockpit._read_attached`: it waits for a running turn to end, not for one that waits for a brain (in slices, so a cancel or a close interrupts it; a request without files waits for
 nothing), then, under the turn lock for the reads only, judges each path like a `cat` of it (the policy's scopes bind even a request at the user's own trust; the labels), reads it with `Runtime.read_file` (at most
 10 MB) and gives back its bytes and the lowest label it read. The service makes an `Attachment` of it as `@path` of the terminal does (`brains.attachment`), puts a text through the same scrub and block as a typed
 line's attachments (`prompting.attachment_part`), and sends a picture beside the prompt to a vision brain. A file that is missing, refused, too big or neither text nor picture is a problem sentence and no brain call.
@@ -607,8 +635,8 @@ newest eligible line and only that brain's lines, a reflex question the brain th
 longer configured are left alone, with no call. Of two quoted facts about the same thing the newer line wins. A transport failure counts against
 the brain on the scorecard, an answer does not (nobody judged it). The idle loop runs no second pass after one that called a brain until the user
 did something (`touch`): refused or unanswered lines would otherwise be asked again every period; `:sleep` can retry at any time.
-The pass writes only through `Cockpit._commit(fn)`: it takes the turn lock without waiting, runs `fn`, and gives up when a turn is on (the turn
-that IS the pass just runs it). A typed line, a UI event and `cancel()` stop the pass first (`IdleLoop.touch`); a turn that finds the lock taken
+The pass writes only through `Cockpit._commit(fn)`: it takes the turn lock without waiting, runs `fn`, and gives up when a turn is on, one that waits for a brain
+included (it has let the lock go but keeps the layers it will write; the turn that IS the pass just runs it). A typed line, a UI event and `cancel()` stop the pass first (`IdleLoop.touch`); a turn that finds the lock taken
 waits up to 2 s only when no turn is running (`_running`, set under the same small lock that takes the turn lock), so two real turns are still
 `Busy` at once. `close()` cancels a running `:evolve` or `:sleep` and waits for it (`CLOSE_WAIT`) before it closes the engine; after it no turn starts. A commit checks again that its record, reflex and facts still
 stand, so a `:forget` between the brain's answer and the write wins. An idle pass that learned nothing says nothing; one that did is a `status`

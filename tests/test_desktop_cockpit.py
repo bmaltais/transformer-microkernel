@@ -550,7 +550,7 @@ def test_b7_forget_leaves_no_text_in_a_window_on_tmk_stats_and_sends_the_new_fra
 def test_m3_a_quiet_line_is_judged_under_the_turn_lock_so_a_label_that_arrives_before_it_counts(world):
     w = world()
     commit = w.ck._commit
-    w.ck._commit = lambda fn: (w.ck.gate.labels.mark("/page.txt", Trust.WEB), commit(fn))[1]     # a turn ends and leaves web text, just before the read
+    w.ck._commit = lambda fn, **kw: (w.ck.gate.labels.mark("/page.txt", Trust.WEB), commit(fn, **kw))[1]     # a turn ends and leaves web text, just before the read
     assert w.ck.peek("wc /page.txt", Trust.LOCAL).trust == Trust.WEB
 
 
@@ -641,3 +641,24 @@ def test_d5_following_a_renamed_command_checks_the_apps_but_does_not_try_them_ag
     still, unsaved = w.desk.follow(lambda t: (t.replace("htop", "top"), set()))
     assert still == {} and unsaved == [] and trials == [] and "m" in checks and "n" in checks
     assert w.ui.apps()["m"].definition["on"]["go"]["do"][0]["run"] == "top -a"
+
+
+# ---- #34: the visible lines of an app, beside a turn that waits for a brain ------------------------------------------------------------------
+def test_an_apps_button_runs_a_line_beside_a_turn_that_waits_for_a_brain_and_its_ask_gets_the_reason_as_a_note(world):
+    brain = FakeBrain("b", ["BLOCK"])
+    w = world(brain)
+    w.ui.put_app("a", {"title": "A", "on": {"go": {"do": [{"run": "echo hi"}]}, "why": {"do": [{"ask": "why"}]}},
+                       "view": [{"type": "buttons", "items": [{"label": "Go", "on_click": {"on": "go"}}, {"label": "Why", "on_click": {"on": "why"}}]}]}, "user")
+    wid = w.desk.open("a")
+    turn = threading.Thread(target=lambda: w.ck.submit("please do something clever"), daemon=True)
+    turn.start()
+    assert brain.asked.wait(5)                                      # parked: the brain is being asked
+    w.press(wid, "Go")
+    assert wait_for(lambda: "echo hi" in w.rt.calls) and wait_for(lambda: any(e.get("beside") and e["type"] == "done" for e in w.ck.events()))
+    assert w.ck.telemetry()["busy"] is True and not [m for m in w.got if m["type"] == "note"]
+    w.press(wid, "Why")
+    assert wait_for(lambda: any("cannot run beside it: it asks a brain" in m["text"] for m in w.got if m["type"] == "note"))
+    assert len(brain.calls) == 1                                    # the ask never reached a brain
+    assert w.ck.cancel()
+    turn.join(10)
+    assert not turn.is_alive()

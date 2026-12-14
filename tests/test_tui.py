@@ -34,6 +34,8 @@ class FakeCockpit:
         self.n = 1                                       # events() holds id 1
         self.router = types.SimpleNamespace(scores=self.scores)
         self.read_in = set()                             # the threads that read layers, pins and scores
+        self.stall, self.in_submit = None, threading.Event()
+        self.why, self.beside, self.refuse = "a turn is running", False, None   # what `beside_problem` says; the events of a line beside carry `beside`; Busy raised by `submit`
 
     def events(self, since=0):
         return [{"id": 1, "turn": 0, "type": "output", "text": "a note from startup", "cmd": "startup"}]
@@ -55,10 +57,28 @@ class FakeCockpit:
         self.emit("output", text=f"ran {line}\n", cmd=line, tokens=1, seconds=0.1)
         self.emit("done", ok=True, cancelled=False, seconds=0.1)
 
+    def keep_line(self, line):
+        self.history.append(line)
+
+    def beside_problem(self, line, atts=()):
+        return self.why
+
+    def beside_problem_ui(self, ui, block, event=None, values=None):
+        return self.why
+
     def submit(self, line, attachments=()):
+        if self.refuse:
+            self.in_submit.set()
+            if self.stall is not None:
+                assert self.stall.wait(5)      # the refusal comes when the test says: the user types meanwhile
+            raise self.refuse
         self.sent.append((line, list(attachments)))
         self.history.append(line)
-        self.emit("input", text=line, attachments=[a.name for a in attachments])
+        tag = {"beside": True} if self.beside else {}
+        self.emit("input", text=line, attachments=[a.name for a in attachments], **tag)
+        if self.beside:
+            self.emit("output", text=f"ran {line}\n", cmd=line, tokens=1, seconds=0.1, **tag)
+            return self.emit("done", ok=True, cancelled=False, seconds=0.1, **tag)
         self._turn(line)
 
     def ui_event(self, ui, block, event=None, values=None):
@@ -727,7 +747,8 @@ def test_the_canvas_keeps_eight_cards_newest_first_updates_while_open_and_fires_
             card(21, view="brains")                              # the same view: the older card goes
             await pilot.pause(0.2)
             assert len(app.query("#transcript .ui")) == 10                       # the two views are not in the transcript
-            titles = lambda: [c.border_title for c in app.query("#cards > .ui")]
+            def titles():
+                return [c.border_title for c in app.query("#cards > .ui")]
             await until(pilot, lambda: titles()[:1] == ["card 21"], "the newest card on top")
             assert titles() == ["card 21", "card 9", "card 8", "card 7", "card 6", "card 5", "card 4", "card 3"]
             await pilot.press("escape", "f3")                    # reopened: the same eight, built again from the events
@@ -825,7 +846,8 @@ def test_the_transcript_lines_carry_classes_and_turns_are_apart():
             fc.emit("done", ok=False, cancelled=False, seconds=1)
             fc.emit("done", ok=True, cancelled=True, seconds=1)
             await until(pilot, lambda: "cancelled after" in shown(app), "the events")
-            cls = lambda text: next(w for w in app.query("#transcript Static") if text in str(w.content)).classes
+            def cls(text):
+                return next(w for w in app.query("#transcript Static") if text in str(w.content)).classes
             assert "me" in cls("> hi") and "err" in cls("error: bad") and "err" in cls("turn failed") and "warn" in cls("cancelled after")
             say = next(w for w in app.query("#transcript Static") if "claude:" in str(w.content))
             assert say.content.spans and str(say.content) == "claude: [b]yo[/b]"
@@ -1070,4 +1092,141 @@ def test_the_panel_lines_fit_the_screen_in_both_themes(home, width, themed):
             r = app.query_one("#panel").region
             assert r.right <= width and r.bottom <= 30
     from rich.cells import cell_len
+    run(go())
+
+
+# ---- lines beside a turn that waits for a brain (#34) ------------------------------------------------------------------------------------
+def test_a_line_the_cockpit_lets_run_beside_a_waiting_turn_goes_at_once_and_the_bar_stays_the_turns():
+    async def go():
+        fc = FakeCockpit(block=True)
+        async with session(fc) as (app, pilot):
+            await typed(pilot, "ask the brain")
+            await pilot.press("enter")
+            await until(pilot, lambda: app.turn is not None, "the turn")
+            fc.why, fc.beside = "", True
+            await typed(pilot, "ls")
+            await pilot.press("enter")
+            await until(pilot, lambda: len(fc.sent) == 2 and "ran ls" in shown(app), "the line beside")
+            assert prompt(app).value == "" and "> ls" in shown(app) and "busy" not in shown(app)
+            assert app.turn is not None and "BUSY" in str(app.query_one("#status").content)       # its input and done did not touch the bar
+            fc.emit("status", text="a note of the line beside", beside=True)
+            await until(pilot, lambda: "a note of the line beside" in shown(app), "the note")
+            assert "a note of the line beside" not in app.state()
+            fc.cancelled.set()
+            await until(pilot, lambda: app.turn is None, "the end")
+    run(go())
+
+
+def test_a_line_the_cockpit_refuses_beside_a_waiting_turn_stays_in_the_prompt_with_the_reason():
+    async def go():
+        fc = FakeCockpit(block=True)
+        async with session(fc) as (app, pilot):
+            await typed(pilot, "ask the brain")
+            await pilot.press("enter")
+            await until(pilot, lambda: app.turn is not None, "the turn")
+            fc.why = "a turn is waiting for a brain, and this line cannot run beside it: it needs a brain"
+            await typed(pilot, "ask more")
+            await pilot.press("enter")
+            assert prompt(app).value == "ask more" and "cannot run beside it: it needs a brain" in shown(app) and len(fc.sent) == 1
+            fc.refuse, fc.why = tui.Busy("a turn is already running"), ""      # the turn went on between the question and the line: Busy comes back, and the text with it
+            await pilot.press("enter")
+            await until(pilot, lambda: "busy: a turn is already running" in shown(app), "the late refusal")
+            assert prompt(app).value == "ask more" and app.turn is not None
+            fc.cancelled.set()
+    run(go())
+
+
+def test_a_click_is_asked_the_same_question_as_a_typed_line():
+    async def go():
+        fc = FakeCockpit(block=True)
+        async with session(fc) as (app, pilot):
+            await typed(pilot, "ask the brain")
+            await pilot.press("enter")
+            await until(pilot, lambda: app.turn is not None, "the turn")
+            fc.why = "it asks a brain"
+            app.fire(("u1", 0), None, {})
+            assert fc.ui_calls == [] and "busy: it asks a brain" in shown(app)
+            fc.why = ""
+            app.fire(("u1", 0), None, {})
+            await until(pilot, lambda: fc.ui_calls, "the click beside")
+            assert app.turn is not None
+            fc.cancelled.set()
+    run(go())
+
+
+def test_the_done_of_a_line_beside_does_not_end_a_turn_a_window_started():
+    async def go():
+        fc = FakeCockpit()
+        async with session(fc) as (app, pilot):
+            fc.emit("input", text="[ui] why", attachments=[], app=True)
+            await until(pilot, lambda: app.turn is not None, "the turn")
+            fc.emit("input", text="ls", attachments=[], beside=True)
+            fc.emit("done", ok=True, cancelled=False, seconds=0.1, beside=True)
+            await until(pilot, lambda: "> ls" in shown(app), "the line beside")
+            assert app.turn is not None and "BUSY" in app.state()
+            fc.emit("done", ok=True, cancelled=False, seconds=0.1)
+            await until(pilot, lambda: app.turn is None, "the end of the turn itself")
+    run(go())
+
+
+def test_a_line_refused_after_it_left_the_prompt_is_never_lost_whether_the_prompt_is_empty_or_the_user_typed_on(tmp_path):
+    async def go():
+        fc = FakeCockpit(block=True)
+        async with session(fc) as (app, pilot):
+            await typed(pilot, "ask the brain")
+            await pilot.press("enter")
+            await until(pilot, lambda: app.turn is not None, "the turn")
+            fc.why, fc.refuse, fc.stall = "", tui.Busy("a turn is already running"), threading.Event()
+            await typed(pilot, "first")
+            await pilot.press("enter")
+            await until(pilot, lambda: fc.in_submit.is_set(), "the line at the cockpit")
+            await typed(pilot, "typed meanwhile")
+            fc.stall.set()
+            await until(pilot, lambda: "Up recalls it" in shown(app), "the late refusal")
+            assert prompt(app).value == "typed meanwhile" and fc.history[-1] == "first"      # the new text stays, the refused line is where Up finds it
+            fc.stall, fc.in_submit = threading.Event(), threading.Event()
+            prompt(app).set("")
+            await typed(pilot, "second")
+            await pilot.press("enter")
+            await until(pilot, lambda: fc.in_submit.is_set(), "the line at the cockpit")
+            fc.stall.set()
+            await until(pilot, lambda: prompt(app).value == "second", "the line back")
+            assert "back in the prompt" in shown(app)
+            fc.cancelled.set()
+    run(go())
+
+
+def test_a_line_refused_because_an_app_turn_began_unseen_gives_the_line_back_and_the_bar_follows_that_turn():
+    async def go():
+        fc = FakeCockpit()
+        async with session(fc) as (app, pilot):
+            fc.refuse, fc.stall = tui.Busy("a turn is already running"), threading.Event()
+            await typed(pilot, "mine")
+            await pilot.press("enter")
+            await until(pilot, lambda: fc.in_submit.is_set() and app.turn is not None, "the line at the cockpit")
+            fc.emit("input", text="[ui] why", attachments=[], app=True)      # the turn of an app, which the screen has not seen yet
+            fc.stall.set()
+            await until(pilot, lambda: prompt(app).value == "mine" and app.turn is tui.OTHER_TURN, "the line back, the bar on the app's turn")
+            assert "BUSY" in app.state()
+            fc.emit("done", ok=True, cancelled=False, seconds=0.1)
+            await until(pilot, lambda: app.turn is None, "the end")
+    run(go())
+
+
+def test_the_bar_follows_a_turn_that_began_before_the_end_of_the_previous_one_was_processed():
+    async def go():
+        fc = FakeCockpit()
+        async with session(fc) as (app, pilot):
+            fc.emit("input", text="one", attachments=[])
+            await until(pilot, lambda: app.turn is not None, "the turn")
+            old = app.turn
+            app.turn = threading.Thread(target=lambda: None)            # a turn of this screen, whose `ended` is still on its way
+            fc.emit("done", ok=True, cancelled=False, seconds=0.1)
+            fc.emit("input", text="two", attachments=[])                # a line the screen sent as "beside" went on as a turn of its own
+            await until(pilot, lambda: app.open, "the second turn")
+            app.post_message(tui.Incoming("ended", None))
+            await until(pilot, lambda: app.turn is tui.OTHER_TURN and "BUSY" in app.state(), "the bar still busy")
+            fc.emit("done", ok=True, cancelled=False, seconds=0.1)
+            await until(pilot, lambda: app.turn is None and app.state() == "idle", "the end")
+            assert old is tui.OTHER_TURN
     run(go())

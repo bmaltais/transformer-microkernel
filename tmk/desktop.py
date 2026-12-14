@@ -11,7 +11,7 @@ ignores one of these messages whose gen is not above the snapshot's, nor above t
 Threads. One daemon thread ticks every app that has a clock (a late tick is skipped, never queued; an app whose ticks, with the quiet reads they ask
 for, take over SLOW seconds is slowed to ten times its cost), fires the `every` triggers whose time has come (the first one an interval after the window
 opened or its definition changed; a late one fires once and the ones it missed are skipped; an app whose only clock is a timer is not ticked by it) and, every POLL seconds, reads ui.tmk and style.tmk again. It does nothing while
-no frontend is subscribed. A visible effect of an app (`run`, a plain `ask`) starts a turn on a thread of its own: a cockpit that is busy refuses it and the window gets a note,
+no frontend is subscribed. A visible effect of an app (`run`, a plain `ask`) starts a turn on a thread of its own: a cockpit that is busy refuses it (a `run` that needs no brain goes beside a turn that waits for one, #34) and the window gets a note,
 nothing is queued. A request (an `ask` with `into` or `reply`, from any handler) is no turn: it goes to the brain service (`Cockpit.brain_service`,
 tmk/brainservice.py), at once and whatever the visible turns of the same click do, and runs beside the user's turns; its reply or its failure comes back on a worker
 thread of the service, to the instance (`reply`, `refused`) and then through the effects it returns, only while the epoch of the effect is still the instance's.

@@ -457,30 +457,44 @@ def test_an_attached_file_is_read_through_the_gate_like_a_cat_and_its_label_lowe
     assert len(brain.calls) == 2 and w.rt.calls == [] and not events(w, "input")
 
 
-def test_a_request_with_files_waits_for_a_running_turn_to_end_and_a_cancel_interrupts_the_wait(world):
-    brain = FakeBrain("b", ["BLOCK", reply(say="plain"), reply(say="read it"), "BLOCK"])
+def test_a_request_with_files_reads_them_while_a_turn_waits_for_a_brain(world):
+    brain = FakeBrain("b", ["BLOCK", reply(say="read it")])
     w = world(brain)
     w.rt.data = {"/home/a.txt": b"buy plums"}
     typed = threading.Thread(target=lambda: w.ck.submit("a long question"))
     typed.start()
     assert brain.asked.wait(5)
     got, _ = request(w, attach=("/home/a.txt",))
-    assert request(w)[0].get(5).text == "plain"      # without a file a request waits for nothing
-    time.sleep(0.2)      # the one thing that cannot be waited for: that nothing happens
-    assert got.empty() and len(brain.calls) == 2      # the file is not read while the turn is on: no brain was asked for it
-    assert w.ck.cancel()
+    assert got.get(5).text == "read it" and "buy plums" in brain.calls[-1][1]      # #34: the turn has let the kernel go, and a read changes nothing it keeps
+    assert typed.is_alive() and w.ck.cancel()
     typed.join(10)
-    assert got.get(5).text == "read it" and "buy plums" in brain.calls[-1][1]
-    brain.asked.clear()
-    blocker = threading.Thread(target=lambda: w.ck.submit("again"))
-    blocker.start()
-    assert brain.asked.wait(5)
+
+
+def test_a_request_with_files_waits_for_a_turn_in_the_kernel_to_end_and_a_cancel_interrupts_the_wait(world):
+    brain = FakeBrain("b", [reply(say="plain"), reply(say="read it")])
+    w = world(brain)
+    w.rt.data = {"/home/a.txt": b"buy plums"}
+    running, go, run = threading.Event(), threading.Event(), w.rt.run
+
+    def slow(*args, **kw):      # a line that stays in the kernel: its turn holds the turn lock
+        running.set()
+        assert go.wait(10)
+        return run(*args, **kw)
+    w.rt.run = slow
+    typed = threading.Thread(target=lambda: w.ck.submit("ls"))
+    typed.start()
+    assert running.wait(5)
     waiting, ticket = request(w, attach=("/home/a.txt",))
     assert w.ck.brain_service.active() == {"w": 1}
     ticket.cancel()
-    assert wait_for(lambda: w.ck.brain_service.active() == {}) and waiting.empty()      # the wait ended with the cancel, not with the turn
-    w.ck.cancel()
-    blocker.join(10)
+    assert wait_for(lambda: w.ck.brain_service.active() == {}) and waiting.empty() and typed.is_alive()      # the wait ended with the cancel, not with the turn
+    got, _ = request(w, attach=("/home/a.txt",))
+    assert request(w)[0].get(5).text == "plain"      # without a file a request waits for nothing
+    time.sleep(0.2)      # the one thing that cannot be waited for: that nothing happens
+    assert got.empty() and len(brain.calls) == 1      # the file is not read while the turn runs: no brain was asked for it
+    go.set()
+    typed.join(10)
+    assert got.get(5).text == "read it" and "buy plums" in brain.calls[-1][1]
 
 
 def test_the_requests_line_lists_what_apps_asked_as_one_defanged_line_each_and_keeps_it_out_of_every_prompt(world):

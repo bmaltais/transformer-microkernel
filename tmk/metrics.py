@@ -1,6 +1,7 @@
 """What a stats panel shows, built from the cockpit's events: one Metrics per frontend, no UI and no engine of its own.
 
-A turn is `input` ... `done`. Metrics replays cockpit.events() (so a frontend that opens late sees the session so far), then follows
+A turn is `input` ... `done`; a line beside a turn that waits for a brain (`beside: true`, #34) is a short turn of its own in between, tracked apart: its `done`
+does not end the waiting turn. Metrics replays cockpit.events() (so a frontend that opens late sees the session so far), then follows
 the live events; an event seen twice (by id) counts once. It reads telemetry() at the edges of a live turn for the context growth
 (a build reports 0 tokens in its event but grows the context) and the speed; replayed turns have no such readings, only their events.
 snapshot() is a JSON-able copy any thread may take. A broken event or a telemetry() that raises never reaches the cockpit.
@@ -53,7 +54,7 @@ class Metrics:
         self._tokens, self._brain_n, self._brain_s = 0, 0, 0.0
         self._series, self._speed = deque(maxlen=SERIES_MAX), deque(maxlen=SERIES_MAX)
         self._cmds, self._seq = {}, 0      # name -> {"runs", "times", "tokens", "seq"}
-        self._open = None                  # the turn between its input and its done
+        self._open = {False: None, True: None}      # the turn between its input and its done, and the line beside it (`beside`) in the same way
         self._unsub = cockpit.subscribe(self._on_live)   # first, so nothing falls between the replay and the subscription
         for ev in cockpit.events():
             self._process(ev, live=False)
@@ -122,11 +123,11 @@ class Metrics:
 
     def _ev_input(self, ev, tel):
         ctx = tel.get("context_tokens")
-        self._open = {"label": self._text(ev, str(ev.get("text") or ""))[:LABEL_MAX], "ctx": ctx if isinstance(ctx, int) else None,
-                      "tokens": 0, "outputs": [], "brain": False}
+        self._open[bool(ev.get("beside"))] = {"label": self._text(ev, str(ev.get("text") or ""))[:LABEL_MAX], "ctx": ctx if isinstance(ctx, int) else None,
+                                              "tokens": 0, "outputs": [], "brain": False}
 
     def _ev_output(self, ev, tel):
-        t = self._open
+        t = self._open[bool(ev.get("beside"))]
         if t is None:
             return
         tokens, seconds, cmd = int(_num(ev.get("tokens"))), _num(ev.get("seconds")), ev.get("cmd")
@@ -139,12 +140,13 @@ class Metrics:
             self._record(cmd, seconds, tokens)
 
     def _ev_status(self, ev, tel):
-        b = ev.get("brain")
-        if self._open is not None and ev.get("working") is True and b and b not in NOT_BRAINS and not ev.get("reflex"):
-            self._open["brain"] = True
+        b, t = ev.get("brain"), self._open[bool(ev.get("beside"))]
+        if t is not None and ev.get("working") is True and b and b not in NOT_BRAINS and not ev.get("reflex"):
+            t["brain"] = True
 
     def _ev_done(self, ev, tel):
-        t, self._open = self._open, None
+        side = bool(ev.get("beside"))
+        t, self._open[side] = self._open[side], None
         if t is None:
             return
         seconds = float(_num(ev.get("seconds"), 0.0))
