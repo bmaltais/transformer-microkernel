@@ -278,6 +278,17 @@ def test_the_third_brain_hears_the_first_ones_failure_and_never_the_seconds_erro
     assert f"failed at tc: {TC_ERROR}" in b.calls[0][1]
 
 
+def test_a_refusal_after_a_failed_brain_shows_that_failure_too_and_the_refused_brain_is_not_in_tried(make):
+    from tmk import policy as P
+    ck, _ = make(FakeBrain("a", [BrainError("down")]), FakeBrain("b", [reply(run("echo ok"))]))
+    ck.gate.policy = P.effective(P.replace(P.DEV, name="capped", brain_calls=1))
+    ck._rec = {"line": "x", "cwd": "/", "cmds": [], "brain": ""}
+    assert not ck._ask("do it", ())
+    [err] = texts(ck, "error")
+    assert err.startswith("no brain managed it: a could not answer: down; ") and "1 of 1 brain calls" in err
+    assert ck._rec["tried"] == ["a"] and ck._rec["brain"] == "b"
+
+
 def test_a_record_names_the_brains_asked_only_when_there_were_several(make, tmp_path):
     from tmk import trace as T
     from tmk import userfs as U

@@ -328,7 +328,7 @@ def _data(label, text, n=1500):
     return f"[data:{label}]\n{_clip(text, n).replace('[/data]', '[/ data]')}\n[/data]"
 
 
-WHY_FAIL, WHY_TRANSPORT = 600, 300       # the room each part of one brain's reason gets, so that a long one cannot push out another
+WHY_FAIL, WHY_TRANSPORT = 600, 300       # the room each part of one brain's reason gets in the transcript's error, so that a long one cannot push out another
 
 
 def _why_not(name, failure="", transport=None):
@@ -341,9 +341,12 @@ def _why_not(name, failure="", transport=None):
     return f"{name} could not answer: {_clip(transport, WHY_TRANSPORT)}"
 
 
-def _no_brain_managed(reasons):
-    """The one error of a turn that every brain asked failed: each brain's reason, in the order they were asked."""
-    return "no brain managed it: " + "; ".join(reasons)
+def _no_brain_managed(reasons, refused=""):
+    """The one error of a turn that every brain asked failed: each brain's reason, in the order they were asked. `refused`: the words of the
+    policy that stopped the turn before a later brain was asked (not a brain's reason: shown as they are, alone when no brain failed before)."""
+    if not reasons and refused:
+        return refused
+    return "no brain managed it: " + "; ".join([*reasons, refused] if refused else reasons)
 
 
 def _compact_json(text, n):
@@ -785,7 +788,7 @@ class Cockpit:
                     return True
                 reasons.append(shown)
         except _Refused as r:
-            return self._apart_failed(mine, str(r))
+            return self._apart_failed(mine, _no_brain_managed(reasons, str(r)))
         return self._apart_failed(mine, _no_brain_managed(reasons))
 
     def _apart_failed(self, mine, why):
@@ -1124,15 +1127,16 @@ class Cockpit:
             for i, brain in enumerate(brains):
                 if self._rec is not None:
                     self._rec["brain"] = brain.name
-                    self._rec.setdefault("tried", []).append(brain.name)
                 ok, fail, cmds, shown = self._attempt(brain, task, text, atts, ran, fail)
+                if self._rec is not None:
+                    self._rec.setdefault("tried", []).append(brain.name)      # only a brain that was asked: a refusal raises before this
                 if ok:
                     if teach:
                         self._learn(text, cmds if i == 0 and not self._held else None, *before)
                     return True
                 reasons.append(shown)
         except _Refused as r:
-            self._emit("error", text=str(r))
+            self._emit("error", text=_no_brain_managed(reasons, str(r)))
             return False
         self._emit("error", text=_no_brain_managed(reasons))
         return False

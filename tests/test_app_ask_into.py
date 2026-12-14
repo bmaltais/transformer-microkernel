@@ -292,12 +292,20 @@ def test_when_every_brain_fails_the_window_says_why(world):
     assert wait_for(lambda: "c could not answer: down" in error(w))
 
 
-def test_the_window_names_every_brain_that_failed_and_why(world):
+def test_the_error_names_every_brain_that_failed_and_why_and_the_window_shows_the_start_of_it(world):
     first, second = FakeBrain("a", [reply(say=" ")] * (C.REPAIRS + 1)), FakeBrain("b", [BrainError("down"), BrainError("down")])
     w = world(first, second)
     go(w)
     assert wait_for(lambda: "no brain managed it" in error(w))
     assert error(w).startswith("no brain managed it: a: the answer is empty") and error(w).endswith("; b could not answer: down")
+
+
+def test_a_refusal_after_a_failed_brain_shows_that_failure_too(world):
+    w = world(FakeBrain("a", [BrainError("down")]), FakeBrain("b", [reply(say="never")]))
+    w.ck.gate.policy = P.effective(P.replace(P.DEV, name="capped", brain_calls=1))
+    go(w)
+    assert wait_for(lambda: "1 of 1 brain calls" in error(w))
+    assert error(w).startswith("no brain managed it: a could not answer: down; ") and "1 of 1 brain calls" in error(w)
 
 
 def test_a_failed_answer_then_a_failed_repair_of_one_brain_shows_both_in_the_window(world):
