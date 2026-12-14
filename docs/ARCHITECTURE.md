@@ -485,7 +485,7 @@ stops at its next step. A worker never dies silently: an unexpected failure is a
 when its request is attended, and from none otherwise; an empty list is no host at all. `Net.fetch(permit=...)` asks all of it again at every redirect hop, read live (a `:net-deny` during a request counts). A refusal tells the brain, and the problem
 of a request that came to nothing tells the user, which line to type (`:net-allow HOST`) or that the app has to name the host in its `hosts` (under `[permissions] hosts`). Nobody is asked about a host.
 
-*Files.* `attach` holds absolute paths of tmk's own file system, read by `Cockpit._read_attached`: it waits for a running turn to end (in slices, so a cancel or a close interrupts it; a request without files waits for
+*Files.* `attach` holds absolute paths of tmk's own file system, read by `Cockpit._read_attached`: it waits for a running turn to end, not for one that waits for a brain (in slices, so a cancel or a close interrupts it; a request without files waits for
 nothing), then, under the turn lock for the reads only, judges each path like a `cat` of it (the policy's scopes bind even a request at the user's own trust; the labels), reads it with `Runtime.read_file` (at most
 10 MB) and gives back its bytes and the lowest label it read. The service makes an `Attachment` of it as `@path` of the terminal does (`brains.attachment`), puts a text through the same scrub and block as a typed
 line's attachments (`prompting.attachment_part`), and sends a picture beside the prompt to a vision brain. A file that is missing, refused, too big or neither text nor picture is a problem sentence and no brain call.

@@ -651,7 +651,7 @@ class Cockpit:
 
     def _read_attached(self, paths, trust, stop):
         """The file reader of the brain service: one `Read` for each path of tmk's own file system, or None when `stop` is set (or the cockpit closes)
-        before the files could be read. A running turn is waited for, in slices, so that a cancel interrupts the wait; the turn lock is held only for the
+        before the files could be read. A running turn is waited for (not one that waits for a brain: it has let the lock go), in slices, so that a cancel interrupts the wait; the turn lock is held only for the
         reads themselves. Each path is judged like a `cat` of it at `trust` (the labels, and the scopes of the policy: no request is a typed line, so they
         bind even a client with the user's own trust), at the moment of the read."""
         while not self._turn_lock.acquire(timeout=READ_WAIT):
