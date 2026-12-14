@@ -1,7 +1,7 @@
 """A spec folder: one app of the desktop written as a few commented TOML files, compiled into the definition of tmk/apps.py. No second app system: each
 file holds keys of that definition under their own names, and `apps.validate_app` and `apps.trial` judge the result. The guide is examples/apps/README.md.
 
-  app.toml       [app] name, version, summary (`about`), title, key?; [permissions] host?, ask?, read?, write?, tools?
+  app.toml       [app] name, version, summary (`about`), title, key?; [permissions] host?, ask?, read?, write?, tools?, hosts?
   view.toml      [[view]], one per block        state.toml?  [state]       data.toml?  tick, [data]
   handlers.toml? [on.NAME], [keys]              style.toml?  icon, [window]
   tests.spec     `input | expected` lines, each on a fresh app               CHANGELOG.md  "## VERSION", the newest first
@@ -24,6 +24,7 @@ from pathlib import Path
 
 from . import apps as A
 from . import policy as P
+from .netaccess import MAX_APP_HOSTS, clean_host
 from .ui_schema import slots
 
 PARTS = {"state.toml": ("state",), "data.toml": ("data", "tick"), "handlers.toml": ("on", "keys"), "view.toml": ("view",), "style.toml": ("icon", "window")}
@@ -46,11 +47,13 @@ class Spec:
     version: str
     definition: dict      # what tmk/apps.py runs
     tests: int            # how many passed
+    hosts: tuple = ()     # the hosts it says it needs ([permissions] hosts): `:app` asks the user about the ones not allowed yet
 
 
-def load(folder, policy, writers=()) -> Spec:
+def load(folder, policy, writers=(), host_problem=None) -> Spec:
     """The compiled app of a folder that passes every check, or SpecError. `policy`: the effective one the app will run under. `writers`: the
-    grown tools that may change files (`Runtime.writers()`); a check without a session knows none, and `:app` checks again with them."""
+    grown tools that may change files (`Runtime.writers()`); a check without a session knows none, and `:app` checks again with them.
+    `host_problem`: `Gate.host_problem` (why a host may not be fetched under the policy and the flags of this session), for the same reason."""
     try:
         folder = Path(folder).expanduser().resolve()
         if not folder.is_dir():
@@ -76,12 +79,12 @@ def load(folder, policy, writers=()) -> Spec:
         key = re.split(r"[.:[]", str(e))[0]
         raise SpecError(f"{HOME.get(key, folder.name)}: {'summary' + str(e)[5:] if key == 'about' else e}") from None
     _changelog(_text(folder, "CHANGELOG.md"), app["version"])
-    problems = _permitted(definition, permissions, policy, writers) or [f"view.toml or handlers.toml: opened and clicked through, the app failed {p}" for p in A.trial(definition)[:1]]
+    problems = _permitted(definition, permissions, policy, writers, host_problem) or [f"view.toml or handlers.toml: opened and clicked through, the app failed {p}" for p in A.trial(definition)[:1]]
     if not problems:
         count, problems = run_tests(definition, _text(folder, "tests.spec"))
     if problems:
         raise SpecError("\n".join(problems))
-    return Spec(app["name"], app["version"], definition, count)
+    return Spec(app["name"], app["version"], definition, count, tuple(permissions["hosts"]))
 
 
 # ---- the files -------------------------------------------------------------------------------------------------------------------------
@@ -135,14 +138,22 @@ def _manifest(folder):
         raise SpecError(f"app.toml: name is {app['name']!r} but the folder is {folder.name!r}; give both the same name")
     if not isinstance(app["version"], str) or not VERSION.fullmatch(app["version"]):
         raise SpecError('app.toml: version is text such as "1.2.0"')
-    asked = _table("app.toml: [permissions]", doc.get("permissions", {}), ("host", "ask", "read", "write", "tools"))
+    asked = _table("app.toml: [permissions]", doc.get("permissions", {}), ("host", "ask", "read", "write", "tools", "hosts"))
     for k in ("host", "ask"):
         if type(asked.get(k, False)) is not bool:
             raise SpecError(f"app.toml: [permissions] {k} is true or false")
-    for k in ("read", "write", "tools"):
+    for k in ("read", "write", "tools", "hosts"):
         if not isinstance(asked.get(k, []), list) or not all(isinstance(x, str) for x in asked.get(k, [])):
             raise SpecError(f"app.toml: [permissions] {k} is a list of texts")
-    return app, {"host": False, "ask": False, "read": [], "write": [], "tools": [], **asked}
+    if len(asked.get("hosts", [])) > MAX_APP_HOSTS:
+        raise SpecError(f"app.toml: [permissions] hosts: at most {MAX_APP_HOSTS} hosts")
+    hosts = []
+    for h in asked.get("hosts", []):      # plain host names only: an app never names a wildcard (the user may type one)
+        host, why = clean_host(h)
+        if why:
+            raise SpecError(f"app.toml: [permissions] hosts: {h[:60]!r}: {why}")
+        hosts.append(host)
+    return app, {"host": False, "ask": False, "read": [], "write": [], "tools": [], **asked, "hosts": list(dict.fromkeys(hosts))}
 
 
 def _changelog(text, version):
@@ -161,7 +172,7 @@ def _steps(steps, where):
             yield from _steps(s.get(part, ()), f"{where}[{n}].{part}")
 
 
-def _permitted(defn, asked, policy, writers=()) -> list:
+def _permitted(defn, asked, policy, writers=(), host_problem=None) -> list:
     """Problems: what the app does that [permissions] does not say, and what it says that the policy does not allow."""
     try:      # the kernel's own reading of a line (policy.check_line), with the declared folders as the scope
         wants = replace(P.CEILING, name="[permissions]", summary="what the app says it needs", read=tuple(asked["read"]), write=tuple(asked["write"]), build=False)
@@ -180,6 +191,9 @@ def _permitted(defn, asked, policy, writers=()) -> list:
     for k in ("read", "write"):
         if getattr(both, k) != getattr(wants, k):
             problems.append(f"app.toml: it wants to {k} {' '.join(getattr(wants, k))}, and the policy {policy.name} allows only {' '.join(getattr(policy, k)) or 'nothing'}")
+    for h in asked["hosts"] if host_problem else ():      # what the session's policy and flags would refuse to fetch: the app could never work, so it is not installed
+        if why := host_problem(h):
+            problems.append(f"app.toml: [permissions] hosts: it wants to fetch {h}, and {why}")
     if asked["ask"] and policy.brain_calls == 0:
         problems.append(f"app.toml: it wants to ask a brain, and the policy {policy.name} allows no brain call")
     return problems

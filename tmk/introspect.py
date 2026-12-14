@@ -2,7 +2,7 @@
 
 layers(state) reads the header and the manifest of every layer file of the state dir (tmk/layers.py read_head: never the body, so a
 layer of any size costs the same), bottom to top: the base kernel, then security, policy, user-code, user-fs, reflex, memory,
-context, trace, evo, ui, style and packs/*. A layer that does not exist is left out; the base kernel is always there, its manifest made from
+context, trace, evo, net, ui, style and packs/*. A layer that does not exist is left out; the base kernel is always there, its manifest made from
 BASE_HELP, builtins.txt and the usage table below. A damaged layer or one without a manifest is listed with a note, never an exception.
 The answer is cached per file on (mtime_ns, ctime_ns, size, inode): a warm call is a few stat calls."""
 
@@ -20,10 +20,10 @@ from .manifest import Capability, Entry, Manifest, ManifestError, body_digest
 # state dir file -> layer name, bottom to top (the base kernel comes first, packs/*.tmk last)
 FILES = (("security", "security.tmk"), ("policy", "policy.tmk"), ("user-code", "user-code.tmk"), ("user-fs", "user-fs.tmk"),
          ("reflex", "reflex.tmk"), ("memory", "memory.tmk"), ("context", "context.tmk"), ("trace", "trace.tmk"), ("evo", "evo.tmk"),
-         ("ui", "ui.tmk"), ("style", "style.tmk"))
+         ("net", "net.tmk"), ("ui", "ui.tmk"), ("style", "style.tmk"))
 EXPECTED = {"security": LayerType.SECURITY, "policy": LayerType.POLICY, "user-code": LayerType.USER_CODE, "user-fs": LayerType.USER_FS,
             "reflex": LayerType.REFLEX, "memory": LayerType.MEMORY, "context": LayerType.CONTEXT, "trace": LayerType.TRACE,
-            "evo": LayerType.EVO, "ui": LayerType.PACK, "style": LayerType.PACK}
+            "evo": LayerType.EVO, "net": LayerType.PACK, "ui": LayerType.PACK, "style": LayerType.PACK}
 PACKS = "packs"
 CACHE_MAX = 512
 

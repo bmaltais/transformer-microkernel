@@ -108,8 +108,8 @@ def cockpit_args(ap):
     ap.add_argument("--ui", action="store_true", help="the cockpit as a local web app (loopback only; prints a URL with a token)")
     ap.add_argument("--ui-port", type=int, default=8765, help="--ui port (0 = pick a free one)")
     ap.add_argument("--brains", default=None, help="brain registry (TOML; default <state-dir>/brains.toml, else the claude CLI if installed)")
-    ap.add_argument("--net", action="store_true", help="allow the cockpit's curl and a brain's fetch (off by default)")
-    ap.add_argument("--net-allow", action="append", default=[], metavar="HOST", help="host a brain may fetch (repeatable; needs --net)")
+    ap.add_argument("--net", action="store_true", help="start with the network on: the cockpit's curl, and a brain's fetch of the hosts you allow (off by default; :net, :net-allow and :net-deny change it while you work)")
+    ap.add_argument("--net-allow", action="append", default=[], metavar="HOST", help="host a brain may fetch, even if it resolves to this machine's own network (repeatable; needs --net; :net-allow HOST --save keeps one without a flag)")
     ap.add_argument("--sleep", type=int, default=None, metavar="MINUTES",
                     help="when you have been away this long, learn from what you did (reflexes and facts); a pass may call a brain, so it is off without this")
     ap.add_argument("--one-shot", action="store_true", help="a fresh brain call per question, no conversation (default: one conversation per brain until :clear)")
@@ -353,7 +353,11 @@ def main():
         sys.exit(main_ssh(a))
     if a.interactive:
         return interactive(a)
-    script = DEMO if a.demo else (open(a.file).read() if a.file else a.script)
+    if a.file and not a.demo:
+        with open(a.file) as f:
+            script = f.read()
+    else:
+        script = DEMO if a.demo else a.script
     if not script:
         ap.error("give a script, --file or --demo")
     remote = connect_offload(a.offload, pol is None or pol.offload) if a.parallel else None

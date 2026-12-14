@@ -994,7 +994,7 @@ def writer(rt, *names):
 
 def test_a_line_that_runs_a_writer_needs_what_a_redirection_needs_whoever_runs_it_and_however_it_is_written():
     free, strict = Gate(), Gate(P.STRICT)
-    kw = dict(tools={"cp", "grow"}, writers={"cp"})
+    kw = {"tools": {"cp", "grow"}, "writers": {"cp"}}
     for line in ("cp a b", "echo x | cp a b", "ls; cp a b", '"cp" a b', "cat a | grow | cp a b", "cd /tmp; cp a b"):
         act = Action("run", {"cmd": line})
         assert free.judge(act, Trust.WEB, **kw).kind == "hold" and "write or remove files" in free.judge(act, Trust.WEB, **kw).why, line
@@ -1092,7 +1092,8 @@ def test_with_the_real_kernel_a_web_line_that_runs_a_writer_labels_what_it_write
     here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tc_tools")
     try:
         for name in ("cp", "mv"):
-            assert ck.runtime.build(name, open(os.path.join(here, name + ".c")).read())["ok"]
+            with open(os.path.join(here, name + ".c")) as src:
+                assert ck.runtime.build(name, src.read())["ok"]
         assert ck.runtime.writers() == {"cp", "mv"}
         assert ck.submit("echo page > p.txt")["ok"] and ck.submit("echo mine > m.txt")["ok"]
         vfs, labels, seen = ck.runtime.shell.sh.vfs, ck.gate.labels, []
@@ -1252,10 +1253,10 @@ def test_a_temporary_name_goes_when_the_tool_renames_it_to_a_name_the_line_spell
 
 
 def test_a_typed_trust_ends_the_marks_of_names_and_they_survive_a_restart(make, tmp_path):
-    ck, rt = split_and_ls(make)
+    ck, _ = split_and_ls(make)
     assert "dropped 2 web labels of the names" in ck.gate.trust("/d")
     assert not ck.gate.web_names("/d") and "no label" in ck.gate.trust("/d")
-    ck, rt = split_and_ls(make, root=tmp_path / "again")
+    ck, _ = split_and_ls(make, root=tmp_path / "again")
     assert Gate.for_store(ck.store, env={}).web_names("/d")                                       # written to the document store: a restart still has them
 
 
@@ -1288,3 +1289,18 @@ def test_the_desktop_kinds_need_a_model_a_credential_in_one_is_refused_and_the_w
     assert "t" in Gate.brief(app) and "characters of definition" in Gate.brief(app) and "\x1b" not in Gate.brief(app)
     out = "\n".join(Gate.held_events([app, Action("remove_app", {"name": "t"})], "it came from the web"))
     assert "[1/2] make or replace the app t" in out and "[2/2] remove the app t" in out and ":approve" in out and "\x1b" not in out
+
+
+# ---- #47: one reading of the policy's hosts, for every fetch and for every host the user adds ------------------------------------------------------------
+def test_host_problem_is_the_one_reading_url_problem_and_net_allow_share():
+    assert Gate(P.DEV).host_problem("x.example") == "" and "network is off" in Gate(P.OFFLINE).host_problem("x.example")
+    strict = Gate(P.STRICT, net_allow=("a.example", ".b.example"))
+    assert [strict.host_problem(h) == "" for h in ("a.example", "b.example", "x.b.example", ".x.b.example", "c.example", "sub.a.example", ".a.example")] == [
+        True, True, True, True, False, False, False]
+    assert "c.example is not on the allowlist (--net-allow HOST)" in strict.host_problem("c.example")
+    assert "that host is not on the allowlist" in strict.host_problem("")
+    listed = Gate(P.effective(P.replace(P.STRICT, name="lists", hosts=("a.example",))), net_allow=("flag.example",))
+    assert listed.host_problem("a.example") == "" and listed.host_problem("flag.example")      # the policy's own list wins over the flag
+    for gate, url in ((strict, "http://a.example/x"), (strict, "http://c.example/x"), (Gate(P.OFFLINE), "http://a.example/"), (Gate(P.DEV), "https://x.example")):
+        assert gate.url_problem(url) == gate.host_problem(url.split("//")[1].split("/")[0])
+    assert Gate(P.OFFLINE).net_problem() and not Gate(P.DEV).net_problem()

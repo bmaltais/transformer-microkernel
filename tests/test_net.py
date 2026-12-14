@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk.net import Net, NetError, on_allowlist, parse_curl, public  # noqa: E402
+from tmk.net import Net, NetError, on_allowlist, parse_curl, public
 
 SEEN = []
 
@@ -250,3 +250,38 @@ def test_the_gate_and_the_net_agree_on_who_is_on_a_list(url, allow):
     from tmk.gate import Gate
     host, *_ = Net._parse(url)
     assert (Gate(P.STRICT, net_allow=allow).url_problem(url) == "") is on_allowlist(host, allow)
+
+
+# ---- #47: the hosts a brain may fetch and the hosts that may reach this machine's network are two lists ---------------------------------------------
+def test_lan_defaults_to_the_allowlist_so_existing_callers_keep_what_they_had(url):
+    assert Net(allow=("127.0.0.1",)).lan == ("127.0.0.1",)
+    assert local().fetch(url + "/hello").body == b"hello"
+    assert Net(allow=("127.0.0.1",), lan=()).lan == ()
+
+
+def test_a_host_on_the_allowlist_but_not_on_lan_reaches_public_addresses_only_and_the_message_says_what_to_type(url):
+    net = Net(allow=("127.0.0.1",), lan=())
+    with pytest.raises(NetError, match=r":net-allow 127\.0\.0\.1 --lan"):
+        net.fetch(url + "/hello", allowlist_only=True)
+    assert SEEN == []
+    net.lan = ("127.0.0.1",)      # NetAccess changes the lists in the object while the user works: the next fetch reads them
+    assert net.fetch(url + "/hello", allowlist_only=True).body == b"hello"
+
+
+def test_the_message_for_a_host_that_is_not_allowed_says_who_can_allow_it_and_how():
+    with pytest.raises(NetError, match=r"only the user can allow it, with :net-allow other\.example"):
+        Net(allow=("a.example",)).fetch("http://other.example/", allowlist_only=True)
+
+
+def test_a_redirect_hop_is_checked_against_both_lists_again(url):
+    allowed = Net(allow=("127.0.0.1",), lan=("127.0.0.1",))
+    with pytest.raises(NetError, match=r"10\.0\.0\.5 is not a public address"):      # the hop goes to a private address that is not on lan
+        allowed.fetch(url + "/private")
+    other = Net(allow=("127.0.0.1",), lan=("127.0.0.1",), resolve=lambda h: ["127.0.0.1"])
+    with pytest.raises(NetError, match="localhost is not on the allowlist"):
+        other.fetch(url + "/other", allowlist_only=True)
+    other.allow, other.lan = ("127.0.0.1", "localhost"), ("127.0.0.1",)      # now the hop is allowed, but does not reach the machine's network
+    with pytest.raises(NetError, match=r"localhost is not a public address"):
+        other.fetch(url + "/other", allowlist_only=True)
+    other.lan = ("127.0.0.1", "localhost")
+    assert other.fetch(url + "/other", allowlist_only=True).body == b"hello"

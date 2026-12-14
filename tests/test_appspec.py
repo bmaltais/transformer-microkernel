@@ -317,3 +317,34 @@ def test_a_window_an_app_and_a_brain_cannot_install_a_folder(tmp_path, counter):
 def test_a_desktop_with_no_room_for_a_window_installs_nothing(world, counter, monkeypatch):
     monkeypatch.setattr(desktop, "MAX_WINDOWS", 0)
     assert not world.ck.submit(f":app {counter}")["ok"] and "close one first" in said(world, "error") and world.ui.apps() == {}
+
+
+# ---- #47: [permissions] hosts -------------------------------------------------------------------------------------------------------------------------
+def with_hosts(counter, text):
+    edit(counter, "app.toml", 'write = ["/tmp"]', f'write = ["/tmp"]\nhosts = {text}')
+
+
+def test_the_hosts_an_app_needs_are_read_as_plain_host_names(counter):
+    assert load(counter, P.DEV).hosts == ()
+    with_hosts(counter, '["wttr.in", "Open-Meteo.com.", "bücher.de", "wttr.in"]')
+    assert load(counter, P.DEV).hosts == ("wttr.in", "open-meteo.com", "xn--bcher-kva.de")
+
+
+@pytest.mark.parametrize("text, says", [
+    ('"wttr.in"', "hosts is a list of texts"), ("[1]", "hosts is a list of texts"), ('[".example.com"]', "can only be typed by you"),
+    ('["https://wttr.in"]', "host name only"), ('["wttr.in:80"]', "without a port"), ('["a b"]', "no spaces"), ('[""]', "give a host name"),
+    ('["*.example.com"]', "not a valid host name"), (str([f"h{i}.example" for i in range(9)]), "at most 8 hosts")])
+def test_a_bad_hosts_entry_is_refused_with_the_reason(counter, text, says):
+    with_hosts(counter, text)
+    assert says in refused(counter)
+
+
+def test_hosts_the_session_policy_would_refuse_keep_the_app_from_being_installed(counter):
+    from tmk.gate import Gate
+    with_hosts(counter, '["wttr.in"]')
+    load(counter, P.DEV)      # a check without a session knows no flags
+    assert load(counter, P.DEV, host_problem=Gate(P.DEV).host_problem).hosts == ("wttr.in",)
+    for gate in (Gate(P.OFFLINE), Gate(P.STRICT, net_allow=("other.example",)), Gate(P.effective(P.replace(P.STRICT, name="lists", hosts=("a.example",))))):
+        with pytest.raises(appspec.SpecError, match=r"app.toml: \[permissions\] hosts: it wants to fetch wttr.in, and "):
+            load(counter, gate.policy, host_problem=gate.host_problem)
+    assert load(counter, P.STRICT, host_problem=Gate(P.STRICT, net_allow=("wttr.in",)).host_problem).hosts == ("wttr.in",)

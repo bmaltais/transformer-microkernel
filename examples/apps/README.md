@@ -143,6 +143,7 @@ title = "Weather"
 
 [permissions]
 ask = true
+hosts = ["wttr.in"]      # the page its brain will fetch: :app asks you to allow it (session, always or no)
 
 # state.toml
 [state]
@@ -199,9 +200,11 @@ l <21> | 21 C
 | `tools` | runs these commands that you grew (they may read any file, so `read` must be `["/"]`). Grow them first: nobody checks that they exist |
 | `ask` | asks a brain |
 | `host` | shows what this computer reads (`host.cpu`, `host.mem` ...) |
+| `hosts` | a list of host names (`["wttr.in"]`, at most 8, plain names: no wildcard) that a brain it asks may need to fetch. `:app DIR` asks you after the install (`session`, `always` or `no`); a policy that does not allow a host refuses the app |
 
 Opening another installed app (`{ open = "calc" }`) and the `tmk.*` sources need no permission. An app cannot fetch
-from the network or build commands by itself; a brain it asks may, as the policy allows (with `into` it may only fetch).
+from the network or build commands by itself; a brain it asks may, as the policy allows (with `into` it may only fetch, and only from a host you allowed:
+`hosts` says which, and no click in an app ever allows one).
 
 Two checks come before anything is installed. The handlers may do no more than the file says, and the policy of the cockpit (`policy.tmk`, shown by
 `:policy`) must allow what it says; `--state-dir` tells `tmk.appspec` whose policy to use. A command is read as the kernel would read it, with the worst a `{slot}` may hold: `cat /tmp/{name}` needs `read = ["/"]`,
