@@ -240,7 +240,7 @@ delivered to the instance, or a request is replaced or stopped, in one step); th
 callbacks of the brain service come on its worker threads and take none of the turn lock, the sync lock and the tick thread's: no turn and no tick ever waits for a request. Evaluation of an app never holds a cockpit lock. `snapshot()` has a `gen`: a client ignores a `config`, `look` or `open` message whose gen is not above
 it, and a `frame` whose `rev` is not above the one it holds.
 
-**Quiet lines.** `Cockpit.peek(cmd, trust)` runs a read for a window: judged by `Gate.judge`, it must write nothing, splice nothing and not be opaque, and is capped at 2M tokens.
+**Quiet lines.** `Cockpit.peek(cmd, trust)` runs a read for a window: judged by `Gate.judge`, it must write nothing, splice nothing and not be opaque, and is capped at 4M tokens.
 It takes the turn lock without waiting (busy = skipped, the old value stays; free while a turn waits for a brain: it changes nothing that turn keeps) and leaves no event, history, trace, reflex or idle-timer mark.
 
 **Requests and triggers.** An `ask` with `into` or `reply`, from any handler, is a request of the brain service ([The brain service](#the-brain-service-tmkbrainservicepy-68)), not a turn: `Desktop._request`
