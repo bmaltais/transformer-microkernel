@@ -1,0 +1,30 @@
+# What the window shows. The board is one text block of half blocks: a letter a-p of the tool is a block of 2 x 2 cells, and here it becomes 2 characters,
+# each one cell wide and two cells high (space, upper half, lower half, full block). A character is about twice as high as wide, so the cells look square, and
+# a text of block elements only is drawn with its lines touching. "/" ends a row.
+
+[[view]]
+type = "text"
+show = "=lvl >= 1"
+text = '=note if note != "" else "gen " + str(max(gen, 0)) + "  live " + str(if_none(num(strip(slice(cur, 0, 4))), 0)) + ("  computed by the weights" if cols >= 46 else "")'
+
+[[view]]
+type = "text"
+tone = "accent"
+text = '=replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(slice(cur, 5), "a", "  "), "b", "▀ "), "c", " ▀"), "d", "▀▀"), "e", "▄ "), "f", "█ "), "g", "▄▀"), "h", "█▀"), "i", " ▄"), "j", "▀▄"), "k", " █"), "l", "▀█"), "m", "▄▄"), "n", "█▄"), "o", "▄█"), "p", "██"), "/", "\n")'
+
+[[view]]
+type = "buttons"
+columns = 4
+items = [
+  { label = '="Pause" if playing else "Play"', on_click = { on = "toggle" } },
+  { label = "Step", on_click = { on = "step" } },
+  { label = "Soup", on_click = { on = "soup" } },
+  { label = '="Glider gun" if cols >= 40 else "Gun"', on_click = { on = "gun" } },
+]
+
+[[view]]
+type = "form"
+show = "=lvl >= 2"
+fields = [ { name = "words", label = "Type a name", type = "text" } ]
+submit_label = "Say it"
+submit = { on = "say", with = ["=words"] }

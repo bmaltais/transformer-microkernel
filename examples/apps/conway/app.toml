@@ -1,0 +1,13 @@
+# Conway's Game of Life, computed by the weights of tmk-os: every cell of every generation comes from the grown command `conway`.
+
+[app]
+name = "conway"
+version = "1.0.0"
+summary = "Conway's Game of Life on a board that fills the window. Every generation is computed by the weights."
+title = "Life"
+key = "f7"
+
+# The command `conway` is a grown tool (conway.c here): see README.md of examples/apps for the lines that build it. It reads nothing from files.
+[permissions]
+tools = ["conway"]
+read = ["/"]

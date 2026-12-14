@@ -1,0 +1,3 @@
+# One tick every 250 ms: it shows the next frame of the queue, and asks the tool for more while the queue runs low. No data sources.
+
+tick = 250

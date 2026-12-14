@@ -1,0 +1,92 @@
+# What happens on a click, a key, a tick or an answer (the steps are listed in counter/handlers.toml).
+#
+# How it runs. The tool `conway` computes generations; this app only keeps a queue of its frames and shows one on each tick (250 ms).
+#   tick      shows the next frame, and when the queue is nearly empty asks the tool for the next few generations
+#   ready     takes the answer apart and puts its frames in the queue
+#   resized   the window has a new size: asks for the same board in it, at once
+#   buttons   change the state and nothing else, so they never wait for the tool; the next tick asks
+# A read has a tag, a number that the tool prints first in its answer. An answer with another tag is for a read that nobody wants any more and is dropped.
+# A read that was refused or skipped (the machine was busy) never answers: `out` counts the ticks since it was asked, and after 3 it is asked again.
+
+# Nothing to read when the window opens: `resized` follows at once, and it knows the size.
+[on.start]
+do = [ { set = { note = "" } } ]
+
+[on.tick]
+do = [
+  { set = { out = "=out + 1 if out > 0 else 0" } },
+  # show the next frame, unless the game is paused (Step asks for one) or a `say` text still stands
+  { set = { pop = "=(playing or stepn > 0) and hold == 0 and len(q) > 0" } },
+  { set = { cur = "=q[0] if pop else cur", q = "=slice(q, 1) if pop else q", gen = "=gen + 1 if pop else gen", stepn = "=0 if pop else stepn", hold = "=max(hold - 1, 0)" } },
+  # ask for more while 2 frames or fewer are left, and none is on its way (or it was lost)
+  { set = { ask = "=(playing or stale or stepn > 0) and len(q) <= 2 and (out == 0 or out >= 3)" } },
+  { if = "=ask", then = [
+    { set = { tag = "=tag + 1", out = 1 } },
+    { if = '=mode == "soup"', then = [ { run = "conway {tag} {bw} {bh} {nreq} soup {seed}", into = "raw" } ], else = [
+      { if = '=mode == "gun"', then = [ { run = "conway {tag} {bw} {bh} {nreq} gun", into = "raw" } ], else = [
+        { if = '=mode == "say"', then = [ { run = "conway {tag} {bw} {bh} {nreq} say {text}", into = "raw" } ], else = [
+          { run = "conway {tag} {bw} {bh} {nreq} {st1} {st2}", into = "raw" } ] } ] } ] } ] },
+]
+
+# The answer: the tag, a line for each generation ("0114 rows of letters"), and last the state to give back ("60x40:letters").
+# A mistake is the tag and a line "ERR ...". A wrong tag is dropped, and the read stays out.
+[on.ready]
+args = ["name"]
+do = [
+  { set = { lines = '=split(strip(raw), "\n")' } },
+  { set = { n = "=len(lines)", fresh = '=get(lines, 0, "") == str(tag)' } },
+  { set = { bad = '=fresh and startswith(get(lines, 1, ""), "ERR")' } },
+  { set = { good = "=fresh and not bad and n >= 3" } },
+  { if = "=good", then = [
+    # a start begins at generation 0; a `say` text then stands still for about 2 seconds
+    { set = { gen = '=-1 if mode != "" else gen', hold = '=8 if mode == "say" else hold', mode = "", note = "", out = 0 } },
+    { set = { q = "=q + slice(lines, 1, n - 1)", st1 = "=slice(lines[n - 1], 0, 200)", st2 = "=slice(lines[n - 1], 200)" } },
+    # the board on screen is old: show the first frame now, not at the next tick
+    { set = { cur = "=q[0] if stale else cur", q = "=slice(q, 1) if stale else q", gen = "=gen + 1 if stale else gen", stale = false } },
+  ] },
+  { if = "=bad", then = [ { set = { note = '="the board is too small for that" if get(lines, 1, "") == "ERR small" else "the tool said " + get(lines, 1, "")', mode = "", stale = false, out = 0 } } ] },
+]
+
+# A new size: the frames of the old size are no use (they count as computed), so the tool is asked at once for the board it holds, which it centres in the new size.
+# A board to start (a button just pressed) is left to the next tick.
+[on.resized]
+args = ["w", "h"]
+do = [
+  { set = { cols = "=w", rows = "=h", lvl = "=2 if h >= 16 else 1 if h >= 13 else 0" } },
+  # 8 rows are for the other blocks (a status line, buttons, a form); a window too small for them drops the form, then the status line
+  { set = { bw = "=w", bh = "=max(16, 2 * (h - (8 if lvl == 2 else 5 if lvl == 1 else 3)))" } },
+  { set = { nreq = "=3 if bw * bh > 1200 else 6", gen = "=gen + len(q)", q = [], tag = "=tag + 1", stale = true, out = '=1 if mode == "" or mode == "soup" else 0' } },
+  { if = '=mode == "soup"', then = [ { run = "conway {tag} {bw} {bh} {nreq} soup {seed}", into = "raw" } ], else = [
+    { if = '=mode == ""', then = [ { run = "conway {tag} {bw} {bh} {nreq} {st1} {st2}", into = "raw" } ] } ] },
+]
+
+# Buttons and keys. Each only changes the state: the read follows at the next tick.
+[on.toggle]
+do = [ { set = { playing = "=not playing", stepn = 0 } } ]
+
+[on.step]
+do = [
+  { set = { playing = false, hold = 0 } },
+  { if = "=len(q) > 0", then = [ { set = { cur = "=q[0]", q = "=slice(q, 1)", gen = "=gen + 1" } } ], else = [ { set = { stepn = 1 } } ] },
+]
+
+[on.soup]
+do = [ { set = { mode = "soup", seed = "=floor(now) % 9000 + 1", q = [], tag = "=tag + 1", out = 0, hold = 0, playing = true, stepn = 0, stale = true, note = "" } } ]
+
+[on.gun]
+do = [ { set = { mode = "gun", q = [], tag = "=tag + 1", out = 0, hold = 0, playing = true, stepn = 0, stale = true, note = "" } } ]
+
+# The words of the form. Text the app cannot hand to a command (; | < > & " \ #) is left out; the tool shows letters, digits and . , ! ? - ' : and upper-cases a-z.
+[on.say]
+args = ["words"]
+do = [
+  { set = { chk = '=strip(replace(replace(replace(replace(replace(replace(replace(if_none(words, ""), ";", ""), "|", ""), "<", ""), ">", ""), "&", ""), "\"", ""), "\\", ""))' } },
+  { set = { chk = '=strip(replace(chk, "#", ""))' } },
+  { if = '=chk != ""', then = [ { set = { mode = "say", text = "=chk", q = [], tag = "=tag + 1", out = 0, hold = 0, playing = true, stepn = 0, stale = true, note = "" } } ] },
+]
+
+[keys]
+space = ["toggle"]
+n = ["step"]
+r = ["soup"]
+g = ["gun"]
