@@ -181,12 +181,14 @@ def test_a_size_in_a_use_really_resizes_the_window_in_the_page_fits_is_judged_th
     seen = {}
 
     def mid(use):
-        seen.update(report=w.desk.seen("tall")[0], box=box(page, wid), scrolls=scrolls(page, wid), cols=use.state["cols"])
+        tid = use._w.id      # (a use works its own test window: the size goes there, and the person's window is never resized)
+        seen.update(report=w.desk.seen(use._w)[0], box=box(page, tid), scrolls=scrolls(page, tid), cols=use.state["cols"], mine=box(page, wid))
     right, of, wrong = using(w, "{size 60x30} | fits", "{size 60x15} | fits", then=mid)
     assert (right, of) == (1, 2) and "rows out of sight" in wrong[0] and wrong[0].startswith("line 2: "), wrong      # 14 lines need 21 rows: they fit in 30, not in 15
-    assert (seen["report"]["cols"], seen["report"]["rows"], seen["cols"]) == (60, 15, 60) and seen["box"] != mine and seen["scrolls"]      # the window was that size: the app heard it, a person sees a scroll bar
-    back = newer(w, "tall", seen["report"])
-    assert (back["cols"], back["rows"]) == (first["cols"], first["rows"]) and box(page, wid) == mine and w.desk.seen("tall")[2] is not None      # the user's own, the same pixels
+    assert (seen["report"]["cols"], seen["report"]["rows"], seen["cols"]) == (60, 15, 60) and seen["box"] != mine and seen["scrolls"]      # the test window was that size: the app heard it, a person sees a scroll bar
+    assert seen["mine"] == mine      # the person's own window kept its pixels while it was
+    back = w.desk.seen("tall")[0]
+    assert (back["cols"], back["rows"]) == (first["cols"], first["rows"]) and box(page, wid) == mine and w.desk.seen("tall")[2] is not None      # the user's own, the same pixels, the same size for the app
 
 
 def test_a_room_the_page_cannot_give_fails_the_line_and_a_drag_by_the_user_ends_it(live, page):
@@ -219,9 +221,11 @@ def test_a_snapshot_leaves_no_temporary_room_in_the_page(live, page):
     mine = box(page, wid)
 
     def after(use):
-        assert box(page, wid) != mine
+        tid = use._w.id      # (the room is the test window's: the person's own is never resized)
+        assert box(page, tid)[2:] != mine[2:] and box(page, wid) == mine
         reconnect(page, ui)      # the page connects again: the snapshot says nothing of a room
-        page.wait(f"(() => {{ const s = document.querySelector('{win(wid)}').style; return [s.left, s.top, s.width, s.height].join() === {','.join(mine)!r}; }})()", what="the user's size")
+        page.wait(f"(() => {{ const s = document.querySelector('{win(tid)}').style; return [s.width, s.height].join() === {','.join(mine[2:])!r}; }})()", what="the test window at the size of the app, with no room")      # (its place is its own: it cascades)
+        assert box(page, wid) == mine
     using(w, "{size 60x20}", then=after)
 
 
