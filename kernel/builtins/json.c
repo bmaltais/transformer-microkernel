@@ -87,9 +87,9 @@ static int js_u4(const char *p) {
     return v;
 }
 #ifdef TMK_LANE
-/* the lane kernel (build-out/lane) keeps a newline and a tab in a text, for the app engine: the output of a command is in its state. The base prints them as spaces. */
-static int js_keep(int c) { if (c == 10) return 1; __asm__("" : "+r"(c)); return c == 9; }
-static int js_ctlkeep(int e) { if (e == 'n') return 10; __asm__("" : "+r"(e)); return e == 't' ? 9 : ' '; }
+/* the lane kernel (build-out/lane) keeps a newline, a tab and a carriage return in a text, for the app engine: the output of a command is in its state (a CRLF too, as python's json keeps it). The base prints them as spaces. */
+static int js_keep(int c) { if (c == 10) return 1; __asm__("" : "+r"(c)); if (c == 9) return 1; __asm__("" : "+r"(c)); return c == 13; }
+static int js_ctlkeep(int e) { if (e == 'n') return 10; __asm__("" : "+r"(e)); if (e == 't') return 9; __asm__("" : "+r"(e)); return e == 'r' ? 13 : ' '; }
 #else
 #define js_keep(c) 0
 #define js_ctlkeep(e) ' '

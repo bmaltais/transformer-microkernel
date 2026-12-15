@@ -186,7 +186,7 @@ ERRORS = [
     ("=a.upper()", "only a function name"), ("=1 if a", "not a valid expression"), ("=\"x", "not a valid expression"),
     ("=" + "(" * 60 + "1" + ")" * 60, "too long or too deeply nested"), ("=" + "-" * 450 + "1", "too long or too deeply nested"), ("=" + "not " * 120 + "a", "too long or too deeply"),
     ("=" + "1 " * 300, "at most 500"), ("=999999999999999999 + 999999999999999999", "number too large"), ("=1e30", "number too large"),
-    ("=0.0000000001", "number too large"), ("=1000000000 * 1000000000 * 1000000000", "number too large"), ("=1 / 0.0000000001", "number too large"),
+    ("=1000000000 * 1000000000 * 1000000000", "number too large"), ("=1 / 0.0000000001", "division by zero"),     # (a number is rounded to nine fraction digits: that one is 0)
     ("=" + "9" * 400, "number too large"),
 ]
 
@@ -323,8 +323,8 @@ def test_a_text_literal_keeps_escapes_and_unicode_and_a_quote_inside_another():
 def test_the_numbers_of_the_bounds_are_the_ones_of_the_spec():
     got = values(["=999999999999999999", "=999999999999999999 + 1", "=0.123456789", "=0.1234567891", "=999999999 * 999999999", "=999999999999 * 999999999999", "=-5 // 2", "=10000000000000 / 7",
                   "=9 / 2 * 2", "=2 * 0.000000001", "=0.000000001 * 0.1", "=str(123456789012345678)", "=str(1234567890123456.78)", "=str(0.000000123)"])
-    assert got[0] == 999999999999999999 and "number too large" in got[1] and got[2] == D("0.123456789") and "number too large" in got[3] and got[4] == 999999998000000001
-    assert "number too large" in got[5] and got[6] == -3 and got[7] == D("1428571428571.428571428") and got[8] == 9 and got[9] == D("0.000000002") and "number too large" in got[10]
+    assert got[0] == 999999999999999999 and "number too large" in got[1] and got[2] == D("0.123456789") and got[3] == D("0.123456789") and got[4] == 999999998000000001
+    assert "number too large" in got[5] and got[6] == -3 and got[7] == D("1428571428571.428571428") and got[8] == 9 and got[9] == D("0.000000002") and got[10] == 0
     assert got[11] == "123456789012346000" and got[12] == "1234567890123460" and got[13] == "0.000000123"
 
 
@@ -359,9 +359,9 @@ def test_the_cpu_engine_gives_wasmtimes_answers_and_one_event_costs_tokens():
 
 # ---- piece 3: the steps that ask the host (request lines in /sys/req, written only once the event has succeeded), resume, `when` triggers, title and check.
 # The cases are tests/test_apps.py's, run through `app` instead of Instance._call, `resume`, `_whens` and `_exec`.
-def go(on, state=None, data=None, triggers=None, title=None, ev="call h", when="", now="1700000000.5 0"):
-    """(the lines printed, exit status, the request lines written) of one event of an app. `on`: {handler: definition}."""
-    files = ev_files(on, state, data)
+def go(on, state=None, data=None, triggers=None, title=None, ev="call h", when="", now="1700000000.5 0", extra=None, raw=None):
+    """(the lines printed, exit status, the request lines written) of one event of an app. `on`: {handler: definition}. `extra`: more files (they win); `raw`: a list that gets the request lines as written."""
+    files = {**ev_files(on, state, data), **(extra or {})}
     files["/app/ev"] = f"app t\n{ev}\nnow {now}\nwhen {when}\n"
     if triggers is not None:
         files["/app/def/triggers"] = pyjson.dumps(triggers)
@@ -371,7 +371,9 @@ def go(on, state=None, data=None, triggers=None, title=None, ev="call h", when="
     host = TinyHost()
     [(out, st)] = run(["app"], files, host)
     out = out.encode("latin-1").decode("utf-8", "replace").rstrip("\n")
-    req = bytes(host.nodes[host.walk(b"/sys/req", 0)]["data"]).decode().splitlines()
+    req = bytes(host.nodes[host.walk(b"/sys/req", 0)]["data"]).decode().split("\n")[:-1]
+    if raw is not None:
+        raw.extend(req)
     return (out.split("\n") if out else []), st, [(ln.split(" ", 1)[0], pyjson.loads(ln.split(" ", 1)[1])) for ln in req]
 
 
@@ -384,20 +386,20 @@ def test_a_visible_run_stops_the_handler_and_names_the_place_where_it_goes_on():
                                         {"ask": "why {w}"}, {"open": "calc"}, {"close": True}]}}
     st = {"f": "a.txt", "out": "", "go": True}
     out, status, req = go(on, st, ev='call all ["now"]')
-    assert (out, status) == ([], 0) and req == [("@run", {"tpl": "wc {f}", "slots": {"f": "a.txt"}, "then": ["all", "1t1", ["now"]]})]      # it stops: what is behind waits
-    out, status, req = go(on, {**st, "go": False}, ev='resume all 1t1 ["now"]')           # (the `if` is not computed again: go is False now and the `then` goes on)
+    assert (out, status) == ([], 0) and req == [("@run", {"tpl": "wc {f}", "slots": {"f": "a.txt"}, "then": ["all", "1t1~2", ["now"]]})]      # it stops: what is behind waits (the place, then ~ and the steps used)
+    out, status, req = go(on, {**st, "go": False}, ev='resume all 1t1~2 ["now"]')           # (the `if` is not computed again: go is False now and the `then` goes on)
     assert (out, status) == ([], 0) and req == [("@run", {"tpl": "cat {f}", "slots": {"f": "a.txt"}, "into": "out"}), ("@ask", {"tpl": "why {w}", "slots": {"w": "now"}}),
                                                   ("@open", {"app": "calc"}), ("@close", {})]
     out, status, req = go(on, {**st, "go": False}, ev='call all ["w"]')
-    assert req == [("@run", {"tpl": "no", "slots": {}, "then": ["all", "1e1", ["w"]]})]
-    out, status, req = go(on, st, ev='resume all 1e1 ["w"]')                              # an else path goes on behind the `if` all the same
+    assert req == [("@run", {"tpl": "no", "slots": {}, "then": ["all", "1e1~2", ["w"]]})]
+    out, status, req = go(on, st, ev='resume all 1e1~2 ["w"]')                              # an else path goes on behind the `if` all the same
     assert req == [("@ask", {"tpl": "why {w}", "slots": {"w": "w"}}), ("@open", {"app": "calc"}), ("@close", {})]
 
 
 def test_the_state_before_a_visible_run_stands_and_the_steps_behind_it_do_not_run():
     out, status, req = one([{"set": {"n": "=n + 1"}}, {"run": "rm x", "failed": {"on": "bad", "with": ["=n", "q"]}}, {"set": {"n": 99}}], state={"n": 1})
     assert (out, status) == (["=n 2"], 0)
-    assert req == [("@run", {"tpl": "rm x", "slots": {}, "failed": ["bad", [2, "q"]], "then": ["h", "2", []]})]
+    assert req == [("@run", {"tpl": "rm x", "slots": {}, "failed": ["bad", [2, "q"]], "then": ["h", "2~2", []]})]
     out, status, req = one([{"run": "rm x"}], ev="resume h 1")                           # nothing is behind the line: nothing happens
     assert (out, status, req) == ([], 0, [])
 
@@ -407,10 +409,10 @@ def test_continuations_go_through_nested_ifs_and_on_with_the_steps_after_each():
              {"if": "=1", "then": [{"set": {"log": "=log + 'b'"}}, {"if": "=1", "then": [{"run": "x"}, {"set": {"log": "=log + 'c'"}}], "else": []}, {"set": {"log": "=log + 'd'"}}]},
              {"set": {"log": "=log + 'e'"}}]
     out, status, req = one(steps, state={"log": ""})
-    assert out == ['=log "ab"'] and req[0][1]["then"] == ["h", "2t2t1", []]
-    out, status, req = one(steps, state={"log": "ab"}, ev="resume h 2t2t1")
+    assert out == ['=log "ab"'] and req[0][1]["then"] == ["h", "2t2t1~5", []]
+    out, status, req = one(steps, state={"log": "ab"}, ev="resume h 2t2t1~5")
     assert (out, status, req) == (['=log "abcde"'], 0, [])
-    out, status, req = one(steps, state={"log": "ab"}, ev="resume h 2t2t9")             # (a place past the end of a list: the last steps of the others still run, then it says)
+    out, status, req = one(steps, state={"log": "ab"}, ev="resume h 2t2t9~5")             # (a place past the end of a list: the last steps of the others still run, then it says)
     assert status == 1 and "not in the handler" in out[0]
 
 
@@ -583,7 +585,7 @@ def test_the_cpu_engine_gives_the_same_requests_and_what_a_click_with_requests_a
           "hit": {"args": ["k"], "do": [{"set": {"hits": "=hits + k"}}, {"fetch": "http://h/{f}", "into": "o"}]}}
     state = {"n": 1, "f": "a.txt", "o": "", "hits": 0}
     trig = [{"when": "=n > 1", "on": "hit", "with": [1]}]
-    cases = [("call all [\"x\"]", ""), ("resume all 2t1 [\"x\"]", "0")]
+    cases = [("call all [\"x\"]", ""), ("resume all 2t1~2 [\"x\"]", "0")]
     want = [go(on, state, triggers=trig, ev=ev, when=bits) for ev, bits in cases]
     files = ev_files(on, state, None, {i: f"app t\n{ev}\nnow 1700000000.5 0\nwhen {bits}\n" for i, (ev, bits) in enumerate(cases)})
     files["/app/def/triggers"] = pyjson.dumps(trig)
@@ -605,3 +607,107 @@ def test_the_cpu_engine_gives_the_same_requests_and_what_a_click_with_requests_a
     sh.close()
     print("app, tokens and seconds per event with requests:", costs)
     assert max(c for c, _ in costs) < 4_000_000, costs
+
+
+# ---- the review's findings: each of these failed before its fix
+def test_a_trigger_that_fails_last_does_not_fail_the_event():
+    d = triggered({"when": "=n >= 2", "on": "boom"})
+    out, status, _ = fire(d)
+    assert status == 0 and out[0].startswith("? handler boom step 2 (set 'n'): division by zero") and out[1:] == ["=n 2", "when 1"]
+    out, status, _ = fire(triggered({"when": "=n >= 2", "on": "nope"}, {"at": "open", "on": "boom"}), ev="call tick")
+    assert status == 0 and out == ["=n 2", "when 10"]
+
+
+PAD = {"t": {"do": [{"set": {"t": "=pad('', 8192)"}}, {"set": {"x": "=[t, t, t, t, t, t]"}}, {"fetch": "http://h/x"}]}}
+
+
+def test_an_output_too_big_to_print_makes_no_request_and_the_state_may_be_64_kb():
+    out, status, req = go(PAD, {"t": "", "x": []}, ev="call t")
+    assert status == 0 and len(out) == 2 and len(out[1]) > 49000 and req == [("@fetch", {"url": "http://h/x"})]
+    big = {"t": {"do": [PAD["t"]["do"][0], {"set": {"x": "=[t, t, t, t, t, t, t, t]"}}, PAD["t"]["do"][2]]}}      # 8 x 8192 and t itself: over 64 KB
+    out, status, req = go(big, {"t": "", "x": []}, ev="call t")
+    assert (status, req) == (1, []) and out == ["! the state of an app is at most 64 KB"]
+
+
+def test_a_text_with_thousands_of_matches_is_replaced_without_a_handle_for_each():
+    s = " " * 15000
+    got = values(["=replace(s, ' ', '')", "=replace(s, ' ', 'xx')", "=len(split(s, ' '))"], {"s": s})
+    assert got[0] == "" and "at most 8192" in got[1] and "at most 1000" in got[2]
+    assert values(["=replace('a-b-c', '-', '')", "=replace('abab', 'ab', 'abc')", "=replace('x', 'x', '')"]) == ["abc", "abcabc", ""]
+
+
+def test_numbers_with_more_than_nine_fraction_digits_are_rounded_half_up_where_they_come_in_and_where_they_are_made():
+    body = '{"latitude": 52.52, "generationtime_ms": 0.0209808349609375, "hourly": {"temperature_2m": [0.30000000000000004, 1e-12, -0.0000000004, 1.5]}}'
+    got = values(["=json(body, 'generationtime_ms')", "=json(body, 'hourly.temperature_2m')", "=json(body, 'latitude')", "=third", "=py", "=0.123456789 * 0.5", "=-0.123456789 * 0.5",
+                  "=0.000000001 * 0.5", "=0.000000001 * 0.4", "=0.1234567895", "=999999999999999999.9999999999", "=num('0.30000000000000004')", "=2 / 3", "=0.5 * 0.5 * 0.5"],
+                 {"body": body, "third": 0.3333333333333333, "py": 0.30000000000000004})
+    assert got[0] == D("0.020980835") and got[1] == [D("0.3"), 0, 0, D("1.5")] and got[2] == D("52.52") and got[3] == D("0.333333333") and got[4] == D("0.3")
+    assert got[5] == D("0.061728395") and got[6] == D("-0.061728395") and got[7] == D("0.000000001") and got[8] == 0 and got[9] == D("0.123456790")
+    assert "number too large" in got[10] and got[11] == D("0.3") and got[12] == D("0.666666666") and got[13] == D("0.125")
+    assert "number too large" in values(["=999999999999 * 999999999999"])[0]
+
+
+def test_an_expression_nested_past_40_is_refused_at_once_however_deep_it_goes():
+    got = values(["=" + "(" * n + "1" + ")" * n for n in (39, 40, 41, 249)] + ["=" + "-" * 249 + "1", "=" + "not " * 120 + "a", "=" + "[" * 100 + "]" * 100, "=1" + " + 1" * 39, "=1" + " + 1" * 41])
+    assert got[0] == 1 and all("too long or too deeply nested" in g for g in got[1:4]) and all("too long or too deeply" in g for g in got[4:7]) and got[7] == 40 and "deeply" in got[8]
+
+
+def test_control_bytes_in_a_text_of_the_output_are_escaped_so_no_text_starts_another_line():
+    out, status, _ = one([{"set": {"a\nwhen 1": "=1 / 0"}}])
+    assert status == 1 and len(out) == 1 and out[0].startswith("! handler h step 1 (set 'a\\nwhen 1'): division by zero")
+    out, status, _ = one([{"set": {"r": "=1 / 0 +\n\t2"}}])
+    assert status == 1 and len(out) == 1 and out[0].endswith("the expression is 1 / 0 +\\n\\t2")
+    out, status, _ = one([{"set": {"a\nwhen 1": 5}}], state={"a\nwhen 1": 0})
+    assert status == 0 and out == ["=a\\nwhen 1 5"]
+    d = triggered({"when": "=n >= 2", "on": "b\n=n 9"}, on={"b\n=n 9": {"do": [{"set": {"n": "=1 / 0"}}]}})
+    out, status, _ = fire(d)
+    assert status == 0 and out[0].startswith("? ") and "\n" not in out[0] and out[1:] == ["=n 2", "when 1"]
+
+
+def test_request_lines_escape_control_bytes_compactly_and_stay_within_the_line_cap():
+    raw = []
+    out, status, req = one([{"ask": "a\nb\tc\r{v}", "into": "o"}], state={"v": "x\r\ny", "o": ""}, raw=raw)
+    assert status == 0 and req[0][1]["text"] == "a\nb\tc\rx\r\ny"
+    assert raw[0] == '@ask {"text":"a\\nb\\tc\\rx\\r\\ny","into":"o"}'
+    cjk = "\u65e5" * 5000                                       # 3 bytes each: 4 of them are 60,000 bytes of a line, 5 are over its 64 KiB
+    out, status, req = one([{"ask": "{a}{a}{a}{a}", "into": "o"}], state={"a": cjk, "o": ""}, raw=raw)
+    assert status == 0 and len(req[0][1]["text"]) == 20000
+    out, status, req = one([{"set": {"n": 1}}, {"ask": "{a}{a}{a}{a}{a}", "into": "o"}], state={"a": cjk, "o": "", "n": 0})
+    assert (status, req) == (1, []) and out == ["! handler h step 2 (ask): a request line is at most 64 KiB"]
+
+
+def test_a_carriage_return_stays_in_a_text_as_a_newline_and_a_tab_do():
+    assert values(["=s", "=len(s)", "=json('\"a\\\\r\\\\nb\"')"], {"s": "a\r\nb"}) == ["a\r\nb", 4, "a\r\nb"]
+
+
+def test_a_member_is_read_only_from_an_object():
+    on = {"h": {"do": [{"ask": "q", "into": "o", "reply": "zzzzzzzzzz", "failed": [1, 2, 3]}, {"set": {"n": 1}}]}}
+    out, status, req = go(on, {"o": "", "n": 0}, triggers=[5, "x", [1, 2], None, {"when": "=1", "on": "hit"}], ev="call h")
+    assert status == 0 and out[0] == "=n 1" and req[0][1]["reply"] == [None, []] and req[0][1]["failed"] == [None, []], (out, req)
+    assert out == ["=n 1", "when 00001"]
+
+
+def test_a_variable_that_changes_only_its_type_is_printed_and_the_arena_does_not_fill_with_the_old_values():
+    out, status, _ = one([{"set": {"f": 1, "l": "=[1, 2]", "g": "=[True]", "same": "=[1]"}}], state={"f": True, "l": [True, 2], "g": [True], "same": [1.0]})
+    assert (out, status) == (["=f 1", "=l [1,2]"], 0)
+    big = " " * 8000
+    steps = [{"set": {f"v{i}": "=1"}} for i in range(8)]
+    out, status, _ = one(steps, state={f"v{i}": big for i in range(8)})                  # eight values of 8 KB read back to compare: the arena holds only one at a time
+    assert status == 0 and len(out) == 8
+
+
+def test_a_key_given_twice_keeps_its_first_place_and_its_last_value():
+    extra = {"/app/state/o": '{"a": 1, "b": 2, "a": 3, "c": {"x": 1, "x": 2}}'}
+    out, status, _ = go({"h": {"do": [{"set": {"r": "=[o, len(o), keys(o), o.a, o.c.x]"}}]}}, {"r": None}, extra=extra)
+    assert status == 0 and pyjson.loads(out[0][3:]) == [{"a": 3, "b": 2, "c": {"x": 2}}, 3, ["a", "b", "c"], 3, 2]
+
+
+def test_a_resume_goes_on_with_the_steps_that_are_left_of_the_50():
+    steps = [{"run": "x"}, *[{"set": {"n": "=n + 1"}}] * 50]
+    out, status, req = one(steps, state={"n": 0})
+    assert status == 0 and req[0][1]["then"] == ["h", "1~1", []]
+    out, status, req = one(steps, state={"n": 0}, ev="resume h 1~1")                       # 1 used, 50 more: 51
+    assert status == 1 and out == ["! handler h step 51 (?): an event runs at most 50 steps"] and req == []
+    out, status, req = one(steps[:-1], state={"n": 0}, ev="resume h 1~1")
+    assert (status, out) == (0, ["=n 49"])
+    assert one(steps, state={"n": 0}, ev="resume h 1")[:2] == (["=n 50"], 0)               # (no count: the whole 50 are left)
