@@ -1,4 +1,5 @@
 // Replaces src/main.tsx: the same start (config, ui, theme, render) and no browser check, no kernel to boot.
+import "@own/meta.ts";      // first: its key handlers come before unkernel's, which stop a key that they take
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { App } from "@unk/components/App.tsx";

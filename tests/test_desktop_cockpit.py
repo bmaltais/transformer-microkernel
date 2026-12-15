@@ -311,6 +311,38 @@ def test_the_app_managers_delete_button_removes_the_app_and_a_button_opens_an_ap
     assert opened.get("focus") is True      # a window made on the user's own click comes to the front and takes the keys
 
 
+def test_an_app_a_brain_makes_for_the_users_own_line_opens_in_front_and_one_a_web_shaped_turn_makes_does_not(world):
+    made = {"title": "Habits", "view": [{"type": "text", "text": "hello"}]}
+    brain = FakeBrain("b", [reply({"kind": "app", "name": "habits", "def": made}), reply({"kind": "app", "name": "habits", "set": {"title": "Habits2"}}),
+                            reply({"kind": "app", "name": "webby", "def": {**made, "title": "Webby"}})])
+    w = world(brain)
+    assert w.ck.submit("make me a habits app")["ok"]
+    mine = [m for m in w.got if m["type"] == "open" and m["win"]["name"] == "habits"]
+    assert mine and mine[0].get("focus") is True      # the user's own line: the new window comes to the front and takes the keys
+    assert w.ck.submit("rename the habits app")["ok"]      # a change of an app whose window is open leaves it where it is
+    assert [m.get("focus") for m in w.got if m["type"] == "open" and m["win"]["name"] == "habits"] == [True, None]
+    web_page(w)      # the prompt quotes a web note: the turn is web shaped
+    assert w.ck.submit("make a webby app after reading the note")["ok"]
+    if w.ck._held:
+        assert w.ck.submit(":approve")["ok"]
+    webby = [m for m in w.got if m["type"] == "open" and m["win"]["name"] == "webby"]
+    assert webby and "focus" not in webby[0]
+
+
+def test_a_card_drawn_for_the_users_own_line_says_so_and_one_drawn_by_a_clock_does_not(world):
+    w = world()
+    w.ck._emit_ui({"title": "Idle", "blocks": [{"type": "text", "text": "x"}]})      # (no turn: nobody's own act)
+    assert "own" not in [e for e in w.ck.events() if e["type"] == "ui"][-1]
+    w.ck._own, w.ck._turn_thread = True, __import__("threading").get_ident()
+    w.ck._emit_ui({"title": "Mine", "blocks": [{"type": "text", "text": "y"}]})
+    assert [e for e in w.ck.events() if e["type"] == "ui"][-1]["own"] is True
+    w.ck._emit_ui({"title": "Web", "blocks": [{"type": "text", "text": "z"}]}, trust=Trust.WEB)      # drawn on the user's own turn from what a page said: no front
+    assert "own" not in [e for e in w.ck.events() if e["type"] == "ui"][-1]
+    w.ck._causes = ["a page was fetched in this turn"]
+    w.ck._emit_ui({"title": "Held", "blocks": [{"type": "text", "text": "w"}]})
+    assert "own" not in [e for e in w.ck.events() if e["type"] == "ui"][-1]
+
+
 def test_a_window_that_a_web_shaped_turn_opens_does_not_take_the_front(world):
     brain = FakeBrain("b", [reply({"kind": "open_app", "name": "keep"})])
     w = world(brain)

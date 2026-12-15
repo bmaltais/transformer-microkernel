@@ -1434,12 +1434,13 @@ class Desktop:
         return fresh, epoch, data
 
     # ---- changing the layers (the user's lines and the brain's actions: tmk/cockpit.py decides who may) -------------------------------
-    def put_app(self, name, defn, by, web=False, key=None):
-        """Make or replace an app (the layer checks it and runs its trial) and open it. Returns True when the definition changed."""
+    def put_app(self, name, defn, by, web=False, key=None, focus=False):
+        """Make or replace an app (the layer checks it and runs its trial) and open it. Returns True when the definition changed. `focus`: the user's own act asked for it
+        (`Cockpit._front`), so a window that is new comes to the front and takes the keys (see `open`); one that is open already stays where it is."""
         self._room(name, evict=False)      # before the change: an app that cannot open is not installed (`open` below makes the room)
         changed = self.ui.put_app(name, defn, by, web, key)
         self.sync()
-        self.open(name, install=False)
+        self.open(name, install=False, focus=focus and self._named(name) is None)
         return changed
 
     def remove_app(self, name, by):

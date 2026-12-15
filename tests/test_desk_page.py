@@ -3,6 +3,7 @@ a click in the app, the list of apps following the server, and nothing the conte
 World, ticked by hand). The glue of the page (desktop/overlay/bridge.ts): what an app may be called, who has the keys, the snapshot after a reconnect, a question, a restart and
 the Terminal's log. Skipped without chromium or a build."""
 import base64
+import os
 import shutil
 import struct
 import sys
@@ -1330,3 +1331,256 @@ def test_the_switch_the_seg_and_the_slider_bind_to_declared_state_with_clicks_an
     until(page, "the readout and the fill", lambda: in_face(page, "document.querySelector('#sl output').textContent + document.querySelector('#sl input').style.getPropertyValue('--p')") == "7070%")
     w.desk.recompose("chip", "user", edits={"css": [["12px", "13px"]]})      # a reload keeps the state the app holds, and the elements take it again
     until(page, "the new document with the state", lambda: in_face(page, "document.getElementById('sw').getAttribute('aria-checked') + document.querySelector('#sl output').textContent") == "true70")
+
+
+# ---- a desk that behaves like a desktop: a press anywhere in a window raises it (a face's frame included), Meta opens the Apps view, a question has buttons ----
+def face_of(title, **extra):
+    return {"title": title, "window": {"w": 360, "h": 260}, "face": f"<h1>{title}</h1><p>a face</p>", **extra}
+
+
+def shot(page, name):
+    """A screenshot for a person to look at, only when TMK_SHOTS names the folder for them."""
+    if folder := os.environ.get("TMK_SHOTS"):
+        page.shot(f"{folder}/{name}.png")
+
+
+Z = "(id) => Number(document.getElementById('win-tmk-' + id).style.zIndex)"
+TOP = "(() => [...document.querySelectorAll('.wm-win')].sort((a, b) => Number(b.style.zIndex) - Number(a.style.zIndex))[0].querySelector('.wm-name').textContent)()"      # the window drawn over all the others
+
+
+def cover(page, front, behind, share=0.6):
+    """Raise window `front` and drag it so that it covers the right part of `behind` (everything right of `share` of its width); no window ever gets the keys by the drag but `front`."""
+    page.click_on(f"#dock [data-win='tmk-{front}']")      # (the title bar may be under another window)
+    page.wait(f"document.querySelector('#win-tmk-{front}[data-focused]')", what="the window in front")
+    under, over = page.rect(f"#win-tmk-{behind}"), page.rect(f"#win-tmk-{front}")
+    bar = page.rect(f"#win-tmk-{front} .wm-name")
+    page.drag(bar["cx"], bar["cy"], bar["cx"] + under["x"] + under["w"] * share - over["x"], bar["cy"] + under["y"] - over["y"])
+    page.pump(0.3)
+
+
+def visible_point(page, selector):
+    """A point of the element that nothing covers (what a person aims at), in page pixels."""
+    return page.eval(f"""(() => {{ const e = document.querySelector({selector!r}), r = e.getBoundingClientRect();
+        for (let y = r.y + 8; y < r.bottom; y += 12) for (let x = r.x + 8; x < r.right; x += 12) if (e.contains(document.elementFromPoint(x, y))) return {{x, y}}; return null; }})()""")
+
+
+def test_a_press_in_the_frame_of_a_window_that_another_covers_raises_it_and_gives_it_the_keys(live, face_page):
+    page = face_page
+    w, ui = live
+    w.ui.put_app("under", face_of("Under", state={"s": ""}, keys={"7": ["add", "7"]}, on={"add": {"args": ["c"], "do": [{"set": {"s": "=s + c"}}]}}), "user")
+    w.ui.put_app("over", face_of("Over"), "user")
+    desk_page(page, ui)
+    a, b = w.desk.open("under"), w.desk.open("over")
+    page.wait("document.querySelectorAll('.tmk-app iframe.face[src]').length === 2", what="the frames of both faces")
+    still(page, f"#win-tmk-{a}")
+    still(page, f"#win-tmk-{b}")
+    cover(page, b, a)
+    assert page.eval(TOP) == "Over" and page.eval(FOCUSED) == "Over"
+    shot(page, "covered-before")
+    at = visible_point(page, f"#win-tmk-{a} iframe.face")
+    assert at, "a part of Under's frame is in sight"
+    page.click(at["x"], at["y"])      # a press in the frame: the page never sees the pointer, the frame does
+    page.wait(f"{TOP} === 'Under'", 5, "the window that was pressed in to come to the top")
+    assert page.eval(f"({Z})('{a}') > ({Z})('{b}')") and page.eval(FOCUSED) == "Under"
+    assert page.eval(f"document.activeElement === document.querySelector('#win-tmk-{a} iframe.face')")      # and the keys are in its frame
+    shot(page, "covered-after")
+    page.key("7")      # and the keys are the face's: the app maps 7
+    until(page, "the key in the app", lambda: w.win(a)["frame"]["face"]["state"]["s"] == "7")
+
+
+def meta(page, *between):
+    """The Windows key pressed, then `between` (keys typed while it is down), then let go, as the browser gets them: the press carries the Meta modifier, the release does not."""
+    page.call("Input.dispatchKeyEvent", type="rawKeyDown", key="Meta", code="MetaLeft", windowsVirtualKeyCode=91, modifiers=4)
+    for k in between:
+        page.key(k, mods=("meta",))
+    page.call("Input.dispatchKeyEvent", type="keyUp", key="Meta", code="MetaLeft", windowsVirtualKeyCode=91, modifiers=0)
+
+
+LAUNCHER = "!!document.querySelector('#launcher')"
+
+
+def test_the_windows_key_pressed_and_let_go_alone_opens_the_apps_view_and_with_another_key_it_does_not(live, page):
+    w, ui = live
+    desk_page(page, ui)
+    assert page.eval(LAUNCHER) is False
+    meta(page, "a")      # Meta with a key is that key's chord
+    page.pump(0.3)
+    assert page.eval(LAUNCHER) is False
+    page.click(600, 500)      # a press of the pointer between is no lone press either
+    page.call("Input.dispatchKeyEvent", type="rawKeyDown", key="Meta", code="MetaLeft", windowsVirtualKeyCode=91, modifiers=4)
+    page.click(600, 500)
+    page.call("Input.dispatchKeyEvent", type="keyUp", key="Meta", code="MetaLeft", windowsVirtualKeyCode=91, modifiers=0)
+    page.pump(0.3)
+    assert page.eval(LAUNCHER) is False
+    meta(page)
+    page.wait(LAUNCHER, what="the apps view to open on a lone press of Meta")
+    shot(page, "meta-apps")
+    meta(page)      # again closes it (as Ctrl+Shift+O does)
+    page.wait(f"!({LAUNCHER})", what="the apps view to close on the next press")
+    page.key("O", mods=("ctrl", "shift"))      # Ctrl+Shift+O stays
+    page.wait(LAUNCHER, what="the apps view by Ctrl+Shift+O")
+
+
+def test_a_key_that_the_desktops_own_table_takes_ends_a_lone_press_of_the_windows_key(live, page):
+    w, ui = live
+    desk_page(page, ui)
+    page.eval("document.activeElement.blur()")      # (the prefix is not armed in a field)
+    page.key("a", mods=("ctrl",))      # the prefix: the next key is a command of the desktop, and its table consumes it (and stops the event: only a listener of the window before theirs sees it)
+    meta(page, "o")      # Meta down, o (their launcher key, armed), Meta let go: the launcher opens once, and the release does not toggle it shut
+    page.wait(LAUNCHER, what="the launcher by the prefix and o")
+    page.pump(0.4)
+    assert page.eval(LAUNCHER) is True
+
+
+def test_keys_meta_rebinds_the_windows_key_to_an_app_or_to_nothing(live, page):
+    w, ui = live
+    w.ui.put_app("keys", KEYS, "user")
+    desk_page(page, ui)
+    w.desk.configure({"keys": {"meta": "none"}}, "user")
+    page.pump(0.5)
+    meta(page)
+    page.pump(0.3)
+    assert page.eval(LAUNCHER) is False and page.eval(NAMES) == ["Terminal"]
+    w.desk.configure({"keys": {"meta": "app:keys"}}, "user")
+    page.pump(0.5)
+    meta(page)
+    page.wait(f"{FOCUSED} === 'Keys'", 10, "the app that Meta opens")
+    assert page.eval(LAUNCHER) is False
+
+
+def test_the_windows_key_alone_works_with_the_keys_in_a_face_too(live, face_page):
+    page = face_page
+    w, ui = live
+    w.ui.put_app("under", face_of("Under"), "user")
+    wid = opened(page, w, ui, "under", front=True)
+    page.wait("document.querySelector('.tmk-app iframe.face[src]')", what="the face's frame")
+    at = visible_point(page, f"#win-tmk-{wid} iframe.face")
+    page.click(at["x"], at["y"])
+    page.wait("document.activeElement.matches('iframe.face')", what="the keys in the frame")
+    meta(page, "a")      # a chord in the frame is the frame's
+    page.pump(0.4)
+    assert page.eval(LAUNCHER) is False
+    meta(page)
+    page.wait(LAUNCHER, what="the apps view by a lone press of Meta typed in a face")
+
+
+@pytest.fixture
+def brain_site(world):
+    """A page on a cockpit whose brain answers each line with the next reply."""
+    from test_cockpit import FakeBrain, reply
+
+    def make(*replies):
+        brain = FakeBrain("b", [reply(r) for r in replies])
+        w = world(brain)
+        ui = webui.WebUI(w.ck, port=0)
+        ui.heartbeat = 0.5
+        ui.start()
+        stops.append(ui)
+        return w, ui
+    stops = []
+    yield make
+    for ui in stops:
+        ui.stop()
+
+
+def test_an_app_a_brain_makes_for_a_line_the_user_typed_opens_on_top_with_the_keys(brain_site, page):
+    w, ui = brain_site({"kind": "app", "name": "habits", "def": {"title": "Habits", "view": [{"type": "text", "text": "hello"}]}})
+    desk_page(page, ui)
+    page.click_on("#win-tmk-console [aria-label=Maximize]")      # a Terminal as big as the page: a window that opened under it would not be seen
+    page.pump(0.5)
+    send_line(page, "make me a habits app")
+    page.wait(f"{NAMES}.includes('Habits')", 10, "the new window")
+    page.wait(f"{FOCUSED} === 'Habits'", 10, "the new window to take the keys")
+    page.pump(0.5)
+    assert page.eval(TOP) == "Habits"      # drawn over the Terminal, read from the z-order of the DOM
+    assert page.eval("(() => { const r = document.querySelector('.tmk-app').closest('.wm-win').getBoundingClientRect(); return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2).closest('.wm-win').querySelector('.wm-name').textContent; })()") == "Habits"      # and nothing hides it
+    shot(page, "new-window-on-top")
+
+
+def test_a_card_drawn_for_the_users_own_line_opens_on_top_with_the_keys_and_a_clock_s_card_does_not(live, page):
+    w, ui = live
+    desk_page(page, ui)
+    w.ck._emit_ui({"title": "Clock", "blocks": [{"type": "text", "text": "tick"}]})
+    page.wait(f"{NAMES}.includes('Clock')", 10, "the card of a clock")
+    page.pump(0.4)
+    assert page.eval(FOCUSED) == "Terminal"
+    w.ck._own, w.ck._turn_thread = True, __import__("threading").get_ident()
+    w.ck._emit_ui({"title": "Choice", "blocks": [{"type": "text", "text": "pick"}]})
+    page.wait(f"{FOCUSED} === 'Choice'", 10, "the card of the user's own line to take the keys")
+    assert page.eval(TOP) == "Choice"
+    w.ck._own = False
+
+
+def test_a_question_has_a_button_for_each_answer_that_sends_the_answer_line_with_the_shown_number(live, page):
+    w, ui = live
+    desk_page(page, ui)
+    hold(w, "echo A")
+    page.wait(f"{LOG}.includes('echo A')", what="list A")
+    labels = "[...document.querySelectorAll('.tmk-answers button')].map((b) => b.textContent)"
+    assert page.eval(labels) == ["Run it", "Don't"]
+    page.click_on(".tmk-answers button")      # at once: the question has not counted as shown yet
+    page.pump(0.2)
+    assert "echo A" not in w.rt.calls
+    page.pump(0.6)
+    assert page.eval("[...document.querySelectorAll('.tmk-answers button')].every((b) => !b.disabled)")
+    shot(page, "question-buttons")
+    page.click_on(".tmk-answers button")
+    for _ in range(50):
+        if "echo A" in w.rt.calls:
+            break
+        page.pump(0.1)
+    assert w.rt.calls.count("echo A") == 1 and not w.ck._held      # the same line as typing :approve
+    assert page.eval("[...document.querySelectorAll('.tmk-answers button')].every((b) => b.disabled)")      # answered: not twice
+    assert "type :approve" in page.eval(LOG)      # and the typed answer is still told
+
+
+def test_a_question_about_a_host_is_answered_by_its_buttons_and_the_old_questions_buttons_stop_working(live, page):
+    w, ui = live
+    desk_page(page, ui)
+    w.ck._net_q = NA.Question(("shown.example",), app="calc")
+    w.ck._ask_user("a brain wants shown.example", ["shown.example"], "shown.example", [("Session", "session"), ("Always", "always"), ("No", "no")])
+    page.wait(f"{LOG}.includes('shown.example')", what="the first host")
+    page.pump(0.7)
+    w.ck._end_question()
+    w.ck._net_q = NA.Question(("other.example",), app="calc")
+    w.ck._ask_user("a brain wants other.example", ["other.example"], "other.example", [("Session", "session"), ("Always", "always"), ("No", "no")])
+    page.wait(f"{LOG}.includes('other.example')", what="the second host")
+    assert page.eval("document.querySelectorAll('.tmk-answers button:not([disabled])').length") == 0      # the first one's are over, the second one's wait their half second
+    page.pump(0.7)
+    assert page.eval("[...document.querySelectorAll('.tmk-answers')].map((d) => [...d.children].filter((b) => !b.disabled).length)") == [0, 3]
+    page.click_on(".tmk-answers button:not([disabled])")      # Session (the first of the new question: the old one's are shut)
+    for _ in range(50):
+        if any(e["type"] == "input" and e["text"] == "session" for e in w.ck.events(0)):
+            break
+        page.pump(0.1)
+    assert [e["text"] for e in w.ck.events(0) if e["type"] == "input"] == ["session"]      # the word, as typed (the old question's buttons sent nothing)
+
+
+def test_a_question_brings_back_the_terminal_that_is_minimized_or_closed_and_keeps_the_keys_in_the_field_the_person_types_in(live, face_page):
+    page = face_page
+    w, ui = live
+    w.ui.put_app("form", {"title": "Form", "window": {"w": 360, "h": 260}, "face": "<input id=f placeholder=typing>"}, "user")
+    wid = opened(page, w, ui, "form", front=True)
+    page.wait("document.querySelector('.tmk-app iframe.face[src]')", what="the face's frame")
+    page.click_on("#win-tmk-console [aria-label=Minimize]")      # the Terminal is out of sight
+    page.pump(0.5)
+    at = visible_point(page, f"#win-tmk-{wid} iframe.face")
+    page.click(at["x"], at["y"])      # the person is in the Form
+    page.wait("document.activeElement.matches('iframe.face')", what="the keys in the Form")
+    hold(w, "echo A")
+    page.wait(f"{LOG}.includes('echo A')", what="the question")
+    page.wait(f"{TOP} === 'Terminal' && !document.querySelector('#win-tmk-console[data-hidden]')", 5, "the Terminal back, in front")
+    assert page.eval("document.activeElement.matches('iframe.face')")      # the keys did not move
+    shot(page, "question-raises-terminal")
+    page.type("ab")      # (they go to the Form, not to the prompt)
+    assert page.eval(PROMPT) == ""
+    w.ck._end_question()
+    still(page, "#win-tmk-console")      # (it comes back with a short animation)
+    page.click_on("#win-tmk-console [aria-label=Close]")      # the Terminal is closed
+    page.wait("!document.getElementById('win-tmk-console')", what="the Terminal to close")
+    page.click(at["x"], at["y"])
+    page.wait("document.activeElement.matches('iframe.face')", what="the keys in the Form again")
+    hold(w, "echo B")
+    page.wait("document.getElementById('win-tmk-console')", 5, "the Terminal to open for the question")
+    page.wait(f"{LOG}.includes('echo B')", what="the second question")
+    assert page.eval("document.activeElement.matches('iframe.face')")

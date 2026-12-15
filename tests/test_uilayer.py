@@ -457,7 +457,7 @@ def test_threads_that_change_at_once_lose_nothing(st, kind):
     ({"layout": {"panes": [str(i) for i in range(9)]}}, "at most 8"), ({"layout": {"colour": 1}}, "no setting called colour"),
     ({"autostart": ["a"] * 9}, "at most 8"), ({"autostart": ["Bad"]}, "autostart must be"), ({"autostart": "sysmon"}, "autostart must be"),
     ({"autostart": [["x"]]}, "autostart must be"), ({"wallpaper": "dots"}, "no setting called wallpaper"), ("keys", "must be an object of settings"),
-    ({"keys": {"f2": {"a": {"b": {"c": 1}}}}}, "a key goes to")])
+    ({"keys": {"f2": {"a": {"b": {"c": 1}}}}}, "a key goes to"), ({"keys": {"meta": "rm -rf"}}, "a key goes to"), ({"keys": {"ctrl": "apps"}}, "no setting called ctrl")])
 def test_a_config_that_is_not_strict_is_refused_and_nothing_is_written(st, patch, says):
     ui = make_ui(st)
     ui.configure({"keys": {"f3": "none"}}, "user")
@@ -465,6 +465,17 @@ def test_a_config_that_is_not_strict_is_refused_and_nothing_is_written(st, patch
     with pytest.raises(U.UILayerError, match=says):
         ui.configure(patch, "user")
     assert files(st) == before and ui.keys()["f3"] == "none"
+
+
+def test_the_windows_key_is_a_key_of_the_desk_that_opens_the_apps_view_until_it_is_rebound(st):
+    ui = make_ui(st)
+    assert ui.keys()["meta"] == "apps"
+    ui.configure({"keys": {"meta": "app:hi"}}, "user")
+    assert ui.keys()["meta"] == "app:hi" and ui.doc["config"]["keys"] == {"meta": "app:hi"}
+    ui.configure({"keys": {"meta": "none"}}, "user")
+    assert ui.keys()["meta"] == "none"
+    ui.configure({"keys": {"meta": None}}, "user")      # null puts it back
+    assert ui.keys()["meta"] == "apps" and "keys" not in ui.doc["config"]
 
 
 def test_a_patch_nested_deeply_is_refused_not_recursed_into(st):

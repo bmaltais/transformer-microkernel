@@ -211,7 +211,7 @@ Type a command (ls -al, Get-ChildItem, cat f), plain English, or ! to force the 
 :history       the changes made to the tools and the layers: who, what and why, and which are taken back
 :apps          the apps of the desktop    :app NAME   open one (an app that ships with tmk-os is installed first)    :close NAME|all   close windows
 :app DIR       make or update an app from its spec folder on this computer, after its checks and tests (the guide: examples/apps/README.md)
-:rm-app NAME   remove an app and its keys        :key F7 app:NAME|pin:NAME|none|default   what a function key (F2 to F9) opens
+:rm-app NAME   remove an app and its keys        :key F7 app:NAME|pin:NAME|none|default   what a function key (F2 to F9) or META (the Windows key, alone) opens
 :layout desktop|split   how the page lays out the windows    :style [KEY VALUE]   the look (alone: what is set)    :undo-ui   take back the last change of ui.tmk, style.tmk or components.tmk
 :skill         the skills a brain gets when a request needs them (alone: the list)    :skill NAME   show one    :skill on|off NAME   turn one on or off    :skill undo   go back one change
 :component     the elements of the look that every app face uses (alone: the list)    :component NAME   show one    :component on|off NAME   turn one on or off    :component accent HUE|default   the accent colour of every face    :component undo   go back one change
@@ -305,7 +305,7 @@ APP_ACTIONS = """ {"kind":"app","name":"tally","def":{...}}                  mak
  {"kind":"use","name":"tally","do":["[Pause] wait 1 | ~ paused","{size 40x20} | fits"]}   work an open app window (or open it): [Label] presses a button, (Label=v) fills a field (labels, not HTML names), [Add #2] or (Add #2=v) is the 2nd of that label, {click ID} is for table rows only; key {size WxH} wait S | text, ~ part, ! run CMD, fits. No | shows changes. A wrong line asks again: no "more". What it would run, ask or open is named only
  {"kind":"remove_app","name":"tally"}                        remove an app, with its keys
  {"kind":"open_app","name":"tally"}                          open an app that is installed
- {"kind":"desk","set":{"keys":{"f6":"app:tally"}}}           change the function keys (f2 to f9: app:NAME, pin:NAME, none; null puts one back), the layout or what opens at start
+ {"kind":"desk","set":{"keys":{"f6":"app:tally"}}}           change the function keys (f2 to f9 and meta: app:NAME, pin:NAME, none; null puts one back), the layout or what opens at start
  {"kind":"style","set":{"density":"compact"}}                change the look (theme auto|light|dark|NAME, font, density, window): a patch of style.tmk
  {"kind":"component","name":"switch","edit":{"css":[["--sw:25px","--sw:34px"]]}}   change an element every app face uses (the gui-app skill lists them; cat /components/NAME/element.css): "edit" = small edits of css, js, use; "set":{"use","css","js"} makes or replaces one. Not from a mini-app or a web page's button
 """
@@ -2600,12 +2600,16 @@ class Cockpit:
         self._emit("output", trust=self._res, text=what + more, cmd=cmd, tokens=0, seconds=0)
         return f"{cmd} -> ok{more}"
 
-    def _install_app(self, name, defn, by, web=False):
-        """Make or replace an app with its suggested key, the first time only (the layer maps it only when nobody has said anything of it).
+    def _front(self):
+        """A window that this turn opens comes to the front and takes the keys: the user's own act (a typed line, a click) made it come, and no web text shaped the turn."""
+        return self._own and self._cur >= Trust.MODEL and not self._causes
+
+    def _install_app(self, name, defn, by, web=False, focus=False):
+        """Make or replace an app with its suggested key, the first time only (the layer maps it only when nobody has said anything of it). `focus`: see `_front`.
         (changed, what to add to the line the user and the brain get: the key that opens it, or that the key was taken)"""
         desk = self._desk()
         key = None if name in desk.ui.apps() else defn.get("key")
-        changed = desk.put_app(name, defn, by, web, key=key)
+        changed = desk.put_app(name, defn, by, web, key=key, focus=focus)
         if not key:
             return changed, ""
         return changed, f"; {key.upper()} opens it" if desk.ui.keys().get(key) == f"app:{name}" else f"; {key.upper()} was taken"
@@ -2620,7 +2624,7 @@ class Cockpit:
             except ValueError as e:
                 raise _Fail(f"app: {e}") from None
         what = f"app {name} {'made' if 'def' in a else 'changed'}" + (" (web)" if web else "")
-        return self._ui_change(what, lambda: self._install_app(name, defn, self._by(), web)[1] + self._drawing(name), "app")
+        return self._ui_change(what, lambda: self._install_app(name, defn, self._by(), web, self._front())[1] + self._drawing(name), "app")
 
     def _drawing(self, name):
         """How the window of an app just made or changed was drawn, for the answer (waits DRAW_WAIT seconds at most): one line for each thing wrong, and the
@@ -2770,7 +2774,7 @@ class Cockpit:
     def _do_open_app(self, name):
         # an answer web text shaped opens an installed app only: a shipped one would be installed and mapped to a key. A window that the user's own act made come (and no web text shaped) takes
         # the front and the keys, as one opened from the launcher does; one an app's clock or a web-shaped turn opened never takes them from the person
-        return self._open_app(name, self._cur >= Trust.MODEL, focus=self._own and self._cur >= Trust.MODEL and not self._causes)
+        return self._open_app(name, self._cur >= Trust.MODEL, focus=self._front())
 
     def _open_app(self, name, install, focus=False):
         """Open the app `name`. A window that is open already is raised, un-minimized and given the keys (the page does it for `focus`), whoever asks; a new one only when `focus`
@@ -2949,7 +2953,7 @@ class Cockpit:
         the author's: a button of this UI runs with it (a UI a brain drew from a page is as little trusted as the page)."""
         uid = self._register_ui(payload, trust, own=self._own and self._turn_thread == threading.get_ident())      # (only a turn that is on this thread: `_own` is stale between turns)
         self._last_ui = uid
-        return self._emit("ui", ui=uid, payload=payload, pinned=pinned, view=view)
+        return self._emit("ui", ui=uid, payload=payload, pinned=pinned, view=view, **({"own": True} if uid in self._ui_own and trust >= Trust.MODEL and self._front() else {}))      # (own: a window of it comes to the front: the user's own act drew it and no web text shaped it)
 
     def _register_ui(self, payload, trust, own=False):
         """Keep a drawn UI (50 at most) so that its callbacks can fire; its id. `own`: a turn of the user's own act drew it, so a click on it is one too (`ui_event`); a UI that no such
@@ -3199,7 +3203,7 @@ class Cockpit:
             spec = appspec.load(path, self.gate.policy, self.runtime.writers(), self.gate.host_problem)
         except appspec.SpecError as e:
             raise ValueError(str(e)) from None
-        changed, key = self._install_app(spec.name, spec.definition, "user")
+        changed, key = self._install_app(spec.name, spec.definition, "user", focus=True)      # (typed by the user)
         self._say_out(f"{spec.name} {spec.version}: {spec.tests} tests pass, " + (f"installed{key} (:undo-ui goes back)" if changed else "nothing changed"), ":app")
         self._ask_app_hosts(spec)
 
@@ -3229,7 +3233,7 @@ class Cockpit:
 
     def _m_key(self, args):
         if len(args) != 2:
-            raise ValueError("usage: :key F2..F9 app:NAME | pin:NAME | help stats trace canvas brains layers apps quit | none | default")
+            raise ValueError("usage: :key F2..F9|META app:NAME | pin:NAME | help stats trace canvas brains layers apps quit | none | default")
         key, target = args[0].lower(), args[1]
         self._desk().configure({"keys": {key: None if target == "default" else target}}, "user")
         self._say_out(f"{key.upper()} " + ("is as it was" if target == "default" else f"now: {target}"), ":key")
