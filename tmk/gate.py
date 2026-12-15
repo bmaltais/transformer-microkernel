@@ -2,11 +2,11 @@
 cockpit, so each rule is tested on its own (tests/test_gate.py). The cockpit only calls.
 
 Three crossings, one place each:
-  to a brain    brain_problem / scrub / charge:  the policy first (remote brain allowed? spend), then every text is scrubbed (before it is
-                clipped: a clip can cut a secret so that no pattern sees it). What feeds a later prompt is stored scrubbed.
-  from a brain  restore_reply:  parse, restore the placeholders in `say` and in every action except `fetch` (and a build's `usage`:
-                manifests are public), validate again. judge() then sees the RESTORED text: a secret's value may hold `; rm x`.
-  to the web    url_problem / host_problem / net_hosts:  no secret or placeholder in a URL, the policy's hosts (Net checks them on every hop).
+  to a brain    brain_problem / charge:  the policy first (remote brain allowed? spend). The text goes as it is: a brain sees what the user
+                typed, as Claude Code's model does, and what it answers is used as written.
+  to storage    scrub:  the text of a trace, a brain log, a trace or reflex line, what an app reads (tmk.stats) has every secret behind a
+                placeholder (before it is clipped: a clip can cut a secret so that no pattern sees it). A pack export refuses instead.
+  to the web    url_problem / host_problem / net_hosts:  no hard credential in a URL a brain built from web text, the policy's hosts (Net checks them on every hop).
 
 Provenance: an action has the trust min(MODEL, the trust of its prompt); judge() says ok, hold (it needs more trust than it has: shown,
 not run, until the user types :approve) or deny (the policy forbids it, however sure the user is). Typed lines are KEYBOARD: the file
@@ -26,19 +26,17 @@ import ipaddress
 import json
 import posixpath
 import re
-import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import NamedTuple
 from urllib.parse import urlsplit
 
 from . import policy as P
-from .actions import UI_KINDS, Reply, validate
+from .actions import UI_KINDS, Reply
 from .brainlog import CANCELLED, FAILED, OK, BrainLog, action_line
 from .net import on_allowlist
 from .security import (
     NAME_PROVENANCE,
-    OWN_DATA,
     PERSONAL,
     Labels,
     Trust,
@@ -50,18 +48,17 @@ from .security import (
 from .tokenuse import TokenUse
 
 DOC_LABELS = "/sys/doc-provenance.json"
-WITHHELD = "[withheld: too many distinct secrets in this session]"
+WITHHELD = "[withheld: too many distinct secrets in this session]"      # a stored text when the vault is full (fails closed)
 _ALL = ("/",)
 HELD_EVENT = 14_000     # characters of one event of a held list: the TUI cuts an event at 20,000 and does not say what it hides
-_URL_OWN = PERSONAL | {"query"}      # in the URL the user typed, these are theirs to send: the URL's own `?token=` goes to the site it belongs to
 _WHAT = {"read": "read files", "files": "write or remove files", "code": "build, replace, rename or remove code", "notes": "save a note",
          "fetch": "fetch a page", "show": "draw a UI", "memory": "remember a fact", "policy": "change the policy", "pack": "change a pack",
          "ui": "change the apps, the function keys or the look"}
 
 
 class Answer(NamedTuple):
-    raw: str        # what the brain said, with its placeholders: what a later prompt quotes
-    value: object   # parse(raw) with every secret put back (a Reply is validated again); None when parse refused the answer
+    raw: str        # what the brain said: what a later prompt quotes
+    value: object   # parse(raw) (a Reply is validated); None when parse refused the answer
     problem: str    # why parse refused it, else ""
 
 
@@ -146,19 +143,8 @@ class Gate:
         self.self_spend = self_spend        # tmk.policy.Spend of the calls nobody typed (`ask(own=True)`); None counts nothing, and no remote brain is called by itself
         self.net_allow = tuple(net_allow)
         self.windows = None      # the cockpit's `path -> (lowest trust of the windows a read of it shows, the name of that window)`
-        self.brainlog = BrainLog()  # what the last calls were asked and answered, for `:trace` (tmk/brainlog.py): memory only, scrubbed
+        self.brainlog = BrainLog(self.scrub)  # what the last calls were asked and answered, for `:trace` (tmk/brainlog.py): memory only, scrubbed
         self.tokens = TokenUse()    # the figures of the calls (tmk/tokenuse.py): the data of the app source `tmk.brains`
-        self._seen = threading.local()
-
-    @property
-    def withheld(self) -> bool:
-        """A text was withheld on this thread since it last said so (the vault is full). One flag for each thread: a turn reports its own, and a
-        request of the brain service, or a pass of sleep, running beside it neither sets nor clears it."""
-        return getattr(self._seen, "withheld", False)
-
-    @withheld.setter
-    def withheld(self, value: bool) -> None:
-        self._seen.withheld = value
 
     @classmethod
     def for_store(cls, store, policy=P.DEV, net_allow=(), env=None):
@@ -169,15 +155,13 @@ class Gate:
     def notes(self):
         return [n for d in (self.labels, self.doc_labels, self.names) if d is not None and (n := d.note)]
 
-    # ---- to a brain ---------------------------------------------------------------------------------------------------
-    def scrub(self, text, flag=True) -> str:
-        """The text with every secret behind a placeholder, except the user's own e-mail address and phone number (`security.OWN_DATA`: the brain
-        is the one they chose; a pack export still hides them). Fails closed: past the vault's size the text is withheld (and `withheld` says so, unless `flag`
-        is False: the trace's text is not a text a brain gets, so the user is not told about it)."""
+    # ---- to storage ---------------------------------------------------------------------------------------------------
+    def scrub(self, text) -> str:
+        """The text with every secret behind a placeholder, for a copy that is kept or handed on (a trace, a log, what an app reads), never for a brain.
+        Fails closed: past the vault's size the text is withheld."""
         try:
-            return self.vault.scrub(str(text), keep=OWN_DATA)
+            return self.vault.scrub(str(text))
         except VaultFull:
-            self.withheld = self.withheld or flag
             return WITHHELD
 
     def credential(self, *texts) -> bool:
@@ -185,13 +169,6 @@ class Gate:
         placeholder): every kind but the personal ones (an e-mail address, a phone number, a card number: `security.PERSONAL`). The files that keep
         what the user typed (trace.tmk, reflex.tmk) are not encrypted, so what holds a credential is not kept in them."""
         return any(k not in PERSONAL for text in texts for k in self.vault.leaks(text))
-
-    def hard_credential(self, *texts) -> bool:
-        """True when a text holds what no ordinary text looks like: a PEM block, a vendor's key prefix, an environment value, a placeholder, or a value the
-        vault hid before that is not a plain lowercase word (the vault does not learn those: it hides them only where they stood). Not what a label only
-        suggests (`password: x`): a brain's app, desk, style or component is refused for this one, because ui.tmk, style.tmk and components.tmk are not
-        private."""
-        return any(self.vault.hard_leaks(text) for text in texts)
 
     def brain_problem(self, brain) -> str:
         """Why this brain may not be asked under the policy, or ''. A brain is remote unless its URL is loopback or its entry says local."""
@@ -228,32 +205,23 @@ class Gate:
         if self.spend is not None:
             self.spend.charge(self.policy, getattr(brain, "cost", 0.0))
 
-    def ask(self, brain, system, prompt, parse, attachments=(), cancel=None, whole=True, conversation=None, restore=True, label="turn", turn=0, own=False) -> Answer:
+    def ask(self, brain, system, prompt, parse, attachments=(), cancel=None, conversation=None, label="turn", turn=0, own=False) -> Answer:
         """THE call of a brain: every caller (a turn, a sleep pass, an evolution round) comes through here, so none can skip a step. The policy
-        first (P.Denied when it allows no remote brain), the secret check (the text is scrubbed whole, so a secret a clip would have cut is
-        found; `whole`: a full vault refuses the call with P.Denied, a turn that tells the user passes False and sends the withheld marker),
-        the day's calls (P.Denied past a cap; a call that fails still counts), then the brain: `system` goes as it is (it holds no user text).
-        The answer is parsed, and only then are the secrets put back, so a secret with a quote in it cannot break the JSON. `conversation`: the
-        brain's Conversation (tmk/conversation.py), which asks it in its own way; the policy, the scrub and the count are the same. `restore=False`: the
-        placeholders stay, for an answer that goes to a program and not to the user (an app could ask for the secrets of other texts by number).
-        `own`: nobody typed this call (the idle pass of sleep): it is also counted against `Policy.self_calls` (`charge_own`). `label` and `turn` say who asks, for the trace (`brainlog`): the scrubbed prompt, what the brain streams and its answer go there with their
-        placeholders, an error after `scrub`, never a secret put back. A brain that streams (`streams`) gets a sink; one that does not still shows."""
+        first (P.Denied when it allows no remote brain), the day's calls (P.Denied past a cap; a call that fails still counts), then the brain: the
+        prompt, the attachments and `system` go as they are, and the answer is used as written. `conversation`: the brain's Conversation
+        (tmk/conversation.py), which asks it in its own way; the policy and the count are the same. `own`: nobody typed this call (the idle pass of
+        sleep): it is also counted against `Policy.self_calls` (`charge_own`). `label` and `turn` say who asks, for the trace (`brainlog`): the prompt,
+        what the brain streams and its answer go there with their secrets behind placeholders. A brain that streams (`streams`) gets a sink; one that
+        does not still shows."""
         log, who = self.brainlog, getattr(brain, "name", "?")
         try:
             if why := self.brain_problem(brain):
                 raise P.Denied(why)
-            try:
-                text = self.vault.scrub(str(prompt), keep=OWN_DATA)
-            except VaultFull:
-                if whole:
-                    raise P.Denied("the secret vault is full: this text is withheld from brains until a restart") from None
-                self.withheld, text = True, WITHHELD
-            files = tuple(replace(a, name=self.scrub(a.name)) for a in attachments)
             self.charge(brain, own)
         except P.Denied as e:
             log.refused(who, label, turn, str(e))
             raise
-        target, call = conversation or brain, log.open(who, label, turn, text)
+        target, call = conversation or brain, log.open(who, label, turn, prompt)
         figures = []        # what the transport reported (the last report counts: a stream may repeat it); counted once, when the call ends
 
         def watch(kind, piece):
@@ -264,7 +232,7 @@ class Gate:
         sink = {"on_event": watch} if getattr(target, "streams", False) else {}
         try:
             try:
-                raw = target.ask(system, text, files, cancel=cancel, **sink)
+                raw = target.ask(system, str(prompt), attachments, cancel=cancel, **sink)
             finally:
                 if figures:
                     self.tokens.add(who, *figures[0])
@@ -272,27 +240,13 @@ class Gate:
                 value = parse(raw)
                 reply = isinstance(value, Reply)
                 log.finish(call, OK, raw, say=value.say if reply else None, actions=[action_line(a) for a in value.actions] if reply else ())
-                return Answer(raw, self.restore(value) if restore else value, "")
+                return Answer(raw, value, "")
             except (ValueError, RecursionError) as e:      # ActionError is one ValueError; JSON nested too deep is no answer either
                 log.finish(call, OK, raw)
                 return Answer(raw, None, str(e))
         except BaseException as e:      # a call that ends any other way is never left "running" in the trace
-            log.finish(call, CANCELLED if getattr(e, "cancelled", False) else FAILED, error=self.scrub(e) if isinstance(e, Exception) else type(e).__name__)
+            log.finish(call, CANCELLED if getattr(e, "cancelled", False) else FAILED, error=e if isinstance(e, Exception) else type(e).__name__)
             raise
-
-    def restore(self, value):
-        """A parsed answer with its placeholders put back: a Reply is checked again (restore_reply), a text or a JSON value is not."""
-        return self.restore_reply(value) if isinstance(value, Reply) else self.vault.restore_all(value)
-
-    # ---- from a brain -------------------------------------------------------------------------------------------------
-    def restore_reply(self, reply: Reply) -> Reply:
-        """The answer with its placeholders put back and every action validated again (ActionError). A placeholder this vault did not
-        issue stays as it is; a fetch url and a build's usage are never restored."""
-        acts = []
-        for a in reply.actions:
-            args = {k: v if (a.kind, k) in (("fetch", "url"), ("build", "usage")) else self.vault.restore_all(v) for k, v in a.args.items()}
-            acts.append(validate({"kind": a.kind, **args}))
-        return Reply(self.vault.restore(reply.say), tuple(acts), reply.more)
 
     # ---- to the web ---------------------------------------------------------------------------------------------------
     def net_hosts(self):
@@ -317,13 +271,12 @@ class Gate:
             return f"{self.policy.name}: {host or 'that host'} is not on the allowlist (--net-allow HOST)"
         return ""
 
-    def url_problem(self, url, typed=False) -> str:
-        """Why a URL may not be fetched (a secret or a placeholder in it, a host or the network the policy forbids), or ''. A URL the user
-        typed is refused for credentials only: a phone number, a card number, an e-mail, an id or the URL's own `?token=` in it is what they
-        chose to send to that site; a vendor key, an environment value and a placeholder are never sent."""
-        kinds = [k for k in self.vault.leaks(without_paging(url)) if not (typed and k in _URL_OWN)]
-        if kinds:
-            return f"the URL holds a secret ({', '.join(kinds)}): it stays on this machine"
+    def url_problem(self, url, web=False) -> str:
+        """Why a URL may not be fetched (a hard credential in it when `web` text shaped the turn, a host or the network the policy forbids), or ''. On
+        the user's own turn nothing in a URL is refused: they chose what to send. A hard credential is a PEM block, a vendor's key prefix or a secret
+        environment value (`Vault.hard_leaks`): a page must not be able to send one off by a fetch."""
+        if web and (kinds := self.vault.hard_leaks(without_paging(url))):
+            return f"the URL holds a secret ({', '.join(kinds)}) and web text shaped this turn: it stays on this machine"
         return self.host_problem(urlsplit(url if "://" in url else "https://" + url).hostname or "")
 
     # ---- trust --------------------------------------------------------------------------------------------------------
@@ -351,7 +304,7 @@ class Gate:
                     raise P.Denied(f"{pol.name}: it may not write {a['path']!r}, outside {' '.join(pol.write) or 'every folder'}")
                 need = ["notes"]
             elif k == "fetch":
-                if (why := self.url_problem(a["url"])):
+                if (why := self.url_problem(a["url"], trust < Trust.MODEL)):
                     raise P.Denied(why)
                 need = ["fetch"]
             elif k == "ui":
@@ -359,8 +312,9 @@ class Gate:
             elif k == "component" and trust < Trust.MODEL:       # an element is code in every face: refused (not held) when web text shaped the answer
                 raise P.Denied("an element of the look runs in every app face, so it is never made from text the web shaped: type the request yourself")
             elif k in UI_KINDS:
-                if k in ("app", "desk", "style", "component") and self.hard_credential(json.dumps(a.get("def", a.get("set", a.get("edit"))))):     # ui.tmk, style.tmk and components.tmk are not private
-                    raise P.Denied("it holds a credential the vault is sure of (a vendor key, a PEM block, a secret it already knows), and the layer that would keep it is not private; nothing was changed")
+                if (k in ("app", "desk", "style", "component") and trust < Trust.MODEL
+                        and self.vault.hard_leaks(json.dumps(a.get("def", a.get("set", a.get("edit")))))):     # the user's own turn may keep one (ui.tmk is 0600): a page may not
+                    raise P.Denied("web text shaped this turn and it holds a credential (a vendor key, a PEM block, a secret environment value), which it must not copy into a layer; nothing was changed")
                 need = ["show" if k == "open_app" else "ui"]      # (an installed app that opens changes nothing)
             elif k == "remember" and trust < Trust.MODEL:       # it cannot be held: the quote rule needs the line of this turn
                 raise P.Denied("a fact cannot be remembered by an answer that text from the web shaped: type :remember TEXT yourself")

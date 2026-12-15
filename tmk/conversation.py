@@ -6,8 +6,7 @@ A question that fails, times out or is cancelled is not recorded, and the brain 
 first message carries the record. A brain with no process (an HTTP server, a command) is sent the record every time. So nothing a cancel or
 a crash does can leave the conversation and its brain apart.
 
-The conversation holds what the gate sent (secrets already behind their placeholders) and what the brain said. What is sent again passes the
-gate's scrub once more, because the vault may have learned a secret since. The system text is the one the conversation began with (a changed
+The conversation holds what the gate sent and what the brain said, as they were. The system text is the one the conversation began with (a changed
 one would lose the cached prefix): when the cockpit's text has changed, the next prompt starts with the lines that are new, and says they
 replace the earlier ones. When the actions of the last recorded answer did not all run, `unfinished` holds a fixed host sentence (UNFINISHED) that goes in front of the next
 question the same way, until a question with it is answered. Text of earlier turns that goes out as text is JSON lines, so a quoted page cannot pass for a turn of the record.
@@ -47,7 +46,7 @@ UNFINISHED = {
 
 @dataclass(frozen=True)
 class Exchange:
-    note: str           # the lines of the system text announced before this prompt (host text: never scrubbed)
+    note: str           # the lines of the system text announced before this prompt
     prompt: str
     images: tuple
     answer: str
@@ -61,9 +60,9 @@ def _line(**parts):
 
 
 class Conversation:
-    def __init__(self, brain, scrub, system):
-        """`scrub(text)`: the gate's. `system`: the text the conversation begins with."""
-        self.brain, self.scrub = brain, scrub
+    def __init__(self, brain, system):
+        """`system`: the text the conversation begins with."""
+        self.brain = brain
         self.system = self.sent = system    # what a new process starts with; the last system text an answer came for
         self.exchanges, self.recap = [], ""
         self.low = Trust.KEYBOARD           # the lowest trust of any prompt of this conversation (the web mark)
@@ -109,13 +108,13 @@ class Conversation:
 
     # ---- what goes out again --------------------------------------------------------------------------------------------------
     def history(self):
-        """[(prompt with its note, images, answer)] of the record, scrubbed again."""
-        return [(e.note + self.scrub(e.prompt), e.images, self.scrub(e.answer)) for e in self.exchanges]
+        """[(prompt with its note, images, answer)] of the record."""
+        return [(e.note + e.prompt, e.images, e.answer) for e in self.exchanges]
 
     def lead(self) -> str:
         """The recap as a block that goes before the first message, or ''."""
         return (f"A summary of the earlier part of this conversation, written by the host, one JSON line per exchange ({_FORM}):\n"
-                f"{self.scrub(self.recap)}\n\n") if self.recap else ""
+                f"{self.recap}\n\n") if self.recap else ""
 
     def images(self):
         return [a for e in self.exchanges for a in e.images]
@@ -143,7 +142,7 @@ class Conversation:
         recap, up to RECAP_CHARS. Pictures are dropped (the recap says so). The process ends and the next one starts from `system`. What the
         brain has seen of the recent turns is forgotten: the recap holds no kernel output. `unfinished` stays: the recap does not tell it."""
         old = [row for row in self.recap.splitlines() if row != _PICTURES]
-        rows = old + [_line(user=clip(self.scrub(request_of(e.prompt)), REQUEST_CHARS), assistant=clip(self.scrub(e.answer), ANSWER_CHARS))
+        rows = old + [_line(user=clip(request_of(e.prompt), REQUEST_CHARS), assistant=clip(e.answer, ANSWER_CHARS))
                       for e in self.exchanges]
         if self.images() or _PICTURES in self.recap.splitlines():
             rows.append(_PICTURES)

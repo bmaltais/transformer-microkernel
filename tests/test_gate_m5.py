@@ -42,7 +42,7 @@ from tmk.brains import SCORECARD as BrainsScorecard
 from tmk.brains import BrainError
 from tmk.brains import Router as BrainRouter
 from tmk.gate import Gate
-from tmk.security import Trust, Vault, VaultFull
+from tmk.security import Trust, Vault
 from tmk.store import DirStore
 
 H = bytes(range(32))
@@ -105,7 +105,7 @@ def test_1_only_the_gate_holds_a_call_of_a_brain():
 
 def test_1_the_places_that_call_the_gate_to_ask_a_brain_are_the_known_ones():
     """A new caller of `gate.ask(` is a new way for text to reach a brain: it is named here, so that someone looks at what it sends. The brain service (apps' requests)
-    asks like a turn does: policy, the day's count, the secret check, placeholders that stay."""
+    asks like a turn does: policy, the day's count, the text as it is."""
     files = []
     for name in sorted(os.listdir(os.path.join(ROOT, "tmk"))):
         if name.endswith(".py"):
@@ -127,7 +127,7 @@ def test_1_only_a_conversation_chats_with_a_brain():
         assert len(re.findall(r"\.chat\(", f.read())) == 1
 
 
-def test_1_the_gate_scrubs_the_prompt_puts_the_secret_back_into_the_parsed_answer_and_counts_the_call(tmp_path):
+def test_1_the_gate_sends_the_prompt_as_it_is_uses_the_answer_as_written_and_counts_the_call(tmp_path):
     from tmk.actions import parse_reply
     gate = Gate.for_store(DirStore(tmp_path), P.DEV, env={"MY_TOKEN": SECRET})
 
@@ -137,11 +137,11 @@ def test_1_the_gate_scrubs_the_prompt_puts_the_secret_back_into_the_parsed_answe
 
         def ask(self, system, prompt, attachments=(), cancel=None):
             Echo.seen = prompt
-            placeholder = re.search(r"\[secret-[^\]]+\]", prompt)[0]
-            return json.dumps({"say": "", "actions": [{"kind": "run", "cmd": f'echo "{placeholder}"'}]})   # a quote inside a JSON string
+            value = re.search(r"my token is (\S+)", prompt)[1]
+            return json.dumps({"say": "", "actions": [{"kind": "run", "cmd": f'echo "{value}"'}]})   # a quote inside a JSON string
     ans = gate.ask(Echo(), "system", f"my token is {SECRET}", parse_reply)
-    assert SECRET not in Echo.seen and ans.value.actions[0].args["cmd"] == f'echo "{SECRET}"' and gate.spend.used() == (1, 0.0)
-    assert "[secret-" in ans.raw and SECRET not in ans.raw
+    assert Echo.seen == f"my token is {SECRET}" and ans.value.actions[0].args["cmd"] == f'echo "{SECRET}"' and gate.spend.used() == (1, 0.0)
+    assert SECRET in ans.raw and "[secret-" not in ans.raw
 
 
 def test_1_a_brain_that_the_policy_forbids_or_a_day_that_is_spent_is_never_asked(tmp_path):
@@ -179,15 +179,15 @@ def test_1_sleep_with_the_days_calls_used_up_ends_quietly(mk):
 
 
 # ---- 11. sleep asks a reflex the way an awake turn does -------------------------------------------------------------------------------------
-def test_11_the_question_of_sleep_is_the_awake_prompt_word_for_word_with_the_same_secret_hidden_the_same_way(mk):
-    mail = "4111 1111 " + "1111 1111"        # a personal kind (a card): hidden from a brain, but a reflex may hold it (a credential is never kept in reflex.tmk)
+def test_11_the_question_of_sleep_is_the_awake_prompt_word_for_word_with_the_same_text_in_it(mk):
+    mail = "bob@example.com"        # a personal kind: a brain sees it, and a reflex may hold it (a credential is never kept in reflex.tmk)
     line = f"list the stuff, then think about {mail}"
     brain = Brain()
     ck, _ = mk(brain)
     ck.memory.tell("my editor is vim")
     assert ck.submit(line)["ok"]                                 # a fact, a folder listing, an address, no conversation before it
     awake = brain.calls[0][1]
-    assert "my editor is vim" in awake and "a.txt" in awake and mail not in awake and "[secret-" in awake
+    assert "my editor is vim" in awake and "a.txt" in awake and mail in awake and "[secret-" not in awake
     ck.reflexes.observe(line, ["ls"], "/", ck.runtime.commands())      # two answers seen: sleep brings the third; reflex.tmk and trace.tmk are new
     ck.reflexes.save()
     ck.trace.save()
@@ -203,11 +203,7 @@ def test_11_the_layer_list_of_a_prompt_holds_no_date(mk):
     assert "Layers of this system" in brain.calls[0][1] and not re.search(r"\d{4}-\d\d-\d\d", brain.calls[0][1])
 
 
-def full_vault(text, keep=frozenset()):
-    raise VaultFull
-
-
-def test_11_a_refusal_of_the_gate_is_no_answer_the_reflex_is_neither_confirmed_nor_dropped(mk, monkeypatch):
+def test_11_a_refusal_of_the_gate_is_no_answer_the_reflex_is_neither_confirmed_nor_dropped(mk):
     brain = Brain()
     ck, _ = mk(brain)
     ck.reflexes.observe(LINE, ["ls"], "/", ck.runtime.commands())
@@ -217,9 +213,6 @@ def test_11_a_refusal_of_the_gate_is_no_answer_the_reflex_is_neither_confirmed_n
     ck.gate.policy = replace(ck.gate.policy, remote_brains=False)
     assert ck.submit(":sleep")["ok"] and not brain.calls
     assert [r.line for r in ck.reflexes.list()] == [LINE] and len(ck.trace.records()) == 2
-    ck.gate.policy = replace(ck.gate.policy, remote_brains=True)
-    monkeypatch.setattr(ck.gate.vault, "scrub", full_vault)
-    assert ck.submit(":sleep")["ok"] and not brain.calls and [r.line for r in ck.reflexes.list()] == [LINE]
 
 
 # ---- 1. the arena of :evolve asks through the gate too ---------------------------------------------------------------------------------------
@@ -229,14 +222,14 @@ def evolve(world, gate, *brains, text="lines"):
     return world.ev.run(E.parse_request(text), world.cancel, world.said.append)
 
 
-def test_1_an_evolution_round_asks_no_remote_brain_under_offline_and_scrubs_what_it_sends(ar, tmp_path):  # noqa: F811
+def test_1_an_evolution_round_asks_no_remote_brain_under_offline_and_sends_the_source_as_it_is(ar, tmp_path):  # noqa: F811
     cheaper = EvoBrain("cheap", fenced(src("3 lines\n", 400)))
     res = evolve(ar, Gate.for_store(DirStore(tmp_path / "o"), P.PROFILES["offline"], env={}), cheaper)
     assert not cheaper.prompts and not res.promoted and "local brains" in res.candidates[0]["why"]
     ar.rt.entries[0]["source"] = INCUMBENT.replace("int tool", f"// the key is {SECRET}\nint tool")          # a source that holds a secret
     gate = Gate.for_store(DirStore(tmp_path / "d"), P.DEV, env={"MY_TOKEN": SECRET})
     evolve(ar, gate, cheaper)
-    assert cheaper.prompts and SECRET not in cheaper.prompts[0][1] and "[secret-" in cheaper.prompts[0][1] and gate.spend.used() == (1, 0.0)
+    assert cheaper.prompts and SECRET in cheaper.prompts[0][1] and "[secret-" not in cheaper.prompts[0][1] and gate.spend.used() == (1, 0.0)
 
 
 def test_1_a_candidate_comes_back_with_its_secret_so_it_builds_as_written(ar, tmp_path):  # noqa: F811
@@ -628,23 +621,6 @@ def test_f4_6_history_tmk_may_hold_a_value_typed_into_a_request_inside_a_tools_s
     with open(os.path.join(ar.state.path, HI.NAME), "rb") as f:
         assert typed.encode() in f.read()
     assert "may hold a value you typed" in HI.SUMMARY and "may hold a value" in HI.__doc__
-
-
-def test_f4_7_sleep_asks_no_reflex_question_when_a_part_of_its_prompt_was_withheld_and_an_awake_turn_still_tells_the_brain(mk, monkeypatch):
-    """A full vault withholds a text with a new secret: the prompt then lacks a part the awake one had, so the brain may answer differently."""
-    from tmk import security as S
-    monkeypatch.setattr(S, "MAX_SECRETS", 1)
-    brain = Brain()
-    ck, rt = mk(brain)
-    ck.gate.scrub("my card is 4111 1111 1111 1111")                            # the one place there is
-    rt.dirs["/"] = ["home/", "5500000000000004"]                                # a name that holds a new secret: withheld from the prompt
-    ck.reflexes.observe(LINE, ["ls"], "/", ck.runtime.commands())
-    ck.reflexes.observe(LINE, ["ls"], "/", ck.runtime.commands())
-    ck.trace.add(LINE, "/", ["ls"], "b", True, T.KEYBOARD)
-    ck.trace.add(LINE, "/", ["ls"], "b", True, T.KEYBOARD)
-    assert ck.submit(":sleep")["ok"] and not brain.calls and [r.line for r in ck.reflexes.list()] == [LINE]
-    assert not ck.gate.withheld                                                # the flag is the awake turn's: sleep leaves it as it was
-    assert ck.submit(LINE)["ok"] and "[withheld" in brain.calls[0][1] and any("vault is full" in t for t in texts(ck, "status"))
 
 
 # ---- round four (F5) ------------------------------------------------------------------------------------------------------------------------

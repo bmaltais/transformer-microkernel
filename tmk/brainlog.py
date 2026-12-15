@@ -2,8 +2,8 @@
 
 It is read-only for the user and for everything else: no prompt, no cockpit event, no history, no layer file and no app source ever holds text from
 here, and `:forget` and `:clear` empty it. (The cockpit's events are replayed, quoted in prompts and read by apps; the trace is none of those.)
-What goes in is what crossed the border and nothing more: the prompt as the gate scrubbed it, the answer with its placeholders still in (never
-a secret put back), an error after `gate.scrub`, and the steps the cockpit reports, scrubbed. It is one ring of the last KEEP_CALLS calls: each
+What goes in is what crossed the border and nothing more, with every secret behind a placeholder: the log takes the gate's `scrub` and hides each text
+as it comes in (the prompt, what the brain streams, its answer, an error), and the steps the cockpit reports are scrubbed too. It is one ring of the last KEEP_CALLS calls: each
 call keeps capped tails of the thinking and of the text, so a huge or fast stream costs a bounded amount of memory and time.
 
 Writers are the turn, sleep, evolution and transport threads; the reader is the UI thread. One lock covers every change, and `snapshot()` hands
@@ -32,7 +32,7 @@ class Call:
     brain: str
     started: float
     asked: str = ""         # the request, one line (the prompt itself is not kept)
-    sent: int = 0           # characters of the scrubbed prompt of this call (the system text and the conversation's record are not in it)
+    sent: int = 0           # characters of the prompt of this call (the system text and the conversation's record are not in it)
     status: str = RUNNING
     seconds: float = 0.0
     thinking: str = ""
@@ -82,18 +82,19 @@ def action_line(action) -> tuple:
 
 
 class BrainLog:
-    def __init__(self, keep=KEEP_CALLS, clock=time.time):
-        self._lock, self._calls, self._clock = threading.Lock(), deque(maxlen=keep), clock
+    def __init__(self, scrub=str, keep=KEEP_CALLS, clock=time.time):
+        """`scrub(text)`: what hides the secrets of a text (the gate's)."""
+        self._scrub, self._lock, self._calls, self._clock = scrub, threading.Lock(), deque(maxlen=keep), clock
         self._next, self.version = 0, 0
 
     # ---- writers ----------------------------------------------------------------------------------------------------------------
     def open(self, brain, label, turn, prompt) -> int:
-        """A call starts: its id. `prompt` is the scrubbed text that goes out."""
-        return self._add(Call(0, turn, label, brain, self._clock(), asked=request_line(prompt), sent=len(prompt)))
+        """A call starts: its id. `prompt` is the text that goes out; the log keeps its first line, scrubbed."""
+        return self._add(Call(0, turn, label, brain, self._clock(), asked=request_line(self._scrub(prompt)), sent=len(prompt)))
 
     def refused(self, brain, label, turn, why):
         """A call the policy refused: it shows, with no prompt."""
-        self._add(Call(0, turn, label, brain, self._clock(), status=REFUSED, error=one_line(why)))
+        self._add(Call(0, turn, label, brain, self._clock(), status=REFUSED, error=one_line(self._scrub(why))))
 
     def _add(self, call) -> int:
         with self._lock:
@@ -113,9 +114,9 @@ class BrainLog:
             if call is None or call.status != RUNNING or not isinstance(text, str):
                 return
             if kind == "thinking":
-                call.thinking, call.thinking_cut = _tail(call.thinking, call.thinking_cut, text, THINK_CHARS)
+                call.thinking, call.thinking_cut = _tail(call.thinking, call.thinking_cut, text, THINK_CHARS, self._scrub)
             elif kind == "text":
-                call.text, call.text_cut = _tail(call.text, call.text_cut, text, TEXT_CHARS)
+                call.text, call.text_cut = _tail(call.text, call.text_cut, text, TEXT_CHARS, self._scrub)
             elif kind == "usage":
                 call.usage = one_line(text, 80)
             else:
@@ -144,16 +145,16 @@ class BrainLog:
 
     def finish(self, id_, status, text="", error="", say=None, actions=()):
         """The call ended: `status` ok, failed or cancelled. `text` is the whole answer, used when no transport streamed it. `say` and `actions` are
-        the parsed answer (say None: it did not parse), with its placeholders."""
+        the parsed answer (say None: it did not parse). All of it is scrubbed here."""
         with self._lock:
             call = self._find(id_)
             if call is None or call.status != RUNNING:
                 return
-            call.status, call.seconds, call.error = status, max(self._clock() - call.started, 0.0), one_line(error)
+            call.status, call.seconds, call.error = status, max(self._clock() - call.started, 0.0), one_line(self._scrub(error))
             if text and not call.text and not call.text_cut:
-                call.text, call.text_cut = _tail("", 0, text, TEXT_CHARS)
+                call.text, call.text_cut = _tail("", 0, text, TEXT_CHARS, self._scrub)
             if say is not None:
-                call.parsed, call.say, call.actions, call.actions_more = True, one_line(say), tuple(actions[:KEEP_ACTIONS]), max(len(actions) - KEEP_ACTIONS, 0)
+                call.parsed, call.say, call.actions, call.actions_more = True, one_line(self._scrub(say)), tuple((k, one_line(self._scrub(v))) for k, v in actions[:KEEP_ACTIONS]), max(len(actions) - KEEP_ACTIONS, 0)
             self.version += 1
 
     def clear(self):
@@ -175,10 +176,11 @@ class BrainLog:
             return [replace(c, steps=list(c.steps)) for c in self._calls]
 
 
-def _tail(text, cut, piece, limit):
-    """`text` and `piece` as one, keeping the last `limit` characters or a little more: the front is cut in steps of `limit`, so a stream of
-    small pieces costs a bounded amount each, and `cut` counts what fell off."""
-    text += piece
+def _tail(text, cut, piece, limit, scrub):
+    """`text` and `piece` as one, scrubbed whole (so a secret that a stream split between two pieces is found; one that the front cut took is gone), keeping the
+    last `limit` characters or a little more: the front is cut in steps of `limit`, so a stream of small pieces costs a bounded amount each, and `cut` counts
+    what fell off."""
+    text = scrub(text + piece)
     if len(text) > 2 * limit:
         cut, text = cut + len(text) - limit, text[-limit:]
     return text, cut

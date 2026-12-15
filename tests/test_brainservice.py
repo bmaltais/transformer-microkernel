@@ -478,20 +478,19 @@ def test_every_action_but_fetch_is_refused_and_not_even_the_fetch_of_the_same_an
 
 
 class Echo(FakeBrain):
-    """Gives back the first placeholder of its prompt: in a fetch url first, then in its say."""
+    """Gives back the key of its prompt: in a fetch url first, then in its say."""
 
     def ask(self, system, prompt, attachments=(), cancel=None):
         self.calls.append((system, prompt, ()))
-        ph = PH.search(prompt)[0]
-        return reply(fetch(f"http://wx.example/?k={ph}")) if len(self.calls) == 1 else reply(say=f"the key is {ph}")
+        return reply(fetch(f"http://wx.example/?k={GHP}")) if len(self.calls) == 1 else reply(say=f"the key is {GHP}")
 
 
-def test_a_secret_stays_a_placeholder_for_the_brain_in_the_answer_and_in_a_url(make):
-    web = Web()
+def test_a_request_goes_to_the_brain_as_it_is_and_the_answer_comes_back_as_written(make):
+    web = Web(**{f"http://wx.example/?k={GHP}": Resp(body=b"22 degrees")})
     brain = Echo("b", [])
     got = ask(make(brain, web=web, access=access_to(web, "wx.example")), text=f"Paris {GHP}", attended=True)[0].get()
-    assert PH.search(got.text) and GHP not in got.text and all(GHP not in p for _, p, _ in brain.calls) and "Paris" in brain.calls[0][1]
-    assert web.hops == [] and "the URL holds a secret" in brain.calls[1][1]
+    assert got.text == f"the key is {GHP}" and GHP in brain.calls[0][1] and "Paris" in brain.calls[0][1] and not PH.search(brain.calls[0][1])
+    assert web.hops == ["wx.example"] and "the URL holds a secret" not in brain.calls[1][1]      # a request the user's hand made: the url with the key went
 
 
 # ---- files ------------------------------------------------------------------------------------------------------------------------------
@@ -503,13 +502,13 @@ def files(**found):
     return read
 
 
-def test_a_text_file_goes_into_the_prompt_scrubbed_and_a_web_label_lowers_the_reply_before_the_brain_is_asked(make):
+def test_a_text_file_goes_into_the_prompt_as_it_is_and_a_web_label_lowers_the_reply_before_the_brain_is_asked(make):
     brain = FakeBrain("b", [reply(say="ok")])
     read = files(**{"/home/a.txt": Read(f"the key is {GHP}\nand a page".encode(), Trust.WEB)})
     got = ask(make(brain, read=read), attach=("/home/a.txt", "/home/a.txt"), trust=Trust.KEYBOARD)[0].get()
     prompt = brain.calls[0][1]
     assert got.text == "ok" and got.trust == Trust.WEB and read.asked == [(("/home/a.txt",), Trust.KEYBOARD)]
-    assert "[data:attachment a.txt]" in prompt and "and a page" in prompt and GHP not in prompt and PH.search(prompt)
+    assert "[data:attachment a.txt]" in prompt and "and a page" in prompt and GHP in prompt and not PH.search(prompt)
     assert prompt.index("attachment a.txt") < prompt.index("Your final")
 
 

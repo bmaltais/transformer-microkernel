@@ -67,15 +67,12 @@ ARTICLES = frozenset({"a", "an", "the"})
 COPULAS = frozenset({"is", "are", "am", "was", "were", "be", "been", "being"})
 STOP = frozenset(["my", "our", "your", "the", "and", "for", "with", "show", "list", "file", "files", "that", "this", "you", "what", "who",
                   "not", "but", "can", "has", "have", "from", "into", "out", "all", "any", "its", "his", "her", "they", "them", "one"])
-_TERMS = r"\b(?:pass(?:words?|wd|phrases?|codes?)|pins?|api[ _-]?keys?|secret[ _-]?keys?|private[ _-]?keys?|secrets?|tokens?)\b"
-_TERM = re.compile(_TERMS, re.IGNORECASE)
-_REVERSED = re.compile(r"(?P<v>\S+)\s+(?:is|are|was|were)\s+(?:my|our|your|the)\s+(?:[\w'’.-]+\s+){0,3}?" + _TERMS + r"[\s.!]*$", re.IGNORECASE)   # "4821 is my bank pin"
-_NOT_VALUE = frozenset(["what", "who", "which", "that", "this", "it", "there", "here", "where", "why", "how", "and", "or"])   # "what is my pin" holds none
+_TERM = re.compile(r"\b(?:pass(?:words?|wd|phrases?|codes?)|pins?|api[ _-]?keys?|secret[ _-]?keys?|private[ _-]?keys?|secrets?|tokens?)\b",
+                   re.IGNORECASE)
 _TAIL = re.compile(r"(?:\s+[\w'’.-]+){0,6}?\s*(?:[:=]|\s(?:is|are|was|were)\b)", re.IGNORECASE)   # up to 6 words, then is/are/was/were or : =
 _NOT_ONE = frozenset(["manager", "budget", "policy", "length", "limit", "count", "usage", "prompt", "store"])   # "password manager is x": another thing
 _KEYS = re.compile(r"\bsk-[A-Za-z0-9_-]{16,}|\bghp_[A-Za-z0-9]{16,}|\bgithub_pat_\w{16,}|\bAKIA[0-9A-Z]{16}|\bxox[a-z]-[A-Za-z0-9-]{10,}|-----BEGIN")
 _NEXT = re.compile(r"\s+(\w+)")
-_EDGE = " \"'`“”‘’.,;:!?()[]{}"      # what a value may be wrapped in or followed by in a sentence
 
 
 _OPEN = "\"'`“‘([{"
@@ -121,41 +118,16 @@ def distinctive(text):
     return {w for w in words(text) if len(w) >= 3 and w not in ARTICLES and w not in COPULAS and w not in STOP}
 
 
-def _labels(text):
-    """The end of each label that shows a secret in `text` ("my bank pin is" in "my bank pin is 4821"; `looks_like_secret`'s terms)."""
-    for m in _TERM.finditer(text):
-        rest = text[m.end():]
-        nxt = _NEXT.match(rest)
-        if not (nxt and nxt.group(1).lower() in _NOT_ONE) and (tail := _TAIL.match(rest)):
-            yield m.end() + tail.end()
-
-
-def _reversed(text):
-    """The value of "4821 is my bank pin" (a value, then is/are, then my/our/the and a label at the end), or None."""
-    m = _REVERSED.search(text)
-    return m["v"] if m and m["v"].strip(_EDGE).lower() not in _NOT_VALUE else None
-
-
 def looks_like_secret(text):
     """What looks like a secret, not a guarantee: password, passphrase, passcode, pin, api/secret/private key, secret or token (singular or
     plural) followed within about 6 words by is/are/was/were or : or =, unless the next word makes it another thing ("password manager",
-    "token budget"); the same said the other way round at the end of a text ("4821 is my bank pin"); and well-known key prefixes. "my token
-    budget is 35M" and "my pinned ui is dice" pass."""
-    return next(_labels(text), None) is not None or _reversed(text) is not None or _KEYS.search(text) is not None
-
-
-def secret_values(text):
-    """The values that a fact which looks like a secret says, for the vault to learn: all that follows each label (and its first word: "4821 and my cat
-    is grey" holds the pin 4821) and the value of a reversed one ("4821 is my bank pin"), each as written and trimmed of quotes and end marks (a
-    password may end in "!"). [] when none."""
-    text = " ".join(text.split())
-    found = []
-    for end in _labels(text):
-        after = text[end:].strip()
-        found += [after, after.split(" ")[0]]
-    if (v := _reversed(text)) is not None:
-        found.append(v)
-    return list(dict.fromkeys(x for v in found for x in (v, v.strip(_EDGE)) if x))
+    "token budget"); and well-known key prefixes. "my token budget is 35M" and "my pinned ui is dice" pass."""
+    for m in _TERM.finditer(text):
+        rest = text[m.end():]
+        nxt = _NEXT.match(rest)
+        if not (nxt and nxt.group(1).lower() in _NOT_ONE) and _TAIL.match(rest):
+            return True
+    return _KEYS.search(text) is not None
 
 
 def feature(name):

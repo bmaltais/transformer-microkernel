@@ -334,14 +334,13 @@ def test_host_values_never_appear_in_any_prompt(world):
 
 
 # ---- secrets, escape sequences ---------------------------------------------------------------------------------------------------------------
-@pytest.mark.parametrize("kind", ["app", "desk"])
-def test_a_credential_in_a_brains_definition_is_refused_not_held(world, kind):
-    action = {"kind": "app", "name": "k", "def": {**tiny("K"), "about": f"key {GHP}"}} if kind == "app" else {"kind": "desk", "set": {"layout": {"panes": [GHP]}}}
-    w = world(FakeBrain("b", [reply(action)] * 4))
+def test_a_brains_definition_may_hold_the_users_key_on_the_users_own_turn(world):
+    """The user asked for it and ui.tmk is private: the same text from a turn that web text shaped is refused (tests/test_gate.py)."""
+    action = {"kind": "app", "name": "k", "def": {**tiny("K"), "about": f"key {GHP}"}}
+    w = world(FakeBrain("b", [reply(action), reply(say="done")]))
     before = (w.ui.doc, files(w))
-    assert not w.ck.submit("make an app that has my key")["ok"]
-    assert (w.ui.doc, files(w)) == before and w.ck._held == [] and "credential" in "\n".join(texts(w.ck, "error"))
-    assert GHP not in json.dumps(w.ck.events())
+    assert w.ck.submit("make an app that has my key")["ok"]
+    assert (w.ui.doc, files(w)) != before and w.ck._held == [] and not texts(w.ck, "error") and "k" in w.ui.apps()
 
 
 def test_a_control_character_or_escape_sequence_never_reaches_a_frame_raw(world):
@@ -388,7 +387,7 @@ def test_the_reference_is_short_and_its_example_builds_and_the_prompt_names_the_
     assert "Apps now" not in bare._system() and '"kind":"app"' not in bare._system()
 
 
-def test_a_request_that_names_an_app_shows_its_definition_scrubbed_and_with_its_trust(world):
+def test_a_request_that_names_an_app_shows_its_definition_as_it_is_and_with_its_trust(world):
     brain = FakeBrain("b", [reply(say="a"), reply(say="b")])
     w = world(brain)
     web = {**tiny("Webby"), "about": f"mine {GHP}"}
@@ -397,7 +396,7 @@ def test_a_request_that_names_an_app_shows_its_definition_scrubbed_and_with_its_
     assert "definition of the app" not in brain.calls[0][1]
     w.ck.submit("please change webby")
     prompt = brain.calls[1][1]
-    assert "[data:definition of the app webby, made by brain:x, from web text]" in prompt and GHP not in prompt and "[secret-" in prompt
+    assert "[data:definition of the app webby, made by brain:x, from web text]" in prompt and GHP in prompt and "[secret-" not in prompt
     w.ck._held = []
     assert w.ck._turn_low == Trust.WEB or "web text" in "\n".join(w.ck._causes)
 
