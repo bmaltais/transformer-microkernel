@@ -51,15 +51,21 @@ def fetch(url):
     return {"kind": "fetch", "url": url}
 
 
+def held(ck):
+    """The texts of what waits for :approve, as the user reads them."""
+    return [e["text"] for e in ck.events() if e.get("cmd") == "held"]
+
+
 class FakeWeb:
     """What the cockpit sees of Net: `allow` and `lan` as NetAccess pushes them, and a fetch that fails as Net's does for a host that is not on `allow`."""
 
     def __init__(self, resp=None):
-        self.allow, self.lan, self.hosts, self.calls = (), (), None, []
+        self.allow, self.lan, self.hosts, self.calls, self.lans = (), (), None, [], []
         self.resp = resp or Resp(body=b"22 degrees")
 
-    def fetch(self, url, allowlist_only=False, permit=None):
+    def fetch(self, url, allowlist_only=False, permit=None, private=False):
         self.calls.append((url, allowlist_only, self.allow))
+        self.lans.append(self.lan)      # what could reach this machine's own network while it ran
         if permit is not None and (why := permit(NA.url_host(url))):
             raise NetError(why)
         if allowlist_only and not on_allowlist(NA.url_host(url), self.allow):
@@ -115,7 +121,7 @@ def test_the_weather_case_runs_on_a_typed_line_with_no_question_and_the_host_goe
     assert w.ck.submit("weather in Paris")["ok"]
     assert w.asked() == [] and w.ck._net_q is None and not any(e["type"] == "ask" for e in w.ck.events())
     assert w.rt.calls == ["echo a", "echo after"] and texts(w.ck, "say")[-1] == "checking"      # nothing was held back by a question
-    assert w.net.calls == [(WTTR, True, ("wttr.in",))]      # the host was allowed for this turn: public addresses only
+    assert w.net.calls == [(WTTR, True, ("wttr.in",))]      # the host was allowed for this turn only
     assert len(brain.calls) == 1 and ":net-allow" not in brain.calls[0][1]
     assert w.access.names() == () and w.net.allow == () and not w.access.active and not os.path.exists(w.saved_file())      # gone with its turn
     w.ck.close()
@@ -166,13 +172,13 @@ def test_the_hosts_of_one_answer_are_allowed_together_before_the_first_runs(worl
     assert w.access.names() == ()
 
 
-def test_an_answer_reaches_at_most_four_new_hosts(world):
+def test_an_answer_that_reaches_more_than_four_new_hosts_is_held_whole_and_approving_runs_all_of_them(world):
     urls = [f"https://h{i}.example/" for i in range(NA.MAX_FREE + 1)]
-    brain = FakeBrain("b", [reply(*map(fetch, urls)), reply(say="ok")])
+    brain = FakeBrain("b", [reply(*map(fetch, urls), say="got them")])
     w = world(brain)
-    w.ck.submit("get them all")
-    assert [c[0] for c in w.net.calls] == urls[:-1] and w.ck._net_q is None
-    assert "h4.example is not on the user's list" in brain.calls[1][1] and ":net-allow" not in brain.calls[1][1]
+    assert w.ck.submit("get them all")["ok"] and w.net.calls == [] and len(w.ck._held) == len(urls) and len(brain.calls) == 1      # nothing ran, nobody refused
+    assert "it would fetch h4.example, which you have not allowed, and one answer reaches at most 4 hosts nobody allowed" in "\n".join(held(w.ck))
+    assert w.ck.submit(":approve")["ok"] and [c[0] for c in w.net.calls] == urls and w.access.names() == () and not w.net.allow      # all five, for this run only
 
 
 def test_a_url_with_a_secret_is_refused_and_its_host_is_not_allowed(world):
@@ -230,22 +236,22 @@ def request(w, text, **kw):
     return got.get(timeout=5)
 
 
-def test_an_app_cannot_allow_a_host_and_only_a_click_the_web_did_not_make_reaches_one(world):
-    brain = FakeBrain("b", [reply(FETCH, say="z"), reply(FETCH), reply(FETCH), reply(say="w"), reply(FETCH), reply(say="y")])
+def test_an_app_cannot_allow_a_host_and_only_a_click_the_web_did_not_make_reaches_one_the_other_is_held(world):
+    brain = FakeBrain("b", [reply(FETCH, say="z"), reply(FETCH), reply(FETCH), reply(FETCH), reply(say="y")])
     w = world(brain)
     done = w.ck.app_event("run", ":net-allow evil.example --save", Trust.KEYBOARD, "calc")
     assert done["ok"] is False and w.nothing_changed()
     w.ck.app_event("ask", "get the weather", Trust.KEYBOARD, "calc")      # the user's own click on an app of theirs
     assert w.asked() == [] and w.net.calls == [(WTTR, True, ("wttr.in",))] and w.access.names() == ()
-    w.ck.app_event("ask", "get the weather", Trust.WEB, "calc")      # an app that web text shaped: its click is no act of the user's
-    assert w.net.calls == [(WTTR, True, ("wttr.in",))] and "wttr.in is not on the user's list" in brain.calls[2][1] and w.access.names() == ()
+    w.ck.app_event("ask", "get the weather", Trust.WEB, "calc")      # an app that web text shaped: its click is no act of the user's, so the fetch is held, not refused
+    assert w.net.calls == [(WTTR, True, ("wttr.in",))] and len(w.ck._held) == 1 and w.access.names() == () and "nobody typed this request" in "\n".join(held(w.ck))
     got = request(w, "weather?")      # an app's own request to the brain service: the user's standing list only, and it says which line the user types
     assert w.asked() == [] and w.ck._net_q is None and w.nothing_changed() and got.text == "y"
-    assert "wttr.in is not allowed" in brain.calls[5][1] and ":net-allow wttr.in" in brain.calls[5][1]
+    assert "wttr.in is not allowed" in brain.calls[4][1] and ":net-allow wttr.in" in brain.calls[4][1]
 
 
 @pytest.mark.parametrize("how", ["page_before", "web_file", "web_recent_turn", "plain_file"])
-def test_web_text_in_the_turn_gets_no_new_host_and_a_turn_with_none_does(world, how):
+def test_web_text_in_the_turn_holds_a_new_host_and_a_turn_with_none_reaches_it(world, how):
     page_first = json.dumps({"say": "", "actions": [fetch("https://good.example/p")], "more": True})
     brain = {"page_before": FakeBrain("b", [page_first, reply(FETCH), reply(say="ok")]),
              "web_file": FakeBrain("b", [json.dumps({"say": "", "actions": [run("cat page.txt")], "more": True}), reply(FETCH), reply(say="ok")]),
@@ -263,8 +269,9 @@ def test_web_text_in_the_turn_gets_no_new_host_and_a_turn_with_none_does(world, 
         assert WTTR in [c[0] for c in w.net.calls]
     if how == "web_recent_turn":
         assert len(brain.calls) == 2 and "22 degrees" in brain.calls[0][1] and "22 degrees" not in brain.calls[1][1]
-    if how in ("page_before", "web_file"):
-        assert WTTR not in [c[0] for c in w.net.calls] and "wttr.in is not on the user's list" in brain.calls[-1][1] and ":net-allow" not in brain.calls[-1][1]
+    if how in ("page_before", "web_file"):      # held whole, not refused: the brain is not asked again, the user decides
+        assert WTTR not in [c[0] for c in w.net.calls] and len(brain.calls) == 2 and len(w.ck._held) == 1
+        assert "it would fetch wttr.in, which you have not allowed, and web text" in "\n".join(held(w.ck))
 
 
 def test_a_conversation_that_read_a_page_in_an_earlier_turn_is_dropped_and_the_host_is_reached(world, fake):
@@ -281,11 +288,11 @@ def test_a_conversation_that_read_a_page_in_an_earlier_turn_is_dropped_and_the_h
     assert "read it" not in fake.lines()[-1]["text"] and "22 degrees" not in fake.lines()[-1]["text"]
 
 
-def test_a_click_in_an_html_block_or_a_card_web_text_drew_frees_no_host(world):
+def test_a_click_in_an_html_block_or_a_card_web_text_drew_frees_no_host_and_holds_its_fetch(world):
     html = {"title": "App", "blocks": [{"type": "html", "html": "<p>x</p>", "callbacks": {"go": {"ask": "weather in Paris"}}}]}
     card = {"title": "Card", "blocks": [{"type": "button", "label": "Go", "on_click": {"ask": "weather in Paris"}}]}
     page = json.dumps({"say": "", "actions": [fetch("https://good.example/p")], "more": True})
-    brain = FakeBrain("b", [reply(FETCH), reply(say="ok"), page, reply({"kind": "ui", "payload": card}, say="here"), reply(FETCH), reply(say="ok")])
+    brain = FakeBrain("b", [reply(FETCH), page, reply({"kind": "ui", "payload": card}, say="here"), reply(FETCH)])
     w = world(brain)
     w.access.allow(["good.example"])
     w.rt.cmds |= {"dice"}
@@ -294,34 +301,49 @@ def test_a_click_in_an_html_block_or_a_card_web_text_drew_frees_no_host(world):
     w.ck.submit("dice")
     ui = [e for e in w.ck.events() if e["type"] == "ui"][-1]["ui"]
     assert w.ck.ui_event(ui, 0, "go")["ok"]      # a mini-app's click: its words are data, and web text may have written them
-    assert w.net.calls == [] and "nobody typed this request or clicked for it" in brain.calls[1][1]
+    assert w.net.calls == [] and len(w.ck._held) == 1 and "nobody typed this request or clicked for it" in "\n".join(held(w.ck))      # held, not refused
     assert w.ck.submit("read it and show a card")["ok"]
     card_ui = [e for e in w.ck.events() if e["type"] == "ui"][-1]["ui"]
     assert w.ck._ui_of(card_ui)[1] < Trust.MODEL      # drawn from a page
     assert w.ck.ui_event(card_ui, 0)["ok"]
     assert [c[0] for c in w.net.calls] == ["https://good.example/p"] and w.access.names() == ("good.example",)      # nothing new was reached
-    assert "nobody typed this request or clicked for it" in brain.calls[-1][1]
+    assert len(w.ck._held) == 1 and "web text" in held(w.ck)[-1]      # held, as the page shaped the card
 
 
-def test_a_page_read_in_this_turn_gets_no_question_even_with_a_conversation_to_drop(world, fake):
+def test_a_page_read_in_this_turn_holds_a_new_host_even_with_a_conversation_to_drop(world, fake):
     from test_conversation_cockpit import more, say
     fake.script(more(fetch("https://good.example/p")), reply(FETCH), say("told"))
     w = world()
     w.ck.router = FakeRouter([fake.brain()])
     w.access.allow(["good.example"])
-    assert w.ck.submit("summarise it and the weather in Paris")["ok"] and w.asked() == [] and w.ck._net_q is None and len(fake.lines()) == 3
+    assert w.ck.submit("summarise it and the weather in Paris")["ok"] and w.asked() == [] and w.ck._net_q is None and len(fake.lines()) == 2 and len(w.ck._held) == 1
+    assert WTTR not in [c[0] for c in w.net.calls]
 
 
-def test_a_held_answer_approved_with_approve_asks_nothing_and_a_fetch_that_is_not_allowed_fails(world):
+def test_a_held_answer_approved_with_approve_runs_its_new_host_for_that_run_only_and_keeps_the_web_trust(world):
     web = json.dumps({"say": "", "actions": [fetch("https://good.example/p")], "more": True})
-    brain = FakeBrain("b", [web, reply(run("rm victim"), FETCH), reply(say="done")])
+    brain = FakeBrain("b", [web, reply(run("rm victim"), FETCH, run("echo hi > out")), reply(say="done")])
     w = world(brain)
     w.access.allow(["good.example"])
     assert w.ck.submit("read and act")["ok"]
-    assert w.ck._held and w.rt.calls == []      # rm held: a page shaped it
-    w.ck.submit(":approve")
-    assert w.asked() == [] and w.ck._net_q is None and w.net.calls[-1][0] != WTTR and w.rt.calls == ["rm victim"]
-    assert any("not on the user's list, and an answer that was held, then approved, reaches no host nobody allowed" in t for t in texts(w.ck, "error"))
+    assert w.ck._held and w.rt.calls == [] and len(w.net.calls) == 1      # the whole answer is held, the new host with it: nothing ran, nothing was refused
+    assert "rm victim" in "\n".join(held(w.ck)) and WTTR in "\n".join(held(w.ck)) and len(brain.calls) == 2
+    assert w.ck.submit(":approve")["ok"] and w.asked() == [] and w.ck._net_q is None
+    assert w.rt.calls == ["rm victim", "echo hi > out"] and w.net.calls[-1] == (WTTR, True, ("good.example", "wttr.in"))      # reached, and public addresses only
+    assert "wttr.in" not in w.net.lans[-1]      # a held answer is the web's: its host never reaches the machine's own network
+    assert w.access.names() == ("good.example",) and w.net.allow == ("good.example",)      # gone with the run that approved it
+    assert w.gate.labels.of("/out") == Trust.WEB      # what it writes keeps the trust its author had
+
+
+def test_declining_a_held_new_host_runs_nothing_and_a_later_turn_does_not_inherit_it(world):
+    web = json.dumps({"say": "", "actions": [fetch("https://good.example/p")], "more": True})
+    brain = FakeBrain("b", [web, reply(FETCH, run("echo hi > out")), reply(say="done")])
+    w = world(brain)
+    w.access.allow(["good.example"])
+    assert w.ck.submit("read and act")["ok"] and w.ck._held
+    assert w.ck.submit(":no")["ok"] and not w.ck._held
+    assert w.ck.submit(":approve")["ok"] is False      # nothing waits any more
+    assert [c[0] for c in w.net.calls] == ["https://good.example/p"] and w.rt.calls == [] and w.access.names() == ("good.example",)
 
 
 def test_a_question_is_not_asked_after_net_off_nor_without_an_access_object(world):
@@ -342,7 +364,7 @@ def test_net_allow_adds_turns_the_network_on_and_a_brain_fetches_with_no_questio
     brain = FakeBrain("b", [reply(FETCH, say="Sunny")])
     w = world(brain)
     assert "not on yet" in (w.ck.submit(":net"), texts(w.ck)[-1])[1]
-    assert w.ck.submit(":net-allow wttr.in")["ok"] and "wttr.in: allowed for this session (public addresses only)" in texts(w.ck)[-1]
+    assert w.ck.submit(":net-allow wttr.in")["ok"] and "wttr.in: allowed for this session (this machine's own network on your own requests only; --lan for any)" in texts(w.ck)[-1]
     assert w.access.on and w.net.allow == ("wttr.in",) and not os.path.exists(w.saved_file())
     assert w.ck.submit("weather in Paris")["ok"] and w.net.calls == [(WTTR, True, ("wttr.in",))] and w.asked() == []
     assert w.ck.submit(":net")["ok"] and "wttr.in  this session" in texts(w.ck)[-1]
@@ -496,18 +518,50 @@ def lan_world(world, page, address, *replies):
     return w, net
 
 
-def test_a_host_allowed_for_a_request_or_by_net_allow_that_resolves_to_this_machine_is_refused_without_lan_and_fetched_with_it(world, page):
-    url = f"http://nas.example:{page.server_port}/w"
-    for how in ("own request", "net-allow"):
-        w, net = lan_world(world, page, "127.0.0.1", reply(fetch(url)), reply(say="bye"))
-        if how == "net-allow":
-            assert w.ck.submit(":net-allow nas.example")["ok"]
-        w.ck.submit("get it")
-        assert "not a public address" in w.brains[0].calls[1][1] and "--lan" in w.brains[0].calls[1][1], how
-        assert net.lan == ()
-    w, net = lan_world(world, page, "192.168.1.5", reply(fetch(url), say="got it"))
+def more_fetch(url):
+    return json.dumps({"say": "", "actions": [fetch(url)], "more": True})
+
+
+def test_a_lan_host_is_reached_on_the_users_own_turn_with_no_lan_flag_by_a_new_host_a_listed_one_or_an_address(world, page):
+    name = f"http://nas.example:{page.server_port}/w"
+    literal = f"http://127.0.0.1:{page.server_port}/w"
+    w, net = lan_world(world, page, "127.0.0.1", reply(fetch(name), say="new host"))
+    assert w.ck.submit("get it")["ok"] and texts(w.ck, "say")[-1] == "new host" and "22 degrees" in "\n".join(texts(w.ck)) and not w.ck._held
+    assert net.lan == () and net.allow == () and w.access.names() == ()      # nothing outlives the turn, and nothing was saved
+    w, net = lan_world(world, page, "93.184.216.34", reply(fetch(literal), say="literal"))
+    assert w.ck.submit("get it")["ok"] and texts(w.ck, "say")[-1] == "literal" and "22 degrees" in "\n".join(texts(w.ck))      # an address, as the user typed it
+    w, net = lan_world(world, page, "127.0.0.1", reply(fetch(name), say="listed"))
+    assert w.ck.submit(":net-allow nas.example")["ok"] and w.ck.submit("get it")["ok"] and texts(w.ck, "say")[-1] == "listed"      # a host the user listed, with no --lan
+    assert net.lan == () and net.allow == ("nas.example",)
+    w, net = lan_world(world, page, "127.0.0.1")
+    assert w.ck.submit(f"curl {literal}")["ok"] and "22 degrees" in "\n".join(texts(w.ck))      # a typed curl, as the user's own send
+
+
+def test_a_typed_curl_follows_no_redirect_into_the_lan(world, page):
+    net = real_net(page)
+    start = f"http://127.0.0.1:{page.server_port}/redirect"
+    with pytest.raises(NetError, match="other.example is not a public address"):
+        net.fetch(start, private=True)      # the first hop is the user's URL; the host a redirect names is checked as ever
+
+
+def test_a_web_shaped_turn_still_needs_lan_for_this_machines_network_and_a_held_host_does_not_get_it(world, page):
+    literal = f"http://127.0.0.1:{page.server_port}/w"
+    name = f"http://nas.example:{page.server_port}/w"
+    w, net = lan_world(world, page, "93.184.216.34", more_fetch("https://good.example/p"), reply(fetch(literal)), reply(say="ok"))
+    w.access.allow(["good.example"])
+    assert w.ck.submit("read it")["ok"] and not w.ck._held      # a private address is refused after a page, not held, and the brain is told what to type
+    assert "not a public address" in w.brains[0].calls[2][1] and "--lan" in w.brains[0].calls[2][1] and net.lan == ()
+    w, net = lan_world(world, page, "127.0.0.1", more_fetch("https://good.example/p"), reply(fetch(name)))
+    w.access.allow(["good.example"])
+    assert w.ck.submit("read it")["ok"] and len(w.ck._held) == 1      # a host that might be on the LAN: held like any new host ...
+    assert w.ck.submit(":approve")["ok"] is False and "not a public address" in texts(w.ck, "error")[-1] and "--lan" in texts(w.ck, "error")[-1]      # ... but approving gives it no more than the public
+
+
+def test_a_flag_host_with_lan_still_works_after_a_web_turn(world, page):
+    w, net = lan_world(world, page, "192.168.1.5", more_fetch("https://good.example/p"), reply(fetch(f"http://nas.example:{page.server_port}/w"), say="got it"))
+    w.access.allow(["good.example"])
     assert w.ck.submit(":net-allow nas.example --lan")["ok"] and net.lan == ("nas.example",)
-    assert w.ck.submit("get it")["ok"] and texts(w.ck, "say")[-1] == "got it" and "22 degrees" in "\n".join(texts(w.ck))
+    assert w.ck.submit("read it")["ok"] and texts(w.ck, "say")[-1] == "got it"
 
 
 def test_a_flag_host_keeps_the_right_to_reach_this_machines_network(world, page):
@@ -687,12 +741,33 @@ def test_open_cockpit_wires_the_access_the_policys_hosts_and_the_flag(monkeypatc
         ck.close()
 
 
-@pytest.mark.parametrize("url", ["http://10.0.0.5/x", "http://127.0.0.1:8080/x", "http://[::1]/x", "http://192.168.1.2/x", "http://169.254.169.254/latest"])
-def test_a_private_address_is_not_reached_without_lan_and_the_brain_is_told(world, url):
+PRIVATE = ["http://10.0.0.5/x", "http://127.0.0.1:8080/x", "http://[::1]/x", "http://192.168.1.2/x", "http://169.254.169.254/latest", "http://localhost:8080/x"]
+
+
+@pytest.mark.parametrize("url", PRIVATE)
+def test_a_private_address_is_reached_on_the_users_own_turn_with_no_lan(world, url):
     brain = FakeBrain("b", [reply(fetch(url)), reply(say="ok")])
     w = world(brain)
-    w.ck.submit("get it")
-    assert w.asked() == [] and w.ck._net_q is None and w.net.calls == [] and "--lan" in brain.calls[1][1] and "not a public address" in brain.calls[1][1]
+    assert w.ck.submit("get it")["ok"] and w.asked() == [] and [c[0] for c in w.net.calls] == [url] and not w.ck._held
+    assert w.net.lans[0] == (NA.url_host(url),) and w.net.lan == () and w.access.names() == ()      # this machine's network for this turn only
+
+
+@pytest.mark.parametrize("url", PRIVATE[:-1])
+def test_a_private_address_is_not_reached_after_web_text_without_lan_and_the_brain_is_told(world, url):
+    brain = FakeBrain("b", [more_fetch("https://good.example/p"), reply(fetch(url)), reply(say="ok")])
+    w = world(brain)
+    w.access.allow(["good.example"])
+    assert w.ck.submit("read it")["ok"]
+    assert [c[0] for c in w.net.calls] == ["https://good.example/p"] and not w.ck._held      # refused, not held: a page cannot talk the user into their own network
+    assert "--lan" in brain.calls[2][1] and "not a public address" in brain.calls[2][1]
+
+
+def test_a_private_address_a_page_chose_is_reached_with_lan_for_the_host_and_after_web_text(world):
+    brain = FakeBrain("b", [more_fetch("https://good.example/p"), reply(fetch("http://10.0.0.5/x"))])
+    w = world(brain)
+    w.access.allow(["good.example"])
+    w.access.allow(["10.0.0.5"], lan=True)      # what only the user's `:net-allow 10.0.0.5 --lan` does
+    assert w.ck.submit("read it")["ok"] and [c[0] for c in w.net.calls] == ["https://good.example/p", "http://10.0.0.5/x"]
 
 
 def test_a_public_address_literal_is_reached_like_a_host(world):
@@ -728,7 +803,7 @@ def test_a_line_that_ends_in_a_line_end_is_still_the_users_own(world):
     assert w.ck.submit("weather in Paris\n")["ok"] and w.asked() == [] and len(w.net.calls) == 1
 
 
-def test_a_paste_or_an_attachment_frees_only_the_hosts_its_text_names_and_a_typed_line_or_a_click_any(world):
+def test_a_paste_or_an_attachment_frees_only_the_hosts_its_text_names_and_holds_any_other_and_a_typed_line_or_a_click_frees_any(world):
     text = "weather in Paris\nand then in Rome\n\nthanks"
     att = [Attachment("notes.txt", "text/plain", b"a note")]
     for line, atts, runs in ((text, (), False), (f"what does\n{WTTR} say", (), True), ("what does this say", att, False), (f"what does {WTTR} say", att, True),
@@ -737,9 +812,12 @@ def test_a_paste_or_an_attachment_frees_only_the_hosts_its_text_names_and_a_type
         w = world(brain)
         assert w.ck.submit(line, atts)["ok"] and w.asked() == [] and w.ck._net_q is None and w.access.names() == ()
         assert (w.net.calls == [(WTTR, True, ("wttr.in",))]) is runs, (line, atts)
-        if not runs:      # the brain is told what is true: not that web text shaped it, and nothing to type
-            told = re.search(r"fetch refused: [^\n]*", brain.calls[1][1])[0]
-            assert "paste or has an attachment" in told and "wttr.in" in told and "web text" not in told
+        if not runs:      # held, not refused: nothing ran, the brain is not told to refuse, and the user reads what is true (no web text shaped it)
+            assert len(w.ck._held) == 1 and len(brain.calls) == 1
+            told = "\n".join(held(w.ck))
+            assert "it would fetch wttr.in, which you have not allowed, and the user's text is a paste or has an attachment, and does not name it" in told
+            assert "web text" not in told and "may have shaped" not in "\n".join(e["why"] for e in w.ck.events() if e["type"] == "ask")
+            assert w.ck.submit(":approve")["ok"] and w.net.calls == [(WTTR, True, ("wttr.in",))] and w.access.names() == ()      # approving reaches it, for this run only
 
 
 @pytest.mark.parametrize("net_allow_line", [":net-allow evil.example --save", ":net on", ":net-deny wttr.in"])
@@ -750,22 +828,23 @@ def test_a_net_line_inside_a_pasted_text_never_runs_as_a_meta_line(world, net_al
     assert w.nothing_changed() and w.net.allow == () and len(brain.calls) == 1 and net_allow_line in brain.calls[0][1]      # the brain reads it as text
 
 
-def test_each_cause_of_a_refused_host_gets_its_own_true_sentence_and_none_says_type(world):
+def test_each_cause_of_a_held_host_gets_its_own_true_sentence_and_a_private_address_its_refusal(world):
     urls = [f"https://h{i}.example/" for i in range(NA.MAX_FREE + 1)]
-    cap = FakeBrain("b", [reply(*map(fetch, urls)), reply(say="ok")])
-    world(cap).ck.submit("get them all")
-    assert "h4.example is not on the user's list, and one answer reaches at most 4 hosts nobody allowed" in cap.calls[1][1]
+    cap = world(FakeBrain("b", [reply(*map(fetch, urls))]))
+    cap.ck.submit("get them all")
+    assert "it would fetch h4.example, which you have not allowed, and one answer reaches at most 4 hosts nobody allowed" in "\n".join(held(cap.ck))
     page = json.dumps({"say": "", "actions": [fetch("https://good.example/p")], "more": True})
-    web = FakeBrain("b", [page, reply(FETCH), reply(say="ok")])
-    w = world(web)
+    w = world(FakeBrain("b", [page, reply(FETCH)]))
     w.access.allow(["good.example"])
     w.ck.submit("read it")
-    assert "web text (a page, a web file or a window web text drew) shaped this request" in web.calls[2][1]
-    app = FakeBrain("b", [reply(FETCH), reply(say="ok")])
-    world(app).ck.app_event("ask", "weather", Trust.WEB, "calc")
-    assert "nobody typed this request or clicked for it" in app.calls[1][1]
-    private = FakeBrain("b", [reply(fetch("http://10.0.0.5/x")), reply(say="ok")])
-    world(private).ck.submit("get it")
-    assert "not a public address" in private.calls[1][1] and "web text" not in private.calls[1][1]
-    for told in (cap.calls[1][1], web.calls[2][1], app.calls[1][1], private.calls[1][1]):
-        assert (refusal := re.search(r"fetch refused: [^\n]*", told)) and not re.search(r"\btype\b", refusal[0], re.IGNORECASE)      # the brain is never told to ask the user to type
+    assert "web text (a page, a web file or a window web text drew) shaped this request" in "\n".join(held(w.ck))
+    app = world(FakeBrain("b", [reply(FETCH)]))
+    app.ck.app_event("ask", "weather", Trust.WEB, "calc")
+    assert "nobody typed this request or clicked for it" in "\n".join(held(app.ck))
+    private = FakeBrain("b", [more_fetch("https://good.example/p"), reply(fetch("http://10.0.0.5/x")), reply(say="ok")])
+    p = world(private)
+    p.access.allow(["good.example"])
+    p.ck.submit("read it")
+    assert (refusal := re.search(r"fetch refused: [^\n]*", private.calls[2][1])) and "not a public address" in refusal[0] and "web text" not in refusal[0]
+    for told in ("\n".join(held(c.ck)) for c in (cap, w, app)):
+        assert "Type :approve to run exactly this" in told and "which you have not allowed" in told

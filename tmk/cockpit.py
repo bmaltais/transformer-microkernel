@@ -216,8 +216,8 @@ Type a command (ls -al, Get-ChildItem, cat f), plain English, or ! to force the 
 :pack add FILE   install a pack (a .tmk file on this computer) and show its sources; :pack add NAME then builds its tools
 :pack list     the installed packs    :pack remove NAME   delete a pack and the tools built from it
 :net [on|off]  the network, the hosts a brain may fetch and where each came from; on or off for this session
-:net-allow HOST [--save] [--lan]   let a brain fetch from HOST (--save keeps it after a restart; --lan lets it reach this machine's own network)
-:net-deny HOST   take a host out again (a brain reaches a new public host on its own only for a request you made yourself, for that turn)
+:net-allow HOST [--save] [--lan]   let a brain fetch from HOST (--save keeps it after a restart; --lan lets it reach this machine's own network also after web text)
+:net-deny HOST   take a host out again (a brain reaches any host, localhost and your network too, on its own for a request you made yourself that no web text shaped, for that turn)
 :requests     what apps asked a brain lately and how it went    :requests stop [APP]   stop the ones still out (of one app, or all)
 :bar [on|off]  the input bar of the prompt (grey text after the cursor, a hint, Tab's order); off or on, kept
 Ctrl+C         cancel the running turn"""
@@ -357,9 +357,9 @@ class _Fail(Exception):
 
 
 class _NeedHost(_Fail):
-    """A brain's fetch of a host that is not on the user's list and that `Cockpit._free_hosts` did not allow for this turn (`Cockpit._unfree` says why: web
-    text shaped the turn, nobody began it, a paste or an attachment does not name the host, too many hosts, an approved answer): an ordinary failure, whose
-    text goes back to the brain. When only web text of earlier turns stops it (`Cockpit._stale`), that text goes and the line is asked again."""
+    """A brain's fetch of a private address that `Cockpit._free_hosts` did not allow for this turn (only the user's own turn that no web text shaped, and
+    `:net-allow HOST --lan`, reach one): an ordinary failure, whose text goes back to the brain. When only web text of earlier turns stops it
+    (`Cockpit._stale`), that text goes and the line is asked again. (A new public host is never refused: it is held, `Cockpit._unfree`.)"""
 
     def __init__(self, text, host):
         super().__init__(text)
@@ -1092,13 +1092,15 @@ class Cockpit:
             self._emit("error", text=f.text)
             return False
 
-    def _hold(self, actions, trust, why, talk=None):
-        """Nothing of `actions` runs: they are shown in full and wait for the user's :approve (the turn ends ok)."""
+    def _hold(self, actions, trust, why, talk=None, title=""):
+        """Nothing of `actions` runs: they are shown in full and wait for the user's :approve (the turn ends ok). `title`: what the window says when the
+        cause is no web text (a host nobody allowed)."""
         self._held = [(a, trust, self._brain) for a in actions]
         self._held_talk = talk      # the conversation whose answer this is; None for a button's
         self._held_see = self._see
         tools = self.runtime.tools()
-        q = self._ask_user("A web page read in this request may have shaped it." if "a page was fetched in this turn" in self._causes
+        q = self._ask_user(title if title and not self._causes
+                           else "A web page read in this request may have shaped it." if "a page was fetched in this turn" in self._causes
                            else f"Something from the web may have shaped it{f' ({self._causes[0]})' if self._causes else ''}.",
                            [Gate.brief(a, tools) for a in actions], "\n\n".join(Gate.describe(a, tools) for a in actions), [("Run it", ":approve"), ("Don't", ":no")])
         for text in Gate.held_events(actions, why, tools, CLEAR_WEB if self._clear_would_help() else ""):
@@ -1106,34 +1108,42 @@ class Cockpit:
 
     # ---- the network: an app's question and the typed lines -------------------------------------------------------------------------
     def _free_hosts(self, actions, name, approved=False):
-        """A brain's fetch of a host the user has not listed runs (the host is allowed to the end of this turn, public addresses only) when the turn
+        """A brain's fetch of a host the user has not listed runs (the host is allowed to the end of this turn, a private address too) when the turn
         is the user's own act (a line they typed, or a click in a window web text did not make), nothing below MODEL trust shaped it (the prompt, a page
         fetched, a web file read, a web-marked conversation), the user did not close the network and the URL passes the gate (no secret in it, the
         policy's hosts). A paste (a text of several lines) or an attachment may hold text the user did not write: only a host that text names is
         allowed. The hosts of one answer are allowed together, before the first of them runs: once a page is read the turn is web-shaped, and a host a
-        page chose is no host of the user's. A private address needs `:net-allow HOST --lan`. At most `NA.MAX_FREE` hosts. `approved`: the answer of
-        `:approve` frees none (it was held because web text shaped it, so no host was allowed for it). What is not allowed says why in `_unfree`."""
+        page chose is no host of the user's. At most `NA.MAX_FREE` hosts. Any other new public host is not refused: `_unfree` says why it was not allowed
+        and `_carry_out` holds the whole answer for the user's `:approve`, which comes back here with `approved`: the user saw the hosts, so they are allowed
+        for that run, public addresses only (a page's choice never reaches the machine's own network). A private address that was not allowed (a turn
+        web text shaped, a paste that does not name it, over the cap) is no hold: only `:net-allow HOST --lan` opens it."""
         a, self._unfree = self.access, {}
         if a is None or a.closed:
             return
-        hosts = []
-        for act in actions:
-            if act.kind == "fetch" and (host := NA.url_host(act.args["url"])) and not a.listed(host) and not a.unaskable(host) \
-                    and not self.gate.url_problem(act.args["url"]) and host not in hosts:
-                hosts.append(host)
+        hosts = list(dict.fromkeys(h for act in actions if act.kind == "fetch" and (h := NA.url_host(act.args["url"])) and NA.clean_host(h)[0] == h
+                                   and not self.gate.url_problem(act.args["url"])))
+        new = [h for h in hosts if not a.listed(h)]
+        not_own = "" if approved else self._not_own()
+        held, free = {}, new
         if approved:
-            self._unfree, hosts = dict.fromkeys(hosts, "an answer that was held, then approved, reaches no host nobody allowed"), []
-        elif why := self._not_own():
-            self._unfree, hosts = dict.fromkeys(hosts, why), []
+            free = [h for h in new if not a.unaskable(h)]
+        elif not_own:
+            held, free = dict.fromkeys(new, not_own), []
         else:
             paste = self._atts or "\n" in (self._typed or "")
             named = NA.named_hosts(self._typed or "") if paste else None
-            self._unfree = {h: "the user's text is a paste or has an attachment, and does not name it" for h in hosts if named is not None and h not in named}
-            hosts = [h for h in hosts if h not in self._unfree]
-            self._unfree.update({h: f"one answer reaches at most {NA.MAX_FREE} hosts nobody allowed" for h in hosts[NA.MAX_FREE:]})
-            hosts = hosts[:NA.MAX_FREE]
-        if hosts:
-            a.begin_once(hosts, gate_show(name)[:40])
+            held = {h: "the user's text is a paste or has an attachment, and does not name it" for h in new if named is not None and h not in named}
+            free = [h for h in new if h not in held]
+            held.update({h: f"one answer reaches at most {NA.MAX_FREE} hosts nobody allowed" for h in free[NA.MAX_FREE:]})
+            free = free[:NA.MAX_FREE]
+            a.lan_once([h for h in hosts if h not in new])      # a host the user listed reaches this machine's network too on their own turn
+        self._unfree = {h: why for h, why in held.items() if not a.unaskable(h)}
+        if free:
+            a.begin_once(free, gate_show(name)[:40], lan=not approved, by="approved" if approved else "own request")
+
+    def _unfree_why(self):
+        """What the held answer says it waits for: each new host and why nothing allowed it."""
+        return "; ".join(f"it would fetch {_clip(h, 60)}, which you have not allowed, and {why}" for h, why in self._unfree.items())
 
     def _not_own(self):
         """Why this turn is not one a brain may reach a new host on ("" when it is): no line was typed and no click came from a window web text did not
@@ -1774,6 +1784,13 @@ class Cockpit:
             return "the answer is empty: give a say or at least one action", False, reply
         try:
             self._free_hosts(reply.actions, brain.name)
+            if self._unfree:      # a new host nobody allowed on a turn that cannot allow it: the whole answer waits for the user, as any action web text shaped does
+                if self._stale():      # old web text is all that stops it: it goes and the line is asked again
+                    raise _Stale
+                self._hold(reply.actions, trust, self._unfree_why(), talk, "A host you have not allowed would be fetched.")
+                if talk is not None:
+                    talk.unfinished = UNFINISHED["held"]
+                return "", False, reply
             start, groups = 0, _groups(reply.actions)
             for n, group in enumerate(groups):
                 try:
@@ -2589,18 +2606,15 @@ class Cockpit:
             raise _Fail(f"fetch refused: {why}")
         if access is not None and not allowlist_only and not access.active:      # a typed curl that passed the checks is the user's own send: it turns the network on (for the session)
             self._emit("output", record=False, cmd="net", tokens=0, seconds=0, text=access.set_on(True))
-        if allowlist_only and access is not None and (host := NA.url_host(url)) and not access.listed(host):
-            why = access.unaskable(host)      # a private address: the user can allow it only with --lan
-            raise _NeedHost(f"fetch refused: {why}" if why else
-                            f"fetch refused: {host} is not on the user's list, and {self._unfree.get(host, 'it was not given to this request')}, so a host nobody allowed is "
-                            "not reached; answer with what you have and say what you could not fetch", host)
+        if allowlist_only and access is not None and (host := NA.url_host(url)) and not access.listed(host):      # a private address that nothing allowed for this turn
+            raise _NeedHost(f"fetch refused: {access.unaskable(host) or f'{host} is not on the list'}; answer with what you have and say what you could not fetch", host)
         self._res = Trust.WEB
         self._cause("a page was fetched in this turn")
         if allowlist_only:   # a brain's: the turn goes on after it, so say so (the spinner of a frontend must not look finished)
             self._status(f"fetching {_clip(url, 80)}", working=True, brain=self._brain)
         from .net import NetError
         try:
-            resp = self.net.fetch(url, allowlist_only=True) if allowlist_only else self.net.fetch(url)
+            resp = self.net.fetch(url, allowlist_only=True) if allowlist_only else self.net.fetch(url, private=True)      # a typed URL may be localhost or a LAN host
         except NetError as e:
             raise _Fail(f"fetch {url} failed: {e}") from None
         self._check_cancel()

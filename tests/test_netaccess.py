@@ -255,7 +255,7 @@ def test_a_kept_host_the_policy_now_refuses_is_not_used_but_stays_in_the_file(st
     assert access(st).net.allow == ("keep.com", "old.com")      # and under the old policy it is used again
 
 
-def test_once_is_for_one_turn_and_never_reaches_the_machines_network(st):
+def test_once_is_for_one_turn_and_reaches_the_machines_network_only_when_told(st):
     acc = access(st)
     assert not acc.active
     acc.begin_once(["wttr.in"], "claude")
@@ -264,6 +264,16 @@ def test_once_is_for_one_turn_and_never_reaches_the_machines_network(st):
     acc.end_once()
     assert not acc.active and acc.net.allow == () and not os.path.exists(path(st))
     acc.end_once()      # twice is nothing
+    acc.allow(["listed.com"])
+    acc.begin_once(["lan.local"], "claude", lan=True)      # the user's own turn that no web text shaped
+    acc.lan_once(["listed.com"])      # a host they listed reaches it on that turn too
+    assert acc.net.lan == ("lan.local", "listed.com") and "lan.local  this request only  (may reach this machine's network)" in acc.status()
+    acc.deny(["lan.local"])
+    assert acc.net.lan == ("listed.com",)
+    acc.end_once()
+    assert acc.net.lan == () and acc.net.allow == ("listed.com",)      # the turn's end takes it all back
+    acc.begin_once(["held.com"], by="approved")
+    assert acc.net.lan == () and "approved" in acc.status()      # an approved held answer reaches public addresses only
 
 
 def test_deny_takes_a_host_out_of_the_turn_that_has_it_too(st):
@@ -298,7 +308,7 @@ def test_status_says_what_is_on_where_it_came_from_and_what_changed(st):
                  "lan.com  this session  (may reach this machine's network)", "once.com  this request only", "allowed kept.com  by user, asked by claude", "allowed once.com  by own request, asked by claude"):
         assert part in text, part
     fresh = access(U.StateDir(os.path.join(st.path, "other")))
-    assert "not on yet" in fresh.status() and "none (a brain may reach a new public host on a request of yours)" in fresh.status()
+    assert "not on yet" in fresh.status() and "none (a brain may reach any host on a request of yours that no web text shaped, and asks you first on any other)" in fresh.status()
     fresh.set_on(False)
     assert "off for this session" in fresh.status()
     strict = access(U.StateDir(os.path.join(st.path, "s2")), policy=P.STRICT, flag=("only.com",), on=True)
@@ -351,9 +361,9 @@ def test_deny_forgets_a_kept_host_the_policy_refused_so_it_is_no_longer_listed_a
 def test_allow_says_what_is_in_force_not_what_the_line_asked(st):
     acc = access(st, flag=("flag.com",), on=True)
     [line] = acc.allow(["flag.com"])
-    assert "it may reach this machine's own network" in line and "public addresses only" not in line      # the flag gives it that already
+    assert "it may reach this machine's own network" in line and "on your own requests only" not in line      # the flag gives it that already
     [line] = acc.allow(["plain.com"])
-    assert "public addresses only" in line
+    assert "on your own requests only" in line
     acc.allow([".example.com"], lan=True)
     [line] = acc.allow(["a.example.com"])
     assert "it may reach this machine's own network" in line      # the wildcard that covers it has --lan

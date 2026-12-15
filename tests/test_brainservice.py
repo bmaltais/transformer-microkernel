@@ -62,7 +62,7 @@ class Web:
     def __init__(self, **pages):
         self.pages, self.allow, self.lan, self.hosts, self.hops, self.on_hop = pages, (), (), None, [], None
 
-    def fetch(self, url, allowlist_only=False, permit=None):
+    def fetch(self, url, allowlist_only=False, permit=None, private=False):
         for _ in range(4):
             host = NA.url_host(url)
             if permit is not None and (why := permit(host)):
