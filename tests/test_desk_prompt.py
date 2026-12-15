@@ -530,7 +530,7 @@ def test_a_file_pasted_or_dropped_into_an_apps_window_or_field_is_not_a_prompt_a
     desk_page(page, ui)
     w.desk.open("memo")
     page.wait("document.querySelector('.tmk-app input[type=text]')", what="the app's field")
-    chips = lambda: page.eval("document.querySelectorAll('.tmk-chips .chip').length")      # noqa: E731
+    chips = lambda: page.eval("document.querySelectorAll('.tmk-chips .chip').length")
     paste = "(sel) => { const dt = new DataTransfer(); dt.items.add(new File(['x'], 'a.txt', {type: 'text/plain'})); const t = sel ? document.querySelector(sel) : document.body; t.focus && t.focus(); t.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true})); }"
     drop = "(sel) => { const dt = new DataTransfer(); dt.items.add(new File(['x'], 'd.txt', {type: 'text/plain'})); const t = sel ? document.querySelector(sel) : document.body; const e = new DragEvent('drop', {dataTransfer: dt, bubbles: true, cancelable: true}); t.dispatchEvent(e); return e.defaultPrevented; }"
     for sel in (".tmk-app input[type=text]", ".tmk-app .blocks", ".tmk-app"):      # the app's own field, its blocks, its window
