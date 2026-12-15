@@ -106,7 +106,6 @@ RETRIES, RETRY = 5, 0.5     # an app with no clock whose first reads were droppe
 FAILS_MAX = 5               # failures whose `failed` handler asked again (by itself): the next one only shows the error, so that no retry loop spins; only a reply or the user's own event starts the count again
 READS_MAX = 32              # quiet reads that one event, tick or answer may lead to, with those their answers ask for
 STOPPED = "stopped by the user"
-FIRST_DRAW = 2.0            # seconds the face of a test window has to be measured the first time (its iframe loads, then reports) before a brain reads it
 PRESS_WAIT = 2.0            # seconds the page has to carry out one press of a brain's `use` (the face's calls and sets with it must be there by then)
 PRESS_CALLS = 8             # calls and sets one press lets through
 TEST_TITLE = " (test)"      # what a test window's title says after the app's own, so the person can tell it from their window
@@ -991,9 +990,14 @@ class Desktop:
         frame, trust, _ = shown
         return report, frame, trust
 
-    def _test_window(self, name, trust, pause):
-        """(window, `_Using`, first effects) of a new test window of `name`, in the table; None when the app's saved files cannot be read now (the caller waits outside the lock and asks again).
-        ValueError says why there is none."""
+    @contextlib.contextmanager
+    def using(self, name, trust, pause):
+        """A test window of the app `name` for a brain's `use` (`_Using`): a second instance of it, with a copy of the state of the person's window (of its saved files when that is closed or still loading),
+        drawn by the pages like any window and titled "NAME (test)". Until the block ends all it asks beyond a quiet read is named, not made; nothing of it is saved, the person's window is not touched and takes
+        its input as ever, and the window closes at the end whatever came of the use. ValueError says why there is none (no such app, one made already, no room, files that cannot be read now)."""
+        end = time.monotonic() + DRAW_WAIT
+        while ((x := self._named(name)) is None or x.loading) and self._saved(name) is None and time.monotonic() < end:      # (the files are held by the state writer, a run or a build: a moment outside the sync lock, which a load of the person's window needs to finish)
+            pause(0.05)
         with self._sync_lock:
             if (entry := self.ui.apps().get(name)) is None:
                 raise ValueError(f"there is no installed app called {name}")
@@ -1007,7 +1011,7 @@ class Desktop:
                 files, low = live.inst.keep()
                 saved = {k: (t, low) for k, t in files.items()}
             elif (saved := self._saved(name)) is None:
-                return None
+                raise ValueError(f"the saved state of {name} cannot be read now (a run or a build has the files): try again in a moment")
             w = _Win("app", name, A.Instance(name, entry.definition, self._clock, trust=Trust.WEB if entry.web else Trust.LOCAL))
             w.test = True
             w.using = use = _Using(self, w, trust, pause)
@@ -1020,28 +1024,13 @@ class Desktop:
                 self._n += 1
                 w.id = f"w{self._n}"
                 self._wins[w.id] = w
-        return w, use, effects
-
-    @contextlib.contextmanager
-    def using(self, name, trust, pause):
-        """A test window of the app `name` for a brain's `use` (`_Using`): a second instance of it, with a copy of the state of the person's window (of its saved files when that is closed or still loading),
-        drawn by the pages like any window and titled "NAME (test)". Until the block ends all it asks beyond a quiet read is named, not made; nothing of it is saved, the person's window is not touched and takes
-        its input as ever, and the window closes at the end whatever came of the use. ValueError says why there is none (no such app, one made already, no room, files that cannot be read now)."""
-        end = time.monotonic() + DRAW_WAIT
-        while (made := self._test_window(name, trust, pause)) is None:      # (the files are held by the state writer, a run or a build: a moment outside the lock, so a load that waits for it goes on)
-            if time.monotonic() > end:
-                raise ValueError(f"the saved state of {name} cannot be read now (a run or a build has the files): try again in a moment")
-            pause(0.05)
-        w, use, effects = made
         try:
             self._apply(w, effects, True, named=use.named)      # the app's first reads, with the sync lock let go
             frame, low, _ = self._view(w)
             w.sent, w.mark = (frame["rev"], frame.get("face", {}).get("stamp", "")), _mark(low)
             self._wake.set()
             self._announce(w)
-            end = time.monotonic() + FIRST_DRAW * bool(self._draws and frame.get("face"))
-            while self.seen(w)[0] is None and time.monotonic() < end:      # (the page measures a face a moment after it opens: what the brain reads first is that, not an empty face)
-                pause(0.05)
+            frame.get("face") and use._until(lambda: self.seen(w)[0], pause)      # (its page measures a face a moment after it opens: the brain's first read is that, not an empty face)
             yield use
         finally:
             self._close(w)

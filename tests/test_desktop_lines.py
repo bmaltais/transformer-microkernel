@@ -144,7 +144,7 @@ def test_the_steps_behind_a_held_line_run_when_the_line_is_approved_and_ran_once
     assert inst.state["n"] == 0
     w.desk.approved(held, ["rm x"])
     assert _until(lambda: inst.state["note"] == "done") and inst.state["n"] == 1
-    assert w.frames(wid)[-1]["frame"]["blocks"][1]["text"] == "done" and len(w.frames(wid)) > sent      # the page is sent the frame after them
+    assert _until(lambda: w.frames(wid)[-1]["frame"]["blocks"][1]["text"] == "done") and len(w.frames(wid)) > sent      # the page is sent the frame after them (a moment after the state changes)
     w.desk.approved(held, ["rm x"])
     time.sleep(0.2)
     assert inst.state["n"] == 1
