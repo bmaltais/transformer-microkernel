@@ -1,0 +1,58 @@
+# The host boundary
+
+tmk-os is the kernel, its layers and its files. The Python host around it is a small, fixed list of
+services. Behaviour goes into the OS. The host does not grow to hold it.
+
+`host-budget.toml` records the line count of `tmk/**/*.py`, the service of each file, and every raise.
+`tests/test_host_budget.py` runs in the fast suite and fails when the host grows past it.
+
+## The services
+
+Like a syscall table: a short list that changes rarely, each row with a reason to sit outside the OS.
+
+| Service | Covers | Why it is host |
+|---|---|---|
+| `draw` | Painting frames and pages: the terminal UI, the web page, theme colours | Per-frame work, far under the felt limit |
+| `input` | Keys, clicks, the prompt, the clipboard, console and SSH sessions | Per-key work; the OS cannot read a device |
+| `gate` | The gate, the vault, policy and origin checks | Must sit outside the code it guards; undo cannot recall data that has left |
+| `brain` | Transport to brains: calls, limits, cancel | A deterministic engine cannot block on I/O |
+| `net` | Transport to the net: listed hosts, GET, size and time limits, peers | Same; and the gate judges every request |
+| `files` | Durable file and blob I/O: the state dir, layers, the file system the kernel mounts | The disk is outside the engine |
+| `clock` | Time and timers | Time is not deterministic |
+| `engine` | Run and build the weights, refresh, splice, POST, the undo journal | The floor: the original system must always start |
+
+A file in `[files]` of the toml either names one of these services or `moving:N`. `moving:N` marks code
+that is on its way into the OS at planned move N (N orders the moves). It is a debt, not a service.
+
+## Where things live
+
+- **OS data** is files the person and the OS own (`/etc/model` exists; look, keys and app state follow).
+  The host reads them through a thin seam and does not interpret more than it must.
+- **OS behaviour** is kernel code, grown tools and layers. When one needs a service, it asks the host by
+  printing a request line that the gate judges. The answer comes back as a file and an event. (Planned:
+  `@open`, `@ask`, `@run`, `@fetch`.)
+
+## Stays host on purpose
+
+- The gate, vault, policy and origin checks: they must be outside what they guard.
+- Transport to brains and the net: a deterministic engine cannot wait on a socket.
+- Drawing and input: they run per frame and per key.
+- Engine run and build, refresh, splice, POST, the undo journal and durability: the original system must
+  always start, even if every layer is broken.
+- The clock.
+
+## The felt limit
+
+A click or a key answers within about 100 ms. Below that, OS-level slowness is accepted: a kernel
+builtin that costs a few milliseconds is better than host code that does the same job. Speed comes from
+general engine and kernel mechanisms (zeroing statics at load, a hashed name lookup, faster tools). It
+never comes from a feature's own host code.
+
+## Changing the list or the budget
+
+- A new service, or a raise of `lines`, changes this file and `host-budget.toml` in the same PR. A raise
+  is a `[[raise]]` entry: date, PR, lines added, service, and a why of at least 30 characters.
+- A PR that touches the host states its host line delta and the OS route it considered (a grown tool, a
+  layer, a file, a kernel builtin) and why that route did not work.
+- When a PR shrinks the host by more than the slack, it lowers `lines` too. The test fails otherwise, so
+  freed room is not spent quietly.
