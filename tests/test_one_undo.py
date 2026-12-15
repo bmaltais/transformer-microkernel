@@ -241,7 +241,7 @@ def _fake_open(bad):
     (the marker) is what a real open does with it: code/ is rebuilt from the journal and the marker goes."""
     def _open(self):
         path = os.path.join(self.state.code_dir, "ext_tools.json")
-        journal = load(path) if os.path.exists(path) else []
+        journal = self._read_journal(path)      # (as the real open reads it: a damaged journal is rebuilt)
         self.opened.append([e.get("name") or e.get("path") for e in journal])
         if any(e.get("name") in bad for e in journal):
             raise RuntimeError("the engine stopped while it booted")
@@ -339,3 +339,70 @@ def test_a_history_of_93_with_tool_changes_only_loads_and_takes_layer_changes_to
     restart()
     h = H.of(st, ABI)
     assert [(c["n"], c["layer"]) for c in h.changes()] == [(1, ""), (2, "ui.tmk")] and h.plan()[0][0]["n"] == 2
+
+
+
+# ------------------------------------------------------------------ review of #123
+def test_a_fallback_with_no_history_records_the_newest_tools_so_undo_brings_them_back(tmp_path, monkeypatch):
+    ok, broken = tool("ok"), tool("broken")
+    st = _state_with(tmp_path, [ok], [ok, broken])
+    os.remove(os.path.join(st.path, H.NAME))                       # missing (or set aside, or #93-era): no head to go back from
+    rt = _start(st, monkeypatch, {"broken"})
+    try:
+        journal = os.path.join(st.code_dir, "ext_tools.json")
+        assert load(journal) == [] and load(journal + ".failed") == [ok, broken]
+        last = rt.history.changes()[-1]
+        assert last["why"].startswith("the newest tools did not start") and rt.history.restore(rt._journal(), last["n"])[1] == [ok, broken]
+    finally:
+        rt._release()
+
+
+def test_a_transient_error_at_the_start_is_raised_and_nothing_is_walked_back(tmp_path, monkeypatch):
+    broken = tool("broken")
+    st = _state_with(tmp_path, [broken])
+    monkeypatch.setattr(RT.Runtime, "_open", lambda self: (_ for _ in ()).throw(OSError(28, "no space left")))
+    restart()
+    with pytest.raises(OSError):
+        RT.Runtime(st.path)
+    assert load(os.path.join(st.code_dir, "ext_tools.json")) == [broken] and not os.path.exists(os.path.join(st.code_dir, "ext_tools.json.failed"))
+
+
+def test_a_layer_change_left_pending_while_its_file_could_not_be_read_is_settled_when_the_layer_loads(world, monkeypatch):
+    st, _, ui, _ = world
+    ui.put_app("a1", APP, "user")
+    with monkeypatch.context() as m:
+        _kill_at(m, ui, "before")
+        with pytest.raises(Killed):
+            ui.put_app("a2", APP, "user")
+    restart()
+    with monkeypatch.context() as m:
+        m.setattr(H, "read_payload", lambda state, name: False)      # the layer file cannot be read when history.tmk loads
+        assert H.of(st, ABI)._doc["pending"] is not None
+    again = U.UILayer(st, ABI)
+    h = H.of(st, ABI)
+    assert h._doc["pending"] is None and [c["n"] for c in h.changes()] == [1] and set(again.apps()) == {"a1"}
+
+
+def test_a_damaged_tool_journal_is_rebuilt_from_the_history_or_empty(tmp_path, monkeypatch):
+    ok = tool("ok")
+    st = _state_with(tmp_path, [ok])
+    h = H.History(st, ABI)
+    h._doc["entries"][H.digest(ok)] = json.dumps(H.bare(ok))      # the text of the head is kept (it is when the head went back to entries that left)
+    h._file.save(h._doc)
+    journal = os.path.join(st.code_dir, "ext_tools.json")
+    with open(journal, "w") as f:
+        f.write("{not json")
+    restart()
+    rt = _start(st, monkeypatch, set())
+    try:
+        assert load(journal) == [ok] and os.path.exists(journal + ".corrupt") and any("tool journal was damaged" in n for n in rt.notes)
+    finally:
+        rt._release()
+    with open(journal, "w") as f:
+        f.write("{not json")
+    os.remove(os.path.join(st.path, H.NAME))
+    rt = _start(st, monkeypatch, set())
+    try:
+        assert load(journal) == []
+    finally:
+        rt._release()

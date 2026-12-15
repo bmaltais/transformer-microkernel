@@ -181,6 +181,11 @@ class LiveLayer:
         self._doc, self._load_note = self._file.load()
         if "rejected" in self._load_note:
             self._last_good()
+        if os.path.exists(os.path.join(self._file.state.path, H.NAME)):
+            h = H.of(self._file.state, self._file.abi)
+            with h.lock:
+                if h._doc["pending"]:
+                    h.settle_layer()      # a layer change left pending while its file could not be read is settled now
         self._stamp = self._stat()
         self.generation += 1
         self._reindex()

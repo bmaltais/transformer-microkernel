@@ -296,7 +296,7 @@ class Runtime:
         elif not os.path.exists(st.kernel_dir):
             shutil.copytree(os.path.join(ROOT, "kernel"), st.kernel_dir)
         journal = os.path.join(st.code_dir, "ext_tools.json")
-        live = LiveKernel(st.kernel_dir, st.code_dir, generation=len(_read_json(journal)) if os.path.exists(journal) else 0)
+        live = LiveKernel(st.kernel_dir, st.code_dir, generation=len(self._read_journal(journal)))
         self.live = live
         self.shell = EvolvingShell(live, NoProposer(), os.path.join(st.path, "evolution.jsonl"), workers=0, threads=self.threads,
                                    auto_optimize=False, state_dir=st, base_dir=BUILD,
@@ -348,11 +348,15 @@ class Runtime:
         try:
             self._open()
             return None
+        except (OSError, MemoryError):      # transient (a full disk, no memory): the state is not to blame, nothing is walked back
+            raise
         except Exception as e:  # noqa: BLE001 - whatever stops the newest state from opening: the start goes on with an older one
             first = e
         st, path = self.state, os.path.join(self.state.code_dir, "ext_tools.json")
         self._kill_partial()
-        newest = _read_json(path) if os.path.exists(path) else []
+        newest = self._read_journal(path)
+        if os.path.exists(path):
+            shutil.copyfile(path, path + ".failed")      # the newest journal as it was, whatever happens to the history
         h = History(st, L.compute_base_abi_hash(KERNEL_TXT))
         tries = []
         c = next((c for c in reversed(h.changes()) if not c["undone"] and not c["layer"]), None)
@@ -377,11 +381,38 @@ class Runtime:
     def _reset_tools(self, entries):
         """code/ is to be rebuilt from the Base ROM and these journal entries at the next open: the journal written, the splicing marker set."""
         st = self.state
-        L.atomic_write(os.path.join(st.code_dir, "ext_tools.json"), json.dumps(entries).encode())
-        with open(st.marker, "w") as f:
+        with open(st.marker, "w") as f:      # the marker first: a kill after it rebuilds code/ from whichever journal is there
             f.write("splicing\n")
             f.flush()
             os.fsync(f.fileno())
+        fd = os.open(os.path.dirname(st.marker) or ".", os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        L.atomic_write(os.path.join(st.code_dir, "ext_tools.json"), json.dumps(entries).encode())
+
+    def _read_journal(self, path):
+        """The tool journal at path ([] when there is none). A damaged one is set aside (.corrupt) and rebuilt from the head history.tmk keeps,
+        when it has the text of every entry, else []; code/ is rebuilt from it at the next open (the splicing marker)."""
+        if not os.path.exists(path):
+            return []
+        try:
+            got = _read_json(path)
+            if isinstance(got, list):
+                return got
+        except ValueError:      # (json and utf-8 errors)
+            pass
+        h = History(self.state, L.compute_base_abi_hash(KERNEL_TXT))
+        head = h._doc["head"]
+        entries = (h.entries(head, []) if head else None) or []
+        shutil.copyfile(path, path + ".corrupt")
+        if path == os.path.join(self.state.code_dir, "ext_tools.json"):
+            self._reset_tools(entries)
+        else:
+            L.atomic_write(path, json.dumps(entries).encode())
+        self._note(f"the tool journal was damaged (kept as {os.path.basename(path)}.corrupt): rebuilt with {len(entries)} entries from history.tmk")
+        return entries
 
     def _kill_partial(self):
         if self.shell is not None:
@@ -430,7 +461,7 @@ class Runtime:
 
     def _journal(self):
         p = os.path.join(self.live.out_dir, "ext_tools.json")
-        return _read_json(p) if os.path.exists(p) else []
+        return self._read_journal(p)
 
     def _publish_kernel(self):
         """What stats(), commands() and tools() report about the weights now (after open and after a splice)."""
@@ -939,7 +970,7 @@ class Runtime:
         layers that were taken back. On a failure, `text` says what was taken back before it."""
         with self._op("undo"):
             self.history.record(self._journal(), "host", "the tools changed outside the history")      # a change nobody recorded is the newest: it is never swept away
-        steps, why = self.history.plan(n, layers)
+            steps, why = self.history.plan(n, layers)      # planned under the same op: no change slips in between
         out = {"ok": True, "error": why, "text": "", "edits": [], "layers": []}
         if steps is None:
             return {**out, "ok": False}

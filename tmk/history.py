@@ -258,6 +258,8 @@ class History:
                 if done and (c := p.get("change")):
                     say = f"{', '.join(c['tools'])}: change {c['n']} was installed but the program stopped before it was finished; :undo takes it back"
                 self.finish(done, save=False)
+            if d["head"] is None and left:
+                d["head"] = [digest(e) for e in left]      # no history (missing, set aside, #93-era): the fallback is still a change :undo takes back
             if d["head"] is None:
                 d["head"] = [digest(e) for e in journal]      # a new history starts from the tools there are
             else:
@@ -380,6 +382,11 @@ class History:
     @staticmethod
     def _layer_of(p):
         return p["change"]["layer"] if "change" in p else p.get("layer", "")
+
+    def settle_layer(self):
+        """Settle a layer change a kill cut short, now that the layer file may be readable again (a live layer calls it after its load)."""
+        with self.lock:
+            return self._settle_layer()
 
     def _settle_layer(self):
         """A layer change a kill cut short: done when the layer file is what it leads to, else it never happened. What to tell the user, or ""."""

@@ -787,6 +787,8 @@ so `:undo` brings them back. When nothing opens, the newest journal is put back 
 `reflex.tmk` (a `:forget` erases every copy), `trace.tmk` (no copy), `net.tmk` (`:net-deny` is its undo), `policy.tmk` and `security.tmk` (an undo must never
 loosen a limit) and `user-fs.tmk` (the user's files).
 
+A history.tmk of before #85 is upgraded in place (`_upgrade`): its tool changes stay, but the per-change undo points ui.tmk and style.tmk kept in their own rollback slots are dropped, so changes made before the upgrade cannot be undone one by one. A second write while a change is still pending is refused ("another change is under way") rather than queued. A start that fails keeps the newest tool journal as `code/ext_tools.json.failed`; a transient OSError or MemoryError is raised as is and nothing is walked back; a damaged `ext_tools.json` is kept as `.corrupt` and rebuilt from the head history.tmk keeps when it has the text, else empty.
+
 `swap_tools` accepts a name or a persisted path that the current journal already holds twice (the first splice of a name and the last persist
 of a path win, so the kernel behaves the same) and refuses a new repeat. Its last step, rotating the old journal into `slots/`, is best
 effort. A Runtime deletes the `cache/shadow-*` copies a killed process left when it opens its state dir (it holds the lock).
