@@ -355,15 +355,15 @@ def test_a_typed_line_that_meets_a_running_turn_waits_for_it_and_runs_after_it(m
     assert box["done"]["ok"] and rt.calls == ["echo one", "echo two"] and not ck._lines
 
 
-@pytest.mark.parametrize("line", [":undo", ":undo 2", ":undo-ui", ":component undo", ":skill undo"])
+@pytest.mark.parametrize("line", [":undo", ":undo 2", ":undo-ui", ":component undo", ":skill undo", ":devolve", ":devolve tool", ":forget 3"])
 def test_an_undo_line_is_refused_at_once_while_a_turn_waits_or_runs_and_never_waits(mk, line):
     """It would take back that turn's change, not the one the person saw: Busy at once, and the frontend keeps the line."""
     brain = Waiting("b", [reply(say="ok")])
     ck, rt = mk(brain)
     assert not ck.beside_problem(line)       # no turn: it runs (or says why it cannot), it is not refused for a turn
     turn = parked(ck, brain)
-    assert ck.beside_problem(line) == C.UNDO_BUSY == "a turn is running: :undo would take back its change, not the one you saw"
-    with pytest.raises(C.Busy, match="^a turn is running: :undo would take back its change, not the one you saw$"):
+    assert ck.beside_problem(line) == C.UNDO_BUSY == "a turn is running: this line would act on that turn's change, not the one you saw"
+    with pytest.raises(C.Busy, match="^a turn is running: this line would act on that turn's change, not the one you saw$"):
         ck.submit(line)
     assert not ck._lines and rt.calls == []
     waiting, _box = waits(ck, "cd /new")      # and with a line waiting before it, it is still refused (a turn is about to run)
@@ -373,6 +373,63 @@ def test_an_undo_line_is_refused_at_once_while_a_turn_waits_or_runs_and_never_wa
     waiting.join(LIMIT)
     brain.go.set()
     turn.end()
+
+
+def test_a_forget_of_words_waits_and_only_a_forget_of_an_id_is_an_undo_line(mk):
+    brain = Waiting("b", [reply(say="ok")])
+    ck, _rt = mk(brain)
+    turn = parked(ck, brain)
+    assert ck.beside_problem(":forget some words") == "" and ck.beside_problem(":forget 3 4") == "" and ck.beside_problem(":forget 3") == C.UNDO_BUSY
+    ck.cancel()
+    brain.go.set()
+    turn.end()
+
+
+def test_the_first_waiting_line_sleeps_through_the_wait_for_a_brain_and_does_not_spin_and_a_click_is_not_refused_for_it(mk):
+    """It was refused beside the turn, and the refusal woke it: it tried again with no sleep until the brain answered (all of a CPU, the turn lock held most of the time)."""
+    brain = Waiting("b", [reply(say="ok")])
+    ck, rt = mk(brain)
+    turn = parked(ck, brain)
+    tries = []
+    real = ck._beside_why_typed
+    ck._beside_why_typed = lambda *a: (tries.append(a[0]), real(*a))[1]
+    thread, box = waits(ck, LINE)      # it needs a brain: refused beside the turn
+    time.sleep(0.2)      # (less than a sleep of the line: it does not look again meanwhile)
+    for _ in range(20):      # a click that may run beside is never refused for the line that waits
+        assert ck.app_event("run", "ls", Trust.MODEL, "tally")["ok"]
+    time.sleep(0.8)
+    assert 1 <= len([t for t in tries if t == LINE]) <= 3, len(tries)      # (the first look, and one each 0.5 s)
+    assert thread.is_alive() and rt.calls == ["ls"] * 20
+    ck.cancel()
+    thread.join(LIMIT)
+    assert box["done"] is None
+    brain.go.set()
+    turn.end()
+
+
+def test_a_waiting_line_says_what_it_waits_on_and_stop_that_dropped_only_lines_says_it_did_something(mk):
+    ck, rt = mk()
+    ck._turn_lock.acquire()      # a long commit: the lock is held and no turn runs
+    try:
+        thread, box = waits(ck, "ls")
+        assert [t for t in texts(ck, "status") if t.startswith("waiting: ")][-1].startswith("waiting: ls runs when the save or sleep pass that holds the files ends")
+        second, _box = waits(ck, "pwd")
+        assert [t for t in texts(ck, "status") if t.startswith("waiting: ")][-1].startswith("waiting: pwd runs after the 1 line before it")
+        assert not ck._running and ck.cancel() is True      # nothing ran, and Stop took two lines out
+    finally:
+        ck._turn_lock.release()
+    thread.join(LIMIT)
+    second.join(LIMIT)
+    assert box["done"] is None and rt.calls == [] and ck.cancel() is False
+
+
+def test_a_line_that_was_sent_before_a_stop_and_reaches_the_cockpit_after_it_is_dropped(mk):
+    ck, rt = mk()
+    since = ck.stops      # what a frontend reads when the person sends the line
+    assert ck.cancel() is False and ck.stops == since + 1      # Stop, with nothing to stop
+    assert ck.submit("ls", since=since) is None and rt.calls == [] and not ck._lines
+    assert any("dropped 1 waiting line" in t for t in texts(ck, "status"))
+    assert ck.submit("ls", since=ck.stops)["ok"] and ck.submit("pwd")["ok"] and rt.calls == ["ls", "pwd"]
 
 
 def test_stop_drops_every_waiting_line_and_none_of_them_runs_after_it(mk):
@@ -761,7 +818,7 @@ def test_two_threads_race_for_the_lock_while_a_turn_waits_and_every_line_runs_on
 
 
 # ---- the list of fields -----------------------------------------------------------------------------------------------------------------
-SHARED = {"_epoch", "bar_on", "_beside_on", "_brain_calls", "_closed", "_held", "_held_named", "_held_see", "_held_talk", "_history", "_hits", "_idle", "_last_ui", "_net_q", "_qid", "_qlines", "_qseq", "_running", "_seq", "_talks", "_trace_timer",
+SHARED = {"_epoch", "_stops", "bar_on", "_beside_on", "_brain_calls", "_closed", "_held", "_held_named", "_held_see", "_held_talk", "_history", "_hits", "_idle", "_last_ui", "_net_q", "_qid", "_qlines", "_qseq", "_running", "_seq", "_talks", "_trace_timer",
           "_ui_n", "_parked", "_turn_n"}      # what the cockpit keeps across turns: a line beside may leave it as it finds it (it never touches the held list or the question) or it is the turn's own to change
 
 

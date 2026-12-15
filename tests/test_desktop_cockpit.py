@@ -255,6 +255,29 @@ def test_a_card_that_a_turn_of_no_click_drew_gives_no_own_turn_when_it_is_clicke
     assert seen[-1] == ("echo rolled", False)
 
 
+def test_a_pinned_ui_that_the_users_own_act_opened_gives_an_own_turn_when_clicked_and_one_that_nothing_of_theirs_opened_does_not(world):
+    """`Desktop.open(own=...)`: the window of a pin is the user's when they opened it (a typed line, a launcher or a key, a click in a window); a pin that a brain or the start opened is not."""
+    card = {"title": "T", "blocks": [{"type": "button", "label": "R", "on_click": {"run": "echo rolled"}}]}
+    w = world(FakeBrain("b", [reply({"kind": "ui", "payload": card}, say="drawn")]))
+    w.svc = w.ck.brain_service = FakeService()
+    w.svc.calls = 0
+    seen = own_turns(w)
+    ui = w.ck._emit_ui(card)["ui"]
+    w.ck.pin(ui, "roll")
+    mine, theirs = w.desk.open("pin:roll", own=True), None
+    w.ck.ui_event(w.desk._wins[mine].uid, 0)
+    assert seen[-1] == ("echo rolled", True)
+    w.desk.close(mine)
+    theirs = w.desk.open("pin:roll")      # (the start, a brain, a callback)
+    w.ck.ui_event(w.desk._wins[theirs].uid, 0)
+    assert seen[-1] == ("echo rolled", False)
+    w.desk.close(theirs)
+    w.ck.submit(":app pin:roll")      # a typed line
+    wid = next(x["win"] for x in w.desk.snapshot()["windows"] if x["name"] == "pin:roll")
+    w.ck.ui_event(w.desk._wins[wid].uid, 0)
+    assert seen[-1] == ("echo rolled", True)
+
+
 def test_the_settings_button_that_asks_the_brain_for_a_style_changes_the_style_and_nobody_is_told_to_type(world):
     """The owner's Settings app (2026-12-15): a LOCAL app whose handler sets its own field and asks the brain; the brain answers a `style` action."""
     brain = FakeBrain("b", [reply({"kind": "style", "set": {"theme": "auto"}}, say="Switching tmk-os to the auto theme")])

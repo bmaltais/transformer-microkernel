@@ -487,14 +487,16 @@ class Desktop:
                 "trust": _mark(trust), "frame": frame}
 
     # ---- windows ----------------------------------------------------------------------------------------------------------------
-    def open(self, name, install=True, focus=False):
+    def open(self, name, install=True, focus=False, own=False):
         """The id of the window of `name` (an app; `pin:NAME`; `ui:u12` for a drawn UI), opened now or already open. An app that ships with
         tmk-os and is not installed is installed first, by "host", with its suggested key when that key is free and the user has not mapped
         it; only the user's own lines and the chrome do that (`install=False` for an app, a brain on a line the user did not type, a callback).
         The entry is read, the window made and put in the table in one step under the sync lock: a change of ui.tmk that syncs meanwhile comes
         before it (the window is made from it) or after (it is carried into the window), and two opens of one app make one window. `focus`: the user's own
         act (a typed line, or a click in a window) asks for it, so the `open` message says the window comes to the front and takes the keys (as one opened from the launcher does); a brain, a
-        trigger or a callback never says it; `Cockpit._open_app` says it for a window that is open already, and the page says its desktop again after it raised one (`Desktop.front`)."""
+        trigger or a callback never says it; `Cockpit._open_app` says it for a window that is open already, and the page says its desktop again after it raised one (`Desktop.front`).
+        `own`: the user's own act opened it (a typed line, a click of the launcher, a key or a click in a window), so a click in a pinned UI that it opens is the user's own act too (`Cockpit.ui_card`);
+        a pin that a brain, a trigger, the start or a callback opened is not."""
         if not isinstance(name, str):
             raise ValueError("open needs the name of an app")  # noqa: TRY004 - a ValueError is the sentence for the user
         effects = ()
@@ -503,7 +505,7 @@ class Desktop:
             new = win is None
             if new:
                 self._room(name)
-                win, effects = self._card(name) if name.startswith(("pin:", "ui:")) else self._app(name, install)
+                win, effects = self._card(name, own) if name.startswith(("pin:", "ui:")) else self._app(name, install)
                 with self._lock:
                     if self._closed:
                         raise ValueError("the desktop is closed")
@@ -580,8 +582,8 @@ class Desktop:
         defn = A.bundled()[name]
         self.ui.put_app(name, defn, "host", key=defn.get("key"))
 
-    def _card(self, ref):
-        uid, payload, trust = self.cockpit.ui_card(ref)
+    def _card(self, ref, own=False):
+        uid, payload, trust = self.cockpit.ui_card(ref, own)
         return _Win("card", ref, uid=uid, payload=payload, trust=trust), ()
 
     def _card_frame(self, w):
@@ -974,7 +976,7 @@ class Desktop:
                 self._request(w, fx)
             elif fx.kind == "open":
                 try:
-                    self.open(fx.text, install=False)
+                    self.open(fx.text, install=False, own=own)      # (an app's own click opens a pin that is the user's too)
                 except ValueError as e:
                     self._note(f"{w.name}: {e}")
             elif fx.kind == "close":      # what the app asked before is still its own: the last turn's guard closes the window once it passes

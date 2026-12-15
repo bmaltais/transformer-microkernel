@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import functools
 import hashlib
 import hmac
 import json
@@ -682,7 +683,8 @@ class _Handler(BaseHTTPRequestHandler):
             if not (n is None or isinstance(n, int) and not isinstance(n, bool)):
                 raise HTTPError(400, "q and window must be numbers.")
         # a typed line says which question its page shows; a page that says none is a page that shows none (0), so it decides nothing that was asked since
-        self.ui.start_turn(self.ui.cockpit.submit, line, _attachments(body.get("attachments")), ask or 0, *(() if window is None else (window,)))
+        cockpit = self.ui.cockpit
+        self.ui.start_turn(functools.partial(cockpit.submit, since=cockpit.stops), line, _attachments(body.get("attachments")), ask or 0, *(() if window is None else (window,)))      # (a Stop that comes before the thread appends the line drops it)
         self._json({"started": True}, 202)
 
     api_submit.method = "POST"
@@ -762,7 +764,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def api_desk_open(self, body):
         desk = self._desk()
-        self._json({"win": self._guard(desk.open, self._word(body, "name", _APP, "an app name, pin:NAME or ui:ID"))})
+        self._json({"win": self._guard(functools.partial(desk.open, own=True), self._word(body, "name", _APP, "an app name, pin:NAME or ui:ID"))})      # (the launcher: the user's click)
 
     api_desk_open.method = "POST"
 

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import itertools
 import os
 import re
@@ -938,7 +939,7 @@ class Tui(App):
         self.pics = found
         if self.panel and self.panel != "trace" and self.size.width < WIDE:   # the panel covers the transcript: make room for the answer; the trace stays: it is what the user came to watch
             self.run_worker(self.close_panel())
-        self.start(self.cockpit.submit, line, found, self.shown_question(), status="thinking", line=line)
+        self.start(functools.partial(self.cockpit.submit, since=self.cockpit.stops), line, found, self.shown_question(), status="thinking", line=line)      # (a Stop that comes before the thread appends the line drops it)
 
     # -- ui callbacks of the transcript and the canvas: each fires on a turn thread like a typed line (a window's go through its Pane)
 

@@ -326,18 +326,18 @@ class _Waiter:
         self.dropped = False
 
 
-UNDO_BUSY = "a turn is running: :undo would take back its change, not the one you saw"
+UNDO_BUSY = "a turn is running: this line would act on that turn's change, not the one you saw"
 LINE_WAIT = 0.5      # seconds a waiting typed line sleeps at most between two looks (every change of a turn wakes it: this only covers one that went unseen)
 
 
 def _undoes(line, atts):
-    """True for a typed line that takes back the last change: `:undo`, `:undo-ui`, `:component undo`, `:skill undo`. Such a line never waits for a turn: it would take back
-    that turn's change, not the one the person saw when they typed it."""
+    """True for a typed line that takes back or puts back the last change: `:undo`, `:undo-ui`, `:component undo`, `:skill undo`, `:devolve`, and `:forget ID` (an id is the number that a listing
+    showed). Such a line never waits for a turn: it would act on that turn's change, not the one the person saw when they typed it."""
     text = sanitize(line).strip()
     if atts or "\n" in text or not text.startswith(":"):
         return False
     name, *args = text[1:].split() or [""]
-    return name in ("undo", "undo-ui") or (name in ("component", "skill") and args[:1] == ["undo"])
+    return name in ("undo", "undo-ui", "devolve") or (name in ("component", "skill") and args[:1] == ["undo"]) or (name == "forget" and len(args) == 1 and args[0].isdigit())
 
 
 def _waiting_for_a_brain(why):
@@ -540,6 +540,7 @@ class Cockpit:
         self._lines = deque()                  # the typed lines that wait for their turn, first come first served (`submit`); under `_admit`. Each waits on the thread that brought it
         self._changed = threading.Condition(self._admit)      # woken when a turn, a line beside it or the line of waiting lines changes (`_bump`)
         self._epoch = 0                        # counts those changes: a waiting line sleeps until it moves
+        self._stops = 0                        # counts the Stops (`cancel`): a line that was sent before one and joins the line after it is dropped (`submit`)
         self._beside = False                   # this turn is a line beside the one that waits (`_beside_why`): its events say so, and it drops and asks nothing
         self._unshown = []                     # the `_recent` entries a line beside made while a turn waited: that turn's brain was never shown them
         self._turn_n = 0                       # turns begun (`_turn` is the id of the one that holds the fields: a line beside takes the next, the waiting turn gets its own back)
@@ -646,18 +647,25 @@ class Cockpit:
         self._status(f"{brain} is working… step {step}" + (f": {what}" if what else ""), working=True, brain=brain, step=step)
 
     # ---- turns ----------------------------------------------------------------------------------------------------------
-    def submit(self, line, attachments=(), ask=None, window=None, via=None):
+    def submit(self, line, attachments=(), ask=None, window=None, via=None, since=None):
         """A line the user typed or pasted. A line that meets a turn waits, on the thread that brought it, first come first served, until no turn runs or waits for it (it says so in the
         transcript), then runs as a normal turn; the lines that may run beside a turn that waits for a brain do so only when no earlier line waits, so no line overtakes another.
         Stop drops every waiting line (`cancel`), and they return None. A line that takes back the last change (`_undoes`) never waits: it is refused at once with Busy, and the frontend keeps it.
+        `since`: `stops` as the frontend read it when the person sent the line (before the thread of the call started); a Stop after it drops the line, which returns None (default: when this call began).
         See `_submit_line`."""
         args, me = (line, attachments, ask, window, via), _Waiter()
         if _undoes(line, attachments):
             return self._submit_undo(args)
+        since = self._stops if since is None else since
         with self._admit:
             if self._closed:
                 raise Busy("the cockpit is closed")
-            self._lines.append(me)
+            stopped = self._stops != since
+            if not stopped:
+                self._lines.append(me)
+        if stopped:      # Stop came between the person's send and this append: the line is one of those it dropped
+            self._status("dropped 1 waiting line: it was not run", beside=True)
+            return None
         said = False
         try:
             while True:
@@ -674,7 +682,7 @@ class Cockpit:
                 if not said:
                     said = True
                     text = _clip(sanitize(line).strip().replace("\n", " "), 60)
-                    self._status(f"waiting: {text} runs when the turn that is on ends" + (f" ({others} more line{'s' * (others != 1)} wait)" if others else ""), beside=True)      # (`beside`: a note of its own, which the frontends put in the transcript though a turn is on)
+                    self._status(f"waiting: {text} runs {self._waits_for(me)}" + (f" ({others} more line{'s' * (others != 1)} wait)" if others else ""), beside=True)      # (`beside`: a note of its own, which the frontends put in the transcript though a turn is on)
                 with self._admit:
                     self._changed.wait_for(functools.partial(self._moved, me, epoch), LINE_WAIT)
         finally:
@@ -682,6 +690,21 @@ class Cockpit:
                 if me in self._lines:
                     self._lines.remove(me)
                     self._bump()
+
+    @property
+    def stops(self):
+        """How many times Stop was pressed (`cancel`). A frontend that starts a thread for a line reads it first and gives it to `submit` as `since`: a Stop that comes before the thread appends the line is then not forgotten."""
+        with self._admit:
+            return self._stops
+
+    def _waits_for(self, me):
+        """What a waiting line says it waits on: the lines before it, the turn that is on, or (no turn runs) a save or a sleep pass that holds the files."""
+        with self._admit:
+            ahead = self._lines.index(me) if me in self._lines else 0
+            running = self._running
+        if ahead:
+            return f"after the {ahead} line{'s' * (ahead != 1)} before it"
+        return "when the turn that is on ends" if running else "when the save or sleep pass that holds the files ends"
 
     def _moved(self, me, epoch):
         """True when a line that waits (`me`, which looked at `epoch`) has something new to look at. Under `_admit`."""
@@ -872,9 +895,10 @@ class Cockpit:
         with self._lock:
             return self._uis.get(ui), self._ui_trust.get(ui, Trust.LOCAL)
 
-    def ui_card(self, ref):
+    def ui_card(self, ref, own=False):
         """(uid, payload, trust) of a drawn UI (`ui:u12`) or a pin (`pin:NAME`, made a UI of its own without a transcript event): what the desktop
-        shows as a window. UIError when there is none."""
+        shows as a window. UIError when there is none. `own`: the user's own act opened the window of a pin, so a click in it is one too (`_ui_own`, as for a card that a turn of
+        the user's own act drew); a `ui:` card keeps what it had when it was drawn."""
         kind, _, name = ref.partition(":")
         if kind == "ui":
             payload, trust = self._ui_of(name)
@@ -889,7 +913,7 @@ class Cockpit:
         except ValueError as e:
             raise UIError(f"pinned UI {name!r} is damaged: {e}") from None
         trust = self.gate.doc_trust(f"/ui/{name}.json")
-        return self._register_ui(payload, trust), payload, trust
+        return self._register_ui(payload, trust, own=own), payload, trust
 
     def _turn_of(self, label, names, body, remember=None, app=False, trust=Trust.KEYBOARD, approving=False, guard=None, answer=None, check=None, via=None, own=False):
         """`answer`: (the question, its word) that `submit` found the line to be: only a typed line passes one, and it counts only when that question is
@@ -1005,9 +1029,9 @@ class Cockpit:
             raise Busy(_waiting_for_a_brain(why))
 
     def _leave_beside(self):
+        """No `_bump`: a refused line changed nothing that a waiting line looks at, and a bump would wake the first one at once, to be refused again, for as long as the brain takes."""
         with self._admit:
             self._beside_on = False
-            self._bump()
         self._turn_lock.release()
 
     @contextlib.contextmanager
@@ -1060,9 +1084,10 @@ class Cockpit:
 
     def cancel(self):
         """Stop the turn, and the line running beside it when it waits for a brain (each has an event of its own: the waiting turn's is in `_parked`). The lines that wait for their
-        turn (`submit`) are dropped: whoever pressed Stop wants nothing more to run, and the transcript says how many were."""
+        turn (`submit`) are dropped: whoever pressed Stop wants nothing more to run, and the transcript says how many were. True when it stopped a turn or dropped a line."""
         self._touch()
         with self._admit:      # `_parked` and the events change together with `_running` under it
+            self._stops += 1
             dropped = len(self._lines)
             for w in self._lines:
                 w.dropped = True
@@ -1074,7 +1099,7 @@ class Cockpit:
         if dropped:
             self._status(f"dropped {dropped} waiting line{'s' * (dropped != 1)}: they were not run", beside=True)
         if not running:
-            return False
+            return bool(dropped)      # Stop did something: the waiting lines are gone
         for event in events:
             event.set()
         if in_kernel:
@@ -2643,7 +2668,7 @@ class Cockpit:
         def go():
             desk, since = self._desk(), time.monotonic()
             was = name in desk.names()
-            desk.open(name, install, focus or was)
+            desk.open(name, install, focus or was, own=focus)      # (`focus` is the user's own act: `_do_open_app`)
             return desk.front(name, since) if was or focus else None      # (the id of a new window is no text to add)
         return self._ui_change(f"app {name} opened", go, "open_app")
 
@@ -3032,7 +3057,7 @@ class Cockpit:
         if "/" in path or os.sep in path:      # no app name holds one
             return self._app_folder(path)
         name = self._one(args, ":app NAME")
-        self._desk().open(name, focus=True)      # typed by the user: the window comes forward
+        self._desk().open(name, focus=True, own=True)      # typed by the user: the window comes forward
         self._say_out(f"opened {name}", ":app")
 
     def _app_folder(self, path):
