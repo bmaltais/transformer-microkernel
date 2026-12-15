@@ -13,4 +13,3 @@ post
 tc
 write
 json
-app

@@ -15,19 +15,20 @@ from test_vfs_kernel import reference_host
 from vfs_host import TinyHost
 
 from tmk.kernel import (
-    KERNEL_BIN,
-    KERNEL_WASM,
+    LANE_BIN,
+    LANE_TXT,
+    LANE_WASM,
     ksyms_path,
     session_input,
     wasmtime_stdout,
 )
 from tmk.runner import ENGINE
 
-pytestmark = pytest.mark.skipif(not (os.path.exists(KERNEL_WASM) and os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
+pytestmark = pytest.mark.skipif(not (os.path.exists(LANE_WASM) and os.path.exists(LANE_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
 
 
 def _status_at():
-    with open(ksyms_path()) as f:
+    with open(ksyms_path(LANE_TXT)) as f:
         return pyjson.load(f)["data"]["exit_status"][0]
 
 
@@ -36,14 +37,14 @@ def run(lines, files=None):
     host = TinyHost()
     for path, data in (files or {}).items():
         host.put(path, data if isinstance(data, bytes) else data.encode())
-    serve, at, seen = reference_host(host), _status_at(), []
+    serve, at, seen = reference_host(host, LANE_TXT), _status_at(), []
 
     def hook(mem, byte):
         if byte == 5:
             seen.append(struct.unpack("<i", bytes(mem[at:at + 4]))[0])
         serve(mem, byte)
 
-    out = wasmtime_stdout("", input_stream=session_input(lines), host=hook)
+    out = wasmtime_stdout("", LANE_WASM, input_stream=session_input(lines), host=hook)
     res, k, cur = [], 0, []
     for ch in out:
         if ch == "\x05":
@@ -342,7 +343,7 @@ def test_the_cpu_engine_gives_wasmtimes_answers_and_one_event_costs_tokens():
     host = TinyHost()
     for path, data in files.items():
         host.put(path, data.encode() if isinstance(data, str) else data)
-    sh = HostShell(host, extra_args=("--device", "cpu")).turn_on()
+    sh = HostShell(host, model=LANE_BIN, program=LANE_TXT, extra_args=("--device", "cpu")).turn_on()
     got, costs = [], []
     for i in range(len(exprs)):
         t = time.perf_counter()

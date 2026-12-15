@@ -5,17 +5,25 @@ set -euo pipefail
 cd "$(dirname "$0")"
 mkdir -p build-out
 uv sync -q
-echo "[1/3] compiling kernel/microkernel.c -> wasm32 -> lowered transformer-vm program"
-uv run python -c "from tmk.kernel import compile_kernel; n, ib = compile_kernel(); print(f'  {n} lowered WASM instructions, input_base={ib}')" 2>&1 | grep -v INFO
+echo "[1/3] compiling kernel/microkernel.c -> wasm32 -> lowered transformer-vm program (the base, and the lane kernel: the base plus builtins-lane.txt)"
+uv run python -c "
+from tmk.kernel import KERNEL_C, LANE_TXT, LANE_WASM, compile_kernel
+n, ib = compile_kernel(); print(f'  {n} lowered WASM instructions, input_base={ib}')
+n, ib = compile_kernel(KERNEL_C, LANE_WASM, LANE_TXT, lane=True); print(f'  lane: {n} lowered WASM instructions')" 2>&1 | grep -v INFO
 echo "[2/3] baking the program into transformer weights (First Futamura Projection)"
-key=$({ cat build-out/microkernel.txt tmk/bake.py tmk/splice.py tmk/link.py uv.lock; find vendor/transformer-vm -name '*.py' | LC_ALL=C sort | xargs cat; } | sha256sum)
-if [ -f build-out/microkernel.bin ] && [ -f build-out/allocation.yaml ] && [ "$(cat build-out/bake.key 2>/dev/null)" = "$key" ]; then
-  echo "  weights unchanged: build-out/microkernel.bin"
-else
-  rm -f build-out/bake.key
-  (cd build-out && PYTHONPATH=.. uv run python -m tmk.bake microkernel.txt --out microkernel.bin --stats bake_stats.json 2>&1 | tail -1)
-  echo "$key" > build-out/bake.key
-fi
+root=$PWD
+bake() {   # bake DIR: DIR/microkernel.txt -> DIR/microkernel.bin, skipped when what it is made from is unchanged
+  key=$({ cat "$1/microkernel.txt" tmk/bake.py tmk/splice.py tmk/link.py uv.lock; find vendor/transformer-vm -name '*.py' | LC_ALL=C sort | xargs cat; } | sha256sum)
+  if [ -f "$1/microkernel.bin" ] && [ -f "$1/allocation.yaml" ] && [ "$(cat "$1/bake.key" 2>/dev/null)" = "$key" ]; then
+    echo "  weights unchanged: $1/microkernel.bin"
+  else
+    rm -f "$1/bake.key"
+    (cd "$1" && PYTHONPATH="$root" uv run python -m tmk.bake microkernel.txt --out microkernel.bin --stats bake_stats.json 2>&1 | tail -1)
+    echo "$key" > "$1/bake.key"
+  fi
+}
+bake build-out
+bake build-out/lane
 echo "[3/3] building the engine: sparse C++ core, then the circuit compiled from the weights"
 gen=build-out/generic   # the engine without a circuit, only to hash the weights: the installed engine is replaced once, at the end
 mkdir -p "$gen"; rm -f "$gen/tmk_circuit.h"
