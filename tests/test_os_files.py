@@ -4,6 +4,7 @@ A real cockpit on a real engine with a scratch state and no brain; a fake brain 
 import json
 import os
 import sys
+import threading
 
 import pytest
 
@@ -397,6 +398,15 @@ def test_reading_the_definition_of_a_web_app_is_reading_web_text_whether_its_win
     assert ck.submit(":approve")["ok"] and ck.desktop.ui.apps()["calc"].web
     ck.submit("mkdir /skills/x; echo --- > /skills/x/skill.md; cat /sys/ui/webapp/definition >> /skills/x/skill.md")
     assert "x" not in ck.skills.skills(only_on=False) and "never made from text the web shaped" in "\n".join(texts(ck, "error"))
+
+
+def test_a_read_of_the_root_is_no_web_read_where_the_line_cannot_see_sys_ui(ck):
+    """A web app is installed: a grown tool's line (it reads `/`) on a thread that sees no /sys/ui is not held; one that sees it still reads the web definition as web text."""
+    ck.desktop.ui.put_app("webapp", WEBDEF, "brain:claude", web=True)
+    assert ck._window_trust("/")[0] == ck._window_trust("/sys/ui")[0] == ck._window_trust("/sys/ui/webapp/definition")[0] == Trust.KEYBOARD      # (outside a turn: nothing is seen)
+    assert ck.submit("ls /")["ok"] and not ck._held
+    ck._turn_thread, ck._see = threading.get_ident(), True
+    assert ck._window_trust("/") == ck._window_trust("/sys/ui/webapp/definition") == (Trust.WEB, "webapp")
 
 
 def test_the_seam_judges_what_the_line_read_while_it_ran_not_only_what_the_gate_saw_ahead(ck):

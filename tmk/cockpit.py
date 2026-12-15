@@ -2792,8 +2792,8 @@ class Cockpit:
             return self._desk_trust()
         names = frozenset(parts[2:3]) if parts[:2] == ["sys", "ui"] and len(parts) > 2 else self._seeing()
         shown = min(((t, n) for n in names & self._seeing() if (t := self.desktop.seen(n)[2]) is not None), default=(Trust.KEYBOARD, ""))      # (WEB is 0)
-        if len(parts) < 4 or parts[3] == "definition":      # the definition of an app that web text shaped is web text, whether its window is open or not
-            shown = min([shown, *((Trust.WEB, n) for n, e in self.desktop.ui.apps().items() if e.web and (len(parts) < 3 or parts[2] == n))])
+        if len(parts) < 4 or parts[3] == "definition":      # the definition of an app that web text shaped is web text, whether its window is open or not: where this line can see /sys/ui (else a `/` read is no web read)
+            shown = min([shown, *((Trust.WEB, n) for n, e in self.desktop.ui.apps().items() if e.web and n in self._seeing(True) and (len(parts) < 3 or parts[2] == n))])
         return min(shown, self._desk_trust()) if len(parts) < 3 or parts[:2] != ["sys", "ui"] else shown      # (a listing, or a read of everything, may read the desktop file too)
 
     def _do_remove_app(self, name):
