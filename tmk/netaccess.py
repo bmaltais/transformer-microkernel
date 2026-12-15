@@ -17,7 +17,7 @@ the log of their changes. Its manifest says what it is in constant texts: no hos
 is deleted, so it fails closed: nothing is allowed. An allow that is saved is written first and applied after: a failed write changes nothing. A deny
 whose write fails takes the host out of this session all the same (access is never left open); net.tmk still holds it until a write works.
 
-Who may widen: a typed line (`:net-allow`, `:net on`, a saved host), the answer to an app's question (a typed line too), a typed `curl` (it turns the
+Who may widen: a typed line (`:net-allow`, `:net on`, a saved host), the answer to an app's question (a typed line too; the question of `:app DIR`, and the one put for a request of an app that waits for a host, `Wants`), a typed `curl` (it turns the
 network on for itself, never after an explicit `:net off`; its first hop may be a private address) and, for one turn only, a brain's fetch of any host on a turn
 the user began themselves (typed, or a click in a window web text did not make) that no web text shaped (`begin_once`: the host goes with the turn's end,
 `Cockpit._free_hosts`). A new host on any other turn is not refused: the answer is held for the user's `:approve`, which allows its hosts for that run
@@ -211,11 +211,79 @@ class Question:
     """What the cockpit asks and waits for: the hosts an app declared (`:app DIR`, [permissions] hosts). Nothing but the cockpit's own state."""
     hosts: tuple
     app: str = ""           # the app whose window runs its open triggers again once the hosts are allowed
+    requested: bool = False     # put by requests of the app that wait for the answer (`Wants`): they go on by themselves, so nothing runs again
 
     def answer(self, text):
         """The word `text` is (exactly: session, always, no), else None: any other line is no answer."""
         word = " ".join(str(text).lower().split())
         return word if word in ANSWERS else None
+
+
+class Wants:
+    """The hosts that requests of apps are waiting for the user to allow (tmk/brainservice.py asks again and again, a quarter second apart, while it waits). `want`
+    gives the Event that is set when the question about a host is over; `pending` is the next question to put (all the hosts of one app that waits, none that is
+    allowed by now or that nobody has asked about lately: a request that was stopped); `settle` ends a question. A host the user refused is not asked again for a request
+    nobody asked for (a timer of the app), only for a click, key or form of theirs (`attended`). Pure: the cockpit puts the question and sends the answer here."""
+
+    STALE = 2.0             # seconds without a request asking again: it is gone, and so is its question
+
+    def __init__(self, clock=time.monotonic):
+        self._lock, self._clock = threading.Lock(), clock
+        self._wait = {}     # (app, host) -> [Event, when a request last asked]
+        self._no = set()    # (app, host) the user refused
+
+    def want(self, app, host, attended, may=lambda: True):
+        """The Event of the question about `host` for `app`, and a note that a request waits for it now. Already set for a refused host and a request nobody asked
+        for. None when `may()` says no, asked at every look, so an app that was redefined by web text meanwhile loses its question and its no stays as it was."""
+        if not may():
+            with self._lock:
+                self._wait.pop((app, host), None)
+            return None
+        key = (app, host)
+        with self._lock:
+            if key in self._no:
+                if not attended:
+                    done = threading.Event()
+                    done.set()
+                    return done
+                self._no.discard(key)
+            held = self._wait.get(key)
+            if held is None:
+                held = self._wait[key] = [threading.Event(), 0.0]
+            held[1] = self._clock()
+            return held[0]
+
+    def pending(self, listed):
+        """The next `Question` to put, or None. `listed(host)`: the user allowed it meanwhile (their own `:net-allow`): that question is over."""
+        now, found = self._clock(), []
+        with self._lock:
+            for key, (done, seen) in list(self._wait.items()):
+                if listed(key[1]) or now - seen > self.STALE:
+                    del self._wait[key]
+                    done.set()
+                else:
+                    found.append(key)
+            if not found:
+                return None
+            app = found[0][0]
+            return Question(tuple(h for a, h in found if a == app), app=app, requested=True)
+
+    def settle(self, question, allowed):
+        """The question was answered (`allowed`: the hosts are on the list now) or dropped for good: the requests that wait go on or give up."""
+        with self._lock:
+            for host in question.hosts:
+                held = self._wait.pop((question.app, host), None)
+                if not allowed:
+                    self._no.add((question.app, host))
+                if held is not None:
+                    held[0].set()
+
+    def release(self):
+        """Nobody waits any more (the cockpit closes)."""
+        with self._lock:
+            for held in self._wait.values():
+                held[0].set()
+            self._wait.clear()
 
 
 class WriteFailed(ValueError):

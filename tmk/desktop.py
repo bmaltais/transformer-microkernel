@@ -21,8 +21,9 @@ requests. A frontend tells a window's body size (columns and text rows) to `resi
 allowed the hosts an app asked for (`reopen`, which ends the requests the window had out first); never on a retry of `start`. A quiet read (`run ... into`) is `Cockpit.peek`: judged by the gate, it writes nothing, takes the turn lock without waiting
 (busy = skipped, the old value stays) and leaves no event, history, trace, reflex or idle-timer trace. The frontends mark a window that has requests out: `busy` messages (and `snapshot()['busy']`) say how many each app has out, in order of their `seq`.
 
-Lock order, outermost first. The cockpit's turn lock is TRY-taken by this module (peek, app_event) but for `line`, so a tick can wait for nobody who waits for it. No request, and no
-callback of the service, ever holds or waits for the turn lock or the sync lock while it is served; the tick thread and a turn never wait for a request.
+Lock order, outermost first. The cockpit's turn lock is TRY-taken by this module (peek, app_event) but for `line`, so a tick can wait for nobody who waits for it (`app_event` waits
+at most `COMMIT_WAIT` for a holder of a few milliseconds, as every line does). No request holds the turn lock or the sync lock while it is served, and no callback of the service waits for either:
+a request that waits for the user's word about a host TRY-takes the turn lock every `ASK_EVERY` seconds (`Cockpit._need_host`) to put the question, and lets it go at once; the tick thread and a turn never wait for a request.
   0. `Desktop.line` (a line typed in an app's bar) runs on a webui thread as a frontend's typed line does: it waits for the turn lock in `Cockpit.submit` with no lock of this module held
   1. the cockpit's turn lock    held by a turn; the actions `app`, `style` ... reach the layers and the desktop under it, and so does `:forget` (`scrub`)
   2. Desktop._sync_lock    (re-entrant) one `sync` at a time. It is the outermost lock of the desktop's own: the table of windows changes under it only (a window

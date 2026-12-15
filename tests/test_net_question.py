@@ -245,7 +245,7 @@ def test_an_app_cannot_allow_a_host_and_only_a_click_the_web_did_not_make_reache
     assert w.net.calls == [(WTTR, True, ("wttr.in",))] and len(w.ck._held) == 1 and w.access.names() == () and "nobody typed this request" in "\n".join(held(w.ck))
     got = request(w, "weather?")      # an app's own request to the brain service: the user's standing list only, and it says which line the user types
     assert w.asked() == [] and w.ck._net_q is None and w.nothing_changed() and got.text == "y"
-    assert "wttr.in is not allowed" in brain.calls[4][1] and ":net-allow wttr.in" in brain.calls[4][1]
+    assert "wttr.in is not allowed" in brain.calls[4][1] and ":net-allow" not in brain.calls[4][1]      # no desktop to ask on: refused plainly, no line to type
 
 
 def test_a_held_new_host_does_not_carry_a_removal_that_no_typed_line_may_ask_for(world):
