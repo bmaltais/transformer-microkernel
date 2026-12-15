@@ -501,3 +501,44 @@ def test_the_lists_can_be_read_while_they_change(st):
     stop.set()
     t.join()
     assert errors == []
+
+
+# ---- the hosts that requests of apps wait for -----------------------------------------------------------------------------------------------
+def test_wants_gives_one_question_for_the_hosts_of_one_app_and_ends_it_with_the_answer():
+    now = [0.0]
+    wants = NA.Wants(clock=lambda: now[0])
+    a, b = wants.want("todo", "a.example", False), wants.want("todo", "b.example", False)
+    assert wants.want("todo", "a.example", False) is a and wants.want("other", "c.example", False) is not a      # one Event for one question
+    q = wants.pending(lambda h: False)
+    assert q == NA.Question(("a.example", "b.example"), app="todo", requested=True) and q.answer("session") == "session"
+    wants.settle(q, True)
+    assert a.is_set() and b.is_set()
+    assert wants.pending(lambda h: False).app == "other"      # the next app's question is the next one
+
+
+def test_wants_drops_what_is_allowed_by_now_and_what_nobody_asks_for_any_more():
+    now = [0.0]
+    wants = NA.Wants(clock=lambda: now[0])
+    gone, typed = wants.want("todo", "a.example", False), wants.want("todo", "b.example", False)
+    assert wants.pending(lambda h: h == "b.example").hosts == ("a.example",) and typed.is_set() and not gone.is_set()      # the user typed `:net-allow b.example`
+    now[0] += NA.Wants.STALE + 1      # the request that waited was stopped: it asks no more
+    assert wants.pending(lambda h: False) is None and gone.is_set()
+
+
+def test_wants_does_not_ask_again_for_a_refused_host_unless_the_user_asked_for_the_request_themselves():
+    wants = NA.Wants()
+    q = NA.Question(("a.example",), app="todo", requested=True)
+    wants.want("todo", "a.example", False)
+    wants.settle(q, False)      # they said no
+    assert wants.want("todo", "a.example", False).is_set() and wants.pending(lambda h: False) is None      # a timer of the app: refused at once, nothing to ask
+    again = wants.want("todo", "a.example", True)      # their own click: they are asked again
+    assert not again.is_set() and wants.pending(lambda h: False).hosts == ("a.example",)
+
+
+def test_wants_asks_a_new_host_only_when_the_cockpit_may():
+    wants = NA.Wants()
+    assert wants.want("todo", "a.example", True, may=lambda: False) is None and wants.pending(lambda h: False) is None
+    first = wants.want("todo", "a.example", True)
+    assert wants.want("todo", "a.example", True, may=lambda: False) is first      # one that waits is not asked about again
+    wants.release()
+    assert first.is_set()

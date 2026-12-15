@@ -507,7 +507,8 @@ class Cockpit:
         self._fx, self._ui_trust, self._ui_own = None, {}, set()      # the drawn UIs' trust, and which of them a turn of the user's own act drew (`_emit_ui`: a click on one is an own act)
         self.desktop = None                    # the live windows (tmk/desktop.py): made by open_cockpit, None in a bare cockpit
         self.skills = None                     # skills.tmk (tmk/skills.py): made by open_cockpit, None in a bare cockpit
-        self.brain_service = BrainService(self.gate, self._brains, self._system, lambda: (self.net, self.access), self._read_attached)     # what apps ask the brain through
+        self.wants = NA.Wants()                # the hosts that requests of apps wait for the user to allow (`_need_host`)
+        self.brain_service = BrainService(self.gate, self._brains, self._system, lambda: (self.net, self.access), self._read_attached, ask_host=self._need_host)     # what apps ask the brain through
         self.reflexes, self.memory, self.trace, self.evolution = reflexes, memory, trace, evolution
         self._rec = None                       # this turn's trace record while it is built: line, cwd (from before), commands, brain; None = none
         self._turn_thread = None                        # the thread that holds the turn lock as a turn
@@ -981,7 +982,7 @@ class Cockpit:
                        **({"app": True} if app and not own else {}), **({"via": via} if via else {}))      # (the user's own click is not what a mini-app said: the recent turns do not count it as web)
             if held:
                 self._status(f"dropped {len(held)} held action{'s' * (len(held) != 1)}: they were not approved")
-            if asked is not None and self._answering is None:
+            if asked is not None and self._answering is None and not asked.requested:      # (a request that waits asks again, `_need_host`)
                 self._status("dropped the question about allowing a host: it was not answered (the line that followed was no answer)")
             if remember is not None:
                 self._remember(remember)
@@ -1351,7 +1352,7 @@ class Cockpit:
         self._net_q, self._rec = q, None
         session, always, no = NA.ANSWERS
         qid = self._ask_user(lines[0].rstrip(":") + ".", list(q.hosts), "\n".join(lines), [(w.capitalize(), w) for w in (session, always, no)])
-        tail = f"Type {session} (allow it until you quit), {always} (keep it in net.tmk) or {no}. Any other line drops this question."
+        tail = f"Type {session} (allow it until you quit), {always} (keep it in net.tmk) or {no}." + ("" if q.requested else " Any other line drops this question.")
         for text in full_events(lines, tail):
             self._emit("output", record=False, cmd="net", tokens=0, seconds=0, text=text, q=qid)
 
@@ -1373,17 +1374,40 @@ class Cockpit:
         failed write changes nothing and the question is gone) and the app's window runs its open triggers again."""
         a = self.access
         if word == NA.NO:
+            self.wants.settle(q, False)
             self._emit("output", record=False, cmd="net", tokens=0, seconds=0, text="nothing was allowed")
             return True
         try:
             lines = a.allow(q.hosts, save=word == NA.ALWAYS, ask_by=q.app)
         except ValueError as e:
+            self.wants.settle(q, False)
             self._emit("error", text=str(e))
             return False
+        self.wants.settle(q, True)      # the requests of the app that wait for it go on
         self._emit("output", record=False, cmd="net", tokens=0, seconds=0, text="\n".join(lines))
-        if self.desktop is not None:
+        if self.desktop is not None and not q.requested:
             self.desktop.reopen(q.app)      # its open triggers could not fetch the first time
         return True
+
+    def _need_host(self, app, host, attended):
+        """The brain service's `ask_host`: a request of `app` waits for `host`, which the user has not allowed. Gives the Event that ends when the question about it
+        is over, and tries to put it to the user, as the question of `:app DIR` is put (an own window, the words session, always, no): at once when no turn is on
+        (`_commit`), else the request asks again a moment later, so it comes when the turn is over. None: nobody can be asked (the network is closed, or the app is not
+        an app of the user's: its definition was shaped by web text, which may name a host but never has the user asked about it)."""
+        a, desk = self.access, self.desktop
+        if a is None or a.closed or self._closed:
+            return None
+        done = self.wants.want(app, host, attended, lambda: desk is not None and not getattr(desk.ui.apps().get(app), "web", True))
+        if done is not None and not done.is_set():
+            self._commit(self._raise_wanted)
+        return done
+
+    def _raise_wanted(self):
+        """Under the turn lock: the next question of the requests that wait, unless something else waits for the user's word (one question at a time)."""
+        if self._held or self._net_q or self._qid or self._said_q or self._answering is not None:
+            return
+        if (q := self.wants.pending(self.access.standing_listed)) is not None:
+            self._ask_net((q, [f"the app {gate_show(q.app)} wants to fetch from {', '.join(q.hosts)}, which you have not allowed:"]))
 
     def _need_access(self):
         if self.access is None:
@@ -3709,6 +3733,7 @@ class Cockpit:
             self._bump()      # a line that waits for its turn is let go (cancel, below, drops it)
         if self.desktop is not None:
             self.desktop.shutdown()      # before the runtime: no tick may read the kernel's files again
+        self.wants.release()
         self.brain_service.close()      # no request outlives the cockpit: a brain that is running is stopped, and no file is read of a closed runtime
         if self._idle is not None:
             self._idle.stop()      # before the layers are saved: a pass writes them

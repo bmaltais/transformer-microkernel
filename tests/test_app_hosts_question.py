@@ -1,0 +1,174 @@
+"""An app's own fetch of a host nobody allowed is put to the user in the window (the question of `:app DIR`: session, always, no), and the request waits and goes on
+by itself when they allow it. No text of the app or of a prompt sends them to type a line. Fakes for the runtime, the brains and the network; the real gate,
+desktop, cockpit, brain service and NetAccess (tests/test_app_ask_into.py has the service beside the turns, tests/test_brainservice.py the service alone)."""
+import os
+import sys
+import time
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from test_cockpit import FakeBrain, Resp, reply
+from test_desktop import World
+from test_net_question import FakeWeb
+
+from tmk import brainservice as S
+from tmk import netaccess as NA
+
+HOST = "wttr.in"
+FETCH = {"kind": "fetch", "url": f"https://{HOST}/Paris?format=3"}
+
+
+def weather(*, refresh=True, **kw):
+    """The app of the trial: the weather at the top, by itself when it opens (`triggers`) and by a button, from the host it names."""
+    on = {"get": {"do": [{"ask": "the weather in Paris, one line", "into": "answer"}]}, "ready": {"do": [{"set": {"shown": "=strip(answer)"}}]}}
+    view = [{"type": "display", "text": "=shown"}, *([{"type": "button", "label": "Refresh", "on_click": {"on": "get"}}] if refresh else [])]
+    return {"title": "Todo", "state": {"answer": "", "shown": "-"}, "hosts": [HOST], "triggers": [{"at": "open", "on": "get"}], "on": on, "view": view, **kw}
+
+
+class NoLayer:
+    def save(self, doc, by, reason):
+        pass
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    monkeypatch.setattr(S, "ASK_EVERY", 0.01)
+    made = []
+
+    def make(*brains, web=False, **kw):
+        w = World(tmp_path, brains)
+        w.ck.net = w.web = FakeWeb(Resp(body=b"12 C, sunny"))
+        w.ck.access = w.access = NA.NetAccess(w.web, w.ck.gate, NoLayer())      # a start with no --net-allow: nothing is on the list
+        w.ui.put_app("todo", weather(**kw), "user", web=web)
+        made.append(w)
+        return w
+    yield make
+    for w in made:
+        w.ck.close()
+
+
+def wait_for(cond, seconds=5):
+    end = time.time() + seconds
+    while not cond() and time.time() < end:
+        time.sleep(0.01)
+    return cond()
+
+
+def asks(w):
+    return [e for e in w.ck.events() if e["type"] == "ask" and e["q"]]
+
+
+def answer(w, word):
+    q = asks(w)[-1]
+    assert word in [a[1] for a in q["answers"]]
+    return w.ck.submit(word, ask=q["q"])
+
+
+def shown(w, wid):
+    return w.text(wid)
+
+
+def error(w, wid):
+    return w.win(wid)["frame"]["error"] or ""
+
+
+def no_type(w, brain, wid):
+    """Nothing the person reads (the window, the question, the terminal) or the brain reads tells them to type a line to allow a host."""
+    said = [error(w, wid), shown(w, wid), *(c[1] for c in brain.calls), S.RULES, *(str(e.get("text", "")) + str(e.get("why", "")) for e in w.ck.events())]
+    assert not any(":net-allow" in t or ":net on" in t for t in said), said
+
+
+def test_an_app_that_opens_and_fetches_from_a_host_nobody_allowed_is_asked_and_goes_on_by_itself(world):
+    brain = FakeBrain("b", [reply(FETCH), reply(say="12 C, sunny")])
+    w = world(brain)
+    wid = w.desk.open("todo")
+    assert wait_for(lambda: asks(w))      # the question is in the window, the way `:app DIR` asks it
+    q = asks(w)[0]
+    assert q["brief"] == [HOST] and "todo" in q["why"] and [a[1] for a in q["answers"]] == ["session", "always", "no"]
+    assert w.web.calls == [] and shown(w, wid).endswith("-") and not w.access.names()      # nothing went out; the window waits
+    assert answer(w, "session")["ok"]
+    assert wait_for(lambda: "12 C, sunny" in shown(w, wid))      # the same request went on: the window was not closed or reopened
+    assert [c[0] for c in w.web.calls] == [FETCH["url"]] and len(brain.calls) == 2 and w.access.standing_listed(HOST) and w.access.on
+    assert w.desk._wins[wid] is w.desk._named("todo") and len(asks(w)) == 1      # no second question
+    no_type(w, brain, wid)
+
+
+def test_always_keeps_the_host_and_a_click_on_refresh_fetches_with_no_question(world):
+    brain = FakeBrain("b", [reply(FETCH), reply(say="12 C"), reply(FETCH), reply(say="13 C")])
+    w = world(brain)
+    wid = w.desk.open("todo")
+    assert wait_for(lambda: asks(w))
+    assert answer(w, "always")["ok"] and wait_for(lambda: shown(w, wid).endswith("12 C"))
+    w.press(wid, "Refresh")
+    assert wait_for(lambda: shown(w, wid).endswith("13 C")) and len(asks(w)) == 1 and len(w.web.calls) == 2
+
+
+def test_no_ends_the_request_in_plain_words_and_only_the_users_own_click_asks_again(world):
+    brain = FakeBrain("b", [reply(FETCH)] * 3 + [reply(say="n/a")] + [reply(FETCH)] * 3)
+    w = world(brain)
+    wid = w.desk.open("todo")
+    assert wait_for(lambda: asks(w))
+    assert answer(w, "no")["ok"] and wait_for(lambda: "the user chose not to allow it" in error(w, wid))
+    assert w.web.calls == [] and not w.access.names()
+    no_type(w, brain, wid)
+    w.desk.reopen("todo")      # the app opens again by itself: nobody asked for that request, so nobody is asked again
+    assert wait_for(lambda: len(brain.calls) >= 4)
+    assert len(asks(w)) == 1
+    w.press(wid, "Refresh")      # the user's own click asks for it: they are asked again
+    assert wait_for(lambda: len(asks(w)) == 2)
+    assert answer(w, "session")["ok"]
+
+
+def test_an_allow_typed_beforehand_or_meanwhile_ends_the_wait_with_no_answer_to_the_question(world):
+    brain = FakeBrain("b", [reply(FETCH), reply(say="12 C, sunny")])
+    w = world(brain)
+    wid = w.desk.open("todo")
+    assert wait_for(lambda: asks(w))
+    assert w.ck.submit(f":net-allow {HOST}")["ok"]      # a user who knows the line: the question is moot
+    assert wait_for(lambda: "12 C, sunny" in shown(w, wid))
+
+
+def test_the_question_waits_for_a_turn_that_is_on_and_comes_when_it_is_over(world):
+    brain = FakeBrain("b", [reply(FETCH), reply(say="12 C, sunny")])
+    w = world(brain)
+    w.ck._turn_lock.acquire()      # a turn is running
+    try:
+        wid = w.desk.open("todo")
+        assert wait_for(lambda: w.ck.brain_service.active() == {"todo": 1}) and not wait_for(lambda: asks(w), 0.3)
+    finally:
+        w.ck._turn_lock.release()
+    assert wait_for(lambda: asks(w)) and answer(w, "session")["ok"] and wait_for(lambda: "12 C, sunny" in shown(w, wid))
+
+
+def test_a_line_that_is_no_answer_closes_the_window_and_the_question_comes_back(world):
+    brain = FakeBrain("b", [reply(FETCH), reply(say="12 C, sunny")])
+    w = world(brain)
+    wid = w.desk.open("todo")
+    assert wait_for(lambda: asks(w))
+    assert w.ck.submit(":net")["ok"]      # the user did something else
+    assert wait_for(lambda: len(asks(w)) == 2) and not w.access.names()      # nobody refused it: it is asked again, and nothing is said of a dropped question
+    assert not any("dropped the question" in str(e.get("text", "")) for e in w.ck.events())
+    assert answer(w, "session")["ok"] and wait_for(lambda: "12 C, sunny" in shown(w, wid))
+
+
+def test_an_app_that_web_text_shaped_is_never_the_reason_for_a_question(world):
+    brain = FakeBrain("b", [reply(FETCH)] * 3)
+    w = world(brain, web=True)
+    wid = w.desk.open("todo")
+    assert wait_for(lambda: "the user cannot be asked about it now" in error(w, wid))
+    assert asks(w) == [] and w.web.calls == [] and not w.access.names()
+    no_type(w, brain, wid)
+
+
+def test_the_apps_own_hosts_come_first_and_a_stopped_request_leaves_no_question(world):
+    brain = FakeBrain("b", [reply(FETCH)] * 3)
+    w = world(brain, hosts=["other.example"])
+    wid = w.desk.open("todo")
+    assert wait_for(lambda: f"the app has to name {HOST} in its hosts" in error(w, wid)) and asks(w) == []
+    w2 = world(FakeBrain("b", [reply(FETCH)] * 3))
+    w2.desk.open("todo")
+    assert wait_for(lambda: asks(w2))
+    w2.ck.brain_service.stop("todo")      # `:requests stop todo`
+    assert wait_for(lambda: w2.ck.wants.pending(w2.access.standing_listed) is None, 3)      # nothing asks for it any more: the question is gone from the list

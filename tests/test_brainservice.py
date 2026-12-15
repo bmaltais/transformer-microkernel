@@ -114,14 +114,14 @@ class Gated(FakeBrain):
 def make(tmp_path):
     made = []
 
-    def build(*brains, web=None, access=None, read=None, policy=P.DEV, env=None):
+    def build(*brains, web=None, access=None, read=None, policy=P.DEV, env=None, ask_host=None):
         gate = Gate.for_store(DirStore(tmp_path / f"docs{len(made)}"), policy, env=env or {})
         clock = Clock()
 
         def ranked(task, vision=False):
             found = [b for b in brains if b.vision or not vision]
             return found, "" if found else "unsupported: images need a vision-capable brain"
-        svc = BrainService(gate, ranked, lambda: "SYSTEM", lambda: (web, access), read, clock=clock, wall=lambda: 0.0)
+        svc = BrainService(gate, ranked, lambda: "SYSTEM", lambda: (web, access), read, clock=clock, wall=lambda: 0.0, ask_host=ask_host)
         svc.clock = clock
         made.append(svc)
         return svc
@@ -413,7 +413,7 @@ def test_a_fetch_is_checked_at_every_hop_against_the_apps_hosts_and_the_users_li
     web2.on_hop = lambda host: access2.deny(["other.example"]) if host == "wx.example" else None      # `:net-deny` while the fetch is out
     brain2 = FakeBrain("b", [reply(FETCH), reply(say="no")])
     ask(make(brain2, web=web2, access=access2), attended=True)[0].get()
-    assert web2.hops == ["wx.example"] and "other.example is not allowed" in brain2.calls[1][1] and ":net-allow other.example" in brain2.calls[1][1]
+    assert web2.hops == ["wx.example"] and "other.example is not allowed" in brain2.calls[1][1] and ":net-allow" not in brain2.calls[1][1]
 
 
 def test_a_host_allowed_once_for_a_turn_is_no_host_of_a_request_beside_it(make):
@@ -423,8 +423,8 @@ def test_a_host_allowed_once_for_a_turn_is_no_host_of_a_request_beside_it(make):
     assert "wx.example" in web.allow and not access.standing_listed("wx.example") and access.listed("wx.example")
     brain = FakeBrain("b", [reply(FETCH)] * (S.REPAIRS + 1))
     got = ask(make(brain, web=web, access=access), attended=True)[0].get()
-    assert web.hops == [] and ":net-allow wx.example" in brain.calls[1][1]
-    assert "fetch refused: wx.example is not allowed: only the user can allow it, by typing :net-allow wx.example" in got.problem
+    assert web.hops == [] and "wx.example is not allowed, and the user cannot be asked about it now" in brain.calls[1][1]      # no question service: a plain refusal
+    assert "fetch refused: wx.example is not allowed, and the user cannot be asked about it now" in got.problem and ":net-allow" not in got.problem
     access.end_once()
 
 
@@ -452,15 +452,15 @@ def test_what_the_app_made_by_itself_may_fetch_only_from_the_hosts_it_names_and_
     ok = ask(make(FakeBrain("b", [reply(FETCH), reply(say="22")]), web=web, access=access), hosts=("wx.example",))[0].get()
     assert ok.text == "22" and web.hops == ["wx.example"]
     named_not_allowed = ask(make(FakeBrain("b", [reply(FETCH)] * 3), web=Web(), access=access_to(Web())), hosts=("wx.example",))[0].get()
-    assert ":net-allow wx.example" in named_not_allowed.problem      # it is the user's line to type, though the app asked
+    assert "wx.example is not allowed" in named_not_allowed.problem and ":net-allow" not in named_not_allowed.problem
 
 
 def test_the_network_closed_the_policy_and_a_bare_cockpit(make):
     web = Web(**{PAGE: Resp(body=b"22")})
     access = access_to(web, "wx.example")
     access.set_on(False)
-    assert "only the user can turn it on again, with :net on" in ask(make(FakeBrain("b", [reply(FETCH)] * 3), web=web, access=access), attended=True)[0].get().problem
-    assert "start with --net" in ask(make(FakeBrain("b", [reply(FETCH)] * 3)), attended=True)[0].get().problem
+    assert "the network is turned off for this session" in ask(make(FakeBrain("b", [reply(FETCH)] * 3), web=web, access=access), attended=True)[0].get().problem
+    assert "the network is not available in this session" in ask(make(FakeBrain("b", [reply(FETCH)] * 3)), attended=True)[0].get().problem
     web.allow = ("wx.example",)      # no NetAccess: the Net's own list is all there is, and the app's hosts still bind
     assert ask(make(FakeBrain("b", [reply(FETCH), reply(say="22")]), web=web), attended=True)[0].get().text == "22"
     assert ask(make(FakeBrain("b", [reply(FETCH)] * 3), web=web), hosts=("else.example",))[0].get().text is None
@@ -654,3 +654,77 @@ def test_refusals_of_one_client_for_one_reason_are_one_log_line_with_a_count_als
     for _ in range(2):
         assert "requests in an hour" in ask(svc, client="a")[0].get().problem
     assert [(e.client, e.count, e.outcome[:8]) for e in svc.log()] == [("a", 1, "ok"), ("a", 8, "refused:"), ("b", 1, "ok")]
+
+
+# ---- a host nobody allowed yet: the user is asked and the request waits -------------------------------------------------------------------------
+class Asker:
+    """What the cockpit gives as `ask_host`: it remembers the asks and hands out one Event for the question about a host."""
+
+    def __init__(self):
+        self.asks, self.done = [], threading.Event()
+
+    def __call__(self, client, host, attended):
+        self.asks.append((client, host, attended))
+        return self.done
+
+
+def test_a_host_nobody_allowed_is_put_to_the_user_and_the_request_goes_on_by_itself_when_they_allow_it(make, monkeypatch):
+    monkeypatch.setattr(S, "ASK_EVERY", 0.01)
+    web = Web(**{PAGE: Resp(body=b"22 degrees")})
+    access, asker = access_to(web), Asker()
+    brain = FakeBrain("b", [reply(FETCH), reply(say="22")])
+    inbox, _ = ask(make(brain, web=web, access=access, ask_host=asker), hosts=("wx.example",))      # nobody asked for it: a trigger of the app
+    assert wait_for(lambda: asker.asks) and inbox.q.empty() and web.hops == [] and asker.asks[0] == ("w", "wx.example", False)
+    access.allow(["wx.example"], ask_by="w")      # the user's one word
+    asker.done.set()
+    got = inbox.get()
+    assert got.text == "22" and web.hops == ["wx.example"] and len(brain.calls) == 2      # the same request, no second go
+    assert ":net-allow" not in brain.calls[1][1]
+
+
+def test_a_host_the_user_refused_ends_the_request_and_no_text_sends_them_to_type_anything(make, monkeypatch):
+    monkeypatch.setattr(S, "ASK_EVERY", 0.01)
+    web = Web(**{PAGE: Resp(body=b"22 degrees")})
+    asker = Asker()
+    asker.done.set()      # the question is over and the host is not allowed: they said no
+    brain = FakeBrain("b", [reply(FETCH)] * (S.REPAIRS + 1))
+    got = ask(make(brain, web=web, access=access_to(web), ask_host=asker), hosts=("wx.example",), attended=True)[0].get()
+    assert got.text is None and web.hops == [] and "wx.example is not allowed: the user chose not to allow it" in got.problem
+    for text in (got.problem, *(c[1] for c in brain.calls)):      # what the app shows and what the brain is told
+        assert ":net" not in text
+
+
+def test_the_question_is_for_a_host_the_app_names_and_a_public_one_only(make, monkeypatch):
+    monkeypatch.setattr(S, "ASK_EVERY", 0.01)
+    web, asker = Web(), Asker()
+    brain = FakeBrain("b", [reply(FETCH)] * (S.REPAIRS + 1))
+    got = ask(make(brain, web=web, access=access_to(web), ask_host=asker), hosts=("other.example",), attended=True)[0].get()
+    assert asker.asks == [] and "the app has to name wx.example in its hosts" in got.problem      # the app's own list comes first: nobody is asked
+    private = [reply(fetch("http://10.0.0.5/x"))] * (S.REPAIRS + 1)
+    got = ask(make(FakeBrain("b", private), web=web, access=access_to(web), ask_host=asker), hosts=("10.0.0.5",), attended=True)[0].get()
+    assert asker.asks == [] and "not a host an app may be given" in got.problem and ":net-allow" not in got.problem
+
+
+def test_the_wait_ends_with_the_request_a_cancel_the_time_limit_and_the_user_closing_the_network(make, monkeypatch):
+    monkeypatch.setattr(S, "ASK_EVERY", 0.01)
+    web = Web(**{PAGE: Resp()})
+    asker = Asker()
+    svc = make(FakeBrain("b", [reply(FETCH)] * 3), web=web, access=access_to(web), ask_host=asker)
+    inbox, ticket = ask(svc, hosts=("wx.example",), attended=True)
+    assert wait_for(lambda: asker.asks)
+    ticket.cancel()
+    assert wait_for(lambda: svc.active() == {}) and inbox.q.empty() and web.hops == []      # nothing is delivered
+    access = access_to(web)
+    asker2 = Asker()
+    svc2 = make(FakeBrain("b", [reply(FETCH)] * 3), web=web, access=access, ask_host=asker2)
+    inbox, _ = ask(svc2, hosts=("wx.example",), attended=True)
+    assert wait_for(lambda: asker2.asks)
+    svc2.clock.now += S.TIMEOUT + 1      # nobody answered in five minutes
+    got = inbox.get()
+    assert got.text is None and "more than 5 minutes" in got.problem
+    access3 = access_to(web)
+    svc3 = make(FakeBrain("b", [reply(FETCH)] * 3), web=web, access=access3, ask_host=(asker3 := Asker()))
+    inbox, _ = ask(svc3, hosts=("wx.example",), attended=True)
+    assert wait_for(lambda: asker3.asks)
+    access3.set_on(False)
+    assert "the network is turned off for this session" in inbox.get().problem
