@@ -411,9 +411,10 @@ static int ap_int(int v, const char *what) {      /* a whole number, as an int c
     else for (i = 9; i < AP_IP; i++) r = (r << 3) + (r << 1) + ap_ar[v + 12 + i];
     return AP_N(v) ? -r : r;
 }
-static int ap_nint(int n) {                       /* the number of a small whole int */
-    int r = ap_nnew(n < 0), i, u = n < 0 ? -n : n;
-    for (i = AP_IP - 1; u > 0 && i >= 0; i--) { int q = tmk_div(u, 10); ap_ar[r + 12 + i] = u - ((q << 3) + (q << 1)); u = q; }
+static int ap_nint(int n) {                       /* the number of a small whole int (the digits are fmt_int's, which the engine tests) */
+    char b[12];
+    int r = ap_nnew(n < 0), i, k = fmt_int(b, n), s = n < 0;
+    for (i = s; i < k; i++) ap_ar[r + 12 + AP_IP - k + i] = b[i] - '0';
     return r;
 }
 
@@ -841,10 +842,447 @@ static int ap_run(const char *s) {
     return ap_bad ? 0 : v;
 }
 
-/* ---- the functions of the language (names, arguments, bodies: below) */
-static int ap_fn(const char *name) { (void)name; ap_lo = ap_hi = 0; return -1; }
-static const char *ap_fname(int id) { (void)id; return ""; }
-static int ap_fcall(int id, int n, int *a) { (void)id; (void)n; (void)a; return 0; }
+/* ---- the functions of the language: name, fewest and most arguments, in the order of ap_fcall's numbers */
+static const char ap_ft[] = "abs11 floor11 ceil11 round12 clamp33 int11 num11 min18 max18 sum11 len11 str11 fmt12 bytes11 pct12 dur11 clock12 upper11 lower11 strip11 "
+    "replace33 split22 join12 contains22 startswith22 slice23 pad22 push33 col22 sort23 filter33 toggle22 find33 get23 keys11 if_none22 json12";
+static const char *ap_fname(int id) {
+    static char nm[16];
+    const char *p = ap_ft;
+    int k = 0, n;
+    while (k < id) { while (*p != ' ') p++; p++; k++; }
+    for (n = 0; *p > '9'; n++) { nm[n] = *p; p++; }
+    nm[n] = 0;
+    return nm;
+}
+static int ap_fn(const char *name) {
+    const char *p = ap_ft;
+    int k = 0, n;
+    while (*p) {
+        for (n = 0; *p > '9' && name[n] == *p; n++) p++;
+        if (*p <= '9' && *p >= '0' && !name[n]) { ap_lo = p[0] - '0'; ap_hi = p[1] - '0'; return k; }
+        while (*p != ' ' && *p) p++;
+        if (*p) p++;
+        k++;
+    }
+    ap_lo = ap_hi = 0;
+    return -1;
+}
+static int ap_need(const char *fn, const char *what, int v) { ap_mb(fn); ap_ms(" needs "); ap_ms(what); ap_ms(", not "); ap_ms(ap_kind(v)); return ap_failm(); }
+static int ap_num(int v, const char *what) { if (ap_bnum(v)) return ap_tonum(v); ap_need(what, "a number", v); return ap_nnew(0); }
+static int ap_cpy(int x) { int r = ap_nnew(AP_N(x)), i; for (i = 0; i < AP_ND; i++) ap_ar[r + 12 + i] = ap_ar[x + 12 + i]; return r; }
+static int ap_inc(int r) {                                   /* one more in the units place of the magnitude */
+    int i, k;
+    for (i = AP_IP - 1; i >= 0; i--) { k = ap_ar[r + 12 + i] + 1; ap_ar[r + 12 + i] = k >= 10 ? 0 : k; if (k < 10) return r; }
+    return ap_big();
+}
+static int ap_trunc(int x, int up) {                         /* the whole part; up: one further from zero when something was cut (floor of a negative, ceil of a positive) */
+    int r = ap_cpy(x), i, cut = !ap_nzero(AP_DG(x) + AP_IP, 9);
+    for (i = AP_IP; i < AP_ND; i++) ap_ar[r + 12 + i] = 0;
+    if (cut && up) ap_inc(r);
+    AP_N(r) = ap_nneg(r);
+    return r;
+}
+static int ap_cps(int s) { int n = 0, b, c; for (b = 0; (c = byte_at(AP_S(s) + b)); b++) if (c < 128 || c >= 192) n++; return n; }
+static int ap_off(int s, int k) {                            /* the byte where code point k starts (the end for k at or past the count) */
+    int b = 0, c;
+    while (k > 0 && AP_S(s)[b]) { b++; while ((c = byte_at(AP_S(s) + b)) >= 128 && c < 192) b++; k--; }
+    return b;
+}
+static int ap_substr(int s, int from, int to) { return ap_str(AP_S(s) + from, to - from); }
+static int ap_list_of(int v, const char *fn) { if (v == 0) return ap_list(0); if (ap_ty(v) == AP_LIST) return v; ap_need(fn, "a list", v); return ap_list(0); }
+static int ap_cell(int row, int i) {                         /* column i of a row: a list takes a whole number, an object a key */
+    int t = ap_ty(row), n;
+    if (t == AP_OBJ) return ap_ty(i) == AP_STR ? ap_member(row, AP_S(i), AP_N(i)) : 0;
+    if (t != AP_LIST || ap_ty(i) == AP_STR) return 0;
+    n = AP_N(row);
+    i = ap_int(i, "a column");
+    if (i < 0) i = i + n;
+    return i < 0 || i >= n ? 0 : AP_L(row)[i];
+}
+static int ap_col(int i, const char *fn) { if (ap_ty(i) == AP_STR) return i; ap_int(i, fn); return i; }   /* a key, or a whole number (checked) */
+static int ap_mklist(int base, int n) {                      /* the n handles on the handle stack from base, as a list */
+    int r = ap_list(n), i;
+    if (ap_bad) return 0;
+    for (i = 0; i < n; i++) AP_L(r)[i] = ap_hs[base + i];
+    ap_hp = base;
+    return ap_seal(r, n);
+}
+/* ---- a stable merge sort of the n handles at ap_hs[base]: ap_sm 0 sorts rows by column ap_sc (ascending, or descending when ap_sd), 1 sorts texts */
+static int ap_sm, ap_sc, ap_sd;
+static int ap_kc(int x, int y) {                              /* the order of two sort keys: numbers first, then texts (anything else is the empty text) */
+    int nx = ap_bnum(x), ny = ap_bnum(y), i, a, b;
+    if (nx != ny) return nx ? -1 : 1;
+    if (nx) return ap_cmpn(ap_tonum(x), ap_tonum(y));
+    for (i = 0; ; i++) {
+        a = ap_ty(x) == AP_STR ? byte_at(AP_S(x) + i) : 0; b = ap_ty(y) == AP_STR ? byte_at(AP_S(y) + i) : 0;
+        if (a != b) return a < b ? -1 : 1;
+        if (!a) return 0;
+    }
+}
+static int ap_before(int y, int x) {                          /* y goes strictly before x */
+    int c = ap_sm ? ap_kc(y, x) : ap_kc(ap_cell(y, ap_sc), ap_cell(x, ap_sc));
+    return ap_sd ? c > 0 : c < 0;
+}
+static void ap_msort(int base, int n) {
+    int w, lo, mid, hi_, i, j, k;
+    int *a = ap_hs + base, *t = ap_hs + base + n;
+    if (base + 2 * n > AP_HS) { ap_fail("a value is too big"); return; }
+    for (w = 1; w < n; w = w + w) {
+        for (lo = 0; lo < n; lo = lo + w + w) {
+            mid = lo + w < n ? lo + w : n; hi_ = mid + w < n ? mid + w : n;
+            i = lo; j = mid;
+            for (k = lo; k < hi_; k++) {
+                if (i < mid && (j >= hi_ || !ap_before(a[j], a[i]))) { t[k] = a[i]; i++; } else { t[k] = a[j]; j++; }
+            }
+        }
+        for (k = 0; k < n; k++) a[k] = t[k];
+    }
+}
+static int ap_inset(int c) {                                  /* a letter clock knows after a % */
+    if (c == '%') return 1;
+    AP_B(c); if (c == 'H') return 1;
+    AP_B(c); if (c == 'M') return 1;
+    AP_B(c); if (c == 'S') return 1;
+    AP_B(c); if (c == 'd') return 1;
+    AP_B(c); if (c == 'm') return 1;
+    AP_B(c); if (c == 'Y') return 1;
+    AP_B(c); if (c == 'a') return 1;
+    AP_B(c); return c == 'b';
+}
+static void ap_o2(char *o, int *n, int v) { o[*n] = '0' + tmk_div(v, 10); o[*n + 1] = '0' + tmk_mod(v, 10); *n = *n + 2; }
+static int ap_clock(int tv, int f) {                         /* time tv (seconds since 1970) in format f, local time by the offset `now` came with */
+    static const char dn[] = "SunMonTueWedThuFriSat", mn[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
+    char o[96];
+    const char *fm = f ? AP_S(f) : "%H:%M:%S";
+    int n = 0, i, c, days, rem, z, era, yoe, y, doy, mp, d, m, wd;
+    if (f && (ap_ty(f) != AP_STR || AP_N(f) > 64)) { ap_mb("clock takes a format of %H %M %S %d %m %Y %a %b %%"); return ap_failm(); }
+    for (i = 0; fm[i]; i++) if (fm[i] == '%') { i++; if (!ap_inset(byte_at(fm + i))) { ap_mb("clock takes a format of %H %M %S %d %m %Y %a %b %%"); return ap_failm(); } }
+    tv = ap_num(tv, "clock");
+    if (!ap_nzero(AP_DG(tv), 8)) { ap_fail("clock takes seconds since 1970"); return 0; }     /* under 4e10, as the python engine */
+    tv = ap_trunc(tv, AP_N(tv));                                  /* whole seconds, the floor */
+    tv = ap_addsub(tv, ap_nint(ap_tz), 0);
+    days = ap_int(ap_arith('f', tv, ap_nint(86400)), "clock");
+    rem = ap_int(ap_arith('%', tv, ap_nint(86400)), "clock");
+    wd = tmk_mod(tmk_mod(days, 7) + 11, 7);
+    z = days + 719468; era = tmk_div(z, 146097); z = z - tmk_mul(era, 146097);
+    yoe = tmk_div(z - tmk_div(z, 1460) + tmk_div(z, 36524) - tmk_div(z, 146096), 365);
+    y = yoe + tmk_mul(era, 400);
+    doy = z - (tmk_mul(365, yoe) + tmk_div(yoe, 4) - tmk_div(yoe, 100));
+    mp = tmk_div(tmk_mul(5, doy) + 2, 153);
+    d = doy - tmk_div(tmk_mul(153, mp) + 2, 5) + 1;
+    m = mp < 10 ? mp + 3 : mp - 9;
+    if (m <= 2) y++;
+    for (i = 0; fm[i] && n < 80; i++) {
+        c = byte_at(fm + i);
+        if (c != '%') { o[n] = c; n++; continue; }
+        i++; c = byte_at(fm + i);
+        if (c == 'H') ap_o2(o, &n, tmk_div(rem, 3600));
+        else if (c == 'M') ap_o2(o, &n, tmk_div(tmk_mod(rem, 3600), 60));
+        else if (c == 'S') ap_o2(o, &n, tmk_mod(rem, 60));
+        else if (c == 'd') ap_o2(o, &n, d);
+        else if (c == 'm') ap_o2(o, &n, m);
+        else if (c == 'Y') { ap_o2(o, &n, tmk_div(y, 100)); ap_o2(o, &n, tmk_mod(y, 100)); }
+        else if (c == 'a') { for (z = 0; z < 3; z++) { o[n] = dn[tmk_mul(wd, 3) + z]; n++; } }
+        else if (c == 'b') { for (z = 0; z < 3; z++) { o[n] = mn[tmk_mul(m - 1, 3) + z]; n++; } }
+        else { o[n] = '%'; n++; }
+    }
+    return ap_str(o, n);
+}
+/* the digits of x with exactly dg fraction digits (rounded half up), into o: its length */
+static int ap_fixed(int x, int dg, char *o) {
+    int n, i;
+    if (dg < 9) x = ap_rnd(x, AP_IP - 1 + dg);
+    n = ap_dstr(x, o);
+    for (i = 0; i < n && o[i] != '.'; i++) ;
+    if (dg == 0) return i;
+    if (i == n) { o[n] = '.'; n++; }
+    while (n - i - 1 < dg) { o[n] = '0'; n++; }
+    return n;
+}
+static int ap_ws_byte(int c) { if (c == ' ') return 1; AP_B(c); return c >= 9 && c <= 13; }      /* (apart: the pair is a bit test, a shift by the byte) */
+static int ap_to_num(int x) {                                /* a text that holds a number is that number, any other text is None */
+    const char *t;
+    int n, k = 0;
+    if (ap_ty(x) != AP_STR) return x;
+    t = AP_S(x); n = AP_N(x);
+    while (k < n && ap_ws_byte(byte_at(t + k))) k++;
+    while (n > k && ap_ws_byte(byte_at(t + n - 1))) n--;
+    return AP_N(x) > 64 || n == k ? 0 : ap_pnum(t + k, n - k);
+}
+static int ap_digits(int d, const char *what) { d = ap_int(d, what); if (d < 0 || d > 12) { ap_mb(what); ap_ms(" is 0 to 12"); ap_failm(); return 0; } return d; }
+static int ap_sjoin(int *parts, int n, int sep, int first) {   /* the texts parts[0..n) with sep between: one text, at most 8192 bytes (counted before it is made) */
+    int tot = 0, i, k, r, w = 0;
+    char *o;
+    for (i = 0; i < n; i++) tot = tot + AP_N(parts[i]);
+    tot = tot + (n > 1 ? (n - 1) * 0 : 0);
+    if (sep) tot = tot + tmk_mul(n > 0 ? n - 1 : 0, AP_N(sep));
+    (void)first;
+    if (tot > AP_TXT) { ap_mb("a text is at most 8192 characters"); return ap_failm(); }
+    r = ap_new(AP_STR, tot, tot + 1);
+    o = ap_ar + r + 12;
+    for (i = 0; i < n; i++) {
+        if (i && sep) for (k = 0; k < AP_N(sep); k++) { o[w] = AP_S(sep)[k]; w++; }
+        for (k = 0; k < AP_N(parts[i]); k++) { o[w] = AP_S(parts[i])[k]; w++; }
+    }
+    o[w] = 0;
+    return r;
+}
+static int ap_find(int h, int n, int from) {                  /* where the text n is in the text h at or after byte `from`, -1 when it is not */
+    int i, j, hn = AP_N(h), nn = AP_N(n);
+    for (i = from; i + nn <= hn; i++) {
+        for (j = 0; j < nn && AP_S(h)[i + j] == AP_S(n)[j]; j++) ;
+        if (j == nn) return i;
+    }
+    return -1;
+}
+static int ap_json_fn(int x, int path) {
+    static const char dot[] = ".";
+    int n;
+    if (x == 0) return 0;
+    if (ap_ty(x) != AP_STR) return ap_need("json", "text", x);
+    if (path && ap_ty(path) != AP_STR) return ap_need("json", "a path of text", path);
+    if (path && !js_path_ok(AP_S(path))) { ap_fail("json: a path is . or parts joined by a dot"); return 0; }
+    js_np = 1; js_pa[0] = path ? AP_S(path) : dot;
+    n = js_check(AP_S(x), AP_N(x));
+    js_np = 0;
+    if (n >= 0) { ap_mb("json: bad JSON at byte "); { char b[12]; b[fmt_int(b, n)] = 0; ap_ms(b); } return ap_failm(); }
+    if (!js_hit[0]) return 0;
+    ap_jp = js_hit[0];
+    return ap_load(0);
+}
+#define FN(k) AP_B(id); if (id == (k))
+__attribute__((noinline)) static int ap_fcall(int id, int na, int *a) {
+    int x = a[0], y = na > 1 ? a[1] : 0, z = na > 2 ? a[2] : 0, r, i, n, k, base = ap_hp, c;
+    char b[48];
+    FN(0) { if (!x) return 0; r = ap_cpy(ap_num(x, "abs")); AP_N(r) = 0; return r; }
+    FN(1) { if (!x) return 0; x = ap_num(x, "floor"); return ap_trunc(x, AP_N(x)); }
+    FN(2) { if (!x) return 0; x = ap_num(x, "ceil"); return ap_trunc(x, !AP_N(x)); }
+    FN(3) {
+        if (!x) return 0;
+        n = na > 1 ? ap_int(y, "round's digits") : 0;
+        if (n < 0 || n > 15) { ap_fail("round keeps 0 to 15 digits"); return 0; }
+        x = ap_num(x, "round");
+        return n >= 9 ? x : ap_rnd(x, AP_IP - 1 + n);
+    }
+    FN(4) {
+        if (!x) return 0;
+        x = ap_num(x, "clamp"); y = ap_num(y, "clamp"); z = ap_num(z, "clamp");
+        if (ap_cmpn(z, x) < 0) x = z;
+        return ap_cmpn(y, x) > 0 ? y : x;
+    }
+    FN(5) { x = ap_to_num(x); if (!x) return 0; return ap_trunc(ap_num(x, "int"), 0); }
+    FN(6) { x = ap_to_num(x); if (!x) return 0; return ap_num(x, "num"); }
+    FN(7) goto minmax;
+    FN(8) goto minmax;
+    FN(9) {
+        x = ap_list_of(x, "sum"); r = ap_nnew(0);
+        for (i = 0; i < AP_N(x); i++) if (AP_L(x)[i]) r = ap_addsub(r, ap_num(AP_L(x)[i], "sum"), 0);
+        return r;
+    }
+    FN(10) {
+        if (!x) return ap_nnew(0);
+        if (ap_ty(x) == AP_STR) return ap_nint(ap_cps(x));
+        if (ap_ty(x) == AP_LIST || ap_ty(x) == AP_OBJ) return ap_nint(AP_N(x));
+        return ap_need("len", "text or a list", x);
+    }
+    FN(11) return ap_txt(x, "str");
+    FN(12) {
+        if (!x) return ap_cstr("-");
+        if (ap_ty(x) == AP_STR) return x;
+        x = ap_num(x, "fmt");
+        return ap_str(b, ap_fixed(x, na > 1 ? ap_digits(y, "fmt digits") : 0, b));
+    }
+    FN(13) {
+        static const char un[] = "B KBMBGBTB";
+        if (!x) return ap_cstr("-");
+        x = ap_num(x, "bytes"); c = AP_N(x) ? '-' : 0; r = ap_cpy(x); AP_N(r) = 0;
+        for (i = 0; ; i++) {
+            if (i == 4 || ap_cmpn(r, ap_nint(1024)) < 0) {
+                n = 0;
+                if (c) { b[n] = '-'; n++; }
+                n = n + ap_fixed(r, i && ap_cmpn(r, ap_nint(10)) < 0 ? 1 : 0, b + n);
+                b[n] = ' '; b[n + 1] = un[i << 1]; n = n + 2;
+                if (i) { b[n] = un[(i << 1) + 1]; n++; }
+                return ap_str(b, n);
+            }
+            r = ap_arith('/', r, ap_nint(1024));
+        }
+    }
+    FN(14) {
+        if (!x) return ap_cstr("-");
+        x = ap_num(x, "pct");
+        n = ap_fixed(x, na > 1 ? ap_digits(y, "pct digits") : 0, b);
+        b[n] = '%';
+        return ap_str(b, n + 1);
+    }
+    FN(15) {
+        if (!x) return ap_cstr("-");
+        x = ap_num(x, "dur");
+        n = AP_N(x) ? 0 : ap_int(ap_trunc(x, 0), "dur");
+        i = tmk_div(n, 86400); n = n - tmk_mul(i, 86400);          /* days, then the hours, minutes, seconds that are left */
+        k = tmk_div(n, 3600); n = n - tmk_mul(k, 3600);
+        c = tmk_div(n, 60); n = n - tmk_mul(c, 60);
+        r = 0;
+        if (i) { r = fmt_int(b, i); b[r] = 'd'; b[r + 1] = ' '; r = r + 2 + fmt_int(b + r + 2, k); b[r] = 'h'; r++; }
+        else if (k) { r = fmt_int(b, k); b[r] = 'h'; b[r + 1] = ' '; r = r + 2; b[r] = '0' + tmk_div(c, 10); b[r + 1] = '0' + tmk_mod(c, 10); b[r + 2] = 'm'; r = r + 3; }
+        else if (c) { r = fmt_int(b, c); b[r] = 'm'; b[r + 1] = ' '; r = r + 2; b[r] = '0' + tmk_div(n, 10); b[r + 1] = '0' + tmk_mod(n, 10); b[r + 2] = 's'; r = r + 3; }
+        else { r = fmt_int(b, n); b[r] = 's'; r++; }
+        return ap_str(b, r);
+    }
+    FN(16) { if (!x) return ap_cstr("-"); return ap_clock(x, na > 1 ? y : 0); }
+    FN(17) goto casefn;
+    FN(18) goto casefn;
+    FN(19) goto casefn;
+    FN(20) {
+        x = ap_txt(x, "replace"); y = ap_txt(y, "replace"); z = ap_txt(z, "replace");
+        if (!AP_N(y)) { ap_fail("replace needs something to look for"); return 0; }
+        for (n = 0, i = 0; (k = ap_find(x, y, i)) >= 0; i = k + AP_N(y)) n++;
+        if (AP_N(x) + tmk_mul(n, AP_N(z) - AP_N(y)) > AP_TXT) { ap_mb("a text is at most 8192 characters"); return ap_failm(); }
+        for (i = 0; (k = ap_find(x, y, i)) >= 0; i = k + AP_N(y)) {
+            ap_hs[ap_hp] = ap_substr(x, i, k); ap_hs[ap_hp + 1] = z; ap_hp = ap_hp + 2;
+        }
+        ap_hs[ap_hp] = ap_substr(x, i, AP_N(x)); ap_hp++;
+        n = ap_hp - base;                                          /* the pieces and the replacement between them: join them */
+        r = ap_sjoin(ap_hs + base, n, 0, 0);
+        ap_hp = base;
+        return r;
+    }
+    FN(21) {
+        x = ap_txt(x, "split"); y = ap_txt(y, "split");
+        if (!AP_N(y)) { ap_fail("split needs a separator"); return 0; }
+        for (i = 0; (k = ap_find(x, y, i)) >= 0; i = k + AP_N(y)) { ap_hs[ap_hp] = ap_substr(x, i, k); ap_hp++; if (ap_hp - base >= AP_LST) break; }
+        ap_hs[ap_hp] = ap_substr(x, i, AP_N(x)); ap_hp++;
+        return ap_mklist(base, ap_hp - base);
+    }
+    FN(22) {
+        x = ap_list_of(x, "join"); y = na > 1 ? ap_txt(y, "join") : 0;
+        for (i = 0; i < AP_N(x); i++) { ap_hs[ap_hp] = ap_txt(AP_L(x)[i], "join"); ap_hp++; }
+        r = ap_sjoin(ap_hs + base, ap_hp - base, y, 0);
+        ap_hp = base;
+        return r;
+    }
+    FN(23) { x = a[1]; y = a[0]; return ap_in(x, y) ? 2 : 1; }
+    FN(24) { x = ap_txt(x, "startswith"); y = ap_txt(y, "startswith"); return AP_N(y) <= AP_N(x) && ap_find(x, y, 0) == 0 ? 2 : 1; }
+    FN(25) {
+        if (!x) return 0;
+        if (ap_ty(x) != AP_STR && ap_ty(x) != AP_LIST) return ap_need("slice", "text or a list", x);
+        n = ap_ty(x) == AP_STR ? ap_cps(x) : AP_N(x);
+        i = y ? ap_int(y, "slice") : 0; k = z ? ap_int(z, "slice") : n;
+        if (i < 0) { i = i + n; if (i < 0) i = 0; } else if (i > n) i = n;
+        if (k < 0) { k = k + n; if (k < 0) k = 0; } else if (k > n) k = n;
+        if (k < i) k = i;
+        if (ap_ty(x) == AP_STR) return ap_substr(x, ap_off(x, i), ap_off(x, k));
+        for (c = i; c < k; c++) { ap_hs[ap_hp] = AP_L(x)[c]; ap_hp++; }
+        return ap_mklist(base, k - i);
+    }
+    FN(26) {
+        x = ap_txt(x, "pad"); n = ap_int(y, "pad");
+        if (n > AP_TXT || n < -AP_TXT) { ap_mb("a text is at most 8192 characters"); return ap_failm(); }
+        k = ap_cps(x); i = n < 0 ? -n : n;
+        if (k >= i) return x;
+        r = ap_new(AP_STR, AP_N(x) + i - k, AP_N(x) + i - k + 1);
+        for (c = 0; c < i - k; c++) ap_ar[r + 12 + (n < 0 ? c : AP_N(x) + c)] = ' ';
+        for (c = 0; c < AP_N(x); c++) ap_ar[r + 12 + (n < 0 ? i - k + c : c)] = AP_S(x)[c];
+        ap_ar[r + 12 + AP_N(r)] = 0;
+        return r;
+    }
+    FN(27) {
+        x = ap_list_of(x, "push"); n = ap_int(z, "push's max");
+        if (n < 1 || n > AP_LST) { ap_fail("push keeps 1 to 1000 items"); return 0; }
+        for (i = 0; i < AP_N(x); i++) { ap_hs[ap_hp] = AP_L(x)[i]; ap_hp++; }
+        ap_hs[ap_hp] = y; ap_hp++;
+        k = ap_hp - base > n ? ap_hp - base - n : 0;
+        for (i = 0; i < ap_hp - base - k; i++) ap_hs[base + i] = ap_hs[base + k + i];
+        return ap_mklist(base, ap_hp - base - k);
+    }
+    FN(28) {
+        x = ap_list_of(x, "col"); y = ap_col(y, "col");
+        for (i = 0; i < AP_N(x); i++) { ap_hs[ap_hp] = ap_cell(AP_L(x)[i], y); ap_hp++; }
+        return ap_mklist(base, AP_N(x));
+    }
+    FN(29) {
+        x = ap_list_of(x, "sort"); y = ap_col(y, "sort");
+        for (i = 0; i < AP_N(x); i++) if (ap_cell(AP_L(x)[i], y)) { ap_hs[ap_hp] = AP_L(x)[i]; ap_hp++; }
+        n = ap_hp - base;
+        ap_sm = 0; ap_sc = y; ap_sd = na > 2 && ap_truth(z);
+        ap_msort(base, n);
+        ap_hp = base + n;
+        for (i = 0; i < AP_N(x); i++) if (!ap_cell(AP_L(x)[i], y)) { ap_hs[ap_hp] = AP_L(x)[i]; ap_hp++; }
+        return ap_mklist(base, AP_N(x));
+    }
+    FN(30) {
+        x = ap_list_of(x, "filter"); y = ap_col(y, "filter"); z = ap_txt(z, "filter");
+        if (!AP_N(z)) return x;
+        r = ap_new(AP_STR, AP_N(z), AP_N(z) + 1);
+        for (i = 0; i <= AP_N(z); i++) { c = byte_at(AP_S(z) + i); ap_ar[r + 12 + i] = c >= 'A' && c <= 'Z' ? c + 32 : c; }
+        for (i = 0; i < AP_N(x); i++) {
+            k = ap_cell(AP_L(x)[i], y);
+            if (!k || (ap_ty(k) != AP_STR && !ap_bnum(k))) continue;
+            k = ap_txt(k, "filter");
+            c = ap_new(AP_STR, AP_N(k), AP_N(k) + 1);
+            for (n = 0; n <= AP_N(k); n++) { int ch = byte_at(AP_S(k) + n); ap_ar[c + 12 + n] = ch >= 'A' && ch <= 'Z' ? ch + 32 : ch; }
+            if (ap_find(c, r, 0) >= 0) { ap_hs[ap_hp] = AP_L(x)[i]; ap_hp++; }
+        }
+        return ap_mklist(base, ap_hp - base);
+    }
+    FN(31) {
+        x = ap_list_of(x, "toggle");
+        for (i = 0; i < AP_N(x); i++) if (!y || !ap_same(y, AP_L(x)[i])) { ap_hs[ap_hp] = AP_L(x)[i]; ap_hp++; }
+        if (y && ap_hp - base == AP_N(x)) {
+            if (AP_N(x) >= AP_LST) { ap_mb("a list is at most 1000 items"); ap_hp = base; return ap_failm(); }
+            ap_hs[ap_hp] = y; ap_hp++;
+        }
+        return ap_mklist(base, ap_hp - base);
+    }
+    FN(32) {
+        x = ap_list_of(x, "find");
+        if (!y || !z) return 0;
+        y = ap_col(y, "find");
+        for (i = 0; i < AP_N(x); i++) if (ap_same(ap_cell(AP_L(x)[i], y), z)) return AP_L(x)[i];
+        return 0;
+    }
+    FN(33) {
+        r = 0;
+        if (ap_ty(x) == AP_OBJ) { if (ap_ty(y) == AP_STR) r = ap_member(x, AP_S(y), AP_N(y)); }
+        else if (ap_ty(x) == AP_LIST && y) { n = ap_int(y, "get"); if (n < 0) n = n + AP_N(x); r = n < 0 || n >= AP_N(x) ? 0 : AP_L(x)[n]; }
+        return r ? r : (na > 2 ? z : 0);
+    }
+    FN(34) {
+        if (!x) return ap_list(0);
+        if (ap_ty(x) != AP_OBJ) return ap_need("keys", "an object", x);
+        for (i = 0; i < AP_N(x); i++) { ap_hs[ap_hp] = AP_L(x)[2 * i]; ap_hp++; }
+        n = ap_hp - base; ap_sm = 1; ap_sd = 0;
+        ap_msort(base, n);
+        ap_hp = base + n;
+        return ap_mklist(base, n > AP_LST ? AP_LST : n);
+    }
+    FN(35) return x ? x : y;
+    return ap_json_fn(x, na > 1 ? y : 0);
+minmax:
+    if (na == 1 && ap_ty(x) == AP_LIST) { n = AP_N(x); base = 0; r = x; } else { n = na; r = 0; }
+    c = 0; k = 0;
+    for (i = 0; i < n; i++) {
+        y = r ? AP_L(r)[i] : a[i];
+        if (!y) continue;
+        y = ap_num(y, id == 7 ? "min" : "max");
+        if (!c || (id == 7 ? ap_cmpn(y, k) < 0 : ap_cmpn(y, k) > 0)) k = y;
+        c = 1;
+    }
+    return c ? k : 0;
+casefn:
+    x = ap_txt(x, id == 17 ? "upper" : id == 18 ? "lower" : "strip");
+    n = AP_N(x); i = 0;
+    if (id == 19) { while (n > 0 && ap_ws_byte(AP_S(x)[n - 1])) n--; while (i < n && ap_ws_byte(AP_S(x)[i])) i++; }
+    r = ap_new(AP_STR, n - i, n - i + 1);
+    for (k = i; k < n; k++) {
+        c = byte_at(AP_S(x) + k);
+        if (id == 17 && c >= 'a' && c <= 'z') c = c - 32;
+        if (id == 18 && c >= 'A' && c <= 'Z') c = c + 32;
+        ap_ar[r + 12 + k - i] = c;
+    }
+    ap_ar[r + 12 + n - i] = 0;
+    return r;
+}
 
 /* ---- the steps of a handler */
 static char ap_hn[32];
