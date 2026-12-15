@@ -757,7 +757,7 @@ def test_at_most_4_fetches_of_a_window_are_out_at_once_and_a_fifth_is_refused_in
     wid = w.desk.open("a")
     w.press(wid, "Go")
     assert [s.request.text for s in w.svc.sent] == [f"https://a.example/{i}" for i in range(4)]      # the fifth was not made
-    assert all(s.request.fetch for s in w.svc.sent) and state(w, wid, "note") == f"at most {D.FETCHES_MAX} fetches of a window are out at once"
+    assert all(s.request.fetch for s in w.svc.sent) and w.win(wid)["frame"]["error"] == f"at most {D.FETCHES_MAX} fetches of a window are out at once"      # (shown in the window: its `failed` handler is not run, it could fetch again)
     w.svc.sent[0].reply("one")      # one is answered: a new click may fetch again
     assert state(w, wid, "got") == [0]
     w.ui.put_app("b", fetching(1), "user")
@@ -768,3 +768,43 @@ def test_at_most_4_fetches_of_a_window_are_out_at_once_and_a_fifth_is_refused_in
     w.press(wid, "Go")
     assert [s.request.text for s in w.svc.sent[5:]] == [f"https://a.example/{i}" for i in range(4)]      # two were out, two slots free; a fetch with an `into` that is out replaces it, so it is no more
     assert w.svc.sent[2].cancelled and w.svc.sent[3].cancelled
+
+
+def refetching(**kw):
+    """An app whose click `go` fetches once and whose `oops` (the failure of every fetch) fetches again."""
+    again = {"fetch": "https://a.example/again", "into": "p", "reply": {"on": "got", "with": [0]}, "failed": {"on": "oops"}}
+    return {"title": "T", "hosts": ["a.example"], "state": {"note": "", "got": [], "p": ""},
+            "on": {"go": {"do": [{**again, "fetch": "https://a.example/first"}]}, "got": {"args": ["text", "k"], "do": [{"set": {"got": "=push(got, k, 20)"}}]},
+                   "oops": {"args": ["why"], "do": [{"set": {"note": "=why"}}, again]}},
+            "view": [{"type": "text", "text": "=note"}, {"type": "buttons", "items": [{"label": "Go", "on_click": {"on": "go"}}]}], **kw}
+
+
+def test_failed_fetches_that_fetch_again_stop_after_a_few_and_the_window_says_why(world):
+    w = world()
+    w.ui.put_app("a", refetching(), "user")
+    wid = w.desk.open("a")
+    w.press(wid, "Go")
+    for n in range(D.FAILS_MAX + 4):
+        if wait_for(lambda: not w.svc.sent[-1].finished):
+            w.svc.sent[-1].fail(f"fail {n}")
+    assert len(w.svc.sent) == 1 + D.FAILS_MAX and w.win(wid)["frame"]["error"].startswith("fail")      # the cap, not the loop
+
+
+def test_requests_stop_ends_a_fetch_that_asked_again_too(world):
+    w = world()
+    w.ui.put_app("a", refetching(), "user")
+    wid = w.desk.open("a")
+    w.press(wid, "Go")
+    w.svc.sent[0].fail("one")
+    assert len(w.svc.sent) == 2
+    w.desk._stopped("a")
+    assert len(w.svc.sent) == 2 and w.svc.sent[1].cancelled      # what was stopped is not asked again
+
+
+def test_a_fetch_refused_over_the_cap_does_not_run_a_failed_handler_that_fetches_again(world):
+    w = world()
+    w.ui.put_app("a", {**refetching(), "on": {**refetching()["on"], "go": {"do": [{"fetch": f"https://a.example/{i}", "into": f"p{i}", "failed": {"on": "oops"}} for i in range(5)]}},
+                       "state": {"note": "", "got": [], "p": "", **{f"p{i}": "" for i in range(5)}}}, "user")
+    wid = w.desk.open("a")
+    w.press(wid, "Go")      # the fifth is refused: its `oops` would fetch again, and be refused again, in the same stack
+    assert len(w.svc.sent) == D.FETCHES_MAX and w.win(wid)["frame"]["error"] == f"at most {D.FETCHES_MAX} fetches of a window are out at once"

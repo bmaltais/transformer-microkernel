@@ -715,8 +715,7 @@ class Desktop:
             if not self.flush(FLUSH_WAIT):      # a run or a build still has the runtime: what is not written is told, and lost with the session
                 self._note(f"the state of the apps was not all written in {FLUSH_WAIT} s: a run or a build has the files")
             self._writer.stop()
-        if A.kernel_engine():
-            applane.stop()
+        applane.stop()
         with self._lock:
             self._subs.clear()
         self.sources.close()
@@ -1261,20 +1260,20 @@ class Desktop:
         is dropped here too. The answer comes back to `_delivered` on a worker thread."""
         inst, rec = w.inst, _Out(fx)
         with self._rlock:
-            full = fx.kind == "fetch" and sum(o.fx.kind == "fetch" and inst.live(o.fx.epoch) and not (fx.into and o.fx.into == fx.into) for o in w.out) >= FETCHES_MAX      # (one that replaces another is not one more)
-        if full:
-            return self._after(w, inst.refused(fx, f"at most {FETCHES_MAX} fetches of a window are out at once", fx.trust), hand=True)
-        with self._rlock:
             if self._named(w.name) is not w or not inst.live(fx.epoch):      # closed, replaced or forgotten since the effect was made: it must not replace a newer request
                 return
             live = [o for o in w.out if inst.live(o.fx.epoch)]
             if not fx.attended and any(o.fx == fx for o in live):
                 return
             dropped = [o for o in w.out if o not in live or (fx.into and o.fx.into == fx.into)]
-            for o in dropped:
-                o.state = "gone"
-            w.out = [o for o in w.out if o not in dropped] + [rec]
-            tickets = [o.ticket for o in dropped if o.ticket is not None]
+            full = fx.kind == "fetch" and sum(o.fx.kind == "fetch" and o not in dropped for o in w.out) >= FETCHES_MAX      # (one that replaces another is not one more)
+            if not full:
+                for o in dropped:
+                    o.state = "gone"
+                w.out = [o for o in w.out if o not in dropped] + [rec]
+                tickets = [o.ticket for o in dropped if o.ticket is not None]
+        if full:      # (no `failed`: its handler could fetch again, and be refused again, in this stack)
+            return self._after(w, inst.refused(replace(fx, failed=None), f"at most {FETCHES_MAX} fetches of a window are out at once", fx.trust), hand=True)
         for t in tickets:
             t.cancel()
         ticket = self.cockpit.brain_service.submit(Request(w.name, fx.text, fx.attach, inst.hosts(), fx.trust, fx.attended, functools.partial(inst.live, fx.epoch), fx.kind == "fetch"),
@@ -1300,7 +1299,7 @@ class Desktop:
                 effects = inst.refused(replace(fx, failed=None), reply.problem, reply.trust)
             else:
                 effects = inst.refused(fx, reply.problem, reply.trust)
-                w.fails += any(e.kind in ("request", "read") for e in effects)      # a read's `ready` may ask again
+                w.fails += any(e.kind in ("request", "read", "fetch") for e in effects)      # a read's `ready` may ask again
         self._after(w, effects, hand=True)      # (the user's own chain, whatever a brain is testing)
 
     def _drop_requests(self, w):
@@ -1339,7 +1338,7 @@ class Desktop:
                 recs, w.out = w.out, []
                 for o in recs:
                     o.state = "stopped"
-                effects = [e for o in recs for e in w.inst.refused(o.fx, STOPPED, o.fx.trust) if e.kind not in ("request", "read")]      # what the user stopped is not asked again, nor by way of a read's `ready`
+                effects = [e for o in recs for e in w.inst.refused(o.fx, STOPPED, o.fx.trust) if e.kind not in ("request", "read", "fetch")]      # what the user stopped is not asked again, nor by way of a read's `ready`
             for o in recs:
                 if o.ticket is not None:
                     o.ticket.cancel()
