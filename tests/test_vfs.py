@@ -206,9 +206,9 @@ def test_file_and_folder_types_in_readdir_and_mount_order(store):
         fs.set_file(f, b"x")
     v = V.VFS(fs, store)
     k = K(v)
-    assert k.names(0) == [(2, "tmp"), (2, "home"), (2, "z"), (2, "a")]                      # the order of the entries, after the base folders
+    assert k.names(0) == [(2, "home"), (2, "z"), (2, "a"), (2, "tmp")]                      # the order of the entries, then the base folder it lacks
     assert [n for _, n in k.names(k.stat("/a")[0])] == ["b", "0"] and v.folders() == ["/a", "/home", "/tmp", "/z", "/a/b", "/home/u"]
-    ids = [k.stat(p)[0] for p in ("/tmp", "/home", "/home/u", "/z", "/a", "/a/b", "/z/2", "/a/b/1", "/z/1", "/home/u/x", "/a/0")]
+    ids = [k.stat(p)[0] for p in ("/home", "/home/u", "/z", "/a", "/a/b", "/z/2", "/a/b/1", "/z/1", "/home/u/x", "/a/0", "/tmp")]
     assert ids == sorted(ids) and v.cwd == k.stat("/home/u")[0] and v.rejected == []
     assert not v.changed and v.snapshot(v.cwd).cwd == "/home/u"
 
@@ -1208,3 +1208,35 @@ def test_a_rename_does_not_carry_a_file_out_of_a_folder_that_may_not_be_read(sto
     with v.scoped(("/home",), ("/home", "/vault")):
         assert k.call(V.RENAME, k.at("/vault/key", PATH_A), k.at("/home/key", PATH_B))[0] == -3
     assert v.read_file("/vault/key") == b"hidden\n" and not v.exists("/home/key")
+
+
+def test_a_base_folder_made_again_lists_where_it_was_made(store):
+    v = V.VFS(None, store)
+    v.write_file("/a1", b"x")
+    v.remove("/tmp")
+    v.write_file("/tmp/f", b"x")                                                # `rm -r /tmp; mkdir /tmp`: it lists after /home now
+    assert _order(v)["/"] == ["home", "a1", "tmp"]
+    again = V.VFS(v.snapshot(), store)
+    assert _order(again) == _order(v)
+    cwd = V.VFS(U.UserFS(cwd="/tmp"), store)                                    # a state with no entry for the folder it stands in
+    assert cwd.cwd == cwd._find("/tmp").node.id
+
+
+def test_a_boot_file_the_user_removed_comes_back_last_in_its_folder(store):
+    from tmk.shell import merge_boot
+
+    boot = U.UserFS()
+    for d in ("/tmp", "/home", "/src", "/etc", "/bin"):
+        boot.set_dir(d)
+    for f in ("/src/a.c", "/etc/motd", "/etc/zz", "/bin/ls"):
+        boot.set_file(f, b"b")
+    v = V.VFS(merge_boot(boot, U.UserFS()), store)
+    v.write_file("/a1", b"x")
+    v.remove("/etc/motd")                                                       # rm /etc/motd: the saved state lacks it
+    saved = v.snapshot()
+    assert "/etc/motd" not in saved.entries
+    order = _order(v)
+    again = V.VFS(merge_boot(boot, saved), store)                               # a restart: the boot brings it back
+    after = _order(again)
+    assert after["/"] == order["/"] == ["tmp", "home", "src", "etc", "bin", "a1"]
+    assert after["/etc"] == ["zz", "motd"] and after["/src"] == order["/src"] and after["/bin"] == order["/bin"]

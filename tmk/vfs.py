@@ -270,9 +270,9 @@ def _addr(x):
 class VFS:
     def __init__(self, root_fs: UserFS | None, blobs: BlobStore, max_bytes=None, max_files=None, on_write=None, on_move=None, read=("/",), write=("/",)):
         """`root_fs` is the state to mount, in the order of its entries (a folder lists what it holds in that order: `snapshot` writes the
-        creation order), after the folders the ramfs has at boot; its cwd is `self.cwd` (a node id). max_bytes / max_files: None = no
-        limit (a quota refuses growth only,
-        never the host's own work inside `unscoped()`, and a state that is over it when opened loads whole). on_write(path) is called
+        creation order), then the folders the ramfs has at boot that it lacks; its cwd is `self.cwd` (a node id). max_bytes / max_files:
+        None = no limit (a quota refuses growth only, never the host's own work inside `unscoped()`, and a state that is over it when
+        opened loads whole). on_write(path) is called
         before the first change of a path in a turn, on_move(old, new) before a rename changes anything; an exception in either denies
         the op."""
         self.blobs, self.max_bytes, self.max_files, self.on_write, self.on_move = blobs, max_bytes, max_files, on_write, on_move
@@ -292,12 +292,12 @@ class VFS:
         self.root = MemDir(self)
         self.root.mount = True
         self.cwd = 0
-        files = set() if root_fs is None else {p for p, (k, _) in root_fs.entries.items() if k != K_DIR}
-        for d in BASE_DIRS:
-            if d not in files:      # `rm /tmp; echo x > /tmp`: the user's file is there, not the folder
-                self._mkdirs(d)
         if root_fs is not None:
             self._mount_fs(root_fs)
+        for d in BASE_DIRS:     # one the state lacks; `rm /tmp; echo x > /tmp`: the user's file is there, and this leaves it
+            self._mkdirs(d)
+        if root_fs is not None:
+            self._set_cwd(root_fs.cwd)
         self.begin()
 
     # -------------------------------------------------------------- ids, chunks, the turn
@@ -847,7 +847,9 @@ class VFS:
                     self._make_room(SLICE)
                     f.write(i, content[i:i + SLICE])
             self.total += f.size
-        names = self._split(fs.cwd) if fs.cwd != "/" else []
+
+    def _set_cwd(self, path):
+        names = self._split(path) if path != "/" else []
         node = self.root
         for n in names or []:
             node = node.lookup(n) if node is not None else None
