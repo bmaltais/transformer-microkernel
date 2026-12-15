@@ -157,7 +157,7 @@ _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 _TURN_FIELDS = ("_acted", "_answering", "_asked", "_atts", "_unfree", "_beside", "_brain", "_cancel", "_causes", "_context", "_cur", "_fx", "_had", "_ran_low", "_rec",
                 "_res", "_said_q", "_see", "_again", "_window_read", "_trust", "_turn", "_turn_low", "_turn_thread", "_typed", "_own",
                 "_last_ask", "_last_rx", "_logged", "_exit")      # the last four: what the next line's correction looks at; a line beside must not change them
-_APP_HIDDEN = {"/sys/ui": "the windows", "/sys/cmd": "the sources of the commands"}      # what only a reader of the user's own act sees (`Cockpit._reading`): an app that web text shaped is told it is denied
+_APP_HIDDEN = {"/sys/ui": "the windows", "/sys/cmd": "the sources of the commands", "/apps": "the state of the apps"}      # what only a reader of the user's own act sees (`Cockpit._reading`): an app that web text shaped is told it is denied
 _BESIDE_LOOKS = frozenset({"stats", "brains", "help", "layers", "memory", "reflexes", "pins", "notes", "apps"})      # the `:` lines (with no argument) that look and change nothing
 _LOOKS = _BESIDE_LOOKS | {"explain", "recall", "history", "app"}      # the `:` lines the input bar may offer as ghost text: a new command is not one until somebody says it only looks
 
@@ -856,6 +856,7 @@ class Cockpit:
             try:
                 self.runtime.refresh(QUIET_TOKENS)      # (a new engine's replay and scan are none of the line's reads)
                 self._app_hits = set()      # from here on, what the line itself reads (`_app_read`): the judgement above asks of the windows too
+                self._hide_apps(fx)
                 res = self.runtime.run_apart(cmd, QUIET_TOKENS, "read")
             except Exception as e:   # noqa: BLE001 - an engine that died in a quiet line is that line's refusal, not a failure of whoever asked
                 return found.append(Quiet(None, low, f"the kernel could not answer ({type(e).__name__})"))
@@ -904,6 +905,7 @@ class Cockpit:
         try:
             self.runtime.refresh()      # (a new engine's replay and scan are none of this read's)
             self._app_hits = set()      # what the read itself reaches (`_app_read`)
+            self._hide_apps(verdict.fx)
             return Read(self.runtime.read_file(path, composer.MAX_ATTACH), low)
         except FileNotFoundError:
             return Read(None, low, "no such file")
@@ -2699,6 +2701,12 @@ class Cockpit:
             self._app_hits.add(root)
         return bool(self._see and self._turn_thread == me) or self._app_reader == (me, True)
 
+    def _hide_apps(self, fx):
+        """The state of the apps is real files, so what an app that web text shaped may not read of it (as of /sys/ui) is decided on the paths the line names: any under /apps, or
+        "/" (a grown tool or a recursive read may open them)."""
+        if self._app_hits is not None and self._app_reader == (threading.get_ident(), False) and fx and (fx.opaque or any(p == "/" or p == "/apps" or p.startswith("/apps/") for p in fx.reads)):
+            self._app_hits.add("/apps")
+
     @contextlib.contextmanager
     def _app_read(self, trust, lowered, denied):
         """An app's own read (a quiet line, a file its brain request attaches), under the turn lock: an app at MODEL or more is the user's own and reads the windows and sources
@@ -2815,7 +2823,7 @@ class Cockpit:
         # but control characters (and 128 KiB, more than a document): a note with one stays in the store only, and the brain is told so.
         self._label(self.gate.mark_file, path, self._cur)
         try:
-            self.runtime.put_file(path, text.encode(), parents=True)
+            self.runtime.put_files({path: text.encode()}, parents=True)
             kernel = ""
         except (ValueError, OSError) as e:     # OSError: the write-ahead file could not be written, so nothing was
             self._check_cancel()
@@ -2900,7 +2908,7 @@ class Cockpit:
                 raise _Fail(f"cannot save {outfile}: it is a folder")
             self._label(self.gate.mark_file, path, Trust.WEB)     # what came from the web is web, before it is written
             try:
-                self.runtime.put_file(outfile, text.encode())
+                self.runtime.put_files({outfile: text.encode()})
             except (ValueError, OSError) as e:
                 if note := self.gate.unwritten(path, self.runtime.absent):     # nothing was written: no label on a file that is not there
                     self._status(note)
@@ -3752,6 +3760,7 @@ class Cockpit:
         with self._admit:
             self._bump()      # a line that waits for its turn is let go (cancel, below, drops it)
         if self.desktop is not None:
+            self.cancel()      # a run or a build that has the files would keep the last saves of the windows waiting
             self.desktop.shutdown()      # before the runtime: no tick may read the kernel's files again
         self.wants.release()
         self.brain_service.close()      # no request outlives the cockpit: a brain that is running is stopped, and no file is read of a closed runtime
@@ -3811,7 +3820,7 @@ def open_cockpit(opts):
     from .skills import SkillLayer
     from .style import StyleLayer
     from .uilayer import UILayer
-    ck.desktop = Desktop(ck, UILayer(runtime.state, abi), StyleLayer(runtime.state, abi), ComponentLayer(runtime.state, abi))
+    ck.desktop = Desktop(ck, UILayer(runtime.state, abi), StyleLayer(runtime.state, abi), ComponentLayer(runtime.state, abi), runtime=runtime)
     ck.skills = SkillLayer(runtime.state, abi)
     runtime.mount("/skills", lambda vfs: uifiles.folders(vfs, ck._skill_files, ck._window_note))      # what a brain reads of the skills that are on (`cat /skills/NAME/skill.md`)
     runtime.mount("/components", lambda vfs: uifiles.folders(vfs, ck._component_files, ck._window_note))      # the elements that are on, as files (`cat /components/switch/element.css`)

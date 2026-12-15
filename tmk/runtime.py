@@ -65,7 +65,7 @@ LINE_MAX, FILE_MAX, NAME_MAX = 511, FCAP, 15
 #   HARD_TOKENS     one user command may use this much (a loop that never ends is cut here, rolled back)
 #   BUILD_TURN_TOKENS  the tc turn and the tas turn of a build may use this much each (measured below)
 # Memory is about 6 MB per million tokens on the compiled circuit (550 MB on the generic engine, --no-fused, which is never used here).
-# Pending lines that cost more than PENDING_SYNC_TOKENS are synced (a put_file counts a token a byte).
+# Pending lines that cost more than PENDING_SYNC_TOKENS are synced (a put_files counts a token a byte).
 ENGINE_MAX_GEN = 200_000_000
 SESSION_TOKENS = ENGINE_MAX_GEN - 1_000_000
 REFRESH_TOKENS, HARD_TOKENS, PENDING_SYNC_TOKENS = 15_000_000, 35_000_000, 3_000_000
@@ -103,6 +103,10 @@ class Aborted(RuntimeError):
     def __init__(self, reason):
         super().__init__(reason)
         self.reason = reason
+
+
+class Held(Exception):
+    """Another operation has the runtime (a run, a build) and the caller asked not to wait (`wait=False`)."""
 
 
 class NoProposer:
@@ -204,7 +208,7 @@ class Runtime:
         self.threads = threads
         # turn limits are always armed: only an armed turn has a snapshot to roll back, so only it can be cancelled
         self.turn_max, self.turn_ms = (turn_max_tokens, turn_timeout_ms) if (turn_max_tokens or turn_timeout_ms) else (HARD_TOKENS, 0)
-        self._lock = threading.Lock()       # one run / build / details / put_file at a time
+        self._lock = threading.Lock()       # one run / build / details / put_files at a time
         self._st = threading.Lock()         # tiny: what paths() / stats() / cancel() read, never held across the engine
         self._busy = None                   # name of the running operation
         self._op_id = 0
@@ -307,7 +311,7 @@ class Runtime:
                         if ln.data is None:
                             self._pend_tokens += self._raw(sh, ln)["generated_tokens"]
                         else:
-                            sh.vfs.write_file(str(ln), ln.data)     # a put_file: no kernel line, no tokens
+                            sh.vfs.write_file(str(ln), ln.data)     # a put_files row: no kernel line, no tokens
                 except Aborted:
                     lost += 1
                 except (RuntimeError, OSError, EOFError, VFSError):   # the engine died on it, or a file would not be written again: it would at every start
@@ -462,8 +466,11 @@ class Runtime:
 
     # ------------------------------------------------------------------ operations
     @contextlib.contextmanager
-    def _op(self, name):
-        with self._lock:
+    def _op(self, name, wait=True):
+        """One operation at a time. `wait=False`: Held when another one has the runtime (a thread that must answer within a moment tries and goes on)."""
+        if not self._lock.acquire(blocking=wait):
+            raise Held(name)
+        try:
             if self._closed:
                 raise RuntimeError("runtime is closed")
             with self._st:
@@ -474,6 +481,8 @@ class Runtime:
             finally:
                 with self._st:
                     self._busy, self._cancellable = None, False
+        finally:
+            self._lock.release()
 
     @contextlib.contextmanager
     def _armed(self, cap=None):
@@ -602,35 +611,40 @@ class Runtime:
         if self._pend_tokens > PENDING_SYNC_TOKENS:
             self._sync()
 
-    def put_file(self, path, data: bytes, parents=False, watch=None):
-        """Write `data` into the file `path` straight into the files (the host's files service: no kernel line, so no tokens, and any size up to
-        FILE_MAX). It passes what a line's writes pass: the session's scopes and `watch` (see `run`), whose refusal leaves nothing changed. The bytes
-        are write-ahead like a line (a `put` row of the pending file, run again by the next open in its order), so a kill loses nothing. A file may
-        hold any bytes but the control ones the kernel drops (all but tab and newline below 32). parents=True first makes the folders that are missing.
-        ValueError when the file cannot be written."""
-        check_path(path)
-        if len(data) > FILE_MAX:
-            raise ValueError(f"{len(data)} bytes do not fit: {FILE_MAX} bytes at most")
-        with self._op("put_file"):
+    def put_files(self, files: dict, parents=False, watch=None):
+        """Write each `files` entry (path -> bytes) into the files straight away (the host's files service: no kernel line, so no tokens, and any size up to
+        FILE_MAX each), all or none. It passes what a line's writes pass: the session's scopes and `watch` (see `run`), whose refusal leaves nothing changed.
+        The bytes are write-ahead like a line (`put` rows of the pending file, one write and one fsync for the batch, run again by the next open in their order),
+        so a kill loses nothing. A file may hold any bytes but the control ones the kernel drops (all but tab and newline below 32). parents=True first makes
+        the folders that are missing. ValueError when a file cannot be written."""
+        for path, data in files.items():
+            check_path(path)
+            if len(data) > FILE_MAX:
+                raise ValueError(f"{path}: {len(data)} bytes do not fit: {FILE_MAX} bytes at most")
+        with self._op("put_files"):
             self._refresh()
             sh = self.shell.sh
-            vfs, path = sh.vfs, P.norm(path, self.cwd())    # the host's calls start at the root; a line's names start at the working folder
-            new = not vfs.exists(path)
-            if new and not parents and not vfs.exists(path.rpartition("/")[0] or "/"):
-                raise ValueError(f"cannot write {path}: the folder does not exist")
+            vfs = sh.vfs
+            files = {P.norm(path, self.cwd()): data for path, data in files.items()}     # the host's calls start at the root; a line's names start at the working folder
+            new = [path for path in files if not vfs.exists(path)]
+            for path in new:
+                if not parents and not vfs.exists(path.rpartition("/")[0] or "/"):
+                    raise ValueError(f"cannot write {path}: the folder does not exist")
             vfs.begin()     # a new turn: `watch` hears of each path again, and a refusal below takes back what was made
             try:
                 with watch.hooked(vfs) if watch else contextlib.nullcontext():
-                    vfs.write_file(path, data)
-                self.pending.put(self._tag, path, data, sh.scopes(), self.shell.base_abi.hex())
+                    for path, data in files.items():
+                        vfs.write_file(path, data)
+                if files:
+                    self.pending.put(self._tag, files, sh.scopes(), self.shell.base_abi.hex())
             except (VFSError, OSError) as e:
                 vfs.rollback()
                 if not isinstance(e, VFSError):
                     raise     # the pending file could not be written: nothing was kept
                 why = {E_POLICY: "denied by policy", E_FULL: "no room left", E_DAMAGED: "the file is damaged"}.get(e.code, "it is a folder, its folder is a file, or the name or bytes are not allowed (control characters other than tab and newline)")
-                raise ValueError(f"cannot write {path}: {why}") from None
-            self._npend += 1
-            self._pend_tokens += len(data)     # a pending byte weighs a token against PENDING_SYNC_TOKENS: the pending file stays small
+                raise ValueError(f"cannot write {next(iter(files)) if len(files) == 1 else 'the files'}: {why}") from None
+            self._npend += len(files)
+            self._pend_tokens += sum(map(len, files.values()))     # a pending byte weighs a token against PENDING_SYNC_TOKENS: the pending file stays small
             if new:
                 self._rescan()     # a file that was there changes no name
             self._sync_if_costly()
@@ -1035,13 +1049,13 @@ class Runtime:
             if os.path.isdir(st.blobs.path):   # chunks never change, so a link is a copy; the files of the copy name them
                 shutil.copytree(st.blobs.path, os.path.join(dest, "blobs"), ignore=shutil.ignore_patterns("*.tmp.*"), copy_function=link_or_copy)
 
-    def details(self, path="."):
+    def details(self, path=".", wait=True):
         """[{"name", "type": "dir"|"file", "size"}] of a folder, or one entry for a file, from the host's files (no kernel line, no
         tokens), under the scopes the session's lines run under: the refusal is the kernel's (PermissionError "denied by policy").
-        FileNotFoundError for a missing path."""
+        FileNotFoundError for a missing path. `wait=False`: Held when another operation has the runtime."""
         if not _ANY_PATH.fullmatch(path):
             raise ValueError(f"path {path!r}: at most 200 characters, no control characters")
-        with self._op("details"):
+        with self._op("details", wait):
             self._refresh()
             sh = self.shell.sh
             full = path if path.startswith("/") else sh.cwd_path().rstrip("/") + "/" + path
@@ -1057,13 +1071,14 @@ class Runtime:
                     raise PermissionError("denied by policy") from None
                 raise
 
-    def read_file(self, path, limit):
+    def read_file(self, path, limit, wait=True):
         """The bytes of a file of the kernel's own files, from the host's side (no kernel line, no tokens), under the scopes the session's lines run
         under. The caller judged the read (`Gate.judge` of a `cat`); this is what it needs to do it. FileNotFoundError for a missing path,
-        IsADirectoryError for a folder, PermissionError ("denied by policy"), ValueError when the file is over `limit` bytes (it is not read)."""
+        IsADirectoryError for a folder, PermissionError ("denied by policy"), ValueError when the file is over `limit` bytes (it is not read).
+        `wait=False`: Held when another operation has the runtime."""
         if not _ANY_PATH.fullmatch(path):
             raise ValueError(f"path {path!r}: at most 200 characters, no control characters")
-        with self._op("read_file"):
+        with self._op("read_file", wait):
             self._refresh()
             vfs = self.shell.sh.vfs
             try:

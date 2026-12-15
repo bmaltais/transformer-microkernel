@@ -4,7 +4,7 @@
 # services. A change that grows the host past `lines` fails the fast suite.
 
 # Total lines of every tmk/**/*.py (newline-terminated lines, as `wc -l` counts them).
-lines = 38816
+lines = 39117
 
 # Ratchet: the test also fails when the count is more than this far under `lines`, so freed room
 # is not spent quietly. Lower `lines` in the same PR that removes host code.
@@ -48,6 +48,13 @@ pr = 149
 by = 39
 service = "files"
 why = "rm -r: the kernel parses the flag (OS side); the VFS deletes the subtree all or none under the scope checks, a removal is judged but never labelled web, and the policy port learns the flag (files and gate are host services)"
+
+[[raise]]
+date = "2026-12-15"
+pr = 150
+by = 301
+service = "files"
+why = "app state is OS data, one file per variable under /apps/NAME/state, written with put_files; the host only turns a variable into its file text (apps.py), pairs it with the gate's label, and one state-writer thread (desktop.py) is the only one that waits for the runtime, so no click, tick or open ever does (runtime.py, userfs.py)"
 
 # Every tmk/**/*.py maps to one service, or to "moving:N": it goes into the OS at move N of the
 # planned moves (N orders them; see docs/HOST-BOUNDARY.md).

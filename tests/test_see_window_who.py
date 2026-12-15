@@ -86,6 +86,20 @@ def test_an_app_that_web_text_shaped_is_told_it_is_denied_the_windows_never_show
     assert "pad" in w.ck.peek("ls /sys/ui", Trust.MODEL).text      # (control: the user's own app lists the window)
 
 
+def test_an_app_that_web_text_shaped_does_not_read_the_state_of_the_apps_as_it_does_not_read_the_windows(world):  # noqa: F811
+    w = pad_world(world, FakeBrain("b", []))
+    kernel_lines(w)
+    for line in ("cat /apps/notes/state/items", "cat /apps/./notes/state/items", "grep milk /apps/notes/state/items", "cat /apps/notes/state/items /sys/ui/pad/screen"):
+        quiet = w.ck.peek(line, Trust.WEB)
+        assert quiet.text is None and quiet.problem.startswith("denied") and "/apps" in quiet.problem, line
+    assert w.ck.peek("cat /apps/notes/state/items", Trust.MODEL).problem == ""      # (control: the user's own app reads it as the person's terminal does)
+    w.rt.read_file = lambda path, limit: b"milk\n"
+    [web] = w.ck._read_attached(["/apps/notes/state/items"], Trust.WEB, threading.Event())
+    assert web.data is None and web.problem.startswith("denied") and "/apps" in web.problem
+    [mine] = w.ck._read_attached(["/apps/notes/state/items"], Trust.MODEL, threading.Event())
+    assert mine.data == b"milk\n" and not mine.problem
+
+
 def test_a_web_shaped_apps_line_that_walks_into_the_windows_by_itself_is_denied_whatever_its_words(world):  # noqa: F811
     w = pad_world(world, FakeBrain("b", []))
     kernel_lines(w, walks="/sys/ui")      # a line whose words name no window folder, as a grown tool's

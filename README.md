@@ -478,7 +478,7 @@ built dice (dice)
   (`:app DIR` asks you about the ones it names).
 
 Limits today: with a state dir your files live on the host, with no limit on their number, size (2 GiB) or the length of a name (255 bytes); the policy may
-set `fs_bytes` and `fs_files`. Without a state dir (the batch runner) the ramfs holds 32 entries of 128 KiB with names of 15 bytes. A line you type is at most 511 bytes (a typed byte costs about 1000 tokens); a file the host writes (`put_file`, a brain's `persist`) goes straight into the files, up to 128 KiB. A grown command is a
+set `fs_bytes` and `fs_files`. Without a state dir (the batch runner) the ramfs holds 32 entries of 128 KiB with names of 15 bytes. A line you type is at most 511 bytes (a typed byte costs about 1000 tokens); a file the host writes (`put_files`, a brain's `persist`) goes straight into the files, up to 128 KiB. A grown command is a
 **Tiny C** program of up to about 24 to 34 KB of code (128 KiB with its comments): any number of functions, `int` `char` `char *` `int *` `char **`, arrays, strings, `if` `while`
 `for`, `argc`/`argv`, files (`open`, `read`, `getc`, and to change them `fopen`, `write`, `unlink`, `mkdir`, `rename`, `opendir`, `readdir`: `cp` and `mv` are grown with them) and standard input (`getchar`), and no bit operators, `struct`, `switch`, `printf` or
 `malloc`. The kernel it grows into is protected: a compiled tool can only store into its own 128 KiB of RAM, so a wild pointer changes

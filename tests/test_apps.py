@@ -2175,3 +2175,72 @@ def test_what_is_behind_a_visible_line_runs_after_it_with_the_handler_values_and
     assert inst.resume(second[0].then) == [] and inst.state == {"note": "gone a!", "n": 6}
     inst.state["note"] = ""
     assert inst.refused(first[0], "no such command", None) == [] and inst.state["note"] == "a: no such command"
+
+
+# ---- the state as files (apps.state_text / state_value / Instance.keep / restore) -----------------------------------------------------------
+
+STATE_APP = {"title": "S", "state": {"t": "", "n": 0, "x": 0.5, "b": False, "l": [], "o": {"a": 1}, "z": None}, "view": [{"type": "text", "text": "=t"}]}
+
+
+@pytest.mark.parametrize("default, value, text", [
+    ("", "hello there", "hello there\n"), ("", "", "\n"), ("", "a\nb\n", "a\nb\n\n"), ("", "a\x1bb", "ab\n"),     # text as it is, one line end after it, control characters out
+    (0, 5, "5\n"), (0, -12, "-12\n"), (0.5, 2.5, "2.5\n"), (0, 3.0, "3.0\n"), (False, True, "true\n"), (False, False, "false\n"),
+    ([], [1, "a", None], '[1, "a", null]\n'), ({}, {"k": [1]}, '{"k": [1]}\n'), (None, None, "null\n"), ("", "é", "é\n"), ([], ["é"], '["é"]\n'), ([], ["\ud800"], '["\\ud800"]\n'),
+])
+def test_a_state_variable_is_a_file_by_the_type_its_definition_declares_and_reads_back_equal(default, value, text):
+    assert apps.state_text(default, value) == text
+    assert apps.state_value(default, text) == (value if value != "a\x1bb" else "ab")
+
+
+@pytest.mark.parametrize("default, value", [(0, "5"), ("", 5), (False, 1), (0, True), ([], {}), ({}, []), (None, 0), (0, None)])
+def test_a_value_of_another_type_than_declared_is_saved_as_the_default(default, value):
+    assert apps.state_value(default, apps.state_text(default, value)) == default
+
+
+@pytest.mark.parametrize("default, text", [
+    (0, "five\n"), (0, ""), (0, "5 6"), (0, "NaN"), (0, "Infinity"), (0, "true"), (0, '"5"'), (False, "yes"), (False, "1"), ([], "[1,"), ([], "{}"), ({}, "[]"), (None, "0"),
+    ([], "[" * 100000 + "]" * 100000),
+])
+def test_a_file_that_is_not_its_declared_type_costs_that_variable_only(default, text):
+    app = {"title": "S", "state": {"v": default, "other": 3}, "view": [{"type": "text", "text": "x"}]}
+    i = Instance("s", app)
+    assert not i.restore({"v": text}) and i.state == {"v": default, "other": 3}      # (JSON that is none, one of another type, NaN, one too deep: nothing is taken)
+    assert i.restore({"v": text, "other": "7"}) and i.state == {"v": default, "other": 7}
+
+
+@pytest.mark.parametrize("text, want", [("5", 5), (" 5 \n\n", 5), ("5.5e1\n", 55.0), ("-0\n", 0)])
+def test_a_number_file_may_be_made_by_hand(text, want):
+    assert apps.state_value(0, text) == want
+    assert apps.state_value("", "5") == "5" and apps.state_value("", "5\n\n") == "5\n"      # (text loses one line end only)
+
+
+def test_keep_and_restore_make_the_same_state_and_a_damaged_variable_costs_only_itself():
+    a = Instance("s", STATE_APP)
+    a.state = {"t": "x y", "n": 7, "x": 1.5, "b": True, "l": [1, 2], "o": {"q": [True]}, "z": None}
+    files, trust = a.keep()
+    assert sorted(files) == sorted(STATE_APP["state"]) and files["n"] == "7\n" and trust == a.trust
+    b = Instance("s", STATE_APP)
+    assert b.restore(files) and b.state == a.state
+    files["n"], files["l"], files["gone"] = "seven", "[1", "9"        # one is not a number, one is not JSON, one is not in the definition
+    c = Instance("s", STATE_APP)
+    assert c.restore(files) and c.state == {**a.state, "n": 0, "l": []} and "gone" not in c.state
+    d = Instance("s", STATE_APP)
+    assert not d.restore({"n": "seven", "gone": "1"}) and d.state == STATE_APP["state"]      # nothing readable: nothing restored
+
+
+def test_restore_lowers_the_instance_by_the_trust_of_the_files_and_an_app_with_host_data_or_a_line_starts_fresh():
+    from tmk.security import Trust
+    a = Instance("s", STATE_APP)
+    assert a.trust >= Trust.LOCAL and a.restore({"n": "3"}, Trust.WEB) and a.trust == Trust.WEB and a.state["n"] == 3
+    host = {**STATE_APP, "data": {"cpu": "host.cpu"}}
+    h = Instance("s", host)
+    assert h.keep()[0] == {} and not h.restore({"n": "3"}) and h.state["n"] == 0
+    line = {"title": "S", "state": {"out": ""}, "face": "<p>x</p>", "line": {"into": "out"}}
+    assert Instance("s", line).keep()[0] == {}
+
+
+def test_a_state_that_would_pass_64_kb_is_not_restored():
+    app = {"title": "S", "state": {"a": "", "b": ""}, "view": [{"type": "text", "text": "=a"}]}
+    big = "x" * 40000
+    i = Instance("s", app)
+    assert not i.restore({"a": big + "\n", "b": big + "\n"}) and i.state == {"a": "", "b": ""}

@@ -69,6 +69,7 @@ for (readings, a quiet answer) comes back with the epoch it was asked for: anyth
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 import math
@@ -202,6 +203,39 @@ def _located(e, where, expr=None):
 def _jtype(v):
     return "null" if v is None else "bool" if isinstance(v, bool) else "number" if isinstance(v, (int, float)) else "text" if isinstance(v, str) else \
         "list" if isinstance(v, list) else "object"
+
+
+def _kept(old, start):
+    """`start` (the definition's state) with each variable that `old` holds under the same JSON type taken from `old`: the rule of a hot reload and of a
+    state read back from its files. The rest, and a variable the definition does not have, start anew or are dropped."""
+    return {k: old[k] if k in old and _jtype(old[k]) == _jtype(v) else copy.deepcopy(v) for k, v in start.items()}
+
+
+_LONE = re.compile("[\ud800-\udfff]")
+
+
+def state_text(default, value) -> str:
+    """The file of a state variable, by the type its definition declares (`default`, its value in the definition): text as it is, any other type as JSON (a number
+    as its digits, a bool as true or false, a letter as itself, not as an escape: `:forget` and `grep` read the words), each ending in a line end, so `cat` and `echo` work
+    on it. A value of another type than the declared one is saved as the default, as a hot reload would start it anew."""
+    if _jtype(value) != _jtype(default):
+        value = default
+    if isinstance(value, str):
+        return _LONE.sub("\ufffd", _cleaned_all(value)) + "\n"      # (a kernel file holds no other control characters, and a lone surrogate has no UTF-8: it is the cockpit's U+FFFD)
+    try:
+        text = json.dumps(value, allow_nan=False, ensure_ascii=False)
+        text.encode()
+    except UnicodeEncodeError:      # a lone surrogate has no UTF-8: its escape does
+        text = json.dumps(value, allow_nan=False)
+    except ValueError:
+        text = json.dumps(default)
+    return text + "\n"
+
+
+def state_value(default, text):
+    """The value a file's text gives a variable whose definition says `default`: `state_text` read back (one line end of text goes; any whitespace round a
+    number, a bool or JSON). A value of another type than the declared one is `_kept`'s to drop, and ValueError (or RecursionError) says the text is no JSON."""
+    return text.removesuffix("\n") if isinstance(default, str) else json.loads(text, parse_constant=int)      # (int("NaN") refuses NaN and Infinity, which are no numbers here)
 
 
 def _host(defn) -> set:
@@ -1056,8 +1090,7 @@ class Instance:
             new = json.loads(json.dumps(defn))
             had, start = bindings(self.defn), new.get("state", {})
             fresh = not keep or not _host(self.defn) <= _host(new)
-            self.state = copy.deepcopy(start) if fresh else {k: self.state[k] if k in self.state and _jtype(self.state[k]) == _jtype(v) else copy.deepcopy(v)
-                                                             for k, v in start.items()}
+            self.state = copy.deepcopy(start) if fresh else _kept(self.state, start)
             self.data = {n: None if fresh else self.data.get(n) if had.get(n) == s else None for n, s in bindings(new).items()}
             self._retrust(trust)
             if fresh:
@@ -1065,6 +1098,37 @@ class Instance:
             self.defn, self.error, self._error_from, self._frames, self._cur, self._dirty = new, None, "", OrderedDict(), None, True
             self.epoch, self.since, self._told = self.epoch + 1, self._rev + 1, None
             return fresh
+
+    def keep(self) -> tuple[dict, Trust]:
+        """({variable: the text of its file} (`state_text`), the trust): the state as the host saves it, with the label it is saved under, read in one step (a `:forget`
+        between two reads could give web-shaped text a label that no longer says so). Nothing for an app that binds host.* or has a `line`: it starts anew at every
+        open, so nothing of it is kept."""
+        with self._lock:
+            start = self.defn.get("state", {})
+            return ({} if _host(self.defn) else {k: state_text(v, self.state.get(k, v)) for k, v in start.items()}), self.trust
+
+    def restore(self, files, trust=None) -> bool:
+        """Take the state back from the texts of its files ({variable: text}), before `start`: each variable that reads as its declared type (`state_value`) is
+        kept and the rest start from the definition (`_kept`), so a changed type or a damaged file costs that variable only. `trust`: the lowest label of the
+        files, which lowers the instance as what touched the state. Nothing is restored (False) for an app that binds host.* or has a `line`, as for a reload,
+        and when the whole would pass 64 KB."""
+        with self._lock:
+            start, got = self.defn.get("state", {}), {}
+            for k, text in files.items():
+                if k in start:
+                    with contextlib.suppress(ValueError, RecursionError):      # (a damaged file, JSON too deep, a number that is none)
+                        if _jtype(value := state_value(start[k], text)) == _jtype(start[k]):
+                            got[k] = value
+            state = _kept(got, start)
+            try:
+                _fits(state)
+            except ExprError:
+                return False
+            if _host(self.defn) or not got:
+                return False
+            self.state, self._dirty = state, True
+            self.lower(trust)
+            return True
 
     def undrawable(self) -> str:
         """The sentence of why the definition cannot draw the state it holds (after a replace and a feed), else ''."""
