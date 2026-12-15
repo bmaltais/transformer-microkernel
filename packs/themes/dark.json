@@ -1,0 +1,19 @@
+{
+ "colors": {
+  "accent": "#8b95ff",
+  "background": "#1b1c21",
+  "blue": "#6fa8ff",
+  "cyan": "#5fd0e0",
+  "dark_foreground": "#c3c4cf",
+  "foreground": "#f6f6f9",
+  "green": "#45d483",
+  "light_foreground": "#dcdce6",
+  "lighter_background": "#2a2b32",
+  "magenta": "#e58cc0",
+  "muted": "#4a4b57",
+  "orange": "#f5a524",
+  "red": "#ff6166",
+  "yellow": "#e0b04a"
+ },
+ "dark": true
+}

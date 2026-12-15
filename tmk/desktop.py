@@ -1155,6 +1155,9 @@ class Desktop:
                     if done and done["cancelled"]:
                         return None
                 except Busy as e:
+                    if w.inst is not None:      # the window the click was made in says so too, not only the notes: its face may already show the new choice (a card has no instance)
+                        w.inst.refuse(f"busy: {e}")
+                        self._frame(w)
                     return self._note(f"busy: {e}")
                 except (UIError, ValueError) as e:
                     return self._note(f"{w.name}: {e}")

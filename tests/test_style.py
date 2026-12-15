@@ -270,7 +270,7 @@ def test_parse_setting_names_the_known_keys_for_an_unknown_one():
 
 def test_describe_says_what_is_set_what_is_not_and_what_each_setting_takes(layer):
     text = S.describe(layer.doc)
-    assert "theme    auto" in text and "density  normal" in text and "radius 10" in text and "Themes: auto, gruvbox-dark, latte" in text
+    assert "theme    auto" in text and "density  normal" in text and "radius 10" in text and "Themes: auto, dark, gruvbox-dark, latte" in text
     for k in S.SETTINGS:
         assert k in text
     setting(layer, "theme", "nord")
