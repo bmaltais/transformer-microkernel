@@ -1,4 +1,4 @@
-"""`"height": "fill"` in the page (`fillLists` in tmk/web/desktop.js, desktop.css): the same apps as the terminal's (tests/fill_cases.py), in real headless chromium, at three sizes."""
+"""`"height": "fill"` in the page (`fillLists` in tmk/web/blocks.js, style.css): the same apps as the terminal's (tests/fill_cases.py), in real headless chromium, at three sizes."""
 import sys
 from pathlib import Path
 

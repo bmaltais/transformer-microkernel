@@ -208,7 +208,7 @@ rows and the window scrolls. In the terminal a table or a tree shows at most 16 
 **A list that fills (#80, slice D).** A table or tree with `"height": "fill"` (null or absent: as before; refused otherwise, and on any other block) takes the height that its column leaves in a window, and scrolls by itself in it, even with few
 rows. Each row of columns that holds such lists takes an equal part of what the body has left, a column shares its part between its rows of lists (and may use what a taller column beside it leaves), the least is the header and two rows
 (a tree: three items), and when that does not fit the window scrolls. A card keeps its cap. The terminal: `Pane.refit` counts the blocks of each `Column` with the lists at `Listing.floor` and gives each list the rest as its `styles.height`, after
-every frame and every size, roomy or not (then it says how it drew: `at_rest`). The page: `fillLists` in `tmk/web/desktop.js` sets `--fh` on each list (`.tablewrap.fill`, `.tree.fill`, from `tmk/web/app.js`) the same way, and the last-buttons
+every frame and every size, roomy or not (then it says how it drew: `at_rest`). The page: `fillLists` in `tmk/web/blocks.js` (called by `fillLast`) sets `--fh` on each list (`.tablewrap.fill`, `.tree.fill`, from `tmk/web/app.js`) the same way, and the last-buttons
 block that grows to the window's end (`fillLast`) does not grow in a window that has one. `tests/fill_cases.py` is the one set of apps that `tests/test_tui_fill.py` and `tests/test_web_fill.py` draw at three sizes.
 
 **Trees.** A `tree` block is a flat list of items (`id`, `label`, `icon`, `depth`, `expanded`): the app owns what is open and `Instance._tree` leaves out of the frame every item deeper than a shut parent (`expanded` false), up to the next
@@ -255,7 +255,7 @@ quiet read and a turn, so a tick waits for nobody who waits for it); the sync lo
 `close` and the `snapshot` are made under it); a layer's lock; the sources' lock (held while one source is read); the metrics lock; the requests' lock (one claim: a reply or failure is
 delivered to the instance, or a request is replaced or stopped, in one step); the window table's lock, a leaf that calls nothing; an app instance's lock, a leaf; the lock that numbers the `busy` messages. The
 callbacks of the brain service come on its worker threads and take none of the turn lock, the sync lock and the tick thread's: no turn and no tick ever waits for a request. Evaluation of an app never holds a cockpit lock. `snapshot()` has a `gen`: a client ignores a `config`, `look` or `open` message whose gen is not above
-it, and a `frame` whose `rev` is not above the one it holds.
+it, and a `frame` whose `rev` is not above the one it holds. A `frame` is also sent when only its `trust` mark changed (an open app that turned web-shaped and draws the same keeps no old label). An `open` message says `focus: true` only when a line the user typed asked for the window (`:app NAME`, a bare app name, `open NAME`: `Desktop.open(focus=True)`): the page brings it forward and gives it the keys, as a launcher click does; one a brain, a trigger or a callback opens never does.
 
 **Quiet lines.** `Cockpit.peek(cmd, trust)` runs a read for a window: judged by `Gate.judge`, it must write nothing, splice nothing and not be opaque, and is capped at 4M tokens.
 It takes the turn lock without waiting (busy = skipped, the old value stays; free while a turn waits for a brain: it changes nothing that turn keeps) and leaves no event, history, trace, reflex or idle-timer mark.
@@ -302,6 +302,35 @@ holds the layer's lock for up to its 2 s, and `:forget` and `snapshot` hold the 
 
 **Pop-outs** (`--ui` only). A window can move into a browser window of its own (`/#popout=w3`). The slot is held by that page's event stream and freed when it ends; the cap is
 `Policy.popouts`, 0 in `dev`, `strict` and `offline`, so it is opt-in with a policy file (README). Only the window's own title-bar button asks for one.
+
+### The new desktop (`/desk/`, `desktop/`, `tmk/web/desk/`)
+
+`/desk/` serves static files (`webui._static_desk`, same Host check and a content policy that adds only `font-src 'self'`) of unkernel's browser desktop (MIT), built from a pinned
+commit (`desktop/PIN`) with our overlay (`desktop/overlay/`) by `desktop/build.sh`: it fetches their source into a cache, installs from their lock file with scripts off,
+and bundles with a config of ours that swaps a few of their modules (`vite.config.ts` lists each with its why, and a text of theirs it changes must be there or the build stops).
+There is no Linux in the page: their SDK, Wayland link, data disk and Settings/System windows are swapped for stand-ins with the names the rest of their page imports, and their
+shortcuts, the prefix's help and the desktop's menu keep only the Terminal, the launcher and the window snaps. Ctrl+A in a text field selects all (the prefix is armed off a field).
+None of their files is edited. The build is committed in `tmk/web/desk/` (under 1 MB), so tmk needs no Node to run; `desktop/BUILT` holds two hashes (`desktop/sources.py`), of what it was built from
+and of the files it made, and `tests/test_desk_build.py` fails when the overlay, the pin, `style.css` or the icon table of `desktop.js` changed without a new build, or when a built file was edited by hand.
+`bridge.ts` is the only glue: the token, `/api/*`, the event stream, the Terminal window and the windows of the apps; `apps.ts` is the launcher's and the dock's list; `settings.ts` holds what a person
+would later change by asking tmk (words, limits, the Terminal's name, id and size), so that it can come from tmk as data. The renderer is `tmk/web/blocks.js`, loaded by the page from tmk's server when it runs
+(it is not in the build), the same file as the old page's: it also holds `paintFrame` (a frame drawn into a window in place, so focus, caret, open selects, scroll places and lists that fill stay), `fillLast`,
+`sendEvent` and the key names (`keyName`, `typing`), shared by `desktop.js` and `bridge.ts`.
+
+Rules of the glue, each with a test in `tests/test_desk_page.py`:
+- *Names.* The Terminal's id (`tmk-os-terminal`) has a hyphen after `tmk-os`, which no app name has (`apps.py` NAME), and an app that gives a name tmk does not make is left out of the list, never breaking it.
+  The Terminal's icon and name are not for apps: a title or a field label that reads as "Terminal" or "tmk>" (case, accents, spaces, signs, a few letters of other scripts folded; a rule of looks, not a proof)
+  is shown as the app's own name, and its icon is the apps one. A window that web text shaped has `[web]` first in its title, in the launcher and in the dock, so a title bar that cuts a long title keeps it.
+- *Focus.* The window that the manager calls focused holds the browser's focus (a click on a title bar or a dock tile moves it), so it gets the keys. A window that tmk opens by itself does not take the focus
+  (a person may be typing) and opens under the others, in the place that they cover least; one that a click of this page asked for does. A snapshot changes neither focus nor what is minimized.
+- *Snapshot.* As the old page: a message with a `gen` counts only when newer than the snapshot's or the last applied; while a snapshot is on its way (at most 10 s) the messages wait and are applied after it.
+- *Questions.* An `ask` event (a held list, a host) is written out in the Terminal (why, each action, the held text, the words that answer it, typed as in `--tui`), once, and not when it is over by the end of
+  the replay of a reload. `:approve` is not sent while the page shows no question. A card (`ui` event) is said in one line, with where to see it (the old page). A 401 ends the stream with a message and
+  ends the busy state; a new address pasted in the same tab (`hashchange`) is taken, leaves the address bar and starts the stream again.
+- *Log and size.* The Terminal keeps 1000 lines, a reader who scrolled up stays where they are, and the page's own errors (`KW.report`) are said there (the top bar's error button is hidden). A window that the
+  manager made smaller for a smaller page goes back to what it was when the page grows. The Dock is offered an app once (`kw.tmk-offered`): a tile that the person took off stays off.
+
+It is new and not the default; the old page at `/` stays complete.
 
 ### What the frontends share: `Metrics` (tmk/metrics.py) and `Theme` (tmk/theme.py)
 Neither is part of a turn. A frontend that does not use them loses its stats panel or its colours, nothing else.
@@ -833,8 +862,8 @@ or a brain cannot approve. Web text of *earlier* turns does not hold a typed lin
 (only while every action tried in this turn was a pure read by the gate's own judgement, `_acted` is the flag, set before an action runs: else the answer is held, which opens the window; what the dropped answers chose leaves the trace record). A hold that stays is one of web text read in the same turn, or of a tool, app or note web text made.
 **The question window.** `_hold` and `_ask_net` call `_ask_user`, which emits an `ask` event (`q` number, `why`, `brief`, `details`, `answers`; its long text events carry the
 same `q`); `_end_question` emits `q: 0` at the next turn. The frontends draw a security window (`tmk/tui_ask.py`, the `<dialog id="ask">` of the page: fixed orange bar, dimmed
-and inert behind, always on top, what does not fit scrolls and the title bar and buttons stay in sight, focus on the refusal, nothing answers for 0.5 s, Esc refuses) and answer with `submit(line, ask=q)`: the line is `:approve`, `:no` or the word
-of the question, and it does nothing unless `q` is the question that waits. Only a frontend calls `submit`; a click, an app step or a brain's action is a kernel line or an ask
+and inert behind, always on top, what does not fit scrolls and the title bar and buttons stay in sight, focus on the refusal, nothing answers for 0.5 s, Esc refuses) and answer with `submit(line, window=q)`: the line is `:approve`, `:no` or the word
+of the question, and it does nothing, whatever its words, unless `q` is the question that waits (it says so in a status line; a window has no number 0, so a window of none is refused too): an answer of a window that outlived its question never runs as a typed line. A line the user *typed* carries the number its page shows too, as `ask=q` (0 = none shown; the web API reads a missing `q` as 0, so an old tab that sends none decides nothing asked since): `Cockpit.submit` reads it only when the line decides (`:approve`, `:no`, or the word of a host question, as the server itself parses them, blanks and case included), so a page whose stream dropped cannot approve a list it never showed, and any other line goes whatever `q` says. The terminal sends the number of the window on its screen with a typed line (none can be typed while one is up, so 0), and the desktop's Terminal counts a question as shown only after it has been on screen for 0.5 s (`ASK_ARM_MS`, as the windows' own half second), so a line typed as a question arrives carries the number of the one before. The web API takes the two as `q` (a typed line) and `window` (a window's answer). Only a frontend calls `submit`; a click, an app step or a brain's action is a kernel line or an ask
 and ends the question. A session without a window prints the long text and takes the typed `:approve` or word as before; a frontend that opens late replays the events and gets the window of a question that waits. A file saved from the web keeps its label (`/sys/provenance.json`) and passes it on to what is made from it. The
 label goes when the file is removed, or when you type `:trust PATH`. A damaged label
 document makes every file web until you type `:trust /`, and says so at every start while it is so. Only the *content* of a file taints, and the names a tool chose:

@@ -151,7 +151,7 @@ def test_an_app_cannot_approve_what_was_held(world):
     assert len(w.ck._held) == 1
     wid = w.desk.open("talker")
     w.desk.event(wid, w.win(wid)["frame"]["rev"], key="g")
-    assert wait_for(lambda: w.ck._held == [])                                               # any other line drops it: it was not approved
+    assert wait_for(lambda: w.ck._held == [] and not w.ck.telemetry()["busy"])           # any other line drops it: it was not approved (and its turn ends)
     assert "evil" not in w.ui.apps() and not w.ck.submit(":approve")["ok"]
 
 

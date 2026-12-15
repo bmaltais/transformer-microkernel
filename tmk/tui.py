@@ -553,7 +553,12 @@ class Tui(App):
             self.pop_screen()
         elif self.asking and not shown and self.asking["q"] != self.asked:
             self.asked = self.asking["q"]
-            self.push_screen(Ask(self.asking, self.look.theme is None), lambda r: r and self.start(self.cockpit.submit, r[1], [], r[0], status="answering"))
+            self.push_screen(Ask(self.asking, self.look.theme is None), lambda r: r and self.start(self.cockpit.submit, r[1], [], None, r[0], status="answering"))
+
+    def shown_question(self):
+        """The number of the question whose window is on screen, 0 if none (a typed line goes with it: the cockpit refuses `:approve` and the like for another)."""
+        top = self.screen_stack[-1] if self.screen_stack else None
+        return top.ev["q"] if isinstance(top, Ask) else 0
 
     def remember(self, ev: dict):
         """The canvas keeps the last CANVAS_MAX drawn UIs, a view replacing the older one of its name, and shows a new one at once."""
@@ -891,7 +896,7 @@ class Tui(App):
         self.pics = found
         if self.panel and self.panel != "trace" and self.size.width < WIDE:   # the panel covers the transcript: make room for the answer; the trace stays: it is what the user came to watch
             self.run_worker(self.close_panel())
-        self.start(self.cockpit.submit, line, found, status="thinking", line=line)
+        self.start(self.cockpit.submit, line, found, self.shown_question(), status="thinking", line=line)
 
     # -- ui callbacks of the transcript and the canvas: each fires on a turn thread like a typed line (a window's go through its Pane)
 

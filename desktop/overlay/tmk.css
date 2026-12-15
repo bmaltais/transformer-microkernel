@@ -1,0 +1,27 @@
+/* tmk's blocks and the Terminal inside unkernel's windows: tmk's own colours are theirs (so every colour scheme restyles a block). */
+.tmk-host { --bg: var(--color-bg); --panel: var(--color-surface); --fg: var(--color-fg); --dim: var(--color-muted); --line: var(--color-line-strong);
+  --accent: var(--color-accent); --on-accent: #000; --err: var(--color-err); --ok: var(--color-ok); --warn: var(--color-warn); --chip: var(--color-hover);
+  --sans: var(--font-sans); --mono: var(--font-mono); --size: 13px; font: 13px/1.45 var(--font-sans); color: var(--color-fg); }
+.tmk-host { color-scheme: inherit; }      /* the page's scheme (their data-theme), not the system's */
+.tmk-host, .tmk-host * { scrollbar-width: thin; scrollbar-color: var(--color-line-strong) transparent; }      /* as their own Terminal's */
+.tmk-app { height: 100%; display: flex; flex-direction: column; }      /* the .wbody inside scrolls (style.css, as in a window of the page of today) */
+.tmk-console { display: flex; flex-direction: column; height: 100%; min-height: 0; font-family: var(--font-mono); font-size: 12.5px; }
+.tmk-log { flex: 1; min-height: 0; overflow: auto; padding: 8px 10px; }
+.tmk-l { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 4px; }
+.tmk-l.in { color: var(--color-accent); }
+.tmk-l.err { color: var(--color-err); }
+.tmk-l.note { color: var(--color-muted); }
+.tmk-l.say { border-left: 3px solid var(--color-accent); padding-left: 8px; }
+.tmk-l.ask { border-left: 3px solid var(--color-warn); padding-left: 8px; margin: 6px 0; }
+.tmk-l.ask ul { margin: 4px 0; padding-left: 18px; }
+.tmk-l.ask pre { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; color: var(--color-muted); }
+.tmk-working { padding: 3px 10px; color: var(--color-muted); font-size: 12px; }
+.tmk-working::before { content: "\2026 "; }
+.tmk-prompt { display: flex; gap: 8px; align-items: center; padding: 6px 10px; border-top: 1px solid var(--color-line); }
+.tmk-ps { color: var(--color-accent); }
+.tmk-line { flex: 1; min-width: 0; background: transparent; border: 0; outline: 0; color: inherit; font: inherit; padding: 0; }
+.tmk-stop { padding: 2px 10px; }
+.tmk-working[hidden], .tmk-stop[hidden] { display: none; }
+/* Their top bar's Control Center and error button open the machine's panels (kernel, power, Linux apps), and the corner button shows the machine's resources: tmk has none. */
+#tb-status, #tb-errors, #desk-res-toggle { display: none; }
+.tmk-l a { color: var(--color-accent); }

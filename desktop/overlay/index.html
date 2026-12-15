@@ -1,0 +1,26 @@
+<!doctype html>
+<!-- tmk's desktop page. No inline script or style (the page's content policy forbids both). -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="color-scheme" content="dark">
+<title>tmk</title>
+<link rel="icon" type="image/svg+xml" href="./tmk/favicon.svg">
+<link rel="stylesheet" href="/src/style.css">
+<link rel="stylesheet" href="./tmk/boot.css">
+<script type="module" src="./tmk/early.js"></script>
+</head>
+<body>
+<div id="root">
+	<div id="app" data-static data-state="checking" inert>
+		<div id="tb-boot" role="status" aria-live="polite" class="kw-splash">
+			<span class="kw-splash-name">tmk</span>
+			<span id="tb-boot-msg" class="kw-splash-msg">Starting</span>
+		</div>
+	</div>
+</div>
+<noscript><p>tmk's desktop needs JavaScript.</p></noscript>
+<script type="module" src="/src/main.tsx"></script>
+</body>
+</html>
