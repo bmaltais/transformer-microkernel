@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from test_cockpit import FakeBrain, reply
 from test_desktop import World, tiny
+from test_desktop_requests import FakeService
 
 from tmk import apps as A
 from tmk import cockpit as C
@@ -122,25 +123,223 @@ def test_a_brain_made_app_gets_its_key_when_free_and_the_line_tells_the_truth_an
     assert " F7 " in rows["evil"] and " F7 " not in rows["other"] and "ships" in rows["calc"]
 
 
-# ---- a click, a callback, a mini-app, an app can never change the desktop -------------------------------------------------------------------
+# ---- the user's own click changes the desktop; a mini-app, a web window and an app's clock never do ---------------------------------------------------
+ACTIONS["use"] = {"kind": "use", "name": "keep", "do": ["{size 40x20} | fits"]}
+CHANGED = {"app": lambda w: "evil" in w.ui.apps(), "style": lambda w: w.style.doc != w.before[1], "desk": lambda w: w.ui.config != w.before[2],
+           "remove_app": lambda w: "keep" not in w.ui.apps(), "open_app": lambda w: "keep" in {x["name"] for x in w.desk.snapshot()["windows"]}}
+CHANGED["use"] = CHANGED["open_app"]      # a `use` opens the window it works
+
+
+def asking_app(title="T", **kw):
+    """An app with a button `B` whose handler asks a brain, and a key `g` that does the same."""
+    return {"title": title, "on": {"go": {"do": [{"ask": "make an app"}]}}, "keys": {"g": ["go"]},
+            "view": [{"type": "button", "label": "B", "on_click": {"on": "go"}}], **kw}
+
+
+def world_with(world, kind):
+    w = world(FakeBrain("b", [reply(ACTIONS[kind])] * 12))
+    w.ui.put_app("keep", tiny("Keep"), "user")
+    w.before = (w.ui.doc, w.style.doc, w.ui.config)
+    return w
+
+
+@pytest.mark.parametrize("source", ["a button of a UI", "a key of an app", "a button of an app"])
 @pytest.mark.parametrize("kind", ["app", "style", "desk", "remove_app", "open_app"])
-def test_a_click_a_callback_a_mini_app_and_an_app_never_change_an_app_a_style_or_a_key(world, kind):
-    brain = FakeBrain("b", [reply(ACTIONS[kind])] * 12)
+def test_the_users_own_click_or_key_in_a_window_of_tmk_changes_an_app_a_style_or_a_key(world, kind, source):
+    """Was `..._never_change_...`: a click was refused with "type the request"; now it carries the user's authority as a typed line does."""
+    w = world_with(world, kind)
+    w.ui.put_app("talker", asking_app(), "user")
+    if source == "a button of a UI":
+        ui = w.ck._emit_ui({"title": "T", "blocks": [{"type": "button", "label": "B", "on_click": {"ask": "make an app"}}]})["ui"]
+        w.ck._ui_own.add(ui)      # (a card that a turn of the user's own act drew: see `test_a_card_that_a_turn_of_no_click_drew...`)
+        w.ck.ui_event(ui, 0)
+    else:
+        wid = w.desk.open("talker")
+        (w.press(wid, "B") if source == "a button of an app" else w.desk.event(wid, w.win(wid)["frame"]["rev"], key="g"))
+    assert wait_for(lambda: CHANGED[kind](w)), texts(w.ck, "error")
+    assert wait_for(lambda: not w.ck.telemetry()["busy"])
+    shown = "\n".join(texts(w.ck, "error") + texts(w.ck, "status"))
+    assert "type" not in shown.lower() and "terminal" not in shown.lower() and w.ck._held == []
+    if source != "a button of a UI":      # the brain is told what happened, in words that are the user's, not data to answer
+        prompt = w.ck.router.brains[0].calls[0][1]
+        assert "The user pressed a button in the app talker; it asks: make an app" in prompt and "data to answer" not in prompt
+
+
+@pytest.mark.parametrize("kind", ["app", "style", "desk", "remove_app", "open_app", "use"])
+@pytest.mark.parametrize("source", ["a mini-app", "a web window"])
+def test_a_mini_app_and_a_web_window_never_change_an_app_a_style_or_a_key(world, kind, source):
+    w = world_with(world, kind)
+    brain = w.ck.router.brains[0]
+    if source == "a web window":
+        w.ui.put_app("talker", asking_app(), "user", web=True)
+    w.before = (w.ui.doc, w.style.doc, w.ui.config)
+    if source == "a mini-app":
+        ui = w.ck._emit_ui({"title": "T", "blocks": [{"type": "html", "html": "<b>x</b>", "callbacks": {"go": {"ask": "make an app"}}}]})["ui"]
+        w.ck.ui_event(ui, 0, "go")
+    else:      # an app that web text shaped: its click is held like web text
+        wid = w.desk.open("talker")
+        w.press(wid, "B")
+    assert wait_for(lambda: brain.calls)
+    assert wait_for(lambda: not w.ck.telemetry()["busy"])
+    time.sleep(0.2)
+    assert (w.ui.doc, w.style.doc, w.ui.config) == w.before and not CHANGED[kind](w)      # nothing was made (a web window's may be held for :approve)
+    assert w.ck._held == [] or source == "a web window"
+
+
+def own_turns(w):
+    """Records `Cockpit._own` of each turn that carries out an app's effect (a spy on `_callback`, which every `run` and `ask` of an app reaches)."""
+    seen = []
+    callback = w.ck._callback
+
+    def spy(kind, text, *a, **kw):
+        seen.append((text, w.ck._own))
+        return callback(kind, text, *a, **kw)
+    w.ck._callback = spy
+    return seen
+
+
+WORKING = {"title": "Works", "tick": 1000, "state": {"n": 0},
+           "on": {"tick": {"do": [{"set": {"n": "=n + 1"}}]}, "go": {"do": [{"ask": "q", "reply": {"on": "back"}, "failed": {"on": "back"}}]},
+                  "back": {"args": ["text"], "do": [{"set": {"n": "=n + 1"}}]}, "click": {"do": [{"run": "echo from the click"}]}},
+           "view": [{"type": "button", "label": "Go", "on_click": {"on": "go"}}, {"type": "button", "label": "Click", "on_click": {"on": "click"}}]}
+
+
+@pytest.mark.parametrize("source", ["a clock tick", "the reply of a request", "the failure of a request"])
+def test_an_effect_that_no_click_made_gives_no_own_turn_whatever_it_asks_and_the_users_click_does(world, source):
+    """The validator already refuses a visible effect in a handler that a tick, a reply or a trigger runs (apps.py); this holds the host's line if one ever came: the effect goes through
+    the Desktop as the real thing does (`tick_once`, the brain service's answer), and its turn is not the user's own. A brain's `use` press is named and never made."""
+    w = world(FakeBrain("b", [reply(say="no"), reply({"kind": "use", "name": "works", "do": ["[Click]"]}, say="pressed"), reply(say="done")]))      # (the first answers the effect)
+    w.svc = w.ck.brain_service = FakeService()
+    w.svc.calls = 0      # (what `Cockpit.telemetry` reads of the real one)
+    w.ui.put_app("works", WORKING, "user")
+    seen = own_turns(w)
+    wid = w.desk.open("works")
+    inst = w.desk._wins[wid].inst
+    visible = lambda *a, **kw: [A.Effect("ask", "make an app", epoch=inst.epoch, trust=Trust.KEYBOARD)]      # (what a handler would make if the validator let it)
+    if source == "a clock tick":
+        inst.tick = visible
+        w.tick(1.1)
+    else:
+        w.press(wid, "Go")      # a click that only makes a request: no turn
+        assert wait_for(lambda: w.svc.sent)
+        inst.reply = inst.refused = visible
+        (w.svc.sent[0].reply("ok") if source == "the reply of a request" else w.svc.sent[0].fail())
+    assert wait_for(lambda: seen) and wait_for(lambda: not w.ck.telemetry()["busy"])
+    assert seen == [("make an app", False)]
+    assert w.ck.submit("press Click for me")["ok"], texts(w.ck, "error") + texts(w.ck, "status")      # a brain's `use` press: what it makes the app do is named, and never made
+    assert wait_for(lambda: not w.ck.telemetry()["busy"]) and len(seen) == 1
+    w.press(wid, "Click")      # the user's own click is the one that is
+    assert wait_for(lambda: ("echo from the click", True) in seen)
+
+
+def test_a_card_that_a_turn_of_no_click_drew_gives_no_own_turn_when_it_is_clicked_and_one_the_user_asked_for_does(world):
+    """`own` is stored with a drawn UI as its trust is (`Cockpit._ui_own`): a card an app's clock made a brain draw is not the user's to arm a later own turn."""
+    card = {"title": "T", "blocks": [{"type": "button", "label": "R", "on_click": {"run": "echo rolled"}}]}
+    w = world(FakeBrain("b", [reply({"kind": "ui", "payload": card}, say="drawn")] * 2))
+    w.svc = w.ck.brain_service = FakeService()
+    w.svc.calls = 0
+    w.ui.put_app("works", WORKING, "user")
+    seen = own_turns(w)
+    wid = w.desk.open("works")
+    inst = w.desk._wins[wid].inst
+    assert w.ck.submit("draw the card")["ok"]      # the user's own request: its card is theirs (first: what an app asked would count as web in the next prompt)
+    typed_card = [e["ui"] for e in w.ck.events() if e["type"] == "ui"][-1]
+    w.ck.ui_event(typed_card, 0)
+    assert seen[-1] == ("echo rolled", True)
+    inst.tick = lambda *a, **kw: [A.Effect("ask", "draw a card", epoch=inst.epoch, trust=Trust.KEYBOARD)]      # (the validator refuses such a handler: this is the host's own line)
+    w.tick(1.1)
+    assert wait_for(lambda: not w.ck.telemetry()["busy"] and len([e for e in w.ck.events() if e["type"] == "ui"]) == 2)
+    clock_card = [e["ui"] for e in w.ck.events() if e["type"] == "ui"][-1]
+    assert clock_card != typed_card
+    w.ck.ui_event(clock_card, 0)
+    assert seen[-1] == ("echo rolled", False)
+
+
+def test_a_pinned_ui_that_the_users_own_act_opened_gives_an_own_turn_when_clicked_and_one_that_nothing_of_theirs_opened_does_not(world):
+    """`Desktop.open(own=...)`: the window of a pin is the user's when they opened it (a typed line, a launcher or a key, a click in a window); a pin that a brain or the start opened is not."""
+    card = {"title": "T", "blocks": [{"type": "button", "label": "R", "on_click": {"run": "echo rolled"}}]}
+    w = world(FakeBrain("b", [reply({"kind": "ui", "payload": card}, say="drawn")]))
+    w.svc = w.ck.brain_service = FakeService()
+    w.svc.calls = 0
+    seen = own_turns(w)
+    ui = w.ck._emit_ui(card)["ui"]
+    w.ck.pin(ui, "roll")
+    mine, theirs = w.desk.open("pin:roll", own=True), None
+    w.ck.ui_event(w.desk._wins[mine].uid, 0)
+    assert seen[-1] == ("echo rolled", True)
+    w.desk.close(mine)
+    theirs = w.desk.open("pin:roll")      # (the start, a brain, a callback)
+    w.ck.ui_event(w.desk._wins[theirs].uid, 0)
+    assert seen[-1] == ("echo rolled", False)
+    w.desk.close(theirs)
+    w.ck.submit(":app pin:roll")      # a typed line
+    wid = next(x["win"] for x in w.desk.snapshot()["windows"] if x["name"] == "pin:roll")
+    w.ck.ui_event(w.desk._wins[wid].uid, 0)
+    assert seen[-1] == ("echo rolled", True)
+
+
+def test_the_settings_button_that_asks_the_brain_for_a_style_changes_the_style_and_nobody_is_told_to_type(world):
+    """The owner's Settings app (2026-12-15): a LOCAL app whose handler sets its own field and asks the brain; the brain answers a `style` action."""
+    brain = FakeBrain("b", [reply({"kind": "style", "set": {"theme": "auto"}}, say="Switching tmk-os to the auto theme")])
+    w = world(brain)
+    w.ui.put_app("settings", {"title": "Settings", "state": {"theme": "dark"},
+                              "on": {"theme": {"args": ["value"], "do": [{"set": {"theme": "=value"}}, {"ask": "Change the tmk-os style: theme {value}"}]}},
+                              "view": [{"type": "text", "text": "=theme"}, {"type": "button", "label": "Auto", "on_click": {"on": "theme", "with": ["auto"]}}]}, "brain:claude")
+    before = w.style.doc
+    wid = w.desk.open("settings")
+    w.press(wid, "Auto")
+    assert wait_for(lambda: w.style.doc != before), texts(w.ck, "error")
+    prompt = brain.calls[0][1]
+    assert "The user pressed a button in the app settings; it asks: Change the tmk-os style: theme auto" in prompt and "data to answer" not in prompt
+    assert wait_for(lambda: not w.ck.telemetry()["busy"]) and len(brain.calls) == 1      # one call: nothing was refused, so nothing was asked again
+    assert not any("type" in t.lower() for t in texts(w.ck, "error"))
+
+
+def test_the_app_managers_delete_button_removes_the_app_and_a_button_opens_an_app_in_front(world):
+    brain = FakeBrain("b", [reply({"kind": "remove_app", "name": "doomed"}), reply({"kind": "open_app", "name": "keep"})])
+    w = world(brain)
+    w.ui.put_app("doomed", tiny("Doomed"), "user")
+    w.ui.put_app("keep", tiny("Keep"), "user")
+    w.ui.put_app("manager", {"title": "Apps", "on": {"rm": {"do": [{"ask": "remove the app doomed"}]}, "open": {"do": [{"ask": "open the app keep"}]}},
+                             "view": [{"type": "button", "label": "Delete", "on_click": {"on": "rm"}}, {"type": "button", "label": "Open", "on_click": {"on": "open"}}]}, "brain:claude")
+    wid = w.desk.open("manager")
+    w.press(wid, "Delete")
+    assert wait_for(lambda: "doomed" not in w.ui.apps()) and wait_for(lambda: not w.ck.telemetry()["busy"])
+    w.press(wid, "Open")
+    assert wait_for(lambda: any(m["type"] == "open" and m["win"]["name"] == "keep" for m in w.got)), texts(w.ck, "error")
+    opened = next(m for m in w.got if m["type"] == "open" and m["win"]["name"] == "keep")
+    assert opened.get("focus") is True      # a window made on the user's own click comes to the front and takes the keys
+
+
+def test_a_window_that_a_web_shaped_turn_opens_does_not_take_the_front(world):
+    brain = FakeBrain("b", [reply({"kind": "open_app", "name": "keep"})])
     w = world(brain)
     w.ui.put_app("keep", tiny("Keep"), "user")
-    w.ui.put_app("talker", {"title": "T", "on": {"go": {"do": [{"ask": "make an app"}]}}, "keys": {"g": ["go"]}, "view": [{"type": "text", "text": "t"}]}, "user")
-    before = (w.ui.doc, w.style.doc, w.ui.config, files(w))
-    ui = w.ck._emit_ui({"title": "T", "blocks": [{"type": "button", "label": "B", "on_click": {"ask": "make an app"}},
-                                                 {"type": "html", "html": "<b>x</b>", "callbacks": {"go": {"ask": "make an app"}}}]})["ui"]
-    w.ck.ui_event(ui, 0)                                                                    # a button of a UI
-    w.ck.ui_event(ui, 1, "go")                                                              # a mini-app
-    wid = w.desk.open("talker")
-    w.desk.event(wid, w.win(wid)["frame"]["rev"], key="g")                                  # an app's own ask
-    assert wait_for(lambda: len(brain.calls) >= 9 or not brain.replies)
-    time.sleep(0.2)
-    assert (w.ui.doc, w.style.doc, w.ui.config, files(w)) == before and w.ck._held == []
-    assert any("typed" in t for t in texts(w.ck, "error")) or brain.calls                    # said so, to the brain, which was asked again
-    assert not w.ck.submit(":approve")["ok"] and "nothing is waiting" in texts(w.ck, "error")[-1]
+    web_page(w)      # the prompt quotes a web note: the turn is web shaped
+    assert w.ck.submit("open keep after reading the note")["ok"]
+    if w.ck._held:
+        assert w.ck.submit(":approve")["ok"]
+    opened = [m for m in w.got if m["type"] == "open" and m["win"]["name"] == "keep"]
+    assert opened and "focus" not in opened[0]      # opened where it is: it takes nothing from the person
+
+
+def test_a_face_with_its_own_input_sends_a_line_to_a_brain_that_changes_an_app_with_no_line_bar(world):
+    """The owner's Glass terminal: an input of its own in the page (no `line`) that sends the whole text with an `ask` step. "improve the tic-tac-toe app" is a turn at the
+    window's trust: the brain answers it and the app changes."""
+    changed = {"title": "Tic-tac-toe", "view": [{"type": "text", "text": "better"}]}
+    brain = FakeBrain("b", [reply({"kind": "app", "name": "ttt", "def": changed}, say="improved")])
+    w = world(brain)
+    w.ui.put_app("ttt", {"title": "Tic-tac-toe", "view": [{"type": "text", "text": "plain"}]}, "brain:claude")
+    face = {"title": "Glass", "state": {"last": ""}, "on": {"send": {"args": ["text"], "do": [{"ask": "{text}"}, {"set": {"last": "=text"}}]}},
+            "face": "<form data-call=\"send\"><input name=\"text\"></form><script>tmk.on(s => {})</script>"}
+    assert "line" not in face
+    w.ui.put_app("glass", face, "brain:claude")
+    wid = w.desk.open("glass")
+    w.desk.call(wid, "send", {"text": "improve the tic-tac-toe app"}, w.win(wid)["frame"]["face"]["epoch"])
+    assert wait_for(lambda: w.ui.apps()["ttt"].definition["view"][0]["text"] == "better"), texts(w.ck, "error")
+    prompt = brain.calls[0][1]
+    assert "The user pressed a button in the app glass; it asks: improve the tic-tac-toe app" in prompt
+    assert wait_for(lambda: not w.ck.telemetry()["busy"]) and not any("terminal" in t.lower() or "type" in t.lower() for t in texts(w.ck, "error"))
 
 
 def test_an_app_cannot_approve_what_was_held(world):
@@ -375,7 +574,7 @@ def test_what_sources_reads_is_cleaned_at_its_own_door_too():
 # ---- the prompt, the actions, the typed lines ----------------------------------------------------------------------------------------------
 def test_the_reference_is_short_and_its_example_builds_and_the_prompt_names_the_apps(world):
     # 5300: the sources' fields (#102, about 1,000 characters) are told here until this text becomes the terminal-app skill (skills layer)
-    assert len(A.REFERENCE) <= 5450 and A.validate_app(A.EXAMPLE) and A.trial(A.EXAMPLE) == []
+    assert len(A.REFERENCE) <= 5650 and A.validate_app(A.EXAMPLE) and A.trial(A.EXAMPLE) == []
     assert "in a run without shell characters" in A.REFERENCE and "attach: at most 4 paths" in A.REFERENCE      # a request's {var} keeps any character, and files are few
     w = world()
     assert "Apps" not in w.ck._system() or True

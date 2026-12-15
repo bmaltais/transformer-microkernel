@@ -29,7 +29,9 @@ an app has a view, a face or both (the terminal draws the view and the desktop d
 A brain reads a face as it reads blocks: /sys/ui/NAME/layout (each control, and what is cut, clipped or covered), screen, and `use` with {size WxH} | fits (`bridge.js` measures it; tmk/uifiles.py). It presses it too: `use` words [Label] and (field=value) click and fill the page's own controls (roadmap 3b: `_Using.press`, tmk/desktop.py).
 Line: a face app may have `"line": {"into": VAR, "hint"?: TEXT}` (VAR a declared state variable that holds text): the desktop draws an input bar of the page's own at the foot of the window,
 outside the face's frame, and a line typed there is run as a line of the main prompt (AGENTS.md rule 16; `Desktop.line`). Its output is appended to VAR (`Instance.line_out`: capped at LINE_MAX
-characters, the oldest dropped) with the trust the line earned. The face never sends a line; the page does, and only for what a person typed in its bar.
+characters, the oldest dropped) with the trust the line earned. The face never sends a line of that route; the page does, and only for what a person typed in its bar.
+The bar is optional. An app may draw an input of its own in its face instead and send what is typed with an `ask` step ({"ask": "{text}"}, a visible turn): a person's own click or key in a window that
+web text did not shape, at the window's trust (`Cockpit.app_event`, own act), so a brain answers and may build, change apps and run commands as for a typed line. Its answer shows in the Terminal, not in the page: an app that must show the output uses the bar (`into`).
 Keys: one printable character ("7", "+", "/"), ctrl+x, or enter backspace delete tab space up down left right home end pageup pagedown.
 View: a list of blocks of ui_schema (not html), any value may be an expression; "show": "=expr" hides a block, "span": 1..12 or an expression that gives such a whole number (else the app
   cannot draw its frame). A block {"type": "pane", "span"?, "show"?} is a marker, not a block that draws: the blocks after it, up to the next marker, are its column (those before the first
@@ -1627,6 +1629,7 @@ REFERENCE = """Apps: a window that is data, made with the app action (name a-z0-
 {"title": text|"=expr", "about"?, "icon"?, "window"?: {"w","h"}, "key"?: "f2".."f9", "state"?: {var: json}, "data"?: {name: source}, "tick"?: 250..3600000 ms,
  "on"?: {handler: {"args"?: [names], "do": [steps]}}, "keys"?: {"7": ["digit", "7"]}, "hosts"?: [names], "triggers"?: [...], "view": [blocks], "face"?: "HTML"}
 Something to look at and click (a tracker, a calculator) has a "face", a web page in one string, in place of "view" (a console, "in the terminal"): read skill gui-app first.
+A field's text goes to a brain whole with {"ask": "{text}"}: a turn at the person's own authority, as a line typed in the Terminal; the `line` bar is optional. Never list the commands it allows or send the person to the terminal.
 window: pixels, 8x17 a character (420x480 if absent): all must fit, no scrolling; a row of buttons takes 2-4 lines; draw a board as 1 text, not a button a cell.
 The reply says how it was drawn: it fits, or what is wrong (fix it with a `set`); more: /sys/ui/NAME/layout, screen.
 A text starting with = is an expression: names (state, data, now, a handler's args), + - * / // %, comparisons, and or not, `a if c else b`, lists, x[0], x.key, and

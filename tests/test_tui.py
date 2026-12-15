@@ -71,7 +71,9 @@ class FakeCockpit:
     def beside_problem_ui(self, ui, block, event=None, values=None):
         return self.why
 
-    def submit(self, line, attachments=(), ask=None, window=None):
+    stops = 0
+
+    def submit(self, line, attachments=(), ask=None, window=None, since=None):
         self.asked.append((line, ask))
         if window is not None:
             self.answers.append((line, window))

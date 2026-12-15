@@ -16,6 +16,7 @@ from tmk import cockpit as C
 from tmk import prompting
 from tmk.brains import Attachment, BrainError, Router
 from tmk.net import NetError
+from tmk.security import Trust
 from tmk.store import DirStore
 from tmk.ui_schema import UIError
 
@@ -471,16 +472,24 @@ def test_a_line_over_the_kernel_limit_is_a_plain_error_and_repairable(make):
     assert ck.submit("print it")["ok"] and "a line is at most 20 bytes" in brain.calls[1][1] and rt.calls == ["echo short"]
 
 
-def test_busy_for_a_second_turn_and_for_a_ui_event(make):
+def test_a_second_typed_line_waits_for_the_turn_and_an_effect_of_an_app_is_busy(make):
     ck, rt = make(FakeBrain("b", []))
     rt.block = True
     t = threading.Thread(target=lambda: ck.submit("echo a"))
     t.start()
     assert rt.started.wait(5)
+    second = threading.Thread(target=lambda: ck.submit("echo b"))      # a typed line waits its turn on its own thread (Stop drops it)
+    second.start()
+    deadline = time.monotonic() + 5
+    while len(ck._lines) != 1 and time.monotonic() < deadline:
+        time.sleep(0.005)
+    assert second.is_alive() and len(ck._lines) == 1
     with pytest.raises(C.Busy):
-        ck.submit("echo b")
+        ck.app_event("run", "echo c", Trust.KEYBOARD, "demo")      # no click or line of the user's: it is refused, not queued
     ck.cancel()
     t.join(5)
+    second.join(5)
+    assert not second.is_alive() and "echo b" not in rt.calls
     ck.submit("pwd")                       # free again
     assert ck.telemetry()["busy"] is False
 

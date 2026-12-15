@@ -49,7 +49,9 @@ class FakeCockpit:
         with self._lock:
             return [e for e in self._events if e["id"] > since]
 
-    def submit(self, line, attachments=(), ask=None, window=None):
+    stops = 0
+
+    def submit(self, line, attachments=(), ask=None, window=None, since=None):
         self.numbers.append((ask, window))
         if self.refusal:
             raise Busy(self.refusal)

@@ -1,4 +1,4 @@
-CHANGE OR MAKE AN ELEMENT FOR EVERY APP (the component action; only on a line the user typed)
+CHANGE OR MAKE AN ELEMENT FOR EVERY APP (the component action; not from a mini-app or a web page's button)
 
 Read the element first: cat /components/NAME/element.css (element.js and element.md beside it). Then:
 

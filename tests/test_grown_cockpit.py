@@ -194,7 +194,7 @@ def test_a_swap_that_fails_is_reported_to_the_brain_with_its_stage(mk):
     assert "swap: POST failed" in brain.calls[1][1] and names(rt) == ["htop", "htop2", "keep"]
 
 
-def test_removing_renaming_or_replacing_is_refused_from_a_ui_callback_and_a_mini_app(mk):
+def test_removing_renaming_or_replacing_works_from_the_users_button_and_is_refused_from_a_mini_app(mk):
     payload = {"title": "t", "blocks": [{"type": "button", "label": "go", "on_click": {"ask": "clean up"}},
                                         {"type": "html", "html": "<b>x</b>", "callbacks": {"go": {"ask": "delete htop"}}}]}
     for i, event in ((0, None), (1, "go")):
@@ -204,7 +204,10 @@ def test_removing_renaming_or_replacing_is_refused_from_a_ui_callback_and_a_mini
             ck.submit("draw it")
             uid = [e["ui"] for e in ck.events() if e["type"] == "ui"][-1]
             r = ck.ui_event(uid, i, event)
-            assert not r["ok"] and "only on a line the user typed" in texts(ck, "error")[-1], (i, action)
+            if i == 0:      # the user's own button in a UI of tmk: as a typed line is (the delete button of #98)
+                assert r["ok"] and rt.edit_calls != [], (i, action)
+                continue
+            assert not r["ok"] and "by a mini-app" in texts(ck, "error")[-1] and "type" not in texts(ck, "error")[-1], (i, action)
             assert rt.edit_calls == [] and names(rt) == ["htop", "htop2", "keep"]
     brain = FakeBrain("b", [reply(ui(payload)), reply(build("fresh"))])               # a new name is still fine from a control
     ck, rt = mk(brain)
@@ -281,7 +284,7 @@ def test_the_system_prompt_lists_the_grown_commands_and_the_new_actions(mk):
     ck, _rt = mk()
     system = ck._system()
     assert "Grown here (they can be changed): htop, htop2, keep." in system and '"kind":"remove_tool"' in system and '"kind":"rename_tool"' in system
-    assert "replaces it" in system and "only on a line the user typed" in system and "one answer, in order" in system
+    assert "replaces it" in system and "on the user's own request" in system and "web page's button" in system and "one answer, in order" in system
     assert "any grown command the request is about" in system and "only when the user named it" not in system
     ck2, _ = mk(runtime=Tools())
     assert "Grown here (they can be changed): none yet." in ck2._system()

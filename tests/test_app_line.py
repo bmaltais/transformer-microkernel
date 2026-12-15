@@ -215,20 +215,55 @@ def test_a_line_that_is_not_a_command_asks_a_brain_and_its_words_are_the_models_
     assert next(x for x in w.desk._wins.values() if x.name == "term").inst.trust <= Trust.MODEL      # a brain's words are no more than its own
 
 
-def test_busy_rules_are_the_main_prompts_a_line_beside_a_waiting_turn_only_when_it_may(desk):
+class Slow(FakeBrain):
+    """A brain that answers once `go` is set (and each answer after it at once): a turn that asks it waits, and ends without a Stop."""
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.go = threading.Event()
+
+    def ask(self, system, prompt, attachments=(), cancel=None):
+        self.asked.set()
+        assert self.go.wait(5), "the test never let the brain answer"
+        return super().ask(system, prompt, attachments, cancel)
+
+
+def test_busy_rules_are_the_main_prompts_a_line_beside_a_waiting_turn_only_when_it_may_and_one_that_may_not_waits(desk):
     brain = FakeBrain("b", ["BLOCK", reply(say="late")])
     w, ui, win = desk(brain)
     t = threading.Thread(target=w.ck.submit, args=("think about it",), daemon=True)
     t.start()
     assert brain.asked.wait(5)
     until(lambda: w.ck._parked is not None, "the turn to wait for the brain")
-    st, _, d = typed(w, ui, win, "hello again")      # needs the brain too: refused, as in the main prompt
-    assert st == 409 and "wait" in d["error"].lower()
-    assert state(w, win)["out"] == "" and w.ck.history == ["think about it"]
     assert typed(w, ui, win, "pwd")[0] == 202      # a look beside it goes
     until(lambda: "ran pwd" in state(w, win)["out"], "the line beside")
-    w.ck.cancel()
+    st = typed(w, ui, win, "hello again")[0]      # needs the brain too: it waits behind the waiting turn on its own request thread, as in the main prompt
+    assert st == 202
+    until(lambda: len(w.ck._lines) == 1, "the line to wait")
+    assert w.ck.history == ["think about it", "pwd"] and "hello again" not in state(w, win)["out"]      # nothing of it yet: the app hears of a line when it ran
+    w.ck.cancel()      # Stop drops it, and the app is told what the line was
     t.join(5)
+    until(lambda: "$ hello again" in state(w, win)["out"] and not w.ck._lines, "the dropped line to end")
+    assert w.ck.history == ["think about it", "pwd"]
+
+
+def test_a_line_typed_in_the_bar_while_a_turn_waits_shows_its_output_in_the_app_when_it_runs(desk):
+    """It runs on its own request thread, which holds its subscription: the words of the turn it was is in the app's variable, not lost."""
+    brain = Slow("b", [reply(say="first"), reply(say="second")])
+    w, ui, win = desk(brain)
+    t = threading.Thread(target=w.ck.submit, args=("think about it",), daemon=True)
+    t.start()
+    assert brain.asked.wait(5)
+    until(lambda: w.ck._parked is not None, "the turn to wait for the brain")
+    assert typed(w, ui, win, "hello again")[0] == 202
+    until(lambda: len(w.ck._lines) == 1, "the line to wait")
+    assert state(w, win)["out"] == "" and w.ck.history == ["think about it"]
+    brain.go.set()
+    t.join(5)
+    until(lambda: "b: second" in state(w, win)["out"], "the output of the line that waited")
+    out = state(w, win)["out"]
+    assert "$ hello again\n" in out and out.endswith("b: second\n") and "first" not in out and w.ck.history == ["think about it", "hello again"]
+    assert not w.ck._lines and not w.ck._running
 
 
 def test_events_of_other_threads_while_the_turn_waits_for_a_brain_do_not_land_in_the_app(desk):

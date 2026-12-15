@@ -203,7 +203,7 @@ class UILayer(LiveLayer):
             if n in old["apps"] and same_json(old["apps"][n]["def"], e["def"]) and not (_web_face(e) and not _web_face(old["apps"][n])):
                 continue
             if _web_face(e):
-                raise UILayerError(f"app {n} is refused: an app that web text shaped cannot have a face (it is code; make it with blocks, or type the request yourself)")
+                raise UILayerError(f"app {n} is refused: an app that web text shaped cannot have a face (it is code; make it with blocks)")
             _refuse(f"app {n} is refused", validate, e["def"])
             if not proven and (problems := _refuse(f"app {n} is refused", trial, e["def"])):
                 raise UILayerError(f"app {n} is refused: its trial failed ({one_line(problems[0], 300)})")
