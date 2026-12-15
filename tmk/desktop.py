@@ -3,7 +3,7 @@ send what the user did. The host knows how to run and draw *an* app, never *whic
 (tmk/uilayer.py), its look is style.tmk (tmk/style.py), its data is tmk/sources.py.
 
 A window is an app (an `apps.Instance`) or a card (a drawn UI1 payload or a pin, whose callbacks go through `Cockpit.ui_event`). At most
-MAX_WINDOWS are open and an app opens once (asking again raises it). Messages go to the subscribers, from whatever thread caused them, and a
+MAX_WINDOWS are open (at the cap the oldest card closes for a new window, never an app) and an app opens once (asking again raises it). Messages go to the subscribers, from whatever thread caused them, and a
 subscriber must not block: open (a window dict, also when an open window is asked for again), frame, close, config, look, note, busy. A frame is sent
 only when its `rev` changed; a client ignores a frame older than the one it holds. `open`, `config` and `look` carry a `gen`, and so does `snapshot()`: a client
 ignores one of these messages whose gen is not above the snapshot's, nor above the newest it has seen.
@@ -424,9 +424,19 @@ class Desktop:
             self._announce(win, focus)
         return win.id
 
-    def _room(self, name):
-        if self._named(name) is None and len(self._windows()) >= MAX_WINDOWS:
+    def _room(self, name, evict=True):
+        """Room for a window of `name`, which is there already or is made now. At the cap the oldest card (a drawn UI or a pin: it opens again from its UI or its pin) closes
+        for it, so cards can never fill the cap and keep an app, a launcher or a key from opening; an app is never closed for room. `evict=False` only asks."""
+        if self._named(name) is not None:
+            return
+        wins = self._windows()
+        if len(wins) < MAX_WINDOWS:
+            return
+        cards = [w for w in wins if w.kind == "card"]
+        if not cards:
             raise ValueError(f"{MAX_WINDOWS} windows are open: close one first")
+        if evict:
+            self._close(min(cards, key=lambda w: int(w.id[1:])))
 
     def _named(self, name):
         with self._lock:
@@ -1105,7 +1115,7 @@ class Desktop:
     # ---- changing the layers (the user's lines and the brain's actions: tmk/cockpit.py decides who may) -------------------------------
     def put_app(self, name, defn, by, web=False, key=None):
         """Make or replace an app (the layer checks it and runs its trial) and open it. Returns True when the definition changed."""
-        self._room(name)      # before the change: an app that cannot open is not installed
+        self._room(name, evict=False)      # before the change: an app that cannot open is not installed (`open` below makes the room)
         changed = self.ui.put_app(name, defn, by, web, key)
         self._last = "ui"
         self.sync()
