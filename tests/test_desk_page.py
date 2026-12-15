@@ -605,6 +605,103 @@ def test_a_reconnect_changes_neither_focus_nor_minimized(live, page):
     assert page.eval(FOCUSED) == "Terminal" and sorted(page.eval(SHOWN)) == ["Terminal", "Tiny"]      # the snapshot raised, focused and restored nothing
 
 
+PLACE = "(() => { const a = document.activeElement, win = a && a.closest('.wm-win'); return !!win && !win.hasAttribute('data-hidden') && win.getClientRects().length > 0; })()"      # the keys are in a window that is on the page (the Terminal's prompt is one)
+
+
+def test_the_focus_is_in_a_window_on_the_page_after_every_way_a_window_loses_its_place(live, page):
+    """A window minimized (button, dock tile), one the server closes, and a window the focus left: the keys are never on the body, a hidden window or a gone one."""
+    w, ui = live
+    w.ui.put_app("keys", KEYS, "user")
+    w.ui.put_app("tiny", {"title": "Tiny", "view": [{"type": "text", "text": "hello"}]}, "user")
+    desk_page(page, ui)
+    a, b = w.desk.open("keys"), w.desk.open("tiny")
+    page.wait("document.querySelectorAll('.tmk-app').length === 2", what="two windows")
+    page.pump(0.4)
+
+    def in_place(step):
+        page.wait(PLACE, what=f"{step}: the keys in a window on the page")
+
+    def minimize(wid):
+        page.eval(f"document.querySelector('#win-tmk-{wid} [aria-label=Minimize]').click()")
+        page.wait(f"document.querySelector('#win-tmk-{wid}').hasAttribute('data-hidden')", what="the window to go")
+    minimize(b)
+    in_place("minimize by the button")
+    minimize(a)
+    in_place("minimize by the button, the last app")
+    assert page.eval(IN_PROMPT), "nothing left but the Terminal: the prompt"
+    page.click_on(f"#dock .dock-tile[data-win=tmk-{a}]")      # the tile brings it back
+    page.wait(f"!document.querySelector('#win-tmk-{a}').hasAttribute('data-hidden')", what="the window to come back")
+    in_place("a window from its tile")
+    page.click_on(f"#dock .dock-tile[data-win=tmk-{a}]")      # the tile of the window that has it
+    in_place("minimize by the dock tile")
+    page.click_on(f"#dock .dock-tile[data-win=tmk-{b}]")
+    page.wait(f"!document.querySelector('#win-tmk-{b}').hasAttribute('data-hidden')")
+    w.desk.close(b)      # the server closes the window that has the keys
+    page.wait(f"!document.querySelector('#win-tmk-{b}')", what="the window to go")
+    in_place("a window the server closes")
+
+
+def test_the_web_mark_of_a_window_follows_the_desktop_in_a_frame_an_open_and_a_snapshot(live, page):
+    """A window that is known already gets its trust from every message that carries one, and the mark goes both ways."""
+    w, ui = live
+    w.ui.put_app("tiny", {"title": "Tiny", "view": [{"type": "text", "text": "hello"}]}, "user")
+    desk_page(page, ui)
+    wid = w.desk.open("tiny")
+    title = f"document.querySelector('#win-tmk-{wid} .wm-name')?.textContent"
+    page.wait(f"{title} === 'Tiny'")
+    inst = w.desk._wins[wid].inst
+    for trust in ("web", ""):      # a frame (the same rev: only the mark is new)
+        w.desk._send({"type": "frame", "win": wid, "frame": w.win(wid)["frame"], "title": "Tiny", "trust": trust})
+        page.wait(f"{title} === {('[web] Tiny' if trust else 'Tiny')!r}", what=f"the mark to be {trust or 'off'} after a frame")
+    gen = w.desk._gen + 100
+    w.desk._send({"type": "open", "gen": gen, "win": {**w.win(wid), "trust": "web"}})
+    page.wait(f"{title} === '[web] Tiny'", what="the mark after an open")
+    w.desk._send({"type": "open", "gen": gen + 1, "win": {**w.win(wid), "trust": ""}})
+    page.wait(f"{title} === 'Tiny'")
+    inst.retrust(Trust.WEB)      # the page asks for a snapshot (a reconnect) and finds it so
+    reconnect(page, ui)
+    page.wait(f"{title} === '[web] Tiny'", what="the mark after a snapshot")
+
+
+def test_a_window_with_requests_out_says_so_to_the_eye_and_to_a_screen_reader(live, page):
+    """#68: `busy` messages are applied by their `seq` (a late one says nothing), and a page that connects later is told by the snapshot."""
+    w, ui = live
+    w.ui.put_app("tiny", {"title": "Tiny", "view": [{"type": "text", "text": "hello"}]}, "user")
+    desk_page(page, ui)
+    wid = w.desk.open("tiny")
+    dot = f"document.querySelector('#dock .dock-tile[data-win=tmk-{wid}] .dock-dot')?.dataset.dot"
+    said = f"document.querySelector('#win-tmk-{wid} .wbody')?.getAttribute('aria-description')"
+    page.wait(f"{dot} === 'on'", what="the window's tile")
+    w.desk._send({"type": "busy", "seq": 50, "apps": {"tiny": 2}})
+    page.wait(f"{dot} === 'busy'", what="the mark")
+    assert page.eval(said) == "Waiting for a brain: 2 requests out"
+    w.desk._send({"type": "busy", "seq": 49, "apps": {}})      # older than what the page knows
+    w.desk._send({"type": "busy", "seq": 51, "apps": {"tiny": 1}})
+    page.wait(f"{said} === 'Waiting for a brain: 1 request out'", what="the newer count")
+    w.desk._send({"type": "busy", "seq": 52, "apps": {}})
+    page.wait(f"{dot} === 'on' && {said} === ''", what="the mark gone")
+    w.ck.brain_service.active = lambda: {"tiny": 3}      # a page that comes later is told by the snapshot, whatever it heard before
+    w.desk._bseq = 60
+    reconnect(page, ui)
+    page.wait(f"{dot} === 'busy' && {said} === 'Waiting for a brain: 3 requests out'", what="the snapshot's count")
+
+
+def test_a_window_the_page_cannot_draw_is_reported_with_the_frame_it_failed_on(live, page):
+    w, ui = live
+    w.ui.put_app("tiny", {"title": "Tiny", "view": [{"type": "text", "text": "hello"}]}, "user")
+    desk_page(page, ui)
+    wid = w.desk.open("tiny")
+    page.wait(f"document.querySelector('#win-tmk-{wid}')")
+    seen, real = [], w.desk.fault
+    w.desk.fault = lambda win, why, rev=None: (seen.append((win, rev)), real(win, why, rev))[1]
+    bad = {"type": "chart", "id": 0, "kind": "line", "labels": ["a"], "series": [{"name": "s"}]}      # no values: the drawing throws
+    w.desk._send({"type": "frame", "win": wid, "frame": {"title": "x", "blocks": [bad], "keys": [], "error": None, "rev": 999}})
+    page.wait(f"!document.querySelector('#win-tmk-{wid}')", what="the window to be closed after the fault")
+    assert seen == [(wid, 999)]
+    page.pump(0.2)
+    page.errors.clear()      # the chart without values is logged by the browser as it fails
+
+
 def test_a_snapshot_in_flight_loses_no_window_and_leaves_no_ghost(live, page):
     w, ui = live
     for name, title in (("keys", "Keys"), ("tiny", "Tiny"), ("third", "Third")):

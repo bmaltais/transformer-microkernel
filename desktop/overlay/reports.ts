@@ -6,17 +6,20 @@ export interface Drawn { id: string; body: HTMLElement; grid: HTMLElement; views
 	told?: number[]; own?: number[] | null; temp?: boolean; posts?: Record<string, { next: unknown; busy: boolean }>; rest?: number; sizeFrame?: number; gone?: boolean; shown: () => boolean }
 type Post = (path: string, body: unknown) => Promise<unknown>;
 
+/** What the window is drawn at: the manager opens and closes a window by a scale, and a rectangle read then is not in layout pixels (the body's own size is). */
+const scale = (b: HTMLElement) => { const r = b.getBoundingClientRect(); return { x: b.offsetWidth ? r.width / b.offsetWidth : 1, y: b.offsetHeight ? r.height / b.offsetHeight : 1 }; };
+
 /** The room of an app window's body in characters, for the app's `resized`: columns of a monospace character (at the size of a text block), rows of the line of a text block, of the body
  * less its padding and with its scroll bar's room kept (the app is to fit without one). `ch`, `line`, `width` and `height` are in pixels. */
 export function room(w: Drawn) {
-	const b = w.body, cs = getComputedStyle(b), px = (k: "paddingLeft" | "paddingRight" | "paddingTop" | "paddingBottom") => parseFloat(cs[k]) || 0;
+	const b = w.body, cs = getComputedStyle(b), k = scale(b), px = (side: "paddingLeft" | "paddingRight" | "paddingTop" | "paddingBottom") => parseFloat(cs[side]) || 0;
 	const probe = (cls: string, text: string) => {
 		const p = h("p", { class: cls, text });
 		Object.assign(p.style, { position: "absolute", visibility: "hidden", width: "max-content", margin: "0" });
 		w.grid.append(p);
 		const r = p.getBoundingClientRect();
 		p.remove();
-		return r;
+		return { width: r.width / k.x, height: r.height / k.y };
 	};
 	const ch = probe("textblock cells", "0".repeat(100)).width / 100, line = probe("textblock", "0").height;
 	const width = b.offsetWidth - px("paddingLeft") - px("paddingRight"), height = b.offsetHeight - px("paddingTop") - px("paddingBottom");
@@ -52,7 +55,7 @@ export function reportSize(w: Drawn, post: Post, fail: (e: Error) => void) {
  * scrolls by itself) and the columns past the room's edge or cut by an ellipsis. Pixels decide: a block that ends within half a pixel of the body's end fits, one past it is at least one row out, so
  * rounding never turns a fit into a fault or back. Null while a block is not laid out: no report is no "it fits". */
 function drawn(w: Drawn) {
-	const m = room(w), g = w.grid.getBoundingClientRect(), blocks: object[] = [], rows = (px: number) => Math.round(px / m.line);
+	const m = room(w), k = scale(w.body), g = w.grid.getBoundingClientRect(), blocks: object[] = [], rows = (px: number) => Math.round(px / k.y / m.line);
 	if (m.cols < 1 || m.rows < 1 || !w.frame) return null;
 	for (const b of w.frame.blocks) {
 		if (b.type === "pane") continue;      // (a marker is not drawn)
@@ -60,12 +63,12 @@ function drawn(w: Drawn) {
 		if (!el || !r || r.width <= 0) return null;
 		const cs = getComputedStyle(el), flat = cs.overflowX === "visible", y = rows(r.top - g.top), hh = Math.max(rows(r.height), 1);
 		const own = b.type === "table" || b.type === "tree";      // (it scrolls by itself, as in the terminal: it is out of sight only with less than its header and a row in sight)
-		const bad = own ? Math.min(hh, m.rows - y) < Math.min(hh, 2) : r.bottom - g.top > m.height + 0.5;
-		const end = bad ? Math.max(y + hh, m.rows + 1) : Math.min(y + hh, m.rows), x = Math.floor((r.left - g.left) / m.ch + 1e-6);
-		const right = r.left + (flat ? Math.max(el.scrollWidth, el.offsetWidth) : el.offsetWidth);      // (a table scrolls sideways by itself, a picture row runs out)
+		const bad = own ? Math.min(hh, m.rows - y) < Math.min(hh, 2) : (r.bottom - g.top) / k.y > m.height + 0.5;
+		const end = bad ? Math.max(y + hh, m.rows + 1) : Math.min(y + hh, m.rows), x = Math.floor((r.left - g.left) / k.x / m.ch + 1e-6);
+		const right = (r.left - g.left) / k.x + (flat ? Math.max(el.scrollWidth, el.offsetWidth) : el.offsetWidth);      // (a table scrolls sideways by itself, a picture row runs out)
 		const clipped = Math.max(0, ...[...el.querySelectorAll<HTMLElement>(".ml, .tl")].map((n) => n.scrollWidth - n.clientWidth));      // (the labels of a meter and a tree end in an ellipsis)
-		blocks.push({ id: b.id, x, y, w: Math.floor(r.width / m.ch + 1e-6), h: Math.max(end - y, 0), out: Math.max(Math.min(end - y, end - m.rows), 0),
-			cut: Math.max(Math.ceil((right - g.left - m.width - 0.5) / m.ch - 1e-6), Math.ceil((clipped - 0.5) / m.ch - 1e-6), 0) });
+		blocks.push({ id: b.id, x, y, w: Math.floor(r.width / k.x / m.ch + 1e-6), h: Math.max(end - y, 0), out: Math.max(Math.min(end - y, end - m.rows), 0),
+			cut: Math.max(Math.ceil((right - m.width - 0.5) / m.ch - 1e-6), Math.ceil((clipped - 0.5) / m.ch - 1e-6), 0) });
 	}
 	return { cols: m.cols, rows: m.rows, need: Math.max(0, ...blocks.map((b: any) => b.y + b.h)), blocks };
 }

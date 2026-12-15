@@ -183,7 +183,7 @@ def test_a_size_in_a_use_really_resizes_the_window_in_the_page_fits_is_judged_th
     def mid(use):
         seen.update(report=w.desk.seen("tall")[0], box=box(page, wid), scrolls=scrolls(page, wid), cols=use.state["cols"])
     right, of, wrong = using(w, "{size 60x30} | fits", "{size 60x15} | fits", then=mid)
-    assert (right, of) == (1, 2) and "rows out of sight" in wrong[0] and wrong[0].startswith("line 2: ")      # 14 lines need 21 rows: they fit in 30, not in 15
+    assert (right, of) == (1, 2) and "rows out of sight" in wrong[0] and wrong[0].startswith("line 2: "), wrong      # 14 lines need 21 rows: they fit in 30, not in 15
     assert (seen["report"]["cols"], seen["report"]["rows"], seen["cols"]) == (60, 15, 60) and seen["box"] != mine and seen["scrolls"]      # the window was that size: the app heard it, a person sees a scroll bar
     back = newer(w, "tall", seen["report"])
     assert (back["cols"], back["rows"]) == (first["cols"], first["rows"]) and box(page, wid) == mine and w.desk.seen("tall")[2] is not None      # the user's own, the same pixels
@@ -273,6 +273,8 @@ def test_a_window_the_person_clicks_or_focuses_is_the_one_used_last_and_a_resize
     r = page.rect(f"{win(a)} .wm-name")
     page.click(r["cx"], r["cy"])      # the title bar of the first: no button, no event to the app
     assert wait_until(lambda: w.desk.last_used() == "first"), w.desk.last_used()
+    page.wait(f"document.querySelector('{win(a)}').contains(document.activeElement)", what="the page to give the first window its keys")
+    settle(page)      # (the click's own pointerup gives the manager's window the keys once more: a focus given before it is taken back)
     page.eval(f"document.querySelector('{win(b)} .tmk-app').focus()")      # a focus alone, as the keys of the page give it
     assert wait_until(lambda: w.desk.last_used() == "second"), w.desk.last_used()
     page.eval("window.dispatchEvent(new Event('resize'))")      # a resize of the page may reach every window: it stamps none

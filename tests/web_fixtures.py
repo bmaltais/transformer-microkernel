@@ -73,7 +73,7 @@ def desk_url(ui):
 
 def desk_page(page, ui, size=(1100, 700)):
     page.goto(desk_url(ui), *size)
-    page.wait("document.querySelector('.tmk-line')", 10, "the Terminal")
+    page.wait("document.activeElement && document.activeElement.classList.contains('tmk-line')", 10, "the Terminal to take the keys")      # (it takes them 50 ms after it opens: a focus given before is taken from the window that has it)
 
 
 def opened(page, w, ui, name, size=(1100, 700)):

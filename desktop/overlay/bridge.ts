@@ -100,7 +100,9 @@ function follow(force = false) {
 	const id = wm.focused(), root = id === CONSOLE ? consoleEl : id ? views.get(id.slice(4))?.el : undefined, at = document.activeElement;
 	if (!root || root.contains(at)) return;
 	if (!force && ((at && at !== document.body && !at.closest(".tmk-host, #dock, .wm-win")) || getSelection()?.toString())) return;
-	(id === CONSOLE ? input : root).focus({ preventScroll: true });      // (a face's window, not its frame: a person's click in the frame gives that, and the page takes a face's act only from there; the keys of the app reach it by the handler below)
+	following = true;
+	(id === CONSOLE ? input : root).focus({ preventScroll: true });
+	following = false;      // (a face's window, not its frame: a person's click in the frame gives that, and the page takes a face's act only from there; the keys of the app reach it by the handler below)
 }
 document.addEventListener("pointerup", () => setTimeout(() => follow(), 0), true);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) views.forEach(rest); });      // a page seen again says how its windows are drawn (it said nothing in the background)
@@ -122,15 +124,21 @@ function openRec(rec: Rec, take = false) {
 	const title = titleOf(app?.title ?? rec.title, rec.name, web);
 	const meta = { id: appId(rec.name), title, icon: glyph(rec.icon, false, title), glyph: glyph(rec.icon, false, title) };
 	wm.open({ id, appId: meta.id, title: shownTitle(v), meta: meta as never, content: el, w, h: hgt, ...place(w, hgt), minW: 220, minH: 160,
-		onFocus: () => { touch(rec.win); follow(true); }, onClose: () => { api("/api/desk_close", { win: rec.win }).catch(() => {}); return false; } }, { focus: take });
-	el.addEventListener("pointerdown", () => touch(rec.win), true);      // a click or a focus in the window: the desktop knows which one "the app" is
-	el.addEventListener("focusin", () => touch(rec.win));
+		onFocus: () => follow(true), onClose: () => { api("/api/desk_close", { win: rec.win }).catch(() => {}); return false; } }, { focus: take });
 	paint(view, rec.frame);
 	paintBusy(view);
 	tell(view);
 }
 
-const touch = (win: string) => { api("/api/desk_focus", { win }).catch(() => {}); };
+// "The app" for a brain is the window a person last used: a click or a focus in it, its title bar included (as the page of today). The manager's own focus (a window that closes gives it
+// to the next, `follow` moves the keys to it) is not a person's act, so it says nothing.
+let following = false;
+const touched = (t: EventTarget | null) => {
+	const win = (t as Element | null)?.closest?.(".wm-win")?.id.replace(/^win-tmk-/, "");
+	if (win && views.has(win)) api("/api/desk_focus", { win }).catch(() => {});
+};
+document.addEventListener("pointerdown", (e) => touched(e.target), true);
+document.addEventListener("focusin", (e) => { if (!following) touched(e.target); });
 
 function closeRec(win: string) {
 	const v = views.get(win);
@@ -160,7 +168,7 @@ wm$.subscribe(() => {
 			else if (!(mine && same(now, mine))) {      // the person's own move or resize
 				const v = views.get(o.id.slice(4)), kept = given.get(o.id);
 				if (v?.temp && kept && now.w === before.w && now.h === before.h) given.set(o.id, { ...now, w: kept.w, h: kept.h });      // a move in a room that a brain asked for: the place is theirs, the size is what it was
-				else { given.set(o.id, now); if (v?.temp) { v.temp = false; v.own = null; } }      // their own resize ends the room
+				else { given.set(o.id, now); if (v?.temp) v.temp = false; }      // their own resize ends the room (`own` stays: the size the app had before it, which a take-back is told again if it is not the window's now)
 				shrunk.delete(o.id);
 			}
 		}
@@ -215,11 +223,12 @@ function setRoom(v: View, size: number[] | null) {
 	v.temp = false;
 	if (size) v.own = v.own || v.told;
 	else if (v.own) [v.told, v.own] = [v.own, null];
-	const to = size ? (() => { const m = room(v); return o && { w: Math.ceil(size[0] * m.ch + o.w - m.width) + 1, h: Math.ceil(size[1] * m.line + o.h - m.height) + 1 }; })() : given.get(id);
+	const to: Geom | undefined = size ? (() => { const m = room(v); return o && { x: o.x, y: o.y, w: Math.ceil(size[0] * m.ch + o.w - m.width) + 1, h: Math.ceil(size[1] * m.line + o.h - m.height) + 1 }; })() : given.get(id);
 	if (o && to && !o.minimized && !o.maximized && !o.snap && !wm$.get().compact) {
 		v.temp = !!size;
-		const g = { x: o.x, y: o.y, w: to.w, h: to.h }, area = wm$.get().area;
-		asked.set(id, { ...g, w: Math.min(g.w, area.w), h: Math.min(g.h, area.h) });      // (the manager keeps a window in the page: this is what it will make)
+		const area = wm$.get().area, w = Math.min(to.w, area.w), h = Math.min(to.h, area.h);
+		const g = { x: clamp(to.x, 0, area.w - w), y: clamp(to.y, 0, area.h - h), w, h };      // (a window that grows is moved back into the page, so its corner can be taken; the user's own place comes back with their size)
+		asked.set(id, g);
 		wm.resize(id, g);
 	}
 	tell(v);
