@@ -1,5 +1,5 @@
-// The block renderer: what a window or a card of tmk draws from a frame's blocks. One copy, shared by the page of today (app.js, through
-// blocks-page.js) and the new desktop (desktop/, built in tmk/web/desk/). Everything a brain or the kernel wrote goes in with textContent.
+// The block renderer: what a window or a card of tmk draws from a frame's blocks. The desktop (desktop/, built in tmk/web/desk/) imports
+// this one file from the server (`/blocks.js`), so a change here reaches it without a build. Everything a brain or the kernel wrote goes in with textContent.
 // The page gives it what it cannot own: `setHost({api, note})`, the way to the server and to the page's note line.
 "use strict";
 
@@ -652,8 +652,8 @@ function paintFrame(w, f, ctx) {
   return true;
 }
 
-// A table or tree with "height": "fill" (class `fill`, from app.js) is given the height that its column has left, and scrolls by itself in it. Each such list is first set to its
-// least, the header and two rows (`--fh`, read by desktop.css); then every row of the window's grid that holds one (a list, or a column with one) takes an equal part of what the
+// A table or tree with "height": "fill" (class `fill`) is given the height that its column has left, and scrolls by itself in it. Each such list is first set to its
+// least, the header and two rows (`--fh`, read by style.css); then every row of the window's grid that holds one (a list, or a column with one) takes an equal part of what the
 // body has left, a column shares its part between its rows of lists and may grow into the room a taller column beside it leaves. As the terminal does (`Pane.refit`).
 function fillLists(w) {
   const lists = (el) => [...el.children].filter((k) => k.matches(".tablewrap.fill, .tree.fill")), top = (el) => Math.round(el.getBoundingClientRect().top);

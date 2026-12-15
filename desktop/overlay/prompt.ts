@@ -1,4 +1,4 @@
-// The Terminal's prompt (the page of today's tmk/web/app.js, and the terminal's tmk/tui_prompt.py): a textarea that grows with its text, history by rows, Ctrl+R, a big paste as a token,
+// The Terminal's prompt (as the terminal's tmk/tui_prompt.py): a textarea that grows with its text, history by rows, Ctrl+R, a big paste as a token,
 // pictures and files as chips, and the ghost text and hint of the input bar. The limits and the token are those of tmk/composer.py (tests/test_composer.py reads them from here).
 import { h } from "@tmk/blocks";
 import { ATTACH_BYTES, ATTACH_MAX, BAR_MS, WORDS } from "@own/settings.ts";

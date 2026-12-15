@@ -867,12 +867,20 @@ def test_a_restarted_server_is_said_and_a_new_address_in_the_same_tab_is_taken(l
     try:
         page.wait(f"{LOG}.includes('No access')", 10, "the 401 to be said")      # no endless retry in silence, and the busy state ends
         assert page.eval("document.querySelector('.tmk-stop').hidden")
-        page.goto(ui2.url.replace("/#", "/desk/#"), 1100, 700)
+        page.goto(desk_url(ui2), 1100, 700)
         page.wait(f"sessionStorage.getItem('tmk-token') === {ui2.token!r} && location.hash === ''", 10, "the new token")      # taken, and out of the address bar
         out(w, "after the restart")
         page.wait(f"{LOG}.includes('after the restart')", 10, "the stream with the new token")
     finally:
         ui2.stop()
+
+
+def test_the_old_address_goes_to_the_desk_and_keeps_the_token(live, page):
+    w, ui = live
+    page.goto(ui.url.replace("/desk/#", "/#"), 1100, 700)      # a bookmark of the old page: a 302 whose Location has no fragment keeps the one the browser has
+    page.wait(f"location.pathname === '/desk/' && sessionStorage.getItem('tmk-token') === {ui.token!r} && location.hash === ''", 10, "the desk, with the token of the old address")
+    out(w, "through the redirect")
+    page.wait(f"{LOG}.includes('through the redirect')", 10, "the stream with that token")
 
 
 def test_the_log_keeps_a_reader_where_they_scrolled_and_is_capped(live, page):

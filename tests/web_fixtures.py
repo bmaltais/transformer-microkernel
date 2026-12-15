@@ -68,7 +68,7 @@ def settle(page, ms=150):
 
 
 def desk_url(ui):
-    return ui.url.replace("/#", "/desk/#")
+    return ui.url
 
 
 def desk_page(page, ui, size=(1100, 700)):

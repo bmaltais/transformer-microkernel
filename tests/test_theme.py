@@ -5,12 +5,13 @@ import re
 import stat
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from tmk import theme as T  # noqa: E402
+from tmk import theme as T
 
 RETRO = """mode = "dark"
 accent = "#faa968"
@@ -173,7 +174,7 @@ def test_css_overrides_exactly_the_stylesheets_custom_properties(home):
     (home / ".config/ghostty/config").write_text("font-size = 9\n")
     css = T.css(T.load(fonts=True))
     props = set(re.findall(r"--([a-z0-9-]+):", css))
-    sheet = open(os.path.join(os.path.dirname(__file__), "..", "tmk", "web", "style.css")).read()
+    sheet = Path(__file__).parent.joinpath("..", "tmk", "web", "style.css").read_text()
     declared = set(re.findall(r"--([a-z0-9-]+):", sheet.split("* {")[0]))
     assert props == {d for d in declared if not d.startswith("fs-")}     # --fs-*: text sizes the sheet itself derives from --size
     assert css.startswith(":root { color-scheme: dark; --bg: #05182e;") and '--mono: "JetBrainsMono Nerd Font", ui-monospace' in css
@@ -210,7 +211,7 @@ def test_the_watcher_runs_the_font_commands_only_when_a_font_file_changed(home):
     counter = home.parent / "calls"
     tool(home, "omarchy", "Mono One", counter)
     w = T.Watcher(fonts=True)
-    calls = lambda: len(counter.read_text().split()) if counter.exists() else 0  # noqa: E731
+    calls = lambda: len(counter.read_text().split()) if counter.exists() else 0
     assert w.theme.font == "Mono One" and calls() == 1
     assert not w.poll() and not w.poll() and calls() == 1
     tool(home, "omarchy", "Mono Two", counter)

@@ -38,7 +38,7 @@ callback of the service, ever holds or waits for the turn lock or the sync lock 
   6. Desktop._rlock    guards the requests every window has out and is held for one claim: a request is put in, replaced, delivered or stopped, and the instance is told (`reply`,
      `refused`) in the same step, so that what was replaced never lands after what replaced it. It calls an Instance's lock (8) and the leaf (7). Never held while a ticket is cancelled, a
      request is submitted or an effect is applied: the service calls the frontends' mark, and an effect may take any lock above
-  7. Desktop._lock    a leaf: guards the window table, the subscribers, the pop-out slots and the `gen` counter; nothing is called while it is held (no layer, no
+  7. Desktop._lock    a leaf: guards the window table, the subscribers and the `gen` counter; nothing is called while it is held (no layer, no
      instance, no subscriber, no cockpit), so it can be taken under any of the above and never waits for another lock
   8. an Instance's lock    a leaf of its own: taken with no other lock of this module held except 1, 2, 2b and 6 (the turn lock asks `live` of it before a turn starts)
   9. Desktop._blk    orders the `busy` messages: it holds the sequence number and asks the service who has requests out (the service's own lock is a leaf), and nothing else; the message is sent after it is let go
@@ -293,7 +293,7 @@ class Desktop:
         self.look = Look(style)
         self._lock, self._sync_lock, self._mlock = threading.Lock(), threading.RLock(), threading.Lock()
         self._rlock, self._blk, self._bseq = threading.Lock(), threading.Lock(), 0      # the requests of the windows; the busy messages and their number
-        self._wins, self._n, self._subs, self._pop, self._closed, self._gen = {}, 0, [], set(), False, 0
+        self._wins, self._n, self._subs, self._closed, self._gen = {}, 0, [], False, 0
         self._metrics = None
         self.sources = sources or Sources({"tmk.telemetry": cockpit.telemetry, "tmk.stats": lambda: self._stats(), "tmk.brains": cockpit.gate.tokens.snapshot}, monotonic)
         self.notes = []
@@ -360,7 +360,7 @@ class Desktop:
                 wins, gen = list(self._wins.values()), self._gen
             self.look.poll()
             out = {"gen": gen, "windows": [self._public(w) for w in wins], "config": self.ui.config, "apps": self._apps(wins), "pins": self.cockpit.pins(),
-                   "look": dict(self.look.tokens), "popouts": self.cockpit.gate.policy.popouts, "busy": self._busy()}
+                   "look": dict(self.look.tokens), "busy": self._busy()}
         self._finish(todo)
         return safe(out)
 
@@ -386,24 +386,6 @@ class Desktop:
         size = d.get("window") or {"w": 420, "h": 480}
         return {"win": w.id, "kind": w.kind, "name": w.name, "title": frame["title"], "icon": d.get("icon", ""), "w": size["w"], "h": size["h"],
                 "trust": _mark(trust), "frame": frame}
-
-    def popout(self, win):
-        """True when this window may open in a browser window of its own: the policy's `popouts` slots are not all taken. Only the window's own
-        title-bar button asks; an app or a brain cannot."""
-        cap = self.cockpit.gate.policy.popouts
-        with self._lock:
-            if win not in self._wins:
-                return False
-            if win in self._pop:
-                return True
-            if len(self._pop) >= cap:
-                return False
-            self._pop.add(win)
-            return True
-
-    def popin(self, win):
-        with self._lock:
-            self._pop.discard(win)
 
     # ---- windows ----------------------------------------------------------------------------------------------------------------
     def open(self, name, install=True, focus=False):
@@ -534,7 +516,6 @@ class Desktop:
         with self._sync_lock:      # a close is one step with an `open` and a sync: the window is out of the table, its instance dead and its message sent
             with self._lock:
                 gone = self._wins.pop(win.id, None)
-                self._pop.discard(win.id)
             if gone is not None:
                 if gone.inst is not None:
                     gone.inst.close()

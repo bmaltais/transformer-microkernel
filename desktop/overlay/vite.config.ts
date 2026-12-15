@@ -18,7 +18,7 @@ const SWAP: Record<string, string> = {
 	"src/main.tsx": "entry.tsx",                     // boots a kernel; ours starts the same page with tmk behind it
 	"src/apps/index.ts": "apps.ts",                  // 100+ Linux apps; ours are tmk's
 	"src/components/Apps.tsx": "no-apps.tsx",       // the Settings and System windows of a Linux machine
-	"src/themes/index.ts": "themes.ts",              // five themes that imitate other systems; ours is the page's own
+	"src/themes/index.ts": "themes.ts",              // five themes that imitate other systems; ours is tmk's own
 };
 const swapped = new Map(Object.entries(SWAP).map(([k, v]) => [path.join(web, k), own(v)]));
 
@@ -28,7 +28,7 @@ function change(code: string, from: string | RegExp, to: string, why: string): s
 	return code.replace(from, to);
 }
 
-// tmk's style.css (the page of today's) drawn under .tmk-host only, so it styles tmk's blocks and nothing of theirs; its colours are theirs.
+// tmk's style.css drawn under .tmk-host only, so it styles tmk's blocks and nothing of theirs; its colours are theirs.
 function hostCss(css: string): string {
 	if (!css.includes(":root {")) throw new Error("tmk build: style.css has no :root any more");
 	const keyframes: string[] = [];

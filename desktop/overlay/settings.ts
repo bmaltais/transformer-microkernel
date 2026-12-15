@@ -14,8 +14,8 @@ export const appId = (name: string) => `tmk-${name}`;
 export const WEB_LABEL = "[web]";
 
 export const LOG_MAX = 1000;        // lines the Terminal keeps
-export const ASK_ARM_MS = 500;      // how long a question is on the Terminal before it counts as shown (the old page's window waits as long: `armTimer` in app.js; the terminal's `ARM`)
-export const SYNC_MS = 10000;       // the longest a snapshot may take (as the old page)
+export const ASK_ARM_MS = 500;      // how long a question is on the Terminal before it counts as shown (the terminal's `ARM` waits as long)
+export const SYNC_MS = 10000;       // the longest a snapshot may take
 export const ATTACH_MAX = 8;        // pictures and files that go with one line
 export const ATTACH_BYTES = 15 * 1024 * 1024;      // and the most they weigh together
 export const BAR_MS = 120;          // how long a typed text rests before the input bar is asked for a ghost
@@ -43,6 +43,7 @@ export const WORDS = {
 	remove_: (title: string) => `Remove ${title}`,
 	removed: (title: string) => `Removed ${title}. Undo last change brings it back.`,
 	working: "working…",
+	fetched: (cmd: string, lines: number, chars: number) => `${cmd} · ${lines} lines · ${chars} characters (click to show)`,
 	workingPlaceholder: "working… (Stop or Ctrl+C cancels)",
 	badApp: "An app with a name that tmk does not make was left out of the list.",
 };

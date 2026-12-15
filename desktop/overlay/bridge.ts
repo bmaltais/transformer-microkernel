@@ -1,6 +1,6 @@
 // The only glue between unkernel's desktop and a running tmk: the token, /api/*, the event stream, the windows.
 // tmk's server decides what a window shows (frames); unkernel's window manager draws the window; tmk's own block renderer (tmk/web/blocks.js,
-// the one the page of today uses) draws the blocks. Nothing here builds a command: a click is {win, rev, block, item, values}.
+// which the server gives this page as /blocks.js) draws the blocks. Nothing here builds a command: a click is {win, rev, block, item, values}.
 import { wm, wm$ } from "@unk/wm.ts";
 import type { MenuEntry } from "@unk/components/Menu.tsx";
 import { fillLast, h, keyName, paintFrame, sendEvent, setHost, typing } from "@tmk/blocks";
@@ -16,7 +16,7 @@ interface Rec { win: string; name: string; title: string; icon: string; w: numbe
 export const tmk = { apps: [] as TmkApp[], onApps: (_: TmkApp[]) => {} };
 export const CONSOLE = TERMINAL.window;
 
-// ---- token and api (as tmk/web/app.js: the fragment is taken at load and at every change of it, kept per tab, stripped from the address bar) ----
+// ---- token and api (the fragment is taken at load and at every change of it, kept per tab, stripped from the address bar) ----
 let token = sessionStorage.getItem("tmk-token") || "";
 export async function api(path: string, body?: unknown, ms?: number): Promise<any> {
 	let r: Response;
@@ -59,7 +59,7 @@ export const glyph = (name: string, own = false, title = "") => {
 };
 
 // ---- the windows of the apps ----
-// A window is what blocks.js `paintFrame` needs ({id, el, body, err, grid, views, sent, faulted, sees}), so a frame is drawn there in place, as on the page of today; a frame with
+// A window is what blocks.js `paintFrame` needs ({id, el, body, err, grid, views, sent, faulted, sees}), so a frame is drawn there in place; a frame with
 // a `face` is a page in an iframe of the body (blocks.js `faceFrame`), which the same function draws.
 interface View extends Drawn { el: HTMLElement; err: HTMLElement; sent: unknown; faulted: number; sees: ResizeObserver;
 	title: string; name: string; web: boolean; frame?: Frame }
@@ -132,7 +132,7 @@ function openRec(rec: Rec, take = false) {
 	tell(view);
 }
 
-// "The app" for a brain is the window a person last used: a click or a focus in it, its title bar and its Dock tile included (as the page of today). The manager's own focus (a window that closes gives it
+// "The app" for a brain is the window a person last used: a click or a focus in it, its title bar and its Dock tile included. The manager's own focus (a window that closes gives it
 // to the next, `follow` moves the keys to it) is not a person's act, so it says nothing.
 let following = false;
 const touched = (win: string | undefined) => { if (win && views.has(win)) api("/api/desk_focus", { win }).catch(() => {}); };
@@ -183,7 +183,7 @@ wm$.subscribe(() => {
 	for (const id of [...given.keys()]) if (!s.windows.some((o) => o.id === id)) for (const m of [given, prev, asked]) m.delete(id), shrunk.delete(id);
 });
 
-/** The keys of the focused app's frame go to the app: the same as the page of today (tmk/web/desktop.js appKey). */
+/** The keys of the focused app's frame go to the app. */
 document.addEventListener("keydown", (e) => {
 	if (e.defaultPrevented || e.isComposing) return;
 	const focus = document.activeElement as HTMLElement | null;
@@ -194,14 +194,14 @@ document.addEventListener("keydown", (e) => {
 	void sendEvent(win[1], { key: name });
 });
 
-/** Esc in an app's window hands the keys back to the prompt (the page of today's desktop.js `onKey`): the Terminal comes to the front if it was behind or minimized. */
+/** Esc in an app's window hands the keys back to the prompt: the Terminal comes to the front if it was behind or minimized. */
 document.addEventListener("keydown", (e) => {
 	if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || ![...views.values()].some((v) => v.el.contains(document.activeElement))) return;
 	e.preventDefault();
 	openConsole();
 });
 
-/** A function key that ui.tmk maps to an app or a pin (`keys`: {"f7": "app:NAME"}) opens or raises it, as the page of today's desktop.js `fkey` does. The terminal's panels (stats, brains, trace, canvas) are not here. */
+/** A function key that ui.tmk maps to an app or a pin (`keys`: {"f7": "app:NAME"}) opens or raises it. The terminal's panels (stats, brains, trace, canvas) are not here. */
 let fkeys: Record<string, string> = {};
 document.addEventListener("keydown", (e) => {
 	if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || !/^F(2|4|7|8|9)$/.test(e.key)) return;      // (F1, F3, F5, F6 and F10 to F12 are the browser's)
@@ -211,7 +211,7 @@ document.addEventListener("keydown", (e) => {
 	if (!e.repeat) void openApp(t.startsWith("app:") ? t.slice(4) : t);      // (a held key acts once)
 });
 
-// ---- the desktop's messages and its snapshot (as the page of today, tmk/web/desktop.js) ----
+// ---- the desktop's messages and its snapshot ----
 // A message that carries a `gen` counts only when it is newer than what this page knows (the snapshot's gen, or the last message applied); while a snapshot is on its way
 // the messages wait and are applied after it, so a window that opened or closed meanwhile is neither lost nor left behind.
 let gen = 0, syncing = false, again = false, queue: any[] = [];
@@ -325,7 +325,7 @@ export async function openApp(name: string) {
 }
 
 // A drawn UI (a card) is an ordinary window of the desktop (`ui:ID`, or `pin:NAME`), which follows its UI; its blocks fire through desk_event as an app's do. It does not take the focus (a person may be
-// typing). A drawing that repeats what was printed (`view`) keeps one window per view: the one before it is closed, as the old page did with the card.
+// typing). A drawing that repeats what was printed (`view`) keeps one window per view: the one before it is closed.
 const cardOf = new Map<string, string>();
 async function card(ev: { ui: unknown; view?: unknown }) {
 	const id = String(ev.ui), view = typeof ev.view === "string" ? ev.view : "";
@@ -390,7 +390,7 @@ const KW = (window as any).KW;
 const problem = (e: { message: string }) => { try { say("err", WORDS.pageError + e.message); } catch { /* the log itself is the problem */ } };
 if (KW) { KW.errors.forEach(problem); KW.onError = problem; }
 
-/** A question of tmk's (a held list, a host): all that the old page's window shows, in the Terminal, with the words that answer it. */
+/** A question of tmk's (a held list, a host): all that a question's window shows, in the Terminal, with the words that answer it. */
 function ask(ev: any) {
 	if (!ev.q) { if (asking) say("note", WORDS.askOver); asking = null; shownQ = 0; clearTimeout(armTimer); return; }
 	asking = ev;
@@ -400,10 +400,20 @@ function ask(ev: any) {
 		h("div", {}, (ev.answers || []).map(([label, text]: string[]) => WORDS.answer(label, text)).join("    ")));
 }
 
+/** The output of a command, with its cmd, tokens and seconds under it. A page that a brain fetched is its raw material, not the answer: a closed summary of one line, the text one click away. */
+function output(ev: any) {
+	const text = String(ev.text);
+	const meta = [ev.cmd, ev.tokens != null ? `${ev.tokens} tokens` : null, typeof ev.seconds === "number" ? `${ev.seconds.toFixed(2)} s` : null].filter(Boolean).join(" · ");
+	const tail = meta ? h("div", { class: "tmk-meta", text: meta }) : null;
+	if (ev.fold || (/^curl /.test(ev.cmd || "") && text.length > 1500))
+		say("out", "", h("details", { class: "fold" }, h("summary", { text: WORDS.fetched(ev.cmd, text.split("\n").length, ev.chars || text.length) }), h("pre", { text })), tail);
+	else say("out", text, tail);
+}
+
 function onEvent(ev: any) {
 	switch (ev.type) {
-		case "input": { const [first, ...rest] = folded(String(ev.text)); say("in", `${TERMINAL.prompt} ${first}`, ...rest); } if (!ev.beside) setBusy(true); break;
-		case "output": if (!ev.q) say("out", String(ev.text)); break;
+		case "input": { const [first, ...rest] = folded(String(ev.text)); say("in", `${TERMINAL.prompt} ${first}`, ...rest, ev.attachments?.length ? h("span", { class: "tmk-att", text: `  [${ev.attachments.join(", ")}]` }) : null); } if (!ev.beside) setBusy(true); break;
+		case "output": if (!ev.q) output(ev); break;      // (the question window has the rest of a held answer's text; the log keeps its `ask`)
 		case "say": say("say", `${ev.brain || "brain"}: ${ev.text}`); break;
 		case "ui": if (ready) void card(ev); break;      // (not the replay of what was drawn before this page came)
 		case "status": workText = String(ev.text); paintWorking(); if (!busy || ev.beside) say("note", ev.text); break;
@@ -413,7 +423,7 @@ function onEvent(ev: any) {
 	}
 }
 
-// ---- the event stream: fetch, not EventSource, because the token is a header (as in app.js) ----
+// ---- the event stream: fetch, not EventSource, because the token is a header ----
 // The desktop's messages are not replayed, so a snapshot follows each connect. A new token means a new server: what this page knows of the old one goes.
 let last = 0, streaming = false;
 function takeToken(changed: boolean) {

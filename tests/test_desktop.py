@@ -1,4 +1,4 @@
-"""tmk.desktop: the windows of the cockpit (apps and cards), their clock, hot reload, the pop-out slots and the lock order. Fakes for the runtime,
+"""tmk.desktop: the windows of the cockpit (apps and cards), their clock, hot reload and the lock order. Fakes for the runtime,
 the sources and the clocks; the real ui.tmk and style.tmk layers in a scratch state dir. The rules of #15 that need a cockpit are in
 tests/test_desktop_cockpit.py."""
 import json
@@ -415,7 +415,7 @@ def test_autostart_opens_what_is_listed_and_says_what_it_could_not(world):
     assert [x["name"] for x in w.desk.snapshot()["windows"]] == ["c"] and sum("autostart" in n for n in w.desk.notes) == 2
 
 
-# ---- cards, pins, pop-outs --------------------------------------------------------------------------------------------------------
+# ---- cards, pins --------------------------------------------------------------------------------------------------------
 PAYLOAD = {"title": "Dice", "blocks": [{"type": "text", "text": "hi"}, {"type": "button", "label": "Roll", "on_click": {"run": "echo rolled"}}]}
 
 
@@ -437,20 +437,6 @@ def test_a_drawn_ui_and_a_pin_are_cards_and_a_click_goes_through_ui_event(world)
         w.desk.open("pin:nothing")
     with pytest.raises(ValueError, match="unknown or expired"):
         w.desk.open("ui:u999")
-
-
-def test_the_popout_slots_are_the_policys(world):
-    w = world()
-    w.ui.put_app("a", tiny(), "user")
-    w.ui.put_app("b", tiny(), "user")
-    a, b = w.desk.open("a"), w.desk.open("b")
-    assert w.ck.gate.policy.popouts == 0 and not w.desk.popout(a)            # opt-in with a policy file
-    w.ck.gate.policy = P.effective(P.replace(P.DEV, popouts=1))
-    assert w.desk.popout(a) and w.desk.popout(a) and not w.desk.popout(b) and not w.desk.popout("w99")
-    w.desk.popin(a)
-    assert w.desk.popout(b)
-    w.desk.close(b)                                                            # closing frees the slot too
-    assert w.desk.popout(a) and w.desk.snapshot()["popouts"] == 1
 
 
 def test_a_card_follows_its_ui_and_closes_when_the_ui_is_forgotten(world):
