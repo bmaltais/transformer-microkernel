@@ -285,7 +285,7 @@ REFUSED = [
     ("?what is this", "asks a brain"), (LINE, "needs a brain"), ("curl http://example.com", "network"), ("cd /sub", "folder"),
     ("tas f", "splice"), ("echo x | tas", "splice"), ("persist /memory/n hi", "splice"), ("tc f", "compiles"), ("post 1", "compiles"), ("!frobnicate now", "grow code"),
     ("ls\nls", "several lines"), (":clear", ":clear"), (":forget x", ":forget"), (":approve", ":approve"), (":net on", ":net"), (":net-allow example.com", ":net-allow"),
-    (":remember a thing", ":remember"), (":sleep", ":sleep"), (":evolve x", ":evolve"), (":rm-cmd x", ":rm-cmd"), (":app x", ":app"), (":open x", ":open"), (":style", ":style"),
+    (":remember a thing", ":remember"), (":sleep", ":sleep"), (":evolve x", ":evolve"), (":rm-cmd x", ":rm-cmd"), (":app x", ":app"), (":open x", ":open"),
     (":stats now", ":stats"), (":requests start", ":requests"), (":trace", ":trace"), ("remember that my editor is vim", "remembered"), ("forget my editor", "remembered"),
     ("rm /sub; cd /sub", "folder"), ("ls; cd /sub", "folder"),
 ]
@@ -356,7 +356,7 @@ def test_a_typed_line_that_meets_a_running_turn_waits_for_it_and_runs_after_it(m
     assert box["done"]["ok"] and rt.calls == ["echo one", "echo two"] and not ck._lines
 
 
-@pytest.mark.parametrize("line", [":undo", ":undo 2", ":undo-ui", ":component undo", ":skill undo", ":devolve", ":devolve tool", ":forget 3"])
+@pytest.mark.parametrize("line", [":undo", ":undo 2", ":undo-ui", ":devolve", ":devolve tool", ":forget 3"])
 def test_an_undo_line_is_refused_at_once_while_a_turn_waits_or_runs_and_never_waits(mk, line):
     """It would take back that turn's change, not the one the person saw: Busy at once, and the frontend keeps the line."""
     brain = Waiting("b", [reply(say="ok")])

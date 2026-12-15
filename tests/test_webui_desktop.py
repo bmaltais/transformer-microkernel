@@ -340,11 +340,11 @@ def test_a_change_of_the_layers_tells_every_page(site):
     while s.next()[0] != "ready":
         pass
     stamp0 = get(ui, "/api/state")[2]["look"]["stamp"]
-    w.desk.configure({"layout": {"web": "desktop"}}, "user")
+    w.desk.ui.configure({"layout": {"web": "desktop"}}, "user"); w.desk.sync()
     cfg = [m[2] for m in desk_events(s, 1, kind="config")]
     assert cfg and cfg[0]["config"]["layout"]["web"] == "desktop"
     for key, value in (("theme", "mocha"), ("wallpaper", "dots"), ("radius", 4), ("buttons", "left")):      # what `:style` does
-        w.desk.restyle(styles.parse_setting(key, value), "user")
+        w.restyle(styles.parse_setting(key, value))
     looks = [m[2] for m in desk_events(s, 4, timeout=1, kind="look")]
     assert looks and looks[-1]["stamp"] != stamp0 and looks[-1]["dark"] is True and set(looks[-1]) <= {"type", "gen", "stamp", "dark"}      # (the stamp follows the tokens: wallpaper, radius, buttons; the page reads nothing else)
     css = get(ui, "/desk/theme.css", token=False)[2].decode()
@@ -420,7 +420,7 @@ def test_the_theme_stamp_follows_the_tokens_not_only_the_colours(site):
     first = get(ui, "/api/state")[2]["theme"]
     assert first != ""                                                                      # a desktop always has tokens
     ui.theme_poll = 0
-    w.desk.restyle(styles.parse_setting("wallpaper", "plain"), "user")
+    w.restyle(styles.parse_setting("wallpaper", "plain"))
     assert get(ui, "/api/state")[2]["theme"] != first
 
 

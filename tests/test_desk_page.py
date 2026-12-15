@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import web_fixtures as F
 from cdp_page import CHROMIUM, IN_PROCESS, Browser
 from fill_cases import app as fill_app
+from test_desktop_cockpit import files_world, texts
 from test_webui import home  # noqa: F401 - `home` is an autouse fixture: it keeps Omarchy out of the tests
 from web_fixtures import desk_page, desk_url, opened, still, ticks
 
@@ -327,6 +328,7 @@ def test_a_window_that_tmk_opens_does_not_take_the_keys_from_a_person_who_types(
 
 def test_an_app_that_the_user_opens_by_a_typed_line_comes_to_the_front_and_one_that_tmk_opens_does_not(live, page):
     w, ui = live
+    files_world(w)
     w.ui.put_app("keys", KEYS, "user")
     w.ui.put_app("tiny", {"title": "Tiny", "view": [{"type": "text", "text": "hello"}]}, "user")
     desk_page(page, ui)
@@ -484,10 +486,11 @@ FACE_HUE = "getComputedStyle(document.documentElement).getPropertyValue('--hue')
 
 
 def test_light_dark_and_the_accent_reach_a_face_that_pins_its_own_hue(live, face_page):
-    """The Settings app of the real-Claude trial: `:style theme dark|light` turns the faces' scheme (no theme name to guess) and `:component accent HUE` their colour, which a face's own
+    """The Settings app of the real-Claude trial: `echo dark > /etc/style/theme` turns the faces' scheme (no theme name to guess) and `echo HUE > /etc/style/accent` their colour, which a face's own
     `:root{--hue:258}` no longer hides. The typed lines are the lines an app's `run` step makes (tests/test_look_buttons.py)."""
     page = face_page
     w, ui = live
+    files_world(w)
     w.ui.put_app("pinned", PINNED, "user")
     desk_page(page, ui)
     opened(page, w, ui, "pinned")
@@ -495,13 +498,13 @@ def test_light_dark_and_the_accent_reach_a_face_that_pins_its_own_hue(live, face
     until(page, "the face", lambda: in_face(page, "document.getElementById('h') && document.getElementById('h').textContent") == "n=0")
     assert in_face(page, FACE_HUE) == "258"
     for word in ("dark", "light", "dark"):
-        send_line(page, f":style theme {word}")
+        send_line(page, f"echo {word} > /etc/style/theme")
         page.wait(f"document.documentElement.dataset.theme === '{word}'", 10, f"the {word} page")
         until(page, f"the {word} face", lambda word=word: in_face(page, "document.documentElement.dataset.look") == word)
-    send_line(page, ":component accent 150")
+    send_line(page, "echo 150 > /etc/style/accent")
     until(page, "the accent in the face", lambda: in_face(page, FACE_HUE) == "150")      # (the face was loaded again with the accent)
     assert in_face(page, "document.documentElement.dataset.look") == "dark"
-    send_line(page, ":component accent default")
+    send_line(page, "echo default > /etc/style/accent")
     until(page, "the face's own hue back", lambda: in_face(page, FACE_HUE) == "258")
 
 
@@ -574,7 +577,7 @@ def test_a_set_made_in_a_reloaded_face_is_not_overwritten_by_a_push_while_it_wai
     for i in range(3):      # the first document counts its sets up (its answers move what the page has acked)
         in_face(page, f"tmk.set({{note: 'a{i}'}})")
         until(page, "the set to be stored", lambda i=i: w.win(wid)["frame"]["face"]["state"]["note"] == f"a{i}")
-    w.desk.recompose("zed", "user", values={"use": "a test element", "css": "h1{color:red}"})      # a new document: it counts from 0 again
+    w.recompose("zed", "user", values={"use": "a test element", "css": "h1{color:red}"})      # a new document: it counts from 0 again
     until(page, "the new document", lambda: in_face(page, "!!document.querySelector('style[data-element=zed]')"))
     page.eval("{ const f = window.fetch; window.fetch = (u, o) => String(u).includes('desk_set') ? new Promise((r) => setTimeout(() => r(f(u, o)), 900)) : f(u, o); }")      # the answer is slow
     in_face(page, "window.__seen = []; setInterval(() => __seen.push(tmk.state.note), 40); tmk.set({note: 'b'})")
@@ -669,6 +672,7 @@ def test_a_form_with_its_own_submit_listener_works_in_the_frame_by_enter_and_by_
 
 def test_a_reconnect_changes_neither_focus_nor_minimized(live, page):
     w, ui = live
+    files_world(w)
     w.ui.put_app("keys", KEYS, "user")
     w.ui.put_app("tiny", {"title": "Tiny", "view": [{"type": "text", "text": "hello"}]}, "user")
     desk_page(page, ui)
@@ -688,6 +692,7 @@ PLACE = "(() => { const a = document.activeElement, win = a && a.closest('.wm-wi
 def test_the_focus_is_in_a_window_on_the_page_after_every_way_a_window_loses_its_place(live, page):
     """A window minimized (button, dock tile), one the server closes, and a window the focus left: the keys are never on the body, a hidden window or a gone one."""
     w, ui = live
+    files_world(w)
     w.ui.put_app("keys", KEYS, "user")
     w.ui.put_app("tiny", {"title": "Tiny", "view": [{"type": "text", "text": "hello"}]}, "user")
     desk_page(page, ui)
@@ -997,22 +1002,19 @@ SHEET = "document.querySelector('link[href^=\"/desk/theme.css\"]')?.getAttribute
 
 
 def test_style_theme_changes_the_pages_colours_and_a_look_message_loads_the_sheet_again(live, page):
-    _, ui = live
+    w, ui = live
+    files_world(w)
     desk_page(page, ui)
     first = page.eval(COLOR)
-    send_line(page, ":style theme paper")      # a light theme that ships: the page changes its colours, its scheme and its sheet's stamp
+    send_line(page, "echo paper > /etc/style/theme")      # a light theme that ships: the page changes its colours, its scheme and its sheet's stamp
     page.wait(f"{COLOR} === '#f5f3ee'", 10, "the colour of the theme")
     assert page.eval(COLOR) != first and page.eval("document.documentElement.dataset.theme") == "light"
     assert page.eval("getComputedStyle(document.querySelector('.wm-title')).backgroundColor") != "rgb(17, 17, 17)"      # (a rule of theirs, not only a variable, took the colour)
     stamp = page.eval(SHEET)
     assert stamp and "?v=" in stamp
-    send_line(page, ":style theme nord")
+    send_line(page, "echo nord > /etc/style/theme")
     page.wait(f"{SHEET} !== {stamp!r}", 10, "the sheet to be asked for again")
     page.wait("document.documentElement.dataset.theme === 'dark'", 10, "the scheme of the new theme")
-    send_line(page, ":style density roomy")      # a token that /desk/ has no counterpart for: said once, in the Terminal
-    page.wait(f"{LOG}.includes('density set (the page at /desk/ does not use it)')", 10, "the sentence")
-    send_line(page, ":style theme mocha")
-    page.wait(f"{LOG}.includes('theme set') && !{LOG}.includes('theme set (')", 10, "a setting that /desk/ uses says nothing more")
 
 
 def test_a_card_opens_as_a_window_with_no_focus_taken_one_per_view_and_none_for_what_was_drawn_before_the_page_came(live, page):
@@ -1100,6 +1102,7 @@ def spy_on_desk_focus(page):
 
 def test_a_dock_tile_click_says_the_window_was_used_and_the_manager_moving_the_focus_on_its_own_does_not(live, page):
     w, ui = live
+    files_world(w)
     w.ui.put_app("keys", KEYS, "user")
     w.ui.put_app("tiny", {"title": "Tiny", "view": [{"type": "text", "text": "hello"}]}, "user")
     opened(page, w, ui, "keys")
@@ -1123,7 +1126,7 @@ def test_a_function_key_that_ui_maps_to_an_app_opens_it_and_one_that_maps_to_a_p
     w, ui = live
     w.ui.put_app("keys", KEYS, "user")
     desk_page(page, ui)
-    w.desk.configure({"keys": {"f7": "app:keys", "f2": "stats"}}, "user")
+    w.desk.ui.configure({"keys": {"f7": "app:keys", "f2": "stats"}}, "user"); w.desk.sync()
     page.pump(0.5)
     page.key("F2")
     page.pump(0.3)
@@ -1131,6 +1134,24 @@ def test_a_function_key_that_ui_maps_to_an_app_opens_it_and_one_that_maps_to_a_p
     page.key("F7")
     page.wait(f"{NAMES}.includes('Keys')", 10, "the app that F7 opens")
     page.wait(f"{FOCUSED} === 'Keys'", 10, "its focus")
+
+
+def test_a_key_the_files_of_etc_keys_name_is_honoured_by_the_page_whatever_its_name(live, page):
+    """The page took F2, F4, F7 to F9 only; now any key `/etc/keys` names (f6, ctrl+k): written by a line, read from the config message."""
+    w, ui = live
+    files_world(w)
+    w.ui.put_app("keys", KEYS, "user")
+    w.ui.put_app("tiny", {"title": "Tiny", "view": [{"type": "text", "text": "hello"}]}, "user")
+    desk_page(page, ui)
+    send_line(page, "echo app:keys > /etc/keys/f6")
+    send_line(page, "echo app:tiny > /etc/keys/ctrl+k")
+    page.pump(0.5)
+    assert w.ui.keys().get("ctrl+k") == "app:tiny" and w.ui.keys()["f6"] == "app:keys", texts(w.ck, "error")
+    page.eval("document.activeElement.blur()")      # (in the prompt's field a Ctrl chord is editing, as bridge.ts says: only a function key acts there)
+    page.key("k", mods=("ctrl",))
+    page.wait(f"{NAMES}.includes('Tiny')", 10, "the app that Ctrl+K opens")
+    page.key("F6")
+    page.wait(f"{NAMES}.includes('Keys')", 10, "the app that F6 opens, which the page never took before")
 
 
 def rgba(page, css):
@@ -1149,10 +1170,11 @@ WALLPAPER_ENDS = [(0x0b, 0x10, 0x30), (0xd9, 0x71, 0x4c)]      # the darkest and
 @pytest.mark.parametrize("scheme", ["", "light", "dark"])
 @pytest.mark.parametrize("a_line_of", ["note", "in", "out", "err"])
 def test_the_terminals_text_holds_4_5_to_1_on_its_glass_over_the_darkest_and_the_brightest_of_the_wallpaper(live, page, scheme, a_line_of):
-    _, ui = live
+    w, ui = live
+    files_world(w)      # (the line writes /etc/style as a mounted folder takes it)
     desk_page(page, ui)
     if scheme:
-        send_line(page, f":style theme {'paper' if scheme == 'light' else 'nord'}")
+        send_line(page, f"echo {'paper' if scheme == 'light' else 'nord'} > /etc/style/theme")
         page.wait(f"document.documentElement.dataset.theme === '{scheme}'", 10)
     page.eval(f"document.querySelector('.tmk-log').append(Object.assign(document.createElement('div'), {{id: 'sample', className: 'tmk-l {a_line_of}', textContent: 'sample'}}))")
     page.pump(0.3)
@@ -1167,12 +1189,13 @@ def test_the_terminals_text_holds_4_5_to_1_on_its_glass_over_the_darkest_and_the
 
 
 def test_a_person_who_asks_for_less_transparency_gets_a_solid_terminal(live, page):
-    _, ui = live
+    w, ui = live
+    files_world(w)
     page.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-reduced-transparency", "value": "reduce"}])
     desk_page(page, ui)
     assert rgba(page, page.eval("getComputedStyle(document.querySelector('#win-tmk-console')).backgroundColor"))[3] == 1.0
     assert page.eval("getComputedStyle(document.querySelector('#win-tmk-console')).backdropFilter") == "none"
-    send_line(page, ":style theme nord")      # a theme keeps it solid
+    send_line(page, "echo nord > /etc/style/theme")      # a theme keeps it solid
     page.wait("document.documentElement.dataset.theme === 'dark'", 10)
     assert rgba(page, page.eval("getComputedStyle(document.querySelector('#win-tmk-console')).backgroundColor"))[3] == 1.0
     assert page.eval("getComputedStyle(document.querySelector('#win-tmk-console')).backdropFilter") == "none"
@@ -1253,7 +1276,7 @@ def test_an_own_bigger_switch_reaches_two_face_apps_with_no_change_to_any_app_an
     until(page, "both faces drawn", lambda: all(sizes()))
     assert sizes() == [[42, 25]] * 4      # the shipped switch: --sw 25px, the width is 1.68 of it
     before = [w.win(wid)["frame"]["face"]["stamp"] for wid in ("w1", "w2")]
-    w.desk.recompose("switch", "user", edits={"css": [["--sw:25px", "--sw:40px"]]})      # one change of the one element
+    w.recompose("switch", "user", edits={"css": [["--sw:25px", "--sw:40px"]]})      # one change of the one element
     until(page, "both faces drawn again with the bigger switch", lambda: sizes() == [[67, 40]] * 4, seconds=12)
     assert [w.win(wid)["frame"]["face"]["stamp"] for wid in ("w1", "w2")] != before and w.ui.apps()["one"].definition == _switch_app("one")      # no app was touched
     w.desk.undo("user")
@@ -1274,7 +1297,7 @@ def test_a_new_rating_element_with_js_used_by_name_changes_state_on_a_click_and_
     wid = opened(page, w, ui, "rate")
     until(page, "the face", lambda: in_face(page, "document.getElementById('h') && document.getElementById('h').textContent") == "stars=0")
     assert in_face(page, "customElements.get('tmk-rating') === undefined")      # no such element yet: the tag is plain
-    w.desk.recompose("rating", "brain:b", values=RATING)      # the element is made: every face is loaded again with it
+    w.recompose("rating", "brain:b", values=RATING)      # the element is made: every face is loaded again with it
     until(page, "the element in the face", lambda: in_face(page, "!!customElements.get('tmk-rating') && document.querySelectorAll('tmk-rating > span').length"))
     assert in_face(page, "document.querySelectorAll('tmk-rating > span').length") == 5
     face_click(page, "tmk-rating > span:nth-child(4)")      # a click on the fourth star
@@ -1296,7 +1319,7 @@ def test_a_draw_syncs_every_element_after_it_even_when_one_has_no_sync_or_throws
     page = face_page
     w, ui = live
     w.ui.put_app("syncs", SYNCS, "user")
-    w.desk.recompose("syncs", "user", values={"use": "three test elements", "css": "tmk-ok{display:block}", "js": SYNCS_JS})
+    w.recompose("syncs", "user", values={"use": "three test elements", "css": "tmk-ok{display:block}", "js": SYNCS_JS})
     opened(page, w, ui, "syncs")
     until(page, "the face", lambda: in_face(page, "document.getElementById('h').textContent") == "n=0")
     until(page, "the first draw", lambda: in_face(page, "document.querySelector('tmk-ok').getAttribute('data-s')") == "1")
@@ -1329,7 +1352,7 @@ def test_the_switch_the_seg_and_the_slider_bind_to_declared_state_with_clicks_an
     in_face(page, "(() => { const i = document.querySelector('#sl input'); i.value = 70; i.dispatchEvent(new Event('input', {bubbles: true})); })()")
     until(page, "the slider stored", lambda: state()["level"] == 70)
     until(page, "the readout and the fill", lambda: in_face(page, "document.querySelector('#sl output').textContent + document.querySelector('#sl input').style.getPropertyValue('--p')") == "7070%")
-    w.desk.recompose("chip", "user", edits={"css": [["12px", "13px"]]})      # a reload keeps the state the app holds, and the elements take it again
+    w.recompose("chip", "user", edits={"css": [["12px", "13px"]]})      # a reload keeps the state the app holds, and the elements take it again
     until(page, "the new document with the state", lambda: in_face(page, "document.getElementById('sw').getAttribute('aria-checked') + document.querySelector('#sl output').textContent") == "true70")
 
 
@@ -1462,12 +1485,12 @@ def test_keys_meta_rebinds_the_windows_key_to_an_app_or_to_nothing(live, page):
     w, ui = live
     w.ui.put_app("keys", KEYS, "user")
     desk_page(page, ui)
-    w.desk.configure({"keys": {"meta": "none"}}, "user")
+    w.desk.ui.configure({"keys": {"meta": "none"}}, "user"); w.desk.sync()
     page.pump(0.5)
     meta(page)
     page.pump(0.3)
     assert page.eval(LAUNCHER) is False and page.eval(NAMES) == ["Terminal"]
-    w.desk.configure({"keys": {"meta": "app:keys"}}, "user")
+    w.desk.ui.configure({"keys": {"meta": "app:keys"}}, "user"); w.desk.sync()
     page.pump(0.5)
     meta(page)
     page.wait(f"{FOCUSED} === 'Keys'", 10, "the app that Meta opens")

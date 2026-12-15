@@ -189,7 +189,7 @@ args = ["why", "path"]
 do = [ { set = { note = "='Not deleted: ' + path + ': ' + why" } } ]
 ```
 
-Delete shows the folder without the file and "Deleted" at once, never "Deleted" beside a list that still has it. If the line was refused, held for `:approve` or unknown, the note and the read do not happen and `oops` gets the reason. A brain's `use` names every visible line and takes the steps between them at once, since none of them runs. A line that is held for `:approve` tells `oops` too (the reason is "held: it needs :approve"), and when the user approves it the steps behind it run then: the note and the listing come right after `:approve`. A handler that is changed while a line waits (the app is edited, or `:forget` finds nothing in it) tells `oops` "ended: ..." if the window keeps its state. The lines behind the first are not marked as the user's own act (a `:style` or `:component` button must be the first line of its handler), and one click makes at most 32 quiet reads across all its lines.
+Delete shows the folder without the file and "Deleted" at once, never "Deleted" beside a list that still has it. If the line was refused, held for `:approve` or unknown, the note and the read do not happen and `oops` gets the reason. A brain's `use` names every visible line and takes the steps between them at once, since none of them runs. A line that is held for `:approve` tells `oops` too (the reason is "held: it needs :approve"), and when the user approves it the steps behind it run then: the note and the listing come right after `:approve`. A handler that is changed while a line waits (the app is edited, or `:forget` finds nothing in it) tells `oops` "ended: ..." if the window keeps its state. The lines behind the first are not marked as the user's own act (a button that writes the look must be the first line of its handler), and one click makes at most 32 quiet reads across all its lines.
 
 ### Knowing the size of the window: `resized`
 
@@ -439,10 +439,10 @@ An app you install is yours and has the trust of your own files. **Read a folder
 - `:app DIR` is a line only you can type. A button, an app or a brain cannot install a folder.
 - The version and the changelog live in the folder. `ui.tmk` keeps the compiled app; `uv run python -m tmk.appspec DIR --json` shows it.
 - An app a brain made for you (`make me an app called ...`) has no folder. To keep its source, write the folder and install it under the same name.
-- Colours, fonts and spacing are the user's (`:style`), never the app's.
+- Colours, fonts and spacing are the user's (`/etc/style`), never the app's.
 - TOML wants `{ ... }` on one line; a list `[ ... ]` inside it may go over several, as in the `handlers.toml` files here.
 - `run` is for commands of the kernel. The cockpit's own lines (`open FILE`, `:open PIN`) are not for an app written as a folder.
-  The look is the one exception, since a button of a Settings app needs no brain: a visible `run = ":style theme dark"` (`auto`, `light`, `dark` or a theme's name; `:style` lists the settings) or `run = ":component accent 150"` (a hue 0 to 360, or `default`) changes it at once, on the user's own click only. It is refused in a window that web text shaped, and beside a turn that waits for a brain the window says so.
+  The look is the one exception, since a button of a Settings app needs no brain: a visible `run = "echo dark > /etc/style/theme"` (`auto`, `light`, `dark` or a theme's name; `ls /etc/style` lists the settings) or `run = "echo 150 > /etc/style/accent"` (a hue 0 to 360, or `default`) changes it at once, on the user's own click only. It is held in a window that web text shaped, and a wrong value fails the line, so the `failed` handler of the step hears why.
 - Key names in `[keys]` are lowercase: one printable character, `ctrl+x`, or `enter` `backspace` `delete` `tab` `space` `up` `down` `left` `right` `home` `end` `pageup` `pagedown` (`Enter` or `Return` is refused).
 - The language of the expressions: the top of [`tmk/uiexpr.py`](../../tmk/uiexpr.py). Steps, keys and the limits of an app: the top of [`tmk/apps.py`](../../tmk/apps.py).
 

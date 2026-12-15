@@ -7,7 +7,7 @@ holds what it shares with style.tmk: the change, the rollback slot per change, u
    "config": {"keys": {"f7": "app:sysmon"}, "layout": {"web": "split"|"desktop", "side": 20..60, "panes": [NAME ...]}, "autostart": [NAME|"pin:NAME" ...]}}
 
 `config` is strict for a change (a new key or value that is not right is refused) and every key is optional; what a file already holds that this build cannot
-use (a key or a value of a newer build) stays in it, is not used, and is said in `note`, as an app that does not validate is; config / keys() / layout fill in the defaults. A key is f2..f9, or `meta` (the Windows key let go alone, in the browser page; it opens `apps` unless the file says otherwise) (F1 always helps, F10 always
+use (a key or a value of a newer build) stays in it, is not used, and is said in `note`, as an app that does not validate is; config / keys() / layout fill in the defaults. A key is a name of letters, digits, + and - (f7, ctrl+k, or `meta`: the Windows key let go alone, in the browser page; it opens `apps` unless the file says otherwise; F1 always helps, F10 always
 quits) and goes to help stats trace canvas brains layers apps quit, `app:NAME`, `pin:NAME` or `none`. An app is checked by tmk.apps.validate_app,
 and a new or changed one by its trial (tmk.apps.trial) before anything is written; both are imported when first needed and can be handed in
 (`validate=`, `trial=`). An entry that fails validation in a document that is otherwise good (an older or newer build wrote it) stays in the
@@ -32,7 +32,8 @@ NAME = "ui.tmk"
 APP_NAME = re.compile(r"[a-z][a-z0-9_]{0,15}")
 PIN_NAME = re.compile(r"[a-z0-9_-]{1,40}")      # what `Cockpit.pin` makes; the cockpit and the web server use this one (fullmatch)
 BUILTINS = ("help", "stats", "trace", "canvas", "brains", "layers", "apps", "quit")
-KEY_NAMES = (*(f"f{i}" for i in range(2, 10)), "meta")      # meta: the Windows key, let go alone (the page at /desk/; the terminal has none)
+KEY_NAME = re.compile(r"[a-z0-9+-]{1,24}")      # a file /etc/keys/NAME: f7, meta (the Windows key, let go alone), ctrl+k
+RESERVED_KEYS = ("f1", "f10", "ctrl+c")      # help, quit, and the browser's copy
 DEFAULT_KEYS = {"f1": "help", "f2": "stats", "f3": "canvas", "f4": "brains", "f5": "layers", "f6": "apps", "f7": "none", "f8": "none",
                 "f9": "none", "f10": "quit", "meta": "apps"}
 DEFAULT_LAYOUT = {"web": "split", "side": None, "panes": []}      # side None: each frontend keeps its own width
@@ -68,9 +69,13 @@ def _names(what, v, one):
 def _config(cfg):
     keys_in("config", cfg, ("keys", "layout", "autostart"))
     keys = cfg.get("keys", {})
-    if isinstance(keys, dict) and {"f1", "f10"} & set(keys):
-        raise ValueError("F1 always opens help and F10 always quits")
-    for t in keys_in("keys", keys, KEY_NAMES).values():
+    if not isinstance(keys, dict):
+        raise ValueError("keys must be an object")  # noqa: TRY004 - a ValueError is the sentence for the user
+    if reserved := sorted(set(keys) & set(RESERVED_KEYS)):
+        raise ValueError(f"{reserved[0]} is not for an app: F1 always opens help, F10 quits, Ctrl+C is the browser's")
+    for k, t in keys.items():
+        if not (isinstance(k, str) and KEY_NAME.fullmatch(k)):
+            raise ValueError(f"a key is a name of letters, digits, + and - (f7, meta, ctrl+k), not {one_line(str(k), 30)!r}")
         _target(t)
     layout = keys_in("layout", cfg.get("layout", {}), DEFAULT_LAYOUT)
     if "web" in layout:
@@ -132,13 +137,13 @@ def _about(e):
 def _capabilities(doc):
     caps = [Capability("panel", n, f":app {n}", _about(e)) for n, e in sorted(doc["apps"].items())]
     cfg = _usable(doc["config"])[0]
-    caps += [Capability("hotkey", k.upper(), f":key {k.upper()} {t}", "does nothing" if t == "none" else f"opens {t}")
+    caps += [Capability("hotkey", k.upper(), f"echo {t} > /etc/keys/{k}", "does nothing" if t == "none" else f"opens {t}")
              for k, t in sorted(cfg.get("keys", {}).items())]
     if layout := cfg.get("layout"):
-        caps.append(Capability("rule", "desk layout", f":layout {layout.get('web', DEFAULT_LAYOUT['web'])}",
+        caps.append(Capability("rule", "desk layout", f"echo {layout.get('web', DEFAULT_LAYOUT['web'])} > /etc/desk/layout",
                                one_line(", ".join(f"{k} {v if not isinstance(v, list) else ' '.join(v)}" for k, v in layout.items()))))
     if cfg.get("autostart"):
-        caps.append(Capability("rule", "desk autostart", ":apps", one_line("opens at start: " + ", ".join(cfg["autostart"]))))
+        caps.append(Capability("rule", "desk autostart", "cat /etc/desk/autostart", one_line("opens at start: " + ", ".join(cfg["autostart"]))))
     return tuple(caps)
 
 
@@ -236,8 +241,8 @@ class UILayer(LiveLayer):
         return self.config["keys"]
 
     # ---- changing --------------------------------------------------------------------------------------------------------------
-    def put_app(self, name, defn, by, web=False, key=None):
-        """Add or replace an app. It must validate and its trial must pass. `key` (f2..f9) is mapped to the app in the same change, when nobody has said
+    def put_app(self, name, defn, by, web=False, key=None, dry=False):
+        """Add or replace an app. It must validate and its trial must pass. `key` (one of /etc/keys that has no default) is mapped to the app in the same change, when nobody has said
         anything of it: it has no default and the config does not name it (one step, so the key is free when it is taken, and one undo gives both back)."""
         if not isinstance(name, str) or not APP_NAME.fullmatch(name):
             raise UILayerError("an app name is a lowercase letter and up to 15 letters, digits or _")
@@ -247,11 +252,11 @@ class UILayer(LiveLayer):
         def edit(d):
             d["apps"][name] = {"def": copy.deepcopy(defn), "by": by, "web": bool(web)}
             keys = d["config"].get("keys", {})
-            if key in KEY_NAMES and DEFAULT_KEYS[key] == "none" and isinstance(keys, dict) and key not in keys:
+            if DEFAULT_KEYS.get(key) == "none" and isinstance(keys, dict) and key not in keys:
                 d["config"]["keys"] = {**keys, key: f"app:{name}"}
         with self._lock:
             verb = "changed" if name in self._doc["apps"] else "added"
-            return self.change(edit, by, f"{verb} {name}")
+            return self.change(edit, by, f"{verb} {name}", dry=dry)
 
     def remove_app(self, name, by):
         with self._lock:
@@ -259,10 +264,10 @@ class UILayer(LiveLayer):
                 raise UILayerError(f"there is no app called {name}")
             return self.change(lambda d: d["apps"].pop(name), by, f"removed {name}")
 
-    def configure(self, patch, by):
+    def configure(self, patch, by, dry=False):
         """Lay a patch over the config: sections merge key by key, null removes a key (a key goes back to its default)."""
         names = ", ".join(sorted(map(str, patch))) if isinstance(patch, dict) else ""
-        return self.change(lambda d: d.__setitem__("config", merge(d["config"], patch)), by, f"config: {names}" if names else "config")
+        return self.change(lambda d: d.__setitem__("config", merge(d["config"], patch)), by, f"config: {names}" if names else "config", dry=dry)
 
     def revert(self, name):
         """The app goes back to the definition it had before its newest change (taken from history.tmk: validated, not tried again). False when no

@@ -334,12 +334,12 @@ def test_the_names_of_remove_and_rename_are_matched_whole_too(kind, field):
 
 def test_the_desktop_actions_are_checked_before_anything_judges_them():
     good = {"kind": "app", "name": "tally", "def": {"title": "T", "state": {"n": 0}, "view": [{"type": "text", "text": "=str(n)"}]}}
-    acts = parse_reply(json.dumps({"say": "ok", "actions": [good, {"kind": "remove_app", "name": "tally"}, {"kind": "open_app", "name": "tally"},
-                                                            {"kind": "desk", "set": {"autostart": ["tally"]}}, {"kind": "style", "set": {"density": "compact"}}]})).actions
-    assert [a.kind for a in acts] == ["app", "remove_app", "open_app", "desk", "style"] and acts[0].args["def"]["title"] == "T"
+    acts = parse_reply(json.dumps({"say": "ok", "actions": [good, {"kind": "remove_app", "name": "tally"}, {"kind": "open_app", "name": "tally"}]})).actions
+    assert [a.kind for a in acts] == ["app", "remove_app", "open_app"] and acts[0].args["def"]["title"] == "T"
     bad = [({**good, "name": "Not A Name"}, "name"), ({**good, "name": ""}, "name"), ({**good, "def": {}}, "def"), ({**good, "def": "text"}, "def"),
            ({**good, "def": {"title": "T", "view": "x"}}, "view"), ({"kind": "app", "name": "t"}, "def"), ({"kind": "remove_app"}, "name"),
-           ({"kind": "desk", "set": {}}, "set"), ({"kind": "style", "set": []}, "set"), ({"kind": "style"}, "set"),
+           ({"kind": "desk", "set": {"keys": {"f6": "app:w"}}}, "kind must be one of"),      # the keys are files now: `run` of echo app:w > /etc/keys/f6
+           ({"kind": "style", "set": {"density": "compact"}}, "kind must be one of"),      # the look is a file now: `run` of echo dark > /etc/style/theme
            ({**good, "def": {"title": "T", "view": [{"type": "text", "text": "x"}], "pad": "x" * 70000}}, "65536")]
     for action, why in bad:
         with pytest.raises(ActionError, match=why):
@@ -355,9 +355,8 @@ def test_a_key_the_kind_does_not_take_is_refused_not_dropped():
     one_of_each = [{"kind": "run", "cmd": "ls"}, {"kind": "build", "name": "roll", "source": "int x() {}"}, {"kind": "remove_tool", "name": "htop"},
                    {"kind": "rename_tool", "name": "htop", "to": "top2"}, {"kind": "ui", "payload": {"title": "T", "blocks": [{"type": "text", "text": "x"}]}},
                    {"kind": "persist", "path": "a.txt", "text": "x"}, {"kind": "fetch", "url": "https://example.com"}, {"kind": "remember", "text": "x"},
-                   {"kind": "remove_app", "name": "tally"}, {"kind": "open_app", "name": "tally"}, {"kind": "desk", "set": {"autostart": ["tally"]}},
-                   {"kind": "style", "set": {"density": "compact"}}, {"kind": "use", "name": "tally", "do": ["[Pause]"]},
-                   {"kind": "component", "name": "rating", "set": {"css": "x"}}, {"kind": "component", "name": "rating", "edit": {"css": [["a", "b"]]}},
+                   {"kind": "remove_app", "name": "tally"}, {"kind": "open_app", "name": "tally"},
+                   {"kind": "use", "name": "tally", "do": ["[Pause]"]},
                    {"kind": "app", "name": "tally", "set": {"window.h": 700}}]
     for action in one_of_each:
         with pytest.raises(ActionError, match=f"{action['kind']}: unknown key 'pad'.*nothing was changed"):
@@ -369,6 +368,5 @@ def test_a_key_the_kind_does_not_take_is_refused_not_dropped():
 def test_every_key_a_kind_takes_today_is_still_accepted():
     ok = [{"kind": "build", "name": "roll", "source": "int x() {}", "usage": "roll [n]"}, {"kind": "use", "name": "tally", "do": "[Pause]"},
           {"kind": "use", "name": "tally"}, {"kind": "app", "name": "tally", "def": {"title": "T", "view": [{"type": "text", "text": "x"}]}},
-          {"kind": "app", "name": "tally", "set": {"window.h": 700}}, {"kind": "component", "name": "rating", "set": {"css": "x"}},
-          {"kind": "component", "name": "rating", "edit": {"css": [["a", "b"]]}}]
+          {"kind": "app", "name": "tally", "set": {"window.h": 700}}]
     assert [a.kind for a in parse_reply(act(*ok)).actions] == [a["kind"] for a in ok]

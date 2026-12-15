@@ -8,17 +8,17 @@ quarantine of a damaged file, poll). Every key is optional.
               "wallpaper": "plain"|"gradient"|"dots"}}
 
 The look of the app faces is no part of this layer: it is in components.tmk (tmk/components.py), the named elements that every face uses. A style.tmk
-written by the first form of faces, with a `components` CSS key, still loads: the key is ignored (never quarantined) and nothing reads it; a change that
-names it is refused. The same holds for `font.size` (points; the old `:style font-size`): a file that holds one loads, nothing reads it, and no line sets it.
+written by the first form of faces, with a `components` CSS key, still loads: the key is ignored (never quarantined) and nothing reads it. The same holds for `font.size` (points; the old font-size setting): a file that holds one loads, nothing reads it, and no line sets it.
 
 Only validated values reach CSS: `#rgb`/`#rrggbb` colours, a font family of tmk.theme.FAMILY, numbers in range (a bool is not a number, nor is
 NaN) and fixed words; the document is checked when it is written and again when it is read, so a file edited by hand cannot put anything else
 in a stylesheet. `auto` is the Omarchy theme when there is one, else today's look; the contrast correction of Theme.ink applies to every
 palette. Look is what a frontend holds: it follows the Omarchy theme (tmk.theme.Watcher) and this layer, and gives the Theme (colours),
 the stylesheet of the desk page (`desk_css()`), and the tokens (`tokens`, with defaults) of the window. With no style.tmk its stylesheet is
-`theme.desk_css(...)` byte for byte. A few palettes ship in packs/themes/*.json (bundled_themes()); `:style theme NAME` copies one into the document, which stays complete in
+`theme.desk_css(...)` byte for byte. A few palettes ship in packs/themes/*.json (bundled_themes()); `echo NAME > /etc/style/theme` copies one into the document, which stays complete in
 itself. `light` and `dark` are two of them, so that "make it light" is a name and not a guess: `auto` follows the Omarchy theme (or the system), `light` and
-`dark` are the plain palettes of the Glassy look (a name is read in lower case). The manifest offers one rule per thing that is set (theme, density, font, window) with the `:style ...` line that sets it."""
+`dark` are the plain palettes of the Glassy look (a name is read in lower case). The manifest offers one rule per thing that is set (theme, density, font, window) with the line that sets it.
+The files are /etc/style/KEY, one for each of SETTINGS, and /etc/style/accent (components.tmk): a line writes them, the cockpit applies them (tmk/osfiles.py)."""
 
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ DENSITY = ("compact", "normal", "roomy")      # (the desk has no counterpart: th
 WINDOW = {"radius": (0, 24), "title": (24, 48), "gap": (0, 32), "shadow": (0, 3), "opacity": (0.6, 1)}   # numbers: whole, bar opacity
 WORDS = {"buttons": ("right", "left"), "wallpaper": ("plain", "gradient", "dots")}
 WINDOW_DEFAULTS = {"radius": 10, "title": 34, "gap": 8, "shadow": 2, "opacity": 1, "buttons": "right", "wallpaper": "gradient"}
-SUMMARY = "How the cockpit looks: the theme, the fonts, the density and the window tokens. :style KEY VALUE changes one, :undo-ui goes back."
+SUMMARY = "How the cockpit looks: the theme, the fonts, the density and the window tokens. A line writes /etc/style/KEY (echo dark > /etc/style/theme), :undo goes back."
 PACKS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "packs", "themes")
 
 
@@ -96,16 +96,16 @@ def _check(doc):
 def _capabilities(doc):
     caps = []
     if "theme" in doc or "themes" in doc:
-        caps.append(Capability("rule", "theme", f":style theme {doc.get('theme', 'auto')}", f"the colours: {doc.get('theme', 'auto')}"))
+        caps.append(Capability("rule", "theme", f"echo {doc.get('theme', 'auto')} > /etc/style/theme", f"the colours: {doc.get('theme', 'auto')}"))
     if "density" in doc:
-        caps.append(Capability("rule", "density", f":style density {doc['density']}", f"the spacing: {doc['density']}"))
+        caps.append(Capability("rule", "density", f"echo {doc['density']} > /etc/style/density", f"the spacing: {doc['density']}"))
     if font := doc.get("font"):
         k, v = next(iter(font.items()))
         shown = f'"{v}"' if isinstance(v, str) else f"{v:g}"
-        caps.append(Capability("rule", "font", f":style font-{k} {shown}", one_line("the fonts: " + ", ".join(f"{k} {v}" for k, v in font.items()))))
+        caps.append(Capability("rule", "font", f"echo {shown} > /etc/style/font-{k}", one_line("the fonts: " + ", ".join(f"{k} {v}" for k, v in font.items()))))
     if win := doc.get("window"):
         k, v = next(iter(win.items()))
-        caps.append(Capability("rule", "window", f":style {k} {v}", one_line("the windows: " + ", ".join(f"{k} {v}" for k, v in win.items()))))
+        caps.append(Capability("rule", "window", f"echo {v} > /etc/style/{k}", one_line("the windows: " + ", ".join(f"{k} {v}" for k, v in win.items()))))
     return tuple(caps)
 
 
@@ -116,12 +116,10 @@ class StyleLayer(LiveLayer):
     def __init__(self, state, base_abi):
         super().__init__(state, base_abi, NAME, "style", {}, _check, SUMMARY, _capabilities)
 
-    def configure(self, patch, by):
+    def configure(self, patch, by, dry=False):
         """Lay a patch over the document: sections merge key by key, null removes a key (a setting goes back to its default). A theme that ships is
         copied in when it is named and the document has none of that name: for a typed line, a frontend's menu and a brain alike."""
         names = ", ".join(sorted(map(str, patch))) if isinstance(patch, dict) else ""
-        if isinstance(patch, dict) and "components" in patch:
-            raise self.Error("the CSS of the app faces is in components.tmk now: the component action changes an element, :component lists them")
         def edit(doc):
             merged = merge(doc, patch)   # subtype and version are in the patch's reach: the check refuses a document that lost them
             name, themes = merged.get("theme"), merged.get("themes", {})
@@ -129,7 +127,7 @@ class StyleLayer(LiveLayer):
                 merged["themes"] = {**themes, name: bundled_themes()[name]}
             doc.clear()
             doc.update(merged)
-        return self.change(edit, by, f"style: {names}" if names else "style")
+        return self.change(edit, by, f"style: {names}" if names else "style", dry=dry)
 
 
 # ---- the themes that ship ---------------------------------------------------------------------------------------------------------
@@ -159,28 +157,24 @@ def bundled_themes():
     return json.loads(json.dumps(_bundled()))
 
 
-# ---- the typed line `:style KEY VALUE` -------------------------------------------------------------------------------------------
+# ---- the files /etc/style/KEY -------------------------------------------------------------------------------------------
 def _text(v):
     v = v.strip()
     return v[1:-1] if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'" else v
 
 
-def _whole(key):
+def _number(key, kind=float, what="a number"):
     def parse(v):
         try:
-            return int(v)
+            return kind(v)
         except ValueError:
-            raise StyleError(f"{key} takes a whole number, not {one_line(v, 30)!r}") from None
+            raise StyleError(f"{key} takes {what}, not {one_line(v, 30)!r}") from None
     return parse
 
 
-def _number(key):
-    def parse(v):
-        try:
-            return float(v)
-        except ValueError:
-            raise StyleError(f"{key} takes a number, not {one_line(v, 30)!r}") from None
-    return parse
+def blank(text):
+    """The one rule of the files of the OS for "the default": a removed file, an empty one (`echo >`) and the word `default`."""
+    return text is None or _text(str(text)).lower() in ("", "default")
 
 
 # typed key -> (where in the document, how its text is read, what it takes)
@@ -188,45 +182,45 @@ SETTINGS = {"theme": (("theme",), lambda v: _text(v).lower(), "auto, light, dark
             "density": (("density",), _text, " | ".join(DENSITY)),
             "font-mono": (("font", "mono"), _text, "a font name"),
             "font-sans": (("font", "sans"), _text, "a font name"),
-            **{k: (("window", k), _whole(k), f"{lo} to {hi}") for k, (lo, hi) in WINDOW.items() if k != "opacity"},
+            **{k: (("window", k), _number(k, int, "a whole number"), f"{lo} to {hi}") for k, (lo, hi) in WINDOW.items() if k != "opacity"},
             "opacity": (("window", "opacity"), _number("opacity"), "0.6 to 1"),
             **{k: (("window", k), _text, " | ".join(w)) for k, w in WORDS.items()}}
-DESK_USES = ("theme", "font-mono", "font-sans", "title")      # the settings that /desk/ has a counterpart for (tmk/theme.py `desk_css`); the others are the terminal's
 
 
 def parse_setting(key, value):
-    """The patch for `:style KEY VALUE`. StyleError names the known keys for an unknown one. A value of `default` takes the setting out.
+    """The patch for the file /etc/style/KEY holding VALUE. StyleError names the known keys for an unknown one. A `blank` value takes the setting out.
     The range is checked when the patch is applied, in one place (the layer)."""
     key = str(key).strip().lower()
     if key not in SETTINGS:
         raise StyleError(f"there is no style setting {one_line(key, 30)!r}; the settings are {', '.join(SETTINGS)}")
     path, read, _ = SETTINGS[key]
-    value = _text(str(value))
-    if not value:
-        raise StyleError(f"{key} needs a value: {SETTINGS[key][2]}")
-    v = None if value.lower() == "default" else read(value)
+    v = None if blank(value) else read(_text(str(value)))
     patch = v
     for part in reversed(path):
         patch = {part: patch}
     return patch
 
 
-def describe(doc):
-    """`:style` alone: what is set, what is not, and what a setting takes."""
-    themes = doc.get("themes", {})
-    lines = [f"theme    {doc.get('theme', 'auto')}" + (" (the Omarchy theme when there is one, else the built-in look)" if doc.get("theme", "auto") == "auto" else ""),
-             f"density  {doc.get('density', 'normal')}"]
-    font = doc.get("font", {})
-    lines.append("font     " + (", ".join(f"{k} {v}" for k, v in font.items() if k != "size") or "the terminal's (Omarchy), else built in"))
-    win = {**WINDOW_DEFAULTS, **doc.get("window", {})}
-    lines.append("window   " + ", ".join(f"{k} {v}" for k, v in win.items()))
-    lines += ["", "Set one with :style KEY VALUE (VALUE `default` takes it out):"]
-    width = max(map(len, SETTINGS))
-    lines += [f"  {k:<{width}}  {what}" for k, (_, _, what) in SETTINGS.items()]
-    lines.append("The look of the app faces is in the elements (:component lists them); their accent colour is :component accent HUE (0 to 360).")
-    names = sorted({*themes, *_bundled()})
-    lines += ["", "Themes: auto" + "".join(f", {n}" for n in names)]
-    return "\n".join(lines)
+def value(doc, key):
+    """The text of the setting `key` as its file holds it (`/etc/style/KEY`): what the document says, else its default."""
+    path, here = SETTINGS[key][0], doc
+    for part in path:
+        here = here.get(part) if isinstance(here, dict) else None
+    if here is None:
+        here = {"theme": "auto", "density": "normal"}.get(key, WINDOW_DEFAULTS.get(path[-1], "default") if path[0] == "window" else "default")
+    return f"{here:g}" if isinstance(here, float) else str(here)
+
+
+def patch_of(writes):
+    """The one patch for what lines wrote to the files of /etc/style: {key: text, or None for a removed file (the default)}."""
+    patch = {}
+    for key, text in writes.items():
+        part, here = parse_setting(key, text), patch
+        while len(part) == 1 and isinstance(next(iter(part.values())), dict):      # (a key of a section: merged with the others of it)
+            k = next(iter(part))
+            here, part = here.setdefault(k, {}), part[k]
+        here.update(part)
+    return patch
 
 
 # ---- what a frontend holds ------------------------------------------------------------------------------------------------------

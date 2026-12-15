@@ -1,5 +1,5 @@
 # The look that belongs to this app: its icon and the size its window opens with. Optional. Colours, fonts and spacing are yours, not the app's
-# (`:style`); in a view a block says what it means (tone = "ok", "err", "accent" or "dim") and the theme picks the colour.
+# (`/etc/style`); in a view a block says what it means (tone = "ok", "err", "accent" or "dim") and the theme picks the colour.
 
 icon = "chart"      # calc, monitor, chart, apps or look; any other name shows the first letter of the title (browser only)
 

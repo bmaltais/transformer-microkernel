@@ -1,0 +1,119 @@
+"""The look, the keys, the desktop, the elements, the skills and the apps as files of the OS: /etc/style/KEY, /etc/keys/KEY, /etc/desk/{layout,autostart}, /components/NAME/{element.md,element.css,element.js}, /skills/NAME/{skill.md,ref/...}
+(a file `off` in a folder turns the entry off) and /sys/ui/NAME/definition. `echo dark > /etc/style/theme` restyles, `rm` puts the default back, `rm -r /components/NAME` deletes an element of
+your own (a shipped one is turned off). The layers stay the only copy, so `:undo` needs nothing here. A line writes into a box (`uifiles.Place`); after it the cockpit hands what it wrote to
+`Folder.apply`: one change of the layer for each folder (an undo row, validation) or ValueError with the layer's sentence, and the line fails. Every folder is asked with `dry` first: all or nothing."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from typing import NamedTuple
+
+from . import components as complib
+from . import skills as skilllib
+from . import style
+from .security import Trust
+
+
+class Folder(NamedTuple):
+    names: Callable | None     # the paths of its files (None: /sys/ui, a mount of its own)
+    text: Callable | None      # (text, trust) of a path
+    apply: Callable            # ({path: text, None for a removed file}, who, dry, web): change the layer or ValueError; `dry` only checks; `web`: web text shaped the line
+    code: bool = False         # runs in every face or is read as instructions: never from web text
+
+
+def _style(desk) -> Folder:
+    def apply(writes, by, dry, web):
+        if patch := style.patch_of({k: t for k, t in writes.items() if k != "accent"}):
+            desk.style.configure(patch, by, dry)
+        if "accent" in writes:
+            word = None if style.blank(writes["accent"]) else writes["accent"].strip()
+            hue = int(word) if word and word.isascii() and word.isdigit() else word      # (the layer says what a hue is)
+            desk.components.change(lambda doc: doc.pop("accent", None) if hue is None else doc.__setitem__("accent", hue), by, f"style: accent {'default' if hue is None else hue}", dry=dry)
+
+    def text(name):
+        desk.components.poll()
+        return (style.value(desk.style.doc, name) if name != "accent" else str(desk.components.doc.get("accent", "default"))) + "\n", None
+    return Folder(lambda: [*style.SETTINGS, "accent"], text, apply)
+
+
+def _keys(desk) -> Folder:
+    def apply(writes, by, dry, web):
+        desk.ui.configure({"keys": {k: None if style.blank(t) else t.strip() for k, t in writes.items()}}, by, dry)
+    return Folder(lambda: sorted(desk.ui.keys()), lambda name: (desk.ui.keys().get(name, "none") + "\n", None), apply)
+
+
+def _desk_config(desk) -> Folder:
+    """/etc/desk/layout (desktop | split: how the page lays out the windows) and /etc/desk/autostart (the apps that open at start, a word each, `pin:NAME` too): `rm` or an empty file is the default."""
+    text = {"layout": lambda: desk.ui.config["layout"]["web"], "autostart": lambda: "\n".join(desk.ui.config["autostart"])}
+
+    def apply(writes, by, dry, web):
+        if set(writes) - set(text):
+            raise ValueError("/etc/desk has the files layout and autostart")
+        patch = {k: None if style.blank(t) else t.split() for k, t in writes.items()}
+        desk.ui.configure({**patch, **({"layout": {"web": " ".join(patch["layout"] or []).lower() or None}} if "layout" in patch else {})}, by, dry)
+    return Folder(lambda: list(text), lambda name: (text[name]() + "\n", None), apply)
+
+
+def _fields(entry):
+    """What an element or a skill is, as its layer keeps it: not its name, who made it, or its switches."""
+    return {k: v for k, v in vars(entry).items() if v and k not in ("name", "own", "on", "by")}
+
+
+def _named(items, layer, key, label, parse, view=lambda o: o) -> Folder:
+    """A folder of entries (`items()`: {name: Element or Skill}, on or off) kept in `layer.doc[key]`, each a folder of files; `view(entry)` is what its files show."""
+    def files(o):
+        return {**view(o).files(), **({} if o.on else {"off": ""})}
+
+    def text(rel):
+        name, _, path = rel.partition("/")
+        got = files(o).get(path) if (o := items().get(name)) else None
+        return None if got is None else (got, None if view(o).trust >= Trust.KEYBOARD else view(o).trust)
+
+    def apply(writes, by, dry, web):
+        groups, now = {}, items()
+        for path, t in writes.items():
+            name, _, rest = path.partition("/")
+            if rest:
+                groups.setdefault(name, {})[rest] = t
+
+        def edit(doc):
+            for name, wrote in groups.items():
+                cur = now.get(name)
+                got = {p: t for p, t in {**(files(cur) if cur else {}), **wrote}.items() if t is not None}
+                off = got.pop("off", None) is not None
+                if not got:      # nothing left of it: one of your own is deleted, one that ships is turned off
+                    if cur is None:
+                        continue
+                    if cur.own:
+                        del doc[key][name]
+                    off = off or not cur.own
+                else:
+                    new = parse(name, got)
+                    if cur is None or _fields(new) != _fields(cur):
+                        doc[key][name] = {**_fields(new), "by": by}
+                doc["off"] = [*(n for n in doc["off"] if n != name), *[name] * off]
+        layer.change(edit, by, f"{label} {', '.join(groups)}", dry=dry)
+    return Folder(lambda: [f"{n}/{p}" for n, o in items().items() for p in files(o)], text, apply, True)
+
+
+def _apps(desk) -> Folder:
+    def apply(writes, by, dry, web):
+        for path, t in writes.items():
+            name, _, rest = path.partition("/")
+            try:
+                if rest != "definition" or t is None:
+                    raise ValueError(f"an app is its file /sys/ui/NAME/definition (:rm-app removes one), not {path}")
+                desk.ui.put_app(name, json.loads(t), by, web, dry=dry)
+            except json.JSONDecodeError:
+                raise ValueError(f"/sys/ui/{name}/definition is not JSON") from None
+    return Folder(None, None, apply)
+
+
+def folders(desk, skills) -> dict[str, Folder]:
+    """{root: its Folder} for the Desktop `desk` and the SkillLayer `skills`."""
+    def parse_skill(name, files):      # (a skill that a brain read has the list of the elements where its marker was: the marker comes back before the checks)
+        return skilllib.parse(name, {**files, "skill.md": complib.unfill(files.get("skill.md", ""), desk.components.elements())})
+    return {"/etc/style": _style(desk), "/etc/keys": _keys(desk), "/etc/desk": _desk_config(desk), "/sys/ui": _apps(desk),
+            "/components": _named(lambda: desk.components.elements(only_on=False), desk.components, "elements", "component", complib.parse),
+            "/skills": _named(lambda: skills.skills(only_on=False), skills, "skills", "skill", parse_skill, lambda s: complib.fill_skill(s, desk.components.elements()))}

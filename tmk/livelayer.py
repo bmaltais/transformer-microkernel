@@ -99,6 +99,22 @@ def edited(old, edits, what):
     return old
 
 
+def shipped_in(root, parse):
+    """{name: parse(name, files)} for each folder under `root` (`files`: {path under the folder: text}). One that does not check is not offered: a shipped entry that is damaged is a bug a test finds."""
+    out = {}
+    for name in sorted(os.listdir(root)) if os.path.isdir(root) else ():
+        files, top = {}, os.path.join(root, name)
+        try:
+            for here, _, names in sorted(os.walk(top)):
+                for f in sorted(names):
+                    with open(os.path.join(here, f), encoding="utf-8") as fh:
+                        files[os.path.relpath(os.path.join(here, f), top).replace(os.sep, "/")] = fh.read(65537)
+            out[name] = parse(name, files)
+        except (OSError, ValueError, UnicodeDecodeError):
+            continue
+    return out
+
+
 def keys_in(what, value, allowed):
     """`value` is an object whose keys are all in `allowed`."""
     if not isinstance(value, dict):
@@ -219,10 +235,10 @@ class LiveLayer:
             return not same_json(self._doc, before) or self.note != note
 
     # ---- changing --------------------------------------------------------------------------------------------------------------
-    def change(self, edit, by, reason, proven=False):
+    def change(self, edit, by, reason, proven=False, dry=False):
         """edit(doc) changes a copy of the document. True when something changed. Error (and nothing written) when the result is not valid,
         its trial fails or the file cannot be written. `proven`: what the edit puts in was kept by this layer before (a rollback slot), so it is
-        validated again but not tried again."""
+        validated again but not tried again. `dry`: only the checks, nothing is written (a line that changes several layers checks them all first)."""
         self._by(by)
         reason = one_line(reason) or "changed"
         with self._lock:
@@ -236,7 +252,7 @@ class LiveLayer:
                 raise
             except (ValueError, TypeError, KeyError, AttributeError, RecursionError, ArithmeticError) as e:
                 raise self.Error(str(e) if isinstance(e, ValueError) else f"the change is not valid ({type(e).__name__})") from None
-            if same_json(new, old):
+            if dry or same_json(new, old):
                 return False
             self._write(new, by, reason)
             self._after(new)

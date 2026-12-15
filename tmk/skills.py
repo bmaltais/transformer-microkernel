@@ -24,18 +24,17 @@ import re
 from dataclasses import dataclass
 from functools import cache
 
-from .livelayer import BY, LiveError, LiveLayer, front, keys_in, plain
+from .livelayer import BY, LiveError, LiveLayer, front, keys_in, plain, shipped_in
 from .manifest import Capability
 from .security import Trust
 
 NAME = "skills.tmk"
 SKILL_NAME = re.compile(r"[a-z][a-z0-9-]{0,31}")
-RESERVED = ("on", "off", "undo")       # words of `:skill`: no skill is called one
 REF_PATH = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,39}(/[A-Za-z0-9][A-Za-z0-9_.-]{0,39}){0,2}")
 WHEN_MAX, TEXT_MAX, REF_FILE_MAX, REF_FILES_MAX, MAX_SKILLS = 200, 4096, 8192, 8, 32
 SHIPPED = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "packs", "skills")
-SUMMARY = ("Know-how that a brain reads only when a request needs it: skills of text and reference files. The ones tmk ships are read from its folder; "
-           "yours replace them by name. :skill lists them, :skill off NAME turns one off, :skill undo goes back.")
+SUMMARY = ("Know-how that a brain reads only when a request needs it: skills of text and reference files, as /skills/NAME/skill.md and ref/... "
+           "The ones tmk ships are read from its folder; yours replace them by name.")
 
 
 class SkillsError(LiveError):
@@ -63,12 +62,6 @@ class Skill:
 
 
 # ---- the checks: each raises ValueError with one sentence ---------------------------------------------------------------------
-def _name(v):
-    if not isinstance(v, str) or not SKILL_NAME.fullmatch(v) or v in RESERVED:
-        raise ValueError(f"a skill name is a lowercase letter and up to 31 letters, digits or -, and not {', '.join(RESERVED)}")
-    return v
-
-
 def _ref(ref):
     if not isinstance(ref, dict) or len(ref) > REF_FILES_MAX:
         raise ValueError(f"ref must be an object of at most {REF_FILES_MAX} files")
@@ -79,7 +72,8 @@ def _ref(ref):
 
 
 def _skill(name, e):
-    _name(name)
+    if not isinstance(name, str) or not SKILL_NAME.fullmatch(name):
+        raise ValueError("a skill name is a lowercase letter and up to 31 letters, digits or -")
     keys_in(f"skill {name}", e, ("when", "text", "ref", "by"))
     plain(f"the `when` of {name}", e.get("when"), WHEN_MAX, multi=False)
     plain(f"the text of {name}", e.get("text"), TEXT_MAX)
@@ -100,24 +94,20 @@ def _check(doc):
 
 
 def _capabilities(doc):
-    caps = [Capability("rule", f"skill {n}", f":skill {n}", "a skill of your own") for n in sorted(doc["skills"])]
-    return (*caps, *(Capability("rule", f"skill {n} off", f":skill on {n}", "turned off") for n in sorted(doc["off"])))
+    caps = [Capability("rule", f"skill {n}", f"cat /skills/{n}/skill.md", "a skill of your own") for n in sorted(doc["skills"])]
+    return (*caps, *(Capability("rule", f"skill {n} off", f"rm /skills/{n}/off", "turned off") for n in sorted(doc["off"])))
 
 
 # ---- the skills that ship ----------------------------------------------------------------------------------------------------
-def _folder(root, name):
-    """The Skill that the folder `root/name` holds (ValueError when it is not one)."""
-    with open(os.path.join(root, name, "skill.md"), encoding="utf-8") as f:
-        keys, text = front(f.read(TEXT_MAX + 1024))
+def parse(name, files):
+    """The Skill that `files` ({"skill.md": ..., "ref/dir/file": ...}, the text of each) make: a shipped folder, or what a line wrote to /skills/NAME (`osfiles.py`). ValueError when they are not one."""
+    keys, text = front(files.get("skill.md", ""))
     keys_in("the front matter", keys, ("name", "when"))
     if keys.get("name") != name:
         raise ValueError(f"the front matter names {keys.get('name')}, the folder {name}")
-    ref, top = {}, os.path.join(root, name, "ref")
-    for here, _, files in sorted(os.walk(top)):
-        for f in sorted(files):
-            path = os.path.relpath(os.path.join(here, f), top).replace(os.sep, "/")
-            with open(os.path.join(here, f), encoding="utf-8") as fh:
-                ref[path] = fh.read(REF_FILE_MAX + 1)
+    if extra := next((p for p in files if p != "skill.md" and not p.startswith("ref/")), None):
+        raise ValueError(f"a skill holds skill.md and files under ref/, not {extra}")
+    ref = {p[4:]: t for p, t in files.items() if p != "skill.md"}
     entry = {"when": keys.get("when"), "text": text, "ref": ref, "by": "host"}
     _skill(name, entry)
     return Skill(name, entry["when"], text, ref, False, True, "host")
@@ -125,18 +115,8 @@ def _folder(root, name):
 
 @cache
 def shipped(root=SHIPPED):
-    """{name: Skill} of the folders under `root`; one that is damaged is not offered (a shipped skill that does not check is a bug a test finds)."""
-    out = {}
-    try:
-        names = sorted(n for n in os.listdir(root) if os.path.isdir(os.path.join(root, n)))
-    except OSError:
-        return out
-    for n in names:
-        try:
-            out[n] = _folder(root, n)
-        except (OSError, ValueError, UnicodeDecodeError):
-            continue
-    return out
+    """{name: Skill} of the folders under `root`."""
+    return shipped_in(root, parse)
 
 
 # ---- the choice ------------------------------------------------------------------------------------------------------------------
@@ -176,8 +156,8 @@ def needed(request, skills, limit=3):
 
 
 class SkillLayer(LiveLayer):
-    """The skills.tmk of one state dir. `skills()` is what a brain may be given (the shipped ones under `shipped_root`, the user's own over them);
-    `switch` turns one on or off; the rest is in LiveLayer."""
+    """The skills.tmk of one state dir. `skills()` is what a brain may be given (the shipped ones under `shipped_root`, the user's own over them); the files of the OS
+    change it (`osfiles.py`); the rest is in LiveLayer."""
     Error = SkillsError
 
     def __init__(self, state, base_abi, shipped_root=SHIPPED):
@@ -194,15 +174,3 @@ class SkillLayer(LiveLayer):
             out[n] = Skill(n, e["when"], e["text"], e.get("ref", {}), True, True, e["by"])
         out = {n: Skill(s.name, s.when, s.text, s.ref, s.own, n not in doc["off"], s.by) for n, s in sorted(out.items())}
         return {n: s for n, s in out.items() if s.on or not only_on}
-
-    def switch(self, name, on, by):
-        """Turn a skill on or off. The sentence that says what happened; Error for a name that no skill has."""
-        if name not in self.skills(only_on=False):
-            raise self.Error(f"there is no skill called {name}: :skill lists them")
-        def edit(doc):
-            names = [n for n in doc["off"] if n != name]
-            doc["off"] = names if on else [*names, name]
-        verb = "on" if on else "off"
-        if not self.change(edit, by, f"skill {name} {verb}"):
-            return f"{name} is already {verb}"
-        return f"{name} is {verb}"

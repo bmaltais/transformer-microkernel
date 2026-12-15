@@ -20,6 +20,7 @@ from tmk import cockpit as C
 from tmk import desktop as D
 from tmk import userfs as U
 from tmk.components import ComponentLayer
+from tmk.livelayer import edited
 from tmk.security import Trust
 from tmk.store import DirStore
 from tmk.style import StyleLayer
@@ -86,6 +87,24 @@ class World:
         self.ck.desktop = self.desk
         self.got = []
         self.desk.subscribe(self.got.append)
+
+    def restyle(self, patch):
+        """A change of the look as the seam of the files makes it: the layer, then one sync (`Cockpit._apply_files`)."""
+        self.style.configure(patch, "user")
+        self.desk.sync()
+
+    def recompose(self, name, by, values=None, edits=None):
+        """Make or change the element `name` as the files of /components do (the layer, then one sync): `values` ({use, css, js, example}: a value replaces the field, None takes js or example out), then `edits` ({field: [[old, new], ...]})."""
+        def change(doc):
+            now = self.components._effective(doc).get(name)
+            fields = {k: getattr(now, k) for k in ("use", "css", "js", "example") if now is not None and getattr(now, k)}
+            for k, v in (values or {}).items():
+                fields.pop(k, None) if v is None else fields.__setitem__(k, v)
+            for k, one in (edits or {}).items():
+                fields[k] = edited(fields[k], one, f"{name} {k}")
+            doc["elements"][name] = {**fields, "by": by}
+        self.components.change(change, by, f"component {name}")
+        self.desk.sync()
 
     def frames(self, win=None):
         return [m for m in self.got if m["type"] == "frame" and (win is None or m["win"] == win)]
@@ -487,7 +506,8 @@ def test_threads_that_tick_open_change_the_layers_and_type_lines_never_deadlock(
         w.desk.tick_once()
 
     def typed(n):
-        w.ck.submit(f":style density {'compact' if n % 2 else 'roomy'}")
+        w.style.configure({"density": "compact" if n % 2 else "roomy"}, "user")
+        w.desk.sync()
         w.ck.submit(":undo-ui")
 
     def windows(n):
@@ -497,7 +517,7 @@ def test_threads_that_tick_open_change_the_layers_and_type_lines_never_deadlock(
 
     def layers(n):
         w.desk.put_app(f"c{n % 3}", {**counter(), "title": f"C{n}"}, "user")
-        w.desk.configure({"autostart": [f"c{n % 3}"]}, "user")
+        w.desk.ui.configure({"autostart": [f"c{n % 3}"]}, "user"); w.desk.sync()
 
     def chatter(n):
         w.ck.submit("ls")

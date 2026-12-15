@@ -195,7 +195,7 @@ def test_a_name_stands_for_two_seconds_a_gun_too_small_says_so_and_a_resize_goes
     form = next(b for b in frame["blocks"] if b["type"] == "form")
     app.event(frame["rev"], block=form["id"], values={"words": "Ann  b"})
     assert app.state["q"] == [] and app.state["mode"] == "say"
-    assert tick(app) == "conway 4 60 40 3 say Ann  b"
+    assert tick(app) == 'conway 4 60 40 3 say "Ann  b"'      # (a value with a space is one quoted word: 64daaad)
     app.result("raw", answer(4))
     shown = app.state["cur"]
     for _ in range(8):      # the text stands still

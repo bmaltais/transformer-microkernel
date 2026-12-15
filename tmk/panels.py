@@ -214,7 +214,7 @@ HELP_ROWS = (
     ("Function keys", (("F1", "this help"), ("F2", "live stats: tokens, speed, brains, latency, memory"),
                        ("F3", "canvas: the UIs drawn this session, and the pinned ones"), ("F4", "the scorecard of the brains"),
                        ("F5", "layers and grown tools"), ("F6", "apps: open one (with a desktop); F7-F9 can open an app or a pin"),
-                       (":trace", "watch a brain work: prompt, thinking, answer, checks (also while it works); :key F7 trace gives it a key"),
+                       (":trace", "watch a brain work: prompt, thinking, answer, checks (also while it works); a key in /etc/keys gives it one"),
                        ("F10", "leave, even with text on the line"),
                        ("Esc", "close the open panel (it ends a history search first)"),
                        ("PgUp PgDn", "scroll the open panel, else the transcript"))),

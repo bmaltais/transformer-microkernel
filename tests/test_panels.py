@@ -253,4 +253,4 @@ def test_the_trace_with_no_call_says_what_it_is_for():
 
 def test_the_f1_help_names_the_trace_and_how_to_give_it_a_key():
     plain = panels.help_text(100, None, "").plain
-    assert ":trace" in plain and ":key F7 trace" in plain
+    assert ":trace" in plain and "/etc/keys" in plain

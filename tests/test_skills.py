@@ -1,8 +1,7 @@
-"""skills.tmk (tmk/skills.py): the layer, the skills that ship, the match of a request, the files of /skills, the prompt and the `:skill` lines.
-A scratch state dir per test; the real kernel only for the files."""
+"""skills.tmk (tmk/skills.py): the layer, the skills that ship, the match of a request, the files of /skills (the writes are in tests/test_os_files.py), the prompt and the layer lines.
+A scratch state dir per test; the real cockpit only for the files."""
 import os
 import pathlib
-import re
 import sys
 
 import pytest
@@ -13,10 +12,8 @@ from test_cockpit import FakeBrain, reply
 from test_desktop import World
 
 from tmk import components as complib
-from tmk import introspect, uifiles
 from tmk import skills as S
 from tmk import userfs as UF
-from tmk.runtime import Runtime
 from tmk.security import Trust
 
 H = bytes(range(32))
@@ -37,6 +34,11 @@ def own(when="do the thing", text="how to do it", ref=None, by="user"):
 
 def put(layer, name, entry, by="user"):
     layer.change(lambda doc: doc["skills"].__setitem__(name, entry), by, f"skill {name}")
+
+
+def switch(layer, name, on, by="user"):
+    """Turn a skill or an element on or off, as `touch` and `rm` of its `off` file do (`osfiles.py`)."""
+    layer.change(lambda doc: doc.__setitem__("off", [n for n in doc["off"] if n != name] + ([] if on else [name])), by, f"{name} {'on' if on else 'off'}")
 
 
 def shipped_dir(tmp_path, name="mine", front=None, text="the text", ref=None):
@@ -83,41 +85,25 @@ def test_a_skill_is_read_from_its_folder_until_the_user_changes_it_and_nothing_i
     assert list(layer.skills()) == ["extra", "mine"]
 
 
-def test_off_and_on_are_changes_with_a_manifest_and_undo_takes_them_back(layer, tmp_path):
-    assert layer.switch("gui-app", False, "user") == "gui-app is off"
-    assert "gui-app" not in layer.skills() and layer.skills(only_on=False)["gui-app"].on is False
-    assert layer.switch("gui-app", False, "user") == "gui-app is already off" and layer.generation == 2
-    m = introspect.layers(layer._file.path.rsplit("/", 1)[0])[-1]
-    assert (m.name, m.type.name) == ("skills", "PACK") and [(c.kind, c.name, c.example) for c in m.manifest.capabilities] == [("rule", "skill gui-app off", ":skill on gui-app")]
-    assert m.manifest.changelog[0].reason == "skill gui-app off" and "gui-app" not in m.manifest.summary
-    assert layer.undo("user").startswith("undid: skill gui-app off") and "gui-app" in layer.skills()
-    layer.switch("gui-app", False, "user")
-    assert layer.switch("gui-app", True, "user") == "gui-app is on" and layer.doc["off"] == []
-    with pytest.raises(S.SkillsError, match="no skill called nope"):
-        layer.switch("nope", True, "user")
-    with pytest.raises(S.SkillsError, match="nothing to undo"):
-        S.SkillLayer(UF.StateDir(str(tmp_path / "fresh")), H).undo("user")
-
-
 def test_the_layer_survives_a_restart_and_an_outside_edit_is_picked_up(tmp_path):
     state = UF.StateDir(str(tmp_path / "s"))
     a = S.SkillLayer(state, H)
     put(a, "mine", own(ref={"d/f.txt": "ref"}))
-    a.switch("gui-app", False, "user")
+    switch(a, "gui-app", False)
     b = S.SkillLayer(state, H)
     assert list(b.skills()) == ["mine"] and b.skills()["mine"].ref == {"d/f.txt": "ref"}
-    b.switch("gui-app", True, "user")
+    switch(b, "gui-app", True)
     assert "gui-app" in a.skills()      # `skills()` polls: the other writer's change is seen at once
 
 
 @pytest.mark.parametrize("name,entry,why", [
-    ("Bad", own(), "skill name"), ("on", own(), "skill name"), ("a" * 40, own(), "skill name"),
+    ("Bad", own(), "skill name"), ("a" * 40, own(), "skill name"),
     ("ok", {**own(), "extra": 1}, "no setting called extra"), ("ok", own(when="two\nlines"), "plain text on one line"), ("ok", own(when="x" * 201), "at most 200"),
     ("ok", own(text=""), "must be text"), ("ok", own(text="x" * 4097), "at most 4096"), ("ok", own(text="a\x01b"), "plain text"),
     ("ok", own(by="web"), "by: user, host or brain"), ("ok", own(ref={"../x": "t"}), "reference file is named"), ("ok", own(ref={"a/b/c/d": "t"}), "reference file is named"),
     ("ok", own(ref={"f": "x" * 8193}), "at most 8192"), ("ok", own(ref={f"f{i}": "t" for i in range(9)}), "at most 8 files")])
 def test_a_skill_that_is_not_valid_is_refused_and_the_file_is_as_it_was(layer, name, entry, why):
-    layer.switch("gui-app", False, "user")
+    switch(layer, "gui-app", False)
     before = pathlib.Path(layer._file.path).read_bytes()
     with pytest.raises(S.SkillsError, match=why):
         put(layer, name, entry)
@@ -147,52 +133,31 @@ def test_what_is_in_brackets_never_chooses_and_the_best_skills_come_first(tmp_pa
     assert S.needed("nothing here", [a, b, c]) == []
 
 
-# ---- the files of /skills ---------------------------------------------------------------------------------------------------------
-@pytest.fixture(scope="module")
-def rt(tmp_path_factory):
-    layer = S.SkillLayer(UF.StateDir(str(tmp_path_factory.mktemp("skillfiles") / "s")), H)
-    put(layer, "mine", own("my when", "my text", {"d/f.txt": "ref text"}))
-    put(layer, "theirs", own("brain wrote it", "their text", by="brain:b"))
-    layer.switch("gui-app", True, "user")
+# ---- the files of /skills (a real cockpit: the writes are in tests/test_os_files.py) -------------------------------------------------
+def test_ls_and_cat_read_the_skills_that_are_on_and_the_off_file_of_one_that_is_off(ck):
+    put(ck.skills, "mine", own("my when", "my text", {"d/f.txt": "ref text"}))
+    ls = lambda path: ck.runtime.run(f"ls {path}")["text"].split()
+    cat = lambda path: ck.runtime.run(f"cat {path}")["text"]
+    assert {"gui-app/", "mine/"} <= set(ls("/skills")) and ls("/skills/gui-app") == ["ref/", "skill.md"] and ls("/skills/gui-app/ref") == ["components.md", "reminders/", "talk.md", "terminal/", "testing.md"]
+    assert ls("/skills/gui-app/ref/reminders") == ["app.json", "face.html"]
+    assert cat("/skills/gui-app/skill.md").startswith("---\nname: gui-app\nwhen: ") and '"title":"Reminders"' in cat("/skills/gui-app/ref/reminders/app.json")
+    assert cat("/skills/mine/ref/d/f.txt") == "ref text" and "my text" in cat("/skills/mine/skill.md")
+    switch(ck.skills, "mine", False)
+    assert sorted(ls("/skills/mine")) == ["off", "ref/", "skill.md"]      # a skill that is off keeps its files and says so
+
+
+def test_a_file_made_at_a_lower_trust_says_so_when_read_and_the_user_s_do_not_and_a_skill_filled_with_a_brain_s_element_is_worth_no_more(ck):
+    put(ck.skills, "mine", own())
+    put(ck.skills, "theirs", own("brain wrote it", "their text", by="brain:b"))
     noted = []
-    r = Runtime(str(tmp_path_factory.mktemp("skillkernel")))
-    r.mount("/skills", lambda vfs: uifiles.folders(vfs, lambda: {n: (s.files(), None if s.trust >= Trust.KEYBOARD else s.trust) for n, s in layer.skills().items()},
-                                                  lambda low, name: noted.append((low, name))))
-    r.noted, r.layer = noted, layer
-    yield r
-    r.close()
-
-
-def read(rt, line):
-    res = rt.run(line)
-    assert not res["aborted"], res
-    return res["text"]
-
-
-def test_ls_and_cat_read_the_skills_that_are_on_and_nothing_can_be_written(rt):
-    assert read(rt, "ls /skills").split() == ["gui-app/", "mine/", "theirs/"]
-    assert read(rt, "ls /skills/gui-app").split() == ["ref/", "skill.md"] and read(rt, "ls /skills/gui-app/ref").split() == ["components.md", "reminders/", "talk.md", "terminal/", "testing.md"]
-    assert read(rt, "ls /skills/gui-app/ref/reminders").split() == ["app.json", "face.html"]
-    assert read(rt, "cat /skills/gui-app/skill.md").startswith("---\nname: gui-app\nwhen: ") and '"title":"Reminders"' in read(rt, "cat /skills/gui-app/ref/reminders/app.json")
-    assert read(rt, "cat /skills/mine/ref/d/f.txt") == "ref text" and "my text" in read(rt, "cat /skills/mine/skill.md")
-    for line in ("echo x > /skills/mine/skill.md", "echo x > /skills/new", "rm /skills/mine/skill.md", "mv /skills/mine /skills/other"):
-        read(rt, line)
-        assert "my text" in read(rt, "cat /skills/mine/skill.md") and "new" not in read(rt, "ls /skills").split(), line
-
-
-def test_a_file_made_at_a_lower_trust_says_so_when_read_and_the_user_s_do_not(rt):
-    rt.noted.clear()
-    read(rt, "cat /skills/mine/skill.md")
-    read(rt, "cat /skills/gui-app/skill.md")
-    assert rt.noted == []
-    assert "their text" in read(rt, "cat /skills/theirs/skill.md") and rt.noted == [(Trust.MODEL, "theirs")]
-
-
-def test_a_skill_that_is_off_has_no_files_and_one_that_is_turned_on_again_has(rt):
-    rt.layer.switch("mine", False, "user")
-    assert read(rt, "ls /skills").split() == ["gui-app/", "theirs/"]
-    rt.layer.switch("mine", True, "user")
-    assert "mine/" in read(rt, "ls /skills").split()
+    ck._window_read = lambda low, name: noted.append((low, name))
+    read = lambda path: ck.runtime.run(f"cat {path}")["text"]
+    read("/skills/mine/skill.md")
+    read("/skills/gui-app/skill.md")
+    assert noted == [] and "their text" in read("/skills/theirs/skill.md") and set(noted) == {(Trust.MODEL, "theirs")}
+    noted.clear()
+    ck.desktop.components.change(lambda doc: doc["elements"].__setitem__("stars", {"use": "five stars", "css": "tmk-stars{color:red}", "by": "brain:x"}), "brain:x", "element stars")      # the skill lists it: it is that brain's text now
+    assert "- stars: five stars" in read("/skills/gui-app/skill.md") and set(noted) == {(Trust.MODEL, "gui-app")}
 
 
 # ---- the prompt and the lines of the cockpit ---------------------------------------------------------------------------------------
@@ -230,7 +195,7 @@ def test_every_request_lists_the_skills_that_are_on_and_a_request_that_needs_one
     assert line in plain and line in matched and "cat /skills/NAME/skill.md" in plain and text not in plain
     assert text in matched and matched.count(text) == 1 and "this request needs it" in matched
     assert plain.index("Skills (") < plain.index("Request: ") and matched.index(text) < matched.index("Request: ")
-    w.ck.submit(":skill off gui-app")
+    switch(w.skills, "gui-app", False)
     again = prompt(w, "make me an app to track my habits")
     assert line not in again and text not in again and "Skills (" not in again      # off: not listed, not given, and no empty heading
 
@@ -254,70 +219,25 @@ def test_a_follow_up_of_the_same_turn_does_not_repeat_the_text(world):
     assert text in first and text not in follow and f"gui-app: {g.when}" in follow
 
 
-def test_a_bare_cockpit_has_no_skills_and_a_prompt_as_before(tmp_path):
-    w = World(tmp_path, [FakeBrain("b", [reply(say="ok")])])
-    assert w.ck.skills is None and "Skills (" not in prompt_of(w, "make me an app")
-    with pytest.raises(ValueError, match="no skills layer"):
-        w.ck._m_skill([])
-    assert w.ck._skills_trust(()) == (Trust.KEYBOARD, "")
-    w.ck.close()
-
-
 def prompt_of(w, line):
     assert w.ck.submit(line)["ok"]
     return w.ck.router.brains[0].calls[-1][1]
 
 
-def test_skill_lists_shows_turns_off_and_on_and_undoes(world):
-    w = world()
-    put(w.skills, "mine", own("my when", "my text", {"d/f.txt": "ref"}))
-    w.ck.submit(":skill")
-    listing = texts(w.ck)[-1]
-    assert listing.splitlines()[0].split() == ["skill", "from", "when"] and any(r.split()[:3] == ["gui-app", "on", "shipped"] for r in listing.splitlines())
-    assert any(r.split()[:3] == ["mine", "on", "own"] for r in listing.splitlines())
-    w.ck.submit(":skill mine")
-    shown = texts(w.ck)[-1]
-    assert shown.startswith("mine: on, your own\nwhen: my when\n\nmy text") and "/skills/mine/ref/d/f.txt (3 characters)" in shown
-    w.ck.submit(":skill off gui-app")
-    assert texts(w.ck)[-1] == "gui-app is off" and "gui-app" not in w.skills.skills()
-    w.ck.submit(":skill")
-    assert any(r.split()[:3] == ["gui-app", "off", "shipped"] for r in texts(w.ck)[-1].splitlines())
-    w.ck.submit(":skill gui-app")
-    assert texts(w.ck)[-1].startswith("gui-app: off, ships with tmk-os")
-    w.ck.submit(":skill on gui-app")
-    assert texts(w.ck)[-1] == "gui-app is on"
-    w.ck.submit(":skill off gui-app")
-    w.ck.submit(":skill undo")
-    assert texts(w.ck)[-1].startswith("undid: skill gui-app off") and "gui-app" in w.skills.skills()
-
-
-@pytest.mark.parametrize("line,why", [(":skill nope", "no skill called nope"), (":skill off nope", "no skill called nope"), (":skill off", "usage: :skill off NAME"),
-                                      (":skill on a b", "usage: :skill on NAME"), (":skill undo now", "usage: :skill"), (":skill a b", "usage: :skill \\[NAME\\]")])
-def test_skill_lines_that_do_not_fit_say_how_to_type_them(world, line, why):
-    w = world()
-    w.ck.submit(line)
-    errors = [e["text"] for e in w.ck.events() if e["type"] == "error"]
-    assert errors and re.search(why, errors[-1]), errors
-
-
-def test_a_read_of_skills_takes_the_trust_of_the_skill_and_a_user_s_skill_is_not_web_text(world):
+def test_the_trust_of_a_skill_is_its_makers_and_a_users_skill_is_not_web_text(world):
     w = world()
     put(w.skills, "theirs", own(by="brain:b"))
-    assert w.ck._window_trust("/skills/gui-app/skill.md") == (Trust.KEYBOARD, "")
-    assert w.ck._window_trust("/skills/theirs/skill.md") == (Trust.MODEL, "theirs") and w.ck._window_trust("/skills") == (Trust.MODEL, "theirs")
-    assert w.ck._window_trust("/") == (Trust.MODEL, "theirs")      # a line that reads everything may read it too
-    w.skills.switch("theirs", False, "user")
-    assert w.ck._window_trust("/") == (Trust.KEYBOARD, "")
+    assert w.skills.skills()["gui-app"].trust == Trust.KEYBOARD and w.skills.skills()["theirs"].trust == Trust.MODEL      # (a read takes it from the file: tests/test_os_files.py)
+    switch(w.skills, "theirs", False)
+    assert w.skills.skills(only_on=False)["theirs"].trust == Trust.MODEL      # off or on, its files are there to read: the trust stays with them
 
 
-def test_skills_are_a_layer_like_the_others_and_complete_by_name(world):
+def test_skills_are_a_layer_like_the_others_and_explain_names_the_file_that_undoes_an_off(world):
     w = world(reply(say="ok"))
-    w.ck.submit(":skill off gui-app")
+    switch(w.skills, "gui-app", False)
     w.ck.submit(":layers")
     assert any(line.split()[0] == "skills" for line in texts(w.ck)[-1].splitlines())
     w.ck.submit(":explain skills")
-    assert "skill gui-app off" in texts(w.ck)[-1] and ":skill on gui-app" in texts(w.ck)[-1]
-    assert w.ck.complete(":skill g") == ["gui-app"] and w.ck.complete(":skill o") == ["off", "on"] and w.ck.complete(":ski") == [":skill"]
-    assert w.ck.complete(":skill off ") == sorted(w.skills.skills(only_on=False))
+    assert "skill gui-app off" in texts(w.ck)[-1] and "rm /skills/gui-app/off" in texts(w.ck)[-1]
     layers = prompt_of(w, "what is the weather").split("\n\n")[0]
     assert layers.startswith("Layers of this system") and "skills.tmk" not in layers and "\nskills:" not in layers      # the layer lines leave it out, as they do ui and style

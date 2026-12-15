@@ -98,7 +98,7 @@ def test_the_bar_is_todays_plus_apps_and_follows_ui_tmk_live_and_a_key_opens_foc
     async def go():
         async with desktop(w) as (app, pilot):
             assert [k.key for k in app.query(tui.Key)] == ["f1", "f2", "f3", "f4", "f5", "f6", "f10"]
-            w.desk.configure({"keys": {"f7": "app:calc", "f2": "none"}}, "user")
+            w.desk.ui.configure({"keys": {"f7": "app:calc", "f2": "none"}}, "user"); w.desk.sync()
             await until(pilot, lambda: [k.key for k in app.query(tui.Key)] == ["f1", "f3", "f4", "f5", "f6", "f7", "f10"], "the new bar")
             assert next(k for k in app.query(tui.Key) if k.key == "f7").name == "app:calc"
             await pilot.press("f2")                                   # unbound now: nothing opens
@@ -400,10 +400,10 @@ def test_layout_side_sets_the_side_column_and_layout_panes_dock_in_it(world):
     async def go():
         async with desktop(w) as (app, pilot):
             main = app.query_one("#main").size.width
-            w.desk.configure({"layout": {"side": 40, "panes": ["telemetry"]}}, "user")
+            w.desk.ui.configure({"layout": {"side": 40, "panes": ["telemetry"]}}, "user"); w.desk.sync()
             await until(pilot, lambda: pane(app, "telemetry").docked and app.query_one("#side").region.width == round(main * 0.4), "the dock")
             assert pane(app, "telemetry").parent is app.query_one("#dock") and not pane(app, "calc").docked
-            w.desk.configure({"layout": {"panes": None}}, "user")
+            w.desk.ui.configure({"layout": {"panes": None}}, "user"); w.desk.sync()
             await until(pilot, lambda: not pane(app, "telemetry").docked, "the window floats again")
     run(go())
 
@@ -415,12 +415,12 @@ def test_a_theme_and_a_density_of_style_tmk_recolour_the_terminal_live(world):
     async def go():
         async with desktop(w) as (app, pilot):
             assert app.ansi_color is True
-            w.desk.restyle(parse_setting("theme", "nord"), "user")
+            w.restyle(parse_setting("theme", "nord"))
             await until(pilot, lambda: app.ansi_color is False, "the theme")
             bg = app.screen.styles.background.hex
-            w.desk.restyle(parse_setting("theme", "paper"), "user")
+            w.restyle(parse_setting("theme", "paper"))
             await until(pilot, lambda: app.screen.styles.background.hex != bg, "the light theme")
-            w.desk.restyle({"density": "compact", "window": {"buttons": "left"}}, "user")
+            w.restyle({"density": "compact", "window": {"buttons": "left"}})
             await until(pilot, lambda: app.screen.has_class("-d-compact") and pane(app, "calc").hits[0][0] == 3, "the density and the marks")
     run(go())
 
@@ -537,7 +537,7 @@ def test_a_window_that_goes_during_a_title_drag_does_not_keep_the_mouse(world, h
                 w.desk.close("calc")
                 await until(pilot, lambda: calc.wid not in app.desk.panes, "the close")
             elif how == "docked by the layout":
-                w.desk.configure({"layout": {"panes": ["calc"]}}, "user")
+                w.desk.ui.configure({"layout": {"panes": ["calc"]}}, "user"); w.desk.sync()
                 await until(pilot, lambda: calc.wid not in app.desk.panes or app.desk.panes[calc.wid] is not calc, "the dock")
             elif how == "closed by its key":
                 await pilot.press("ctrl+w")
@@ -769,9 +769,9 @@ def test_a_window_that_docks_and_floats_again_keeps_its_focus_and_its_wanted_pla
             before = calc.region
             calc.focus()
             await settle(pilot, 0.05)
-            w.desk.configure({"layout": {"panes": ["calc"]}}, "user")
+            w.desk.ui.configure({"layout": {"panes": ["calc"]}}, "user"); w.desk.sync()
             await until(pilot, lambda: pane(app, "calc").docked and app.desk.has_focus(pane(app, "calc")), "the dock, with the focus")
-            w.desk.configure({"layout": {"panes": None}}, "user")
+            w.desk.ui.configure({"layout": {"panes": None}}, "user"); w.desk.sync()
             await until(pilot, lambda: not pane(app, "calc").docked and app.desk.has_focus(pane(app, "calc")), "the window floats again, with the focus")
             await until(pilot, lambda: pane(app, "calc").region == before, "the place it had")
     run(go())
@@ -785,12 +785,12 @@ def test_docking_another_app_leaves_the_focus_where_it_was(world):
         async with desktop(w) as (app, pilot):
             pane(app, "calc").focus()
             await until(pilot, lambda: app.desk.has_focus(pane(app, "calc")), "the calculator's focus")
-            w.desk.configure({"layout": {"panes": ["telemetry"]}}, "user")
+            w.desk.ui.configure({"layout": {"panes": ["telemetry"]}}, "user"); w.desk.sync()
             await until(pilot, lambda: pane(app, "telemetry").docked, "the dock")
             await settle(pilot, 0.1)
             assert app.desk.has_focus(pane(app, "calc")) and not app.desk.has_focus(pane(app, "telemetry"))
             app.query_one(tui.Prompt).focus()
-            w.desk.configure({"layout": {"panes": None}}, "user")
+            w.desk.ui.configure({"layout": {"panes": None}}, "user"); w.desk.sync()
             await until(pilot, lambda: not pane(app, "telemetry").docked, "the window floats again")
             await settle(pilot, 0.1)
             assert app.focused is app.query_one(tui.Prompt)
@@ -807,7 +807,7 @@ def test_layout_side_changed_while_a_panel_is_open_keeps_the_windows_off_the_pan
             await until(pilot, lambda: app.panel == "stats", "the panel")
             calc = pane(app, "calc")
             app.desk.act(calc, "max")
-            w.desk.configure({"layout": {"side": 55}}, "user")
+            w.desk.ui.configure({"layout": {"side": 55}}, "user"); w.desk.sync()
             main = app.query_one("#main").size.width
             await until(pilot, lambda: app.query_one("#side").region.width == round(main * 0.55), "the wider column")
             await until(pilot, lambda: calc.region.x + calc.region.width <= app.query_one("#side").region.x, "the window clear of the panel")
@@ -874,9 +874,9 @@ def test_in_the_terminals_own_colours_a_tile_is_a_bordered_box_and_on_a_palette_
             tile().focus()
             await settle(pilot, 0.1)
             assert tile().styles.border.top[0] == "heavy" and "reverse" in str(tile().styles.text_style)           # the one with the focus is filled
-            w.desk.restyle(parse_setting("theme", "nord"), "user")
+            w.restyle(parse_setting("theme", "nord"))
             await until(pilot, lambda: app.ansi_color is False and tile().region.height == 1 and not tile().styles.border.top[0], "the palette's tiles")
-            w.desk.restyle(parse_setting("theme", "auto"), "user")
+            w.restyle(parse_setting("theme", "auto"))
             await until(pilot, lambda: app.ansi_color is True and tile().region.height == 3, "the plain tiles again")
     run(go())
 
@@ -1350,7 +1350,7 @@ def test_flat_buttons_have_their_own_width_from_the_left_wrap_and_show_focus_hov
 
     async def go():
         async with desktop(w, size=(100, 30)) as (app, pilot):
-            w.desk.restyle(parse_setting("theme", "nord"), "user")      # a palette: a boxed tile is a filled row
+            w.restyle(parse_setting("theme", "nord"))      # a palette: a boxed tile is a filled row
             await until(pilot, lambda: app.ansi_color is False, "the palette")
             p = pane(app, "bar")
             open_, rename, delete, longer = (tile_of(p, n) for n in ("Open", "Rename", "Delete", "A longer one"))
@@ -1488,7 +1488,7 @@ def test_every_kind_of_buttons_block_shows_its_labels_in_both_looks_in_a_roomy_a
     async def go():
         async with desktop(w, size=(120, 70) if room == "roomy" else (120, 12)) as (app, pilot):
             if look == "palette":
-                w.desk.restyle(parse_setting("theme", "nord"), "user")
+                w.restyle(parse_setting("theme", "nord"))
                 await until(pilot, lambda: app.ansi_color is False, "the palette")
             p = pane(app, "kinds")
             if room == "roomy":
@@ -1565,7 +1565,7 @@ def test_a_list_with_nothing_selected_draws_no_cursor_until_it_has_the_focus_and
 
     async def go():
         async with desktop(w, size=(80, 30)) as (app, pilot):
-            w.desk.restyle(parse_setting("theme", "nord"), "user")
+            w.restyle(parse_setting("theme", "nord"))
             await until(pilot, lambda: app.ansi_color is False, "the theme")
             await settle(pilot, 0.1)
             accent = tui.panels.Paint(app.ink).ink["accent"].lower()
@@ -1647,7 +1647,7 @@ def test_buttons_are_the_tallest_with_which_the_window_does_not_scroll(world, lo
     async def go():
         async with desktop(w, size=(120, 70)) as (app, pilot):
             if look == "palette":
-                w.desk.restyle(parse_setting("theme", "nord"), "user")
+                w.restyle(parse_setting("theme", "nord"))
                 await until(pilot, lambda: app.ansi_color is False, "the palette")
             p = pane(app, "board")
             body, tiles = p.grid.parent, next(x for x in p.widgets.values() if isinstance(x, tui_blocks.Tiles))
