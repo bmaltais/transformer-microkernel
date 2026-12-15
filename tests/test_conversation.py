@@ -112,7 +112,7 @@ def test_a_timeout_kills_the_process_and_is_no_refusal(fake):
     c = talk(fake.brain(timeout=1))
     ask(c, "hello")
     first = fake.starts()[0]["pid"]
-    with pytest.raises(BrainError, match=r"^transport: claude: timed out after 1s"):
+    with pytest.raises(BrainError, match=r"^transport: claude: timed out, silent for 1 s"):
         ask(c, "SLEEP")
     gone(first)
     gone(fake.child())

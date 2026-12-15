@@ -355,9 +355,10 @@ def test_the_deadline_in_the_middle_of_a_stream_is_a_transport_timeout(server):
 
 @pytest.mark.parametrize("chunked", [False, True], ids=["http10", "http11-chunked"])
 @pytest.mark.parametrize("how", ["cancel", "timeout", "timeout-while-it-talks"])
-def test_cancel_and_the_deadline_cut_the_connection_and_the_server_sees_it(server, chunked, how):
+def test_cancel_and_the_deadline_cut_the_connection_and_the_server_sees_it(server, chunked, how, monkeypatch):
     """HTTP/1.0 and `Connection: close` answers make http.client forget `conn.sock` after the headers: the brain shuts down the socket it connected.
-    The last case never goes quiet, so the socket's own timeout never fires: only the deadline ends it."""
+    The last case never goes quiet, so the socket's own timeout never fires and the silence limit never runs out: only the cap on one answer ends it."""
+    monkeypatch.setattr(brains, "MAX_ANSWER", 1.0)
     server.chunked, server.reply = chunked, lambda body: (200, [*sse("half", done=False), *(PING if how.endswith("talks") else [CUT])])
     sink, started = Sink(), time.monotonic()
     with pytest.raises(Cancelled if how == "cancel" else BrainError) as e:
@@ -393,7 +394,8 @@ def test_a_finished_answer_stands_when_the_connection_breaks_before_done(server)
 
 
 @pytest.mark.parametrize("chunked", [False, True], ids=["http10", "http11-chunked"])
-def test_a_finish_reason_on_every_chunk_is_no_proof_of_a_whole_answer(server, chunked):
+def test_a_finish_reason_on_every_chunk_is_no_proof_of_a_whole_answer(server, chunked, monkeypatch):
+    monkeypatch.setattr(brains, "MAX_ANSWER", 0.6)    # the pings after it are signs of life: the cap on one answer ends it
     part = lambda text: {"choices": [{"delta": {"content": text}, "finish_reason": "stop"}]}
     server.chunked, server.reply = chunked, lambda body: (200, [*sse(part("half "), part("an "), done=False), *PING])
     with pytest.raises(BrainError, match="timed out"):
@@ -452,17 +454,18 @@ def test_the_key_is_replaced_before_an_error_text_is_cut(server, monkeypatch):
     assert "kkkk" not in str(e.value) and "y" * 180 + "***" in str(e.value)
 
 
-def test_a_refusal_of_stream_is_remembered_only_when_the_plain_request_worked_and_shares_the_deadline(server):
+def test_a_refusal_of_stream_is_remembered_only_when_the_plain_request_worked_and_shares_the_cap(server, monkeypatch):
     server.reply = lambda body: (400, {"error": "no"}) if body["stream"] else (500, {"error": "down"})
     b = brain(server)
     with pytest.raises(BrainError, match="HTTP 500"):
         b.ask(SYSTEM, "q", on_event=Sink())
     assert b.sse                                                    # the server was down, not unable to stream
     server.hold = 0.8
+    monkeypatch.setattr(brains, "MAX_ANSWER", 1.0)
     b = brain(server, timeout=1)
     server.reply = lambda body: (400, {"error": "no"}) if body["stream"] else (200, {"choices": [{"message": {"content": "late"}}]})
     started = time.monotonic()
-    with pytest.raises(BrainError, match="timed out"):             # 0.8 s for the first request leaves 0.2 s of the one second for the retry
+    with pytest.raises(BrainError, match="over the 1 s limit"):    # 0.8 s for the first request leaves 0.2 s of the one second for the retry (each is silent for less than the timeout)
         b.ask(SYSTEM, "q", on_event=Sink())
     assert time.monotonic() - started < 1.6 and b.sse
 
