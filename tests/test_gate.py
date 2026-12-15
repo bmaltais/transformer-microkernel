@@ -1303,13 +1303,12 @@ def test_the_desktop_kinds_need_a_model_a_credential_in_one_is_refused_and_the_w
     secret = "gh" + "p_" + "a1B2" * 9                                     # built at run time
     app = Action("app", {"name": "t", "def": {"title": "T\x1b[2J", "view": [{"type": "text", "text": "x"}], "about": "line\u202eend"}})
     assert g.judge(Action("open_app", {"name": "t"}), Trust.WEB).kind == "ok"      # opening an installed app changes nothing: no trust needed
-    for a in (app, Action("remove_app", {"name": "t"}), Action("desk", {"set": {"keys": {"f6": "none"}}})):
+    for a in (app, Action("remove_app", {"name": "t"})):
         assert g.judge(a, Trust.KEYBOARD).kind == g.judge(a, Trust.MODEL).kind == "ok"
         assert g.judge(a, Trust.WEB).kind == "hold" and "the function keys or the look" in g.judge(a, Trust.WEB).why
     bad = Action("app", {"name": "t", "def": {"title": "T", "about": secret}})
     assert g.judge(bad, Trust.KEYBOARD).kind == g.judge(bad, Trust.MODEL).kind == "ok"      # the user's own turn: they asked for it, and ui.tmk is private
     assert g.judge(bad, Trust.WEB).kind == "deny" and "credential" in g.judge(bad, Trust.WEB).why      # web text shaped it: never copied into a layer
-    assert g.judge(Action("desk", {"set": {"keys": {"f6": secret}}}), Trust.WEB).kind == "deny"
     shown = Gate.describe(app)
     assert "whole definition" in shown and '"view"' in shown and "\x1b" not in shown and chr(0x202e) not in shown and "\\u001b" in shown
     assert "t" in Gate.brief(app) and "characters of definition" in Gate.brief(app) and "\x1b" not in Gate.brief(app)

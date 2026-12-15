@@ -224,14 +224,12 @@ def prompt_of(w, line):
     return w.ck.router.brains[0].calls[-1][1]
 
 
-def test_a_read_of_skills_takes_the_trust_of_the_skill_and_a_user_s_skill_is_not_web_text(world):
+def test_the_trust_of_a_skill_is_its_makers_and_a_users_skill_is_not_web_text(world):
     w = world()
     put(w.skills, "theirs", own(by="brain:b"))
-    assert w.ck._window_trust("/skills/gui-app/skill.md") == (Trust.KEYBOARD, "")
-    assert w.ck._window_trust("/skills/theirs/skill.md") == (Trust.MODEL, "theirs") and w.ck._window_trust("/skills") == (Trust.MODEL, "theirs")
-    assert w.ck._window_trust("/") == (Trust.MODEL, "theirs")      # a line that reads everything may read it too
+    assert w.skills.skills()["gui-app"].trust == Trust.KEYBOARD and w.skills.skills()["theirs"].trust == Trust.MODEL      # (a read takes it from the file: tests/test_os_files.py)
     switch(w.skills, "theirs", False)
-    assert w.ck._window_trust("/skills/theirs/skill.md") == (Trust.MODEL, "theirs")      # off or on, its files are there to read: the trust stays with them
+    assert w.skills.skills(only_on=False)["theirs"].trust == Trust.MODEL      # off or on, its files are there to read: the trust stays with them
 
 
 def test_skills_are_a_layer_like_the_others_and_explain_names_the_file_that_undoes_an_off(world):

@@ -68,6 +68,11 @@ def world(tmp_path):
         w.ck.close()
 
 
+def sys_ui(vfs, see, source, note, known=frozenset, definition=lambda name: ("", None), desk=None):
+    """The folder /sys/ui as these tests need it: no file of an app made to be written."""
+    return uifiles.mount(vfs, see, source, note, known, definition, desk, {}, lambda: True)
+
+
 def tokens(*texts):
     return sum(len(t) for t in texts) // 3
 
@@ -120,7 +125,7 @@ def test_the_files_are_read_through_the_kernels_calls_for_the_windows_that_may_b
     assert wait_for(lambda: w.desk.seen("pad")[0] and w.desk.seen("other")[0])
     seeing = {"pad"}
     v = V.VFS(None, None)
-    v.mount("/sys/ui", uifiles.mount(v, lambda: frozenset(seeing), w.desk.seen, lambda low, name: None))
+    v.mount("/sys/ui", sys_ui(v, lambda: frozenset(seeing), w.desk.seen, lambda low, name: None))
     k = K(v)
     node, size = k.open("/sys/ui/pad/layout", 0)
     text = k.get(node, 0, size).decode()
@@ -140,7 +145,7 @@ def test_a_file_is_made_once_for_each_open_so_its_size_and_every_chunk_come_from
         reads.append(name)
         return None, {"blocks": [{"id": 0, "type": "text", "text": "ab" * len(reads)}], "error": None}, Trust.KEYBOARD      # a window that changes at every look
     v = V.VFS(None, None)
-    v.mount("/sys/ui", uifiles.mount(v, lambda: frozenset({"pad"}), source, lambda low, name: None))
+    v.mount("/sys/ui", sys_ui(v, lambda: frozenset({"pad"}), source, lambda low, name: None))
     k = K(v)
     node, size = k.open("/sys/ui/pad/screen", 0)
     assert k.get(node, 0, 4) + k.get(node, 4, 99) == b"ab" * (size // 2)      # the listing of the folder looks too: only the one text of this open is read
@@ -149,7 +154,7 @@ def test_a_file_is_made_once_for_each_open_so_its_size_and_every_chunk_come_from
 
 def test_a_folder_that_holds_a_mount_cannot_be_moved_replaced_or_removed_so_the_mount_has_one_path():
     v = V.VFS(None, None)
-    v.mount("/sys/ui", uifiles.mount(v, lambda: frozenset(), lambda n: (None, None, None), lambda low, name: None))
+    v.mount("/sys/ui", sys_ui(v, lambda: frozenset(), lambda n: (None, None, None), lambda low, name: None))
     k = K(v)
     k.mkdir("/spare")
     assert k.rename("/sys", "/old") < 0 and k.rename("/sys", "/spare") < 0 and k.rename("/sys/ui", "/old") < 0 and k.unlink("/sys") < 0 and k.unlink("/sys/ui") < 0
@@ -158,7 +163,7 @@ def test_a_folder_that_holds_a_mount_cannot_be_moved_replaced_or_removed_so_the_
 
 def test_a_window_file_made_in_a_line_that_is_rolled_back_is_made_again_and_never_shows_the_text_of_another_file():
     v = V.VFS(None, None)
-    v.mount("/sys/ui", uifiles.mount(v, lambda: frozenset({"pad"}), lambda n: (None, {"blocks": [{"id": 0, "type": "text", "text": "window text"}], "error": None}, Trust.KEYBOARD),
+    v.mount("/sys/ui", sys_ui(v, lambda: frozenset({"pad"}), lambda n: (None, {"blocks": [{"id": 0, "type": "text", "text": "window text"}], "error": None}, Trust.KEYBOARD),
                                      lambda low, name: None))
     k = K(v)
     v.begin()
@@ -279,7 +284,7 @@ PAD = {**tiny("Pad"), "view": [{"type": "text", "text": WORDS}]}
 def with_files(w):
     """The mount on a test VFS, read as the kernel reads: `read(path)` is the text of the file, or None when it is not there."""
     v = V.VFS(None, None)
-    v.mount("/sys/ui", uifiles.mount(v, w.ck._seeing, lambda name: w.desk.seen(name), w.ck._window_note, lambda: w.ck._seeing(True), w.ck._definition, w.ck._desk_file))
+    v.mount("/sys/ui", sys_ui(v, w.ck._seeing, lambda name: w.desk.seen(name), w.ck._window_note, lambda: w.ck._seeing(True), w.ck._definition, w.ck._desk_file))
     v.mount("/sys/cmd", uifiles.sources(v, w.ck._command_sources))
     k = K(v)
     w.ck.gate.windows = w.ck._window_trust

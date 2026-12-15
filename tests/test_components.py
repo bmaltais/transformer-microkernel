@@ -232,14 +232,12 @@ def test_components_are_a_layer_like_the_others_and_explain_names_the_file_that_
     assert layers.startswith("Layers of this system") and "components.tmk" not in layers and "\ncomponents:" not in layers      # the layer lines leave it out, as they do ui and style
 
 
-def test_a_read_of_components_takes_the_trust_of_the_element_and_the_shipped_ones_are_not_web_text(world):
+def test_the_trust_of_an_element_is_its_makers_and_the_shipped_ones_are_not_web_text(world):
     w = world()
     put(w.components, "theirs", own(by="brain:b"))
-    assert w.ck._window_trust("/components/switch/element.css") == (Trust.KEYBOARD, "")
-    assert w.ck._window_trust("/components/theirs/element.css") == (Trust.MODEL, "theirs") and w.ck._window_trust("/components") == (Trust.MODEL, "theirs")
-    assert w.ck._window_trust("/")[0] == Trust.MODEL      # (the gui-app skill lists their element, so it is MODEL too)
+    assert w.components.elements()["switch"].trust == Trust.KEYBOARD and w.components.elements()["theirs"].trust == Trust.MODEL      # (a read takes it from the file: tests/test_os_files.py)
     switch(w.components, "theirs", False)
-    assert w.ck._window_trust("/components/theirs/element.css") == (Trust.MODEL, "theirs")      # off or on, its files are there to read: the trust stays with them
+    assert w.components.elements(only_on=False)["theirs"].trust == Trust.MODEL      # off or on, its files are there to read: the trust stays with them
 
 
 def test_the_gui_app_skill_lists_the_elements_that_are_on_from_the_layer_and_nowhere_else(world):
@@ -257,10 +255,9 @@ def test_the_gui_app_skill_lists_the_elements_that_are_on_from_the_layer_and_now
 def test_a_skill_filled_with_the_element_of_a_brain_is_worth_no_more_than_that_brain_in_the_prompt_and_a_read(world):
     w = world(reply(say="ok"))
     gui = lambda: w.ck._skills_on()["gui-app"]
-    assert gui().trust == Trust.KEYBOARD and w.ck._window_trust("/skills/gui-app/skill.md") == (Trust.KEYBOARD, "")      # the user's elements and tmk's: as before
+    assert gui().trust == Trust.KEYBOARD      # the user's elements and tmk's: as before
     put(w.components, "stars", own("five stars, <tmk-stars></tmk-stars>", "tmk-stars{color:red}", by="brain:x"), by="brain:x")
     assert gui().trust == Trust.MODEL and "- stars: five stars" in gui().text and S.shipped()["gui-app"].trust == Trust.KEYBOARD
-    assert w.ck._window_trust("/skills/gui-app/skill.md") == (Trust.MODEL, "gui-app")      # `cat`
     text, low, _ = w.ck._compose("make me an app to track my habits", (), (), "", None, [], [], [], Trust.KEYBOARD, frozenset())      # the prompt
     assert "- stars: five stars" in text and low == Trust.MODEL
     switch(w.components, "stars", False)      # the element is off: nothing of it is in the skill, and the skill is the user's again

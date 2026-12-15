@@ -366,12 +366,12 @@ class _Dir(Node):
         return sorted(((n, k) for n in self.list() if (k := self.lookup(n)) and k.id > after), key=lambda p: p[1].id)
 
 
-def mount(vfs, see, source, note, known=frozenset, definition=None, desk=None, box=None, live=lambda: True):
+def mount(vfs, see, source, note, known, definition, desk, box, live):
     """The folder /sys/ui for `vfs`: `see()` the names of the windows that may be read, `source(name)` the (report, frame, trust) of an open window, `note(trust, name)`
     called when a file gives its text to a reader, `known()` the installed apps (one that is not open has the files too, saying how to open it), `definition(name)`
     the (text, trust) of its `definition`. `desk()` is None while no line may read the file `desktop`: then there is no such file, and an app of that name is not shown (`DESKTOP` is the file's);
     else a function that gives its (text, trust, app) as `desktop(...)` has them, called when the file is read. `box` takes what a line writes to a `definition` (`Place`), and `live` says it may."""
-    place = Place("/sys/ui", lambda: [f"{n}/definition" for n in known()] * bool(definition), lambda rel: definition(rel.partition("/")[0]), note, {} if box is None else box, live)
+    place = Place("/sys/ui", lambda: [f"{n}/definition" for n in known()], lambda rel: definition(rel.partition("/")[0]), note, box, live)
 
     def block_ids(name):
         frame = source(name)[1]
@@ -386,7 +386,7 @@ def mount(vfs, see, source, note, known=frozenset, definition=None, desk=None, b
                 return (layout(report, frame) if file == "layout" else screen(frame, int(file[7:]) if file != "screen" else None, report) or ""), trust
             return _Leaf(vfs, place, f"{name}/definition") if file == "definition" else _File(vfs, make, lambda low: note(low, name))
 
-        base = ["layout", "screen", *["definition"] * bool(definition)]
+        base = ["layout", "screen", "definition"]
         return _Dir(vfs, lambda: [*base, *(f"screen.{i}" for i in block_ids(name))] if name in see() else base if name in known() else [], kid)
 
     def desktop_file():

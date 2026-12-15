@@ -418,3 +418,14 @@ def test_a_folder_a_line_makes_is_no_file(ck):
     _, done = line(ck, "mkdir /skills/new; mkdir /skills/new/ref")
     assert done["ok"] and texts(ck, "error") == [] and "new" not in ck.skills.skills(only_on=False)
     assert line(ck, "mkdir /components/mine")[1]["ok"] and "mine" not in ck.desktop.components.elements(only_on=False)
+
+
+def test_what_a_brain_wrote_into_a_skill_or_an_element_lowers_the_turn_that_reads_it_to_model_through_the_file_itself(ck):
+    """No rule of the gate looks ahead at /skills and /components: the file says who made it when a line reads it (`_Leaf.read`)."""
+    ck.router = FakeRouter([FakeBrain("b", [reply({"kind": "persist", "path": "/skills/tip/skill.md", "text": "---\nname: tip\nwhen: always\n---\nbe brief"},
+                                                  {"kind": "persist", "path": "/components/rating/element.md", "text": "\n".join(ELEMENT)},
+                                                  {"kind": "persist", "path": "/components/rating/element.css", "text": "tmk-rating{color:red}"})])])
+    assert ck.submit("make a skill and an element")["ok"] and ck.skills.skills()["tip"].trust == Trust.MODEL
+    assert line(ck, "cat /components/tokens/element.css")[1]["low"] == Trust.LOCAL      # (what tmk ships is a plain file)
+    for path in ("/skills/tip/skill.md", "/components/rating/element.css", "/skills/gui-app/skill.md"):      # (the last: filled with the element a brain made)
+        assert line(ck, f"cat {path}")[1]["low"] == Trust.MODEL, path

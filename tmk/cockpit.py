@@ -2175,20 +2175,20 @@ class Cockpit:
             return []
         return ["Layers of this system, bottom to top:\n" + "\n".join(f"{i.name}: {i.manifest.summary if i.manifest else i.note}" for i in infos)]
 
-    def _skills_on(self, only_on=True):
-        """{name: Skill} of the skills that are on (or all); {} in a bare cockpit. A prompt without skills beats no prompt. The place of the elements in a skill (`complib.MARKER`) is
+    def _skills_on(self):
+        """{name: Skill} of the skills that are on; {} in a bare cockpit. A prompt without skills beats no prompt. The place of the elements in a skill (`complib.MARKER`) is
         filled with the elements that are on: the one list of them is the layer's."""
         try:
-            on = self.skills.skills(only_on) if self.skills is not None else {}
+            on = self.skills.skills() if self.skills is not None else {}
             elements = self._elements_on()
             return {n: complib.fill_skill(s, elements) for n, s in on.items()}
         except Exception:   # noqa: BLE001
             return {}
 
-    def _elements_on(self, only_on=True):
-        """{name: Element} of the elements of the look that are on (or all); {} in a bare cockpit."""
+    def _elements_on(self):
+        """{name: Element} of the elements of the look that are on; {} in a bare cockpit."""
         try:
-            return self.desktop.components.elements(only_on) if self.desktop is not None else {}
+            return self.desktop.components.elements() if self.desktop is not None else {}
         except Exception:   # noqa: BLE001
             return {}
 
@@ -2200,11 +2200,6 @@ class Cockpit:
     def _skills_for(self, text):
         """The skills that are on whose words the typed request has (`skilllib.needed`): chosen on this machine, with no brain."""
         return skilllib.needed(text, self._skills_on().values())
-
-    @staticmethod
-    def _lowest(items, names):
-        """(the lowest trust of the skills or elements (`items`, by name) that a read shows, its name): the user's and tmk's own are not web text, a brain's are MODEL."""
-        return min(((o.trust, n) for n, o in items.items() if o.trust < Trust.KEYBOARD and (not names or n in names)), default=(Trust.KEYBOARD, ""))
 
     def _named_tools(self, line, turns, had, earlier=True):
         """The grown commands (of `had`) this line names, else (`earlier`) those the newest typed line of `turns` names (it may be a reply like "yes, that
@@ -2791,8 +2786,6 @@ class Cockpit:
     def _window_trust(self, path):
         """(the lowest trust of the windows a read of `path` shows, its name): web text in a window lowers the turn that reads it like a web file."""
         parts = path.strip("/").split("/")
-        if parts[:1] in (["skills"], ["components"]):
-            return self._lowest(self._skills_on(False) if parts[0] == "skills" else self._elements_on(False), parts[1:2])
         if parts[:2] != ["sys", "ui"] and parts not in ([""], ["sys"]):
             return Trust.KEYBOARD, ""
         if parts[:3] == ["sys", "ui", uifiles.DESKTOP]:
@@ -2801,9 +2794,7 @@ class Cockpit:
         shown = min(((t, n) for n in names & self._seeing() if (t := self.desktop.seen(n)[2]) is not None), default=(Trust.KEYBOARD, ""))      # (WEB is 0)
         if len(parts) < 4 or parts[3] == "definition":      # the definition of an app that web text shaped is web text, whether its window is open or not
             shown = min([shown, *((Trust.WEB, n) for n, e in self.desktop.ui.apps().items() if e.web and (len(parts) < 3 or parts[2] == n))])
-        if len(parts) < 3 or parts[:2] != ["sys", "ui"]:      # (a listing, or a read of everything, may read the desktop file too)
-            shown = min(shown, self._desk_trust())
-        return min(shown, self._lowest(self._skills_on(False), ()), self._lowest(self._elements_on(False), ())) if parts == [""] else shown      # a line that reads everything may read a skill or an element too
+        return min(shown, self._desk_trust()) if len(parts) < 3 or parts[:2] != ["sys", "ui"] else shown      # (a listing, or a read of everything, may read the desktop file too)
 
     def _do_remove_app(self, name):
         return self._ui_change(f"app {name} removed", lambda: self._desk().remove_app(name, self._by()), "remove_app")
