@@ -114,7 +114,7 @@ class Net:
         if self.hosts is not None and not on_allowlist(host, self.hosts):
             raise NetError(f"{host} is not a host the policy allows")
         if allowlist_only and not on_allowlist(host, self.allow):
-            raise NetError(f"{host} is not on the allowlist: only the user can allow it, with :net-allow {host}")
+            raise NetError(f"{host} is not on the allowlist of this request")
         if permit is not None and (why := permit(host)):
             raise NetError(why)
         sock = self._open(host, port, on_allowlist(host, self.lan), left)

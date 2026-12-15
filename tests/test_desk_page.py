@@ -869,17 +869,17 @@ def test_a_question_that_comes_while_the_user_types_approve_is_not_approved_unti
     assert len(w.ck._held) == 1 and "echo B" not in w.rt.calls
 
 
-@pytest.mark.parametrize("word", ["always", "ONCE", "always\x85"])
+@pytest.mark.parametrize("word", ["always", "SESSION", "always\x85"])
 def test_a_word_for_a_question_about_a_host_is_not_taken_for_another_host(live, page, word):
     w, ui = live
     desk_page(page, ui)
-    w.ck._net_q = NA.Question("fetch", ("shown.example",), line="get it")
-    w.ck._ask_user("a brain wants shown.example", ["shown.example"], "shown.example", [("Once", "once"), ("Always", "always"), ("No", "no")])
+    w.ck._net_q = NA.Question(("shown.example",), app="calc")
+    w.ck._ask_user("a brain wants shown.example", ["shown.example"], "shown.example", [("Session", "session"), ("Always", "always"), ("No", "no")])
     page.wait(f"{LOG}.includes('shown.example')", what="the first host")
     back = deaf(ui)
     w.ck._end_question()
-    w.ck._net_q = NA.Question("fetch", ("other.example",), line="get it")
-    w.ck._ask_user("a brain wants other.example", ["other.example"], "other.example", [("Once", "once"), ("Always", "always"), ("No", "no")])
+    w.ck._net_q = NA.Question(("other.example",), app="calc")
+    w.ck._ask_user("a brain wants other.example", ["other.example"], "other.example", [("Session", "session"), ("Always", "always"), ("No", "no")])
     send_line(page, word)
     page.pump(0.5)
     assert w.ck._qid == 2 and w.ck._net_q is not None and w.ck._net_q.hosts == ("other.example",)      # not answered, not dropped

@@ -164,7 +164,7 @@ Every event of a line that ran beside a waiting turn (`input`, `output`, `status
 class Busy(RuntimeError)                               # a turn is already running; its text says more when a turn waits for a brain and the line cannot run beside it
 Cockpit(runtime, router, store, net=None, reflexes=None, memory=None, trace=None, reload=None, evolution=None)
                                                        # collaborators are passed in; tests pass fakes; None = layer off.
-                                                       # `.access` (a NetAccess: :net, :net-allow, the question) is set by open_cockpit; None = `net` alone.
+                                                       # `.access` (a NetAccess: :net, :net-allow, an app's hosts question, the hosts of an own request) is set by open_cockpit; None = `net` alone.
                                                        # Sleep needs trace and reload (a fresh (Reflexes, Memory) read from the files)
 open_cockpit(opts) -> Cockpit                          # builds the real ones from run.py options
 .subscribe(fn) -> unsubscribe                          # fn(event), called from the turn's thread
@@ -580,9 +580,9 @@ request is dropped, a running one stops at once (the cancel event of `Brain.ask`
 stops at its next step. A worker never dies silently: an unexpected failure is a `Reply` with a sentence.
 
 *A fetch* of a request touches no per-turn state of the cockpit. It needs the policy and the URL check of `Gate.judge`, a network that is not closed, a host on what the user allowed for good or for the session
-(`NetAccess.standing_listed`: never a host of a question's `once`, which belongs to the turn running beside this) and the client's own `hosts`; a client that has no `hosts` list (`None`) may fetch from every host the user allowed
+(`NetAccess.standing_listed`: never a host an own request reached `once`, which belongs to the turn running beside this) and the client's own `hosts`; a client that has no `hosts` list (`None`) may fetch from every host the user allowed
 when its request is attended, and from none otherwise; an empty list is no host at all. `Net.fetch(permit=...)` asks all of it again at every redirect hop, read live (a `:net-deny` during a request counts). A refusal tells the brain, and the problem
-of a request that came to nothing tells the user, which line to type (`:net-allow HOST`) or that the app has to name the host in its `hosts` (under `[permissions] hosts`). Nobody is asked about a host.
+of a request that came to nothing tells the user, which line to type (`:net-allow HOST`) or that the app has to name the host in its `hosts` (under `[permissions] hosts`): an app's own request is no act of the user's. Nobody is asked about a host.
 
 *Files.* `attach` holds absolute paths of tmk's own file system, read by `Cockpit._read_attached`: it waits for a running turn to end, not for one that waits for a brain (in slices, so a cancel or a close interrupts it; a request without files waits for
 nothing), then, under the turn lock for the reads only, judges each path like a `cat` of it (the policy's scopes bind even a request at the user's own trust; the labels), reads it with `Runtime.read_file` (at most
@@ -599,12 +599,12 @@ that `standing_listed` takes) and the telemetry's count of brain calls (the serv
 
 ### `net` (tmk/net.py) and `netaccess` (tmk/netaccess.py)
 `--net` is off by default. `Net(allow=(), hosts=None, lan=None)`, `.fetch(url) -> Response(status, type, body, truncated)`, `NetError`. Caps: 256 KB,
-15 s, 3 redirects, GET only. A brain may only fetch hosts on `allow`; a typed `curl` may fetch any public host. Addresses that are not public are
+15 s, 3 redirects, GET only. A brain may only fetch hosts on `allow` (the cockpit adds, for a turn, the hosts of a brain's fetch on the user's own request; see below); a typed `curl` may fetch any public host. Addresses that are not public are
 refused unless the host is on `lan` (the same list as `allow` unless given apart). Both lists and `hosts` (the policy's) are read at every hop.
 
 `NetAccess` (`Cockpit.access`; None in a bare cockpit = `net` alone) is what the user changes while they work: whether the network is on (`closed` after
-`:net off`: nobody is asked anything), the hosts a brain may fetch with where each came from (`--net-allow` flag, `net.tmk`, this session, or one
-question's `once`), and a log. It pushes `allow` and `lan` into the one `Net` after each change. The flag's hosts may reach this machine's own
+`:net off`: nothing is allowed on its own), the hosts a brain may fetch with where each came from (`--net-allow` flag, `net.tmk`, this session, or one
+own request's hosts, for its turn), and a log. It pushes `allow` and `lan` into the one `Net` after each change. The flag's hosts may reach this machine's own
 network; a host added from inside reaches public addresses only unless the user typed `--lan`. `net.tmk` (`PACK`, subtype `net`, mode 0600, no rollback
 slot, a damaged file is deleted: nothing is allowed) holds the saved hosts (64 at most) and the log of their changes (50); its manifest is constant
 text, never a host. An allow that is saved is written first and applied after (a failed write changes nothing); a `:net-deny` whose write fails still takes the host out
@@ -615,15 +615,13 @@ Typed lines (turn lock, never recorded for prompts): `:net` (state, policy limit
 `Gate.host_problem(host)` is the one reading of the policy's hosts for every fetch and every host added: `net = off` and a host outside the
 policy's list (or, for `strict`, the flag's) refuse even the user's own line, and a saved host the policy now refuses is not used.
 
-**The question.** A brain's fetch of a host that is not allowed, in a turn of a line the user typed, with nothing below MODEL trust in the prompt
-or in what ran (so no page, web file, web-marked conversation or app can bring it up), puts the hosts of the answer's unallowed fetches (at most
-4, each URL whole, the host as ASCII) to the user: `once`, `always` or `no`. Nothing of the answer from that fetch on runs. The words are read in
-`Cockpit._line` only for the very next line, with no attachment (`_turn_of` drops the question at any other turn, as it drops a held list).
-`once` asks the brain again with the same line, its attachments and what already ran (no fetch is run from the held list: the brain must read the
-page), with the host allowed until that turn ends, however it ends; `always` saves first. A request of an app to the brain service, a button, a mini-app and
-`:approve` never ask; the failure goes back to the brain with the `:net-allow` line the user would type, and a host allowed `once` is no host of a request. `:app DIR` with `[permissions] hosts`
-asks the same question (`session`, `always`, `no`) after the install.
-A multi-line question still gets the question, and `once` resumes with the whole text.
+**Own requests (the question is gone).** A brain's fetch of a public host that is not on the list runs with no question when the turn is the user's own act (a line they
+typed, or a click in a window web text did not make: trust at least MODEL and no html block) and nothing below MODEL trust shaped it (no page fetched, web file read, web-marked
+conversation or app). `Cockpit._free_hosts` allows the hosts of the answer's fetches together (at most 4, a URL the gate refuses is none of them) before the first one runs, until
+that turn ends (`NetAccess.begin_once` / `end_once`; a request of an app to the brain service does not see them, `standing_listed`), public addresses only. Once a page is read the turn
+is web-shaped: a host the brain picks then is not reached, and the failure goes back to the brain with no line for the user to type; an answer to a question would start a new turn that
+has forgotten the page. A turn nobody began (`:approve`, an idle pass) and a request of an app never get a new host either. A typed `curl` turns the network on for itself; after `:net off` it
+is refused until the user types `:net on`. `:app DIR` with `[permissions] hosts` still asks (`session`, `always`, `no`) after the install: that is an app's question, read as the very next line with no attachment.
 
 ### Reflexes and memory (M4, [#11](https://github.com/bmaltais/transformer-microkernel/issues/11))
 Two optional layers on the host, `tmk/reflex.py` and `tmk/memory.py`, over one associative layer, `tmk/assoc.py`.
@@ -917,7 +915,7 @@ then a `; rm`). `:evolve` counts the requested name as a tool when it judges the
 | | `dev` (default) | `strict` | `offline` |
 |---|---|---|---|
 | a brain writes | anywhere in the ramfs | `/tmp` `/home` `/notes` `/memory` | anywhere in the ramfs |
-| fetches | hosts the user allows (`--net-allow`, `:net-allow`, an answer) for a brain, public hosts (typed) | hosts of `--net-allow` only | none |
+| fetches | hosts the user allows (`--net-allow`, `:net-allow`, an app's answer) and any public host on their own request with no web text in it, for a brain; public hosts (typed) | hosts of `--net-allow` only | none |
 | brains | all | all, 200 calls a day | local ones |
 | remote calls the OS starts by itself (`self_calls`) | 0 | 0 | 0 |
 | grows tools | yes | no | yes |
@@ -940,8 +938,8 @@ when it finds a secret. An import is data: validated, re-encoded, mode 0444, tru
   held while that output is in the recent turns: `rm` the file or `:trust` it.
 - A plain lower-case word in quotes after a label (a tool name after "password") is hidden where it stands but not remembered, so it is not hidden again
   elsewhere; a value of another shape is. `passwd SECRET` typed at a prompt line is not found; `curl -uNAME:SECRET` is.
-- A typed `curl` may carry the URL's own query credential (`?token=`, `&X-Amz-Signature=`): you send it to the site it belongs to. Vendor
-  keys, environment values and placeholders are always refused, and so is every credential in a brain's fetch except paging parameters
+- A typed `curl` carries whatever the user typed in the URL (a token, a vendor key, a phone number): it is their own send, and only the policy's hosts are checked.
+  A brain's fetch refuses every credential in its URL (vendor keys, environment values, placeholders, query tokens) except paging parameters
   (`page_token`, `nextPageToken`).
 - With a full vault (5,000 distinct values) a 256 KB page takes about 1.4 s to scrub, a turn that fetches one about 2 s (see `security.py`).
 - A tool built from web text stays web until it is replaced by one that was not: `:trust` is for files, notes and pins.

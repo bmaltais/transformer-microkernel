@@ -268,8 +268,8 @@ def test_a_host_on_the_allowlist_but_not_on_lan_reaches_public_addresses_only_an
     assert net.fetch(url + "/hello", allowlist_only=True).body == b"hello"
 
 
-def test_the_message_for_a_host_that_is_not_allowed_says_who_can_allow_it_and_how():
-    with pytest.raises(NetError, match=r"only the user can allow it, with :net-allow other\.example"):
+def test_the_message_for_a_host_that_is_not_allowed_names_the_host_and_tells_no_one_to_type_anything():
+    with pytest.raises(NetError, match=r"other\.example is not on the allowlist of this request"):
         Net(allow=("a.example",)).fetch("http://other.example/", allowlist_only=True)
 
 

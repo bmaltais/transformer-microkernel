@@ -52,7 +52,6 @@ DOC_LABELS = "/sys/doc-provenance.json"
 WITHHELD = "[withheld: too many distinct secrets in this session]"
 _ALL = ("/",)
 HELD_EVENT = 14_000     # characters of one event of a held list: the TUI cuts an event at 20,000 and does not say what it hides
-_URL_OWN = PERSONAL | {"query"}      # in the URL the user typed, these are theirs to send: the URL's own `?token=` goes to the site it belongs to
 _WHAT = {"read": "read files", "files": "write or remove files", "code": "build, replace, rename or remove code", "notes": "save a note",
          "fetch": "fetch a page", "show": "draw a UI", "memory": "remember a fact", "policy": "change the policy", "pack": "change a pack",
          "ui": "change the apps, the function keys or the look"}
@@ -309,11 +308,10 @@ class Gate:
         return ""
 
     def url_problem(self, url, typed=False) -> str:
-        """Why a URL may not be fetched (a secret or a placeholder in it, a host or the network the policy forbids), or ''. A URL the user
-        typed is refused for credentials only: a phone number, a card number, an e-mail, an id or the URL's own `?token=` in it is what they
-        chose to send to that site; a vendor key, an environment value and a placeholder are never sent."""
-        kinds = [k for k in self.vault.leaks(without_paging(url)) if not (typed and k in _URL_OWN)]
-        if kinds:
+        """Why a URL may not be fetched (a secret or a placeholder in it, a host or the network the policy forbids), or ''. A URL the user typed is
+        their own send and is checked for the policy's hosts only: what is in it (a key, a token, a phone number) is what they chose to send to that
+        site. A brain's URL never carries a secret out (a vendor key, an environment value or a placeholder in it, whatever the page or the turn)."""
+        if not typed and (kinds := self.vault.leaks(without_paging(url))):
             return f"the URL holds a secret ({', '.join(kinds)}): it stays on this machine"
         return self.host_problem(urlsplit(url if "://" in url else "https://" + url).hostname or "")
 

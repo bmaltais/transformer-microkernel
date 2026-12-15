@@ -12,11 +12,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 pytest.importorskip("textual")
 from test_cockpit import FakeBrain, reply
-from test_net_question import FETCH, W
+from test_net_question import W
 from test_tui import session, until
 
 from tmk import bar, tui
 from tmk import cockpit as C
+from tmk import netaccess as NA
 from tmk.security import Trust
 
 KEYS = {"/": "slash", " ": "space", ".": "full_stop", "_": "underscore", "-": "minus", ";": "semicolon", ",": "comma"}
@@ -135,14 +136,13 @@ def test_a_ghost_from_before_the_question_goes_and_a_late_answer_is_dropped(tmp_
     go(run())
 
 
-def test_a_question_about_a_host_is_no_time_for_a_ghost(tmp_path):
+def test_a_question_about_an_apps_hosts_is_no_time_for_a_ghost(tmp_path):
     async def run():
-        w = asking_world(tmp_path, reply(FETCH, say="checking"), reply(say="Sunny"))
+        w = asking_world(tmp_path, reply(say="Sunny"))
         async with session(w.ck) as (app, pilot):
             await ready(pilot, app)
             p = app.query_one(tui.Prompt)
-            await type_keys(pilot, "weather in Paris")
-            await pilot.press("enter")
+            w.ck._ask_net((NA.Question(("shown.example",), app="calc"), ["the app calc says it needs to fetch from shown.example, which you have not allowed:"]))
             await until(pilot, lambda: w.ck._net_q, "the question about a host")
             await pilot.pause(0.4)
             await type_keys(pilot, "al")

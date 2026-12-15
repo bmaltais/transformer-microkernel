@@ -70,11 +70,10 @@ def test_the_typed_lines_are_parsed():
 
 
 def test_the_question_reads_only_its_exact_words():
-    f, a = NA.Question("fetch", ("x.com",)), NA.Question("app", ("x.com",))
-    assert [f.answer(w) for w in ("once", " ONCE ", "always", "no", "session")] == ["once", "once", "always", "no", None]
-    assert [a.answer(w) for w in ("session", "always", "no", "once")] == ["session", "always", "no", None]
-    for text in ("once please", "yes", "o nce", "once.", "", "once\nonce"):
-        assert f.answer(text) is None
+    a = NA.Question(("x.com",), "calc")
+    assert [a.answer(w) for w in ("session", " SESSION ", "always", "no", "once")] == ["session", "session", "always", "no", None]
+    for text in ("session please", "yes", "o nce", "always.", "", "no\nno"):
+        assert a.answer(text) is None
 
 
 def test_a_question_is_never_asked_about_what_only_the_user_can_open():
@@ -207,7 +206,7 @@ def test_the_bounds(st):
         s.allow([f"s{j}.com" for j in range(i, i + NA.MAX_TYPED)])
     with pytest.raises(ValueError, match="at most"):
         s.allow(["one-more.com"])
-    assert NA.MAX_QUESTION == 4 and NA.MAX_APP_HOSTS == 8
+    assert NA.MAX_FREE == 4 and NA.MAX_APP_HOSTS == 8
 
 
 def test_the_policy_wins_over_a_typed_host(st):
@@ -254,7 +253,8 @@ def test_once_is_for_one_turn_and_never_reaches_the_machines_network(st):
     acc = access(st)
     assert not acc.active
     acc.begin_once(["wttr.in"], "claude")
-    assert acc.active and acc.net.allow == ("wttr.in",) and acc.net.lan == () and not acc.on
+    acc.begin_once(["wttr.in", "b.com"], "claude")      # a second answer of the turn adds to the first
+    assert acc.active and acc.net.allow == ("b.com", "wttr.in") and acc.net.lan == () and not acc.on
     acc.end_once()
     assert not acc.active and acc.net.allow == () and not os.path.exists(path(st))
     acc.end_once()      # twice is nothing
@@ -280,10 +280,10 @@ def test_status_says_what_is_on_where_it_came_from_and_what_changed(st):
     acc.begin_once(["once.com"], "claude")
     text = acc.status()
     for part in ("network: on", "policy: any host may be fetched (dev policy)", "flag.com  --net-allow", "kept.com  kept in net.tmk since", "sess.com  this session",
-                 "lan.com  this session  (may reach this machine's network)", "once.com  this question only", "allowed kept.com  by user, asked by claude"):
+                 "lan.com  this session  (may reach this machine's network)", "once.com  this request only", "allowed kept.com  by user, asked by claude", "allowed once.com  by own request, asked by claude"):
         assert part in text, part
     fresh = access(U.StateDir(os.path.join(st.path, "other")))
-    assert "not on yet" in fresh.status() and "none (a fetch of a host asks you)" in fresh.status()
+    assert "not on yet" in fresh.status() and "none (a brain may reach a new public host on a request of yours)" in fresh.status()
     fresh.set_on(False)
     assert "off for this session" in fresh.status()
     strict = access(U.StateDir(os.path.join(st.path, "s2")), policy=P.STRICT, flag=("only.com",), on=True)

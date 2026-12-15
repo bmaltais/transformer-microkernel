@@ -108,53 +108,25 @@ def weather_brain(*more):
 
 
 # ---- the weather case ----------------------------------------------------------------------------------------------------------------
-def test_the_weather_case_works_by_answering_once_with_no_restart(world):
+def test_the_weather_case_runs_on_a_typed_line_with_no_question_and_the_host_goes_with_the_turn(world):
     brain = weather_brain()
     w = world(brain, trace=True)
     assert w.ck.submit("weather in Paris")["ok"]
-    assert w.rt.calls == ["echo a"] and w.net.calls == []      # nothing from the fetch on ran
-    [question] = w.asked()
-    assert WTTR in question and "host: wttr.in" in question and "once" in question and "always" in question and "no" in question
-    assert w.ck._net_q.hosts == ("wttr.in",) and w.ck._rec is None
-    assert w.ck.submit("once")["ok"]
-    assert w.rt.calls == ["echo a", "echo after"]      # what already ran is not run twice
-    assert w.net.calls == [(WTTR, True, ("wttr.in",))] and texts(w.ck, "say")[-1] == "Sunny"
-    prompt = brain.calls[1][1]
-    assert "Request: weather in Paris" in prompt and "echo a" in prompt and "Already done" in prompt and C.NET_ALLOWED in prompt and "user: once" not in prompt
-    assert w.ck._typed == "weather in Paris" and w.ck._net_q is None      # the naming and the quote rules read the line typed first, not the word
-    assert w.access.names() == () and w.net.allow == () and not w.access.active and not os.path.exists(w.saved_file())      # once is gone with its turn
-    assert w.ck.router.corrections == 0
+    assert w.asked() == [] and w.ck._net_q is None and not any(e["type"] == "ask" for e in w.ck.events())
+    assert w.rt.calls == ["echo a", "echo after"] and texts(w.ck, "say")[-1] == "checking"      # nothing was held back by a question
+    assert w.net.calls == [(WTTR, True, ("wttr.in",))]      # the host was allowed for this turn: public addresses only
+    assert len(brain.calls) == 1 and ":net-allow" not in brain.calls[0][1]
+    assert w.access.names() == () and w.net.allow == () and not w.access.active and not os.path.exists(w.saved_file())      # gone with its turn
     w.ck.close()
-    assert w.trace.records() == []      # neither the turn that asked nor the one that went on is a line of the trace, and "once" is none
 
 
-def test_once_is_taken_back_so_the_next_ask_is_asked_again(world):
-    w = world(weather_brain(reply(FETCH, say="again")))
-    w.ck.submit("weather in Paris")
-    w.ck.submit("once")
-    w.ck.submit(":clear")      # the page that was read is web text in the recent turns: until it is out, a fetch is not asked about (see the web tests)
-    w.ck.submit("weather in Paris please")
-    assert w.ck._net_q is not None and len(w.net.calls) == 1
-
-
-def test_always_keeps_the_host_and_a_new_cockpit_on_the_same_state_dir_fetches_it_with_no_question(world, tmp_path):
-    w = world(weather_brain())
-    w.ck.submit("weather in Paris")
-    assert w.ck.submit("always")["ok"]
-    assert w.net.calls == [(WTTR, True, ("wttr.in",))] and w.access.names() == ("wttr.in",) and os.path.exists(w.saved_file())
-    assert any("kept in net.tmk" in t for t in texts(w.ck))
-    again = W(tmp_path, [FakeBrain("b", [reply(FETCH, say="Sunny")])], state=w.state)
-    assert again.access.on and again.access.active and any("net.tmk holds 1 host" in n for n in again.access.notes)
-    assert again.ck.submit("weather in Paris")["ok"] and again.net.calls == [(WTTR, True, ("wttr.in",))] and again.ck._net_q is None and again.asked() == []
-    again.ck.close()
-
-
-def test_no_changes_nothing_and_the_question_is_gone(world):
-    brain = weather_brain()
+def test_a_typed_request_that_names_the_host_gets_no_question_and_the_next_turn_is_judged_again(world):
+    brain = FakeBrain("b", [reply(FETCH, say="Sunny"), reply(FETCH, say="again")])
     w = world(brain)
-    w.ck.submit("weather in Paris")
-    assert w.ck.submit("no")["ok"] and w.ck._net_q is None and w.nothing_changed() and w.net.calls == [] and len(brain.calls) == 1
-    assert "nothing was allowed" in texts(w.ck)[-1]
+    assert w.ck.submit(f"what does {WTTR} say")["ok"] and w.asked() == [] and w.net.calls == [(WTTR, True, ("wttr.in",))]
+    assert w.access.names() == ()
+    w.ck.submit(":clear")      # the page that was read is web text in the recent turns: a later turn is judged on its own
+    assert w.ck.submit("and again please")["ok"] and len(w.net.calls) == 2 and w.access.names() == ()
 
 
 def test_the_words_are_ordinary_text_without_a_question(world):
@@ -163,32 +135,6 @@ def test_the_words_are_ordinary_text_without_a_question(world):
     for word in ("once", "always"):
         assert w.ck.submit(word)["ok"]
     assert len(brain.calls) == 2 and "Request: once" in brain.calls[0][1] and w.nothing_changed()
-
-
-def test_a_word_that_is_no_answer_drops_the_question_and_is_just_a_line(world):
-    brain = FakeBrain("b", [reply(run("echo a"), FETCH, say="checking"), reply(say="ok"), reply(say="ok")])
-    w = world(brain)
-    w.ck.submit("weather in Paris")
-    assert w.ck.submit("yes please")["ok"]
-    assert any("dropped the question about allowing a host" in t for t in texts(w.ck, "status")) and w.ck._net_q is None and w.net.calls == []
-    assert w.ck.submit("once")["ok"] and w.access.names() == () and "Request: once" in brain.calls[-1][1]
-
-
-def test_an_attachment_is_no_answer(world):
-    from tmk.brains import Attachment
-    brain = FakeBrain("b", [reply(FETCH), reply(say="ok")])
-    w = world(brain)
-    w.ck.submit("weather in Paris")
-    assert w.ck.submit("once", [Attachment("n.txt", "text/plain", b"x")])["ok"]
-    assert w.net.calls == [] and w.access.names() == () and "Request: once" in brain.calls[1][1] and "n.txt" in brain.calls[1][1]      # a line with a file is an ask
-
-
-def test_the_attachments_of_the_first_line_go_with_the_resumed_turn(world):
-    from tmk.brains import Attachment
-    brain = weather_brain()
-    w = world(brain)
-    w.ck.submit("weather for this", [Attachment("city.txt", "text/plain", b"Paris")])
-    assert w.ck.submit("once")["ok"] and "Paris" in brain.calls[1][1] and "city.txt" in brain.calls[1][1]
 
 
 # ---- who may answer: any other turn drops the question -------------------------------------------------------------------------------
@@ -215,27 +161,13 @@ def disturbances():
     return [typed, meta, approve, ui, app_run, app_ask]
 
 
-@pytest.mark.parametrize("disturb", disturbances(), ids=lambda f: f.__name__)
-def test_any_other_turn_drops_the_question_and_the_word_after_it_answers_nothing(world, disturb):
-    brain = FakeBrain("b", [reply(run("echo a"), FETCH, say="checking"), reply(say="x"), reply(say="y"), reply(say="z"), reply(say="z"), reply(say="z")])
-    w = world(brain)
-    w.rt.cmds |= {"dice"}
-    w.rt.grown |= {"dice"}
-    w.ck.submit("weather in Paris")
-    assert w.ck._net_q is not None
-    disturb(w)
-    assert w.ck._net_q is None and w.net.calls == []
-    w.ck.submit("once")
-    assert w.nothing_changed() and w.net.calls == []
-
-
 # ---- once is taken back however the resumed turn ends ----------------------------------------------------------------------------------
-def test_once_is_taken_back_after_a_cancel_and_after_an_exception(world):
-    brain = FakeBrain("b", [reply(FETCH, say="checking"), "BLOCK", reply(FETCH, say="checking"), RuntimeError("boom")])
+def test_the_hosts_of_a_turn_are_taken_back_after_a_cancel_and_after_an_exception(world):
+    more = json.dumps({"say": "checking", "actions": [FETCH], "more": True})
+    brain = FakeBrain("b", [more, "BLOCK", more, RuntimeError("boom")])
     w = world(brain)
-    w.ck.submit("weather in Paris")
     done, out = threading.Event(), []
-    t = threading.Thread(target=lambda: (out.append(w.ck.submit("once")), done.set()))
+    t = threading.Thread(target=lambda: (out.append(w.ck.submit("weather in Paris")), done.set()))
     t.start()
     end = time.monotonic() + 5
     while len(brain.calls) < 2 and time.monotonic() < end:
@@ -244,57 +176,45 @@ def test_once_is_taken_back_after_a_cancel_and_after_an_exception(world):
     w.ck.cancel()
     t.join(5)
     assert out[0]["cancelled"] and w.access.names() == () and w.net.allow == () and not w.access.active
-    w.ck.submit("weather in Paris")
-    out = w.ck.submit("once")
+    out = w.ck.submit("weather in Paris")
     assert not out["ok"] and "boom" in texts(w.ck, "error")[-1] and w.access.names() == () and w.net.allow == ()
 
 
-def test_several_hosts_of_one_answer_are_one_question_and_once_allows_all_of_them(world):
+def test_the_hosts_of_one_answer_are_allowed_together_before_the_first_runs(world):
     urls = ["https://a.example/x", "https://b.example/y?q=1", "https://a.example/z"]
-    brain = FakeBrain("b", [reply(*map(fetch, urls)), reply(*map(fetch, urls), say="done")])
+    brain = FakeBrain("b", [reply(*map(fetch, urls), say="done")])
     w = world(brain)
-    w.ck.submit("get them")
-    [question] = w.asked()
-    assert all(u in question for u in urls) and "hosts: a.example, b.example" in question and w.net.calls == []
-    assert w.ck.submit("once")["ok"] and [c[0] for c in w.net.calls] == urls and all(c[2] == ("a.example", "b.example") for c in w.net.calls)
+    assert w.ck.submit("get them")["ok"] and w.asked() == []
+    assert [c[0] for c in w.net.calls] == urls and all(c[2] == ("a.example", "b.example") for c in w.net.calls)
     assert w.access.names() == ()
 
 
-def test_a_question_has_at_most_four_hosts(world):
-    urls = [f"https://h{i}.example/" for i in range(NA.MAX_QUESTION + 1)]
+def test_an_answer_reaches_at_most_four_new_hosts(world):
+    urls = [f"https://h{i}.example/" for i in range(NA.MAX_FREE + 1)]
     brain = FakeBrain("b", [reply(*map(fetch, urls)), reply(say="ok")])
     w = world(brain)
     w.ck.submit("get them all")
-    assert w.asked() == [] and w.ck._net_q is None and "h0.example is not allowed yet" in brain.calls[1][1]
+    assert [c[0] for c in w.net.calls] == urls[:-1] and w.ck._net_q is None
+    assert "h4.example is not on the user's list" in brain.calls[1][1] and ":net-allow" not in brain.calls[1][1]
 
 
-def test_a_url_with_a_secret_brings_no_question_and_is_not_among_those_asked(world):
+def test_a_url_with_a_secret_is_refused_and_its_host_is_not_allowed(world):
     brain = FakeBrain("b", [reply(fetch(f"https://wttr.in/?k={KEY}")), reply(say="ok")])
     w = world(brain)
     assert w.ck.submit("go")["ok"]
-    assert w.asked() == [] and w.ck._net_q is None and "holds a secret" in brain.calls[1][1] and KEY not in brain.calls[1][1]
+    assert w.net.calls == [] and "holds a secret" in brain.calls[1][1] and KEY not in brain.calls[1][1]
     brain = FakeBrain("b", [reply(fetch("https://good.example/"), fetch(f"https://evil.example/?k={KEY}")), reply(say="ok")])
     w = world(brain)
     w.ck.submit("go")
-    assert w.ck._net_q.hosts == ("good.example",) and "evil.example" not in w.asked()[0] and KEY not in w.asked()[0]
+    assert w.net.calls == [("https://good.example/", True, ("good.example",))] and "holds a secret" in brain.calls[1][1]      # evil.example was never allowed
 
 
-def test_a_look_alike_host_is_shown_as_its_ascii_form(world):
-    brain = FakeBrain("b", [reply(fetch("https://аpple.com/x")), reply(fetch("https://аpple.com/x"), say="ok")])      # a Cyrillic a
+def test_a_look_alike_host_is_allowed_by_its_ascii_form(world):
+    brain = FakeBrain("b", [reply(fetch("https://аpple.com/x")), reply(say="ok")])      # a Cyrillic a
     w = world(brain)
     w.ck.submit("go")
-    [question] = w.asked()
     host = NA.clean_host("аpple.com")[0]
-    assert host.startswith("xn--") and host in question and "а" not in question and w.ck._net_q.hosts == (host,)
-    assert w.ck.submit("once")["ok"] and w.net.calls[0][2] == (host,)      # allowed by its ASCII name, which is the one the fetch compares
-
-
-def test_the_question_names_the_brain_and_shows_what_a_terminal_would_act_on_as_an_escape(world):
-    brain = FakeBrain("b\x1b[2J", [reply(fetch("https://x.example/a" + RLO + "b")), reply(say="ok")])
-    w = world(brain)
-    w.ck.submit("go")
-    [question] = w.asked()
-    assert "\x1b" not in question and RLO not in question and "\\u202e" in question
+    assert host.startswith("xn--") and w.net.calls[0][2] == (host,)      # the name the fetch compares
 
 
 # ---- who may widen: nothing but a typed line -----------------------------------------------------------------------------------------
@@ -307,26 +227,23 @@ def test_no_action_names_a_net_allow_and_a_run_of_it_does_nothing(world):
     assert "unknown" in brain.calls[1][1] or "kind" in brain.calls[1][1]
 
 
-def test_a_ui_button_or_form_cannot_allow_or_answer(world):
-    brain = FakeBrain("b", [reply(run("echo a"), FETCH)] * 6)
+def test_a_ui_button_or_form_cannot_allow_and_the_button_that_asks_a_brain_fetches_as_the_user_did(world):
+    brain = FakeBrain("b", [reply(FETCH, say="Sunny")] * 6)
     w = world(brain)
     w.rt.grown |= {"dice"}
     w.rt.cmds |= {"dice"}
     w.rt.outputs["dice"] = "UI1 " + json.dumps({"title": "x", "blocks": [
         {"type": "button", "label": "A", "on_click": {"run": ":net-allow evil.example --save"}},
         {"type": "button", "label": "B", "on_click": {"run": "once"}},
-        {"type": "button", "label": "C", "on_click": {"ask": "once"}},
+        {"type": "button", "label": "C", "on_click": {"ask": "weather in Paris"}},
         {"type": "form", "fields": [{"name": "w"}], "submit": {"run": "{w}"}}]}) + "\n"
     w.ck.submit("dice")
     ui = [e for e in w.ck.events() if e["type"] == "ui"][-1]["ui"]
-    for block, values in ((0, None), (1, None), (3, {"w": "once"})):
-        w.ck.submit("weather in Paris")      # a new question each time: the click dropped the one before
-        assert w.ck._net_q is not None
+    for block, values in ((0, None), (1, None), (3, {"w": ":net-allow evil.example"})):
         w.ck.ui_event(ui, block, None, values)
-        assert w.ck._net_q is None and w.nothing_changed() and w.net.calls == []
-    w.ck.submit("weather in Paris")
-    w.ck.ui_event(ui, 2)      # the button that asks a brain: it fetches again, and nobody asks the user
-    assert w.ck._net_q is None and w.nothing_changed() and w.net.calls == [] and len(w.asked()) == 4      # the four by typed lines, none by the button
+        assert w.nothing_changed() and w.net.calls == []      # no button or form widens the list
+    w.ck.ui_event(ui, 2)      # a click in a window web text did not make is the user's own act: the brain it asks reaches the host
+    assert w.asked() == [] and w.net.calls == [(WTTR, True, ("wttr.in",))] and w.access.names() == ()
 
 
 def request(w, text, **kw):
@@ -336,36 +253,27 @@ def request(w, text, **kw):
     return got.get(timeout=5)
 
 
-def test_an_app_cannot_allow_a_host_or_answer_and_its_own_fetches_never_ask(world):
-    brain = FakeBrain("b", [reply(FETCH), reply(say="fine"), reply(FETCH, say="x"), reply(say="y"), reply(say="z")])
+def test_an_app_cannot_allow_a_host_and_only_a_click_the_web_did_not_make_reaches_one(world):
+    brain = FakeBrain("b", [reply(FETCH, say="z"), reply(FETCH), reply(FETCH), reply(say="w"), reply(FETCH), reply(say="y")])
     w = world(brain)
     done = w.ck.app_event("run", ":net-allow evil.example --save", Trust.KEYBOARD, "calc")
     assert done["ok"] is False and w.nothing_changed()
-    w.ck.app_event("ask", "get the weather", Trust.KEYBOARD, "calc")
-    assert w.asked() == [] and w.ck._net_q is None and "wttr.in is not allowed yet" in brain.calls[1][1]      # the failure goes back to the brain, no question
-    got = request(w, "weather?")
+    w.ck.app_event("ask", "get the weather", Trust.KEYBOARD, "calc")      # the user's own click on an app of theirs
+    assert w.asked() == [] and w.net.calls == [(WTTR, True, ("wttr.in",))] and w.access.names() == ()
+    w.ck.app_event("ask", "get the weather", Trust.WEB, "calc")      # an app that web text shaped: its click is no act of the user's
+    assert w.net.calls == [(WTTR, True, ("wttr.in",))] and "wttr.in is not on the user's list" in brain.calls[2][1] and w.access.names() == ()
+    got = request(w, "weather?")      # an app's own request to the brain service: the user's standing list only, and it says which line the user types
     assert w.asked() == [] and w.ck._net_q is None and w.nothing_changed() and got.text == "y"
-    assert "wttr.in is not allowed" in brain.calls[3][1] and ":net-allow wttr.in" in brain.calls[3][1]      # the brain is told which line the user types
-
-
-def test_a_request_leaves_the_question_about_a_host_waiting_and_its_say_of_once_answers_nothing(world):
-    brain = FakeBrain("b", [reply(run("echo a"), FETCH), reply(say="once"), reply(FETCH, say="Sunny")])
-    w = world(brain)
-    w.ck.submit("weather in Paris")
-    q = w.ck._net_q
-    assert q is not None
-    got = request(w, "say a word")
-    assert got.text == "once" and w.ck._net_q is q and not w.access.names() and w.net.calls == []      # no turn: the question is still the user's
-    assert w.ck.submit("once")["ok"] and w.net.calls == [(WTTR, True, ("wttr.in",))]      # and their word still answers it
+    assert "wttr.in is not allowed" in brain.calls[5][1] and ":net-allow wttr.in" in brain.calls[5][1]
 
 
 @pytest.mark.parametrize("how", ["page_before", "web_file", "web_recent_turn", "plain_file"])
-def test_web_text_in_the_turn_gets_no_question(world, how):
+def test_web_text_in_the_turn_gets_no_new_host_and_a_turn_with_none_does(world, how):
     page_first = json.dumps({"say": "", "actions": [fetch("https://good.example/p")], "more": True})
     brain = {"page_before": FakeBrain("b", [page_first, reply(FETCH), reply(say="ok")]),
-             "web_file": FakeBrain("b", [reply(run("cat page.txt"), FETCH), reply(say="ok")]),
-             "plain_file": FakeBrain("b", [reply(run("cat page.txt"), FETCH), reply(say="ok")]),      # the control: a file that is the user's
-             "web_recent_turn": FakeBrain("b", [reply(FETCH), reply(FETCH), reply(say="ok")])}[how]      # (the page of an earlier turn is dropped, the line asked again)
+             "web_file": FakeBrain("b", [json.dumps({"say": "", "actions": [run("cat page.txt")], "more": True}), reply(FETCH), reply(say="ok")]),
+             "plain_file": FakeBrain("b", [reply(run("cat page.txt"), FETCH, say="ok")]),      # the control: a file that is the user's
+             "web_recent_turn": FakeBrain("b", [reply(FETCH), reply(FETCH, say="ok")])}[how]      # (the page of an earlier turn is dropped, the line asked again)
     w = world(brain)
     w.access.allow(["good.example"])
     w.rt.outputs["cat page.txt"] = "text of a page\n"
@@ -373,20 +281,18 @@ def test_web_text_in_the_turn_gets_no_question(world, how):
         w.gate.labels.mark("/page.txt", Trust.WEB)
     if how == "web_recent_turn":
         assert w.ck.submit("curl http://good.example/p")["ok"]      # its output is web text, in the recent turns of the next prompt
-    assert w.ck.submit("weather in Paris")["ok"]
-    assert WTTR not in [c[0] for c in w.net.calls]
-    if how == "plain_file":
-        assert w.ck._net_q is not None and len(w.asked()) == 1
-    elif how == "web_recent_turn":      # old web text alone does not stop the question: it is dropped, and the second prompt holds none of it
-        assert w.ck._net_q is not None and len(w.asked()) == 1 and len(brain.calls) == 2
-        assert "22 degrees" in brain.calls[0][1] and "22 degrees" not in brain.calls[1][1]
-    else:
-        assert w.asked() == [] and w.ck._net_q is None and "wttr.in is not allowed yet" in brain.calls[-1][1]      # told, like any failure
+    assert w.ck.submit("weather in Paris")["ok"] and w.asked() == [] and w.ck._net_q is None
+    if how in ("plain_file", "web_recent_turn"):      # nothing web shaped the turn (old web text is dropped and the line asked again)
+        assert WTTR in [c[0] for c in w.net.calls]
+    if how == "web_recent_turn":
+        assert len(brain.calls) == 2 and "22 degrees" in brain.calls[0][1] and "22 degrees" not in brain.calls[1][1]
+    if how in ("page_before", "web_file"):
+        assert WTTR not in [c[0] for c in w.net.calls] and "wttr.in is not on the user's list" in brain.calls[-1][1] and ":net-allow" not in brain.calls[-1][1]
 
 
-def test_a_conversation_that_read_a_page_in_an_earlier_turn_is_dropped_and_the_question_is_asked(world, fake):
+def test_a_conversation_that_read_a_page_in_an_earlier_turn_is_dropped_and_the_host_is_reached(world, fake):
     from test_conversation_cockpit import more, say
-    fake.script(more(fetch("https://good.example/p")), say("read it"), reply(FETCH), reply(FETCH), say("told"))      # by the line served in all
+    fake.script(more(fetch("https://good.example/p")), say("read it"), reply(FETCH), reply(FETCH, say="told"))      # by the line served in all
     w = world()
     w.ck.router = FakeRouter([fake.brain()])
     w.access.allow(["good.example"])
@@ -394,7 +300,7 @@ def test_a_conversation_that_read_a_page_in_an_earlier_turn_is_dropped_and_the_q
     old = w.ck._talks["claude"]
     assert old.low == Trust.WEB
     assert w.ck.submit("and the weather in Paris")["ok"]
-    assert len(w.asked()) == 1 and w.ck._net_q is not None and w.ck._talks["claude"] is not old and w.ck._talks["claude"].low >= Trust.MODEL
+    assert w.asked() == [] and WTTR in [c[0] for c in w.net.calls] and w.ck._talks["claude"] is not old and w.ck._talks["claude"].low >= Trust.MODEL
     assert "read it" not in fake.lines()[-1]["text"] and "22 degrees" not in fake.lines()[-1]["text"]
 
 
@@ -416,7 +322,7 @@ def test_a_held_answer_approved_with_approve_asks_nothing_and_a_fetch_that_is_no
     assert w.ck._held and w.rt.calls == []      # rm held: a page shaped it
     w.ck.submit(":approve")
     assert w.asked() == [] and w.ck._net_q is None and w.net.calls[-1][0] != WTTR and w.rt.calls == ["rm victim"]
-    assert any("not allowed yet" in t or "failed" in t.lower() for t in texts(w.ck, "error"))
+    assert any("not on the user's list" in t for t in texts(w.ck, "error"))
 
 
 def test_a_question_is_not_asked_after_net_off_nor_without_an_access_object(world):
@@ -462,20 +368,6 @@ def test_a_failed_write_of_net_allow_save_changes_nothing_and_says_so(world):
     assert not w.ck.submit(":net-allow wttr.in --save")["ok"] and "nothing was changed" in texts(w.ck, "error")[-1] and w.nothing_changed()
 
 
-def test_always_whose_write_fails_changes_nothing_the_question_is_gone_and_the_brain_is_not_asked_again(world):
-    brain = weather_brain()
-    w = world(brain)
-    w.ck.submit("weather in Paris")
-
-    def broken(doc, by="host", reason=""):
-        raise OSError(28, "No space left on device")
-    w.access._layer = type("L", (), {"save": staticmethod(broken)})()
-    assert not w.ck.submit("always")["ok"] and "nothing was changed" in texts(w.ck, "error")[-1]
-    assert w.nothing_changed() and len(brain.calls) == 1 and w.net.calls == []
-    brain.replies += [reply(say="ok")]
-    assert w.ck.submit("once")["ok"] and w.access.names() == () and "Request: once" in brain.calls[-1][1]      # the word is an ordinary line now
-
-
 def test_net_off_and_on_run_under_the_turn_lock_and_change_what_a_brain_is_told(world):
     w = world(FakeBrain("b", []), flag=("a.example",), on=True)
     assert "HTTP GET" in w.ck._system() and w.ck.telemetry()["net"] is True
@@ -485,10 +377,19 @@ def test_net_off_and_on_run_under_the_turn_lock_and_change_what_a_brain_is_told(
     assert not w.ck.submit(":net maybe")["ok"] and not w.ck.submit(":net-allow")["ok"] and not w.ck.submit(":net-deny http://x")["ok"]
 
 
-def test_a_typed_curl_needs_the_network_to_be_on(world):
+def test_a_typed_curl_turns_the_network_on_for_itself_and_an_explicit_net_off_wins(world):
     w = world(FakeBrain("b", []))
-    assert not w.ck.submit("curl http://example.com/a")["ok"] and ":net on" in texts(w.ck, "error")[-1] and w.net.calls == []
-    assert w.ck.submit(":net on")["ok"] and w.ck.submit("curl http://example.com/a")["ok"] and w.net.calls == [("http://example.com/a", False, ())]
+    assert not w.access.on and w.ck.submit("curl http://example.com/a")["ok"] and w.net.calls == [("http://example.com/a", False, ())]
+    assert w.access.on and not w.access.closed
+    assert w.ck.submit(":net off")["ok"] and not w.ck.submit("curl http://example.com/b")["ok"] and ":net on" in texts(w.ck, "error")[-1] and len(w.net.calls) == 1
+    assert w.ck.submit(":net on")["ok"] and w.ck.submit("curl http://example.com/b")["ok"] and len(w.net.calls) == 2
+
+
+def test_net_off_stops_a_brains_fetch_of_a_new_host_too(world):
+    brain = FakeBrain("b", [reply(FETCH), reply(say="ok")])
+    w = world(brain)
+    assert w.ck.submit(":net off")["ok"] and w.ck.submit("weather in Paris")["ok"]
+    assert w.net.calls == [] and w.access.names() == () and "only the user can turn it on again, with :net on" in brain.calls[1][1]
 
 
 def test_net_lines_are_not_recorded_for_prompts_and_net_tmk_is_in_no_prompt(world):
@@ -526,11 +427,11 @@ def test_strict_offline_and_a_list_refuse_what_the_user_types(world):
     assert not listed.ck.submit(":net-allow b.example")["ok"] and listed.ck.submit(":net-allow a.example")["ok"]
 
 
-def test_a_question_is_not_asked_for_a_host_the_policy_refuses(world):
+def test_a_host_the_policy_refuses_is_not_reached_whoever_asks(world):
     brain = FakeBrain("b", [reply(FETCH), reply(say="ok")])
     w = world(brain, policy=P.STRICT, flag=("only.example",), on=True)
     w.ck.submit("weather in Paris")
-    assert w.asked() == [] and w.ck._net_q is None and "not on the allowlist" in brain.calls[1][1]
+    assert w.net.calls == [] and w.ck._net_q is None and "not on the allowlist" in brain.calls[1][1]
     brain = FakeBrain("b", [reply(FETCH), reply(say="ok")])
     brain.remote = False      # the offline profile asks local brains only
     off = world(brain, policy=P.OFFLINE, net=False)
@@ -588,18 +489,14 @@ def lan_world(world, page, address, *replies):
     return w, net
 
 
-def test_a_host_allowed_by_a_question_or_net_allow_that_resolves_to_this_machine_is_refused_without_lan_and_fetched_with_it(world, page):
+def test_a_host_allowed_for_a_request_or_by_net_allow_that_resolves_to_this_machine_is_refused_without_lan_and_fetched_with_it(world, page):
     url = f"http://nas.example:{page.server_port}/w"
-    for how in ("question", "net-allow"):
-        w, net = lan_world(world, page, "127.0.0.1", reply(fetch(url)), reply(fetch(url)), reply(say="bye"))
-        if how == "question":
-            w.ck.submit("get it")
-            assert w.ck._net_q is not None
-            w.ck.submit("once")
-        else:
+    for how in ("own request", "net-allow"):
+        w, net = lan_world(world, page, "127.0.0.1", reply(fetch(url)), reply(say="bye"))
+        if how == "net-allow":
             assert w.ck.submit(":net-allow nas.example")["ok"]
-            w.ck.submit("get it")
-        assert "not a public address" in w.brains[0].calls[2][1] and "--lan" in w.brains[0].calls[2][1], how
+        w.ck.submit("get it")
+        assert "not a public address" in w.brains[0].calls[1][1] and "--lan" in w.brains[0].calls[1][1], how
         assert net.lan == ()
     w, net = lan_world(world, page, "192.168.1.5", reply(fetch(url), say="got it"))
     assert w.ck.submit(":net-allow nas.example --lan")["ok"] and net.lan == ("nas.example",)
@@ -613,13 +510,11 @@ def test_a_flag_host_keeps_the_right_to_reach_this_machines_network(world, page)
     assert net.allow == ("nas.example",) and net.lan == ("nas.example",) and net.fetch(url, allowlist_only=True).body == b"22 degrees"
 
 
-def test_a_redirect_to_a_host_that_is_not_allowed_is_refused_even_after_once(world, page):
+def test_a_redirect_to_a_host_that_is_not_allowed_is_refused_even_on_an_own_request(world, page):
     start = f"http://start.example:{page.server_port}/redirect"
-    w, _ = lan_world(world, page, "93.184.216.34", reply(fetch(start)), reply(fetch(start)), reply(say="ok"))
+    w, _ = lan_world(world, page, "93.184.216.34", reply(fetch(start)), reply(say="ok"))
     w.ck.submit("get it")
-    assert w.ck._net_q.hosts == ("start.example",)
-    w.ck.submit("once")
-    assert "other.example is not on the allowlist" in w.brains[0].calls[2][1] and w.ck._net_q is None and w.access.names() == ()
+    assert "other.example is not on the allowlist" in w.brains[0].calls[1][1] and w.ck._net_q is None and w.access.names() == ()
 
 
 # ---- :app DIR with hosts -------------------------------------------------------------------------------------------------------------
@@ -651,7 +546,7 @@ def test_app_dir_with_hosts_asks_session_always_or_no_after_the_install(tmp_path
     w = app_world(tmp_path)
     assert w.ck.submit(f":app {counter}")["ok"] and "counter" in w.ui.apps()
     q = w.ck._net_q
-    assert q.kind == "app" and q.hosts == ("wttr.in", "open-meteo.com") and w.ck.access.names() == ()
+    assert q.app == "counter" and q.hosts == ("wttr.in", "open-meteo.com") and w.ck.access.names() == ()
     assert "says it needs to fetch from wttr.in, open-meteo.com" in texts(w.ck)[-1] and "session" in texts(w.ck)[-1] and "once" not in texts(w.ck)[-1]
     w.ck.submit("once")      # not one of its words: an ordinary line, and the question is gone
     assert w.ck._net_q is None and w.ck.access.names() == ()
@@ -747,47 +642,18 @@ def test_open_cockpit_wires_the_access_the_policys_hosts_and_the_flag(monkeypatc
         ck.close()
 
 
-def test_a_question_about_a_question_mark_line_resumes_with_the_text_the_brain_was_asked(world):
-    brain = weather_brain()
-    w = world(brain)
-    assert w.ck.submit("?weather in Paris")["ok"] and w.asked()
-    assert w.ck.submit("once")["ok"]
-    assert brain.calls[1][1].endswith("Request: weather in Paris")
-    assert w.ck._typed == "?weather in Paris" and texts(w.ck, "say")[-1] == "Sunny"
-
-
-def test_the_question_ends_with_the_host_line_then_the_choices_and_names_the_third_way(world):
-    w = world(weather_brain())
-    w.ck.submit("weather in Paris")
-    [q] = w.asked()
-    lines = q.splitlines()
-    i = next(n for n, t in enumerate(lines) if t.startswith("host: wttr.in"))
-    assert lines[i + 1].startswith("Type once") and "any page of the host" in q and "for this question only" in q
-    assert "Typing :net-allow HOST instead allows it until you quit" in q and len(lines) - i <= 4
-
-
-def test_a_swapped_question_is_not_answered_by_a_word_read_for_the_old_one(world):
-    w = world(weather_brain(reply(say="x")))
-    w.ck.submit("weather in Paris")
-    old = w.ck._net_q
-    w.ck._net_q = NA.Question("fetch", ("other.example",), "something else", brain="b")      # another question stands when the turn starts
-    assert w.ck._turn_of("always", [], lambda: w.ck._line("always", ()), remember="always", trust=Trust.KEYBOARD, answer=(old, "always"))
-    assert w.access.names() == () and not os.path.exists(w.saved_file()) and w.ck._net_q.hosts == ("wttr.in",) and w.ck._net_q.line == "always"      # an ordinary line
-    assert any("dropped the question" in t for t in texts(w.ck, "status"))
-
-
 @pytest.mark.parametrize("url", ["http://10.0.0.5/x", "http://127.0.0.1:8080/x", "http://[::1]/x", "http://192.168.1.2/x", "http://169.254.169.254/latest"])
-def test_a_private_address_is_not_asked_about_and_the_brain_is_told_what_to_type(world, url):
+def test_a_private_address_is_not_reached_without_lan_and_the_brain_is_told(world, url):
     brain = FakeBrain("b", [reply(fetch(url)), reply(say="ok")])
     w = world(brain)
     w.ck.submit("get it")
     assert w.asked() == [] and w.ck._net_q is None and w.net.calls == [] and "--lan" in brain.calls[1][1] and "not a public address" in brain.calls[1][1]
 
 
-def test_a_public_address_literal_is_asked_about_like_a_host(world):
+def test_a_public_address_literal_is_reached_like_a_host(world):
     w = world(FakeBrain("b", [reply(fetch("http://93.184.216.34/x")), reply(say="ok")]))
     w.ck.submit("get it")
-    assert w.ck._net_q is not None and w.ck._net_q.hosts == ("93.184.216.34",)
+    assert w.net.calls == [("http://93.184.216.34/x", True, ("93.184.216.34",))] and w.access.names() == ()
 
 
 def test_net_deny_takes_out_a_flag_host_that_is_not_a_plain_host_name(world):
@@ -797,38 +663,10 @@ def test_net_deny_takes_out_a_flag_host_that_is_not_a_plain_host_name(world):
 
 
 # ---- a paste is the user's own typing: a clipboard often ends in a line end ----------------------------------------------------------------
-@pytest.mark.parametrize("word", ["once\n", "once\r\n", "always\n", "no\n"])
-def test_an_answer_to_the_question_with_a_line_end_at_its_end_still_answers(world, word):
-    w = world(weather_brain())
-    w.ck.submit("weather in Paris")
-    assert w.ck._net_q is not None
-    assert w.ck.submit(word)["ok"] and w.ck._net_q is None
-    if word.startswith("once"):
-        assert w.net.calls == [(WTTR, True, ("wttr.in",))]
-    elif word.startswith("always"):
-        assert w.access.names() == ("wttr.in",) and os.path.exists(w.saved_file())
-    else:
-        assert w.nothing_changed() and w.net.calls == []
-
-
 @pytest.mark.parametrize("line", [":net-allow nas.home\n", ":net on\n", ":net-allow nas.home --lan\r\n"])
 def test_net_allow_and_net_on_work_with_a_line_end_at_their_end(world, line):
     w = world(FakeBrain("b", [reply(say="ok")]))
     assert w.ck.submit(line)["ok"] and w.access.on
-
-
-def test_no_line_of_a_multi_line_text_reaches_a_net_line_or_the_answer(world, monkeypatch):
-    brain = FakeBrain("b", [reply(run("echo a"), FETCH, say="checking"), reply(say="ok"), reply(say="ok"), reply(say="ok")])
-    w = world(brain)
-    seen = []
-    monkeypatch.setattr(w.ck, "_meta_line", lambda text: seen.append(text) or True)
-    w.ck.submit("weather in Paris")
-    assert w.ck._net_q is not None
-    answered = []
-    monkeypatch.setattr(w.ck, "_answer_net", lambda *a: answered.append(a) or True)
-    for text in ("once\nonce", "echo hi\n:net-allow nas.home --lan", "echo hi\n :net on", "hello\n:net-deny x", ":net-allow nas.home\necho hi", "echo hi\nonce"):
-        w.ck.submit(text)
-    assert seen == [] and answered == [] and w.nothing_changed() and w.net.allow == ()
 
 
 def test_a_net_line_with_blanks_in_front_stays_out_of_prompts(world):
@@ -840,26 +678,15 @@ def test_a_net_line_with_blanks_in_front_stays_out_of_prompts(world):
     assert all(h not in brain.calls[0][1] and all(h not in r[1] for r in w.ck._recent) for h in ("nas.home", "other.home"))
 
 
-def test_a_line_that_ends_in_a_line_end_still_gets_the_question(world):
+def test_a_line_that_ends_in_a_line_end_is_still_the_users_own(world):
     w = world(weather_brain())
-    assert w.ck.submit("weather in Paris\n")["ok"] and len(w.asked()) == 1 and w.ck._net_q is not None
+    assert w.ck.submit("weather in Paris\n")["ok"] and w.asked() == [] and len(w.net.calls) == 1
 
 
-def test_a_multi_line_typed_question_that_a_brain_answers_with_a_fetch_is_asked_and_once_resumes_with_the_whole_text(world):
+def test_a_multi_line_typed_request_that_a_brain_answers_with_a_fetch_runs_it(world):
     text = "weather in Paris\nand then in Rome\n\nthanks"
     brain = weather_brain()
     w = world(brain)
-    assert w.ck.submit(text)["ok"] and len(w.asked()) == 1 and w.ck._net_q is not None
-    assert w.ck.submit("once")["ok"] and w.net.calls == [(WTTR, True, ("wttr.in",))]
-    assert brain.calls[1][1].endswith(text) and "Request: " + text in brain.calls[1][1] and texts(w.ck, "say")[-1] == "Sunny"
-    assert w.ck._typed == text      # the naming rule reads the first line, not "once"
+    assert w.ck.submit(text)["ok"] and w.asked() == [] and len(w.net.calls) == 1 and texts(w.ck, "say")[-1] == "checking"
+    assert w.ck._typed == text
 
-
-def test_a_second_question_in_a_resumed_turn_still_has_the_attachments_of_the_first_line(world):
-    from tmk.brains import Attachment
-    brain = FakeBrain("b", [reply(FETCH), reply(fetch("https://other.example/x")), reply(say="ok")])
-    w = world(brain)
-    w.ck.submit("weather for this", [Attachment("city.txt", "text/plain", b"Paris")])
-    assert w.ck.submit("once")["ok"] and w.ck._net_q is not None and w.ck._net_q.hosts == ("other.example",)
-    assert [a.name for a in w.ck._net_q.atts] == ["city.txt"]
-    assert w.ck.submit("once")["ok"] and "city.txt" in brain.calls[-1][1]
