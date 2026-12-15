@@ -70,6 +70,7 @@ def test_claude_runs_with_no_reach_and_sends_images(fake_claude, tmp_path):
     argv = seen["argv"]
     assert argv[argv.index("--tools") + 1] == ""
     assert argv[argv.index("--system-prompt") + 1] == "SYS" and argv[argv.index("--model") + 1] == "haiku"
+    assert "--effort" not in argv
     for flag in ("-p", "--no-session-persistence", "--strict-mcp-config", "--disable-slash-commands", "--verbose"):
         assert flag in argv
     assert argv[argv.index("--setting-sources") + 1] == ""
@@ -78,6 +79,22 @@ def test_claude_runs_with_no_reach_and_sends_images(fake_claude, tmp_path):
     content = json.loads(seen["stdin"])["message"]["content"]
     assert content[0]["type"] == "image" and content[0]["source"]["media_type"] == "image/png"
     assert content[0]["source"]["type"] == "base64" and content[-1] == {"type": "text", "text": "what is this"}
+
+
+@pytest.mark.parametrize("effort", ["low", "medium", "high"])
+def test_claude_effort_is_passed_to_the_cli(fake_claude, effort):
+    base, log = fake_claude
+    ClaudeBrain("claude", exe=base.exe, effort=effort).ask("SYS", "hello")
+    argv = json.loads(log.read_text())["argv"]
+    assert argv[argv.index("--effort") + 1] == effort
+
+
+def test_claude_reports_an_unsupported_effort_flag(tmp_path):
+    exe = tmp_path / "old-claude"
+    exe.write_text("#!/bin/sh\nprintf '%s\\n' \"unknown option '--effort'\" >&2\nexit 2\n")
+    exe.chmod(0o755)
+    with pytest.raises(BrainError, match="Claude CLI does not support --effort"):
+        ClaudeBrain("claude", exe=str(exe), effort="low").ask("s", "hello")
 
 
 def test_claude_failures_are_brain_errors(fake_claude, tmp_path):
@@ -151,8 +168,26 @@ def test_openai_request_shape(server, monkeypatch):
     user = req["body"]["messages"][1]["content"]
     assert user[0] == {"type": "text", "text": "describe"}
     assert user[1]["image_url"]["url"].startswith("data:image/png;base64,")
+    assert "reasoning_effort" not in req["body"]
     OpenAIBrain("plain", server.url + "/v1", "m").ask("s", "hi")
     assert server.seen[1]["auth"] is None and server.seen[1]["body"]["messages"][1]["content"] == "hi"   # text only: a plain string
+
+
+@pytest.mark.parametrize("effort", ["low", "medium", "high"])
+def test_openai_effort_is_sent_as_reasoning_effort(server, effort):
+    OpenAIBrain("g", server.url, "m", effort=effort).ask("s", "hello")
+    assert server.seen[0]["body"]["reasoning_effort"] == effort
+
+
+def test_openai_retries_once_without_rejected_effort(server, capsys):
+    server.reply = lambda body: ((400, {"error": {"message": "Unknown parameter: reasoning_effort"}})
+                                 if "reasoning_effort" in body else (200, {"choices": [{"message": {"content": "pong"}}]}))
+    brain = OpenAIBrain("g", server.url, "m", effort="high")
+    assert brain.ask("s", "hello") == "pong"
+    assert "reasoning_effort" in server.seen[0]["body"] and "reasoning_effort" not in server.seen[1]["body"]
+    assert brain.ask("s", "again") == "pong"
+    assert "reasoning_effort" not in server.seen[2]["body"]
+    assert capsys.readouterr().err.count("server rejected reasoning_effort") == 1
 
 
 def test_openai_non_vision_refuses_images_before_any_request(server):
@@ -232,8 +267,8 @@ def test_docstring_example_loads(tmp_path):
     got = _load(tmp_path, example)
     assert [b.name for b in got] == ["claude", "local", "ollama", "gemini"]
     claude, local, ollama, gemini = got
-    assert isinstance(claude, ClaudeBrain) and claude.vision and claude.cost == 1.0 and claude.model == "sonnet"
-    assert local.url == "http://127.0.0.1:8080/v1/chat/completions" and local.cost == 0 and not local.vision
+    assert isinstance(claude, ClaudeBrain) and claude.vision and claude.cost == 1.0 and claude.model == "sonnet" and claude.effort == "high"
+    assert local.url == "http://127.0.0.1:8080/v1/chat/completions" and local.cost == 0 and not local.vision and local.effort == "low"
     assert ollama.url == "http://127.0.0.1:11434/v1/chat/completions"
     assert gemini.vision and gemini.api_key_env == "GEMINI_API_KEY" and gemini.cost == 0.3
 
@@ -246,6 +281,8 @@ def test_docstring_example_loads(tmp_path):
     ('[[brain]]\nname="a"\nkind="claude"\ncost="cheap"', r"brain 'a': cost must be a number"),
     ('[[brain]]\nname="a"\nkind="claude"\ntimeout=0', r"brain 'a': timeout must be a number"),
     ('[[brain]]\nname="a"\nkind="claude"\nvision="yes"', r"brain 'a': vision must be true or false"),
+    ('[[brain]]\nname="a"\nkind="claude"\neffort="extreme"', r"brain 'a': effort must be one of low, medium, high"),
+    ('[[brain]]\nname="a"\nkind="command"\ncommand="x"\neffort="low"', r"brain 'a': effort is not a key of a command brain"),
     ('[[brain]]\nname="a"\nkind="openai"\nurl="ftp://x"\nmodel="m"', r"brain 'a': url is not usable"),
     ('[[brain]]\nname="a"\nkind="claude"\n[[brain]]\nname="a"\nkind="claude"', r"brain 'a': name is used twice"),
     ('[[brain]]\nkind="claude"', r"brain #1: 'name'"),

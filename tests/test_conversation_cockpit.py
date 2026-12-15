@@ -528,6 +528,17 @@ def test_brains_lists_each_conversation_also_before_any_score(make, fake):
     ck.close()
 
 
+def test_brains_shows_configured_effort(make, fake):
+    brain = fake.brain(effort="high")
+    ck, _ = make(router=NoScores([brain]))
+    ck.submit(":brains")
+    assert "effort" in texts(ck)[-1] and "claude  high" in texts(ck)[-1]
+    ui = [e for e in ck.events() if e["type"] == "ui"][-1]
+    assert any(block["columns"] == ["brain", "effort"] and block["rows"] == [["claude", "high"]]
+               for block in ui["payload"]["blocks"])
+    ck.close()
+
+
 def test_brains_says_when_a_conversation_has_read_web_text_and_when_it_goes_on_from_a_summary(make, fake):
     fake.script(more(fetch()), say("read it"))
     ck, _ = make(fake.brain(), net=web())

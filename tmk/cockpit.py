@@ -2811,13 +2811,18 @@ class Cockpit:
         rows = [{k: _cell(v) for k, v in r.items()} for r in self.router.scores()]
         cols = list(dict.fromkeys(k for r in rows for k in r))
         table = [[r.get(c, "") for c in cols] for r in rows]
+        configured = self.router.brains
+        effort_rows = [[_cell(b.name), _cell(getattr(b, "effort", None) or "default")]
+                        for b in sorted(configured, key=lambda b: b.name)] if any(getattr(b, "effort", None) for b in configured) else []
+        effort_cols = ["brain", "effort"]
         talks = [[name, t.count, t.tokens(), t.brain.context, "web" if t.low < Trust.MODEL else "", "yes" if t.recap else ""]
                  for name, t in sorted(self._talks.items())]
         talk_cols = ["brain", "questions", "tokens (about)", "limit", "web text", "from a summary"]
         # a row's `why` is the failure that was recorded: it can quote a server's Content-Type or a page's words
         self._say_out("\n\n".join([_grid(cols, table) if rows else "no scores yet: ask a brain something first",
+                                   *([_grid(effort_cols, effort_rows)] if effort_rows else []),
                                    *([_grid(talk_cols, talks)] if talks else [])]), ":brains", Trust.WEB if any(r.get("why") for r in rows) else None)
-        blocks = [{"type": "table", "columns": c, "rows": r} for c, r in ((cols, table), (talk_cols, talks)) if r]
+        blocks = [{"type": "table", "columns": c, "rows": r} for c, r in ((cols, table), (effort_cols, effort_rows), (talk_cols, talks)) if r]
         if blocks:
             self._emit_ui({"title": "Brains", "blocks": blocks}, view="brains")
 
