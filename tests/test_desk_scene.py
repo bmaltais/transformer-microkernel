@@ -119,6 +119,21 @@ def test_a_long_list_of_windows_is_cut_before_the_page_the_dock_and_the_errors_a
     assert "(cut: the list of 40 windows" in text and "page 1200x800 px" in text and text.rstrip().endswith('"' + "e" * 200 + '"') and len(text) < uifiles.SCREEN_MAX + 200
 
 
+def test_where_a_raised_window_stands_is_said_as_the_page_drew_it_and_no_page_is_no_claim(world):
+    two = scene(one("tmk-w1", "", 100, 100), one("tmk-w2", "", 120, 120), focused="tmk-w2")
+    known = {"w1": app("alpha"), "w2": app("beta")}
+    assert uifiles.standing(view(two, known), "w2") == "in front"
+    assert uifiles.standing(view(two, known), "w1").startswith("covered by beta (")
+    assert uifiles.standing(view(scene(one("tmk-w1", "", min=True)), known), "w1") == "minimized"
+    assert uifiles.standing(view(two, known), "w9") is None
+    w = world()
+    w.ui.put_app("alpha", tiny("Alpha"), "user")
+    w.desk.open("alpha")
+    assert "no page of the desktop is open" in w.ck._open_app("alpha", False)      # (nothing was raised: it does not say so)
+    w.desk.scene(scene(one(f"tmk-{w.desk.open('alpha')}", "", 0, 0, 100, 100)))      # (a page that said it before the raise, and says nothing after)
+    assert "has not said how its desktop looks since" in w.desk.front("alpha", __import__("time").monotonic(), wait=0.05)
+
+
 def test_no_page_has_said_how_the_desktop_looks():
     text, low, who = uifiles.desktop(None)
     assert text.startswith("not reported: no page") and low == Trust.KEYBOARD and who == ""
@@ -306,6 +321,28 @@ def test_the_page_says_which_window_covers_which_which_is_minimized_and_which_ha
     assert not any(y.startswith("alpha") and "covered by beta" in y for y in got)
     page.click_on(f"{win(a)} .wm-name")                                                                        # alpha has the focus now
     scene_text(w, lambda x: any(y.startswith("alpha") and "focused" in y for y in x) and not any(y.startswith("beta") and "focused" in y for y in x), "the focus to move to alpha")
+
+
+@web
+def test_opening_an_open_window_raises_it_and_the_answer_says_what_the_page_did(live, page):
+    w, ui = live
+    for name in ("alpha", "beta"):
+        w.ui.put_app(name, {"title": name.title(), "window": {"w": 300, "h": 200}, "view": [{"type": "text", "text": name}]}, "user")
+    desk_page(page, ui, (1300, 800))
+    a, b = (opened(page, w, name) for name in ("alpha", "beta"))
+    page.pump(0.6)
+    ra, rb = page.rect(f"{win(a)} .wm-name"), page.rect(f"{win(b)} .wm-name")
+    page.drag(rb["cx"], rb["cy"], ra["cx"] + 25, ra["cy"] + 25)      # beta by its title bar over alpha
+    scene_text(w, lambda x: any(y.startswith("alpha") and "covered by beta (" in y for y in x), "alpha covered by beta")
+    got = w.ck._open_app("alpha", False)      # (what a brain's `open_app` does)
+    assert "alpha is in front" in got, got
+    scene_text(w, lambda x: x[1].startswith("alpha") and "covered" not in x[1] and any(y.startswith("beta") and "covered by alpha" in y for y in x), "alpha on top")
+    page.eval(f"document.querySelector('{win(a)} [aria-label=Minimize]').click()")
+    page.wait(f"document.querySelector('{win(a)}').hasAttribute('data-hidden')", what="alpha to be minimized")
+    got = w.ck._open_app("alpha", False)
+    assert "alpha is in front" in got, got
+    assert page.eval(f"!document.querySelector('{win(a)}').hasAttribute('data-hidden')")
+    scene_text(w, lambda x: x[1].startswith("alpha") and "minimized" not in x[1], "alpha shown again")
 
 
 @web

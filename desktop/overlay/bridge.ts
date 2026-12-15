@@ -130,7 +130,7 @@ let want = "";      // the window that a click of this page asked tmk to open: i
 function openRec(rec: Rec, take = false) {
 	const id = wid(rec.win), web = rec.trust === "web";
 	let v = views.get(rec.win);
-	if (v) { v.web = web; wm.update(id, { title: shownTitle(v) }); if (take) wm.focus(id); paint(v, rec.frame); return; }
+	if (v) { v.web = web; wm.update(id, { title: shownTitle(v) }); if (take) { wm.focus(id); tellScene(true); } paint(v, rec.frame); return; }      // (a raise says the desktop again, whether or not it changed: tmk waits for it to tell a brain what came of it)
 	const err = h("p", { class: "werr", role: "alert", hidden: true }), grid = h("div", { class: "blocks" }), body = h("div", { class: "wbody" }, err, grid);
 	const el = h("div", { class: "tmk-host tmk-app", tabindex: "-1" }, body);
 	const view: View = v = { id: rec.win, el, body, err, grid, views: new Map(), sent: null, faulted: -1, rev: -1, title: rec.title, name: rec.name, web,

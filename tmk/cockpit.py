@@ -2509,7 +2509,14 @@ class Cockpit:
         return self._open_app(name, self._cur >= Trust.MODEL)      # an answer web text shaped opens an installed app only: a shipped one would be installed and mapped to a key
 
     def _open_app(self, name, install, focus=False):
-        return self._ui_change(f"app {name} opened", lambda: self._desk().open(name, install, focus) and None, "open_app")      # (the id of the window is no text to add)
+        """Open the app `name`. A window that is open already is raised, un-minimized and given the keys (the page does it for `focus`), whoever asks, and what the page then says of
+        its desktop is what the answer says (`Desktop.front`): never that it was raised when it was not."""
+        def go():
+            desk, since = self._desk(), time.monotonic()
+            was = name in desk.names()
+            desk.open(name, install, focus or was)
+            return desk.front(name, since) if was else None      # (the id of a new window is no text to add)
+        return self._ui_change(f"app {name} opened", go, "open_app")
 
     def _do_desk(self, **a):
         return self._ui_change("desk changed", lambda: self._desk().configure(a["set"], self._by()), "desk")

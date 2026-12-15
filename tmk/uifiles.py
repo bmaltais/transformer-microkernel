@@ -177,7 +177,7 @@ def desktop(view):
         notes = [*["minimized"] * w["min"], *["maximized"] * w["max"], *["focused"] * (w["id"] == view["focused"]), *["hidden: the page is narrow and shows one window"] * (not w["min"] and not w["shown"])]
         if w in drawn:
             above = [(who[x["id"]][0], (x["x"], x["y"], x["w"], x["h"])) for x in order[:n] if x in drawn]
-            by = sorted(((a, p) for a, r in above if (p := _share(rect, [r])) >= 0.005), key=lambda t: -t[1])
+            by = _covering(rect, above)
             if not (w["w"] and w["h"]):
                 notes.append("no size")
             if by:
@@ -194,6 +194,28 @@ def desktop(view):
     if len(body) > (room := SCREEN_MAX - len(head) - len(foot) - 100):      # (the page, the Dock and the errors are the part that a long list of windows must not cut)
         body = body[:max(room, 0)] + f"\n(cut: the list of {len(lines)} windows is longer than a file holds)"
     return _cut(f"{head}\n{body}\n{foot}") + "\n", low, app
+
+
+def _covering(rect, above):
+    """[(name, share 0 to 1)] of the windows `above` (name, rect) that hide at least half a percent of `rect`, the one that hides most first."""
+    return sorted(((a, p) for a, r in above if (p := _share(rect, [r])) >= 0.005), key=lambda t: -t[1])
+
+
+def standing(view, win):
+    """Where the window of the server's id `win` ("w3") is in the page's account `view` (`Desktop.scene_view()`), in words that go after its name: "in front", "minimized",
+    "hidden: the page is narrow and shows one window", "covered by NAME (N %)", or None when the page does not list it. What a brain that raised a window reads of the result."""
+    order = list(reversed(view["wins"]))      # (top first)
+    n = next((i for i, w in enumerate(order) if w["id"] == f"tmk-{win}"), None)
+    if n is None:
+        return None
+    w = order[n]
+    if w["min"]:
+        return "minimized"
+    if not w["shown"]:
+        return "hidden: the page is narrow and shows one window"
+    above = [(_person(x, view["known"])[0], (x["x"], x["y"], x["w"], x["h"])) for x in order[:n] if x["shown"] and not x["min"]]
+    by = _covering((w["x"], w["y"], w["w"], w["h"]), above)
+    return "covered by " + ", ".join(f"{a} ({_pct(p)} %)" for a, p in by) if by else "in front"
 
 
 def _share_in(rect, page):
