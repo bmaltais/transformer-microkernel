@@ -116,7 +116,7 @@ A **turn** is one prompt line. Local weights get the first try, a brain only see
 2. Anything else, when the layers are on, tries `reflex.tmk`, then a memory answer ("what is my X"); see Reflexes and memory below.
 3. What is left goes to the `Router`, which picks a brain for the task type. The brain answers with one JSON object
    (`tmk/actions.py`). Nothing else it says is executed. It is asked in its conversation (see Conversations below), not from nothing.
-   With `"more": true` it is asked again (at most `ROUNDS` = 3 times) once the results of its actions are known.
+   With `"more": true` it is asked again (at most `ROUNDS` = 20 times: a brain that tests an app presses its buttons at several sizes) once the results of its actions are known. When it still wants more after the last round, it gets one final call whose actions are ignored (`CLOSING`: say what it found and what is left); its `say` is the person's answer, or a host sentence when it says nothing.
 4. The cockpit runs the validated actions. A verifier failure (bad JSON, unknown command, `tc` error, failed POST) is sent
    back to the same brain (at most `REPAIRS` = 2 times), then the next brain gets the task.
 5. The outcome goes to the scorecard, and a clean typed answer may teach a reflex.
@@ -304,7 +304,7 @@ visible `run`, and a reload that drops the binding or the `line` starts its stat
 **What each side may do.** The user changes the layers with a typed line (`:app` with a name or a spec folder, `:rm-app`, `:key`, `:layout`, `:style`, `:undo-ui`) and with the chrome of a frontend
 (launcher, dock, a window's menu). A brain may make, replace or remove an app, open one, and set the keys, layout and look, through the actions `app remove_app open_app desk style use`,
 only on a turn of a typed line (never from a button, an app or a mini-app), at MODEL trust or it is held; a definition with a credential in it is refused. A window, a click or a key
-can only open an app that is installed, and so can a brain answer that web text shaped (`_do_open_app`: no install, no key mapped); an app that ships is installed only by the user's own line or a clean answer. A frontend sends a window id, the frame's `rev`, a block id, an item index, a key or form values (and, for a table row or a tree item, what was done: `act`, "click", "open" for a table row double-clicked or entered, or "toggle" for the arrow of a tree item; a block that has no meaning for it ignores it), never a command or an
+can only open an app that is installed, and so can a brain answer that web text shaped (`_do_open_app`: no install, no key mapped); an open window is raised, un-minimized and given the keys, and the answer says what the page then reported of its desktop (`Desktop.front`: "in front", still covered or minimized, or that no page told), never more; an app that ships is installed only by the user's own line or a clean answer. A frontend sends a window id, the frame's `rev`, a block id, an item index, a key or form values (and, for a table row or a tree item, what was done: `act`, "click", "open" for a table row double-clicked or entered, or "toggle" for the arrow of a tree item; a block that has no meaning for it ignores it), never a command or an
 expression; the server takes the callback from its own copy of the frame (the last eight are kept; an older `rev` is ignored). Every string of every frame is defanged before it is drawn. A frontend that
 cannot draw a frame calls `Desktop.fault`, which puts the app's previous definition back (`UILayer.revert`, from a rollback slot, so without a new trial) once for each change made in
 this session; a revert that cannot be made closes the window.
@@ -570,7 +570,7 @@ and a `live()` test) and a function to call with the `Reply` (text or a problem 
 knows no app, window or cockpit: the cockpit gives it the gate, the ranking of the brains, the system text, the network (a `Net` and a `NetAccess`, read at every use), a file reader and clocks.
 
 A request asks what an `ask` with `into` always asked: the brain gets the message as data (scrubbed, and the secrets stay placeholders in its answer), the usual system text and the files, and answers with a `say`
-or `fetch`es (any other action refuses the whole answer, nothing of it runs); each brain has `REPAIRS` repairs and `ROUNDS` looks at what its fetches returned, then the next brain gets it. Nothing of it enters the
+or `fetch`es (any other action refuses the whole answer, nothing of it runs); each brain has `REPAIRS` repairs and `REQUEST_ROUNDS` (3) looks at what its fetches returned, then the next brain gets it. Nothing of it enters the
 transcript, the recent turns, a conversation, the trace, reflexes, memory or the scorecard, and it neither drops a held list nor the question about a host: it is no turn and shows no text.
 
 *Limits* (constants at the top of the module): 4 requests run at once, 2 for one client, 8 more wait for each client (the next gets a sentence, no brain), and the clients take turns (an attended request goes before the

@@ -494,7 +494,7 @@ class Desktop:
         The entry is read, the window made and put in the table in one step under the sync lock: a change of ui.tmk that syncs meanwhile comes
         before it (the window is made from it) or after (it is carried into the window), and two opens of one app make one window. `focus`: the user's own
         typed line asks for it, so the `open` message says the window comes to the front and takes the keys (as one opened from the launcher does); a brain, a
-        trigger or a callback never says it."""
+        trigger or a callback never says it; `Cockpit._open_app` says it for a window that is open already, and the page says its desktop again after it raised one (`Desktop.front`)."""
         if not isinstance(name, str):
             raise ValueError("open needs the name of an app")  # noqa: TRY004 - a ValueError is the sentence for the user
         effects = ()
@@ -806,6 +806,28 @@ class Desktop:
             self._scenes[page] = {**safe({k: v for k, v in body.items() if k != "page"}), "page": page, "at": time.monotonic()}
             while len(self._scenes) > SCENE_PAGES:
                 del self._scenes[next(iter(self._scenes))]
+            self._drawn.notify_all()
+
+    def front(self, name, since, wait=2.0):
+        """What came of raising the open window of `name` (an `open` with `focus`, made at `since`, a `time.monotonic()`), as a sentence that goes after "app NAME opened": the page says
+        its desktop again when it raised one (the bridge forces it), and this waits up to `wait` seconds (real time) for that account, then reads where the window stands in it. Said
+        as it is: in front, or still covered or minimized, or that no page told (none is open, or it did not answer), so a brain never claims what the page did not do."""
+        def newest():
+            return next(reversed(self._scenes.values()), None)
+        with self._drawn:
+            if newest() is None:
+                return "; no page of the desktop has reported, so it is not known whether the window came to the front"
+            self._drawn.wait_for(lambda: newest()["at"] > since, wait)
+        view = self.scene_view(titles=False)
+        win = self._named(name)
+        if view is None or win is None:
+            return ""
+        if view["at"] <= since:
+            return f"; the page was asked to raise {name} but has not said how its desktop looks since: cat /sys/ui/desktop shows the last it said"
+        where = uifiles.standing(view, win.id)
+        if where is None:
+            return f"; the page was asked to raise {name} but its desktop does not list the window"
+        return f"; {name} is in front" if where == "in front" else f"; the page was asked to raise {name} but it is {where}"
 
     def scene_view(self, titles=True):
         """What a brain reads of the desktop as a whole (`uifiles.desktop`): the account of the page that spoke last, how many pages have one, seconds since it was given, and what

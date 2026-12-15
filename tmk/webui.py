@@ -68,9 +68,9 @@ PAGE_CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 's
 DESK_CSP = PAGE_CSP.replace("img-src", "manifest-src 'self'; font-src 'self'; img-src")      # the manifest and the desktop's own fonts
 # What a mini-app may do: run its own inline script and style, show data: images, talk to nobody.
 FRAME_CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; "
-             "webrtc 'block'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts")
-# CSP has no working `webrtc` directive in Chromium 153 or 159 (it logs "unrecognized"), and ICE/STUN packets ignore connect-src, so
-# the frame's script loses RTCPeerConnection before any of its own code runs. A frame it makes is cross-origin (opaque) and cannot lend it
+             "base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts")
+# CSP has no working `webrtc` directive in Chromium 153 or 159 (it only logs "Unrecognized Content-Security-Policy directive 'webrtc'", so none is sent), and ICE/STUN packets ignore
+# connect-src, so the frame's script loses RTCPeerConnection before any of its own code runs. A frame it makes is cross-origin (opaque) and cannot lend it
 # back.
 # Nor does CSP stop a connection that carries no request: `<link rel="preconnect">`, a DNS prefetch and a navigation away reach a host that the
 # frame names, and the name itself can hold data. `Connection-Allowlist: ()` allows none (Chromium; a browser that does not know the header ignores it).

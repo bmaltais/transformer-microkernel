@@ -708,8 +708,27 @@ def test_a_brain_may_look_at_its_results_and_go_on(make):
     assert [e["type"] for e in ck.events() if e["type"] == "ui"] == ["ui"]
     assert ck.router.records == [("a", "ui", True, "")]
     again = json.dumps({"actions": [run("ls")], "more": True})     # a brain that never finishes is stopped
-    b.replies = [again] * 20
-    assert ck.submit("draw another chart")["ok"] and len(b.calls) == 2 + 1 + C.ROUNDS
+    b.replies = [again] * (C.ROUNDS + 5)
+    assert ck.submit("draw another chart")["ok"] and len(b.calls) == 2 + 1 + C.ROUNDS + 1      # the last call is the one that closes the turn
+
+
+def test_a_turn_out_of_rounds_ends_with_the_brains_say_and_runs_nothing_more(make):
+    more = json.dumps({"actions": [run("wc a.txt")], "more": True})
+    last = json.dumps({"say": "a.txt has 1 line; the second file is still to read", "actions": [run("rm a.txt")], "more": True})
+    b = FakeBrain("a", [more] * (C.ROUNDS + 1) + [last])
+    ck, rt = make(b)
+    rt.outputs["wc a.txt"] = "1 1 6 a.txt\n"
+    assert ck.submit("look at everything")["ok"] and len(b.calls) == C.ROUNDS + 2
+    assert "rm a.txt" not in rt.calls and "no action will run" in b.calls[-1][1]
+    assert [e["text"] for e in ck.events() if e["type"] == "say"] == ["a.txt has 1 line; the second file is still to read"]
+
+
+def test_a_turn_out_of_rounds_still_answers_when_the_last_call_says_nothing(make):
+    more = json.dumps({"actions": [run("wc a.txt")], "more": True})
+    b = FakeBrain("a", [more] * (C.ROUNDS + 2))
+    ck, _ = make(b)
+    assert ck.submit("look at everything")["ok"]
+    assert [e["text"] for e in ck.events() if e["type"] == "say"] == ["a used all its rounds and did not say what it found; what it ran is above."]
 
 
 def test_views_mark_what_repeats_printed_text(make):

@@ -9,7 +9,6 @@ import sys
 import webbrowser
 from pathlib import Path
 
-
 _BROWSERS = {
     "linux": ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "microsoft-edge", "microsoft-edge-stable",
               "brave-browser"),

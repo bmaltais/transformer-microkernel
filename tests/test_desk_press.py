@@ -49,6 +49,35 @@ def shop(w, ui, page, app=SHOP, name="shop", size=(1100, 900)):
     return wid, newer(w, name, None)
 
 
+TICKS = {"title": "Ticks", "window": {"w": 420, "h": 260}, "state": {"a": "", "b": ""},
+         "face": "<style>body{margin:0;font:13px sans-serif}input{display:block;width:100%;box-sizing:border-box}</style>"
+                 "<input id=a aria-label='Done today'><input id=b aria-label='Done today'><input id=c aria-label='New habit'>"
+                 "<script>for (const k of 'ab') document.getElementById(k).addEventListener('input', e => tmk.set({[k]: e.target.value}));</script>"}
+
+
+def test_fields_with_the_same_label_are_told_apart_by_their_number_as_buttons_are(live, page):
+    w, ui = live
+    shop(w, ui, page, app=TICKS, name="ticks")
+    got, _ = using(w, "(Done today #2=on)", "(done today #1=yes) | ~ Done today", name="ticks")
+    assert got[2] == [], got
+    assert state(w, "ticks")["a"] == "yes" and state(w, "ticks")["b"] == "on"      # the first and the second, in the order of the face
+    (_, _, wrong), _ = using(w, "(Done today=1)", "(Done today #3=1)", "(New habit #2=1)", "(Nothing #1=1)", name="ticks")
+    assert "there are 2 fields with the name 'Done today': write (Done today #1=...) to (Done today #2=...)" in wrong[0]
+    assert "there are only 2 fields named 'Done today' in the face: (Done today #1=...) to (Done today #2=...)" in wrong[1]
+    assert "there is only 1 field named 'New habit' in the face: write (New habit=...)" in wrong[2] and "has no field 'Nothing'" in wrong[3]
+
+
+def test_a_size_asked_just_after_the_size_the_window_has_is_the_size_it_gets(live, page):
+    """3e: `{size CxR}` of the window's own size, then a taller one at once: the room of the second was worked out from the state of the window that the first had set and from
+    the page as it still was, so it was a part of a row short (`{size 40x20}` got 40x19, then 40x19 got 40x18). Both measures come from the page now."""
+    w, ui = live
+    _, first = shop(w, ui, page, size=(1280, 800))
+    own = f"{{size {first['cols']}x{first['rows']}}}"
+    for ask in ("{size 40x20}", "{size 40x19}", "{size 40x18}", "{size 70x25}"):
+        (right, of, wrong), _ = using(w, own, ask + " | fits")
+        assert (right, of, wrong) == (1, 1, []), (ask, wrong)
+
+
 def test_a_brain_presses_buttons_and_fills_a_field_of_a_face_at_two_sizes_and_the_users_size_comes_back(live, page):
     w, ui = live
     wid, first = shop(w, ui, page)

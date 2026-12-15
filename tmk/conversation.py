@@ -41,6 +41,7 @@ UNFINISHED = {
     "cancelled": "Host note: the user cancelled the turn of your previous answer before all its actions ran.\n\n",
     "held": "Host note: some actions of your previous answer waited for the user's approval and were not approved.\n\n",
     "failed": "Host note: some actions of your previous answer failed.\n\n",
+    "closed": "Host note: your previous answer was your last of that turn: it only said what you found, and its actions did not run.\n\n",
 }
 
 

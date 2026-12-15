@@ -34,7 +34,7 @@ export const WORDS = {
 	answer: (label: string, text: string) => `${label}: type ${text}`,
 	pageError: "This page had a problem: ",
 	cancelled: "Cancelled.",
-	unclean: "The turn did not finish cleanly.",
+	unclean: (cause: string) => `The turn did not finish cleanly: ${cause || "nothing said why (the lines above are all there is)"}.`,
 	attach: "Attach a picture or a file",
 	removeFile: (name: string) => `Remove ${name}`,
 	tooLong: (max: number, n: number) => `A text can be at most ${max.toLocaleString("en-US")} characters; this one has ${n.toLocaleString("en-US")}. Nothing was sent.`,

@@ -202,9 +202,9 @@ def test_no_brain_and_a_policy_that_forbids_one_are_a_sentence_and_no_call(make)
 
 def test_a_brain_that_only_reads_pages_is_stopped_after_its_rounds(make):
     web = Web(**{PAGE: Resp()})
-    brain = FakeBrain("b", [reply(FETCH)] * (S.ROUNDS + 5))
+    brain = FakeBrain("b", [reply(FETCH)] * (S.REQUEST_ROUNDS + 5))
     got = ask(make(brain, web=web, access=access_to(web, "wx.example"), ), attended=True)[0].get()
-    assert "never gave an answer" in got.problem and len(brain.calls) == S.ROUNDS + 1
+    assert "never gave an answer" in got.problem and len(brain.calls) == S.REQUEST_ROUNDS + 1
 
 
 def test_a_worker_never_dies_silently_and_a_client_that_fails_takes_nothing_with_it(make):

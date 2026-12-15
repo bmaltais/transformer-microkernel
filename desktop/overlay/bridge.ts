@@ -130,7 +130,7 @@ let want = "";      // the window that a click of this page asked tmk to open: i
 function openRec(rec: Rec, take = false) {
 	const id = wid(rec.win), web = rec.trust === "web";
 	let v = views.get(rec.win);
-	if (v) { v.web = web; wm.update(id, { title: shownTitle(v) }); if (take) wm.focus(id); paint(v, rec.frame); return; }
+	if (v) { v.web = web; wm.update(id, { title: shownTitle(v) }); if (take) { wm.focus(id); tellScene(true); } paint(v, rec.frame); return; }      // (a raise says the desktop again, whether or not it changed: tmk waits for it to tell a brain what came of it)
 	const err = h("p", { class: "werr", role: "alert", hidden: true }), grid = h("div", { class: "blocks" }), body = h("div", { class: "wbody" }, err, grid);
 	const el = h("div", { class: "tmk-host tmk-app", tabindex: "-1" }, body);
 	const view: View = v = { id: rec.win, el, body, err, grid, views: new Map(), sent: null, faulted: -1, rev: -1, title: rec.title, name: rec.name, web,
@@ -262,7 +262,9 @@ function setRoom(v: View, size: number[] | null) {
 	v.temp = false;
 	if (size) v.own = v.own || v.told;
 	else if (v.own) [v.told, v.own] = [v.own, null];
-	const to: Geom | undefined = size ? (() => { const m = room(v); return o && { x: o.x, y: o.y, w: Math.ceil(size[0] * m.ch + o.w - m.width) + 1, h: Math.ceil(size[1] * m.line + o.h - m.height) + 1 }; })() : given.get(id);
+	// The window's frame is what is drawn of it less the room: both from the page as it is drawn now. The manager's `o.w`/`o.h` are what was last set, which the page has not drawn yet when two
+	// rooms come in a row (the first of the window's own size): the frame was then worked out from two moments, and the second room came out a part of a row short.
+	const to: Geom | undefined = size ? (() => { const m = room(v), el = document.getElementById(`win-${id}`); return o && { x: o.x, y: o.y, w: Math.ceil(size[0] * m.ch + (el?.offsetWidth ?? o.w) - m.width) + 1, h: Math.ceil(size[1] * m.line + (el?.offsetHeight ?? o.h) - m.height) + 1 }; })() : given.get(id);
 	if (o && to && !o.minimized && !o.maximized && !o.snap && !wm$.get().compact) {
 		v.temp = !!size;
 		const area = wm$.get().area, w = Math.min(to.w, area.w), h = Math.min(to.h, area.h);
@@ -432,16 +434,17 @@ function output(ev: any) {
 	else say("out", text, tail);
 }
 
+let cause = "";      // the last error or status the turn said: what "did not finish cleanly" can name
 function onEvent(ev: any) {
 	switch (ev.type) {
-		case "input": { const [first, ...rest] = folded(String(ev.text)); say("in", `${TERMINAL.prompt} ${first}`, ...rest, ev.attachments?.length ? h("span", { class: "tmk-att", text: `  [${ev.attachments.join(", ")}]` }) : null); } if (!ev.beside) setBusy(true); break;
+		case "input": { const [first, ...rest] = folded(String(ev.text)); say("in", `${TERMINAL.prompt} ${first}`, ...rest, ev.attachments?.length ? h("span", { class: "tmk-att", text: `  [${ev.attachments.join(", ")}]` }) : null); } if (!ev.beside) { setBusy(true); cause = ""; } break;
 		case "output": if (!ev.q) output(ev); break;      // (the question window has the rest of a held answer's text; the log keeps its `ask`)
 		case "say": say("say", `${ev.brain || "brain"}: ${ev.text}`); break;
 		case "ui": if (ready) void card(ev); break;      // (not the replay of what was drawn before this page came)
-		case "status": workText = String(ev.text); paintWorking(); if (!busy || ev.beside) say("note", ev.text); break;
-		case "error": say("err", ev.text); break;
+		case "status": workText = String(ev.text); if (!ev.beside) cause = workText; paintWorking(); if (!busy || ev.beside) say("note", ev.text); break;
+		case "error": say("err", ev.text); if (!ev.beside) cause = String(ev.text); break;
 		case "ask": if (ready) ask(ev); else held = ev.q ? ev : null; break;      // a question that is over by the end of the replay is not shown
-		case "done": if (!ev.beside) setBusy(false); if (ev.cancelled) say("note", WORDS.cancelled); else if (ev.ok === false) say("note", WORDS.unclean); break;
+		case "done": if (!ev.beside) setBusy(false); if (ev.cancelled) say("note", WORDS.cancelled); else if (ev.ok === false) say("note", WORDS.unclean(cause.replace(/\s+/g, " ").slice(0, 200).replace(/[.\s]+$/, ""))); break;
 	}
 }
 
