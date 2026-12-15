@@ -19,7 +19,7 @@ import threading
 import time
 from collections import deque
 
-from .security import Trust
+from .security import Trust, VaultFull
 
 SERIES_MAX = 120     # finished turns and speed readings kept
 TIMES_MAX = 50       # run times kept per command
@@ -119,7 +119,14 @@ class Metrics:
 
     def _text(self, ev, text):
         """`text` of an event as this panel may show it; whole, so that a cut cannot hide a secret from the check."""
-        return NEUTRAL if self._hidden(ev) else self._ck.gate.scrub(text) if self._neutral else text
+        if self._hidden(ev):
+            return NEUTRAL
+        if not self._neutral:
+            return text
+        try:
+            return self._ck.gate.vault.scrub(text)      # the vault's own scrub, no `keep`: an app is no brain the user chose, so it never gets their e-mail or phone
+        except VaultFull:
+            return NEUTRAL      # fails closed, as the gate's scrub does
 
     def _ev_input(self, ev, tel):
         ctx = tel.get("context_tokens")

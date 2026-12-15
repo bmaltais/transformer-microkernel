@@ -567,8 +567,9 @@ class Vault:
         return sorted({p.kind for p in self._scan(text) if type(p) is not str})
 
     def hard_leaks(self, text: str) -> list[str]:
-        """The kinds of secret in `text` that cannot be a plain fact, sorted, [] when clean: an environment value, a value this Vault hid before, a
-        placeholder, a PEM block, a vendor's key prefix (`HARD`). Not what a label or a shape only suggests (`password: x`), and no personal kind."""
+        """The kinds of secret in `text` that cannot be a plain fact, sorted, [] when clean: an environment value, a placeholder, a PEM block, a vendor's
+        key prefix (`HARD`), and a value this Vault hid before, unless it is a plain lowercase word (`_placeholder` does not learn those: they are hidden only
+        where they stood). Not what a label or a shape only suggests (`password: x`), and no personal kind."""
         with self._lock:
             present = [v for v in self._known if v in text and self._known[v][0] not in PERSONAL]
             known = [h[2] for h in self._seen(text, present) if h[2] not in PERSONAL]

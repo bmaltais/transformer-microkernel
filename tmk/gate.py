@@ -187,9 +187,10 @@ class Gate:
         return any(k not in PERSONAL for text in texts for k in self.vault.leaks(text))
 
     def hard_credential(self, *texts) -> bool:
-        """True when a text holds what no ordinary text looks like: a PEM block, a vendor's key prefix, an environment value, a value the vault hid
-        before, a placeholder (`Vault.hard_leaks`). Not what a label only suggests (`password: x`): a brain's app, desk, style or component is
-        refused for this one, because ui.tmk, style.tmk and components.tmk are not encrypted."""
+        """True when a text holds what no ordinary text looks like: a PEM block, a vendor's key prefix, an environment value, a placeholder, or a value the
+        vault hid before that is not a plain lowercase word (the vault does not learn those: it hides them only where they stood). Not what a label only
+        suggests (`password: x`): a brain's app, desk, style or component is refused for this one, because ui.tmk, style.tmk and components.tmk are not
+        private."""
         return any(self.vault.hard_leaks(text) for text in texts)
 
     def brain_problem(self, brain) -> str:

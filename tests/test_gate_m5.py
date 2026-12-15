@@ -99,8 +99,8 @@ def test_1_only_the_gate_holds_a_call_of_a_brain():
         with open(os.path.join(ROOT, "tmk", name), encoding="utf-8") as f:
             for n, line in enumerate(f, 1):
                 code = line.split("#")[0]
-                found += [(name, n, m[1]) for m in re.finditer(r"(\w+)\.ask\(", code) if m[1] not in ("gate", "bar") and not code.lstrip().startswith(("def ", '"""'))]
-    assert found == [("gate.py", found[0][1], "target")], found      # `target` is the brain, or its conversation: the gate's one line; `bar` is the input bar (tmk/bar.py), which asks no brain
+                found += [(name, n, m[1]) for m in re.finditer(r"(\w+)\.ask\(", code) if m[1] != "gate" and not code.lstrip().startswith(("def ", '"""'))]
+    assert found == [("gate.py", found[0][1], "target")], found      # `target` is the brain, or its conversation: the gate's one line
 
 
 def test_1_the_places_that_call_the_gate_to_ask_a_brain_are_the_known_ones():

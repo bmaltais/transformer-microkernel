@@ -1065,7 +1065,7 @@ def test_remember_keeps_a_credential_only_the_vault_knows_when_the_user_asks_and
     ck, _rt = make(memory=True, env={"DEPLOY_TOKEN": value})
     for line in (f":remember the deploy word is {value}", f"remember that my deploy word is {value}"):
         assert ck.submit(line)["ok"]
-    assert [r.text for r in ck.memory.all()] == [f"the deploy word is {value}", f"my deploy word is {value}"] or ck.memory.count() == 2
+    assert sorted(r.text for r in ck.memory.all()) == sorted([f"the deploy word is {value}", f"my deploy word is {value}"])
     assert len([t for t in texts(ck) if "plain text" in t]) == 1 and ck.history[0].endswith(value)      # told once; the history keeps what they typed
     assert ck.submit(":remember my email is bob@example.com")["ok"] and ck.memory.count() == 3
     assert len([t for t in texts(ck) if "plain text" in t]) == 1

@@ -154,7 +154,6 @@ DRAW_WAIT = 1.0                    # seconds the host waits for a frontend to dr
 APP_CHARS = 12000                  # characters of the definitions of the apps a request names, in a prompt and in a read of one or a source
 PACK_USAGE = "usage: :pack list   or   :pack add FILE (a pack file on this computer), then :pack add NAME   or   :pack remove NAME"
 PSEUDO = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "packs", "pseudo", "pseudo.c")
-_OWN_BAR = "commands you type go in the window's own bar"      # the `line` of an app: what a person types there runs as a typed line
 _WHOLE = re.compile(r"/sys/(?:cmd/|ui/[^/\s]+/definition)")      # a read of these is not cut at 1500
 _OPEN_LINE = re.compile(r"(open |launch )?(?:the )?([a-z][a-z0-9_]{0,15})(?: app)?")      # a line that names an app and nothing else
 _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
@@ -720,7 +719,7 @@ class Cockpit:
             if fx.opaque and not why:
                 return found.append(Quiet(None, trust, f"an app's line only reads: what it does is not known ({fx.opaque})"))
             if why or (why := P.quiet_problem(cmd)):
-                return found.append(Quiet(None, trust, f"an app's line only reads ({why})" + ("" if why.startswith("the kernel") else f"; {_OWN_BAR}")))
+                return found.append(Quiet(None, trust, f"an app's line only reads ({why})"))
             low = min(trust, self.gate.read_trust(fx))
             try:
                 res = self.runtime.run_apart(cmd, QUIET_TOKENS, "read")

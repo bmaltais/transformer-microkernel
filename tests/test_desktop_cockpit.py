@@ -176,7 +176,7 @@ def test_a_quiet_line_that_writes_redirects_splices_or_builds_is_refused_and_sho
     q = w.ck.peek(cmd, Trust.LOCAL)
     reads = "unknown command nosuchcmd" if cmd.startswith("nosuchcmd") else "an app's line only reads"      # a missing name says so; the others say what an app's line is
     assert q.text is None and q.problem.startswith(reads) and w.rt.apart_calls == []
-    assert ("window's own bar" in q.problem) == (reads != "unknown command nosuchcmd")      # and where a command that is typed goes
+    assert "window's own bar" not in q.problem
     w.ui.put_app("r", {"title": "R", "state": {"out": "keep"}, "tick": 500, "data": {}, "on": {"tick": {"do": [{"run": cmd.replace("{", ""), "into": "out"}]}},
                        "view": [{"type": "text", "text": "=out"}]}, "user") if "{" not in cmd else None
     wid = w.desk.open("r")

@@ -582,6 +582,16 @@ def test_the_statistics_an_app_reads_hold_no_secret_of_a_typed_line(world):
     assert GHP[:9] not in seen and "my key is [secret-" in seen and GHP in json.dumps(own.snapshot())      # the user's own panel shows what they typed
 
 
+def test_the_statistics_an_app_reads_hide_the_users_own_email_and_phone_though_a_brain_gets_them(world):
+    """L11: a brain is shown the user's own e-mail and phone, but an app that reads tmk.stats is not a brain they chose."""
+    w = world(FakeBrain("b", [reply(say="ok")]))
+    apps, own = Metrics(w.ck, neutral=True), Metrics(w.ck)
+    w.ck.submit("mail bob@example.com or call 514-555-1234 please")
+    seen = json.dumps(apps.snapshot())
+    assert "bob@example.com" not in seen and "514-555-1234" not in seen and "mail [secret-" in seen
+    assert "bob@example.com" in json.dumps(own.snapshot())
+
+
 # ---- a spec folder that uses it ------------------------------------------------------------------------------------------------------------------
 SPEC = {      # a small app whose handler asks into a variable: the old way of asking, which still works beside `reply`
     "app.toml": """[app]

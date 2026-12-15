@@ -50,7 +50,7 @@ CAPABILITIES = (
     Capability("command", ":memory", ":memory", "lists every fact with its id"),
     Capability("command", "what is my X", "what is my editor?", "answers from the fact whose subject is exactly that; no such fact: a brain is asked"),
 )
-SECRET = "this looks like a secret (a password, key or token): a brain keeps one only as the user typed it, so it was not stored; the user can type :remember TEXT"
+SECRET = "this looks like a secret (a password, key or token): a brain keeps one only as the user typed it, so it was not stored"
 PLAIN = ("this looks like a secret: it is kept as plain text in memory.tmk on this machine (the file is private to you, not encrypted). A brain is shown "
          "the fact with what follows its label hidden (\"my bank pin is [hidden]\"), and the vault hides what it recognises as a secret in any text")
 _COPULA = re.compile(r"\s+(?:is|are)\s+|\s+=\s+", re.IGNORECASE)
