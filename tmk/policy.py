@@ -493,7 +493,7 @@ def _rm(a):
 
 
 _NONE = ((), ())
-_LISTS = {"ls": lambda a: a[:1] or ["."], "stat": lambda a: a}    # builtin -> operands -> the paths it only looks at: names, kinds and sizes, no content
+_LISTS = {"ls": lambda a: a or ["."], "stat": lambda a: a}    # builtin -> operands -> the paths it only looks at: names, kinds and sizes, no content
 _OPS = {   # builtin -> operands (argv[1:]) -> (files read, files written): what the C of each builtin opens
     **{c: lambda a: _NONE for c in ("echo", "pwd", "uname", "help", "wait", "ps", "post", "cd", *_LISTS)},
     "cat": lambda a: (a, ()), "persist": lambda a: (a, ()),

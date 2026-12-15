@@ -781,7 +781,7 @@ def test_the_names_the_kernel_keeps_are_the_names_scopes_see():
             assert not P.in_scope(f"/tmp/{name}", ["/tmp/" + name[:14]])
 
 
-@pytest.mark.parametrize("line,listed", [("ls", {"/"}), ("ls /x/y", {"/x/y"}), ("ls a b", {"/a"}), ("stat a b", {"/a", "/b"}), ("cd /x", {"/x"}),
+@pytest.mark.parametrize("line,listed", [("ls", {"/"}), ("ls /x/y", {"/x/y"}), ("ls a b", {"/a", "/b"}), ("stat a b", {"/a", "/b"}), ("cd /x", {"/x"}),
                                          ("ls; cat f", {"/"}), ("cat f", set())])
 def test_what_a_line_only_lists_is_not_what_it_reads_but_the_scopes_still_apply_to_it(line, listed):
     """ls, stat and cd show names, sizes and kinds, never content: what the gate calls read (and taints) is the content only."""
