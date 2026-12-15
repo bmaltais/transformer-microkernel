@@ -293,6 +293,19 @@ export async function openApp(name: string) {
 	} catch (e) { warn(e as Error); }
 }
 
+// A drawn UI (a card) is an ordinary window of the desktop (`ui:ID`, or `pin:NAME`), which follows its UI; its blocks fire through desk_event as an app's do. It does not take the focus (a person may be
+// typing). A drawing that repeats what was printed (`view`) keeps one window per view: the one before it is closed, as the old page did with the card.
+const cardOf = new Map<string, string>();
+async function card(ev: { ui: unknown; view?: unknown }) {
+	const id = String(ev.ui), view = typeof ev.view === "string" ? ev.view : "";
+	try {
+		const { win } = await api("/api/desk_open", { name: id.startsWith("pin:") ? id : `ui:${id}` });
+		const old = view ? cardOf.get(view) : undefined;
+		if (view) cardOf.set(view, win);
+		if (old && old !== win) await api("/api/desk_close", { win: old });
+	} catch (e) { warn(e as Error); }
+}
+
 // ---- the console: tmk's prompt and transcript as one window ----
 const TITLE = document.title;
 const log = h("div", { class: "tmk-log", role: "log" });
@@ -361,7 +374,7 @@ function onEvent(ev: any) {
 		case "input": { const [first, ...rest] = folded(String(ev.text)); say("in", `${TERMINAL.prompt} ${first}`, ...rest); } if (!ev.beside) setBusy(true); break;
 		case "output": if (!ev.q) say("out", String(ev.text)); break;
 		case "say": say("say", `${ev.brain || "brain"}: ${ev.text}`); break;
-		case "ui": say("note", WORDS.card(String(ev.payload?.title ?? ""))); break;
+		case "ui": if (ready) void card(ev); break;      // (not the replay of what was drawn before this page came)
 		case "status": workText = String(ev.text); paintWorking(); if (!busy || ev.beside) say("note", ev.text); break;
 		case "error": say("err", ev.text); break;
 		case "ask": if (ready) ask(ev); else held = ev.q ? ev : null; break;      // a question that is over by the end of the replay is not shown

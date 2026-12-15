@@ -30,7 +30,6 @@ export const WORDS = {
 	askOver: "That question is over.",
 	nothingAsked: "Nothing is asked on this page, so there is nothing to approve here. A held list is shown in the Terminal when it comes.",
 	answer: (label: string, text: string) => `${label}: type ${text}`,
-	card: (title: string) => `A card "${title}" is drawn on the old page, not here yet: open / in this tab instead of /desk/ to see it.`,
 	pageError: "This page had a problem: ",
 	cancelled: "Cancelled.",
 	unclean: "The turn did not finish cleanly.",

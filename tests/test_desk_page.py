@@ -929,12 +929,42 @@ def test_style_theme_changes_the_pages_colours_and_a_look_message_loads_the_shee
     page.wait(f"{LOG}.includes('theme set') && !{LOG}.includes('theme set (')", 10, "a setting that /desk/ uses says nothing more")
 
 
-def test_a_card_is_said_and_the_pages_own_error_is_shown_in_the_terminal(live, page):
+def test_a_card_opens_as_a_window_with_no_focus_taken_one_per_view_and_none_for_what_was_drawn_before_the_page_came(live, page):
+    w, ui = live
+    w.ck._emit_ui({"title": "Before", "blocks": [{"type": "text", "text": "OLD"}]})      # drawn before this page: it is no window
+    desk_page(page, ui)
+    assert page.eval(NAMES) == ["Terminal"]
+    page.eval("document.querySelector('.tmk-line').focus()")
+    for n, text in ((1, "ONE"), (2, "TWO")):
+        payload = {"title": f"Chart {n}", "blocks": [{"type": "text", "text": text}]}
+        w.ck._emit_ui(payload, view="v")
+        page.wait(f"{NAMES}.includes('Chart {n}')", 10, f"the window of the card {n}")
+        page.pump(0.5)
+        assert page.eval(FOCUSED) == "Terminal" and "old page" not in page.eval(LOG)      # (it is no line of the log either)
+    page.wait(f"!{NAMES}.includes('Chart 1')", 10, "the card of the same view to be replaced")      # one window per view
+    assert "TWO" in page.eval("document.body.innerText") and "ONE" not in page.eval("document.body.innerText")
+    payload = {"title": "Other", "blocks": [{"type": "text", "text": "OTHER"}]}
+    w.ck._emit_ui(payload)
+    page.wait(f"{NAMES}.includes('Other')", 10, "a card with no view")
+    assert page.eval(NAMES).count("Chart 2") == 1
+
+
+def test_a_block_of_a_card_fires_through_the_desk(live, page):
     w, ui = live
     desk_page(page, ui)
-    w.ck._emit("ui", ui="1", payload={"title": "A chart", "blocks": [{"type": "text", "text": "CARDTEXT"}]}, pinned=None, view=None)
-    page.wait(f"{LOG}.includes('A chart')", what="the card line")
-    assert "old page" in page.eval(LOG) and "CARDTEXT" not in page.eval(LOG)
+    w.ck._emit_ui({"title": "Dice", "blocks": [{"type": "button", "label": "Roll", "on_click": {"run": "echo rolled"}}]})
+    page.wait(f"{NAMES}.includes('Dice')", 10, "the card with a button")
+    page.pump(0.5)
+    page.click_on(".tmk-app button")
+    end = time.time() + 5
+    while "echo rolled" not in w.rt.calls and time.time() < end:
+        time.sleep(0.01)
+    assert w.rt.calls == ["echo rolled"]
+
+
+def test_the_pages_own_error_is_shown_in_the_terminal(live, page):
+    _, ui = live
+    desk_page(page, ui)
     page.eval("setTimeout(() => { throw new Error('boom in the page'); }, 0)")      # the top bar's error button is hidden: the Terminal says it
     page.wait(f"{LOG}.includes('boom in the page')", what="the page's own error")
     page.errors.clear()
