@@ -616,19 +616,29 @@ static int syscall(int nr, int a, int b, int c) {
 static void puts_fd(int fd, const char *s) { write(fd, s, slen(s)); }
 static void putc_fd(int fd, char c) { write(fd, &c, 1); }
 /* ---------------------------------------------------------- integer runtime (Phase 3.6)
- * Division in O(32) doubling steps with add/sub/compare only (the lowered i32.mul/div/rem are O(value) loops).
+ * Division in O(32) doubling steps with add/sub/compare only (the lowered i32.mul/div/rem are O(value) loops): b is doubled while it fits
+ * in a (the smaller ones kept in dm_u), then the table is walked down, one bit of the quotient a step.
  * Signs use explicit branches (dm_abs, noinline): the vendor lowering maps i32.shr_s by a non-multiple of 8 to a
  * logical shift and a non-constant i32.xor to i32.ne (exact only for 0/1), so clang's branch-free abs idiom
  * (x ^ x>>31) - x>>31 computes garbage in the weights. tests/test_tc.py scans the wasm so it never comes back. */
 static unsigned dm_d[32], dm_p[32];
 static unsigned dm_r;
 static int dm_s;
+static unsigned dm_u[33];   /* dm_u[0] stays 0: the end mark of the walk down */
 static unsigned tmk_udiv(unsigned a, unsigned b) {
-    int k = 0; unsigned q = 0;
-    if (b == 0) { dm_r = a; return 0; }
-    dm_d[0] = b; dm_p[0] = 1;
-    while (k < 31) { unsigned d = dm_d[k]; if (d > a) break; if (d > a - d) break; dm_d[k + 1] = d + d; dm_p[k + 1] = dm_p[k] + dm_p[k]; k++; }
-    while (k >= 0) { if (a >= dm_d[k]) { a = a - dm_d[k]; q = q + dm_p[k]; } k--; }
+    unsigned q = 1, d = b, *p = dm_u + 1;
+    __asm__("" : "+r"(p));   /* keeps p a pointer that steps: clang would turn it into an index and a base added each time */
+    dm_r = a;
+    if (b == 0) return 0;
+    if (b > a) return 0;
+    while (d <= a - d) { *p = d; p++; __asm__("" : "+r"(p)); d = d + d; }   /* d: b doubled while it fits; the ones below it are kept */
+    a = a - d;                                       /* the top bit of the quotient is 1 */
+    for (;;) {
+        p--; d = *p;
+        if (d == 0) break;
+        q = q + q; __asm__("" : "+r"(q));   /* clang would make q + q + 1 an or, which the lowering expands to 250 tokens */
+        if (a >= d) { a = a - d; q = q + 1; __asm__ volatile("" : "+r"(a)); }   /* volatile: a real branch, not a select that always pays for the subtraction */
+    }
     dm_r = a;
     return q;
 }
@@ -750,12 +760,18 @@ __attribute__((noinline, used, export_name("tmk_putc"))) void tmk_putc(int ch) {
 static int in_ram(unsigned a, unsigned n) { return a >= TMK_RAM && a - TMK_RAM <= TMK_RAMSZ && n <= TMK_RAMSZ - (a - TMK_RAM); }
 static int lit_at;
 #define ABI __attribute__((noinline, used))
+/* Zeroes the first n bytes of tool RAM, a pointer stepping 4 bytes a store. clang folds a run of stores into one base and offsets, and the lowering
+ * turns each offset into an add (25 tokens a word instead of 20), so the barrier in Z keeps the pointer's step between stores. 8 words a round pay the
+ * round's own compare and jump once for 32 bytes. Measured: 19 tokens a byte as a word loop, 7.9 as folded stores, 5.7 now. */
+#define Z { *(int *)q = 0; q = q + 4; __asm__("" : "+r"(q)); }
 ABI __attribute__((export_name("tmk_ram"))) void tmk_ram(int n) {
-    char *p = hi(TMK_RAM);
-    int i = 0;
+    char *q = hi(TMK_RAM), *e;
     if (n > TMK_RAMSZ) n = TMK_RAMSZ;
-    for (; i + 4 <= n; i = i + 4) *(int *)(p + i) = 0;   /* words: a byte loop costs 4 times the tokens */
-    for (; i < n; i++) p[i] = 0;
+    if (n < 0) n = 0;   /* a negative n would wrap e below q, and the unsigned compare of the byte loop would run to the token cap */
+    e = q + n;
+    while (e - q >= 32) { Z Z Z Z Z Z Z Z }
+    while (e - q >= 4) Z
+    while (q < e) { *q = 0; q = q + 1; }
 }
 /* in_ram(a, 1), written out: clang tests that one as an AND with a mask, which the lowering expands into about 100 instructions of bit tests.
  * The barrier keeps it a subtraction and an unsigned compare (an address below tool RAM wraps to a large offset). */
