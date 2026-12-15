@@ -491,7 +491,8 @@ async function faceLoad(fc) {
   try {
     while (fc.f && fc.f.face.stamp !== fc.loaded) {
       fc.docId = "";      // (the document in the frame is no longer the one that this window shows: nothing it says of its page or of itself is taken until the new one has loaded)
-      fc.seen = fc.tellKey = fc.tellNext = fc.press = null;      // (a press that was out is of the old document: nothing it says is taken)
+      fc.seen = fc.tellKey = fc.tellNext = fc.press = null;
+      fc.after = "";      // (a press that was out is of the old document: nothing it says is taken)
       const r = await host.api("/api/desk_face", { win: fc.w.id });
       fc.loaded = r.stamp;
       fc.epoch = -1;      // what a call or a set carries is the epoch of the document that says `ready` (`fromFace`): the old document is still there, and the same window, until the new one loads
@@ -543,6 +544,8 @@ function faceGone(w) {
 // a script that can post anything, so the report is built here again from the fields it should have (whole numbers, strings, a list of controls, each with its problems, all
 // within limits that the server checks again, tmk/webui.py `_seen`); one that is not as it should be is dropped whole, with no note and no error.
 const SEEN_KIND = /^(button|link|field|select|heading|text|tmk-[a-z0-9-]{1,30})$/, SEEN_CODES = ["cut", "clipped", "covered", "text"];
+/** This page's name among the desk pages that are open (two tabs): it goes in every report and in what a brain's press has this page say, so that a press is carried out by the one page it was found in (tmk/desktop.py `_Using.press`). */
+const PAGE = "p" + [...crypto.getRandomValues(new Uint8Array(12))].map((b) => b.toString(16).padStart(2, "0")).join("");
 const whole = (n, lo, hi) => Number.isInteger(n) && n >= lo && n <= hi;
 const same = (o, keys) => !!o && typeof o === "object" && !Array.isArray(o) && Object.keys(o).length === keys.length && keys.every((k) => Object.hasOwn(o, k));
 const chars = (x, max) => typeof x === "string" && (x.length <= max || [...x].length <= max);      // (as many characters as the server counts: a code point is one)
@@ -563,7 +566,7 @@ function faceReport(d) {
 function faceTell(fc) {
   const d = fc.seen, w = fc.w, f = fc.f, i = fc.iframe;
   if (!d || !f || d.rev !== f.rev || document.hidden || !(w.shown ? w.shown() : true) || !w.told || w.sizeFrame || Math.abs(d.w - i.clientWidth) > 1 || Math.abs(d.h - i.clientHeight) > 1) return;
-  const body = { win: w.id, rev: d.rev, cols: w.told[0], rows: w.told[1], ...d }, key = JSON.stringify(body);
+  const body = { win: w.id, rev: d.rev, page: PAGE, after: fc.after || "", cols: w.told[0], rows: w.told[1], ...d }, key = JSON.stringify(body);
   if (key === fc.tellKey) return;
   fc.tellKey = key;
   fc.tellNext = body;
@@ -599,11 +602,12 @@ function pressOf(fc, d) {
   return p && typeof d.press === "string" && d.press === p.token && d.doc === p.doc && p.doc === fc.docId ? p.token : "";
 }
 
-/** A brain's press (a `press` message of the server: `{win, token, id, k, l, value?}`, id the number of the control in the face's last `seen`) goes down to the face's own document, which
+/** A brain's press (a `press` message of the server: `{win, page, token, id, k, l, value?}`, id the number of the control in the face's last `seen`) goes down to the face's own document, which
  * the bridge there carries out (tmk/web/face/bridge.js `pressNow`). It holds the token for that document only; what the face sends back tagged with it goes up on the server's word
  * (`fromFace`), and the server takes it only while the `use` that made it waits (tmk/desktop.py `_Using.press`). A page with no such face loaded says so. */
 function facePress(w, m) {
-  const fc = w.face, said = (why) => void host.api("/api/desk_pressed", { win: w.id, token: m.token, ok: false, why }).catch(() => {});
+  const fc = w.face, said = (why) => void host.api("/api/desk_pressed", { win: w.id, page: PAGE, token: m.token, ok: false, why }).catch(() => {});
+  if (m.page !== PAGE) return;      // (every desk page gets the message; only the one it names acts, and the others say nothing: a page that answered "not loaded" would end the wait of a press that the right page carries out)
   if (typeof m.token !== "string" || !Number.isInteger(m.id) || typeof m.k !== "string" || typeof m.l !== "string") return;
   if (!fc || !fc.ready || fc.epoch < 0 || !fc.docId || fc.iframe.contentWindow == null) return said("the face is not loaded in a page");
   fc.press = { token: m.token, doc: fc.docId };
@@ -621,7 +625,7 @@ function fromFace(fc, d) {
     if (!d.values || typeof d.values !== "object" || Array.isArray(d.values) || !Number.isInteger(d.n)) return;
     if (fc.epoch < 0) { fc.acked = Math.max(fc.acked, d.n); return; }      // (no document has said `ready` yet: this is the old one's, and it is answered as a refused set)
     const doc = fc.doc, epoch = fc.epoch, press = pressOf(fc, d);      // (a set that is tagged with a press of ours is a brain's: the server stores it at that `use`'s trust. One tagged with another token is no more than an ordinary set)
-    inOrder(`win:${w.id}`, () => host.api("/api/desk_set", { win: w.id, values: d.values, epoch, ...(press ? { press } : {}) }))
+    inOrder(`win:${w.id}`, () => host.api("/api/desk_set", { win: w.id, values: d.values, epoch, ...(press ? { press, page: PAGE } : {}) }))
       .then((r) => { if (doc === fc.doc) fc.waitRev = Math.max(fc.waitRev, r.rev || 0); }, (err) => host.note(err.message, true))
       .finally(() => { if (doc !== fc.doc) return; fc.acked = Math.max(fc.acked, d.n); faceState(fc); });      // (a refused set is answered too: the face goes back to what the app holds)
   } else if (d.tmk === "call") {
@@ -629,13 +633,14 @@ function fromFace(fc, d) {
     const press = pressOf(fc, d);      // a call tagged with the token of a press that this page sent down (and that this document is the one of) is a brain's: the server runs it at that `use`'s trust and takes it only for the press it has open. It needs no gesture, and no other call is let through for want of one. A tag that is not that (a made-up one, an old document's) is refused
     if (d.press !== undefined ? !press : !spend(fc)) return;
     const values = d.values && typeof d.values === "object" && !Array.isArray(d.values) ? d.values : {}, epoch = fc.epoch;
-    inOrder(`win:${w.id}`, () => host.api("/api/desk_call", { win: w.id, name: d.name, values, epoch, ...(press ? { press } : {}) })).catch((err) => host.note(err.message, true));
+    inOrder(`win:${w.id}`, () => host.api("/api/desk_call", { win: w.id, name: d.name, values, epoch, ...(press ? { press, page: PAGE } : {}) })).catch((err) => host.note(err.message, true));
   } else if (d.tmk === "pressed") {      // the bridge has done the press (or says why not): the server's `use` waits for this, after the calls and sets that came with it
     const p = fc.press;
     if (!p || d.token !== p.token || d.doc !== p.doc || d.doc !== fc.docId) return;
-    fc.press = fc.tellKey = null;      // (the measure that comes next is sent even when it is the same as the one before: it is the one after the press)
+    fc.press = fc.tellKey = fc.seen = null;      // (what the bridge measured before is not the measure after the press: the reports that go up from here say which press they follow, `after`, and the one the server waits for is the first of them)
+    fc.after = p.token;
     const why = typeof d.why === "string" ? d.why.slice(0, 100) : "";
-    inOrder(`win:${w.id}`, () => host.api("/api/desk_pressed", { win: w.id, token: p.token, ok: d.ok === true, why })).catch((err) => host.note(err.message, true));
+    inOrder(`win:${w.id}`, () => host.api("/api/desk_pressed", { win: w.id, page: PAGE, token: p.token, ok: d.ok === true, why })).catch((err) => host.note(err.message, true));
   } else if (d.tmk === "key") {
     if (typeof d.key === "string" && fc.f && (fc.f.keys || []).includes(d.key) && spend(fc)) void sendEvent(w, { key: d.key });
   } else if (d.tmk === "up" && typeof d.key === "string") {

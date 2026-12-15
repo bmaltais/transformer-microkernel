@@ -2,6 +2,7 @@
 """A brain presses a face: what the server lets through (roadmap 3b, AGENTS.md rule 16). A call or set that a face makes while a brain's `use` presses it is tagged with the press's token and
 runs at that turn's trust; the token is good for the one open press of that window, that face and that epoch, for a few calls, and not after the answer. The page is played by a thread here
 (it reports what it drew, answers a `press` message as the bridge does), so no browser is needed: the browser's side is in tests/test_desk_press.py."""
+import secrets
 import sys
 import threading
 import time
@@ -24,10 +25,13 @@ BUTTONS = [{"k": "button", "l": "Add", "x": 0, "y": 0, "w": 50, "h": 20, "p": []
 
 
 class Page:
-    """A page that draws one face and answers a brain's press: `acts(token)` is what the face does during it (a list of (route, body without win, epoch)), then it says `pressed`."""
+    """A page that draws one face and answers a brain's press: `acts(token)` is what the face does during it (a list of (route, body without win, epoch)), then it says `pressed`.
+    Several pages may draw the same window (`pid` names each one, as the page's own random name does): a press is for the page whose report it was found in, the others ignore it."""
 
-    def __init__(self, w, ui, name="shop", controls=BUTTONS, acts=None, ok=True, why=""):
+    def __init__(self, w, ui, name="shop", controls=BUTTONS, acts=None, ok=True, why="", pid=None, forge=None, gate=None, stale=0.0):
         self.w, self.ui, self.name, self.controls, self.acts, self.ok, self.why = w, ui, name, controls, acts or [], ok, why
+        self.forge, self.gate, self.stale, self.good_at = forge, gate, stale, 0.0      # a press for another page that this one tries to use; what this one waits for before it answers; a report that was in flight (made before the press) and lands first
+        self.pid = pid or "page-" + secrets.token_hex(6)
         self.win = w.desk.open(name)
         self.sent, self.status, self.threads = [], [], []
         self.stop = w.desk.subscribe(self.hear, draws=True)
@@ -36,23 +40,32 @@ class Page:
     def epoch(self, win=None):
         return self.w.win(win or self.win)["frame"]["face"]["epoch"]
 
-    def report(self, win=None):
+    def report(self, win=None, after=""):
         win = win or self.win
-        body = {"win": win, "rev": self.w.win(win)["frame"]["rev"], "cols": 40, "rows": 12, "w": 320, "h": 200, "sw": 320, "sh": 200, "text": "Shop", "controls": self.controls, "errors": []}
+        body = {"win": win, "rev": self.w.win(win)["frame"]["rev"], "page": self.pid, "after": after, "cols": 40, "rows": 12, "w": 320, "h": 200, "sw": 320, "sh": 200, "text": "Shop", "controls": self.controls, "errors": []}
         assert post(self.ui, "desk_seen", body)[0] == 200
 
     def hear(self, msg):
         if msg["type"] == "press":
-            self.sent.append(msg)
-            t = threading.Thread(target=self.answer, args=(msg,), daemon=True)
+            if msg["page"] == self.pid:
+                self.sent.append(msg)
+            elif not self.forge:      # (a page that is not the one told to press does nothing: blocks.js `facePress`)
+                return
+            t = threading.Thread(target=self.answer if msg["page"] == self.pid else self.forge, args=(msg,) if msg["page"] == self.pid else (self, msg), daemon=True)
             self.threads.append(t)
             t.start()
 
     def answer(self, msg):
+        if self.gate:
+            assert self.gate.wait(5)
         for route, body in self.acts:
-            self.status.append(post(self.ui, route, {"win": self.win, "epoch": self.epoch(), **(body(msg["token"]) if callable(body) else {"press": msg["token"], **body})})[0])
-        assert post(self.ui, "desk_pressed", {"win": self.win, "token": msg["token"], "ok": self.ok, "why": self.why})[0] == 200
-        self.report()
+            self.status.append(post(self.ui, route, {"win": self.win, "epoch": self.epoch(), "page": self.pid, **(body(msg["token"]) if callable(body) else {"press": msg["token"], **body})})[0])
+        assert post(self.ui, "desk_pressed", {"win": self.win, "page": self.pid, "token": msg["token"], "ok": self.ok, "why": self.why})[0] == 200
+        if self.stale:      # a report that was measured before the press and is still on its way: it does not say it follows the press
+            self.report()
+            time.sleep(self.stale)
+        self.good_at = time.monotonic()
+        self.report(after=msg["token"])
 
     def done(self):
         for t in self.threads:
@@ -120,8 +133,8 @@ def test_a_token_that_is_made_up_reused_late_of_another_window_or_epoch_or_over_
     assert page.status == [400] * 4 + [200] * 2 + [200] * left + [400] * 2, page.status      # PRESS_CALLS get through, the next ones do not
     assert state(w)["n"] == 1 + left and state(w)["draft"] == "x" and state(w, "other")["n"] == 0
     for win in (page.win, other):      # the press is over: its token is of no use, to this window or any
-        assert post(ui, "desk_call", {"win": win, "epoch": page.epoch(win), "name": "add", "values": {}, "press": token[0]})[0] == 400
-    assert post(ui, "desk_set", {"win": page.win, "epoch": page.epoch(), "values": {"draft": "late"}, "press": token[0]})[0] == 400
+        assert post(ui, "desk_call", {"win": win, "epoch": page.epoch(win), "name": "add", "values": {}, "press": token[0], "page": page.pid})[0] == 400
+    assert post(ui, "desk_set", {"win": page.win, "epoch": page.epoch(), "values": {"draft": "late"}, "press": token[0], "page": page.pid})[0] == 400
     assert state(w)["n"] == 1 + left and state(w)["draft"] == "x"
 
 
@@ -141,15 +154,15 @@ def test_a_tagged_call_with_no_use_open_or_after_the_wait_ran_out_is_refused_and
     w.ui.put_app("shop", SHOP, "user")
     page = Page(w, ui)
     epoch = page.epoch()
-    assert post(ui, "desk_call", {"win": page.win, "epoch": epoch, "name": "add", "values": {}, "press": "no-press-is-open-at-all"})[0] == 400      # no `use` at all
-    assert post(ui, "desk_pressed", {"win": page.win, "token": "no-press-is-open-at-all", "ok": True, "why": ""})[0] == 200      # (nothing waits for it)
+    assert post(ui, "desk_call", {"win": page.win, "epoch": epoch, "name": "add", "values": {}, "press": "no-press-is-open-at-all", "page": page.pid})[0] == 400      # no `use` at all
+    assert post(ui, "desk_pressed", {"win": page.win, "page": page.pid, "token": "no-press-is-open-at-all", "ok": True, "why": ""})[0] == 200      # (nothing waits for it)
     monkeypatch.setattr(desktop, "PRESS_WAIT", 0.3)
     page.hear = lambda msg: page.sent.append(msg)      # a page that never answers
     page.stop()
     page.stop = w.desk.subscribe(page.hear, draws=True)
     (_, _, wrong), _ = play(w, "[Add]")
     assert "was not pressed: no page answered" in wrong[0] and state(w)["n"] == 0, wrong
-    assert post(ui, "desk_call", {"win": page.win, "epoch": epoch, "name": "add", "values": {}, "press": page.sent[0]["token"]})[0] == 400      # late
+    assert post(ui, "desk_call", {"win": page.win, "epoch": epoch, "name": "add", "values": {}, "press": page.sent[0]["token"], "page": page.pid})[0] == 400      # late
     page.stop()
 
 
@@ -161,7 +174,7 @@ def test_the_page_can_say_the_press_failed_and_what_it_says_is_short_and_defange
     page.done()
     assert "was not pressed: it is covered \\x1b[31m" in wrong[0] and state(w)["n"] == 0, wrong
     for body in ({"token": "t" * 20, "ok": "yes", "why": ""}, {"token": "t" * 20, "ok": True, "why": "x" * 101}, {"ok": True, "why": ""}, {"token": "t" * 65, "ok": True, "why": ""}, {"token": "t", "ok": True, "why": 3}):
-        assert post(ui, "desk_pressed", {"win": page.win, **body})[0] == 400, body
+        assert post(ui, "desk_pressed", {"win": page.win, "page": page.pid, **body})[0] == 400, body
 
 
 def test_the_words_find_a_control_by_its_label_and_say_what_is_there_when_none_is_or_it_is_out_of_reach(site):
@@ -193,3 +206,78 @@ def test_a_use_with_no_page_that_draws_the_face_says_so_and_does_not_click_the_t
     w.desk.open("shop")
     (_, _, wrong), _ = play(w, "[Add]", trust=trust)
     assert "no page reports how the face is drawn" in wrong[0] and state(w)["n"] == 0
+
+
+def test_a_tagged_call_that_lands_after_its_use_ended_is_named_never_made(site, monkeypatch):
+    """The use ends between the check of the token and the call's effects (a race on the threads of the web server): `run` of a tagged call must not be made, outside the use, with no gesture."""
+    w, ui = site
+    w.ui.put_app("shop", SHOP, "user")
+    made = []
+    monkeypatch.setattr(w.desk, "_visible", lambda *a, **k: made.append(a))      # a `run` of the app that is made for real goes here
+    page = Page(w, ui, acts=[("desk_call", {"name": "ship", "values": {}})])
+    win = w.desk._named("shop")
+    call = win.inst.call
+
+    after, held = w.desk._after, []
+
+    def late(*a, **k):      # the use is over by the time the call has run (and the use is back for the `pressed` that ends the test's wait: the page's answer is not the race)
+        got = call(*a, **k)
+        held.append(win.using)
+        win.using = None
+        return got
+
+    def back(*a, **k):
+        try:
+            return after(*a, **k)
+        finally:
+            if held:
+                win.using = held.pop()
+    monkeypatch.setattr(win.inst, "call", late)
+    monkeypatch.setattr(w.desk, "_after", back)
+    (_, _, wrong), use = play(w, "[Add]")
+    page.done()
+    assert wrong == [] and page.status == [200], (wrong, page.status)
+    assert appspec.did(use.named) == ["run echo shipped"] and made == [], made      # named in the use that asked, made by nobody
+
+
+def test_a_press_is_for_one_page_and_what_another_page_open_says_of_it_counts_for_nothing(site):
+    """Two desk pages are open on the same app (two tabs): only the page whose report the press was found in clicks, and the server takes the token's calls and the answer from that page alone."""
+    w, ui = site
+    w.ui.put_app("shop", SHOP, "user")
+    forged, tab = threading.Event(), {}
+
+    def forge(page, msg):      # the other tab has not loaded the face, or has another width: it says so, and tries the token too
+        tab["call"] = post(ui, "desk_call", {"win": page.win, "epoch": page.epoch(), "page": page.pid, "press": msg["token"], "name": "add", "values": {}})[0]
+        tab["set"] = post(ui, "desk_set", {"win": page.win, "epoch": page.epoch(), "page": page.pid, "press": msg["token"], "values": {"draft": "other"}})[0]
+        tab["said"] = post(ui, "desk_pressed", {"win": page.win, "page": page.pid, "token": msg["token"], "ok": False, "why": "page changed"})[0]
+        forged.set()
+    one = Page(w, ui, forge=forge)
+    two = Page(w, ui, acts=[("desk_call", {"name": "add", "values": {}})], gate=forged)      # (its report is the newest)
+    (right, of, wrong), _ = play(w, "[Add] | ~ Shop")
+    one.done()
+    two.done()
+    assert (right, of, wrong) == (1, 1, []), wrong      # the other tab's "page changed" did not fail the press
+    assert tab == {"call": 400, "set": 400, "said": 200} and one.status == [], tab
+    assert state(w)["n"] == 1 and state(w)["draft"] == "" and two.status == [200] and len(two.sent) == 1 and one.sent == []      # run once, by the one page
+
+
+def test_a_press_waits_for_the_measure_that_follows_it_and_not_for_one_that_was_in_flight(site):
+    w, ui = site
+    w.ui.put_app("shop", SHOP, "user")
+    page = Page(w, ui, acts=[("desk_call", {"name": "add", "values": {}})], stale=0.4)
+    play(w, "[Add]")
+    back = time.monotonic()
+    page.done()
+    assert page.good_at and back >= page.good_at, "the press came back on a measure that was made before it"
+
+
+def test_a_token_that_is_not_ascii_is_a_bad_request_not_an_error(site):
+    """While a press is open (`hmac.compare_digest` raises on a str that is not ASCII), a call, a set and an answer tagged with one are 400, and the press goes on."""
+    w, ui = site
+    w.ui.put_app("shop", SHOP, "user")
+    odd = "tök\u00e9n-of-a-press"
+    page = Page(w, ui, acts=[("desk_call", {"name": "add", "values": {}, "press": odd}), ("desk_set", {"values": {"draft": "x"}, "press": odd}), ("desk_pressed", {"token": odd, "ok": False, "why": ""}),
+                             ("desk_call", {"name": "add", "values": {}, "page": "p\u00e4ge-of-a-page"}), ("desk_call", {"name": "add", "values": {}})])
+    (_, _, wrong), _ = play(w, "[Add]")
+    page.done()
+    assert wrong == [] and page.status == [400, 400, 400, 400, 200] and state(w)["n"] == 1, (wrong, page.status)

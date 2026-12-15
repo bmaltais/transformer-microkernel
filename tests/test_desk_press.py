@@ -158,6 +158,40 @@ def test_a_token_of_an_earlier_document_is_no_press_of_the_one_that_replaced_it(
     assert page.eval("window.__calls") == 0, "the new document sent a call tagged with the old press's token"
 
 
+def test_with_two_desk_pages_open_a_press_is_carried_out_by_one_of_them_once(live, browser, page):
+    """Two tabs show the same desk: the press goes to the page whose report it was found in, and the other tab neither clicks nor answers (it had no face loaded, or another width)."""
+    w, ui = live
+    pages, drew = set(), w.desk.drew
+    w.desk.drew = lambda win, rev, report: (pages.add(report.get("page")), drew(win, rev, report))[1]
+    wid, _ = shop(w, ui, page)
+    other = browser.page()
+    try:
+        desk_page(other, ui, (700, 600))      # (a narrower window: its measure is not the first one's)
+        other.wait(f"document.querySelector('#win-tmk-{wid} iframe.face')", what="the window in the other page")
+        assert wait_until(lambda: len(pages - {None}) == 2, 5), pages      # both pages draw the face and report it
+        for _ in range(3):
+            (_, _, wrong), _ = using(w, "[Add] | ~ item")
+            assert wrong == [], wrong
+        page.pump(0.6)
+        other.pump(0.6)
+        assert state(w)["n"] == 3, state(w)      # once for each press, not once for each page
+        assert not [e for e in other.errors if e]
+    finally:
+        browser.drop(other)
+
+
+def test_a_control_in_a_disabled_fieldset_or_a_read_only_field_is_not_pressed_and_a_skip_link_put_off_the_page_is_not_reported_cut(live, page):
+    w, ui = live
+    app = {**SHOP, "face": SHOP["face"].replace("<button id=off", "<fieldset disabled><button id=nest data-call=add>Nested</button></fieldset><input id=ro readonly aria-label=locked value=fixed><a href='#x' style='margin-left:-9999px'>Skip to content</a><button id=off")}
+    shop(w, ui, page, app)
+    (_, _, wrong), _ = using(w, "[Nested]", "(locked=free)", "[Add]")
+    reasons = [x.split(": ", 1)[1] for x in wrong]
+    assert len(reasons) == 2 and "it is disabled" in reasons[0] and "it is read-only" in reasons[1], reasons
+    assert state(w)["n"] == 1      # the nested one did not count; the plain one did
+    got = {c["l"]: c["p"] for c in w.desk.seen("shop")[0]["face"]["controls"]}
+    assert got["Skip to content"] == [], got
+
+
 # ---- what the bridge measures (the 3a review's leftovers) ------------------------------------------------------------------------------------
 def put(w, name, face, replace=False):
     defn = {"title": name.title(), "window": {"w": 520, "h": 300}, "state": {"n": 0}, "on": {"inc": {"do": [{"set": {"n": "=n + 1"}}]}}, "face": face}

@@ -41,7 +41,7 @@ function chart(s,o={}){
   return new Raw(`<svg class="chart" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${all.map(one).join("")}</svg>`)}
 // ---- to and from the body
 // While the bridge dispatches a brain's press (`pressNow`, below) `press` holds its token, and a call or a set made then goes up tagged with it and with this document's id: the page
-// forwards it on the server's word, not for a real click (blocks.js `fromFace`). Anything made after the dispatch (a timer, a promise) is untagged, and needs a real gesture as ever.
+// forwards it on the server's word, not for a real click (blocks.js `fromFace`). Anything made after the dispatch (a timer, a promise) is untagged: a call of it needs a real gesture as ever, and a set goes up as any set does (declared state only, nothing runs: blocks.js `fromFace`).
 let press=null;const tag=m=>press?{...m,press,doc}:m;
 const call=(n,v)=>post(tag({tmk:"call",name:String(n),values:v||{}}));
 let k=0,loaded=false;const early=[];      // a set made before the document has loaded waits and goes after `ready`: the page takes an epoch only from that
@@ -120,7 +120,8 @@ function check(x,r,W,H,k){const p=[],cl=clips(x),sx=vscroll("X"),sy=vscroll("Y")
   // in sight (so a list scrolled away is no fault, and one that sits past the edge itself is), when part of it is in the page and part is not, or all of it is, where the flow put it
   // (a row that is `justify-content:flex-end` and wider than the window).
   const side=(lo,hi,boxes,lo0,hi0)=>{for(const c of boxes){lo=Math.max(lo,c[lo0]);hi=Math.min(hi,c[hi0])}return lo<-1&&hi>lo&&(hi>1||inflow(x))?Math.round(-lo):0};
-  const gx=side(ax,ax+r.width,cl.filter(c=>c.hx||c.sx).map(c=>({l:c.l+scrollX,r:c.r+scrollX})),"l","r"),gy=side(ay,ay+r.height,cl.filter(c=>c.hy||c.sy).map(c=>({t:c.t+scrollY,b:c.b+scrollY})),"t","b");
+  const off=parseFloat(cs.marginLeft)<=-W||parseFloat(cs.marginTop)<=-H;      // (a negative margin of a window's width or more on the element itself puts it off the page on purpose, a skip link at margin-left:-9999px: its box, an inline one, still reaches back into sight)
+  const gx=off?0:side(ax,ax+r.width,cl.filter(c=>c.hx||c.sx).map(c=>({l:c.l+scrollX,r:c.r+scrollX})),"l","r"),gy=off?0:side(ay,ay+r.height,cl.filter(c=>c.hy||c.sy).map(c=>({t:c.t+scrollY,b:c.b+scrollY})),"t","b");
   if(gx)out.push(gx+" px past the left");if(gy)out.push(gy+" px past the top");
   if(r.right+scrollX>W+1&&!(sx||cl.some(c=>c.sx)))out.push(Math.round(r.right+scrollX-W)+" px past the right");
   if(r.bottom+scrollY>H+1&&!(sy||cl.some(c=>c.sy)))out.push(Math.round(r.bottom+scrollY-H)+" px past the bottom");
@@ -164,12 +165,13 @@ const fill=(x,v)=>{const n=x.nodeName;
   else{x.value=v;if(x.value!==v)return"it would not hold "+JSON.stringify(clip(v,30))}
   x.dispatchEvent(new Event("input",{bubbles:true}));x.dispatchEvent(new Event("change",{bubbles:true}));return""};
 function pressNow(m){
-  const done=why=>post({tmk:"pressed",doc,token:m.token,ok:!why,why:clip(why||"",100)}),x=Number.isInteger(m.id)?lastEls[m.id]:null;
+  const done=why=>{post({tmk:"pressed",doc,token:m.token,ok:!why,why:clip(why||"",100)});last="";seen()},x=Number.isInteger(m.id)?lastEls[m.id]:null;
   if(!x||!x.isConnected||!SHOWN(x)||kindOf(x)!==m.k||label(x)!==m.l)return done("the page changed since it was measured: that control is not there now");
   const bad=check(x,x.getBoundingClientRect(),innerWidth,innerHeight,m.k).find(q=>/^(cut|clipped|covered)$/.test(q[0]));
   if(bad)return done((bad[0]==="cut"?"it is cut by the window edge":bad[0]==="clipped"?"it is clipped by an ancestor":"it is covered")+" ("+bad[1]+")");
-  if(x.disabled||x.getAttribute("aria-disabled")==="true")return done("it is disabled");
+  if(x.matches(":disabled")||x.getAttribute("aria-disabled")==="true")return done("it is disabled");      // (:disabled also holds for a control in a disabled fieldset)
+  if(m.value!==undefined&&x.readOnly===true&&!/^(checkbox|radio)$/.test(x.type))return done("it is read-only");      // (a person cannot type in it; a read-only checkbox still takes a click)
   let why="";press=m.token;
   try{if(m.value===undefined)x.click();else why=fill(x,String(m.value))}catch(e){why="the page raised an error";oops(e&&e.message||e)}finally{press=null}
-  done(why);last="";seen()}
+  done(why)}
 })();
