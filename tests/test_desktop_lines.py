@@ -1,6 +1,7 @@
 """The steps of a handler behind a visible `run` (tmk/desktop.py `_line`, tmk/apps.py `Instance.resume`): who takes them (once), what the `failed` handler of the line hears and when,
 what a line leaves of the errors a window shows, a line that is held and then approved, an app that is changed while a line runs, the reads of one click, and whose act the lines behind
 are. The cockpit's turn is a fake (`Turns` of test_desktop.py); the real engine's side is in test_desktop_engine.py."""
+import copy
 import os
 import sys
 import time
@@ -57,7 +58,8 @@ def test_a_use_takes_the_steps_behind_a_visible_line_once_when_a_button_is_click
     _, inst = open_app(w, app(*RM_THEN))
     with w.desk.using("a", Trust.MODEL, time.sleep) as win:
         got = appspec.play_lines(win, ["[Go] | ~ done", "[Go] | ! run rm x", "[Go]"], win.wait)
-    assert got == (2, 2, []) and inst.state["n"] == 3      # one click, one `+ 1`
+        seen = copy.deepcopy(inst.state)      # (the state is a scratch copy that goes back at the end of the use)
+    assert got == (2, 2, []) and seen["n"] == 3 and inst.state["n"] == 0      # one click, one `+ 1`
 
 
 def test_a_use_takes_the_steps_behind_a_line_once_when_a_face_press_calls_the_handler(world):  # noqa: F811
@@ -68,7 +70,8 @@ def test_a_use_takes_the_steps_behind_a_line_once_when_a_face_press_calls_the_ha
         win._press = p = {"token": "tok", "page": "pg", "epoch": epoch, "left": 5, "answer": None, "effects": [], "named": win.named, "use": win, "until": time.monotonic() + 30, "seen": None}
         w.desk.call(wid, "del", {"f": "x"}, epoch, press="tok", page="pg")
         taken = appspec.ran(win, p["effects"])      # what `_play` does with the effects of a press
-    assert inst.state["n"] == 1 and [e.text for e in taken] == ["rm x"]
+        seen = copy.deepcopy(inst.state)
+    assert seen["n"] == 1 and inst.state["n"] == 0 and [e.text for e in taken] == ["rm x"]
 
 
 # ---- `failed` hears why ------------------------------------------------------------------------------------------------------------------------------------------------

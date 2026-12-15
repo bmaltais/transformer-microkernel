@@ -2228,7 +2228,7 @@ def test_keep_and_restore_make_the_same_state_and_a_damaged_variable_costs_only_
     assert not d.restore({"n": "seven", "gone": "1"}) and d.state == STATE_APP["state"]      # nothing readable: nothing restored
 
 
-def test_restore_lowers_the_instance_by_the_trust_of_the_files_and_an_app_with_host_data_or_a_line_starts_fresh():
+def test_restore_lowers_the_instance_by_the_trust_of_the_files_and_an_app_with_host_data_starts_fresh_and_one_with_a_line_keeps_its_output():
     from tmk.security import Trust
     a = Instance("s", STATE_APP)
     assert a.trust >= Trust.LOCAL and a.restore({"n": "3"}, Trust.WEB) and a.trust == Trust.WEB and a.state["n"] == 3
@@ -2236,7 +2236,8 @@ def test_restore_lowers_the_instance_by_the_trust_of_the_files_and_an_app_with_h
     h = Instance("s", host)
     assert h.keep()[0] == {} and not h.restore({"n": "3"}) and h.state["n"] == 0
     line = {"title": "S", "state": {"out": ""}, "face": "<p>x</p>", "line": {"into": "out"}}
-    assert Instance("s", line).keep()[0] == {}
+    t = Instance("s", line)
+    assert t.line_out("hi", t.epoch, Trust.KEYBOARD) and t.keep()[0] == {"out": "hi\n"} and Instance("s", line).restore({"out": "hi\n"}) and not t.restore({})      # (3e2: the Terminal's scrollback)
 
 
 def test_a_state_that_would_pass_64_kb_is_not_restored():
