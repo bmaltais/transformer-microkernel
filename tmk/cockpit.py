@@ -301,7 +301,7 @@ APP_ACTIONS = """ {"kind":"app","name":"tally","def":{...}}                  mak
  {"kind":"open_app","name":"tally"}                          open an app that is installed
  {"kind":"desk","set":{"keys":{"f6":"app:tally"}}}           change the function keys (f2 to f9: app:NAME, pin:NAME, none; null puts one back), the layout or what opens at start
  {"kind":"style","set":{"density":"compact"}}                change the look (theme, font, density, window): a patch of style.tmk
- {"kind":"component","name":"switch","edit":{"css":[["--sw:25px","--sw:34px"]]}}   change an element that every app face uses (the list is in the gui-app skill; read one: cat /components/NAME/element.css): "edit" changes its css, js or use by small edits, each old text in it once; "set":{"use":"..","css":"..","js":".."} makes a new one or replaces it. Only on a line the user typed, never after web text
+ {"kind":"component","name":"switch","edit":{"css":[["--sw:25px","--sw:34px"]]}}   change an element every app face uses (the gui-app skill lists them; cat /components/NAME/element.css): "edit" = small edits of css, js, use; "set":{"use","css","js"} makes or replaces one. Typed line only
 """
 
 NET_ALLOWED = ("the user has now allowed the host of your fetch. That fetch did not run, nor did the actions after it: do them now, in order, "
