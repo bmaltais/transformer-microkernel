@@ -156,13 +156,21 @@ def test_openai_failure_is_a_clean_rejection(tmp_path, monkeypatch, http_srv):
     assert live.generation == 0
 
 
+def _request(p):
+    """The request in inbox file `p`, or None when the proposer took it away between the glob and the read."""
+    try:
+        return json.loads(Path(p).read_text())
+    except FileNotFoundError:
+        return None
+
+
 def _responder(qdir, kind, stop, seen):
     """Background agent: answers every inbox request (json or .c)."""
     inbox, outbox = os.path.join(qdir, "inbox"), os.path.join(qdir, "outbox")
     while not stop.is_set():
         for p in glob.glob(os.path.join(inbox, "*.request.json")):
-            req = json.loads(Path(p).read_text())
-            if req["id"] in seen:
+            req = _request(p)
+            if req is None or req["id"] in seen:
                 continue
             seen[req["id"]] = req
             if kind == "json":
@@ -232,8 +240,9 @@ def test_queue_proposer_json_c_webhook_and_timeout(tmp_path):
     def refuse():
         while not stop2.is_set():
             for p in glob.glob(os.path.join(qdir, "inbox", "*.request.json")):
-                r = json.loads(Path(p).read_text())
-                Path(r["respond_to"]["json"]).write_text(json.dumps({"error": "cannot do that"}))
+                r = _request(p)
+                if r is not None:
+                    Path(r["respond_to"]["json"]).write_text(json.dumps({"error": "cannot do that"}))
             time.sleep(0.05)
 
     threading.Thread(target=refuse, daemon=True).start()
