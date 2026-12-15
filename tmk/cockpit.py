@@ -2625,16 +2625,21 @@ class Cockpit:
             self._emit("output", record=False, cmd="net", tokens=0, seconds=0, text=access.set_on(True))
         if allowlist_only and access is not None and (host := NA.url_host(url)) and not access.listed(host):      # a private address that nothing allowed for this turn
             raise _NeedHost(f"fetch refused: {access.unaskable(host) or f'{host} is not on the list'}; answer with what you have and say what you could not fetch", host)
-        self._res = Trust.WEB
-        self._cause("a page was fetched in this turn")
+        own = not self._not_own()      # asked before the page is read: the page is no reason to doubt the turn that asked for it
         if allowlist_only:   # a brain's: the turn goes on after it, so say so (the spinner of a frontend must not look finished)
             self._status(f"fetching {_clip(url, 80)}", working=True, brain=self._brain)
         from .net import NetError
+        web = True      # a page, a failure and a cancel lower the turn alike; only a reply that came from a private address, on the user's own turn that no web text shaped, does not
         try:
             resp = (self.net.fetch(url, allowlist_only=True, lan_extra=access.once_lan() if access is not None else ()) if allowlist_only
                     else self.net.fetch(url, private=True))      # a typed URL may be localhost or a LAN host
+            web = not (own and resp.local)      # a dev server of the user's reads as theirs: curl localhost:3000, then localhost:5173, as in Claude Code
         except NetError as e:
             raise _Fail(f"fetch {url} failed: {e}") from None
+        finally:
+            if web:
+                self._res = Trust.WEB
+                self._cause("a page was fetched in this turn")
         self._check_cancel()
         if resp.status >= 400:
             raise _Fail(f"fetch {url}: HTTP {resp.status}")
@@ -2657,7 +2662,7 @@ class Cockpit:
         else:
             shown = _clip(text, SHOW_MAX) + note
             # a brain's fetch is raw material for its next step, not the answer: frontends fold it (the full text stays one click away)
-            self._emit("output", trust=Trust.WEB, text=shown, cmd=f"curl {url}", tokens=0, seconds=0,
+            self._emit("output", trust=Trust.WEB if web else None, text=shown, cmd=f"curl {url}", tokens=0, seconds=0,
                        **({"fold": True, "chars": len(text)} if allowlist_only else {}))
         return page_feedback(url, text, self.gate.scrub)
 

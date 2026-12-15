@@ -17,7 +17,7 @@ import shlex
 import socket
 import ssl
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from urllib.parse import quote, urljoin, urlsplit
 
 MAX_BYTES = 256 * 1024
@@ -40,6 +40,7 @@ class Response:
     type: str  # media type without parameters, lower case ("" when the server sent none)
     body: bytes
     truncated: bool  # the body was cut at the size cap
+    local: bool = False  # every hop of the fetch connected to a private address (this machine or its network), none to the public web
 
 
 def _resolve(host):
@@ -113,15 +114,18 @@ class Net:
                 raise NetError(f"timed out after {self.timeout:g} s")
             return t
 
+        local = True
         for hop in range(self.max_redirects + 1):
-            resp, nxt = self._get(url, allowlist_only, left, permit, private and hop == 0, lan_extra if hop == 0 else tuple(h for h in lan_extra if unmovable(h)))
+            resp, nxt, private_hop = self._get(url, allowlist_only, left, permit, private and hop == 0,
+                                               lan_extra if hop == 0 else tuple(h for h in lan_extra if unmovable(h)))
+            local = local and private_hop
             if nxt is None:
-                return resp
+                return replace(resp, local=local)
             url = nxt
         raise NetError(f"more than {self.max_redirects} redirects")
 
     def _get(self, url, allowlist_only, left, permit=None, private=False, lan_extra=()):
-        """One hop: (Response, None), or (None, next url) on a redirect."""
+        """One hop: (Response, None, private), or (None, next url, private) on a redirect. `private`: the address it connected to is not a public one."""
         host, port, tls, target = self._parse(url)
         if self.hosts is not None and not on_allowlist(host, self.hosts):
             raise NetError(f"{host} is not a host the policy allows")
@@ -129,14 +133,14 @@ class Net:
             raise NetError(f"{host} is not on the allowlist of this request")
         if permit is not None and (why := permit(host)):
             raise NetError(why)
-        sock = self._open(host, port, private or on_allowlist(host, self.lan) or on_allowlist(host, lan_extra), left)
+        sock, ip = self._open(host, port, private or on_allowlist(host, self.lan) or on_allowlist(host, lan_extra), left)
         try:
             if tls:
                 sock.settimeout(left())
                 sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
             sock.settimeout(left())
             sock.sendall(self._request(host, port, tls, target))
-            return self._read(sock, url, left)
+            return (*self._read(sock, url, left), not public(ip))
         except NetError:
             raise
         except TimeoutError:
@@ -171,7 +175,7 @@ class Net:
         return host, port or (443 if tls else 80), tls, path + ("?" + quote(u.query, safe="=&%+:/?@!$'()*,;~-._[]") if u.query else "")
 
     def _open(self, host, port, lan, left):
-        """Resolve once, check, and connect to one of the checked addresses."""
+        """Resolve once, check, and connect to one of the checked addresses: (the socket, the address)."""
         try:
             addrs = [host] if _is_ip(host) else self._resolve(host)
         except OSError as e:
@@ -185,7 +189,7 @@ class Net:
         err = None
         for ip in addrs:
             try:
-                return self._connect(ip, port, left())
+                return self._connect(ip, port, left()), ip
             except TimeoutError:
                 raise NetError(f"timed out after {self.timeout:g} s") from None
             except OSError as e:

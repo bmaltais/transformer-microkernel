@@ -607,6 +607,28 @@ def test_localhost_and_an_address_keep_the_lan_after_web_text_and_across_a_redir
     assert texts(w.ck, "error") == [] and len([t for t in texts(w.ck) if t == "22 degrees"]) == 3      # both fetches of round 1 and the one of round 2
 
 
+def test_a_local_dev_servers_reply_is_no_web_text_and_a_page_of_the_web_still_is(world, page):
+    local = f"http://localhost:{page.server_port}/w"
+    other = f"http://127.0.0.1:{page.server_port}/w"      # a second host in the next round: new, so a web cause would hold it
+    net = Net(resolve=lambda h: ["127.0.0.1"], connect=lambda ip, port, t: socket.create_connection(("127.0.0.1", page.server_port), t))
+    w = world(FakeBrain("b", [more_fetch(local), reply(fetch(other), say="ok")]), net=net)      # curl localhost:3000, then localhost:5173
+    assert w.ck.submit("check my dev servers")["ok"] and texts(w.ck, "say")[-1] == "ok" and not w.ck._held and w.ck._causes == []
+    assert texts(w.ck).count("22 degrees") == 2 and w.ck.events()[-1]["low"] >= int(Trust.MODEL)      # both were read, and the turn is still the user's
+    net = Net(resolve=lambda h: ["93.184.216.34"], connect=lambda ip, port, t: socket.create_connection(("127.0.0.1", page.server_port), t))
+    w = world(FakeBrain("b", [more_fetch(f"http://blog.example:{page.server_port}/w"), reply(fetch(f"http://news.example:{page.server_port}/w"), say="ok")]), net=net)
+    assert w.ck.submit("read the page")["ok"] and len(w.ck._held) == 1 and w.ck._causes == ["a page was fetched in this turn"]      # a public page: web text
+
+
+def test_a_lan_hosts_reply_on_the_users_own_turn_is_local_but_after_web_text_it_is_not(world, page):
+    nas = f"http://nas.example:{page.server_port}/w"
+    net = Net(resolve=lambda h: ["192.168.1.5" if h == "nas.example" else "93.184.216.34"], connect=lambda ip, port, t: socket.create_connection(("127.0.0.1", page.server_port), t))
+    w = world(FakeBrain("b", [reply(fetch(nas), say="ok")]), net=net)
+    assert w.ck.submit("get it")["ok"] and w.ck._causes == []
+    w = world(FakeBrain("b", [more_fetch(f"http://good.example:{page.server_port}/w"), reply(fetch(nas), say="ok")]), net=net)
+    w.access.allow(["good.example", "nas.example"], lan=True)      # the user listed both with --lan: the page is web text, and so is what the LAN host says after it
+    assert w.ck.submit("read it")["ok"] and w.ck._causes == ["a page was fetched in this turn"]
+
+
 def test_a_flag_host_with_lan_still_works_after_a_web_turn(world, page):
     w, net = lan_world(world, page, "192.168.1.5", more_fetch("https://good.example/p"), reply(fetch(f"http://nas.example:{page.server_port}/w"), say="got it"))
     w.access.allow(["good.example"])

@@ -771,6 +771,7 @@ class Resp:
     type: str = "text/plain"
     body: bytes = b"hello world"
     truncated: bool = False
+    local: bool = False
 
 
 class FakeNet:

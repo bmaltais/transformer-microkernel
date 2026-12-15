@@ -1,5 +1,6 @@
 """tmk/net.py: caps, address rules, redirects and rebinding, against a local server and a patched resolver (no real network)."""
 import os
+import socket
 import sys
 import threading
 import time
@@ -322,3 +323,14 @@ def test_lan_extra_gives_a_name_its_first_hop_and_a_fixed_host_every_hop(url, se
     assert net.fetch(url + "/other", allowlist_only=True, lan_extra=("127.0.0.1", "localhost")).body == b"hello"      # an address and localhost need no DNS
     with pytest.raises(NetError, match="localhost is not a public address"):
         net.fetch(url + "/other", allowlist_only=True, lan_extra=("127.0.0.1",))
+
+
+def test_a_response_says_whether_every_hop_of_it_came_from_a_private_address(url, server):
+    private = Net(allow=("127.0.0.1", "localhost"), resolve=lambda h: ["127.0.0.1"])
+    assert private.fetch(url + "/hello", private=True).local is True      # an address of this machine
+    assert private.fetch(url + "/other", allowlist_only=True, lan_extra=("127.0.0.1", "localhost")).local is True      # and a redirect to another such host
+    public = Net(allow=("blog.example",), resolve=lambda h: ["93.184.216.34"], connect=lambda ip, port, t: socket.create_connection(("127.0.0.1", server.server_port), t))
+    assert public.fetch(f"http://blog.example:{server.server_port}/hello", allowlist_only=True).local is False      # a page of the web
+    mixed = Net(allow=("blog.example", "localhost"), resolve=lambda h: ["93.184.216.34" if h == "blog.example" else "127.0.0.1"],
+                connect=lambda ip, port, t: socket.create_connection(("127.0.0.1", server.server_port), t))
+    assert mixed.fetch(f"http://blog.example:{server.server_port}/other", allowlist_only=True, lan_extra=("localhost",)).local is False      # one public hop is enough
