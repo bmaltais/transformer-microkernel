@@ -446,7 +446,7 @@ entry has no Tiny C `source`; that rule is as it was); an extern that is not an 
 (a function starts with its parameters: the `local.set`s it opens with, none for the tool's own entry) or is not 1 deep at a `return`; and a local index of 64 or more,
 `local.addi`'s included. Code that no path reaches is not counted. A frame saved by the earlier `tc` (calls to `tmk_sb`/`tmk_sw`) passes. A wild pointer, an index past an array, a write into `argv` or
 into the kernel's tables therefore changes nothing outside the tool. Loads are not checked (a tool can read kernel memory, and
-cannot write it). Tool RAM is zeroed at each start. Limits: a source file of up to 128 KiB, of which 24 KB (dense) to 34 KB (ordinary) of code, since `tc` writes at most 128 KiB of assembly,
+cannot write it). Tool RAM is zero at each start: `tmk_ram` zeroes it, except for the first tool dispatched in a kernel's memory (a peek takes the flag back), which finds it zero from boot. Limits: a source file of up to 128 KiB, of which 24 KB (dense) to 34 KB (ordinary) of code, since `tc` writes at most 128 KiB of assembly,
 1000 functions and globals, 16384 `tas` instructions, 4096 labels, a program under 2^17 instructions in all. Cost of a build:
 `tc` and `tas` together 2700 to 4050 tokens per byte of code. An old tool (one function, no arguments) builds as it
 did, and a state dir made by the build before #23 keeps its files, built tools and `/src` tools on the new kernel

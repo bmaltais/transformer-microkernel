@@ -796,10 +796,16 @@ static int lit_at;
 #define ABI __attribute__((noinline, used))
 /* Zeroes the first n bytes of tool RAM, a pointer stepping 4 bytes a store. clang folds a run of stores into one base and offsets, and the lowering
  * turns each offset into an add (25 tokens a word instead of 20), so the barrier in Z keeps the pointer's step between stores. 8 words a round pay the
- * round's own compare and jump once for 32 bytes. Measured: 19 tokens a byte as a word loop, 7.9 as folded stores, 5.7 now. */
+ * round's own compare and jump once for 32 bytes. Measured: 19 tokens a byte as a word loop, 7.9 as folded stores, 5.7 now.
+ * Tool RAM is zero from boot, and only a tool writes it (by any means: a store, a read into a buffer, a wild index). tools_ran says one was dispatched
+ * before this one, so the first tool of a kernel's memory finds its RAM zero and its first tmk_ram skips the stores (a 64 KB array cost 7 ms a run).
+ * The flags are kernel memory, so a peek takes them back with the writes. A tool's tmk_ram call must come before any write of its own: the first
+ * call is the one that is skipped. */
+static int tools_ran, ram_fresh;
 #define Z { *(int *)q = 0; q = q + 4; __asm__("" : "+r"(q)); }
 ABI __attribute__((export_name("tmk_ram"))) void tmk_ram(int n) {
     char *q = hi(TMK_RAM), *e;
+    if (ram_fresh) { ram_fresh = 0; return; }
     if (n > TMK_RAMSZ) n = TMK_RAMSZ;
     if (n < 0) n = 0;   /* a negative n would wrap e below q, and the unsigned compare of the byte loop would run to the token cap */
     e = q + n;
@@ -901,6 +907,13 @@ ABI __attribute__((export_name("tmk_strcmp"))) int tmk_strcmp(const unsigned cha
     while (*a) { if (*a != *b) break; a++; b++; }
     return *a - *b;
 }
+/* hash(s, n): the n bytes at s as a number below 256, to index a table of 256 buckets (a tool has no bit operators, and a name looked up by a scan of
+ * the others costs a compare of each: 100 names, about 2,000 tokens a lookup). h * 5 + byte, in adds (a shift or a multiply is dear), the low byte kept. */
+ABI __attribute__((export_name("tmk_hash"))) int tmk_hash(const char *s, int n) {
+    int h = 0, t;
+    while (n > 0) { t = h + h; t = t + t; __asm__("" : "+r"(t)); h = t + h + byte_at(s); s++; n--; }
+    return h & 255;
+}
 ABI __attribute__((export_name("tmk_atoi"))) int tmk_atoi(const char *s) { if (*s == '-') return 0 - atoi_s(s + 1); return atoi_s(s); }
 
 /* ---------------------------------------------------------- weight-native FS (Phase 3B, M7 Tier A)
@@ -964,7 +977,13 @@ static int run_cmd(void) {
     if (seq(c, "uname")) { char b[40]; syscall(SYS_UNAME, (int)b, 0, 0); puts_fd(1, b); putc_fd(1, '\n'); return 0; }
     if (seq(c, "help")) { puts_fd(1, TMK_HELP); return 0; }
     if (seq(c, "wait")) return 0;
-    { int r = ext_dispatch(c); if (r >= 0) return r; }
+    {   /* a tool may write tool RAM: the next one must not trust it zero. */
+        int r;
+        ram_fresh = !tools_ran; tools_ran = 1;
+        r = ext_dispatch(c);
+        if (r >= 0) return r;
+        ram_fresh = 0;   /* a tool that returned a negative code looks the same as no tool: tools_ran stays 1 */
+    }
     putc_fd(2, 21);  /* NAK: structured "command not found" marker for the host (input can't contain it) */
     err(c, "command not found", 0);
     return 127;

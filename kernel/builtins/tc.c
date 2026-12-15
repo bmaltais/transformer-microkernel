@@ -12,7 +12,7 @@
  *             main, else the last one; it may take (int argc, char **argv); its return value is the exit code (the end gives 0, a negative one 1)
  *             int g; int g = e; char *s = "..."; globals (the initialiser runs at tool start, in file order)
  *   arrays    char b[N]; int a[N]; char *p[N]; N a decimal number, at file or function scope, optional = {e, e, ...}.
- *             Storage is static (tool RAM, 128 KiB for all arrays, strings and globals, zero at every tool start), so a
+ *             Storage is static (tool RAM, 128 KiB for all arrays, strings and globals, zero at every tool start; the first tool of a kernel's memory finds it zero from boot, tmk_ram stores nothing), so a
  *             local array is shared by recursive calls. A local variable is a wasm local: at most 62 per function.
  *   statements  { } with block scope, declarations (several declarators), e; if/else, while, for, break, continue, return [e];
  *   expressions  decimal numbers, 'c' chars, "strings" (values: char *, filled once at tool start), names, a[i], *p, &a[i],
@@ -21,7 +21,8 @@
  *             scale by the element size; char * minus char * is an int. No bit operators, shifts or comma operator.
  *   runtime   putc putchar puti puts("lit") print("lit") getchar open read getc close strlen strcmp atoi, and for files fopen(path, mode)
  *             (mode 0 read, 1 truncate and create, 2 append and create; -1 for a folder or when it cannot) write(fd, buf, n) unlink(path)
- *             mkdir(path) rename(old, new) opendir(path) readdir(fd, buf, n) (0 at the end, 1 a file, 2 a folder; the name in buf)
+ *             mkdir(path) rename(old, new) opendir(path) readdir(fd, buf, n) (0 at the end, 1 a file, 2 a folder; the name in buf), and
+ *             hash(s, n): the n bytes at s as a number 0 to 255, for a table of 256 buckets
  *             (a function of the same name in the file wins); puts adds \n. puts/print of a literal print it a word at a time; of a char *
  *             variable use puts(s). / % and puti call the kernel exports tmk_div tmk_mod tmk_puti (C semantics, truncating
  *             division, x/0 = 0, x%0 = x). Tool memory is written only by tool.store8 / tool.store (tool RAM only): a wild store
@@ -206,9 +207,15 @@ static int tc_addg(const char *s, int n, int kind, int ty, int val, int ar) {   
     tc_sn[i] = (char *)s; tc_ins(i, h);
     return tc_set(i, n, kind, ty, val, ar);
 }
-static void tc_reg(const char *l, int kind) {      /* "<arity digit><name> " items */
+static void tc_reg(const char *l, int kind) {      /* "<arity digit><name> " items: distinct names of a fresh table, so no find; the hash is taken while the name is measured */
     int id = 1;
-    while (*l) { int ar = *l - '0', n = 0; l++; while (l[n] != ' ') n++; tc_addg(l, n, kind, 0, id, ar); id++; l = l + n + 1; }
+    while (*l) {
+        int ar = *l - '0', n = 0, h = 0, i = tc_ng;
+        l++;
+        while (l[n] != ' ') { HM(h, (unsigned char)l[n]); n++; }
+        tc_ng++; tc_sn[i] = (char *)l; tc_ins(i, tc_hx(h, n)); tc_set(i, n, kind, 0, id, ar);
+        id++; l = l + n + 1;
+    }
 }
 static void tc_local(int ts, int tl, int hv, int kind, int ty, int val) {
     int i = tc_find((char *)iobuf + ts, tl, hv), k;
@@ -430,7 +437,7 @@ static int tc_args(void) {
     return n;
 }
 /* builtin ids: 1 putc 2 putchar 3 puti (void) 4 puts 5 print 6 getchar 7 open 8 read 9 getc 10 close 11 strlen 12 strcmp 13 atoi
- * 14 fopen 15 write 16 unlink 17 mkdir 18 rename 19 opendir 20 readdir */
+ * 14 fopen 15 write 16 unlink 17 mkdir 18 rename 19 opendir 20 readdir 21 hash */
 static void tc_call(int i, int at) {
     int kind = tc_sk[i], id = tc_sv[i], n, l = tc_sl[i];
     char *o;
@@ -847,7 +854,7 @@ static int cmd_tc(void) {
     tc_on = 0; tc_p = 0; tc_bad = 0; tc_lab = 0; tc_nlab = 0; tc_ng = 0; tc_nl = 0; tc_nv = 2; tc_sb = 0; tc_dep = 0; tc_ts = 0;
     tc_ram = TMK_RAM; tc_nstr = 0; tc_nf = 0; tc_pass = 1; tc_brk = -1; tc_lastf = -1;
     tc_reg("0int 0char 0void 0if 0else 0while 0for 0return 0break 0continue 0const 0static ", 6);
-    tc_reg("1putc 1putchar 1puti 1puts 1print 0getchar 1open 3read 1getc 1close 1strlen 2strcmp 1atoi 2fopen 3write 1unlink 1mkdir 2rename 1opendir 3readdir ", 4);
+    tc_reg("1putc 1putchar 1puti 1puts 1print 0getchar 1open 3read 1getc 1close 1strlen 2strcmp 1atoi 2fopen 3write 1unlink 1mkdir 2rename 1opendir 3readdir 2hash ", 4);
     TI("call F0\n"); TI("drop\n");
     tc_next();
     if (!tc_tk) tc_fail("syntax", 0);

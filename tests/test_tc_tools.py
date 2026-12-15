@@ -386,7 +386,8 @@ def test_a_state_dir_of_the_old_kernel_upgrades(tmp_path):
     assert M.describe(fs) is not None and M.describe(fs).generation >= 1
     old = U.UserFS.decode(L.read_layer(os.path.join(HERE, "fixtures", "old_state", U.FS_NAME)).payload)
     new_fs = U.UserFS.decode(fs.payload)
-    assert {p: v for p, v in new_fs.entries.items() if p != "/home/more.txt"} == old.entries and new_fs.cwd == old.cwd   # data came through
+    added = ("/home/more.txt", "/etc", "/etc/model")   # the test's write, and the OS file the runtime now makes at its first start
+    assert {p: v for p, v in new_fs.entries.items() if p not in added} == old.entries and new_fs.cwd == old.cwd   # data came through
 
 
 def test_a_tool_cannot_write_a_file_through_a_descriptor_it_opened(rt):

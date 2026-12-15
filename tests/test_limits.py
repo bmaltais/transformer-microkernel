@@ -210,10 +210,67 @@ def test_tmk_ram_of_all_tool_ram_costs_under_a_million_tokens(sess):
     assert 500_000 < costs[131072] - costs[0] < 900_000, costs
 
 
+def _tokens_of_two_runs(sh, name, src):
+    assert _tas(sh, name, src)["tas"]["pass"]
+    return [sh.run(name)["generated_tokens"] for _ in range(2)]
+
+
+@built
+def test_the_first_tool_of_a_kernel_finds_its_ram_zero_and_stores_nothing(kernel_copy):
+    """Tool RAM is zero from boot, so the first tool run skips the stores of tmk_ram (a 64 KB array cost 7 ms a run); the second finds a tool has run and stores all of it."""
+    live, tmp = kernel_copy
+    sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9)
+    try:
+        first, second = _tokens_of_two_runs(sh, "rskip", [".tool rskip", "i32.const 131072", "call tmk_ram", "i32.const 0", "return"])
+        assert 500_000 < second - first < 900_000, (first, second)
+    finally:
+        sh.close()
+
+
+@built
+def test_a_wild_store_of_one_tool_is_zeroed_for_the_next(kernel_copy):
+    """A wrote far past its own array (legal in tc: no bounds); B, a bigger tool, starts with the byte zero. Also in a peek that follows A's committed run."""
+    live, tmp = kernel_copy
+    sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9)
+    ram = _ksyms()["tool_ram"][0]
+    try:
+        assert _tas(sh, "wilda", [".tool wilda", "i32.const 4", "call tmk_ram", f"i32.const {ram + 100000}", "i32.const 65", "tool.store8 0", "i32.const 0", "return"])["tas"]["pass"]
+        assert _tas(sh, "wildb", [".tool wildb", "i32.const 120000", "call tmk_ram", f"i32.const {ram + 100000}", "i32.load8_u 0", "call tmk_puti", "i32.const 0", "return"])["tas"]["pass"]
+        sh.run("wilda")
+        assert strip_echo(sh.run("wildb")["stdout"]) == "0"
+        sh.run("wilda")
+        live = sh.sh
+        live.set_limit(50_000_000, 30_000)
+        out = strip_echo(live.run("wildb")["stdout"])
+        assert live.restore()["ok"]
+        assert out == "0"   # a peek after a committed tool run is no fresh memory
+    finally:
+        sh.close()
+
+
+@built
+def test_a_tool_that_returns_a_negative_code_still_counts_as_run(kernel_copy):
+    """A found tool's negative code reads like "no such tool"; the flag must stay set: A calls tmk_ram, stores 0x55 and returns -1, B's statics start zero."""
+    live, tmp = kernel_copy
+    sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9)
+    ram = _ksyms()["tool_ram"][0]
+    try:
+        # the status is 1 - argc: 0 for the gate's dry run (it refuses a negative one), -1 for `negr x`
+        assert _tas(sh, "negr", [".tool negr", "i32.const 72", "call tmk_ram", f"i32.const {ram}", "i32.const 85", "tool.store8 0", "i32.const 1", "call tmk_argc", "i32.sub", "return"])["tas"]["pass"]
+        assert _tas(sh, "negb", [".tool negb", "i32.const 72", "call tmk_ram", f"i32.const {ram}", "i32.load8_u 0", "call tmk_puti", "i32.const 0", "return"])["tas"]["pass"]
+        sh.run("negr x")
+        assert sh.sh._meta(f"peek {ram} 1")["hex"] == "55"   # A wrote its byte
+        assert strip_echo(sh.run("negb")["stdout"]) == "0"
+    finally:
+        sh.close()
+
+
 @built
 def test_tmk_ram_zeroes_exactly_the_first_n_bytes_whatever_n_is(sess):
     """The rounds of 32 bytes, the words after them and the bytes after those each stop at n: a byte before n is zero, the byte at n is not touched."""
     ram = _ksyms()["tool_ram"][0]
+    assert _tas(sess, "zfirst", [".tool zfirst", "i32.const 0", "return"])["tas"]["pass"]
+    sess.run("zfirst")   # a tool has run: the first one finds tool RAM zero and its tmk_ram stores nothing
     for n in (0, 1, 3, 4, 5, 31, 32, 33, 36, 67, 70):
         src = [f".tool zram{n}"]
         for i in range(72):

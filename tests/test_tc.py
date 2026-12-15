@@ -174,7 +174,7 @@ def test_tiny_c_runtime_avoids_unlowerable_sign_idioms():
                 assert not 0x71 <= x.opcode <= 0x78, (nm, j)
     abi = {"tmk_ram", "tmk_sb", "tmk_sw", "tmk_ix", "tmk_p4", "tmk_seek", "tmk_lit", "tmk_puts", "tmk_argc", "tmk_argv", "tmk_open",
            "tmk_read", "tmk_getc", "tmk_close", "tmk_strlen", "tmk_strcmp", "tmk_atoi", "tmk_fopen", "tmk_write", "tmk_unlink", "tmk_mkdir", "tmk_rename",
-           "tmk_opendir", "tmk_readdir"}
+           "tmk_opendir", "tmk_readdir", "tmk_hash"}
     assert len(checked) >= 10 and abi <= checked, abi - checked
 
 
@@ -279,6 +279,7 @@ static int tc_close(int fd) { if (fd > 2) fclose(tc_fds[fd]); tc_fds[fd] = 0; re
 static int tc_strlen(const char *s) { return (int)__builtin_strlen(s); }
 static int tc_strcmp(const char *a, const char *b) { return __builtin_strcmp(a, b); }
 static int tc_atoi(const char *s) { return atoi(s); }
+static int hash(const char *s, int n) { unsigned h = 0; while (n > 0) { h = h * 5 + (unsigned char)*s; s++; n--; } return h & 255; }
 '''
 RAM, RAMSZ = 0x20000, 0x20000
 
@@ -380,6 +381,10 @@ class TasRun:
         elif n == "tmk_strlen": st.append(len(self.cstr(pop())))
         elif n == "tmk_strcmp": b, a = self.cstr(pop()), self.cstr(pop()); st.append((a > b) - (a < b))
         elif n == "tmk_atoi": st.append(int(self.cstr(pop()) or 0))
+        elif n == "tmk_hash":
+            k, a, h = s32(pop()), pop(), 0
+            for i in range(max(k, 0)): h = h * 5 + self.rb(a + i)
+            st.append(h & 255)
         else: raise AssertionError("extern " + n)
 
     def run(self, maxsteps=30_000_000):
@@ -657,10 +662,23 @@ int main(int argc, char **argv) {
 }
 '''
 
+CORPUS_HASH = r'''char w[24]; int bucket[256];
+int main(int argc, char **argv) {
+  int i, n = 0, k = 0;
+  for (i = 0; i < 20; i++) w[i] = 'a' + i * 7 % 26;   /* 20 bytes; the string ends at the array's zero */
+  w[20] = 0;
+  puti(hash(w, 20)); putc(32); puti(hash(w, 0)); putc(32); puti(hash(w + 3, 9)); putc(32); puti(hash("hello", strlen("hello"))); putc(32); puti(hash("x", -4)); putc(10);
+  for (i = 0; i < 20; i++) bucket[hash(w + i, 20 - i)]++;
+  for (i = 0; i < 256; i++) { if (bucket[i]) n++; if (bucket[i] > k) k = bucket[i]; }
+  puti(n); putc(32); puti(k); putc(10);
+  return 0;
+}
+'''
+
 TEXT = b"the quick brown fox jumps over the lazy dog. The dog barks; the fox runs away! Quick quick QUICK.\nA fox is a fox.\n" * 3
 GCC = pytest.mark.skipif(shutil.which("gcc") is None, reason="gcc not found")
 CASES = [  # (source, argv, stdin, files)
-    (CORPUS_C1, ("x",), b"", None), (CORPUS_QUALS, ("x",), b"", None), (CORPUS_PEEP1, (), b"", None), (CORPUS_PEEP2, ("a", "b"), b"", None),
+    (CORPUS_C1, ("x",), b"", None), (CORPUS_QUALS, ("x",), b"", None), (CORPUS_PEEP1, (), b"", None), (CORPUS_PEEP2, ("a", "b"), b"", None), (CORPUS_HASH, ("prog",), b"", None),
     (CORPUS_TOPWORDS, ("t.txt",), b"", {"t.txt": TEXT}), (CORPUS_TOPWORDS, (), TEXT, None), (CORPUS_TOPWORDS, ("nofile",), b"", None),
     (Path(os.path.join(os.path.dirname(os.path.abspath(__file__)), "tc_tools", "stores.c")).read_text(), (), b"", None)]   # every store and increment form
 

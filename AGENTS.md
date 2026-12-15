@@ -214,7 +214,7 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
   dense code, about 34 KB of ordinary code, and comments are nearly free. The largest programs take about 100M tokens (2 s) in `tc` and `tas`.
   A tool is run once in the dry run with no arguments and no input and must end within 30M tokens (a `getchar` loop that waits for
   `x` never does: refused); the same tool on a user line is cut at 35M tokens and rolled back. Tool RAM (arrays, strings, globals) is
-  128 KiB at `0x20000`, zeroed at every start. A compiled tool stores only with `tool.store8` / `tool.store` (the machine's own operations), which write each byte only inside tool
+  128 KiB at `0x20000`, zero at every start (`tmk_ram`: the first tool of a kernel's memory, and so of a peek of a state where none has run, finds it zero from boot and stores nothing; after any tool has run it zeroes all `n` bytes; so `tmk_ram` must come before any write in a tool, as tc's first call does). A compiled tool stores only with `tool.store8` / `tool.store` (the machine's own operations), which write each byte only inside tool
   RAM (a wild pointer, an index past an array, a write into `argv` change nothing; a word across an end of tool RAM writes its inside
   bytes, where `tmk_sw` drops it whole); loads are not checked. `tmk_sb`/`tmk_sw` stay in the kernel's ABI for tools saved before. The exit status
   (`return n`) is the shell's `exit_status`: `&&` and `||` chain on it (`run_chain`), the host peeks it when a line is done (`dma.status`), and `done` says it as `exit`.
@@ -253,7 +253,7 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
   A rename also renames the function in the stored source (`tc -n` starts the function called like the tool, else `main`). The tool is the function named like it (else `main`); it may take `(int argc, char **argv)`; `return n` is its exit status.
   Output goes through `putc puti puts print` (`puts` adds a newline); `getchar()` and `getc(fd)` give -1 at the end, `open(path)` -1 for a
   missing file, `read(fd, buf, n)` needs a tool array. A tool changes files with `fopen(path, mode)` (1 truncate, 2 append; -1 refused), `write(fd, buf, n)` (a tool
-  array, not an argument or a literal), `unlink`, `mkdir`, `rename`, `opendir` and `readdir(h, buf, n)` (0 end, 1 file, 2 folder); a tool whose frame calls `tmk_fopen`,
+  array, not an argument or a literal), `unlink`, `mkdir`, `rename`, `opendir` and `readdir(h, buf, n)` (0 end, 1 file, 2 folder); `hash(s, n)` gives the n bytes at s as 0 to 255 (a table of 256 buckets, for names); a tool whose frame calls `tmk_fopen`,
   `tmk_unlink`, `tmk_mkdir`, `tmk_rename` or `tmk_wfs_open` is a **writer** (`tas.writes_files`, the one place that says so): its line is judged as a `>` to anywhere, never a
   reflex, and `:evolve` never changes a writer nor makes one (docs/ARCHITECTURE.md, Files). A new file call in the kernel's tool ABI is a new row of `FILE_WRITERS` or a test that it cannot write. No bit operators, `struct`, `switch`, `do`, `sizeof`, casts, `printf`, `malloc`,
   `#include`. The whole subset is in the comment at the top of `kernel/builtins/tc.c`; the prompt for a model that writes tools is
