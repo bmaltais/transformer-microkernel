@@ -280,8 +280,10 @@ def with_files(w):
     """The mount on a test VFS, read as the kernel reads: `read(path)` is the text of the file, or None when it is not there."""
     v = V.VFS(None, None)
     v.mount("/sys/ui", uifiles.mount(v, w.ck._seeing, lambda name: w.desk.seen(name), w.ck._window_note, lambda: w.ck._seeing(True), w.ck._definition, w.ck._desk_file))
+    v.mount("/sys/cmd", uifiles.sources(v, w.ck._command_sources))
     k = K(v)
     w.ck.gate.windows = w.ck._window_trust
+    w.vfs = v
 
     def read(path="/sys/ui/pad/screen"):
         node = k.open(path, 0)[0]

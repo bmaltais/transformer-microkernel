@@ -63,19 +63,39 @@ def test_an_apps_own_quiet_read_on_the_thread_of_a_turn_reads_the_windows_and_gi
         w.ck._turn_thread = None
 
 
+def kernel_lines(w, walks=None):
+    """`run_apart` as the kernel answers `cat PATH` and `ls PATH` on the test files; `walks`: the folder any other line reads, as a grown tool that walks it would."""
+    def run(line, limit=0, stage="tc"):
+        verb, _, path = line.partition(" ")
+        if verb == "ls" or walks:
+            got = w.vfs.listing(path if verb == "ls" else walks)
+            return {"ok": True, "text": " ".join(n for n, _k, _s in got or ()), "error": ""}
+        return {"ok": True, "text": w.read(path) or "", "error": ""}
+    w.rt.run_apart = run
+
+
 def test_an_app_that_web_text_shaped_is_told_it_is_denied_the_windows_never_shown_an_empty_folder(world):  # noqa: F811
     w = pad_world(world, FakeBrain("b", []))
-    w.rt.run_apart = lambda line, limit=0, stage="tc": {"ok": True, "text": w.read() or "", "error": ""}
-    for line in (CAT, "ls /sys/ui", "cat /sys/./ui/pad/layout", "grep -r . /sys/ui"):
+    kernel_lines(w)
+    for line in (CAT, "ls /sys/ui", "cat /sys/./ui/pad/layout"):
         quiet = w.ck.peek(line, Trust.WEB)
         assert quiet.text is None and quiet.problem.startswith("denied") and "/sys/ui" in quiet.problem, line
-    assert "/sys/cmd" in w.ck.peek("cat /sys/cmd/x", Trust.WEB).problem      # the sources of the commands, the other folder only a reader of the user's sees
-    assert w.ck.peek("ls /", Trust.WEB).problem == ""      # (control: a read elsewhere runs)
+    assert "/sys/cmd" in w.ck.peek("ls /sys/cmd", Trust.WEB).problem      # the sources of the commands, the other folder only a reader of the user's sees
+    assert w.ck.peek("ls /", Trust.WEB).problem == ""      # (control: a read beside them runs)
+    assert w.ck.peek("ls /sys", Trust.WEB).problem.startswith("denied")      # a listing of /sys looks into both folders (their kind): it fails closed, and says so
+    assert "pad" in w.ck.peek("ls /sys/ui", Trust.MODEL).text      # (control: the user's own app lists the window)
 
+
+def test_a_web_shaped_apps_line_that_walks_into_the_windows_by_itself_is_denied_whatever_its_words(world):  # noqa: F811
+    w = pad_world(world, FakeBrain("b", []))
+    kernel_lines(w, walks="/sys/ui")      # a line whose words name no window folder, as a grown tool's
+    quiet = w.ck.peek("echo hi", Trust.WEB)
+    assert quiet.text is None and quiet.problem.startswith("denied")
+    assert w.ck._app_hits is None and w.ck._app_reader is None      # nothing stays after the read
 
 def test_an_apps_brain_request_reads_an_open_window_and_a_web_app_is_denied_it(world):  # noqa: F811
     w = pad_world(world, FakeBrain("b", []))
-    w.rt.read_file = lambda path, limit: (w.read(path) or "").encode()
+    w.rt.read_file = lambda path, limit: (w.read(path) or "").encode()      # (the path goes through the mount, as the kernel's read of it does)
     [mine] = w.ck._read_attached([CAT[4:]], Trust.MODEL, threading.Event())
     assert WORDS.encode() in mine.data and not mine.problem
     [web] = w.ck._read_attached([CAT[4:]], Trust.WEB, threading.Event())
