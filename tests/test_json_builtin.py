@@ -84,7 +84,7 @@ def test_dot_is_the_whole_value_and_blanks_outside_strings_go():
 def test_a_missing_path_prints_an_empty_line_and_the_status_is_1_the_others_still_print():
     assert js(DOC, "a.b.1", "a.z", "a.b.7", "t.x", "s.0", "a.b.x", "a.b.1") == ("20\n\n\n\n\n\n20\n", 1)
     assert js("[]", "0") == ("\n", 1)
-    assert js("[1,2]", ".", "2", "00001", "1000000") == ("[1,2]\n\n2\n\n", 1)    # an index of over 6 digits is no member; 00001 is 1
+    assert js("[1,2]", ".", "2", "00001", "01", "1000000", "0", "00") == ("[1,2]\n\n\n\n\n1\n\n", 1)    # no leading zero but 0 itself, and no index of over 6 digits
 
 
 def test_an_array_takes_digits_only_and_an_object_takes_any_part_as_a_key():
@@ -99,13 +99,13 @@ def test_the_first_of_two_equal_keys_wins_and_a_key_is_compared_decoded():
 
 @pytest.mark.parametrize("src,want", [
     (r'"a\"b\\c\/d"', 'a"b\\c/d'),
-    (r'"é€"', "é€"),
-    (r'"😀!"', "\U0001F600!"),                    # a surrogate pair is one 4-byte character
-    (r'"\ud83dx"', "�x"),                              # a lone high surrogate, then a lone low one: U+FFFD each
-    (r'"\ude00"', "�"),
-    (r'"\ud83dA"', "�A"),
-    (r'"Aé"', "Aé"),                          # hex digits in either case
-    ('"café \U0001F600"', "café \U0001F600"),    # UTF-8 as it comes
+    (r'"\u00e9\u20ac"', "\u00e9\u20ac"),
+    (r'"\ud83d\ude00!"', "\U0001F600!"),                    # a surrogate pair is one 4-byte character
+    (r'"\ud83dx"', "\ufffdx"),                              # a lone high surrogate, then a lone low one: U+FFFD each
+    (r'"\ude00"', "\ufffd"),
+    (r'"\ud83d\u0041"', "\ufffdA"),                          # a high surrogate before an escape that is no low one
+    (r'"\u0041\u00E9"', "A\u00e9"),                          # hex digits in either case
+    ('"caf\u00e9 \U0001F600"', "caf\u00e9 \U0001F600"),    # UTF-8 as it comes
 ])
 def test_a_string_prints_decoded_to_utf8(src, want):
     out, st = js(src, ".")
@@ -147,7 +147,7 @@ def test_nesting_of_64_is_read_and_65_is_refused():
     ("[1 2]", 3), ("[1}", 2), ("{]", 1), ("1 2", 2), ("true false", 5), ("tru", 3), ("trux", 3), ("nul", 3), ("nulll", 4),
     ("01", 1), ("-", 1), ("-a", 1), ("1.", 2), (".5", 0), ("1e", 2), ("1e+", 3), ("+1", 0), ("0x1", 1),
     ('"abc', 4), ('"a\\', 3), ('"a\\x"', 3), ('"\\u12g4"', 5), ('"\\u12"', 5), ("'a'", 0), ("]", 0), ("[1]]", 3), ("[1] x", 4),
-    ("[1,\n2,\n,3]", 7), ("﻿1", 0), ('{"a":1 "b":2}', 7), ("{\"a\":1}}", 7),
+    ("[1,\n2,\n,3]", 7), ("\ufeff1", 0), ('{"a":1 "b":2}', 7), ("{\"a\":1}}", 7),
 ])
 def test_bad_json_says_the_byte_where_it_stops_and_status_2(doc, at):
     data = doc.encode()
@@ -165,14 +165,13 @@ def test_a_nul_byte_is_refused_not_taken_for_the_end():
     assert js(b'"a\x00b"', ".") == ("json: bad JSON at byte 2\n", 2)
 
 
-def test_up_to_128_kib_of_input_is_read_and_more_is_refused():
-    n = 131072
-    doc = b" " * (n - 1) + b"1"
-    assert js(doc, ".") == ("1\n", 0)
-    out, st = js(doc + b" ", ".")
-    assert st == 2 and "128 KiB" in out
-    mid = b"[" + b" " * (n - 3) + b"7]"
-    assert js(mid, "0") == ("7\n", 0)
+def test_input_up_to_131071_bytes_is_read_and_131072_or_more_is_refused():
+    """the limit of `slurp`, which json shares with wc, tr and the others that read a whole file"""
+    n = 131071
+    assert js(b" " * (n - 1) + b"1", ".") == ("1\n", 0)
+    assert js(b"[" + b" " * (n - 3) + b"7]", "0") == ("7\n", 0)
+    assert js(b" " * n + b"1", ".") == ("json: /d.json: too big (limit 131071 bytes)\n", 2)
+    assert js(b" " * (n - 1) + b"1", ".", stdin=True) == ("1\n", 0)
 
 
 def test_8_paths_are_the_most_and_a_path_is_200_bytes_and_32_parts_at_most():
@@ -200,7 +199,7 @@ def test_an_empty_part_is_refused_before_the_file_is_read(path):
 
 def test_usage_and_a_missing_file_are_status_2():
     assert run(["json", "json /d.json", "json /nope.json ."], {"/d.json": b"1"}) == [
-        ("json: usage: json FILE PATH...\n", 2), ("json: usage: json FILE PATH...\n", 2), ("json: /nope.json: no such file\n", 2)]
+        ("json: usage: FILE PATH...\n", 2), ("json: usage: FILE PATH...\n", 2), ("json: /nope.json: no such file\n", 2)]
 
 
 def test_dash_reads_standard_input_from_a_pipe_or_a_redirect():
@@ -259,22 +258,23 @@ def test_the_8_paths_of_a_20_kb_document_are_the_same_in_wasmtime():
     assert st == 0 and out.encode("latin-1").decode("utf-8") == WANT8
 
 
-def test_20_kb_with_8_paths_takes_under_100_ms_on_the_cpu_engine():
-    """the real engine (CPU lane) behind a TinyHost: the first run is cold (the host walks the file, the caches fill), the next two are warm"""
+def test_20_kb_with_8_paths_costs_under_3_6_million_tokens_on_the_cpu_engine():
+    """The real engine (CPU lane) behind a TinyHost. Tokens are the deterministic cost: 3.36M took 67-77 ms warm on the dev machine (100 ms is the goal,
+    at about 40M tokens a second), so the limit is a regression of 7 %. The wall time is printed."""
     data = _doc20k()
     host = TinyHost()
     host.put("/d.json", data)
     sh = HostShell(host, extra_args=("--device", "cpu")).turn_on()
     line = "json /d.json " + " ".join(PATHS8)
-    times = []
-    for _ in range(3):
+    runs = []
+    for _ in range(3):                                   # the first is cold: the host walks the file, the caches fill
         t = time.perf_counter()
-        got = strip_echo(sh.run(line)["stdout"])
-        times.append(time.perf_counter() - t)
-        assert got == WANT8
+        r = sh.run(line)
+        runs.append((r["generated_tokens"], round(time.perf_counter() - t, 4)))
+        assert strip_echo(r["stdout"]) == WANT8
     sh.close()
-    print("json", len(data), "bytes, 8 paths: seconds per run", [round(x, 4) for x in times])
-    assert min(times[1:]) < 0.1, times
+    print("json", len(data), "bytes, 8 paths: (tokens, seconds) per run", runs)
+    assert max(tokens for tokens, _ in runs) < 3_600_000, runs
 
 
 def test_json_leaves_the_compiler_what_it_needs():
@@ -284,3 +284,7 @@ def test_json_leaves_the_compiler_what_it_needs():
     got = run([*src, *one, "json /d.json k a.b", *one], {"/d.json": b'{"k": 1, "a": {"b": [1, 2]}}'})
     assert got[2] == got[5] == ("", 0) and got[3] == got[6] and ".func" in got[3][0]
     assert got[4] == ("1\n[1,2]\n", 0)
+
+
+def test_a_raw_control_byte_in_a_key_of_a_container_on_the_way_is_a_space_like_an_escaped_one():
+    assert js('{"a\tb": 1, "c": 2}', "c", "a") == ("2\n\n", 1)

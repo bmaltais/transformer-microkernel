@@ -2,12 +2,12 @@
 /* json FILE PATH...: FILE is a path, or - for standard input. PATH is "." (the whole value) or parts joined by ".": a part of digits indexes an array
  * (0-based), any part of an object is a key. One line out for each PATH, in order: a string decoded to UTF-8 (a control byte prints as a space), a number or
  * a word as written, an object or an array as compact JSON. Exit 0 when every PATH is found, 1 when one is missing (an empty line), 2 for bad JSON
- * ("json: bad JSON at byte N", N counted from 0), nesting over 64 (said as bad JSON at the 65th bracket), input over 128 KiB (131072 bytes), more than 8 paths, a path over 200 bytes or 32
+ * ("json: bad JSON at byte N", N counted from 0), nesting over 64 (said as bad JSON at the 65th bracket), input of 131,072 bytes or more (the limit of `slurp`), more than 8 paths, a path over 200 bytes or 32
  * parts, or a usage error.
  * One pass, no tree: js_check reads the text once, from end to end, checks it, and on the way notes where the value of each PATH starts. A container
  * that no PATH enters costs only the check. For a container on the way of some PATHs (js_ls: which of them are alive in it, js_cur: where each is in
  * its parts) every key or index is matched against their next part, and a PATH that found its key leaves the list. What is printed comes after the check, so bad JSON prints nothing. js_ws,
- * js_string, js_emit and js_check are for the `app` builtin to reuse on any NUL-terminated text. Scratch is the tc output buffer (TC_OB_AT, free
+ * js_string, js_emit and js_check are for the `app` builtin to reuse, only on text that js_check accepted (js_string steps past the NUL of a string that never closes, js_emit never stops on a container that does not). Scratch is the tc output buffer (TC_OB_AT, free
  * outside `tc`, which starts it afresh); the statics are small. */
 #define JS_DEPTH 64
 #define JS_PATHS 8
@@ -135,7 +135,7 @@ static const char *js_chk_str(const char *p) {
         if (c == 0) return js_no(p);
         if (c == '"') return p + 1;
         p++;
-        if (c != '\\') continue;
+        if (c != '\\') { if (c < ' ') js_esc = 1; continue; }     /* a raw control byte in a key is compared as a space, like an escaped one (DEL is not) */
         js_esc = 1;
         c = byte_at(p);
         if (c == 'u') { for (i = 1; i < 5; i++) if (js_hv(byte_at(p + i)) < 0) return js_no(p + i); p = p + 5; continue; }
@@ -224,15 +224,15 @@ static void js_member(int k, int arr, int ix) {
 /* an array of depth k that PATHs are alive in: their parts as indexes, and the count starts */
 static void js_arr(int k) {
     int j, i, n, c;
-    const char *a, *b;
+    const char *a;
     js_ix[k] = 0;
     for (j = 0; j < js_na[k]; j++) {
         i = js_ls[k * JS_PATHS + j];
-        b = js_cur[k * JS_PATHS + i];
-        a = b;
+        a = js_cur[k * JS_PATHS + i];
         n = 0;
         c = byte_at(a);
-        while (c != 0 && c != '.') {
+        if (c == '0') { c = byte_at(a + 1); if (c != 0 && c != '.') n = -1; }   /* 0, and no other leading zero */
+        else while (c != 0 && c != '.') {
             if (c < '0' || c > '9' || n > 99999) { n = -1; break; }
             n = (n << 3) + (n << 1) + (c - '0');
             a++; c = byte_at(a);
@@ -342,32 +342,26 @@ static int js_path_ok(const char *a) {
     int n = 0, parts = 1, prev = '.';
     if (a[0] == '.') if (a[1] == 0) return 1;
     while (a[n]) {
-        if (a[n] == '.') { if (prev == '.') { err("json", "usage: json FILE PATH...", a); return 0; } parts++; }
+        if (a[n] == '.') { if (prev == '.') return 0; parts++; }
         prev = a[n]; n++;
-        if (n > JS_PATHCAP) { err("json", "usage: json FILE PATH...", a); return 0; }
+        if (n > JS_PATHCAP) return 0;
     }
-    if (n == 0 || prev == '.') { err("json", "usage: json FILE PATH...", a); return 0; }
-    if (parts > JS_PARTS) { err("json", "usage: json FILE PATH...", a); return 0; }
-    return 1;
+    return n && prev != '.' && parts <= JS_PARTS;
 }
 static int cmd_json(void) {
-    int fd, tot = 0, n, i, rc = 0;
+    int tot, n, i, rc = 0;
+    const char *bad = 0;
     verr = 0;
-    if (argc < 3) { err("json", "usage: json FILE PATH...", 0); return 2; }
-    if (argc > 2 + JS_PATHS) { err("json", "usage: json FILE PATH...", 0); return 2; }
-    for (i = 2; i < argc; i++) if (!js_path_ok(argv[i])) return 2;
-    fd = sopen(argv[1][0] == '-' && argv[1][1] == 0 ? argc : 1);
-    if (fd < 0) return 2;
-    while (tot <= FCAP) { n = sread(fd, iobuf + tot, FCAP + 1 - tot); if (n <= 0) break; tot = tot + n; }
-    sclose(fd);
-    if (n < 0) { rfail(1); return 2; }
-    if (tot > FCAP) { err("json", "input over 128 KiB", 0); return 2; }
-    iobuf[tot] = 0;
+    n = argc < 3 || argc > 2 + JS_PATHS;
+    for (i = 2; i < argc && !n; i++) if (!js_path_ok(argv[i])) { n = 1; bad = argv[i]; }
+    if (n) { err("json", "usage: FILE PATH...", bad); return 2; }
+    tot = slurp(argv[1][0] == '-' && argv[1][1] == 0 ? argc : 1);
+    if (tot < 0) return 2;
     js_np = argc - 2;
     for (i = 0; i < js_np; i++) js_pa[i] = argv[i + 2];
     i = js_check(iobuf, tot);
     if (i >= 0) {
-        puts_fd(2, "json: bad JSON at byte "); putn_fd(2, i); putc_fd(2, '\n');
+        puts_fd(2, argv[0]); puts_fd(2, ": bad JSON at byte "); putn_fd(2, i); putc_fd(2, '\n');
         return 2;
     }
     for (i = 0; i < js_np; i++) {
