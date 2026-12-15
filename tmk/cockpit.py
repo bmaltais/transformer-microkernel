@@ -1830,7 +1830,8 @@ class Cockpit:
     def _system(self):
         """The fixed text of the system prompt, the tool names and whether a net is on. Never scrubbed: it holds no user text, and a page that
         makes a word of it a "known secret" must not break it."""
-        net = ("HTTP GET of a public host the policy allows (on a request the user made, with no web text in it, any host, or only the hosts a paste or attachment names; else only the hosts on the allowlist)" if self.access is not None
+        net = ("HTTP GET of any host the policy allows, localhost and this machine's network too (not when web text shaped the request). After web text, or for a host a paste "
+               "or attachment does not name, a host the user has not listed waits for their approval like any action: ask for it" if self.access is not None
                else "HTTP GET of a host on the allowlist") if self._net_available() else "NOT available now (the network is off): do not use it"
         remember = REMEMBER_ACTION if self.memory is not None else ""
         apps = app_actions = ""
