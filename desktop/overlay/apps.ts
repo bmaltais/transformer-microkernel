@@ -6,7 +6,7 @@ import { CONSOLE, glyph, openApp, openConsole, say, titleOf, tmk, type TmkApp } 
 import { APP_NAME, PALETTE, TERMINAL, WORDS, appId } from "@own/settings.ts";
 
 const terminal: PageApp = { kind: "page", id: TERMINAL.id, title: TERMINAL.title, desc: "tmk's prompt and transcript", icon: glyph(TERMINAL.icon, true), glyph: glyph(TERMINAL.icon, true),
-	colors: ["#3f3f46", "#000000"], win: CONSOLE, open: openConsole };
+	colors: ["#4a4d58", "#15161b"], win: CONSOLE, open: openConsole };
 
 // What the launcher and the dock read: filled in place, so the importers keep the same arrays.
 export const GROUPS: Group[] = [];
@@ -22,7 +22,7 @@ function make(a: TmkApp): PageApp | null {
 	if (typeof a?.name !== "string" || !APP_NAME.test(a.name)) return null;
 	const title = titleOf(String(a.title ?? a.name), a.name, a.web);
 	// (the tile's colours follow the name, so a new app does not recolour the others)
-	return { kind: "page", id: appId(a.name), title, desc: String(a.about ?? ""), icon: glyph(String(a.icon ?? "")), glyph: glyph(String(a.icon ?? "")), colors: PALETTE[[...a.name].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7) % PALETTE.length], win: undefined, open: () => void openApp(a.name) };
+	return { kind: "page", id: appId(a.name), title, desc: String(a.about ?? ""), icon: glyph(String(a.icon ?? ""), false, title), glyph: glyph(String(a.icon ?? ""), false, title), colors: PALETTE[[...a.name].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7) % PALETTE.length], win: undefined, open: () => void openApp(a.name) };
 }
 
 let listed = false;      // tmk's list has come: before it, the Dock is not cleaned of apps that are not in the (empty) list yet

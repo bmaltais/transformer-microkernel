@@ -5,7 +5,7 @@
 export const TERMINAL = { id: "tmk-os-terminal", window: "tmk-console", title: "Terminal", icon: "console", prompt: "tmk>", box: { w: 600, h: 400, x: 16, y: 16 } };
 
 /** The colours of the tiles of tmk's apps, by their place in the list. */
-export const PALETTE: [string, string][] = [["#2563eb", "#1e1b4b"], ["#16a34a", "#052e16"], ["#d97706", "#451a03"], ["#db2777", "#500724"], ["#0891b2", "#083344"]];
+export const PALETTE: [string, string][] = [["#4facff", "#1763f0"], ["#4ee07a", "#12a150"], ["#ffc04a", "#f5820b"], ["#ff7ab0", "#e0356f"], ["#4fdcec", "#0f9bc0"], ["#b794ff", "#7546e8"], ["#ff8d74", "#ee4130"]];
 /** An app's name as tmk makes it (tmk/apps.py NAME). */
 export const APP_NAME = /^[a-z][a-z0-9_]{0,15}$/;
 export const appId = (name: string) => `tmk-${name}`;
