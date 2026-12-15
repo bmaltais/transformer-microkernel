@@ -49,6 +49,17 @@ def shop(w, ui, page, app=SHOP, name="shop", size=(1100, 900)):
     return wid, newer(w, name, None)
 
 
+def test_a_size_asked_just_after_the_size_the_window_has_is_the_size_it_gets(live, page):
+    """3e: `{size CxR}` of the window's own size, then a taller one at once: the room of the second was worked out from the state of the window that the first had set and from
+    the page as it still was, so it was a part of a row short (`{size 40x20}` got 40x19, then 40x19 got 40x18). Both measures come from the page now."""
+    w, ui = live
+    _, first = shop(w, ui, page, size=(1280, 800))
+    own = f"{{size {first['cols']}x{first['rows']}}}"
+    for ask in ("{size 40x20}", "{size 40x19}", "{size 40x18}", "{size 70x25}"):
+        (right, of, wrong), _ = using(w, own, ask + " | fits")
+        assert (right, of, wrong) == (1, 1, []), (ask, wrong)
+
+
 def test_a_brain_presses_buttons_and_fills_a_field_of_a_face_at_two_sizes_and_the_users_size_comes_back(live, page):
     w, ui = live
     wid, first = shop(w, ui, page)

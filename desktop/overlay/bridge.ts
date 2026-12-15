@@ -262,7 +262,9 @@ function setRoom(v: View, size: number[] | null) {
 	v.temp = false;
 	if (size) v.own = v.own || v.told;
 	else if (v.own) [v.told, v.own] = [v.own, null];
-	const to: Geom | undefined = size ? (() => { const m = room(v); return o && { x: o.x, y: o.y, w: Math.ceil(size[0] * m.ch + o.w - m.width) + 1, h: Math.ceil(size[1] * m.line + o.h - m.height) + 1 }; })() : given.get(id);
+	// The window's frame is what is drawn of it less the room: both from the page as it is drawn now. The manager's `o.w`/`o.h` are what was last set, which the page has not drawn yet when two
+	// rooms come in a row (the first of the window's own size): the frame was then worked out from two moments, and the second room came out a part of a row short.
+	const to: Geom | undefined = size ? (() => { const m = room(v), el = document.getElementById(`win-${id}`); return o && { x: o.x, y: o.y, w: Math.ceil(size[0] * m.ch + (el?.offsetWidth ?? o.w) - m.width) + 1, h: Math.ceil(size[1] * m.line + (el?.offsetHeight ?? o.h) - m.height) + 1 }; })() : given.get(id);
 	if (o && to && !o.minimized && !o.maximized && !o.snap && !wm$.get().compact) {
 		v.temp = !!size;
 		const area = wm$.get().area, w = Math.min(to.w, area.w), h = Math.min(to.h, area.h);
