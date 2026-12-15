@@ -4,6 +4,7 @@
 import { wm, wm$ } from "@unk/wm.ts";
 import { fillLast, h, keyName, paintFrame, sendEvent, setHost, typing } from "@tmk/blocks";
 import icons from "@own/icons.ts";
+import { atRest, reportSize, room, type Drawn } from "@own/reports.ts";
 import { ASK_ARM_MS, LOG_MAX, SYNC_MS, TERMINAL, WEB_LABEL, WORDS, appId } from "@own/settings.ts";
 
 export interface TmkApp { name: string; title: string; about: string; icon: string; installed: boolean; open: boolean; web?: boolean }
@@ -58,11 +59,14 @@ export const glyph = (name: string, own = false, title = "") => {
 // ---- the windows of the apps ----
 // A window is what blocks.js `paintFrame` needs ({id, el, body, err, grid, views, sent, faulted, sees}), so a frame is drawn there in place, as on the page of today; a frame with
 // a `face` is a page in an iframe of the body (blocks.js `faceFrame`), which the same function draws.
-interface View { id: string; el: HTMLElement; body: HTMLElement; err: HTMLElement; grid: HTMLElement; views: Map<number, unknown>; sent: unknown; faulted: number; sees: ResizeObserver;
-	rev: number; title: string; name: string; web: boolean; frame?: Frame }
+interface View extends Drawn { el: HTMLElement; err: HTMLElement; sent: unknown; faulted: number; sees: ResizeObserver;
+	title: string; name: string; web: boolean; frame?: Frame }
 const views = new Map<string, View>();
 const shownTitle = (v: View) => titleOf(v.title, v.name, v.web);
 const wid = (win: string) => `tmk-${win}`;
+const fail = (e: Error) => say("err", e.message);      // (say is below: it is called later)
+const tell = (v: View) => reportSize(v, api, fail);
+const rest = (v: View) => atRest(v, api, fail);
 
 function paint(v: View, frame: Frame) {
 	if (v.frame && (frame.rev < v.rev || frame.rev === v.rev && frame.face?.stamp === v.frame.face?.stamp)) return;      // an older frame than the one held (a face's new stamp, a change of the components CSS, is news at the same rev)
@@ -71,6 +75,7 @@ function paint(v: View, frame: Frame) {
 		fire: (block: number, item: unknown, values: unknown, extra: object) => sendEvent(v, { block, item: item ?? null, values: values || {}, ...extra }) };
 	if (!paintFrame(v, frame, ctx)) return;
 	fillLast(v);
+	rest(v);
 	for (const l of v.grid.querySelectorAll("label")) if (skeleton(l.textContent || "") === PROMPT_LOOK) l.textContent = v.name;      // a field that calls itself the prompt
 	if (frame.title && frame.title !== v.title) { v.title = frame.title; wm.update(wid(v.id), { title: shownTitle(v) }); }
 }
@@ -98,6 +103,7 @@ function follow(force = false) {
 	(id === CONSOLE ? input : root).focus({ preventScroll: true });      // (a face's window, not its frame: a person's click in the frame gives that, and the page takes a face's act only from there; the keys of the app reach it by the handler below)
 }
 document.addEventListener("pointerup", () => setTimeout(() => follow(), 0), true);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) views.forEach(rest); });      // a page seen again says how its windows are drawn (it said nothing in the background)
 
 let want = "";      // the window that a click of this page asked tmk to open: it takes the focus when it opens. One that tmk opens by itself does not (a person may be typing); one that a line the user typed opens says `focus`.
 function openRec(rec: Rec, take = false) {
@@ -107,7 +113,8 @@ function openRec(rec: Rec, take = false) {
 	const err = h("p", { class: "werr", role: "alert", hidden: true }), grid = h("div", { class: "blocks" }), body = h("div", { class: "wbody" }, err, grid);
 	const el = h("div", { class: "tmk-host tmk-app", tabindex: "-1" }, body);
 	const view: View = v = { id: rec.win, el, body, err, grid, views: new Map(), sent: null, faulted: -1, rev: -1, title: rec.title, name: rec.name, web,
-		sees: new ResizeObserver(() => { if (view.frame) fillLast(view); }) };      // a window sized again: the lists that fill take the room
+		shown: () => !!wm.get(id) && !wm.get(id)!.minimized && el.getClientRects().length > 0,
+		sees: new ResizeObserver(() => { if (view.frame) fillLast(view); tell(view); rest(view); }) };      // a window sized again: the lists that fill take the room, and the app is told it
 	view.sees.observe(body);
 	views.set(rec.win, v);
 	const app = tmk.apps.find((a) => a.name === rec.name);
@@ -115,11 +122,21 @@ function openRec(rec: Rec, take = false) {
 	const title = titleOf(app?.title ?? rec.title, rec.name, web);
 	const meta = { id: appId(rec.name), title, icon: glyph(rec.icon, false, title), glyph: glyph(rec.icon, false, title) };
 	wm.open({ id, appId: meta.id, title: shownTitle(v), meta: meta as never, content: el, w, h: hgt, ...place(w, hgt), minW: 220, minH: 160,
-		onFocus: () => follow(true), onClose: () => { api("/api/desk_close", { win: rec.win }).catch(() => {}); return false; } }, { focus: take });
+		onFocus: () => { touch(rec.win); follow(true); }, onClose: () => { api("/api/desk_close", { win: rec.win }).catch(() => {}); return false; } }, { focus: take });
+	el.addEventListener("pointerdown", () => touch(rec.win), true);      // a click or a focus in the window: the desktop knows which one "the app" is
+	el.addEventListener("focusin", () => touch(rec.win));
 	paint(view, rec.frame);
+	paintBusy(view);
+	tell(view);
 }
 
-function closeRec(win: string) { views.get(win)?.sees.disconnect(); views.delete(win); wm.remove(wid(win)); }
+const touch = (win: string) => { api("/api/desk_focus", { win }).catch(() => {}); };
+
+function closeRec(win: string) {
+	const v = views.get(win);
+	if (v) { v.sees.disconnect(); v.gone = true; clearTimeout(v.rest); }
+	views.delete(win); wm.remove(wid(win));
+}
 
 // A page that shrinks takes its windows' size and place with it (the manager fits them); when it grows again they go back to what they were: `given` is what the person (or
 // this page) last gave a window, `shrunk` the windows that the manager fitted to a smaller page and that wait for room. In compact mode (a narrow page) nothing is drawn, so nothing is done.
@@ -140,7 +157,12 @@ wm$.subscribe(() => {
 		if (!before) given.set(o.id, now);
 		else if (!same(now, before)) {
 			if (fitted) { shrunk.add(o.id); asked.delete(o.id); }
-			else if (!(mine && same(now, mine))) { given.set(o.id, now); shrunk.delete(o.id); }      // the person's own move or resize
+			else if (!(mine && same(now, mine))) {      // the person's own move or resize
+				const v = views.get(o.id.slice(4)), kept = given.get(o.id);
+				if (v?.temp && kept && now.w === before.w && now.h === before.h) given.set(o.id, { ...now, w: kept.w, h: kept.h });      // a move in a room that a brain asked for: the place is theirs, the size is what it was
+				else { given.set(o.id, now); if (v?.temp) { v.temp = false; v.own = null; } }      // their own resize ends the room
+				shrunk.delete(o.id);
+			}
 		}
 		const g = given.get(o.id);
 		if (!g || !shrunk.has(o.id)) continue;
@@ -177,9 +199,43 @@ function onDesk(msg: any) {
 	switch (msg.type) {
 		case "open": { const take = want === msg.win.win || msg.focus === true; if (want === msg.win.win) want = ""; openRec(msg.win, take); break; }
 		case "frame": { const v = views.get(msg.win); if (v) { v.web = msg.trust === "web"; wm.update(wid(msg.win), { title: shownTitle(v) }); paint(v, msg.frame); } break; }
+		case "room": { const v = views.get(msg.win); if (v) setRoom(v, msg.size); break; }
 		case "close": closeRec(msg.win); break;
+		case "busy": busyIn(msg, false); break;
+		case "note": say("note", String(msg.text)); break;
 		case "config": tmk.apps = msg.apps ?? tmk.apps; tmk.onApps(tmk.apps); break;
 	}
+}
+
+// A brain's `use` asks for a room of `size` (columns, rows) in the body of a window, or takes it back (null): a temporary size beside `given`, which stays the person's. A drag or resize by the
+// person ends it (see the subscription above); a window that cannot take it (maximized, snapped, minimized) is left as it is. Taken back, the desktop is told a size only when it is not the one
+// from before (the person changed it meanwhile): `own` is what the app was told before the room.
+function setRoom(v: View, size: number[] | null) {
+	const id = wid(v.id), o = wm.get(id);
+	v.temp = false;
+	if (size) v.own = v.own || v.told;
+	else if (v.own) [v.told, v.own] = [v.own, null];
+	const to = size ? (() => { const m = room(v); return o && { w: Math.ceil(size[0] * m.ch + o.w - m.width) + 1, h: Math.ceil(size[1] * m.line + o.h - m.height) + 1 }; })() : given.get(id);
+	if (o && to && !o.minimized && !o.maximized && !o.snap && !wm$.get().compact) {
+		v.temp = !!size;
+		const g = { x: o.x, y: o.y, w: to.w, h: to.h }, area = wm$.get().area;
+		asked.set(id, { ...g, w: Math.min(g.w, area.w), h: Math.min(g.h, area.h) });      // (the manager keeps a window in the page: this is what it will make)
+		wm.resize(id, g);
+	}
+	tell(v);
+}
+
+// The requests an app has out to a brain (what it asked by itself, a click or a timer): a mark on the window, and a text for a screen reader. A message carries a `seq`: only a newer one counts.
+let busySeq = 0, busyApps: Record<string, number> = {};
+function paintBusy(v: View) {
+	const n = busyApps[v.name] || 0;
+	wm.update(wid(v.id), { status: n ? "busy" : undefined });
+	v.body.setAttribute("aria-description", n ? `Waiting for a brain: ${n} request${n === 1 ? "" : "s"} out` : "");
+}
+function busyIn(b: any, snapshot: boolean) {
+	if (!b || !(snapshot ? b.seq >= busySeq : b.seq > busySeq)) return;
+	busySeq = b.seq; busyApps = b.apps || {};
+	views.forEach(paintBusy);
 }
 
 /** What the server has now, as a snapshot: the apps, and the windows (the ones it lost are closed, the new ones opened). It changes neither the focus nor what is minimized. */
@@ -190,9 +246,10 @@ export async function sync(): Promise<void> {
 		const d = await api("/api/desk", undefined, SYNC_MS);
 		gen = typeof d.gen === "number" ? d.gen : gen;
 		tmk.apps = d.apps ?? [];
+		busyIn(d.busy, true);
 		try { tmk.onApps(tmk.apps); } catch (e) { warn(e as Error); }      // the windows below do not wait for a list that went wrong
 		const live = new Set<string>();
-		for (const rec of d.windows ?? []) { live.add(rec.win); openRec(rec); }
+		for (const rec of d.windows ?? []) { live.add(rec.win); openRec(rec); const v = views.get(rec.win); if (v?.temp) setRoom(v, null); }      // (a snapshot says nothing of a room: the person's size shows)
 		for (const win of [...views.keys()]) if (!live.has(win)) closeRec(win);
 	} catch (e) {
 		if (![401, 403].includes((e as any).status)) warn(e as Error);      // a wrong token is said once, by the stream
