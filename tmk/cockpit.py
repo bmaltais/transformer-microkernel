@@ -1967,9 +1967,11 @@ class Cockpit:
         mine = self._skills_on().get(name)
         if mine is not None and mine.trust >= Trust.KEYBOARD:
             return mine.text, ""
-        if self.skills is None or (mine is None and name not in self.skills.skills(only_on=False)):
-            return skilllib.shipped()[name].text, ""
-        return skilllib.shipped()[name].text, f"/skills/{name} is {'off' if mine is None else 'not yours'}: the one that ships is used"
+        try:
+            known = self.skills is not None and (mine is not None or name in self.skills.skills(only_on=False))
+        except Exception:   # noqa: BLE001 - a layer that cannot be read: `_skills_on` gave {} for the same reason, and a prompt of the shipped text beats none
+            return skilllib.shipped()[name].text, f"/skills could not be read: the {name} that ships is used"
+        return skilllib.shipped()[name].text, f"/skills/{name} is {'off' if mine is None else 'not yours'}: the one that ships is used" if known else ""
 
     def _system(self, also=()):
         """The system prompt: the skill `core` with its holes filled (the commands, the grown ones, the net, the apps now), then the two sentences of the gate. `also`: names of skills whose

@@ -31,5 +31,4 @@ A table's "activate" (with on_row) says how many clicks run it, in both frontend
 {"id", "cells"} (the id is never drawn), and "selected" (the id of the row to highlight). Its frame carries "ids" (one per row, None where a row
 has none) and "selected" (the row's index), and a payload loses any of the four it has.
 
-A tool prints a payload as one line: "UI1 " + JSON.
 A tool may also print one line "UI1 " + JSON payload; the host draws it and hides the line. Prefer a ui action.

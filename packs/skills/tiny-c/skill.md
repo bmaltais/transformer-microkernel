@@ -1,6 +1,6 @@
 ---
 name: tiny-c
-when: make or modify a command or tool of your own in Tiny C (not for removing or renaming one)
+when: make or modify a command, tool, script or program of your own in Tiny C (not for removing or renaming one)
 ---
 A new command is built from Tiny C by tc -> tas -> POST and stays after restarts. The tool is the function named like it (else main); it may take (int argc, char **argv) and its return value is the exit status. Any number of functions, in any order, recursion allowed.
 Types: int, char, char *, int *, char **; arrays `int a[100]`, `char b[256]` (a decimal size; all arrays are static, zero at the start, 128 KiB in all) with an optional `= {1, 2}`; "strings" are char *.

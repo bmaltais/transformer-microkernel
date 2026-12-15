@@ -15,7 +15,10 @@ knowledge and no rights: every action it leads to is judged by the gates as befo
 
 `matching(request, skill)` is the choice made on the machine, with no brain: the request's words against the words of the skill's name and `when` (what is in
 brackets is left out, and so are the words that every request has), so a sure match puts the whole text into the request and no extra round is needed. A
-wrong choice costs some characters, never a refusal: every skill that is on is listed in every request."""
+wrong choice costs some characters, never a refusal: every skill that is on is listed in every request.
+
+The exception is `core` (`CORE`): it is no know-how to look up but the system prompt of every brain, always sent and never matched or listed, and only a line the
+person typed edits it (a brain's answer, a grown tool, a click and web text do not: `osfiles.py`, `Cockpit._apply_files`)."""
 
 from __future__ import annotations
 

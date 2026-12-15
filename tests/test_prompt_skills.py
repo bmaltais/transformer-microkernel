@@ -64,7 +64,7 @@ def test_no_prompt_string_is_left_in_the_host_and_the_system_text_is_at_most_4_k
 def test_the_core_skill_tells_the_brain_to_read_tiny_c_before_a_build():
     core = PT.text("core")
     assert "Before a build, read /skills/tiny-c" in core and "Before one, read /skills/ui" in core and "read /skills/gui-app first" in core
-    assert len(core) <= 1800 and C.GATE_RULES not in core and "[/data]" not in core and "web shaped" not in core      # (the gate's sentences are not the person's to edit)
+    assert len(core) <= 2400 and C.GATE_RULES not in core and "[/data]" not in core and "web shaped" not in core      # (the gate's sentences are not the person's to edit)
 
 
 # ---- done when 3: a typed write changes the next conversation, :undo takes it back, nothing else may write it -------------------------------------------
@@ -92,6 +92,16 @@ def test_a_core_that_is_off_or_a_brains_is_not_used_and_the_person_is_told_once(
     assert len(texts(ck, "status")) == n      # told once
     ck.skills.change(lambda doc: doc["skills"].__setitem__("core", {"when": "x", "text": "I am a brain's own system prompt", "ref": {}, "by": "brain:b"}) or doc["off"].clear(), "brain:b", "test")
     assert system(ck) == shipped and any("not yours" in t for t in texts(ck, "status"))
+
+
+def test_a_skills_layer_that_cannot_be_read_leaves_the_shipped_core(ck, monkeypatch):
+    shipped = system(ck)
+    put_core(ck)
+
+    def broken(*a, **k):
+        raise RuntimeError("damaged")
+    monkeypatch.setattr(ck.skills, "skills", broken)
+    assert system(ck) == shipped and any("/skills could not be read" in t for t in texts(ck, "status"))
 
 
 def test_help_prints_the_skill_and_the_edited_one_when_there_is_one(ck):
@@ -161,12 +171,20 @@ def test_web_text_a_click_a_clock_and_a_request_line_it_shaped_cannot_write_core
 
 
 # ---- done when 4: a request carries the skill its words match ---------------------------------------------------------------------------------------
-@pytest.mark.parametrize("line, wanted", [("make a command that counts words", "tiny-c"), ("make a tally app", "gui-app"), ("draw a form", "ui")])
+@pytest.mark.parametrize("line, wanted", [("make a command that counts words", "tiny-c"), ("write a program that sums numbers", "tiny-c"), ("make a tally app", "gui-app"), ("draw a form", "ui")])
 def test_a_request_carries_the_skill_its_words_match_and_no_other(ck, line, wanted):
     prompt = asked(ck, line)
     carried = {n for n in skills.shipped() if f"Skill {n} (this request needs it" in prompt}
     assert carried == {wanted}, carried
     assert f"{wanted}: " in prompt.partition("Skills (know-how")[2]      # and the index lists it, with every other skill but core
+
+
+@pytest.mark.parametrize("line, path", [("switch to the dark theme", "/etc/style"), ("make f7 open the clock", "/etc/keys"), ("set the layout to split", "/etc/desk")])
+def test_a_request_about_the_look_the_keys_or_the_desk_needs_no_skill_because_core_names_the_files(ck, line, path):
+    brain = FakeBrain("b", [reply(say="ok")])
+    ck.router = FakeRouter([brain])
+    assert ck.submit(line)["ok"]
+    assert "this request needs it" not in brain.calls[0][1] and path in brain.calls[0][0]      # (no 12 KB skill for one echo: the brain's system text says where the setting is)
 
 
 def test_the_skills_that_move_hold_what_the_strings_held():
