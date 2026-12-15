@@ -128,7 +128,6 @@ _META = (":approve", ":no", ":trust PATH", ":layers", ":explain NAME", ":policy"
          ":clear", ":help", ":remember TEXT", ":recall WORDS", ":forget WHAT", ":memory", ":reflexes",
          ":sleep", ":budget [N|off]", ":evolve NAME", ":evolution", ":devolve NAME", ":compile NAME FILE", ":rm-cmd NAME", ":mv-cmd OLD NEW", ":undo [N]", ":history",
          ":apps", ":app NAME", ":app DIR", ":rm-app NAME", ":close NAME", ":layout desktop", ":undo-ui",
-         ":skill [NAME]", ":skill on NAME", ":skill off NAME", ":skill undo", ":component [NAME]", ":component on NAME", ":component off NAME", ":component undo",
          ":pack list", ":pack add FILE", ":pack remove NAME", ":net [on|off]", ":net-allow HOST [--save] [--lan]", ":net-deny HOST",
          ":requests [stop [APP]]", ":bar [on|off]")
 _MEMORY_KINDS = ("remember", "recall", "forget")
@@ -157,7 +156,7 @@ _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 # the cockpit assigns a field that is neither here nor named there as shared.
 _TURN_FIELDS = ("_acted", "_answering", "_asked", "_atts", "_unfree", "_beside", "_brain", "_cancel", "_causes", "_context", "_cur", "_fx", "_had", "_ran_low", "_rec",
                 "_res", "_said_q", "_see", "_again", "_window_read", "_trust", "_turn", "_turn_low", "_turn_thread", "_typed", "_own",
-                "_last_ask", "_last_rx", "_logged", "_exit", "_files_gate")      # the last four: what the next line's correction looks at; a line beside must not change them
+                "_last_ask", "_last_rx", "_logged", "_exit", "_write_gate")      # `_last_ask` .. `_exit`: what the next line's correction looks at; a line beside must not change them
 _APP_HIDDEN = {"/sys/ui": "the windows", "/sys/cmd": "the sources of the commands", "/apps": "the state of the apps"}      # what only a reader of the user's own act sees (`Cockpit._reading`): an app that web text shaped is told it is denied
 _BESIDE_LOOKS = frozenset({"stats", "brains", "help", "layers", "memory", "reflexes", "pins", "notes", "apps"})      # the `:` lines (with no argument) that look and change nothing
 _LOOKS = _BESIDE_LOOKS | {"explain", "recall", "history", "app"}      # the `:` lines the input bar may offer as ghost text: a new command is not one until somebody says it only looks
@@ -214,8 +213,7 @@ Type a command (ls -al, Get-ChildItem, cat f), plain English, or ! to force the 
 :app DIR       make or update an app from its spec folder on this computer, after its checks and tests (the guide: examples/apps/README.md)
 :rm-app NAME   remove an app and its keys        :layout desktop|split   how the page lays out the windows    :undo-ui   take back the last change of ui.tmk, style.tmk or components.tmk
 /etc/keys/KEY   what a key opens (echo app:NAME > /etc/keys/f7; rm puts the default back; ls lists them)    /etc/style/KEY   the look (echo dark > /etc/style/theme; ls /etc/style lists the settings, accent included)
-:skill         the skills a brain gets when a request needs them (alone: the list)    :skill NAME   show one    :skill on|off NAME   turn one on or off    :skill undo   go back one change
-:component     the elements of the look that every app face uses (alone: the list)    :component NAME   show one    :component on|off NAME   turn one on or off    :component undo   go back one change
+/components/NAME, /skills/NAME, /sys/ui/NAME/definition   the elements of the look, the skills and the apps as files (ls, cat; echo > f; rm -r NAME; touch NAME/off turns one off, rm NAME/off on)
 :pack add FILE   install a pack (a .tmk file on this computer) and show its sources; :pack add NAME then builds its tools
 :pack list     the installed packs    :pack remove NAME   delete a pack and the tools built from it
 :net [on|off]  the network, the hosts a brain may fetch and where each came from; on or off for this session
@@ -308,7 +306,7 @@ APP_ACTIONS = """ {"kind":"app","name":"tally","def":{...}}                  mak
  {"kind":"open_app","name":"tally"}                          open an app that is installed
  {"kind":"desk","set":{"keys":{"f6":"app:tally"}}}           change the function keys (f2 to f9 and meta: app:NAME, pin:NAME, none; null puts one back), the layout or what opens at start
  {"kind":"run","cmd":"echo dark > /etc/style/theme"}         look and keys are files (ls /etc/style /etc/keys): own request only
- {"kind":"component","name":"switch","edit":{"css":[["--sw:25px","--sw:34px"]]}}   change an element every app face uses (the gui-app skill lists them; cat /components/NAME/element.css): "edit" = small edits of css, js, use; "set":{"use","css","js"} makes or replaces one. Not from a mini-app or a web page's button
+ {"kind":"persist","path":"/components/switch/element.css","text":"..."}   write a whole file of the OS (a line holds 511 bytes): an element /components/NAME/{element.md,element.css,element.js} (every app face uses them), a skill /skills/NAME/skill.md, an app /sys/ui/NAME/definition. cat it first. Not from a mini-app or a web page's button
 """
 
 NO_PROGRAM = "int main(int argc, char **argv) {\nreturn 0;\n}\n"     # what pseudo writes for a file without a statement
@@ -331,13 +329,13 @@ LINE_WAIT = 0.5      # seconds a waiting typed line sleeps at most between two l
 
 
 def _undoes(line, atts):
-    """True for a typed line that takes back or puts back the last change: `:undo`, `:undo-ui`, `:component undo`, `:skill undo`, `:devolve`, and `:forget ID` (an id is the number that a listing
+    """True for a typed line that takes back or puts back the last change: `:undo`, `:undo-ui`, `:devolve`, and `:forget ID` (an id is the number that a listing
     showed). Such a line never waits for a turn: it would act on that turn's change, not the one the person saw when they typed it."""
     text = sanitize(line).strip()
     if atts or "\n" in text or not text.startswith(":"):
         return False
     name, *args = text[1:].split() or [""]
-    return name in ("undo", "undo-ui", "devolve") or (name in ("component", "skill") and args[:1] == ["undo"]) or (name == "forget" and len(args) == 1 and args[0].isdigit())
+    return name in ("undo", "undo-ui", "devolve") or (name == "forget" and len(args) == 1 and args[0].isdigit())
 
 
 def _waiting_for_a_brain(why):
@@ -523,8 +521,8 @@ class Cockpit:
                                  credential=self.gate.credential) if trace is not None and reload is not None else None)
         self._hits = self._brain_calls = 0     # telemetry: reflex hits and brain.ask() calls
         self._exit = 0                         # the exit status of the last line this turn ran (`done` says it)
-        self._outbox, self._files = {}, {}     # what a line wrote to the files of the look and the keys, to apply after it (`_apply_files`); the folder of each (`osfiles.folders`)
-        self._files_gate = (False, "user")     # may the line that runs write them (the user's own act, or approved: `_perform`), and who is it (`by` of the layer's change)
+        self._outbox, self._os_folders = {}, {}     # what a line wrote to the files of the OS (osfiles.py), to apply after it (`_apply_files`); the folder of each root (`osfiles.folders`)
+        self._write_gate = (False, "user", False)     # may the line that runs write them (the user's own act, or approved: `_perform`), who is it (`by` of the layer's change), and may it write code (no web text)
         self._typed = None                     # the line the user typed in this turn (None for a UI event): what a remember action may quote
         self._own = False                      # the turn is the user's own act: a line they typed, or a click, key or form of a window of tmk that web text did not make (`_turn_of`)
         self._app_reader = None                          # (thread, may read) of an app's own read (`_app_read`): an app of the user's reads what the user may, one web text shaped does not
@@ -565,8 +563,6 @@ class Cockpit:
                       "rm-cmd": self._m_rm_cmd, "mv-cmd": self._m_mv_cmd}
         self._meta.update({"apps": self._m_apps, "app": self._m_app, "rm-app": self._m_rm_app, "close": self._m_close,
                            "layout": self._m_layout, "undo-ui": self._m_undo_ui})
-        self._meta["skill"] = self._m_skill
-        self._meta["component"] = self._m_component
         self._meta.update({"net": self._m_net, "net-allow": self._m_net_allow, "net-deny": self._m_net_deny, "requests": self._m_requests,
                            "bar": self._m_bar})
         self._raw = {"evolve": self._m_evolve, "compile": self._m_compile, "pack": self._m_pack}   # these take the rest of the line as typed
@@ -2177,26 +2173,22 @@ class Cockpit:
             return []
         return ["Layers of this system, bottom to top:\n" + "\n".join(f"{i.name}: {i.manifest.summary if i.manifest else i.note}" for i in infos)]
 
-    def _skills_on(self):
-        """{name: Skill} of the skills that are on; {} in a bare cockpit. A prompt without skills beats no prompt. The place of the elements in a skill (`complib.MARKER`) is
+    def _skills_on(self, only_on=True):
+        """{name: Skill} of the skills that are on (or all); {} in a bare cockpit. A prompt without skills beats no prompt. The place of the elements in a skill (`complib.MARKER`) is
         filled with the elements that are on: the one list of them is the layer's."""
         try:
-            on = self.skills.skills() if self.skills is not None else {}
+            on = self.skills.skills(only_on) if self.skills is not None else {}
             elements = self._elements_on()
             return {n: complib.fill_skill(s, elements) for n, s in on.items()}
         except Exception:   # noqa: BLE001
             return {}
 
-    def _elements_on(self):
-        """{name: Element} of the elements of the look that are on; {} in a bare cockpit."""
+    def _elements_on(self, only_on=True):
+        """{name: Element} of the elements of the look that are on (or all); {} in a bare cockpit."""
         try:
-            return self.desktop.components.elements() if self.desktop is not None else {}
+            return self.desktop.components.elements(only_on) if self.desktop is not None else {}
         except Exception:   # noqa: BLE001
             return {}
-
-    def _component_files(self):
-        """{name: (files, trust)} of the elements that are on, for the /components folder: a trust only where it is below the user's own (a brain wrote it)."""
-        return {n: (e.files(), None if e.trust >= Trust.KEYBOARD else e.trust) for n, e in self._elements_on().items()}
 
     def _skill_lines(self):
         """One line per skill that is on (name and when), in every request: a brain reads the whole skill when its own judgement says the request needs it."""
@@ -2207,20 +2199,10 @@ class Cockpit:
         """The skills that are on whose words the typed request has (`skilllib.needed`): chosen on this machine, with no brain."""
         return skilllib.needed(text, self._skills_on().values())
 
-    def _skill_files(self):
-        """{name: (files, trust)} of the skills that are on, for the /skills folder: a trust only where it is below the user's own (a brain wrote it)."""
-        return {n: (s.files(), None if s.trust >= Trust.KEYBOARD else s.trust) for n, s in self._skills_on().items()}
-
     @staticmethod
     def _lowest(items, names):
         """(the lowest trust of the skills or elements (`items`, by name) that a read shows, its name): the user's and tmk's own are not web text, a brain's are MODEL."""
         return min(((o.trust, n) for n, o in items.items() if o.trust < Trust.KEYBOARD and (not names or n in names)), default=(Trust.KEYBOARD, ""))
-
-    def _skills_trust(self, names):
-        return self._lowest(self._skills_on(), names)
-
-    def _components_trust(self, names):
-        return self._lowest(self._elements_on(), names)
 
     def _named_tools(self, line, turns, had, earlier=True):
         """The grown commands (of `had`) this line names, else (`earlier`) those the newest typed line of `turns` names (it may be a reply like "yes, that
@@ -2311,11 +2293,15 @@ class Cockpit:
             raise _Denied("the apps, the function keys and the look are not changed by a mini-app, a page's button, an app that web text shaped, an app's clock or an attachment "
                           "alone: nothing was changed")
         v = self._judge([action], trust, approved)[0]
-        if action.kind == "run":      # the files of the look and the keys (osfiles.py) change the layers: the user's own act, a line that read no web text, or approved
-            ok = approved or (self._own and min(trust, self.gate.read_trust(v.fx)) >= Trust.MODEL)
-            self._files_gate = ok, self._by() if explicit else "user"
-            if not ok and any(map(self._is_file, v.fx.writes)):
-                raise _Hold(action, trust, "it would change the look or the keys, which only your own typed line or click does (or what you approve)")
+        if action.kind in ("run", "persist"):      # the files of the OS (osfiles.py) change the layers: the user's own act, or what they approve, and no web text (a line, or the turn)
+            fx = v.fx if action.kind == "run" else None
+            web = min(trust, self.gate.read_trust(fx) if fx else trust) < Trust.MODEL
+            ok, writes = approved or (self._own and not web), fx.writes if fx else (P.norm(action.args["path"], self.runtime.cwd()),)
+            self._write_gate = ok, self._by() if explicit and self._brain else "user", not web
+            if any(self._touches(w, code=True) for w in writes) and web:
+                raise _Denied("an element or a skill is read as code and instructions in every app, so it is never made from text the web shaped: nothing was changed")
+            if not ok and (any(map(self._touches, writes)) or (fx and fx.writer)):
+                raise _Hold(action, trust, "it would change the look, the keys, an element, a skill or an app, which only your own typed line or click does (or what you approve)")
         self._acted = self._acted or not self._pure_read(action, v.fx)
         self._cur, self._fx, self._res = trust, v.fx, trust
         try:
@@ -2410,24 +2396,28 @@ class Cockpit:
             self._apply_files(wrote)
         return f"run {cmd} -> " + _clip(res["text"].strip(), APP_CHARS if _WHOLE.search(cmd) else 1500)
 
-    def _is_file(self, path):
-        """The path is one of the files of the look or the keys (a folder of `self._files`)."""
-        return any(path == r or path.startswith(r + "/") for r in self._files)
+    def _root_of(self, path):
+        """The folder of the OS (osfiles.py) that `path` is a file of, else None: only the ones that are mounted (a folder of the user's of that name hides it)."""
+        return next((r for r in self._os_folders if path.startswith(r + "/") and r not in self.runtime.unmounted), None)
+
+    def _touches(self, path, code=False):
+        """A write to `path` may change a file of the OS: it is one, or the folder above one (`cp -r x /etc`). `code`: of a folder of elements or skills."""
+        return any((path == r or path.startswith(r + "/") or r.startswith(path.rstrip("/") + "/")) and (f.code or not code) for r, f in self._os_folders.items() if r not in self.runtime.unmounted)
 
     def _apply_files(self, wrote):
-        """After the line: what it wrote to /etc/style and /etc/keys ({path: bytes, or None for a removed file}) is one change of the layer for each folder (an undo row, the layer's
-        checks), then one `sync` of the desktop. A write that is wrong, or that the line had no right to (its effects were not known: `_perform` holds the ones that were), changes nothing
-        and fails the line: the exit status is 1, so an app's next steps are skipped and its `failed` handler runs. (The kernel's own `$?` was 0, so a `&&` after the write has run.)"""
-        ok, by = self._files_gate
+        """After the line (or a `persist`): what it wrote to the files of the OS ({path: bytes, None for a removed file}) is one change of the layer for each folder (an undo row, the layer's
+        checks), all checked before any is made, then one `sync` of the desktop. A wrong write, or one the line had no right to, changes nothing and fails the line (exit 1: an app's `failed` handler runs)."""
+        ok, by, plain = self._write_gate
         todo = {}
-        for path, data in wrote.items():
-            root, _, name = path.rpartition("/")
-            todo.setdefault(root, {})[name] = data
         try:
-            if not ok:
-                raise ValueError("only your own typed line or click changes it (or what you approve): nothing was changed")
-            for root, files in todo.items():
-                self._files[root].apply({n: None if d is None else d.decode() for n, d in files.items()}, by)
+            for path, data in wrote.items():
+                root = self._root_of(path)
+                todo.setdefault(root, {})[path[len(root) + 1:]] = None if data is None else data.decode()
+            if not ok or not plain and any(self._os_folders[r].code for r in todo):
+                raise ValueError("only your own typed line or click changes it (or what you approve), and never an element or a skill from web text: nothing was changed")
+            for dry in (True, False):
+                for root, files in todo.items():
+                    self._os_folders[root].apply(files, by, dry)
         except ValueError as e:      # (a layer's refusal, and a file that is not text)
             self._exit = 1
             raise _Fail(f"{', '.join(sorted(todo))}: {e}") from None
@@ -2791,10 +2781,8 @@ class Cockpit:
     def _window_trust(self, path):
         """(the lowest trust of the windows a read of `path` shows, its name): web text in a window lowers the turn that reads it like a web file."""
         parts = path.strip("/").split("/")
-        if parts[:1] == ["skills"]:
-            return self._skills_trust(parts[1:2])
-        if parts[:1] == ["components"]:
-            return self._components_trust(parts[1:2])
+        if parts[:1] in (["skills"], ["components"]):
+            return self._lowest(self._skills_on(False) if parts[0] == "skills" else self._elements_on(False), parts[1:2])
         if parts[:2] != ["sys", "ui"] and parts not in ([""], ["sys"]):
             return Trust.KEYBOARD, ""
         if parts[:3] == ["sys", "ui", uifiles.DESKTOP]:
@@ -2803,7 +2791,7 @@ class Cockpit:
         shown = min(((t, n) for n in names & self._seeing() if (t := self.desktop.seen(n)[2]) is not None), default=(Trust.KEYBOARD, ""))      # (WEB is 0)
         if len(parts) < 3 or parts[:2] != ["sys", "ui"]:      # (a listing, or a read of everything, may read the desktop file too)
             shown = min(shown, self._desk_trust())
-        return min(shown, self._skills_trust(()), self._components_trust(())) if parts == [""] else shown      # a line that reads everything may read a skill or an element too
+        return min(shown, self._lowest(self._skills_on(False), ()), self._lowest(self._elements_on(False), ())) if parts == [""] else shown      # a line that reads everything may read a skill or an element too
 
     def _do_remove_app(self, name):
         return self._ui_change(f"app {name} removed", lambda: self._desk().remove_app(name, self._by()), "remove_app")
@@ -2827,16 +2815,14 @@ class Cockpit:
     def _do_desk(self, **a):
         return self._ui_change("desk changed", lambda: self._desk().configure(a["set"], self._by()), "desk")
 
-    def _do_component(self, name, **a):
-        if self._cur < Trust.MODEL:      # (the gate refuses it first) an element is code that runs in every face: never from text the web shaped
-            raise _Denied("component: web text shaped this turn, and an element runs in every app face: nothing was changed")
-        return self._ui_change(f"component {name} changed", lambda: self._desk().recompose(name, self._by(), a.get("set"), a.get("edit")) and None, "component")
-
     def _do_persist(self, path, text):
         try:
             check_path(path)
         except ValueError as e:
             raise _Fail(f"persist: {e}") from None
+        if self._root_of(path):      # a file of the OS (osfiles.py): the same seam as a line's write, for a text the 511 bytes of a line cannot hold
+            self._apply_files({path: text.encode()})
+            return f"persist {path} -> ok"
         if not path.startswith(_BRAIN_PATHS):
             raise _Fail(f"persist: paths must start with {' or '.join(_BRAIN_PATHS)}")
         self._label(self.gate.write_doc, path, self._cur, lambda: self.store.put(path, text.encode()))     # WEB first, a label dropped after the write
@@ -2896,6 +2882,8 @@ class Cockpit:
                         else f"the network is off: {self.gate.net_problem() or 'there is none in this session'}")
         if access is not None and access.closed:
             raise _Fail("the network is off for this session: only the user can turn it on again, with :net on")
+        if outfile and self._root_of(P.norm(outfile, self.runtime.cwd())):      # a line writes these, and the cockpit applies the write after it (`_apply_files`): this is no line
+            raise _Fail(f"cannot save {outfile}: write it with a line (echo ... > {outfile})")
         if why := self.gate.url_problem(url, self._cur < Trust.MODEL):      # only the hosts the policy allows, and no hard credential when web text shaped the turn (a typed curl is the user's own send)
             raise _Fail(f"fetch refused: {why}")
         if access is not None and not allowlist_only and not access.active:      # a typed curl that passed the checks is the user's own send: it turns the network on (for the session)
@@ -2928,8 +2916,6 @@ class Cockpit:
             path, folders = P.norm(outfile, self.runtime.cwd()), self.runtime.folders()
             if path in folders:      # the kernel cannot write to a folder; and a label on one would make everything in it web
                 raise _Fail(f"cannot save {outfile}: it is a folder")
-            if self._is_file(path):      # a line writes these, and the cockpit applies the write after it (`_apply_files`): this is no line
-                raise _Fail(f"cannot save {outfile}: write it with a line (echo ... > {outfile})")
             self._label(self.gate.mark_file, path, Trust.WEB)     # what came from the web is web, before it is written
             try:
                 self.runtime.put_files({outfile: text.encode()})
@@ -3271,57 +3257,6 @@ class Cockpit:
         what = self._one(args, ":layout desktop|split")
         self._desk().configure({"layout": {"web": what}}, "user")
         self._say_out(f"the page lays out as {what} (the terminal always shows the windows over the main area)", ":layout")
-
-    def _skills_layer(self):
-        if self.skills is None:
-            raise ValueError("this session has no skills layer")
-        return self.skills
-
-    def _m_skill(self, args):
-        """`:skill` lists the skills, `:skill NAME` shows one, `:skill on|off NAME` and `:skill undo` change skills.tmk."""
-        layer = self._skills_layer()
-        if args[:1] in (["on"], ["off"]):
-            self._say_out(layer.switch(self._one(args[1:], f":skill {args[0]} NAME"), args[0] == "on", "user"), ":skill")
-        elif args == ["undo"]:
-            self._say_out(layer.undo("user"), ":skill")
-        elif args and args[0] in ("on", "off", "undo"):
-            raise ValueError("usage: :skill [NAME]; :skill on NAME; :skill off NAME; :skill undo")
-        else:
-            every = layer.skills(only_on=False)
-            if args:
-                name = self._one(args, ":skill [NAME]")
-                if name not in every:
-                    raise ValueError(f"there is no skill called {name}: :skill lists them")
-                sk = complib.fill_skill(every[name], self._elements_on())
-                files = "".join(f"\n  /skills/{name}/ref/{p} ({len(t)} characters)" for p, t in sorted(sk.ref.items()))
-                self._say_out(f"{name}: {'on' if sk.on else 'off'}, {'your own' if sk.own else 'ships with tmk-os'}\nwhen: {sk.when}\n\n{sk.text}"
-                              + (f"\n\nreference files:{files}" if files else ""), ":skill", None if sk.trust >= Trust.KEYBOARD else sk.trust)
-                return
-            rows = [(n, "on" if s.on else "off", "own" if s.own else "shipped", s.when) for n, s in every.items()]
-            self._say_out(_grid(("skill", "", "from", "when"), rows) if rows else "no skills", ":skill",
-                          min((s.trust for s in every.values() if s.trust < Trust.KEYBOARD), default=None))
-
-    def _m_component(self, args):
-        """`:component` lists the elements, `:component NAME` shows one, `:component on|off NAME` and `:component undo` change components.tmk."""
-        desk = self._desk()
-        if args[:1] in (["on"], ["off"]):
-            self._say_out(desk.switch_element(self._one(args[1:], f":component {args[0]} NAME"), args[0] == "on", "user"), ":component")
-        elif args == ["undo"]:
-            self._say_out(desk.undo("user", only="components"), ":component")
-        elif args and args[0] in ("on", "off", "undo"):
-            raise ValueError("usage: :component [NAME]; :component on NAME; :component off NAME; :component undo")
-        else:
-            every = desk.components.elements(only_on=False)
-            if args:
-                name = self._one(args, ":component [NAME]")
-                if name not in every:
-                    raise ValueError(f"there is no element called {name}: :component lists them")
-                e = every[name]
-                files = "".join(f"\n  /components/{name}/{f} ({len(t)} characters)" for f, t in e.files().items())
-                self._say_out(complib.describe(e) + f"\n\nfiles:{files}", ":component", None if e.trust >= Trust.KEYBOARD else e.trust)
-                return
-            rows = [(n, "on" if e.on else "off", "own" if e.own else "shipped", e.use[:70]) for n, e in every.items()]
-            self._say_out(_grid(("element", "", "from", "use"), rows), ":component", min((e.trust for e in every.values() if e.trust < Trust.KEYBOARD), default=None))
 
     def _m_undo_ui(self, args):
         self._say_out(self._desk().undo("user"), ":undo-ui")
@@ -3729,10 +3664,6 @@ class Cockpit:
             pool = set(self.pins())
         elif words[0] in (":evolve", ":devolve", ":rm-cmd", ":mv-cmd") and len(words) == 2:
             pool = set(self.runtime.tools())
-        elif words[0] == ":skill" and len(words) in (2, 3) and self.skills is not None:
-            pool = set(self.skills.skills(only_on=False)) | ({"on", "off", "undo"} if len(words) == 2 else set())
-        elif words[0] == ":component" and len(words) in (2, 3) and self.desktop is not None:
-            pool = set(self.desktop.components.elements(only_on=False)) | ({"on", "off", "undo"} if len(words) == 2 else set())
         elif words[0] in (":app", ":rm-app", ":close") and len(words) == 2 and self.desktop is not None:
             pool = {a["name"] for a in self.desktop.apps()} | ({"all"} if words[0] == ":close" else set())
         elif words[0] == ":mv-cmd" and len(words) == 3:
@@ -3820,13 +3751,13 @@ def open_cockpit(opts):
     from .uilayer import UILayer
     ck.desktop = Desktop(ck, UILayer(runtime.state, abi), StyleLayer(runtime.state, abi), ComponentLayer(runtime.state, abi), runtime=runtime)
     ck.skills = SkillLayer(runtime.state, abi)
-    ck._files = osfiles.folders(ck.desktop)
-    for root, folder in ck._files.items():      # the look and the keys: files a line writes (`cat /etc/style/theme`, `echo dark > /etc/style/theme`), applied to the layers after it
-        runtime.mount(root, lambda vfs, root=root, folder=folder: uifiles.Settings(vfs, root, folder.names, folder.text, ck._outbox, lambda: not runtime.replaying))
-    runtime.mount("/skills", lambda vfs: uifiles.folders(vfs, ck._skill_files, ck._window_note))      # what a brain reads of the skills that are on (`cat /skills/NAME/skill.md`)
-    runtime.mount("/components", lambda vfs: uifiles.folders(vfs, ck._component_files, ck._window_note))      # the elements that are on, as files (`cat /components/switch/element.css`)
+    ck._os_folders = osfiles.folders(ck.desktop, ck.skills)
+    live = lambda: not runtime.replaying
+    for root, folder in ck._os_folders.items():      # the look, the keys, the elements and the skills: files a line writes (`cat /etc/style/theme`, `echo dark > /etc/style/theme`), applied to the layers after it
+        if folder.names:
+            runtime.mount(root, lambda vfs, root=root, f=folder: uifiles.Tree(vfs, uifiles.Place(root, f.names, f.text, ck._window_note, ck._outbox, live)))
     runtime.mount("/sys/cmd", lambda vfs: uifiles.sources(vfs, ck._command_sources))      # the sources of the grown commands (`cat /sys/cmd/NAME`)
-    runtime.mount("/sys/ui", lambda vfs: uifiles.mount(vfs, ck._seeing, lambda name: ck.desktop.seen(name), ck._window_note, lambda: ck._seeing(True), ck._definition, ck._desk_file))      # what a brain reads of every open window on the user's own act (`cat /sys/ui/NAME/layout`)
+    runtime.mount("/sys/ui", lambda vfs: uifiles.mount(vfs, ck._seeing, lambda name: ck.desktop.seen(name), ck._window_note, lambda: ck._seeing(True), ck._definition, ck._desk_file, ck._outbox, live))      # what a brain reads of every open window on the user's own act (`cat /sys/ui/NAME/layout`)
     gate.windows = ck._window_trust
     if getattr(opts, "sleep", 0):
         ck.start_sleep(opts.sleep)

@@ -116,7 +116,7 @@ class StyleLayer(LiveLayer):
     def __init__(self, state, base_abi):
         super().__init__(state, base_abi, NAME, "style", {}, _check, SUMMARY, _capabilities)
 
-    def configure(self, patch, by):
+    def configure(self, patch, by, dry=False):
         """Lay a patch over the document: sections merge key by key, null removes a key (a setting goes back to its default). A theme that ships is
         copied in when it is named and the document has none of that name: for a typed line, a frontend's menu and a brain alike."""
         names = ", ".join(sorted(map(str, patch))) if isinstance(patch, dict) else ""
@@ -127,7 +127,7 @@ class StyleLayer(LiveLayer):
                 merged["themes"] = {**themes, name: bundled_themes()[name]}
             doc.clear()
             doc.update(merged)
-        return self.change(edit, by, f"style: {names}" if names else "style")
+        return self.change(edit, by, f"style: {names}" if names else "style", dry=dry)
 
 
 # ---- the themes that ship ---------------------------------------------------------------------------------------------------------
@@ -222,7 +222,7 @@ def patch_of(writes):
     """The one patch for what lines wrote to the files of /etc/style: {key: text, or None for a removed file (the default)}."""
     patch = {}
     for key, text in writes.items():
-        part, here = parse_setting(key, "default" if text is None else text), patch
+        part, here = parse_setting(key, text if text and text.strip() else "default"), patch
         while len(part) == 1 and isinstance(next(iter(part.values())), dict):      # (a key of a section: merged with the others of it)
             k = next(iter(part))
             here, part = here.setdefault(k, {}), part[k]

@@ -1716,29 +1716,15 @@ class Desktop:
         self.sync()
         return changed
 
-    def recompose(self, name, by, values=None, edits=None):
-        """Make or change the element `name` of components.tmk (`ComponentLayer.put`): every face is loaded again with it."""
-        changed = self.components.put(name, by, values, edits)
-        self.sync()
-        return changed
-
-    def switch_element(self, name, on, by):
-        """Turn an element of components.tmk on or off. The sentence that says what happened."""
-        said = self.components.switch(name, on, by)
-        self.sync()
-        return said
-
-    def undo(self, by, only=None):
-        """Take back the newest change of ui.tmk, style.tmk or components.tmk that is not taken back (history.tmk knows which: #85), or of `only` (a layer's
-        name: "ui", "style", "components"). The sentence that says what. What it puts back is no change of this session's: a window that cannot draw it is
-        not sent back to the definition the user just left."""
-        layers = {"ui": self.ui, "style": self.style, "components": self.components}
-        named = {layers[n].name: layers[n] for n in ([only] if only else layers)}
+    def undo(self, by):
+        """Take back the newest change of ui.tmk, style.tmk or components.tmk that is not taken back (history.tmk knows which: #85). The sentence that says what. What it puts back is no
+        change of this session's: a window that cannot draw it is not sent back to the definition the user just left."""
+        layers = {l.name: l for l in (self.ui, self.style, self.components)}
         with self._sync_lock:      # the undo and the note of what it undid are one step: a sync between them would call it a change
-            steps, _ = self.ui.journal().plan(layers=set(named))
+            steps, _ = self.ui.journal().plan(layers=set(layers))
             if not steps:
-                raise self.ui.Error(f"there is nothing to undo in {', '.join(named)}" if only else "there is nothing to undo in ui.tmk, style.tmk or components.tmk")
-            said = named[steps[0]["layer"]].take_back(steps[0], by)
+                raise self.ui.Error("there is nothing to undo in ui.tmk, style.tmk or components.tmk")
+            said = layers[steps[0]["layer"]].take_back(steps[0], by)
             self._track(self.ui.apps(), undone=True)
             todo = self._sync()
         self._finish(todo)

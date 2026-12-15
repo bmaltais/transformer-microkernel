@@ -19,7 +19,6 @@ Kinds (fields):
   remove_app   name                   remove an app
   open_app name                       open an app that is installed (a typed line of the user may also open one that ships with tmk-os)
   desk     set                        change the function keys, the layout or what opens at start (a patch of the config of ui.tmk)
-  component name, set | edit          make, replace or change (small edits) an element of the look that every app face uses (components.tmk; refused after web text)
   use      name, do                   work an open app window (a closed installed app is opened), in the words of tests.spec; what it would do beyond a quiet read is named, never made
   remember text                       keep a fact in memory.tmk; the cockpit accepts it only when the text is quoted from the line the
                                       user typed in this turn (so nothing from a file, a page or a mini-app can be promoted), and only
@@ -33,7 +32,6 @@ import re
 from dataclasses import dataclass, field
 
 from . import apps
-from .components import ELEMENT_NAME
 from .kernel import FCAP
 from .selfcheck import RESERVED
 from .ui_schema import UIError, validate_payload
@@ -48,12 +46,12 @@ TOOL_NAME = re.compile(r"[a-z][a-z0-9_]{0,11}")   # "<name>.tas" must fit the ke
 TOOL_REF = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,14}")   # a grown tool that exists already: what Runtime.build lets a tool be called; fullmatch
 _FIELDS = {"run": ("cmd",), "build": ("name", "source"), "ui": ("payload",), "persist": ("path", "text"), "fetch": ("url",),
            "remember": ("text",), "remove_tool": ("name",), "rename_tool": ("name", "to"),
-           "app": ("name", "def"), "remove_app": ("name",), "open_app": ("name",), "desk": ("set",), "use": ("name",), "component": ("name", "set")}
-UI_KINDS = ("app", "remove_app", "open_app", "desk", "use", "component")      # the apps, the keys and the look: the effect `ui`, and only on the user's own act (a typed line, or a click in a window of tmk that web text did not make)
-_OBJECTS = ("payload", "def", "set", "edit")
+           "app": ("name", "def"), "remove_app": ("name",), "open_app": ("name",), "desk": ("set",), "use": ("name",)}
+UI_KINDS = ("app", "remove_app", "open_app", "desk", "use")      # the apps, the keys and the look: the effect `ui`, and only on the user's own act (a typed line, or a click in a window of tmk that web text did not make)
+_OBJECTS = ("payload", "def", "set")
 _PATH = re.compile(r"[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*")
 _OPTIONAL = {"build": ("usage",)}
-_ALTERNATES = {"app": ("def", "set"), "component": ("set", "edit")}      # the keys of the other form, named when a key is refused
+_ALTERNATES = {"app": ("def", "set")}      # the keys of the other form, named when a key is refused
 _EXTRA = {"use": ("do",)}      # keys a kind takes that `validate` does not store in args by field name (`do` is any JSON value, checked when it runs)
 
 
@@ -96,10 +94,6 @@ def validate(raw) -> Action:
         if "def" in raw:
             raise ActionError("app: give a whole 'def' or a 'set' of paths, not both")
         fields = ("name", "set")
-    if kind == "component" and "edit" in raw:      # an element is made or replaced with a `set` of its fields, or changed by small `edit`s of its text
-        if "set" in raw:
-            raise ActionError("component: give a 'set' of fields or an 'edit' of small changes, not both")
-        fields = ("name", "edit")
     _refuse_unknown_keys(kind, raw, fields)
     args = {}
     for f in fields:
@@ -155,12 +149,9 @@ def _refuse_unknown_keys(kind, raw, fields):
 
 
 def _ui_action(kind, args):
-    if kind == "component":
-        if not ELEMENT_NAME.fullmatch(args["name"]):
-            raise ActionError("component: an element name is a lowercase letter and up to 31 letters, digits or -")
-    elif "name" in args and not APP_NAME.fullmatch(args["name"]):
+    if "name" in args and not APP_NAME.fullmatch(args["name"]):
         raise ActionError(f"{kind}: an app name is a lowercase letter and up to 15 letters, digits or _")
-    body = args.get("def", args.get("set", args.get("edit")))
+    body = args.get("def", args.get("set"))
     try:
         size = len(json.dumps(body, allow_nan=False)) if body is not None else 0
         if size <= MAX_DOC and kind == "app" and "def" in args:

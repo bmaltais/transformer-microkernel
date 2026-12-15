@@ -225,7 +225,7 @@ class Runtime:
         self.pending = Pending(self.state.pending_path)
         self._tag = ""                      # UserFS.tag of the saved state the pending lines ran on
         self._npend = self._pend_tokens = 0
-        self.mounts = {}                    # path -> `make(vfs)`: the nodes this session's VFS has grafted on (`mount`); a new engine gets them again
+        self.mounts, self.unmounted = {}, set()      # path -> `make(vfs)`: the nodes this session's VFS has grafted on (`mount`; a new engine gets them again); the paths a folder of the user's kept
         self.shell, self._repair = None, None     # _repair: (by, reason) of the next open's description of the tools (swap_tools)
         self._lockfd = lock_state(self.state)
         try:
@@ -253,8 +253,10 @@ class Runtime:
         sh = self.shell.sh
         try:
             sh.vfs.mount(path, make(sh.vfs))
+            self.unmounted.discard(path)
         except ValueError as e:
-            self._note(f"{path} is not shown to a brain: {e}. Your files there are left as they are")
+            self.unmounted.add(path)
+            self._note(f"{path} is not shown to a brain: {e}. Your files there are left as they are, and a write there is a plain file")
         if sh.vfs.path_of(sh.cwd_node()) is None:      # the working folder was an empty folder the mount replaced
             sh._turn_on(0)
             self._scan(sh)
@@ -303,24 +305,26 @@ class Runtime:
             self.pending.clear()   # nothing to run again, and a stale header must not tag the next lines
         if dropped:
             self._note(f"{dropped} command(s) of the last session were not run again: the saved files changed after them")
-        lost, self.replaying = 0, True      # (a mount that a line writes to takes no write meanwhile: `uifiles.Settings`)
-        with self._armed():
-            for ln in lines:
-                try:
-                    with sh.vfs.scoped(*(ln.scopes or sh.scopes())):   # under the scopes it first ran under
-                        if ln.data is None:
-                            self._pend_tokens += self._raw(sh, ln)["generated_tokens"]
-                        else:
-                            sh.vfs.write_file(str(ln), ln.data)     # a put_files row: no kernel line, no tokens
-                except Aborted:
-                    lost += 1
-                except (RuntimeError, OSError, EOFError, VFSError):   # the engine died on it, or a file would not be written again: it would at every start
-                    sh.kill()
-                    kept = self.pending.set_aside()
-                    self._note(f"re-running the unsaved commands of the last session failed or stopped the engine: they are in "
-                               f"{kept}, and the session starts from the saved files")
-                    return self._open()
-        self.replaying = False
+        lost, self.replaying = 0, True      # (a mount that a line writes to takes no write meanwhile: `uifiles.Place`)
+        try:
+            with self._armed():
+                for ln in lines:
+                    try:
+                        with sh.vfs.scoped(*(ln.scopes or sh.scopes())):   # under the scopes it first ran under
+                            if ln.data is None:
+                                self._pend_tokens += self._raw(sh, ln)["generated_tokens"]
+                            else:
+                                sh.vfs.write_file(str(ln), ln.data)     # a put_files row: no kernel line, no tokens
+                    except Aborted:
+                        lost += 1
+                    except (RuntimeError, OSError, EOFError, VFSError):   # the engine died on it, or a file would not be written again: it would at every start
+                        sh.kill()
+                        kept = self.pending.set_aside()
+                        self._note(f"re-running the unsaved commands of the last session failed or stopped the engine: they are in "
+                                   f"{kept}, and the session starts from the saved files")
+                        return self._open()
+        finally:
+            self.replaying = False
         self._npend = len(lines) - lost
         if lines:
             self._note(f"{len(lines) - lost} unsaved command(s) of the last session were run again")

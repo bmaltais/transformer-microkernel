@@ -7,8 +7,7 @@
 which windows), then the page's size, the Dock and the page's errors. It is there on the user's own act (a typed line, or a click in a window of tmk), for no app can have its name.
 A window is there only for the apps `Cockpit._seeing` allows; the cockpit and desktop come in through callbacks.
 /sys/cmd/NAME is the Tiny C source of a grown command (`sources`).
-/skills/NAME/skill.md and /skills/NAME/ref/... are the skills that are on (`skills`).
-/etc/style and /etc/keys are writable (`Settings`): a file for each setting, which a line writes into a box that the cockpit applies to the layer after the line."""
+/etc/style, /etc/keys, /components, /skills and the `definition` of an app are writable (`Place`, `Tree`): a line writes into a box that the cockpit applies to the layer after the line (`osfiles.py`)."""
 
 from __future__ import annotations
 
@@ -22,7 +21,7 @@ from .security import Trust
 from .vfs import DIR, FILE, Node
 
 SCREEN_MAX = 6000                # bytes of one file: the rest is cut, and says so
-SETTING_MAX = 1024               # bytes of a setting a line may write
+FILE_MAX = 64 * 1024             # bytes of a file a line may write into a folder of the OS (an app's definition is at most 64 KB)
 RUN = re.compile(r"(.)\1{5,}")
 
 
@@ -367,11 +366,13 @@ class _Dir(Node):
         return sorted(((n, k) for n in self.list() if (k := self.lookup(n)) and k.id > after), key=lambda p: p[1].id)
 
 
-def mount(vfs, see, source, note, known=frozenset, definition=None, desk=None):
+def mount(vfs, see, source, note, known=frozenset, definition=None, desk=None, box=None, live=lambda: True):
     """The folder /sys/ui for `vfs`: `see()` the names of the windows that may be read, `source(name)` the (report, frame, trust) of an open window, `note(trust, name)`
     called when a file gives its text to a reader, `known()` the installed apps (one that is not open has the files too, saying how to open it), `definition(name)`
     the (text, trust) of its `definition`. `desk()` is None while no line may read the file `desktop`: then there is no such file, and an app of that name is not shown (`DESKTOP` is the file's);
-    else a function that gives its (text, trust, app) as `desktop(...)` has them, called when the file is read."""
+    else a function that gives its (text, trust, app) as `desktop(...)` has them, called when the file is read. `box` takes what a line writes to a `definition` (`Place`), and `live` says it may."""
+    place = Place("/sys/ui", lambda: [f"{n}/definition" for n in known()] * bool(definition), lambda rel: definition(rel.partition("/")[0]), note, {} if box is None else box, live)
+
     def block_ids(name):
         frame = source(name)[1]
         return [str(b["id"]) for b in frame["blocks"] if b["type"] != "pane"] if frame and not (frame.get("face") and not frame["face"]["view"]) else []
@@ -379,13 +380,12 @@ def mount(vfs, see, source, note, known=frozenset, definition=None, desk=None):
     def app(name):
         def kid(file):
             def make():
-                if file == "definition":
-                    return definition(name)
                 report, frame, trust = source(name) if name in see() else (None, None, None)
                 if frame is None:
                     return f"{name} is not open: open_app it first (a `use` of it opens it)\n", None
                 return (layout(report, frame) if file == "layout" else screen(frame, int(file[7:]) if file != "screen" else None, report) or ""), trust
-            return _File(vfs, make, lambda low: note(low, name))
+            return _Leaf(vfs, place, f"{name}/definition") if file == "definition" else _File(vfs, make, lambda low: note(low, name))
+
         base = ["layout", "screen", *["definition"] * bool(definition)]
         return _Dir(vfs, lambda: [*base, *(f"screen.{i}" for i in block_ids(name))] if name in see() else base if name in known() else [], kid)
 
@@ -400,6 +400,7 @@ def mount(vfs, see, source, note, known=frozenset, definition=None, desk=None):
             who[0] = got[2]
             return got[0], got[1]
         return _File(vfs, make, lambda low: note(low, who[0]))
+
     return _Dir(vfs, lambda: sorted((see() | known()) - {DESKTOP} | ({DESKTOP} if desk and desk() is not None else set())), lambda name: desktop_file() if name == DESKTOP else app(name))
 
 
@@ -408,77 +409,77 @@ def sources(vfs, get):
     return _Dir(vfs, lambda: sorted(get()), lambda name: _File(vfs, lambda: (get().get(name, ""), None), lambda low: None))
 
 
-def folders(vfs, get, note=lambda low, name: None):
-    """A read-only folder for `vfs` (/skills, /components): a folder for each name of `get()`, {name: (files, trust)} with `files` {"skill.md": text, "ref/dir/file": text} (as
-    they are when the file is opened); `note(trust, name)` is called when a file made at a trust (not None) gives its text to a reader."""
-    def made(name):
-        return get().get(name, ({}, None))
+class Place:
+    """What a writable folder of the OS shows and takes. `names()` the files of the layer (paths under `root`), `text(path)` the (text, trust) of one (None: it holds none; the trust is None
+    unless a brain wrote it), `note(trust, name)` called when a file made at a trust gives its text to a reader. A line writes into `box` ({full path: bytes, None for a removal, and
+    `path/` for a folder it made}), which the cockpit applies to the layer after the line (`Cockpit._apply_files`): the layer stays the only copy, so `:undo` needs nothing, and a read in
+    the same line sees the box first. `live()` is false while the unsaved lines of an earlier session run again: they write nothing."""
 
-    def folder(name, prefix=""):
-        def child(kid):
-            path = prefix + kid
-            if path in made(name)[0]:
-                return _File(vfs, lambda: (made(name)[0].get(path, ""), made(name)[1]), lambda low: note(low, name))
-            return folder(name, path + "/")
-        return _Dir(vfs, lambda: sorted({p[len(prefix):].split("/")[0] for p in made(name)[0] if p.startswith(prefix)}), child)
-    return _Dir(vfs, lambda: sorted(get()), folder)
+    def __init__(self, root, names, text, note, box, live):
+        self.root, self.names, self.text, self.note, self.box, self.live = root, names, text, note, box, live
+
+    def paths(self):
+        """The files (and the folders a line made, ending in /) as the line sees them: the layer's, and what the line wrote over them."""
+        wrote = {p[len(self.root) + 1:]: b for p, b in self.box.items() if p.startswith(self.root + "/")}
+        return {*(p for p in self.names() if wrote.get(p, b"") is not None), *(p for p, b in wrote.items() if b is not None)}
+
+    def read(self, rel):
+        """(bytes, trust) of the file `rel`."""
+        if (wrote := self.box.get(f"{self.root}/{rel}")) is not None:
+            return wrote, None
+        text, low = self.text(rel) if rel in self.names() else ("", None)
+        return text.encode("utf-8", "replace"), low
+
+    def put(self, rel, data):
+        if self.live():
+            self.box[f"{self.root}/{rel}"] = data
 
 
-class _Setting(Node):
-    """A file of `settings`: it reads as `get()` says, and a write goes to `put(bytes)`, never to the file."""
+class _Leaf(Node):
+    """A file of a `Place`: it reads as the line sees it, and a write goes into the box, never to the file."""
 
-    def __init__(self, vfs, get, put):
+    def __init__(self, vfs, place, rel):
         super().__init__(vfs)
-        self.get, self.put = get, put
+        self.place, self.rel = place, rel
 
     @property
     def size(self):
-        return len(self.get())
+        return len(self.place.read(self.rel)[0])
 
     def read(self, off, n):
-        return self.get()[off:off + n]
+        data, low = self.place.read(self.rel)
+        if low is not None:
+            self.place.note(low, self.rel.partition("/")[0])
+        return data[off:off + n]
 
     def write(self, off, data):
-        now = self.get()
-        if off > len(now) or off + len(data) > SETTING_MAX:
-            raise OSError("a setting is a short line of text")
-        self.put(now[:off] + data + now[off + len(data):])
+        now = self.place.read(self.rel)[0]
+        if off > len(now) or off + len(data) > FILE_MAX:
+            raise OSError("a file here is at most 64 KB")
+        self.place.put(self.rel, now[:off] + data + now[off + len(data):])
 
     def truncate(self, n):
-        self.put(self.get()[:n])
+        self.place.put(self.rel, self.place.read(self.rel)[0][:n])
 
 
-class Settings(_Dir):
-    """A folder for `vfs` (/etc/style, /etc/keys) that a line may write: a file for each of `names()`, holding `text(name)`. What a line writes (a file made, changed or removed) goes into
-    `box` ({path: bytes, or None for a removal}), which the cockpit applies to the layer after the line (`Cockpit._apply_files`): the layer stays the only copy, so `:undo` needs nothing, and
-    a read in the same line sees the box first. `live()` is false while the unsaved lines of an earlier session run again: they write nothing."""
+class Tree(_Dir):
+    """The folder of a `Place` under `prefix` for `vfs` (/etc/style, /etc/keys, /components, /skills): a file or a folder for each path, and a line may make, change and remove them."""
 
-    def __init__(self, vfs, root, names, text, box, live):
-        self.root, self.box, self.live = root, box, live
-        super().__init__(vfs, lambda: sorted({*names(), *(p[len(root) + 1:] for p, b in box.items() if b is not None and p.startswith(root + "/"))}), lambda name: self._file(name, text))
-
-    def _file(self, name, text):
-        path = f"{self.root}/{name}"
-
-        def get():
-            b = self.box.get(path, True)
-            return f"{text(name)}\n".encode("utf-8", "replace") if b is True else b or b""
-
-        def put(b):
-            if self.live():
-                self.box[path] = b
-        return _Setting(self.vfs, get, put)
+    def __init__(self, vfs, place, prefix=""):
+        self.place, self.prefix = place, prefix
+        super().__init__(vfs, lambda: sorted({rest.partition("/")[0] for p in place.paths() if p.startswith(prefix) and (rest := p[len(prefix):])}),
+                         lambda name: _Leaf(vfs, place, prefix + name) if prefix + name in place.paths() else Tree(vfs, place, f"{prefix}{name}/"))
 
     def create(self, name, kind, node=None):
-        if kind != FILE:
-            raise OSError("a folder of settings holds files only")
-        if node is None:
-            node = self._file(name, lambda _: "")
-            node.put(b"")
+        rel = self.prefix + name
+        if node is None:      # (a rollback puts a node back as it was: only a new one is a write)
+            self.place.put(rel if kind == FILE else rel + "/", b"")
+            node = _Leaf(self.vfs, self.place, rel) if kind == FILE else Tree(self.vfs, self.place, rel + "/")
         node.parent, node.name = self, name
         self.kids[name] = node
         return node
 
     def remove(self, name):
-        self.box[f"{self.root}/{name}"] = None
-        return self.kids.pop(name, None)
+        kid, rel = self.kids.pop(name, None), self.prefix + name
+        self.place.put(rel, None) if isinstance(kid, _Leaf) else self.place.box.pop(f"{self.place.root}/{rel}/", None)
+        return kid

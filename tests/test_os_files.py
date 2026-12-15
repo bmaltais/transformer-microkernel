@@ -176,7 +176,7 @@ def test_a_line_the_gate_could_not_read_ahead_writes_nothing_when_it_is_not_the_
 
 # ---- 4. a wrong write fails the line and changes nothing ------------------------------------------------------------------------------------
 @pytest.mark.parametrize("cmd", ["echo nosuchtheme > /etc/style/theme", "echo 400 > /etc/style/radius", "echo red > /etc/style/accent", "echo nonsense > /etc/keys/f7",
-                                 "echo app:calc > /etc/keys/f1", "echo app:calc > /etc/keys/Bad.Key", "echo x > /etc/style/nosuchsetting", "touch /etc/keys/f12"])
+                                 "echo app:calc > /etc/keys/f1", "echo app:calc > /etc/keys/Bad.Key", "echo x > /etc/style/nosuchsetting"])
 def test_a_wrong_write_fails_the_line_with_the_layers_sentence_and_leaves_every_layer_byte_for_byte(ck, cmd):
     ck.submit("echo dark > /etc/style/theme; echo app:calc > /etc/keys/f6")      # (something is in the files)
     before = snapshot(ck)

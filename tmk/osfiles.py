@@ -1,55 +1,116 @@
-"""The look and the keys as files of the OS: /etc/style/KEY (one for each setting of style.py, and `accent`) and /etc/keys/KEY (one for each key).
-
-`echo dark > /etc/style/theme` restyles, `echo app:sysmon > /etc/keys/f7` maps a key, `rm` of either puts the default back, `cat` and `ls` read what is set. The layers
-(style.tmk, components.tmk, ui.tmk) stay the only copy, so `:undo` needs nothing here. A line writes into a box (`uifiles.Settings`); after the line the cockpit hands the box
-to `Folder.apply`, which makes one change of the layer for each root (an undo row, validation) or raises ValueError with the layer's one sentence, and the line fails.
-"""
+"""The look, the keys, the elements, the skills and the apps as files of the OS: /etc/style/KEY, /etc/keys/KEY, /components/NAME/{element.md,element.css,element.js}, /skills/NAME/{skill.md,ref/...}
+(a file `off` in a folder turns the entry off) and /sys/ui/NAME/definition. `echo dark > /etc/style/theme` restyles, `rm` puts the default back, `rm -r /components/NAME` deletes an element of
+your own (a shipped one is turned off). The layers stay the only copy, so `:undo` needs nothing here. A line writes into a box (`uifiles.Place`); after it the cockpit hands what it wrote to
+`Folder.apply`: one change of the layer for each folder (an undo row, validation) or ValueError with the layer's sentence, and the line fails. Every folder is asked with `dry` first: all or nothing."""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
+from dataclasses import replace
 from typing import NamedTuple
 
+from . import components as complib
+from . import skills as skilllib
 from . import style
-from .components import check_hue
+from .security import Trust
 
 
 class Folder(NamedTuple):
-    names: Callable[[], list]      # the files that are always there
-    text: Callable[[str], str]     # what a file holds now
-    apply: Callable[[dict, str], None]      # {name: text, or None for a removed file}, who wrote it: change the layer, or ValueError
+    names: Callable | None     # the paths of its files (None: /sys/ui, a mount of its own)
+    text: Callable | None      # (text, trust) of a path
+    apply: Callable            # ({path: text, None for a removed file}, who, dry): change the layer or ValueError; `dry` only checks
+    code: bool = False         # runs in every face or is read as instructions: never from web text
 
 
-def _hue(text):
-    """The hue a file says: a whole number, or None (the faces' own) for `default` and a removed file; ComponentsError for anything else."""
-    word = (text or "default").strip().lower()
-    hue = None if word == "default" else int(word) if word.isascii() and word.isdigit() else word
-    check_hue(hue)
-    return hue
+def _blank(text):
+    """A removed file, an empty one and `default` are the same: the default."""
+    return text is None or text.strip() in ("", "default")
 
 
 def _style(desk) -> Folder:
-    def apply(writes, by):
-        patch = style.patch_of({k: t for k, t in writes.items() if k != "accent"})      # (all of it is read before anything changes)
+    def apply(writes, by, dry):
+        if patch := style.patch_of({k: t for k, t in writes.items() if k != "accent"}):
+            desk.style.configure(patch, by, dry)
         if "accent" in writes:
-            hue = _hue(writes["accent"])
-        if patch:
-            desk.style.configure(patch, by)
-        if "accent" in writes:
-            desk.components.set_accent(hue, by)
+            word = "default" if _blank(writes["accent"]) else writes["accent"].strip().lower()
+            desk.components.set_accent(None if word == "default" else int(word) if word.isascii() and word.isdigit() else word, by, dry)
 
     def text(name):
         hue = desk.components.accent()
-        return style.value(desk.style.doc, name) if name != "accent" else "default" if hue is None else str(hue)
+        return (style.value(desk.style.doc, name) if name != "accent" else "default" if hue is None else str(hue)) + "\n", None
     return Folder(lambda: [*style.SETTINGS, "accent"], text, apply)
 
 
 def _keys(desk) -> Folder:
-    def apply(writes, by):
-        desk.ui.configure({"keys": {k: None if t is None or t.strip() == "default" else t.strip() for k, t in writes.items()}}, by)
-    return Folder(lambda: sorted(desk.ui.keys()), lambda name: desk.ui.keys().get(name, "none"), apply)
+    def apply(writes, by, dry):
+        desk.ui.configure({"keys": {k: None if _blank(t) else t.strip() for k, t in writes.items()}}, by, dry)
+    return Folder(lambda: sorted(desk.ui.keys()), lambda name: (desk.ui.keys().get(name, "none") + "\n", None), apply)
 
 
-def folders(desk) -> dict[str, Folder]:
-    """{root: its Folder} for the Desktop `desk`."""
-    return {"/etc/style": _style(desk), "/etc/keys": _keys(desk)}
+def _fields(entry):
+    """What an element or a skill is, as its layer keeps it: not its name, who made it, or its switches."""
+    return {k: v for k, v in vars(entry).items() if v and k not in ("name", "own", "on", "by")}
+
+
+def _named(items, layer, key, label, parse, view=lambda o: o) -> Folder:
+    """A folder of entries (`items()`: {name: Element or Skill}, on or off) kept in `layer.doc[key]`, each a folder of files; `view(entry)` is what its files show."""
+    def files(o):
+        return {**view(o).files(), **({} if o.on else {"off": ""})}
+
+    def text(rel):
+        name, _, path = rel.partition("/")
+        got = files(o).get(path) if (o := items().get(name)) else None
+        return None if got is None else (got, None if view(o).trust >= Trust.KEYBOARD else view(o).trust)
+
+    def apply(writes, by, dry):
+        groups, now = {}, items()
+        for path, t in writes.items():
+            name, _, rest = path.partition("/")
+            if rest:
+                groups.setdefault(name, {})[rest] = t
+
+        def edit(doc):
+            for name, wrote in groups.items():
+                cur = now.get(name)
+                got = {p: t for p, t in {**(files(cur) if cur else {}), **wrote}.items() if t is not None}
+                off = got.pop("off", None) is not None
+                if not got:      # nothing left of it: one of your own is deleted, one that ships is turned off
+                    if cur is None:
+                        continue
+                    if cur.own:
+                        del doc[key][name]
+                    off = off or not cur.own
+                else:
+                    new = parse(name, got)
+                    if cur is None or _fields(new) != _fields(cur):
+                        doc[key][name] = {**_fields(new), "by": by}
+                doc["off"] = [*(n for n in doc["off"] if n != name), *[name] * off]
+        layer.change(edit, by, f"{label} {', '.join(groups)}", dry=dry)
+    return Folder(lambda: [f"{n}/{p}" for n, o in items().items() for p in files(o)], text, apply, True)
+
+
+def _apps(desk) -> Folder:
+    def apply(writes, by, dry):
+        for path, t in writes.items():
+            name, _, rest = path.partition("/")
+            try:
+                if rest != "definition" or t is None:
+                    raise ValueError(f"an app is its file /sys/ui/NAME/definition (:rm-app removes one), not {path}")
+                desk.ui.put_app(name, json.loads(t), by, dry=dry)
+            except json.JSONDecodeError:
+                raise ValueError(f"/sys/ui/{name}/definition is not JSON") from None
+    return Folder(None, None, apply)
+
+
+def folders(desk, skills) -> dict[str, Folder]:
+    """{root: its Folder} for the Desktop `desk` and the SkillLayer `skills`."""
+    def elements():
+        return desk.components.elements()
+
+    def parse_skill(name, files):
+        skill = skilllib.parse(name, files)
+        return replace(skill, text=complib.unfill(skill.text, elements()))
+    return {"/etc/style": _style(desk), "/etc/keys": _keys(desk), "/sys/ui": _apps(desk),
+            "/components": _named(lambda: desk.components.elements(only_on=False), desk.components, "elements", "component", complib.parse),
+            "/skills": _named(lambda: skills.skills(only_on=False), skills, "skills", "skill", parse_skill, lambda s: complib.fill_skill(s, elements()))}

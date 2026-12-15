@@ -232,9 +232,10 @@ function runKey(target: string) {
 }
 document.addEventListener("keydown", (e) => {
 	if (e.defaultPrevented || e.isComposing || e.altKey || e.metaKey || e.shiftKey) return;
-	const fn = /^F\d+$/.test(e.key) && !e.ctrlKey, name = fn ? e.key.toLowerCase() : keyName(e);      // any key a file of /etc/keys names: f7, ctrl+k, a letter (typed in a field it is text; a function key or a Ctrl chord is not)
+	const fn = /^F\d+$/.test(e.key) && !e.ctrlKey, name = fn ? e.key.toLowerCase() : keyName(e);      // any key a file of /etc/keys names: f7, ctrl+k, a letter (typed in a field or a face it is text, and so is a Ctrl chord; a function key is not)
 	const t = (name && fkeys[name]) || "";
-	if (!/^(apps$|app:|pin:)/.test(t) || (!(fn || e.ctrlKey) && typing(document.activeElement as HTMLElement | null))) return;
+	const at = document.activeElement as HTMLElement | null;
+	if (!/^(apps$|app:|pin:)/.test(t) || (!fn && (typing(at) || at?.tagName === "IFRAME"))) return;      // (only a function key acts while a field or a face has the focus: a Ctrl chord or a letter there is editing)
 	e.preventDefault();
 	if (!e.repeat) runKey(t);      // (a held key acts once)
 });
