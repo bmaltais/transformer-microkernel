@@ -7,7 +7,7 @@ service even though it listens on loopback only:
     Referer and never in a log (a browser keeps it over the 302 of `/`, whose Location has none). The page moves it into sessionStorage and
     strips it from the address bar. It travels in an `X-TMK-Token` header, so no URL anywhere carries it. The static files and `/desk/theme.css`
     hold nothing secret and need no token;
-  * only `application/json` POSTs, 20 MB body cap, strict CSP, no inline script and no inline style attribute anywhere;
+  * only `application/json` POSTs, body cap (MAX_BODY), strict CSP, no inline script and no inline style attribute anywhere;
   * `html` blocks of a payload are served from `/frame/<id>`, not srcdoc: a srcdoc document inherits its parent's CSP, so
     the page's `script-src 'self'` would silence the mini-app's inline script. The frame has its own CSP (inline script
     and style, `data:` images, no network) plus `sandbox allow-scripts`: an opaque origin that can only postMessage up.
@@ -51,7 +51,8 @@ BLOCKS = "/blocks.js"      # the block renderer: one file that /desk/ imports fr
 DESK = WEB / "desk"      # the new desktop (desktop/build.sh builds it): static files under /desk/
 DESK_TYPES = {".html": "text/html; charset=utf-8", ".js": JS, ".css": CSS, ".svg": "image/svg+xml", ".webp": "image/webp", ".png": "image/png",
               ".woff2": "font/woff2", ".json": "application/json", ".md": "text/markdown; charset=utf-8"}
-MAX_BODY = 20 * 1024 * 1024
+# The most a POST holds: the attachments of one line in base64 (4 bytes for 3) and 2 MiB for the line itself (MAX_TEXT characters, each escaped as 6 bytes at worst), names and the JSON around them.
+MAX_BODY = -(-composer.MAX_ATTACH_TOTAL // 3) * 4 + 2 * 1024 * 1024
 MAX_LINE, MAX_ATTACH, MAX_FRAMES, CLIENT_QUEUE = 10_000, 8, 64, 512       # MAX_LINE: what a completion looks at (a text sent is bounded by composer.MAX_TEXT)
 MAX_VALUES, MAX_TEXT = 64, 8192
 _STOP, _DROP = object(), object()
@@ -338,6 +339,8 @@ def _attachments(raw):
             raise HTTPError(400, f"{a['name'][:60]!r} is not valid base64.") from None
         name = re.sub(r"[\x00-\x1f\x7f/\\]", "_", a["name"]).strip(". ")[:120] or "file"
         out.append(Attachment(name, a["mime"], data))
+    if sum(len(a.data) for a in out) > composer.MAX_ATTACH_TOTAL:
+        raise HTTPError(413, f"The attachments are over {composer.MAX_ATTACH_TOTAL >> 20} MB together.")
     return tuple(out)
 
 
@@ -405,7 +408,7 @@ class _Handler(BaseHTTPRequestHandler):
         except ValueError:
             raise HTTPError(411, "Content-Length is required.") from None
         if n < 0 or n > MAX_BODY:
-            raise HTTPError(413, "The request is over 20 MB.")
+            raise HTTPError(413, f"The request is over {MAX_BODY >> 20} MB.")
         try:
             obj = json.loads(self.rfile.read(n) or b"null")
         except ValueError:

@@ -242,11 +242,11 @@ def test_posts_must_be_json_and_under_the_cap(ui):
     assert post(ui, "cancel", None, raw=b"{}", headers={"Content-Type": "application/json; charset=utf-8"})[0] == 200
     assert post(ui, "submit", None, raw=b"{nope", headers={"Content-Type": "application/json"})[0] == 400
     assert post(ui, "submit", None, raw=b"[1]", headers={"Content-Type": "application/json"})[0] == 400
-    c = http.client.HTTPConnection("127.0.0.1", ui.port, timeout=3)      # claims 21 MB, sends none: refused before reading
+    c = http.client.HTTPConnection("127.0.0.1", ui.port, timeout=3)      # claims one byte over the cap, sends none: refused before reading
     c.request("POST", "/api/submit", headers={"Host": f"127.0.0.1:{ui.port}", "X-TMK-Token": ui.token, "Content-Type": "application/json",
-                                              "Content-Length": str(21 * 1024 * 1024)})
+                                              "Content-Length": str(webui.MAX_BODY + 1)})
     r = c.getresponse()
-    assert r.status == 413 and "20 MB" in json.loads(r.read())["error"]
+    assert r.status == 413 and f"{webui.MAX_BODY >> 20} MB" in json.loads(r.read())["error"]
 
 
 def test_wrong_method_and_unknown_api(ui):
@@ -390,6 +390,19 @@ def test_submit_decodes_attachments(ui, fake):
         st, _, body = post(ui, "submit", {"line": "x", "attachments": [bad]})
         assert st == 400 and body["error"].endswith(".")
     assert post(ui, "submit", {"line": "x", "attachments": [att] * 9})[0] == 400
+
+
+def test_a_full_set_of_attachments_and_the_longest_line_fit_the_body_cap_and_one_byte_more_is_refused(ui, fake):
+    each = composer.MAX_ATTACH_TOTAL // webui.MAX_ATTACH
+    full = [{"name": f"f{i}.bin", "mime": "application/octet-stream", "data": base64.b64encode(bytes(each)).decode()} for i in range(webui.MAX_ATTACH)]
+    line = "é" * composer.MAX_TEXT      # the worst case once escaped: six bytes a character
+    assert post(ui, "submit", {"line": line, "attachments": full})[0] == 202
+    wait_for(lambda: fake.calls)
+    assert sum(len(a.data) for a in fake.calls[0][2]) == composer.MAX_ATTACH_TOTAL
+    wait_for(lambda: not fake.running)
+    over = [*full[:-1], {**full[-1], "data": base64.b64encode(bytes(each + 1)).decode()}]
+    st, _, body = post(ui, "submit", {"line": "x", "attachments": over})
+    assert st == 413 and "15 MB" in body["error"]
 
 
 def test_the_other_endpoints_reach_the_cockpit(ui, fake):
