@@ -30,8 +30,12 @@ that is on its way into the OS at planned move N (N orders the moves). It is a d
   are mount nodes over their layers (`uifiles.Tree`, `osfiles.py`): a line writes, and the cockpit applies the write to the layer after the line, in one place (`Cockpit._apply_files`).
   The host reads them through a thin seam and does not interpret more than it must.
 - **OS behaviour** is kernel code, grown tools and layers. When one needs a service, it asks the host by
-  printing a request line that the gate judges. The answer comes back as a file and an event. (Planned:
-  `@open`, `@ask`, `@run`, `@fetch`.)
+  writing a request line to the file `/sys/req` (a write-only mount node, `uifiles.Requests`): `echo "@fetch URL /home/x.json" > /sys/req`.
+  After the line the cockpit serves each request as the action it is (`Cockpit._serve_requests`), judged by the gate with the
+  trust of the line (what it read), so a web file piped in makes web requests, held alone for `:approve`. The answer comes back as a file
+  (`json FILE PATH...` reads it) and an event. Grammar (`tmk/requests.py`, the one parser): `@run CMD`, `@fetch URL [FILE]`, `@open APP`, or the same with one JSON object
+  (`@fetch {"url": ..., "out": ...}`); at most 8 lines, 64 KiB each; a batch that does not parse is refused whole; a request's own line may write
+  requests, 2 deep at most; a restart that runs lines again serves none. `@ask` and `@close` are an app's (planned, step 7). The request lines are the one way the OS asks.
 
 ## Stays host on purpose
 

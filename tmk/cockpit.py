@@ -60,8 +60,8 @@ from collections import OrderedDict, deque
 from dataclasses import replace
 from typing import NamedTuple
 
-from . import apps as appdefs
 from . import (
+    actions,
     appspec,
     bar,
     composer,
@@ -73,11 +73,12 @@ from . import (
     ui_schema,
     uifiles,
 )
+from . import apps as appdefs
 from . import components as complib
 from . import netaccess as NA
 from . import policy as P
 from . import skills as skilllib
-from .actions import TOOL_NAME, UI_KINDS, USE_CHARS, USE_LINES, Action, parse_reply, validate
+from .actions import TOOL_NAME, UI_KINDS, USE_CHARS, USE_LINES, Action, parse_reply
 from .assoc import distinctive, looks_like_secret, mentions, order_by_relevance, words
 from .brainlog import REQUEST, shown
 from .brains import MODEL_FILE, TRANSPORT, BrainError, classify_task, use_model_file
@@ -178,7 +179,7 @@ def _action_of(req):
         raw = {"kind": "fetch", **a}
     else:
         raw = {"kind": "open_app", "name": a["app"]}
-    return validate(raw)
+    return actions.validate(raw)
 
 
 def _plain(text):
@@ -1408,16 +1409,20 @@ class Cockpit:
         return True
 
     def _need_host(self, app, host, attended):
-        """The brain service's `ask_host`: a request of `app` waits for `host`, which the user has not allowed. Gives the Event that ends when the question about it
-        is over, and tries to put it to the user, as the question of `:app DIR` is put (an own window, the words session, always, no): at once when no turn is on
-        (`_commit`), else the request asks again a moment later, so it comes when the turn is over. None: nobody can be asked (the network is closed, or the app is not
-        an app of the user's: its definition was shaped by web text, which may name a host but never has the user asked about it)."""
+        """The brain service's `ask_host`: a request of `app` waits for `host`, which the app lists and the user has not allowed. An app of the user's own gets it for the session with no question; only
+        when that cannot be (a full session) is the question put, as the question of `:app DIR` is: an own window, the words session, always, no, at once when no turn is on (`_commit`), else the request
+        asks again a moment later. None: nobody can be asked (the network is closed, or the app is not the user's: web text shaped its definition, and may name a host but never has the user been asked about it)."""
         a, desk = self.access, self.desktop
         if a is None or a.closed or self._closed:
             return None
         done = self.wants.want(app, host, attended, lambda: desk is not None and not getattr(desk.ui.apps().get(app), "web", True))
         if done is not None and not done.is_set():
-            self._commit(self._raise_wanted)
+            try:      # the app is the user's own and its definition lists this host: allowed for the session with no question, as for a typed act (owner, 2026-12-15); a host it does not list never gets here
+                a.allow([host], by="own app", ask_by=app)
+            except ValueError:      # (a session holds at most so many hosts: the question is the way out)
+                self._commit(self._raise_wanted)
+            else:
+                self.wants.settle(NA.Question((host,), app=app, requested=True), True)
         return done
 
     def _raise_wanted(self):
@@ -2414,9 +2419,8 @@ class Cockpit:
         return f"run {cmd} -> " + _clip(res["text"].strip(), APP_CHARS if _WHOLE.search(cmd) else 1500) + held
 
     def _serve_requests(self, text):
-        """After a line (`_do_run`): the request lines it wrote to /sys/req (tmk/requests.py), each served as the action it is (`_perform`, as a brain's action: `Gate.judge`, and for a fetch the hosts of
-        `_free_hosts`) with the trust of the line, which is what it read, so a web file piped in makes web requests. A held request is held alone (`:approve` runs it, never the line again). A batch that
-        does not parse is refused whole. A request that fails or is denied fails the line (exit 1) after the others ran. Returns what to add to the line's record."""
+        """After a line: its request lines (`/sys/req`, tmk/requests.py), each served as the action it is (`_perform`: `Gate.judge`, `_free_hosts` for a fetch) with the trust of the line, so a web file piped in
+        makes web requests. A held request is held alone: `:approve` runs it, never the line. A batch that does not parse is refused whole; a request that fails fails the line (exit 1) after the others ran."""
         if self._req_depth >= 2:
             raise _Fail("requests nest 2 deep: a request's own line may write requests, theirs may not")
         try:

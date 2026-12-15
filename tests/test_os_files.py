@@ -7,6 +7,7 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import ClassVar
 
 import pytest
 
@@ -474,7 +475,7 @@ WX = b'{"current": {"temperature_2m": 7.4}, "daily": {"temperature_2m_max": [8.1
 
 
 class Page(BaseHTTPRequestHandler):
-    hits = []
+    hits: ClassVar[list] = []
 
     def do_GET(self):
         Page.hits.append(self.path)
@@ -507,8 +508,8 @@ def web_file(ck, *requests, path="/home/page.txt"):
 
 
 def fake_web(ck):
-    from test_net_question import FakeWeb
     from test_cockpit import Resp
+    from test_net_question import FakeWeb
     ck.net = ck.access.net = web = FakeWeb(Resp(body=WX))
     return web
 
@@ -516,7 +517,7 @@ def fake_web(ck):
 def test_a_typed_fetch_request_saves_the_page_web_labelled_and_json_reads_it(ck, server):
     url = f"http://127.0.0.1:{server.server_port}/v1/forecast?current=temperature_2m&forecast_days=7"
     began = time.monotonic()
-    out, done = line(ck, f'echo "@fetch {url} /home/wx.json" > /sys/req')
+    _, done = line(ck, f'echo "@fetch {url} /home/wx.json" > /sys/req')
     assert time.monotonic() - began < 2 and done["ok"] and done["exit"] == 0, texts(ck, "error")
     assert Page.hits == ["/v1/forecast?current=temperature_2m&forecast_days=7"] and ck.gate.labels.of("/home/wx.json") == Trust.WEB
     assert say(ck, "json /home/wx.json current.temperature_2m daily.temperature_2m_max.6").split("\n") == ["7.4", "10.3"]

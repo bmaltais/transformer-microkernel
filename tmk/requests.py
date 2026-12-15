@@ -1,10 +1,6 @@
-"""Request lines: how the OS asks the host for something it cannot do itself (docs/HOST-BOUNDARY.md). A line, a grown tool or an app writes lines to the file /sys/req
-(`echo '@fetch URL FILE' > /sys/req`); after the line the cockpit serves each one as the action it is, judged by the gate like a brain's (`Cockpit._serve_requests`). Pure: one parser.
-
-    line   := "@" verb [" " (object | words)]          one request a line, at most 8, each at most 64 KiB
-    verb   := run | fetch | open | ask | close
-    words  := @run CMD (the rest of the line) | @fetch URL [FILE] | @open APP
-    object := one JSON object on one line, used when the text after the verb starts with "{"; the keys of each verb are in KEYS
+"""Request lines: how the OS asks the host for what it cannot do itself (docs/HOST-BOUNDARY.md). A line, a grown tool or an app writes lines to the file /sys/req (`echo "@open calc" > /sys/req`); after the
+line the cockpit serves each as the action it is, judged by the gate (`Cockpit._serve_requests`). Pure: the one parser. A request is one line, at most 8 to a line and 64 KiB each:
+    "@" verb [" " (words | one JSON object)]    verb: run | fetch | open | ask | close; words: @run CMD, @fetch URL [FILE], @open APP; the object (text after the verb starts with "{") has the keys of KEYS
 """
 
 from __future__ import annotations
@@ -19,7 +15,7 @@ KEYS = {"run": ("cmd", "tpl", "slots", "into", "then", "failed"), "fetch": ("url
 _WORDS = {"run": lambda rest: {"cmd": rest}, "fetch": lambda rest: dict(zip(("url", "out"), rest.split(None, 1))), "open": lambda rest: {"app": rest}}
 _TEXTS = ("cmd", "tpl", "url", "out", "app", "text", "into")      # the keys that hold one non-empty string
 _LISTS = ("then", "reply", "failed", "attach")                    # and the ones that hold a list
-LINE = re.compile(r"@([a-z]+)(?:\s+(.*))?", re.S)
+LINE = re.compile(r"@([a-z]+)(?:\s+(.*))?", re.DOTALL)
 
 
 class Req(NamedTuple):

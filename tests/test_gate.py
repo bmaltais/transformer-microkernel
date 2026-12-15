@@ -433,6 +433,7 @@ def test_1_a_run_with_a_hidden_part_never_reaches_the_kernel_and_describe_shows_
     assert shown.isprintable() and all(e in shown for e in ("\\x1b", "\\x07", "\\u202e", "\\u200b", "\\x9b", "\\u2028")) and "rm victim" in shown
     src = Gate.describe(Action("build", {"name": "t", "source": "int a;\n\tint b;\x1b[2J", "usage": "t\u202e"}))
     assert "int a;\n\tint b;\\x1b[2J" in src and "\\u202e" in src and "\x1b" not in src
+    assert Gate.describe(Action("fetch", {"url": "http://e.x/a", "out": "/home/\x1b[2Ja"})) == "fetch: http://e.x/a, saved to /home/\\x1b[2Ja"      # (what a held fetch will write is read before :approve)
     for a in (Action("persist", {"path": "/n\x07", "text": "a\nb\x1b"}), Action("fetch", {"url": "http://e.x/\x1b"}),
               Action("ui", {"payload": {"title": "t\x1b"}}), Action("say", {"text": "x\x07"})):
         assert "\x1b" not in Gate.describe(a) and "\x07" not in Gate.describe(a)
