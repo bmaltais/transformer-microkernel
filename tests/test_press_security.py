@@ -2,7 +2,6 @@
 """A brain presses a face: what the server lets through (roadmap 3b, AGENTS.md rule 16). A call or set that a face makes while a brain's `use` presses it is tagged with the press's token and
 runs at that turn's trust; the token is good for the one open press of that window, that face and that epoch, for a few calls, and not after the answer. The page is played by a thread here
 (it reports what it drew, answers a `press` message as the bridge does), so no browser is needed: the browser's side is in tests/test_desk_press.py."""
-import copy
 import secrets
 import sys
 import threading
@@ -77,13 +76,11 @@ class Page:
 def play(w, *lines, name="shop", trust=Trust.MODEL):
     with w.desk.using(name, trust, time.sleep) as use:
         got = appspec.play_lines(use, list(lines), use.wait)
-        w.scratch = {name: copy.deepcopy(w.desk._named(name).inst.state)}      # (a use works a scratch copy that goes back at its end: this is what it did)
     return got, use
 
 
 def state(w, name="shop"):
-    """The state the last `play` left in the window while it ran; one that was not played is as it is."""
-    return getattr(w, "scratch", {}).get(name) or w.desk._named(name).inst.state
+    return w.desk._named(name).inst.state
 
 
 def test_a_press_runs_the_faces_calls_and_sets_at_the_turns_trust_and_names_what_the_app_asks_for(site):

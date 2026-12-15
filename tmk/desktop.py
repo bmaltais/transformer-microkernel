@@ -197,7 +197,6 @@ class _Using:
         self.cant = None      # the most a refused size could be ((0, 0): no report came)
         self._plock, self._press = threading.Lock(), None      # the press that is open (`press`), under its lock: the page's calls come on threads of the web server
         self._over, self._refused = False, set()      # the use has ended (`end`); the named requests that were refused already (by `id`: they stay in `named`)
-        self._snap = w.inst.snapshot()      # the person's state: a use presses a scratch copy, which `undo` takes back (`Desktop._saved` writes none of it)
 
     def __getattr__(self, name):      # `defn` and `size` are the app's
         return getattr(self._inst, name)
@@ -301,13 +300,6 @@ class _Using:
         with self._plock:
             self._over = True
         self._refuse()
-        self.undo()
-
-    def undo(self, tell=True):
-        """A `use` is a test: its presses were on a scratch copy, and the state comes back as the person left it. `tell`: the app hears the size the window has now (they may have resized it meanwhile)."""
-        self._inst.rollback(self._snap)
-        if tell and self._inst.size and self.alive():
-            self._made(self._inst.resized(*self._inst.size))
 
     def _refuse(self):
         """The requests named so far that have a `failed` handler and were not refused yet: refused once each (what the handler asks for is named too, never made). Also for a request
@@ -321,8 +313,6 @@ class _Using:
         """After a tagged call has run (`Desktop.call`, `Desktop.store`): when the use ended while it ran, what it named is refused now, as `end` did for the rest."""
         if self._over:
             self._refuse()
-            self.undo(False)
-            self._desk._after(self._w, [], hand=True)      # (the window and its files are told what the state is now)
 
     # ---- a face pressed: `[Label]` and `(field=value)` on the page of a face (tmk/web/face/bridge.js `pressNow`) ---------------------------------------------------------
     def screen(self):
@@ -495,8 +485,7 @@ class Desktop:
         self._synced = 0.0
         self._wake, self._thread = threading.Event(), None
         self._drawn, self._draws = threading.Condition(self._lock), 0      # told when a drawing comes; how many frontends report them
-        self._writer = _Writer({"save": lambda j: (j.arg or j.win.using is None) and self._write(j.win, j.arg or j.win.inst.keep()),      # (not while a brain's `use` works the window: its state is a scratch copy)
-                                "load": lambda j: self._load(j.win), "forget": lambda j: self._remove(j.arg), "erase": lambda j: self._erase(j.arg)},
+        self._writer = _Writer({"save": lambda j: self._write(j.win, j.arg or j.win.inst.keep()), "load": lambda j: self._load(j.win), "forget": lambda j: self._remove(j.arg), "erase": lambda j: self._erase(j.arg)},
                                self._note) if runtime is not None else None      # (what each kind of job does, on the writer's thread)
         cockpit.brain_service.on_change = self._busy_changed
         if thread:
@@ -767,8 +756,6 @@ class Desktop:
                 gone = self._wins.pop(win.id, None)
             if gone is not None:
                 if gone.inst is not None:
-                    if gone.using is not None:      # (a brain's use works it: its presses are not the state to keep)
-                        gone.using.undo(False)
                     self._save(gone, True)
                     gone.inst.close()
                     self._drop_requests(gone)      # what it asked a brain is not wanted any more: a brain that is running is stopped
@@ -831,20 +818,19 @@ class Desktop:
         return {"stamp": frame["face"]["stamp"], "epoch": frame["face"]["epoch"], "face": d["face"], "elements": bundle.parts,
                 "state": safe({**frame["face"]["data"], **frame["face"]["state"]}), "keys": frame["keys"]}
 
-    def _face_window(self, win, press=None):
+    def _face_window(self, win):
         with self._lock:
             w = self._wins.get(win)
         if w is None or w.kind != "app" or "face" not in w.defn:
             raise ValueError("that window is not open, or it is not an app with a face")
-        self._ready(w, press)
+        self._ready(w)
         return w
 
     @staticmethod
-    def _ready(w, press=None):
-        """ValueError for a window that is still loading its saved state (a click, key, form or call now would be overwritten by the load) or that a brain's `use` works (its state is a scratch copy that goes
-        back at the end, so nothing the person did meanwhile could stay): none is taken, and the window says so. `press`: the call is that `use`'s own."""
-        if w.loading or w.using is not None and press is None:
-            raise ValueError(f"{w.name} is " + ("loading its saved state" if w.loading else "being tested by a brain") + ": try again in a moment")
+    def _ready(w):
+        """ValueError for a window that is still loading its saved state: a click, key, form or call now would be overwritten by the load, so none is taken (the window says so)."""
+        if w.loading:
+            raise ValueError(f"{w.name} is loading its saved state: try again in a moment")
 
     def _pressing(self, w, press, page, epoch):
         """The press of a brain's `use` that a call or set of the page `page` tagged with `press` belongs to (`_Using.hold`: it lowers the app to the turn's trust), None for an ordinary one
@@ -860,7 +846,7 @@ class Desktop:
         """A face's call of one handler of its app by name (`Instance.call` checks the name against the definition, the values and the epoch the face was made
         in): as a click, the user's own hand; with a `press` token, a call made while a brain's `use` presses the face (`_Using.press`): at that turn's trust, and what it asks for is named,
         not made, as for a click by a brain, whenever it lands: the press names where, so a `use` that ended meanwhile does not turn it into a click. ValueError says why not."""
-        w = self._face_window(win, press)
+        w = self._face_window(win)
         held = self._pressing(w, press, page, epoch)
         effects = w.inst.call(name, values, epoch)
         if held is None:
@@ -875,7 +861,7 @@ class Desktop:
         """A face's store of declared state (`Instance.set`): no handler runs. The rev of the frame that has it (the page waits for that frame before it tells the
         face its state again). The face saw the state through `safe`: what it sends back unchanged is put back as it was (`restored`). With a `press` token, made while a brain's `use`
         presses the face: the state is lowered to that turn's trust first (a field a brain typed into). ValueError says why not."""
-        w = self._face_window(win, press)
+        w = self._face_window(win)
         held = self._pressing(w, press, page, epoch)
         shown = w.inst.shown()[0]["face"]["state"]
         w.inst.set({k: restored(v, shown.get(k)) for k, v in values.items()} if isinstance(values, dict) else values, epoch)
@@ -1044,7 +1030,6 @@ class Desktop:
                 use.end()
             finally:
                 w.using = None
-                self._after(w, [], hand=True)      # the window and its files are told: the writer saves only what differs from them
 
     def _send_back(self, name):
         """The layer takes an app back to its previous definition, once for each change of it made in this session (the definition it goes back to is

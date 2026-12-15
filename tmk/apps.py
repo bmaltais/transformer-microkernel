@@ -1107,10 +1107,10 @@ class Instance:
     def keep(self) -> tuple[dict, Trust]:
         """({variable: the text of its file} (`state_text`), the trust): the state as the host saves it, with the label it is saved under, read in one step (a `:forget`
         between two reads could give web-shaped text a label that no longer says so). Nothing for an app that binds host.* or has a `line`: it starts anew at every
-        open, so nothing of it is kept (a `line`'s variable is kept, with the label of what the line read)."""
+        open, so nothing of it is kept."""
         with self._lock:
             start = self.defn.get("state", {})
-            return ({} if _host(self.defn) - {"line"} else {k: state_text(v, self.state.get(k, v)) for k, v in start.items()}), self.trust
+            return ({} if _host(self.defn) else {k: state_text(v, self.state.get(k, v)) for k, v in start.items()}), self.trust
 
     def restore(self, files, trust=None) -> bool:
         """Take the state back from the texts of its files ({variable: text}), before `start`: each variable that reads as its declared type (`state_value`) is
@@ -1129,22 +1129,11 @@ class Instance:
                 _fits(state)
             except ExprError:
                 return False
-            if _host(self.defn) - {"line"} or not got:
+            if _host(self.defn) or not got:
                 return False
             self.state, self._dirty = state, True
             self.lower(trust)
             return True
-
-    def snapshot(self):
-        """What a `use` may change, to put back (`rollback`): the state and what follows from it, with the epoch."""
-        with self._lock:
-            return self.epoch, copy.deepcopy((self.state, self._was, self.error, self._error_from)), self._told
-
-    def rollback(self, snap) -> None:
-        """Put back what `snapshot` took, unless the instance started anew since."""
-        with self._lock:
-            if snap[0] == self.epoch and not self._closed:
-                (self.state, self._was, self.error, self._error_from), self._told, self._dirty = copy.deepcopy(snap[1]), snap[2], True
 
     def undrawable(self) -> str:
         """The sentence of why the definition cannot draw the state it holds (after a replace and a feed), else ''."""

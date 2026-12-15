@@ -1,6 +1,6 @@
 # Testing a face as a person does: `use`
 
-One `use` tests a face's buttons and fields at different sizes, and puts the window back as the user had it, its state too (the presses work a scratch copy: a test of [Remove] removes nothing of theirs):
+One `use` tests a face's buttons and fields at different sizes, and puts the window back as the user had it:
 
     {"kind":"use","name":"shop","do":["{size 70x25} | fits", "[Add] | ~ 1 item", "(Item=milk) | [Save] | ~ milk", "{size 30x12} | fits"]}
 

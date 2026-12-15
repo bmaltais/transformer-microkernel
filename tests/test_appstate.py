@@ -220,7 +220,7 @@ def test_a_click_that_changes_several_variables_is_one_batch_and_one_fsync(box, 
     assert not syncs
 
 
-def test_an_app_that_binds_host_data_starts_fresh_and_saves_nothing(box):
+def test_an_app_that_binds_host_data_or_has_a_line_starts_fresh_and_saves_nothing(box):
     host = {"title": "Host", "state": {"n": 0}, "data": {"cpu": "host.cpu"}, "on": {"go": {"do": [{"set": {"n": "=n + 1"}}]}},
             "view": [{"type": "buttons", "items": [{"label": "Go", "on_click": {"on": "go"}}]}]}
     b = box({"host": host})
@@ -607,37 +607,3 @@ def test_a_forget_that_finds_the_runtime_closed_or_held_is_a_note_and_not_the_wr
     b.scrub(["pineapple"])
     assert any(n.startswith("forget:") and "not looked at" in n for n in b.desk.notes)
     assert not any(n.startswith("state:") for n in b.desk.notes)
-
-
-def test_a_brains_use_works_a_scratch_copy_of_the_state_and_the_files_and_the_window_stay_as_the_person_left_them(box):
-    """The 3e2 trial's data loss: a brain's `use` pressed [Remove #1] on the person's live habits and the state writer saved it. A `use` is a test: its presses change a scratch copy
-    that `Desktop.using` takes back, and nothing it did reaches the files, whether or not the writer ran meanwhile."""
-    from tmk import appspec
-    b = box({"multi": multi()})
-    wid, inst = b.open("multi")
-    b.press(wid, "Go")
-    before = (b.cat("/apps/multi/state/n"), b.cat("/apps/multi/state/items"), inst.state["n"])
-    assert before[2] == 1
-    with b.desk.using("multi", Trust.MODEL, lambda s: None) as win:
-        right, of, wrong = appspec.play_lines(win, ["[Go] | ~ 2", "[Go] | ~ 3"], win.wait)
-        assert (right, of, wrong) == (2, 2, []) and inst.state["n"] == 3      # the test sees its own presses
-        b.desk.flush()                                                         # (the writer runs while the use is open)
-        assert b.cat("/apps/multi/state/n") == before[0]
-    b.desk.flush()
-    assert inst.state["n"] == 1 and (b.cat("/apps/multi/state/n"), b.cat("/apps/multi/state/items")) == before[:2]
-    assert b.desk._named("multi").inst.frame()["blocks"][0]["text"] == "1"   # the window shows what the person had
-    b.press(wid, "Go")                                                       # and the person's own hand goes on from there, and is kept
-    assert b.cat("/apps/multi/state/n") == "2\n"
-
-
-def test_a_terminal_app_keeps_what_its_line_wrote_over_a_restart_and_its_files_are_listed_in_apps(box):
-    """3e2: the Terminal app's output was empty after a restart and `term` was not in /apps: an app with a `line` was treated as host data and kept no state."""
-    term = {"title": "Terminal", "state": {"out": ""}, "line": {"into": "out"}, "face": "<pre id=o></pre>"}
-    b = box({"term": term})
-    _, inst = b.open("term")
-    assert inst.line_out("one\n", inst.epoch, Trust.KEYBOARD) and inst.line_out("two web\n", inst.epoch, Trust.WEB)
-    b.save("term")
-    assert b.cat("/apps/term/state/out") == "one\ntwo web\n\n" and "term/" in b.rt.run("ls /apps")["text"]
-    b = restart(b, {"term": term})
-    again = b.open("term")[1]
-    assert again.state["out"] == "one\ntwo web\n" and again.trust == Trust.WEB      # the label of what it read comes back with it

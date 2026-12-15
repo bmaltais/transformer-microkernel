@@ -2745,8 +2745,8 @@ class Cockpit:
 
     def _do_use(self, name, do):
         """The words of tests.spec worked on the window of an app this turn may see (`appspec.play_lines`). All expected lines right: one short line, no new round; a wrong
-        line asks for a round by itself. A line with no expected side is setup, unless none has one: then it shows what changed (400 characters) and asks for a round. Size and quiet reads are for real, the state is a scratch copy that goes back at the end (`_Using.undo`: a test never changes
-        the person's habits); a visible line, a question, an app to open or a close is named ("would: ..."), never made, also from the clock during a `wait`."""
+        line asks for a round by itself. A line with no expected side is setup, unless none has one: then it shows what changed (400 characters) and asks for a round. State,
+        size and quiet reads are for real; a visible line, a question, an app to open or a close is named ("would: ..."), never made, also from the clock during a `wait`."""
         if not (isinstance(do, list) and 0 < len(do) <= USE_LINES and all(isinstance(x, str) and x.strip() and len(x) <= USE_CHARS for x in do)):      # (here, not in `validate`: the app made beside it stays)
             raise _Fail(f"use: 'do' is a line or a list of 1 to {USE_LINES} lines, each of at most {USE_CHARS} characters: `input` or `input | expected`")
         opened = []
