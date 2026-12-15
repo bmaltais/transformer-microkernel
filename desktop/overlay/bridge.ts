@@ -1,6 +1,8 @@
 // The only glue between unkernel's desktop and a running tmk: the token, /api/*, the event stream, the windows.
 // tmk's server decides what a window shows (frames); unkernel's window manager draws the window; tmk's own block renderer (tmk/web/blocks.js,
 // which the server gives this page as /blocks.js) draws the blocks. Nothing here builds a command: a click is {win, rev, block, item, values}.
+import { toggleLauncher } from "@unk/launcher.ts";
+import { onLoneMeta } from "@own/meta.ts";
 import { wm, wm$ } from "@unk/wm.ts";
 import type { MenuEntry } from "@unk/components/Menu.tsx";
 import { facePress, fillLast, h, keyName, paintFrame, sendEvent, setHost, typing } from "@tmk/blocks";
@@ -29,7 +31,7 @@ export async function api(path: string, body?: unknown, until?: number | AbortSi
 	return d;
 }
 const warn = (e: Error) => say("err", e.message);
-setHost({ api, note: (t: string, bad?: boolean) => say(bad ? "err" : "note", t) });
+setHost({ api, note: (t: string, bad?: boolean) => say(bad ? "err" : "note", t), front: (win: string) => wm.focus(wid(win)) });      // (front: a press in a face's frame raises its window, blocks.js `raise`)
 
 // ---- what an app may look like ----
 // The Terminal is tmk's own, so its icon and its name are not for an app, in any spelling that looks the same: an app that asks for the Terminal's icon gets the apps one,
@@ -115,7 +117,9 @@ function place(w: number, hgt: number) {
 // ---- the focus: the window that the manager calls focused gets the keys, always ----
 // A click on a title bar or a dock tile gives the manager's focus and leaves the browser's in the window before (the Terminal's prompt), so both are made one: when the
 // manager's focus changes, and after every click, when the browser's is on nothing or on the chrome or another window. A field of the launcher or a menu keeps its own.
+let keep: Element | null = null;      // the keys stay where they are (a question that comes while a person types in another window raises the Terminal and does not take them): the element that has them, until the focus is elsewhere or the person presses or types in the page
 function follow(force = false) {
+	if (keep) { if (document.activeElement === keep) return; keep = null; }      // (not a flag that a call clears: the manager's own focus change may come after it, and takes nothing meanwhile)
 	const id = wm.focused(), root = id === CONSOLE ? consoleEl : id ? views.get(id.slice(4))?.el : undefined, at = document.activeElement;
 	if (!root || root.contains(at)) return;
 	if (!force && ((at && at !== document.body && !at.closest(".tmk-host, #dock, .wm-win")) || getSelection()?.toString())) return;
@@ -124,9 +128,10 @@ function follow(force = false) {
 	following = false;      // (a face's window, not its frame: a person's click in the frame gives that, and the page takes a face's act only from there; the keys of the app reach it by the handler below)
 }
 document.addEventListener("pointerup", () => setTimeout(() => follow(), 0), true);
+for (const type of ["pointerdown", "keydown"]) document.addEventListener(type, () => { keep = null; }, true);      // (a press or a key that the page sees is the person's own choice of where the keys go: a title bar or a Dock tile, a key of the desktop)
 document.addEventListener("visibilitychange", () => { if (!document.hidden) { views.forEach(rest); tellScene(true); } });      // a page seen again says how its windows are drawn (it said nothing in the background)
 
-let want = "";      // the window that a click of this page asked tmk to open: it takes the focus when it opens. One that tmk opens by itself does not (a person may be typing); one that a line the user typed opens says `focus`.
+const want = new Set<string>();      // the window that a click of this page asked tmk to open: it takes the focus when it opens. One that tmk opens by itself does not (a person may be typing); one that a line the user typed opens says `focus`.
 function openRec(rec: Rec, take = false) {
 	const id = wid(rec.win), web = rec.trust === "web";
 	let v = views.get(rec.win);
@@ -219,15 +224,23 @@ document.addEventListener("keydown", (e) => {
 	openConsole();
 });
 
-/** A function key that ui.tmk maps to an app or a pin (`keys`: {"f7": "app:NAME"}) opens or raises it. The terminal's panels (stats, brains, trace, canvas) are not here. */
+/** What a key of ui.tmk's `keys` does here: an app or a pin opens or is raised, `apps` opens the Apps view (the launcher; again closes it). The Terminal's panels (stats, brains, trace, canvas) are not here. */
 let fkeys: Record<string, string> = {};
+function runKey(target: string) {
+	if (target === "apps") toggleLauncher();
+	else if (/^(app|pin):/.test(target)) void openApp(target.startsWith("app:") ? target.slice(4) : target);
+}
 document.addEventListener("keydown", (e) => {
 	if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || !/^F(2|4|7|8|9)$/.test(e.key)) return;      // (F1, F3, F5, F6 and F10 to F12 are the browser's)
 	const t = fkeys[e.key.toLowerCase()] ?? "";
-	if (!/^(app|pin):/.test(t)) return;
+	if (!/^(apps$|app:|pin:)/.test(t)) return;
 	e.preventDefault();
-	if (!e.repeat) void openApp(t.startsWith("app:") ? t.slice(4) : t);      // (a held key acts once)
+	if (!e.repeat) runKey(t);      // (a held key acts once)
 });
+
+/** A lone press of the Windows (Meta) key (meta.ts) does what `keys.meta` says: by default, the Apps view. A face's frame sends the Meta press and release up as a shortcut of the desktop (blocks.js `fromFace`), which come here
+ * as keys. Some window managers grab Meta before the browser sees it (such a key never gets here: bind the manager's own key to this page instead). */
+onLoneMeta(() => runKey(fkeys.meta ?? "apps"));
 
 // ---- the desktop's messages and its snapshot ----
 // A message that carries a `gen` counts only when it is newer than what this page knows (the snapshot's gen, or the last message applied); while a snapshot is on its way
@@ -242,7 +255,7 @@ function onDesk(msg: any) {
 		gen = msg.gen;
 	}
 	switch (msg.type) {
-		case "open": { const take = want === msg.win.win || msg.focus === true; if (want === msg.win.win) want = ""; openRec(msg.win, take); break; }
+		case "open": { const take = want.delete(msg.win.win) || msg.focus === true; openRec(msg.win, take); break; }
 		case "frame": { const v = views.get(msg.win); if (v) { v.web = msg.trust === "web"; wm.update(wid(msg.win), { title: shownTitle(v) }); paint(v, msg.frame); } break; }
 		case "room": { const v = views.get(msg.win); if (v) setRoom(v, msg.size); break; }
 		case "press": { const v = views.get(msg.win); if (v && performance.now() - msg.at < (Number(msg.wait) || 2) * 1000) facePress(v, msg); break; }      // a brain's `use` presses a control of a face (blocks.js `facePress`)
@@ -340,20 +353,21 @@ export async function sync(): Promise<void> {
 	}
 }
 
+/** The window `win` comes to the front and takes the keys: now when it is there, else when it opens (the stream's `open` may come before or after the answer that names it). */
+const bring = (win: string) => { if (views.has(win)) wm.focus(wid(win)); else want.add(win); };
+
 export async function openApp(name: string) {
-	try {
-		const d = await api("/api/desk_open", { name });
-		if (views.has(d.win)) wm.focus(wid(d.win)); else want = d.win;      // a click raises the window and gives it the keys; one that is not there yet takes them when it opens
-	} catch (e) { warn(e as Error); }
+	try { bring((await api("/api/desk_open", { name })).win); } catch (e) { warn(e as Error); }      // a click raises the window and gives it the keys
 }
 
 // A drawn UI (a card) is an ordinary window of the desktop (`ui:ID`, or `pin:NAME`), which follows its UI; its blocks fire through desk_event as an app's do. It does not take the focus (a person may be
-// typing). A drawing that repeats what was printed (`view`) keeps one window per view: the one before it is closed.
+// typing) unless the user's own act drew it (`own` on the event: a typed line's answer). A drawing that repeats what was printed (`view`) keeps one window per view: the one before it is closed.
 const cardOf = new Map<string, string>();
-async function card(ev: { ui: unknown; view?: unknown }) {
+async function card(ev: { ui: unknown; view?: unknown; own?: unknown }) {
 	const id = String(ev.ui), view = typeof ev.view === "string" ? ev.view : "";
 	try {
 		const { win } = await api("/api/desk_open", { name: id.startsWith("pin:") ? id : `ui:${id}` });
+		if (ev.own === true) bring(win);
 		const old = view ? cardOf.get(view) : undefined;
 		if (view) cardOf.set(view, win);
 		if (old && old !== win) await api("/api/desk_close", { win: old });
@@ -402,11 +416,11 @@ say("note", WORDS.greeting, h("a", { href: "/desk/licenses.md", target: "_blank"
 const consoleEl = h("div", { class: "tmk-host tmk-console" }, log, working, prompt.hints, prompt.chips, prompt.build(h("label", { class: "tmk-ps", text: TERMINAL.prompt }), stopBtn));
 consoleEl.addEventListener("click", (e) => { if (!getSelection()?.toString() && e.target === log) input.focus(); });
 
-export function openConsole() {
-	if (wm.get(CONSOLE)) { wm.focus(CONSOLE); setTimeout(() => input.focus(), 0); return; }
+export function openConsole(keys = true) {
+	if (wm.get(CONSOLE)) { wm.focus(CONSOLE); if (keys) setTimeout(() => input.focus(), 0); return; }
 	const meta = { id: TERMINAL.id, title: TERMINAL.title, icon: glyph(TERMINAL.icon, true), glyph: glyph(TERMINAL.icon, true) };
 	wm.open({ id: CONSOLE, appId: TERMINAL.id, title: TERMINAL.title, meta: meta as never, content: consoleEl, ...TERMINAL.box, minW: 320, minH: 200, onFocus: () => follow(true) });
-	setTimeout(() => input.focus(), 50);
+	if (keys) setTimeout(() => input.focus(), 50);
 }
 
 // A page's own errors are seen nowhere else (the top bar's error button is hidden): they are said here.
@@ -414,14 +428,35 @@ const KW = (window as any).KW;
 const problem = (e: { message: string }) => { try { say("err", WORDS.pageError + e.message); } catch { /* the log itself is the problem */ } tellScene(); };
 if (KW) { KW.errors.forEach(problem); KW.onError = problem; }
 
-/** A question of tmk's (a held list, a host): all that a question's window shows, in the Terminal, with the words that answer it. */
+/** The Terminal in sight for a question (opened, restored, raised). It takes the keys unless a person has them somewhere else: in a field or a window of their own. */
+function showConsole() {
+	const at = document.activeElement;
+	keep = at && !consoleEl.contains(at) && at.matches("input, textarea, select, [contenteditable], iframe") ? at : null;      // (a person typing: a field or a face; the focus on a window's frame or a Dock button is no typing)
+	openConsole(!keep);
+}
+
+/** The buttons of the question that is open: they send its answer lines, as typing them does, once the question has been on the screen long enough to count as shown (`shownQ`). */
+let answerButtons: HTMLButtonElement[] = [];
+function endAnswers() { for (const b of answerButtons) b.disabled = true; answerButtons = []; }
+async function answer(q: number, text: string) {
+	if (shownQ !== q) return;
+	const mine = answerButtons;
+	endAnswers();      // (one answer to a question)
+	try { await api("/api/submit", { line: text, q }); } catch (e) { if (asking?.q === q) { answerButtons = mine; for (const b of mine) b.disabled = false; } warn(e as Error); }      // (not sent: the question is still open, and they work again)
+}
+
+/** A question of tmk's (a held list, a host): all that a question's window shows, in the Terminal, with the words that answer it and a button for each. */
+let raisedQ = 0;      // the question whose window was brought to the front: the same one said again (the server restates what is open) does not bring it back over what a person put in front
 function ask(ev: any) {
-	if (!ev.q) { if (asking) say("note", WORDS.askOver); asking = null; shownQ = 0; clearTimeout(armTimer); return; }
+	endAnswers();
+	if (!ev.q) { if (asking) say("note", WORDS.askOver); asking = null; shownQ = 0; raisedQ = 0; clearTimeout(armTimer); return; }
 	asking = ev;
 	clearTimeout(armTimer);      // a question that replaces another waits its own half second, and the old one's number stays meanwhile (the server refuses it)
-	armTimer = setTimeout(() => { shownQ = ev.q; }, ASK_ARM_MS);
+	const buttons = (ev.answers || []).map(([label, text]: string[]) => h("button", { type: "button", class: "tmk-answer", text: label, disabled: true, onclick: () => void answer(ev.q, text) })) as HTMLButtonElement[];
+	armTimer = setTimeout(() => { shownQ = ev.q; if (asking === ev && !answerButtons.length) { answerButtons = buttons; for (const b of buttons) b.disabled = false; } }, ASK_ARM_MS);
 	say("ask", `${WORDS.asked} ${ev.why}`, h("ul", {}, ...(ev.brief || []).map((b: string) => h("li", { text: b }))), h("pre", { text: ev.details }),
-		h("div", {}, (ev.answers || []).map(([label, text]: string[]) => WORDS.answer(label, text)).join("    ")));
+		h("div", {}, (ev.answers || []).map(([label, text]: string[]) => WORDS.answer(label, text)).join("    ")), h("div", { class: "tmk-answers" }, buttons));
+	if (ev.q !== raisedQ) { raisedQ = ev.q; showConsole(); }
 }
 
 /** The output of a command, with its cmd, tokens and seconds under it. A page that a brain fetched is its raw material, not the answer: a closed summary of one line, the text one click away. */
@@ -460,7 +495,7 @@ function takeToken(changed: boolean) {
 	token = next;
 	sessionStorage.setItem("tmk-token", token);
 	if (!changed) return;      // at load there is nothing of an old server yet
-	last = 0; gen = 0; queue = []; ready = false; held = asking = null; shownQ = 0; clearTimeout(armTimer);
+	last = 0; gen = 0; queue = []; ready = false; held = asking = null; shownQ = raisedQ = 0; clearTimeout(armTimer);
 	for (const win of [...views.keys()]) closeRec(win);
 	log.replaceChildren();
 	setBusy(false);

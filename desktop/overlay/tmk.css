@@ -43,3 +43,6 @@ details.fold pre { margin: 2px 0 0; white-space: pre-wrap; }
 /* Their top bar's Control Center and error button open the machine's panels (kernel, power, Linux apps), and the corner button shows the machine's resources: tmk has none. */
 #topbar .tb-right, #desk-res-toggle { display: none; }      /* (the whole group: its plate stayed as a small dark bar) */
 .tmk-l a { color: var(--color-accent); }
+.tmk-answers { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.tmk-answers:empty { display: none; }
+.tmk-answers button:disabled { opacity: .5; }

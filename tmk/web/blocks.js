@@ -1,9 +1,9 @@
 // The block renderer: what a window or a card of tmk draws from a frame's blocks. The desktop (desktop/, built in tmk/web/desk/) imports
 // this one file from the server (`/blocks.js`), so a change here reaches it without a build. Everything a brain or the kernel wrote goes in with textContent.
-// The page gives it what it cannot own: `setHost({api, note})`, the way to the server and to the page's note line.
+// The page gives it what it cannot own: `setHost({api, note, front})`, the way to the server, to the page's note line and (the desktop only) to a window's raise.
 "use strict";
 
-const host = { api: null, note: null };
+const host = { api: null, note: null, front: null };
 export function setHost(h) {
   Object.assign(host, h);
 }
@@ -586,8 +586,18 @@ document.addEventListener("visibilitychange", () => { for (const fc of faces) fa
 // What stays open: a face that forges the gesture message can act as often as it likes while the page has the browser's transient user activation (a few seconds after any
 // press) and the frame has the focus, that is, after a person has pressed something in that frame and has not left it for another focus.
 const GESTURE_MS = 2000;
-const hasFocus = (fc) => !!(navigator.userActivation && navigator.userActivation.isActive) && document.activeElement === fc.iframe;
+const inFrame = (fc) => document.activeElement === fc.iframe;
+const hasFocus = (fc) => !!(navigator.userActivation && navigator.userActivation.isActive) && inFrame(fc);
 for (const type of ["pointerdown", "keydown"]) document.addEventListener(type, () => { for (const fc of faces) fc.armed = 0; }, true);
+
+/** A press in a face's frame (the bridge says `down` at a real pointerdown: the page never sees the pointer there) raises its window and leaves the keys in the frame, as a press on any
+ * window does. Like a gesture it counts only with a user activation and the frame holding the focus; the focus moves to the frame a moment after the press, so it is looked for
+ * again at 60 ms and 250 ms. A face that forges the message gets no more than this raise of its own window, and only a few seconds after some real press of the page. */
+function raise(fc) {
+  if (!host.front) return;
+  const go = (left) => { if (!faces.has(fc)) return; if (hasFocus(fc)) host.front(fc.w.id); else if (left.length) setTimeout(() => go(left.slice(1)), left[0]); };
+  go([60, 190]);
+}
 
 function spend(fc) {
   const ok = fc.armed && performance.now() - fc.armed < GESTURE_MS && hasFocus(fc);
@@ -619,7 +629,7 @@ function fromFace(fc, d) {
   if (!d || typeof d !== "object") return;
   if ((d.tmk === "ready" || d.tmk === "seen") && (!fc.docId || d.doc !== fc.docId)) return;      // (an earlier document's: it is still there until the new one has loaded)
   if (d.tmk === "ready") { fc.epoch = fc.next; fc.ready = true; faceState(fc); return; }
-  if (d.tmk === "gesture") { if (hasFocus(fc)) fc.armed = performance.now(); return; }
+  if (d.tmk === "gesture") { if (hasFocus(fc)) fc.armed = performance.now(); if (d.down === 1) raise(fc); return; }
   if (d.tmk === "seen") { const r = faceReport(d); if (r) { fc.seen = r; faceTell(fc); } return; }
   if (d.tmk === "set") {      // declared state, with no click (the page does not tell them apart: a face that sets state can do no more than the app lets it)
     if (!d.values || typeof d.values !== "object" || Array.isArray(d.values) || !Number.isInteger(d.n)) return;
@@ -646,6 +656,17 @@ function fromFace(fc, d) {
   } else if (d.tmk === "up" && typeof d.key === "string") {
     // A shortcut of the desktop typed in the frame, seen by the page as if it had been typed outside: only a chord (alt, meta, ctrl or an F key), and the focus is the
     // frame's own (`hasFocus`), so the keys of the app of another window cannot be reached.
+    // The Windows key alone is the exception: Chromium gives a modifier's press no user activation and its release never (crbug 709765), so a lone press typed after the click's few seconds
+    // would be refused and blamed on the app. Its press and the release that follows a forwarded press need only the frame's focus, and are never noted. A face that forges them can open
+    // no more than what `keys.meta` names, which a forged F key opens as well, and only while it holds the frame's focus.
+    if (d.key === "Meta") {
+      const up = d.release === true, was = fc.metaDown;
+      fc.metaDown = !up;
+      if (!inFrame(fc) || (up && !was)) return;
+      document.dispatchEvent(new KeyboardEvent(up ? "keyup" : "keydown", { key: "Meta", metaKey: !up, ctrlKey: !up && d.ctrl === true, altKey: !up && d.alt === true, shiftKey: !up && d.shift === true, code: typeof d.code === "string" ? d.code.slice(0, 16) : "", bubbles: true, cancelable: true }));
+      return;
+    }
+    fc.metaDown = false;
     if (!(d.alt === true || d.meta === true || d.ctrl === true || /^F\d{1,2}$/.test(d.key)) || d.key.length > 12 || !spend(fc)) return;
     document.dispatchEvent(new KeyboardEvent("keydown", { key: d.key, ctrlKey: d.ctrl === true, altKey: d.alt === true, metaKey: d.meta === true, shiftKey: d.shift === true, code: typeof d.code === "string" ? d.code.slice(0, 16) : "", bubbles: true, cancelable: true }));
   }
