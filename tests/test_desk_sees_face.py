@@ -97,6 +97,6 @@ def test_what_a_face_says_that_is_not_a_measure_is_dropped_and_no_brain_hears_of
     page.pump(0.5)
     assert page.eval("window.__posts") == 0 and w.desk.seen("pad")[0] is good      # none of them reached the server
     assert not any("seen" in str(e.get("text", "")) for e in w.ck.events())
-    assert [e for e in page.errors if e and "'webrtc'" not in e] == []      # (what Chromium logs for the frame's CSP: it does not know that directive)
+    assert [e for e in page.errors if e] == []      # (the frame's CSP names no directive Chromium does not know)
     page.eval("document.querySelector('.tmk-app iframe.face').style.width = '300px'")      # a measure of its own still goes through
     assert wait_until(lambda: w.desk.seen("pad")[0] is not good and w.desk.seen("pad")[0]["face"]["w"] <= 300, 5)

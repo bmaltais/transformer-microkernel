@@ -406,7 +406,7 @@ def face_page():
     p = browser.page(1100, 700)
     yield p
     p.pump()
-    errors = [e for e in p.errors if e and "'webrtc'" not in e and "focus-without-user-activation" not in e]      # (what Chromium logs for the frame's `webrtc 'block'`: it does not know that directive; and for a face's script that moves the focus with nobody pressing in it)
+    errors = [e for e in p.errors if e and "focus-without-user-activation" not in e]      # (what Chromium logs for a face's script that moves the focus with nobody pressing in it)
     browser.close()
     shutil.rmtree(root, ignore_errors=True)
     assert errors == [], errors
@@ -1156,6 +1156,18 @@ def test_the_pages_own_error_is_shown_in_the_terminal(live, page):
     page.eval("setTimeout(() => { throw new Error('boom in the page'); }, 0)")      # the top bar's error button is hidden: the Terminal says it
     page.wait(f"{LOG}.includes('boom in the page')", what="the page's own error")
     page.errors.clear()
+
+
+def test_a_turn_that_did_not_finish_cleanly_says_why_in_the_terminal(live, page):
+    w, ui = live
+    desk_page(page, ui)
+    w.ck._emit("input", trust=Trust.KEYBOARD, text="a line")
+    w.ck._emit("error", trust=Trust.KEYBOARD, text="no brain managed it: a: the answer is not JSON")
+    w.ck._emit("done", trust=Trust.KEYBOARD, ok=False, cancelled=False, seconds=0.1)
+    page.wait(f"{LOG}.includes('did not finish cleanly: no brain managed it: a: the answer is not JSON.')", what="the cause of the unclean end")
+    w.ck._emit("input", trust=Trust.KEYBOARD, text="another")      # (a new line starts again: the old cause is not named for it)
+    w.ck._emit("done", trust=Trust.KEYBOARD, ok=False, cancelled=False, seconds=0.1)
+    page.wait(f"{LOG}.includes('did not finish cleanly: nothing said why')", what="no cause")
 
 
 def test_a_window_comes_back_to_its_size_when_the_page_grows_again(live, page):

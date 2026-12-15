@@ -434,16 +434,17 @@ function output(ev: any) {
 	else say("out", text, tail);
 }
 
+let cause = "";      // the last error or status the turn said: what "did not finish cleanly" can name
 function onEvent(ev: any) {
 	switch (ev.type) {
-		case "input": { const [first, ...rest] = folded(String(ev.text)); say("in", `${TERMINAL.prompt} ${first}`, ...rest, ev.attachments?.length ? h("span", { class: "tmk-att", text: `  [${ev.attachments.join(", ")}]` }) : null); } if (!ev.beside) setBusy(true); break;
+		case "input": { const [first, ...rest] = folded(String(ev.text)); say("in", `${TERMINAL.prompt} ${first}`, ...rest, ev.attachments?.length ? h("span", { class: "tmk-att", text: `  [${ev.attachments.join(", ")}]` }) : null); } if (!ev.beside) { setBusy(true); cause = ""; } break;
 		case "output": if (!ev.q) output(ev); break;      // (the question window has the rest of a held answer's text; the log keeps its `ask`)
 		case "say": say("say", `${ev.brain || "brain"}: ${ev.text}`); break;
 		case "ui": if (ready) void card(ev); break;      // (not the replay of what was drawn before this page came)
-		case "status": workText = String(ev.text); paintWorking(); if (!busy || ev.beside) say("note", ev.text); break;
-		case "error": say("err", ev.text); break;
+		case "status": workText = String(ev.text); if (!ev.beside) cause = workText; paintWorking(); if (!busy || ev.beside) say("note", ev.text); break;
+		case "error": say("err", ev.text); if (!ev.beside) cause = String(ev.text); break;
 		case "ask": if (ready) ask(ev); else held = ev.q ? ev : null; break;      // a question that is over by the end of the replay is not shown
-		case "done": if (!ev.beside) setBusy(false); if (ev.cancelled) say("note", WORDS.cancelled); else if (ev.ok === false) say("note", WORDS.unclean); break;
+		case "done": if (!ev.beside) setBusy(false); if (ev.cancelled) say("note", WORDS.cancelled); else if (ev.ok === false) say("note", WORDS.unclean(cause.replace(/\s+/g, " ").slice(0, 200).replace(/[.\s]+$/, ""))); break;
 	}
 }
 
