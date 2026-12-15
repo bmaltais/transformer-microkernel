@@ -866,8 +866,7 @@ class Cockpit:
             self._turn = self._turn_n
             t0, ok, cancelled = time.monotonic(), False, False
             self._context = list(self._recent)[-6:]          # what the prompt shows as "recent turns": before this input
-            self._typed, self._had, self._atts, self._own, self._unfree = None, frozenset(self.runtime.tools()), (), own, {}
-            self._brain = None      # (the brain of this turn is set when one is asked: a line typed after a brain's turn, a request line too, is the person's own, not "brain:last")
+            self._typed, self._had, self._atts, self._own, self._unfree, self._brain = None, frozenset(self.runtime.tools()), (), own, {}, None      # (`_brain`: set when a brain is asked, so a line typed after its turn is the person's, not "brain:last")
             self._exit = 0
             self._see, self._again = False, False
             self._trust, self._ran_low, self._turn_low, self._causes, self._acted = trust, Trust.KEYBOARD, Trust.KEYBOARD, [], False
@@ -1967,11 +1966,8 @@ class Cockpit:
         mine = self._skills_on().get(name)
         if mine is not None and mine.trust >= Trust.KEYBOARD:
             return mine.text, ""
-        try:
-            known = self.skills is not None and (mine is not None or name in self.skills.skills(only_on=False))
-        except Exception:   # noqa: BLE001 - a layer that cannot be read: `_skills_on` gave {} for the same reason, and a prompt of the shipped text beats none
-            return skilllib.shipped()[name].text, f"/skills could not be read: the {name} that ships is used"
-        return skilllib.shipped()[name].text, f"/skills/{name} is {'off' if mine is None else 'not yours'}: the one that ships is used" if known else ""
+        why = f"/skills/{name} is {'off' if mine is None else 'not yours'}: the one that ships is used" if name in self._skills_on(False) else ""      # (a layer that cannot be read gives {}: the shipped text, no note)
+        return skilllib.shipped()[name].text, why
 
     def _system(self, also=()):
         """The system prompt: the skill `core` with its holes filled (the commands, the grown ones, the net, the apps now), then the two sentences of the gate. `also`: names of skills whose
@@ -1982,10 +1978,9 @@ class Cockpit:
         text, why = self._skill_text(skilllib.CORE)
         if self.memory is None:      # (no memory: the line that offers the remember action goes)
             text = "\n".join(ln for ln in text.splitlines() if '"kind":"remember"' not in ln)
-        if why != self._core_note:
-            self._core_note = why
-            if why:
-                self._status(why)
+        was, self._core_note = self._core_note, why
+        if why and why != was:
+            self._status(why)
         holes = {"commands": ", ".join(sorted(self.runtime.commands())), "grown": ", ".join(sorted(self.runtime.tools())) or "none yet", "net": net,
                  "apps": f"Apps now: {', '.join(sorted(self.desktop.ui.apps())) or 'none yet'}." if self.desktop is not None else ""}      # (the apps last: they change, what is before them does not)
         return _HOLE.sub(lambda m: holes[m[1]], text).strip() + "\n" + "".join(f"\nSkill {n}:\n{self._skill_text(n)[0]}\n" for n in also) + GATE_RULES
@@ -2100,11 +2095,11 @@ class Cockpit:
             return []
         return ["Layers of this system, bottom to top:\n" + "\n".join(f"{i.name}: {i.manifest.summary if i.manifest else i.note}" for i in infos)]
 
-    def _skills_on(self):
-        """{name: Skill} of the skills that are on; {} in a bare cockpit. A prompt without skills beats no prompt. The place of the elements in a skill (`complib.MARKER`) is
+    def _skills_on(self, only_on=True):
+        """{name: Skill} of the skills that are on (all of them with `only_on` false); {} in a bare cockpit. A prompt without skills beats no prompt. The place of the elements in a skill (`complib.MARKER`) is
         filled with the elements that are on: the one list of them is the layer's."""
         try:
-            on = self.skills.skills() if self.skills is not None else {}
+            on = self.skills.skills(only_on) if self.skills is not None else {}
             elements = self._elements_on()
             return {n: complib.fill_skill(s, elements) for n, s in on.items()}
         except Exception:   # noqa: BLE001
@@ -2390,11 +2385,9 @@ class Cockpit:
             if not ok:
                 raise ValueError("only your own typed line or click changes it (or what you approve): nothing was changed")
             for root, files in todo.items():
-                if self._os_folders[root].code and (web or not self._typed):
-                    raise ValueError(_CODE_RULE + ": nothing was changed")
-                if self._os_folders[root].code and self._fx is not None and self._fx.writer:      # a grown tool is a brain's code, and it may write anywhere: not even a line the person typed lets it change a skill or an element
-                    raise ValueError(f"a command grown here ran in this line and it may write anywhere, so it does not write {', '.join(sorted(root + '/' + f for f in files))} (an instruction or code for every brain and app): "
-                                     "type the redirect, echo, cp or rm yourself: nothing was changed")
+                grown = getattr(self._fx, "writer", False)      # a grown tool is a brain's code and may write anywhere: not even a line the person typed lets it change a skill or an element
+                if self._os_folders[root].code and (web or not self._typed or grown):
+                    raise ValueError(_CODE_RULE + ": nothing was changed" if not grown or web or not self._typed else f"a command grown here ran in this line and may write anywhere, so it does not write {', '.join(sorted(f'{root}/{f}' for f in files))}: type the redirect, echo, cp or rm yourself: nothing was changed")
                 if web and not approved and root in _LOOK_ROOTS:
                     raise ValueError("the line read web text, and the look and the keys are not changed by it: type the line yourself, or approve it")
                 if web and root == "/sys/ui" and any(t and self.gate.vault.hard_leaks(t) for t in files.values()):

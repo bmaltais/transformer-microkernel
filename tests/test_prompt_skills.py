@@ -101,7 +101,7 @@ def test_a_skills_layer_that_cannot_be_read_leaves_the_shipped_core(ck, monkeypa
     def broken(*a, **k):
         raise RuntimeError("damaged")
     monkeypatch.setattr(ck.skills, "skills", broken)
-    assert system(ck) == shipped and any("/skills could not be read" in t for t in texts(ck, "status"))
+    assert system(ck) == shipped
 
 
 def test_help_prints_the_skill_and_the_edited_one_when_there_is_one(ck):
