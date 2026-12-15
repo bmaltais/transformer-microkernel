@@ -371,6 +371,22 @@ def test_a_long_context_refreshes_the_session(rt, monkeypatch):
     print(f"refresh: {swap:.1f}s, context {before} -> {s['context_tokens']}")
 
 
+def test_a_refresh_and_a_restart_keep_the_order_ls_lists_in(tmp_path, monkeypatch):
+    """A folder lists its files in the order they were made, and the session that replaces it (a refresh, a restart) lists them so too."""
+    lines = "cd /home;touch zz;touch aa;mkdir yy;touch mm;cd yy;touch q;mkdir inner;touch b;touch inner/z;touch inner/c;cd /home"
+    listing = "ls /home;ls /home/yy;ls /home/yy/inner"
+    with Runtime(str(tmp_path)) as r:
+        monkeypatch.setattr(RT, "REFRESH_TOKENS", 10**9)
+        assert r.run(lines)["text"] == ""
+        want = r.run(listing)["text"]
+        assert want == "zz\naa\nyy/\nmm\nq\ninner/\nb\nz\nc\n"
+        monkeypatch.setattr(RT, "REFRESH_TOKENS", 0)
+        assert r.run(listing)["text"] == want and r.stats()["refreshes"] == 1       # the refresh synced and opened the saved state
+        monkeypatch.undo()
+    with Runtime(str(tmp_path)) as again:                                           # a new start on the same state dir
+        assert again.run(listing)["text"] == want
+
+
 def test_a_runaway_turn_stops_before_it_fills_the_memory(rt, monkeypatch):
     monkeypatch.setattr(RT, "HARD_TOKENS", rt._ctx - rt._base_ctx + 200_000)
     monkeypatch.setattr(RT, "REFRESH_TOKENS", 10**9)

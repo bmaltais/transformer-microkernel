@@ -77,7 +77,8 @@ def merge_boot(boot, user):
             p = p.rpartition("/")[0]
         return False
 
-    return UserFS({**{p: e for p, e in boot.entries.items() if not under_file(p)}, **user.entries}, user.cwd)
+    # the boot's own entries first, then the user's in their saved order (a path in both takes its place from the user's index)
+    return UserFS({**{p: e for p, e in boot.entries.items() if p not in user.entries and not under_file(p)}, **user.entries}, user.cwd)
 
 
 def boot_checkpoint_path(model, program, ckpt_dir=None):

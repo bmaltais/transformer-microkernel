@@ -206,9 +206,9 @@ def test_file_and_folder_types_in_readdir_and_mount_order(store):
         fs.set_file(f, b"x")
     v = V.VFS(fs, store)
     k = K(v)
-    assert k.names(0) == [(2, "tmp"), (2, "home"), (2, "a"), (2, "z")]
+    assert k.names(0) == [(2, "tmp"), (2, "home"), (2, "z"), (2, "a")]                      # the order of the entries, after the base folders
     assert [n for _, n in k.names(k.stat("/a")[0])] == ["b", "0"] and v.folders() == ["/a", "/home", "/tmp", "/z", "/a/b", "/home/u"]
-    ids = [k.stat(p)[0] for p in ("/tmp", "/home", "/a", "/z", "/a/b", "/home/u", "/a/0", "/a/b/1", "/home/u/x", "/z/1", "/z/2")]
+    ids = [k.stat(p)[0] for p in ("/tmp", "/home", "/home/u", "/z", "/a", "/a/b", "/z/2", "/a/b/1", "/z/1", "/home/u/x", "/a/0")]
     assert ids == sorted(ids) and v.cwd == k.stat("/home/u")[0] and v.rejected == []
     assert not v.changed and v.snapshot(v.cwd).cwd == "/home/u"
 
@@ -911,6 +911,86 @@ def test_a_memory_that_misbehaves_fails_the_request(store):
 H = bytes(range(32))
 
 
+def _order(v):
+    """Every folder's listing, in the order `ls` shows it: {path: [names]}."""
+    return {p: [n for n, _, _ in v.listing(p)] for p in ["/", *v.folders()]}
+
+
+def _build_in_creation_order(v):
+    """Names that are not in name order, files and folders mixed, a folder made before and after its files, a file moved to another
+    folder, one removed and made again (it goes last), and nested folders."""
+    for p in ("/home/zz", "/home/aa", "/home/mm"):
+        v.write_file(p, b"x")
+    v.write_file("/home/yy/inner/zz", b"1")
+    v.write_file("/home/yy/inner/bb", b"2")
+    v.write_file("/home/yy/aa", b"3")
+    v.write_file("/home/ab", b"4")
+    v.write_file("/home/yy/inner/cc", b"5")
+    v.write_file("/home/aa", b"changed")                                        # an overwrite keeps the place
+    v.remove("/home/mm")
+    v.write_file("/home/mm", b"again")                                          # a new file: last
+
+
+def test_a_mount_lists_in_creation_order_whatever_the_names(store):
+    v = V.VFS(None, store)
+    _build_in_creation_order(v)
+    order = _order(v)
+    assert order["/home"] == ["zz", "aa", "yy", "ab", "mm"] and order["/home/yy"] == ["inner", "aa"]
+    assert order["/home/yy/inner"] == ["zz", "bb", "cc"]
+    again = V.VFS(v.snapshot(), store)                                          # what a refresh and a restart do
+    assert _order(again) == order
+    assert _order(V.VFS(again.snapshot(), store)) == order and again.snapshot().encode() == v.snapshot().encode()
+
+
+def test_a_moved_file_keeps_its_place_through_a_mount(store):
+    k = K(V.VFS(None, store))
+    k.make("/home/x")
+    k.mkdir("/home/b")
+    k.mkdir("/home/a")
+    k.make("/home/a/w")
+    assert k.rename("/home/x", "/home/a/x") == 0                                # x is older than a, so it lists before w
+    order = _order(k.v)
+    assert order["/home"] == ["b", "a"] and order["/home/a"] == ["x", "w"]
+    assert _order(V.VFS(k.v.snapshot(), store)) == order
+
+
+def test_the_order_survives_a_save_and_a_reopen_of_the_state_dir(tmp_path):
+    state = U.StateDir(str(tmp_path / "s"))
+    v = V.VFS(None, state.blobs)
+    _build_in_creation_order(v)
+    order = _order(v)
+    fs = v.snapshot()
+    assert U.save_userfs(state, fs, H) and not U.save_userfs(state, v.snapshot(), H)    # the same state twice: the same bytes
+    loaded, warn = U.load_userfs(U.StateDir(state.path))
+    assert warn is None and list(loaded.entries) == list(fs.entries)
+    assert _order(V.VFS(loaded, state.blobs)) == order
+
+
+def test_a_tag_does_not_depend_on_the_order_of_the_entries():
+    one, two = U.UserFS(), U.UserFS()
+    for p in ("/home/b", "/home/a"):
+        one.set_file(p, b"x")
+    for p in ("/home/a", "/home/b"):
+        two.set_file(p, b"x")
+    assert one == two and one.tag() == two.tag() and one.legacy_tag() == two.legacy_tag() and one.encode() != two.encode()
+    assert one.encode(sort=True) == two.encode(sort=True) == two.encode()
+    assert U.UserFS.decode(one.encode()).encode() == one.encode() and list(U.UserFS.decode(one.encode()).entries) == list(one.entries)
+
+
+def test_a_file_an_earlier_build_saved_in_name_order_still_loads(store):
+    """user-fs.tmk has no order field: an earlier build wrote every item sorted by path (documents among them). Such a file mounts as
+    it reads, and its tag is the one that build gave it."""
+    fs = U.UserFS(cwd="/home")
+    for p in ("/home/b", "/home/a", "/home/c"):
+        fs.set_file(p, b"x")
+    fs.set_dir("/home")
+    fs.docs = {"/ui": b"d"}
+    old = fs.encode(sort=True)
+    loaded = U.UserFS.decode(old)
+    assert loaded == fs and loaded.tag() == fs.tag()
+    assert _order(V.VFS(loaded, store))["/home"] == ["a", "b", "c"]
+
+
 def test_save_and_restart_through_the_state_dir(tmp_path):
     state = U.StateDir(str(tmp_path / "s"))
     v = V.VFS(None, state.blobs)
@@ -934,7 +1014,8 @@ def test_save_and_restart_through_the_state_dir(tmp_path):
     again.blobs.get = real_get
     k2 = K(v2)
     assert v2.cwd == k2.stat("/home/empty")[0] and v2.rejected == [] and not v2.changed
-    assert k2.names(k2.stat("/home")[0])[:3] == [(2, "empty"), (1, "big"), (1, "f000")] and len(k2.names(k2.stat("/home")[0])) == 302
+    names = k2.names(k2.stat("/home")[0])
+    assert names == k.names(k.stat("/home")[0]) and names[:2] == [(1, "f000"), (1, "f001")] and names[-2:] == [(1, "big"), (2, "empty")] and len(names) == 302
     assert k2.get(k2.stat("/home/big")[0], CHUNK - 1, 3 * CHUNK) == big[CHUNK - 1:4 * CHUNK - 1]
     assert k2.get(k2.stat("/tmp/mid")[0], 0, 9000) == mid and v2.read_file("/home/f123") == b"123\n"
     assert v2.snapshot(v2.cwd) == fs and v2.snapshot().cwd == "/" and v2.snapshot(10**9).cwd == "/"

@@ -269,8 +269,9 @@ def _addr(x):
 
 class VFS:
     def __init__(self, root_fs: UserFS | None, blobs: BlobStore, max_bytes=None, max_files=None, on_write=None, on_move=None, read=("/",), write=("/",)):
-        """`root_fs` is the state to mount, in the order the mount makes them (folders by depth then name, then files by name), after the
-        folders the ramfs has at boot; its cwd is `self.cwd` (a node id). max_bytes / max_files: None = no limit (a quota refuses growth only,
+        """`root_fs` is the state to mount, in the order of its entries (a folder lists what it holds in that order: `snapshot` writes the
+        creation order), after the folders the ramfs has at boot; its cwd is `self.cwd` (a node id). max_bytes / max_files: None = no
+        limit (a quota refuses growth only,
         never the host's own work inside `unscoped()`, and a state that is over it when opened loads whole). on_write(path) is called
         before the first change of a path in a turn, on_move(old, new) before a rename changes anything; an exception in either denies
         the op."""
@@ -823,12 +824,12 @@ class VFS:
         return parent
 
     def _mount_fs(self, fs: UserFS):
-        dirs = sorted((p for p, (k, _) in fs.entries.items() if k == K_DIR), key=lambda p: (p.count("/"), p))
-        for p in dirs:
-            if self._split(p) is None or self._mkdirs(p) is None:
-                self.rejected.append(p)
-        for p, content in sorted(fs.files().items()):
+        for p, (kind, content) in fs.entries.items():
             names = self._split(p)
+            if kind == K_DIR:
+                if names is None or self._mkdirs(p) is None:
+                    self.rejected.append(p)
+                continue
             if not names or (not isinstance(content, BigFile) and content.translate(None, FILE_BYTES)):
                 self.rejected.append(p)
                 continue
@@ -943,23 +944,27 @@ class VFS:
         return [(name, child.kind, child.size) for name, child in res.node.names(0)]
 
     def _tree(self):
-        """(path, node) of every memory node under the root, folders before what they hold."""
-        stack = [(self.root, "")]
+        """(path, node) of every memory node under the root, a folder before what it holds, each folder's children in creation order."""
+        stack = [(iter(self.root.names(0)), "")]
         while stack:
-            node, path = stack.pop()
-            for name, child in node.names(0):
+            children, path = stack[-1]
+            for name, child in children:
                 if isinstance(child, (MemDir, MemFile)):
                     yield f"{path}/{name}", child
                     if child.kind == DIR:
-                        stack.append((child, f"{path}/{name}"))
+                        stack.append((iter(child.names(0)), f"{path}/{name}"))
+                        break
+            else:
+                stack.pop()
 
     def folders(self) -> list[str]:
-        """Every folder but the root, by depth then name (the order a mount makes them in)."""
+        """Every folder but the root, by depth then name."""
         return sorted((p for p, n in self._tree() if n.kind == DIR), key=lambda p: (p.count("/"), p))
 
     def snapshot(self, cwd=0) -> UserFS:
-        """The files and folders as a UserFS to save: a file over INLINE_MAX bytes becomes a BigFile (its dirty chunks go to the store
-        first; OSError when the disk refuses), a small one its bytes. `cwd` is a node id (or a node); a removed or unknown one is the root."""
+        """The files and folders as a UserFS to save, in the order `_tree` walks them (a mount makes them again in it, so no listing
+        changes order): a file over INLINE_MAX bytes becomes a BigFile (its dirty chunks go to the store first; OSError when the disk
+        refuses), a small one its bytes. `cwd` is a node id (or a node); a removed or unknown one is the root."""
         fs = UserFS()
         for p, n in self._tree():
             if n.kind == DIR:
