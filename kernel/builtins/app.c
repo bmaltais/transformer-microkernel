@@ -1,7 +1,9 @@
 /* tmk-builtin: app */
 /* app [EVFILE]: one event of one window of an app (tmk/apps.py's Instance, in the kernel). The files, all read-only, are the host's `/app` tree:
- *   /app/ev          four lines: `app NAME`; `call H [ARGS]` (ARGS: one JSON list), `resume H PLACE~STEPS [ARGS]` or `fire K K...` (triggers by their place, an open or every one); `now SECONDS.FRACTION TZ_OFFSET`; `when BITS`
+ *   /app/ev          four lines: `app NAME`; `call H [ARGS]` (ARGS: one JSON list), `cb view.N.KEY ENV` (the callback KEY of block N of the view, its `with` computed over ENV, a JSON object: row, i, id, item, the fields of a form), `resume H PLACE~STEPS [ARGS]`,
+ *                    `fire K K...` (triggers by their place, an open or every one), `title`, `check` or `frame`; `now SECONDS.FRACTION TZ_OFFSET`; `when BITS`
  *   /app/def/on/H    the JSON of handler H: {"args"?: [names], "do": [steps]}
+ *   /app/def/view    the blocks of the view (a template: `=expr` in any value, each/item, show, span, pane markers, the `with` of on_click), /app/def/title: the title
  *   /app/state/VAR, /app/data/NAME   one JSON value per file
  * Output, one JSON object with the keys that have something to say: {"soft": [WHY, ...] (a trigger failed, the event stands), "sets": {VAR: JSON, ...} (the variables the event set), "when": BITS};
  * {"title": JSON} for `title`; {"error": WHY} when the event failed (nothing else is printed, exit 1); nothing when nothing changed, for a `resume` with nothing behind its line, and for a `check` that finds nothing wrong. All of it is built
@@ -31,7 +33,7 @@
 #define ap_hs ((int *)hi(TC_OB_AT + 4096))          /* the handles of a list or an object being read (a stack) */
 #define AP_HS 18000
 #define ap_out hi(TAS_VAL_AT)                         /* the output of the event, built whole before anything is written (the lane never runs tas: its tables are free) */
-#define AP_OUT 80000
+#define AP_OUT 140000
 #define AP_STATE 65536                                /* the bytes of `=VAR JSON` lines at most: the python engine's 64 KB of state (the arena holds no more than a value of about that size) */
 static int ap_top, ap_hp;
 static const char *ap_bad;        /* the first failure */
@@ -1786,6 +1788,155 @@ static int ap_title(void) {                           /* the title of the window
     write(1, ap_out, ap_ol);
     return 0;
 }
+/* ---- the frame: the view as one JSON object, {"blocks": [...], "title": T}, written while it is rendered (the host adds what drawing needs: tmk/apps.py _tidy) */
+static int ap_pk[80], ap_pv[80], ap_pd;                 /* the keys below the block being rendered, for the place of a failure: kind (0 key, 1 index, 2 item[n], 3 a word) and value */
+static void ap_kadd(int kind, int v) { if (ap_pd >= 78) { ap_fail("the view is nested too deeply"); return; } ap_pk[ap_pd] = kind; ap_pv[ap_pd] = v; ap_pd++; }
+static void ap_vloc(int src, const char *more) {        /* the failure of an expression of the view: `view.2 (chart) "rows.item[0].1": why; the expression is ...` (python's `_at`) */
+    int i, k, n;
+    char b[12];
+    if (ap_pd || more) {
+        ap_wc(" \"");
+        for (i = 0; i < ap_pd; i++) {
+            k = ap_pk[i];
+            if (i) ap_wc(".");
+            if (k == 0) ap_wc(AP_S(ap_pv[i])); else if (k == 3) ap_wc((const char *)ap_pv[i]);
+            else { if (k == 2) ap_wc("item["); n = fmt_int(b, ap_pv[i]); b[n] = 0; ap_wc(b); if (k == 2) ap_wc("]"); }
+        }
+        if (more) { if (ap_pd) ap_wc("."); ap_wc(more); }
+        ap_wc("\"");
+    }
+    ap_locate(src);
+}
+static int ap_fx(int v, const char *more) {             /* the expression v of the view computed (its failure says where) */
+    int x;
+    ap_bad = 0;
+    x = ap_run(AP_S(v) + (byte_at(AP_S(v)) == '='));
+    if (ap_bad) ap_vloc(v, more);
+    return x;
+}
+static void ap_rv(int v);
+static void ap_each(int v, int limit) {                 /* {each: =list, item: T}: T once for each of the first `limit` items of the list, which T sees as `it` and `i` */
+    int tpl = ap_member(v, "item", 4), src = ap_member(v, "each", 4), m, k, itn, in, sv = ap_ov, top, et;
+    if (ap_ty(src) == AP_STR) { ap_kadd(3, (int)"each"); src = ap_fx(src, 0); ap_pd--; }
+    ap_oc('[');
+    if (ap_ty(src) == AP_LIST && !ap_bad) {
+        m = AP_N(src) < limit ? AP_N(src) : limit;
+        ap_arg("it", 0); itn = ap_ov; ap_arg("i", 0); in = ap_ov;
+        for (k = 0; k < m && !ap_bad; k++) {
+            top = ap_top; et = ap_envt;
+            AP_W(itn, 2) = AP_L(src)[k]; AP_W(in, 2) = ap_nint(k);
+            if (k) ap_oc(',');
+            ap_kadd(2, k); ap_rv(tpl); ap_pd--;
+            if (ap_envt == et) ap_top = top;                      /* (what the item made is forgotten, unless it read a name first: the file's value is kept in the names) */
+        }
+        ap_ov = sv;
+    }
+    ap_oc(']');
+}
+static void ap_robj(int v, int top) {                   /* a template object: its keys in order (a block of the view: top is its place + 1, `show` is left out and `id` is last) */
+    int n = AP_N(v), i, j, key, val, tree = 0, x;
+    const char *k;
+    ap_member(v, "each", 4);
+    if (ap_has && !top) { ap_each(v, 200); return; }
+    x = ap_member(v, "type", 4);
+    if (ap_has && ap_ty(x) == AP_STR && seq(AP_S(x), "tree")) tree = 1;
+    ap_oc('{');
+    for (i = 0, j = 0; i < n && !ap_bad; i++) {
+        key = AP_L(v)[2 * i]; val = AP_L(v)[2 * i + 1]; k = AP_S(key);
+        if (top && seq(k, "show")) continue;
+        if (j) ap_oc(',');
+        j++;
+        ap_dump(key); ap_oc(':');
+        ap_kadd(0, key);
+        if (seq(k, "on_row") || seq(k, "on_select") || seq(k, "on_open") || seq(k, "submit") || (tree && (seq(k, "on_click") || seq(k, "on_toggle")))) {      /* (a callback that sees a row, an item or the fields: the host keeps its handler, the values are computed when it is acted on) */
+            x = ap_member(val, "on", 2); ap_os("{\"on\":", 6); ap_dump(x); ap_oc('}');
+        } else if (seq(k, "on_click")) {
+            int on = ap_member(val, "on", 2), w = ap_member(val, "with", 4), q;
+            ap_os("{\"on\":", 6); ap_dump(on); ap_os(",\"with\":[", 9);
+            if (ap_has && ap_ty(w) == AP_LIST) {
+                ap_kadd(3, (int)"with");
+                for (q = 0; q < AP_N(w) && !ap_bad; q++) { if (q) ap_oc(','); ap_rv(AP_L(w)[q]); }
+                ap_pd--;
+            }
+            ap_os("]}", 2);
+        } else if (tree && seq(k, "items") && ap_ty(val) == AP_OBJ && (ap_member(val, "each", 4), ap_has)) ap_each(val, 1000);
+        else ap_rv(val);
+        ap_pd--;
+    }
+    if (top) { char b[12]; ap_os(j ? ",\"id\":" : "\"id\":", j ? 6 : 5); ap_os(b, fmt_int(b, top - 1)); }
+    ap_oc('}');
+}
+static void ap_rv(int v) {                              /* a value of the template, as it is shown: an expression computed, a list and an object rendered in place */
+    int t = ap_ty(v), i, x;
+    if (ap_bad) return;
+    if (t == AP_STR && ap_isx(v)) { x = ap_fx(v, 0); if (!ap_bad) ap_dump(x); }
+    else if (t == AP_LIST) {
+        ap_oc('[');
+        for (i = 0; i < AP_N(v) && !ap_bad; i++) { if (i) ap_oc(','); ap_kadd(1, i); ap_rv(AP_L(v)[i]); ap_pd--; }
+        ap_oc(']');
+    } else if (t == AP_OBJ) ap_robj(v, 0);
+    else ap_dump(v);
+}
+static int ap_frame(void) {                             /* the frame of the window: every block that is in sight, then the title */
+    int view = ap_file("/app/def/", "view"), tpl, ty, i, n = ap_found && ap_ty(view) == AP_LIST ? AP_N(view) : 0, closed = 0, off, sh, first = 1;
+    char b[12];
+    ap_obeg(AP_OUT);
+    ap_ofm = "this frame is too big";
+    ap_os("{\"blocks\":[", 11);
+    for (i = 0; i < n && !ap_bad; i++) {
+        tpl = AP_L(view)[i];
+        ap_pd = 0; ap_loc = 0;
+        ty = ap_member(tpl, "type", 4);
+        ap_wl = 0; ap_wc("view."); b[fmt_int(b, i)] = 0; ap_wc(b); ap_wc(" ("); if (ap_ty(ty) == AP_STR) ap_wc(AP_S(ty)); ap_wc(")");
+        sh = ap_member(tpl, "show", 4);
+        sh = ap_has ? sh : -1;
+        if (ap_ty(ty) == AP_STR && seq(AP_S(ty), "pane")) {            /* a marker: a shut one hides the blocks behind it, up to the next marker (they are not computed) */
+            off = 0;
+            if (sh >= 0) { off = ap_fx(sh, "show"); off = !ap_bad && !ap_truth(off); }
+            closed = off;
+        } else {
+            off = closed;
+            if (!off && sh >= 0) { off = ap_fx(sh, "show"); off = !ap_bad && !ap_truth(off); }
+        }
+        if (ap_bad || off) continue;
+        if (!first) ap_oc(',');
+        first = 0;
+        ap_robj(tpl, i + 1);
+    }
+    ap_pd = 0; ap_loc = 0; ap_wl = 0; ap_wc("the title");
+    ap_os("],\"title\":", 10);
+    view = ap_file("/app/def/", "title");
+    if (!ap_found && !ap_bad) { ap_mb("this app has no title"); ap_failm(); }
+    ap_rv(view);
+    ap_oc('}');
+    if (ap_bad) return ap_fails("");
+    ap_oend();
+    write(1, ap_out, ap_ol);
+    return 0;
+}
+static int ap_cb(const char *path, int env) {           /* a callback of the view (a table's row, a tree's item, a form's submit) by its place, view.N.KEY: the values of its `with` over the names of env, then its handler */
+    int view = ap_file("/app/def/", "view"), n = 0, cb, on, w, i, base = ap_hp, v = 0;
+    const char *k = path + 5;
+    ap_wl = 0; ap_wc("the callback "); ap_wc(path);
+    if (!ap_found || ap_ty(view) != AP_LIST || ap_ty(env) != AP_OBJ || path[0] != 'v') { ap_mb("this callback is not in the view"); ap_failm(); return 2; }
+    while (*k >= '0' && *k <= '9' && n < 1000) { n = (n << 3) + (n << 1) + *k - '0'; k++; }
+    cb = n < AP_N(view) && *k == '.' ? ap_member(AP_L(view)[n], k + 1, slen(k + 1)) : 0;
+    if (!ap_has || ap_ty(cb) != AP_OBJ) { ap_mb("this callback is not in the view"); ap_failm(); return 2; }
+    on = ap_member(cb, "on", 2);
+    if (ap_ty(on) != AP_STR) { ap_mb("this callback names no handler to run"); ap_failm(); return 2; }
+    for (i = 0; i < AP_N(env); i++) ap_arg(AP_S(AP_L(env)[2 * i]), AP_L(env)[2 * i + 1]);
+    w = ap_member(cb, "with", 4);
+    if (ap_has && ap_ty(w) == AP_LIST) {
+        for (i = 0; i < AP_N(w) && !ap_bad; i++) {
+            int x = ap_evalv(AP_L(w)[i]);
+            if (ap_bad) { ap_wl = 0; ap_wc("the `with` of "); ap_wc(path); ap_locate(AP_L(w)[i]); return 2; }
+            ap_ph(x);
+        }
+        v = ap_mklist(base, ap_hp - base);
+    }
+    ap_hp = base;
+    return ap_handler(AP_S(on), v, 0);
+}
 static int ap_checks(void) {                          /* /app/check: [[expression, [names]], ...]: each is only read, nothing is computed. `! N: why` for the first that is not one */
     int v = ap_file("/app/", "check"), i, x;
     if (!ap_found || ap_bad || ap_ty(v) != AP_LIST) { ap_mb("a list of [expression, names] is needed"); ap_failm(); return ap_fails(""); }
@@ -1807,7 +1958,7 @@ static int ap_fi[8];
 static int cmd_app(void) {
     const char *l, *e;
     char w[32], nm[32], path[32];
-    int n, v, ok, fd, fire, nfire;
+    int n, v, ok, fd, fire, nfire, cbk;
     n = ap_rd(argc > 1 ? argv[1] : "/app/ev");
     if (n < 0) { puts_fd(2, "app: runs in the app engine only\n"); return 2; }
     ap_top = 16; ap_hp = 0; ap_bad = 0; ap_env = 0; ap_loc = 0; ap_nstep = 0; ap_ev = 1; ap_tz = 0; ap_jr = 0; ap_ov = 0; ap_rl = 0; ap_ne = 0; ap_args = 0; ap_chk = 0; ap_ol = 0; ap_ns = 0; ap_n0 = 0; ap_intr = 0; ap_strict = 0; ap_dclr = 0; ap_ofm = "a value is too big";
@@ -1818,11 +1969,13 @@ static int cmd_app(void) {
     ap_line(&l, w, 32);                                  /* the event */
     ok = seq(w, "call") || seq(w, "resume");
     fire = seq(w, "fire");
-    if (!ok && !fire && !seq(w, "title") && !seq(w, "check")) { err("app", "bad event line", 0); return 2; }
+    cbk = seq(w, "cb");
+    if (!ok && !fire && !cbk && !seq(w, "title") && !seq(w, "check") && !seq(w, "frame")) { err("app", "bad event line", 0); return 2; }
     ap_hn[0] = 0; path[0] = 0;
     for (n = 0; fire && n < 8 && ap_line(&l, nm, 32); n++) ap_fi[n] = nm[0] - '0';      /* `fire K K...`: triggers by their place in /app/def/triggers (an open or every), in order */
     nfire = n;
     if (ok) ap_line(&l, ap_hn, 32);
+    if (cbk) ap_line(&l, path, 32);                      /* cb view.N.KEY ENV */
     if (ok && w[0] == 'r') {                             /* a resume: where it goes on, and the steps the event had used (PLACE~USED) */
         ap_line(&l, path, 32);
         for (n = 0; path[n] && path[n] != '~'; n++) ;
@@ -1831,7 +1984,7 @@ static int cmd_app(void) {
         for (n++; path[n] >= '0' && path[n] <= '9' && ap_n0 < 100; n++) ap_n0 = (ap_n0 << 3) + (ap_n0 << 1) + path[n] - '0';
     }
     while (*l == ' ') l++;
-    if (*l == '[') {
+    if (*l == '[' || (cbk && *l == '{')) {
         e = l;
         while (*e && *e != '\n') e++;
         { char sv = *e; *(char *)e = 0; ap_args = ap_json(l, e - l); *(char *)e = sv; }      /* (the scan ends at the NUL, not at the length) */
@@ -1848,13 +2001,15 @@ static int cmd_app(void) {
     ap_envset("now", ap_now ? ap_now : ap_nnew(0));
     if (seq(w, "title")) return ap_title();
     if (seq(w, "check")) return ap_checks();
+    if (seq(w, "frame")) return ap_frame();
     if (fire) {
         v = ap_file("/app/def/", "triggers");
         for (n = 0; n < nfire; n++) if (ap_found && ap_ty(v) == AP_LIST && ap_fi[n] >= 0 && ap_fi[n] < AP_N(v)) ap_runtrig(AP_L(v)[ap_fi[n]]);
         ok = 1;
-    } else ok = ap_handler(ap_hn, ap_args, path);
+    } else if (cbk) ok = ap_cb(path, ap_args);
+    else ok = ap_handler(ap_hn, ap_args, path);
     if (ok == 2) return ap_fails("");
-    if (ok == 1 && path[0] && ap_nstep == ap_n0) return 0;   /* nothing came behind the line that ran: nothing happens */
+    if (ok == 1 && !cbk && path[0] && ap_nstep == ap_n0) return 0;   /* nothing came behind the line that ran: nothing happens */
     ap_now_b[0] = 0;
     ap_whens();
     ap_print();                                          /* the whole output is built before anything is written: a failure here has made no request */
