@@ -104,8 +104,7 @@ def walk(name, defn, data=None):
     handlers = {h: len(d.get("args", [])) for h, d in defn.get("on", {}).items()}
     for r in range(ROUNDS):
         for act in A._actions(p.py.frame(), defn):
-            rev = p.py.frame()["rev"]
-            p.drive(f"round {r} act {act}", lambda i, act=act: i.event(i.frame()["rev"] if i is not p.py else rev, **act))
+            p.drive(f"round {r} act {act}", lambda i, act=act: i.event(i.frame()["rev"], **act))
         for h, n in handlers.items():
             if h in ("tick", "start", "resized", "ready"):
                 continue

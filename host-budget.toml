@@ -4,7 +4,7 @@
 # services. A change that grows the host past `lines` fails the fast suite.
 
 # Total lines of every tmk/**/*.py (newline-terminated lines, as `wc -l` counts them).
-lines = 39310
+lines = 39777
 
 # Ratchet: the test also fails when the count is more than this far under `lines`, so freed room
 # is not spent quietly. Lower `lines` in the same PR that removes host code.
@@ -68,6 +68,7 @@ why = "request lines (steps 5 and 6): the OS asks the host in the file /sys/req,
 [files]
 "tmk/__init__.py" = "engine"
 "tmk/actions.py" = "moving:5"
+"tmk/applane.py" = "engine"
 "tmk/apps.py" = "moving:7"
 "tmk/appspec.py" = "moving:7"
 "tmk/assoc.py" = "moving:9"
@@ -148,3 +149,10 @@ why = "request lines (steps 5 and 6): the OS asks the host in the file /sys/req,
 "tmk/vfs.py" = "files"
 "tmk/webui.py" = "draw"
 "tmk/window.py" = "draw"
+
+[[raise]]
+date = "2026-12-15"
+pr = 0
+by = 467
+service = "engine"
+why = "step 7a: apps' events run in the kernel (the `app` builtin), so the host gains the lane that owns its engine (applane.py, 251: one thread, the snapshot mount of /app, the request box), the facade that turns an event into a snapshot and its lines into effects (apps.py KernelInstance, about 130), the fetch served by the brain service, Desktop.reread, and the request keys; 7c deletes the Python interpreter (-1,250)"

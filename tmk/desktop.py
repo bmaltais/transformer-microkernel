@@ -81,8 +81,8 @@ import time
 from dataclasses import replace
 from typing import NamedTuple
 
-from . import apps as A
 from . import applane, face, uifiles
+from . import apps as A
 from .appspec import WAIT_MAX, Cant
 from .brainservice import Request
 from .cockpit import DRAW_WAIT, Busy
@@ -1259,7 +1259,11 @@ class Desktop:
         """A request of the window to the brain service. A newer one with the same `into` replaces the one still out (a late "Paris" must not cover "Rome"; a
         request with `reply` alone replaces nothing) and an unattended one equal to one still out is not made again. What is out for an epoch that is gone
         is dropped here too. The answer comes back to `_delivered` on a worker thread."""
-        inst, rec, full = w.inst, _Out(fx), False
+        inst, rec = w.inst, _Out(fx)
+        with self._rlock:
+            full = fx.kind == "fetch" and sum(o.fx.kind == "fetch" and inst.live(o.fx.epoch) and not (fx.into and o.fx.into == fx.into) for o in w.out) >= FETCHES_MAX      # (one that replaces another is not one more)
+        if full:
+            return self._after(w, inst.refused(fx, f"at most {FETCHES_MAX} fetches of a window are out at once", fx.trust), hand=True)
         with self._rlock:
             if self._named(w.name) is not w or not inst.live(fx.epoch):      # closed, replaced or forgotten since the effect was made: it must not replace a newer request
                 return

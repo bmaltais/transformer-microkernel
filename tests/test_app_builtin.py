@@ -719,10 +719,10 @@ def test_a_resume_goes_on_with_the_steps_that_are_left_of_the_50():
 def test_fire_runs_the_triggers_named_by_place_with_their_with_values_and_a_failing_one_stands_alone():
     on = {"a": {"args": ["x"], "do": [{"set": {"n": "=n + x"}}]}, "b": {"do": [{"set": {"n": "=n / 0"}}]}, "c": {"do": [{"set": {"m": "=n * 10"}}]}}
     trig = [{"at": "open", "on": "a", "with": ["=n + 1"]}, {"every": "5m", "on": "b"}, {"at": "open", "on": "c"}, {"when": "=n > 5", "on": "a", "with": [100]}]
-    out, status, req = go(on, {"n": 1, "m": 0}, triggers=trig, ev="fire 0 1 2", when="0")
+    out, status, _ = go(on, {"n": 1, "m": 0}, triggers=trig, ev="fire 0 1 2", when="0")
     assert status == 0
     assert out[0].startswith("? ") and "step 1" in out[0] and out[1:] == ["=n 3", "=m 30", "when 0000"], out      # b failed alone; a ran, c saw its result
-    out, status, req = go(on, {"n": 5, "m": 0}, triggers=trig, ev="fire 0", when="0000")
+    out, status, _ = go(on, {"n": 5, "m": 0}, triggers=trig, ev="fire 0", when="0000")
     assert status == 0 and out == ["=n 111", "when 0001"], out      # (6 more, then the when that the fire made true runs in the same event: 100 more)
     assert go(on, {"n": 1}, triggers=trig, ev="fire 9", when="0")[:2] == (["when 0000"], 0)                                         # (no such trigger: nothing)
 
@@ -736,5 +736,5 @@ def test_an_object_with_many_keys_is_read_in_linear_time_and_a_repeated_key_keep
 def test_a_request_of_a_trigger_says_so_for_the_host_that_judges_it_by_who_asked():
     ask = {"ask": "q", "into": "seen"}
     d = triggered({"when": "=n >= 2", "on": "one"}, on={"one": {"do": [ask, {"close": True}]}, "tick": {"do": [{"set": {"n": "=n + 1"}}, ask]}})
-    out, status, req = fire(d, state={"seen": ""})
+    _, status, req = fire(d, state={"seen": ""})
     assert status == 0 and req == [("@ask", {"text": "q", "into": "seen"}), ("@ask", {"text": "q", "into": "seen", "trigger": True}), ("@close", {"trigger": True})]
