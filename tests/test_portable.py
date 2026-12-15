@@ -118,3 +118,13 @@ def test_engine_counts_beyond_32_bits_clamp(tmp_path):
     p = subprocess.run([ENGINE, KERNEL_BIN, "--max-gen", "99999999999", "--timeout-ms", "99999999999", tok, out], capture_output=True, text=True, check=False)
     assert p.returncode == 0, p.stderr
     assert '"halted": true' in p.stdout
+
+
+@needs_engine
+def test_a_session_opens_with_the_standard_library_only(tmp_path):
+    """scripts/portable_check.py runs on Windows and macOS with no packages installed: a live session with a state dir must need none."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    code = ("import sys; sys.modules['numpy'] = None; from tmk.shell import LiveShell; "
+            "sh = LiveShell(checkpoint='', state_dir=sys.argv[1]); print(sh.run('cat /etc/model')['stdout']); sh.close()")
+    r = subprocess.run([sys.executable, "-c", code, str(tmp_path)], cwd=root, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0 and "sonnet" in r.stdout, r.stderr[-2000:]
