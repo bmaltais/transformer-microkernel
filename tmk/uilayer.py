@@ -196,7 +196,7 @@ class UILayer(LiveLayer):
                 continue
             _refuse(f"app {n} is refused", validate, e["def"])
             if not proven and (problems := _refuse(f"app {n} is refused", trial, e["def"])):
-                raise UILayerError(f"app {n} is refused: its trial failed ({one_line(problems[0], 120)})")
+                raise UILayerError(f"app {n} is refused: its trial failed ({one_line(problems[0], 300)})")
 
     # ---- reading ---------------------------------------------------------------------------------------------------------------
     def apps(self):

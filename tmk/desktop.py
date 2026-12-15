@@ -283,7 +283,7 @@ class Desktop:
         self._rlock, self._blk, self._bseq = threading.Lock(), threading.Lock(), 0      # the requests of the windows; the busy messages and their number
         self._wins, self._n, self._subs, self._pop, self._closed, self._gen = {}, 0, [], set(), False, 0
         self._metrics = None
-        self.sources = sources or Sources({"tmk.telemetry": cockpit.telemetry, "tmk.stats": lambda: self._stats()}, monotonic)
+        self.sources = sources or Sources({"tmk.telemetry": cockpit.telemetry, "tmk.stats": lambda: self._stats(), "tmk.brains": cockpit.gate.tokens.snapshot}, monotonic)
         self.notes = []
         self._seen = (ui.generation, style.generation)
         self._known = {n: e.definition for n, e in ui.apps().items()}      # app -> its definition at the last sync

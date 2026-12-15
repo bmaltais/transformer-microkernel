@@ -172,13 +172,28 @@ def _tell(on_event, kind, text):
             on_event(kind, text)
 
 
+def _num(v):
+    """A finite number that is not negative (never a bool), else None: the figures a brain reports are data from outside."""
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0 else None
+
+
 def _usage_text(tokens_in, tokens_out, cost=None) -> str:
     """"3,912 in, 812 out, $0.012" from the figures a brain reported (anything that is not a number is left out), or ''."""
-    num = lambda v: v if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0 else None
-    parts = [f"{int(n):,} {what}" for n, what in ((num(tokens_in), "in"), (num(tokens_out), "out")) if n is not None]
-    if (c := num(cost)) is not None:
+    parts = [f"{int(n):,} {what}" for n, what in ((_num(tokens_in), "in"), (_num(tokens_out), "out")) if n is not None]
+    if (c := _num(cost)) is not None:
         parts.append(f"${c:.4f}" if c < 0.01 else f"${c:.3f}")
     return ", ".join(parts)
+
+
+def _tell_figures(on_event, tokens_in, tokens_out, cost=None):
+    """What a call used, told to the sink twice: the phrase for the trace (kind "usage") and the NUMBERS for `Gate.ask` to count
+    (kind "tokens", text `(input, output, cost)`, each None when the brain did not say; `tmk/tokenuse.py`). Every figure comes from the transport,
+    never from the phrase. Anything that is not a number is left out of both; the brain log ignores the second kind."""
+    tokens_in, tokens_out, cost = _num(tokens_in), _num(tokens_out), _num(cost)
+    _tell(on_event, "usage", _usage_text(tokens_in, tokens_out, cost))
+    if on_event is not None and (tokens_in is not None or tokens_out is not None):
+        with contextlib.suppress(Exception):    # the call is not the sink's business
+            on_event("tokens", (tokens_in, tokens_out, cost))
 
 
 def _safely(fn, arg):
@@ -371,11 +386,17 @@ class _Stream:
                     _tell(self.on_event, block["type"], block.get("text") or block.get("thinking"))
 
 
-def _tell_usage(on_event, result):
-    """What the `result` event says was used, as a phrase for the sink."""
+def _tell_usage(on_event, result, spent=0.0):
+    """What the `result` event of a claude call says was used (input counts what was read from the cache too), told to the sink; returns the call's
+    `total_cost_usd` (None when it gives none). That total is the sum since the process started: `spent` is what it was after the call before, and
+    the cost told is the difference."""
     usage = result.get("usage")
     usage = usage if isinstance(usage, dict) else {}
-    _tell(on_event, "usage", _usage_text(usage.get("input_tokens"), usage.get("output_tokens"), result.get("total_cost_usd")))
+    read = [_num(usage.get(k)) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")]
+    tokens_in = sum(n for n in read if n is not None) if any(n is not None for n in read) else None
+    total = _num(result.get("total_cost_usd"))
+    _tell_figures(on_event, tokens_in, usage.get("output_tokens"), None if total is None else max(total - spent, 0.0))
+    return total
 
 
 class _Live:
@@ -385,6 +406,7 @@ class _Live:
 
     def __init__(self, cmd, who):
         self.who, self.closed, self._lock = who, False, threading.Lock()
+        self.spent = 0.0        # `total_cost_usd` after the last call: the sum since the process started
         self.dir, self.err = tempfile.mkdtemp(prefix="tmk-brain-"), tempfile.TemporaryFile()   # noqa: SIM115 - closed by close()
         try:
             self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.err, cwd=self.dir, **group_kwargs())
@@ -448,7 +470,8 @@ class _Live:
             if stream is not None:
                 stream.event(ev)
             if ev is not None and ev.get("type") == "result":
-                _tell_usage(on_event, ev)
+                total = _tell_usage(on_event, ev, self.spent)
+                self.spent = self.spent if total is None else total
                 return ev
 
     def _ended(self):
@@ -611,7 +634,7 @@ class _SSE:
             self.error = str(err.get("message") if isinstance(err, dict) else err)
         usage = ev.get("usage")
         if isinstance(usage, dict):
-            _tell(self.on_event, "usage", _usage_text(usage.get("prompt_tokens"), usage.get("completion_tokens")))
+            _tell_figures(self.on_event, usage.get("prompt_tokens"), usage.get("completion_tokens"))
         choices = ev.get("choices")
         for choice in choices if isinstance(choices, list) else ():
             if not isinstance(choice, dict):

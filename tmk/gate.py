@@ -46,6 +46,7 @@ from .security import (
     allowed,
     without_paging,
 )
+from .tokenuse import TokenUse
 
 DOC_LABELS = "/sys/doc-provenance.json"
 WITHHELD = "[withheld: too many distinct secrets in this session]"
@@ -145,6 +146,7 @@ class Gate:
         self.net_allow = tuple(net_allow)
         self.windows = None      # the cockpit's `path -> (lowest trust of the windows a read of it shows, the name of that window)`
         self.brainlog = BrainLog()  # what the last calls were asked and answered, for `:trace` (tmk/brainlog.py): memory only, scrubbed
+        self.tokens = TokenUse()    # the figures of the calls (tmk/tokenuse.py): the data of the app source `tmk.brains`
         self._seen = threading.local()
 
     @property
@@ -243,9 +245,20 @@ class Gate:
             log.refused(who, label, turn, str(e))
             raise
         target, call = conversation or brain, log.open(who, label, turn, text)
-        sink = {"on_event": lambda kind, piece: log.event(call, kind, piece)} if getattr(target, "streams", False) else {}
+        figures = []        # what the transport reported (the last report counts: a stream may repeat it); counted once, when the call ends
+
+        def watch(kind, piece):
+            if kind == "tokens":
+                figures[:] = [piece]
+            else:
+                log.event(call, kind, piece)
+        sink = {"on_event": watch} if getattr(target, "streams", False) else {}
         try:
-            raw = target.ask(system, text, files, cancel=cancel, **sink)
+            try:
+                raw = target.ask(system, text, files, cancel=cancel, **sink)
+            finally:
+                if figures:
+                    self.tokens.add(who, *figures[0])
             try:
                 value = parse(raw)
                 reply = isinstance(value, Reply)
