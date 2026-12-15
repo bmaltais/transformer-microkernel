@@ -23,5 +23,5 @@
 .tmk-stop { padding: 2px 10px; }
 .tmk-working[hidden], .tmk-stop[hidden] { display: none; }
 /* Their top bar's Control Center and error button open the machine's panels (kernel, power, Linux apps), and the corner button shows the machine's resources: tmk has none. */
-#tb-status, #tb-errors, #desk-res-toggle { display: none; }
+#topbar .tb-right, #desk-res-toggle { display: none; }      /* (the whole group: its plate stayed as a small dark bar) */
 .tmk-l a { color: var(--color-accent); }

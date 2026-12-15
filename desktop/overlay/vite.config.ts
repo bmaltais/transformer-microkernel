@@ -50,6 +50,7 @@ const EDITS: Record<string, [from: string | RegExp, to: string, why: string][]> 
 	"appwindows.ts": [["const BY_ID = new Map(APPS.map((a) => [a.id, a]));", "const BY_ID = { get: (id: string) => APPS.find((a) => a.id === id) };", "the app table"]],
 	// The wallpaper of a first visit is a built-in one, not a random photo from another host (the content policy would not let it ask).
 	"desktop.ts": [
+		["radial-gradient(120% 90% at 15% 0%, #1d2c52 0%, #0a1328 45%, #03050b 100%)", "radial-gradient(50% 60% at 78% 18%, #d9714c, transparent), radial-gradient(60% 70% at 15% 12%, #3560e0, transparent), radial-gradient(60% 60% at 25% 95%, #a336d6, transparent), radial-gradient(60% 70% at 90% 90%, #129a8e, transparent), #0b1030", "a wallpaper with colour, for the glass to show"],
 		['wallpaper: { kind: "random" }, dim', 'wallpaper: { kind: "preset", id: "midnight" }, dim', "the default wallpaper"],
 		['let wallpaper: Wallpaper = { kind: "random" };', 'let wallpaper: Wallpaper = { kind: "preset", id: "midnight" };', "the wallpaper of a profile without one"],
 		['"https://picsum.photos"', '"/desk/no-photos"', "the photo wallpaper"]],

@@ -1,0 +1,50 @@
+/* The look of tmk's desktop: glass, as a modern Mac (the owner's word, 2026-12-14). Only their colours, sizes and surfaces are changed here; what the Dock and the
+   windows do (magnify, dots, menus, hide, fly into a tile) is theirs. A window blurs what is behind it once, and everything in it lays lighter glass on that. */
+:root {
+	--dock-h: 78px; --dock-tile: 52px;
+	--glass-bg: rgb(60 62 78 / 34%); --glass-blur: blur(34px) saturate(1.9);
+	--wm-glass: rgb(24 25 33 / 62%); --wm-blur: blur(40px) saturate(1.8) brightness(.5);
+	--wm-border: rgb(255 255 255 / 14%); --wm-border-focus: rgb(255 255 255 / 24%);
+	--wm-title-bg: transparent; --wm-title-bg-focus: transparent; --wm-title-line: transparent;
+	--wm-shadow: inset 0 1px 0 rgb(255 255 255 / 16%), 0 0 0 .5px rgb(0 0 0 / 40%), 0 14px 40px rgb(0 0 0 / 32%);
+	--wm-shadow-focus: inset 0 1px 0 rgb(255 255 255 / 28%), 0 0 0 .5px rgb(0 0 0 / 45%), 0 26px 70px rgb(0 0 0 / 48%);
+	--tile-edge: inset 0 1px 0 rgb(255 255 255 / 42%), inset 0 0 0 .5px rgb(255 255 255 / 22%), inset 0 -8px 14px rgb(0 0 0 / 14%), 0 3px 8px rgb(0 0 0 / 34%);
+}
+:root[data-theme="light"] {
+	--glass-bg: rgb(255 255 255 / 36%); --wm-glass: rgb(255 255 255 / 73%); --wm-blur: blur(40px) saturate(1.8) brightness(1.12);
+	--wm-border: rgb(255 255 255 / 55%); --wm-border-focus: rgb(255 255 255 / 75%);
+	--wm-title-bg: transparent; --wm-title-bg-focus: transparent; --wm-title-line: transparent;
+	--wm-shadow: inset 0 1px 0 #fff, 0 0 0 .5px rgb(0 0 0 / 14%), 0 14px 40px rgb(0 0 0 / 16%);
+	--wm-shadow-focus: inset 0 1px 0 #fff, 0 0 0 .5px rgb(0 0 0 / 18%), 0 26px 70px rgb(0 0 0 / 28%);
+}
+/* windows */
+#app:not(.compact) .wm-win:not([data-max]) { border-radius: 18px; }
+.wm-win:not([data-frame="none"]) { background: var(--wm-glass); -webkit-backdrop-filter: var(--wm-blur); backdrop-filter: var(--wm-blur); }
+.wm-win .wm-title, .wm-win[data-focused] .wm-title { background: none; }
+.wm-win:not([data-frame="none"]) > .wm-body { background: none; border-radius: 0 0 17px 17px; }
+.wm-win[data-max] > .wm-body { border-radius: 0; }
+/* tmk's blocks in a window: lighter glass on the window's */
+:root[data-theme="dark"] .tmk-host { --bg: transparent; --panel: rgb(255 255 255 / 7%); --chip: rgb(255 255 255 / 12%); --line: rgb(255 255 255 / 12%); --dim: #c3c4cf; }
+:root[data-theme="light"] .tmk-host { --bg: transparent; --on-accent: #fff; --panel: rgb(255 255 255 / 50%); --chip: rgb(0 0 0 / 7%); --line: rgb(0 0 0 / 10%); --dim: #46464e; }
+.tmk-host :is(button, input, select, textarea) { border-radius: 11px; }
+.tmk-host :is(.display, .tablewrap) { border-radius: 14px; }
+.tmk-host .buttons > button { box-shadow: inset 0 1px 0 rgb(255 255 255 / 14%); border-color: transparent; }
+/* the Dock: a bar of light glass, each app a full coloured tile with round corners */
+.dock-pill { padding: 8px 9px 2px; border-radius: 24px; gap: 7px; }
+.dock-apps { gap: 7px; }
+.dock-face, .dock-tile:hover .dock-face, .dock-tile[aria-pressed="true"] .dock-face, .dock-tile[aria-expanded="true"] .dock-face {
+	border: 0; border-radius: 14px; background: linear-gradient(#8d93a6, #565b6c); box-shadow: var(--tile-edge); color: #fff; }
+.dock-tile:hover .dock-face { filter: brightness(1.07); }
+.dock-tile[aria-pressed="true"] .dock-face { filter: none; }
+.dock-disc { width: 100%; height: 100%; border-radius: inherit; box-shadow: var(--tile-edge); }
+.dock-face svg { width: 56%; height: 56%; filter: drop-shadow(0 1px 1.5px rgb(0 0 0 / 35%)); }
+.dock-sep { height: calc(var(--dock-tile) - 16px); margin-top: 8px; box-shadow: none; background: rgb(255 255 255 / 26%); }
+:root[data-theme="light"] .dock-sep { background: rgb(0 0 0 / 16%); }
+:root[data-theme="light"] .dock-disc { color: #fff; }
+#app.compact { --dock-h: 52px; --dock-tile: 38px; }
+#app.compact .dock-face { border-radius: 11px; }
+/* a person who asks their system for less transparency or more contrast gets solid surfaces */
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+	:root { --wm-glass: #1b1c21; --wm-blur: none; --glass-bg: #2a2b32; --glass-blur: none; }
+	:root[data-theme="light"] { --wm-glass: #f4f4f7; --glass-bg: #e6e6ec; }
+}

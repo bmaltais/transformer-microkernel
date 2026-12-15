@@ -9,6 +9,7 @@ import { createUi } from "@unk/ui.ts";
 import { ui$ } from "@unk/store.ts";
 import "@tmk/style.css";
 import "@own/tmk.css";
+import "@own/glass.css";
 import { wm } from "@unk/wm.ts";
 import { openConsole, stream, sync } from "@own/bridge.ts";
 import "@unk/apps/index.ts";
