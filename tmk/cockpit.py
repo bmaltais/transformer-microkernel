@@ -593,9 +593,14 @@ class Cockpit:
         self._status(f"{brain} is working… step {step}" + (f": {what}" if what else ""), working=True, brain=brain, step=step)
 
     # ---- turns ----------------------------------------------------------------------------------------------------------
-    def submit(self, line, attachments=(), ask=None):
-        """A line the user typed or pasted. A text with a line end is not one command line: `_multi_line`. `ask`: the number of the `ask` event whose window this
-        line answers (the user's own click or key in a frontend): it does nothing when that question is not the one that waits now. Nothing else sends it."""
+    def submit(self, line, attachments=(), ask=None, window=None):
+        """A line the user typed or pasted. A text with a line end is not one command line: `_multi_line`. Two numbers of a question say what the frontend shows
+        (only the user's own click or key sends either; nothing else does):
+        `window`: this line is the answer of the security window of the `ask` event with that number. It does nothing, and says so, unless that question is the
+        one that waits now, whatever the words are (a window that outlived its question never runs as a typed line).
+        `ask`: this line was typed while the frontend showed that question (0 = none shown; None = the caller has no notion of one). A line that decides a question
+        (`:approve`, `:no`, or the word that answers a question about a host) does nothing, and says so, when that question is not the one that waits now: the server
+        alone judges what decides, so a frontend sends `ask` with every typed line and an ordinary line is never refused for it."""
         atts = tuple(attachments)
         line = _plain(line)
         if len(line) > composer.MAX_TEXT:
@@ -604,8 +609,20 @@ class Cockpit:
         q = self._net_q
         # one exact word, no attachment, the next line only
         answer = (q, q.answer(line)) if q is not None and not atts and q.answer(line) else None
+        decides = approving or answer is not None or line.strip() == ":no"
+        guard = self._same_question(window, True) if window is not None else self._same_question(ask) if decides and ask is not None else None
         return self._turn_of(line, [a.name for a in atts], lambda: self._line(line, atts), remember=line, trust=Trust.KEYBOARD, approving=approving,
-                             answer=answer, check=lambda: self._beside_why_typed(line, atts), guard=None if ask is None else lambda: ask == self._qid)
+                             answer=answer, check=lambda: self._beside_why_typed(line, atts), guard=guard)
+
+    def _same_question(self, shown, window=False):
+        """The guard of a line that answers a question: true when the question that waits is the one the frontend shows (asked under the turn lock). The window
+        of a question always has a number, so a window's 0 is no question."""
+        def same():
+            if shown == self._qid and (shown or not window):
+                return True
+            self._status("that answer was not sent: the question it was for is not the one that waits now (look at the new one)")
+            return False
+        return same
 
     def _too_long(self, n):
         self._emit("error", text=f"a text can be at most {composer.MAX_TEXT:,} characters and this one has {n:,}: nothing was sent")
@@ -930,7 +947,7 @@ class Cockpit:
         if not (text or atts):
             return True
         if not atts and (app := self._app_line(text)):
-            return self._guard_fn(lambda: self._say_out(self._open_app(app, True), text))
+            return self._guard_fn(lambda: self._say_out(self._open_app(app, True, True), text))
         if not self._beside:      # a line beside a turn that waits for a brain says nothing of that brain's last answer
             self._maybe_correct(text)
         intent = dialect.Intent("ask", text or "(see the attachments)") if atts else dialect.interpret(text, self.runtime.commands())
@@ -2336,8 +2353,8 @@ class Cockpit:
     def _do_open_app(self, name):
         return self._open_app(name, self._cur >= Trust.MODEL)      # an answer web text shaped opens an installed app only: a shipped one would be installed and mapped to a key
 
-    def _open_app(self, name, install):
-        return self._ui_change(f"app {name} opened", lambda: self._desk().open(name, install), "open_app")
+    def _open_app(self, name, install, focus=False):
+        return self._ui_change(f"app {name} opened", lambda: self._desk().open(name, install, focus), "open_app")
 
     def _do_desk(self, **a):
         return self._ui_change("desk changed", lambda: self._desk().configure(a["set"], self._by()), "desk")
@@ -2709,7 +2726,7 @@ class Cockpit:
         if "/" in path or os.sep in path:      # no app name holds one
             return self._app_folder(path)
         name = self._one(args, ":app NAME")
-        self._desk().open(name)
+        self._desk().open(name, focus=True)      # typed by the user: the window comes forward
         self._say_out(f"opened {name}", ":app")
 
     def _app_folder(self, path):

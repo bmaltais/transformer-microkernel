@@ -29,6 +29,9 @@ callback of the service, ever holds or waits for the turn lock or the sync lock 
      their order is the order of what they say; `snapshot` is built, `fault` decided and `scrub` (`:forget`) done under it too: a window that is being made is in the table
      before a forget looks, so what it was made of is forgotten with the rest. It calls the layers (3), the sources (4), the request lock (6), the cockpit's data
      lock and the subscribers, never the turn lock (the reads a reload or an open asks for run after it is let go)
+  2b. a window's `order` lock    held by one `_frame` of that window from the read to the send, so that its frames go out in the order they were read (a read made
+     before a change, a tick's, is never sent after the frame that carried the change). Taken under 1 and 2 only (never under 3 to 9); it takes the leaves 7 and 8 and calls
+     the subscribers, which only queue; no other window's order lock is wanted while it is held
   3. a layer's lock (UILayer, StyleLayer)    held for one change or one poll: a stat, a trial and a write
   4. Sources._lock    held while a source is read (one reader at a time); a reader of `tmk.*` calls the cockpit's data lock (telemetry) or `_mlock` (stats)
   5. Desktop._mlock    guards the metrics of `tmk.stats`; it calls the cockpit's data lock (the replay of its events) and nothing of this module
@@ -37,9 +40,9 @@ callback of the service, ever holds or waits for the turn lock or the sync lock 
      request is submitted or an effect is applied: the service calls the frontends' mark, and an effect may take any lock above
   7. Desktop._lock    a leaf: guards the window table, the subscribers, the pop-out slots and the `gen` counter; nothing is called while it is held (no layer, no
      instance, no subscriber, no cockpit), so it can be taken under any of the above and never waits for another lock
-  8. an Instance's lock    a leaf of its own: taken with no other lock of this module held except 1, 2 and 6 (the turn lock asks `live` of it before a turn starts)
+  8. an Instance's lock    a leaf of its own: taken with no other lock of this module held except 1, 2, 2b and 6 (the turn lock asks `live` of it before a turn starts)
   9. Desktop._blk    orders the `busy` messages: it holds the sequence number and asks the service who has requests out (the service's own lock is a leaf), and nothing else; the message is sent after it is let go
-Subscribers are called after every lock of the desktop's is let go, except the sync lock. A clock-less app whose first quiet reads were dropped (a turn was on, a reload
+Subscribers are called after every lock of the desktop's is let go, except the sync lock and a window's order lock. A clock-less app whose first quiet reads were dropped (a turn was on, a reload
 or a forget came) is started again from the tick thread, at most RETRIES times, each later than the one before, and quietly. Evaluation of an app (up to SLOW seconds) never holds the cockpit's locks.
 
 What a window's trust is made of: the `Instance` owns it (tmk/apps.py), together with its `epoch`, because the host may never read a trust in one step and use
@@ -112,6 +115,8 @@ class _Win:
     def __init__(self, kind, name, inst=None, uid="", payload=None, trust=Trust.LOCAL):
         self.id, self.kind, self.name, self.inst, self.uid, self.payload, self._trust = "", kind, name, inst, uid, payload, trust
         self.due, self.sent, self.rev = 0.0, 0, 1      # next tick (or retry); last frame sent; a card's frame
+        self.mark = ""                                 # the mark of trust that went out with it: a change of the mark alone is a message too (`_frame`)
+        self.order = threading.Lock()                  # one `_frame` of this window at a time, from the read to the send: frames go out in the order they were read
         self.tries, self.redo = RETRIES, None          # retries left; the first read to make up for (an Effect), or None
         self.timers = []                               # [index of the `every` trigger, seconds, next time] of each, on the desktop's monotonic clock
         self.gone = []                                 # effects of requests that ended in a reload that is being taken back: the app is told after it
@@ -386,12 +391,14 @@ class Desktop:
             self._pop.discard(win)
 
     # ---- windows ----------------------------------------------------------------------------------------------------------------
-    def open(self, name, install=True):
+    def open(self, name, install=True, focus=False):
         """The id of the window of `name` (an app; `pin:NAME`; `ui:u12` for a drawn UI), opened now or already open. An app that ships with
         tmk-os and is not installed is installed first, by "host", with its suggested key when that key is free and the user has not mapped
         it; only the user's own lines and the chrome do that (`install=False` for an app, a brain on a line the user did not type, a callback).
         The entry is read, the window made and put in the table in one step under the sync lock: a change of ui.tmk that syncs meanwhile comes
-        before it (the window is made from it) or after (it is carried into the window), and two opens of one app make one window."""
+        before it (the window is made from it) or after (it is carried into the window), and two opens of one app make one window. `focus`: the user's own
+        typed line asks for it, so the `open` message says the window comes to the front and takes the keys (as one opened from the launcher does); a brain, a
+        trigger or a callback never says it."""
         if not isinstance(name, str):
             raise ValueError("open needs the name of an app")  # noqa: TRY004 - a ValueError is the sentence for the user
         effects = ()
@@ -413,9 +420,10 @@ class Desktop:
         finally:      # the window is in the table: its `open` goes out whatever its first reads did
             if new:
                 if win.kind == "app":
-                    win.sent = win.inst.frame()["rev"]       # the `open` message carries this frame
+                    frame, trust, _ = win.inst.shown()
+                    win.sent, win.mark = frame["rev"], _mark(trust)       # the `open` message carries this frame
                 self._wake.set()
-            self._announce(win)
+            self._announce(win, focus)
         return win.id
 
     def _room(self, name):
@@ -426,12 +434,12 @@ class Desktop:
         with self._lock:
             return next((w for w in self._wins.values() if w.name == name), None)
 
-    def _announce(self, w):
+    def _announce(self, w, focus=False):
         """The `open` message of a window (a new one, or an open one asked for again: the frontend raises it). Made and sent under the sync lock, with the
         next `gen`, and only while the window is in the table (a close goes out under that lock too, so an `open` never follows its own `close`)."""
         with self._sync_lock:
             if w.id in self._wins:
-                self._send({"type": "open", "gen": self._next_gen(), "win": self._public(w)})
+                self._send({"type": "open", "gen": self._next_gen(), "win": self._public(w), **({"focus": True} if focus else {})})
 
     def _app(self, name, install):
         entries = self.ui.apps()
@@ -870,13 +878,16 @@ class Desktop:
             self._after(w, effects, True)
 
     def _frame(self, w):
-        """Send the window's frame when it changed since the last one sent."""
-        frame, trust, _ = w.inst.shown()
-        with self._lock:
-            if frame["rev"] == w.sent or w.id not in self._wins:
-                return
-            w.sent = frame["rev"]
-        self._send({"type": "frame", "win": w.id, "frame": frame, "title": frame["title"], "trust": _mark(trust)})
+        """Send the window's frame when it, or the mark of its trust, changed since the last one sent: an app that turned web-shaped and draws the same
+        must still get its `[web]` (a label that tells the user what to trust)."""
+        with w.order:      # read and send in one step: a read made before a change (a tick's) can never be sent after the frame that carried the change
+            frame, trust, _ = w.inst.shown()
+            mark = _mark(trust)
+            with self._lock:
+                if (frame["rev"], mark) == (w.sent, w.mark) or w.id not in self._wins:
+                    return
+                w.sent, w.mark = frame["rev"], mark
+            self._send({"type": "frame", "win": w.id, "frame": frame, "title": frame["title"], "trust": mark})
 
     # ---- the clock ---------------------------------------------------------------------------------------------------------------
     def _readings(self, inst):
@@ -994,7 +1005,8 @@ class Desktop:
             return
         inst, trust = w.inst, Trust.WEB if entry.web else Trust.LOCAL
         if same_json(entry.definition, w.defn):
-            return inst.retrust(trust)
+            inst.retrust(trust)
+            return self._frame(w)      # the trust alone may have changed: the window's mark with it
         gone, w.gone = w.gone + self._drop_requests(w), []      # the replace below grows the epoch: nothing asked of the old definition is wanted
         try:
             fresh, epoch, data = self._fit(w, entry.definition, trust, True)
