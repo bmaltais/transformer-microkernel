@@ -84,13 +84,16 @@ def test_what_a_face_says_that_is_not_a_measure_is_dropped_and_no_brain_hears_of
     good = newer(w, "pad", None)
     page.eval("window.__posts = 0; const f = window.fetch; window.fetch = (u, o) => { if (String(u).includes('desk_seen')) window.__posts++; return f(u, o); };")
     until(page, "the face's script", lambda: in_face(page, "document.getElementById('save') !== null"))
+    # each with this document's own id, the frame's rev and the face's true size: only the page's own check of the fields (`faceReport`) stands in the way
+    forge = lambda msg: in_face(page, f"parent.postMessage({{...{json.dumps(msg)}, doc: location.pathname.split('/').pop(), rev: {good['rev']}, w: innerWidth, "
+                                      "h: innerHeight}, '*') || 1")
     wide = ("x" * 7000, [{"k": "button", "l": "y", "x": 0, "y": 0, "w": 1, "h": 1, "p": []}] * 201)
     for msg in ({"tmk": "seen"}, {"tmk": "seen", "rev": 1, "w": 5, "h": 5, "sw": 5, "sh": 5, "text": "t", "controls": "not a list", "errors": []},
                 {"tmk": "seen", "rev": 1, "w": 5, "h": 5, "sw": 5, "sh": 5, "text": wide[0], "controls": [], "errors": []},
                 {"tmk": "seen", "rev": 1, "w": 5, "h": 5, "sw": 5, "sh": 5, "text": "t", "controls": wide[1], "errors": []},
                 {"tmk": "seen", "rev": 1, "w": 5, "h": 5, "sw": 5, "sh": 5, "text": "t", "controls": [{"k": "button", "l": "y", "x": 0, "y": 0, "w": 1, "h": 1, "p": [["bogus", "z"]]}], "errors": []},
                 {"tmk": "seen", "rev": 1, "w": 5, "h": 5, "sw": 5, "sh": 5, "text": "t", "controls": [], "errors": [], "extra": 1}):
-        assert in_face(page, f"parent.postMessage({json.dumps(msg)}, '*') || 1") == 1
+        assert forge(msg) == 1
     page.pump(0.5)
     assert page.eval("window.__posts") == 0 and w.desk.seen("pad")[0] is good      # none of them reached the server
     assert not any("seen" in str(e.get("text", "")) for e in w.ck.events())
