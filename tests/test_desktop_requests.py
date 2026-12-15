@@ -20,6 +20,9 @@ from tmk.brainservice import UNATTENDED_PER_CLIENT, Reply
 from tmk.security import Trust
 
 WEATHER = Path(__file__).resolve().parent.parent / "examples" / "apps" / "weather"
+HOSTS = ("geocoding-api.open-meteo.com", "api.open-meteo.com")
+GEO = '{"results":[{"latitude":48.85,"longitude":2.35}]}'
+FORECAST = '{"current":{"temperature_2m":21,"relative_humidity_2m":40,"weather_code":0,"wind_speed_10m":5},"daily":{"time":["2026-12-15"],"weather_code":[0],"temperature_2m_max":[22],"temperature_2m_min":[9]}}'
 
 
 class Sent:
@@ -183,8 +186,8 @@ def test_the_open_triggers_run_again_when_the_user_allows_the_hosts_the_app_aske
     w.svc = w.ck.brain_service = FakeService()
     w.svc.on_change = w.desk._busy_changed
     assert w.ck.submit(f":app {WEATHER}")["ok"]
-    assert len(w.svc.sent) == 1 and w.svc.sent[0].request.hosts == ("wttr.in",) and w.ck._net_q.app == "weather"      # the first run could not fetch
-    w.svc.sent[0].fail("fetch refused: wttr.in is not allowed")
+    assert len(w.svc.sent) == 1 and w.svc.sent[0].request.hosts == HOSTS and w.ck._net_q.app == "weather"      # the first run could not fetch
+    w.svc.sent[0].fail("fetch refused: geocoding-api.open-meteo.com is not allowed")
     assert w.ck.submit("always")["ok"]
     assert wait_for(lambda: len(w.svc.sent) == 2) and w.svc.sent[1].request.text == w.svc.sent[0].request.text
     w.ck.submit(f":app {WEATHER}")
@@ -580,9 +583,11 @@ def test_the_open_triggers_after_the_hosts_were_allowed_replace_the_request_that
     assert w.ck.submit("always")["ok"]
     assert wait_for(lambda: len(w.svc.sent) == 2) and first.cancelled and not w.svc.sent[1].cancelled
     wid = next(iter(w.desk._wins))
-    first.reply("1;Fog;2;3")      # a worker that was late
-    assert state(w, wid, "temp") == "-"
-    w.svc.sent[1].reply("21;Sunny;5;40")
+    first.reply(GEO)      # a worker that was late
+    assert state(w, wid, "temp") == "-" and len(w.svc.sent) == 2
+    w.svc.sent[1].reply(GEO)
+    assert wait_for(lambda: len(w.svc.sent) == 3)
+    w.svc.sent[2].reply(FORECAST)
     assert state(w, wid, "temp") == "21 °C"
     w.ck.close()
 
@@ -728,9 +733,11 @@ def test_the_weather_app_replaces_the_request_of_the_old_city_when_the_city_chan
     form = next(b["id"] for b in w.win(wid)["frame"]["blocks"] if b["type"] == "form")
     w.desk.event(wid, w.win(wid)["frame"]["rev"], block=form, values={"place": "Rome"})
     paris, rome = w.svc.sent[1], w.svc.sent[2]
-    assert "wttr.in/Rome" in rome.request.text and paris.cancelled and not rome.cancelled      # the open request for Paris was out: Rome replaced it
-    paris.reply("21;Sunny;5;40")      # a late worker
-    assert state(w, wid, "temp") == "-"
-    rome.reply("25;Hot;8;40")
-    assert state(w, wid, "temp") == "25 °C" and state(w, wid, "city") == "Rome"
+    assert "name=Rome" in rome.request.text and paris.cancelled and not rome.cancelled      # the open request for Paris was out: Rome replaced it
+    paris.reply(GEO)      # a late worker
+    assert state(w, wid, "temp") == "-" and len(w.svc.sent) == 3
+    rome.reply(GEO)
+    assert wait_for(lambda: len(w.svc.sent) == 4) and "latitude=48.85" in w.svc.sent[3].request.text
+    w.svc.sent[3].reply(FORECAST)
+    assert state(w, wid, "temp") == "21 °C" and state(w, wid, "city") == "Rome"
     w.ck.close()
