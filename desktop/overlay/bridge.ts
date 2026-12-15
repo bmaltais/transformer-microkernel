@@ -40,9 +40,19 @@ export const titleOf = (title: string, name: string, web?: boolean) => {
 	return web ? `${WEB_LABEL} ${t}` : t;
 };
 
-export const glyph = (name: string, own = false) => {
-	const table = icons as Record<string, string>, d = (name === TERMINAL.icon && !own ? undefined : table[name]) ?? table.apps;      // no picture of its own, or the Terminal's: the apps one
-	return { svg: d ? `<path d="${d}" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>` : "", viewBox: "0 0 16 16" };
+/** The initials of a title (two words at most, letters and digits only), so apps with no picture of their own are told apart on the Dock: "Yatzy" Y, "tmk <-> brain" TB. */
+export const initials = (title: string) => {
+	const words = title.replace(WEB_LABEL, "").match(/[\p{L}\p{N}]+/gu) ?? [];
+	return words.slice(0, 2).map((w) => w[0]).join("").toLocaleUpperCase().slice(0, words.length > 1 ? 2 : 1);
+};
+const esc = (t: string) => t.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+/** An app's picture: its icon from the table, else its title's initials (a title given), else the apps picture. Not the Terminal's for an app. */
+export const glyph = (name: string, own = false, title = "") => {
+	const table = icons as Record<string, string>, d = name === TERMINAL.icon && !own ? undefined : table[name];
+	const mono = d ? "" : initials(title);
+	if (mono) return { svg: `<text x="8" y="8" dy=".36em" text-anchor="middle" font-size="${mono.length > 1 ? 8 : 10.5}" font-weight="650" font-family="system-ui, sans-serif" fill="currentColor" stroke="none">${esc(mono)}</text>`, viewBox: "0 0 16 16" };
+	const p = d ?? table.apps;
+	return { svg: p ? `<path d="${p}" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>` : "", viewBox: "0 0 16 16" };
 };
 
 // ---- the windows of the apps ----
@@ -101,7 +111,8 @@ function openRec(rec: Rec, take = false) {
 	views.set(rec.win, v);
 	const app = tmk.apps.find((a) => a.name === rec.name);
 	const { area } = wm$.get(), w = Math.min(rec.w + 24, area.w - 32), hgt = Math.min(rec.h + 56, area.h - 32);
-	const meta = { id: appId(rec.name), title: titleOf(app?.title ?? rec.title, rec.name, web), icon: glyph(rec.icon), glyph: glyph(rec.icon) };
+	const title = titleOf(app?.title ?? rec.title, rec.name, web);
+	const meta = { id: appId(rec.name), title, icon: glyph(rec.icon, false, title), glyph: glyph(rec.icon, false, title) };
 	wm.open({ id, appId: meta.id, title: shownTitle(v), meta: meta as never, content: el, w, h: hgt, ...place(w, hgt), minW: 220, minH: 160,
 		onFocus: () => follow(true), onClose: () => { api("/api/desk_close", { win: rec.win }).catch(() => {}); return false; } }, { focus: take });
 	paint(view, rec.frame);
