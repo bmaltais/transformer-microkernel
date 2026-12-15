@@ -1094,7 +1094,11 @@ class Cockpit:
 
     def _hold(self, actions, trust, why, talk=None, title=""):
         """Nothing of `actions` runs: they are shown in full and wait for the user's :approve (the turn ends ok). `title`: what the window says when the
-        cause is no web text (a host nobody allowed)."""
+        cause is no web text (a host nobody allowed). :approve would run all of it, so a change of a command that no line typed may ask for is refused here
+        (`_check_typed`, `_Fail`), not held."""
+        for g in _groups(actions):
+            if g[0].kind in _TOOL_KINDS:
+                self._check_typed(g)
         self._held = [(a, trust, self._brain) for a in actions]
         self._held_talk = talk      # the conversation whose answer this is; None for a button's
         self._held_see = self._see
@@ -1800,9 +1804,6 @@ class Cockpit:
                 if (private := self._private_unreached(reply.actions)):      # :approve allows public addresses only: the answer would fail part-way through
                     raise _NeedHost(f"fetch refused: {private} is not a public address and nothing allowed it for this request (only :net-allow {private} --lan opens it); "
                                     "nothing of this answer ran: answer with what you have and say what you could not fetch", private)
-                for g in _groups(reply.actions):      # :approve would run all of it: a change of a command that no line typed may ask for is refused now, not held
-                    if g[0].kind in _TOOL_KINDS:
-                        self._check_typed(g)
                 self._hold(reply.actions, trust, self._unfree_why(), talk, "A host you have not allowed would be fetched.")
                 if talk is not None:
                     talk.unfinished = UNFINISHED["held"]
@@ -1815,9 +1816,6 @@ class Cockpit:
                     else:
                         ran.append(self._perform(group[0], trust))
                 except _Hold as h:     # a group is held whole, with everything after it
-                    for later in groups[n + 1:]:     # :approve would run those too: one that changes a command with no line typed is refused now, not held
-                        if later[0].kind in _TOOL_KINDS:
-                            self._check_typed(later)
                     self._hold(reply.actions[start:], trust, h.why, talk)
                     if talk is not None:
                         talk.unfinished = UNFINISHED["held"]
