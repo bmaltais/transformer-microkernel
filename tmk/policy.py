@@ -487,6 +487,11 @@ def _write(a):
     return ((), [a[first]]) if len(a) == first + 2 else ((), ())
 
 
+def _rm(a):
+    """rm [-r] path...: with a first word `-r` the folders go with all they hold, so each operand is written as a whole subtree (a scope that holds the folder holds everything under it)."""
+    return ((), a[1:] if a[:1] == ["-r"] else a)
+
+
 _NONE = ((), ())
 _LISTS = {"ls": lambda a: a[:1] or ["."], "stat": lambda a: a}    # builtin -> operands -> the paths it only looks at: names, kinds and sizes, no content
 _OPS = {   # builtin -> operands (argv[1:]) -> (files read, files written): what the C of each builtin opens
@@ -494,7 +499,7 @@ _OPS = {   # builtin -> operands (argv[1:]) -> (files read, files written): what
     "cat": lambda a: (a, ()), "persist": lambda a: (a, ()),
     "wc": lambda a: (a[:1], ()), "grep": lambda a: (a[1:2], ()), "tr": lambda a: (a[2:3], ()), "tas": lambda a: (a[:1], ()),
     "head": lambda a: (a[2:3] if len(a) > 1 and a[0] == "-n" else a[:1], ()),
-    "mkdir": lambda a: ((), a), "rm": lambda a: ((), a), "touch": lambda a: ((), a), "tc": _tc, "write": _write,
+    "mkdir": lambda a: ((), a), "rm": _rm, "touch": lambda a: ((), a), "tc": _tc, "write": _write,
 }
 BUILTINS = frozenset(BASE_HELP) | frozenset(builtin_names())
 CODE = ("tas", "persist")   # the words after which EvolvingShell._handle_frames splices what the line printed
@@ -549,7 +554,7 @@ class _Eval:
         if self.dirs is None:
             return "maybe"
         known = p in self.dirs
-        return "yes" if known and p not in self.removed else "no" if not known and p not in self.added else "maybe"
+        return "yes" if known and not any(inside(p, r) for r in self.removed) else "no" if not known and p not in self.added else "maybe"
 
     def cd(self, a):
         """cd: the shell moves when the folder is there and stays when it is not, and nothing static says which."""
@@ -593,7 +598,7 @@ class _Eval:
                 self.added |= made
             elif cmd == "rm":
                 self.removed |= made
-                if (made - {"/"}) & self.cwd:       # its inode is free: the next mkdir may reuse it, so "here" means something else
+                if any(inside(c, m) for m in made - {"/"} for c in self.cwd):   # its inode is free (rm -r: or one above it): the next mkdir may reuse it, so "here" means something else
                     self.cwd = frozenset()
         elif cmd in self.tools:
             self.reads.add("/")                      # a grown tool opens any path it likes

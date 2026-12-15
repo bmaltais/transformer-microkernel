@@ -148,7 +148,7 @@ def test_the_kernels_own_limits_are_read_from_its_source():
     ("head f", {"/f"}, set()), ("head -n 3 f", {"/f"}, set()), ("head -n 3", set(), set()), ("head -n", {"/-n"}, set()),
     ("tr a b f", {"/f"}, set()), ("tr a b", set(), set()), ("tr a f", set(), set()),
     ("persist a b", {"/a", "/b"}, set()), ("tas src.s", {"/src.s"}, set()),
-    ("mkdir a b", set(), {"/a", "/b"}), ("rm a -rf", set(), {"/a", "/-rf"}), ("touch a", set(), {"/a"}),
+    ("mkdir a b", set(), {"/a", "/b"}), ("rm a -rf", set(), {"/a", "/-rf"}), ("rm -r a b", set(), {"/a", "/b"}), ("rm -r", set(), set()), ("rm -rf a", set(), {"/-rf", "/a"}), ("rm a -r", set(), {"/a", "/-r"}), ("touch a", set(), {"/a"}),
     ("write f 6869", set(), {"/f"}), ("write -a f 6869", set(), {"/f"}), ("write f", set(), set()), ("write -a f", set(), set()),
     ("write f 68 69", set(), set()), ("write -a", set(), set()),
     ("tc a.c -o o", {"/a.c"}, {"/o"}), ("tc a.c o", {"/a.c"}, {"/o"}), ("tc a.c -n foo -o o", {"/a.c"}, {"/o"}),
@@ -247,6 +247,16 @@ def test_removing_the_folder_one_stands_in_loses_the_place():
     assert fx("rm /", "/").cwd == ("/",) and fx("rm /tmp/other", "/tmp/d").cwd == ("/tmp/d",)
 
 
+def test_rm_r_removes_what_is_below_too():
+    """`rm -r /tmp` frees the folder one stands in below it, and no folder under it exists afterwards (so a `cd` there is not known to move)."""
+    got = fx("rm -r /tmp; mkdir /home/z; touch f", "/tmp/d")
+    assert got.cwd == () and "not known" in got.opaque and fx("rm /tmp/other", "/tmp/d").cwd == ("/tmp/d",)
+    assert fx("rm -r /tmp; cd /tmp/d", "/", dirs={"/tmp", "/tmp/d"}).cwd == ("/", "/tmp/d")      # still maybe: the folder may not have been there to remove
+    assert fx("cd /tmp/d", "/", dirs={"/tmp", "/tmp/d"}).cwd == ("/tmp/d",)
+    assert writes("rm -r /x") == {"/x"} and writes("rm -r a b", "/d") == {"/d/a", "/d/b"} and writes("rm -r") == set() and writes("rm a -r", "/") == {"/a", "/-r"}
+    assert not P.in_scope("/", ("/home",)) and all(P.in_scope(w, ("/home",)) for w in writes("rm -r /home/a/b"))      # a scope that holds X holds all under it
+
+
 # ------------------------------------------------------------------ the policy decides
 STRICT = P.effective(P.STRICT)
 
@@ -254,7 +264,7 @@ STRICT = P.effective(P.STRICT)
 @pytest.mark.parametrize("line,ok", [
     ("echo a > /tmp/x", True), ("cat /etc/x > /tmp/x", True), ("echo a > /tmp/../etc/x", False), ("echo a > /tmpx", False),
     ("touch /tmp/./a/../../home/b", True), ("touch /home/../b", False), ("cd /tmp; touch f", False), ("touch /notes /memory/a", True),
-    ("mkdir /tmp /home", True), ("rm /", False), ("cat a < /x > /tmp/c", True), ("write /etc 68", False), ("tc /s.c -o /tmp/o", True),
+    ("mkdir /tmp /home", True), ("rm /", False), ("rm -r /tmp/x", True), ("rm -r /", False), ("rm -r /etc", False), ("rm -r /tmp/../etc", False), ("cat a < /x > /tmp/c", True), ("write /etc 68", False), ("tc /s.c -o /tmp/o", True),
     ("tc /tmp/s.c -o o", False), ("tas /tmp/a.s", False), ("persist /tmp/a", False), ("nosuch", False), ("echo tas", True),
     ("touch " + "a" * 600, False),
 ])
@@ -620,6 +630,8 @@ CASES = {
         "rm /tmp/d/./dd/deep",
         "rm /tmp/e/../e/old", "rm /nothing", "rm /", "rm /tmp/m1/..", "rm /tmp/m1/../m2", "rm -rf /tmp/e", "rm /tmp/e/.",
         "rm /tmp/e/old/..",
+        "rm -r /tmp/d", "rm -r /tmp/e /home/h", "rm -r /nothing", "rm -r /", "rm -r /tmp/m1", "rm -r", "rm -r -r /tmp/e", "rm /tmp/e -r",
+        "cd /tmp/d/dd; rm -r /tmp/d; mkdir /home/zz; touch f", "cd /tmp/d/dd; rm -r /tmp/d/dd/deep; cd ..; touch g", "rm -r /tmp/d; cd /tmp/d; touch h",
         "write /tmp/w 6869", "write -a /tmp/m1 6869", "write /tmp/w", "write /tmp/w 6", "write /tmp/w zz", "write -a /tmp/w 68 69",
         "write /tmp/d 68",
         "tc /tmp/p.c -o /tmp/o.tas", "tc /tmp/p.c /tmp/o2.tas", "tc /tmp/p.c -n foo -o /tmp/o3.tas", "tc /tmp/p.c -o /tmp/o4.tas -n bar",
@@ -654,7 +666,7 @@ CASES = {
     "/tmp/d": [
         "touch f", "touch ./f ../g dd/h ../../tmp/i", "cd ..; touch j", "cd dd; touch k; cd ..; cd .. ; touch l", "echo a > f",
         "echo a > ../d/m", "mkdir n; cd n; touch o",
-        "rm dd/deep dd", "rm .", 'rm ""', "rm ../d", "cd /tmp/e; touch p", "cd e; touch q",
+        "rm dd/deep dd", "rm .", 'rm ""', "rm ../d", "rm -r .", "rm -r dd", "rm -r ../d; touch w", "rm -r dd; cd dd; touch w", "cd /tmp/e; touch p", "cd e; touch q",
         "cd /tmp/d/dd; rm /tmp/d/dd/deep; rm /tmp/d/dd; touch r",
         "tc ../p.c -o t.tas", "tc ../p.c t2.tas", "write w 6869", "write ../m1 6869", "rm ../m1 ../m2", "touch /tmp/abs",
         "cd ../../home/h; touch s",
@@ -699,7 +711,8 @@ def check_against_kernel(sh, marks, line, cwd):
         did = bool(changed(before, after))
         for known in (dirs, None):
             got = P.line_effects(line, cwd, dirs=known)
-            lost = changed(before, after) - set(got.writes)
+            gone = {p for p in changed(before, after) if p in before.entries and p not in after.entries}      # `rm -r X` writes X: all that was under it goes too
+            lost = changed(before, after) - set(got.writes) - {p for p in gone if any(P.inside(p, w) for w in got.writes)}
             assert not lost or got.opaque, (line, known, sorted(lost), got)
             assert got.cwd == () or after.cwd in got.cwd, (line, known, after.cwd, got.cwd)
             for path, mark in marks.items():
@@ -727,7 +740,7 @@ def test_effects_cover_what_the_real_kernel_changes(cwd):
 
 
 WORDS = ["touch", "mkdir", "rm", "echo", "cat", "write", "write -a", "tc", "cd", "ls", "grep", "head -n 1", "wc", "tr a b", "stat",
-         "nosuch", "/tmp/x", "/tmp/d", "/tmp/e/old", "/home/h", "/tmp/m1", "/tmp/p.c", "x", "d", "dd", "e", "old", ".", "..", "../..", "./x", "d/..",
+         "nosuch", "/tmp/x", "/tmp/d", "/tmp/e/old", "/home/h", "/tmp/m1", "/tmp/p.c", "x", "rm -r", "d", "dd", "e", "old", ".", "..", "../..", "./x", "d/..",
          "/tmp/../home/y", "//tmp//z", "/", "/tmp/d/dd/", '""', '"a b"', "-o", "-n foo", "6869", "hi", "abcdefghijklmnop",
          "abcdefghijklmno", "/tmp/abcdefghijklmno", "/tmp/m1/.."]
 OPS = [" ", " ", " ", " ; ", ";", " | ", " > ", " >> ", " < ", " & ", " # ", "\t", ">", "|", " \"", " &&"]

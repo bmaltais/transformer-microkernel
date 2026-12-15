@@ -487,7 +487,7 @@ damaged chunk fails its reads with -5 and a note at open; the other files stay.
 
 **Scopes and hooks.** `policy.read` and `policy.write` bind every call of every line, typed ones too (a refused call gives -3, `E_POLICY`; the shell
 says "denied by policy"). Before a path changes, `VFS` tells `on_write(path)` (once per path per turn: create, mkdir, unlink, cut, store, and both ends of a
-rename) and, for a rename, `on_move(old, new)`; an exception in a hook refuses the call. The cockpit's labels live in these hooks (`Gate.begin` and
+rename) and, for a rename, `on_move(old, new)`; an exception in a hook refuses the call. `rm -r PATH` is one UNLINK with `b` = 1: the VFS checks the write scope and calls `on_write` for every path of the subtree, folders after what they hold, before the first change, so one refusal (or a mount below) removes nothing of that operand, and each web label under it goes with its file. `tmk/policy.py` reads `rm -r X` as a write of `X`, which the scope check holds to the whole subtree (a scope is a list of folders: one that holds `X` holds all under it), so a recursive `rm` outside the write scope is refused before the kernel runs it. The cockpit's labels live in these hooks (`Gate.begin` and
 `Gate.end` wrap a line; the typed console calls the same two, so its lines keep labels too). The scopes also bind what the host shows: `ll` (`Runtime.details`)
 answers "denied by policy" as `ls` does, and a brain's prompt lists only folders the session may read (`Runtime.names`; `Runtime.paths`, the user's own completion, stays
 whole and never reaches a brain). A trial copy of the session (`Runtime.snapshot`, used by every `Shadow`) gets a `policy.tmk` of its own with the live scopes and quotas.

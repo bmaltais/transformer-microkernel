@@ -664,16 +664,37 @@ class VFS:
         return 0
 
     def _unlink_op(self, a, b, c, d, mem):
+        """Remove a file or an empty folder; with b = 1 (rm -r) a folder and all it holds, children first (an undo puts a folder back before what is in
+        it). Every path is checked (scope, mount, the watch) before the first change: a refusal anywhere removes nothing."""
         res = self._path_arg(mem, a, d)
         self._guard(res.path, True)
         node = res.node
         if node is None or node.mount or node.parent is None:
             raise _Err(E_NO)
-        if node.kind == DIR and next(iter(node.names(0)), None) is not None:
+        rec = node.kind == DIR and _int(b) == 1
+        if node.kind == DIR and not rec and next(iter(node.names(0)), None) is not None:
             raise _Err(E_NOTEMPTY)
-        self._note(res.path)
-        self._unlink(node.parent, node)
+        tree = self._subtree(node, res.path) if rec else [(node, res.path)]
+        for n, p in tree:
+            if n.mount:
+                raise _Err(E_NO)
+            self._guard(p, True)
+        for _, p in tree:
+            self._note(p)
+        for n, _ in tree:
+            self._unlink(n.parent, n)
         return 0
+
+    @staticmethod
+    def _subtree(top, path):
+        """(node, path) of `top` and all under it, each folder after what it holds."""
+        out, stack = [], [(top, path)]
+        while stack:
+            n, p = stack.pop()
+            out.append((n, p))
+            if n.kind == DIR:
+                stack.extend((c, f"{p.rstrip('/')}/{name}") for name, c in n.names(0))
+        return out[::-1]
 
     def _stat(self, a, b, c, d, mem):
         res = self._path_arg(mem, a, d)

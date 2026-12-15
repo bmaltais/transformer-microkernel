@@ -65,8 +65,8 @@ class K:
     def mkdir(self, path, cwd=0):
         return self.call(V.MKDIR, self.at(path, PATH_A), 0, 0, cwd)[0]
 
-    def unlink(self, path, cwd=0):
-        return self.call(V.UNLINK, self.at(path, PATH_A), 0, 0, cwd)[0]
+    def unlink(self, path, cwd=0, rec=0):
+        return self.call(V.UNLINK, self.at(path, PATH_A), rec, 0, cwd)[0]
 
     def stat(self, path, cwd=0):
         return self.call(V.STAT, self.at(path, PATH_A), 0, 0, cwd)
@@ -421,6 +421,57 @@ def test_unlink(k):
     k.make("/home/a/f", b"x")
     assert k.unlink("/home/a") == -2 and k.unlink("/home/a/f") == 0 and k.unlink("/home/a") == 0 and k.unlink("/home/a") == -1
     assert k.unlink("/home/nodir/x") == -1 and k.unlink("/home/..") == -1 and k.unlink("/.") == -1 and k.unlink("") == -1
+
+
+# ------------------------------------------------------------------ rm -r: UNLINK with b = 1
+def tree(k):
+    for d in ("/home/d", "/home/d/a", "/home/d/a/b", "/home/d/empty"):
+        assert k.mkdir(d) == 0
+    k.make("/home/d/f", b"f")
+    k.make("/home/d/a/g", b"gg")
+    k.make("/home/d/a/b/h", b"hhh")
+    k.make("/home/keep", b"k")
+
+
+def test_unlink_with_b_1_removes_a_folder_and_all_it_holds_and_without_it_refuses_a_full_one(k):
+    tree(k)
+    assert k.unlink("/home/d") == -2 and k.unlink("/home/d/a") == -2 and k.stat("/home/d/a/b/h")[1] == 3      # the plain call is as it was
+    assert k.unlink("/home/d/empty") == 0 and k.unlink("/home/d/f", rec=1) == 0                              # a file or an empty folder: either way
+    assert k.unlink("/home/d", rec=1) == 0 and k.stat("/home/d") == (-1, 0) and k.stat("/home/d/a/b/h")[0] == -1
+    assert k.stat("/home/keep")[1] == 1 and k.v.folders() == ["/home", "/tmp"] and k.v.count == 3 and k.v.total == 1
+    assert k.unlink("/home/d", rec=1) == -1 and k.unlink("/", rec=1) == -1 and k.stat("/home/keep")[1] == 1
+
+
+def test_rm_r_asks_the_scope_and_the_hook_for_every_path_and_one_no_removes_nothing(k):
+    tree(k)
+    seen, v = [], k.v
+    v.begin()
+
+    def refuse_one(path):
+        seen.append(path)
+        if path == "/home/d/a/b/h":
+            raise RuntimeError("no")
+    state0 = state(v)
+    v.on_write = refuse_one
+    assert k.unlink("/home/d", rec=1) == V.E_POLICY and state(v) == state0              # the last path of the tree said no: nothing is gone
+    seen.clear()
+    v.on_write = seen.append
+    assert k.unlink("/home/d", rec=1) == 0 and set(seen) == {"/home/d", "/home/d/a", "/home/d/a/b", "/home/d/a/b/h", "/home/d/a/g", "/home/d/empty", "/home/d/f"}
+    assert seen.index("/home/d/a/b/h") < seen.index("/home/d/a/b") < seen.index("/home/d/a") < seen.index("/home/d")      # what a folder holds is asked first
+    v.on_write = None
+    v.rollback()                                                                       # an undo puts a folder back before what is in it
+    assert state(v) == state0 and k.stat("/home/d/a/b/h")[1] == 3
+
+
+def test_rm_r_outside_the_write_scope_removes_nothing(k):
+    tree(k)
+    before = state(k.v)
+    for scope in (("/home/d/a",), ("/home/keep",), ("/tmp",), ()):
+        with k.v.scoped(("/",), scope):
+            assert k.unlink("/home/d", rec=1) == V.E_POLICY and k.unlink("/home", rec=1) == V.E_POLICY and k.unlink("/", rec=1) == V.E_POLICY, scope
+        assert state(k.v) == before
+    with k.v.scoped(("/",), ("/home/d",)):                                           # a scope that holds the folder holds all under it
+        assert k.unlink("/home/d", rec=1) == 0 and k.stat("/home/keep")[1] == 1
 
 
 # ------------------------------------------------------------------ rollback
@@ -848,6 +899,7 @@ def test_a_mounted_node_is_reached_through_the_same_calls(store):
     assert k.names(k.stat("/mnt/ro")[0]) == [(1, "one"), (1, "two")] and k.stat("/mnt/ro")[1] == -1
     assert k.unlink("/mnt/ro") == -1 and k.rename("/mnt/ro", "/mnt/rw") == -1 and k.mkdir("/mnt/ro") == -1
     assert k.open("/mnt/ro/three", 1)[0] == -1                                # a node that cannot create says no
+    assert k.unlink("/mnt", rec=1) == -1 and k.unlink("/mnt/ro", rec=1) == -1 and k.stat("/mnt/ro/two")[1] == 2      # rm -r never takes a mount, or the folder above it
     assert k.unlink("/mnt/ro/one") == 0 and k.names(k.stat("/mnt/ro")[0]) == [(1, "two")]
     assert v.folders() == ["/home", "/mnt", "/tmp"] and "/mnt/ro" not in v.snapshot().entries
     with pytest.raises(ValueError):
