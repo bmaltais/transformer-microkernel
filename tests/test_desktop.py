@@ -517,7 +517,7 @@ def test_threads_that_tick_open_change_the_layers_and_type_lines_never_deadlock(
 
     def layers(n):
         w.desk.put_app(f"c{n % 3}", {**counter(), "title": f"C{n}"}, "user")
-        w.desk.configure({"autostart": [f"c{n % 3}"]}, "user")
+        w.desk.ui.configure({"autostart": [f"c{n % 3}"]}, "user"); w.desk.sync()
 
     def chatter(n):
         w.ck.submit("ls")

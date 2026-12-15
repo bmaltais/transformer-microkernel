@@ -1126,7 +1126,7 @@ def test_a_function_key_that_ui_maps_to_an_app_opens_it_and_one_that_maps_to_a_p
     w, ui = live
     w.ui.put_app("keys", KEYS, "user")
     desk_page(page, ui)
-    w.desk.configure({"keys": {"f7": "app:keys", "f2": "stats"}}, "user")
+    w.desk.ui.configure({"keys": {"f7": "app:keys", "f2": "stats"}}, "user"); w.desk.sync()
     page.pump(0.5)
     page.key("F2")
     page.pump(0.3)
@@ -1485,12 +1485,12 @@ def test_keys_meta_rebinds_the_windows_key_to_an_app_or_to_nothing(live, page):
     w, ui = live
     w.ui.put_app("keys", KEYS, "user")
     desk_page(page, ui)
-    w.desk.configure({"keys": {"meta": "none"}}, "user")
+    w.desk.ui.configure({"keys": {"meta": "none"}}, "user"); w.desk.sync()
     page.pump(0.5)
     meta(page)
     page.pump(0.3)
     assert page.eval(LAUNCHER) is False and page.eval(NAMES) == ["Terminal"]
-    w.desk.configure({"keys": {"meta": "app:keys"}}, "user")
+    w.desk.ui.configure({"keys": {"meta": "app:keys"}}, "user"); w.desk.sync()
     page.pump(0.5)
     meta(page)
     page.wait(f"{FOCUSED} === 'Keys'", 10, "the app that Meta opens")

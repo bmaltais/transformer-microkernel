@@ -174,7 +174,7 @@ def _number(key, kind=float, what="a number"):
 
 def blank(text):
     """The one rule of the files of the OS for "the default": a removed file, an empty one (`echo >`) and the word `default`."""
-    return text is None or _text(text).lower() in ("", "default")
+    return text is None or _text(str(text)).lower() in ("", "default")
 
 
 # typed key -> (where in the document, how its text is read, what it takes)
@@ -194,7 +194,7 @@ def parse_setting(key, value):
     if key not in SETTINGS:
         raise StyleError(f"there is no style setting {one_line(key, 30)!r}; the settings are {', '.join(SETTINGS)}")
     path, read, _ = SETTINGS[key]
-    v = None if blank(value) else read(_text(value))
+    v = None if blank(value) else read(_text(str(value)))
     patch = v
     for part in reversed(path):
         patch = {part: patch}

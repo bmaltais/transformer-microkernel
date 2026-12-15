@@ -98,7 +98,7 @@ def test_the_bar_is_todays_plus_apps_and_follows_ui_tmk_live_and_a_key_opens_foc
     async def go():
         async with desktop(w) as (app, pilot):
             assert [k.key for k in app.query(tui.Key)] == ["f1", "f2", "f3", "f4", "f5", "f6", "f10"]
-            w.desk.configure({"keys": {"f7": "app:calc", "f2": "none"}}, "user")
+            w.desk.ui.configure({"keys": {"f7": "app:calc", "f2": "none"}}, "user"); w.desk.sync()
             await until(pilot, lambda: [k.key for k in app.query(tui.Key)] == ["f1", "f3", "f4", "f5", "f6", "f7", "f10"], "the new bar")
             assert next(k for k in app.query(tui.Key) if k.key == "f7").name == "app:calc"
             await pilot.press("f2")                                   # unbound now: nothing opens
@@ -400,10 +400,10 @@ def test_layout_side_sets_the_side_column_and_layout_panes_dock_in_it(world):
     async def go():
         async with desktop(w) as (app, pilot):
             main = app.query_one("#main").size.width
-            w.desk.configure({"layout": {"side": 40, "panes": ["telemetry"]}}, "user")
+            w.desk.ui.configure({"layout": {"side": 40, "panes": ["telemetry"]}}, "user"); w.desk.sync()
             await until(pilot, lambda: pane(app, "telemetry").docked and app.query_one("#side").region.width == round(main * 0.4), "the dock")
             assert pane(app, "telemetry").parent is app.query_one("#dock") and not pane(app, "calc").docked
-            w.desk.configure({"layout": {"panes": None}}, "user")
+            w.desk.ui.configure({"layout": {"panes": None}}, "user"); w.desk.sync()
             await until(pilot, lambda: not pane(app, "telemetry").docked, "the window floats again")
     run(go())
 
@@ -537,7 +537,7 @@ def test_a_window_that_goes_during_a_title_drag_does_not_keep_the_mouse(world, h
                 w.desk.close("calc")
                 await until(pilot, lambda: calc.wid not in app.desk.panes, "the close")
             elif how == "docked by the layout":
-                w.desk.configure({"layout": {"panes": ["calc"]}}, "user")
+                w.desk.ui.configure({"layout": {"panes": ["calc"]}}, "user"); w.desk.sync()
                 await until(pilot, lambda: calc.wid not in app.desk.panes or app.desk.panes[calc.wid] is not calc, "the dock")
             elif how == "closed by its key":
                 await pilot.press("ctrl+w")
@@ -769,9 +769,9 @@ def test_a_window_that_docks_and_floats_again_keeps_its_focus_and_its_wanted_pla
             before = calc.region
             calc.focus()
             await settle(pilot, 0.05)
-            w.desk.configure({"layout": {"panes": ["calc"]}}, "user")
+            w.desk.ui.configure({"layout": {"panes": ["calc"]}}, "user"); w.desk.sync()
             await until(pilot, lambda: pane(app, "calc").docked and app.desk.has_focus(pane(app, "calc")), "the dock, with the focus")
-            w.desk.configure({"layout": {"panes": None}}, "user")
+            w.desk.ui.configure({"layout": {"panes": None}}, "user"); w.desk.sync()
             await until(pilot, lambda: not pane(app, "calc").docked and app.desk.has_focus(pane(app, "calc")), "the window floats again, with the focus")
             await until(pilot, lambda: pane(app, "calc").region == before, "the place it had")
     run(go())
@@ -785,12 +785,12 @@ def test_docking_another_app_leaves_the_focus_where_it_was(world):
         async with desktop(w) as (app, pilot):
             pane(app, "calc").focus()
             await until(pilot, lambda: app.desk.has_focus(pane(app, "calc")), "the calculator's focus")
-            w.desk.configure({"layout": {"panes": ["telemetry"]}}, "user")
+            w.desk.ui.configure({"layout": {"panes": ["telemetry"]}}, "user"); w.desk.sync()
             await until(pilot, lambda: pane(app, "telemetry").docked, "the dock")
             await settle(pilot, 0.1)
             assert app.desk.has_focus(pane(app, "calc")) and not app.desk.has_focus(pane(app, "telemetry"))
             app.query_one(tui.Prompt).focus()
-            w.desk.configure({"layout": {"panes": None}}, "user")
+            w.desk.ui.configure({"layout": {"panes": None}}, "user"); w.desk.sync()
             await until(pilot, lambda: not pane(app, "telemetry").docked, "the window floats again")
             await settle(pilot, 0.1)
             assert app.focused is app.query_one(tui.Prompt)
@@ -807,7 +807,7 @@ def test_layout_side_changed_while_a_panel_is_open_keeps_the_windows_off_the_pan
             await until(pilot, lambda: app.panel == "stats", "the panel")
             calc = pane(app, "calc")
             app.desk.act(calc, "max")
-            w.desk.configure({"layout": {"side": 55}}, "user")
+            w.desk.ui.configure({"layout": {"side": 55}}, "user"); w.desk.sync()
             main = app.query_one("#main").size.width
             await until(pilot, lambda: app.query_one("#side").region.width == round(main * 0.55), "the wider column")
             await until(pilot, lambda: calc.region.x + calc.region.width <= app.query_one("#side").region.x, "the window clear of the panel")

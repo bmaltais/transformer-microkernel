@@ -340,7 +340,7 @@ def test_a_change_of_the_layers_tells_every_page(site):
     while s.next()[0] != "ready":
         pass
     stamp0 = get(ui, "/api/state")[2]["look"]["stamp"]
-    w.desk.configure({"layout": {"web": "desktop"}}, "user")
+    w.desk.ui.configure({"layout": {"web": "desktop"}}, "user"); w.desk.sync()
     cfg = [m[2] for m in desk_events(s, 1, kind="config")]
     assert cfg and cfg[0]["config"]["layout"]["web"] == "desktop"
     for key, value in (("theme", "mocha"), ("wallpaper", "dots"), ("radius", 4), ("buttons", "left")):      # what `:style` does
