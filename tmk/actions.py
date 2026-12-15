@@ -14,7 +14,7 @@ Kinds (fields):
   rename_tool  name, to               rename a grown command (same)
   ui       payload                    render an interactive UI (tmk/ui_schema.py)
   persist  path, text                 write a document to the state store
-  fetch    url                        HTTP GET: any host on the user's own request that no web text shaped, else one they allowed (--net-allow, :net-allow) or approved when held (tmk/netaccess.py)
+  fetch    url, out?                  HTTP GET (out: save the page to this file instead of reading it into the prompt): any host on the user's own request that no web text shaped, else one they allowed (--net-allow, :net-allow) or approved when held (tmk/netaccess.py)
   app      name, def                  make or replace an app of the desktop (tmk/apps.py; ui.tmk) and open it
   remove_app   name                   remove an app
   open_app name                       open an app that is installed (a typed line of the user may also open one that ships with tmk-os)
@@ -49,7 +49,7 @@ _FIELDS = {"run": ("cmd",), "build": ("name", "source"), "ui": ("payload",), "pe
 UI_KINDS = ("app", "remove_app", "open_app", "use")      # the apps, the keys and the look: the effect `ui`, and only on the user's own act (a typed line, or a click in a window of tmk that web text did not make)
 _OBJECTS = ("payload", "def", "set")
 _PATH = re.compile(r"[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*")
-_OPTIONAL = {"build": ("usage",)}
+_OPTIONAL = {"build": ("usage",), "fetch": ("out",)}
 _ALTERNATES = {"app": ("def", "set")}      # the keys of the other form, named when a key is refused
 _EXTRA = {"use": ("do",)}      # keys a kind takes that `validate` does not store in args by field name (`do` is any JSON value, checked when it runs)
 
@@ -125,6 +125,8 @@ def validate(raw) -> Action:
             args["payload"] = validate_payload(args["payload"])
         except UIError as e:
             raise ActionError(f"ui: {e}") from None
+    elif kind == "fetch" and "out" in raw and not (isinstance(raw["out"], str) and raw["out"].strip()):
+        raise ActionError("fetch: 'out' must be a file path")
     elif kind == "persist" and len(args["text"].encode()) > MAX_DOC:
         raise ActionError(f"persist: text is over {MAX_DOC} bytes")
     elif kind in UI_KINDS:

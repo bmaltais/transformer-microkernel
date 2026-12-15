@@ -45,6 +45,7 @@ BUILTIN_USAGE = {
     "rm": ("rm /home/note.txt", "removes files and empty folders; rm -r /home/docs removes a folder and all it holds"),
     "grep": ("grep hello /home/note.txt", "prints the lines that contain a text"),
     "head": ("head -n 3 /home/note.txt", "prints the first lines of a file or of its input"),
+    "json": ("json /home/wx.json current.temperature_2m", "prints the value at each path of a JSON file or of its input (a . between parts, a number for a place in a list)"),
     "tr": ("tr el ip /home/note.txt", "replaces each character of the first set by the one in the same place of the second"),
     "touch": ("touch /home/empty.txt", "makes an empty file when there is none"),
     "stat": ("stat /home/note.txt", "tells whether a path is a file or a folder, and its size"),

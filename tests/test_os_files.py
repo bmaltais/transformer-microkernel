@@ -5,6 +5,8 @@ import json
 import os
 import sys
 import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -465,3 +467,128 @@ def test_what_a_brain_wrote_into_a_skill_or_an_element_lowers_the_turn_that_read
     assert line(ck, "cat /components/tokens/element.css")[1]["low"] == Trust.LOCAL      # (what tmk ships is a plain file)
     for path in ("/skills/tip/skill.md", "/components/rating/element.css", "/skills/gui-app/skill.md"):      # (the last: filled with the element a brain made)
         assert line(ck, f"cat {path}")[1]["low"] == Trust.MODEL, path
+
+
+# ---- 5. request lines: /sys/req is a file the OS asks the host with (tmk/requests.py, `Cockpit._serve_requests`) ------------------------------------
+WX = b'{"current": {"temperature_2m": 7.4}, "daily": {"temperature_2m_max": [8.1, 9, 9.5, 7, 6.2, 5.9, 10.3]}}'
+
+
+class Page(BaseHTTPRequestHandler):
+    hits = []
+
+    def do_GET(self):
+        Page.hits.append(self.path)
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(WX)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(WX)
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def server():
+    Page.hits = []
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Page)
+    srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield srv
+    srv.shutdown()
+    srv.server_close()
+
+
+def web_file(ck, *requests, path="/home/page.txt"):
+    """A file that a page left, a request in each line: the label is what makes a line that reads it web-shaped."""
+    ck.submit("; ".join(f'echo "{r}" {">" if i == 0 else ">>"} {path}' for i, r in enumerate(requests)))
+    ck.gate.labels.mark(path, Trust.WEB)
+
+
+def fake_web(ck):
+    from test_net_question import FakeWeb
+    from test_cockpit import Resp
+    ck.net = ck.access.net = web = FakeWeb(Resp(body=WX))
+    return web
+
+
+def test_a_typed_fetch_request_saves_the_page_web_labelled_and_json_reads_it(ck, server):
+    url = f"http://127.0.0.1:{server.server_port}/v1/forecast?current=temperature_2m&forecast_days=7"
+    began = time.monotonic()
+    out, done = line(ck, f'echo "@fetch {url} /home/wx.json" > /sys/req')
+    assert time.monotonic() - began < 2 and done["ok"] and done["exit"] == 0, texts(ck, "error")
+    assert Page.hits == ["/v1/forecast?current=temperature_2m&forecast_days=7"] and ck.gate.labels.of("/home/wx.json") == Trust.WEB
+    assert say(ck, "json /home/wx.json current.temperature_2m daily.temperature_2m_max.6").split("\n") == ["7.4", "10.3"]
+    assert say(ck, "cat /sys/req") == ""      # write-only: it reads as an empty file
+
+
+def test_a_request_to_open_an_app_opens_it_and_several_lines_and_writes_all_run_in_order(ck):
+    assert line(ck, 'echo "@open calc" > /sys/req')[1]["ok"] and "calc" in ck.desktop.names()
+    ck.submit(":close calc")
+    assert not ck.desktop.names()
+    ck.submit('echo "@open calc" >> /sys/req; echo "@run echo hi > /home/a" >> /sys/req; echo "@open sysmon" >> /sys/req')
+    assert ck.desktop.names() == {"calc", "sysmon"} and say(ck, "cat /home/a") == "hi"
+
+
+def test_nine_request_lines_are_refused_whole_and_a_bad_line_runs_nothing_of_its_batch(ck):
+    ck.submit("; ".join(['echo "@open calc" >> /sys/req'] * 9))
+    done = next(e for e in reversed(ck.events()) if e["type"] == "done")
+    assert not ck.desktop.names() and done["exit"] == 1 and "bad request line 9: at most 8" in texts(ck, "error")[-1]
+    ck.submit('echo "@open calc" > /sys/req; echo "@boom" >> /sys/req')
+    assert not ck.desktop.names() and "bad request line 2" in texts(ck, "error")[-1]
+
+
+def test_a_failed_request_fails_the_line_after_the_others_ran(ck):
+    _, done = line(ck, 'echo "@open nosuchapp" > /sys/req; echo "@open calc" >> /sys/req; echo "@close" >> /sys/req')
+    assert done["exit"] == 1 and "calc" in ck.desktop.names()      # (a typed line may not @close: an app's request)
+    assert "@open: " in texts(ck, "error")[-1] and "@close" in texts(ck, "error")[-1]
+
+
+def test_a_restart_that_runs_a_line_again_serves_no_request(ck, server):
+    ck.runtime.replaying = True
+    ck.submit(f'echo "@open calc" > /sys/req; echo "@fetch http://127.0.0.1:{server.server_port}/x /home/x" >> /sys/req')
+    ck.runtime.replaying = False
+    assert not ck.desktop.names() and Page.hits == []
+    ck.submit('echo "@open sysmon" > /sys/req')
+    assert ck.desktop.names() == {"sysmon"}      # nothing of the replayed line was left in the box
+
+
+def test_a_web_file_piped_into_requests_makes_web_requests_that_are_held_alone_and_approve_runs_them_not_the_line(ck):
+    web = fake_web(ck)
+    web_file(ck, "@run echo one > /home/one", "@run echo two > /home/two")
+    _, done = line(ck, "cat /home/page.txt > /sys/req")
+    assert done["held"] and [a.args["cmd"] for a, _, _ in ck._held] == ["echo one > /home/one", "echo two > /home/two"]
+    assert web.calls == [] and ck.runtime.absent(["/home/one"])      # (nothing ran: a person reads the requests and approves them)
+    assert ck.submit(":approve")["ok"] and ck._held == [] and say(ck, "cat /home/one /home/two").split("\n") == ["one", "two"]      # the line did not run again: it would hold again
+    assert ck.gate.labels.of("/home/one") == Trust.WEB
+
+
+def test_a_web_shaped_fetch_request_of_an_unlisted_host_is_held_and_nothing_is_fetched_until_approve(ck):
+    web = fake_web(ck)
+    web_file(ck, "@fetch https://wx.example.org/a /home/a.json")      # (a public name that nothing allowed)
+    ck.submit("cat /home/page.txt > /sys/req")
+    assert ck._held and web.calls == [] and "wx.example.org" in "\n".join(texts(ck))
+    assert ck.submit(":approve")["ok"] and [c[0] for c in web.calls] == ["https://wx.example.org/a"]
+    assert say(ck, "cat /home/a.json") == WX.decode() and ck.gate.labels.of("/home/a.json") == Trust.WEB
+
+
+def test_the_trust_of_a_request_is_the_trust_of_its_line_not_of_the_file_it_comes_from_in_another_line(ck):
+    web_file(ck, "@run echo b > /home/b")
+    assert ck.submit('echo "@open sysmon" > /sys/req')["ok"] and ck.desktop.names() == {"sysmon"} and not ck._held      # a line that read nothing from the web
+    ck.submit("cat /home/page.txt > /sys/req")
+    assert [a.kind for a, _, _ in ck._held] == ["run"] and say(ck, "ls /home") == "page.txt"
+
+
+def test_requests_nest_two_deep_and_no_deeper(ck):
+    ck.submit('echo "@run echo \\"@open calc\\" > /sys/req" > /sys/req')      # depth 2: a request's own line writes a request
+    assert "calc" in ck.desktop.names()
+    ck.submit(":close calc")
+    ck.submit('echo "@run echo \\"@run echo \\\\\\"@open calc\\\\\\" > /sys/req\\" > /sys/req" > /sys/req')      # depth 3
+    assert "calc" not in ck.desktop.names() and "nest 2 deep" in texts(ck, "error")[-1]
+
+
+def test_a_brains_request_line_is_judged_as_its_own_run_is(ck):
+    brain = FakeBrain("b", [reply(run('echo "@open calc" > /sys/req'), say="opened")])
+    ck.router = FakeRouter([brain])
+    assert ck.submit("open the calculator")["ok"] and "calc" in ck.desktop.names()

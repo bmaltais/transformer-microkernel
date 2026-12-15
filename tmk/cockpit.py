@@ -69,6 +69,7 @@ from . import (
     introspect,
     osfiles,
     packs,
+    requests,
     ui_schema,
     uifiles,
 )
@@ -76,7 +77,7 @@ from . import components as complib
 from . import netaccess as NA
 from . import policy as P
 from . import skills as skilllib
-from .actions import TOOL_NAME, UI_KINDS, USE_CHARS, USE_LINES, Action, parse_reply
+from .actions import TOOL_NAME, UI_KINDS, USE_CHARS, USE_LINES, Action, parse_reply, validate
 from .assoc import distinctive, looks_like_secret, mentions, order_by_relevance, words
 from .brainlog import REQUEST, shown
 from .brains import MODEL_FILE, TRANSPORT, BrainError, classify_task, use_model_file
@@ -159,10 +160,25 @@ _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 # the cockpit assigns a field that is neither here nor named there as shared.
 _TURN_FIELDS = ("_acted", "_answering", "_asked", "_atts", "_unfree", "_beside", "_brain", "_cancel", "_causes", "_context", "_cur", "_fx", "_had", "_ran_low", "_rec",
                 "_res", "_said_q", "_see", "_again", "_window_read", "_trust", "_turn", "_turn_low", "_turn_thread", "_typed", "_own",
-                "_last_ask", "_last_rx", "_logged", "_exit", "_write_gate")      # `_last_ask` .. `_exit`: what the next line's correction looks at; a line beside must not change them
+                "_last_ask", "_last_rx", "_logged", "_exit", "_write_gate", "_req_depth")      # `_last_ask` .. `_exit`: what the next line's correction looks at; a line beside must not change them
 _APP_HIDDEN = {"/sys/ui": "the windows", "/sys/cmd": "the sources of the commands", "/apps": "the state of the apps"}      # what only a reader of the user's own act sees (`Cockpit._reading`): an app that web text shaped is told it is denied
 _BESIDE_LOOKS = frozenset({"stats", "brains", "help", "layers", "memory", "reflexes", "pins", "notes", "apps"})      # the `:` lines (with no argument) that look and change nothing
+_LIVE_KEYS = {"cmd", "tpl", "slots", "url", "out", "app"}      # what a request line of a person or a grown tool may say (`_serve_requests`); the other keys of requests.py are an app's
 _LOOKS = _BESIDE_LOOKS | {"explain", "recall", "history", "app"}      # the `:` lines the input bar may offer as ghost text: a new command is not one until somebody says it only looks
+
+
+def _action_of(req):
+    """The action that a request line of a person or a grown tool asks for. ValueError when it asks for more than that (an app's `then`, `@ask`: step 7) or the action is not valid (as a brain's is not)."""
+    a, verb = req.args, req.verb
+    if verb in ("ask", "close") or set(a) - _LIVE_KEYS:
+        raise ValueError(f"a line cannot use {', '.join(sorted(set(a) - _LIVE_KEYS)) or '@' + verb}: it is an app's request")
+    if verb == "run":
+        raw = {"kind": "run", "cmd": a.get("cmd") or resolve_callback({"run": a["tpl"]}, a["slots"])[1]}
+    elif verb == "fetch":
+        raw = {"kind": "fetch", **a}
+    else:
+        raw = {"kind": "open_app", "name": a["app"]}
+    return validate(raw)
 
 
 def _plain(text):
@@ -525,6 +541,7 @@ class Cockpit:
         self._hits = self._brain_calls = 0     # telemetry: reflex hits and brain.ask() calls
         self._exit = 0                         # the exit status of the last line this turn ran (`done` says it)
         self._outbox, self._os_folders = {}, {}     # what a line wrote to the files of the OS (osfiles.py), to apply after it (`_apply_files`); the folder of each root (`osfiles.folders`)
+        self._req_depth = 0                    # how many request lines are being served around this one (`_serve_requests`)
         self._write_gate = (False, "user", False, False)     # may the line that runs write them (the user's own act, or approved: `_perform`), who is it (`by` of the layer's change), did web text shape it, was it approved
         self._typed = None                     # the line the user typed in this turn (None for a UI event): what a remember action may quote
         self._own = False                      # the turn is the user's own act: a line they typed, or a click, key or form of a window of tmk that web text did not make (`_turn_of`)
@@ -2310,7 +2327,7 @@ class Cockpit:
 
     def _pure_read(self, action, fx):
         """A fetch, or by the gate's own judgement a line that writes nothing, builds nothing, hides nothing and leaves the shell where it stands."""
-        return action.kind == "fetch" or (action.kind == "run" and fx is not None and not (fx.writes or fx.opaque or fx.writer or fx.code)
+        return (action.kind == "fetch" and "out" not in action.args) or (action.kind == "run" and fx is not None and not (fx.writes or fx.opaque or fx.writer or fx.code)
                                           and fx.cwd == (self.runtime.cwd(),))
 
     def _judge(self, actions, trust, approved):
@@ -2390,9 +2407,50 @@ class Cockpit:
             raise _Fail(f"unknown command: {', '.join(res['missing'])}")
         if bad:
             raise _Fail(f"`{cmd}` printed a UI1 line that was rejected: {bad}")
+        reqs = wrote.pop(uifiles.REQ, None)
         if wrote:
             self._apply_files(wrote)
-        return f"run {cmd} -> " + _clip(res["text"].strip(), APP_CHARS if _WHOLE.search(cmd) else 1500)
+        held = self._serve_requests(reqs.decode("utf-8", "replace")) if reqs else ""
+        return f"run {cmd} -> " + _clip(res["text"].strip(), APP_CHARS if _WHOLE.search(cmd) else 1500) + held
+
+    def _serve_requests(self, text):
+        """After a line (`_do_run`): the request lines it wrote to /sys/req (tmk/requests.py), each served as the action it is (`_perform`, as a brain's action: `Gate.judge`, and for a fetch the hosts of
+        `_free_hosts`) with the trust of the line, which is what it read, so a web file piped in makes web requests. A held request is held alone (`:approve` runs it, never the line again). A batch that
+        does not parse is refused whole. A request that fails or is denied fails the line (exit 1) after the others ran. Returns what to add to the line's record."""
+        if self._req_depth >= 2:
+            raise _Fail("requests nest 2 deep: a request's own line may write requests, theirs may not")
+        try:
+            reqs = requests.parse(text)
+        except ValueError as e:
+            self._exit = 1
+            raise _Fail(str(e)) from None
+        self._ran_low = min(self._ran_low, self._res)      # (`_perform` notes it when the line ends: the hosts a request asks for are judged by what the line read)
+        saved, trust, low, held, failed, why = (self._cur, self._fx, self._write_gate, self._exit), self._res, self._res, [], [], ""
+        self._req_depth += 1
+        try:
+            for r in reqs:
+                try:
+                    act = _action_of(r)
+                    if act.kind == "fetch":
+                        self._free_hosts([act], "request")
+                        if self._unfree:
+                            raise _Hold(act, trust, self._unfree_why())
+                    self._perform(act, trust)
+                except _Hold as h:
+                    held.append(h.action)
+                    why = why or h.why
+                except (_Fail, ValueError) as e:      # (an ActionError and a UIError are ValueErrors)
+                    failed.append(f"@{r.verb}: {getattr(e, 'text', e)}")
+                low = min(low, self._res)
+        finally:
+            self._req_depth -= 1
+            (self._cur, self._fx, self._write_gate, self._exit), self._res = saved, low
+        if held:
+            self._hold(held, trust, why)
+        if failed:
+            self._exit = 1
+            raise _Fail("; ".join(failed))
+        return f"\n{len(held)} request(s) wait for the user's :approve and did not run" if held else ""
 
     def _root_of(self, path):
         """The folder of the OS (osfiles.py) that `path` is a file of, else None: only the ones that are mounted (a folder of the user's of that name hides it)."""
@@ -2873,8 +2931,8 @@ class Cockpit:
             self._plain_said = True
             say(PLAIN)
 
-    def _do_fetch(self, url):
-        return self._fetch(url, None, allowlist_only=True)
+    def _do_fetch(self, url, out=None):
+        return self._fetch(url, out, allowlist_only=True)
 
     def _fetch(self, url, outfile, allowlist_only=False):
         access = self.access
@@ -2924,7 +2982,9 @@ class Cockpit:
                 if note := self.gate.unwritten(path, self.runtime.absent):     # nothing was written: no label on a file that is not there
                     self._status(note)
                 raise _Fail(f"cannot save {outfile}: {e}") from None
-            self._emit("output", trust=Trust.WEB, text=f"saved {len(text.encode())} bytes to {outfile}{note}", cmd=f"curl -o {outfile}", tokens=0, seconds=0)
+            saved = f"saved {len(text.encode())} bytes to {outfile}{note}"
+            self._emit("output", trust=Trust.WEB, text=saved, cmd=f"curl -o {outfile}", tokens=0, seconds=0)
+            return f"fetch {url} -> {saved}"      # (the page stays out of a brain's prompt)
         else:
             shown = _clip(text, SHOW_MAX) + note
             # a brain's fetch is raw material for its next step, not the answer: frontends fold it (the full text stays one click away)
@@ -3752,6 +3812,7 @@ def open_cockpit(opts):
     for root, folder in ck._os_folders.items():      # the look, the keys, the elements and the skills: files a line writes (`cat /etc/style/theme`, `echo dark > /etc/style/theme`), applied to the layers after it
         if folder.names:
             runtime.mount(root, lambda vfs, root=root, f=folder: uifiles.Tree(vfs, uifiles.Place(root, f.names, f.text, ck._window_note, ck._outbox, live)))
+    runtime.mount(uifiles.REQ, lambda vfs: uifiles.Requests(vfs, ck._outbox, live))      # the lines the OS asks the host with (`echo '@open calc' > /sys/req`, `_serve_requests`)
     runtime.mount("/sys/cmd", lambda vfs: uifiles.sources(vfs, ck._command_sources))      # the sources of the grown commands (`cat /sys/cmd/NAME`)
     runtime.mount("/sys/ui", lambda vfs: uifiles.mount(vfs, ck._seeing, lambda name: ck.desktop.seen(name), ck._window_note, lambda: ck._seeing(True), ck._definition, ck._desk_file, ck._outbox, live))      # what a brain reads of every open window on the user's own act (`cat /sys/ui/NAME/layout`)
     gate.windows = ck._window_trust

@@ -499,6 +499,7 @@ _OPS = {   # builtin -> operands (argv[1:]) -> (files read, files written): what
     "cat": lambda a: (a, ()), "persist": lambda a: (a, ()),
     "wc": lambda a: (a[:1], ()), "grep": lambda a: (a[1:2], ()), "tr": lambda a: (a[2:3], ()), "tas": lambda a: (a[:1], ()),
     "head": lambda a: (a[2:3] if len(a) > 1 and a[0] == "-n" else a[:1], ()),
+    "json": lambda a: ([p for p in a[:1] if p != "-"], ()),      # (`-` is its standard input)
     "mkdir": lambda a: ((), a), "rm": _rm, "touch": lambda a: ((), a), "tc": _tc, "write": _write,
 }
 BUILTINS = frozenset(BASE_HELP) | frozenset(builtin_names())

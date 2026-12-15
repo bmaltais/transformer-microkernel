@@ -482,3 +482,26 @@ class Tree(_Dir):
         kid, rel = self.kids.pop(name, None), self.prefix + name
         self.place.put(rel, None) if isinstance(kid, _Leaf) else self.place.box.pop(f"{self.place.root}/{rel}/", None)
         return kid
+
+
+REQ = "/sys/req"
+
+
+class Requests(Node):
+    """/sys/req: a file that can only be written. What a line writes to it, `>` or `>>`, is added to the outbox under REQ, to be served after the line (`Cockpit._serve_requests`); it reads as empty."""
+
+    def __init__(self, vfs, box, live):
+        super().__init__(vfs)
+        self.box, self.live = box, live
+
+    def read(self, off, n):
+        return b""
+
+    def write(self, off, data):
+        if self.live():
+            if len(now := self.box.get(REQ, b"")) + len(data) > FILE_MAX:
+                raise OSError("a line writes at most 64 KB of requests")
+            self.box[REQ] = now + data
+
+    def truncate(self, n):
+        pass
