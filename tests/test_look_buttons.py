@@ -137,3 +137,16 @@ def test_a_press_while_a_turn_waits_for_a_brain_says_so_in_the_window_of_the_app
     assert any("waiting for a brain" in n for n in w.desk.notes)
     w.ck.cancel()
     typed.join(5)
+
+
+def test_a_step_that_is_not_the_users_click_leaves_no_busy_error_in_the_window(world):  # noqa: F811
+    from tmk.cockpit import Busy
+    w = world(FakeBrain("b", []))
+    w.ui.put_app("settings", settings_app(), "brain:claude")
+    wid = w.desk.open("settings")
+
+    def busy():
+        raise Busy("a turn is waiting for a brain")
+    w.desk._turns(w.desk._wins[wid], [busy])      # a clock's or an answer's step (not `own`)
+    assert wait_for(lambda: any("busy" in n for n in w.desk.notes))      # said in the notes only
+    assert not w.win(wid)["frame"]["error"]

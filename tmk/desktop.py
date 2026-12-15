@@ -1032,7 +1032,7 @@ class Desktop:
         if close:
             last = guards[-1]
             guards[-1] = lambda: last() and (self._close(w) or True)
-        self._turns(w, [*(functools.partial(self.cockpit.app_event, fx.kind, fx.text, fx.trust, w.name, g, own) for fx, g in zip(effects, guards, strict=True)), *then])
+        self._turns(w, [*(functools.partial(self.cockpit.app_event, fx.kind, fx.text, fx.trust, w.name, g, own) for fx, g in zip(effects, guards, strict=True)), *then], own=own)
 
     # ---- requests: the brain as a service (tmk/brainservice.py) ------------------------------------------------------------------------
     def _request(self, w, fx):
@@ -1145,9 +1145,9 @@ class Desktop:
             msg = {"type": "busy", "seq": self._bseq, "apps": dict(self.cockpit.brain_service.active())}
         self._send(msg)
 
-    def _turns(self, w, steps):
-        """`steps` in order on a thread of their own: a cockpit that is busy says so in the window and nothing is queued. A cancel
-        stops the steps after it too: they are one click."""
+    def _turns(self, w, steps, own=False):
+        """`steps` in order on a thread of their own: a cockpit that is busy says so (in the window too for the user's `own` click: its face may already
+        show the new choice; a clock's step leaves no error there) and nothing is queued. A cancel stops the steps after it too: they are one click."""
         def go():
             for step in steps:
                 try:
@@ -1155,7 +1155,7 @@ class Desktop:
                     if done and done["cancelled"]:
                         return None
                 except Busy as e:
-                    if w.inst is not None:      # the window the click was made in says so too, not only the notes: its face may already show the new choice (a card has no instance)
+                    if own and w.inst is not None:      # the window the click was made in says so too (a card has no instance)
                         w.inst.refuse(f"busy: {e}")
                         self._frame(w)
                     return self._note(f"busy: {e}")
