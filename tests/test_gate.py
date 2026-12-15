@@ -760,7 +760,7 @@ def test_19_a_later_prompt_of_a_turn_is_as_untrusted_as_the_earlier_ones_because
     assert "Your previous answer" in brain.calls[1][1] and "/notes/n" not in brain.calls[1][1]
 
 
-def test_22_a_typed_curl_is_refused_for_a_credential_only_and_a_brains_fetch_for_every_kind(make):
+def test_22_a_typed_curl_is_its_own_send_and_a_brains_fetch_is_refused_for_every_kind(make):
     personal = ("http://example.com/?phone=555-123-4567", "http://example.com/?e=a@b.example", "http://example.com/?c=4111111111111111",
                 "http://example.com/?ssn=123-45-6789", "http://example.com/?health_card=1234567890")
     net = web()
@@ -768,7 +768,8 @@ def test_22_a_typed_curl_is_refused_for_a_credential_only_and_a_brains_fetch_for
     for url in personal:
         assert ck.submit(f"curl {url}")["ok"]
     assert [c[0] for c in net.calls] == list(personal)
-    assert not ck.submit(f"curl http://example.com/?k={KEY}")["ok"] and len(net.calls) == len(personal) and KEY not in texts(ck, "error")[-1]
+    assert ck.submit(f"curl http://example.com/?k={KEY}")["ok"] and net.calls[-1][0] == f"http://example.com/?k={KEY}"      # a key the user typed in a URL is theirs to send
+    net.calls.clear()
     brain = FakeBrain("b", [reply(fetch(u)) for u in personal] + [reply(say="ok")] * 9)
     net = web()
     ck, _rt = make(brain, net=net)
@@ -776,7 +777,7 @@ def test_22_a_typed_curl_is_refused_for_a_credential_only_and_a_brains_fetch_for
     assert net.calls == [] and "holds a secret" in brain.calls[1][1]
 
 
-def test_f3_13_a_typed_curl_may_carry_the_urls_own_query_credentials_but_never_a_vendor_key_an_environment_value_or_a_placeholder(make):
+def test_f3_13_a_typed_curl_may_carry_whatever_the_user_typed_in_its_url(make):
     sig = "a1B2c3D4" + "e5F6g7H8" + "i9J0k1L2"
     own = (f"http://example.com/f?token={sig}", f"http://example.com/f?page=2&page_token={sig}", f"http://example.com/f?a=1&X-Amz-Signature={sig}")
     net = web()
@@ -786,9 +787,14 @@ def test_f3_13_a_typed_curl_may_carry_the_urls_own_query_credentials_but_never_a
     assert [c[0] for c in net.calls] == list(own)
     ghp = "ghp_" + "A1b2C3d4E5f6G7h8I9j0" + "K1l2M3n4O5p6"
     placeholder = ck.gate.scrub(f"password={sig}zz9")                                  # whatever the vault holds as a placeholder
-    for url in (f"http://example.com/f?token={ghp}", f"http://example.com/f?token={sig}zz", f"http://example.com/f?token={placeholder}"):
-        assert not ck.submit(f"curl {url}")["ok"] and "holds a secret" in texts(ck, "error")[-1], url
-    assert len(net.calls) == len(own)
+    also = (f"http://example.com/f?token={ghp}", f"http://example.com/f?token={sig}zz", f"http://example.com/f?token={placeholder}")      # a vendor key, an environment value, a placeholder
+    for url in also:
+        assert ck.submit(f"curl {url}")["ok"], url
+    assert [c[0] for c in net.calls] == [*own, *also]
+    brain = FakeBrain("b", [reply(fetch(url)) for url in also] + [reply(say="ok")])      # the same URLs in a brain's fetch are refused
+    ck2, _rt = make(brain, net=(net2 := web()))
+    ck2.submit("fetch them")
+    assert net2.calls == [] and "holds a secret" in brain.calls[1][1]
 
 
 def test_f3_13_a_brains_fetch_is_refused_for_every_query_credential_except_a_paging_parameter(make):
@@ -1511,24 +1517,32 @@ def test_nothing_a_button_an_app_or_a_brain_can_do_answers_the_window_and_each_o
     assert "rm victim" not in rt.calls and ck._qid == 0 and not ck._held
 
 
-def test_a_question_about_a_host_is_an_ask_event_with_the_words_it_reads_and_only_its_own_number_answers_it(tmp_path):
-    from test_net_question import FETCH, W, weather_brain
-    w = W(tmp_path, [weather_brain()])
-    assert w.ck.submit("weather in Paris")["ok"]
+def hosts_question(tmp_path, *hosts):
+    """A cockpit that was asked `:app DIR` for an app that names `hosts`, so that its question about them waits."""
+    import shutil
+
+    from test_net_question import EXAMPLES, app_world, with_hosts
+    shutil.copytree(EXAMPLES / "counter", tmp_path / "counter")
+    with_hosts(tmp_path / "counter", *hosts)
+    w = app_world(tmp_path / "w")
+    assert w.ck.submit(f":app {tmp_path / 'counter'}")["ok"]
+    return w
+
+
+def test_a_question_about_an_apps_hosts_is_an_ask_event_with_the_words_it_reads_and_only_its_own_number_answers_it(tmp_path):
+    w = hosts_question(tmp_path, "wttr.in")
     [ev] = asks(w.ck)
-    assert ev["answers"] == [["Once", "once"], ["Always", "always"], ["No", "no"]] and "wttr.in" in ev["brief"][0] and "not allowed" in ev["why"] and FETCH["url"] in ev["details"]
+    assert ev["answers"] == [["Session", "session"], ["Always", "always"], ["No", "no"]] and "wttr.in" in ev["brief"][0] and "not allowed" in ev["why"]
     assert [e["q"] for e in w.ck.events() if e.get("cmd") == "net"] == [ev["q"]]
-    assert w.ck.submit("once", (), window=ev["q"] + 1) is None and w.ck._net_q is not None and w.net.calls == []      # not this one
-    for word in ("always", " Once ", "always\x85"):      # the page that shows none, or another, saves no host of this question: the server reads the word as Python does
-        assert w.ck.submit(word, (), ask=0) is None and w.ck._net_q is not None and w.net.calls == []
-    assert w.ck.submit("once", (), window=ev["q"])["ok"] and w.net.calls and [e["q"] for e in asks(w.ck)] == [ev["q"], 0]
+    assert w.ck.submit("session", (), window=ev["q"] + 1) is None and w.ck._net_q is not None and w.ck.access.names() == ()      # not this one
+    for word in ("always", " Session ", "always\x85"):      # the page that shows none, or another, saves no host of this question: the server reads the word as Python does
+        assert w.ck.submit(word, (), ask=0) is None and w.ck._net_q is not None and w.ck.access.names() == ()
+    assert w.ck.submit("session", (), window=ev["q"])["ok"] and w.ck.access.names() == ("wttr.in",) and [e["q"] for e in asks(w.ck)] == [ev["q"], 0]
     w.ck.close()
 
 
 def test_the_word_of_a_host_window_whose_question_ended_is_not_typed_as_a_line(tmp_path):
-    from test_net_question import W, weather_brain
-    w = W(tmp_path, [weather_brain(), weather_brain()])
-    assert w.ck.submit("weather in Paris")["ok"]
+    w = hosts_question(tmp_path, "wttr.in")
     [ev] = asks(w.ck)
     w.ck.submit("echo hi")                                  # another tab, the TUI: the host question ends, the old window still shows it
     assert w.ck._qid == 0 and w.ck._net_q is None

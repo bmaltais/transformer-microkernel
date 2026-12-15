@@ -20,7 +20,7 @@ from tmk import policy as P
 from tmk.brains import BrainError
 from tmk.brainservice import BrainService, Read, Request
 from tmk.gate import Gate
-from tmk.net import NetError, on_allowlist
+from tmk.net import Net, NetError, on_allowlist
 from tmk.security import Trust
 from tmk.store import DirStore
 
@@ -62,7 +62,7 @@ class Web:
     def __init__(self, **pages):
         self.pages, self.allow, self.lan, self.hosts, self.hops, self.on_hop = pages, (), (), None, [], None
 
-    def fetch(self, url, allowlist_only=False, permit=None):
+    def fetch(self, url, allowlist_only=False, permit=None, private=False, lan_extra=()):
         for _ in range(4):
             host = NA.url_host(url)
             if permit is not None and (why := permit(host)):
@@ -425,6 +425,21 @@ def test_a_host_allowed_once_for_a_turn_is_no_host_of_a_request_beside_it(make):
     got = ask(make(brain, web=web, access=access), attended=True)[0].get()
     assert web.hops == [] and ":net-allow wx.example" in brain.calls[1][1]
     assert "fetch refused: wx.example is not allowed: only the user can allow it, by typing :net-allow wx.example" in got.problem
+    access.end_once()
+
+
+def test_an_apps_request_never_borrows_the_lan_an_own_turn_gave_its_host(make):
+    connects = []
+
+    def connect(ip, port, timeout):
+        connects.append(ip)
+        raise OSError("refused")      # a request that got past the address check ends here
+    web = Net(resolve=lambda h: ["127.0.0.1"], connect=connect)
+    access = access_to(web, "nas.example")      # the user listed it: public addresses only
+    access.lan_once(["nas.example"])      # the turn that runs beside the request is the user's own: its fetch may reach this machine's network
+    brain = FakeBrain("b", [reply(fetch("http://nas.example/x")), reply(say="no")])
+    got = ask(make(brain, web=web, access=access), hosts=("nas.example",), attended=True)[0].get()
+    assert connects == [] and "not a public address" in brain.calls[1][1] and got.text == "no"      # the request's hop is refused, the turn's own is not
     access.end_once()
 
 

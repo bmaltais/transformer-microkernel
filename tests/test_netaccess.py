@@ -16,6 +16,12 @@ from tmk.net import Net
 H = bytes(range(32))
 
 
+def test_named_hosts_are_the_names_a_text_holds_literally():
+    text = "what does https://Wttr.in/Paris?x=1 say, or nas.home. also 93.184.216.34:80, [::1] and user@e.com; not word or 3.5"
+    assert NA.named_hosts(text) >= {"wttr.in", "nas.home", "93.184.216.34", "e.com"}
+    assert "word" not in NA.named_hosts(text) and "paris" not in NA.named_hosts(text) and NA.named_hosts("") == frozenset()
+
+
 @pytest.fixture
 def st(tmp_path):
     return U.StateDir(str(tmp_path / "s"))
@@ -70,11 +76,10 @@ def test_the_typed_lines_are_parsed():
 
 
 def test_the_question_reads_only_its_exact_words():
-    f, a = NA.Question("fetch", ("x.com",)), NA.Question("app", ("x.com",))
-    assert [f.answer(w) for w in ("once", " ONCE ", "always", "no", "session")] == ["once", "once", "always", "no", None]
-    assert [a.answer(w) for w in ("session", "always", "no", "once")] == ["session", "always", "no", None]
-    for text in ("once please", "yes", "o nce", "once.", "", "once\nonce"):
-        assert f.answer(text) is None
+    a = NA.Question(("x.com",), "calc")
+    assert [a.answer(w) for w in ("session", " SESSION ", "always", "no", "once")] == ["session", "session", "always", "no", None]
+    for text in ("session please", "yes", "o nce", "always.", "", "no\nno"):
+        assert a.answer(text) is None
 
 
 def test_a_question_is_never_asked_about_what_only_the_user_can_open():
@@ -207,7 +212,7 @@ def test_the_bounds(st):
         s.allow([f"s{j}.com" for j in range(i, i + NA.MAX_TYPED)])
     with pytest.raises(ValueError, match="at most"):
         s.allow(["one-more.com"])
-    assert NA.MAX_QUESTION == 4 and NA.MAX_APP_HOSTS == 8
+    assert NA.MAX_FREE == 4 and NA.MAX_APP_HOSTS == 8
 
 
 def test_the_policy_wins_over_a_typed_host(st):
@@ -250,14 +255,46 @@ def test_a_kept_host_the_policy_now_refuses_is_not_used_but_stays_in_the_file(st
     assert access(st).net.allow == ("keep.com", "old.com")      # and under the old policy it is used again
 
 
-def test_once_is_for_one_turn_and_never_reaches_the_machines_network(st):
+def test_once_is_for_one_turn_and_reaches_the_machines_network_only_when_told(st):
     acc = access(st)
     assert not acc.active
     acc.begin_once(["wttr.in"], "claude")
-    assert acc.active and acc.net.allow == ("wttr.in",) and acc.net.lan == () and not acc.on
+    acc.begin_once(["wttr.in", "b.com"], "claude")      # a second answer of the turn adds to the first
+    assert acc.active and acc.net.allow == ("b.com", "wttr.in") and acc.net.lan == () and not acc.on
     acc.end_once()
     assert not acc.active and acc.net.allow == () and not os.path.exists(path(st))
     acc.end_once()      # twice is nothing
+    acc.allow(["listed.com"])
+    acc.begin_once(["lan.local"], "claude", lan=True)      # the user's own turn that no web text shaped
+    acc.lan_once(["listed.com"])      # a host they listed reaches it on that turn too
+    assert acc.once_lan() == ("lan.local", "listed.com") and acc.net.lan == () and "lan.local  this request only  (may reach this machine's network)" in acc.status()
+    acc.deny(["lan.local"])
+    assert acc.once_lan() == ("listed.com",)
+    acc.end_once()
+    assert acc.once_lan() == () and acc.net.allow == ("listed.com",)      # the turn's end takes it all back
+    acc.begin_once(["held.com"], by="approved")
+    assert acc.once_lan() == () and "approved" in acc.status()      # an approved held answer reaches public addresses only
+
+
+def test_a_turn_that_web_text_shaped_keeps_no_lan_at_all(st):
+    acc = access(st)
+    acc.begin_once(["blog.example", "localhost", "192.168.1.1", "nas.local"], "claude", lan=True)
+    acc.lan_once(["listed.example"])
+    acc.narrow_lan_once()
+    assert acc.once_lan() == () and "blog.example" in acc.names() and acc.private_shut("localhost")      # the names stay allowed, for public addresses only
+    acc.allow(["nas.local"], lan=True)      # only the user's --lan opens it now
+    assert not acc.private_shut("nas.local")
+    acc.end_once()
+    assert acc.once_lan() == ()
+
+
+def test_deny_takes_a_host_out_of_the_turn_that_has_it_too(st):
+    acc = access(st)
+    acc.begin_once(["wttr.in", "b.com"], "claude")
+    assert acc.names() == ("b.com", "wttr.in")
+    assert acc.deny(["wttr.in"]) == ["wttr.in: removed (this request)"]
+    assert acc.names() == ("b.com",) and acc.net.allow == ("b.com",) and not acc.listed("wttr.in")
+    assert acc.deny(["wttr.in"]) == ["wttr.in: was not on the list"]
 
 
 def test_net_off_closes_it_for_the_session_and_a_typed_allow_opens_it_again(st):
@@ -280,10 +317,10 @@ def test_status_says_what_is_on_where_it_came_from_and_what_changed(st):
     acc.begin_once(["once.com"], "claude")
     text = acc.status()
     for part in ("network: on", "policy: any host may be fetched (dev policy)", "flag.com  --net-allow", "kept.com  kept in net.tmk since", "sess.com  this session",
-                 "lan.com  this session  (may reach this machine's network)", "once.com  this question only", "allowed kept.com  by user, asked by claude"):
+                 "lan.com  this session  (may reach this machine's network)", "once.com  this request only", "allowed kept.com  by user, asked by claude", "allowed once.com  by own request, asked by claude"):
         assert part in text, part
     fresh = access(U.StateDir(os.path.join(st.path, "other")))
-    assert "not on yet" in fresh.status() and "none (a fetch of a host asks you)" in fresh.status()
+    assert "not on yet" in fresh.status() and "none (a brain may reach any host on a request of yours that no web text shaped, and asks you first on any other)" in fresh.status()
     fresh.set_on(False)
     assert "off for this session" in fresh.status()
     strict = access(U.StateDir(os.path.join(st.path, "s2")), policy=P.STRICT, flag=("only.com",), on=True)
@@ -336,12 +373,12 @@ def test_deny_forgets_a_kept_host_the_policy_refused_so_it_is_no_longer_listed_a
 def test_allow_says_what_is_in_force_not_what_the_line_asked(st):
     acc = access(st, flag=("flag.com",), on=True)
     [line] = acc.allow(["flag.com"])
-    assert "it may reach this machine's own network" in line and "public addresses only" not in line      # the flag gives it that already
+    assert line == "flag.com: allowed for this session (your own network is open to it, also after web text)"      # the flag gives it that already
     [line] = acc.allow(["plain.com"])
-    assert "public addresses only" in line
+    assert line == "plain.com: allowed for this session (on a request of yours it reaches your own network too; after web text only with --lan)"
     acc.allow([".example.com"], lan=True)
     [line] = acc.allow(["a.example.com"])
-    assert "it may reach this machine's own network" in line      # the wildcard that covers it has --lan
+    assert "your own network is open to it" in line      # the wildcard that covers it has --lan
 
 
 @pytest.mark.parametrize("flag, word", [("[::1]", "[::1]"), ("[::1]", "::1"), (".lan", ".lan"), ("host.example.", "host.example"), ("Host.Example", "HOST.example.")])

@@ -1,5 +1,6 @@
 """tmk/net.py: caps, address rules, redirects and rebinding, against a local server and a patched resolver (no real network)."""
 import os
+import socket
 import sys
 import threading
 import time
@@ -8,7 +9,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk.net import Net, NetError, on_allowlist, parse_curl, public
+from tmk.net import (
+    Net,
+    NetError,
+    local_addr,
+    on_allowlist,
+    parse_curl,
+    public,
+    unmovable,
+)
 
 SEEN = []
 
@@ -48,6 +57,8 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(302, extra=[("Location", "/hello")])
         elif p == "/private":
             self.reply(302, extra=[("Location", "http://10.0.0.5/secret")])
+        elif p == "/same":
+            self.reply(302, extra=[("Location", f"http://nas.example:{self.server.server_port}/hello")])
         elif p == "/other":
             self.reply(302, extra=[("Location", f"http://localhost:{self.server.server_port}/hello")])
         elif p == "/chunked":
@@ -268,8 +279,8 @@ def test_a_host_on_the_allowlist_but_not_on_lan_reaches_public_addresses_only_an
     assert net.fetch(url + "/hello", allowlist_only=True).body == b"hello"
 
 
-def test_the_message_for_a_host_that_is_not_allowed_says_who_can_allow_it_and_how():
-    with pytest.raises(NetError, match=r"only the user can allow it, with :net-allow other\.example"):
+def test_the_message_for_a_host_that_is_not_allowed_names_the_host_and_tells_no_one_to_type_anything():
+    with pytest.raises(NetError, match=r"other\.example is not on the allowlist of this request"):
         Net(allow=("a.example",)).fetch("http://other.example/", allowlist_only=True)
 
 
@@ -301,3 +312,59 @@ def test_a_permit_of_the_caller_is_asked_at_every_hop_and_read_live(url):
     with pytest.raises(NetError, match="localhost is not for this caller"):
         other.fetch(url + "/other", allowlist_only=True, permit=permit)
     assert asked == ["127.0.0.1", "localhost"] and [p for p, _ in SEEN] == ["/other"]      # only the first hop was ever connected to
+
+
+@pytest.mark.parametrize("host, fixed", [("10.0.0.5", True), ("127.0.0.1", True), ("[::1]", True), ("192.168.1.1", True), ("localhost", True), ("nas.local", True), ("NAS.local.", True),
+                                         ("93.184.216.34", False), ("nas.example", False), ("localhost.example.com", False), ("local", False), ("nas.lan", False)])
+def test_only_an_address_localhost_or_a_dot_local_name_cannot_be_moved_by_an_outside_dns(host, fixed):
+    assert unmovable(host) is fixed
+
+
+def test_lan_extra_gives_a_name_its_first_hop_and_a_fixed_host_every_hop(url, server):
+    net = Net(allow=("nas.example", "localhost", "127.0.0.1"), lan=(), resolve=lambda h: ["127.0.0.1"])
+    named = f"http://nas.example:{server.server_port}"
+    assert net.fetch(named + "/hello", allowlist_only=True, lan_extra=("nas.example",)).body == b"hello"      # the first hop of a fetch the user's turn makes
+    with pytest.raises(NetError, match="nas.example is not a public address"):      # a redirect to the same name: the DNS is not the user's
+        net.fetch(url + "/same", allowlist_only=True, lan_extra=("127.0.0.1", "nas.example"))
+    with pytest.raises(NetError, match="nas.example is not a public address"):
+        net.fetch(named + "/same", allowlist_only=True, lan_extra=("nas.example",))
+    assert net.fetch(url + "/other", allowlist_only=True, lan_extra=("127.0.0.1", "localhost")).body == b"hello"      # an address and localhost need no DNS
+    with pytest.raises(NetError, match="localhost is not a public address"):
+        net.fetch(url + "/other", allowlist_only=True, lan_extra=("127.0.0.1",))
+
+
+def test_a_response_says_whether_every_hop_of_it_came_from_a_private_address(url, server):
+    private = Net(allow=("127.0.0.1", "localhost"), resolve=lambda h: ["127.0.0.1"])
+    assert private.fetch(url + "/hello", private=True).local is True      # an address of this machine
+    assert private.fetch(url + "/other", allowlist_only=True, lan_extra=("127.0.0.1", "localhost")).local is True      # and a redirect to another such host
+    public = Net(allow=("blog.example",), resolve=lambda h: ["93.184.216.34"], connect=lambda ip, port, t: socket.create_connection(("127.0.0.1", server.server_port), t))
+    assert public.fetch(f"http://blog.example:{server.server_port}/hello", allowlist_only=True).local is False      # a page of the web
+    mixed = Net(allow=("blog.example", "localhost"), lan=(), resolve=lambda h: ["93.184.216.34" if h == "blog.example" else "127.0.0.1"],
+                connect=lambda ip, port, t: socket.create_connection(("127.0.0.1", server.server_port), t))
+    with pytest.raises(NetError, match="localhost is not a public address"):      # a public page that sends the fetch to localhost: the page chose it
+        mixed.fetch(f"http://blog.example:{server.server_port}/other", allowlist_only=True, lan_extra=("localhost",))
+
+
+@pytest.mark.parametrize("ip, local", [("127.0.0.1", True), ("10.1.2.3", True), ("172.16.0.1", True), ("192.168.1.5", True), ("169.254.1.1", True), ("100.64.0.1", True),
+                                       ("::1", True), ("fd12::1", True), ("fe80::1", True), ("93.184.216.34", False), ("::ffff:93.184.216.34", False),
+                                       ("::ffff:127.0.0.1", False), ("64:ff9b::5db8:d822", False), ("2606:2800:220:1::1", False), ("nonsense", False)])
+def test_only_this_machine_and_its_own_network_are_local_addresses(ip, local):
+    assert local_addr(ip) is local
+
+
+def test_a_name_that_resolves_to_an_ipv4_mapped_public_address_is_no_local_reply(server):
+    mapped = Net(allow=("blog.example",), lan=("blog.example",), resolve=lambda h: ["::ffff:93.184.216.34"],
+                 connect=lambda ip, port, t: socket.create_connection(("127.0.0.1", server.server_port), t))
+    assert mapped.fetch(f"http://blog.example:{server.server_port}/hello", allowlist_only=True).local is False      # it reaches a public host on a dual-stack machine
+    assert mapped.fetch(f"http://[::ffff:93.184.216.34]:{server.server_port}/hello", private=True).local is False      # and so does a typed one
+
+
+def test_a_redirect_after_a_public_hop_gets_no_lan_but_the_users_own_lan_list_holds(url, server):
+    resolve = lambda h: ["93.184.216.34" if h == "blog.example" else "127.0.0.1"]
+    connect = lambda ip, port, t: socket.create_connection(("127.0.0.1", server.server_port), t)
+    page = f"http://blog.example:{server.server_port}/other"
+    net = Net(allow=("blog.example", "localhost"), lan=(), resolve=resolve, connect=connect)
+    with pytest.raises(NetError, match="localhost is not a public address"):
+        net.fetch(page, allowlist_only=True, lan_extra=("localhost", "127.0.0.1"))
+    own = Net(allow=("blog.example", "localhost"), lan=("localhost",), resolve=resolve, connect=connect)      # the user typed :net-allow localhost --lan
+    assert own.fetch(page, allowlist_only=True).local is False

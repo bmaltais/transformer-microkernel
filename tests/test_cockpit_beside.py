@@ -19,6 +19,7 @@ from test_cockpit import PAYLOAD, FakeBrain, FakeRouter, FakeRuntime, reply, run
 
 from tmk import cockpit as C
 from tmk import memory as M
+from tmk import netaccess as NA
 from tmk import reflex as R
 from tmk import runtime as RT
 from tmk import trace as T
@@ -817,8 +818,28 @@ def test_two_threads_race_for_the_lock_while_a_turn_waits_and_every_line_runs_on
         assert mine == [f"echo {n}.{i}" for i in range(RACE)]
 
 
+# ---- the hosts of the waiting turn ------------------------------------------------------------------------------------------------------
+def test_a_line_beside_a_waiting_turn_leaves_the_hosts_of_that_turn_in_place(mk, tmp_path):
+    from test_net_question import FETCH, FakeWeb
+    web = FakeWeb()
+    brain = Waiting("b", [more(FETCH), reply(say="done")])
+    ck, _rt = mk(brain, net=web)
+    ck.access = access = NA.NetAccess.open(U.StateDir(str(tmp_path / "net")), H, ck.gate, web)
+    turn = Turn(ck, "weather in Paris", brain)
+    brain.go.set()      # the first answer: its fetch runs on a host the user did not list, then the brain is asked again
+    end = time.monotonic() + LIMIT
+    while len(brain.prompts) < 2 and time.monotonic() < end:
+        time.sleep(0.01)
+    assert len(brain.prompts) == 2
+    assert access.names() == ("wttr.in",) and web.allow == ("wttr.in",)
+    for line in ("ls", ":stats", "echo hi"):
+        assert ck.submit(line)["ok"] and access.names() == ("wttr.in",) and web.allow == ("wttr.in",), line      # a line beside is not the turn: it changes nothing of it
+    brain.go.set()
+    assert turn.end()["ok"] and access.names() == () and web.allow == ()
+
+
 # ---- the list of fields -----------------------------------------------------------------------------------------------------------------
-SHARED = {"_epoch", "_stops", "bar_on", "_beside_on", "_brain_calls", "_closed", "_held", "_held_named", "_held_see", "_held_talk", "_history", "_hits", "_idle", "_last_ui", "_net_q", "_qid", "_qlines", "_qseq", "_running", "_seq", "_talks", "_trace_timer",
+SHARED = {"_epoch", "_stops", "bar_on", "_beside_on", "_brain_calls", "_closed", "_held", "_held_see", "_held_talk", "_history", "_hits", "_idle", "_last_ui", "_net_q", "_qid", "_qlines", "_qseq", "_running", "_seq", "_talks", "_trace_timer",
           "_ui_n", "_parked", "_turn_n"}      # what the cockpit keeps across turns: a line beside may leave it as it finds it (it never touches the held list or the question) or it is the turn's own to change
 
 
@@ -849,7 +870,7 @@ def test_a_line_beside_changes_no_field_the_list_misses_and_every_field_comes_ba
     ck._turn_thread, ck._atts, ck._typed = threading.get_ident(), (Attachment("x", "text/plain", b"x"),), "typed before"
     ck._turn_lock.acquire()
     ck._running = True
-    ck._answering, ck._asked_text, ck._causes, ck._turn_low, ck._ran_low = ("q", "w"), "asked", ["a cause"], Trust.WEB, Trust.WEB
+    ck._answering, ck._causes, ck._turn_low, ck._ran_low = ("q", "w"), ["a cause"], Trust.WEB, Trust.WEB
     ck._last_ask, ck._last_rx, ck._logged, ck._brain, ck._context = ("x", 1.0), "rx", True, "b", [("user", "x", Trust.LOCAL)]
     ck._said_q, ck._asked, ck._cur, ck._res, ck._fx, ck._had, ck._trust = True, True, Trust.WEB, Trust.WEB, object(), frozenset({"q"}), Trust.MODEL
     before = {name: getattr(ck, name) for name in C._TURN_FIELDS}

@@ -494,9 +494,9 @@ def test_a_dropped_or_pasted_answer_and_net_line_work_as_typed_ones_in_the_real_
             time.sleep(0.01)
         assert any(e["type"] == "done" for e in w.ck.events()[n:]), "the turn did not end"
 
-    w.ck._net_q = NA.Question("fetch", ("evil.example",))
-    brought_then_sent("once")
-    assert w.ck._net_q is None and any("allowed for this question only" in e.get("text", "") for e in w.ck.events())
+    w.ck._net_q = NA.Question(("evil.example",), app="calc")
+    brought_then_sent("session")
+    assert w.ck._net_q is None and any("evil.example: allowed for this session" in e.get("text", "") for e in w.ck.events())
     brought_then_sent(":net-allow evil.example")
     assert access.names() == ("evil.example",)
 

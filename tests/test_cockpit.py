@@ -780,13 +780,14 @@ class Resp:
     type: str = "text/plain"
     body: bytes = b"hello world"
     truncated: bool = False
+    local: bool = False
 
 
 class FakeNet:
     def __init__(self, resp=None, error=None):
         self.resp, self.error, self.calls = resp or Resp(), error, []
 
-    def fetch(self, url, allowlist_only=False, permit=None):
+    def fetch(self, url, allowlist_only=False, permit=None, private=False, lan_extra=()):
         self.calls.append((url, allowlist_only))
         if permit is not None and (why := permit(urlsplit(url).hostname or "")):
             raise NetError(why)

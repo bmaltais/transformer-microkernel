@@ -52,7 +52,6 @@ DOC_LABELS = "/sys/doc-provenance.json"
 WITHHELD = "[withheld: too many distinct secrets in this session]"
 _ALL = ("/",)
 HELD_EVENT = 14_000     # characters of one event of a held list: the TUI cuts an event at 20,000 and does not say what it hides
-_URL_OWN = PERSONAL | {"query"}      # in the URL the user typed, these are theirs to send: the URL's own `?token=` goes to the site it belongs to
 _WHAT = {"read": "read files", "files": "write or remove files", "code": "build, replace, rename or remove code", "notes": "save a note",
          "fetch": "fetch a page", "show": "draw a UI", "memory": "remember a fact", "policy": "change the policy", "pack": "change a pack",
          "ui": "change the apps, the function keys or the look"}
@@ -219,7 +218,7 @@ class Gate:
         if self.spend is not None:
             self.spend.charge(self.policy, getattr(brain, "cost", 0.0))
 
-    def ask(self, brain, system, prompt, parse, attachments=(), cancel=None, whole=True, conversation=None, restore=True, label="turn", turn=0, own=False) -> Answer:
+    def ask(self, brain, system, prompt, parse, attachments=(), cancel=None, whole=True, conversation=None, restore=True, label="turn", turn=0, own=False, say_secrets=True) -> Answer:
         """THE call of a brain: every caller (a turn, a sleep pass, an evolution round) comes through here, so none can skip a step. The policy
         first (P.Denied when it allows no remote brain), the secret check (the text is scrubbed whole, so a secret a clip would have cut is
         found; `whole`: a full vault refuses the call with P.Denied, a turn that tells the user passes False and sends the withheld marker),
@@ -227,7 +226,7 @@ class Gate:
         The answer is parsed, and only then are the secrets put back, so a secret with a quote in it cannot break the JSON. `conversation`: the
         brain's Conversation (tmk/conversation.py), which asks it in its own way; the policy, the scrub and the count are the same. `restore=False`: the
         placeholders stay, for an answer that goes to a program and not to the user (an app could ask for the secrets of other texts by number).
-        `own`: nobody typed this call (the idle pass of sleep): it is also counted against `Policy.self_calls` (`charge_own`). `label` and `turn` say who asks, for the trace (`brainlog`): the scrubbed prompt, what the brain streams and its answer go there with their
+        `say_secrets=False`: the answer's `say` keeps its placeholders (web text shaped the turn: a page can make a brain tell the person to paste a secret into a command); the actions are restored all the same. `own`: nobody typed this call (the idle pass of sleep): it is also counted against `Policy.self_calls` (`charge_own`). `label` and `turn` say who asks, for the trace (`brainlog`): the scrubbed prompt, what the brain streams and its answer go there with their
         placeholders, an error after `scrub`, never a secret put back. A brain that streams (`streams`) gets a sink; one that does not still shows."""
         log, who = self.brainlog, getattr(brain, "name", "?")
         try:
@@ -263,7 +262,7 @@ class Gate:
                 value = parse(raw)
                 reply = isinstance(value, Reply)
                 log.finish(call, OK, raw, say=value.say if reply else None, actions=[action_line(a) for a in value.actions] if reply else ())
-                return Answer(raw, self.restore(value) if restore else value, "")
+                return Answer(raw, self.restore(value, say_secrets) if restore else value, "")
             except (ValueError, RecursionError) as e:      # ActionError is one ValueError; JSON nested too deep is no answer either
                 log.finish(call, OK, raw)
                 return Answer(raw, None, str(e))
@@ -271,19 +270,20 @@ class Gate:
             log.finish(call, CANCELLED if getattr(e, "cancelled", False) else FAILED, error=self.scrub(e) if isinstance(e, Exception) else type(e).__name__)
             raise
 
-    def restore(self, value):
+    def restore(self, value, say_secrets=True):
         """A parsed answer with its placeholders put back: a Reply is checked again (restore_reply), a text or a JSON value is not."""
-        return self.restore_reply(value) if isinstance(value, Reply) else self.vault.restore_all(value)
+        return self.restore_reply(value, say_secrets) if isinstance(value, Reply) else self.vault.restore_all(value)
 
     # ---- from a brain -------------------------------------------------------------------------------------------------
-    def restore_reply(self, reply: Reply) -> Reply:
+    def restore_reply(self, reply: Reply, say_secrets=True) -> Reply:
         """The answer with its placeholders put back and every action validated again (ActionError). A placeholder this vault did not
-        issue stays as it is; a fetch url and a build's usage are never restored."""
+        issue stays as it is; a fetch url and a build's usage are never restored. `say_secrets=False`: nor is the `say` (on a turn that web
+        text shaped, the person is never shown a real secret in words a page could have made up)."""
         acts = []
         for a in reply.actions:
             args = {k: v if (a.kind, k) in (("fetch", "url"), ("build", "usage")) else self.vault.restore_all(v) for k, v in a.args.items()}
             acts.append(validate({"kind": a.kind, **args}))
-        return Reply(self.vault.restore(reply.say), tuple(acts), reply.more)
+        return Reply(self.vault.restore(reply.say) if say_secrets else reply.say, tuple(acts), reply.more)
 
     # ---- to the web ---------------------------------------------------------------------------------------------------
     def net_hosts(self):
@@ -309,11 +309,10 @@ class Gate:
         return ""
 
     def url_problem(self, url, typed=False) -> str:
-        """Why a URL may not be fetched (a secret or a placeholder in it, a host or the network the policy forbids), or ''. A URL the user
-        typed is refused for credentials only: a phone number, a card number, an e-mail, an id or the URL's own `?token=` in it is what they
-        chose to send to that site; a vendor key, an environment value and a placeholder are never sent."""
-        kinds = [k for k in self.vault.leaks(without_paging(url)) if not (typed and k in _URL_OWN)]
-        if kinds:
+        """Why a URL may not be fetched (a secret or a placeholder in it, a host or the network the policy forbids), or ''. A URL the user typed is
+        their own send and is checked for the policy's hosts only: what is in it (a key, a token, a phone number) is what they chose to send to that
+        site. A brain's URL never carries a secret out (a vendor key, an environment value or a placeholder in it, whatever the page or the turn)."""
+        if not typed and (kinds := self.vault.leaks(without_paging(url))):
             return f"the URL holds a secret ({', '.join(kinds)}): it stays on this machine"
         return self.host_problem(urlsplit(url if "://" in url else "https://" + url).hostname or "")
 

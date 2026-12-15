@@ -1,12 +1,15 @@
-"""What the user lets a brain fetch, and how they change it while they work (#47): `:net`, `:net-allow`, `:net-deny` and the one-word question.
+"""What the user lets a brain fetch, and how they change it while they work (#47): `:net`, `:net-allow`, `:net-deny`, the hosts of one own request and an
+app's one-word question.
 
 Pure: no cockpit, no engine, no network. The cockpit wires it (tmk/cockpit.py) and tests it with fakes (tests/test_netaccess.py).
 
 The state, `NetAccess`: whether the network is on, the hosts a brain may fetch with where each came from (`--net-allow` at the start, net.tmk,
-this session, or one question's `once`), which of them may reach a private address (`lan`: only the hosts of the flag, and those the user typed
-`--lan` for: a host allowed by a question reaches public addresses only), and a log of the changes. It pushes `allow` and `lan` into the one
-`Net` object at every change, which checks them again at every redirect hop. `closed` = the user typed `:net off`: nobody is asked anything. The lists change under a lock, because a request of the brain service reads them from a thread of its own
-(`standing_listed`: what the user allowed for good or for the session, never a question's `once`, which belongs to the turn running beside it).
+this session, or one turn's hosts, for that turn), which of them may reach a private address (`lan`: the hosts of the flag and those the user typed `--lan`
+for), and a log of the changes. It pushes `allow` and `lan` into the one `Net` object at every change, which checks them again at every redirect hop. The hosts a brain fetches on the user's own turn that no web text shaped may
+reach a private address too, for that turn (localhost and the LAN are as open to tmk as they are to a Claude Code that is asked to curl them), but not through `lan`:
+that is shared with the apps' requests. The cockpit's own fetch asks `once_lan` and passes it to `Net.fetch(lan_extra=)`. It lasts until web text shapes the turn (`narrow_lan_once` takes all of it back: no LAN after a public page or hop without `--lan`); a name has it on the first hop only, an address, `localhost` and a `.local` name on the next hops too while every hop was local (`net.unmovable`). A host a question allowed, or the user
+approved when it was held, reaches public addresses only. `closed` = the user typed `:net off`: nothing is allowed for a brain on its own. The lists change under a lock, because a request of the brain service reads them from a thread of its own
+(`standing_listed`: what the user allowed for good or for the session, never a turn's `once` host, which belongs to the turn running beside it).
 
 net.tmk (`PACK`, subtype `net`, `slots=False`, 0600, written by manifest.commit() through JsonLayer only: rule 13) holds the saved hosts and
 the log of their changes. Its manifest says what it is in constant texts: no host is in a manifest or a changelog. It has no rollback slot
@@ -14,9 +17,13 @@ the log of their changes. Its manifest says what it is in constant texts: no hos
 is deleted, so it fails closed: nothing is allowed. An allow that is saved is written first and applied after: a failed write changes nothing. A deny
 whose write fails takes the host out of this session all the same (access is never left open); net.tmk still holds it until a write works.
 
-Who may widen: only a typed line (`:net-allow`, `:net on`, a saved host) and the answer to the question, which is a typed line too. This module
-has no caller but the cockpit's meta lines and `Cockpit._answer_net`; no action, UI callback, app or page reaches it. The policy wins over all of
-it: a host that `Gate.host_problem` refuses is never added, and a saved host the policy now refuses is not used."""
+Who may widen: a typed line (`:net-allow`, `:net on`, a saved host), the answer to an app's question (a typed line too), a typed `curl` (it turns the
+network on for itself, never after an explicit `:net off`; its first hop may be a private address) and, for one turn only, a brain's fetch of any host on a turn
+the user began themselves (typed, or a click in a window web text did not make) that no web text shaped (`begin_once`: the host goes with the turn's end,
+`Cockpit._free_hosts`). A new host on any other turn is not refused: the answer is held for the user's `:approve`, which allows its hosts for that run
+(`begin_once` again, public addresses only), so the web trust of the answer is kept.
+No action, UI callback, app or page widens it for good. The policy wins over all of it: a host that `Gate.host_problem` refuses is never added, and a
+saved host the policy now refuses is not used."""
 
 from __future__ import annotations
 
@@ -32,12 +39,12 @@ from .gate import _show
 from .jsonlayer import JsonLayer
 from .layers import LayerError, LayerType
 from .manifest import Capability
-from .net import Net, NetError, on_allowlist, public
+from .net import Net, NetError, on_allowlist, public, unmovable
 
 NAME = "net.tmk"
 MAX_SAVED = 64          # saved hosts, and the hosts of this session
 MAX_LOG = 50            # changes the log keeps
-MAX_QUESTION = 4        # hosts one question asks about
+MAX_FREE = 4            # hosts one answer of a brain may reach without being on the list (own turn, no web text)
 MAX_APP_HOSTS = 8       # hosts an app may declare in [permissions]
 MAX_TYPED = 8           # hosts on one :net-allow or :net-deny line
 SHOWN_LOG = 8           # changes `:net` shows
@@ -46,8 +53,8 @@ SUMMARY = ("The hosts you allowed a brain to fetch from and kept (:net-allow HOS
 CAPABILITIES = (Capability("command", "net-allow", ":net-allow wttr.in --save", "lets a brain fetch from a host; --save keeps it after a restart"),
                 Capability("command", "net-deny", ":net-deny wttr.in", "takes a host out again"),
                 Capability("command", "net", ":net", "shows the network, the hosts and the last changes"))
-ONCE, ALWAYS, NO, SESSION = "once", "always", "no", "session"
-ANSWERS = {"fetch": (ONCE, ALWAYS, NO), "app": (SESSION, ALWAYS, NO)}      # the exact words each kind of question reads
+ALWAYS, NO, SESSION = "always", "no", "session"
+ANSWERS = (SESSION, ALWAYS, NO)      # the exact words an app's question reads
 _LABEL = re.compile(r"[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?")
 _REASON = {"allow": "allowed a host", "deny": "denied a host"}
 
@@ -97,6 +104,14 @@ def url_host(url):
         return Net._parse(url)[0]
     except NetError:
         return ""
+
+
+_TOKEN = re.compile(r"[^\s/@?#<>()\[\]\"'`,;:|\\]+")
+
+
+def named_hosts(text):
+    """The host names `text` names literally, as the fetch compares them (a bare name or the host of a URL; a name with a dot only)."""
+    return frozenset(h for t in _TOKEN.findall(str(text)) if "." in (h := clean_host(t.rstrip(".?!"))[0]))
 
 
 def shown_url(url):
@@ -193,21 +208,14 @@ def _locked(fn):
 
 @dataclass(frozen=True)
 class Question:
-    """What the cockpit asks and waits for: "fetch" (a brain's fetch of hosts that are not allowed: the turn goes on again with the same line) or
-    "app" (`:app DIR` declared hosts). Nothing but the cockpit's own state; it holds no more than the next line needs."""
-    kind: str
+    """What the cockpit asks and waits for: the hosts an app declared (`:app DIR`, [permissions] hosts). Nothing but the cockpit's own state."""
     hosts: tuple
-    line: str = ""          # the line the user typed in the turn the question came from
-    atts: tuple = ()
-    ran: tuple = ()         # what already ran in that turn: not run twice
-    brain: str = ""         # who asked, for the log
-    ask: str = ""           # what the brain was asked (the line without a ? mark), the text the turn resumes with
-    app: str = ""           # for "app": the app whose window runs its open triggers again once the hosts are allowed
+    app: str = ""           # the app whose window runs its open triggers again once the hosts are allowed
 
     def answer(self, text):
-        """The word `text` is (exactly: once, always, no, or for an app session, always, no), else None: any other line is no answer."""
+        """The word `text` is (exactly: session, always, no), else None: any other line is no answer."""
         word = " ".join(str(text).lower().split())
-        return word if word in ANSWERS[self.kind] else None
+        return word if word in ANSWERS else None
 
 
 class WriteFailed(ValueError):
@@ -235,7 +243,8 @@ class NetAccess:
         self._plog = list(doc["log"])       # the changes of saved hosts (kept in net.tmk)
         self._slog = []                     # the changes of this session
         self._session = {}                  # host -> lan, `:net-allow` without --save
-        self._once = ()                     # the hosts of the question being answered with `once`, for that turn only
+        self._once = ()                     # the hosts a brain reached on the user's own turn with no web text (or that the user approved when held), for that turn only
+        self._once_lan = set()              # those of them that may reach a private address (an own turn with no web cause only)
         self._behind = set()                # hosts net.tmk still holds because the write of their :net-deny failed (out of memory already)
         self.closed = False
         usable = [h for h in self._saved if not self.gate.host_problem(h)] if net is not None else []
@@ -258,7 +267,7 @@ class NetAccess:
     # ---- what a fetch asks --------------------------------------------------------------------------------------------------------
     @property
     def active(self):
-        """A fetch may go out: the network is on (or `once` is answered) and the user did not close it."""
+        """A fetch may go out: the network is on (or a host of the turn is allowed) and the user did not close it."""
         return self.net is not None and not self.closed and (self.on or bool(self._once))
 
     def names(self):
@@ -277,10 +286,21 @@ class NetAccess:
         return {*(h for h in self._flag if h not in self._denied), *usable, *self._session}
 
     def lan_names(self):
-        """Those of them that may reach a private address: the flag's, and the ones the user typed --lan for."""
+        """Those of them that may reach a private address for anybody: the flag's and the ones the user typed --lan for. (The hosts of an own turn that
+        no web text shaped are `once_lan`: the cockpit's own fetch gets them per call, an app's request never does.)"""
         with self._lock:
             return tuple(sorted({*(h for h in self._flag if h not in self._denied), *(h for h, (lan, _) in self._saved.items() if lan and h not in self.inert),
                                  *(h for h, lan in self._session.items() if lan)}))
+
+    def once_lan(self):
+        """The hosts that may reach a private address on the turn running now, for the fetches of that turn only (`Net.fetch(lan_extra=)`)."""
+        with self._lock:
+            return tuple(sorted(self._once_lan))
+
+    def private_shut(self, host):
+        """`host` is a private address (an address, `localhost`, a `.local` name) that no `--lan` of the user's, and no grant of this turn, opens."""
+        with self._lock:
+            return unmovable(host) and not on_allowlist(host, (*self.lan_names(), *self.once_lan()))
 
     def listed(self, host):
         return on_allowlist(host, self.names())
@@ -290,7 +310,8 @@ class NetAccess:
         return on_allowlist(host, self.standing_names())
 
     def unaskable(self, host):
-        """Why a question about `host` makes no sense ("" when it does): not a clean host name, or a private address that only --lan opens."""
+        """Why `host` cannot be allowed by a question or an approval ("" when it can): not a clean host name, or a private address that only --lan opens
+        (or, on an own turn that no web text shaped, `begin_once` with `lan`)."""
         if clean_host(host)[0] != host:
             return "that is not a plain host name"
         try:
@@ -313,9 +334,9 @@ class NetAccess:
             raise ValueError(self.gate.net_problem() or "there is no network in this session")
         self.on, self.closed = on, not on
         if not on:
-            self._once = ()
+            self._once, self._once_lan = (), set()
         self._push()
-        return "the network is on" if on else "the network is off for this session (:net on turns it back; nobody is asked about a host meanwhile)"
+        return "the network is on" if on else "the network is off for this session (:net on turns it back; nothing is allowed meanwhile)"
 
     @_locked
     def allow(self, hosts, save=False, lan=False, by="user", ask_by=""):
@@ -344,7 +365,8 @@ class NetAccess:
         self._push()
         where = "kept in net.tmk" if save else "for this session"
         reach = self.lan_names()      # what is in force: the flag, or another entry, may give a host more than this line did
-        return [f"{h}: allowed {where}" + (" (it may reach this machine's own network)" if on_allowlist(h, reach) else " (public addresses only)") for h in hosts]
+        return [f"{h}: allowed {where}" + (" (your own network is open to it, also after web text)" if on_allowlist(h, reach)
+                                                  else " (on a request of yours it reaches your own network too; after web text only with --lan)") for h in hosts]
 
     @_locked
     def deny(self, hosts, by="user"):
@@ -352,7 +374,7 @@ class NetAccess:
         net.tmk does not leave the host in: it is out for this session and the lines say net.tmk still holds it."""
         hosts = list(dict.fromkeys(hosts))
         found = {h: [s for s, there in (("kept in net.tmk", h in self._saved or h in self._behind), ("this session", h in self._session),
-                                        ("--net-allow", h in self._flag and h not in self._denied)) if there] for h in hosts}
+                                        ("--net-allow", h in self._flag and h not in self._denied), ("this request", h in self._once)) if there] for h in hosts}
         gone = [h for h in hosts if found[h]]
         at = _now()
         entries = [{"at": at, "what": "deny", "host": h, "by": by} for h in gone if h in self._saved]
@@ -373,6 +395,8 @@ class NetAccess:
             self._session.pop(h, None)
             if h in self._flag:
                 self._denied.add(h)
+        self._once = tuple(h for h in self._once if h not in hosts)      # a host the user takes out is out of the turn that waits too
+        self._once_lan -= set(hosts)
         self._push()
         out = []
         for h in hosts:
@@ -388,18 +412,35 @@ class NetAccess:
         return out
 
     @_locked
-    def begin_once(self, hosts, ask_by=""):
-        """The hosts of an answered question are allowed until `end_once`: for the turn it resumes, public addresses only."""
-        self._once = tuple(hosts)
-        self._slog = [*self._slog, *({"at": _now(), "what": "allow", "host": h, "by": f"user, asked by {_show(ask_by)[:40]}" if ask_by else "user"}
+    def begin_once(self, hosts, ask_by="", lan=False, by="own request"):
+        """The hosts of a brain's fetch on the user's own turn are allowed until `end_once` (the turn's end). `lan`: they may reach a private address
+        too (an own turn no web text shaped: localhost, a NAS), else public addresses only (a held answer that the user approved). They add to the ones
+        already given in that turn. `by` is what the log says gave them."""
+        hosts = tuple(h for h in dict.fromkeys(hosts) if h not in self._once)
+        self._once = (*self._once, *hosts)
+        if lan:
+            self._once_lan |= set(hosts)
+        self._slog = [*self._slog, *({"at": _now(), "what": "allow", "host": h, "by": f"{by}, asked by {_show(ask_by)[:40]}" if ask_by else by}
                                      for h in hosts)][-MAX_LOG:]
         self._push()
+
+    @_locked
+    def lan_once(self, hosts):
+        """Hosts that are on the list already may reach a private address until `end_once`: the turn is the user's own and no web text shaped it."""
+        self._once_lan |= set(hosts)
+
+    @_locked
+    def narrow_lan_once(self):
+        """The turn is not clean any more (web text shaped it): nothing of it reaches this machine's network any more, whatever DNS the host has. The names
+        stay allowed (public addresses only); only `--lan` of the user's opens a private address now."""
+        self._once_lan = set()
 
     @_locked
     def end_once(self):
         if self._once:
             self._once = ()
             self._push()
+        self._once_lan = set()
 
     def _write(self, saved, log, what):
         doc = {"subtype": "net", "version": 1, "log": log,
@@ -418,7 +459,7 @@ class NetAccess:
         if self.net is None:
             return f"the network is off: {self.gate.net_problem() or 'no network in this session'}"
         state = ("off for this session (:net on)" if self.closed else "on" if self.on
-                 else "not on yet (:net on, or answer the question when a brain wants a host)")
+                 else "not on yet (a typed curl turns it on, and so does :net on)")
         hosts = self.gate.net_hosts()
         limit = ("any host may be fetched" if hosts is None
                  else f"only {', '.join(hosts)} may be fetched" if hosts else "no host may be fetched") + f" ({pol.name} policy)"
@@ -427,10 +468,10 @@ class NetAccess:
         rows += [(h, f"kept in net.tmk since {since}", "may reach this machine's network" if lan else "") for h, (lan, since) in sorted(self._saved.items())
                  if h not in self.inert and h not in flag]
         rows += [(h, "this session", "may reach this machine's network" if lan else "") for h, lan in sorted(self._session.items()) if h not in flag]
-        rows += [(h, "this question only", "") for h in self._once]
+        rows += [(h, "this request only", "may reach this machine's network" if h in self._once_lan else "") for h in self._once]
         lines = [f"network: {state}", f"policy: {limit}",
                  *([f"net.tmk is behind: it still holds {', '.join(sorted(self._behind))} (their :net-deny could not be written; :net-deny again writes it)"]
-                   if self._behind else []), "hosts a brain may fetch:" if rows else "hosts a brain may fetch: none (a fetch of a host asks you)"]
+                   if self._behind else []), "hosts a brain may fetch:" if rows else "hosts a brain may fetch: none (a brain may reach any host on a request of yours that no web text shaped, and asks you first on any other)"]
         lines += [f"  {h}  {src}" + (f"  ({extra})" if extra else "") for h, src, extra in rows]
         lines += [f"  {h}  kept in net.tmk, not used: the {pol.name} policy does not allow it" for h in self.inert]
         log = sorted([*self._plog, *self._slog], key=lambda e: e["at"])[-SHOWN_LOG:]
