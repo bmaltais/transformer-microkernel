@@ -7,6 +7,7 @@ import shutil
 import struct
 import sys
 import tempfile
+import time
 import types
 import zlib
 from pathlib import Path
@@ -406,6 +407,65 @@ def test_tab_in_the_terminal_completes_and_the_focus_stays_in_the_prompt(live, p
     assert page.eval(PROMPT).startswith(":app") and page.eval(IN_PROMPT)
     page.pump(0.3)
     assert page.eval(IN_PROMPT)      # (the browser would have moved it to the next control)
+
+
+TALLY = {"title": "Tally", "state": {"n": 0, "note": ""}, "on": {"inc": {"do": [{"set": {"n": "=n + 1"}}]}},
+         "face": "<h1 id=h></h1><button id=inc data-call=inc>Add</button><button id=note>Note</button>"
+                 "<script>tmk.on(s=>{h.textContent='n='+s.n+' note='+s.note});note.onclick=()=>tmk.set({note:'kept'});tmk.call('inc')</script>"}      # (the call at load has no click behind it)
+
+
+def in_face(page, js):
+    """What a script gives in the face's own frame (an opaque origin: the page cannot reach it, the debugger can); None while the frame has no script context yet."""
+    main = page.call("Page.getFrameTree")["frameTree"]["frame"]["id"]
+    page.pump(0.05)
+    live = {}      # the script contexts there are, in the order the debugger said them
+    for e in page.events:
+        if e.get("method") == "Runtime.executionContextCreated":
+            live[e["params"]["context"]["id"]] = e["params"]["context"]
+        elif e.get("method") == "Runtime.executionContextDestroyed":
+            live.pop(e["params"]["executionContextId"], None)
+        elif e.get("method") == "Runtime.executionContextsCleared":
+            live.clear()
+    ctx = [c for c in live.values() if c["auxData"].get("isDefault") and c["auxData"].get("frameId") != main]
+    if not ctx:
+        return None
+    return page.call("Runtime.evaluate", expression=js, contextId=ctx[-1]["id"], awaitPromise=True, returnByValue=True)["result"].get("value")
+
+
+def until(page, what, fn, seconds=8):
+    """The value of `fn()` once it is truthy; the page is read meanwhile."""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if got := fn():
+            return got
+        page.pump(0.05)
+    raise AssertionError(f"timed out waiting for {what}; the page said {page.errors[-3:]}")
+
+
+def face_click(page, selector):
+    r = until(page, f"{selector} in the face", lambda: in_face(page, f"(() => {{ const e = document.querySelector({selector!r}); if (!e) return null; const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }})()"))
+    f = page.rect(".tmk-app iframe.face")
+    page.click(f["x"] + r[0], f["y"] + r[1])
+
+
+def test_a_face_app_opens_in_the_desk_shows_its_state_a_click_calls_its_handler_and_a_set_sticks(live, page):
+    w, ui = live
+    w.ui.put_app("tally", TALLY, "user")
+    wid = opened(page, w, ui, "tally")
+    shows = lambda: in_face(page, "document.getElementById('h') && document.getElementById('h').textContent")      # noqa: E731
+    page.wait("document.querySelector('.tmk-app iframe.face[src]')", what="the face's frame")
+    assert page.eval("document.querySelector('.tmk-app .blocks').hidden")      # the blocks give way to the page
+    until(page, "the state in the face", lambda: shows() == "n=0 note=")      # its state shows
+    page.pump(0.5)
+    assert w.win(wid)["frame"]["face"]["state"] == {"n": 0, "note": ""}      # (the call the face made at load, with no click behind it, was ignored)
+    face_click(page, "#inc")
+    until(page, "n=1 in the face", lambda: shows() == "n=1 note=")      # a click called the handler, and the new state came back
+    assert w.win(wid)["frame"]["face"]["state"]["n"] == 1
+    face_click(page, "#note")
+    until(page, "the note stored", lambda: w.win(wid)["frame"]["face"]["state"]["note"] == "kept")      # a set with no handler is stored
+    face_click(page, "#inc")
+    until(page, "n=2 and the note in the face", lambda: shows() == "n=2 note=kept")      # and it is still there after the next call
+    page.errors[:] = [e for e in page.errors if "'webrtc'" not in e]      # (Chromium logs the frame's `webrtc 'block'`, which it does not know and which other browsers may; test_web_page.py's cards say the same)
 
 
 def test_a_reconnect_changes_neither_focus_nor_minimized(live, page):
