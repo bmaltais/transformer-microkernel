@@ -444,7 +444,12 @@ def in_face(page, js):
     ctx = [c for c in live.values() if c["auxData"].get("isDefault") and c["auxData"].get("frameId") != main]
     if not ctx:
         return None
-    return page.call("Runtime.evaluate", expression=js, contextId=ctx[-1]["id"], awaitPromise=True, returnByValue=True)["result"].get("value")
+    try:
+        return page.call("Runtime.evaluate", expression=js, contextId=ctx[-1]["id"], awaitPromise=True, returnByValue=True)["result"].get("value")
+    except RuntimeError as e:      # the document was replaced between the list and the call
+        if "context" in str(e):
+            return None
+        raise
 
 
 def until(page, what, fn, seconds=8):
@@ -484,6 +489,71 @@ def test_a_face_app_opens_in_the_desk_shows_its_state_a_click_calls_its_handler_
     face_click(page, "input")      # a form: the frame cannot submit (no allow-forms), so the bridge reads Enter in a field
     page.type("hello\n")
     until(page, "the form's text in the face", lambda: shows() == "n=2 note=hello")
+
+
+BUZZ = {"title": "Buzz", "state": {"n": 0, "x": 0}, "keys": {"x": ["inc"]}, "on": {"inc": {"do": [{"set": {"n": "=n + 1"}}]}, "xs": {"do": [{"set": {"x": "=x + 1"}}]}},
+        "face": "<h1 id=h></h1><button id=twice>Twice</button><script>tmk.on(s=>{h.textContent='n='+s.n});twice.onclick=()=>{tmk.call('inc');tmk.call('inc')};"
+                "setInterval(()=>{tmk.call('inc');parent.postMessage({tmk:'key',key:'x'},'*');parent.postMessage({tmk:'up',key:'F6'},'*');parent.postMessage({tmk:'up',key:'F7',alt:true},'*')},100)</script>"}
+# (a face with a timer that tries every way to act with nobody there: a call, a key the app maps, a shortcut of the desktop)
+
+
+def test_a_face_with_no_person_cannot_call_press_a_key_or_send_a_shortcut_even_after_a_click_on_the_title_bar(live, face_page):
+    page = face_page
+    w, ui = live
+    w.ui.put_app("buzz", BUZZ, "user")
+    wid = opened(page, w, ui, "buzz")
+    page.eval("window.__keys = 0; document.addEventListener('keydown', () => { window.__keys++; }, true)")
+    n = lambda: w.win(wid)["frame"]["face"]["state"]["n"]
+    page.pump(1.0)
+    assert n() == 0 and page.eval("window.__keys") == 0      # a timer has no activation
+    page.click_on(f"#win-tmk-{wid} .wm-name")      # a click on the title bar gives the page an activation and the frame the focus (`follow`), but it is not a click in the frame
+    page.wait("document.activeElement && document.activeElement.matches('iframe.face')", what="the focus in the frame")
+    page.pump(1.0)
+    assert n() == 0 and page.eval("window.__keys") == 0
+    face_click(page, "#twice")      # a click in the frame: one call runs, though its handler asks twice
+    until(page, "the call", lambda: n() >= 1)
+    page.pump(0.5)
+    assert n() == 1
+
+
+CLOCK = {"title": "Clock", "state": {"t": 0, "note": ""}, "tick": 250, "on": {"tick": {"do": [{"set": {"t": "=t + 1"}}]}},
+         "face": "<h1 id=h></h1><script>tmk.on(s=>{h.textContent='t='+s.t+' note='+s.note})</script>"}      # (a frame every tick, each one a push of the state to the face)
+
+
+def test_a_set_made_in_a_reloaded_face_is_not_overwritten_by_a_push_while_it_waits_for_its_answer(live, face_page):
+    page = face_page
+    w, ui = live
+    w.ui.put_app("clock", CLOCK, "user")
+    wid = opened(page, w, ui, "clock")
+    state = lambda: in_face(page, "tmk.state.note")
+    until(page, "the face", lambda: state() == "")
+    for i in range(3):      # the first document counts its sets up (its answers move what the page has acked)
+        in_face(page, f"tmk.set({{note: 'a{i}'}})")
+        until(page, "the set to be stored", lambda i=i: w.win(wid)["frame"]["face"]["state"]["note"] == f"a{i}")
+    w.desk.restyle({"components": "h1{color:red}"}, "user")      # a new document: it counts from 0 again
+    until(page, "the new document", lambda: in_face(page, "[...document.querySelectorAll('style')].some((s) => s.textContent === 'h1{color:red}')"))
+    page.eval("{ const f = window.fetch; window.fetch = (u, o) => String(u).includes('desk_set') ? new Promise((r) => setTimeout(() => r(f(u, o)), 900)) : f(u, o); }")      # the answer is slow
+    in_face(page, "window.__seen = []; setInterval(() => __seen.push(tmk.state.note), 40); tmk.set({note: 'b'})")
+    for _ in range(12):      # the clock ticks: each tick is a frame, a push of the state to the face, while the set waits for its answer
+        w.tick()
+        page.pump(0.1)
+    seen = in_face(page, "__seen")
+    assert seen and set(seen) == {"b"}, seen      # a push while the set waits does not bring the old note back
+    until(page, "the set stored", lambda: w.win(wid)["frame"]["face"]["state"]["note"] == "b")
+
+
+def test_a_face_that_failed_to_load_is_loaded_again_with_the_next_frame(live, face_page):
+    page = face_page
+    w, ui = live
+    w.ui.put_app("clock", CLOCK, "user")
+    desk_page(page, ui)
+    page.eval("{ const f = window.fetch; let n = 0; window.fetch = (u, o) => String(u).includes('desk_face') && n++ === 0 ? Promise.resolve(new Response('{}', {status: 500})) : f(u, o); }")
+    w.desk.open("clock")
+    page.wait("document.querySelector('.tmk-app .wbody')", what="the window")
+    page.pump(0.5)
+    assert page.eval("!document.querySelector('.tmk-app iframe.face[src]')")      # the first load failed: no page yet
+    until(page, "the face to load after the first try failed", lambda: w.tick() and page.eval("!!document.querySelector('.tmk-app iframe.face[src]')"))      # (a tick is a new frame)
+    until(page, "the state in the face", lambda: (in_face(page, "document.getElementById('h').textContent") or "").startswith("t="))
 
 
 def test_a_reconnect_changes_neither_focus_nor_minimized(live, page):

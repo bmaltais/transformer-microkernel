@@ -58,6 +58,8 @@ addEventListener("click",e=>{const b=e.target.closest("button,input[type=submit]
 addEventListener("submit",e=>{e.preventDefault();send(e.target)});
 // ---- keys: what the app declares goes to it, the desktop's own shortcuts go up
 const K={Enter:"enter",Backspace:"backspace",Delete:"delete",Tab:"tab"," ":"space",ArrowUp:"up",ArrowDown:"down",ArrowLeft:"left",ArrowRight:"right",Home:"home",End:"end",PageUp:"pageup",PageDown:"pagedown"};
+for(const t of ["pointerdown","pointerup","click"])addEventListener(t,e=>{if(e.isTrusted)post({tmk:"gesture",pointer:e.detail>0||t!=="click"})},true);      // the page lets a call through only after a real press here
+addEventListener("keydown",e=>{if(e.isTrusted)post({tmk:"gesture"})},true);
 addEventListener("keydown",e=>{
   const k=(e.ctrlKey?"ctrl+":"")+(K[e.key]||(e.key.length===1?e.ctrlKey?e.key.toLowerCase():e.key:"")),field=/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.nodeName);
   if(!e.altKey&&!e.metaKey&&keys.includes(k)&&!(field&&!e.ctrlKey)){e.preventDefault();post({tmk:"key",key:k})}

@@ -486,17 +486,22 @@ async function faceLoad(fc) {
     while (fc.f && fc.f.face.stamp !== fc.loaded) {
       const r = await host.api("/api/desk_face", { win: fc.w.id });
       fc.loaded = r.stamp;
+      fc.epoch = r.epoch;      // what a call or a set of this document carries: the server refuses it when the app was reset or replaced since
       fc.ready = false;
+      fc.doc++;      // a new document counts its sets from 0 and knows nothing of what the old one asked: nothing of that is waited for
+      fc.acked = fc.waitRev = fc.armed = 0;
       fc.iframe.setAttribute("src", "/frame/" + r.id);
     }
-  } catch (err) { host.note(err.message, true); fc.loaded = fc.f ? fc.f.face.stamp : ""; } finally { fc.loading = false; }
+  } catch (err) { host.note(err.message, true); } finally { fc.loading = false; }      // (a failed load leaves the stamp as it was: the next frame tries again)
 }
 
 function faceFrame(w, f) {
   let fc = w.face;
   if (!fc) {
     const iframe = h("iframe", { class: "face", sandbox: "allow-scripts", title: `${w.title || "app"}: face`, referrerpolicy: "no-referrer" });
-    fc = w.face = { w, iframe, f: null, loaded: "", loading: false, ready: false, acked: 0, waitRev: 0 };
+    fc = w.face = { w, iframe, f: null, loaded: "", loading: false, ready: false, acked: 0, waitRev: 0, doc: 0, epoch: -1, armed: 0, over: false };
+    iframe.addEventListener("pointerenter", () => { fc.over = true; });
+    iframe.addEventListener("pointerleave", () => { fc.over = false; });
     w.body.classList.add("face");
     w.grid.hidden = true;
     w.body.append(iframe);
@@ -518,28 +523,44 @@ function faceGone(w) {
   w.grid.hidden = false;
 }
 
+// What a face may do needs a person: a click or a key in its own frame. The page cannot see inside the frame, so it asks for three things together. The bridge says
+// {tmk:"gesture"} at a real (trusted) pointer or key press in the frame; the browser says the page has a user activation (a script's own message has none) and that the
+// frame has the focus; and a press by the pointer needs the pointer over the frame (a click on the title bar or the dock, which focuses the frame after it, is not one).
+// A gesture is spent by what it lets through (one call, one key, one shortcut), and a press that the page itself sees (outside any frame) takes back all that wait.
+// What a face that sends the message itself can still do is bounded by that: within 2 s of a person's real click or key elsewhere on this page, once for each message.
+const GESTURE_MS = 2000;
+const hasFocus = (fc) => !!(navigator.userActivation && navigator.userActivation.isActive) && document.activeElement === fc.iframe;
+for (const type of ["pointerdown", "keydown"]) document.addEventListener(type, () => { for (const fc of faces) fc.armed = 0; }, true);
+
+function spend(fc) {
+  const ok = fc.armed && performance.now() - fc.armed < GESTURE_MS && hasFocus(fc);
+  fc.armed = 0;
+  if (!ok && !fc.warned) { fc.warned = true; host.note(`"${fc.w.title || "app"}" tried to act without a click and was ignored.`, true); }
+  return !!ok;
+}
+
 function fromFace(fc, d) {
   const w = fc.w;
   if (!d || typeof d !== "object") return;
   if (d.tmk === "ready") { fc.ready = true; faceState(fc); return; }
+  if (d.tmk === "gesture") { if (hasFocus(fc) && (d.pointer ? fc.over : true)) fc.armed = performance.now(); return; }
   if (d.tmk === "set") {      // declared state, with no click (the page does not tell them apart: a face that sets state can do no more than the app lets it)
     if (!d.values || typeof d.values !== "object" || Array.isArray(d.values) || !Number.isInteger(d.n)) return;
-    inOrder(`win:${w.id}`, () => host.api("/api/desk_set", { win: w.id, values: d.values }))
-      .then((r) => { fc.waitRev = Math.max(fc.waitRev, r.rev || 0); }, (err) => host.note(err.message, true))
-      .finally(() => { fc.acked = Math.max(fc.acked, d.n); faceState(fc); });      // (a refused set is answered too: the face goes back to what the app holds)
+    const doc = fc.doc, epoch = fc.epoch;
+    inOrder(`win:${w.id}`, () => host.api("/api/desk_set", { win: w.id, values: d.values, epoch }))
+      .then((r) => { if (doc === fc.doc) fc.waitRev = Math.max(fc.waitRev, r.rev || 0); }, (err) => host.note(err.message, true))
+      .finally(() => { if (doc !== fc.doc) return; fc.acked = Math.max(fc.acked, d.n); faceState(fc); });      // (a refused set is answered too: the face goes back to what the app holds)
   } else if (d.tmk === "call") {
-    if (typeof d.name !== "string" || !d.name) return;
-    // Only a click or a key inside the frame may act: its own script at load, or a timer, has no gesture and no focus.
-    if (!(navigator.userActivation && navigator.userActivation.isActive && document.activeElement === fc.iframe)) {
-      if (!fc.warned) { fc.warned = true; host.note(`"${w.title || "app"}" tried to act without a click and was ignored.`, true); }
-      return;
-    }
-    const values = d.values && typeof d.values === "object" && !Array.isArray(d.values) ? d.values : {};
-    inOrder(`win:${w.id}`, () => host.api("/api/desk_call", { win: w.id, name: d.name, values })).catch((err) => host.note(err.message, true));
+    if (typeof d.name !== "string" || !d.name || !spend(fc)) return;
+    const values = d.values && typeof d.values === "object" && !Array.isArray(d.values) ? d.values : {}, epoch = fc.epoch;
+    inOrder(`win:${w.id}`, () => host.api("/api/desk_call", { win: w.id, name: d.name, values, epoch })).catch((err) => host.note(err.message, true));
   } else if (d.tmk === "key") {
-    if (typeof d.key === "string" && fc.f && (fc.f.keys || []).includes(d.key)) void sendEvent(w, { key: d.key });
-  } else if (d.tmk === "up" && typeof d.key === "string") {      // a shortcut of the desktop, typed in the frame: the page sees it as if it had been typed outside
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: d.key, ctrlKey: !!d.ctrl, altKey: !!d.alt, metaKey: !!d.meta, shiftKey: !!d.shift, bubbles: true, cancelable: true }));
+    if (typeof d.key === "string" && fc.f && (fc.f.keys || []).includes(d.key) && spend(fc)) void sendEvent(w, { key: d.key });
+  } else if (d.tmk === "up" && typeof d.key === "string") {
+    // A shortcut of the desktop typed in the frame, seen by the page as if it had been typed outside: only a chord (alt, meta, ctrl or an F key), and the focus is the
+    // frame's own (`hasFocus`), so the keys of the app of another window cannot be reached.
+    if (!(d.alt === true || d.meta === true || d.ctrl === true || /^F\d{1,2}$/.test(d.key)) || d.key.length > 12 || !spend(fc)) return;
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: d.key, ctrlKey: d.ctrl === true, altKey: d.alt === true, metaKey: d.meta === true, shiftKey: d.shift === true, bubbles: true, cancelable: true }));
   }
 }
 

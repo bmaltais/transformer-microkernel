@@ -65,7 +65,7 @@ const shownTitle = (v: View) => titleOf(v.title, v.name, v.web);
 const wid = (win: string) => `tmk-${win}`;
 
 function paint(v: View, frame: Frame) {
-	if (v.frame && frame.rev <= v.rev) return;      // an older frame than the one held
+	if (v.frame && (frame.rev < v.rev || frame.rev === v.rev && frame.face?.stamp === v.frame.face?.stamp)) return;      // an older frame than the one held (a face's new stamp, a change of the components CSS, is news at the same rev)
 	v.rev = frame.rev; v.frame = frame;
 	const ctx = { title: v.title, byIndex: true, fit: true, rev: () => v.rev,
 		fire: (block: number, item: unknown, values: unknown, extra: object) => sendEvent(v, { block, item: item ?? null, values: values || {}, ...extra }) };
