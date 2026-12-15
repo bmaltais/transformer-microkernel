@@ -441,7 +441,7 @@ class Desktop:
         self._wins, self._n, self._subs, self._closed, self._gen = {}, 0, [], False, 0
         self._scenes = {}                                  # page -> the account that page gave of its desktop (`scene`), the newest last, in memory only
         self._metrics = None
-        self.sources = sources or Sources({"tmk.telemetry": cockpit.telemetry, "tmk.stats": lambda: self._stats(), "tmk.brains": cockpit.gate.tokens.snapshot}, monotonic)
+        self.sources = sources or Sources(clock=monotonic, facts=cockpit.facts, file=cockpit.read_text)
         self.notes = []
         self._seen = (ui.generation, style.generation, components.generation)
         self._known = {n: e.definition for n, e in ui.apps().items()}      # app -> its definition at the last sync
@@ -515,6 +515,10 @@ class Desktop:
     def apps(self):
         """The apps there are: installed ones and the ones that ship, with whether each is open (a list of dicts, as in `snapshot`)."""
         self.sync()
+        return self.listing()
+
+    def listing(self):
+        """`apps()` as the windows and layers are now: no sync, so a fact (`/sys/apps.json`) read by a line changes nothing."""
         return safe(self._apps(self._windows()))
 
     def _apps(self, wins):
@@ -1074,6 +1078,7 @@ class Desktop:
         self._ready(w)
         w.fails = 0      # the user's own hand: a retry loop that was stopped may ask again
         w.touched = time.monotonic_ns()
+        self.cockpit._last_act = time.monotonic()      # (the fact `telemetry`: `idle`)
         self._after(w, w.inst.event(rev, block=block, item=item, key=key, values=values, act=act), hand=True, own=True)
 
     def resize(self, win, cols, rows, temp=False):
@@ -1557,6 +1562,7 @@ class Desktop:
         the app as it is now. They go back to it with the epoch: an app replaced, forgotten or closed meanwhile takes none of them."""
         epoch, bound = inst.ticket()
         got = self.sources.read(bound.values()) if bound else {}
+        inst.lower(self.sources.low(bound.values()))      # (what a reading quotes of outside text is no more trusted than that text)
         return epoch, {n: got.get(s) for n, s in bound.items()}
 
     def _loop(self):
@@ -1599,6 +1605,7 @@ class Desktop:
             for w, epoch, bound in asked:
                 if w.id not in self._wins:      # closed since the list was made: nothing to tick
                     continue
+                w.inst.lower(self.sources.low(bound.values()))
                 t0 = time.perf_counter()
                 effects = w.inst.tick({n: readings.get(s) for n, s in bound.items()}, epoch)
                 self._after(w, effects)
@@ -1846,7 +1853,8 @@ class Desktop:
                 old, self._metrics = self._metrics, None
             if old is not None:
                 old.close()
-            self.sources.drop("tmk.stats")
+            self.sources.drop()      # (the figures, and a reading of calls, requests or a file may quote it too)
+            self.cockpit.facts.forget()
             self._cards()
             if self.runtime is not None:      # the files of every app, open or not: a variable that holds the text starts anew (an open window's own state is below). The writer removes them,
                 self._writer.put(_Job("forget", arg=drawn))      # after every job queued before, and no open takes the files before it is done (`_saved`)

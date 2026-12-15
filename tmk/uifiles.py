@@ -7,6 +7,7 @@
 which windows), then the page's size, the Dock and the page's errors. It is there on the user's own act (a typed line, or a click in a window of tmk), for no app can have its name.
 A window is there only for the apps `Cockpit._seeing` allows; the cockpit and desktop come in through callbacks.
 /sys/cmd/NAME is the Tiny C source of a grown command (`sources`).
+/sys/NAME.json is an OS fact (`Facts`: telemetry, stats, brains, calls ...): read-only JSON, read by a line and bound by an app as `tmk.NAME`.
 /etc/style, /etc/keys, /components, /skills and the `definition` of an app are writable (`Place`, `Tree`): a line writes into a box that the cockpit applies to the layer after the line (`osfiles.py`)."""
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import copy
 import itertools
 import json
 import re
+import time
 
 from .livelayer import edited
 from .security import Trust
@@ -402,6 +404,50 @@ def mount(vfs, see, source, note, known, definition, desk, box, live):
         return _File(vfs, make, lambda low: note(low, who[0]))
 
     return _Dir(vfs, lambda: sorted((see() | known()) - {DESKTOP} | ({DESKTOP} if desk and desk() is not None else set())), lambda name: desktop_file() if name == DESKTOP else app(name))
+
+
+FACT_FRESH = 0.25      # seconds a reading of a fact is shared (as `sources.FRESH`): lines and apps that ask together cost one producer run
+
+
+class Facts:
+    """The OS facts, each a read-only file /sys/NAME.json: `producers` is {name: function}, a function gives (the object, its trust), where the trust is None unless the object quotes outside
+    text (a brain's words, a failure, a title): that text has its secrets behind placeholders (`scrub`) and a reader that takes it is lowered to that trust. No producer takes a lock of the
+    Runtime, so a line reads one while it runs and a tick reads one while a turn holds the runtime. A reading younger than FACT_FRESH is reused."""
+
+    def __init__(self, producers, scrub=str, clock=time.monotonic):
+        self.producers, self._scrub, self._clock, self._seen = producers, scrub, clock, {}
+
+    @property
+    def names(self):
+        return sorted(self.producers)
+
+    def read(self, name, shared=True):
+        """(the object, its trust) of the fact `name`; a producer that fails gives (None, None). `shared` False: an asker that keeps its own readings (`Sources`) is always given a new one."""
+        now, seen = self._clock(), self._seen.get(name)
+        if shared and seen and now - seen[0] < FACT_FRESH:
+            return seen[1]
+        try:
+            obj, low = self.producers[name]()
+            if low is not None:
+                obj = json.loads(self._scrub(json.dumps(obj, default=str)))
+        except (ValueError, TypeError, OSError, RuntimeError):      # (a scrub that withholds the text is no JSON: the fact is empty for now)
+            obj, low = None, None
+        self._seen[name] = now, (obj, low)
+        return obj, low
+
+    def forget(self):
+        """The readings kept go (`:forget`)."""
+        self._seen.clear()
+
+    def text(self, name):
+        """(the text of the file /sys/NAME.json, its trust)."""
+        obj, low = self.read(name)
+        return json.dumps(obj, ensure_ascii=False, default=str) + "\n", low
+
+
+def fact(vfs, facts, name, note):
+    """The file /sys/NAME.json for `vfs`: made when it is opened, as `facts` has it then; `note(trust)` is called when its text goes to a reader of a lowered trust."""
+    return _File(vfs, lambda: facts.text(name), note)
 
 
 def sources(vfs, get):
