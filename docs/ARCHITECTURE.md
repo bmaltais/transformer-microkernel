@@ -529,6 +529,8 @@ class BrainError(RuntimeError)                         # message never contains 
 class Brain: name, vision: bool, cost: float, context: int, streams: bool;  ask(system, prompt, attachments=(), cancel=None, on_event=None) -> str   # one call, no memory
                                                        # chat(conversation, system, prompt, images, cancel, on_event=None) -> str: one question of a Conversation
 load_brains(path=None) -> list[Brain]                  # TOML registry; without one: claude -p when it is on PATH
+model_from(raw) -> (model, note)                       # the first line of /etc/model (bytes or text): DEFAULT_MODEL "sonnet" when empty or missing; a line that is not a model name (it must start with a letter or digit, so it is never a CLI flag) is sonnet with a note
+use_model_file(brains, raw) -> note                    # sets `ClaudeBrain.default` of every claude brain; `.using` is the entry's `model` or that default, and `--model` is always passed
 classify_task(text, attachments=()) -> str             # "vision" | "build" | "ui" | "command"
 class Router(brains, store, rng=None, clock=time.time, scrub=None)   # scrub: the gate's; `record` stores nothing it did not scrub
 .rank(task, vision=False) -> list[Brain]               # best first; [] when none can take it
@@ -560,7 +562,10 @@ it is told only "<name> could not answer" (the text is for the user and the scor
 Size is estimated the same way for every brain (bytes / 3, 1600 per picture) and compared with its `context` (at least 8000 tokens: the system text alone is about 3700); over it, or after two refusals in a row, the cockpit starts the turn
 by compacting: the record becomes a short recap written by the host (no brain is asked; it holds no kernel output, so the recent turns are shown again), with one status line. **The web mark belongs to the conversation**: it is lowered
 before the question is sent that carries web text, so a cancel keeps it, and it survives a restart of the process, compaction and `:forget`. `:clear`, or a typed line whose answer would wait only because of it (`_forget_web`), ends it; `:trust`, `:approve` and
-`:forget` do not. `:clear` also empties the recent turns (they would bring the old talk back); the screen, files, facts, reflexes and typed history stay. `:brains` shows a row per conversation.
+`:forget` do not. **The model of a claude brain** is the entry's `model`, else the one in the OS file `/etc/model` (a boot file with `sonnet`, so `ls /etc` shows it; the person, a brain or an app changes it like any file). The cockpit reads it
+(`Cockpit._read_model`: the host's VFS, no kernel line, no tokens) at the start of each question to a brain, on the turn thread; the brain service's requests use the last value read. `ClaudeBrain.chat` ends a live process that was started with another
+model, and the next one starts from the record as after any other loss of the process. A file that is missing or cannot be read is sonnet; a line that is not a model name is sonnet and one status note.
+`:clear` also empties the recent turns (they would bring the old talk back); the screen, files, facts, reflexes and typed history stay. `:brains` shows a row per conversation, and a table of the model and effort each brain uses.
 Sleep, `:evolve` and every other background call are one-shot and never use a conversation.
 
 ### The brain service (tmk/brainservice.py, [#68](https://github.com/bmaltais/transformer-microkernel/issues/68))

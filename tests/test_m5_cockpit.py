@@ -970,7 +970,7 @@ def test_sleep_on_the_real_runtime_reads_the_folder_from_the_cache_and_serves_th
     brain = FakeBrain("b", [reply(run("ls"))] * 2)
     ck, rt = engine(brain)
     rt.run("mkdir /docs")
-    assert ck._folder("/") == ["tmp/", "home/", "docs/"] or sorted(ck._folder("/")) == sorted(["tmp/", "home/", "docs/"])
+    assert sorted(ck._folder("/")) == sorted(["tmp/", "home/", "etc/", "docs/"])
     assert ck._folder("/docs") == [] and ck._folder("/nope") is None
     for _ in range(2):
         assert ck.submit(LINE)["ok"]

@@ -139,6 +139,13 @@ def test_run_files_details_paths(rt, state):
     assert rss() == pytest.approx(rt.stats()["engine_mb"], rel=0.2)
 
 
+def test_etc_model_is_a_file_of_the_os_that_the_host_reads_and_the_person_changes_with_echo(rt):
+    assert "model" in rt.run("ls /etc")["text"] and rt.read_file("/etc/model", 100) == b"sonnet\n"
+    rt.run("echo opus > /etc/model")
+    assert rt.read_file("/etc/model", 100) == b"opus\n"            # no restart, no sync: the host's VFS is the file
+    rt.run("echo sonnet > /etc/model")
+
+
 def test_absent_reads_the_host_files_and_not_the_cached_listing(rt):
     rt.run("mkdir /tmp/ab")
     rt.write_file("/tmp/ab/f", "x")

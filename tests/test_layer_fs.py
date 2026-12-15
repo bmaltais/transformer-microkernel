@@ -414,7 +414,7 @@ def test_the_console_saves_every_line_and_outlives_the_token_limit(tmp_path):
     assert str(tmp_path / "s") in con.banner()
     con.run("echo one > /tmp/a")
     con.run("echo two > /tmp/b")
-    assert U.read_saved(con.state).files() == {"/tmp/a": b"one\n", "/tmp/b": b"two\n"}
+    assert U.read_saved(con.state).files() == {"/tmp/a": b"one\n", "/tmp/b": b"two\n", "/etc/model": b"sonnet\n"}      # the boot file /etc/model is saved with the rest
     assert len(con.state.slot_files(U.FS_NAME)) <= 1                            # one slot per session, not one per line
     long = "echo " + "x" * 60 + ">/f;cat" + " /f" * 8 + ">/g;cat /g /g>/f;" + ("cat" + " /f" * 11 + ";") * 9
     for _ in range(40):                                                         # some million tokens each; the engine ends at 50M
