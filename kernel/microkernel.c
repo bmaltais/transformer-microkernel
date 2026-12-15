@@ -796,13 +796,19 @@ static int lit_at;
 #define ABI __attribute__((noinline, used))
 /* Zeroes the first n bytes of tool RAM, a pointer stepping 4 bytes a store. clang folds a run of stores into one base and offsets, and the lowering
  * turns each offset into an add (25 tokens a word instead of 20), so the barrier in Z keeps the pointer's step between stores. 8 words a round pay the
- * round's own compare and jump once for 32 bytes. Measured: 19 tokens a byte as a word loop, 7.9 as folded stores, 5.7 now. */
+ * round's own compare and jump once for 32 bytes. Measured: 19 tokens a byte as a word loop, 7.9 as folded stores, 5.7 now.
+ * Tool RAM is zero from boot and only a tool that called tmk_ram(n) writes it, below n: ram_dirty is the highest n any such call asked for,
+ * so the bytes above it are still zero and a tool starts with its statics already zero (a 64 KB array cost 7 ms a run). Only the part below
+ * ram_dirty is stored. A peek or a rolled-back turn takes ram_dirty back with the writes. A tool that writes tool RAM by hand (tool.store) must call
+ * tmk_ram(n) over the bytes it writes first, as tc does. */
+static int ram_dirty;
 #define Z { *(int *)q = 0; q = q + 4; __asm__("" : "+r"(q)); }
 ABI __attribute__((export_name("tmk_ram"))) void tmk_ram(int n) {
     char *q = hi(TMK_RAM), *e;
     if (n > TMK_RAMSZ) n = TMK_RAMSZ;
     if (n < 0) n = 0;   /* a negative n would wrap e below q, and the unsigned compare of the byte loop would run to the token cap */
     e = q + n;
+    if (n > ram_dirty) { e = q + ram_dirty; ram_dirty = n; }
     while (e - q >= 32) { Z Z Z Z Z Z Z Z }
     while (e - q >= 4) Z
     while (q < e) { *q = 0; q = q + 1; }
@@ -900,6 +906,13 @@ ABI __attribute__((export_name("tmk_strlen"))) int tmk_strlen(const char *s) { r
 ABI __attribute__((export_name("tmk_strcmp"))) int tmk_strcmp(const unsigned char *a, const unsigned char *b) {
     while (*a) { if (*a != *b) break; a++; b++; }
     return *a - *b;
+}
+/* hash(s, n): the n bytes at s as a number below 256, to index a table of 256 buckets (a tool has no bit operators, and a name looked up by a scan of
+ * the others costs a compare of each: 100 names, about 2,000 tokens a lookup). h * 5 + byte, in adds (a shift or a multiply is dear), the low byte kept. */
+ABI __attribute__((export_name("tmk_hash"))) int tmk_hash(const char *s, int n) {
+    int h = 0, t;
+    while (n > 0) { t = h + h; t = t + t; __asm__("" : "+r"(t)); h = t + h + byte_at(s); s++; n--; }
+    return h & 255;
 }
 ABI __attribute__((export_name("tmk_atoi"))) int tmk_atoi(const char *s) { if (*s == '-') return 0 - atoi_s(s + 1); return atoi_s(s); }
 
