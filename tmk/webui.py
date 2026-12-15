@@ -553,10 +553,12 @@ class _Handler(BaseHTTPRequestHandler):
             raise HTTPError(400, "Type something to send.")
         if len(line) > composer.MAX_TEXT:
             raise HTTPError(400, f"A text can be at most {composer.MAX_TEXT:,} characters.")
-        ask = body.get("q")
-        if not (ask is None or isinstance(ask, int) and not isinstance(ask, bool)):
-            raise HTTPError(400, "q must be a number.")
-        self.ui.start_turn(self.ui.cockpit.submit, line, _attachments(body.get("attachments")), *(() if ask is None else (ask,)))
+        ask, window = body.get("q"), body.get("window")
+        for n in (ask, window):
+            if not (n is None or isinstance(n, int) and not isinstance(n, bool)):
+                raise HTTPError(400, "q and window must be numbers.")
+        # a typed line says which question its page shows; a page that says none is a page that shows none (0), so it decides nothing that was asked since
+        self.ui.start_turn(self.ui.cockpit.submit, line, _attachments(body.get("attachments")), ask or 0, *(() if window is None else (window,)))
         self._json({"started": True}, 202)
 
     api_submit.method = "POST"

@@ -25,6 +25,7 @@ class FakeCockpit:
     def __init__(self):
         self._events, self._subs, self._seq, self._lock = [], [], 0, threading.Lock()
         self.history, self.calls, self.running = ["ls", "cat notes"], [], False
+        self.numbers = []      # (ask, window) of each submit
         self.gate = None                       # set to an Event to hold a turn open
         self.refusal = ""                      # set to a text: `submit` raises Busy with it (a line that may not run beside the turn that waits for a brain)
         self.router = type("R", (), {"scores": staticmethod(lambda: [{"brain": "fake", "task": "command", "passes": 3}])})()
@@ -47,9 +48,8 @@ class FakeCockpit:
         with self._lock:
             return [e for e in self._events if e["id"] > since]
 
-    def submit(self, line, attachments=(), ask=None):
-        if ask is not None:
-            self.calls.append(("ask", ask))
+    def submit(self, line, attachments=(), ask=None, window=None):
+        self.numbers.append((ask, window))
         if self.refusal:
             raise Busy(self.refusal)
         with self._lock:
@@ -612,11 +612,18 @@ def test_narrow_pages_keep_the_canvas_bar_when_nothing_is_drawn():
     assert "#app:not(.has-ui) #canvas-wrap { display: none; }" not in css and "#app:not(.has-ui) #canvas { display: none; }" in css
 
 
-def test_a_line_can_say_which_question_it_answers_and_only_a_number_is_taken(ui, fake):
-    assert post(ui, "submit", {"line": ":approve", "q": 3})[0] == 202
-    deadline = time.time() + 5
-    while ("ask", 3) not in fake.calls and time.time() < deadline:
-        time.sleep(0.01)
-    assert ("ask", 3) in fake.calls
-    for bad in ("3", True, [3], {"n": 3}, 1.5):
-        assert post(ui, "submit", {"line": ":approve", "q": bad})[0] == 400
+def test_a_line_says_which_question_its_page_shows_and_a_window_which_it_answers_and_only_numbers_are_taken(ui, fake):
+    def taken(body):
+        n = len(fake.numbers)
+        assert post(ui, "submit", body)[0] == 202
+        deadline = time.time() + 5
+        while len(fake.numbers) == n and time.time() < deadline:
+            time.sleep(0.01)
+        return fake.numbers[n:]
+    assert taken({"line": ":approve", "q": 3}) == [(3, None)]
+    assert taken({"line": ":approve"}) == [(0, None)]            # a page that says nothing shows nothing: a stale tab decides nothing asked since
+    assert taken({"line": ":approve", "q": None}) == [(0, None)]
+    assert taken({"line": ":approve", "window": 3}) == [(0, 3)]    # the security window's own answer
+    for field in ("q", "window"):
+        for bad in ("3", True, [3], {"n": 3}, 1.5):
+            assert post(ui, "submit", {"line": ":approve", field: bad})[0] == 400

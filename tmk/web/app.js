@@ -181,7 +181,7 @@ async function answer(text) {
   const was = asking;
   asking = null;
   askBox.close();
-  try { await api("/api/submit", { line: text, q: was.q }); } catch (e) {
+  try { await api("/api/submit", { line: text, window: was.q }); } catch (e) {
     note(e.message, true);
     if (e.status === 409 && !asking) ask(was);      // busy: the line was not taken and the question still waits
   }

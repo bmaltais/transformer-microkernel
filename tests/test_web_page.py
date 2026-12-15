@@ -1818,6 +1818,21 @@ def test_a_question_that_replaces_another_waits_its_own_half_second(site, page):
     page.wait("armed", what="the second question to arm")
 
 
+def test_the_window_sends_its_answer_as_a_window_s_and_a_typed_line_sends_the_question_the_page_shows(site, page):
+    from tmk.actions import Action
+    w, ui = site
+    load(page, ui)
+    w.ck._hold([Action("run", {"cmd": "rm victim"})], Trust.WEB, "test")
+    page.wait("document.getElementById('ask').open && armed", what="the armed window")
+    page.eval("window.sentBodies = []; api = async (path, body) => { window.sentBodies.push(body); return {}; }")
+    page.eval("document.querySelector('#ask-answers').lastChild.click()")      # the window's refusal
+    assert page.eval("sentBodies") == [{"line": ":no", "window": w.ck._qid}]
+    page.eval("sentBodies.length = 0; asking = { q: 7 }; document.getElementById('line').value = 'echo hi'")
+    page.eval("send()")
+    page.wait("sentBodies.length === 1", what="the typed line")
+    assert page.eval("sentBodies") == [{"line": "echo hi", "q": 7, "attachments": []}]
+
+
 def test_an_answer_that_gets_busy_leaves_the_window_open_because_the_question_still_waits(site, page):
     from tmk.actions import Action
     w, ui = site
