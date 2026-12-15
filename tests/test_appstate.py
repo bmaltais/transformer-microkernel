@@ -147,13 +147,14 @@ def test_a_variable_whose_type_changed_in_the_definition_starts_from_the_new_def
     assert state["n"] == 1 and state["name"] == "n0" and state["on"] is True and state["items"] == [0]      # the rest is kept
 
 
-def test_removing_the_files_starts_the_app_fresh(box):
+def test_rm_r_of_the_state_folder_starts_the_app_fresh(box):
     b = box({"multi": multi()})
     wid, _ = b.open("multi")
     b.press(wid, "Go")
     listing = b.rt.run("ls /apps/multi/state")["text"].split()
     assert sorted(listing) == sorted(multi()["state"])
-    b.rt.run("rm " + " ".join(f"/apps/multi/state/{v}" for v in listing))
+    out = b.rt.run("rm -r /apps/multi/state")      # the app's whole state, as a person resets it
+    assert out["exit"] == 0 and "state/" not in b.rt.run("ls /apps/multi")["text"].split()
     b = restart(b)
     assert b.open("multi")[1].state == multi()["state"]
 
