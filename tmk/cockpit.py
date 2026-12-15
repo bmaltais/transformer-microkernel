@@ -842,8 +842,9 @@ class Cockpit:
             if why or (why := P.quiet_problem(cmd)):
                 return found.append(Quiet(None, trust, f"an app's line only reads ({why}; what a person types in the app goes to a brain with an ask step)"))
             low = min(trust, self.gate.read_trust(fx))
-            self._app_hits = set()      # from here on, what the line itself reads (`_app_read`): the judgement above asks of the windows too
             try:
+                self.runtime.refresh(QUIET_TOKENS)      # (a new engine's replay and scan are none of the line's reads)
+                self._app_hits = set()      # from here on, what the line itself reads (`_app_read`): the judgement above asks of the windows too
                 res = self.runtime.run_apart(cmd, QUIET_TOKENS, "read")
             except Exception as e:   # noqa: BLE001 - an engine that died in a quiet line is that line's refusal, not a failure of whoever asked
                 return found.append(Quiet(None, low, f"the kernel could not answer ({type(e).__name__})"))
@@ -889,8 +890,9 @@ class Cockpit:
         if verdict.kind != "ok":
             return Read(None, trust, verdict.why)
         low = self.gate.read_trust(verdict.fx)      # decided before the read, as for a line: the answer is as little trusted as what it was made of
-        self._app_hits = set()      # what the read itself reaches (`_app_read`)
         try:
+            self.runtime.refresh()      # (a new engine's replay and scan are none of this read's)
+            self._app_hits = set()      # what the read itself reaches (`_app_read`)
             return Read(self.runtime.read_file(path, composer.MAX_ATTACH), low)
         except FileNotFoundError:
             return Read(None, low, "no such file")

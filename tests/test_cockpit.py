@@ -73,6 +73,9 @@ class FakeRuntime:
     def folders(self):
         return frozenset(self.dirs)
 
+    def refresh(self, extra=0):
+        pass
+
     def read_file(self, path, limit):
         if path in self.dirs:
             raise IsADirectoryError(path)
