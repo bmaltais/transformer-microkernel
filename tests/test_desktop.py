@@ -757,6 +757,36 @@ def test_an_open_app_that_turns_web_shaped_and_draws_the_same_is_told_so_and_a_r
     assert len(w.frames(wid)) == sent + 1
 
 
+def test_a_frame_read_before_an_app_turned_web_shaped_is_never_sent_after_the_frame_that_says_so(world):
+    """The tick thread reads the window, an app changes to web-shaped and the sync sends its mark, then the tick would send what it read: `[web]` is gone."""
+    w = world()
+    w.ui.put_app("a", tiny(), "user")
+    wid = w.desk.open("a")
+    win = w.desk._wins[wid]
+    real, read, go, first = win.inst.shown, threading.Event(), threading.Event(), [True]
+
+    def slow():      # the tick's read, taken before the change and held until the test lets it go
+        got = real()
+        if first[0] and threading.current_thread().name == "tick":
+            first[0] = False
+            read.set()
+            go.wait(5)
+        return got
+    win.inst.shown = slow
+    tick = threading.Thread(target=lambda: w.desk._frame(win), name="tick")
+    tick.start()
+    assert read.wait(5)
+    w.ui.put_app("a", tiny(), "brain:x", web=True)      # the same definition, web-shaped: the sync sends the mark
+    sync = threading.Thread(target=w.desk.sync)
+    sync.start()
+    time.sleep(0.2)      # (the sync's frame waits for the tick's, which read first; unfixed, it goes out at once)
+    go.set()
+    tick.join(5)
+    sync.join(5)
+    marks = [m["trust"] for m in w.frames(wid)]
+    assert marks[-1] == "web" and w.win(wid)["trust"] == "web", marks
+
+
 def test_only_a_line_the_user_typed_asks_the_frontends_to_bring_a_window_forward(world):
     w = world()
     w.ui.put_app("a", tiny(), "user")
