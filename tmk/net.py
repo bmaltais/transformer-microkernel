@@ -67,6 +67,13 @@ def public(ip):
     return a.is_global and not a.is_multicast and not any(a in n for n in _REFUSED if n.version == a.version)
 
 
+def unmovable(host):
+    """True when no outside DNS answer can move `host` to a private address: an address itself, `localhost` and a `.local` name (mDNS). Any other name is
+    answered by a resolver that whoever owns its domain controls."""
+    host = host.lower().rstrip(".").strip("[]")
+    return not public(host) if _is_ip(host) else host == "localhost" or host.endswith(".local")
+
+
 def on_allowlist(host, allow):
     """`example.com` matches exactly; `.example.com` matches example.com and every subdomain."""
     host = host.lower().rstrip(".")
@@ -96,7 +103,8 @@ class Net:
         counts): the reason when the host may not be fetched, else "". The brain service uses it for what its client may reach. `private`: the host
         of `url` itself may be a private address (the user typed the URL: `curl http://localhost:8080`); a redirect hop is checked as ever. `lan_extra`:
         host names that may reach a private address in this call only, on top of `lan` (the hosts of the user's own turn: `NetAccess.once_lan`; the
-        shared `lan` is the user's standing choice and is read by every other caller too)."""
+        shared `lan` is the user's standing choice and is read by every other caller too). A name gets that on the first hop only, like `private`: a
+        redirect, or a page, may name a host whose DNS an outsider answers. An address, `localhost` and a `.local` name (`unmovable`) keep it on every hop."""
         deadline = self._clock() + self.timeout
 
         def left():
@@ -106,7 +114,7 @@ class Net:
             return t
 
         for hop in range(self.max_redirects + 1):
-            resp, nxt = self._get(url, allowlist_only, left, permit, private and hop == 0, lan_extra)
+            resp, nxt = self._get(url, allowlist_only, left, permit, private and hop == 0, lan_extra if hop == 0 else tuple(h for h in lan_extra if unmovable(h)))
             if nxt is None:
                 return resp
             url = nxt

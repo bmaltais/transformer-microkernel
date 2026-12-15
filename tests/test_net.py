@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk.net import Net, NetError, on_allowlist, parse_curl, public
+from tmk.net import Net, NetError, on_allowlist, parse_curl, public, unmovable
 
 SEEN = []
 
@@ -48,6 +48,8 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(302, extra=[("Location", "/hello")])
         elif p == "/private":
             self.reply(302, extra=[("Location", "http://10.0.0.5/secret")])
+        elif p == "/same":
+            self.reply(302, extra=[("Location", f"http://nas.example:{self.server.server_port}/hello")])
         elif p == "/other":
             self.reply(302, extra=[("Location", f"http://localhost:{self.server.server_port}/hello")])
         elif p == "/chunked":
@@ -301,3 +303,22 @@ def test_a_permit_of_the_caller_is_asked_at_every_hop_and_read_live(url):
     with pytest.raises(NetError, match="localhost is not for this caller"):
         other.fetch(url + "/other", allowlist_only=True, permit=permit)
     assert asked == ["127.0.0.1", "localhost"] and [p for p, _ in SEEN] == ["/other"]      # only the first hop was ever connected to
+
+
+@pytest.mark.parametrize("host, fixed", [("10.0.0.5", True), ("127.0.0.1", True), ("[::1]", True), ("192.168.1.1", True), ("localhost", True), ("nas.local", True), ("NAS.local.", True),
+                                         ("93.184.216.34", False), ("nas.example", False), ("localhost.example.com", False), ("local", False), ("nas.lan", False)])
+def test_only_an_address_localhost_or_a_dot_local_name_cannot_be_moved_by_an_outside_dns(host, fixed):
+    assert unmovable(host) is fixed
+
+
+def test_lan_extra_gives_a_name_its_first_hop_and_a_fixed_host_every_hop(url, server):
+    net = Net(allow=("nas.example", "localhost", "127.0.0.1"), lan=(), resolve=lambda h: ["127.0.0.1"])
+    named = f"http://nas.example:{server.server_port}"
+    assert net.fetch(named + "/hello", allowlist_only=True, lan_extra=("nas.example",)).body == b"hello"      # the first hop of a fetch the user's turn makes
+    with pytest.raises(NetError, match="nas.example is not a public address"):      # a redirect to the same name: the DNS is not the user's
+        net.fetch(url + "/same", allowlist_only=True, lan_extra=("127.0.0.1", "nas.example"))
+    with pytest.raises(NetError, match="nas.example is not a public address"):
+        net.fetch(named + "/same", allowlist_only=True, lan_extra=("nas.example",))
+    assert net.fetch(url + "/other", allowlist_only=True, lan_extra=("127.0.0.1", "localhost")).body == b"hello"      # an address and localhost need no DNS
+    with pytest.raises(NetError, match="localhost is not a public address"):
+        net.fetch(url + "/other", allowlist_only=True, lan_extra=("127.0.0.1",))

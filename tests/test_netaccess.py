@@ -276,6 +276,16 @@ def test_once_is_for_one_turn_and_reaches_the_machines_network_only_when_told(st
     assert acc.once_lan() == () and "approved" in acc.status()      # an approved held answer reaches public addresses only
 
 
+def test_a_turn_that_web_text_shaped_keeps_the_lan_only_for_hosts_no_outside_dns_can_move(st):
+    acc = access(st)
+    acc.begin_once(["blog.example", "localhost", "192.168.1.1", "nas.local"], "claude", lan=True)
+    acc.lan_once(["listed.example"])
+    acc.narrow_lan_once()
+    assert acc.once_lan() == ("192.168.1.1", "localhost", "nas.local") and "blog.example" in acc.names()      # the names stay allowed, for public addresses only
+    acc.end_once()
+    assert acc.once_lan() == ()
+
+
 def test_deny_takes_a_host_out_of_the_turn_that_has_it_too(st):
     acc = access(st)
     acc.begin_once(["wttr.in", "b.com"], "claude")

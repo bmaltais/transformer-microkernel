@@ -482,9 +482,10 @@ class Page(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        if self.path == "/redirect":
+        if self.path in ("/redirect", "/same", "/lo"):      # to another name, to the name the request came to, to localhost
             self.send_response(302)
-            self.send_header("Location", f"http://other.example:{self.server.server_port}/w")
+            there = {"/redirect": "other.example", "/same": self.headers["Host"].partition(":")[0], "/lo": "localhost"}[self.path]
+            self.send_header("Location", f"http://{there}:{self.server.server_port}/w")
             self.send_header("Content-Length", "0")
         else:
             body = b"22 degrees"
@@ -493,7 +494,7 @@ class Page(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
         self.send_header("Connection", "close")
         self.end_headers()
-        if self.path != "/redirect":
+        if self.path not in ("/redirect", "/same", "/lo"):
             self.wfile.write(b"22 degrees")
 
 
@@ -555,6 +556,45 @@ def test_a_web_shaped_turn_still_needs_lan_for_this_machines_network_and_a_held_
     w.access.allow(["good.example"])
     assert w.ck.submit("read it")["ok"] and len(w.ck._held) == 1      # a host that might be on the LAN: held like any new host ...
     assert w.ck.submit(":approve")["ok"] is False and "not a public address" in texts(w.ck, "error")[-1] and "--lan" in texts(w.ck, "error")[-1]      # ... but approving gives it no more than the public
+
+
+def moving_net(page, *answers):
+    """The real Net whose resolver gives the next of `answers` at each lookup (the last one for ever), as a DNS an attacker owns does; every connection goes to the
+    local page server. Returns the Net and the addresses it connected to."""
+    asked, connected = [], []
+
+    def resolve(host):
+        asked.append(host)
+        return [answers[min(len(asked), len(answers)) - 1]]
+
+    def connect(ip, port, timeout):
+        connected.append(ip)
+        return socket.create_connection(("127.0.0.1", page.server_port), timeout)
+    return Net(resolve=resolve, connect=connect), connected
+
+
+def test_a_name_a_page_sent_the_brain_back_to_does_not_reach_the_lan_even_though_it_was_freed_on_this_turn(world, page):
+    post = f"http://blog.example:{page.server_port}/post"
+    net, connected = moving_net(page, "93.184.216.34", "127.0.0.1")      # round 1 is the public page, then the attacker's DNS answers the router
+    w = world(FakeBrain("b", [more_fetch(post), reply(fetch(post.replace("/post", "/next"))), reply(say="ok")]), net=net)
+    assert w.ck.submit(f"summarise {post}")["ok"] and not w.ck._held
+    assert connected == ["93.184.216.34"] and "not a public address" in w.brains[0].calls[2][1]      # the second fetch never connected
+
+
+def test_a_redirect_to_the_same_name_does_not_reach_the_lan_but_the_first_hop_of_the_users_own_turn_may(world, page):
+    start = f"http://nas.example:{page.server_port}/same"
+    net, connected = moving_net(page, "192.168.1.5")      # the name is private for real: the user's own fetch may reach it, a redirect to it may not
+    w = world(FakeBrain("b", [reply(fetch(start)), reply(say="ok")]), net=net)
+    assert w.ck.submit("get it")["ok"] and connected == ["192.168.1.5"] and "not a public address" in w.brains[0].calls[1][1]
+
+
+def test_localhost_and_an_address_keep_the_lan_after_web_text_and_across_a_redirect_when_the_user_s_turn_freed_them(world, page):
+    local = f"http://localhost:{page.server_port}"
+    net = Net(resolve=lambda h: ["127.0.0.1"] if h == "localhost" else ["93.184.216.34"], connect=lambda ip, port, t: socket.create_connection(("127.0.0.1", page.server_port), t))
+    first = json.dumps({"say": "", "actions": [fetch(f"http://good.example:{page.server_port}/p"), fetch(local + "/lo")], "more": True})      # both are freed with the answer
+    w = world(FakeBrain("b", [first, reply(fetch(local + "/w"), say="ok")]), net=net)
+    assert w.ck.submit("get both")["ok"] and texts(w.ck, "say")[-1] == "ok"      # localhost: a redirect to itself, then the next round
+    assert texts(w.ck, "error") == [] and len([t for t in texts(w.ck) if t == "22 degrees"]) == 3      # both fetches of round 1 and the one of round 2
 
 
 def test_a_flag_host_with_lan_still_works_after_a_web_turn(world, page):

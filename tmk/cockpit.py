@@ -1129,6 +1129,7 @@ class Cockpit:
             free = [h for h in new if not a.unaskable(h)]
         elif not_own:
             held, free = dict.fromkeys(new, not_own), []
+            a.narrow_lan_once()      # a name freed on an earlier answer of this turn may be the one a page chose: its DNS is no longer the user's
         else:
             paste = self._atts or "\n" in (self._typed or "")
             named = NA.named_hosts(self._typed or "") if paste else None
