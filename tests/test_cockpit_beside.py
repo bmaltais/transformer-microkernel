@@ -840,7 +840,7 @@ def test_a_line_beside_a_waiting_turn_leaves_the_hosts_of_that_turn_in_place(mk,
 
 # ---- the list of fields -----------------------------------------------------------------------------------------------------------------
 SHARED = {"_epoch", "_stops", "bar_on", "_beside_on", "_brain_calls", "_closed", "_held", "_held_see", "_held_talk", "_history", "_hits", "_idle", "_last_ui", "_net_q", "_qid", "_qlines", "_qseq", "_running", "_seq", "_talks", "_trace_timer",
-          "_ui_n", "_parked", "_plain_said", "_turn_n", "_app_reader", "_app_hits"}      # what the cockpit keeps across turns: a line beside may leave it as it finds it (it never touches the held list or the question) or it is the turn's own to change
+          "_ui_n", "_parked", "_plain_said", "_turn_n", "_app_reader", "_app_hits", "_model_note"}      # what the cockpit keeps across turns: a line beside may leave it as it finds it (it never touches the held list or the question) or it is the turn's own to change
 
 
 def assigned():

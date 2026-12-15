@@ -247,6 +247,9 @@ class LiveShell:
         boot = dma.dump(self)
         if boot is None:
             raise RuntimeError("the kernel's boot files cannot be read")
+        from .brains import DEFAULT_MODEL, MODEL_FILE      # the setting of the claude brains: a file the person sees in `ls /etc` and changes with `echo`
+        boot.set_dir(MODEL_FILE.rpartition("/")[0])
+        boot.set_file(MODEL_FILE, DEFAULT_MODEL.encode() + b"\n")
         merged = merge_boot(boot, self.userfs)
         pol = policy.effective(policy.load(self.state)[0])
         self.vfs = VFS(merged, self.state.blobs, max_bytes=pol.fs_bytes, max_files=pol.fs_files, read=pol.read, write=pol.write)

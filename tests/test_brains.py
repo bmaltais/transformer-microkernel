@@ -587,3 +587,59 @@ def test_the_total_cap_ends_a_brain_that_never_stops_trickling(tmp_path, server,
             assert time.monotonic() - started < 2.5
     finally:
         live.close()
+
+
+# ---- the model of a claude brain with none of its own -------------------------------------------------------------------------------------------
+def test_a_claude_brain_without_a_model_asks_for_sonnet_and_one_with_a_model_for_that_one(fake_claude, tmp_path):
+    b, log = fake_claude
+    plain = ClaudeBrain("plain", exe=b.exe, timeout=20)
+    assert plain.model is None and plain.using == "sonnet" and plain.model_shown() == "sonnet (/etc/model)"
+    plain.ask("S", "q")
+    argv = json.loads(log.read_text())["argv"]
+    assert argv[argv.index("--model") + 1] == "sonnet"
+    assert b.using == "haiku" and b.model_shown() == "haiku"
+
+
+def test_etc_model_sets_the_default_of_the_claude_brains_and_never_the_one_of_an_entry(fake_claude):
+    b, log = fake_claude
+    plain, other = ClaudeBrain("plain", exe=b.exe, timeout=20), CommandBrain("c", "cat")
+    assert brains.use_model_file([plain, b, other], b"opus\n") == ""
+    assert (plain.using, b.using) == ("opus", "haiku")
+    plain.ask("S", "q")
+    argv = json.loads(log.read_text())["argv"]
+    assert argv[argv.index("--model") + 1] == "opus"
+    assert brains.use_model_file([plain], None) == "" and plain.using == "sonnet"      # no file: back to sonnet
+
+
+@pytest.mark.parametrize("raw", [b"opus\n", b"  opus  \nmore lines\n", b"claude-opus-4-1-20250805", b"sonnet[1m]", b"my.model_2-x"])
+def test_model_from_takes_the_first_line_when_it_is_a_model_name(raw):
+    model, note = brains.model_from(raw)
+    assert note == "" and model == raw.decode().strip().splitlines()[0].strip()
+    assert brains.model_from(raw.decode()) == (model, "")      # text as well as bytes
+
+
+@pytest.mark.parametrize("raw", [None, b"", b"\n", b"  \n", ""])
+def test_model_from_an_empty_or_missing_file_is_sonnet_without_a_note(raw):
+    assert brains.model_from(raw) == ("sonnet", "")
+
+
+@pytest.mark.parametrize("raw", [b"--model", b"-x", b"--foo=bar", b"a b", b"a;b", b"$(id)", b"../x", b"a" * 65, b"\xff\xfe", b"\n--foo\n"])
+def test_model_from_a_line_that_could_be_a_flag_or_is_no_name_is_sonnet_with_a_note(raw):
+    model, note = brains.model_from(raw)
+    assert model == "sonnet" and "not a model name" in note and "/etc/model" in note and "--" not in note
+
+
+def test_a_brains_file_claude_entry_without_a_model_follows_etc_model_and_one_with_a_model_does_not(tmp_path):
+    cfg = tmp_path / "brains.toml"
+    cfg.write_text('[[brain]]\nname = "a"\nkind = "claude"\n[[brain]]\nname = "b"\nkind = "claude"\nmodel = "haiku"\n')
+    a, b = load_brains(cfg)
+    assert (a.using, b.using) == ("sonnet", "haiku")
+    brains.use_model_file([a, b], b"opus")
+    assert (a.using, b.using) == ("opus", "haiku")
+
+
+def test_with_no_brains_file_the_claude_brain_runs_sonnet(monkeypatch):
+    monkeypatch.setattr(brains.shutil, "which", lambda name: "/usr/bin/claude")
+    [claude] = load_brains()
+    assert claude.model is None and claude.using == "sonnet"
+    assert claude._argv("S")[claude._argv("S").index("--model") + 1] == "sonnet"

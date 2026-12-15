@@ -3,7 +3,7 @@ the next question does not start from nothing.
 
 tmk's list of exchanges is the truth; whatever a brain keeps open for it (the `claude -p` process of ClaudeBrain, in `process`) is a cache of it.
 A question that fails, times out or is cancelled is not recorded, and the brain kills its process: the next question starts a new one whose
-first message carries the record. A brain with no process (an HTTP server, a command) is sent the record every time. So nothing a cancel or
+first message carries the record (so does a process started with a model that /etc/model has since changed: ClaudeBrain.chat ends it). A brain with no process (an HTTP server, a command) is sent the record every time. So nothing a cancel or
 a crash does can leave the conversation and its brain apart.
 
 The conversation holds what the gate sent and what the brain said, as they were. The system text is the one the conversation began with (a changed

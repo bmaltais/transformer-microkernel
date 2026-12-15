@@ -386,6 +386,10 @@ built dice (dice)
 - **Brains:** with no setup it uses the `claude` CLI if you have it. To add a local server (llama-server, ollama, vLLM) or Gemini,
   write `brains.toml` in the state directory; the top of [`tmk/brains.py`](tmk/brains.py) has an example. With several, the
   router learns from a scorecard (`:brains`) which one to ask for which kind of task.
+  A `claude` brain with no `model` in its entry (and the one you get with no file at all) runs **sonnet**. To change that, write the model in the OS file `/etc/model`
+  (one line: `sonnet`, `opus`, `haiku` or a full model id), for example `echo opus > /etc/model`, or ask a brain to; a missing or empty file is sonnet, and a line that is not a
+  model name is ignored with a note. It takes effect at your next question, also in a conversation that is open (the old `claude` process ends and the record is sent again).
+  A `model = "..."` in `brains.toml` wins over the file for that brain. `:brains` shows the model each brain uses.
   Claude and OpenAI entries can set `effort = "low"`, `"medium"` or `"high"`; `:brains` shows configured effort. Claude needs a CLI that supports
   `--effort`, while OpenAI-compatible servers that reject `reasoning_effort` are retried without it and noted once; `command` brains put flags in `command`.
   Each brain keeps one conversation until you type `:clear` (in memory only; `:brains` shows its size; `--one-shot` asks a fresh brain per question instead).

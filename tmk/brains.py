@@ -15,7 +15,7 @@ Registry (TOML, one [[brain]] table per brain; unknown keys are an error). cost 
     [[brain]]                                  # Claude Max plan through the CLI
     name = "claude"
     kind = "claude"
-    model = "sonnet"                           # optional; vision = true by default
+    model = "sonnet"                           # optional (without it: the line in /etc/model, sonnet when there is none); vision = true by default
     effort = "high"                            # optional: low, medium or high
     cost = 1.0
     [[brain]]                                  # llama-server on the 3090 or the GX10
@@ -47,6 +47,10 @@ starts it again from a summary. The default is 100000 for claude and 32000 for t
 Every brain also takes `timeout` (seconds, default 120): how long it may stay silent, with no output, stream event or streamed HTTP data, before the call
 is cut. Each sign of life starts it again, so a long answer that keeps coming is not cut. One answer may take MAX_ANSWER (20 minutes) in all, or its
 `timeout` when that is more. The error says which limit ran out.
+A claude brain with no `model` (and the one made when there is no file) takes the model from the OS file `/etc/model`: one line, `sonnet`, `opus`,
+`haiku` or a full model id. Change it with `echo opus > /etc/model` (a brain or an app can too); a missing or empty file means sonnet, and a line that is not a
+model name is ignored with one note (never a flag of the CLI). The cockpit reads it at the start of each question to a brain, so a change takes effect at
+the next one, also in a conversation whose process was started with the old model (it is ended and the record is sent again). A `model` in the entry wins.
 Claude and OpenAI brains may also set `effort = "low" | "medium" | "high"`. Claude passes it as `--effort` and reports a clear error if the CLI
 does not support that flag. OpenAI sends `reasoning_effort`; if a server rejects that parameter, it retries without it, prints one note, and omits it
 for later requests. A `command` brain does not use this setting; put any needed flags in `command`.
@@ -101,6 +105,29 @@ _POLL = 0.05                        # how often a running call looks at `cancel`
 MAX_ANSWER = 20 * 60.0              # seconds: the most one answer may take however much it keeps sending (a brain's `timeout` above it wins)
 MIN_CONTEXT = 8000                  # tokens: the least a `context` key may say (the system text alone is about 3700, a recap up to 2000)
 _EFFORTS = ("low", "medium", "high")
+DEFAULT_MODEL = "sonnet"            # what a claude brain with no `model` of its own runs, when /etc/model says nothing usable
+MODEL_FILE = "/etc/model"           # an OS file: one line with the model name; the person, a brain or an app changes it like any file
+_MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._\-\[\]]{0,63}")      # starts with a letter or digit, so a line can never pass as a flag of the CLI
+
+
+def model_from(raw) -> tuple[str, str]:
+    """(the model, a note) of the bytes (or text) of /etc/model: its first line; DEFAULT_MODEL, with no note, when it is empty or missing (None), and
+    with a note when the line is not a model name (the note never quotes it)."""
+    line = (raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw or "").strip().partition("\n")[0].strip()
+    if not line:
+        return DEFAULT_MODEL, ""
+    if _MODEL_NAME.fullmatch(line):
+        return line, ""
+    return DEFAULT_MODEL, f"{MODEL_FILE}: the first line is not a model name (letters, digits, . _ - [ ], up to 64); using {DEFAULT_MODEL}"
+
+
+def use_model_file(brains, raw) -> str:
+    """Every claude brain without a `model` of its own takes the model of `raw`, the bytes of /etc/model (None: no such file). The note of `model_from`."""
+    model, note = model_from(raw)
+    for b in brains:
+        if isinstance(b, ClaudeBrain):
+            b.default = model
+    return note
 
 
 class BrainError(RuntimeError):
@@ -346,6 +373,10 @@ class Brain:
     def __repr__(self):
         return f"{type(self).__name__}({self.name!r})"
 
+    def model_shown(self) -> str:
+        """The model this brain uses, for `:brains`; "" when it has none to name."""
+        return getattr(self, "model", None) or ""
+
     def ask(self, system, prompt, attachments=(), cancel=None, on_event=None) -> str:
         images, prompt = self.prepare(prompt, attachments)
         return self._call(system, prompt, images, cancel or threading.Event(), *sink_args(on_event))
@@ -437,8 +468,8 @@ class _Live:
     cwd) that lives as long as it does. stdout is read and stdin written by threads, so a cancel or a timeout is seen whatever the pipes are
     doing (a big picture does not fit a pipe); stderr goes to a file, where it cannot fill anything. The process group is killed on close()."""
 
-    def __init__(self, cmd, who):
-        self.who, self.closed, self._lock = who, False, threading.Lock()
+    def __init__(self, cmd, who, model=""):
+        self.who, self.model, self.closed, self._lock = who, model, False, threading.Lock()      # `model`: the one `cmd` asked for
         self.spent = 0.0        # `total_cost_usd` after the last call: the sum since the process started
         self.dir, self.err = tempfile.mkdtemp(prefix="tmk-brain-"), tempfile.TemporaryFile()   # noqa: SIM115 - closed by close()
         try:
@@ -558,14 +589,21 @@ class ClaudeBrain(Brain):
             raise ValueError("effort must be low, medium or high")
         super().__init__(name, vision, cost, timeout, local, context)
         self.model, self.exe, self.effort = model, exe, effort
+        self.default = DEFAULT_MODEL    # what /etc/model says (`use_model_file`); the entry's own `model` wins
 
-    def _argv(self, system):
+    @property
+    def using(self) -> str:
+        return self.model or self.default
+
+    def model_shown(self) -> str:
+        return self.model or f"{self.default} ({MODEL_FILE})"
+
+    def _argv(self, system, model=None):
         """The command of every call, one-shot or conversation: the isolation is here once."""
         cmd = [self.exe, "-p", "--tools", "", "--no-session-persistence", "--disable-slash-commands", "--strict-mcp-config",
                "--setting-sources", "", "--system-prompt", system,
                "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
-        if self.model:
-            cmd += ["--model", self.model]
+        cmd += ["--model", model or self.using]
         if self.effort:
             cmd += ["--effort", self.effort]
         return cmd
@@ -601,12 +639,12 @@ class ClaudeBrain(Brain):
     def chat(self, conversation, system, prompt, images, cancel, on_event=None):
         """The conversation's own process takes the prompt. A process that is gone, or out of step (a result or the end of its output waits unasked), is replaced; one that fails, is cancelled or runs out of
         time is killed: tmk's record is the truth, and a new process starts from it (conversation.opening) with the pictures of the record."""
-        live = conversation.process
-        if live is not None and not (live.alive() and live.in_step()):
+        live, model = conversation.process, self.using
+        if live is not None and not (live.alive() and live.in_step() and live.model == model):      # a changed model ends the process: it was started with the old one
             conversation.drop()
             live = None
         if live is None:
-            live = conversation.keep(_Live(self._argv(system), self.name))
+            live = conversation.keep(_Live(self._argv(system, model), self.name, model))
             prompt, images = conversation.opening(prompt), [*conversation.images(), *images]
         try:
             return self._text(live.turn(_line_of(prompt, images), cancel, self.timeout, on_event))

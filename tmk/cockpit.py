@@ -78,7 +78,7 @@ from . import skills as skilllib
 from .actions import TOOL_NAME, UI_KINDS, USE_CHARS, USE_LINES, Action, parse_reply
 from .assoc import distinctive, looks_like_secret, mentions, order_by_relevance, words
 from .brainlog import REQUEST, shown
-from .brains import TRANSPORT, BrainError, classify_task
+from .brains import MODEL_FILE, TRANSPORT, BrainError, classify_task, use_model_file
 from .brainservice import BrainService, Read
 from .conversation import UNFINISHED, Conversation
 from .gate import Gate, defang, full_events
@@ -514,6 +514,7 @@ class Cockpit:
         self._idle, self._trace_timer = None, None      # the sleep loop (start_sleep); the pending write of the trace
         self.policy_dir = None                 # (state dir, base abi hash) where `:budget N` writes policy.tmk (made by open_cockpit); None = nowhere
         self._told = {}                        # SelfLimit kind -> the UTC day the user was told (once a day, not at every idle pass)
+        self._model_note = ""                  # the last note about /etc/model (said once, not at every question)
         self._own_failed = set()               # remote brains that failed a call the OS made by itself: not asked again by itself until the user types something
         self._sleeper = (Sleeper(trace, reflexes, memory, self._sleep_ask, runtime.reflex_commands, self._folder, self._commit, reload=reload,
                                  question=self.reflex_prompt, grown=runtime.tools, configured=self._has_brain,
@@ -1774,6 +1775,7 @@ class Cockpit:
             self._emit("error", text=f"unsupported attachment type: {', '.join(unsupported)} (images and text files only)")
             return False
         task, vision = classify_task(text, atts), any(_is_image(a) for a in atts)
+        self._read_model()
         brains, why = self._brains(task, vision)
         if not brains:
             self._emit("error", text=why)
@@ -1824,6 +1826,20 @@ class Cockpit:
         self._recent.extend(kept)
         self._context = [e for e in self._context if stays(e[2])]
         return ended
+
+    def _read_model(self):
+        """The claude brains' model, from the OS file /etc/model, at the start of a question to a brain (a turn: a file read of the host's own VFS, no kernel
+        line, no tokens). Apps' requests through the brain service use what this last read. A file that is missing, a folder or not readable is sonnet."""
+        try:
+            self.runtime.refresh()
+            raw = self.runtime.read_file(MODEL_FILE, 4096)
+        except Exception:  # noqa: BLE001 - no such file, a folder, the policy, over 4 KB: the default, never a failed turn
+            raw = None
+        note = use_model_file(self.router.brains, raw)
+        if note != self._model_note:
+            self._model_note = note
+            if note:
+                self._status(note)
 
     def _brains(self, task, vision=False):
         """(the brains for `task`, best first, that the policy allows; why there is none)."""
@@ -3076,17 +3092,18 @@ class Cockpit:
         cols = list(dict.fromkeys(k for r in rows for k in r))
         table = [[r.get(c, "") for c in cols] for r in rows]
         configured = self.router.brains
-        effort_rows = [[_cell(b.name), _cell(getattr(b, "effort", None) or "default")]
-                        for b in sorted(configured, key=lambda b: b.name)] if any(getattr(b, "effort", None) for b in configured) else []
-        effort_cols = ["brain", "effort"]
+        shown = [(b, b.model_shown() if hasattr(b, "model_shown") else "") for b in sorted(configured, key=lambda b: b.name)]
+        setting_rows = [[_cell(b.name), _cell(model or "default"), _cell(getattr(b, "effort", None) or "default")]
+                       for b, model in shown] if any(model or getattr(b, "effort", None) for b, model in shown) else []
+        setting_cols = ["brain", "model", "effort"]
         talks = [[name, t.count, t.tokens(), t.brain.context, "web" if t.low < Trust.MODEL else "", "yes" if t.recap else ""]
                  for name, t in sorted(self._talks.items())]
         talk_cols = ["brain", "questions", "tokens (about)", "limit", "web text", "from a summary"]
         # a row's `why` is the failure that was recorded: it can quote a server's Content-Type or a page's words
         self._say_out("\n\n".join([_grid(cols, table) if rows else "no scores yet: ask a brain something first",
-                                   *([_grid(effort_cols, effort_rows)] if effort_rows else []),
+                                   *([_grid(setting_cols, setting_rows)] if setting_rows else []),
                                    *([_grid(talk_cols, talks)] if talks else [])]), ":brains", Trust.WEB if any(r.get("why") for r in rows) else None)
-        blocks = [{"type": "table", "columns": c, "rows": r} for c, r in ((cols, table), (effort_cols, effort_rows), (talk_cols, talks)) if r]
+        blocks = [{"type": "table", "columns": c, "rows": r} for c, r in ((cols, table), (setting_cols, setting_rows), (talk_cols, talks)) if r]
         if blocks:
             self._emit_ui({"title": "Brains", "blocks": blocks}, view="brains")
 
