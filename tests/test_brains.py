@@ -8,6 +8,7 @@ import threading
 import time
 
 import pytest
+from fake_http import sse
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tmk import brains
@@ -473,3 +474,79 @@ def test_a_file_becomes_an_attachment_by_its_name_and_content():
     assert attachment("README", b"hello").mime == "text/plain" and attachment("a.txt", b"").data == b""
     with pytest.raises(ValueError, match="neither an image nor text"):
         attachment("blob.bin", bytes(range(128, 256)))
+
+
+# ---- the timeout is silence, not the length of an answer ----------------------------------------------------------------------
+
+CHATTY = r'''#!{python}
+import json, sys, time
+if {live}:
+    sys.stdin.readline()
+for i in range(7):
+    print(json.dumps({{"type": "stream_event", "n": i}}) if {live} else "word%d " % i, flush=True)
+    time.sleep(0.3)
+print(json.dumps({{"type": "result", "subtype": "success", "result": "whole"}}) if {live} else "end", flush=True)
+'''
+CHATTY_SECONDS = 2.1    # longer than the 1 s of silence the tests allow
+
+
+def chatty(tmp_path, live=False):
+    script = tmp_path / "chatty.py"
+    script.write_text(CHATTY.format(python=sys.executable, live=live))
+    script.chmod(0o755)
+    return script
+
+
+def chatty_http(server):
+    pieces = []
+    for i in range(7):
+        pieces += [*sse(f"w{i} ", done=False), 0.3]
+    server.reply = lambda body: (200, [*pieces, b"data: [DONE]\n\n"])
+    return OpenAIBrain("t", server.url, "m", timeout=1)
+
+
+def command_call(tmp_path):
+    return lambda: CommandBrain("c", str(chatty(tmp_path)), timeout=1).ask("s", "q", on_event=lambda *a: None).strip().endswith("end")
+
+
+def test_a_command_that_keeps_printing_is_not_killed_by_the_silence_limit(tmp_path):
+    started = time.monotonic()
+    assert command_call(tmp_path)()
+    assert time.monotonic() - started > CHATTY_SECONDS
+
+
+def test_a_conversation_process_that_keeps_sending_lines_is_not_killed_by_the_silence_limit(tmp_path):
+    live = brains._Live([str(chatty(tmp_path, live=True))], "live")
+    try:
+        started = time.monotonic()
+        assert live.turn("q\n", threading.Event(), 1)["result"] == "whole"
+        assert time.monotonic() - started > CHATTY_SECONDS
+    finally:
+        live.close()
+
+
+def test_an_http_stream_that_keeps_coming_is_not_killed_by_the_silence_limit(server):
+    started = time.monotonic()
+    assert chatty_http(server).ask("s", "q", on_event=lambda *a: None).startswith("w0 w1")
+    assert time.monotonic() - started > CHATTY_SECONDS
+
+
+def test_a_command_that_goes_silent_is_killed_and_the_error_says_silent(tmp_path):
+    silent = CommandBrain("c", "sh -c 'printf start; sleep 30 & wait'", timeout=1)
+    started = time.monotonic()
+    with pytest.raises(BrainError) as e:
+        silent.ask("s", "q")
+    assert time.monotonic() - started < 3 and str(e.value).startswith(f"{brains.TRANSPORT} c: timed out, silent for 1 s")
+
+
+def test_the_total_cap_ends_a_brain_that_never_stops_trickling(tmp_path, server, monkeypatch):
+    monkeypatch.setattr(brains, "MAX_ANSWER", 1.0)
+    live = brains._Live([str(chatty(tmp_path, live=True))], "live")
+    try:
+        for call in (command_call(tmp_path), lambda: live.turn("q\n", threading.Event(), 1), lambda: chatty_http(server).ask("s", "q", on_event=lambda *a: None)):
+            started = time.monotonic()
+            with pytest.raises(BrainError, match=r"timed out, over the 1 s limit for one answer"):
+                call()
+            assert time.monotonic() - started < 2.5
+    finally:
+        live.close()

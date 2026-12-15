@@ -42,6 +42,9 @@ A brain is remote (the prompt leaves this machine) unless its url is loopback or
 only local brains (tmk/policy.py remote_brains).
 Every brain also takes `context` (tokens, at least 8000): how big a conversation with it may grow, by tmk's estimate, before the cockpit
 starts it again from a summary. The default is 100000 for claude and 32000 for the others.
+Every brain also takes `timeout` (seconds, default 120): how long it may stay silent, with no output, stream event or streamed HTTP data, before the call
+is cut. Each sign of life starts it again, so a long answer that keeps coming is not cut. One answer may take MAX_ANSWER (20 minutes) in all, or its
+`timeout` when that is more. The error says which limit ran out.
 """
 
 from __future__ import annotations
@@ -89,6 +92,7 @@ SIT_OUT = 60.0                      # seconds a brain that failed on transport i
 COST_PENALTY = 0.1                  # per unit of cost, against a Beta sample in 0..1
 LATENCY_PENALTY, LATENCY_CAP = 0.05, 30.0   # at most this much, reached at LATENCY_CAP average seconds
 _POLL = 0.05                        # how often a running call looks at `cancel`
+MAX_ANSWER = 20 * 60.0              # seconds: the most one answer may take however much it keeps sending (a brain's `timeout` above it wins)
 MIN_CONTEXT = 8000                  # tokens: the least a `context` key may say (the system text alone is about 3700, a recap up to 2000)
 
 
@@ -229,8 +233,30 @@ def _line_pieces(handle):
     return feed
 
 
+class _Patience:
+    """When a call must end: `silence` seconds without a sign of life (`sign()`: a chunk of stdout, a stream line, a piece of an HTTP stream), or
+    MAX_ANSWER seconds in all, whatever it sends. A brain's `timeout` is the silence: an answer that keeps coming is never cut for being long."""
+
+    def __init__(self, silence):
+        self.silence, self.start = silence, time.monotonic()
+        self.last = self.start
+
+    def sign(self):
+        self.last = time.monotonic()
+
+    def spent(self):
+        """The limit that ran out as words for an error ("silent for 120 s"), or None while there is time."""
+        now, cap = time.monotonic(), max(MAX_ANSWER, self.silence)
+        if now - self.start > cap:
+            return f"over the {f'{cap:g} s' if cap < 120 else f'{cap / 60:g} min'} limit for one answer"
+        if now - self.last > self.silence:
+            return f"silent for {self.silence:g} s"
+        return None
+
+
 def _run(cmd, data, cancel, timeout, who, cwd=None, on_chunk=None):
-    """Run a CLI in its own process group, feed it `data`, return stdout. Cancel or timeout kills the whole group. `on_chunk(bytes)` gets stdout as it
+    """Run a CLI in its own process group, feed it `data`, return stdout. Cancel kills the whole group, and so does `timeout` seconds of silence on stdout
+    (or MAX_ANSWER in all: see _Patience). `on_chunk(bytes)` gets stdout as it
     comes (from the reader thread), then b"" at its end: the answer returned is the same with or without it. stderr goes to a file, where it cannot
     fill anything; its first bytes are the text of an error."""
     err = tempfile.TemporaryFile()      # noqa: SIM115 - closed in the finally below
@@ -239,7 +265,7 @@ def _run(cmd, data, cancel, timeout, who, cwd=None, on_chunk=None):
     except OSError as e:
         err.close()
         raise BrainError(f"{TRANSPORT} {who}: cannot start {cmd[0]!r} ({e.strerror})") from None
-    out, read = [], threading.Event()
+    out, read, patience = [], threading.Event(), _Patience(timeout)
 
     def feed():
         try:
@@ -252,6 +278,7 @@ def _run(cmd, data, cancel, timeout, who, cwd=None, on_chunk=None):
         tell = on_chunk
         try:
             while chunk := p.stdout.read1(65536):
+                patience.sign()
                 out.append(chunk)
                 tell = tell and _safely(tell, chunk)
             if tell:
@@ -262,7 +289,6 @@ def _run(cmd, data, cancel, timeout, who, cwd=None, on_chunk=None):
             read.set()
 
     threads = [threading.Thread(target=feed, daemon=True), threading.Thread(target=pump, daemon=True)]
-    deadline = time.monotonic() + timeout
     try:
         for t in threads:
             t.start()
@@ -270,9 +296,9 @@ def _run(cmd, data, cancel, timeout, who, cwd=None, on_chunk=None):
             if cancel.is_set():
                 _kill_group(p)
                 raise Cancelled(f"{who}: cancelled")
-            if time.monotonic() > deadline:
+            if why := patience.spent():
                 _kill_group(p)
-                raise BrainError(f"{TRANSPORT} {who}: timed out after {timeout:g}s")
+                raise BrainError(f"{TRANSPORT} {who}: timed out, {why}")
         err.seek(0)
         text = err.read(4096)
     finally:
@@ -451,19 +477,20 @@ class _Live:
                 in_step = False
 
     def turn(self, line, cancel, timeout, on_event=None):
-        """Send one user line; the `result` event it earns. Cancelled, BrainError (TRANSPORT after `timeout` seconds) or the process's end. The lines
-        between are told to `on_event` from here, the caller's thread: the sink never runs on the reader thread, and never after the turn."""
+        """Send one user line; the `result` event it earns. Cancelled, BrainError (TRANSPORT after `timeout` seconds without a line, or MAX_ANSWER in all)
+        or the process's end. The lines between are told to `on_event` from here, the caller's thread: the sink never runs on the reader thread, and never after the turn."""
         self.outgoing.put(line.encode())
-        deadline, stream = time.monotonic() + timeout, _Stream(on_event) if on_event is not None else None
+        patience, stream = _Patience(timeout), _Stream(on_event) if on_event is not None else None
         while True:
             if cancel.is_set():
                 raise Cancelled(f"{self.who}: cancelled")
-            if time.monotonic() > deadline:
-                raise BrainError(f"{TRANSPORT} {self.who}: timed out after {timeout:g}s")
+            if why := patience.spent():
+                raise BrainError(f"{TRANSPORT} {self.who}: timed out, {why}")
             try:
                 raw = self.lines.get(timeout=_POLL)
             except queue.Empty:
                 continue
+            patience.sign()
             if raw is None:
                 raise self._ended()
             ev = _event(raw)
@@ -694,7 +721,7 @@ class OpenAIBrain(Brain):
             if not key:
                 raise BrainError(f"{self.name}: environment variable {self.api_key_env} is not set")
 
-        deadline = time.monotonic() + self.timeout      # one for the request and its retry without `stream`
+        patience = _Patience(self.timeout)      # one for the request and its retry without `stream`
 
         def post(sse):
             body = json.dumps({"model": self.model, "stream": sse is not None, "messages": messages}).encode()
@@ -702,7 +729,7 @@ class OpenAIBrain(Brain):
                        "User-Agent": "tmk-brain/0.1"}
             if key:
                 headers["Authorization"] = "Bearer " + key
-            return self._post(body, headers, cancel, deadline, sse)
+            return self._post(body, headers, cancel, patience, sse)
         sse = _SSE(on_event) if on_event is not None and self.sse else None
         status, raw = post(sse)
         if sse is not None and status in NO_STREAM:
@@ -737,15 +764,17 @@ class OpenAIBrain(Brain):
             raise BrainError(f"{TRANSPORT} {self.name}: the stream ended before the answer was complete ({self.where})")
         return sse.text
 
-    def _post(self, body, headers, cancel, deadline, sse=None):
-        """(status, body). The request runs in a thread; cancel or `deadline` shuts its socket down, which ends the call at
+    def _post(self, body, headers, cancel, patience, sse=None):
+        """(status, body). The request runs in a thread; cancel or `patience` running out (`self.timeout` seconds without a byte, or MAX_ANSWER in all)
+        shuts its socket down, which ends the call at
         once and tells the server to stop. A connect that hangs (host switched off) has no socket to shut: the thread is left to its
         own short timeout, and never sends. Error text names the exception class only, never its message. A 200 that is `text/event-stream`, asked
         for with `sse`, is read in pieces into it (and its body is b"") up to its `[DONE]`; when the answer was finished (`finish_reason`) and only the
-        end of the connection is missing (the deadline, or a connection that broke), that answer stands."""
+        end of the connection is missing (patience ran out, or a connection that broke), that answer stands."""
         u = urlsplit(self.url)
         conn = (HTTPSConnection if u.scheme == "https" else HTTPConnection)(u.hostname, u.port, timeout=min(CONNECT_TIMEOUT, self.timeout))
-        out, dropped, held = {}, threading.Event(), []
+        out, dropped, held, why = {}, threading.Event(), [], None
+        patience.sign()
 
         def streamed():
             return sse is not None and sse.live and (sse.done or (sse.finished and not sse.loose))
@@ -760,9 +789,12 @@ class OpenAIBrain(Brain):
                 conn.sock.settimeout(self.timeout)
                 conn.request("POST", u.path + (f"?{u.query}" if u.query else ""), body, headers)
                 r = conn.getresponse()
+                patience.sign()
                 if sse is not None and r.status == 200 and (r.getheader("Content-Type") or "").lower().startswith("text/event-stream"):
                     sse.live = True
                     while not (sse.done or sse.over or sse.error or dropped.is_set()) and (chunk := r.read1(65536)):
+                        if not streamed():      # after the finished answer a keep-alive is no sign of an answer coming
+                            patience.sign()
                         sse.feed(chunk)
                     sse.end()
                     out["res"] = (200, b"")
@@ -782,7 +814,7 @@ class OpenAIBrain(Brain):
         t.start()
         while t.is_alive():
             t.join(_POLL)
-            if t.is_alive() and (cancel.is_set() or time.monotonic() > deadline):
+            if t.is_alive() and (cancel.is_set() or (why := patience.spent())):
                 dropped.set()
                 for sock in held:
                     try:
@@ -792,15 +824,15 @@ class OpenAIBrain(Brain):
                 if cancel.is_set():
                     raise Cancelled(f"{self.name}: cancelled")
                 if not streamed():
-                    raise BrainError(f"{TRANSPORT} {self.name}: timed out after {self.timeout:g}s ({self.where})")
+                    raise BrainError(f"{TRANSPORT} {self.name}: timed out, {why} ({self.where})")
                 t.join(1)       # the answer was finished: only the end of the connection did not come
                 break
         conn.close()
         if "res" in out:
             return out["res"]
         e = out.get("err")
-        if e is None:       # the thread did not end after the deadline's cut
-            raise BrainError(f"{TRANSPORT} {self.name}: timed out after {self.timeout:g}s ({self.where})")
+        if e is None:       # the thread did not end after the cut
+            raise BrainError(f"{TRANSPORT} {self.name}: timed out, {why} ({self.where})")
         if not isinstance(e, (OSError, HTTPException)):     # it answered, and not with anything this can read
             raise BrainError(f"{self.name}: cannot read its answer ({self.where}): {e.__class__.__name__}")
         raise BrainError(f"{TRANSPORT} {self.name}: {'timed out' if isinstance(e, TimeoutError) else 'cannot reach it'} ({self.where}): {e.__class__.__name__}")

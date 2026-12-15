@@ -535,9 +535,9 @@ class Router(brains, store, rng=None, clock=time.time, scrub=None)   # scrub: th
 without the keyword still works. The sink only watches: what a call returns, cancel, the deadline and the errors are the same, and one that raises is ignored. Claude runs with `--include-partial-messages`
 (text and thinking from `content_block_delta` lines, the whole `assistant` message only when no delta came; the `result` stays the only source of the answer); a command brain's stdout is read in chunks
 (an incremental UTF-8 decoder); an HTTP brain sends `stream: true` only with a sink and reads `text/event-stream` (`reasoning_content` or `reasoning` deltas are thinking: one of them shows). A plain answer
-is read as ever; a 400, 404, 405, 415, 422 or 501 to the stream request is asked again without it, within the first request's deadline, and remembered when that retry answered 200. The read stops at `[DONE]`; a stream whose
-`finish_reason` came stands as the answer when only the end of the connection is missing (the deadline passed or it broke); one that ends with neither is a transport error, never half an answer. The size limit
-(`MAX_RESPONSE_BYTES`) is on the assembled text plus thinking; the raw stream, an unfinished line and one event have bounds of their own (64 times as much for the stream). Cancel and the deadline shut down the socket
+is read as ever; a 400, 404, 405, 415, 422 or 501 to the stream request is asked again without it, within the first request's limits, and remembered when that retry answered 200. The read stops at `[DONE]`; a stream whose
+`finish_reason` came stands as the answer when only the end of the connection is missing (a limit ran out or it broke); one that ends with neither is a transport error, never half an answer. The size limit
+(`MAX_RESPONSE_BYTES`) is on the assembled text plus thinking; the raw stream, an unfinished line and one event have bounds of their own (64 times as much for the stream). A brain's `timeout` is how long it may stay silent (no stdout chunk, stream line or HTTP data; each sign of life starts it again, `_Patience` in `tmk/brains.py`), and one answer may take `MAX_ANSWER` (20 minutes) in all; the error says which ran out. Cancel and the limits shut down the socket
 `connect()` made (http.client drops `conn.sock` after an HTTP/1.0 or `Connection: close` answer), so a local server stops generating; the response is closed at the end. Odd data from the server is ignored; whatever else
 kills the reader thread becomes a `BrainError`.
 
