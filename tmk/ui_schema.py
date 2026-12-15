@@ -305,20 +305,26 @@ def resolve_callback(cb, values) -> tuple[str, str]:
             return quoted
         if alone:
             return f'"{quoted}"'
-        raise UIError(f"value of {{{m.group(1)}}} has characters that are not allowed in a command here: the slot must be a word of its own, or inside quotes, "
+        raise UIError(f"value of {{{m.group(1)}}} has characters that are not allowed in a command here: the slot must be a word of its own, or inside quotes and not right after a backslash, "
                       "for a value with ; | < > & \" \\ or # to be passed")
     return kind, _SLOT.sub(sub, tpl)
 
 
 def _slot_place(tpl, start, end):
     """(inside quotes, a word of its own) for the slot at tpl[start:end], read as the kernel reads a line: a `"` opens a quote only at the start of a word,
-    inside quotes `\\"` and `\\\\` are escapes, and `;` ends a segment only outside them."""
-    quote, word, i = False, True, 0
+    inside quotes `\\"` and `\\\\` are escapes, and `;` ends a segment only outside them. A slot inside quotes right after a backslash of the
+    template that escapes nothing is no safe place: that backslash and the one quoting puts first would read as one escaped backslash, and the quote
+    would close."""
+    quote, word, i, loose = False, True, 0, False
     while i < start:
         c = tpl[i]
+        loose = False
         if quote:
-            if c == "\\" and tpl[i + 1:i + 2] in ('"', "\\"):
-                i += 1
+            if c == "\\":
+                if tpl[i + 1:i + 2] in ('"', "\\"):
+                    i += 1
+                else:
+                    loose = True
             elif c == '"':
                 quote, word = False, True
         elif c == '"' and word:
@@ -327,5 +333,5 @@ def _slot_place(tpl, start, end):
             word = c in _BREAK or c in ";\n"
         i += 1
     if quote:
-        return True, False
+        return not loose, False
     return False, word and (end >= len(tpl) or tpl[end] in _BREAK or tpl[end] in ";\n")

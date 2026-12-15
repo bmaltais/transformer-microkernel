@@ -214,16 +214,38 @@ def test_resolve_callback_fills_slots_and_passes_a_value_with_shell_characters_a
         resolve_callback({"run": "echo {x}"}, {})
 
 
+def _plain_value(value):
+    return not any(c in value for c in ';|<>&"\\#')
+
+
 EVIL = ["a;b", "x; rm a", "x | cat", "x > f", "x < f", "a&b", 'a"b', "a\\b", "a#b", '"; rm a; "', '\\"; rm a', 'x" > f "', "x\\", "\\\\\\\"", "#", ";", "|", "> f", "a\\; rm b"]
 
 
-@pytest.mark.parametrize("tpl", ["echo {x}", "echo {x} done", 'echo "{x}"', "cat f | wc {x}", "echo a; echo {x}", "echo {x} | wc"])
+ODD_BACKSLASH = ['echo "C:\\{x}"', 'echo "a\\\\\\{x}"', 'echo "\\{x}" done', 'echo "a\\{x}b" | wc']      # an odd run of backslashes right before the slot, inside quotes
+
+
+def test_a_slot_after_an_odd_run_of_backslashes_in_quotes_refuses_a_value_that_needs_a_quote():
+    """The kernel reads `\\\\` as one escaped backslash, so the `\\` before the slot and the `\\` that quoting puts first would close the quote."""
+    for tpl in ODD_BACKSLASH:
+        with pytest.raises(UIError, match="not allowed in a command"):
+            resolve_callback({"run": tpl}, {"x": '"; rm a; echo "'})
+        assert resolve_callback({"run": tpl}, {"x": "plain"})[1] == tpl.replace("{x}", "plain")      # a plain value is as before
+    assert resolve_callback({"run": 'echo "a\\\\{x}"'}, {"x": '";'})[1] == 'echo "a\\\\\\";"'      # an even run: the quoting is read as meant
+
+
+@pytest.mark.parametrize("tpl", ["echo {x}", "echo {x} done", 'echo "{x}"', "cat f | wc {x}", "echo a; echo {x}", "echo {x} | wc",
+                                 'echo "a\\\\{x}"', 'echo "\\"{x}', 'echo "\\\\" {x}', 'echo "a" "{x}" b', *ODD_BACKSLASH])
 @pytest.mark.parametrize("value", EVIL)
 def test_a_form_value_can_never_become_a_second_command_a_redirect_or_a_comment(tpl, value):
-    """L9: whatever the value holds, the kernel (policy's port of its parser) reads the line with the stages and redirects of the template alone."""
+    """L9: whatever the value holds, the kernel (policy's port of its parser) reads the line with the stages and redirects of the template alone
+    (or the slot is refused)."""
     from tmk import policy as P
     from tmk.kernel import shell_segments
-    _, line = resolve_callback({"run": tpl}, {"x": value})
+    try:
+        _, line = resolve_callback({"run": tpl}, {"x": value})
+    except UIError:
+        assert tpl in ODD_BACKSLASH and not _plain_value(value)      # only a value that needs a quote, in a slot a quote cannot protect
+        return
     want = shell_segments(tpl.replace("{x}", "VALUE"))
     got = shell_segments(line)
     assert len(got) == len(want)      # no `;` outside quotes that the template did not hold
@@ -232,7 +254,7 @@ def test_a_form_value_can_never_become_a_second_command_a_redirect_or_a_comment(
         wstages, win, wout, _ = P._parse(w)
         assert not refused and (rin, rout) == (win, wout) == (None, None)      # no redirect, no comment
         assert [len(st) for st in stages] == [len(st) for st in wstages]      # as many words in each stage as the template has: the value is one word
-    assert value in [word for g in got for stage in P._parse(g)[0] for word in stage]      # and the kernel gets exactly the value, as one word
+    assert any(value in word for g in got for stage in P._parse(g)[0] for word in stage)      # and the kernel gets exactly the value, inside one word
 
 
 def test_store_round_trip_list_delete_and_atomic_replace(tmp_path):
