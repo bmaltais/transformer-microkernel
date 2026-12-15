@@ -1184,9 +1184,9 @@ class Instance:
         src = self._eval(v["each"], env, fuel, "each")
         out = []
         for n, it in enumerate((src if isinstance(src, list) else [])[:limit]):
-            self._path += ["item", n]
+            self._path.append(f"item[{n}]")      # the template, as filled for this item of the list
             out.append(self._render(v["item"], ChainMap({"it": it, "i": n}, env), fuel))
-            del self._path[-2:]
+            self._path.pop()
         return out
 
     def _at(self, *more):

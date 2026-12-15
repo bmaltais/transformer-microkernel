@@ -231,6 +231,18 @@ def test_bad_json_is_repaired_with_the_exact_error_on_the_same_brain(make):
     assert ck.router.records[0][2] is False and ck.router.records[0][3].startswith("repaired:")
 
 
+def test_a_round_that_went_well_gives_the_brain_its_repairs_back(make):
+    """#102: a brain that probes (an answer that fails, a clean one that asks to see its results, again) is not cut off after REPAIRS failures in all: the
+    count is of failures in a row. Three failures with a clean round between each used to end the turn at the third."""
+    more = json.dumps({"actions": [run("wc a.txt")], "more": True})
+    brain = FakeBrain("a", ["x", more, "x", more, "x", reply(run("echo ok"))])
+    ck, _rt = make(brain)
+    assert ck.submit("probe it")["ok"] and len(brain.calls) == 6
+    three = FakeBrain("a", ["x"] * (C.REPAIRS + 1))      # failures in a row still end it
+    ck, _rt = make(three)
+    assert not ck.submit("probe it")["ok"] and len(three.calls) == C.REPAIRS + 1
+
+
 def test_repairs_then_escalates_to_the_next_brain(make):
     a, b = FakeBrain("a", ["x"] * 3), FakeBrain("b", [reply(run("echo ok"))])
     ck, _rt = make(a, b)

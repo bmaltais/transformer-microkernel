@@ -1620,7 +1620,7 @@ class Cockpit:
                 "~/.local/state/tmk-os/brains.toml) with at least one [[brain]] entry; commands the kernel knows still work")
 
     def _attempt(self, brain, task, text, atts, ran, fail):
-        """One brain's go at the turn: its answer, up to REPAIRS repairs, and up to ROUNDS more rounds it asked for to act on
+        """One brain's go at the turn: its answer, up to REPAIRS repairs in a row, and up to ROUNDS more rounds it asked for to act on
         what its own actions printed. Returns (worked, the failure for the next brain's prompt, the commands of the answer when it was one
         clean first answer of run actions alone, else None, why this brain failed as the user reads it: `_why_not`). The failure goes to the
         next brain's prompt at MODEL trust, so a brain's error (it can quote an HTTP body: an outsider's words) is only "<name> could not
@@ -1691,6 +1691,7 @@ class Cockpit:
                     break
             elif more and rounds < ROUNDS:
                 rounds += 1
+                repairs = 0      # REPAIRS counts failures in a row: a brain that probes (#102) fails, looks, fails again, and a clean round in between is progress
                 if drawing:
                     self._status(f"{brain.name} is asked again about the window")
             else:

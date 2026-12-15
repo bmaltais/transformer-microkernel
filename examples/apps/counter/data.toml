@@ -1,5 +1,5 @@
 # Live values from tmk-os, each under a name of your choice. Read when the app opens and before every tick; any of them may be missing (None).
-# Sources: host.cpu host.mem host.disk host.net host.procs host.gpu host.info tmk.telemetry tmk.stats. What each one holds: SOURCES in tmk/apps.py.
+# Sources: host.cpu host.mem host.disk host.net host.procs host.gpu host.info tmk.telemetry tmk.stats tmk.brains. What each one holds: SOURCES in tmk/apps.py.
 
 tick = 5000     # milliseconds between two readings (250 to 3600000)
 

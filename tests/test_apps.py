@@ -15,6 +15,7 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from tmk import apps
+from tmk import userfs as U
 from tmk.apps import (
     SOURCES,
     AppError,
@@ -2103,3 +2104,41 @@ def test_buttons_may_be_flat_and_packed_left_and_nothing_else_is_taken():
     e["view"][0]["variant"] = "=nope"
     with pytest.raises(AppError, match="unknown name"):
         validate_app(e)
+
+
+# ---- an expression error names where it happened (#102): the brain that wrote the app can fix only what it can find ----------------------------------------------
+
+def test_a_failing_expression_of_the_view_names_its_block_and_key_and_the_expression():
+    d = app(data={"b": "tmk.brains"}, view=[{"type": "text", "text": "hi"}, {"type": "table", "columns": ["a"], "rows": {"each": "=b.recent", "item": [["=num(it)", "x"]]}}])
+    got = trial(d)
+    assert got == ['with sample data: drawn: cannot draw this app: view.1 (table) "rows.item[0].0.0": num needs a number, not object; the expression is num(it)']
+    d["view"][1]["rows"] = "=num(b)"
+    assert 'view.1 (table) "rows": num needs a number, not object; the expression is num(b)' in trial(d)[0]
+
+
+def test_where_it_happened_covers_show_the_title_a_long_expression_and_a_handler_in_an_if():
+    long = "=" + " + ".join(["1"] * 30) + " + 1 / 0"
+    assert 'view.0 (text) "text": division by zero' in trial(app(view=[{"type": "text", "text": long}]))[0] and "the expression is" not in trial(app(view=[{"type": "text", "text": long}]))[0]
+    assert 'view.0 (text) "show": division by zero' in trial(app(view=[{"type": "text", "text": "x", "show": "=1 / 0"}]))[0]
+    assert "cannot draw this app: the title: division by zero" in trial(app(title="=1 / 0"))[0]
+    nested = app(state={"n": 0}, tick=1000, on={"tick": {"do": [{"set": {"n": 1}}, {"if": "=n == 1", "then": [{"set": {"n": 2}}, {"set": {"n": "=1 / 0"}}]}]}})
+    assert "handler tick step 2.2 (set 'n'): division by zero; the expression is 1 / 0" in trial(nested)[0]
+    cond = app(tick=1000, on={"tick": {"do": [{"if": "=1 / 0", "then": []}]}})
+    assert "handler tick step 1 (if): division by zero; the expression is 1 / 0" in trial(cond)[0]
+
+
+def test_a_budget_that_ran_out_is_not_a_fault_of_the_definition_and_is_not_dressed_as_one():
+    from tmk.uiexpr import ExprError, Late
+    e = Late("ran out")
+    assert apps._located(e, "view.0 (text)") is e and isinstance(apps._located(ExprError("x"), "w"), ExprError) and not isinstance(apps._located(ExprError("x"), "w"), Late)
+    once = apps._located(ExprError("x"), "inner")
+    assert apps._located(once, "outer") is once      # located once, at the innermost
+
+
+def test_a_refusal_of_the_layer_says_the_whole_place_of_the_fault(tmp_path):
+    from tmk.uilayer import UILayer, UILayerError
+    layer = UILayer(U.StateDir(str(tmp_path / "state")), bytes(range(32)))
+    bad = app(data={"b": "tmk.brains"}, view=[{"type": "text", "text": "=num(b)"}])
+    with pytest.raises(UILayerError) as e:
+        layer.put_app("t", bad, "brain:x")
+    assert 'view.0 (text) "text": num needs a number, not object; the expression is num(b)' in str(e.value)
