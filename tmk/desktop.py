@@ -42,6 +42,7 @@ callback of the service, ever holds or waits for the turn lock or the sync lock 
   7. Desktop._lock    a leaf: guards the window table, the subscribers and the `gen` counter; nothing is called while it is held (no layer, no
      instance, no subscriber, no cockpit), so it can be taken under any of the above and never waits for another lock
   8. an Instance's lock    a leaf of its own: taken with no other lock of this module held except 1, 2, 2b and 6 (the turn lock asks `live` of it before a turn starts)
+  8b. a `_Using`'s press lock    a leaf (`_Using._plock`): the one press that is open and its answer, taken by the webui threads that carry a face's tagged calls, by the `use` and (from `drew`, under 3) by the report of a page; nothing is called while it is held
   9. Desktop._blk    orders the `busy` messages: it holds the sequence number and asks the service who has requests out (the service's own lock is a leaf), and nothing else; the message is sent after it is let go
 Subscribers are called after every lock of the desktop's is let go, except the sync lock and a window's order lock. A clock-less app whose first quiet reads were dropped (a turn was on, a reload
 or a forget came) is started again from the tick thread, at most RETRIES times, each later than the one before, and quietly. Evaluation of an app (up to SLOW seconds) never holds the cockpit's locks.
@@ -67,6 +68,8 @@ from __future__ import annotations
 import contextlib
 import copy
 import functools
+import hmac
+import secrets
 import threading
 import time
 from dataclasses import replace
@@ -93,6 +96,8 @@ READS_MAX = 32              # quiet reads that one event, tick or answer may lea
 STOPPED = "stopped by the user"
 SETTLE = 0.3                # seconds that several open frontends have at the end of a `use` to tell their sizes
 UNASKED = "not asked: a brain was testing this window"
+PRESS_WAIT = 2.0            # seconds the page has to carry out one press of a brain's `use` (the face's calls and sets with it must be there by then)
+PRESS_CALLS = 8             # calls and sets one press lets through
 
 
 def safe(v):
@@ -174,6 +179,8 @@ class _Using:
         self.heard = False      # the app was told the size `asked`
         self.blind = False      # a size was told to the app as data only: no frontend drew the window at it, so how it looks is not known
         self.cant = None      # the most a refused size could be ((0, 0): no report came)
+        self._plock, self._press = threading.Lock(), None      # the press that is open (`press`), under its lock: the page's calls come on threads of the web server
+        self._over, self._refused = False, set()      # the use has ended (`end`); the named requests that were refused already (by `id`: they stay in `named`)
 
     def __getattr__(self, name):      # `defn` and `size` are the app's
         return getattr(self._inst, name)
@@ -272,7 +279,100 @@ class _Using:
                     time.sleep(SETTLE * many)
             if (back := self.newest or self._old) and (self.newest or self.sized and (self._inst.size == self.sized or many)):      # (the newest size of the app may be that of a smaller page)
                 self._made(self._inst.resized(*back))
-        self._made([e for fx in list(self.named) if fx.kind == "request" and fx.failed for e in self._inst.refused(fx, UNASKED, fx.trust) if e.kind not in ("request", "read")])
+        with self._plock:
+            self._over = True
+        self._refuse()
+
+    def _refuse(self):
+        """The requests named so far that have a `failed` handler and were not refused yet: refused once each (what the handler asks for is named too, never made). Also for a request
+        that a tagged call names after the use ended (`late`): the call had been let in while its press was open, and no one else would answer it."""
+        with self._plock:
+            todo = [fx for fx in list(self.named) if fx.kind == "request" and fx.failed and id(fx) not in self._refused]
+            self._refused.update(id(fx) for fx in todo)
+        self._desk._after(self._w, [e for fx in todo for e in self._inst.refused(fx, UNASKED, fx.trust) if e.kind not in ("request", "read")], named=self.named)
+
+    def late(self):
+        """After a tagged call has run (`Desktop.call`, `Desktop.store`): when the use ended while it ran, what it named is refused now, as `end` did for the rest."""
+        if self._over:
+            self._refuse()
+
+    # ---- a face pressed: `[Label]` and `(field=value)` on the page of a face (tmk/web/face/bridge.js `pressNow`) ---------------------------------------------------------
+    def screen(self):
+        """What the window shows now as a brain reads it (`uifiles.screen`): a face is the text its page reports, as it was measured at the frame that is shown."""
+        frame = self.frame()
+        return uifiles.screen(frame, report=self._desk.seen(self._w.name, 0, frame["rev"])[0] if frame.get("face") else None)
+
+    def face_shown(self):
+        """The texts a person reads in the face now (what `~ text` looks for): its page's text and the label of each control. Waits for the measure of the frame shown."""
+        report = self._until(lambda: self._desk.seen(self._w.name, 0, self.frame()["rev"])[0], self._pause)
+        face = (report or {}).get("face") or {}
+        return [face["text"], *(c["l"] for c in face["controls"] if c["l"])] if face else []
+
+    def press(self, what, label, value=None):
+        """`[Label]` (`what` "button") or one `name=value` of `(name=value; ...)` (`what` "field") on the face of this window, as a person does it: ([the effects the app
+        asked for], why not). The control is found in the newest measure of the page (`uifiles.face_control`, so a label that is not in it, or a control that is cut, clipped or covered, fails
+        with the reason), the page that made that measure is told to press it (a `press` message that names the page, blocks.js `facePress`, then the bridge: every other page open ignores
+        it), and the page's calls and sets made during that press come back with a token that only this press has, from that page only (`hold`): they run here, at the trust of this turn
+        (`lower`), and what the app asks for is named, not made. Waits for the page to answer, and then for the measure that the same page makes after it (the report carries the token of the
+        press it follows: one that was in flight before the press is not it, and a press that changes nothing the app holds is measured too), so that what comes next is read as it is after."""
+        self.step()
+        frame = self.frame()
+        report = self._until(lambda: self._desk.seen(self._w.name, 0, frame["rev"])[0], self._pause)
+        face, page = (report or {}).get("face"), (report or {}).get("page")
+        if not face or not isinstance(page, str):
+            return [], "cannot be known here: no page reports how the face is drawn"
+        found, why = uifiles.face_control(face, what, label)
+        if found is None:
+            return [], why
+        n, c = found
+        token = secrets.token_urlsafe(16)
+        with self._plock:
+            self._press = p = {"token": token, "page": page, "epoch": frame["face"]["epoch"], "left": PRESS_CALLS, "answer": None, "effects": [], "named": self.named, "use": self,
+                               "until": time.monotonic() + PRESS_WAIT, "seen": None}
+        try:
+            self._desk._send({"type": "press", "win": self._w.id, "page": p["page"], "wait": PRESS_WAIT, "token": token, "id": n, "k": c["k"], "l": c["l"], **({"value": value} if what == "field" else {})})
+            while p["answer"] is None and time.monotonic() < p["until"]:
+                self._pause(0.05)
+            if p["answer"] is None or not p["answer"][0]:
+                return [], f"{what} {c['l']!r} (face.{n + 1}) was not pressed: " + (p["answer"][1] if p["answer"] else "no page answered")
+            self._until(lambda: p["seen"] is not None, self._pause)
+        finally:
+            with self._plock:      # the press is over: a call that comes now is late
+                self._press = None
+        return p["effects"], ""
+
+    def hold(self, token, page, epoch):
+        """The press that `token` is the token of, for one call or set of the page made during it (`Desktop.call`, `Desktop.store`), and the instance lowered to this turn's trust
+        first, as for a click by a brain: ValueError when no press is open for it (none, another's, over, answered, from an older face, from a page that was not told to press, or more calls
+        than a press lets through). The press says where what it names goes (`p["named"]`): the use may be over by the time the call has run, and then it is still only named. Never a user's gesture."""
+        with self._plock:
+            p = self._press
+            if (p is None or p["answer"] is not None or not self._same(token, p["token"]) or not self._same(page, p["page"]) or epoch != p["epoch"] or p["left"] <= 0
+                    or time.monotonic() > p["until"]):
+                raise ValueError("no press of a brain's use is open for that")
+            p["left"] -= 1
+        self._inst.lower(self._turn)
+        self._low = min(self._low, self._inst.trust)
+        return p
+
+    def answered(self, token, page, ok, why):
+        """The page says how the press went (`Desktop.pressed`): only for the one that is open, once, and only from the page it was sent to (another page open says nothing that counts)."""
+        with self._plock:
+            p = self._press
+            if p is not None and p["answer"] is None and self._same(token, p["token"]) and self._same(page, p["page"]):
+                p["answer"] = ok, why
+
+    def measured(self, report):
+        """A page's report of how it drew the face (`Desktop.drew`): the press waits for the one that is of the same page and says it follows that press. It may come before the page's answer
+        (`desk_seen` goes on its own, `desk_pressed` waits its turn behind a tagged call): `after` is the token only once the page has seen the `press` message, so an early one is the right one."""
+        with self._plock:
+            p = self._press
+            if p is not None and p["seen"] is None and self._same(report.get("page"), p["page"]) and self._same(report.get("after"), p["token"]):
+                p["seen"] = report
+
+    @staticmethod
+    def _same(a, b):
+        return isinstance(a, str) and isinstance(b, str) and hmac.compare_digest(a.encode(), b.encode())
 
     def fits(self):
         """"" when the window as the terminal drew it now needs no more room than it has, else what is wrong, in the words of the app action (`Cockpit._drawing`)."""
@@ -556,6 +656,8 @@ class Desktop:
             if w is None or w.kind != "app" or not isinstance(rev, int) or isinstance(rev, bool) or rev < w.inst.since or not isinstance(report, dict):
                 return
             w.report = {**safe(report), "rev": rev}
+            if (use := w.using) is not None:
+                use.measured(w.report)
             if (use := w.using) is not None and use.asked is not None:
                 use.got = w.report
                 use.hit = w.report if (w.report.get("cols"), w.report.get("rows")) == use.asked else use.hit
@@ -590,22 +692,50 @@ class Desktop:
             raise ValueError("that window is not open, or it is not an app with a face")
         return w
 
-    def call(self, win, name, values, epoch):
-        """A face's call of one handler of its app by name (`Instance.call` checks the name against the definition, the values and the epoch the face was made
-        in): as a click, the user's own hand. ValueError says why not."""
-        w = self._face_window(win)
-        effects = w.inst.call(name, values, epoch)
-        w.fails, w.touched = 0, time.monotonic_ns()
-        self._after(w, effects, hand=True)
+    def _pressing(self, w, press, page, epoch):
+        """The press of a brain's `use` that a call or set of the page `page` tagged with `press` belongs to (`_Using.hold`: it lowers the app to the turn's trust), None for an ordinary one
+        (`press` None, a real gesture of the person: the page checked it). A tag that is not of the press open now, in this window, for this face and this page, is a ValueError, and never an
+        ordinary call."""
+        if press is None:
+            return None
+        if (use := w.using) is None:
+            raise ValueError("no press of a brain's use is open for that")
+        return use.hold(press, page, epoch)
 
-    def store(self, win, values, epoch):
-        """A face's store of declared state (`Instance.set`): no handler runs. The rev of the frame that has it (the page waits for that frame before it tells the
-        face its state again). The face saw the state through `safe`: what it sends back unchanged is put back as it was (`restored`). ValueError says why not."""
+    def call(self, win, name, values, epoch, press=None, page=None):
+        """A face's call of one handler of its app by name (`Instance.call` checks the name against the definition, the values and the epoch the face was made
+        in): as a click, the user's own hand; with a `press` token, a call made while a brain's `use` presses the face (`_Using.press`): at that turn's trust, and what it asks for is named,
+        not made, as for a click by a brain, whenever it lands: the press names where, so a `use` that ended meanwhile does not turn it into a click. ValueError says why not."""
         w = self._face_window(win)
-        held = w.inst.shown()[0]["face"]["state"]
-        w.inst.set({k: restored(v, held.get(k)) for k, v in values.items()} if isinstance(values, dict) else values, epoch)
-        self._after(w, [], hand=True)
+        held = self._pressing(w, press, page, epoch)
+        effects = w.inst.call(name, values, epoch)
+        if held is None:
+            w.fails, w.touched = 0, time.monotonic_ns()
+        else:
+            held["effects"] += effects
+        self._after(w, effects, hand=held is None, named=None if held is None else held["named"])
+        if held is not None:
+            held["use"].late()
+
+    def store(self, win, values, epoch, press=None, page=None):
+        """A face's store of declared state (`Instance.set`): no handler runs. The rev of the frame that has it (the page waits for that frame before it tells the
+        face its state again). The face saw the state through `safe`: what it sends back unchanged is put back as it was (`restored`). With a `press` token, made while a brain's `use`
+        presses the face: the state is lowered to that turn's trust first (a field a brain typed into). ValueError says why not."""
+        w = self._face_window(win)
+        held = self._pressing(w, press, page, epoch)
+        shown = w.inst.shown()[0]["face"]["state"]
+        w.inst.set({k: restored(v, shown.get(k)) for k, v in values.items()} if isinstance(values, dict) else values, epoch)
+        self._after(w, [], hand=held is None, named=None if held is None else held["named"])
+        if held is not None:
+            held["use"].late()
         return w.inst.shown()[0]["rev"]
+
+    def pressed(self, win, token, page, ok, why):
+        """The page `page` says how the press of window `win` went (`api_desk_pressed`): the `use` that waits for it goes on. One that is not of the press open, or of another page, is ignored."""
+        with self._lock:
+            w = self._wins.get(win)
+        if w is not None and (use := w.using) is not None:
+            use.answered(token, page, ok, safe(why))
 
     def line_window(self, win, epoch):
         """The window `win` when a line typed in its bar may run now (`Instance.line`: the app has a `line`, a face, an entry web text did not shape, and `epoch` is the
@@ -970,12 +1100,12 @@ class Desktop:
                     return self._note(f"{w.name}: {type(e).__name__}: {e}")
         threading.Thread(target=go, name=f"tmk-desktop-{w.id}", daemon=True).start()
 
-    def _after(self, w, effects, first=False, hand=False):
+    def _after(self, w, effects, first=False, hand=False, named=None):
         """What an app asked for after a call of its own (an event, a tick, a reload that started it anew, a reset), then its new frame. One window's
         failure is a note, never the end of the others' ticks. While a brain's `use` works the window, what comes of its clock and its answers is named (`using`);
-        the user's own `hand` is made."""
+        the user's own `hand` is made. `named`: the list a brain's press named for these effects (`_Using.hold`), which holds whether or not the `use` is still there."""
         try:
-            self._apply(w, effects, first, named=None if hand or w.using is None else w.using.named)
+            self._apply(w, effects, first, named=named if named is not None else None if hand or w.using is None else w.using.named)
         except Exception as e:   # noqa: BLE001 - one window must not stop the clock of the others
             self._note(f"{w.name}: {type(e).__name__}: {e}")
         self._frame(w)

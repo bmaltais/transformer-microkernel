@@ -2391,9 +2391,9 @@ class Cockpit:
                 self._desk().open(name, False)
                 opened = ["opened it"]
             with self._desk().using(name, self._cur, self._pause) as win:
-                before = uifiles.screen(win.frame()).split("\n")
+                before = win.screen().split("\n")
                 right, of, wrong = appspec.play_lines(win, do, win.wait)
-                now = [x for x in uifiles.screen(win.frame()).split("\n") if x not in before]
+                now = [x for x in win.screen().split("\n") if x not in before]
         except ValueError as e:
             raise _Fail(f"use: {e}") from None
         named, free = list(dict.fromkeys(appspec.did(win.named))), not of

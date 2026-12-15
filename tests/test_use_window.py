@@ -197,6 +197,29 @@ def test_a_request_that_was_only_named_is_refused_at_the_end_so_the_app_does_not
     assert inst(w).state["busy"] is False and "not asked" in inst(w).state["out"] and w.ck.brain_service.active() == {}
 
 
+def test_a_tagged_call_that_lands_after_its_use_ended_is_refused_at_once_so_no_window_waits_for_ever_and_what_it_asks_stays_named(world):  # noqa: F811
+    w = life_world(world, FakeBrain("b", []), app={**BUSY, "face": "<p>a face</p>"})
+    gate, held, done = threading.Event(), threading.Event(), []
+    real = inst(w).call
+
+    def slow(name, values, epoch):      # the call is let in (`hold`), and its handler takes longer than the press waited
+        held.set()
+        gate.wait(5)
+        return real(name, values, epoch)
+    inst(w).call = slow
+    with w.desk.using("life", Trust.MODEL, lambda s: None) as use:
+        token, epoch = "tok", w.desk.face_of(w.wid)["epoch"]
+        use._press = {"token": token, "page": "p1", "epoch": epoch, "left": 4, "answer": None, "effects": [], "named": use.named, "use": use, "until": time.monotonic() + 30, "seen": None}
+        t = threading.Thread(target=lambda: done.append(w.desk.call(w.wid, "go", {}, epoch, press=token, page="p1")))
+        t.start()
+        assert held.wait(5)
+        use._press = None      # the press gave up
+    gate.set()      # the use is over: the call has not asked yet
+    t.join(5)
+    assert done == [None] and inst(w).state["busy"] is False and "not asked" in inst(w).state["out"]      # refused as at the end of the use, not left waiting
+    assert [e.kind for e in use.named] == ["request"] and not w.ck.brain_service.active()      # and still only named: nothing was asked
+
+
 def test_the_answer_to_a_request_made_before_the_use_is_the_users_own_chain_and_is_made(world):  # noqa: F811
     w = life_world(world, FakeBrain("b", [reply(use("[Nop] wait 1 | ~ a1"))]), app=BUSY)
     asked = []

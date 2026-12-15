@@ -167,7 +167,7 @@ CONTROL = {"k": "button", "l": "Add", "x": 10, "y": 20, "w": 80, "h": 30, "p": [
 
 
 def seen_body(w, wid, **kw):
-    return {"win": wid, "rev": w.win(wid)["frame"]["rev"], "cols": 40, "rows": 12, "w": 320, "h": 200, "sw": 320, "sh": 200, "text": "Add", "controls": [CONTROL], "errors": ["boom"], **kw}
+    return {"win": wid, "rev": w.win(wid)["frame"]["rev"], "page": "page-of-a-tab", "after": "", "cols": 40, "rows": 12, "w": 320, "h": 200, "sw": 320, "sh": 200, "text": "Add", "controls": [CONTROL], "errors": ["boom"], **kw}
 
 
 def test_a_measure_of_a_face_is_kept_as_the_layout_and_one_that_is_not_as_it_should_be_is_refused_and_leaves_the_last_as_it_was(site):
@@ -184,7 +184,8 @@ def test_a_measure_of_a_face_is_kept_as_the_layout_and_one_that_is_not_as_it_sho
            {**body, "controls": "x"}, {**body, "controls": [CONTROL] * 201}, {**body, "controls": [5]}, {**body, "controls": [{**CONTROL, "extra": 1}]}, {**body, "controls": [long]},
            {**body, "controls": [{**CONTROL, "k": "script"}]}, {**body, "controls": [{**CONTROL, "k": "tmk-" + "a" * 31}]}, {**body, "controls": [{**CONTROL, "x": 10**7}]},
            {**body, "controls": [{**CONTROL, "w": -1}]}, {**body, "controls": [{**CONTROL, "p": [["bogus", "z"]]}]}, {**body, "controls": [{**CONTROL, "p": [["cut", "z" * 61]]}]},
-           {**body, "controls": [{**CONTROL, "p": [["cut", "a"]] * 5}]}, {**body, "controls": [{**CONTROL, "p": [["cut"]]}]}, {**body, "controls": [{**CONTROL, "x": True}]}]
+           {**body, "controls": [{**CONTROL, "p": [["cut", "a"]] * 5}]}, {**body, "controls": [{**CONTROL, "p": [["cut"]]}]}, {**body, "controls": [{**CONTROL, "x": True}]},
+           {**body, "page": "short"}, {**body, "page": "p" * 65}, {**body, "page": "a page; of a tab"}, {**body, "page": "p\u00e4ge-of-a-tab"}, {**body, "after": "a token; of a press"}, {**body, "after": "t" * 65}, {k: v for k, v in body.items() if k != "after"}]
     for one in bad:
         assert post(ui, "desk_seen", one)[0] == 400, one
     assert w.desk.seen("faced")[0] is report                                              # none of them was taken

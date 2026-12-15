@@ -3,7 +3,7 @@
 // which the server gives this page as /blocks.js) draws the blocks. Nothing here builds a command: a click is {win, rev, block, item, values}.
 import { wm, wm$ } from "@unk/wm.ts";
 import type { MenuEntry } from "@unk/components/Menu.tsx";
-import { fillLast, h, keyName, paintFrame, sendEvent, setHost, typing } from "@tmk/blocks";
+import { facePress, fillLast, h, keyName, paintFrame, sendEvent, setHost, typing } from "@tmk/blocks";
 import icons from "@own/icons.ts";
 import { atRest, reportSize, room, type Drawn } from "@own/reports.ts";
 import { makePrompt, folded } from "@own/prompt.ts";
@@ -233,6 +233,7 @@ document.addEventListener("keydown", (e) => {
 let gen = 0, syncing = false, again = false, queue: any[] = [];
 
 function onDesk(msg: any) {
+	if (msg.type === "press") msg.at ??= performance.now();      // (when it came: one that waited for a snapshot and is older than its wait is not carried out, the `use` has given up on it)
 	if (syncing) { if (queue.length < 500) queue.push(msg); return; }
 	if (typeof msg.gen === "number") {
 		if (msg.gen <= gen) return;
@@ -242,6 +243,7 @@ function onDesk(msg: any) {
 		case "open": { const take = want === msg.win.win || msg.focus === true; if (want === msg.win.win) want = ""; openRec(msg.win, take); break; }
 		case "frame": { const v = views.get(msg.win); if (v) { v.web = msg.trust === "web"; wm.update(wid(msg.win), { title: shownTitle(v) }); paint(v, msg.frame); } break; }
 		case "room": { const v = views.get(msg.win); if (v) setRoom(v, msg.size); break; }
+		case "press": { const v = views.get(msg.win); if (v && performance.now() - msg.at < (Number(msg.wait) || 2) * 1000) facePress(v, msg); break; }      // a brain's `use` presses a control of a face (blocks.js `facePress`)
 		case "close": closeRec(msg.win); break;
 		case "busy": busyIn(msg, false); break;
 		case "note": say("note", String(msg.text)); break;

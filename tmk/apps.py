@@ -26,7 +26,7 @@ Steps (at most 50 per event, `if` nested 5 deep): {"set": {var: value|"=expr"}} 
 Face: a web page for the desktop (tmk/face.py, tmk/web/face/bridge.js): one string of HTML, CSS and JS, drawn in a frame of the window under the CSP of an html card (no network). It
 gets the state and the data by name, calls a handler of the app by name (`Instance.call`) and stores declared state (`Instance.set`); it is not a block, so `view` may be absent:
 an app has a view, a face or both (the terminal draws the view and the desktop draws either; with none, one line says the app needs the desktop). Web text never shapes one (tmk/uilayer.py).
-A brain reads a face as it reads blocks: /sys/ui/NAME/layout (each control, and what is cut, clipped or covered), screen, and `use` with {size WxH} | fits (`bridge.js` measures it; tmk/uifiles.py).
+A brain reads a face as it reads blocks: /sys/ui/NAME/layout (each control, and what is cut, clipped or covered), screen, and `use` with {size WxH} | fits (`bridge.js` measures it; tmk/uifiles.py). It presses it too: `use` words [Label] and (field=value) click and fill the page's own controls (roadmap 3b: `_Using.press`, tmk/desktop.py).
 Line: a face app may have `"line": {"into": VAR, "hint"?: TEXT}` (VAR a declared state variable that holds text): the desktop draws an input bar of the page's own at the foot of the window,
 outside the face's frame, and a line typed there is run as a line of the main prompt (AGENTS.md rule 16; `Desktop.line`). Its output is appended to VAR (`Instance.line_out`: capped at LINE_MAX
 characters, the oldest dropped) with the trust the line earned. The face never sends a line; the page does, and only for what a person typed in its bar.

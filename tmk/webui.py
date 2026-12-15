@@ -81,7 +81,7 @@ FRAME_HEAD = ('<!doctype html><meta charset="utf-8"><script>window.tmk={call:fun
 
 
 _DREW = {"id", "x", "y", "w", "h", "out", "cut"}
-_SEEN, _SEEN_CONTROL = {"win", "rev", "cols", "rows", "w", "h", "sw", "sh", "text", "controls", "errors"}, {"k", "l", "x", "y", "w", "h", "p"}
+_SEEN, _SEEN_CONTROL = {"win", "rev", "page", "after", "cols", "rows", "w", "h", "sw", "sh", "text", "controls", "errors"}, {"k", "l", "x", "y", "w", "h", "p"}
 _SEEN_KIND = re.compile(r"button|link|field|select|heading|text|tmk-[a-z0-9-]{1,30}")
 
 
@@ -89,12 +89,17 @@ def _whole(n, lo, hi):
     return type(n) is int and lo <= n <= hi
 
 
+def _token(v, lo):
+    """Whether `v` is a name of a page or of a press: `lo` to 64 characters of the URL-safe alphabet (what a press token and a page's name are made of), nothing that `hmac` or a log could trip on."""
+    return isinstance(v, str) and lo <= len(v) <= 64 and v.isascii() and all(c.isalnum() or c in "-_" for c in v)
+
+
 def _seen(body):
     """Whether `body` is a report of how a page measured a face (`api_desk_seen`) and holds nothing more than it should: the keys exactly, whole numbers and strings within
     limits, at most `uifiles.FACE_CONTROLS` controls, each of exactly its keys, kind and problems (a code of `uifiles.FACE_PROBLEMS` and a short text). What a face says of itself is
     data and still not trusted to be small."""
     controls, errors = body.get("controls"), body.get("errors")
-    return (set(body) == _SEEN and isinstance(body["text"], str) and len(body["text"]) <= uifiles.SCREEN_MAX and _whole(body["rev"], 0, 10**9)
+    return (set(body) == _SEEN and _token(body["page"], 8) and (body["after"] == "" or _token(body["after"], 1)) and isinstance(body["text"], str) and len(body["text"]) <= uifiles.SCREEN_MAX and _whole(body["rev"], 0, 10**9)
             and all(_whole(body[k], 1, SIZE_MAX) for k in ("cols", "rows")) and all(_whole(body[k], 1, 10**5) for k in ("w", "h")) and all(_whole(body[k], 0, 10**6) for k in ("sw", "sh"))
             and isinstance(errors, list) and len(errors) <= uifiles.FACE_ERRORS and all(isinstance(e, str) and len(e) <= 200 for e in errors)
             and isinstance(controls, list) and len(controls) <= uifiles.FACE_CONTROLS
@@ -785,10 +790,32 @@ class _Handler(BaseHTTPRequestHandler):
         name = body.get("name")
         if not isinstance(name, str) or not 0 < len(name) <= 24:
             raise HTTPError(400, "name must be the name of a handler.")
-        self._guard(self._desk().call, self._win(body), name, self._values(body.get("values")), self._epoch(body))
+        self._guard(self._desk().call, self._win(body), name, self._values(body.get("values")), self._epoch(body), *self._press(body))
         self._json({"ok": True})
 
     api_desk_call.method = "POST"
+
+    @staticmethod
+    def _press(body):
+        """(the token of the press that a call or a set is tagged with, the page that says so) (a face's call or set made while the page's bridge carried out a brain's `use` word:
+        `_Using.press`), or (None, None) for an ordinary one. It is only a name for a press that is open: `_Using` checks it, the window, the epoch, the page and how many it has let through."""
+        press = body.get("press")
+        if press is None:
+            return None, None
+        if not _token(press, 1) or not _token(body.get("page"), 8):
+            raise HTTPError(400, "press must be the token of a press, and page the page that was told to press.")
+        return press, body["page"]
+
+    def api_desk_pressed(self, body):
+        """The page says how a press went (blocks.js `fromFace` `pressed`, or `facePress` when no face could take it): the `use` that waits for it goes on. Only the token of the press that is
+        open counts, from the page it was sent to, and all it can do is end that wait with a reason, so a face that forges it can do no more than a face that never answers."""
+        token, why = body.get("token"), body.get("why", "")
+        if not _token(token, 1) or not _token(body.get("page"), 8) or not isinstance(body.get("ok"), bool) or not isinstance(why, str) or len(why) > 100:
+            raise HTTPError(400, "A press is answered with its token, the page, ok and a reason of at most 100 characters.")
+        self._desk().pressed(self._win(body), token, body["page"], body["ok"], why)
+        self._json({"ok": True})
+
+    api_desk_pressed.method = "POST"
 
     def api_desk_line(self, body):
         """A line typed in the input bar of an app's window (a definition's `line`; tmk/apps.py): the page's own bar, outside the face's frame, so a face can neither call this
@@ -805,7 +832,7 @@ class _Handler(BaseHTTPRequestHandler):
         values = body.get("values")
         if not isinstance(values, dict) or not 0 < len(values) <= MAX_VALUES:
             raise HTTPError(400, f"values must be an object of 1 to {MAX_VALUES} variables.")
-        self._json({"ok": True, "rev": self._guard(self._desk().store, self._win(body), values, self._epoch(body))})
+        self._json({"ok": True, "rev": self._guard(self._desk().store, self._win(body), values, self._epoch(body), *self._press(body))})
 
     api_desk_set.method = "POST"
 
@@ -851,7 +878,7 @@ class _Handler(BaseHTTPRequestHandler):
         frame = desk.frame_of(win)
         if frame is not None and frame.get("face") and frame["rev"] == body["rev"]:
             face_part = {k: body[k] for k in ("w", "h", "sw", "sh", "text", "controls", "errors")}
-            desk.drew(win, body["rev"], {"cols": body["cols"], "rows": body["rows"], "face": face_part})
+            desk.drew(win, body["rev"], {"cols": body["cols"], "rows": body["rows"], "page": body["page"], "after": body["after"], "face": face_part})
         self._json({"ok": True})
 
     api_desk_seen.method = "POST"
