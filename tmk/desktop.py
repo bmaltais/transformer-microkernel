@@ -106,6 +106,18 @@ def safe(v):
     return v
 
 
+def restored(new, old):
+    """What a face sent back (`new`), with every string that is only the defanged text of the one it was given put back as it was: a value comes back as it
+    went out, though the face saw `safe(old)`. A string, list or dict that the face changed stays as the face made it."""
+    if isinstance(new, str):
+        return old if isinstance(old, str) and new == defang(old) else new
+    if isinstance(new, list):
+        return [restored(n, old[i] if isinstance(old, list) and i < len(old) else None) for i, n in enumerate(new)]
+    if isinstance(new, dict):
+        return {k: restored(v, old.get(k) if isinstance(old, dict) else None) for k, v in new.items()}
+    return new
+
+
 def _mark(trust) -> str:
     """What the clients show of a window's trust: "web" when web content has shaped it, else nothing."""
     return "web" if trust < Trust.MODEL else ""
@@ -567,11 +579,11 @@ class Desktop:
         components CSS of style.tmk), so that a change of either is a new frame."""
         frame, trust, d = w.inst.shown()
         if "face" in frame:
-            frame["face"]["stamp"] = face.stamp(d["face"], self.style.doc.get("components", ""))
+            frame["face"]["stamp"] = face.stamp(d["face"], self.style.doc.get("components", ""), frame["face"]["epoch"])
         return frame, trust, d
 
     def face_of(self, win):
-        """What a page needs to load the face of window `win`: {stamp, face, components, state, keys} (state: the state and the data by name, as the face sees them),
+        """What a page needs to load the face of window `win`: {stamp, epoch, face, components, state, keys} (state: the state and the data by name, as the face sees them),
         or None for a window that is gone or has none."""
         with self._lock:
             w = self._wins.get(win)
@@ -580,7 +592,7 @@ class Desktop:
         frame, _, d = self._view(w)
         if "face" not in frame:
             return None
-        return {"stamp": frame["face"]["stamp"], "face": d["face"], "components": self.style.doc.get("components", ""),
+        return {"stamp": frame["face"]["stamp"], "epoch": frame["face"]["epoch"], "face": d["face"], "components": self.style.doc.get("components", ""),
                 "state": safe({**frame["face"]["data"], **frame["face"]["state"]}), "keys": frame["keys"]}
 
     def _face_window(self, win):
@@ -590,19 +602,20 @@ class Desktop:
             raise ValueError("that window is not open, or it is not an app with a face")
         return w
 
-    def call(self, win, name, values):
-        """A face's call of one handler of its app by name (`Instance.call` checks the name against the definition and the values): as a click, the user's own hand.
-        ValueError says why not."""
+    def call(self, win, name, values, epoch):
+        """A face's call of one handler of its app by name (`Instance.call` checks the name against the definition, the values and the epoch the face was made
+        in): as a click, the user's own hand. ValueError says why not."""
         w = self._face_window(win)
-        effects = w.inst.call(name, values)
+        effects = w.inst.call(name, values, epoch)
         w.fails, w.touched = 0, time.monotonic_ns()
         self._after(w, effects, hand=True)
 
-    def store(self, win, values):
+    def store(self, win, values, epoch):
         """A face's store of declared state (`Instance.set`): no handler runs. The rev of the frame that has it (the page waits for that frame before it tells the
-        face its state again). ValueError says why not."""
+        face its state again). The face saw the state through `safe`: what it sends back unchanged is put back as it was (`restored`). ValueError says why not."""
         w = self._face_window(win)
-        w.inst.set(values)
+        held = w.inst.shown()[0]["face"]["state"]
+        w.inst.set({k: restored(v, held.get(k)) for k, v in values.items()} if isinstance(values, dict) else values, epoch)
         self._after(w, [], hand=True)
         return w.inst.shown()[0]["rev"]
 

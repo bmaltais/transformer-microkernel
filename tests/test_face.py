@@ -23,6 +23,11 @@ FACE = {"title": "Habits", "state": {"n": 0, "items": []}, "on": {"add": {"args"
         "face": "<style>:root{--hue:150}</style><h1 id=t>Habits</h1><button data-call=add data-text=run>Add</button><script>tmk.on(s=>{t.textContent='n='+s.n})</script>"}
 
 
+def epoch(w, win):
+    """The epoch that the face of window `win` was made in (the frame says it)."""
+    return w.win(win)["frame"]["face"]["epoch"]
+
+
 # ---- the definition ---------------------------------------------------------------------------------------------------------------------
 def test_a_face_app_validates_and_view_stays_required_without_one():
     assert A.validate_app(FACE) and A.trial(FACE) == []
@@ -64,18 +69,18 @@ def test_a_face_call_runs_a_handler_of_the_definition_by_its_name_and_nothing_el
     w = world()
     w.ui.put_app("habits", FACE, "user")
     win = w.desk.open("habits")
-    w.desk.call(win, "add", {"text": "run", "extra": 1})      # a value that is no argument is dropped
-    w.desk.call(win, "add", {"text": "read"})
+    w.desk.call(win, "add", {"text": "run", "extra": 1}, epoch(w, win))      # a value that is no argument is dropped
+    w.desk.call(win, "add", {"text": "read"}, epoch(w, win))
     assert w.win(win)["frame"]["face"]["state"] == {"n": 2, "items": ["run", "read"]}
     for name, values, why in (("nope", {}, "no handler"), ("add", {}, "needs text"), ("add", {"text": [1]}, "needs text"), ("add", {"text": "x" * 9000}, "needs text"),
                               ("__proto__", {}, "no handler"), (3, {}, "no handler")):
         with pytest.raises(ValueError, match=why):
-            w.desk.call(win, name, values)
+            w.desk.call(win, name, values, epoch(w, win))
     with pytest.raises(ValueError, match="not open"):
-        w.desk.call("w99", "add", {"text": "x"})
+        w.desk.call("w99", "add", {"text": "x"}, 1)
     w.ui.put_app("blocks", {**tiny("Blocks"), "on": {"go": {"do": []}}}, "user")      # an app with no face has no handler for a page to call
     with pytest.raises(ValueError, match="not open, or it is not an app with a face"):
-        w.desk.call(w.desk.open("blocks"), "go", {})
+        w.desk.call(w.desk.open("blocks"), "go", {}, 1)
     assert w.win(win)["frame"]["face"]["state"]["n"] == 2
 
 
@@ -84,13 +89,70 @@ def test_tmk_set_stores_declared_state_only(world):
     w.ui.put_app("habits", FACE, "user")
     win = w.desk.open("habits")
     before = w.win(win)["frame"]["rev"]
-    rev = w.desk.store(win, {"items": [["a", 1], {"b": None}], "n": 5})
+    rev = w.desk.store(win, {"items": [["a", 1], {"b": None}], "n": 5}, epoch(w, win))
     assert rev > before and w.win(win)["frame"]["face"]["state"] == {"n": 5, "items": [["a", 1], {"b": None}]}
     for values, why in (({"nope": 1}, "'nope' is not one"), ({}, "none given"), ({"n": float("nan")}, "not plain JSON"), ({"items": ["x" * 70_000]}, "not plain JSON"),
                         ({"n": {"a": {"b": {"c": {"d": {"e": {"f": {"g": {"h": {"i": {"j": {"k": {"l": {"m": 1}}}}}}}}}}}}}}, "not plain JSON")):
         with pytest.raises(ValueError, match=why):
-            w.desk.store(win, values)
+            w.desk.store(win, values, epoch(w, win))
     assert w.win(win)["frame"]["face"]["state"] == {"n": 5, "items": [["a", 1], {"b": None}]}      # a refused set changes nothing
+
+
+SYSTEM = {"title": "S", "state": {"n": 0, "msg": ""}, "tick": 1000, "triggers": [{"every": "15m", "on": "fire"}],
+          "on": {"tick": {"do": []}, "start": {"do": []}, "ready": {"do": []}, "fire": {"do": []}, "plain": {"do": [{"set": {"n": "=n + 1"}}]},
+                 "go": {"do": [{"ask": "hi", "reply": {"on": "got"}, "failed": {"on": "bad"}}]}, "got": {"args": ["text"], "do": [{"set": {"msg": "=text"}}]},
+                 "bad": {"args": ["why"], "do": []}, "resized": {"args": ["cols", "rows"], "do": []}},
+          "face": "<p>x"}
+
+
+def test_a_face_cannot_call_the_clock_a_reply_a_failure_or_a_trigger_handler_only_the_others(world):
+    w = world()
+    w.ui.put_app("sys", SYSTEM, "user")
+    win = w.desk.open("sys")
+    assert A.system_handlers(SYSTEM) == {"tick", "start", "resized", "ready", "got", "bad", "fire"}
+    for name, values in (("tick", {}), ("start", {}), ("ready", {}), ("resized", {"cols": 1, "rows": 1}), ("got", {"text": "forged"}), ("bad", {"why": "x"}), ("fire", {})):
+        with pytest.raises(ValueError, match="no handler"):
+            w.desk.call(win, name, values, epoch(w, win))
+    assert w.win(win)["frame"]["face"]["state"]["msg"] == ""      # nothing forged an answer
+    w.desk.call(win, "plain", {}, epoch(w, win))
+    assert w.win(win)["frame"]["face"]["state"]["n"] == 1
+
+
+def test_a_call_and_a_set_carry_the_epoch_and_one_of_an_older_face_is_refused(site):
+    w, ui = site
+    w.ui.put_app("habits", FACE, "user")
+    win = w.desk.open("habits")
+    old, stamp = epoch(w, win), w.win(win)["frame"]["face"]["stamp"]
+    assert post(ui, "desk_call", {"win": win, "name": "add", "values": {"text": "a"}})[0] == 400      # a call with no epoch is refused
+    assert post(ui, "desk_set", {"win": win, "epoch": True, "values": {"n": 1}})[0] == 400
+    assert post(ui, "desk_call", {"win": win, "epoch": old, "name": "add", "values": {"text": "a"}})[0] == 200
+    w.ui.put_app("habits", {**FACE, "on": {**FACE["on"], "add": {"args": ["text"], "do": [{"set": {"n": 100}}]}}}, "user")      # the definition is replaced: the epoch grows
+    new = w.win(win)["frame"]["face"]
+    assert new["epoch"] > old and new["stamp"] != stamp      # the frame is a new document for the page
+    for route, body in (("desk_call", {"name": "add", "values": {"text": "a"}}), ("desk_set", {"values": {"n": 7}})):
+        st, _, got = post(ui, route, {"win": win, "epoch": old, **body})
+        assert st == 400 and "out of date" in got["error"], route      # a click on the old face does not run the same-named handler of the new one
+    assert w.win(win)["frame"]["face"]["state"]["n"] == 1      # the refused call changed nothing
+    assert post(ui, "desk_call", {"win": win, "epoch": new["epoch"], "name": "add", "values": {"text": "a"}})[0] == 200
+    assert w.win(win)["frame"]["face"]["state"]["n"] == 100
+    w.desk.scrub(lambda v: "run" in json.dumps(v))      # `:forget run`: the state holds "a", not "run", so the instance is not reset, but what was asked before is stale
+    assert epoch(w, win) > new["epoch"]
+    assert post(ui, "desk_call", {"win": win, "epoch": new["epoch"], "name": "add", "values": {"text": "a"}})[0] == 400
+
+
+def test_a_value_comes_back_from_a_face_as_it_went_out_whatever_defang_did(world):
+    w = world()
+    w.ui.put_app("habits", FACE, "user")
+    win = w.desk.open("habits")
+    ordinary = ["it's \"quoted\" <b>&amp;</b>", "caf\u00e9 \u00fc \u65e5\u672c", "emoji \U0001f600 \U0001f468\u200d\U0001f469", "tab\there\nnew line", "  spaces  "]
+    odd = "esc \x1b[31m red \u202e rtl\r\nend \x85"      # the face is told these as visible escapes; what it sends back unchanged is the original text
+    w.desk.store(win, {"items": [*ordinary, odd]}, epoch(w, win))
+    held = lambda: w.desk._face_window(win).inst.state["items"]      # (what the app holds, not what a frame shows)
+    assert held() == [*ordinary, odd]
+    seen = w.desk.face_of(win)["state"]["items"]      # what the face is given
+    assert seen[:5] == ordinary and seen[5] != odd and "\x1b" not in seen[5]
+    w.desk.store(win, {"items": [*seen, "new \x1b"]}, epoch(w, win))      # the face adds one and sends the list back
+    assert held() == [*ordinary, odd, "new \x1b"]      # the ones it did not change are the originals, its own text is its own
 
 
 # ---- the document -----------------------------------------------------------------------------------------------------------------------
@@ -116,18 +178,19 @@ def test_a_face_is_served_as_a_frame_with_a_fresh_state_and_a_call_runs_through_
     w, ui = site
     w.ui.put_app("habits", FACE, "user")
     win = w.desk.open("habits")
+    ep = epoch(w, win)
     st, _, got = post(ui, "desk_face", {"win": win})
-    assert st == 200 and got["stamp"] == w.win(win)["frame"]["face"]["stamp"]
+    assert st == 200 and got["epoch"] == ep and got["stamp"] == w.win(win)["frame"]["face"]["stamp"]
     st, r, doc = req(ui, "GET", "/frame/" + got["id"], token=False)
     csp = r.getheader("Content-Security-Policy")
     assert st == 200 and "sandbox allow-scripts" in csp and "default-src 'none'" in csp and "connect-src" not in csp
     text = doc.decode()
     assert text.index("<!doctype") < text.index("--hue") < text.index("window.tmk={call,set,draw") < text.index("<h1 id=t>") and "RTCPeerConnection" in text
-    assert post(ui, "desk_call", {"win": win, "name": "add", "values": {"text": "run"}})[0] == 200
+    assert post(ui, "desk_call", {"epoch": ep, "win": win, "name": "add", "values": {"text": "run"}})[0] == 200
     assert w.win(win)["frame"]["face"]["state"]["items"] == ["run"]
     st, _, got = post(ui, "desk_face", {"win": win})      # a document made now has the state now
     assert '"items":["run"]' in req(ui, "GET", "/frame/" + got["id"], token=False)[2].decode()
-    st, _, got = post(ui, "desk_set", {"win": win, "values": {"n": 9}})
+    st, _, got = post(ui, "desk_set", {"epoch": ep, "win": win, "values": {"n": 9}})
     assert st == 200 and got["rev"] == w.win(win)["frame"]["rev"] and w.win(win)["frame"]["face"]["state"]["n"] == 9
 
 
@@ -136,24 +199,27 @@ def test_the_routes_refuse_what_the_definition_does_not_have_big_values_and_a_mi
     w.ui.put_app("habits", FACE, "user")
     w.ui.put_app("blocks", {**tiny("Blocks"), "on": {"go": {"do": []}}}, "user")
     win, plain = w.desk.open("habits"), w.desk.open("blocks")
+    ep = epoch(w, win)
     state = w.win(win)["frame"]["face"]["state"]
-    bad = [("desk_call", {"win": win, "name": "nope", "values": {}}), ("desk_call", {"win": win, "name": "add", "values": {"text": "x" * 9000}}),
-           ("desk_call", {"win": win, "name": "add", "values": {"text": {"a": 1}}}), ("desk_call", {"win": win, "name": "add", "values": [1]}),
-           ("desk_call", {"win": win, "name": "x" * 30, "values": {}}), ("desk_call", {"win": win, "values": {}}), ("desk_call", {"win": "w99", "name": "add", "values": {"text": "x"}}),
-           ("desk_call", {"win": "../x", "name": "add", "values": {"text": "x"}}), ("desk_call", {"win": plain, "name": "go", "values": {}}),
-           ("desk_call", {"win": win, "name": "add", "values": {f"k{i}": 1 for i in range(70)}}),
-           ("desk_set", {"win": win, "values": {"nope": 1}}), ("desk_set", {"win": win, "values": {}}), ("desk_set", {"win": win, "values": [1]}), ("desk_set", {"win": "w99", "values": {"n": 1}}),
-           ("desk_set", {"win": plain, "values": {"n": 1}}), ("desk_face", {"win": plain}), ("desk_face", {"win": "w99"})]
+    bad = [("desk_call", {"epoch": ep, "win": win, "name": "nope", "values": {}}), ("desk_call", {"epoch": ep, "win": win, "name": "add", "values": {"text": "x" * 9000}}),
+           ("desk_call", {"epoch": ep, "win": win, "name": "add", "values": {"text": {"a": 1}}}), ("desk_call", {"epoch": ep, "win": win, "name": "add", "values": [1]}),
+           ("desk_call", {"epoch": ep, "win": win, "name": "x" * 30, "values": {}}), ("desk_call", {"epoch": ep, "win": win, "values": {}}), ("desk_call", {"epoch": ep, "win": "w99", "name": "add", "values": {"text": "x"}}),
+           ("desk_call", {"epoch": ep, "win": "../x", "name": "add", "values": {"text": "x"}}), ("desk_call", {"epoch": ep, "win": plain, "name": "go", "values": {}}),
+           ("desk_call", {"epoch": ep, "win": win, "name": "add", "values": {f"k{i}": 1 for i in range(70)}}),
+           ("desk_set", {"epoch": ep, "win": win, "values": {"nope": 1}}), ("desk_set", {"epoch": ep, "win": win, "values": {}}), ("desk_set", {"epoch": ep, "win": win, "values": [1]}), ("desk_set", {"epoch": ep, "win": "w99", "values": {"n": 1}}),
+           ("desk_set", {"epoch": ep, "win": plain, "values": {"n": 1}}), ("desk_face", {"win": plain}), ("desk_face", {"win": "w99"})]
     for route, body in bad:
         st, _, got = post(ui, route, body)
         assert st in (400, 404) and "error" in got, (route, body, st)
     assert w.win(win)["frame"]["face"]["state"] == state
-    assert post(ui, "desk_call", {"win": win, "name": "reset", "values": {}}, token=False)[0] in (401, 403)      # the token, as every call
+    assert post(ui, "desk_call", {"epoch": ep, "win": win, "name": "reset", "values": {}}, token=False)[0] in (401, 403)      # the token, as every call
 
 
 # ---- the components CSS -----------------------------------------------------------------------------------------------------------------
 @pytest.mark.parametrize("css", ["@import 'x.css';", "@ import url(x)", "a{background:url(x.png)}", "a{b:URL (x)}", "a{b:image-set('x' 1x)}", "@font-face{src: local(x)}",
-                                 "a{b:c}</style><script>1</script>", "a{content:'\\75rl(x)'}", "a{b:u/**/rl(x)}", "x" * (32 * 1024 + 1)])
+                                 "a{b:c}</style><script>1</script>", "a{content:'\\75rl(x)'}", "a{b:u/**/rl(x)}", "x" * (32 * 1024 + 1),
+                                 "/* </style><script>fetch('x')</script> */",      # the HTML parser ignores CSS comments: this leaves the style and runs
+                                 'a{content:"/*"} b{background:url(https://e/x)} c{content:"*/"}'])      # a string that holds comment marks hides the url from a check of the uncommented text
 def test_the_components_check_refuses_what_loads_something_or_leaves_the_style(css):
     assert face.components_fault(css)
 

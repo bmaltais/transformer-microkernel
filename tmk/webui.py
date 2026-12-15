@@ -692,6 +692,14 @@ class _Handler(BaseHTTPRequestHandler):
 
     api_desk_event.method = "POST"
 
+    @staticmethod
+    def _epoch(body):
+        """The epoch of the instance that the face was made in (`desk_face` gave it): a call or a set carries it, and a stale one is refused (`Instance.call`)."""
+        epoch = body.get("epoch")
+        if not isinstance(epoch, int) or isinstance(epoch, bool):
+            raise HTTPError(400, "epoch must be the number the face was given.")
+        return epoch
+
     # A face (tmk/face.py) is a page of its own in a frame of its window. The page asks for its document (`desk_face`), then calls a handler by name (`desk_call`: the
     # one place a frontend sends a name, and the desktop checks it against the definition of the app) and stores declared state (`desk_set`).
     def api_desk_face(self, body):
@@ -700,7 +708,7 @@ class _Handler(BaseHTTPRequestHandler):
         if got is None:
             raise HTTPError(404, "That window has no face.")
         doc = face.document(FRAME_HEAD, got["face"], got["components"], got["state"], got["keys"])
-        self._json({"id": self.ui.add_frame(doc), "stamp": got["stamp"]})
+        self._json({"id": self.ui.add_frame(doc), "stamp": got["stamp"], "epoch": got["epoch"]})
 
     api_desk_face.method = "POST"
 
@@ -708,7 +716,7 @@ class _Handler(BaseHTTPRequestHandler):
         name = body.get("name")
         if not isinstance(name, str) or not 0 < len(name) <= 24:
             raise HTTPError(400, "name must be the name of a handler.")
-        self._guard(self._desk().call, self._win(body), name, self._values(body.get("values")))
+        self._guard(self._desk().call, self._win(body), name, self._values(body.get("values")), self._epoch(body))
         self._json({"ok": True})
 
     api_desk_call.method = "POST"
@@ -717,7 +725,7 @@ class _Handler(BaseHTTPRequestHandler):
         values = body.get("values")
         if not isinstance(values, dict) or not 0 < len(values) <= MAX_VALUES:
             raise HTTPError(400, f"values must be an object of 1 to {MAX_VALUES} variables.")
-        self._json({"ok": True, "rev": self._guard(self._desk().store, self._win(body), values)})
+        self._json({"ok": True, "rev": self._guard(self._desk().store, self._win(body), values, self._epoch(body))})
 
     api_desk_set.method = "POST"
 

@@ -355,19 +355,7 @@ class _Check:
 
     def called(self):
         """The handlers that a trigger, a reply or a failed calls: they may do no more than a trigger may. (Looks only: what is wrong is said later.)"""
-        found = set()
-
-        def walk(steps):
-            for s in steps if isinstance(steps, list) else ():
-                if isinstance(s, dict):
-                    found.update(cb["on"] for cb in (s.get("reply"), s.get("failed")) if isinstance(cb, dict) and isinstance(cb.get("on"), str))
-                    walk(s.get("then"))
-                    walk(s.get("else"))
-        for h in self.on.values():
-            walk(h.get("do") if isinstance(h, dict) else None)
-        triggers = self.d.get("triggers")
-        found |= {t["on"] for t in triggers if isinstance(t, dict) and isinstance(t.get("on"), str)} if isinstance(triggers, list) else set()
-        return found
+        return called_by_the_system(self.d)
 
     def handlers(self):
         if not isinstance(self.on, dict):
@@ -501,6 +489,30 @@ class _Check:
                 _fail(w, "must be [handler, literal values...] of a handler of the app")
             if len(call) - 1 != len(h.get("args", [])) or not all(v is None or isinstance(v, (bool, int, float, str)) for v in call[1:]):
                 _fail(w, f"handler {call[0]!r} takes {len(h.get('args', []))} plain values")
+
+
+def called_by_the_system(defn) -> set:
+    """The handlers that a trigger, a reply or a failed calls (looks only: the definition may not be checked yet)."""
+    found = set()
+
+    def walk(steps):
+        for s in steps if isinstance(steps, list) else ():
+            if isinstance(s, dict):
+                found.update(cb["on"] for cb in (s.get("reply"), s.get("failed")) if isinstance(cb, dict) and isinstance(cb.get("on"), str))
+                walk(s.get("then"))
+                walk(s.get("else"))
+    on = defn.get("on")
+    for h in on.values() if isinstance(on, dict) else ():
+        walk(h.get("do") if isinstance(h, dict) else None)
+    triggers = defn.get("triggers")
+    found |= {t["on"] for t in triggers if isinstance(t, dict) and isinstance(t.get("on"), str)} if isinstance(triggers, list) else set()
+    return found
+
+
+def system_handlers(defn) -> set:
+    """The handlers that only the app's own machinery calls, never a person or a face: the clock's and the ready handler, and every one a trigger, a reply or a
+    failed names (a face that called a reply's handler could forge the text of an answer that the app takes for a brain's)."""
+    return {*CLOCKED, "ready"} | called_by_the_system(defn)
 
 
 def validate_app(defn) -> dict:
@@ -871,12 +883,14 @@ class Instance:
             except ExprError as e:
                 return self._fail("event", e)
 
-    def call(self, name, values) -> list:
+    def call(self, name, values, epoch) -> list:
         """A face's call of a handler of the definition by its name, with `values` by the names of the handler's arguments (extra ones are dropped, a missing one
         or a value that is not plain is refused): as a click is, so its effects are the user's own. AppError says why not: the app has no face, no such
-        handler, or a value is wrong. A face only asks; what runs is the definition's."""
+        handler (the clock's, the reply's and the trigger's are not for a face), the face is of an older epoch than the instance (a reset, a replace), or a value
+        is wrong. A face only asks; what runs is the definition's."""
         with self._lock:
-            handler = self.defn.get("on", {}).get(name) if isinstance(name, str) and "face" in self.defn else None
+            self._face_epoch(epoch)
+            handler = self.defn.get("on", {}).get(name) if isinstance(name, str) and "face" in self.defn and name not in system_handlers(self.defn) else None
             if handler is None:
                 raise AppError(f"this app has no handler {str(name)[:40]!r} for a face to call")
             if self._closed or not isinstance(values, dict):
@@ -889,10 +903,15 @@ class Instance:
                 args.append(v)
             return self._call(name, args, "event")
 
-    def set(self, values) -> None:
+    def _face_epoch(self, epoch) -> None:
+        if not self.live(epoch) or epoch is None:
+            raise AppError("that page is out of date: the app was reset or changed since it was drawn")
+
+    def set(self, values, epoch) -> None:
         """A face's store of state: only variables the definition declares, any plain JSON, the whole state still at most 64 KB. Nothing runs and nothing
-        is asked of the host (a handler is for that); the next frame has it. AppError says why not."""
+        is asked of the host (a handler is for that); the next frame has it. AppError says why not (a face of an older epoch too, as for `call`)."""
         with self._lock:
+            self._face_epoch(epoch)
             if "face" not in self.defn:
                 raise AppError("this app has no face to set its state")
             bad = [k for k in values if k not in self.defn.get("state", {})] if isinstance(values, dict) else []
@@ -929,6 +948,7 @@ class Instance:
                 self.reset()
             else:
                 self.epoch += 1
+                self._dirty = True      # (a face drawn at the old epoch is told)
             return found
 
     def close(self) -> None:
@@ -1313,7 +1333,7 @@ class Instance:
                 title, blocks = (d["title"] if not is_expr(d["title"]) else self.name), [{"type": "text", "text": error, "tone": "err", "id": 0}]
         cur = {"title": title, "blocks": blocks, "keys": sorted(d.get("keys", {})), "error": error}
         if "face" in d:      # what the face is drawn from (the page puts it in the frame): the state and the data as they are, so a change of either is a new frame
-            cur["face"] = {"view": "view" in d, "state": self.state, "data": self.data}
+            cur["face"] = {"view": "view" in d, "state": self.state, "data": self.data, "epoch": self.epoch}
         if self._cur is None or {k: self._cur[k] for k in cur} != cur:
             self._rev += 1
             self._cur = {**cur, "rev": self._rev}

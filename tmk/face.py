@@ -37,18 +37,18 @@ def bridge() -> str:
 
 
 def components_fault(css) -> str | None:
-    """Why `css` cannot be the components CSS (a sentence), else None. Compared in lower case and with the comments taken out (`u/**/rl(` is `url(`); a
-    backslash is refused on its own, since an escape can spell any word."""
+    """Why `css` cannot be the components CSS (a sentence), else None. Compared in lower case, as it is and with the comments taken out (`u/**/rl(` is `url(`;
+    a comment is no safe place either: the HTML parser ignores CSS comments, so `/* </style><script> */` leaves the style, and a string that holds `/*` or `*/`
+    makes a comment of what is not one); a backslash is refused on its own, since an escape can spell any word."""
     if not isinstance(css, str):
         return "components is CSS text"
     if len(css) > COMPONENTS_MAX:
         return f"components is at most {COMPONENTS_MAX // 1024} KB of CSS"
     low = css.lower()
-    if "/*" in low:
-        low = _uncommented(low)
-    for pattern, name in FORBIDDEN:
-        if re.search(pattern, low):
-            return f"components may not hold {name} (it would load something, or leave the style)"
+    for text in (low, _uncommented(low)) if "/*" in low else (low,):
+        for pattern, name in FORBIDDEN:
+            if re.search(pattern, text):
+                return f"components may not hold {name} (it would load something, or leave the style)"
     return None
 
 
@@ -65,9 +65,10 @@ def _uncommented(css):
         i = k + 2
 
 
-def stamp(face, components="") -> str:
-    """What the page compares to know that a face must be loaded again: the face and the components, not the state."""
-    return hashlib.sha256(f"{face}\0{components or ''}".encode()).hexdigest()[:12]
+def stamp(face, components="", epoch=0) -> str:
+    """What the page compares to know that a face must be loaded again: the face, the components and the instance's epoch (a reset or a `:forget` is a new
+    document: a click on the old one must not reach what replaced it), not the state."""
+    return hashlib.sha256(f"{face}\0{components or ''}\0{epoch}".encode()).hexdigest()[:12]
 
 
 def _js(value) -> str:
