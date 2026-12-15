@@ -214,3 +214,10 @@ pr = 164
 by = 18
 service = "engine"
 why = "a run line cut at the 35M-token limit that runs tc or a grown tool runs once more at the build budget (Runtime.run, _retry_room) and the cockpit says what it used; the limit and the watchdog are the host's, and the OS cannot raise the cap it is held to"
+
+[[raise]]
+date = "2026-12-15"
+pr = 0      # TODO: the PR number of 7b
+by = 34
+service = "engine"
+why = "step 7b: a window's frame is drawn in the kernel (the `frame` event: the template, `=expr`, each, show, pane) and its table, tree and form callbacks run as `cb`; the host keeps drawing (_tidy, _rows, _tree, the checks) and gains _parts and _tidied in KernelInstance, the computed-callback hook and the lane's view file (apps.py about 30, applane.py 4); 7c deletes the Python renderer"
