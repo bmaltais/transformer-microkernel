@@ -19,8 +19,11 @@ from tmk.runner import ENGINE
 UPDATE = "uv run python bench/workloads.py --update"
 
 
+LANE = os.path.join(os.path.dirname(KERNEL_BIN), "lane", "microkernel.bin")
+
+
 @pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
-@pytest.mark.parametrize("name", list(workloads.WORKLOADS))
+@pytest.mark.parametrize("name", [*workloads.WORKLOADS, *(pytest.param(n, marks=pytest.mark.skipif(not os.path.exists(LANE), reason="run ./build.sh first")) for n in workloads.EVENTS)])
 def test_workload_costs_what_the_record_says(name):
     clang, record = workloads.load_record()
     if clang != workloads.clang_version():

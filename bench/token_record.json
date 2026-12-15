@@ -1,9 +1,13 @@
 {
  "clang": "23.1.5",
  "tokens": {
-  "shell": 907196,
-  "compile": 621977,
-  "tools": 1255310,
-  "short": 70758
+  "shell": 910993,
+  "compile": 622001,
+  "tools": 1255334,
+  "short": 70782,
+  "click_calc_digit": 376079,
+  "click_calc_equals": 2182807,
+  "click_todo_add": 595422,
+  "reply_weather": 5547710
  }
 }

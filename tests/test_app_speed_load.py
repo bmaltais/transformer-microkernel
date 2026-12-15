@@ -10,8 +10,10 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bench"))
 from test_cockpit import FakeBrain
 from test_desktop import World
+from workloads import STOPWATCH, TODO
 
 from tmk import applane
 from tmk import apps as A
@@ -22,25 +24,6 @@ from tmk.runtime import Runtime
 pytestmark = [pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE) and os.path.exists(os.path.join(os.path.dirname(KERNEL_BIN), "lane", "microkernel.bin"))),
                                  reason="run ./build.sh first"), pytest.mark.xdist_group("runtime")]
 CLICKS = 50
-
-STOPWATCH = {
-    "title": "Stopwatch", "state": {"t": 0, "running": False, "laps": []},
-    "on": {"toggle": {"do": [{"set": {"running": "=not running"}}]},
-           "lap": {"do": [{"set": {"t": "=t + 1", "laps": "=slice([fmt(t, 0)] + laps, 0, 8)"}}]},
-           "reset": {"do": [{"set": {"t": 0, "running": False, "laps": []}}]}},
-    "view": [{"type": "display", "text": '=str(t) + " s"', "sub": '="running" if running else "stopped"'},
-             {"type": "buttons", "items": [{"label": "Start", "on_click": {"on": "toggle"}}, {"label": "Lap", "on_click": {"on": "lap"}}, {"label": "Reset", "on_click": {"on": "reset"}}]},
-             {"type": "table", "columns": ["Lap"], "rows": {"each": "=laps", "item": {"id": "=i", "cells": ["=it"]}}}]}
-
-TODO = {
-    "title": "Todo", "state": {"items": [], "n": 0},
-    "on": {"add": {"args": ["text"], "do": [{"if": '=strip(text) != ""', "then": [{"set": {"items": '=slice([strip(text) + " #" + str(n)] + items, 0, 20)', "n": "=n + 1"}}]}]},
-           "clear": {"do": [{"set": {"items": []}}]}},
-    "view": [{"type": "display", "text": '=str(len(items)) + " items"'},
-             {"type": "table", "columns": ["Item"], "rows": {"each": "=items", "item": {"id": "=i", "cells": ["=it"]}}},
-             {"type": "form", "fields": [{"name": "text", "label": "New", "type": "text", "value": ""}], "submit_label": "Add", "submit": {"on": "add", "with": ["=text"]}},
-             {"type": "buttons", "items": [{"label": "Clear", "on_click": {"on": "clear"}}]}]}
-
 
 def big_tool(name, lines=450):
     """About 20 KB of Tiny C: a function of many statements (the build takes a few seconds)."""
