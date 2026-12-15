@@ -237,7 +237,7 @@ def test_the_typed_console_saves_a_line_at_once_and_says_what_it_cannot_load(tmp
 
 # ------------------------------------------------------------------ the engine takes a turn back: the files go too
 def test_a_limit_a_cancel_and_a_restore_leave_the_files_the_engine_and_the_disk_in_one_state(tmp_path):
-    st = seed(tmp_path / "s", {"/home/keep": b"keep\n"}, ("/home", "/tmp"))
+    st = seed(tmp_path / "s", {"/home/keep": b"keep\n"}, ("/tmp", "/home"))   # in the order a save writes them: a file in another order is rewritten once
     with LiveShell(state_dir=st) as sh:
         before, ls_before, ino = live(sh), out(sh, "ls /"), out(sh, "stat /home/keep")
         assert sh.sync()["changed"] is False

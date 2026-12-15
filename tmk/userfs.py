@@ -16,7 +16,7 @@ State dir = $TMK_STATE_DIR, else $XDG_DATA_HOME/tmk-os/default (XDG default ~/.l
   cache/         post-boot engine checkpoint of the base kernel (--boot-checkpoint)
   pending.json   write-ahead of the cockpit runtime (Pending); splicing: marker while the files of code/ are replaced
 
-user-fs.tmk payload is sparse and address-keyed: one entry per live path (the ramfs address), sorted. Overwriting a
+user-fs.tmk payload is sparse and address-keyed: one entry per live path (the ramfs address), each folder's entries in creation order, parents first. Overwriting a
 file replaces its entry, deleting removes it; each sync rewrites the layer atomically from the live table, so the
 file is always exactly the live state (no append log, tombstones). A file over INLINE_MAX bytes is not in the index: the index
 names its 64 KiB chunks (K_BLOB) and the bytes sit in the chunk store (tmk/blobs.py, <state>/blobs), written before the index;
@@ -227,7 +227,7 @@ class UserFS:
         """Identity of the mountable state (files, dirs, cwd): what a write-ahead line was run on. Documents are not in it. Needs no
         store: a file's chunk hashes are in the index, or computed from its bytes."""
         state = UserFS(dict(self.entries), self.cwd)
-        return Tag(hashlib.sha256(state.encode()).hexdigest(), state)
+        return Tag(hashlib.sha256(state.encode(sort=True)).hexdigest(), state)
 
     def legacy_tag(self) -> str | None:
         """The tag a UFS1 file had (every file whole in the index), for pending lines an older build wrote. A BigFile is read for it (the
@@ -242,20 +242,26 @@ class UserFS:
                 if d is None:
                     return None
             entries[p] = (k, d)
-        return hashlib.sha256(UserFS(entries, self.cwd).encode(legacy=True)).hexdigest()
+        return hashlib.sha256(UserFS(entries, self.cwd).encode(legacy=True, sort=True)).hexdigest()
 
-    def encode(self, legacy=False) -> bytes:
+    def encode(self, legacy=False, sort=False) -> bytes:
         """The payload: UFS1 when every file is whole in it (so a state of small files is the same bytes as before UFS2, and has the
-        same tag), UFS2 when a file is K_BLOB. legacy: every file whole, for legacy_tag only."""
+        same tag), UFS2 when a file is K_BLOB. legacy: every file whole, for legacy_tag only.
+        The entries stay in the order of `self.entries` (the VFS mounts them in it, so the creation order of a folder's files survives a
+        save and a mount) and the documents follow by path: the same state in the same order is the same bytes. sort: every item by
+        path, the one form of a state whatever its order, which `tag` and `legacy_tag` hash (so a tag does not depend on the order and
+        an earlier build's tag still matches)."""
         cw = self.cwd.encode()
         items = []
         for p, (k, d) in self.entries.items():
             if k == K_FILE and not legacy and len(d) > INLINE_MAX:
                 k, d = K_BLOB, struct.pack("<Q", len(d)) + b"".join(_chunks_of(d))
             items.append((p, k, d))
-        items += [(p, K_DOC, d) for p, d in (self.docs or {}).items()]
+        items += sorted((p, K_DOC, d) for p, d in (self.docs or {}).items())
+        if sort:
+            items.sort(key=lambda i: i[:2])
         out = [UFS2 if any(k == K_BLOB for _, k, _ in items) else UFS1, struct.pack("<IH", len(items), len(cw)), cw]
-        for p, k, d in sorted(items, key=lambda i: i[:2]):
+        for p, k, d in items:
             pb = p.encode()
             out += [struct.pack("<BHI", k, len(pb), len(d)), pb, d]
         return b"".join(out)
