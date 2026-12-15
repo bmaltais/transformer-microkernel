@@ -864,10 +864,10 @@ def test_a_list_that_replaced_the_one_shown_is_not_approved_from_the_terminal_an
     page.wait(f"{LOG}.includes('echo A')", what="list A")
     back = deaf(ui)
     w.ck._end_question()
-    hold(w, "echo B")      # the page does not hear of it
+    hold(w, "echo B")      # the page does not hear of it (a held list grows: B waits with A, one `:approve` for both, `_hold`)
     send_line(page, word)
     page.pump(0.5)
-    assert w.ck._qid == 2 and len(w.ck._held) == 1 and "echo B" not in w.rt.calls      # B stays held: this page showed A
+    assert w.ck._qid == 2 and len(w.ck._held) == 2 and not w.rt.calls      # the list stays held: this page showed A alone, so its number is not the question's now
     back()
     reconnect(page, ui)      # the page hears of B: now the number it sends is B's
     page.wait(f"{LOG}.includes('echo B')", what="list B")
@@ -877,7 +877,7 @@ def test_a_list_that_replaced_the_one_shown_is_not_approved_from_the_terminal_an
         if "echo B" in w.rt.calls:
             break
         page.pump(0.1)
-    assert w.rt.calls.count("echo B") == 1 and "echo A" not in w.rt.calls and not w.ck._held
+    assert w.rt.calls.count("echo B") == 1 and w.rt.calls.count("echo A") == 1 and not w.ck._held
 
 
 def test_a_question_that_comes_while_the_user_types_approve_is_not_approved_until_it_has_been_on_the_screen_for_half_a_second(live, page):
