@@ -1,0 +1,99 @@
+"""What the tests of the real page share: one headless chromium for a file, a tab for a test, a page with a World behind it (tests/test_desktop.py) and its
+apps. Not a test file: a test module imports the fixtures it uses (and `home`, which keeps Omarchy out of the tests)."""
+import shutil
+import tempfile
+from pathlib import Path
+
+import pytest
+from cdp_page import CHROMIUM, Browser
+from test_desktop import world  # noqa: F401 - the fixture the pages below build on
+
+from tmk import webui
+
+MARKS = [pytest.mark.slow, pytest.mark.xdist_group("web-page"), pytest.mark.skipif(CHROMIUM is None, reason="chromium is not installed")]
+
+
+@pytest.fixture(scope="module")
+def browser():
+    cache = Path.home() / ".cache"
+    root = Path(tempfile.mkdtemp(prefix="tmk-chromium-", dir=cache if cache.is_dir() else Path.home()))     # the home disk, not the tmpfs
+    b = Browser(root / "profile")
+    yield b
+    b.close()
+    shutil.rmtree(root, ignore_errors=True)
+
+
+@pytest.fixture
+def page(browser):
+    p = browser.page()
+    yield p
+    p.pump()
+    errors = [e for e in p.errors if e]
+    browser.drop(p)
+    assert errors == [], errors
+
+
+@pytest.fixture
+def live(world):  # noqa: F811
+    w = world()
+    ui = webui.WebUI(w.ck, port=0)
+    ui.heartbeat = 0.5
+    ui.start()
+    yield w, ui
+    ui.stop()
+
+
+@pytest.fixture
+def waiting_site(world):  # noqa: F811
+    """A page on a cockpit whose only brain waits for the Stop: a turn that asks it is parked (#34)."""
+    from test_cockpit import FakeBrain
+    brain = FakeBrain("b", ["BLOCK"])
+    w = world(brain)
+    ui = webui.WebUI(w.ck, port=0)
+    ui.heartbeat = 0.5
+    ui.start()
+    yield w, ui, brain
+    w.ck.cancel()
+    ui.stop()
+
+
+def counter(**kw):
+    return {"title": "Counter", "state": {"n": 0, "hist": []}, "tick": 250,
+            "on": {"tick": {"do": [{"set": {"n": "=n + 1", "hist": "=push(hist, n, 12)"}}]}}, "view": [{"type": "display", "text": "=str(n)"}], **kw}
+
+
+def settle(page, ms=150):
+    """For the absence of something: give the page a moment and look (a wait on a condition cannot show that nothing happens)."""
+    page.eval(f"new Promise((ok) => setTimeout(ok, {ms}))")
+
+
+def desk_url(ui):
+    return ui.url.replace("/#", "/desk/#")
+
+
+def desk_page(page, ui, size=(1100, 700)):
+    page.goto(desk_url(ui), *size)
+    page.wait("document.querySelector('.tmk-line')", 10, "the Terminal")
+
+
+def opened(page, w, ui, name, size=(1100, 700)):
+    """Load /desk/, open an app and wait for its window; its id."""
+    desk_page(page, ui, size)
+    wid = w.desk.open(name)
+    page.wait("document.querySelector('.tmk-app .wbody')", what=f"the window of {name}")
+    page.pump(0.5)      # the window opens with a short animation
+    return wid
+
+
+def ticks(w, page, n=3):
+    """Let the open apps tick n times and wait until the page shows what the last tick made."""
+    for _ in range(n):
+        w.tick()
+    want = w.text("w1").split(" | ")[0]
+    page.wait(f"[...document.querySelectorAll('.tmk-app .dv')].some((d) => d.textContent === {want!r})", what="the page to show the new frame")
+
+
+def still(page, selector):
+    """Wait until an element has stopped moving (a window opens with a short animation): what is clicked is where it stays."""
+    page.wait("(async (e) => { if (!e) return false; const at = () => JSON.stringify(e.getBoundingClientRect()), a = at(); await new Promise((r) => setTimeout(r, 90)); return a === at(); })"
+              f"(document.querySelector({selector!r}))", 5, f"{selector} to stand still")

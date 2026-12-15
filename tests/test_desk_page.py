@@ -15,11 +15,11 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
-import test_desktop
-import test_web_page
+import web_fixtures as F
 from cdp_page import CHROMIUM, IN_PROCESS, Browser
 from fill_cases import app as fill_app
 from test_webui import home  # noqa: F401 - `home` is an autouse fixture: it keeps Omarchy out of the tests
+from web_fixtures import desk_page, desk_url, opened, still, ticks
 
 from tmk import cockpit as C
 from tmk import netaccess as NA
@@ -27,7 +27,7 @@ from tmk import webui
 from tmk.actions import Action
 from tmk.security import Trust
 
-world, browser, page, waiting_site, counter = test_desktop.world, test_web_page.browser, test_web_page.page, test_web_page.waiting_site, test_web_page.counter      # the fixtures of the old page's tests
+world, browser, page, live, waiting_site, counter = F.world, F.browser, F.page, F.live, F.waiting_site, F.counter      # the fixtures: a name bound here is found by pytest, an import would be a redefinition
 
 pytestmark = [pytest.mark.slow, pytest.mark.xdist_group("web-page"), pytest.mark.skipif(CHROMIUM is None, reason="chromium is not installed"),
               pytest.mark.skipif(not (webui.DESK / "index.html").is_file(), reason="tmk/web/desk is not built")]
@@ -56,7 +56,7 @@ def test_terminal_launcher_calculator_and_the_app_list(site):
     _, ui, browser = site
     page = browser.page(1280, 800)
     page.call("Network.enable")
-    page.goto(ui.url.replace("/#", "/desk/#"), 1280, 800)
+    page.goto(desk_url(ui), 1280, 800)
     page.wait("document.querySelector('.tmk-line')", 10, "the Terminal")
     page.eval("document.querySelector('.tmk-line').focus()")
     page.type("ls\n")
@@ -86,33 +86,6 @@ def test_terminal_launcher_calculator_and_the_app_list(site):
     browser.drop(page)
     assert hosts == {ui.url.split("/")[2]}, hosts      # the page asked nobody but tmk
     assert [e for e in page.errors if e] == []         # and the content policy refused nothing
-
-
-@pytest.fixture
-def live(world):
-    w = world()
-    ui = webui.WebUI(w.ck, port=0)
-    ui.heartbeat = 0.5
-    ui.start()
-    yield w, ui
-    ui.stop()
-
-
-def opened(page, w, ui, name, size=(1100, 700)):
-    page.goto(ui.url.replace("/#", "/desk/#"), *size)
-    page.wait("document.querySelector('.tmk-line')", 10, "the Terminal")
-    wid = w.desk.open(name)
-    page.wait("document.querySelector('.tmk-app .wbody')", what=f"the window of {name}")
-    page.pump(0.5)      # the window opens with a short animation
-    return wid
-
-
-def ticks(w, page, n=3):
-    """Let the open apps tick n times and wait until the page shows what the last tick made."""
-    for _ in range(n):
-        w.tick()
-    want = w.text("w1").split(" | ")[0]
-    page.wait(f"[...document.querySelectorAll('.tmk-app .dv')].some((d) => d.textContent === {want!r})", what="the page to show the new frame")
 
 
 def test_a_repaint_keeps_the_text_the_caret_and_the_scroll_of_a_window(live, page):
@@ -148,7 +121,7 @@ def test_a_list_that_fills_keeps_its_place_when_a_frame_comes(live, page):
 def test_the_shortcuts_and_menus_hold_only_what_works_and_a_field_keeps_its_keys(site):
     _, ui, browser = site
     page = browser.page(1280, 800)
-    page.goto(ui.url.replace("/#", "/desk/#"), 1280, 800)
+    page.goto(desk_url(ui), 1280, 800)
     page.wait("document.querySelector('.tmk-line')", 10, "the Terminal")
     page.pump(0.5)
     page.eval("window.__ctrl = []; addEventListener('keydown', (e) => setTimeout(() => window.__ctrl.push([e.key, e.defaultPrevented]), 0)); const i = document.querySelector('.tmk-line'); i.focus();")
@@ -175,7 +148,7 @@ def test_the_shortcuts_and_menus_hold_only_what_works_and_a_field_keeps_its_keys
 
 def test_a_line_beside_a_waiting_turn_runs_and_one_that_may_not_is_refused_and_kept(waiting_site, page):
     w, ui, brain = waiting_site      # as the old page (tests/test_web_page.py): the server decides, the page shows the answer and keeps the busy state
-    page.goto(ui.url.replace("/#", "/desk/#"), 1100, 700)
+    page.goto(desk_url(ui), 1100, 700)
     page.wait("document.querySelector('.tmk-line')", 10, "the Terminal")
 
     def send(text):
@@ -246,17 +219,6 @@ LOG = "document.querySelector('.tmk-log').innerText"
 PROMPT = "document.querySelector('.tmk-line').value"
 IN_APP = "document.querySelector('.tmk-app').contains(document.activeElement)"      # where the keys go is the browser's focus, which moves a moment after the manager's (`follow`)
 IN_PROMPT = "document.activeElement === document.querySelector('.tmk-line')"
-
-
-def desk_page(page, ui, size=(1100, 700)):
-    page.goto(ui.url.replace("/#", "/desk/#"), *size)
-    page.wait("document.querySelector('.tmk-line')", 10, "the Terminal")
-
-
-def still(page, selector):
-    """Wait until an element has stopped moving (a window opens with a short animation): what is clicked is where it stays."""
-    page.wait("(async (e) => { if (!e) return false; const at = () => JSON.stringify(e.getBoundingClientRect()), a = at(); await new Promise((r) => setTimeout(r, 90)); return a === at(); })"
-              f"(document.querySelector({selector!r}))", 5, f"{selector} to stand still")
 
 
 def out(w, text):
@@ -965,14 +927,14 @@ def test_a_draw_syncs_every_element_after_it_even_when_one_has_no_sync_or_throws
     assert in_face(page, again) == "1"
 
 
-ALL = {"title": "All", "state": {"on": False, "view": "a", "level": 10}, "face": "<h1 id=who>all</h1><tmk-switch bind=on id=sw aria-label=on></tmk-switch>"
+BOUND = {"title": "All", "state": {"on": False, "view": "a", "level": 10}, "face": "<h1 id=who>all</h1><tmk-switch bind=on id=sw aria-label=on></tmk-switch>"
        "<tmk-seg bind=view id=seg><button value=a>A</button><button value=b>B</button><button value=c>C</button></tmk-seg><tmk-slider bind=level id=sl min=0 max=100 readout></tmk-slider>"}
 
 
 def test_the_switch_the_seg_and_the_slider_bind_to_declared_state_with_clicks_and_keys(live, face_page):
     page = face_page
     w, ui = live
-    w.ui.put_app("all", ALL, "user")
+    w.ui.put_app("all", BOUND, "user")
     wid = opened(page, w, ui, "all")
     state = lambda: w.win(wid)["frame"]["face"]["state"]
     until(page, "the elements drawn", lambda: in_face(page, "document.querySelectorAll('#seg button').length === 3 && document.getElementById('sw').getAttribute('aria-checked')") == "false")

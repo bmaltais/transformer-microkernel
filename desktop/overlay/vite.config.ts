@@ -11,7 +11,7 @@ const here = import.meta.dirname;                    // web/tmk
 const web = path.resolve(here, "..");
 const src = path.join(web, "src");
 const own = (f: string) => path.join(here, f);
-const tmkWeb = process.env.TMK_WEB!;                 // the repo's tmk/web: the styles and the icon table, read here (desktop/sources.py hashes them); the block renderer is loaded when the page runs
+const tmkWeb = process.env.TMK_WEB!;                 // the repo's tmk/web: the styles, read here (desktop/sources.py hashes them); the block renderer is loaded when the page runs
 
 // What is swapped: their module -> ours.
 const SWAP: Record<string, string> = {
@@ -100,7 +100,6 @@ const seams = (): Plugin => ({
 		if (id === "virtual:unkernel-kernel") return "\0kernel-stub";
 		if (id.startsWith("\0no-linux:")) return id;
 		if (id.startsWith("wland/")) return "\0no-linux:wland";      // the Wayland compositor (a wasm), imported by some applet's click handler
-		if (id === "virtual:tmk-icons") return "\0tmk-icons";
 		if (id === "/src/main.tsx") return own("entry.tsx");
 		if (id === "@tmk/blocks") return { id: "/blocks.js", external: true };      // tmk's server gives the same file to this page and the old one: a change reaches both
 		if (id === "@tmk/style.css") return "\0tmk-style.css";
@@ -115,11 +114,6 @@ const seams = (): Plugin => ({
 		if (id.startsWith("\0no-linux:")) return stub(id.slice(10));
 		if (id === "\0kernel-stub") return "export const kernelUrl = new URL(\"about:blank\"), kernelSmpUrl = null, glUrl = null, vkShaderUrl = null, distros = [];";
 		if (id === "\0tmk-style.css") return hostCss(readFileSync(path.join(tmkWeb, "style.css"), "utf8"));
-		if (id === "\0tmk-icons") {      // the pictures of the page of today: one list, read from its source
-			const m = /const PATHS = \{([\s\S]*?)\n  \};/.exec(readFileSync(path.join(tmkWeb, "desktop.js"), "utf8"));
-			if (!m) throw new Error("tmk build: desktop.js has no PATHS any more");
-			return `export default ${JSON.stringify(Object.fromEntries([...m[1].matchAll(/(\w+): "([^"]+)"/g)].map((x) => [x[1], x[2]])))};`;
-		}
 		if (id === path.join(web, "index.html")) return readFileSync(own("index.html"), "utf8");   // ours, with no inline script or style
 		return null;
 	},

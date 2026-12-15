@@ -3,7 +3,7 @@
 // the one the page of today uses) draws the blocks. Nothing here builds a command: a click is {win, rev, block, item, values}.
 import { wm, wm$ } from "@unk/wm.ts";
 import { fillLast, h, keyName, paintFrame, sendEvent, setHost, typing } from "@tmk/blocks";
-import icons from "virtual:tmk-icons";
+import icons from "@own/icons.ts";
 import { ASK_ARM_MS, LOG_MAX, SYNC_MS, TERMINAL, WEB_LABEL, WORDS, appId } from "@own/settings.ts";
 
 export interface TmkApp { name: string; title: string; about: string; icon: string; installed: boolean; open: boolean; web?: boolean }

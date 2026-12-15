@@ -39,7 +39,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import composer, face
+from . import bar, composer, face
 from . import style as styles
 from .apps import SIZE_MAX
 from .cockpit import Busy
@@ -119,6 +119,46 @@ class _Client:
             self.q.put_nowait(_DROP)
 
 
+class _BarAnswers:
+    """The input bar for the page (`GET /api/bar?text=`): one `bar.Bar` of this server, started by the first ask (and again after `:bar on`), whose answer for a text is waited
+    for at most WAIT seconds; an empty answer says nothing is offered (the bar is off, something waits for the user's word, the tool had no answer, a newer text came).
+    A bar that turned itself off stays off until the server restarts, as the terminal's does for its session."""
+    WAIT = 1.5
+
+    def __init__(self, cockpit):
+        self.cockpit, self.bar, self.lock, self.want = cockpit, None, threading.Lock(), None      # want: [text, event, offer] of the newest ask
+
+    def _said(self, o):
+        if isinstance(o, str):      # it turned itself off
+            self.bar = False
+            self.cockpit._emit("output", record=False, text=o, cmd=":bar", tokens=0, seconds=0)
+            return
+        with self.lock:
+            if self.want and self.want[0] == o.text:
+                self.want[2] = o
+                self.want[1].set()
+
+    def ask(self, text):
+        with self.lock:
+            on = getattr(self.cockpit, "bar_on", False)
+            if self.bar and not on:
+                self.bar.stop()
+                self.bar = None
+            if on and self.bar is None:
+                self.bar = bar.Bar(self.cockpit, self._said)
+            if not self.bar:
+                return {}
+            self.want = want = [text, threading.Event(), None]
+        self.bar.offer(text)
+        want[1].wait(self.WAIT)
+        o = want[2]
+        return {"ghost": o.ghost, "hint": o.hint} if o else {}
+
+    def close(self):
+        if self.bar:
+            self.bar.stop()
+
+
 class WebUI:
     """WebUI(cockpit, port=8765).start() / .stop(); .url carries the token. port=0 picks a free port (tests)."""
 
@@ -134,7 +174,7 @@ class WebUI:
         self._clients, self._lock, self._stopped = [], threading.Lock(), threading.Event()
         self._frames = OrderedDict()
         self._pops, self._pop_timers = {}, {}          # window id -> open pop-out streams; window id -> the timer that frees its slot
-        self.metrics = None
+        self.metrics, self.bar = None, _BarAnswers(cockpit)
         # The look is built on first use: its first poll runs `omarchy font current`, which must not slow the constructor.
         self._theme_lock, self._look, self._theme_at, self._theme = threading.Lock(), None, 0.0, ("", "")
 
@@ -169,6 +209,7 @@ class WebUI:
                 unsub()
         if self.metrics:
             self.metrics.close()
+        self.bar.close()
         with self._lock:
             for c in self._clients:
                 c.push(_STOP)
@@ -549,6 +590,12 @@ class _Handler(BaseHTTPRequestHandler):
         self._json({"candidates": list(self.ui.cockpit.complete(text))})
 
     api_complete.method = "GET"
+
+    def api_bar(self, q):
+        """What the input bar offers for the text typed: {ghost, hint}, or {} (tmk/bar.py; the page draws them, and takes a ghost only by a key)."""
+        self._json(self.ui.bar.ask(q.get("text", [""])[0][:MAX_LINE]))
+
+    api_bar.method = "GET"
 
     def api_submit(self, body):
         line = body.get("line")

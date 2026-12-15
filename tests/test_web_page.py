@@ -3,10 +3,8 @@ launcher and the Look menu do for a person with a mouse and a keyboard. One brow
 test; every wait is on a condition. Skipped without chromium; slow only because a browser starts."""
 import json
 import re
-import shutil
 import socket
 import sys
-import tempfile
 import threading
 import time
 from pathlib import Path
@@ -14,35 +12,19 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
-from cdp_page import CHROMIUM, Browser
+import web_fixtures as F
+from cdp_page import CHROMIUM
 from test_desktop import World, panes_app, tables_app, trees_app, world  # noqa: F401 - the fixture
 from test_webui import home, post, req, wait_for  # noqa: F401 - `home` is an autouse fixture: it keeps Omarchy out of the tests
+from web_fixtures import counter, settle
 
 from tmk import policy as P
 from tmk import webui
 from tmk.security import Trust
 
+browser, page = F.browser, F.page
+
 pytestmark = [pytest.mark.slow, pytest.mark.xdist_group("web-page"), pytest.mark.skipif(CHROMIUM is None, reason="chromium is not installed")]
-
-
-@pytest.fixture(scope="module")
-def browser():
-    cache = Path.home() / ".cache"
-    root = Path(tempfile.mkdtemp(prefix="tmk-chromium-", dir=cache if cache.is_dir() else Path.home()))     # the home disk, not the tmpfs
-    b = Browser(root / "profile")
-    yield b
-    b.close()
-    shutil.rmtree(root, ignore_errors=True)
-
-
-@pytest.fixture
-def page(browser):
-    p = browser.page()
-    yield p
-    p.pump()
-    errors = [e for e in p.errors if e]
-    browser.drop(p)
-    assert errors == [], errors
 
 
 @pytest.fixture
@@ -109,16 +91,6 @@ def focused_in(page, selector):
     return page.eval(f"!!document.activeElement && !!document.activeElement.closest({selector!r})")
 
 
-def rect(page, wid):
-    r = page.rect(f".win[data-win={wid}]")
-    return {k: round(r[k]) for k in ("x", "y", "w", "h")}
-
-
-def counter(**kw):
-    return {"title": "Counter", "state": {"n": 0, "hist": []}, "tick": 250,
-            "on": {"tick": {"do": [{"set": {"n": "=n + 1", "hist": "=push(hist, n, 12)"}}]}}, "view": [{"type": "display", "text": "=str(n)"}], **kw}
-
-
 def ticks(w, page, n=2):
     """Let the open apps tick n times and wait until the page shows what the last tick made."""
     for _ in range(n):
@@ -127,9 +99,9 @@ def ticks(w, page, n=2):
     page.wait(f"[...document.querySelectorAll('.win .dv')].some((d) => d.textContent === {want.split(' | ')[0]!r})", what="the page to show the new frame")
 
 
-def settle(page, ms=150):
-    """For the absence of something: give the page a moment and look (a wait on a condition cannot show that nothing happens)."""
-    page.eval(f"new Promise((ok) => setTimeout(ok, {ms}))")
+def rect(page, wid):
+    r = page.rect(f".win[data-win={wid}]")
+    return {k: round(r[k]) for k in ("x", "y", "w", "h")}
 
 
 CARD = {"title": "Dice", "blocks": [{"type": "button", "label": "Roll", "on_click": {"run": "echo rolled"}}]}

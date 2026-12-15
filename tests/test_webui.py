@@ -40,6 +40,8 @@ class FakeCockpit:
             fn(ev)
         return ev
 
+    _emit = emit      # (what the cockpit's own code calls)
+
     def subscribe(self, fn):
         self._subs.append(fn)
         return lambda: self._subs.remove(fn) if fn in self._subs else None
@@ -239,7 +241,7 @@ def test_the_new_desktop_is_served_from_its_folder_under_the_same_policy_plus_ow
 
 # ---- token, Host, Origin, body ---------------------------------------------------------------------------------------------
 def test_every_api_call_needs_the_token(ui):
-    for method, path in (("GET", "/api/state"), ("GET", "/api/events"), ("GET", "/api/complete?text=l"), ("POST", "/api/submit"),
+    for method, path in (("GET", "/api/state"), ("GET", "/api/events"), ("GET", "/api/complete?text=l"), ("GET", "/api/bar?text=l"), ("POST", "/api/submit"),
                          ("POST", "/api/cancel"), ("POST", "/api/pin"), ("POST", "/api/frame"), ("GET", "/api/stats")):
         for tok in (False, "wrong", ui.token[:-1], ui.token + "x"):
             st, _, body = req(ui, method, path, {} if method == "POST" else None, token=tok)
@@ -439,6 +441,7 @@ def test_the_other_endpoints_reach_the_cockpit(ui, fake):
     assert st == 200 and state["history"] == ["ls", "cat notes"] and state["pins"] == ["demo"] and state["telemetry"]["tok_s"] == 1.5
     assert state["scores"][0]["brain"] == "fake"
     assert req(ui, "GET", "/api/complete?text=cat%20l")[2] == {"candidates": ["ls", "list"]}
+    assert req(ui, "GET", "/api/bar?text=cat%20l")[2] == {}      # the bar is off in this cockpit
     assert post(ui, "cancel", {})[2] == {"cancelled": True}
     assert post(ui, "pin", {"ui": "u1", "name": "mine"})[2] == {"pins": ["demo"]}
     st, _, body = post(ui, "pin", {"ui": "u1", "name": "Bad Name!"})
@@ -629,3 +632,30 @@ def test_a_line_says_which_question_its_page_shows_and_a_window_which_it_answers
     for field in ("q", "window"):
         for bad in ("3", True, [3], {"n": 3}, 1.5):
             assert post(ui, "submit", {"line": ":approve", field: bad})[0] == 400
+
+
+def test_the_input_bar_answers_the_page_with_the_ghost_and_the_hint_of_the_text_and_nothing_when_it_is_off_or_gone_quiet(ui, fake, monkeypatch):
+    from tmk import bar
+
+    class FakeBar:      # answers the text it is asked, as `bar.Bar` does on its thread; "mute" gets no answer, "boom" turns the bar off
+        def __init__(self, cockpit, deliver):
+            self.deliver, self.stopped = deliver, threading.Event()
+
+        def offer(self, text):
+            if text == "boom":
+                self.deliver("input bar off for this session")
+            elif text != "mute":
+                threading.Thread(target=self.deliver, args=(bar.Offer(text, text + " notes", "cat: show a file"),)).start()
+
+        def stop(self):
+            self.stopped.set()
+    monkeypatch.setattr(bar, "Bar", FakeBar)
+    monkeypatch.setattr(ui.bar, "WAIT", 0.3)
+    fake.bar_on = True
+    assert req(ui, "GET", "/api/bar?text=cat")[2] == {"ghost": "cat notes", "hint": "cat: show a file"}
+    assert req(ui, "GET", "/api/bar?text=mute")[2] == {}      # no answer in time: nothing is offered
+    fake.bar_on = False
+    assert req(ui, "GET", "/api/bar?text=cat")[2] == {} and ui.bar.bar is None      # `:bar off`: the bar is closed
+    fake.bar_on = True
+    assert req(ui, "GET", "/api/bar?text=boom")[2] == {} and ui.bar.bar is False      # gone for the session
+    assert req(ui, "GET", "/api/bar?text=cat")[2] == {}
