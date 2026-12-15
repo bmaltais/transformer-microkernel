@@ -129,8 +129,7 @@ wait_input protocol and the `sanitize()` control-byte filter.
 - A compiled tool cannot damage the kernel: it stores with `tool.store8` / `tool.store`, which write inside its 128 KiB of tool RAM and
   nowhere else (it was `tmk_sb`/`tmk_sw`, kept for tools saved before).
 - The cockpit's engine runs a 200M token session (`--max-gen`; other users keep 50M); a build step has its own budget and a build that
-  does not fit in what is left of the session starts in a new one. Typed text (`write_file`, `persist`) stays at 1 KiB: a typed byte
-  costs about 1000 tokens.
+  does not fit in what is left of the session starts in a new one. Typed text stays short (a typed byte costs about 1000 tokens); the host's `put_file` writes up to 128 KiB straight into the files.
 - Proof: `tests/test_tc_tools.py` builds `topwords`, a UI card, a 491 line program and a tool that writes through wild pointers through
   `Runtime.build` on the real engine, and upgrades a state dir made by the old kernel (`tests/fixtures/old_state`).
 

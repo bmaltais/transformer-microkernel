@@ -62,12 +62,12 @@ class FakeRuntime:
     def details(self, path="."):
         return [{"name": n, "type": t, "size": s} for n, t, s in self.files]
 
-    def write_file(self, path, text, parents=False):
-        if len(text) > 1023 or not text.isascii():
-            raise ValueError("file too big or not ASCII")
+    def put_file(self, path, data, parents=False):
+        if len(data) > 131072 or any(b < 32 and b not in (9, 10) for b in data):
+            raise ValueError("file too big or has control bytes")
         if self.on_write:
             self.on_write(path)
-        self.written[path] = text
+        self.written[path] = data.decode()
         self.parents[path] = parents
 
     def folders(self):
@@ -814,7 +814,7 @@ def test_curl_shows_text_saves_with_o_and_refuses_binary(make):
     assert ck.submit("curl -s -o page.txt http://example.com/a")["ok"] and rt.written == {"page.txt": "hello world"}
     net.resp = Resp(type="image/png", body=b"\x89PNG")
     assert not ck.submit("curl http://example.com/i.png")["ok"] and "only text" in texts(ck, "error")[-1]
-    net.resp = Resp(body=b"x" * 2000)
+    net.resp = Resp(body=b"x" * 200_000)
     assert not ck.submit("curl -o big.txt http://example.com/b")["ok"] and "cannot save big.txt" in texts(ck, "error")[-1]
     assert not ck.submit("curl")["ok"] and "no URL" in texts(ck, "error")[-1]
     assert not ck.submit("curl -X POST http://a")["ok"] and "not supported" in texts(ck, "error")[-1]
@@ -912,12 +912,12 @@ def test_persist_also_writes_the_note_into_the_kernels_files_with_its_folders(ma
     assert ck.store.get("/notes/hello.txt") == b"<h1>Hello, world!</h1>" and texts(ck) == ["saved /notes/hello.txt"]
 
 
-def test_a_note_the_kernel_cannot_hold_stays_a_note_and_the_brain_and_user_are_told(make):
-    brain = FakeBrain("b", [reply({"kind": "persist", "path": "/memory/long.txt", "text": "x" * 2000}, {"kind": "run", "cmd": "pwd"})])
+def test_a_note_with_a_control_character_stays_a_note_and_the_brain_and_user_are_told(make):
+    brain = FakeBrain("b", [reply({"kind": "persist", "path": "/memory/long.txt", "text": "x" * 2000 + "\x1b"}, {"kind": "run", "cmd": "pwd"})])
     ck, rt = make(brain)
     assert ck.submit("remember this")["ok"]
-    assert ck.store.get("/memory/long.txt") == b"x" * 2000 and rt.written == {}
-    assert "not in the kernel's files" in texts(ck)[0] and "file too big" in texts(ck)[0]
+    assert ck.store.get("/memory/long.txt") == b"x" * 2000 + b"\x1b" and rt.written == {}
+    assert "not in the kernel's files" in texts(ck)[0] and "control bytes" in texts(ck)[0]
 
 
 # ---- Issue #21 ------------------------------------------------------------------------------------------------------------
@@ -1005,7 +1005,7 @@ def test_english_request_builds_a_tool_runs_it_and_it_survives_a_restart(tmp_pat
         return C.Cockpit(rt_mod.Runtime(state), FakeRouter([brain]), store)
     ck = open_()
     try:
-        ck.runtime.write_file("/f", "a\nb\nc\n")
+        ck.runtime.put_file("/f", b"a\nb\nc\n")
         assert ck.submit("make me a tool that counts the lines of a file and run it on /f")["ok"]
         assert "3 lines" in texts(ck)[-1]
     finally:

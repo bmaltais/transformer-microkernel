@@ -372,7 +372,7 @@ The live weights, on the state dir of Milestone 2.
 Runtime(state_dir, threads=1, turn_max_tokens=35_000_000, turn_timeout_ms=0)
 .run(cmd) -> dict                     # {"text", "tokens", "seconds", "missing": [names], "aborted": str | None}
 .details(path=".") -> list[dict]      # [{"name", "type": "dir"|"file", "size"}] from the kernel's own ls + stat
-.write_file(path, text)               # ramfs, through echo lines (about 1000 tokens a byte); ValueError over 1023 bytes or not printable ASCII
+.put_file(path, data, parents=False)  # bytes straight into the files (no kernel line, no tokens) under the session's scopes, write-ahead as a `put` row; ValueError over FILE_MAX (128 KiB), on a control byte, or when the policy refuses
 .build(name, source, usage="", by="user", tag=None) -> dict          # tc -> tas -> verifier -> dry run -> POST -> live splice: {"ok", "stage": "name"|"write"|"tc"|"tas"|"post"|"done", "error", "post", "aborted"}
 .edit_tools(edits, by="user", reason=None) -> dict   # ("remove", name), ("rename", old, new), ("build", name, source[, usage[, tag]]) in order, one swap_tools: same result shape as build(), stage "plan"|"swap" too
 .swap_tools(entries, by="host", reason=None) -> dict          # the whole journal replaced at once, checked cold, rolled back on any failure: {"ok", "error", "post", "seconds"}
@@ -388,12 +388,12 @@ Runtime(state_dir, threads=1, turn_max_tokens=35_000_000, turn_timeout_ms=0)
 .layers() -> list[dict]               # the Base ROM and every *.tmk of the state dir; type from the 64-byte header
 .close()
 ```
-- A cancelled turn reports `aborted: "cancelled"` (`run`, `build`, `edit_tools`) or raises (`details`). `write_file` cannot be cancelled: its lines
-  run to the end, so a cancel never leaves half a file. A missing path raises `FileNotFoundError`; a state dir in use raises
+- A cancelled turn reports `aborted: "cancelled"` (`run`, `build`, `edit_tools`) or raises (`details`). `put_file` cannot be cancelled: it is one write that
+  is done or refused, never half a file. A missing path raises `FileNotFoundError`; a state dir in use raises
   `StateLocked`; a line over 511 bytes raises `ValueError`.
 - **One way in.** Opening, refreshing a long session and replacing a dead engine are the same step: boot, load `user-fs.tmk` into the VFS,
   re-run the pending lines. A refresh syncs first.
-- **Nothing is lost between syncs.** Every state-changing line goes to `<state>/pending.json` before its answer is shown. The file
+- **Nothing is lost between syncs.** Every state-changing line goes to `<state>/pending.json` before its answer is shown. So does every `put_file`, as a `put` row (the path, its bytes in base64 and the scopes, in the order of the lines); the next open writes it again. The file
   carries the tag of the saved files it ran on (`UserFS.tag`), so after a kill in the middle of a sync the lines are dropped
   instead of run twice. Lines that stop the engine are set aside in `pending.json.failed`, and so are lines dropped because a damaged
   `user-fs.tmk` was replaced by an older slot (a second one gets a unique name; nothing is overwritten). The tag is read from the

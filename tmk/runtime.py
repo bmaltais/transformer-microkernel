@@ -50,14 +50,12 @@ from .userfs import (
     StateDir,
     check_tool,
     lock_state,
-    quote,
     refresh_code_dir,
 )
-from .vfs import DIR, E_POLICY, VFSError
+from .vfs import DIR, E_DAMAGED, E_FULL, E_POLICY, VFSError
 
 # kernel limits (kernel/microkernel.c): FCAP 131072 (what tc and tas read), ARGCAP 512 (one input line, 511 bytes usable), NAMELEN 16 (a tool name)
 LINE_MAX, FILE_MAX, NAME_MAX = 511, FCAP, 15
-TYPED_MAX = 1024   # text typed as echo lines costs about 1000 tokens a byte; a bigger file goes in through the host (Runtime.build)
 # The Runtime's engine ends a session at ENGINE_MAX_GEN generated tokens (--max-gen; other users of LiveShell keep the engine's 50M).
 # Why 200M: the largest program tc can compile needs about 100M tokens for tc and tas, in one session. The compiled circuit
 # keeps its state in int64 arithmetic and the token positions are ints, and the memory is lazy at about 6 MB per million tokens
@@ -67,7 +65,7 @@ TYPED_MAX = 1024   # text typed as echo lines costs about 1000 tokens a byte; a 
 #   HARD_TOKENS     one user command may use this much (a loop that never ends is cut here, rolled back)
 #   BUILD_TURN_TOKENS  the tc turn and the tas turn of a build may use this much each (measured below)
 # Memory is about 6 MB per million tokens on the compiled circuit (550 MB on the generic engine, --no-fused, which is never used here).
-# Pending lines that cost more than PENDING_SYNC_TOKENS are synced.
+# Pending lines that cost more than PENDING_SYNC_TOKENS are synced (a put_file counts a token a byte).
 ENGINE_MAX_GEN = 200_000_000
 SESSION_TOKENS = ENGINE_MAX_GEN - 1_000_000
 REFRESH_TOKENS, HARD_TOKENS, PENDING_SYNC_TOKENS = 15_000_000, 35_000_000, 3_000_000
@@ -77,8 +75,7 @@ BUILD_TURN_TOKENS = 150_000_000
 # What stops a bigger program is tc's output (128 KiB of assembly, "program too big"), at about 100M; the rest of a longer source can only be
 # comments and blanks, so an estimate stops growing at BUILD_MAX_TOKENS. Each step may use up to BUILD_TURN_TOKENS. The dry run of the new
 # tool has its own 30M.
-# One echo line (the typed fallback) costs ~25k + ~1k per char.
-BUILD_FIXED_TOKENS, BUILD_LINE_TOKENS, BUILD_BYTE_TOKENS, BUILD_MAX_TOKENS = 1_000_000, 90_000, 4_200, 150_000_000
+BUILD_FIXED_TOKENS, BUILD_BYTE_TOKENS, BUILD_MAX_TOKENS = 1_000_000, 4_200, 150_000_000
 assert REFRESH_TOKENS + HARD_TOKENS < SESSION_TOKENS and max(BUILD_TURN_TOKENS, BUILD_MAX_TOKENS) < SESSION_TOKENS
 MAX_SCAN_DIRS = 64                                        # the completion cache lists at most this many folders
 SCRATCH_C, SCRATCH_S = "/tmp/_b.c", "/tmp/_b.s"
@@ -136,24 +133,6 @@ def check_text(path, text, cap=FILE_MAX):
     if size > cap:
         raise ValueError(f"{size} bytes do not fit: {cap} bytes at most")
     return lines
-
-
-def write_cmds(path, text):
-    """Kernel lines that write `text` into `path`: echo per text line (`>` first, `>>` after), packed with `;` into as few
-    input lines as fit. The kernel's echo always adds a newline and cannot be given less, so a long text line cannot be split:
-    ValueError says what does not fit."""
-    lines = check_text(path, text, TYPED_MAX)
-    segs = [f'echo {quote(ln)} {">" if i == 0 else ">>"} {path}' for i, ln in enumerate(lines)]
-    out = []
-    for i, s in enumerate(segs):
-        if len(s) > LINE_MAX:
-            raise ValueError(f"line {i + 1} is {len(lines[i])} bytes: the kernel reads {LINE_MAX} bytes per input line and "
-                             "echo always adds a newline, so a longer line cannot be split; shorten it")
-        if out and len(out[-1]) + 1 + len(s) <= LINE_MAX:
-            out[-1] += ";" + s
-        else:
-            out.append(s)
-    return out
 
 
 def _abort_text(reason, stage, limit):
@@ -225,7 +204,7 @@ class Runtime:
         self.threads = threads
         # turn limits are always armed: only an armed turn has a snapshot to roll back, so only it can be cancelled
         self.turn_max, self.turn_ms = (turn_max_tokens, turn_timeout_ms) if (turn_max_tokens or turn_timeout_ms) else (HARD_TOKENS, 0)
-        self._lock = threading.Lock()       # one run / build / details / write_file at a time
+        self._lock = threading.Lock()       # one run / build / details / put_file at a time
         self._st = threading.Lock()         # tiny: what paths() / stats() / cancel() read, never held across the engine
         self._busy = None                   # name of the running operation
         self._op_id = 0
@@ -325,13 +304,16 @@ class Runtime:
             for ln in lines:
                 try:
                     with sh.vfs.scoped(*(ln.scopes or sh.scopes())):   # under the scopes it first ran under
-                        self._pend_tokens += self._raw(sh, ln)["generated_tokens"]
+                        if ln.data is None:
+                            self._pend_tokens += self._raw(sh, ln)["generated_tokens"]
+                        else:
+                            sh.vfs.write_file(str(ln), ln.data)     # a put_file: no kernel line, no tokens
                 except Aborted:
                     lost += 1
-                except (RuntimeError, OSError, EOFError):   # the engine died on it: it would at every start
+                except (RuntimeError, OSError, EOFError, VFSError):   # the engine died on it, or a file would not be written again: it would at every start
                     sh.kill()
                     kept = self.pending.set_aside()
-                    self._note(f"re-running the unsaved commands of the last session stopped the engine: they are in "
+                    self._note(f"re-running the unsaved commands of the last session failed or stopped the engine: they are in "
                                f"{kept}, and the session starts from the saved files")
                     return self._open()
         self._npend = len(lines) - lost
@@ -620,38 +602,37 @@ class Runtime:
         if self._pend_tokens > PENDING_SYNC_TOKENS:
             self._sync()
 
-    def write_file(self, path, text, parents=False):
-        """Write text into a file (through echo lines, so the pending lines and the saved files have it: a write straight into the VFS would
-        need its own kind of pending line to be replayed, and would skip the scopes and the labels the lines pass through).
-        parents=True first makes the folders of an absolute path that are missing (the kernel's mkdir takes one level at a time).
-        ValueError when the kernel cannot hold it or refuses it."""
-        cmds = write_cmds(path, text)
-        folders = [path.rsplit("/", i)[0] for i in range(path.count("/") - 1, 0, -1)] if parents and path.startswith("/") else []
-        with self._op("write_file"):
-            self._refresh((len(cmds) + len(folders)) * BUILD_LINE_TOKENS)
-            with self._st:
-                known = set(self._dirs)
-            for d in folders:
-                if d in known:
-                    continue
-                self.shell.turn_max_tokens = self._budget()
-                step = self.shell.run(f"mkdir {quote(d)}")
-                if step.get("aborted"):
-                    raise Aborted(step["aborted"])
-                if strip_echo(step["stdout"]).strip():   # it exists already (the cached listing can be short) or cannot be made
-                    continue
-                self._remember(f"mkdir {quote(d)}", step["generated_tokens"])
-            for c in cmds:   # not cancellable: a cancel between the lines would leave half a file
-                self.shell.turn_max_tokens = self._budget()
-                step = self.shell.run(c)
-                if step.get("aborted"):
-                    raise Aborted(step["aborted"])
-                self._remember(c, step["generated_tokens"])
-                err = strip_echo(step["stdout"]).strip()
-                if err:
-                    raise ValueError(err)
-            self._ctx = step["context_tokens"]
-            self._rescan()
+    def put_file(self, path, data: bytes, parents=False, watch=None):
+        """Write `data` into the file `path` straight into the files (the host's files service: no kernel line, so no tokens, and any size up to
+        FILE_MAX). It passes what a line's writes pass: the session's scopes and `watch` (see `run`), whose refusal leaves nothing changed. The bytes
+        are write-ahead like a line (a `put` row of the pending file, run again by the next open in its order), so a kill loses nothing. A file may
+        hold any bytes but the control ones the kernel drops (all but tab and newline below 32). parents=True first makes the folders that are missing.
+        ValueError when the file cannot be written."""
+        check_path(path)
+        if len(data) > FILE_MAX:
+            raise ValueError(f"{len(data)} bytes do not fit: {FILE_MAX} bytes at most")
+        with self._op("put_file"):
+            self._refresh()
+            sh = self.shell.sh
+            vfs, path = sh.vfs, P.norm(path, self.cwd())    # the host's calls start at the root; a line's names start at the working folder
+            new = not vfs.exists(path)
+            if new and not parents and not vfs.exists(path.rpartition("/")[0] or "/"):
+                raise ValueError(f"cannot write {path}: the folder does not exist")
+            vfs.begin()     # a new turn: `watch` hears of each path again, and a refusal below takes back what was made
+            try:
+                with watch.hooked(vfs) if watch else contextlib.nullcontext():
+                    vfs.write_file(path, data)
+                self.pending.put(self._tag, path, data, sh.scopes(), self.shell.base_abi.hex())
+            except (VFSError, OSError) as e:
+                vfs.rollback()
+                if not isinstance(e, VFSError):
+                    raise     # the pending file could not be written: nothing was kept
+                why = {E_POLICY: "denied by policy", E_FULL: "no room left", E_DAMAGED: "the file is damaged"}.get(e.code, "it is a folder, its folder is a file, or the name or bytes are not allowed (control characters other than tab and newline)")
+                raise ValueError(f"cannot write {path}: {why}") from None
+            self._npend += 1
+            self._pend_tokens += len(data)     # a pending byte weighs a token against PENDING_SYNC_TOKENS: the pending file stays small
+            if new:
+                self._rescan()     # a file that was there changes no name
             self._sync_if_costly()
 
     def build(self, name, source, usage="", by="user", tag=None):
