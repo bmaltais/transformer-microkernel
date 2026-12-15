@@ -317,8 +317,7 @@ class Gate:
             elif k == "ui":
                 need = ["show"]
             elif k in UI_KINDS:
-                if (k in ("app", "desk") and trust < Trust.MODEL
-                        and self.vault.hard_leaks(json.dumps(a.get("def", a.get("set"))))):     # the user's own turn may keep one (ui.tmk is 0600): a page may not
+                if k == "app" and trust < Trust.MODEL and self.vault.hard_leaks(json.dumps(a.get("def", a.get("set")))):     # the user's own turn may keep one (ui.tmk is 0600): a page may not
                     raise P.Denied("web text shaped this turn and it holds a credential (a vendor key, a PEM block, a secret environment value), which it must not copy into a layer; nothing was changed")
                 need = ["show" if k == "open_app" else "ui"]      # (an installed app that opens changes nothing)
             elif k == "remember" and trust < Trust.MODEL:       # it cannot be held: the quote rule needs the line of this turn
@@ -549,8 +548,6 @@ class Gate:
         if action.kind == "use":
             do = a["do"]      # (any JSON value: `Cockpit._do_use` refuses a bad one when it runs)
             return f"click, type and resize in the window of the app {_show(a['name'])}:\n{_show(chr(10).join(do) if isinstance(do, list) and all(isinstance(x, str) for x in do) else json.dumps(do), _TEXT)}"
-        if action.kind == "desk":
-            return f"change the desk (keys, layout, start) with:\n{_show(json.dumps(a['set'], indent=1, ensure_ascii=False), _TEXT)}"
         return f"{action.kind}: {_show(a.get('payload', {}).get('title', '') if action.kind == 'ui' else a.get('text', ''))}"
 
     @staticmethod
@@ -564,8 +561,6 @@ class Gate:
         if action.kind == "app":
             return (f"make or replace the app {_show(a['name'])}, {len(json.dumps(a['def']))} characters of definition" if "def" in a else
                     clip(f"change the app {_show(a['name'])} with {_show(json.dumps(a['set'], ensure_ascii=False))}", 700))
-        if action.kind == "desk":
-            return clip(f"change the desk with {_show(json.dumps(a['set'], ensure_ascii=False))}", 700)
         return clip(Gate.describe(action, tools).partition("\n")[0], 700)
 
     @staticmethod

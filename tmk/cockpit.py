@@ -307,8 +307,7 @@ APP_ACTIONS = """ {"kind":"app","name":"tally","def":{...}}                  mak
  {"kind":"use","name":"tally","do":["[Pause] wait 1 | ~ paused","{size 40x20} | fits"]}   work an open app window (or open it): [Label] presses a button, (Label=v) fills a field (labels, not HTML names), [Add #2] or (Add #2=v) is the 2nd of that label, {click ID} is for table rows only; key {size WxH} wait S | text, ~ part, ! run CMD, fits. No | shows changes. A wrong line asks again: no "more". What it would run, ask or open is named only
  {"kind":"remove_app","name":"tally"}                        remove an app, with its keys
  {"kind":"open_app","name":"tally"}                          open an app that is installed
- {"kind":"desk","set":{"keys":{"f6":"app:tally"}}}           change the function keys (f2 to f9 and meta: app:NAME, pin:NAME, none; null puts one back), the layout or what opens at start
- {"kind":"run","cmd":"echo dark > /etc/style/theme"}         look and keys are files (ls /etc/style /etc/keys): own request only
+ {"kind":"run","cmd":"echo dark > /etc/style/theme"}         look and keys are files (ls /etc/style /etc/keys; a key says app:NAME, pin:NAME or none, rm puts the default back): own request only
  {"kind":"persist","path":"/components/switch/element.css","text":"..."}   write a whole file of the OS (a line holds 511 bytes): an element /components/NAME/{element.md,element.css,element.js} (every app face uses them), a skill /skills/NAME/skill.md, an app /sys/ui/NAME/definition. cat it first. Not from a mini-app or a web page's button
 """
 
@@ -2825,9 +2824,6 @@ class Cockpit:
             return desk.front(name, since) if was or focus else None      # (the id of a new window is no text to add)
         return self._ui_change(f"app {name} opened", go, "open_app")
 
-    def _do_desk(self, **a):
-        return self._ui_change("desk changed", lambda: self._desk().configure(a["set"], self._by()), "desk")
-
     def _do_persist(self, path, text):
         try:
             check_path(path)
@@ -3268,7 +3264,8 @@ class Cockpit:
 
     def _m_layout(self, args):
         what = self._one(args, ":layout desktop|split")
-        self._desk().configure({"layout": {"web": what}}, "user")
+        self._desk().ui.configure({"layout": {"web": what}}, "user")
+        self._desk().sync()
         self._say_out(f"the page lays out as {what} (the terminal always shows the windows over the main area)", ":layout")
 
     def _m_undo_ui(self, args):

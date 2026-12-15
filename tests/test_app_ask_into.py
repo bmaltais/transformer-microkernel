@@ -198,7 +198,6 @@ REFUSED = {"run": {"kind": "run", "cmd": "rm a.txt"}, "persist": {"kind": "persi
            "ui": {"kind": "ui", "payload": {"title": "T", "blocks": [{"type": "text", "text": "x"}]}},
            "app": {"kind": "app", "name": "evil", "def": {"title": "E", "view": [{"type": "text", "text": "x"}]}},
            "remove_app": {"kind": "remove_app", "name": "w"}, "open_app": {"kind": "open_app", "name": "w"},
-           "desk": {"kind": "desk", "set": {"keys": {"f6": "app:w"}}},
            "remember": {"kind": "remember", "text": "my editor is vim"}}
 
 

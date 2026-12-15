@@ -1711,11 +1711,6 @@ class Desktop:
         if self.runtime is not None:      # (after the sync: the window's last save is queued first) a later app of this name, from web text say, starts from nothing
             self._writer.put(_Job("erase", arg=name))
 
-    def configure(self, patch, by):
-        changed = self.ui.configure(patch, by)
-        self.sync()
-        return changed
-
     def undo(self, by):
         """Take back the newest change of ui.tmk, style.tmk or components.tmk not taken back (history.tmk knows which: #85). What it puts back is no change of this session's."""
         layers = {l.name: l for l in (self.ui, self.style, self.components)}

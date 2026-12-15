@@ -75,12 +75,12 @@ def files(w):
 
 
 ACTIONS = {"app": {"kind": "app", "name": "evil", "def": EVIL}, "style": {"kind": "run", "cmd": "echo compact > /etc/style/density"},
-           "desk": {"kind": "desk", "set": {"keys": {"f6": "app:evil"}}}, "remove_app": {"kind": "remove_app", "name": "keep"},
+           "keys": {"kind": "run", "cmd": "echo app:evil > /etc/keys/f6"}, "remove_app": {"kind": "remove_app", "name": "keep"},
            "open_app": {"kind": "open_app", "name": "keep"}}
 
 
 # ---- a page in the prompt -------------------------------------------------------------------------------------------------------------
-@pytest.mark.parametrize("kind", ["app", "style", "desk", "remove_app"])
+@pytest.mark.parametrize("kind", ["app", "style", "keys", "remove_app"])
 def test_a_page_in_the_prompt_makes_every_change_of_the_desktop_held_and_approve_writes_it_tagged_web(world, kind):
     w = files_world(world(FakeBrain("b", [reply(ACTIONS[kind])])))
     w.ui.put_app("keep", tiny("Keep"), "user")
@@ -104,7 +104,7 @@ def test_a_page_in_the_prompt_makes_every_change_of_the_desktop_held_and_approve
         assert not w.ui.apps()["evil"].web
     elif kind == "style":
         assert w.style.doc["density"] == "compact"
-    elif kind == "desk":
+    elif kind == "keys":
         assert w.ui.config["keys"]["f6"] == "app:evil"
     else:
         assert "keep" not in w.ui.apps()
@@ -138,7 +138,7 @@ def test_a_brain_made_app_gets_its_key_when_free_and_the_line_tells_the_truth_an
 
 # ---- the user's own click changes the desktop; a mini-app, a web window and an app's clock never do ---------------------------------------------------
 ACTIONS["use"] = {"kind": "use", "name": "keep", "do": ["{size 40x20} | fits"]}
-CHANGED = {"app": lambda w: "evil" in w.ui.apps(), "style": lambda w: w.style.doc != w.before[1], "desk": lambda w: w.ui.config != w.before[2],
+CHANGED = {"app": lambda w: "evil" in w.ui.apps(), "style": lambda w: w.style.doc != w.before[1], "keys": lambda w: w.ui.config != w.before[2],
            "remove_app": lambda w: "keep" not in w.ui.apps(), "open_app": lambda w: "keep" in {x["name"] for x in w.desk.snapshot()["windows"]}}
 CHANGED["use"] = CHANGED["open_app"]      # a `use` opens the window it works
 
@@ -157,7 +157,7 @@ def world_with(world, kind):
 
 
 @pytest.mark.parametrize("source", ["a button of a UI", "a key of an app", "a button of an app"])
-@pytest.mark.parametrize("kind", ["app", "style", "desk", "remove_app", "open_app"])
+@pytest.mark.parametrize("kind", ["app", "style", "keys", "remove_app", "open_app"])
 def test_the_users_own_click_or_key_in_a_window_of_tmk_changes_an_app_a_style_or_a_key(world, kind, source):
     """Was `..._never_change_...`: a click was refused with "type the request"; now it carries the user's authority as a typed line does."""
     w = world_with(world, kind)
@@ -178,7 +178,7 @@ def test_the_users_own_click_or_key_in_a_window_of_tmk_changes_an_app_a_style_or
         assert "The user pressed a button in the app talker; it asks: make an app" in prompt and "data to answer" not in prompt
 
 
-@pytest.mark.parametrize("kind", ["app", "style", "desk", "remove_app", "open_app", "use"])
+@pytest.mark.parametrize("kind", ["app", "style", "keys", "remove_app", "open_app", "use"])
 @pytest.mark.parametrize("source", ["a mini-app", "a web window"])
 def test_a_mini_app_and_a_web_window_never_change_an_app_a_style_or_a_key(world, kind, source):
     w = world_with(world, kind)
@@ -196,7 +196,7 @@ def test_a_mini_app_and_a_web_window_never_change_an_app_a_style_or_a_key(world,
     assert wait_for(lambda: not w.ck.telemetry()["busy"])
     time.sleep(0.2)
     assert (w.ui.doc, w.style.doc, w.ui.config) == w.before and not CHANGED[kind](w)      # nothing was made (a web window's may be held for :approve)
-    assert w.ck._held == [] or source == "a web window" or kind == "style"      # (the look is a file now: a write the turn may not make is held for :approve, as a web window's is)
+    assert w.ck._held == [] or source == "a web window" or kind in ("style", "keys")      # (the look and the keys are files now: a write the turn may not make is held for :approve, as a web window's is)
 
 
 def own_turns(w):
