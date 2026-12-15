@@ -206,12 +206,20 @@ class ComponentLayer(LiveLayer):
         super().__init__(state, base_abi, NAME, "components", {"elements": {}, "off": []}, self._check_whole, SUMMARY, _capabilities)
 
     def _check_whole(self, doc):
-        """The document is valid and, with the elements that ship, within the totals: a file that was edited by hand cannot go past them (it is set aside as a bad file), nor can a change."""
+        """The document is valid and its own elements are within the totals: all a file is held to when it is read, so a file of the user's stays good
+        when a later tmk ships more or bigger elements. A file edited by hand past them is set aside as a bad file."""
         _check(doc)
-        every = self._effective(doc)
-        if len(every) > MAX_ELEMENTS:
+        self._check_totals({n: Element(n, e["use"], e["css"], e.get("js"), e.get("example"), True, n not in doc["off"], e["by"]) for n, e in doc["elements"].items()})
+
+    def _check_change(self, old, new, proven=False):
+        """A change must also stay within the totals with the elements that ship."""
+        self._check_totals(self._effective(new))
+
+    @staticmethod
+    def _check_totals(elements):
+        if len(elements) > MAX_ELEMENTS:
             raise ValueError(f"there can be at most {MAX_ELEMENTS} elements")
-        if sum(len(e.css) + len(e.js or "") for e in every.values() if e.on) > ALL_MAX:
+        if sum(len(e.css) + len(e.js or "") for e in elements.values() if e.on) > ALL_MAX:
             raise ValueError(f"the elements that are on are at most {ALL_MAX // 1024} KB of CSS and JS in all")
 
     def _effective(self, doc):

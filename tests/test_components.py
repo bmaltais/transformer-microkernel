@@ -160,13 +160,22 @@ def test_the_sizes_are_capped_in_all_and_in_number(layer, tmp_path):
         many.change(lambda doc: doc["off"].extend(["a", "a"]), "user", "x")
 
 
-def test_a_file_that_is_past_the_totals_with_what_ships_is_set_aside_like_any_bad_file_and_what_ships_is_within_them(tmp_path):
+def test_a_file_is_read_against_its_own_elements_alone_and_a_change_against_them_with_what_ships(tmp_path, monkeypatch):
     assert len(C.shipped()) < C.MAX_ELEMENTS and sum(len(e.css) + len(e.js or "") for e in C.shipped().values()) <= C.ALL_MAX - 3 * 16 * 1024      # room is left for the user's own
-    for n, own_elements in (("size", {f"e{i}": own(css="a{b:c}" * 2400) for i in range(6)}), ("count", {f"e{i}": own() for i in range(C.MAX_ELEMENTS)})):
-        state = UF.StateDir(str(tmp_path / n))      # a file the checks let in when nothing ships (a hand edit, or a build that ships less), read where the elements ship
+    big, full = {f"e{i}": own(css="a{b:c}" * 2400) for i in range(6)}, {f"e{i}": own() for i in range(C.MAX_ELEMENTS)}
+    for n, own_elements in (("size", big), ("count", full)):      # past the totals only with what ships: a later tmk may ship more, and the user's file stays good
+        state = UF.StateDir(str(tmp_path / n))
         C.ComponentLayer(state, H, str(tmp_path / "none")).change(lambda doc, e=own_elements: doc["elements"].update(e), "user", "x")
         again = C.ComponentLayer(state, H)
-        assert again.doc["elements"] == {} and set(again.elements()) == set(C.shipped()) and "rejected" in again.note, n      # not used: set aside, as a bad file is
+        assert set(again.doc["elements"]) == set(own_elements) and set(again.elements()) == set(C.shipped()) | set(own_elements) and not again.note, n
+    with monkeypatch.context() as m:      # a file that is past the totals by itself (a hand edit) is set aside, as a bad file is
+        m.setattr(C, "ALL_MAX", 10**6), m.setattr(C, "MAX_ELEMENTS", 100)
+        for n, own_elements in (("size2", {f"e{i}": own(css="a{b:c}" * 2400) for i in range(8)}), ("count2", {f"e{i}": own() for i in range(49)})):
+            state = UF.StateDir(str(tmp_path / n))
+            C.ComponentLayer(state, H, str(tmp_path / "none")).change(lambda doc, e=own_elements: doc["elements"].update(e), "user", "x")
+    for n in ("size2", "count2"):
+        again = C.ComponentLayer(UF.StateDir(str(tmp_path / n)), H)
+        assert again.doc["elements"] == {} and set(again.elements()) == set(C.shipped()) and "rejected" in again.note, n
 
 
 def test_a_refused_use_says_the_limit_and_the_length_and_is_not_cut(layer):
