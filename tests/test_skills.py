@@ -2,7 +2,6 @@
 A scratch state dir per test; the real kernel only for the files."""
 import os
 import pathlib
-import re
 import sys
 
 import pytest
@@ -13,8 +12,8 @@ from test_cockpit import FakeBrain, reply
 from test_desktop import World
 
 from tmk import components as complib
-from tmk import introspect, uifiles
 from tmk import skills as S
+from tmk import uifiles
 from tmk import userfs as UF
 from tmk.runtime import Runtime
 from tmk.security import Trust

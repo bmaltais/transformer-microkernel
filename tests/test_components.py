@@ -1,10 +1,8 @@
 """components.tmk (tmk/components.py): the layer, the elements that ship, the checks, the small edits, the files of /components, the `component` action and the
 `:component` lines, the skill's list. A scratch state dir per test; the faces in a browser are in tests/test_desk_page.py."""
 
-import json
 import os
 import pathlib
-import re
 import sys
 
 import pytest
@@ -12,15 +10,13 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from test_cockpit import FakeBrain, reply
-from test_desktop import World, tiny
+from test_desktop import World
 from test_skills import GUI
 
 from tmk import components as C
-from tmk import introspect, uifiles
 from tmk import skills as S
+from tmk import uifiles
 from tmk import userfs as UF
-from tmk.actions import ActionError, parse_reply
-from tmk.gate import Gate
 from tmk.runtime import Runtime
 from tmk.security import Trust
 
