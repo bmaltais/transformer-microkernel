@@ -95,8 +95,7 @@ function follow(force = false) {
 	const id = wm.focused(), root = id === CONSOLE ? consoleEl : id ? views.get(id.slice(4))?.el : undefined, at = document.activeElement;
 	if (!root || root.contains(at)) return;
 	if (!force && ((at && at !== document.body && !at.closest(".tmk-host, #dock, .wm-win")) || getSelection()?.toString())) return;
-	const face = id === CONSOLE ? null : root.querySelector<HTMLElement>("iframe.face");      // a face has the keys in its own frame
-	(id === CONSOLE ? input : face ?? root).focus({ preventScroll: true });
+	(id === CONSOLE ? input : root).focus({ preventScroll: true });      // (a face's window, not its frame: a person's click in the frame gives that, and the page takes a face's act only from there; the keys of the app reach it by the handler below)
 }
 document.addEventListener("pointerup", () => setTimeout(() => follow(), 0), true);
 

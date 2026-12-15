@@ -506,10 +506,12 @@ def test_a_face_with_no_person_cannot_call_press_a_key_or_send_a_shortcut_even_a
     n = lambda: w.win(wid)["frame"]["face"]["state"]["n"]
     page.pump(1.0)
     assert n() == 0 and page.eval("window.__keys") == 0      # a timer has no activation
-    page.click_on(f"#win-tmk-{wid} .wm-name")      # a click on the title bar gives the page an activation and the frame the focus (`follow`), but it is not a click in the frame
-    page.wait("document.activeElement && document.activeElement.matches('iframe.face')", what="the focus in the frame")
+    page.click_on(f"#win-tmk-{wid} .wm-name")      # a click on the title bar gives the page an activation and the window the focus (`follow`), but not the frame: it is not a click in the frame
+    page.wait("document.activeElement && document.activeElement.classList.contains('tmk-app')", what="the focus in the window")
+    in_face(page, "window.forger = setInterval(() => parent.postMessage({tmk: 'gesture'}, '*'), 50)")      # a forged gesture is no use while the frame has not the focus
     page.pump(1.0)
-    assert n() == 0 and page.eval("window.__keys") == 0
+    assert n() == 0 and page.eval("window.__keys") == 0 and not page.eval("document.activeElement.matches('iframe.face')")
+    in_face(page, "clearInterval(window.forger)")      # (once a person has the frame focused, a forger can act: AGENTS.md rule 16)
     face_click(page, "#twice")      # a click in the frame: one call runs, though its handler asks twice
     until(page, "the call", lambda: n() >= 1)
     page.pump(0.5)
@@ -554,6 +556,55 @@ def test_a_face_that_failed_to_load_is_loaded_again_with_the_next_frame(live, fa
     assert page.eval("!document.querySelector('.tmk-app iframe.face[src]')")      # the first load failed: no page yet
     until(page, "the face to load after the first try failed", lambda: w.tick() and page.eval("!!document.querySelector('.tmk-app iframe.face[src]')"))      # (a tick is a new frame)
     until(page, "the state in the face", lambda: (in_face(page, "document.getElementById('h').textContent") or "").startswith("t="))
+
+
+PRESS = {"title": "Press", "state": {"s": ""}, "keys": {"7": ["add", "7"]}, "on": {"add": {"args": ["c"], "do": [{"set": {"s": "=s + c"}}]}}, "face": "<h1>press</h1>"}
+
+
+def test_a_key_of_a_face_app_reaches_it_with_the_focus_on_the_window_and_a_click_in_the_frame_gives_the_frame_the_focus(live, face_page):
+    page = face_page
+    w, ui = live
+    w.ui.put_app("press", PRESS, "user")
+    wid = opened(page, w, ui, "press")
+    page.wait("document.querySelector('.tmk-app iframe.face[src]')", what="the face's frame")
+    page.click_on(f"#win-tmk-{wid} .wm-name")
+    page.wait("document.activeElement && document.activeElement.classList.contains('tmk-app')", what="the focus in the window")
+    page.key("7")      # the page's own handler (the overlay's) sends the keys the app maps
+    until(page, "the key in the app", lambda: w.win(wid)["frame"]["face"]["state"]["s"] == "7")
+    until(page, "the frame", lambda: in_face(page, "document.body.textContent") == "press")
+    face_click(page, "h1")      # a person's click in the frame gives it the focus, and the keys
+    page.wait("document.activeElement.matches('iframe.face')", what="the focus in the frame")
+    page.key("7")
+    until(page, "the key from the frame", lambda: w.win(wid)["frame"]["face"]["state"]["s"] == "77")
+
+
+EARLY = {"title": "Early", "state": {"note": ""}, "face": "<h1 id=h></h1><script>tmk.on(s=>{h.textContent='note='+s.note});tmk.set({note:'early'})</script>"}      # a set at load, before `ready`
+
+
+def test_a_set_made_as_the_face_loads_is_kept(live, face_page):
+    page = face_page
+    w, ui = live
+    w.ui.put_app("early", EARLY, "user")
+    wid = opened(page, w, ui, "early")
+    until(page, "the set stored", lambda: w.win(wid)["frame"]["face"]["state"]["note"] == "early")
+    until(page, "the face to show it", lambda: in_face(page, "document.getElementById('h').textContent") == "note=early")
+
+
+STATIC = {"title": "Static", "state": {"n": 0}, "face": "<h1 id=h></h1><script>tmk.on(s=>{h.textContent='n='+s.n})</script>"}      # no clock: no frame comes by itself
+
+
+def test_a_face_that_failed_to_load_is_tried_again_by_a_timer_when_no_frame_comes(live, face_page):
+    page = face_page
+    w, ui = live
+    w.ui.put_app("static", STATIC, "user")
+    desk_page(page, ui)
+    page.eval("{ const f = window.fetch; let n = 0; window.fetch = (u, o) => String(u).includes('desk_face') && n++ < 2 ? Promise.resolve(new Response('{}', {status: 500})) : f(u, o); }")
+    w.desk.open("static")
+    page.wait("document.querySelector('.tmk-app .wbody')", what="the window")
+    page.pump(0.5)
+    assert page.eval("!document.querySelector('.tmk-app iframe.face[src]')")      # the first load failed, and no frame comes
+    until(page, "the face to load by the timer (after 1 s and 2 s)", lambda: page.eval("!!document.querySelector('.tmk-app iframe.face[src]')"), seconds=8)
+    until(page, "the state in the face", lambda: in_face(page, "document.getElementById('h').textContent") == "n=0")
 
 
 def test_a_reconnect_changes_neither_focus_nor_minimized(live, page):

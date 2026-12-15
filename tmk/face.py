@@ -20,7 +20,7 @@ DIR = Path(__file__).parent / "web" / "face"
 COMPONENTS_MAX = 32 * 1024
 FIRST = "/*first*/{state:{},keys:[]}"      # the place in the bridge where the state the window has now goes
 # what the check of the components refuses: a way to load a file (the frame's CSP would stop it, this says so at the change), a way out of the style tag, an escape
-FORBIDDEN = ((r"@\s*import", "@import"), (r"url\s*\(", "url("), ("image-set", "image-set"), (r"src\s*:", "src:"), ("<", "<"), (r"\\", "a backslash escape"))
+FORBIDDEN = ((r"@\s*import", "@import"), (r"url\s*\(", "url("), ("image-set", "image-set"), (r"src\s*:", "src:"), (r"src\s*\(", "src("), (r"\bimage\s*\(", "image("), ("<", "<"), (r"\\", "a backslash escape"))
 
 
 @cache

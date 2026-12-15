@@ -217,7 +217,7 @@ def test_the_routes_refuse_what_the_definition_does_not_have_big_values_and_a_mi
 
 # ---- the components CSS -----------------------------------------------------------------------------------------------------------------
 @pytest.mark.parametrize("css", ["@import 'x.css';", "@ import url(x)", "a{background:url(x.png)}", "a{b:URL (x)}", "a{b:image-set('x' 1x)}", "@font-face{src: local(x)}",
-                                 "a{b:c}</style><script>1</script>", "a{content:'\\75rl(x)'}", "a{b:u/**/rl(x)}", "x" * (32 * 1024 + 1),
+                                 "a{b:c}</style><script>1</script>", "a{content:'\\75rl(x)'}", "a{background:src(x)}", "a{background:SRC (x)}", "a{background:image(x)}", "a{background:-webkit-image (x)}", "a{b:u/**/rl(x)}", "x" * (32 * 1024 + 1),
                                  "/* </style><script>fetch('x')</script> */",      # the HTML parser ignores CSS comments: this leaves the style and runs
                                  'a{content:"/*"} b{background:url(https://e/x)} c{content:"*/"}'])      # a string that holds comment marks hides the url from a check of the uncommented text
 def test_the_components_check_refuses_what_loads_something_or_leaves_the_style(css):

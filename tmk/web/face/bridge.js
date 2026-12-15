@@ -35,7 +35,8 @@ function chart(s,o={}){
   return new Raw(`<svg class="chart" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${all.map(one).join("")}</svg>`)}
 // ---- to and from the body
 const call=(n,v)=>post({tmk:"call",name:String(n),values:v||{}});
-let k=0;const set=v=>{now={...now,...v};post({tmk:"set",values:v,n:++k});fns.forEach(run);seen()};
+let k=0,loaded=false;const early=[];      // a set made before the document has loaded waits and goes after `ready`: the page takes an epoch only from that
+const set=v=>{now={...now,...v};const m={tmk:"set",values:v,n:++k};loaded?post(m):early.push(m);fns.forEach(run);seen()};
 window.tmk={call,set,draw,chart,on(f){fns.push(f);run(f)},get state(){return now}};
 const oops=m=>{errs.push(String(m).slice(0,200));errs.splice(0,errs.length-5);seen()};
 const run=f=>{try{f(now)}catch(e){oops(e&&e.stack?e.message+" "+(e.stack.match(/:(\d+:\d+)/)||[""])[0]:e)}};
@@ -58,12 +59,11 @@ addEventListener("click",e=>{const b=e.target.closest("button,input[type=submit]
 addEventListener("submit",e=>{e.preventDefault();send(e.target)});
 // ---- keys: what the app declares goes to it, the desktop's own shortcuts go up
 const K={Enter:"enter",Backspace:"backspace",Delete:"delete",Tab:"tab"," ":"space",ArrowUp:"up",ArrowDown:"down",ArrowLeft:"left",ArrowRight:"right",Home:"home",End:"end",PageUp:"pageup",PageDown:"pagedown"};
-for(const t of ["pointerdown","pointerup","click"])addEventListener(t,e=>{if(e.isTrusted)post({tmk:"gesture",pointer:e.detail>0||t!=="click"})},true);      // the page lets a call through only after a real press here
-addEventListener("keydown",e=>{if(e.isTrusted)post({tmk:"gesture"})},true);
+for(const t of ["pointerdown","pointerup","click","keydown","change","input"])addEventListener(t,e=>{if(e.isTrusted)post({tmk:"gesture"})},true);      // the page lets a call through only after a real press here (a select picked from its popup, long after it opened, is a change)
 addEventListener("keydown",e=>{
   const k=(e.ctrlKey?"ctrl+":"")+(K[e.key]||(e.key.length===1?e.ctrlKey?e.key.toLowerCase():e.key:"")),field=/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.nodeName);
   if(!e.altKey&&!e.metaKey&&keys.includes(k)&&!(field&&!e.ctrlKey)){e.preventDefault();post({tmk:"key",key:k})}
-  else if(e.altKey||e.metaKey||/^F\d+$/.test(e.key)||(e.ctrlKey&&!field&&!"acvxz".includes(e.key)))post({tmk:"up",key:e.key,ctrl:e.ctrlKey,alt:e.altKey,meta:e.metaKey,shift:e.shiftKey})},true);
+  else if(e.altKey||e.metaKey||/^F\d+$/.test(e.key)||(e.ctrlKey&&!field&&!"acvxz".includes(e.key)))post({tmk:"up",key:e.key,code:e.code,ctrl:e.ctrlKey,alt:e.altKey,meta:e.metaKey,shift:e.shiftKey})},true);
 // ---- what a brain is told of the face: size, text, what is cut, controls, script errors
 const ctl=()=>[...document.querySelectorAll("button,[data-call],input,select,textarea,a[href]")].filter(x=>x.nodeName!=="FORM"&&x.getClientRects().length);
 const label=x=>(x.ariaLabel||x.innerText||x.placeholder||x.name||"").trim().slice(0,60);
@@ -74,5 +74,5 @@ const report=()=>{t=0;const d=document.documentElement,b=document.body;if(!b)ret
   post({tmk:"seen",w:W,h:H,need:[Math.max(d.scrollWidth,b.scrollWidth),Math.max(d.scrollHeight,b.scrollHeight)],text:b.innerText.slice(0,4000),out:out.slice(0,20),cut:cut.slice(0,20),
     controls:ctl().map(x=>({label:label(x),call:x.dataset.call||(x.form&&x.form.dataset.call)||"",kind:x.nodeName.toLowerCase()})).slice(0,80),errors:errs.slice()})};
 const seen=()=>{if(!t)t=setTimeout(report,300)};
-addEventListener("resize",seen);addEventListener("load",()=>{post({tmk:"ready"});seen()});
+addEventListener("resize",seen);addEventListener("load",()=>{post({tmk:"ready"});loaded=true;early.splice(0).forEach(post);seen()});
 })();

@@ -409,7 +409,7 @@ const desk = (() => {
   }
 
   function frameIn(w, frame) {
-    if (w.frame && frame.rev <= w.rev) return;                // an older frame than the one held
+    if (w.frame && (frame.rev < w.rev || frame.rev === w.rev && frame.face?.stamp === w.frame.face?.stamp)) return;     // an older frame than the one held (a face's new stamp, a change of the components CSS, is news at the same rev)
     w.rev = frame.rev;
     w.frame = frame;
     w.title = frame.title || w.title;
