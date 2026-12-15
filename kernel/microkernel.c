@@ -797,18 +797,17 @@ static int lit_at;
 /* Zeroes the first n bytes of tool RAM, a pointer stepping 4 bytes a store. clang folds a run of stores into one base and offsets, and the lowering
  * turns each offset into an add (25 tokens a word instead of 20), so the barrier in Z keeps the pointer's step between stores. 8 words a round pay the
  * round's own compare and jump once for 32 bytes. Measured: 19 tokens a byte as a word loop, 7.9 as folded stores, 5.7 now.
- * Tool RAM is zero from boot and only a tool that called tmk_ram(n) writes it, below n: ram_dirty is the highest n any such call asked for,
- * so the bytes above it are still zero and a tool starts with its statics already zero (a 64 KB array cost 7 ms a run). Only the part below
- * ram_dirty is stored. A peek or a rolled-back turn takes ram_dirty back with the writes. A tool that writes tool RAM by hand (tool.store) must call
- * tmk_ram(n) over the bytes it writes first, as tc does. */
-static int ram_dirty;
+ * Tool RAM is zero from boot, and only a tool writes it (by any means: a store, a read into a buffer, a wild index). tools_ran says one was dispatched
+ * before this one, so the first tool of a kernel's memory finds its RAM zero and its first tmk_ram skips the stores (a 64 KB array cost 7 ms a run).
+ * The flags are kernel memory, so a peek takes them back with the writes. */
+static int tools_ran, ram_fresh;
 #define Z { *(int *)q = 0; q = q + 4; __asm__("" : "+r"(q)); }
 ABI __attribute__((export_name("tmk_ram"))) void tmk_ram(int n) {
     char *q = hi(TMK_RAM), *e;
+    if (ram_fresh) { ram_fresh = 0; return; }
     if (n > TMK_RAMSZ) n = TMK_RAMSZ;
     if (n < 0) n = 0;   /* a negative n would wrap e below q, and the unsigned compare of the byte loop would run to the token cap */
     e = q + n;
-    if (n > ram_dirty) { e = q + ram_dirty; ram_dirty = n; }
     while (e - q >= 32) { Z Z Z Z Z Z Z Z }
     while (e - q >= 4) Z
     while (q < e) { *q = 0; q = q + 1; }
@@ -977,7 +976,13 @@ static int run_cmd(void) {
     if (seq(c, "uname")) { char b[40]; syscall(SYS_UNAME, (int)b, 0, 0); puts_fd(1, b); putc_fd(1, '\n'); return 0; }
     if (seq(c, "help")) { puts_fd(1, TMK_HELP); return 0; }
     if (seq(c, "wait")) return 0;
-    { int r = ext_dispatch(c); if (r >= 0) return r; }
+    {   /* a tool may write tool RAM: the next one must not trust it zero. A name no tool answers to leaves the flags as they were */
+        int was = tools_ran, r;
+        ram_fresh = !was; tools_ran = 1;
+        r = ext_dispatch(c);
+        if (r >= 0) return r;
+        ram_fresh = 0; tools_ran = was;
+    }
     putc_fd(2, 21);  /* NAK: structured "command not found" marker for the host (input can't contain it) */
     err(c, "command not found", 0);
     return 127;

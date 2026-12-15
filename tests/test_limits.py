@@ -200,28 +200,50 @@ def test_the_new_operations_run_and_a_store_outside_tool_ram_changes_nothing(ses
 
 @built
 def test_tmk_ram_of_all_tool_ram_costs_under_a_million_tokens(sess):
-    """A compiled tool's first act may be to zero its RAM (tc does): 32768 words, 8 to a round. Measured as one more call of the same tool: after the first
-    call the whole of tool RAM counts as written, so a further call stores every word. A loop of one word a round cost 2.5 million, and stores folded to a
-    base and offsets (each offset an add in the lowering) 1.0 million."""
+    """A compiled tool's first act may be to zero its RAM (tc does): 32768 words, 8 to a round. Measured against the same tool zeroing nothing.
+    A loop of one word a round cost 2.5 million, and stores folded to a base and offsets (each offset an add in the lowering) 1.0 million."""
     costs = {}
-    for calls in (1, 2):
-        name = f"ram{calls}"
-        assert _tas(sess, name, [f".tool {name}"] + ["i32.const 131072", "call tmk_ram"] * calls + ["i32.const 0", "return"])["tas"]["pass"]
-        sess.run(name)
-        costs[calls] = sess.run(name)["generated_tokens"]   # the first run may have been free: this one is not
-    assert 500_000 < costs[2] - costs[1] < 900_000, costs
+    for n in (0, 131072):
+        assert _tas(sess, f"ram{n}", [f".tool ram{n}", f"i32.const {n}", "call tmk_ram", "i32.const 0", "return"])["tas"]["pass"]
+        st = sess.run(f"ram{n}")
+        costs[n] = st["generated_tokens"]
+    assert 500_000 < costs[131072] - costs[0] < 900_000, costs
+
+
+def _tokens_of_two_runs(sh, name, src):
+    assert _tas(sh, name, src)["tas"]["pass"]
+    return [sh.run(name)["generated_tokens"] for _ in range(2)]
 
 
 @built
-def test_tmk_ram_stores_nothing_while_no_call_has_asked_for_it(kernel_copy):
-    """Tool RAM is zero from boot and a tool writes it only below the n of its own tmk_ram call, so a call stores only below the highest n asked for so far:
-    a program starts with its statics zero at no cost (a 64 KB array cost 7 ms a run). The first run of a tool is cheap, the second stores all 128 KB."""
+def test_the_first_tool_of_a_kernel_finds_its_ram_zero_and_stores_nothing(kernel_copy):
+    """Tool RAM is zero from boot, so the first tool run skips the stores of tmk_ram (a 64 KB array cost 7 ms a run); the second finds a tool has run and stores all of it."""
     live, tmp = kernel_copy
     sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9)
     try:
-        assert _tas(sh, "rskip", [".tool rskip", "i32.const 131072", "call tmk_ram", "i32.const 0", "return"])["tas"]["pass"]
-        first, second = (sh.run("rskip")["generated_tokens"] for _ in range(2))
+        first, second = _tokens_of_two_runs(sh, "rskip", [".tool rskip", "i32.const 131072", "call tmk_ram", "i32.const 0", "return"])
         assert 500_000 < second - first < 900_000, (first, second)
+    finally:
+        sh.close()
+
+
+@built
+def test_a_wild_store_of_one_tool_is_zeroed_for_the_next(kernel_copy):
+    """A wrote far past its own array (legal in tc: no bounds); B, a bigger tool, starts with the byte zero. Also in a peek that follows A's committed run."""
+    live, tmp = kernel_copy
+    sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9)
+    ram = _ksyms()["tool_ram"][0]
+    try:
+        assert _tas(sh, "wilda", [".tool wilda", "i32.const 4", "call tmk_ram", f"i32.const {ram + 100000}", "i32.const 65", "tool.store8 0", "i32.const 0", "return"])["tas"]["pass"]
+        assert _tas(sh, "wildb", [".tool wildb", "i32.const 120000", "call tmk_ram", f"i32.const {ram + 100000}", "i32.load8_u 0", "call tmk_puti", "i32.const 0", "return"])["tas"]["pass"]
+        sh.run("wilda")
+        assert strip_echo(sh.run("wildb")["stdout"]) == "0"
+        sh.run("wilda")
+        live = sh.sh
+        live.set_limit(50_000_000, 30_000)
+        out = strip_echo(live.run("wildb")["stdout"])
+        assert live.restore()["ok"]
+        assert out == "0"   # a peek after a committed tool run is no fresh memory
     finally:
         sh.close()
 
@@ -231,12 +253,11 @@ def test_tmk_ram_zeroes_exactly_the_first_n_bytes_whatever_n_is(sess):
     """The rounds of 32 bytes, the words after them and the bytes after those each stop at n: a byte before n is zero, the byte at n is not touched."""
     ram = _ksyms()["tool_ram"][0]
     for n in (0, 1, 3, 4, 5, 31, 32, 33, 36, 67, 70):
-        src = [f".tool zram{n}", "i32.const 128", "call tmk_ram"]   # a tool that stores by hand says first how far
+        src = [f".tool zram{n}"]
         for i in range(72):
             src += [f"i32.const {ram + i}", "i32.const 85", "tool.store8 0"]
         src += [f"i32.const {n}", "call tmk_ram", "i32.const 0", "return"]
-        r = _tas(sess, f"zram{n}", src)
-        assert r.get("tas", {}).get("pass"), (n, r)
+        assert _tas(sess, f"zram{n}", src)["tas"]["pass"]
         sess.run(f"zram{n}")
         assert sess.sh._meta(f"peek {ram} 72")["hex"] == "00" * n + "55" * (72 - n), n
 
@@ -248,7 +269,7 @@ def test_tmk_ram_of_a_negative_n_returns_at_once_and_changes_nothing(sess):
     ks = _ksyms()
     ram, size = ks["tool_ram"]
     fdata, itab = ks["data"]["fdata"][0], ks["data"]["itab"][0]
-    src = [".tool zneg", "i32.const 128", "call tmk_ram"]
+    src = [".tool zneg"]
     for i in range(72):
         src += [f"i32.const {ram + i}", "i32.const 85", "tool.store8 0"]
     src += ["call tmk_argv", "i32.const 1", "call tmk_ix", "i32.load 0", "call tmk_atoi", "local.tee 0", "call tmk_puti",

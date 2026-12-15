@@ -12,7 +12,7 @@
  *             main, else the last one; it may take (int argc, char **argv); its return value is the exit code (the end gives 0, a negative one 1)
  *             int g; int g = e; char *s = "..."; globals (the initialiser runs at tool start, in file order)
  *   arrays    char b[N]; int a[N]; char *p[N]; N a decimal number, at file or function scope, optional = {e, e, ...}.
- *             Storage is static (tool RAM, 128 KiB for all arrays, strings and globals, zero at every tool start), so a
+ *             Storage is static (tool RAM, 128 KiB for all arrays, strings and globals, zero at every tool start; the first tool of a kernel's memory finds it zero from boot, tmk_ram stores nothing), so a
  *             local array is shared by recursive calls. A local variable is a wasm local: at most 62 per function.
  *   statements  { } with block scope, declarations (several declarators), e; if/else, while, for, break, continue, return [e];
  *   expressions  decimal numbers, 'c' chars, "strings" (values: char *, filled once at tool start), names, a[i], *p, &a[i],

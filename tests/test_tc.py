@@ -279,7 +279,7 @@ static int tc_close(int fd) { if (fd > 2) fclose(tc_fds[fd]); tc_fds[fd] = 0; re
 static int tc_strlen(const char *s) { return (int)__builtin_strlen(s); }
 static int tc_strcmp(const char *a, const char *b) { return __builtin_strcmp(a, b); }
 static int tc_atoi(const char *s) { return atoi(s); }
-static int hash(const char *s, int n) { int h = 0; while (n > 0) { h = h * 5 + (unsigned char)*s; s++; n--; } return h & 255; }
+static int hash(const char *s, int n) { unsigned h = 0; while (n > 0) { h = h * 5 + (unsigned char)*s; s++; n--; } return h & 255; }
 '''
 RAM, RAMSZ = 0x20000, 0x20000
 
