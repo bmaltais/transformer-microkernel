@@ -157,6 +157,7 @@ _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 _TURN_FIELDS = ("_acted", "_answering", "_asked", "_atts", "_unfree", "_beside", "_brain", "_cancel", "_causes", "_context", "_cur", "_fx", "_had", "_ran_low", "_rec",
                 "_res", "_said_q", "_see", "_again", "_window_read", "_trust", "_turn", "_turn_low", "_turn_thread", "_typed", "_own",
                 "_last_ask", "_last_rx", "_logged")      # the last three: what the next line's correction looks at; a line beside must not change them
+_APP_HIDDEN = {"/sys/ui": "the windows", "/sys/cmd": "the sources of the commands"}      # what only a reader of the user's own act sees (`Cockpit._reading`): an app that web text shaped is told it is denied
 _BESIDE_LOOKS = frozenset({"stats", "brains", "help", "layers", "memory", "reflexes", "pins", "notes", "apps"})      # the `:` lines (with no argument) that look and change nothing
 _LOOKS = _BESIDE_LOOKS | {"explain", "recall", "history", "app"}      # the `:` lines the input bar may offer as ghost text: a new command is not one until somebody says it only looks
 
@@ -520,6 +521,8 @@ class Cockpit:
         self._hits = self._brain_calls = 0     # telemetry: reflex hits and brain.ask() calls
         self._typed = None                     # the line the user typed in this turn (None for a UI event): what a remember action may quote
         self._own = False                      # the turn is the user's own act: a line they typed, or a click, key or form of a window of tmk that web text did not make (`_turn_of`)
+        self._app_reader = None                          # (thread, may read) of an app's own read (`_app_read`): an app of the user's reads what the user may, one web text shaped does not
+        self._app_hits = None                            # while an app's own read runs its line (else None): the hidden folders an app that web text shaped reached in that read: it is told it is denied
         self._see, self._again = False, False      # whether this turn may read and `use` the open app windows and read the sources of the commands (the user's own act); whether a drawing needs the brain again
         self._window_read = None                         # while a kernel line runs: what to do when it reads a window (`_read_window`)
         self._had = frozenset()                # the grown commands there were when this turn began: what a button, a mini-app or an attachment alone may not change (`_check_typed`)
@@ -840,17 +843,21 @@ class Cockpit:
                 return found.append(Quiet(None, trust, f"an app's line only reads ({why}; what a person types in the app goes to a brain with an ask step)"))
             low = min(trust, self.gate.read_trust(fx))
             try:
+                self.runtime.refresh(QUIET_TOKENS)      # (a new engine's replay and scan are none of the line's reads)
+                self._app_hits = set()      # from here on, what the line itself reads (`_app_read`): the judgement above asks of the windows too
                 res = self.runtime.run_apart(cmd, QUIET_TOKENS, "read")
             except Exception as e:   # noqa: BLE001 - an engine that died in a quiet line is that line's refusal, not a failure of whoever asked
                 return found.append(Quiet(None, low, f"the kernel could not answer ({type(e).__name__})"))
+            low = min([low, *lowered])
             found.append(Quiet(res["text"], low) if res["ok"] else Quiet(None, low, f"the line did not finish: it may use {QUIET_TOKENS // 10**6}M kernel tokens"))
+        lowered, denied = [], []
+
         def apart():
-            see, self._see = self._see, False      # an app's own read, even on the thread of a turn, shows no window
-            try:
+            with self._app_read(trust, lowered, denied):
                 read()
-            finally:
-                self._see = see
-        return found[0] if self._commit(apart, parked_ok=True) else Quiet(None, trust, busy=True)       # a read changes nothing a waiting turn keeps: it may go in between
+        if not self._commit(apart, parked_ok=True):
+            return Quiet(None, trust, busy=True)
+        return Quiet(None, trust, denied[0]) if denied else found[0]       # a read changes nothing a waiting turn keeps: it may go in between
 
     def _read_attached(self, paths, trust, stop):
         """The file reader of the brain service: one `Read` for each path of tmk's own file system, or None when `stop` is set (or the cockpit closes)
@@ -861,7 +868,15 @@ class Cockpit:
             if stop.is_set() or self._closed:
                 return None
         try:
-            return None if stop.is_set() or self._closed else [self._read_one(path, trust) for path in paths]
+            if stop.is_set() or self._closed:
+                return None
+            out = []
+            for path in paths:
+                lowered, denied = [], []
+                with self._app_read(trust, lowered, denied):
+                    got = self._read_one(path, trust)
+                out.append(Read(None, trust, denied[0]) if denied else got._replace(trust=min([got.trust, *lowered])))
+            return out
         finally:
             self._turn_lock.release()
 
@@ -876,6 +891,8 @@ class Cockpit:
             return Read(None, trust, verdict.why)
         low = self.gate.read_trust(verdict.fx)      # decided before the read, as for a line: the answer is as little trusted as what it was made of
         try:
+            self.runtime.refresh()      # (a new engine's replay and scan are none of this read's)
+            self._app_hits = set()      # what the read itself reaches (`_app_read`)
             return Read(self.runtime.read_file(path, composer.MAX_ATTACH), low)
         except FileNotFoundError:
             return Read(None, low, "no such file")
@@ -2602,19 +2619,38 @@ class Cockpit:
     # ---- the windows as files (tmk/uifiles.py) ---------------------------------------------------------------------------------------
     def _seeing(self, installed=False):
         """The windows a file read on this thread may show: every open app window (`installed`: every installed app), on the user's own act (a typed line, or a click, key or form of a window of tmk), on the thread
-        of a turn only (a callback, an app's own read, sleep and `:evolve` see none)."""
+        of a turn, or in an app's own read of an app that is the user's (`_app_read`); a callback, sleep and `:evolve` see none."""
         if not self._reading() or self.desktop is None:
             return frozenset()
         return frozenset(self.desktop.ui.apps()) if installed else self.desktop.names()
 
-    def _reading(self):
-        """A kernel line on this thread may read what a brain may see (windows, sources): a turn of the user's own act (a typed line, a click in a window of tmk), no mini-app, clock, sleep or `:evolve`."""
-        return bool(self._see and self._turn_thread == threading.get_ident())
+    def _reading(self, root="/sys/ui"):
+        """A kernel line on this thread may read what a brain may see (windows under /sys/ui, sources under /sys/cmd: `root`): a turn of the user's own act (a typed line, a click in a window of tmk), or an
+        app's own read (`_app_read`) of an app that is the user's; no mini-app, clock, sleep or `:evolve`. An app that web text shaped reads none, and the read that tried is refused (`_app_read`)."""
+        me = threading.get_ident()
+        if self._app_hits is not None and self._app_reader == (me, False):
+            self._app_hits.add(root)
+        return bool(self._see and self._turn_thread == me) or self._app_reader == (me, True)
+
+    @contextlib.contextmanager
+    def _app_read(self, trust, lowered, denied):
+        """An app's own read (a quiet line, a file its brain request attaches), under the turn lock: an app at MODEL or more is the user's own and reads the windows and sources
+        as the person's terminal does. One that web text shaped reads none: a read that reached /sys/ui or /sys/cmd (whatever line or grown tool walked there) puts why in `denied`,
+        and its text is not given. A window that turns web while it is read lowers `lowered`, never the turn it may run beside."""
+        saved = self._see, self._app_reader, self._window_read, self._app_hits
+        self._see, self._app_reader, self._app_hits = False, (threading.get_ident(), trust >= Trust.MODEL), None
+        self._window_read = lambda low, _app: lowered.append(low)
+        try:
+            yield
+        finally:
+            hits = self._app_hits or ()
+            self._see, self._app_reader, self._window_read, self._app_hits = saved
+            denied.extend(f"denied: an app that web text shaped does not read {_APP_HIDDEN[r]} ({r})" for r in sorted(hits))
 
     def _command_sources(self):
         """{name: what /sys/cmd/NAME holds} while a line may read (`_reading`): the Tiny C of each grown command, for a brain that must change one the request does not name.
         One that web text shaped has none: the user names it and the request shows it with its trust."""
-        if not self._reading():
+        if not self._reading("/sys/cmd"):
             return {}
         web, tools, out = self._web_tools(), self.runtime.tools(), {}
         for e in self.runtime.tool_entries():

@@ -734,6 +734,12 @@ class Runtime:
         finally:
             self._cleanup()
 
+    def refresh(self, extra=0):
+        """A fresh engine now when the next operation (`extra` tokens) would need one (`_refresh`): a caller that watches what that operation alone reads asks first,
+        so the replay and the scan of a new engine are not counted as its own."""
+        with self._op("refresh"):
+            self._refresh(extra)
+
     def run_apart(self, line, limit=None, stage="tc"):
         """The standard output of one kernel line that only reads (a compiler run on a file), as {"ok", "text", "error"}. The turn is
         undone afterwards, like the scans of the completion cache: no scratch file, no pending line, no history, the cwd and the

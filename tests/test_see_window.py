@@ -280,8 +280,10 @@ def with_files(w):
     """The mount on a test VFS, read as the kernel reads: `read(path)` is the text of the file, or None when it is not there."""
     v = V.VFS(None, None)
     v.mount("/sys/ui", uifiles.mount(v, w.ck._seeing, lambda name: w.desk.seen(name), w.ck._window_note, lambda: w.ck._seeing(True), w.ck._definition, w.ck._desk_file))
+    v.mount("/sys/cmd", uifiles.sources(v, w.ck._command_sources))
     k = K(v)
     w.ck.gate.windows = w.ck._window_trust
+    w.vfs = v
 
     def read(path="/sys/ui/pad/screen"):
         node = k.open(path, 0)[0]
@@ -320,7 +322,7 @@ def test_a_line_the_user_typed_sees_every_open_window_named_or_not_and_a_closed_
     assert w.ck.submit("make mine")["ok"] and got[4] is not None              # made in the turn
 
 
-def test_the_window_text_is_not_given_to_evolve_sleep_a_callback_a_mini_app_or_an_apps_own_quiet_read(world):
+def test_the_window_text_is_not_given_to_evolve_sleep_a_callback_or_a_mini_app_and_an_apps_own_quiet_read_sees_it_as_the_terminal_does(world):
     w = pad_world(world, FakeBrain("b", [reply({"kind": "run", "cmd": "cat /sys/ui/pad/screen"}), reply({"kind": "run", "cmd": "cat /sys/ui/pad/screen"})]))
     assert WORDS in given(w, lambda: w.ck.submit("look at the pad"))[0]                      # the user's own line: the control, so the others mean something
     seen, spy = [], type("Spy", (), {"run": lambda self, *a, **k: seen.append((w.ck._seeing(), w.read())) or type("R", (), {"text": "", "candidates": [], "notes": []})()})()
@@ -333,8 +335,9 @@ def test_the_window_text_is_not_given_to_evolve_sleep_a_callback_a_mini_app_or_a
     ui = [e for e in w.ck.events() if e["type"] == "ui"][-1]["ui"]
     assert given(w, lambda: w.ck.ui_event(ui, 0, "go", {"x": "read the pad"})) == [None]      # a mini-app's ask: the brain asked runs the read
     w.rt.run_apart = lambda line, limit=0, stage="tc": {"ok": True, "text": w.read() or "", "error": ""}
-    quiet = w.ck.peek("cat /sys/ui/pad/screen", Trust.LOCAL)
-    assert WORDS not in (quiet.text or "")                                                    # an app's `run` with `into`
+    quiet = w.ck.peek("cat /sys/ui/pad/screen", Trust.MODEL)
+    assert WORDS in quiet.text and not quiet.problem                                          # an app's `run` with `into`: the user's own app reads like the terminal (3e1)
+    assert w.ck._seeing() == frozenset()                                                      # and nothing stays after it
 
 
 def test_the_text_of_a_window_passes_the_gate_as_it_is_and_web_text_lowers_the_turn(world):
